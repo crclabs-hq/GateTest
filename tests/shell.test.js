@@ -199,7 +199,9 @@ describe('ShellModule — eval + secrets', () => {
     write(tmp, 's.sh', [
       '#!/usr/bin/env bash',
       'set -euo pipefail',
-      'KEY="-----BEGIN RSA PRIVATE KEY-----"',
+      // Fixture, not a credential: this test proves GateTest's own shell
+      // detector finds a hardcoded private-key marker, so it must be intact.
+      'KEY="-----BEGIN RSA PRIVATE KEY-----"', // gluecron:allow-secret
     ].join('\n'));
     const r = await run(tmp);
     assert.ok(r.checks.find((c) => c.name.startsWith('shell:hardcoded-secret:private-key:')));

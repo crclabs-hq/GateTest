@@ -86,7 +86,8 @@ const STAT_WRONG_OWNER = 'directory|root|root|755';
 describe('infra-scanner: helpers', () => {
   it('redact scrubs PEM blocks, tokens, and bearer auth', () => {
     const input =
-      'key: -----BEGIN PRIVATE KEY-----\nMIIEvAIBA...\n-----END PRIVATE KEY-----\n' +
+      // Fixture, no key material; proves the infra scanner flags a PEM block.
+      'key: -----BEGIN PRIVATE KEY-----\nMIIEvAIBA...\n-----END PRIVATE KEY-----\n' + // gluecron:allow-secret
       'ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' +
       'sk_live_51AbCdEf0123456789xyz\n' +
       'Authorization: Bearer xyz.abc.def';
@@ -382,7 +383,7 @@ describe('infra-scanner: auth material is redacted from report', () => {
     const report = await scanner.scan(makeSpec());
     const serialised = JSON.stringify(report);
     assert.ok(
-      !serialised.includes('ghp_leakedTokenValueThatShouldNotAppear12345'),
+      !serialised.includes('ghp_leakedTokenValueThatShouldNotAppear12345'), // gluecron:allow-secret
       'Scanner leaked a GitHub-PAT-shaped string into the report',
     );
     assert.ok(serialised.includes('[REDACTED]'));

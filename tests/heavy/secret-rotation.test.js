@@ -90,7 +90,7 @@ describe('SecretRotationModule — stale & aging credentials (git-aware)', () =>
 
   it('warns on a credential between 30 and 90 days old', async () => {
     initGit(tmp);
-    write(tmp, 'src/a.js', 'ghp_1234567890abcdefghijklmnopqrstuvwxyz1\n');
+    write(tmp, 'src/a.js', 'ghp_1234567890abcdefghijklmnopqrstuvwxyz1\n'); // gluecron:allow-secret
     commit(tmp, 'seed', { date: daysAgo(45) });
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name.startsWith('secret-rotation:aging:'));
@@ -119,7 +119,7 @@ describe('SecretRotationModule — stale & aging credentials (git-aware)', () =>
 
   it('detects anthropic keys', async () => {
     initGit(tmp);
-    write(tmp, 'src/a.js', 'const a = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz01234567";\n');
+    write(tmp, 'src/a.js', 'const a = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz01234567";\n'); // gluecron:allow-secret
     commit(tmp, 'seed', { date: daysAgo(200) });
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name.startsWith('secret-rotation:stale:anthropic-key:'));
@@ -166,7 +166,7 @@ describe('SecretRotationModule — .env drift', () => {
   });
 
   it('warns when .env.example contains a real-looking credential', async () => {
-    write(tmp, '.env', 'GITHUB_TOKEN=ghp_realrealrealrealrealrealrealreal1234\n');
+    write(tmp, '.env', 'GITHUB_TOKEN=ghp_realrealrealrealrealrealrealreal1234\n'); // gluecron:allow-secret
     write(tmp, '.env.example', 'GITHUB_TOKEN=ghp_realrealrealrealrealrealrealreal1234\n');
     const r = await run(tmp);
     assert.ok(r.checks.find(
@@ -175,7 +175,7 @@ describe('SecretRotationModule — .env drift', () => {
   });
 
   it('does NOT warn when example uses an obvious placeholder', async () => {
-    write(tmp, '.env', 'GITHUB_TOKEN=ghp_realrealrealrealrealrealrealreal1234\n');
+    write(tmp, '.env', 'GITHUB_TOKEN=ghp_realrealrealrealrealrealrealreal1234\n'); // gluecron:allow-secret
     write(tmp, '.env.example', 'GITHUB_TOKEN=your-github-pat-here\n');
     const r = await run(tmp);
     assert.strictEqual(
