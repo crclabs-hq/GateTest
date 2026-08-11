@@ -60,14 +60,36 @@ function isSet(name: string): boolean {
 }
 
 export async function GET(req: NextRequest) {
-  // Optional lock: only enforced if the operator sets GATETEST_STATUS_TOKEN.
+  // ── Detail is now gated; the summary stays public ──────────────────────
+  //
+  // The lock used to be opt-IN (`if (gate)`), and GATETEST_STATUS_TOKEN has
+  // never been set — so every field below was world-readable. Verified live on
+  // 2026-08-11: https://gatetest.io/api/status returned 200 to an
+  // unauthenticated caller listing GOOGLE_CLIENT_SECRET, RESEND_API_KEY,
+  // VAPRON_API_TOKEN and VAPRON_DISPATCH_SECRET as unset, each with prose
+  // explaining what breaks without it — plus a note that GATETEST_PRIVATE_KEY
+  // "contains documentation filler … the example was pasted instead of the
+  // real value".
+  //
+  // The header above promises "ONLY booleans and variable NAMES — non-sensitive
+  // and transient". The `why` strings broke that promise: "cron jobs exit early
+  // in prod", "admin console password login disabled", "subscriber pays, key
+  // never arrives" is not a variable name, it is a list of which doors are open
+  // and what happens behind each one.
+  //
+  // Rather than 403 the whole endpoint — which would remove the "why isn't the
+  // site going?" answer at exactly the moment a fresh deploy needs it — the
+  // response is now tiered:
+  //
+  //   authorized  → full detail, unchanged
+  //   anonymous   → ready + counts only. Enough to answer "is this configured?"
+  //                 without naming a single variable.
+  //
+  // Fails toward the SUMMARY, never toward detail: an unset token yields the
+  // safe view, so forgetting to configure it cannot re-open the leak.
   const gate = process.env.GATETEST_STATUS_TOKEN;
-  if (gate) {
-    const token = new URL(req.url).searchParams.get("token") || "";
-    if (token !== gate) {
-      return NextResponse.json({ error: "forbidden" }, { status: 403 });
-    }
-  }
+  const presented = new URL(req.url).searchParams.get("token") || "";
+  const authorized = Boolean(gate) && presented === gate;
 
   const missing = REQUIRED.filter((v) => !isSet(v.name));
   const importantMissing = IMPORTANT.filter((v) => !isSet(v.name));
@@ -92,6 +114,31 @@ export async function GET(req: NextRequest) {
 
   const ready = missing.length === 0;
 
+  // Counts only — safe for anyone. Says whether the deploy is configured
+  // without saying which specific protection is missing.
+  const summary = {
+    required_set: REQUIRED.length - missing.length,
+    required_total: REQUIRED.length,
+    important_set: IMPORTANT.length - importantMissing.length,
+    important_total: IMPORTANT.length,
+  };
+
+  if (!authorized) {
+    return NextResponse.json(
+      {
+        ready,
+        summary,
+        environment: process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown",
+        detail: "restricted",
+        note:
+          "Set GATETEST_STATUS_TOKEN and call with ?token=… for the per-variable breakdown. " +
+          "Names and reasons are withheld because together they describe which protections are currently off.",
+        generated_at: new Date().toISOString(),
+      },
+      { status: ready ? 200 : 503 },
+    );
+  }
+
   return NextResponse.json(
     {
       ready,
@@ -101,13 +148,7 @@ export async function GET(req: NextRequest) {
       missing_optional: optionalMissing,
       stripe: { mode: stripeMode, warning: stripeWarning },
       environment: process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown",
-      // Present-count so a healthy deploy reads cleanly.
-      summary: {
-        required_set: REQUIRED.length - missing.length,
-        required_total: REQUIRED.length,
-        important_set: IMPORTANT.length - importantMissing.length,
-        important_total: IMPORTANT.length,
-      },
+      summary,
       note: "Booleans + variable names only — no secret values are ever returned.",
       generated_at: new Date().toISOString(),
     },
