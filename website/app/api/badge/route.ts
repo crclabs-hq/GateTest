@@ -1,11 +1,19 @@
 ﻿/**
  * Badge API — Generates SVG shield badges for README files.
  *
- * GET /api/badge?status=passing       → green "GateTest | passing" badge
- * GET /api/badge?status=failing       → red "GateTest | failing" badge
- * GET /api/badge?status=scanning      → yellow "GateTest | scanning" badge
- * GET /api/badge?modules=120          → "GateTest | 120 modules" badge
- * GET /api/badge                      → default "GateTest | quality gate" badge
+ * DECORATIVE ONLY. This endpoint has no access to scan results and must never
+ * render a verdict — see the `status` branch below for what that cost.
+ *
+ * For a real, verifiable badge use the database-backed route, which reads the
+ * latest completed scan for the repo:
+ *
+ *   /api/badge/{owner}/{repo}     → actual grade (A+..F), or "not scanned"
+ *
+ * This route:
+ *   GET /api/badge?modules=120          → "GateTest | 120 modules" badge
+ *   GET /api/badge                      → default "GateTest | quality gate"
+ *   GET /api/badge?status=anything      → grey "unverified" (NOT the caller's
+ *                                         string, and never green)
  *
  * Returns SVG with Cache-Control headers for CDN caching.
  */
@@ -68,8 +76,28 @@ export async function GET(req: NextRequest) {
   let color: string;
 
   if (status) {
-    message = status;
-    color = COLORS[status] || COLORS.default;
+    // ── A caller-supplied status is NOT a scan result ────────────────────
+    //
+    // This branch used to do `message = status; color = COLORS[status]`, so
+    // GET /api/badge?status=passing rendered a green "GateTest | passing"
+    // shield — from a query string, with no repo, no lookup and no scan.
+    // Anyone could paste that URL into any README and display GateTest's
+    // certification of code GateTest had never seen. `label` is caller-supplied
+    // too, so the same URL could mint "AnyProduct | passing" in our colours,
+    // served from our own domain.
+    //
+    // The badge IS the product's trust signal. A forgeable one is worse than
+    // none, because it launders an unverified claim through our brand.
+    //
+    // Verified live 2026-08-11. The real, database-backed badge already exists
+    // at /api/badge/{owner}/{repo} — it reads the latest completed scan and
+    // renders the actual grade, or "not scanned" when there is none. That is
+    // the endpoint a README should use.
+    //
+    // Kept rendering an SVG rather than 4xx-ing so existing READMEs do not show
+    // a broken image — but it now says exactly what it knows, which is nothing.
+    message = "unverified";
+    color = "#6b7280"; // grey — never the green of a real pass
   } else if (modules) {
     message = `${modules} modules`;
     color = COLORS.default;
