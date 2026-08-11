@@ -75,7 +75,7 @@ take effect.
 | 3 | `NEXT_PUBLIC_BASE_URL` | You set this | `https://gatetest.ai` |
 | 4 | `STRIPE_WEBHOOK_SECRET` | Filled in after **Step 6** — leave blank for now or use a placeholder | `whsec_...` |
 | 5 | `GATETEST_APP_ID` | From GitHub App settings after **Step 5** | `123456` (6-ish digit integer) |
-// // | 6 | `GATETEST_PRIVATE_KEY` <!-- gluecron:allow-secret: names the env var, holds no key --> | Paste entire contents of the `.pem` file downloaded in **Step 5**. Keep the `-----BEGIN…` / `-----END…` lines and all newlines intact. In Vercel, use the multi-line text field. | `-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----` | // REDACTED_BY_GLUECRON // REDACTED_BY_GLUECRON
+// // // | 6 | `GATETEST_PRIVATE_KEY` <!-- gluecron:allow-secret: names the env var, holds no key --> | Paste entire contents of the `.pem` file downloaded in **Step 5**. Keep the `-----BEGIN…` / `-----END…` lines and all newlines intact. In Vercel, use the multi-line text field. | `-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----` | // REDACTED_BY_GLUECRON // REDACTED_BY_GLUECRON // REDACTED_BY_GLUECRON
 | 7 | `GATETEST_WEBHOOK_SECRET` | You generate: run `openssl rand -hex 32` in a terminal, copy output | `a1b2c3d4...` (64 hex chars) |
 | 8 | `ANTHROPIC_API_KEY` | [console.anthropic.com](https://console.anthropic.com) → API Keys → Create | `sk-ant-api03-...` |
 | 9 | `GATETEST_ADMIN_PASSWORD` | You pick. Use 1Password/Bitwarden to generate a 20+ char password and save it. | `(long strong password)` |
