@@ -60,7 +60,7 @@ export default function Footer() {
             <ul className="space-y-2">
               <li><Link href="/#features" className="text-sm text-muted hover:text-foreground transition-colors">About</Link></li>
               <li><Link href="/trust" className="text-sm text-muted hover:text-foreground transition-colors">Trust &amp; Security</Link></li>
-              <li><a href="mailto:hello@gatetest.ai" className="text-sm text-muted hover:text-foreground transition-colors">Contact</a></li>
+              <li><a href="mailto:support@gatetest.io" className="text-sm text-muted hover:text-foreground transition-colors">Contact</a></li>
               <li><a href="/legal/privacy" className="text-sm text-muted hover:text-foreground transition-colors">Privacy Policy</a></li>
               <li><a href="/legal/terms" className="text-sm text-muted hover:text-foreground transition-colors">Terms of Service</a></li>
               <li><a href="/legal/refunds" className="text-sm text-muted hover:text-foreground transition-colors">Refund Policy</a></li>

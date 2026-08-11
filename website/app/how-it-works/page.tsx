@@ -365,7 +365,7 @@ jobs:
             <Link href="/" className="hover:text-white/70 transition-colors">Home</Link>
             <Link href="/legal/privacy" className="hover:text-white/70 transition-colors">Privacy</Link>
             <Link href="/legal/terms" className="hover:text-white/70 transition-colors">Terms</Link>
-            <a href="mailto:hello@gatetest.ai" className="hover:text-white/70 transition-colors">Contact</a>
+            <a href="mailto:support@gatetest.io" className="hover:text-white/70 transition-colors">Contact</a>
           </div>
         </footer>
       </main>

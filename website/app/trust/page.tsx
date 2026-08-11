@@ -373,10 +373,10 @@ export default function TrustPage() {
         <p className="text-muted mb-6">
           Responsible disclosure to{" "}
           <a
-            href="mailto:security@gatetest.ai"
+            href="mailto:support@gatetest.io"
             className="text-accent-light hover:underline"
           >
-            security@gatetest.ai
+            support@gatetest.io
           </a>
           . We acknowledge within 24 hours. PGP key available on request.
         </p>

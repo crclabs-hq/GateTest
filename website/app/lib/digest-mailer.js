@@ -8,12 +8,12 @@
  *
  * Environment variables:
  *   RESEND_API_KEY   — from resend.com (required for email delivery)
- *   RESEND_FROM      — override the From address (default: watchdog@gatetest.ai)
+ *   RESEND_FROM      — override the From address (default: support@gatetest.io)
  */
 
 const https = require('https');
 
-const DEFAULT_FROM = 'GateTest <watchdog@gatetest.ai>';
+const DEFAULT_FROM = 'GateTest <support@gatetest.io>';
 
 // ── HTML email builder ────────────────────────────────────────────────────────
 
@@ -326,7 +326,7 @@ async function sendApiKeyEmail(opts) {
     <p style="color:#71717a;font-size:12px;margin:0 0 16px;">
       Keep this key secret — it grants full access to your MCP subscription.
       To regenerate, cancel and resubscribe or contact
-      <a href="mailto:hello@gatetest.ai" style="color:#22c55e;">hello@gatetest.ai</a>.
+      <a href="mailto:support@gatetest.io" style="color:#22c55e;">support@gatetest.io</a>.
     </p>
 
     <a href="https://gatetest.ai/mcp" style="display:inline-block;background:#22c55e;color:#09090b;font-weight:700;font-size:14px;text-decoration:none;padding:12px 24px;border-radius:8px;">
@@ -355,7 +355,7 @@ async function sendApiKeyEmail(opts) {
     'This unlocks all 24 MCP tools: full 120-module scans, AI fixes,',
     'live-page screenshots, production errors, test runs, and fix verification.',
     '',
-    'Keep this key secret. To regenerate contact hello@gatetest.ai.',
+    'Keep this key secret. To regenerate contact support@gatetest.io.',
     '',
     '-- GateTest | gatetest.ai',
   ].join('\n');

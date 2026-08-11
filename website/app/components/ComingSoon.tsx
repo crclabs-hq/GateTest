@@ -46,7 +46,7 @@ export function ComingSoon({
           Want early access? Let us know.
         </p>
         <a
-          href={`mailto:hello@gatetest.ai?subject=${encodeURIComponent(`Early access: ${featureName}`)}`}
+          href={`mailto:support@gatetest.io?subject=${encodeURIComponent(`Early access: ${featureName}`)}`}
           className="text-xs font-semibold px-4 py-2 bg-white border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 hover:text-gray-900 transition-colors shadow-sm"
         >
           Request early access

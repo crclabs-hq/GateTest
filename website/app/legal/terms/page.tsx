@@ -87,8 +87,8 @@ export default function Terms() {
               <strong>3.6 Refunds.</strong> Once a scan has delivered a report, the Service is rendered
               and the payment is non-refundable. If a scan fails to start, or crashes mid-way without
               producing a report, contact{" "}
-              <a href="mailto:hello@gatetest.ai" className="text-accent-light hover:underline">
-                hello@gatetest.ai
+              <a href="mailto:support@gatetest.io" className="text-accent-light hover:underline">
+                support@gatetest.io
               </a>{" "}
               within seven (7) days &mdash; we will, at our discretion, either re-run the scan at no
               additional cost or issue a credit toward a future scan. Cash refunds are not issued except
@@ -420,7 +420,7 @@ export default function Terms() {
             </p>
             <p className="mt-2">
               <strong>12.4 Your right to terminate.</strong> You may terminate your account at any
-              time by contacting us at hello@gatetest.ai or through in-app controls where provided.
+              time by contacting us at support@gatetest.io or through in-app controls where provided.
               Active Stripe holds will be released and no further charges will be made. Fees paid
               for completed scans are final and non-refundable, except where a non-waivable
               statutory consumer right applies in your jurisdiction.
@@ -552,7 +552,7 @@ export default function Terms() {
             </p>
             <p>
               <strong>19.1 Informal resolution first.</strong> Before initiating any formal dispute
-              process, you agree to contact us at hello@gatetest.ai with a written description of
+              process, you agree to contact us at support@gatetest.io with a written description of
               your concern, your account details, and the outcome you are seeking. We intend to
               acknowledge within three (3) business days and respond substantively within ten (10)
               business days. Both parties agree to attempt in good faith to resolve the dispute
@@ -606,9 +606,9 @@ export default function Terms() {
               <strong>19.6 Thirty-day opt-out.</strong> You have the right to opt out of this
               Section 19 (Binding Individual Arbitration and Class-Action Waiver) by sending a
               signed written opt-out notice, postmarked within thirty (30) days of the date you
-              first accepted these Terms, to: GateTest — Arbitration Opt-Out, c/o hello@gatetest.ai
+              first accepted these Terms, to: GateTest — Arbitration Opt-Out, c/o support@gatetest.io
               (postal address to be confirmed in final Terms), OR by emailing
-              hello@gatetest.ai with the subject line &quot;Arbitration Opt-Out&quot;, your full
+              support@gatetest.io with the subject line &quot;Arbitration Opt-Out&quot;, your full
               name, your email address on file, and a clear statement that you are opting out.
               Opting out does not affect any other provision of these Terms and does not deprive
               you of access to the Service. If you opt out, disputes will be resolved exclusively
@@ -803,7 +803,7 @@ export default function Terms() {
               You consent to receive notices electronically at the email address associated with
               your account and via banners, in-app messages, or similar prominent notices on the
               Service. Electronic notices satisfy any legal requirement that a notice be in
-              writing. Notices to GateTest must be sent to hello@gatetest.ai and are effective on
+              writing. Notices to GateTest must be sent to support@gatetest.io and are effective on
               acknowledgement of receipt.
             </p>
           </section>
@@ -824,8 +824,8 @@ export default function Terms() {
             <h2 className="text-lg font-semibold text-foreground mb-2">29. Contact</h2>
             <p>
               For questions about these Terms, contact us at{" "}
-              <a href="mailto:hello@gatetest.ai" className="text-accent-light hover:underline">
-                hello@gatetest.ai
+              <a href="mailto:support@gatetest.io" className="text-accent-light hover:underline">
+                support@gatetest.io
               </a>.
             </p>
           </section>
