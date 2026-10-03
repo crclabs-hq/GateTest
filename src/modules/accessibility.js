@@ -329,6 +329,10 @@ class AccessibilityModule extends BaseModule {
       const typeMatch = tagName === 'input' && snippet.match(/\btype\s*=\s*["'](\w+)["']/i);
       const type = typeMatch ? typeMatch[1].toLowerCase() : (tagName === 'input' ? 'text' : tagName);
       if (['hidden', 'submit', 'button', 'reset'].includes(type)) continue;
+      // A template-engine placeholder REPLACED by a fragment at render time
+      // (Thymeleaf `th:replace` / `th:insert`, spring-petclinic's
+      // inputField fragment renders its own <label for>): not this element.
+      if (/\b(?:data-)?th[:-](?:replace|insert|include)\s*=/.test(snippet)) continue;
 
       // Implicit association: `<label>Text <input …/></label>` needs no
       // aria-label/id at all — the wrapping <label> IS the accessible name.

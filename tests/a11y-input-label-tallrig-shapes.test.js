@@ -84,3 +84,12 @@ describe('a11y:input-label — severity of the newly read elements', () => {
     assert.deepStrictEqual(hits.map((h) => h.severity || 'error'), ['warning', 'error']);
   });
 });
+
+describe('a11y:input-label — template-engine placeholders', () => {
+  it('quiet: a Thymeleaf th:replace placeholder (spring-petclinic owner form)', () => {
+    assert.strictEqual(fired('templates/owners/form.html', '<form>\n  <input th:replace="~{fragments/inputField :: input (#{firstName}, \'firstName\', \'text\')}" />\n  <button type="submit">Add</button>\n</form>').length, 0);
+  });
+  it('control: a th:field input with no label still fires', () => {
+    assert.strictEqual(fired('templates/owners/find.html', '<form>\n  <input th:field="*{lastName}" size="30" />\n  <button type="submit">Find</button>\n</form>').length, 1);
+  });
+});
