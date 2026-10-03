@@ -6,6 +6,37 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
+const { isPassingTestLine } = require('../core/toolchain-signals');
+
+// Signals that the E2E run never reached a journey: the browser binary is not
+// installed (Playwright's own wording, and its remedy line), or the app under
+// test refused the connection (Playwright's `net::ERR_CONNECTION_REFUSED` from
+// a launched browser, or Node's `connect ECONNREFUSED` from `request`/webServer).
+const E2E_ENV_RE = /Executable doesn't exist at|npx playwright install|Looks like Playwright (?:Test|Library) or Playwright was just installed|browserType\.launch:[^\n]*(?:doesn't exist|not installed)|ECONNREFUSED|ERR_CONNECTION_REFUSED/i;
+
+// Proof a journey RAN and an assertion failed: an `expect(...)` matcher error
+// with its Expected/Received pair, or an AssertionError. A real failure
+// beside environment noise keeps the module blocking — the control pair in
+// tests/e2e-environment-not-checked.test.js.
+const E2E_ASSERTION_RE = /Error:\s*(?:expect\(|expect\.)|\bexpect\((?:received|locator|page)\)|\bAssertionError\b|^\s*(?:Expected|Received)(?: string| value| pattern)?:/im;
+
+// A line reporting a test that PASSED carries the test's name, not the
+// runner's error (a passing test named "ECONNREFUSED is retried" must not
+// turn a red run into "not checked") — dropped before the signal is asked,
+// the same filter unit-tests applies via src/core/toolchain-signals.js.
+function withoutPassingLines(out) {
+  return String(out || '').split(/\r?\n/).filter((l) => !isPassingTestLine(l)).join('\n');
+}
+
+function looksLikeE2eEnvironmentFailure(out) {
+  const text = withoutPassingLines(out);
+  return E2E_ENV_RE.test(text) && !E2E_ASSERTION_RE.test(text);
+}
+
+function firstE2eEnvironmentLine(out) {
+  const line = withoutPassingLines(out).split(/\r?\n/).map((l) => l.trim()).find((l) => E2E_ENV_RE.test(l));
+  return (line || 'environment unavailable').slice(0, 200);
+}
 
 class E2eModule extends BaseModule {
   constructor() {
@@ -53,6 +84,21 @@ class E2eModule extends BaseModule {
 
     if (exitCode === 0) {
       result.addCheck('e2e:run', true, { message: `${framework.name} E2E tests passed` });
+    } else if (looksLikeE2eEnvironmentFailure(stdout + stderr)) {
+      // The browser never launched, or nothing listens where baseURL points:
+      // the scan box failed, not the customer's journeys (Gluecron
+      // 2026-10-03: 11 of 11 failures were `browserType.launch: Executable
+      // doesn't exist` with nothing on :3000, reported as a blocking "E2E
+      // tests failed"). Three-state: not checked, said out loud, never a
+      // pass and never a block — the same shape as unit-tests'
+      // `toolchain-not-checked`.
+      const out = stdout + stderr;
+      result.addCheck('e2e:env-not-checked', false, {
+        severity: 'warning',
+        message: `${framework.name} E2E tests could not run in this environment: ${firstE2eEnvironmentLine(out)}; not checked`,
+        details: out.split(/\r?\n/).slice(-30),
+        suggestion: 'Run the scan where the browsers are installed (npx playwright install) and the app under test is listening on its baseURL (CI) to include E2E results.',
+      });
     } else {
       result.addCheck('e2e:run', false, {
         message: `${framework.name} E2E tests failed`,

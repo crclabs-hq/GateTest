@@ -207,6 +207,9 @@ class LinksModule extends BaseModule {
           regex.lastIndex = 0;
           let dm;
           while ((dm = regex.exec(content)) !== null) {
+            // `href="#"` on an element a script drives is a hook, not a dead
+            // link (Gluecron billing.tsx:832, issues.tsx:1653, claude-deploy.tsx:641).
+            if (type.startsWith('href="#') && this._isScriptWired(projectRoot, content, dm.index)) continue;
             const line = content.substring(0, dm.index).split(/\r?\n/).length;
             const key = `${relPath}:${line}:${type}`;
             if (seenDead.has(key)) continue; // one report per line, not one per repeat of the same href on that line
@@ -311,6 +314,60 @@ class LinksModule extends BaseModule {
     if (ROUTE_FALLBACK_SUFFIXES.some((s) => fs.existsSync(stem + s))) return true;
     if (/^readme\.(?:md|mdx)$/i.test(path.basename(source)) && fs.existsSync(path.join(base, 'package.json'))) {
       return fs.existsSync(path.resolve(projectRoot, target));
+    }
+    return false;
+  }
+
+  /**
+   * The opening tag (`<a … href="#" …>`) that contains offset `idx`; null when
+   * none. The tag ends at the first `>` that is not an arrow (`=>`) and not
+   * inside a `{…}` JSX expression. An attribute VALUE containing a bare `>`
+   * would end it early and hide a later hook attribute — the anchor then stays
+   * reported, which is the safe direction.
+   */
+  _openingTagAt(content, idx) {
+    const start = content.lastIndexOf('<', idx);
+    if (start === -1) return null;
+    let brace = 0;
+    for (let p = start + 1; p < content.length && p < start + 2000; p += 1) {
+      const ch = content[p];
+      if (ch === '{') brace += 1;
+      else if (ch === '}') brace -= 1;
+      else if (ch === '>' && brace <= 0 && content[p - 1] !== '=') return content.slice(start, p + 1);
+    }
+    return null;
+  }
+
+  /** All client-script text in the repo, read once — what `getElementById('x')` is looked up in. */
+  _scriptText(projectRoot) {
+    if (this._scriptTextCache && this._scriptTextRoot === projectRoot) return this._scriptTextCache;
+    let text = '';
+    try {
+      for (const f of this._collectFiles(projectRoot, ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.html', '.htm', '.vue', '.svelte'])) {
+        try { text += `${fs.readFileSync(f, 'utf-8')}\n`; } catch { /* error-ok — an unreadable file cannot wire a link; the anchor then stays reported */ }
+      }
+    } catch { /* error-ok — no walk means no wiring evidence; the anchor then stays reported */ }
+    this._scriptTextCache = text;
+    this._scriptTextRoot = projectRoot;
+    return text;
+  }
+
+  /**
+   * Is the `href="#"` at `idx` an anchor some script drives? Three tokens say
+   * so, any one is enough: a `data-*-target` attribute, a `js-*` class hook,
+   * or an `id` the repo's scripts look up (`getElementById('id')`,
+   * `querySelector('#id')`). A bare `<a href="#">Docs</a>` has none of them.
+   */
+  _isScriptWired(projectRoot, content, idx) {
+    const tag = this._openingTagAt(content, idx);
+    if (!tag) return false;
+    if (/\sdata-[\w-]*target\s*=/i.test(tag)) return true;
+    const cls = /\s(?:class|className)\s*=\s*(?:\{\s*)?["'`]([^"'`]*)["'`]/i.exec(tag);
+    if (cls && cls[1].split(/\s+/).some((c) => /^js-[\w-]+$/.test(c))) return true;
+    const id = /\sid\s*=\s*["'`]([\w:.-]+)["'`]/i.exec(tag);
+    if (id) {
+      const escaped = id[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:getElementById\\(\\s*|querySelector(?:All)?\\(\\s*["'\`]#)["'\`]?${escaped}\\b`).test(this._scriptText(projectRoot));
     }
     return false;
   }
