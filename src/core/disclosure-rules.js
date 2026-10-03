@@ -48,7 +48,6 @@ const ENV_NAME_RE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:API_KEY|KEY|TOKEN|SECRET
 const FACING_KEY_RE = /\b(?:note|error|reason|hint|userMessage|publicMessage)\s*:\s*(['"`])/;
 const LOG_LINE_RE = /\b(?:console\.\w+|logger\.\w+|log\.\w+|warn|debug)\s*\(/;
 const THROW_ENV_RE = /\bthrow\s+new\s+\w*Error\s*\(/;
-const ERR_MESSAGE_RE = /\b(?:err|error|e)\.message\b/;
 const RESPONSE_SINK_RE = /\.(?:json|send|redirect)\s*\(|\bnew\s+TRPCError\s*\(/;
 
 const CREATE_HASH_RE = /createHash\(\s*['"`](?:sha1|sha-1|sha256|sha-256|sha384|sha512|md5)['"`]\s*\)/i;
@@ -186,6 +185,29 @@ function typedErrorGuard(lines, i) {
 // rule cannot see is internal (a loopback-only service).
 const LEAK_OK_RE = /\berror-detail-ok\b/;
 
+// A response body, not a redirect or a TRPCError (upstream-error-leak owns
+// those), and not `r.json()` — a client parsing a reply.
+const BODY_SINK_RE = /\.(?:json|send)\s*\((?!\s*\))|\bResponse\.json\s*\(|\bnew\s+Response\s*\(/;
+// `X.message` where X is a caught error (by name, or by its catch binding).
+function caughtMessageOn(line, lines, i) {
+  for (const m of line.matchAll(/(?<![\w$.])([\w$]+)\.message\b/g)) {
+    if (isCaughtError(m[1], lines, i)) return m[1];
+  }
+  return null;
+}
+
+// The line of the call matching `re` that encloses line i: line i itself, or
+// one of the three above whose parentheses are still open at line i.
+function enclosingCall(lines, i, re) {
+  if (re.test(lines[i])) return lines[i];
+  let open = 0;
+  for (let j = i - 1; j >= Math.max(0, i - 3); j--) {
+    open += (lines[j].match(/\(/g) || []).length - (lines[j].match(/\)/g) || []).length;
+    if (open > 0 && re.test(lines[j])) return lines[j];
+  }
+  return null;
+}
+
 function errorDetailLeak(relPath, lines) {
   const out = [];
   if (OPERATOR_PATH_RE.test(String(relPath).replace(/\\/g, '/'))) return out;
@@ -211,20 +233,33 @@ function errorDetailLeak(relPath, lines) {
       });
       continue;
     }
-    if (throwsEnvName && ERR_MESSAGE_RE.test(line)) {
-      const windowLines = lines.slice(i, i + 4);
+    const caught = caughtMessageOn(line, lines, i);
+    if (caught) {
+      const windowLines = lines.slice(i, i + 6);
       // `const message = err.message` leaks only if a response uses `message`
       // (Tallrig's OAuth start logged it and redirected with a constant).
       const bound = /\b(?:const|let|var)\s+([\w$]+)\s*=/.exec(line);
-      const sinkLine = windowLines.find((l, k) => RESPONSE_SINK_RE.test(l) && (!bound || k === 0 || wordIn(bound[1], l)));
+      // In a file that throws env-name errors any response sink counts (a
+      // redirect carries the text in its URL). Elsewhere only a response BODY:
+      // a raw caught message there is the database driver's text (SQL and
+      // bound parameters), a vendor's reply or a filesystem path (Tallrig
+      // 2026-10-03: GateTest caught 4 of the 33 sites its own ratchet found).
+      const sinkRe = throwsEnvName ? RESPONSE_SINK_RE : BODY_SINK_RE;
+      let sinkLine = windowLines.find((l, k) => sinkRe.test(l) && (!bound || k === 0 || wordIn(bound[1], l)));
+      // Unbound, the message must sit INSIDE the response call — on its line,
+      // or as an argument of one opened just above — not merely near one.
+      if (!throwsEnvName && !bound) sinkLine = enclosingCall(lines, i, BODY_SINK_RE);
       if (!sinkLine || LOG_LINE_RE.test(sinkLine)) continue;
+      if (enclosingCall(lines, i, LOG_LINE_RE) && !BODY_SINK_RE.test(line)) continue;
       if (typedErrorGuard(lines, i) || inAdminHandler(lines, i)) continue;
       out.push({
         rule: 'error-detail-leak',
         line: i + 1,
         severity: 'warning',
-        message: `${relPath}:${i + 1} an error's message is returned to the client, and this file throws errors that name environment variables`,
-        suggestion: 'Log err.message server-side and answer with a neutral message (or a redirect with an error slug); never put configuration text in a response.',
+        message: throwsEnvName
+          ? `${relPath}:${i + 1} an error's message is returned to the client, and this file throws errors that name environment variables`
+          : `${relPath}:${i + 1} a caught error's raw message is returned in the response body — database, vendor and filesystem text reach the client`,
+        suggestion: 'Log the error server-side and answer with a fixed sentence plus a request id; keep curated messages only for error types this code writes itself.',
       });
     }
   }

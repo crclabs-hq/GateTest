@@ -223,3 +223,56 @@ describe('upstream-error-leak: what is an upstream error', () => {
     assert.equal(scanDisclosure('a.ts', trpcFor('ConferenceError').join('\n'), ctx).filter((f) => f.rule === 'upstream-error-leak').length, 0);
   });
 });
+
+describe('error-detail-leak: raw caught message in a response body (recall, 2026-10-03)', () => {
+  it('fires: bound message returned in c.json, in a file that names no env vars', () => {
+    const src = L([
+      '} catch (err) {',
+      '  const message = err instanceof Error ? err.message : "Embedding failed";',
+      '  return c.json({ error: message }, 500);',
+      '}',
+    ]);
+    assert.equal(errorDetailLeak('apps/api/src/ai/embed.ts', src).length, 1);
+  });
+  it('fires: unbound message inside the response call, and a catch binding of any name', () => {
+    assert.equal(errorDetailLeak('a.ts', L(['} catch (failure) {', '  return c.json({ error: failure.message }, 502);', '}'])).length, 1);
+    assert.equal(errorDetailLeak('a.ts', L(['} catch (err) {', '  return c.json(', '    { error: "list failed", detail: err instanceof Error ? err.message : String(err) },', '    500,', '  );', '}'])).length, 1);
+  });
+  it('quiet: the message only reaches a log, and the response is a constant', () => {
+    const src = L([
+      '} catch (err) {',
+      '  console.error(',
+      '    "[hooks] failed:",',
+      '    err instanceof Error ? err.message : err',
+      '  );',
+      '  return c.json({ error: "Something went wrong." }, 500);',
+      '}',
+    ]);
+    assert.equal(errorDetailLeak('a.ts', src).length, 0);
+  });
+  it('quiet: a bound message that is logged while the body says something else', () => {
+    const src = L([
+      '} catch (err) {',
+      '  const message = err instanceof Error ? err.message : "Deploy failed";',
+      '  console.error("[orchestrator] Deploy error:", message);',
+      '  return c.json({ error: "Deploy failed" }, 500);',
+      '}',
+    ]);
+    assert.equal(errorDetailLeak('a.ts', src).length, 0);
+  });
+  it('quiet: browser code parsing a reply with r.json() and showing its own error', () => {
+    const src = L([
+      "fetch('/pwa/test', { method: 'POST' }).then(function(r){ return r.json(); })",
+      "  .catch(function(err){ setMsg('Failed: ' + (err && err.message || err)); });",
+    ]);
+    assert.equal(errorDetailLeak('a.ts', src).length, 0);
+  });
+  it('quiet: .message of a value that is not a caught error', () => {
+    assert.equal(errorDetailLeak('a.ts', L(['const result = check(d);', 'return c.json({ error: result.message }, 400);'])).length, 0);
+  });
+  it('quiet: a typed error the code writes itself, and an admin route', () => {
+    assert.equal(errorDetailLeak('a.ts', L(['} catch (err) {', '  if (err instanceof CronParseError) return c.json({ error: err.message }, 400);', '}'])).length, 0);
+    const admin = L(['app.post("/ops/run", requireAdmin, async (c) => {', '  try { await run(); } catch (err) {', '    return c.json({ error: err.message }, 500);', '  }', '});']);
+    assert.equal(errorDetailLeak('a.ts', admin).length, 0);
+  });
+});
