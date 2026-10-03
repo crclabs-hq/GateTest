@@ -167,11 +167,24 @@ function hasCounterCompareBound(body) {
   return false;
 }
 
+// A wall-clock give-up held in a variable: `const deadline = Date.now() + MS;
+// for (;;) { ...; if (now >= deadline) return { busy }; await sleep(500); }`
+// (Gluecron runner-agent.ts:76). The comparison names a deadline-shaped
+// operand (deadline / expires / until / cutoff) on either side and its
+// statement exits. A bare `if (r.ok) return r` (success-only exit) is NOT a
+// bound and is not matched: there is no time operand.
+const DEADLINE_WORD = String.raw`[\w$.]*(?:deadline|expir\w*|until|cutoff)\w*`;
+const DEADLINE_VAR_EXIT_RES = [
+  new RegExp(String.raw`(?:Date\.now\s*\(\s*\)|[A-Za-z_$][\w$.]*)\s*(?:>=|<=|>|<)\s*${DEADLINE_WORD}\b[^\n{;]*?\)\s*\{?\s*(?:return|throw|break)\b`, 'i'),
+  new RegExp(String.raw`\b${DEADLINE_WORD}\s*(?:>=|<=|>|<)\s*(?:Date\.now\s*\(\s*\)|[A-Za-z_$][\w$.]*)[^\n{;]*?\)\s*\{?\s*(?:return|throw|break)\b`, 'i'),
+];
+
 function hasVisibleBound(body) {
   return /\b(?:attempts?|tries|retries|maxAttempts|MAX_[A-Z_]*)\b/.test(body)
     || COUNTER_BOUND_EXIT_RE.test(body)
     || hasCounterCompareBound(body)
-    || DEADLINE_BOUND_RE.test(body);
+    || DEADLINE_BOUND_RE.test(body)
+    || DEADLINE_VAR_EXIT_RES.some((re) => re.test(body));
 }
 
 class RetryHygieneModule extends BaseModule {

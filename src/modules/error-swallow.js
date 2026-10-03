@@ -114,7 +114,7 @@ const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
-const { classifyEmptyCatch, enclosingContext, isTeardownName } = require('../core/guarded-catch');
+const { classifyEmptyCatch, enclosingContext, isTeardownName, tryBlockBefore } = require('../core/guarded-catch');
 const { createNeverRejects } = require('../core/never-rejects');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
@@ -197,6 +197,32 @@ function noopCatchAt(code, line, re) {
   m.commentOnly = !re.test(line.slice(m.index, m.index + m[0].length));
   return m;
 }
+/** `.catch(() => false)` / `() => null` / `() => undefined` -- a predicate default. */
+function returnsBooleanSentinel(handler) {
+  return /=>\s*(?:null|undefined|false|void\s+0)\s*\)$/.test(handler);
+}
+
+// -- Teardown idioms that are not named like teardown ------------------------
+// Measured on Gluecron 2026-10-03 (triage FP shape 1). The verb lives in an
+// argv array (`["git", "worktree", "remove", ...]`, `["rebase", "--abort"]`)
+// or the callee is a filesystem remove (`rm`, `unlink`), so `isTeardownName`
+// (callee NAME only) cannot see it. Read on the RAW statement: the masked copy
+// has blanked the argv strings.
+const ARGV_CLEANUP_RES = [
+  /\[[^\]]*["'`]--abort["'`]\s*[,\]]/,
+  /["'`]worktree["'`]\s*,\s*["'`](?:remove|prune)["'`]/,
+  /\[\s*["'`](?:rm|unlink|rmdir)["'`]\s*,/,
+];
+const FS_REMOVE_CALLEES = new Set(['rm', 'rmsync', 'rmdir', 'rmdirsync', 'unlink', 'unlinksync', 'rimraf']);
+const MKDIR_CALLEES = new Set(['mkdir', 'mkdirsync']);
+const WRITE_CALL_RE = /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|Bun\.write)\s*\(/;
+const MKDIR_ARG_STOP = new Set(['join', 'resolve', 'dirname', 'path', 'recursive', 'true', 'false', 'await', 'fs', 'promises']);
+// A try body that is ONE statement: a Playwright settle-wait (a timeout there
+// is the tolerated outcome; the page's real state is judged elsewhere) or a
+// filesystem remove (temp-dir teardown).
+const SETTLE_WAIT_STMT_RE = /^(?:await\s+)?[\w$.]+\.(?:waitForLoadState|waitForTimeout)\s*\(/;
+const FS_REMOVE_STMT_RE = /^(?:await\s+)?(?:[\w$]+\.)*(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)\s*\(/;
+
 class ErrorSwallowModule extends BaseModule {
   constructor() {
     super(
@@ -323,9 +349,10 @@ class ErrorSwallowModule extends BaseModule {
           // bare empty catch that would otherwise block.
           // `lines` (raw) goes along for the DOCUMENTED judgement: the mask
           // has blanked every comment, and a comment is exactly what it reads.
-          const guard = (isBareEmpty && !isHarness)
+          let guard = (isBareEmpty && !isHarness)
             ? classifyEmptyCatch(masked, i, catchOnLine.index, lines)
             : { guarded: false };
+          if (isBareEmpty && !isHarness && !guard.guarded) guard = this._toleratedEmptyCatch(masked, i, catchOnLine.index);
           issues += this._flag(
             result,
             `error-swallow:empty-catch:${rel}:${i + 1}`,
@@ -642,7 +669,7 @@ class ErrorSwallowModule extends BaseModule {
     // target of a new assignment (`NAME = other`).
     const asg = head.match(/^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])/);
     if (asg) {
-      const name = asg[1];
+      const name = asg[1].replace(/\$/g, '\\$');
       const readRe = new RegExp(`(?<![\\w$.])${name}(?![\\w$])(?!\\s*=(?![=>]))`);
       if (readRe.test(rest)) {
         return { guarded: true, shape: 'consumed-sentinel', context: name, consumerLine: lineIdx + 1 };
@@ -650,6 +677,22 @@ class ErrorSwallowModule extends BaseModule {
       for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + 13); k += 1) {
         if (readRe.test(masked[k] || '')) {
           return { guarded: true, shape: 'consumed-sentinel', context: name, consumerLine: k + 1 };
+        }
+      }
+    }
+
+    // A `let` predicate assigned in a nested block and READ AS A CONDITION
+    // further down (`let ok = f(); if (!ok) { ok = await g().catch(() => false); }
+    // ... disabled={!ok} ... ok ? a : b`). The handler is a fail-closed default
+    // for the predicate, not a swallow. Condition reads only, within 150 lines.
+    if (asg && returnsBooleanSentinel(match[0])) {
+      const name = asg[1].replace(/\$/g, '\\$');
+      const cond = new RegExp(
+        `(?:!\\s*|\\bif\\s*\\([^)\\n]*|&&\\s*|\\|\\|\\s*)(?<![\\w$.])${name}(?![\\w$])|(?<![\\w$.])${name}(?![\\w$])\\s*(?:\\?(?![.?])|&&|\\|\\|)`,
+      );
+      for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + 151); k += 1) {
+        if (cond.test(masked[k] || '')) {
+          return { guarded: true, shape: 'consumed-sentinel', context: `${name} (read as a condition)`, consumerLine: k + 1 };
         }
       }
     }
@@ -716,6 +759,21 @@ class ErrorSwallowModule extends BaseModule {
       }
     }
 
+    // cleanup that is not named like cleanup: an argv verb, a filesystem
+    // remove, or a `mkdir -p` whose very next statement writes there.
+    const stmt = this._statementBefore(masked, content, lineIdx, match.index);
+    if (stmt) {
+      if (ARGV_CLEANUP_RES.some((re) => re.test(stmt.raw))) {
+        return { guarded: true, shape: 'argv-cleanup', context: 'an argv `--abort` / `worktree remove` / `rm`' };
+      }
+      const stmtCallee = this._calleeBefore(stmt.masked);
+      const lower = stmtCallee ? stmtCallee.toLowerCase() : '';
+      if (FS_REMOVE_CALLEES.has(lower)) return { guarded: true, shape: 'cleanup', context: `${stmtCallee}()` };
+      if (MKDIR_CALLEES.has(lower) && /\brecursive\b/.test(stmt.masked) && this._writesWhereMkdirMade(masked, lineIdx, stmt.masked)) {
+        return { guarded: true, shape: 'mkdir-before-write', context: `${stmtCallee}()` };
+      }
+    }
+
     // cleanup: `x.close().catch(...)` / `destroyPool(...).catch(...)`.
     const callee = this._calleeBefore(before);
     if (callee && isTeardownName(callee)) return { guarded: true, shape: 'cleanup', context: `${callee}()` };
@@ -744,6 +802,57 @@ class ErrorSwallowModule extends BaseModule {
         return { guarded: true, shape: 'callee-never-rejects', context: called };
       }
     }
+    return { guarded: false };
+  }
+
+  /**
+   * The statement a `.catch` ends, as raw and masked text up to the catch: walk
+   * back (at most ten lines) to the line after the previous `;` / `{` / `}` /
+   * blank line. Null when there is no source text to read.
+   */
+  _statementBefore(masked, content, lineIdx, col) {
+    if (typeof content !== 'string') return null;
+    if (!this._rawLinesCache || this._rawLinesCache.content !== content) {
+      this._rawLinesCache = { content, lines: content.split(/\r?\n/) };
+    }
+    const raw = this._rawLinesCache.lines;
+    // Paren balance, not line endings: an options-object argument line ends
+    // in `}` and a call can continue on a `).exited.catch(` line.
+    const balance = (t) => (t.match(/\)/g) || []).length - (t.match(/\(/g) || []).length;
+    let start = lineIdx;
+    let open = balance((masked[lineIdx] || '').slice(0, col));
+    for (let k = lineIdx - 1; k >= Math.max(0, lineIdx - 12); k -= 1) {
+      if (open <= 0 && !/^\s*[.)]/.test(masked[start] || '')) break;
+      open += balance(masked[k] || '');
+      start = k;
+    }
+    const cut = (arr) => [...arr.slice(start, lineIdx), (arr[lineIdx] || '').slice(0, col)].join('\n');
+    return { raw: cut(raw), masked: cut(masked) };
+  }
+
+  /** `await mkdir(dir, { recursive: true }).catch(...)` whose next statement writes under the same path. */
+  _writesWhereMkdirMade(masked, lineIdx, mkdirStmt) {
+    const open = mkdirStmt.indexOf('(');
+    const ids = (mkdirStmt.slice(open + 1).match(/[A-Za-z_$][\w$]*/g) || []).filter((w) => !MKDIR_ARG_STOP.has(w) && w.length > 2);
+    for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + 4); k += 1) {
+      const next = masked[k] || '';
+      if (!next.trim()) continue;
+      return WRITE_CALL_RE.test(next) && ids.some((w) => new RegExp(`(?<![\\w$.])${w.replace(/\$/g, '\\$')}(?![\\w$])`).test(next));
+    }
+    return false;
+  }
+
+  /**
+   * A bare `catch {}` whose try body is one settle-wait or one filesystem
+   * remove. Downgrade, never suppress: the finding stays with the reason.
+   */
+  _toleratedEmptyCatch(masked, lineIdx, catchIdx) {
+    const tryInfo = tryBlockBefore(masked, lineIdx, catchIdx);
+    if (!tryInfo) return { guarded: false };
+    const body = tryInfo.body.trim().replace(/;\s*$/, '');
+    if (!body || body.includes(';')) return { guarded: false };
+    if (SETTLE_WAIT_STMT_RE.test(body)) return { guarded: true, shape: 'tolerated-timeout' };
+    if (FS_REMOVE_STMT_RE.test(body)) return { guarded: true, shape: 'cleanup', context: 'a filesystem remove' };
     return { guarded: false };
   }
 
@@ -777,6 +886,8 @@ class ErrorSwallowModule extends BaseModule {
         rethrow: 'the next statement is a `throw`, so the function is already failing with its primary cause',
         'callee-never-rejects': `\`${guard.context}()\` catches its own errors and cannot reject, so this handler never runs — it is redundant, not a swallow`,
         cleanup: `this is teardown (${guard.context}) — the resource is being discarded and a failure to discard it has no consumer`,
+        'argv-cleanup': `this is teardown by argv (${guard.context}) - an abort / worktree removal after the outcome is already decided, with no consumer for a failure to clean up`,
+        'mkdir-before-write': `\`${guard.context}\` is followed by the write into the same path - a real failure to create the directory surfaces there`,
         'consumed-sentinel': guard.consumerLine
           ? `the returned sentinel is read at line ${guard.consumerLine} (\`${guard.context}\`) — the checked-return idiom, not a swallow`
           : `the returned sentinel is read by ${guard.context} in the same statement — the checked-return idiom, not a swallow`,
@@ -838,6 +949,7 @@ class ErrorSwallowModule extends BaseModule {
         'opt-in': `the catch sits under \`if (${guard.flag})\` — silence the caller switched on by name`,
         nested: `the catch is inside a try whose own catch (line ${guard.outerLine}) is empty — the failure is erased one level up regardless, and that outer catch is the finding`,
         observer: 'the try/catch is the whole body of an anonymous async function that only awaits — a rejection observer marking the promise handled, the same standing as `.catch(noop)` on a promise held elsewhere',
+        'tolerated-timeout': 'the try block is one settle-wait (`waitForLoadState` / `waitForTimeout`) - a timeout is the tolerated outcome and the page state is judged elsewhere',
         'result-return': 'the try block returns on its success paths and the code after the catch returns its own value — the caller receives the outcome',
       }[guard.shape];
       return {

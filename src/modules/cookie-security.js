@@ -155,6 +155,43 @@ function isCsrfTokenCookieName(name) {
   return String(name || '').toLowerCase().split(/[-_]+/).some((seg) => CSRF_NAME_SEGMENTS.has(seg));
 }
 
+/** Cookies that hold a UI preference, never a credential — page JS reads them
+ *  on purpose (a pre-paint theme script). Every `[-_]` segment of the name
+ *  must be a preference word and at least one an anchor word, so `theme`,
+ *  `ui_lang`, `locale` pass while `theme_session` and `lang_token` do not. */
+const NON_CREDENTIAL_SEGMENTS = new Set(['theme', 'lang', 'locale', 'ui', 'color', 'scheme', 'mode']);
+const NON_CREDENTIAL_ANCHORS = new Set(['theme', 'lang', 'locale']);
+function isNonCredentialCookieName(name) {
+  const segs = String(name || '').toLowerCase().split(/[-_]+/).filter(Boolean);
+  return segs.length > 0
+    && segs.every((seg) => NON_CREDENTIAL_SEGMENTS.has(seg))
+    && segs.some((seg) => NON_CREDENTIAL_ANCHORS.has(seg));
+}
+
+// `setCookie(c, NAME, ...)`, `res.cookie(NAME, ...)`, `cookies.set(NAME, ...)`:
+// NAME is a string literal or a bare identifier (resolved against a same-file
+// `const X = "literal"`).
+const COOKIE_CALL_RE =
+  /(?:\bsetCookie|\.cookie|\bcookies?\.set)\s*\(\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:(['"`])([^'"`\n]+)\1|([A-Za-z_$][\w$]*))/g;
+const COOKIE_LOOKBACK_LINES = 10;
+
+/** The cookie name of the nearest `setCookie(...)`-style call at or above
+ *  line `i` (within a short window), or null when it cannot be read. */
+function cookieNameNear(lines, i, text) {
+  for (let k = i; k >= 0 && k >= i - COOKIE_LOOKBACK_LINES; k -= 1) {
+    let last = null;
+    COOKIE_CALL_RE.lastIndex = 0;
+    let m;
+    while ((m = COOKIE_CALL_RE.exec(lines[k])) !== null) last = m;
+    if (!last) continue;
+    if (last[2] !== undefined) return last[2];
+    const id = last[3];
+    const decl = new RegExp('\\b(?:const|let|var)\\s+' + id.replace(/\$/g, '\\$') + '\\s*(?::\\s*[\\w.]+\\s*)?=\\s*([\'"`])([^\'"`\\n]+)\\1').exec(text);
+    return decl ? decl[2] : null;
+  }
+  return null;
+}
+
 /** Every `Set-Cookie` header on a fetched response — a WHATWG `Headers`
  *  (`.getSetCookie()`, falling back to `.get()` for a single value on older
  *  runtimes) or a plain `{ 'set-cookie': string | string[] }` object. */
@@ -405,6 +442,13 @@ class CookieSecurityModule extends BaseModule {
 
       for (const rule of JS_RULES) {
         if (!rule.re.test(code)) continue;
+        if (rule.id === 'js-httponly-false') {
+          // Double-submit CSRF token cookies and UI-preference cookies are
+          // read by page JS on purpose (the live-response check already
+          // exempts the CSRF name; this is the static twin).
+          const cookieName = cookieNameNear(lines, i, text);
+          if (cookieName && (isCsrfTokenCookieName(cookieName) || isNonCredentialCookieName(cookieName))) continue;
+        }
         result.addCheck(`cookie-sec:${rule.id}:${rel}:${i + 1}`, false, {
           severity: rule.sev === 'err' ? errSev : warnSev,
           message: rule.message,
