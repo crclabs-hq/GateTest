@@ -94,6 +94,12 @@ class DeployContractModule extends BaseModule {
         const prefix = base.replace(/\/$/, '');
         const routeWithoutBase = rawRoutes.find(r => {
           if (r === prefix || r.startsWith(prefix + '/')) return false;
+          // A base path is the mount point of ITS router only. `/healthz`
+          // declared in health-probe.ts is not "mounted under /api" because
+          // api.ts says `.basePath("/api")` (Gluecron scripts/standalone-
+          // deploy.sh:236, 2026-10-03: flagged against /api, /api/v2 and
+          // /api/v2/agents at once).
+          if (!this._baseMountsRoute(base, r)) return false;
           const withBase = prefix + r;
           return this._pathMatches(urlPath, r) && !this._pathMatches(urlPath, withBase);
         });
@@ -148,8 +154,30 @@ class DeployContractModule extends BaseModule {
     return found;
   }
 
+  /**
+   * Does `base` mount the router that declares `route`? True when a file that
+   * names the base also declares the route (Hono `.basePath()` on the same
+   * app), or when the base comes from `app.use(base, someRouter)` in a file
+   * that imports the file declaring the route. Unknown provenance is NOT a
+   * mount: the check says nothing rather than blaming the script.
+   */
+  _baseMountsRoute(base, route) {
+    const routeFiles = (this._routeFiles && this._routeFiles.get(route)) || new Set();
+    const baseEntries = (this._baseFiles && this._baseFiles.get(base)) || [];
+    for (const { file, text, viaUse } of baseEntries) {
+      if (routeFiles.has(file)) return true;
+      if (!viaUse) continue;
+      for (const rf of routeFiles) {
+        const stem = rf.replace(/\\/g, '/').split('/').pop().replace(/\.[A-Za-z]+$/, '');
+        if (stem && new RegExp(`(?:from|require\\s*\\()\\s*['"\`][^'"\`]*[/.]${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"\`]`).test(text)) return true;
+      }
+    }
+    return false;
+  }
+
   _findBasePaths(root) {
     const bases = new Set();
+    this._baseFiles = new Map();
     const files = this._collectFiles(root, ['.js', '.ts', '.mjs'], ['tests', '__tests__']);
 
     for (const file of files) {
@@ -167,7 +195,11 @@ class DeployContractModule extends BaseModule {
         pattern.lastIndex = 0;
         let m;
         while ((m = pattern.exec(content)) !== null) {
-          if (m[1] && m[1] !== '/') bases.add(m[1]);
+          if (m[1] && m[1] !== '/') {
+            bases.add(m[1]);
+            if (!this._baseFiles.has(m[1])) this._baseFiles.set(m[1], []);
+            this._baseFiles.get(m[1]).push({ file, text: content, viaUse: pattern === EXPRESS_USE || pattern === FASTIFY_PRE });
+          }
         }
       }
     }
@@ -176,6 +208,7 @@ class DeployContractModule extends BaseModule {
 
   _findRoutes(root) {
     const routes = new Set();
+    this._routeFiles = new Map(); // route -> Set(file that declares it)
 
     // Next.js App Router
     const routeFiles = this._collectFiles(root, ['.js', '.ts', '.jsx', '.tsx'])
@@ -193,7 +226,11 @@ class DeployContractModule extends BaseModule {
       for (const pattern of [EXPRESS_ROUTE, FASTIFY_ROUTE, HONO_ROUTE]) {
         pattern.lastIndex = 0;
         let m;
-        while ((m = pattern.exec(content)) !== null) routes.add(m[2]);
+        while ((m = pattern.exec(content)) !== null) {
+          routes.add(m[2]);
+          if (!this._routeFiles.has(m[2])) this._routeFiles.set(m[2], new Set());
+          this._routeFiles.get(m[2]).add(file);
+        }
       }
     }
     return [...routes];

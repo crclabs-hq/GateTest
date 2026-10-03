@@ -57,6 +57,24 @@ function looksLikeFilePath(urlPath, extension) {
   return FILESYSTEM_ROOT_RE.test(urlPath);
 }
 
+// A browser/app `fetch('/x')` is an API call, not a probe, unless it reads like
+// one: the keyword `fetch` is a health harvest only when the path says
+// health/ready/live/ping/status AND the call is not a mutating request.
+// Gluecron (2026-10-03): `fetch('/admin/deploys/trigger', { method: 'POST' })`
+// in admin-deploys-page.tsx and `fetch('/api/v2/claude-loops', …)` in
+// claude-deploy.tsx were harvested as health checks only because the FILE NAME
+// contains "deploy"; the routes exist (admin-deploys.tsx:68).
+const PROBE_PATH_WORD_RE = /health|ready|readiness|live|liveness|ping|alive|status/i;
+const MUTATING_METHOD_RE = /method\s*:\s*['"`](?:POST|PUT|PATCH|DELETE)['"`]/i;
+
+function isNonProbeFetch(matched, urlPath, after) {
+  if (!/^fetch\b/i.test(matched)) return false;
+  if (!PROBE_PATH_WORD_RE.test(urlPath)) return true;
+  // Look only at the options object of THIS call, not the rest of the file.
+  const call = after.split(/\)\s*[;.\n]/)[0];
+  return MUTATING_METHOD_RE.test(call);
+}
+
 // Health endpoints a FRAMEWORK registers without any route in the repo:
 // Spring Boot Actuator, ASP.NET health checks, k8s conventions.
 const FRAMEWORK_BUILTIN_HEALTH = /^\/(?:actuator(?:\/.*)?|livez|readyz|healthz|health\/(?:live|ready)|_health|hc|ping)$/i;
@@ -138,6 +156,7 @@ class DeployScriptValidator extends BaseModule {
         let m;
         HEALTH_URL_RE_QUOTED.lastIndex = 0;
         while ((m = HEALTH_URL_RE_QUOTED.exec(content)) !== null) {
+          if (isNonProbeFetch(m[0], m[2], content.slice(m.index + m[0].length, m.index + m[0].length + 160))) continue;
           const url    = m[2].split('?')[0];
           const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
           if (!deployHealthUrls.has(url)) {
