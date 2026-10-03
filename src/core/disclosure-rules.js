@@ -187,23 +187,37 @@ const LEAK_OK_RE = /\berror-detail-ok\b/;
 
 // A response body, not a redirect or a TRPCError (upstream-error-leak owns
 // those), and not `r.json()` — a client parsing a reply.
-const BODY_SINK_RE = /\.(?:json|send)\s*\((?!\s*\))|\bResponse\.json\s*\(|\bnew\s+Response\s*\(/;
+const BODY_SINK_RE = new RegExp([
+  /\.(?:json|send|html|text)\s*\((?!\s*\))/.source,
+  /\bResponse\.json\s*\(|\bnew\s+Response\s*\(/.source,
+  // An error slug carried in a redirect URL is rendered on the next page.
+  /\.redirect\s*\(/.source,
+  // Streamed to the client: server-sent events, a stream controller, a generator.
+  /\b\w*(?:sse|SSE)\w*\s*\(|\bwriteSSE\s*\(|\b\w*[eE]nqueue\s*\(|^\s*yield\s*\{/.source,
+].join('|'));
 // `X.message` where X is a caught error (by name, or by its catch binding).
 function caughtMessageOn(line, lines, i) {
-  for (const m of line.matchAll(/(?<![\w$.])([\w$]+)\.message\b/g)) {
-    if (isCaughtError(m[1], lines, i)) return m[1];
+  // `err.message`, `(err as Error).message`, and `String(err)` — the same text.
+  const shapes = [/(?<![\w$.])([\w$]+)\.message\b/g, /\(\s*([\w$]+)\s+as\s+[\w$.]+\s*\)\.message\b/g, /\bString\(\s*([\w$]+)\s*\)/g];
+  for (const re of shapes) {
+    for (const m of line.matchAll(re)) {
+      if (isCaughtError(m[1], lines, i)) return m[1];
+    }
   }
   return null;
 }
 
 // The line of the call matching `re` that encloses line i: line i itself, or
-// one of the three above whose parentheses are still open at line i.
-function enclosingCall(lines, i, re) {
+// one of the eight above whose parentheses are still open at line i (a
+// multi-line render or c.json object).
+function enclosingCall(lines, i, re, back = 8) {
   if (re.test(lines[i])) return lines[i];
   let open = 0;
-  for (let j = i - 1; j >= Math.max(0, i - 3); j--) {
+  for (let j = i - 1; j >= Math.max(0, i - back); j--) {
     open += (lines[j].match(/\(/g) || []).length - (lines[j].match(/\)/g) || []).length;
-    if (open > 0 && re.test(lines[j])) return lines[j];
+    // The innermost call still open is THE enclosing one; an older call above
+    // it (already closed, or an outer wrapper of another kind) is not.
+    if (open > 0) return re.test(lines[j]) ? lines[j] : null;
   }
   return null;
 }
@@ -252,6 +266,7 @@ function errorDetailLeak(relPath, lines) {
       if (!sinkLine || LOG_LINE_RE.test(sinkLine)) continue;
       if (enclosingCall(lines, i, LOG_LINE_RE) && !BODY_SINK_RE.test(line)) continue;
       if (typedErrorGuard(lines, i) || inAdminHandler(lines, i)) continue;
+      if (SANITISE_CALL_RE.test(line)) continue; // scrubLogLine(e.message), redact(err.message)
       out.push({
         rule: 'error-detail-leak',
         line: i + 1,

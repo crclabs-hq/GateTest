@@ -276,3 +276,51 @@ describe('error-detail-leak: raw caught message in a response body (recall, 2026
     assert.equal(errorDetailLeak('a.ts', admin).length, 0);
   });
 });
+
+describe('error-detail-leak: more sources and sinks (Gluecron fix-list recall, 2026-10-04)', () => {
+  it('fires: a TS cast `(err as Error).message` and `String(err)`', () => {
+    assert.equal(errorDetailLeak('a.ts', L(['} catch (e) {', '  return c.json({ error: (e as Error).message }, 409);', '}'])).length, 1);
+    assert.equal(errorDetailLeak('a.ts', L(['} catch (err) {', '  return c.redirect(`/import?error=${encodeURIComponent(String(err))}`);', '}'])).length, 1);
+  });
+  it('fires: an error slug in a redirect URL, a server-sent event, a stream enqueue, a generator yield', () => {
+    assert.equal(errorDetailLeak('a.ts', L(['} catch (err) {', '  return c.redirect(`/orgs/new?error=${encodeURIComponent(err.message)}`);', '}'])).length, 1);
+    assert.equal(errorDetailLeak('a.ts', L(['} catch (err) {', '  const msg = err instanceof Error ? err.message : "unknown error";', '  sseEvent("error", JSON.stringify({ error: msg }));', '}'])).length, 1);
+    assert.equal(errorDetailLeak('a.ts', L(['} catch (err) {', '  const message = err instanceof Error ? err.message : String(err);', '  controller.enqueue(encoder.encode(encodeSseChunk({ error: message })));', '}'])).length, 1);
+    assert.equal(errorDetailLeak('a.ts', L(['} catch (err) {', '  const message = err instanceof Error ? err.message : String(err);', '  yield { type: "error", error: message };', '}'])).length, 1);
+  });
+  it('fires: a message rendered into an HTML page opened several lines above', () => {
+    const src = L([
+      '} catch (err) {',
+      '  return c.html(',
+      '    <Layout title="Secrets">',
+      '      <SecretsPage',
+      '        org={org}',
+      '        error={',
+      '          err instanceof Error ? err.message : "Failed to save secret."',
+      '        }',
+      '      />',
+      '    </Layout>',
+      '  );',
+      '}',
+    ]);
+    assert.equal(errorDetailLeak('a.tsx', src).length, 1);
+  });
+  it('quiet: the enclosing call is a log helper, even with an older closed response call above', () => {
+    const src = L([
+      '  sock.send(errResp, port, address);',
+      '} catch (sendErr) {',
+      '  metrics.recordError("send");',
+      '  logSendError(',
+      '    `send error: ${(sendErr as Error | undefined)?.message ?? String(sendErr)}`,',
+      '  );',
+      '}',
+    ]);
+    assert.equal(errorDetailLeak('a.ts', src).length, 0);
+  });
+  it('quiet: a tracing span status, and a message passed through a scrubber', () => {
+    const span = L(['} catch (err2) {', '  span.setStatus({', '    code: SpanStatusCode.ERROR,', '    message: err2 instanceof Error ? err2.message : "fallback failed",', '  });', '  return c.json({ error: "Upstream failed." }, 502);', '}']);
+    assert.equal(errorDetailLeak('a.ts', span).length, 0);
+    const scrubbed = L(['} catch (e) {', '  controller.enqueue(`data: ${JSON.stringify({ message: scrubLogLine(e.message) })}`);', '}']);
+    assert.equal(errorDetailLeak('a.ts', scrubbed).length, 0);
+  });
+});
