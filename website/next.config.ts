@@ -84,6 +84,12 @@ const nextConfig: NextConfig = {
   // to serve a standalone build; the Dockerfile sets the flag, the box does
   // not. (Declared in website/.env.example like every other env read.)
   output: process.env.NEXT_OUTPUT_STANDALONE === "1" ? "standalone" : undefined,
+  // The deploy builds into a staging directory (NEXT_DIST_DIR=.next-staging)
+  // while the running server keeps serving .next, then swaps the two and
+  // restarts. Building in place served HTTP 500 for every /_next/static
+  // chunk for the length of the build, on every deploy (2026-10-04 crawl).
+  // Unset (local dev, `next start`, CI), it is the default `.next`.
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   outputFileTracingRoot: repoRoot,
   outputFileTracingIncludes: Object.fromEntries(
     CLI_ENGINE_ROUTES.map((route) => [route, ["../src/**"]])
