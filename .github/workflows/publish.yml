@@ -45,7 +45,7 @@ jobs:
       - name: Install website dependencies (tests load typescript and @babel/* via website helpers)
         run: cd website && npm ci
 
-      - name: Verify all 121 modules load
+      - name: Verify all modules load
         run: node bin/gatetest.js --list >/dev/null
 
       - name: Run test suite
