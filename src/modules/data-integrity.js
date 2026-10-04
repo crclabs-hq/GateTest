@@ -12,6 +12,26 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { isOperatorCliFile } = require('../core/operator-cli');
 
+const SENSITIVE_WORD_RE = /password|secret|token/i;
+
+/** Every `JSON.stringify(` call on one line, with the text inside its own
+ *  balanced parentheses (to end of line when the call continues below). */
+function stringifyCallsOnLine(line) {
+  const calls = [];
+  const re = /JSON\.stringify\s*\(/g;
+  let m;
+  while ((m = re.exec(line)) !== null) {
+    let depth = 1;
+    let j = re.lastIndex;
+    for (; j < line.length && depth > 0; j += 1) {
+      if (line[j] === '(') depth += 1;
+      else if (line[j] === ')') depth -= 1;
+    }
+    calls.push({ index: m.index, args: line.slice(re.lastIndex, depth === 0 ? j - 1 : j) });
+  }
+  return calls;
+}
+
 class DataIntegrityModule extends BaseModule {
   constructor() {
     super('dataIntegrity', 'Data Integrity Validation');
@@ -119,7 +139,10 @@ class DataIntegrityModule extends BaseModule {
       });
     }
 
-    if (content.includes('truncate')) {
+    // A TRUNCATE statement, not the word: strip SQL comments first (a header
+    // saying "stats are truncated" is prose), then need `truncate [table] name`.
+    const sqlCode = content.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
+    if (/\btruncate\s+(?:table\s+)?\w/.test(sqlCode)) {
       result.addCheck(`data:migration-truncate:${file}`, false, {
         file,
         severity: 'error',
@@ -241,7 +264,12 @@ class DataIntegrityModule extends BaseModule {
         // localStorage.setItem(k, JSON.stringify({token})), an error string, a
         // query param. Those all still fire, because only the `body:`/`body =`
         // position is exempt.
-        exempt: (line, index) => /\bbody\s*[:=]\s*$/.test(line.slice(0, index)),
+        // The credential word must sit INSIDE the call's own balanced
+        // parentheses. The greedy `.*` in the regex above spans past the
+        // closing paren, so `JSON.stringify(instance) ... is not a plain
+        // token` matched on prose after the call (Gluecron box-env.ts:79).
+        // Every `JSON.stringify(` on the line is judged on its own argument.
+        exempt: (line) => !stringifyCallsOnLine(line).some((c) => SENSITIVE_WORD_RE.test(c.args) && !/\bbody\s*[:=]\s*$/.test(line.slice(0, c.index))),
       },
       { regex: /localStorage\.setItem\s*\(.*(?:token|password|secret)/gi, type: 'Sensitive data in localStorage' },
       { regex: /document\.cookie\s*=.*(?:token|password|auth)/gi, type: 'Sensitive data in cookies' },

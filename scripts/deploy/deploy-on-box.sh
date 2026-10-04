@@ -10,6 +10,18 @@
 #   GATETEST_APP_DIR      — repo checkout path   (default: the repo this script lives in)
 #   GATETEST_RESTART_CMD  — restart command      (default: auto-detect pm2 'gatetest',
 #                           then systemd 'gatetest', else warn and skip)
+#
+# Exit codes — distinct per refusal, because the box reports only
+# "deploy-on-box.sh exited N" to /api/platform-status (lastPullDeploy.reason)
+# and the journal is reachable only on the box. With every refusal at 1, 464
+# consecutive failures (2026-10-02 → 03) could not be told apart from outside.
+#   0   deployed, or already current
+#   3   post-deploy smoke: a probed route did not return 200
+#   10  the checkout is not on main (branch guard)
+#   11  tracked files changed on the box that this script did not change
+#   12  a `next build` is still running after the wait
+#   13  `systemctl list-unit-files` failed — restart unit unknown
+#   other  the failing command's own status (git 128, npm/next build 1, …)
 set -euo pipefail
 
 APP_DIR="${GATETEST_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -46,6 +58,27 @@ echo "[deploy] $(date -u +%FT%TZ) — deploying $(git rev-parse --abbrev-ref HEA
 # anything: tracked edits are copied to a patch file, everything (untracked
 # included) goes into a named stash, the old branch is left where it was, and
 # only then does the checkout move to main. The guards below still run after it.
+# A recovery request committed to main. The pull timer has no way to pass
+# DEPLOY_RECOVER (SSH is closed by design since 2026-09-16), so the one
+# deliberate, reviewed channel to the box is main itself:
+# scripts/deploy/RECOVER_REQUEST holding `from=<sha>`, the box commit a human
+# authorises recovering FROM. It applies only while this checkout's HEAD is
+# exactly that commit, so it is inert everywhere else and goes inert as soon
+# as the box moves. Recovery below never deletes anything.
+RECOVER_REQUEST_FILE="scripts/deploy/RECOVER_REQUEST"
+if [ "${DEPLOY_RECOVER:-0}" != "1" ] && REQ="$(git show "origin/main:$RECOVER_REQUEST_FILE" 2>/dev/null)"; then
+  REQ_FROM="$(printf '%s\n' "$REQ" | sed -n 's/^from=\([0-9a-f]\{7,40\}\)[[:space:]]*$/\1/p' | head -n1)"
+  REQ_SHA=""
+  if [ -n "$REQ_FROM" ]; then
+    if ! REQ_SHA="$(git rev-parse --verify -q "${REQ_FROM}^{commit}")"; then REQ_SHA=""; fi
+  fi
+  if [ -n "$REQ_SHA" ] && [ "$REQ_SHA" = "$(git rev-parse HEAD)" ]; then
+    echo "[deploy] RECOVER: requested by $RECOVER_REQUEST_FILE on origin/main for this box's HEAD ${REQ_SHA:0:12}"
+    DEPLOY_RECOVER=1
+  else
+    echo "[deploy] $RECOVER_REQUEST_FILE on origin/main names ${REQ_FROM:-no valid from=<sha>}, not this box's HEAD — ignored"
+  fi
+fi
 if [ "${DEPLOY_RECOVER:-0}" = "1" ]; then
   R_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
   R_HEAD="$(git rev-parse --short HEAD)"
@@ -81,7 +114,7 @@ if [ "$BRANCH" != "main" ]; then
   echo "[deploy] ERROR: $APP_DIR is on branch '$BRANCH', not main — production deploys main only." >&2
   echo "[deploy]        Save any hand edits first (git stash push -u -m box-edits-$(date -u +%F), then re-apply them in a PR)," >&2
   echo "[deploy]        then: cd $APP_DIR && git checkout main && re-run the Deploy workflow." >&2
-  exit 1
+  exit 10
 fi
 SELF_DIRTIED='package-lock.json website/app/data/build-info.json website/app/data/changelog.json website/package-lock.json'
 UNEXPECTED="$(git status --porcelain --untracked-files=no | awk '{print $2}' | while read -r f; do
@@ -90,7 +123,7 @@ done)"
 if [ -n "$UNEXPECTED" ]; then
   echo "[deploy] ERROR: unexpected uncommitted changes on the box — resolve manually first." >&2
   echo "$UNEXPECTED" >&2
-  exit 1
+  exit 11
 fi
 
 BEFORE=$(git rev-parse HEAD)
@@ -145,7 +178,7 @@ done
 if pgrep -f "next build" >/dev/null 2>&1; then
   echo "[deploy] ERROR: a next build is still running after waiting — not starting a second one" >&2
   pgrep -af "next build" >&2 || true
-  exit 1
+  exit 12
 fi
 
 npm install --no-audit --no-fund
@@ -161,8 +194,38 @@ npm install --no-audit --no-fund
 # `next build` type-checks it. Every build failed the same way for a day
 # while the running process served without its files. Clear the dev and
 # typegen output before building; the production build recreates .next/types.
-rm -rf website/.next/dev website/.next/types
-(cd website && npm install --no-audit --no-fund && npm run build)
+#
+# Build into a STAGING directory, never into the .next the running server is
+# serving from. Building in place replaced .next/static under the live
+# process: every /_next/static chunk answered HTTP 500 for the length of the
+# build, on every deploy (2026-10-04: a live crawl hit 31 of them mid-deploy;
+# reproduced locally, 58 of 60 seconds of an in-place build). The swap below
+# is two renames; the restart follows immediately.
+rm -rf website/.next/dev website/.next/types website/.next-staging
+(cd website && npm install --no-audit --no-fund && NEXT_DIST_DIR=.next-staging npm run build)
+if [ ! -f website/.next-staging/BUILD_ID ]; then
+  echo "[deploy] ERROR: the build reported success but wrote no website/.next-staging/BUILD_ID — not swapping" >&2
+  exit 1
+fi
+# Keep the previous build's hashed static files in the new one: a page the
+# old process rendered (or a tab left open across the deploy) still asks for
+# its own chunk names, and hashed names never collide. -n never overwrites.
+# -p keeps each file's age, so carried-over chunks a week old are dropped
+# rather than copied forward by every deploy for ever.
+# (A loop, not `cp -n`: its no-clobber behaviour is changing across
+# coreutils releases and it warns about it on stderr.)
+if [ -d website/.next/static ]; then
+  (cd website/.next/static && find . -type f) | while IFS= read -r f; do
+    dest="website/.next-staging/static/$f"
+    [ -e "$dest" ] && continue
+    mkdir -p "$(dirname "$dest")"
+    cp -p "website/.next/static/$f" "$dest"
+  done
+  find website/.next-staging/static -type f -mtime +7 -delete
+fi
+rm -rf website/.next-prev
+if [ -d website/.next ]; then mv website/.next website/.next-prev; fi
+mv website/.next-staging website/.next
 
 # Restart the service.
 if [ -n "${GATETEST_RESTART_CMD:-}" ]; then
@@ -199,7 +262,7 @@ else
     if ! UNIT_FILES="$(systemctl list-unit-files --no-legend)"; then
       echo "[deploy] ERROR: 'systemctl list-unit-files' failed — cannot determine the restart unit." >&2
       echo "[deploy]        The new build is in place but the OLD process may still be serving." >&2
-      exit 1
+      exit 13
     fi
   fi
   RESTART_UNIT=""

@@ -247,6 +247,37 @@ add one line to `gatetest-pull-deploy.service`'s `[Service]` block —
 unit in place exactly as it always has (brief 502s, no health check, no
 switch step) until the box is ready to migrate.
 
+## Build in staging, then swap — no more 500s during the build (2026-10-04)
+
+Blue/green closes the *restart* window. It does not close the *build*
+window: both instances serve the same checkout's `website/.next`, and
+`deploy-on-box.sh` used to run `npm run build` straight into it. For the
+whole build the live process answered **HTTP 500 for every
+`/_next/static` chunk** — the HTML loaded, its JavaScript and CSS did not.
+A live crawl of gatetest.io hit 31 of them during the 00:40Z deploy on
+2026-10-04; locally, an in-place build returned 500 for a chunk on 58 of
+60 seconds.
+
+`deploy-on-box.sh` now builds with `NEXT_DIST_DIR=.next-staging`
+(`website/next.config.ts` reads it; unset everywhere else, so it is `.next`),
+refuses to swap if the build wrote no `BUILD_ID`, then:
+
+1. copies the serving build's hashed `static/` files into the new build
+   (never overwriting; files older than seven days are pruned so `static/`
+   does not grow for ever) — a page the old process rendered, a tab left
+   open across the deploy, or the old instance during the blue/green
+   handover still finds its own chunk names;
+2. renames `.next` → `.next-prev` and `.next-staging` → `.next`;
+3. restarts as before.
+
+Verified locally against a running `next start`: 0 non-200 responses on a
+page and its chunk across the whole staged build and swap (35 probes), and
+routes the old process had not yet loaded still answered 200 before the
+restart. `website/tsconfig.json` already lists the `.next-staging` type
+paths, so a staging build does not rewrite a tracked file (the dirty-tree
+check, exit 11); `.next-staging/` and `.next-prev/` are gitignored.
+`tests/deploy-build-swap.test.js` runs the script's own swap block.
+
 ## Recommended hardening: run as non-root
 
 **Today's default is `User=root`**, because `/opt/gatetest` is root-owned and
@@ -290,6 +321,20 @@ a script that runs unattended every 5 minutes.
 cat /var/lib/gatetest/pull-deploy-status.json
 ```
 
+**Reading `deploy-on-box.sh exited N` from outside the box** — the status
+reason (and `/api/platform-status` → `lastPullDeploy.reason`) carries only the
+exit code, so each refusal has its own:
+
+| N | Meaning | What to do on the box |
+|---|---|---|
+| 3 | post-deploy smoke: a probed route did not return 200 | `journalctl -u gatetest-pull-deploy -n 100` for the route |
+| 10 | checkout is not on `main` | stash hand edits, `git checkout main` (or `DEPLOY_RECOVER=1`, below) |
+| 11 | tracked files changed that the deploy did not change | `git status` / `git diff` in the app dir; keep what matters in a PR, then `DEPLOY_RECOVER=1` |
+| 12 | a `next build` is still running after the wait | `pgrep -af "next build"` |
+| 13 | `systemctl list-unit-files` failed | systemd health |
+| 128 | a git command failed | the journal names it |
+| 1 | the install or build failed (npm / next) | the journal |
+
 **The OnFailure safety net** (`gatetest-pull-deploy-onfailure.service`,
 `scripts/deploy/pull-deploy-onfailure.sh`) appends its "killed before it could
 record its own status" line only when the failed run did not record itself:
@@ -314,6 +359,15 @@ systemctl list-timers gatetest-pull-deploy.timer
 ```
 
 ## How recovery differs
+
+**Without SSH — a recovery request on main.** The pull timer cannot pass
+`DEPLOY_RECOVER=1`. Commit `scripts/deploy/RECOVER_REQUEST` holding
+`from=<sha>`, where `<sha>` is the commit the box is stuck on
+(`/api/platform-status` → `lastPullDeploy.from`), through a reviewed PR.
+`deploy-on-box.sh` honours it only while the box HEAD is exactly that commit,
+so it is inert everywhere else and goes inert once the box moves. Remove the
+file in a follow-up once the box is current. The edits are kept as described
+below: the patch in `/var/tmp`, plus a named stash.
 
 `pull-deploy.sh` **never sets `DEPLOY_RECOVER`**. If the box is stuck on the
 wrong branch or has hand edits — the scenario `DEPLOY_RECOVER=1` fixes (see

@@ -205,7 +205,13 @@ const DATA_TABLE_VALUE_RE = /(?:[{,]\s*(?:[A-Za-z_$][\w$]*|['"][^'"]*['"])\s*:\s
 // value, not a fetch target — `isNetworkCallSite` (checked before either
 // regex runs) is what still fires when the wrapping call itself IS the
 // network call (`url: fetch("http://localhost/x")` keeps blocking).
-const DATA_TABLE_CALL_ARG_RE = /(?:[{,]\s*(?:[A-Za-z_$][\w$]*|['"][^'"]*['"])\s*:\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*\(\s*['"`]$)|(?:[,[]\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*\(\s*['"`]$)/;
+// For the helper-wrapped form only, `^` is a property position too: in a
+// multi-line table the key opens its own line (`    health:
+// http("http://127.0.0.1:9120/health"),`, Tallrig's service registry,
+// 2026-10-03). A plain multi-line value (`  apiBase: "http://localhost:3000",`
+// later passed to fetch) is NOT exempted — tests/confidence-pr85-regression
+// pins it as a real leak.
+const DATA_TABLE_CALL_ARG_RE = /(?:(?:^|[{,])\s*(?:[A-Za-z_$][\w$]*|['"][^'"]*['"])\s*:\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*\(\s*['"`]$)|(?:[,[]\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*\(\s*['"`]$)/;
 
 // `probe(url = "http://127.0.0.1:9000/health")` — a configurable default,
 // not a hardcoded target. Covers a plain default and a TS-typed one
@@ -263,6 +269,92 @@ function isNetworkCallSite(before) {
   return NETWORK_CALL_NAMES.has(segs[segs.length - 1]);
 }
 
+// A URL mentioned INSIDE A SENTENCE is documentation, not a target. Gluecron
+// (2026-10-03): `"... (e.g. http://localhost:11434)"` in an error message,
+// `impact: "Links in emails point at http://localhost:3000 and ..."`, and a
+// multi-line prompt template saying `runs at http://localhost:3000 with ...`.
+// "Not URL-shaped as a whole" is token-based: the URL is preceded, inside its
+// string literal, by a word and whitespace (`point at http://…`, `e.g. http://…`).
+// A URL that opens the string or sits straight after punctuation
+// (`fetch("https://x.test")` inside a snippet) is still a URL. The one
+// carve-out is a shell command line (`curl http://localhost:3000`) — that
+// string IS executed.
+const SHELL_COMMAND_LITERAL_RE = /^\s*(?:curl|wget|http|https|xh|httpie)\s/i;
+
+/**
+ * The raw content of the quoted literal that encloses `idx` on this line, and
+ * the URL's offset in it; or null. Delimiters come from the MASKED line
+ * (`code`, src/core/source-strip.js via BaseModule._maskedLines — the one
+ * definition of where a string begins and ends): contents are blanked there,
+ * so the nearest quote character before the URL is its own literal's opener.
+ */
+function enclosingLiteral(line, code, idx) {
+  let open = -1;
+  for (let p = Math.min(idx, code.length) - 1; p >= 0 && open === -1; p -= 1) {
+    if ('"\'`'.includes(code[p])) open = p;
+  }
+  if (open === -1) return null;
+  const close = code.indexOf(code[open], idx);
+  const end = close === -1 ? line.length : close; // unclosed: a template literal that continues
+  return { text: line.slice(open + 1, end), at: idx - open - 1 };
+}
+
+/** Is the URL at `idx` one word inside a longer, sentence-like string? */
+function isProseMention(line, code, idx) {
+  const lit = enclosingLiteral(line, code, idx);
+  // Outside any literal on this line = the middle of a multi-line template.
+  // Such a line is prose only when it carries quote marks of its own that do
+  // not enclose the URL (a prompt quoting `"session=…"` or `"design-preview"`
+  // around the URL). A bare continuation line — `  preview at http://… for
+  // review` — keeps firing: tests/hardcoded-url.test.js pins that one.
+  if (lit === null && !/['"`]/.test(line)) return false;
+  const text = lit === null ? line : lit.text;
+  const before = lit === null ? line.slice(0, idx) : text.slice(0, lit.at);
+  if (SHELL_COMMAND_LITERAL_RE.test(text)) return false;
+  return /\S\s+$/.test(before);
+}
+
+// `X || "http://localhost…"` where X is a config value, not a literal: an
+// options property (`opts.baseUrl`, `config.host`), an env read, a settings
+// lookup (`getConfiguration("gluecron").get("host")`), or a local bound from
+// one of those (`const configured = (opts.configuredBaseUrl || "").trim()`).
+// The localhost is the documented dev default of a configurable value
+// (Gluecron vscode-extension/src/extension.ts:21, src/lib/google-oauth.ts:215).
+const CONFIG_ROOT_RE = /^(?:config|cfg|conf|configuration|options|opts|settings|params|props|args|env|process|import)\b/i;
+const CONFIG_MEMBER_RE = /(?:^|[^\w$.])(?:config|cfg|conf|configuration|options|opts|settings|params)\s*(?:\?\.|\.)/i;
+
+function isConfigDerived(before, maskedContent) {
+  const head = before.replace(/\s*(?:\|\||\?\?)\s*['"`]$/, '');
+  if (/\b(?:getConfiguration|getenv|loadConfig|readConfig)\b/.test(head)) return true;
+  const chain = /([A-Za-z_$][\w$]*(?:\s*(?:\?\.|\.)\s*[A-Za-z_$][\w$]*)*)\s*\)*$/.exec(head);
+  if (!chain) return false;
+  const text = chain[1].replace(/\s+/g, '');
+  if (CONFIG_ROOT_RE.test(text) || /\.env\./.test(text)) return true;
+  // A bare local: look at the right-hand side of its declaration.
+  if (!/^[A-Za-z_$][\w$]*$/.test(text)) return false;
+  const decl = new RegExp(`\\b(?:const|let|var)\\s+${text.replace(/\$/g, '\\$')}\\b[^=;\\n]*=([^;]*)`).exec(maskedContent);
+  return !!decl && (/\bprocess\.env\b|\bimport\.meta\.env\b|\bgetConfiguration\b/.test(decl[1]) || CONFIG_MEMBER_RE.test(decl[1]));
+}
+
+/** The text of the call whose argument list encloses `pos` (masked source, up to 12 lines). */
+function enclosingCallText(masked, i, pos) {
+  const text = `${masked[i].slice(pos)}\n${masked.slice(i + 1, i + 12).join('\n')}`;
+  let depth = 0;
+  for (let p = 0; p < text.length; p += 1) {
+    if (text[p] === '(') depth += 1;
+    else if (text[p] === ')') {
+      if (depth === 0) return text.slice(0, p);
+      depth -= 1;
+    }
+  }
+  return text;
+}
+
+/** `fetch("http://localhost/…", { unix: SOCKET })` — the runtime dials the socket; the URL host is discarded. */
+function isUnixSocketCall(before, masked, i, pos) {
+  if (!isNetworkCallSite(before)) return false;
+  return /(?:^|[{,\s])unix\s*:/.test(enclosingCallText(masked, i, pos));
+}
 
 class HardcodedUrlModule extends BaseModule {
   constructor() {
@@ -331,6 +423,7 @@ class HardcodedUrlModule extends BaseModule {
       : 'in a dev-only tool (scripts/, bin/, cli/) — never shipped';
     const lines = content.split(/\r?\n/);
     const masked = this._maskedLines(content);
+    const maskedAll = masked.join('\n');
     let issues = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -388,6 +481,11 @@ class HardcodedUrlModule extends BaseModule {
         // explicitly the "use env in prod, localhost in dev" pattern.
         if (/\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*['"`]$/.test(before)) continue;
         const windowBefore = `${masked.slice(Math.max(0, i - 3), i).join('\n')}\n${code.slice(0, m.index)}`;
+        if (/(?:\|\||\?\?)\s*['"`]$/.test(windowBefore) && isConfigDerived(windowBefore, maskedAll)) continue;
+        // A URL named inside a sentence (error text, prompt template) is prose.
+        if (isProseMention(line, code, m.index)) continue;
+        // `fetch("http://localhost/…", { unix: SOCKET })` never dials that host.
+        if (isUnixSocketCall(before, masked, i, m.index)) continue;
         if (ENV_TERNARY_RE.test(windowBefore)) continue;
         if (SCHEMA_DEFAULT_RE.test(before)) continue;
         if (LISTEN_RE.test(windowBefore)) continue;

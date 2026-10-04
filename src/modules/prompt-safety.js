@@ -669,6 +669,64 @@ function _wrapperSetsCap(filePath, projectRoot, visited) {
   return { capped: false };
 }
 
+/**
+ * A model id that is DATA, not a call: the key of an object property
+ * (`"claude-sonnet-4-20250514": { inputCentsPer1k: … }` — a pricing table kept
+ * to price historical rows) or the value of a catalogue `id:` field
+ * (`{ id: "claude-sonnet-4-20250514", family: … }`). Gluecron ai-cost-tracker.ts:49
+ * and advancement-scanner.ts:169 (2026-10-03). The rule fires when the id is
+ * handed to something — `model: "…"`, a bare argument, an array of configured
+ * models — which is where a retired id returns 404.
+ *
+ * Token-based: the quoted id is a key only when a `:` follows it and what comes
+ * before is a property position (`{`, `,` or the start of an object body), so a
+ * ternary's `cond ? "old" : "new"` keeps firing.
+ *
+ * @param {string[]} lines
+ * @param {number} i        line index of the match
+ * @param {number} start    column where the quote opens
+ * @param {number} end      column just past the closing quote
+ */
+function isModelIdData(lines, i, start, end) {
+  const line = lines[i];
+  const before = line.slice(0, start);
+  let prev = before.trimEnd().slice(-1);
+  if (prev === '' ) {
+    // Walk up past blank lines and whole-line comments to the last code char.
+    for (let k = i - 1; k >= 0 && prev === ''; k -= 1) {
+      if (/^\s*(?:\/\/|\/\*|\*)/.test(lines[k])) continue;
+      prev = lines[k].trimEnd().slice(-1);
+    }
+  }
+  const propertyPosition = prev === '{' || prev === ',' || prev === '';
+  if (propertyPosition && /^\s*:/.test(line.slice(end))) return true;
+  return /(?:[{,]|^)\s*id\s*:\s*$/.test(before);
+}
+
+/**
+ * `client.messages.create({ ...args.request, model })` where `request` is
+ * declared as a `MessageCreateParams*` type: the SDK makes `max_tokens`
+ * required on that type, so the spread carries it at compile time and a
+ * missing literal is not a missing cap (Gluecron ai-client.ts:629). A spread
+ * of an identifier with no such declaration, or `Partial<…>` / an `Omit` of
+ * `max_tokens`, still fires. Matches the LAST segment of the spread chain
+ * against a `name: …MessageCreateParams*` / `const name: …` annotation.
+ */
+function spreadsTypedCreateParams(body, content) {
+  const spreadRe = /\.\.\.\s*([A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)*)/g;
+  let s;
+  while ((s = spreadRe.exec(body)) !== null) {
+    const last = s[1].split(/\s*\??\.\s*/).pop();
+    const declRe = new RegExp(`\\b${last.replace(/\$/g, '\\$')}\\s*\\??\\s*:\\s*(?:(?:Omit|Pick|Required|Readonly)\\s*<\\s*)?[\\w.$]*MessageCreateParams\\w*`, 'g');
+    let d;
+    while ((d = declRe.exec(content)) !== null) {
+      const tail = content.slice(d.index, d.index + d[0].length + 80);
+      if (!/max_tokens/.test(tail)) return true;
+    }
+  }
+  return false;
+}
+
 class PromptSafetyModule extends BaseModule {
   constructor() {
     super('promptSafety', 'Prompt / LLM Safety — browser-exposed API keys, unbounded max_tokens, prompt-injection surfaces, deprecated models');
@@ -794,6 +852,8 @@ class PromptSafetyModule extends BaseModule {
         const re = new RegExp(`["'\`]${m.replace(/\./g, '\\.')}["'\`]`);
         const modelMatch = re.exec(line);
         if (modelMatch && isCode(i, modelMatch.index)) {
+          // A pricing-table key or a catalogue `id:` is data, not a call.
+          if (isModelIdData(lines, i, modelMatch.index, modelMatch.index + modelMatch[0].length)) continue;
           const status = retirementStatus(m);
           const message = status.retired
             ? `Model \`${m}\` is retired${status.on ? ` (as of ${status.on})` : ''} — these calls return 404`
@@ -997,6 +1057,9 @@ class PromptSafetyModule extends BaseModule {
       while ((m = re.exec(content)) !== null) {
         const body = m[bodyGroup];
         if (cap.test(body)) continue;
+        // `{ ...args.request, model }` where `request` is typed
+        // `MessageCreateParams*`: max_tokens is required by the type.
+        if (kind === 'anthropic' && spreadsTypedCreateParams(body, content)) continue;
         const idx = m.index;
         const beforeMatch = content.slice(0, idx);
         const lineNo = beforeMatch.split(/\r?\n/).length;
