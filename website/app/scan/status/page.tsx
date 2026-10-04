@@ -134,7 +134,7 @@ export default function ScanStatus() {
   const salesPaused = Boolean(salesStatus && salesStatus.paused);
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/auth/me", { credentials: "same-origin" })
+    fetch("/api/auth/me?optional=1", { credentials: "same-origin" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (cancelled) return;
