@@ -75,6 +75,8 @@ const CLASS_RULES = {
   'unobserved-reads-as-clean': ['devnull-swallow', 'pipe-true'],
   'swallowed-failure-reported-success': ['pipe-true', 'devnull-swallow'],
   'wildcard-bind': ['wildcard-bind'],
+  'cleanup-never-scheduled': ['retention-never-scheduled'],
+  'wholesale-price-leak': ['internal-pricing-exposure'],
 };
 
 const SEP_RE = /^\s*(?:\/\/|--|#)\s*\.\.\.\s*([^\s:]+\.[\w]+):(\d+)\s*$/;
