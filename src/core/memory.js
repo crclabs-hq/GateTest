@@ -25,13 +25,17 @@
 
 const fs = require('fs');
 const path = require('path');
-
-const MEMORY_DIR = '.gatetest/memory';
+const { isExcludedDir } = require('./walk-excludes');
+const { resolveMemoryRoot, artifactsDisabled } = require('./report-paths');
 
 class MemoryStore {
   constructor(projectRoot) {
     this.projectRoot = projectRoot;
-    this.dir = path.join(projectRoot, MEMORY_DIR);
+    // Complaint C22: --report-dir / GATETEST_REPORT_DIR relocates this
+    // alongside the reports; the default stays the historical
+    // `<project>/.gatetest/memory`. See report-paths.js — the one
+    // definition, shared with persistent-memory.js and every reporter.
+    this.dir = path.join(resolveMemoryRoot(projectRoot), 'memory');
     this.files = {
       fingerprint: path.join(this.dir, 'fingerprint.json'),
       issues: path.join(this.dir, 'issues.jsonl'),
@@ -42,6 +46,7 @@ class MemoryStore {
   }
 
   _ensureDir() {
+    if (artifactsDisabled()) return;
     if (!fs.existsSync(this.dir)) {
       fs.mkdirSync(this.dir, { recursive: true });
     }
@@ -57,11 +62,13 @@ class MemoryStore {
   }
 
   _writeJson(file, data) {
+    if (artifactsDisabled()) return;
     this._ensureDir();
     fs.writeFileSync(file, JSON.stringify(data, null, 2));
   }
 
   _appendJsonl(file, obj) {
+    if (artifactsDisabled()) return;
     this._ensureDir();
     fs.appendFileSync(file, JSON.stringify(obj) + '\n');
   }
@@ -249,7 +256,7 @@ class MemoryStore {
       let entries;
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
       for (const entry of entries) {
-        if (['node_modules', '.git', 'dist', 'build', '.gatetest', 'coverage', '.next'].includes(entry.name)) continue;
+        if (isExcludedDir(entry.name)) continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(full, depth + 1);
         else if (entry.isFile()) {
@@ -293,7 +300,7 @@ class MemoryStore {
         for (const dep of Object.keys(deps)) {
           if (known[dep]) hints.push(known[dep]);
         }
-      } catch { /* ignore */ }
+      } catch { /* error-ok — unreadable package.json — stack hints stay empty; the syntax module reports the file */ }
     }
     if (fs.existsSync(path.join(this.projectRoot, 'pyproject.toml'))) hints.push('python-project');
     if (fs.existsSync(path.join(this.projectRoot, 'go.mod'))) hints.push('go-module');
@@ -351,4 +358,4 @@ class MemoryStore {
   }
 }
 
-module.exports = { MemoryStore, MEMORY_DIR };
+module.exports = { MemoryStore };

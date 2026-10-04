@@ -14,6 +14,7 @@ const { JsonReporter } = require('./reporters/json-reporter');
 const { HtmlReporter } = require('./reporters/html-reporter');
 const { SarifReporter } = require('./reporters/sarif-reporter');
 const { JunitReporter } = require('./reporters/junit-reporter');
+const { ComplianceReporter } = require('./reporters/compliance-reporter');
 const { GithubAnnotationsReporter } = require('./reporters/github-annotations-reporter');
 const { CiSummaryReporter } = require('./reporters/ci-summary-reporter');
 const { GateTestCache } = require('./core/cache');
@@ -94,14 +95,42 @@ class GateTest {
       const skip = new Set(opts.skipModules);
       modules = modules.filter((m) => !skip.has(m));
     }
-    return this._run(modules);
+    // What this suite deliberately does NOT run travels with the result, so
+    // no consumer (CLI, MCP, website, JSON report) can present a deferred
+    // suite as if it were exhaustive. Forbidden #16 — never silently fail.
+    // `suite` also feeds the root-cause replay command (move 12) — the exact
+    // local command that reproduces this run.
+    // `.gatetest.json` modules.<name>.enabled: false — the owner turned the
+    // module off. It is not run, and it is reported as not checked (with the
+    // reason) rather than silently missing. An explicit --module still runs it.
+    const disabled = modules.filter((m) => (this.config.getModuleConfig(m) || {}).enabled === false);
+    if (disabled.length > 0) modules = modules.filter((m) => !disabled.includes(m));
+    const deferred = [
+      ...this.config.getSuiteDeferrals(suiteName),
+      ...disabled.map((m) => ({ module: m, reason: `disabled in .gatetest.json (modules.${m}.enabled: false)`, runsIn: 'nowhere until re-enabled' })),
+    ];
+    return this._run(modules, { deferred, suite: suiteName });
   }
 
   /**
    * Run a specific module by name.
    */
   async runModule(moduleName) {
-    return this._run([moduleName]);
+    return this._run([moduleName], { module: moduleName });
+  }
+
+  /**
+   * Run an explicit module list under one summary (`gatetest --crawl` with a
+   * selection, #802). `deferred` is the same {module, reason, runsIn} shape
+   * `summary.deferred` carries for suites, so what a caller deliberately did
+   * not run reaches every consumer the way a suite's deferrals do.
+   */
+  async runModules(moduleNames, opts = {}) {
+    return this._run(moduleNames, {
+      deferred: opts.deferred || [],
+      suite: opts.suite || null,
+      module: opts.module || null,
+    });
   }
 
   /**
@@ -128,8 +157,16 @@ class GateTest {
     return parser.parse();
   }
 
-  async _run(moduleNames) {
-    const runner = new GateTestRunner(this.config, this.options);
+  async _run(moduleNames, runOpts = {}) {
+    const runner = new GateTestRunner(this.config, {
+      ...this.options,
+      deferredModules: runOpts.deferred || [],
+      // Carried through to the root-cause block's local replay command
+      // (move 12) — never re-derived, since this is the exact invocation
+      // that actually ran.
+      suite: runOpts.suite || null,
+      moduleName: runOpts.module || null,
+    });
 
     // Register modules
     const allModules = this.registry.getAll();
@@ -137,18 +174,39 @@ class GateTest {
       runner.register(name, mod);
     }
 
-    // Attach reporters — skip ConsoleReporter in silent mode (e.g. MCP server)
-    if (!this.options.silent) new ConsoleReporter(runner);
-    new JsonReporter(runner, this.config);
-    new HtmlReporter(runner, this.config);
-    if (this.options.sarif) new SarifReporter(runner, this.config);
-    if (this.options.junit) new JunitReporter(runner, this.config);
+    // Attach reporters — skip ConsoleReporter in silent mode (e.g. MCP server).
+    // --no-artifacts / GATETEST_NO_ARTIFACTS=1 (complaint C22) suppresses
+    // every on-disk reporter: the console summary and --format json's stdout
+    // document are built from the in-memory summary either way, so nothing
+    // else depends on these having run.
+    if (!this.options.silent) new ConsoleReporter(runner, { showAll: this.options.showAll, timings: this.options.timings });
+    const noArtifacts = Boolean(this.config.get('reporting.noArtifacts'));
+    if (!noArtifacts) {
+      new JsonReporter(runner, this.config);
+      new HtmlReporter(runner, this.config);
+    }
+    if (this.options.sarif && !noArtifacts) new SarifReporter(runner, this.config);
+    if (this.options.junit && !noArtifacts) new JunitReporter(runner, this.config);
+    if (this.options.compliance && !noArtifacts) new ComplianceReporter(runner, this.config);
     // Inline PR annotations — auto-on when running inside GitHub Actions
     // (the GITHUB_ACTIONS env var is set by every Actions runner). Customers
     // get red squiggles on the PR diff with zero configuration. Can be
     // forced on via options.githubAnnotations for non-Actions hosts that
     // also consume workflow commands.
-    if (this.options.githubAnnotations || process.env.GITHUB_ACTIONS === 'true') {
+    //
+    // Both write raw `::group::`/`::notice::`/`::error ...::` workflow
+    // commands straight to process.stdout.write — never gated on `silent`
+    // before this fix, unlike ConsoleReporter above. A caller running under
+    // GITHUB_ACTIONS=true with silent:true (bin/gatetest.js's --format json
+    // for --suite/--module/--crawl, or any embedder — MCP server, website —
+    // that wants a quiet run) got these annotation lines interleaved with
+    // its own output: `gatetest --crawl --format json` under Actions CI
+    // printed `::notice ...` INSIDE what was supposed to be one JSON
+    // document on stdout, breaking JSON.parse for every consumer (issue
+    // #677). `silent` already means "no reporter output on stdout" for
+    // ConsoleReporter; these two are stdout reporters too and now honour
+    // the same contract.
+    if (!this.options.silent && (this.options.githubAnnotations || process.env.GITHUB_ACTIONS === 'true')) {
       new GithubAnnotationsReporter(runner);
       // Same gating — CiSummaryReporter emits a collapsible timing table
       // and a top-line ::notice:: summary so the PR shows the verdict
@@ -164,7 +222,7 @@ class GateTest {
     if (typeof this.options.onProgress === 'function') {
       const hook = this.options.onProgress;
       const safe = (event, payload) => {
-        try { hook(event, payload); } catch { /* never crash scan */ }
+        try { hook(event, payload); } catch { /* error-ok — a throwing progress hook is the caller's bug and must never crash the scan */ }
       };
       runner.on('suite:start', (p) => safe('suite:start', p));
       runner.on('suite:end', (p) => safe('suite:end', p));

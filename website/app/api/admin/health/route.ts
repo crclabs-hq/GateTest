@@ -11,29 +11,31 @@
  * Subsystems checked (real, not fake):
  *   1. Environment variables present
  *   2. Database connection + all 4 tables exist
- *   3. GitHub App auth (mints a JWT + verifies signing key is valid)
+ *   3. Git host auth — Gluecron ping + PAT check (check id "gluecron")
  *   4. Stripe API reachable (hits /v1/balance)
  *   5. Anthropic API reachable (hits /v1/messages with 1-token probe)
- *   6. All 90 scan modules loaded and callable
+ *   6. Every hosted scan module named by a tier (TIERS) loaded and callable
  *   7. Real scan on a tiny public repo (octocat/Hello-World)
  *
  * This endpoint makes real network calls. Expect 5-10s total runtime.
  */
 
-import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
+import { NextRequest, NextResponse } from "next/server";
+import { requireAdminRoute } from "@/app/lib/admin-guard";
 import https from "https";
 import crypto from "crypto";
-import {
-  getAdminConfig,
-  getAdminUser,
-  SESSION_COOKIE_NAME,
-} from "@/app/lib/admin-session";
-import { ADMIN_COOKIE_NAME } from "@/app/lib/admin-auth";
+import { getAdminConfig } from "@/app/lib/admin-session";
 import { getDb } from "@/app/lib/db";
 import { gluecronApi, pingGluecron } from "@/app/lib/gluecron-client";
-import { MODULES, runTier } from "@/app/lib/scan-modules";
+import { MODULES, TIERS, runTier } from "@/app/lib/scan-modules";
 import type { RepoFile } from "@/app/lib/scan-modules";
+
+// Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
+// route — it was an inline literal, invisible to the override (KI #78).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -292,18 +294,18 @@ async function checkAnthropic(): Promise<Check> {
   }
   try {
     const payload = JSON.stringify({
-      model: "claude-sonnet-5",
+      model: CHEAP_MODEL,
       max_tokens: 1,
       messages: [{ role: "user", content: "hi" }],
     });
     const res = await httpsPost({
-      hostname: "api.anthropic.com",
-      port: 443,
-      path: "/v1/messages",
+      hostname: anthropicEndpoint().hostname,
+      port: anthropicEndpoint().port,
+      path: anthropicApiPath("/v1/messages"),
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "anthropic-version": "2023-06-01",
+        "anthropic-version": anthropicVersion(),
         "x-api-key": key,
         "Content-Length": Buffer.byteLength(payload),
       },
@@ -338,12 +340,19 @@ async function checkAnthropic(): Promise<Check> {
 async function checkModules(): Promise<Check> {
   const started = Date.now();
   const names = Object.keys(MODULES);
-  if (names.length < 22) {
+  // The expectation is derived, not typed (doctrine 7): every module a hosted
+  // tier names (TIERS in lib/scan-modules/types.ts) must have a runner. This
+  // used to compare against a hand-written 22 while the header said 90.
+  const expected = Array.from(new Set(Object.values(TIERS).flat()));
+  const missing = expected.filter((name) => !(name in MODULES));
+  if (names.length === 0 || missing.length > 0) {
     return {
       id: "modules",
-      label: "Scan modules",
+      label: "Hosted scan modules",
       status: "fail",
-      detail: `Only ${names.length} modules registered (expected 22)`,
+      detail: names.length === 0
+        ? "No hosted scan modules registered"
+        : `${missing.length} of ${expected.length} tier-listed modules have no runner: ${missing.join(", ")}`,
       duration: Date.now() - started,
     };
   }
@@ -351,7 +360,7 @@ async function checkModules(): Promise<Check> {
     if (typeof MODULES[name] !== "function") {
       return {
         id: "modules",
-        label: "Scan modules",
+        label: "Hosted scan modules",
         status: "fail",
         detail: `Module "${name}" is not a function`,
         duration: Date.now() - started,
@@ -360,9 +369,9 @@ async function checkModules(): Promise<Check> {
   }
   return {
     id: "modules",
-    label: "Scan modules",
+    label: "Hosted scan modules",
     status: "ok",
-    detail: `${names.length} modules loaded: ${names.join(", ")}`,
+    detail: `${names.length} hosted modules loaded (all ${expected.length} tier-listed present): ${names.join(", ")}`,
     duration: Date.now() - started,
   };
 }
@@ -441,41 +450,9 @@ async function checkAuthProviders(): Promise<Check> {
   return { id: "auth", label: "Auth providers", status: "ok", detail: "Admin + customer OAuth both configured" };
 }
 
-// Mirrors admin/page.tsx: accept either GitHub OAuth session OR password cookie.
-async function isAuthenticatedAdmin(): Promise<boolean> {
-  const store = await cookies();
-
-  // Method 1: GitHub OAuth allowlist.
-  const adminStatus = getAdminConfig();
-  if (adminStatus.ok && adminStatus.config) {
-    const sessionCookie = store.get(SESSION_COOKIE_NAME)?.value;
-    if (getAdminUser(sessionCookie, adminStatus.config)) return true;
-  }
-
-  // Method 2: Password-derived cookie (GATETEST_ADMIN_PASSWORD).
-  const adminPassword = process.env.GATETEST_ADMIN_PASSWORD || "";
-  if (adminPassword) {
-    const passwordCookie = store.get(ADMIN_COOKIE_NAME)?.value || "";
-    const expected = crypto
-      .createHmac("sha256", adminPassword)
-      .update("gatetest-admin-v1")
-      .digest("hex");
-    if (
-      passwordCookie &&
-      passwordCookie.length === expected.length &&
-      crypto.timingSafeEqual(Buffer.from(passwordCookie), Buffer.from(expected))
-    ) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-export async function GET() {
-  if (!(await isAuthenticatedAdmin())) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+export async function GET(req: NextRequest) {
+  const refused = requireAdminRoute(req);
+  if (refused) return refused;
 
   const started = Date.now();
 

@@ -1,0 +1,176 @@
+"use client";
+
+// /checkout?tier=<tier>&repo=<url> — bridge from anywhere on the site into
+// Stripe Checkout. The playground, scan results, and upsell surfaces all
+// link here with query params; this page POSTs /api/checkout and forwards
+// the visitor to Stripe. Before 2026-07-23 this route did not exist and
+// every one of those links 404'd at the moment of purchase intent.
+
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { TIERS } from "@/app/lib/checkout-tiers";
+
+const REPO_FREE_TIERS = new Set(["mcp"]);
+const URL_TIERS = new Set(["web_scan", "wp_health"]);
+
+function formatPrice(cents: number, recurring?: boolean): string {
+  return `$${Math.round(cents / 100)}${recurring ? "/mo" : ""}`;
+}
+
+export default function CheckoutPage() {
+  const [tier, setTier] = useState<string>("");
+  const [repoUrl, setRepoUrl] = useState<string>("");
+  const [phase, setPhase] = useState<"init" | "redirecting" | "form" | "error" | "paused">("init");
+  const [error, setError] = useState<string>("");
+  const started = useRef(false);
+
+  async function startCheckout(t: string, target: string) {
+    setPhase("redirecting");
+    setError("");
+    // URL tiers (website / WP full reports) send `url`; scan tiers send
+    // `repoUrl`; MCP sends neither.
+    const body: Record<string, string> = { tier: t };
+    if (target) {
+      if (URL_TIERS.has(t)) body.url = target;
+      else body.repoUrl = target;
+    }
+    try {
+      const res = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as { checkoutUrl?: string; error?: string; code?: string };
+      if (data.checkoutUrl) {
+        window.location.href = data.checkoutUrl;
+        return;
+      }
+      // Sales paused (lib/sales-pause.js): not an error to retry — say so.
+      if (data.code === "sales_paused") {
+        setError(data.error || "");
+        setPhase("paused");
+        return;
+      }
+      setError(data.error || "Could not start checkout. Please try again.");
+      setPhase("error");
+    } catch {
+      setError("Network error starting checkout. Please try again.");
+      setPhase("error");
+    }
+  }
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    const sp = new URLSearchParams(window.location.search);
+    const t = (sp.get("tier") || "").trim();
+    const repo = (sp.get("repo") || sp.get("repoUrl") || sp.get("url") || "").trim();
+    setTier(t);
+    setRepoUrl(repo);
+
+    if (!t || !TIERS[t]) {
+      setError(t ? `Unknown tier "${t}".` : "No tier selected.");
+      setPhase("error");
+      return;
+    }
+    if (repo || REPO_FREE_TIERS.has(t)) {
+      startCheckout(t, repo);
+    } else {
+      // Scan tiers need a repo URL — ask for it instead of erroring.
+      setPhase("form");
+    }
+  }, []);
+
+  const tierInfo = tier ? TIERS[tier] : undefined;
+
+  return (
+    <div className="flex-1 flex items-center justify-center bg-[var(--v2-bg)] px-6 py-16 sm:py-24">
+      <div className="v2-wrap-narrow max-w-md w-full text-center">
+        {tierInfo && (
+          <>
+            <h1 className="v2-h1 !text-2xl sm:!text-3xl mb-1">{tierInfo.name}</h1>
+            <p className="text-lg font-semibold mb-2 v2-mono">
+              {formatPrice(tierInfo.priceInCents, tierInfo.recurring)}
+            </p>
+            <p className="text-[var(--v2-muted)] text-sm mb-8">{tierInfo.description}</p>
+          </>
+        )}
+
+        {phase === "redirecting" && (
+          <div className="flex items-center justify-center gap-3">
+            <div className="w-5 h-5 border-2 border-[var(--v2-accent)] border-t-transparent rounded-full animate-spin" />
+            <span className="text-sm text-[var(--v2-muted)]">Taking you to secure checkout…</span>
+          </div>
+        )}
+
+        {phase === "form" && tierInfo && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (repoUrl.trim()) startCheckout(tier, repoUrl.trim());
+            }}
+          >
+            <label htmlFor="repo-url" className="block text-sm text-[var(--v2-muted)] mb-2 text-left">
+              {URL_TIERS.has(tier) ? "Which website should we scan?" : "Which repository should we scan?"}
+            </label>
+            <input
+              id="repo-url"
+              type="url"
+              required
+              value={repoUrl}
+              onChange={(e) => setRepoUrl(e.target.value)}
+              placeholder={URL_TIERS.has(tier) ? "https://yoursite.com" : "https://github.com/owner/repo"}
+              className="w-full px-4 py-3 rounded-[var(--v2-radius-sm)] border border-[var(--v2-line-strong)] bg-transparent text-sm mb-4 text-[var(--v2-fg)]"
+            />
+            <button type="submit" className="v2-btn v2-btn-primary w-full justify-center">
+              Continue to checkout
+            </button>
+            <p className="mt-4 text-xs text-[var(--v2-muted)] leading-relaxed">
+              By continuing you agree to the{" "}
+              <Link href="/legal/terms" className="text-[var(--v2-accent)] hover:underline">Terms of Service</Link>,{" "}
+              <Link href="/legal/privacy" className="text-[var(--v2-accent)] hover:underline">Privacy Policy</Link> and{" "}
+              <Link href="/legal/refunds" className="text-[var(--v2-accent)] hover:underline">Refund Policy</Link>.
+              Payment is taken securely by Stripe; card details never touch our servers.
+            </p>
+          </form>
+        )}
+
+        {phase === "paused" && (
+          <div role="status">
+            <p className="text-sm text-[var(--v2-fg)] mb-6 leading-relaxed">{error}</p>
+            <Link href="/" className="v2-btn v2-btn-primary w-full justify-center">
+              Run the free scan
+            </Link>
+          </div>
+        )}
+
+        {phase === "error" && (
+          <div>
+            <p className="text-sm text-[var(--v2-bad)] mb-6">{error}</p>
+            {tierInfo ? (
+              <button
+                onClick={() => startCheckout(tier, repoUrl)}
+                className="v2-btn v2-btn-primary w-full justify-center"
+              >
+                Try again
+              </button>
+            ) : (
+              <Link
+                href="/#pricing"
+                className="v2-btn v2-btn-primary w-full justify-center"
+              >
+                See plans &amp; pricing
+              </Link>
+            )}
+          </div>
+        )}
+
+        <div className="mt-6">
+          <Link href="/" className="text-sm text-[var(--v2-muted)] hover:text-[var(--v2-fg)]">
+            &larr; Back to GateTest
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -381,6 +381,42 @@ describe('DeadCodeModule — orphaned files', () => {
     );
   });
 
+  // Python (KI #96): before src/core/python-imports.js, Python specifiers went
+  // through the JS resolver and every package module was an orphan — flask
+  // 10/10 false, django 351. Control pair: the planted orphan must fire, the
+  // sibling read via `from .x import y` must not.
+  it('flags a planted Python module nothing imports, and NOT its sibling imported via `from .x import y`', async () => {
+    write(tmp, 'pkg/__init__.py', 'from .app import App\n');
+    write(tmp, 'pkg/app.py', 'from .config import Config\n\nclass App:\n    pass\n');
+    write(tmp, 'pkg/config.py', 'class Config:\n    pass\n');
+    write(tmp, 'pkg/orphan.py', 'def lonely():\n    return 1\n');
+    const r = await run(tmp);
+    const orphans = r.checks.filter((c) => c.name.startsWith('dead-code:orphan-file:')).map((c) => c.file.replace(/\\/g, '/'));
+    assert.deepStrictEqual(orphans, ['pkg/orphan.py']);
+  });
+
+  it('flags a Python module whose only reader is tests/test_x.py, or a sibling test_x.py', async () => {
+    write(tmp, 'pkg/__init__.py', '');
+    write(tmp, 'pkg/util.py', 'def helper():\n    return 1\n');
+    write(tmp, 'pkg/other.py', 'def other():\n    return 2\n');
+    write(tmp, 'tests/test_util.py', 'from pkg.util import helper\n');
+    write(tmp, 'pkg/test_other.py', 'from .other import other\n');
+    const r = await run(tmp);
+    const orphans = r.checks.filter((c) => c.name.startsWith('dead-code:orphan-file:')).map((c) => c.file.replace(/\\/g, '/')).sort();
+    assert.deepStrictEqual(orphans, ['pkg/other.py', 'pkg/util.py']);
+  });
+
+  it('does NOT flag a Python module read by production through the src layout or a dotted settings string', async () => {
+    write(tmp, 'src/app/__init__.py', '');
+    write(tmp, 'src/app/service.py', 'def serve():\n    return 1\n');
+    write(tmp, 'src/app/plugins/__init__.py', '');
+    write(tmp, 'src/app/plugins/audit.py', 'class AuditConfig:\n    pass\n');
+    write(tmp, 'src/app/settings.py', "INSTALLED_APPS = ['app.plugins.audit.AuditConfig']\n");
+    write(tmp, 'src/app/cli.py', 'from app.service import serve\nserve()\n');
+    const r = await run(tmp);
+    assert.strictEqual(r.checks.find((c) => c.name.startsWith('dead-code:orphan-file:')), undefined);
+  });
+
   it('does NOT flag Next.js metadata files (robots.ts, sitemap.ts, opengraph-image.tsx)', async () => {
     write(tmp, 'app/robots.ts', 'export default function robots() { return { rules: [] }; }\n');
     write(tmp, 'app/sitemap.ts', 'export default function sitemap() { return []; }\n');
@@ -796,5 +832,153 @@ describe('DeadCodeModule — barrel re-exports and test files', () => {
     const r = await run(tmp);
     assert.strictEqual(r.checks.find((c) => c.export === 'run'), undefined, 'test-file export must not be flagged');
     assert.ok(r.checks.find((c) => c.export === 'real'), 'non-test dead code still flagged');
+  });
+});
+
+// tsconfig `paths` aliases (2026-09-05): `@/app/components/X` is how every
+// Next.js app imports its own files; the resolver returned null for any bare
+// specifier, so an alias-only import read as an orphaned module.
+describe('DeadCodeModule — tsconfig path aliases', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-dc-alias-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('a component imported only through @/ is neither orphaned nor unused', async () => {
+    write(tmp, 'website/tsconfig.json', [
+      '{',
+      '  // JSONC, like every real tsconfig',
+      '  "compilerOptions": {',
+      '    "baseUrl": ".",',
+      '    "paths": { "@/*": ["./*"] }, /* trailing comma tolerated */',
+      '  },',
+      '}',
+      '',
+    ].join('\n'));
+    write(tmp, 'website/app/components/Reviewed.tsx', 'export default function Reviewed() { return null; }\n');
+    write(tmp, 'website/app/components/Lonely.tsx', 'export default function Lonely() { return null; }\n');
+    write(tmp, 'website/app/compare/x/page.tsx', 'import Reviewed from "@/app/components/Reviewed";\nexport default function Page() { return Reviewed(); }\n');
+    const r = await run(tmp);
+    const names = r.checks.filter((c) => !c.passed).map((c) => c.name);
+    assert.ok(!names.some((n) => n.includes('components/Reviewed')), `alias-imported file flagged: ${names.join(', ')}`);
+    assert.ok(names.some((n) => n.startsWith('dead-code:orphan-file:') && n.includes('Lonely')), 'positive control: a real orphan is still reported');
+  });
+
+  it('follows `extends` to the config that defines the paths', async () => {
+    write(tmp, 'tsconfig.base.json', '{ "compilerOptions": { "baseUrl": ".", "paths": { "~/*": ["src/*"] } } }\n');
+    write(tmp, 'tsconfig.json', '{ "extends": "./tsconfig.base.json", "compilerOptions": { "strict": true } }\n');
+    write(tmp, 'src/util/fmt.ts', 'export function fmt(x: number) { return String(x); }\n');
+    write(tmp, 'src/index.ts', 'import { fmt } from "~/util/fmt";\nexport const main = () => fmt(1);\n');
+    const r = await run(tmp);
+    const names = r.checks.filter((c) => !c.passed).map((c) => c.name);
+    assert.ok(!names.some((n) => n.includes('util/fmt')), `extends-defined alias not honoured: ${names.join(', ')}`);
+  });
+});
+
+// ── KI #96: shipped-but-unreachable, on the one import graph ────────────────
+describe('DeadCodeModule — orphan-file reads the import graph (KI #96)', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-deadcode-ki96-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const orphans = (r) => r.checks.filter((c) => c.name.startsWith('dead-code:orphan-file:')).map((c) => c.file).sort();
+
+  it('a module whose only importer is its own test is shipped but unreachable', async () => {
+    write(tmp, 'src/helper.js', 'module.exports.help = () => 1;\n');
+    write(tmp, 'tests/helper.test.js', "const { help } = require('../src/helper');\n");
+    write(tmp, 'src/used.js', 'module.exports.u = 1;\n');
+    write(tmp, 'src/main.js', "const { u } = require('./used');\nmodule.exports = u;\n");
+    const r = await run(tmp);
+    assert.deepStrictEqual(orphans(r), ['src/helper.js']);
+    const hit = r.checks.find((c) => c.name === 'dead-code:orphan-file:src/helper.js');
+    assert.strictEqual(hit.severity, 'warning');
+  });
+  it('an importer through a multi-line import, a path alias or a package.json script is a real reader', async () => {
+    write(tmp, 'tsconfig.json', '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }');
+    write(tmp, 'package.json', JSON.stringify({ name: 'p', scripts: { gen: 'node tools/gen.js' } }));
+    write(tmp, 'src/multi.ts', 'export const a = 1;\nexport const b = 2;\n');
+    write(tmp, 'src/aliased.ts', 'export const z = 1;\n');
+    write(tmp, 'src/entry.ts', 'import {\n  a,\n  b,\n} from "./multi";\nimport { z } from "@/aliased";\nexport default a + b + z;\n');
+    write(tmp, 'tools/gen.js', 'module.exports.gen = () => 1;\n');
+    write(tmp, 'src/lonely.ts', 'export const lonely = 1;\n');
+    const r = await run(tmp);
+    assert.deepStrictEqual(orphans(r), ['src/lonely.ts'], 'positive control: the real orphan is still reported');
+  });
+});
+
+describe('DeadCodeModule — a require whose path is built from __dirname is a real reader (2026-09-13)', () => {
+  // scripts/ops/mail-test.js: `const { deliver, mailProvider, fromAddress } =
+  // require(path.join(__dirname, '..', '..', 'website', 'app', 'lib',
+  // 'mail-transport.js'))` — five exports "unused", the module an orphan.
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-dc-computed-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('POSITIVE CONTROL — names destructured from a path.join(__dirname, …) require are used; NEGATIVE — a sibling nothing requires, and a variable segment, are not', async () => {
+    write(tmp, 'lib/util.js', 'function helper() { return 1; }\nmodule.exports = { helper };\n');
+    write(tmp, 'lib/root-util.js', 'function viaRoot() { return 2; }\nmodule.exports = { viaRoot };\n');
+    write(tmp, 'lib/lonely.js', 'function lonely() { return 3; }\nmodule.exports = { lonely };\n');
+    write(tmp, 'lib/dyn.js', 'function dyn() { return 4; }\nmodule.exports = { dyn };\n');
+    write(tmp, 'tools/run.js', [
+      "const path = require('path');",
+      "const ROOT = path.resolve(__dirname, '..');",
+      "const { helper } = require(path.join(__dirname, '..', 'lib', 'util.js'));",
+      "const { viaRoot } = require(path.join(ROOT, 'lib', 'root-util'));",
+      "const name = 'dyn.js';",
+      "const dyn = require(path.join(__dirname, '..', 'lib', name));",
+      'helper(); viaRoot(); dyn();',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const unused = r.checks.filter((c) => c.name.startsWith('dead-code:unused-export:')).map((c) => c.export).sort();
+    const orphans = r.checks.filter((c) => c.name.startsWith('dead-code:orphan-file:')).map((c) => c.file.replace(/\\/g, '/')).sort();
+    assert.deepStrictEqual(unused, ['dyn', 'lonely']);
+    assert.deepStrictEqual(orphans, ['lib/dyn.js', 'lib/lonely.js']);
+  });
+});
+
+describe('DeadCodeModule — exports a framework reads by name from the file it loads (2026-09-13)', () => {
+  // website/instrumentation.ts `register` / `onRequestError` and
+  // instrumentation-client.ts `onRouterTransitionStart` are Next.js hooks;
+  // deadCode reported all three as unused exports on this repo.
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-dc-framework-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('POSITIVE CONTROL — instrumentation hooks and proxy.ts are quiet; NEGATIVE — `register` in an ordinary module is dead', async () => {
+    write(tmp, 'instrumentation.ts', [
+      'export async function register() { await import("./sentry.server.config"); }',
+      'export { captureRequestError as onRequestError } from "@sentry/nextjs";',
+      '',
+    ].join('\n'));
+    write(tmp, 'instrumentation-client.ts', 'export const onRouterTransitionStart = () => {};\n');
+    write(tmp, 'proxy.ts', 'export function proxy() { return null; }\nexport const config = { matcher: ["/x"] };\n');
+    write(tmp, 'lib/hooks.ts', 'export function register() { return 1; }\n');
+    write(tmp, 'app/page.tsx', 'export default function Page() { return null; }\n');
+    const r = await run(tmp);
+    const unused = r.checks.filter((c) => c.name.startsWith('dead-code:unused-export:')).map((c) => `${c.file.replace(/\\/g, '/')}:${c.export}`);
+    assert.deepStrictEqual(unused, ['lib/hooks.ts:register']);
+    assert.strictEqual(r.checks.find((c) => c.name.startsWith('dead-code:orphan-file:') && /instrumentation|proxy/.test(c.file)), undefined);
+  });
+});
+
+describe('DeadCodeModule — extractJsExports: one stripper, the masked line decides', () => {
+  const { extractJsExports } = require('../src/modules/dead-code-extractor');
+
+  it('an export inside a string, a template or a comment is not an export; the real ones beside them are (2026-09-05)', () => {
+    const src = [
+      'const doc = "module.exports = { fromString }";',
+      'const tpl = `',
+      'export const fromTemplate = 1;',
+      'module.exports = { fromTemplateObj };',
+      '`;',
+      '/* a block comment that starts on this line',
+      'export function fromComment() {}',
+      'module.exports = { fromCommentObj }; */',
+      'export const real = 1;',
+      'module.exports = { realObj, other: renamed };',
+    ].join('\n');
+    assert.deepStrictEqual(
+      extractJsExports(src).map((e) => `${e.name}:${e.line}`),
+      ['real:9', 'realObj:10', 'other:10'],
+    );
   });
 });

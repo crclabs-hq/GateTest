@@ -1,10 +1,16 @@
 ﻿"use client";
 
+import { notCheckedNotices } from "@/app/lib/scan-not-checked";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import FindingsPanel, { type Finding } from "@/app/components/FindingsPanel";
+import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
+import { SUPPORT_EMAIL } from "@/app/lib/site-url";
+import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
+import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { useSalesStatus } from "@/app/components/useSalesStatus";
 
 interface ModuleResult {
   name: string;
@@ -35,6 +41,8 @@ interface ScanResult {
   error?: string;
   canRetry?: boolean;
   fixableIssues?: FixableIssue[];
+  /** What the engine actually covered — /api/scan/run `coverage`. */
+  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null };
 }
 
 interface BudgetSummary {
@@ -92,6 +100,15 @@ const MODULE_LABELS: Record<string, string> = {
 export default function ScanStatus() {
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [scanning, setScanning] = useState(true);
+  // The server cannot know the query string, so the first paint used to be
+  // "Scanning… Module 1 of 0 · 5%" for every visitor, including one with no
+  // scan at all (Forbidden #4). Until the client has read the URL and either
+  // found a repo or produced a result, show a neutral loading state instead.
+  const [hydrated, setHydrated] = useState(false);
+  // True when the link names no scan, or a scan id that does not exist.
+  // Distinct from "failed": nothing ran, nothing was paid for.
+  const [noScan, setNoScan] = useState(false);
+  useEffect(() => { setHydrated(true); }, []);
   const [elapsed, setElapsed] = useState(0);
   const [animModules, setAnimModules] = useState<ModuleResult[]>([]);
   const [animIndex, setAnimIndex] = useState(0);
@@ -111,9 +128,13 @@ export default function ScanStatus() {
   // cookie and returns the GitHub login if valid).
   const [signedInUser, setSignedInUser] = useState<{ login: string; email?: string } | null>(null);
   const [upgradingToFix, setUpgradingToFix] = useState(false);
+  const [upgradeError, setUpgradeError] = useState<string | null>(null);
+  // Sales paused (lib/sales-pause.js): no upgrade offer for a plan we do not sell.
+  const salesStatus = useSalesStatus();
+  const salesPaused = Boolean(salesStatus && salesStatus.paused);
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/auth/me", { credentials: "same-origin" })
+    fetch("/api/auth/me?optional=1", { credentials: "same-origin" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (cancelled) return;
@@ -121,7 +142,7 @@ export default function ScanStatus() {
           setSignedInUser({ login: data.login, email: data.email });
         }
       })
-      .catch(() => { /* not signed in — leave null */ });
+      .catch(() => { /* error-ok — not signed in — leave null */ });
     return () => { cancelled = true; };
   }, []);
   const startTimeRef = useRef(Date.now());
@@ -146,16 +167,15 @@ export default function ScanStatus() {
     return () => clearInterval(t);
   }, [scanning]);
 
-  // Setup animation modules
+  // Setup the in-progress module grid from the REAL registry (the hosted
+  // MCP manifest is generated from src/core/registry.js). The previous list
+  // hand-typed 22 names, 7 of which are not GateTest modules at all, and
+  // showed "Module 3 of 22" for a 122-module scan (2026-08-18 audit).
   useEffect(() => {
     if (!params.tier) return;
     const names = params.tier === "quick"
       ? ["syntax", "lint", "secrets", "codeQuality"]
-      : ["syntax", "lint", "secrets", "codeQuality", "security", "accessibility",
-         "seo", "links", "compatibility", "dataIntegrity", "documentation",
-         "performance", "aiReview", "fakeFixDetector", "dependencyFreshness",
-         "maliciousDeps", "licenses", "iacSecurity", "ciHardening",
-         "migrations", "authFlaws", "flakyTests"];
+      : (REGISTRY_MODULES.modules as Array<{ name: string }>).map((m) => m.name);
     setAnimModules(names.map((n) => ({ name: n, status: "pending" as const, checks: 0, issues: 0, duration: 0 })));
   }, [params.tier]);
 
@@ -166,12 +186,13 @@ export default function ScanStatus() {
       setAnimIndex((prev) => {
         const next = prev + 1;
         if (next >= animModules.length) return prev;
+        // Progress only — checks/duration stay 0 until the real result
+        // arrives; a fabricated "17 checks · 320ms" is a lie the customer
+        // pays $99 to read.
         setAnimModules((mods) =>
           mods.map((m, i) => ({
             ...m,
             status: i < next ? "passed" : i === next ? "running" : "pending",
-            checks: i < next ? 5 + i * 3 : 0,
-            duration: i < next ? 80 + i * 40 : 0,
           }))
         );
         return next;
@@ -190,8 +211,13 @@ export default function ScanStatus() {
         .then((data) => {
           if (data.repoUrl) {
             setParams((p) => ({ ...p, repo: data.repoUrl, tier: data.tier || p.tier }));
+          } else if (typeof data.error === "string" && data.error.startsWith("Error:")) {
+            // A lookup that itself broke (not "this id does not exist") is a real failure.
+            setScanResult({ status: "failed", modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0, error: "Could not load session" });
+            setScanning(false);
           } else {
-            setScanResult({ status: "failed", modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0, error: "No repository URL found" });
+            // Unknown id: there is no scan behind this link — not a failed, paid run.
+            setNoScan(true);
             setScanning(false);
           }
         })
@@ -202,40 +228,18 @@ export default function ScanStatus() {
       return;
     }
 
-    if (!params.repo) return;
+    if (!params.repo) {
+      // No session id and no repo: nothing can ever start, so never show a
+      // progress bar (Bible Forbidden #4 — the page must not sit at 5%).
+      setNoScan(true);
+      setScanning(false);
+      return;
+    }
+    // The scan is started by <LiveScanTerminal> (mounted below whenever
+    // scanning && repo) — exactly ONE POST /api/scan/run. This page used to
+    // fire its own POST as well, so two paid runs raced each other and the
+    // second could re-charge on a session the first had not yet completed.
     scanTriggered.current = true;
-
-    fetch("/api/scan/run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId: params.id, repoUrl: params.repo, tier: params.tier }),
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        // Normalise any status the UI doesn't render (pending, running,
-        // cancelled, unexpected) into a failed result so the user never
-        // sees a page stuck at 100% with a misleading "Scanning..." header.
-        const knownStates = new Set(["complete", "failed", "expired"]);
-        if (!data || !knownStates.has(data.status)) {
-          setScanResult({
-            status: "failed",
-            modules: data?.modules || [],
-            totalModules: data?.totalModules || 0,
-            completedModules: data?.completedModules || 0,
-            totalIssues: data?.totalIssues || 0,
-            totalFixed: data?.totalFixed || 0,
-            duration: data?.duration || 0,
-            error: data?.error || `Scan returned unexpected state: ${data?.status || "none"}`,
-          });
-        } else {
-          setScanResult(data);
-        }
-        setScanning(false);
-      })
-      .catch((err) => {
-        setScanResult({ status: "failed", modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0, error: err.message });
-        setScanning(false);
-      });
   }, [params]);
 
   const formatTime = (s: number) => s >= 60 ? `${Math.floor(s / 60)}m ${(s % 60).toString().padStart(2, "0")}s` : `${s}s`;
@@ -307,10 +311,12 @@ export default function ScanStatus() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tier: upgradeTier, repoUrl: params.repo }),
       });
-      const data = await res.json() as { checkoutUrl?: string };
+      const data = await res.json() as { checkoutUrl?: string; error?: string };
       if (data.checkoutUrl) {
         window.location.href = data.checkoutUrl;
       } else {
+        // Say why (e.g. sales paused) instead of silently resetting the button.
+        setUpgradeError(data.error || "Could not start checkout. Please try again.");
         setUpgradingToFix(false);
       }
     } catch {
@@ -338,11 +344,36 @@ export default function ScanStatus() {
   const isFailed = scanResult?.status === "failed";
   const isExpired = scanResult?.status === "expired";
   const isEndState = isComplete || isFailed || isExpired;
+  const loading = !hydrated || (!scanResult && !params.repo);
   const displayModules = scanResult ? scanResult.modules : animModules;
   const displayProgress = scanResult ? 100 : Math.min(Math.round((animIndex / Math.max(animModules.length, 1)) * 95) + 5, 95);
 
+  if (noScan && !scanResult) {
+    return (
+      <main className="flex-1 bg-background px-6 py-12 sm:py-16">
+        <div className="max-w-3xl mx-auto text-center" data-testid="scan-not-found">
+          <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium mb-5 bg-slate-50 border border-slate-200 text-slate-700">
+            <span className="w-2 h-2 rounded-full bg-slate-400" />
+            No scan found
+          </div>
+          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight mb-3 text-foreground">
+            We couldn&apos;t find a scan for this link
+          </h1>
+          <p className="text-sm text-muted mb-8">
+            This page needs a scan link, and the one you opened is missing or doesn&apos;t match any scan.
+            Start a new scan to get a fresh link.
+          </p>
+          <div className="flex flex-wrap gap-3 justify-center">
+            <Link href="/#pricing" className="btn-primary px-6 py-3 text-sm">Start a scan</Link>
+            <Link href="/" className="px-6 py-3 text-sm rounded-xl border border-border">Back to GateTest</Link>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   return (
-    <main className="min-h-screen bg-background px-6 py-12">
+    <main className="flex-1 bg-background px-6 py-12 sm:py-16">
       <div className={`${isComplete && (scanResult?.totalIssues || 0) > 0 ? "max-w-4xl" : "max-w-3xl"} mx-auto transition-all duration-300`}>
         {/* Header */}
         <div className="text-center mb-8">
@@ -359,34 +390,46 @@ export default function ScanStatus() {
             }`} />
             {isComplete ? "Scan Complete" :
              isExpired ? "Session Expired" :
-             isFailed ? "Scan Failed" : "Scanning..."}
+             isFailed ? "Scan Failed" :
+             loading ? "Loading scan" : "Scanning..."}
           </div>
 
-          <h1 className="text-3xl sm:text-4xl font-bold mb-3 text-foreground">
+          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight mb-3 text-foreground">
             {isComplete ? (
               (scanResult?.totalIssues || 0) === 0
                 ? "All Clear"
                 : `${scanResult?.totalIssues} Issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} Found`
             ) : isExpired ? "Session Expired" :
-               isFailed ? "Scan Failed" : "Scanning..."}
+               isFailed ? "Scan Failed" :
+               loading ? "Loading your scan" : "Scanning..."}
           </h1>
 
           {params.repo && (
             <p className="text-sm text-muted font-mono">{params.repo}</p>
           )}
-          <p className="mt-2 text-xs text-slate-400">
-            🔒 Your code is scanned in memory and never stored on our servers.
+          <p className="mt-2 text-xs text-muted">
+            🔒 Your source is held only while the scan runs and never stored; findings stay in your scan history.
           </p>
+          {/* Not checked — a fallback engine or the file cap must never wear "All Clear" unqualified. */}
+          {isComplete && notCheckedNotices(scanResult?.coverage).length > 0 && (
+            <div role="status" className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-left text-sm text-foreground">
+              <p className="font-semibold">Not everything was checked</p>
+              <ul className="mt-1 list-disc pl-5 space-y-1">
+                {notCheckedNotices(scanResult?.coverage).map((line: string) => <li key={line}>{line}</li>)}
+              </ul>
+            </div>
+          )}
         </div>
 
-        {/* Progress */}
+        {/* Progress — never rendered before the client knows there is a scan */}
+        {!loading && (
         <div className="mb-8">
           <div className="flex justify-between items-center text-sm mb-2">
             <span className="text-muted">{scanResult ? `${scanResult.completedModules} modules` : `Module ${animIndex + 1} of ${animModules.length}`}</span>
             <span className="font-bold text-accent">{displayProgress}%</span>
             <span className="text-muted font-mono">{formatTime(elapsed)}</span>
           </div>
-          <div className="w-full h-2 bg-surface-dark rounded-full overflow-hidden">
+          <div className="w-full h-2 bg-[var(--border)] rounded-full overflow-hidden">
             <div className={`h-full rounded-full transition-all duration-700 ${scanning ? "progress-glow" : ""}`}
               style={{
                 width: `${displayProgress}%`,
@@ -396,6 +439,7 @@ export default function ScanStatus() {
               }} />
           </div>
         </div>
+        )}
 
         {/* Live terminal — visible during scan */}
         {scanning && params.repo && (
@@ -404,8 +448,26 @@ export default function ScanStatus() {
               repoUrl={params.repo}
               tier={params.tier}
               sessionId={params.id}
-              onComplete={(data) => {
-                setScanResult(data as unknown as ScanResult);
+              onComplete={(raw) => {
+                const data = raw as unknown as ScanResult;
+                // Normalise any status the UI doesn't render (pending,
+                // running, cancelled) into a failed result so the page never
+                // sits at 100% under a "Scanning..." header.
+                const knownStates = new Set(["complete", "failed", "expired"]);
+                if (!data || !knownStates.has(data.status)) {
+                  setScanResult({
+                    status: "failed",
+                    modules: data?.modules || [],
+                    totalModules: data?.totalModules || 0,
+                    completedModules: data?.completedModules || 0,
+                    totalIssues: data?.totalIssues || 0,
+                    totalFixed: data?.totalFixed || 0,
+                    duration: data?.duration || 0,
+                    error: data?.error || `Scan returned unexpected state: ${data?.status || "none"}`,
+                  });
+                } else {
+                  setScanResult(data);
+                }
                 setScanning(false);
               }}
               onError={(err) => {
@@ -432,7 +494,7 @@ export default function ScanStatus() {
             return (
               <div key={mod.name}
                 className={`flex items-center gap-3 p-3 rounded-xl border transition-all ${
-                  mod.status === "passed" ? "bg-white border-green-100" :
+                  mod.status === "passed" ? "bg-[var(--surface-solid)] border-green-100" :
                   mod.status === "failed" ? "bg-amber-50/50 border-amber-200" :
                   mod.status === "running" ? "bg-amber-50/50 border-amber-200" :
                   mod.status === "skipped" ? "bg-slate-50 border-slate-200" :
@@ -547,7 +609,7 @@ export default function ScanStatus() {
                     Fix all {scanResult?.totalIssues} issue{(scanResult?.totalIssues || 0) !== 1 ? "s" : ""} automatically
                   </p>
                   <p className="text-sm text-muted">
-                    Claude reads each finding, writes the patch, re-validates it, adds a regression test, and opens a pull request. Included in your tier.
+                    The fix engine reads each finding, writes the patch, re-validates it, adds a regression test, and opens a pull request. Included in your tier.
                   </p>
                 </div>
                 <button
@@ -567,7 +629,14 @@ export default function ScanStatus() {
                 repoUrl={params.repo}
                 tier={params.tier}
                 onUpgradeToFix={(_f: Finding) => handleUpgradeToFix("scan_fix")}
+                scanId={params.id || undefined}
               />
+            )}
+
+            {/* One question, once per scan — a bad answer opens an issue on
+                our side before it lands on a review site. */}
+            {isComplete && (
+              <ScanFeedback surface="repo" scanId={params.id || null} tier={params.tier} contextKey={params.repo} />
             )}
 
             {/* Manual-review surfacing — findings whose file location couldn't
@@ -598,10 +667,10 @@ export default function ScanStatus() {
                 nuclear) get the "Fix with AI" button. Quick / Full are
                 scan-only tiers; they see an upgrade card instead. */}
             {(scanResult?.totalIssues || 0) > 0 && (params.tier === "scan_fix" || params.tier === "nuclear") && (
-              <div className="p-5 rounded-xl border border-border bg-white">
+              <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)]">
                 <h2 className="font-bold text-foreground mb-2">Or let GateTest fix it for you</h2>
                 <p className="text-sm text-muted mb-4">
-                  Skip the copy-paste — Claude reads each finding, generates the fix, re-validates against the scanner, writes a regression test, and opens a pull request on your repo. Included with your {params.tier === "nuclear" ? "Forensic Scan" : "Scan + Fix"} tier.
+                  Skip the copy-paste — the fix engine reads each finding, generates the fix, re-validates against the scanner, writes a regression test, and opens a pull request on your repo. Included with your {params.tier === "nuclear" ? "Forensic Scan" : "Scan + Fix"} tier.
                 </p>
 
                 {!fixResult && !fixing && (
@@ -622,7 +691,7 @@ export default function ScanStatus() {
                     {/* Authentication for fix-PR creation. Three paths, in
                         order of preference:
                           1. Signed in via GitHub OAuth — token used automatically
-                          2. GateTestHQ App installed on the repo — falls through
+                          2. GateTest GitHub App installed on the repo — falls through
                           3. One-shot PAT pasted by the customer */}
                     <div className="mt-5 pt-5 border-t border-border/60">
                       {signedInUser ? (
@@ -679,7 +748,7 @@ export default function ScanStatus() {
                             value={customerPat}
                             onChange={(e) => setCustomerPat(e.target.value.trim())}
                             placeholder="ghp_… or github_pat_…"
-                            className="w-full px-3 py-2 rounded-lg border border-border bg-white text-sm font-mono"
+                            className="w-full px-3 py-2 rounded-lg border border-border bg-[var(--surface-solid)]text-sm font-mono"
                           />
                           <p className="text-[11px] text-muted mt-2 leading-relaxed">
                             Used <strong>only for this one fix request</strong>, never persisted,
@@ -714,7 +783,7 @@ export default function ScanStatus() {
                   <div className="flex items-center gap-3 p-4 rounded-lg bg-amber-50 border border-amber-200">
                     <span className="w-4 h-4 border-2 border-amber-600 border-t-transparent rounded-full animate-spin" />
                     <div>
-                      <p className="text-sm font-semibold text-amber-800">Claude is reading your code and generating fixes…</p>
+                      <p className="text-sm font-semibold text-amber-800">The fix engine is reading your code and generating fixes…</p>
                       <p className="text-xs text-amber-700 mt-0.5">Typically 30&ndash;90 seconds. Each fix is re-scanned before commit.</p>
 
                     </div>
@@ -821,7 +890,10 @@ export default function ScanStatus() {
                 Dynamic personalised copy — pulls the actual issue count from
                 this scan so the visitor sees "47 issues — Scan + Fix will
                 fix up to ~47 of them in a PR" not generic feature copy. */}
-            {(scanResult?.totalIssues || 0) > 0 && (params.tier === "quick" || params.tier === "full") && (
+            {upgradeError && (
+              <p role="status" className="text-sm text-muted p-4 rounded-xl border border-border bg-[var(--surface-solid)]">{upgradeError}</p>
+            )}
+            {!salesPaused && (scanResult?.totalIssues || 0) > 0 && (params.tier === "quick" || params.tier === "full") && (
               <div className="p-6 rounded-xl border-2 border-accent/30 bg-gradient-to-br from-accent/10 via-accent/5 to-transparent relative overflow-hidden">
                 {/* Subtle glow accent */}
                 <div aria-hidden="true" className="absolute -top-24 -right-24 w-64 h-64 bg-accent/10 rounded-full blur-3xl pointer-events-none" />
@@ -830,7 +902,7 @@ export default function ScanStatus() {
                     {scanResult?.totalIssues === 1 ? "Want this fixed automatically?" : `Want these ${scanResult?.totalIssues} issues fixed automatically?`}
                   </h2>
                   <p className="text-sm text-muted mb-5">
-                    Your <span className="font-semibold">{params.tier === "quick" ? "Quick" : "Full"}</span> scan found them. Upgrade tiers and Claude reads each finding, writes the fix, generates a regression test, then opens a pull request on your repo.
+                    Your <span className="font-semibold">{params.tier === "quick" ? "Quick" : "Full"}</span> scan found them. Upgrade tiers and the fix engine reads each finding, writes the fix, generates a regression test, then opens a pull request on your repo.
                   </p>
                   <div className={`grid grid-cols-1 ${params.tier === "quick" ? "md:grid-cols-3" : "md:grid-cols-2"} gap-4`}>
                     {params.tier === "quick" && (
@@ -838,18 +910,18 @@ export default function ScanStatus() {
                         type="button"
                         onClick={() => handleUpgradeToFix("full")}
                         disabled={upgradingToFix}
-                        className="group p-5 rounded-lg border border-border bg-white hover:border-accent/40 hover:shadow-md transition-all text-left disabled:opacity-60"
+                        className="group p-5 rounded-lg border border-border bg-[var(--surface-solid)]hover:border-accent/40 hover:shadow-md transition-all text-left disabled:opacity-60"
                       >
                         <p className="text-xs uppercase tracking-wider text-muted/70 font-semibold mb-1">Step 1</p>
                         <p className="font-bold text-foreground mb-1 text-base">Full Scan &mdash; $99</p>
-                        <p className="text-xs text-muted leading-relaxed">All 120 modules instead of 4. Same scan-only delivery, full coverage. You see every issue, then decide what to fix.</p>
+                        <p className="text-xs text-muted leading-relaxed">The {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) instead of 4. Same scan-only delivery, full coverage. You see every issue, then decide what to fix.</p>
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => handleUpgradeToFix("scan_fix")}
                       disabled={upgradingToFix}
-                      className="group relative p-5 rounded-lg border-2 border-accent bg-white hover:bg-accent/5 hover:shadow-lg transition-all text-left ring-2 ring-accent/20 disabled:opacity-60"
+                      className="group relative p-5 rounded-lg border-2 border-accent bg-[var(--surface-solid)]hover:bg-accent/5 hover:shadow-lg transition-all text-left ring-2 ring-accent/20 disabled:opacity-60"
                     >
                       <div className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-accent text-white text-[10px] font-bold uppercase tracking-wider">
                         Most popular
@@ -859,18 +931,18 @@ export default function ScanStatus() {
                         {upgradingToFix ? "Redirecting to checkout…" : "Scan + Fix — $199"}
                       </p>
                       <p className="text-xs text-muted leading-relaxed">
-                        Everything in Full <span className="font-semibold text-foreground">plus</span> Claude opens a PR with up to {scanResult?.totalIssues} fixes, regression tests, and pair-review. The auto-fix loop.
+                        Everything in Full <span className="font-semibold text-foreground">plus</span> the fix engine opens a PR with up to {scanResult?.totalIssues} fixes, regression tests, and pair-review. The auto-fix loop.
                       </p>
                     </button>
                     <button
                       type="button"
                       onClick={() => handleUpgradeToFix("nuclear")}
                       disabled={upgradingToFix}
-                      className="group p-5 rounded-lg border border-border bg-white hover:border-accent/40 hover:shadow-md transition-all text-left disabled:opacity-60"
+                      className="group p-5 rounded-lg border border-border bg-[var(--surface-solid)]hover:border-accent/40 hover:shadow-md transition-all text-left disabled:opacity-60"
                     >
                       <p className="text-xs uppercase tracking-wider text-muted/70 font-semibold mb-1">For CTOs</p>
                       <p className="font-bold text-foreground mb-1 text-base">Forensic Scan &mdash; $399</p>
-                      <p className="text-xs text-muted leading-relaxed">Scan + Fix + per-finding Claude diagnosis + attack-chain correlation + board-ready CISO executive summary.</p>
+                      <p className="text-xs text-muted leading-relaxed">Scan + Fix + per-finding AI diagnosis + attack-chain correlation + board-ready CISO executive summary.</p>
                     </button>
                   </div>
                   <p className="mt-5 text-xs text-muted text-center">
@@ -881,11 +953,11 @@ export default function ScanStatus() {
             )}
 
             {(scanResult?.totalIssues || 0) === 0 && (
-              <div className="p-5 rounded-xl border border-border bg-white text-center">
+              <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)]text-center">
                 <p className="text-sm text-muted mb-4">
                   {params.tier === "quick"
-                    ? "Passed the Quick Scan. Want to go deeper with all 120 modules?"
-                    : "Clean across all 120 modules."}
+                    ? `Passed the Quick Scan. Want to go deeper with the ${FULL_SCAN_MODULES}-module Full Scan?`
+                    : `Clean across the ${FULL_SCAN_MODULES}-module repository suite.`}
 
                 </p>
                 <div className="flex flex-col sm:flex-row gap-3 justify-center">
@@ -911,7 +983,7 @@ export default function ScanStatus() {
 
             {/* Branding */}
             <p className="text-center text-xs text-muted pt-2">
-              Scanned by GateTest &middot; gatetest.ai
+              Scanned by GateTest &middot; gatetest.io
             </p>
           </div>
         )}
@@ -927,14 +999,45 @@ export default function ScanStatus() {
           </div>
         )}
 
-        {/* Failed — scan ran but something went wrong */}
+        {/* Failed — scan ran but something went wrong. The customer has
+            PAID: "Try Again" must re-run THIS session (idempotent on the
+            same session id), never send them back to checkout, and
+            "contact support" must be a link that carries the session id. */}
         {isFailed && (
           <div className="text-center">
             <div className="p-5 rounded-xl bg-amber-50 border border-amber-200 mb-4">
               <p className="font-bold text-amber-700">{scanResult?.error || "Scan failed"}</p>
-              <p className="text-sm text-muted mt-1">Contact support to re-run the scan or receive a credit.</p>
+              <p className="text-sm text-muted mt-1">
+                Your payment is safe — a failed run is never charged twice. Re-run it now, or{" "}
+                <a
+                  className="underline"
+                  href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Scan failed — session ${params.id || "unknown"}`)}&body=${encodeURIComponent(`Repo: ${params.repo || "?"}\nTier: ${params.tier || "?"}\nSession: ${params.id || "?"}\nError: ${scanResult?.error || "?"}`)}`}
+                >
+                  email support with this session
+                </a>{" "}
+                for a manual re-run or a credit.
+              </p>
             </div>
-            <Link href="/#pricing" className="btn-primary px-6 py-3 text-sm">Try Again</Link>
+            <div className="flex flex-wrap gap-3 justify-center">
+              {params.repo && params.id ? (
+                <button
+                  type="button"
+                  className="btn-primary px-6 py-3 text-sm"
+                  onClick={() => {
+                    setScanResult(null);
+                    setScanning(true);
+                    scanTriggered.current = false;
+                    setAnimIndex(0);
+                    startTimeRef.current = Date.now();
+                  }}
+                >
+                  Re-run this scan
+                </button>
+              ) : (
+                <Link href="/#pricing" className="btn-primary px-6 py-3 text-sm">Start a new scan</Link>
+              )}
+              <Link href="/" className="px-6 py-3 text-sm rounded-xl border border-border">Back to GateTest</Link>
+            </div>
           </div>
         )}
 

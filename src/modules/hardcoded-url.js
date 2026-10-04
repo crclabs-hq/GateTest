@@ -23,6 +23,9 @@
  *   - constants explicitly named `DEV_URL` / `LOCAL_URL` / `TEST_URL`
  *   - URLs inside block/line comments
  *   - `localhost` inside config schema descriptions / JSDoc
+ *   - XML namespace names (`xmlns="http://www.w3.org/2000/svg"`) — a
+ *     URI that identifies a vocabulary, never fetched
+ *   - RFC 2606 documentation hosts (`example.com`, `*.example`, `*.invalid`)
  *
  * Competitors:
  *   - ESLint doesn't catch it.
@@ -33,7 +36,15 @@
  * Rules:
  *
  *   error:   Hardcoded `http://localhost` / `http://127.0.0.1` /
- *            `http://0.0.0.0` in non-test production source.
+ *            `http://0.0.0.0` in non-test production source, passed
+ *            directly to a network/redirect call or a `location.*`
+ *            assignment. Quiet when the SAME host is a data-table value
+ *            (an object property or array element in a config/health-
+ *            check manifest), a function parameter default, or has an
+ *            env/variable-driven port (`` `http://localhost:${port}` ``)
+ *            — issue #633: 11/15 sampled findings on a real monorepo were
+ *            a per-unit health-check manifest where every entry IS
+ *            supposed to be loopback.
  *            (rule: `hardcoded-url:localhost:<rel>:<line>`)
  *
  *   error:   Hardcoded RFC1918 private-range URL
@@ -54,31 +65,41 @@
  */
 
 const fs = require('fs');
+const { literalKindAt } = require('../core/source-strip');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
+const { isNonUserFacingPage } = require('../core/scan-scope');
+const { isOperatorCliFile } = require('../core/operator-cli');
 const BaseModule = require('./base-module');
 
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor', '.terraform', 'out',
-];
+// Directory excludes beyond what `BaseModule._collectFiles` already skips
+// (node_modules, .git, dist, build, coverage, .next, out, …). The old
+// private walk (removed under KI #104) also skipped these.
+const EXTRA_EXCLUDES = ['.terraform'];
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
-
-const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec|fixtures?|stories|storybook|e2e)(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)$/i;
 
 // Filenames we skip entirely (config examples, docs, local dev infra).
 const SKIP_BASENAME_RE = /^(?:\.env(\..*)?|.*\.example|.*\.md|.*\.mdx|README.*|CHANGELOG.*|MIGRATION.*|playwright\.config\..*|vitest\.config\..*|jest\.config\..*|cypress\.config\..*|webpack\.config\..*|vite\.config\..*|rollup\.config\..*)$/i;
 
-// URL-shaped capture. We match `<scheme>://<host>[:port][/path]`.
-const URL_RE = /\b(https?):\/\/([A-Za-z0-9_.-]+(?::\d+)?)(\/[^\s'"`)]*)?/g;
+// URL-shaped capture. We match `<scheme>://<host>[:port][/path]`. A host
+// label begins with a letter or digit: `http://.` at the end of the sentence
+// "use https:// instead of http://." is prose, not a host
+// (website/app/lib/website-scanner.ts:321, our own scanner, 2026-09-13).
+const URL_RE = /\b(https?):\/\/([A-Za-z0-9][A-Za-z0-9_.-]*(?::\d+)?)(\/[^\s'"`)]*)?/g;
 
 // RFC1918 + link-local + loopback host shapes.
 // 10.x, 172.16-31.x, 192.168.x, 169.254.x, 127.x, 0.0.0.0
 const PRIVATE_IP_RE = /^(?:10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+)(?::\d+)?$/;
 const LOCALHOST_RE = /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|::1)(?::\d+)?$/i;
 
-// Internal TLDs + common staging subdomain prefixes.
-const INTERNAL_TLD_RE = /\.(?:internal|local|lan|corp|intra|localhost|test|example)(?::\d+)?$/i;
+// Internal TLDs + common staging subdomain prefixes. `.test` stays here: RFC
+// 2606 reserves it, but Valet-style local development uses it for real
+// hosts that will not resolve in production. `.example` and `.invalid` are
+// the other two RFC 2606 names and they exist to be written down —
+// `https://your-site.example` in a CLI usage string is `example.com` with a
+// different spelling, so they join DOC_TLD_RE below instead.
+const INTERNAL_TLD_RE = /\.(?:internal|local|lan|corp|intra|localhost|test)(?::\d+)?$/i;
 const STAGING_HOST_RE = /^(?:staging|stage|dev|test|qa|uat|preprod|pre-prod)\.[A-Za-z0-9_.-]+$/i;
 
 // Variable-name hints that say "this is deliberately dev-only".
@@ -86,7 +107,40 @@ const DEV_CONTEXT_LINE_RE = /\b(?:DEV|LOCAL|DEVELOPMENT|TEST|DEBUG|E2E_BASE_URL|
 
 // Dev-guard: `if (process.env.NODE_ENV !== 'production')` / `!== "prod"`
 // on the current or a recent line.
-const DEV_GUARD_RE = /\bprocess\.env\.NODE_ENV\s*(?:===|!==|==|!=)\s*['"`](?:development|dev|test|local|staging)['"`]|NODE_ENV\s*(?:===|!==|==|!=)\s*['"`]production['"`]|__DEV__\b|isDev(?:elopment)?\b|isLocal\b|isTest\b/;
+// `case 'development':` in a `switch (VERCEL_ENV / NODE_ENV)` is the same
+// guard written as a switch (trpc www/src/utils/env.js:41-42).
+const DEV_GUARD_RE = /\bprocess\.env\.NODE_ENV\s*(?:===|!==|==|!=)\s*['"`](?:development|dev|test|local|staging)['"`]|NODE_ENV\s*(?:===|!==|==|!=)\s*['"`]production['"`]|__DEV__\b|isDev(?:elopment)?\b|isLocal\b|isTest\b|\bcase\s+['"`](?:development|dev|local|test)['"`]\s*:/;
+
+// The "use env in prod, localhost in dev" pattern in its OTHER spellings —
+// each one measured on a real repo and reported as a leak:
+//   ternary across lines — `process.env.VERCEL_URL ? 'https://' + … : 'http://localhost:3000'`
+//     (trpc www/og-image/pages/api/_ref/vercel.tsx:36-38, utils/fetchFont.ts:3-5)
+//   schema default        — zod/joi/yup `.default('http://localhost:3000')`, envalid `devDefault:`
+//     (trpc www/src/utils/env.js:16) — a documented dev default IS the fix this rule suggests
+//   the bound address     — `server.listen(PORT, () => log(`http://localhost:${PORT}`))`
+//     (prisma apps/lsp-playground/src/cli.ts:256-257) — a server announcing where it is listening
+//   WHATWG parse base     — `new URL(req.url, 'http://localhost')`, `location.href || 'http://localhost'`: the host is discarded
+//     (prisma apps/lsp-playground/src/cli.ts:15 → :30)
+const ENV_TERNARY_RE = /\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*\?[^;]*?:\s*['"`]$/;
+const SCHEMA_DEFAULT_RE = /\.(?:default|devDefault)\s*\(\s*['"`]$|\bdevDefault\s*:\s*['"`]$/;
+const LISTEN_RE = /\.listen\s*\(/;
+const BARE_LOCALHOST_RE = /^https?:\/\/localhost\/?['"`]/i;
+
+// `before` and `maskedContent` are the masked text (the parse-base call is
+// code); `line` is raw because the `'http://localhost` it looks for is the
+// string's own content.
+function isUrlParseBase(line, before, maskedContent) {
+  if (/\bnew\s+URL\s*\([^,]+,\s*['"`]$/.test(before)) return true;
+  // The fallback of a browser location — `window.location.href ||
+  // 'http://localhost'`, `document.baseURI ?? 'http://localhost'` — is the
+  // origin a relative URL resolves against when there is no window (axios
+  // lib/platform/common/utils.js; #418's corpus run, 2026-09-02). A bare
+  // host anywhere else — a fetch target, a non-env ternary — still fires:
+  // tests/hardcoded-url.test.js holds that control pair.
+  if (/\b(?:href|origin|baseURI|location)\)*\s*(?:\|\||\?\?)\s*['"`]$/.test(before)) return true;
+  const decl = line.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*['"`]https?:\/\/localhost/);
+  return !!decl && new RegExp(`\\bnew\\s+URL\\s*\\([^,]+,\\s*${decl[1]}\\b`).test(maskedContent);
+}
 
 // Documentation-URL allowlist — common examples.
 const DOC_ALLOWLIST = new Set([
@@ -100,17 +154,206 @@ const DOC_ALLOWLIST = new Set([
   'foo.com',
   'bar.com',
 ]);
+// RFC 2606 §2 documentation TLDs (see INTERNAL_TLD_RE for why `.test` is not here).
+const DOC_TLD_RE = /\.(?:example|invalid)$/i;
 
-function isInString(line, idx) {
-  let inS = false; let inD = false; let inT = false;
-  for (let i = 0; i < idx && i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '\\') { i += 1; continue; }
-    if (!inD && !inT && ch === '\'') inS = !inS;
-    else if (!inS && !inT && ch === '"') inD = !inD;
-    else if (!inS && !inD && ch === '`') inT = !inT;
+// A URL that IDENTIFIES rather than LOCATES. XML namespace names are URIs by
+// spec and W3C's are all `http://` by policy — `xmlns="http://www.w3.org/
+// 2000/svg"` is the name of the SVG vocabulary, and no browser, CSP or MITM
+// ever fetches it. Six of this repo's own `insecure-scheme` findings were
+// that attribute in badge SVGs (website/app/lib/badge-svg.ts:74, 2026-09-13).
+// Two tells, either is enough: the W3C host, or the attribute / DOM call
+// that takes a namespace name (`xmlns:xlink=`, `createElementNS(`,
+// `setAttributeNS(`, `namespaceURI`).
+const NAMESPACE_HOSTS = new Set(['www.w3.org']);
+const NAMESPACE_CONTEXT_RE = /\bxmlns(?::[\w-]+)?\s*=\s*["'{]*$|\b(?:createElementNS|setAttributeNS|getAttributeNS|hasAttributeNS|removeAttributeNS)\s*\(\s*["']$|\bnamespaceURI\b[^"']*["']$/;
+
+// issue #633 (2026-09-22): Tallrig sampled 15 of 73 `localhost` findings on
+// their monorepo. 11/15 were a service-catalog data table — a per-unit
+// health-check manifest (`const SERVICES = [{ url: "http://127.0.0.1:8080"
+// }]`) where every entry IS supposed to be loopback, not a leaked remote
+// target. 2/15 a log banner with a variable port and a function parameter
+// default. 2/15 were REAL: a loopback probe missing the env override its
+// sibling probes have, at an actual fetch/redirect call site. The
+// defendant is the RULE, not the file: a loopback host in a plain
+// data-table value, a parameter default, or with a dynamic (env/variable)
+// port is configuration, not a hardcoded target — but the SAME host
+// passed straight to a network/redirect call keeps firing regardless of
+// which file it's in. No per-file allow-list.
+
+// A loopback string sitting right after an object property's `key:` or a
+// bare `,`/`[` array-element position — the shape of a data-table entry,
+// not a call argument. `before` is the masked line up to (not including)
+// the string's own content, so it still ends in the opening quote.
+//
+// Deliberately NOT a bare `/[:,[]\s*['"\`]$/`: a ternary's `? a : b` uses
+// the identical `:` character, and `isStaging ? 'https://…' : 'http://
+// localhost:4000'` is a real leak in its false branch, not a data table —
+// the FIRST alternative below requires the colon's key to be introduced by
+// `{` or `,` (an actual property position), which a ternary's colon never
+// is (issue #633, caught by tests/hardcoded-url.test.js's existing
+// "non-env ternary" positive control).
+const DATA_TABLE_VALUE_RE = /(?:[{,]\s*(?:[A-Za-z_$][\w$]*|['"][^'"]*['"])\s*:\s*['"`]$)|(?:[,[]\s*['"`]$)/;
+
+// The same data-table position, but the string is wrapped in a helper call
+// first — `health: http("http://127.0.0.1:3001/api/health")` (issue #657,
+// Tallrig's `PINNED_UNITS`: an 18-entry `const X: readonly T[] = [{ …,
+// health: http("…") }, …]` table where every entry normalizes its URL
+// through a `http()` helper before storing it). DATA_TABLE_VALUE_RE
+// requires the string to sit DIRECTLY after `key:`/`,`/`[`; a wrapping
+// call defeats it even though the call's result is still just a table
+// value, not a fetch target — `isNetworkCallSite` (checked before either
+// regex runs) is what still fires when the wrapping call itself IS the
+// network call (`url: fetch("http://localhost/x")` keeps blocking).
+// For the helper-wrapped form only, `^` is a property position too: in a
+// multi-line table the key opens its own line (`    health:
+// http("http://127.0.0.1:9120/health"),`, Tallrig's service registry,
+// 2026-10-03). A plain multi-line value (`  apiBase: "http://localhost:3000",`
+// later passed to fetch) is NOT exempted — tests/confidence-pr85-regression
+// pins it as a real leak.
+const DATA_TABLE_CALL_ARG_RE = /(?:(?:^|[{,])\s*(?:[A-Za-z_$][\w$]*|['"][^'"]*['"])\s*:\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*\(\s*['"`]$)|(?:[,[]\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*\(\s*['"`]$)/;
+
+// `probe(url = "http://127.0.0.1:9000/health")` — a configurable default,
+// not a hardcoded target. Covers a plain default and a TS-typed one
+// (`url: string = "..."`).
+const PARAM_DEFAULT_RE = /\(\s*[A-Za-z_$][\w$]*(?:\s*:\s*[^=()]+)?\s*=\s*['"`]$/;
+
+// The port is env/variable-driven — `http://localhost:${port}` — so what
+// actually gets dialed is not "localhost" at all once resolved. URL_RE's
+// port group only matches literal digits, so a template port leaves `host`
+// as the bare loopback name with `:${...}` (or `${...}` with no colon,
+// `localhost${suffix}`) immediately following in the RAW line.
+const DYNAMIC_PORT_RE = /^:?\$\{/;
+
+// Call/assignment shapes that actually DIAL or REDIRECT to the URL —
+// these keep firing even when the string also happens to sit after a
+// colon (`fetch({ url: "http://localhost/x" })` is still a fetch target).
+const NETWORK_CALL_NAMES = new Set([
+  'fetch', 'axios', 'got', 'ky', 'superagent', 'request', 'redirect',
+  'navigate', 'get', 'post', 'put', 'patch', 'delete', 'head', 'push',
+  'open', 'send',
+]);
+const LOCATION_ASSIGN_RE = /\blocation\.(?:href|hash|search)\s*=\s*['"`]$/;
+
+/**
+ * The name of the call whose argument list directly encloses the position
+ * just before `beforeCode` ends (a string's opening quote) — walking
+ * backward and stopping at the first `(` not balanced by a `)` already
+ * seen. `fetch("` -> `fetch`; `axios.get("` -> `axios.get`; a nested,
+ * already-closed call in between does not confuse it (depth-tracked).
+ */
+function _enclosingCallee(beforeCode) {
+  let depth = 0;
+  for (let p = beforeCode.length - 1; p >= 0; p -= 1) {
+    const ch = beforeCode[p];
+    if (ch === ')') depth += 1;
+    else if (ch === '(') {
+      if (depth === 0) {
+        const head = beforeCode.slice(0, p);
+        const m = head.match(/([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*$/);
+        return m ? m[1].replace(/\s+/g, '') : null;
+      }
+      depth -= 1;
+    }
   }
-  return inS || inD || inT;
+  return null;
+}
+
+/** Is this loopback string a direct argument to a network/redirect call, or a `location.*` assignment? */
+function isNetworkCallSite(before) {
+  if (LOCATION_ASSIGN_RE.test(before)) return true;
+  const beforeCode = before.replace(/['"`]$/, '');
+  const callee = _enclosingCallee(beforeCode);
+  if (!callee) return false;
+  const segs = callee.split('.');
+  return NETWORK_CALL_NAMES.has(segs[segs.length - 1]);
+}
+
+// A URL mentioned INSIDE A SENTENCE is documentation, not a target. Gluecron
+// (2026-10-03): `"... (e.g. http://localhost:11434)"` in an error message,
+// `impact: "Links in emails point at http://localhost:3000 and ..."`, and a
+// multi-line prompt template saying `runs at http://localhost:3000 with ...`.
+// "Not URL-shaped as a whole" is token-based: the URL is preceded, inside its
+// string literal, by a word and whitespace (`point at http://…`, `e.g. http://…`).
+// A URL that opens the string or sits straight after punctuation
+// (`fetch("https://x.test")` inside a snippet) is still a URL. The one
+// carve-out is a shell command line (`curl http://localhost:3000`) — that
+// string IS executed.
+const SHELL_COMMAND_LITERAL_RE = /^\s*(?:curl|wget|http|https|xh|httpie)\s/i;
+
+/**
+ * The raw content of the quoted literal that encloses `idx` on this line, and
+ * the URL's offset in it; or null. Delimiters come from the MASKED line
+ * (`code`, src/core/source-strip.js via BaseModule._maskedLines — the one
+ * definition of where a string begins and ends): contents are blanked there,
+ * so the nearest quote character before the URL is its own literal's opener.
+ */
+function enclosingLiteral(line, code, idx) {
+  let open = -1;
+  for (let p = Math.min(idx, code.length) - 1; p >= 0 && open === -1; p -= 1) {
+    if ('"\'`'.includes(code[p])) open = p;
+  }
+  if (open === -1) return null;
+  const close = code.indexOf(code[open], idx);
+  const end = close === -1 ? line.length : close; // unclosed: a template literal that continues
+  return { text: line.slice(open + 1, end), at: idx - open - 1 };
+}
+
+/** Is the URL at `idx` one word inside a longer, sentence-like string? */
+function isProseMention(line, code, idx) {
+  const lit = enclosingLiteral(line, code, idx);
+  // Outside any literal on this line = the middle of a multi-line template.
+  // Such a line is prose only when it carries quote marks of its own that do
+  // not enclose the URL (a prompt quoting `"session=…"` or `"design-preview"`
+  // around the URL). A bare continuation line — `  preview at http://… for
+  // review` — keeps firing: tests/hardcoded-url.test.js pins that one.
+  if (lit === null && !/['"`]/.test(line)) return false;
+  const text = lit === null ? line : lit.text;
+  const before = lit === null ? line.slice(0, idx) : text.slice(0, lit.at);
+  if (SHELL_COMMAND_LITERAL_RE.test(text)) return false;
+  return /\S\s+$/.test(before);
+}
+
+// `X || "http://localhost…"` where X is a config value, not a literal: an
+// options property (`opts.baseUrl`, `config.host`), an env read, a settings
+// lookup (`getConfiguration("gluecron").get("host")`), or a local bound from
+// one of those (`const configured = (opts.configuredBaseUrl || "").trim()`).
+// The localhost is the documented dev default of a configurable value
+// (Gluecron vscode-extension/src/extension.ts:21, src/lib/google-oauth.ts:215).
+const CONFIG_ROOT_RE = /^(?:config|cfg|conf|configuration|options|opts|settings|params|props|args|env|process|import)\b/i;
+const CONFIG_MEMBER_RE = /(?:^|[^\w$.])(?:config|cfg|conf|configuration|options|opts|settings|params)\s*(?:\?\.|\.)/i;
+
+function isConfigDerived(before, maskedContent) {
+  const head = before.replace(/\s*(?:\|\||\?\?)\s*['"`]$/, '');
+  if (/\b(?:getConfiguration|getenv|loadConfig|readConfig)\b/.test(head)) return true;
+  const chain = /([A-Za-z_$][\w$]*(?:\s*(?:\?\.|\.)\s*[A-Za-z_$][\w$]*)*)\s*\)*$/.exec(head);
+  if (!chain) return false;
+  const text = chain[1].replace(/\s+/g, '');
+  if (CONFIG_ROOT_RE.test(text) || /\.env\./.test(text)) return true;
+  // A bare local: look at the right-hand side of its declaration.
+  if (!/^[A-Za-z_$][\w$]*$/.test(text)) return false;
+  const decl = new RegExp(`\\b(?:const|let|var)\\s+${text.replace(/\$/g, '\\$')}\\b[^=;\\n]*=([^;]*)`).exec(maskedContent);
+  return !!decl && (/\bprocess\.env\b|\bimport\.meta\.env\b|\bgetConfiguration\b/.test(decl[1]) || CONFIG_MEMBER_RE.test(decl[1]));
+}
+
+/** The text of the call whose argument list encloses `pos` (masked source, up to 12 lines). */
+function enclosingCallText(masked, i, pos) {
+  const text = `${masked[i].slice(pos)}\n${masked.slice(i + 1, i + 12).join('\n')}`;
+  let depth = 0;
+  for (let p = 0; p < text.length; p += 1) {
+    if (text[p] === '(') depth += 1;
+    else if (text[p] === ')') {
+      if (depth === 0) return text.slice(0, p);
+      depth -= 1;
+    }
+  }
+  return text;
+}
+
+/** `fetch("http://localhost/…", { unix: SOCKET })` — the runtime dials the socket; the URL host is discarded. */
+function isUnixSocketCall(before, masked, i, pos) {
+  if (!isNetworkCallSite(before)) return false;
+  return /(?:^|[{,\s])unix\s*:/.test(enclosingCallText(masked, i, pos));
 }
 
 class HardcodedUrlModule extends BaseModule {
@@ -123,7 +366,10 @@ class HardcodedUrlModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
-    const files = this._findFiles(projectRoot);
+    // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104);
+    // the basename skip-list is applied on top of it.
+    const files = this._collectFiles(projectRoot, [...SOURCE_EXTS], EXTRA_EXCLUDES)
+      .filter((f) => !SKIP_BASENAME_RE.test(path.basename(f)));
 
     if (files.length === 0) {
       result.addCheck('hardcoded-url:no-files', true, {
@@ -149,59 +395,55 @@ class HardcodedUrlModule extends BaseModule {
     });
   }
 
-  _findFiles(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 12) return;
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full, depth + 1);
-        else if (entry.isFile()) {
-          if (SKIP_BASENAME_RE.test(entry.name)) continue;
-          const ext = path.extname(entry.name).toLowerCase();
-          if (SOURCE_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(projectRoot);
-    return out;
-  }
-
   _scanFile(file, projectRoot, result) {
     let content;
     try { content = fs.readFileSync(file, 'utf-8'); } catch { return 0; }
 
-    const rel = path.relative(projectRoot, file);
-    const isTestFile = TEST_PATH_RE.test(rel);
-    const lines = content.split('\n');
+    const rel = repoRelative(projectRoot, file);
+    // Illustration directories join test files here rather than being skipped:
+    // a `localhost` URL in `examples/server.js` or `sandbox/client.js` is the
+    // demo working as intended, not a production defect. Downgraded to info so
+    // it stays visible without failing anyone's build. Measured on axios
+    // @81df7a5, where 3 of 5 localhost findings were in exactly those dirs.
+    // Benchmark and perf harnesses belong here for the same reason tests and
+    // examples do: `http://localhost:3000` in `benchmarks/http-server/` is
+    // the harness pointing at the server it is measuring, not a production
+    // URL that leaked. Measured on honojs/hono — 12 of its 17 blocking
+    // localhost findings were under `benchmarks/`, and 3 more under
+    // `runtime-tests/`. Scope, not severity: these stay visible at info.
+    const isTestFile = this._isTestPath(rel) || isNonUserFacingPage(rel);
+    // A dev-only tool (`frontend/scripts/doctor.mjs`, a shebang file) never
+    // ships either — the one definition is src/core/operator-cli.js (#842
+    // DR-6). Same rule as tests: scope, not severity — on record at info,
+    // never described as "the moment this ships".
+    const isDevTool = !isTestFile && isOperatorCliFile(rel, content, projectRoot);
+    const offRecord = isTestFile || isDevTool;
+    const where = isTestFile
+      ? 'in a test file — a fixture, not a leak'
+      : 'in a dev-only tool (scripts/, bin/, cli/) — never shipped';
+    const lines = content.split(/\r?\n/);
+    const masked = this._maskedLines(content);
+    const maskedAll = masked.join('\n');
     let issues = 0;
 
-    let inBlockComment = false;
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      const trimmed = line.trim();
+      const line = lines[i];      // raw: the URL text, messages, comment markers
+      const code = masked[i] || ''; // masked: every structural match
+      // A blank masked line is a comment, or the inside of a template literal
+      // spanning lines — the URL check below tells them apart, so no skip here.
 
-      if (inBlockComment) {
-        if (/\*\//.test(line)) inBlockComment = false;
-        continue;
-      }
-      if (/^\s*\/\*/.test(line) && !/\*\//.test(line)) {
-        inBlockComment = true;
-        continue;
-      }
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
-
-      // Suppressor comment on same or previous line.
+      // Suppressor comment on same or previous line — a comment, so raw.
       const prevLine = i > 0 ? lines[i - 1] : '';
       if (/\bhardcoded-url-ok\b/.test(line) || /\bhardcoded-url-ok\b/.test(prevLine)) continue;
 
-      // Skip lines whose identifier context says "dev URL".
+      // Skip lines whose identifier context says "dev URL". Raw on purpose:
+      // measured behaviour also honours a `// DEV only` annotation and a
+      // `/MOCK/` path inside the string, and the corpus has not been run on
+      // the narrower reading.
       if (DEV_CONTEXT_LINE_RE.test(line)) continue;
 
-      // Skip lines under a dev-guard on the current or last 3 lines.
+      // Skip lines under a dev-guard on the current or last 3 lines. Raw:
+      // the guard IS a string comparison (`!== 'production'`).
       const guardWindow = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
       if (DEV_GUARD_RE.test(guardWindow)) continue;
 
@@ -209,22 +451,28 @@ class HardcodedUrlModule extends BaseModule {
       URL_RE.lastIndex = 0;
       let m;
       while ((m = URL_RE.exec(line)) !== null) {
-        // Must be inside a quoted string to count (avoids matching
-        // comments we might have missed and package-json-like syntax).
-        if (!isInString(line, m.index)) continue;
+        // A URL is by definition string content: it counts only inside a
+        // string or template literal — not a comment, not a regex. One
+        // definition (src/core/source-strip.js literalKindAt).
+        if (literalKindAt(lines, masked, i, m.index) !== 'string') continue;
 
         const scheme = m[1].toLowerCase();
         const host = m[2];
         const hostNoPort = host.split(':')[0].toLowerCase();
 
         // Doc-example URLs are fine.
-        if (DOC_ALLOWLIST.has(hostNoPort)) continue;
+        if (DOC_ALLOWLIST.has(hostNoPort) || DOC_TLD_RE.test(hostNoPort)) continue;
+
+        // A namespace name is not a network URL. The attribute context is
+        // read from the RAW line: inside a template literal the whole
+        // `<svg xmlns="…"` is string content and the masked line is blank.
+        if (NAMESPACE_HOSTS.has(hostNoPort) || NAMESPACE_CONTEXT_RE.test(line.slice(Math.max(0, m.index - 40), m.index))) continue;
 
         // URL used inside a string-matching call (`.startsWith(`,
         // `.endsWith(`, `.includes(`, `.indexOf(`, `.match(`, `new RegExp(`,
         // or comparison operators `=== "http..."`) is a filter pattern,
         // not a fetch target.
-        const before = line.slice(Math.max(0, m.index - 40), m.index);
+        const before = code.slice(Math.max(0, m.index - 40), m.index);
         if (/\.(?:startsWith|endsWith|includes|indexOf|lastIndexOf|match|search|test|split|replace|replaceAll)\s*\(\s*['"`]$/.test(before)) continue;
         if (/new\s+RegExp\s*\(\s*['"`]$/.test(before)) continue;
         if (/(?:===|!==|==|!=)\s*['"`]$/.test(before)) continue;
@@ -232,48 +480,92 @@ class HardcodedUrlModule extends BaseModule {
         // Env-fallback: `process.env.X || "http://localhost..."` is
         // explicitly the "use env in prod, localhost in dev" pattern.
         if (/\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*['"`]$/.test(before)) continue;
+        const windowBefore = `${masked.slice(Math.max(0, i - 3), i).join('\n')}\n${code.slice(0, m.index)}`;
+        if (/(?:\|\||\?\?)\s*['"`]$/.test(windowBefore) && isConfigDerived(windowBefore, maskedAll)) continue;
+        // A URL named inside a sentence (error text, prompt template) is prose.
+        if (isProseMention(line, code, m.index)) continue;
+        // `fetch("http://localhost/…", { unix: SOCKET })` never dials that host.
+        if (isUnixSocketCall(before, masked, i, m.index)) continue;
+        if (ENV_TERNARY_RE.test(windowBefore)) continue;
+        if (SCHEMA_DEFAULT_RE.test(before)) continue;
+        if (LISTEN_RE.test(windowBefore)) continue;
+        if (BARE_LOCALHOST_RE.test(line.slice(m.index)) && isUrlParseBase(line, before, masked.join('\n'))) continue;
 
         if (LOCALHOST_RE.test(host)) {
+          // issue #633: a loopback host that is data-table configuration
+          // (an object property value, an array element, a parameter
+          // default) or whose port is env/variable-driven is not a
+          // hardcoded fetch target — UNLESS it's passed straight to a
+          // network/redirect call or a `location.*` assignment, which
+          // fires regardless of the shape it sits in.
+          if (!isNetworkCallSite(before)) {
+            const restOfLine = line.slice(m.index + m[0].length);
+            if (
+              DATA_TABLE_VALUE_RE.test(before)
+              || DATA_TABLE_CALL_ARG_RE.test(before)
+              || PARAM_DEFAULT_RE.test(before)
+              || DYNAMIC_PORT_RE.test(restOfLine)
+            ) {
+              continue;
+            }
+          }
           issues += this._flag(result, `hardcoded-url:localhost:${rel}:${i + 1}`, {
-            severity: isTestFile ? 'info' : 'error',
+            severity: offRecord ? 'info' : 'error',
             file: rel,
             line: i + 1,
             host,
             kind: 'localhost',
-            message: `${rel}:${i + 1} hardcoded \`${scheme}://${host}\` in source — localhost leaks break every non-developer machine the moment this ships`,
-            suggestion: 'Move the URL to a config file / env var (`process.env.API_BASE_URL`) with a documented default for local development. Guard any local-only fallback with `NODE_ENV !== "production"`.',
+            message: offRecord
+              ? `${rel}:${i + 1} hardcoded \`${scheme}://${host}\` ${where}; reported so the address is on record`
+              : `${rel}:${i + 1} hardcoded \`${scheme}://${host}\` in source — localhost leaks break every non-developer machine the moment this ships`,
+            suggestion: offRecord
+              ? 'Nothing to change unless this file is meant to reach a real service — then read the address from an env var so CI can point it elsewhere.'
+              : 'Move the URL to a config file / env var (`process.env.API_BASE_URL`) with a documented default for local development. Guard any local-only fallback with `NODE_ENV !== "production"`.',
           });
           continue;
         }
 
         if (PRIVATE_IP_RE.test(host)) {
           issues += this._flag(result, `hardcoded-url:private-ip:${rel}:${i + 1}`, {
-            severity: isTestFile ? 'info' : 'error',
+            severity: offRecord ? 'info' : 'error',
             file: rel,
             line: i + 1,
             host,
             kind: 'private-ip',
-            message: `${rel}:${i + 1} hardcoded RFC1918 private-range URL \`${scheme}://${host}\` — a developer's LAN address escaped into committed code`,
-            suggestion: 'Replace with a public hostname, a config/env var, or a service-discovery lookup. Never commit raw private IPs.',
+            // Same three-way wording as localhost above: the address in a test
+            // is a fixture on record, not a LAN address that escaped — the
+            // scanner's own code-scanning alerts on tests/ssrf.test.js said
+            // "escaped into committed code" about 169.254.169.254, which is
+            // link-local, not RFC1918, and is the test's subject (2026-09-05).
+            message: offRecord
+              ? `${rel}:${i + 1} hardcoded private / link-local URL \`${scheme}://${host}\` ${where}; reported so the address is on record`
+              : `${rel}:${i + 1} hardcoded private / link-local URL \`${scheme}://${host}\` (RFC1918, 169.254/16 or loopback) — a developer's LAN address escaped into committed code`,
+            suggestion: offRecord
+              ? 'Nothing to change unless this file really targets a live private host — then read the address from an env var.'
+              : 'Replace with a public hostname, a config/env var, or a service-discovery lookup. Never commit raw private IPs.',
           });
           continue;
         }
 
         if (INTERNAL_TLD_RE.test(host) || STAGING_HOST_RE.test(host)) {
           issues += this._flag(result, `hardcoded-url:internal-tld:${rel}:${i + 1}`, {
-            severity: isTestFile ? 'info' : 'warning',
+            severity: offRecord ? 'info' : 'warning',
             file: rel,
             line: i + 1,
             host,
             kind: 'internal-tld',
-            message: `${rel}:${i + 1} hardcoded internal/staging URL \`${scheme}://${host}\` — \`.internal\`/\`.local\`/staging subdomains won't resolve for external users`,
-            suggestion: 'Move the host to environment-specific config. Use env-driven base URLs so prod targets prod, staging targets staging, without code changes.',
+            message: offRecord
+              ? `${rel}:${i + 1} hardcoded internal/staging URL \`${scheme}://${host}\` ${where}; reported so the address is on record`
+              : `${rel}:${i + 1} hardcoded internal/staging URL \`${scheme}://${host}\` — \`.internal\`/\`.local\`/staging subdomains won't resolve for external users`,
+            suggestion: offRecord
+              ? 'Nothing to change unless this file really targets that host — then read it from an env var.'
+              : 'Move the host to environment-specific config. Use env-driven base URLs so prod targets prod, staging targets staging, without code changes.',
           });
           continue;
         }
 
         // Non-TLS external URL in production code.
-        if (scheme === 'http' && !isTestFile) {
+        if (scheme === 'http' && !offRecord) {
           issues += this._flag(result, `hardcoded-url:insecure-scheme:${rel}:${i + 1}`, {
             severity: 'warning',
             file: rel,

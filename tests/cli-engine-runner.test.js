@@ -1,7 +1,7 @@
 // =============================================================================
 // CLI-ENGINE-RUNNER TEST — website/app/lib/cli-engine-runner.js
 // =============================================================================
-// Bridges the website's in-memory fileContents to the full 120-module CLI
+// Bridges the website's in-memory fileContents to the full 121-module CLI
 // engine. Closes the "91 vs 22 modules" honesty gap.
 //
 // Tests are real-engine — we mkdtemp a workspace, write a tiny fixture,
@@ -232,12 +232,35 @@ describe('runFullEngine — mutation/chaos exclusion', () => {
     'utf8'
   );
 
-  it('passes skipModules: [mutation, chaos] to runSuite()', () => {
+  it('always skips every module that would execute customer-controlled code on the box, merged with any caller-supplied extras', () => {
     assert.match(
       src,
-      /runSuite\(suite,\s*\{\s*\n?\s*skipModules:\s*\[\s*['"]mutation['"]\s*,\s*['"]chaos['"]\s*\]/,
-      'runFullEngine must call runSuite(suite, { skipModules: ["mutation", "chaos"] }) — without this, paying Full/Forensic customers can get a confusing false "mutation testing" failure since the /tmp workspace never gets npm install run'
+      /runSuite\(suite,\s*\{\s*\n?\s*skipModules:\s*\[\.\.\.new Set\(\[\.\.\.HOSTED_UNSAFE_MODULES,\s*\.\.\./,
+      'runFullEngine must call runSuite(suite, { skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...skipModules])] }) — callers may ADD skips (the deterministic tier) but never REMOVE the hosted-unsafe set'
     );
+    const { HOSTED_UNSAFE_MODULES } = require('../website/app/lib/cli-engine-runner.js');
+    for (const m of ['mutation', 'chaos', 'unitTests', 'integrationTests', 'e2e', 'lint']) {
+      assert.ok(HOSTED_UNSAFE_MODULES.includes(m), `${m} runs customer code (or loads customer JS config) — it must never execute inside the hosted workspace`);
+    }
+  });
+
+  it('honours caller-supplied skipModules (the deterministic tier skips every Anthropic-calling module)', async () => {
+    const { AI_MODULE_NAMES } = require('./helpers/ai-module-names.js');
+    const out = await runFullEngine({
+      suite: 'full',
+      skipModules: AI_MODULE_NAMES,
+      fileContents: [
+        { path: 'README.md', content: '# project\n' },
+        { path: 'src/index.js', content: 'module.exports = function add(a, b) { return a + b; };\n' },
+      ],
+      deadlineMs: Date.now() + 120_000,
+    });
+    assert.equal(out.engine, 'cli');
+    assert.ok(out.modules.length >= 40, `expected the full suite (dozens of modules), got ${out.modules.length}`);
+    for (const name of AI_MODULE_NAMES) {
+      const m = out.modules.find((x) => x.name === name);
+      assert.ok(!m || m.status === 'skipped', `${name} must not RUN on a deterministic scan (status: ${m && m.status})`);
+    }
   });
 });
 

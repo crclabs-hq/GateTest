@@ -64,29 +64,50 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
-
-const EXCLUDE_DIRS = new Set([
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', 'out', 'target', 'vendor', '.terraform', '__pycache__',
-]);
+const { repoRelative } = require('../core/repo-path');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
 ]);
 const PY_EXTS = new Set(['.py']);
+const SCAN_EXTS = [...JS_EXTS, ...PY_EXTS];
+
+// The walk this module used to own skipped EVERY dot-prefixed entry
+// (`.github`, `.husky`, `.storybook`, dotfiles) — not just the excludes
+// BaseModule._collectFiles knows. Kept as a path filter so the file set
+// does not widen (KI #104); it also covers the old `.terraform` exclude.
+const HIDDEN_SEGMENT_RE = /(?:^|\/)\.[^/]/;
 
 const MINIFIED_RE = /\.(?:min|bundle|prod)\.[a-z]+$/i;
 
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs|e2e|fixtures?|stories|reliability-corpus)\//i;
-const TEST_FILE_RE = /\.(?:test|spec|e2e|stories)\.[a-z0-9]+$/i;
 
 const SUPPRESS_RE = /\bflag-ok\b/;
 
 // JS/TS: `if (true)` / `if (1)` / `if (!false)` / `if (!0)` possibly
 // with extra whitespace. We match the opening paren and require the
 // literal to be the SOLE expression — no `&&` / `||`.
-const JS_ALWAYS_TRUE_RE = /\bif\s*\(\s*(?:true|1|!\s*false|!\s*0)\s*\)/;
-const JS_ALWAYS_FALSE_RE = /\bif\s*\(\s*(?:false|0|!\s*true|!\s*1)\s*\)/;
+// The `if` must sit where a STATEMENT starts — line start, after `{` `}`
+// `;` `:` `)` or `else` — so the sentence "...is PHC income if (1) a named
+// individual must" in JSX text (DavenRoe USCorpTaxationsGuide.jsx:591, #842
+// DR-2) is not `if (1)`: a word precedes it, and no JS statement follows a
+// word. Prose that carries the `>` of its opening tag on an earlier line has
+// nothing else on its own line to say it is not code.
+const JS_STATEMENT_IF = /(?:^|[{};:)]|\belse)\s*if\s*\(\s*/.source;
+const JS_ALWAYS_TRUE_RE = new RegExp(`${JS_STATEMENT_IF}(?:true|1|!\\s*false|!\\s*0)\\s*\\)`);
+const JS_ALWAYS_FALSE_RE = new RegExp(`${JS_STATEMENT_IF}(?:false|0|!\\s*true|!\\s*1)\\s*\\)`);
+// A .jsx/.tsx line whose previous line ended by closing an opening tag (`>`,
+// not `=>`) and that does not itself start a tag, an expression or a block
+// is the text of that element — English, not JavaScript.
+const JSX_TAG_END_RE = /(?<!=)>\s*$/;
+const JSX_TEXT_START_RE = /^\s*(?!<|\{|\}|\))\S/;
+
+// Python: the empty-async-generator idiom —
+//     if False:
+//         yield  # pragma: no cover
+// is how a coroutine is declared an AsyncIterator that yields nothing
+// (DavenRoe csv_adapter.py:435, source.py:198; #842 DR-3). The branch is
+// dead ON PURPOSE; `if False:` guarding a real body is still the bug.
+const PY_BARE_YIELD_RE = /^\s*yield\s*(?:#.*)?$/;
 
 // JS/TS: `const FEATURE_X = true;` — stale flag collapsed into a compile-
 // time constant. We restrict to `const` (not `let` / `var`) because the
@@ -118,7 +139,10 @@ class FeatureFlagModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = (config && config.projectRoot) || process.cwd();
-    const files = this._collect(projectRoot);
+    // Shared walk replaced a private readdir sweep so --diff scans shrink the file set (KI #104).
+    const files = this._collectFiles(projectRoot, SCAN_EXTS).filter(
+      (abs) => !HIDDEN_SEGMENT_RE.test(repoRelative(projectRoot, abs)),
+    );
 
     if (files.length === 0) {
       result.addCheck('feature-flag:no-files', true, {
@@ -137,7 +161,7 @@ class FeatureFlagModule extends BaseModule {
     let issues = 0;
 
     for (const abs of files) {
-      const rel = path.relative(projectRoot, abs).replace(/\\/g, '/');
+      const rel = repoRelative(projectRoot, abs);
       if (MINIFIED_RE.test(rel)) continue;
       let text;
       try {
@@ -163,39 +187,15 @@ class FeatureFlagModule extends BaseModule {
     });
   }
 
-  _collect(root) {
-    const out = [];
-    const walk = (dir) => {
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (EXCLUDE_DIRS.has(e.name)) continue;
-        if (e.name.startsWith('.') && e.name !== '.') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          walk(full);
-        } else if (e.isFile()) {
-          const ext = path.extname(e.name).toLowerCase();
-          if (JS_EXTS.has(ext) || PY_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(root);
-    return out;
-  }
-
   _scanJs(rel, text, result) {
-    const isTest = TEST_PATH_RE.test(rel) || TEST_FILE_RE.test(rel);
+    const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
     const warnSev = isTest ? 'info' : 'warning';
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
     let issues = 0;
     let inBlock = false;
     let inTemplate = false;  // multi-line backtick template state
+    let prevCode = '';       // last non-blank stripped line (JSX text state)
 
     for (let i = 0; i < lines.length; i += 1) {
       let line = lines[i];
@@ -236,7 +236,9 @@ class FeatureFlagModule extends BaseModule {
       // the if-keyword is NOT inside a JS block (line doesn't start with `if`
       // after trim), treat as JSX text. Only applies to .jsx/.tsx files.
       const isJsxFile = /\.[jt]sx$/.test(rel);
-      const jsxTextContext = isJsxFile && />[^{]*\bif\s*\(/.test(line);
+      const jsxTextContext = isJsxFile && (/>[^{]*\bif\s*\(/.test(line)
+        || (JSX_TAG_END_RE.test(prevCode) && JSX_TEXT_START_RE.test(line)));
+      prevCode = line.trim() ? line : prevCode;
 
       // Rule 1: `if (true | 1 | !false | !0)` — always-true
       if (!jsxTextContext && JS_ALWAYS_TRUE_RE.test(line)) {
@@ -278,10 +280,10 @@ class FeatureFlagModule extends BaseModule {
   }
 
   _scanPy(rel, text, result) {
-    const isTest = TEST_PATH_RE.test(rel) || TEST_FILE_RE.test(rel);
+    const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
     const warnSev = isTest ? 'info' : 'warning';
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
     let issues = 0;
     let inDocstring = false;
     let docQuote = null;
@@ -325,8 +327,9 @@ class FeatureFlagModule extends BaseModule {
         issues += 1;
       }
 
-      // Rule 5: `if False:` / `if 0:` / `if not True:`
-      if (PY_ALWAYS_FALSE_RE.test(codeLine)) {
+      // Rule 5: `if False:` / `if 0:` / `if not True:` — unless the body is
+      // the bare `yield` of the empty-generator idiom (PY_BARE_YIELD_RE).
+      if (PY_ALWAYS_FALSE_RE.test(codeLine) && !this._isEmptyGeneratorIdiom(lines, i)) {
         result.addCheck(`feature-flag:py-always-false-if:${rel}:${i + 1}`, false, {
           severity: warnSev,
           message: 'Always-false conditional — dead branch. The body never executes.',
@@ -356,6 +359,23 @@ class FeatureFlagModule extends BaseModule {
   _suppressed(lines, i) {
     return (lines[i] && SUPPRESS_RE.test(lines[i])) ||
       (i > 0 && lines[i - 1] && SUPPRESS_RE.test(lines[i - 1]));
+  }
+
+  /**
+   * Is the `if False:` on line `i` the empty-generator idiom — a body that
+   * is ONE bare `yield` (a trailing `# pragma: no cover` allowed), with the
+   * next non-blank line dedented back out of the branch? A `yield` followed
+   * by anything else at the body's indent is a real dead branch and fires.
+   */
+  _isEmptyGeneratorIdiom(lines, i) {
+    const indent = (s) => (s.match(/^\s*/) || [''])[0].length;
+    const ifIndent = indent(lines[i]);
+    let j = i + 1;
+    while (j < lines.length && !lines[j].trim()) j += 1;
+    if (j >= lines.length || indent(lines[j]) <= ifIndent || !PY_BARE_YIELD_RE.test(lines[j])) return false;
+    let k = j + 1;
+    while (k < lines.length && !lines[k].trim()) k += 1;
+    return k >= lines.length || indent(lines[k]) <= ifIndent;
   }
 
   // Walks the line left-to-right and blanks out string-literal contents

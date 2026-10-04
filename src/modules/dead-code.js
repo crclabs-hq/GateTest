@@ -4,49 +4,35 @@
 
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { buildDeadCodeIndex } = require('./dead-code-index');
+const { isEntryPoint, manifestEntrypoints, isFrameworkExport } = require('../core/entrypoints');
+const { buildImportGraph, reverseGraph, JS_EXTS } = require('../core/import-graph');
+const { pythonImporters } = require('../core/python-imports');
 const { parseExportsWithAcorn } = require('./dead-code-extractor');
 
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor', '.terraform', 'out',
-];
+// Directory excludes beyond what `BaseModule._collectFiles` already skips
+// (node_modules, .git, dist, build, coverage, .next, out, …). The old
+// private walk (removed under KI #104) also skipped these.
+const EXTRA_EXCLUDES = ['.terraform'];
 
 const ALL_EXTS_MAIN = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py']);
-
-const ENTRYPOINT_DIRS = [
-  'bin/', 'tests/', 'test/', '__tests__/', 'scripts/',
-  'migrations/', 'pages/', 'app/', 'api/', 'public/',
-  'integrations/',
-];
-
-const ENTRYPOINT_BASENAMES = new Set([
-  'index.js', 'index.ts', 'index.mjs', 'index.cjs', 'index.jsx', 'index.tsx',
-  'main.js', 'main.ts', 'main.py', '__init__.py', '__main__.py',
-  'app.js', 'app.ts', 'server.js', 'server.ts',
-  'conftest.py', 'setup.py', 'manage.py',
-]);
 
 // Test files are executed by the runner, never imported — their top-level
 // exports are incidental (a local `run` helper, a mock), so "unused export"
 // analysis on them is pure noise (and "delete this dead code" is dangerous
-// advice for test code). Matches *.test.*, *.spec.*, and /tests|__tests__/.
-const TEST_FILE_RE = /(?:^|[\\/])(?:tests?|__tests__)[\\/]|\.(?:test|spec)\.[a-z]+$/i;
-
-const FRAMEWORK_RESERVED = new Set([
-  'default', 'metadata', 'generateMetadata', 'generateStaticParams',
-  'generateViewport', 'viewport',
-  'loader', 'action', 'GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS',
-  'HEAD', 'middleware', 'config',
-  'dynamic', 'dynamicParams', 'revalidate', 'fetchCache', 'runtime',
-  'preferredRegion', 'maxDuration',
-  'alt', 'size', 'contentType',
-  'ErrorBoundary', 'NotFound',
-  'setUp', 'tearDown', 'setup', 'teardown', 'setup_module', 'teardown_module',
-  // VS Code extension contract — the editor calls these; nothing imports them.
-  'activate', 'deactivate',
-]);
+// advice for test code), and a test is never a production READER of the
+// module it exercises. "Is this a test path" has one definition,
+// `BaseModule._isTestPath` (`TEST_PATH_RE`, Doctrine §4) — this module
+// carried its own copy under another name until 2026-09-05, which the
+// canonical-definition guard could not see, and the copy had drifted
+// (`test.py` counted as a test; pytest never collects it, and django's
+// `manage.py test` command lives in one).
+//
+// Which exports a framework consumes by name (route handlers, segment config,
+// Next's instrumentation hooks) has one definition too —
+// src/core/entrypoints.js `isFrameworkExport`, beside the files it loads.
 
 class DeadCodeModule extends BaseModule {
   constructor() {
@@ -54,11 +40,18 @@ class DeadCodeModule extends BaseModule {
       'deadCode',
       'Dead Code — unused exports across JS/TS/Python, orphaned files, rotting commented-out blocks',
     );
+    // Opt out of incremental: unused-export and orphaned-file detection
+    // is a whole-repo set comparison — indexing only the changed files
+    // would report every export in them as unused because their
+    // importers were never walked. Cross-file invariant — always full set.
+    this._respectsIncremental = false;
   }
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
-    const files = this._findFiles(projectRoot);
+    // Shared walk from BaseModule (KI #104). Incremental scoping is opted
+    // out in the constructor — see the note there.
+    const files = this._collectFiles(projectRoot, [...ALL_EXTS_MAIN], EXTRA_EXCLUDES);
 
     if (files.length === 0) {
       result.addCheck('dead-code:no-files', true, {
@@ -76,10 +69,20 @@ class DeadCodeModule extends BaseModule {
     const ignorePatterns = (config.deadCode?.ignore || config.ignore || []);
 
     const index = buildDeadCodeIndex(files, projectRoot);
+    // Every directory a scanned file sits in, and every ancestor up to the
+    // root: a package.json one level above `src/` names `src/extension.ts`
+    // through its compiled main.
+    const manifestDirs = new Set();
+    for (const f of files) {
+      let d = path.dirname(f);
+      while (d.startsWith(projectRoot) && !manifestDirs.has(d)) { manifestDirs.add(d); d = path.dirname(d); }
+    }
+    this._manifestRefs = manifestEntrypoints(manifestDirs);
+    const reach = this._buildReach(files, projectRoot);
 
     let totalIssues = 0;
     totalIssues += this._flagUnusedExports(index, result, ignorePatterns);
-    totalIssues += this._flagOrphanedFiles(index, result, ignorePatterns);
+    totalIssues += this._flagOrphanedFiles(index, result, ignorePatterns, reach);
     totalIssues += this._flagCommentedOutBlocks(files, projectRoot, result, ignorePatterns);
 
     result.addCheck('dead-code:summary', true, {
@@ -88,45 +91,35 @@ class DeadCodeModule extends BaseModule {
     });
   }
 
-  _findFiles(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 12) return;
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          walk(full, depth + 1);
-        } else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (ALL_EXTS_MAIN.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(projectRoot);
-    return out;
+  _isEntryPoint(file, projectRoot) {
+    // One definition (src/core/entrypoints.js): segment-aware directories,
+    // framework and tool files, and whatever a package.json names.
+    return isEntryPoint(file, projectRoot, this._manifestRefs);
   }
 
-  _isEntryPoint(file, projectRoot) {
-    const rel = path.relative(projectRoot, file).replace(/\\/g, '/');
-    const base = path.basename(file);
-    if (ENTRYPOINT_BASENAMES.has(base)) return true;
-    for (const dir of ENTRYPOINT_DIRS) {
-      if (rel === dir.slice(0, -1) || rel.startsWith(dir)) return true;
+  /**
+   * Who imports each file — JS/TS per src/core/import-graph.js (path aliases,
+   * workspace packages and registry path strings resolved), Python per
+   * src/core/python-imports.js (relative imports, src layout, dotted string
+   * literals) — KI #96. Test files are never production readers: a module
+   * whose sole importer is its own test has no production reader.
+   */
+  _buildReach(files, projectRoot) {
+    const jsFiles = files.filter((f) => JS_EXTS.includes(path.extname(f).toLowerCase()));
+    const pyFiles = files.filter((f) => path.extname(f).toLowerCase() === '.py');
+    // Docs sites import components from .mdx — a reader the JS-only walk
+    // never sees (trpc's www/: five components "unreachable" for this).
+    // They are importers only; nothing under them is ever a finding.
+    const mdx = this._collectFiles(projectRoot, ['.mdx'], EXTRA_EXCLUDES);
+    const graph = buildImportGraph({ projectRoot, files: jsFiles.concat(mdx) });
+    const rev = reverseGraph(graph.fullGraph);
+    const productionImporters = new Map();
+    const production = (importers) => [...importers].filter((i) => !this._isTestPath(graph.rel(i)));
+    for (const f of jsFiles) productionImporters.set(f, production(rev.get(f) || []));
+    for (const [f, importers] of pythonImporters(pyFiles, projectRoot)) {
+      productionImporters.set(f, production(importers));
     }
-    if (/\b(page|layout|route|loading|error|not-found|template|default|global-error)\.(tsx?|jsx?)$/.test(base)) {
-      return true;
-    }
-    if (/^(opengraph-image|twitter-image|icon|apple-icon|favicon|robots|sitemap|manifest)(\.[^.]+)?\.(tsx?|jsx?|ts|js)$/.test(base)) {
-      return true;
-    }
-    return false;
+    return { productionImporters, rel: graph.rel };
   }
 
   _matchesIgnorePattern(rel, patterns) {
@@ -156,7 +149,7 @@ class DeadCodeModule extends BaseModule {
       }
       try {
         if (new RegExp(`^${regex}$`).test(normRel)) return true;
-      } catch { /* malformed pattern — skip */ }
+      } catch { /* error-ok — malformed pattern — skip */ }
     }
     return false;
   }
@@ -174,11 +167,11 @@ class DeadCodeModule extends BaseModule {
       // is the common "module exports helpers, its test does
       // `const M = require('./mod')` then uses M.helper" pattern.
       if (nsFiles.has(path.normalize(file)) || nsFiles.has(file)) continue;
-      if (TEST_FILE_RE.test(info.rel)) continue;
+      if (this._isTestPath(info.rel)) continue;
       if (this._matchesIgnorePattern(info.rel, ignorePatterns)) continue;
 
       for (const exp of info.exports) {
-        if (FRAMEWORK_RESERVED.has(exp.name)) continue;
+        if (isFrameworkExport(info.rel, exp.name)) continue;
         if (exp.isDefault) continue;
         if (index.importedNames.has(exp.name)) continue;
 
@@ -195,12 +188,19 @@ class DeadCodeModule extends BaseModule {
     return issues;
   }
 
-  _flagOrphanedFiles(index, result, ignorePatterns = []) {
+  _flagOrphanedFiles(index, result, ignorePatterns = [], reach = null) {
     let issues = 0;
     for (const [file, info] of index.perFile.entries()) {
       if (info.exports.length === 0) continue;
       if (this._isEntryPoint(file, index.projectRoot)) continue;
-      if (index.referencedFiles.has(path.normalize(file))) continue;
+      if (this._isTestPath(info.rel)) continue;
+      // The import graphs decide (JS/TS: aliases, workspaces, registry
+      // strings; Python: relative imports, src layout, dotted literals). The
+      // index's `referencedFiles` no longer backs this rule — it fed Python
+      // specifiers through the JS resolver and called every package file an
+      // orphan (flask 10/10 false, django 351).
+      const importers = reach && reach.productionImporters.get(path.normalize(file));
+      if (importers && importers.length > 0) continue;
 
       const wsPkg = index.fileWorkspacePackage && index.fileWorkspacePackage.get(file);
       if (wsPkg && index.importedWorkspacePackages && index.importedWorkspacePackages.has(wsPkg)) {
@@ -209,10 +209,10 @@ class DeadCodeModule extends BaseModule {
       if (this._matchesIgnorePattern(info.rel, ignorePatterns)) continue;
 
       issues += this._flag(result, `dead-code:orphan-file:${info.rel}`, {
-        severity: 'info',
+        severity: 'warning',
         file: info.rel,
-        message: `${info.rel} exports ${info.exports.length} symbol(s) but no file in the project imports it — candidate orphaned module`,
-        suggestion: 'If this module is legitimately reachable via a path alias, dynamic require, or non-JS entry point, mark it as such. Otherwise delete.',
+        message: `${info.rel} exports ${info.exports.length} symbol(s) but no file outside tests imports it — shipped, but unreachable`,
+        suggestion: 'If it is run rather than imported (a script, a hook, a package main), name it in package.json or move it under bin/ or scripts/; if a test is its only reader, it is test code; otherwise delete it.',
       });
     }
     return issues;
@@ -228,9 +228,9 @@ class DeadCodeModule extends BaseModule {
 
       const ext = path.extname(file).toLowerCase();
       const lang = ext === '.py' ? 'py' : 'js';
-      const rel = path.relative(projectRoot, file);
+      const rel = repoRelative(projectRoot, file);
       if (this._matchesIgnorePattern(rel, ignorePatterns)) continue;
-      const lines = content.split('\n');
+      const lines = content.split(/\r?\n/);
 
       let run = 0;
       let runStart = 0;

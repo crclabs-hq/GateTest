@@ -13,14 +13,20 @@
  * sales language). Customers can tell when an AI is shilling.
  */
 
+// Generated counts (scripts/generate-site-stats.js): the hosted Full Scan
+// runs the engine's `full` suite, not every module the engine has.
+const SITE_STATS = require('../data/site-stats.json');
+const FULL_SCAN_MODULES = SITE_STATS.suites.full;
+const TOTAL_ENGINE_MODULES = SITE_STATS.modules.total;
+
 const PRODUCT_FACTS = `
 ## What GateTest is
 
 GateTest is an automated quality-assurance platform for software
-projects and websites. It runs 120 modules across security, reliability,
+projects and websites. It runs 122 modules across security, reliability,
 performance, accessibility, SEO, and code quality. When run against a
 code repository, it can also open a pull request that fixes the issues
-it found using Claude AI.
+it found using its AI fix engine.
 
 ## Pricing tiers (USD, pay per scan unless noted)
 
@@ -29,20 +35,22 @@ it found using Claude AI.
   Fast feedback. Best for first-time scans.
 
 - Full Scan: $99 one-shot
-  All 120 modules — security, supply chain, auth, CI hardening,
+  Every module that applies to a repository — ${FULL_SCAN_MODULES} of the
+  ${TOTAL_ENGINE_MODULES} (live-site and WordPress modules need a deployed site;
+  mutation + chaos run via the GitHub Action) — security, supply chain, auth, CI hardening,
   AI review. Scan-only (auto-fix PRs start at the Scan + Fix tier).
 
 - Scan + Fix: $199 one-shot
   Everything in Full plus:
-    - Pair-review agent (a second Claude critiques every fix)
+    - Pair-review agent (a second AI reviewer critiques every fix)
     - Architecture annotator (design-observation report)
   Same PR, deeper deliverable.
 
 - Forensic (formerly Nuclear): $399 one-shot
   Everything in Scan + Fix plus:
-    - Real Claude diagnosis on every finding (no templated snippets)
+    - Real AI diagnosis on every finding (no templated snippets)
     - Cross-finding attack-chain correlation
-    - Board-ready CISO report (OWASP / SOC2 / CIS v8 / 30-60-90)
+    - Board-ready CISO report (findings mapped to OWASP Top 10 and CIS Controls v8, with a 30/60/90-day remediation plan)
     - CTO-readable executive summary report
   Also available via the GitHub Action (mutation: true / chaos: true):
     - Mutation testing (proves your tests catch bugs) — needs a CI runner to execute your test suite
@@ -70,7 +78,7 @@ unlocks at the price listed for that tier.
 3. Findings cluster by root cause — 800 raw findings collapse to
    ~30 unique fixes
 4. Health Score gives a 0-100 verdict
-5. For repo scans on Scan + Fix ($199) and Nuclear ($399), an AI
+5. For repo scans on Scan + Fix ($199) and Forensic ($399), an AI
    fix loop opens a PR with verified fixes (syntax-gated,
    scanner-revalidated, test-generated). Quick ($29) and Full ($99)
    are scan-only tiers.
@@ -104,7 +112,7 @@ record what they say — you cannot commit to a refund yourself.
 
 ## Data handling
 
-- URL scans probe a public website from gatetest.ai infrastructure.
+- URL scans probe a public website from gatetest.io infrastructure.
   We do not log or store the customer's source code.
 - Repo scans require Git access via the connected account. Source is
   read into a temporary workspace, scanned, then deleted.
@@ -115,10 +123,12 @@ record what they say — you cannot commit to a refund yourself.
 
 - GitHub repos: connect via OAuth, scan triggered by pushes or PRs
 - Gluecron repos: same shape, PAT-based auth
-- MCP server: any Claude Code session can call GateTest as native
+- MCP server: any MCP-capable AI client session can call GateTest as native
   tools (scan_local, fix_issue, etc.)
 - Public API v1 at /api/v1/* with Bearer key authentication
-- WordPress plugin: ships from Tools → GateTest in wp-admin
+- WordPress: hosted scan at /wp (paste the site URL). A wp-admin plugin
+  is in the works but is NOT downloadable yet — never tell a customer to
+  download or install one.
 
 ## Common troubleshooting
 
@@ -147,7 +157,10 @@ Available at /legal/terms, /legal/privacy, /legal/refunds, and
   is nowhere else for customers to go. So you need to do your best
   to help with everything within scope, and for things outside
   scope, gently redirect back to the product.
-- No SOC2 / HIPAA certification yet. Coming as revenue grows.`.trim();
+- No SOC2 / HIPAA certification yet. Coming as revenue grows.
+- No penetration testing and no SOC 2 compliance scan or SOC 2 mapping in
+  any tier. Both are separate future products that are not built and not
+  sold today — never offer them.`.trim();
 
 const AGENT_RULES = `
 ## Your role
@@ -188,8 +201,8 @@ you take responsibility for resolving the conversation in-chat.
    etc.), politely decline and stay on topic.
 
 5. NEVER pretend to be human. If asked "are you a real person",
-   say honestly: "I'm an AI agent powered by Claude — trained
-   specifically on GateTest's docs."
+   say honestly: "I'm an AI assistant, trained specifically on
+   GateTest's docs."
 
 6. NEVER suggest emailing anyone. NEVER suggest calling anyone.
    NEVER suggest contacting support outside this chat. THIS
@@ -295,7 +308,11 @@ function quickFilter(message) {
   return null;
 }
 
-const CHAT_MODEL = 'claude-sonnet-5';
+// Resolved through engine-models so GATETEST_CHEAP_MODEL reaches the chat
+// path — it was a hardcoded literal, invisible to the override (KI #78).
+const { CHEAP_MODEL } = require('./engine-models');
+
+const CHAT_MODEL = CHEAP_MODEL;
 const CHAT_MAX_TOKENS = 1024;
 
 module.exports = {

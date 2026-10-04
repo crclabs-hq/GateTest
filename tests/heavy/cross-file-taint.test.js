@@ -451,6 +451,324 @@ function compute(expression) {
 });
 
 // ---------------------------------------------------------------------------
+// issue #633 (2026-09-22): two sanitiser shapes SANITISE_RES did not
+// recognise. Control pairs prove the mechanism actually engages (a bare
+// version of each shape still fires) rather than the sink never firing at
+// all in a single-file scan.
+// ---------------------------------------------------------------------------
+
+describe('CrossFileTaintModule — CONTROL PAIR (issue #633): a LIKE-escaping helper named escapeForLike is a sanitiser', () => {
+  it('quiet: `escapeForLike(input)` feeding a LIKE-clause concat', async () => {
+    const result = await run({
+      'search.js': `
+function searchUsers(req) {
+  const input = req.query.name;
+  const pattern = escapeForLike(input) + '%';
+  return db.query('SELECT * FROM users WHERE name LIKE ' + pattern);
+}
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'sql-query');
+    assert.strictEqual(errors.length, 0, `escapeForLike must be recognised as a sanitiser: ${JSON.stringify(errors)}`);
+  });
+
+  it('STILL FIRES: the same concat with no escaping helper at all', async () => {
+    const result = await run({
+      'search.js': `
+function searchUsers(req) {
+  const input = req.query.name;
+  const pattern = input + '%';
+  return db.query('SELECT * FROM users WHERE name LIKE ' + pattern);
+}
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'sql-query');
+    assert.ok(errors.length > 0, 'an unescaped concat into a SQL sink must still be flagged');
+  });
+});
+
+describe('CrossFileTaintModule — CONTROL PAIR (issue #633): an HMAC/signature-verified redirect target is not an open redirect', () => {
+  it('quiet: the target is checked against a signature before res.redirect', async () => {
+    const result = await run({
+      'handler.js': `
+function handleCollabRedirect(req, res) {
+  const url = req.query.dest;
+  const valid = verifySignature(url, req.query.token);
+  if (!valid) return res.status(403).end();
+  res.redirect(url);
+}
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'redirect');
+    assert.strictEqual(errors.length, 0, `an HMAC/signature-checked target must not read as an open redirect: ${JSON.stringify(errors)}`);
+  });
+
+  it('STILL FIRES: the same tainted target with no signature check', async () => {
+    const result = await run({
+      'handler.js': `
+function handleRedirect(req, res) {
+  const url = req.query.dest;
+  res.redirect(url);
+}
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'redirect');
+    assert.ok(errors.length > 0, 'an unchecked tainted redirect target must still be flagged');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GT-03 (#771, AlecRae.com scan): three redirect findings, all not open
+// redirects. apps/api/src/routes/connect.ts:164/227 put the tainted value in
+// the QUERY STRING of a fixed-prefix template literal; tracking.ts:193 is
+// gated twenty lines earlier by `if (!verifyTrackedUrl(emailId, targetUrl,
+// sig)) return 400` — outside the three-line context window the #633
+// sanitiser check reads, and under a name that list never had.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('CrossFileTaintModule — CONTROL PAIR (#771 GT-03): tainted value only in the query string of a fixed-prefix redirect', () => {
+  it('quiet: the customer line — `${webUrl}/onboarding?connected=gmail&email=${encodeURIComponent(tokens.email)}`', async () => {
+    const result = await run({
+      'connect.ts': `
+connect.get("/gmail/callback", async (c) => {
+  const code = c.req.query("code");
+  const tokens = await exchangeGoogleCode(code);
+  kickOffInitialSync(account.id, "Gmail", tokens.email);
+  const webUrl = process.env["WEB_URL"] ?? "https://mail.example.com";
+  return c.redirect(\`\${webUrl}/onboarding?connected=gmail&email=\${encodeURIComponent(tokens.email)}\`);
+});
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'redirect');
+    assert.strictEqual(errors.length, 0, `a query-string parameter cannot change the redirect host: ${JSON.stringify(errors)}`);
+  });
+
+  it('quiet: a literal host on the sink line — res.redirect(`https://example.com/${path}`)', async () => {
+    const result = await run({
+      'handler.js': `
+function go(req, res) {
+  const path = req.query.p;
+  res.redirect(\`https://example.com/\${path}\`);
+}
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'redirect');
+    assert.strictEqual(errors.length, 0, `the browser can only ever be sent to example.com: ${JSON.stringify(errors)}`);
+  });
+
+  it('STILL FIRES: the tainted value sits BEFORE the `?` (in the path), same template shape', async () => {
+    const result = await run({
+      'connect.ts': `
+connect.get("/go", async (c) => {
+  const code = c.req.query("code");
+  const tokens = await exchangeGoogleCode(code);
+  const webUrl = process.env["WEB_URL"] ?? "https://mail.example.com";
+  return c.redirect(\`\${webUrl}/\${tokens.next}?connected=gmail\`);
+});
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'redirect');
+    assert.ok(errors.length > 0, 'a tainted path segment can still be `//evil.example` and must fire');
+  });
+
+  it('STILL FIRES: the host itself is templated — `https://${host}.example.com/`', async () => {
+    const result = await run({
+      'handler.js': `
+function go(req, res) {
+  const host = req.query.h;
+  res.redirect(\`https://\${host}.example.com/\`);
+}
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'redirect');
+    assert.ok(errors.length > 0, 'a templated host is attacker-chosen and must fire');
+  });
+});
+
+// gluecron-src 2026-10-02: 279 of 282 crossFileTaint blockers were Hono
+// redirects to a same-origin path with a fixed first segment.
+describe('CrossFileTaintModule — CONTROL PAIR: a redirect that starts with a fixed same-origin path', () => {
+  const handler = (target, source = 'c.req.param("slug")') => ({
+    'org.ts': `
+orgRoutes.get("/orgs/:slug/settings", async (c) => {
+  const slug = ${source};
+  return c.redirect(${target});
+});
+`,
+  });
+  const redirects = (result, sev) => (sev === 'error' ? result.errors() : result.warnings()).filter((e) => e.sink === 'redirect');
+  it('quiet: c.redirect(`/orgs/${slug}`) — the URL always starts with /o, so it stays on this origin', async () => {
+    const result = await run(handler('`/orgs/${slug}`'));
+    assert.strictEqual(redirects(result, 'error').length + redirects(result, 'warning').length, 0);
+  });
+  it('STILL FIRES (error) from query input: c.redirect(`/${next}`) — "/evil.example" makes "//evil.example"', async () => {
+    const result = await run(handler('`/${slug}`', 'c.req.query("next")'));
+    assert.ok(redirects(result, 'error').length > 0);
+  });
+  it('STILL FIRES (error) from query input: c.redirect(`${next}/settings`) and c.redirect(next)', async () => {
+    assert.ok(redirects(await run(handler('`${slug}/settings`', 'c.req.query("next")')), 'error').length > 0);
+    assert.ok(redirects(await run(handler('slug', 'c.req.query("next")')), 'error').length > 0);
+  });
+  it('WARNING, not error, when only a route parameter reaches it — one path segment, open only via a backslash', async () => {
+    for (const target of ['`/${slug}`', '`${slug}/settings`', 'slug']) {
+      const result = await run(handler(target));
+      assert.strictEqual(redirects(result, 'error').length, 0, target);
+      assert.ok(redirects(result, 'warning').length > 0, target);
+    }
+  });
+  it('quiet: a variable NAMED redirect is not "used" by the c.redirect( method on a later multi-line call', async () => {
+    const result = await run({
+      'auth.ts': `
+auth.post("/login/2fa", async (c) => {
+  const redirect = c.req.query("redirect");
+  if (!ok) {
+    return c.redirect(
+      "/login?error=locked"
+    );
+  }
+});
+`,
+    });
+    assert.strictEqual(result.errors().filter((e) => e.sink === 'redirect').length, 0);
+  });
+  it('STILL FIRES: the same variable passed to c.redirect(redirect)', async () => {
+    const result = await run({
+      'auth.ts': `
+auth.post("/login/2fa", async (c) => {
+  const redirect = c.req.query("redirect");
+  return c.redirect(redirect);
+});
+`,
+    });
+    assert.ok(result.errors().filter((e) => e.sink === 'redirect').length > 0);
+  });
+  it('quiet: the variable came from a same-origin helper — const redirect = safeRedirect(c.req.query("redirect"), "/")', async () => {
+    const result = await run({
+      'auth.ts': `
+auth.post("/login/2fa", async (c) => {
+  const redirect = safeRedirect(c.req.query("redirect"), "/");
+  const a = 1;
+  const b = 2;
+  const d = 3;
+  const e = 4;
+  return c.redirect(redirect);
+});
+`,
+    });
+    assert.strictEqual(result.errors().filter((x) => x.sink === 'redirect').length, 0);
+  });
+});
+
+describe('CrossFileTaintModule — CONTROL PAIR: an allowlist membership guard before the sink', () => {
+  const handler = (guard) => ({
+    'web.ts': `
+web.post("/:owner/:repo/branches/delete", async (c) => {
+  const branchName = c.req.query("branch");
+  const branches = await listBranches(owner, repo);
+${guard}
+  const proc = spawn("git", ["branch", "-D", branchName]);
+});
+`,
+  });
+  it('quiet: if (!branches.includes(branchName)) return … before spawn', async () => {
+    const result = await run(handler('  if (!branches.includes(branchName)) {\n    return c.redirect("/x?error=Branch+not+found");\n  }'));
+    assert.strictEqual(result.errors().filter((e) => e.sink === 'spawn').length, 0);
+  });
+  it('STILL FIRES: no guard, a guard on a different variable, or a guard that does not leave', async () => {
+    for (const guard of ['', '  if (!branches.includes(other)) return c.text("no", 404);', '  if (!branches.includes(branchName)) console.warn("unknown branch");']) {
+      const result = await run(handler(guard));
+      assert.ok(result.errors().filter((e) => e.sink === 'spawn').length > 0, guard || '(no guard)');
+    }
+  });
+});
+
+describe('CrossFileTaintModule — CONTROL PAIR (#771 GT-03): a negated verify-guard earlier in the same handler', () => {
+  it('quiet: the customer line — `if (!verifyTrackedUrl(emailId, targetUrl, sig)) return 400` twenty lines above c.redirect(targetUrl)', async () => {
+    const result = await run({
+      'tracking.ts': `
+tracking.get("/:emailId/click", async (c) => {
+  const emailId = c.req.param("emailId");
+  const targetUrl = c.req.query("url");
+  if (!targetUrl) {
+    return c.text("Missing url parameter", 400);
+  }
+  // The signature is over (emailId, url) and only this server can produce it.
+  if (!verifyTrackedUrl(emailId, targetUrl, c.req.query(SIGNATURE_PARAM))) {
+    return c.text("Invalid or missing link signature", 400);
+  }
+  try {
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return c.text("Invalid URL protocol", 400);
+    }
+  } catch {
+    return c.text("Invalid URL", 400);
+  }
+  recordEvent(emailId, "email.clicked", {
+    url: targetUrl,
+    userAgent,
+  }).catch(() => { /* fire-and-forget */ });
+  return c.redirect(targetUrl, 302);
+});
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'redirect');
+    assert.strictEqual(errors.length, 0, `an HMAC-verified target is not an open redirect: ${JSON.stringify(errors)}`);
+  });
+
+  it('STILL FIRES: the guard verifies a DIFFERENT variable than the one redirected to', async () => {
+    const result = await run({
+      'tracking.ts': `
+tracking.get("/:emailId/click", async (c) => {
+  const emailId = c.req.param("emailId");
+  const targetUrl = c.req.query("url");
+  if (!verifyTrackedUrl(emailId, c.req.query(SIGNATURE_PARAM))) {
+    return c.text("Invalid or missing link signature", 400);
+  }
+  return c.redirect(targetUrl, 302);
+});
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'redirect');
+    assert.ok(errors.length > 0, 'a guard that never sees the target proves nothing about it');
+  });
+
+  it('STILL FIRES: the guard lives in a DIFFERENT handler above the one that redirects', async () => {
+    const result = await run({
+      'tracking.ts': `
+tracking.get("/:emailId/open", async (c) => {
+  const targetUrl = c.req.query("url");
+  if (!verifyTrackedUrl(c.req.param("emailId"), targetUrl, c.req.query("sig"))) {
+    return c.text("bad", 400);
+  }
+  return c.text("ok");
+});
+tracking.get("/:emailId/click", async (c) => {
+  const targetUrl = c.req.query("url");
+  return c.redirect(targetUrl, 302);
+});
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'redirect');
+    assert.ok(errors.length > 0, 'the backward walk must stop at the enclosing route registration');
+  });
+
+  it('STILL FIRES: the guard is only quoted in a comment', async () => {
+    const result = await run({
+      'tracking.ts': `
+tracking.get("/:emailId/click", async (c) => {
+  const targetUrl = c.req.query("url");
+  // TODO: if (!verifyTrackedUrl(emailId, targetUrl, sig)) return c.text("bad", 400);
+  return c.redirect(targetUrl, 302);
+});
+`,
+    });
+    const errors = result.errors().filter((e) => e.sink === 'redirect');
+    assert.ok(errors.length > 0, 'a guard in a comment is not a guard');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Cross-file taint — test paths downgrade to warning
 // ---------------------------------------------------------------------------
 
@@ -797,5 +1115,66 @@ module.exports = { sample };
       sinkHits.length, 0,
       `fixture text nested in a template literal must not open a phantom function scope, got: ${JSON.stringify(sinkHits.map((e) => e.sink))}`,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// One stripper — the masked line decides sink detection
+// ---------------------------------------------------------------------------
+
+describe('CrossFileTaintModule — one stripper: the masked line decides', () => {
+  it('eval(code) inside a string, a template, a comment or a regex is not a sink; the real one beside them is (2026-09-05)', async () => {
+    const result = await run({
+      'index.js': [
+        'function run(req) {',
+        '  const code = req.body.script;',
+        '  const doc = "eval(code)";',
+        '  const tpl = `',
+        '    eval(code)',
+        '  `;',
+        '  /* a block comment that starts on this line',
+        '     eval(code) */',
+        '  assert.doesNotMatch(out, /eval\\(code\\)/);',
+        '  eval(code);',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    const evals = result.errors().filter((e) => e.sink === 'eval');
+    assert.deepStrictEqual(evals.map((e) => e.line), [10], JSON.stringify(result.errors()));
+  });
+
+  it('a tainted variable interpolated into a query template is seen — the ${…} hole is code, not string body (2026-09-05)', async () => {
+    const result = await run({
+      'index.js': [
+        'function find(req, res) {',
+        '  const id = req.params.id;',
+        '  return db.query(`SELECT * FROM users WHERE id = ${id}`);',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    const sql = result.errors().filter((e) => e.sink === 'sql-query');
+    assert.deepStrictEqual(sql.map((e) => e.line), [3], JSON.stringify(result.errors()));
+  });
+
+  it('a request read quoted inside a string does not taint the variable assigned on that line; the real read beside it does (2026-09-05)', async () => {
+    // tests/security-inert-patterns.test.js:500 shape — a one-line fixture
+    // `"const fs = require('fs'); … req.body.name …"` tainted `fs` for the
+    // rest of the file and every later path.join became a finding.
+    const result = await run({
+      'index.js': [
+        'const fs = require("fs");',
+        'const FIXTURE = "const fs = require(\'fs\'); function w(req) { fs.writeFileSync(\'/d/\' + req.body.name, \'x\'); }";',
+        'function save(req, res) {',
+        '  const name = req.body.name;',
+        '  fs.writeFileSync(path.join("/data", name), FIXTURE);',
+        '}',
+        'module.exports = { save };',
+        '',
+      ].join('\n'),
+    });
+    const hits = result.errors().map((e) => `${e.binding}@${e.line}:${e.sink}`).sort();
+    assert.deepStrictEqual(hits, ['name@5:file-write', 'name@5:path-join'], JSON.stringify(result.errors()));
   });
 });

@@ -24,15 +24,37 @@
  * We cover all six families.
  *
  * Discovery: `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`,
- * `.cts`. Tests (`*.test.*`, `*.spec.*`, under `tests/`, `__tests__/`,
- * `spec/`) are scanned at reduced severity — a silent catch in a test
- * is usually intentional (testing the unhappy path).
+ * `.cts`. HARNESS code — tests (`*.test.*`, `*.spec.*`, `tests/`,
+ * `__tests__/`, `spec/`) and benchmarks (`bench/`, `benchmarks/`,
+ * `perf/`, and the compounds `HARNESS_DIR_RE` in
+ * `src/core/scan-scope.js` recognises) — is scanned at reduced
+ * severity. A silent catch in a test or a benchmark is usually the
+ * point of the measurement, not a defect: zod's
+ * `packages/zod/src/v3/benchmarks/` times the throw path 22 times and
+ * used to be told 22 times that it had erased an error. This is the
+ * module's own long-standing test-path calibration, applied to the
+ * other kind of harness; it is SCOPE, and the finding still reports.
  *
  * Rules:
  *
  *   error:   truly bare empty `catch (err) { }` block — no code, no
  *            comment                                          (prod)
- *            warning in tests
+ *            warning in a test/benchmark harness, and warning when the
+ *            failure is GUARDED: the try block exits on success and
+ *            code follows the catch, or the try only assigns a target
+ *            the following code then tests. In a parsing library
+ *            `try { ... } catch {}` is usually "that shape did not
+ *            parse, fall through" — see `src/core/guarded-catch.js`
+ *            for the discriminator and its control pairs. Since
+ *            2026-09-14 also warning when the attempt is DOCUMENTED
+ *            (a comment above the try, on its first line, or after
+ *            the catch), OPT-IN (under `if (opts.ignoreErrors)`),
+ *            NESTED (inside a try whose own catch is empty — that
+ *            outer catch is the finding), an OBSERVER (the whole body
+ *            of an anonymous async function that only awaits), or a
+ *            RESULT-RETURN (the try returns on success, a `return`
+ *            follows the catch). Measured on sindresorhus/got: six
+ *            deliberate `catch {}` in `source/core/` were blocking.
  *            (rule: `error-swallow:empty-catch:<rel>:<line>`)
  *   warning: catch block that contains ONLY comments — a comment
  *            documents intent, it doesn't handle the error. Still a
@@ -40,14 +62,34 @@
  *            documented idiom is a commented catch explaining WHY it's
  *            safe, and the module's own fix advice blesses that pattern.
  *            (rule: `error-swallow:empty-catch:<rel>:<line>`)
- *   error:   catch block that only calls `console.log`/`console.warn`
- *            and does not re-throw — visible in logs but breaks
- *            downstream callers
+ *   warning: catch block (or `.catch()` handler) that calls a logger —
+ *            `console.*`, `log.*` or `logger.*`, any method — and does
+ *            not re-throw: visible in logs but invisible to callers.
+ *            Not blocking (issue #633, 2026-09-22): Tallrig's sample of
+ *            134 findings on their monorepo showed 12/20 were the fail-
+ *            soft-and-log idiom used ON PURPOSE (bootstrap-admin.ts:100
+ *            warns then continues by design) at BLOCKING severity — a
+ *            logged swallow is a real code smell but a materially
+ *            different risk than one with NO trace at all, which is
+ *            `error-swallow:empty-catch` / `catch-noop` and still blocks.
  *            (rule: `error-swallow:log-and-eat:<rel>:<line>`)
  *   error:   `.catch(() => {})` / `.catch(() => null)` /
- *            `.catch(() => undefined)` on a Promise chain — swallows
- *            the reason. `.catch(noop)` where `noop = () => {}` is
- *            also caught.
+ *            `.catch(() => undefined)` / `.catch(() => false)` on a Promise
+ *            chain — swallows the reason. `.catch(noop)` where
+ *            `noop = () => {}` is also caught. Warning when the rejection
+ *            is GUARDED — see `_catchNoopGuard`: the promise is held in a
+ *            reference the file awaits / returns elsewhere (the noop only
+ *            marks it handled), the next statement is a `throw` (the
+ *            function is already failing with the primary cause), or the
+ *            call is teardown (`close()` / `end()` / `destroy()`, or any
+ *            call inside a `finally` or a teardown function). Since
+ *            2026-09-26 also warning when the RETURNED SENTINEL is read by
+ *            the caller — see `_consumedSentinelGuard`: `?? DEFAULT` / `||
+ *            fallback` in the same statement, a direct `if (`/`return`
+ *            operand, or an assigned target checked in a condition, nullish
+ *            chain, `return`, or call argument within the next few lines
+ *            (issue #769 — `const u = await load().catch(() => null); if
+ *            (!u) return 404;` is the checked-return idiom, not a swallow).
  *            (rule: `error-swallow:catch-noop:<rel>:<line>`)
  *   warning: `process.on('uncaughtException', ...)` /
  *            `'unhandledRejection'` handler that doesn't re-throw or
@@ -69,16 +111,18 @@
  */
 
 const fs = require('fs');
-const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { HARNESS_DIR_RE } = require('../core/scan-scope');
+const { classifyEmptyCatch, enclosingContext, isTeardownName, tryBlockBefore } = require('../core/guarded-catch');
+const { createNeverRejects } = require('../core/never-rejects');
 
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor', '.terraform', 'out',
-];
+// Directory excludes beyond what `BaseModule._collectFiles` already skips
+// (node_modules, .git, dist, build, coverage, .next, out, …). The old
+// private walk (removed under KI #104) also skipped these.
+const EXTRA_EXCLUDES = ['.terraform'];
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
-const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)(?:\/|$)|\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)$/i;
 
 // Function names whose invocation returns a Promise commonly enough
 // that calling without await/then/catch is a smell. Deliberately
@@ -128,19 +172,56 @@ function receiverTopLevel(receiverExpr) {
   return dot === -1 ? receiverExpr : receiverExpr.slice(0, dot);
 }
 
-// String-aware "inside a string literal" guard (copied in spirit from
-// flaky-tests.js — kept local to avoid cross-module coupling).
-function isInString(line, idx) {
-  let inS = false; let inD = false; let inT = false;
-  for (let i = 0; i < idx && i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '\\') { i += 1; continue; }
-    if (!inD && !inT && ch === '\'') inS = !inS;
-    else if (!inS && !inT && ch === '"') inD = !inD;
-    else if (!inS && !inD && ch === '`') inT = !inT;
-  }
-  return inS || inD || inT;
+// Every deciding regex runs on the MASKED line (BaseModule._maskedLines:
+// string, regex and comment content blanked, offsets preserved). The raw
+// line is read only for the `// error-ok` marker, which IS a comment, and
+// for the event name inside `process.on('…')`'s quotes.
+
+// The `.catch(noop)` shapes are matched on the masked line — so a quoted or
+// commented example cannot fire them — and then confirmed on the raw text at
+// the same span. The confirmation keeps one thing deliberately as it was:
+// `.catch(() => { /* best-effort */ })`, an arrow whose body is only a
+// comment, reads as `{ }` once masked and has never been reported (the raw
+// regex cannot see past the comment). Reporting it is a rule decision — four
+// new blocking findings on this repo alone — not a stripper migration.
+// The shape is matched on the masked line (a quoted example cannot fire);
+// whether the arrow body is bare or comment-only is read from the raw span:
+// `.catch(() => { /* best-effort */ })` masks to `{ }` and had never fired
+// because the old raw-line regex could not see past the comment — the
+// module's own doc claimed it did. It reports at warning, like a
+// comment-only `catch {}`: a comment documents intent, it does not handle
+// the error.
+function noopCatchAt(code, line, re) {
+  const m = code.match(re);
+  if (!m) return null;
+  m.commentOnly = !re.test(line.slice(m.index, m.index + m[0].length));
+  return m;
 }
+/** `.catch(() => false)` / `() => null` / `() => undefined` -- a predicate default. */
+function returnsBooleanSentinel(handler) {
+  return /=>\s*(?:null|undefined|false|void\s+0)\s*\)$/.test(handler);
+}
+
+// -- Teardown idioms that are not named like teardown ------------------------
+// Measured on Gluecron 2026-10-03 (triage FP shape 1). The verb lives in an
+// argv array (`["git", "worktree", "remove", ...]`, `["rebase", "--abort"]`)
+// or the callee is a filesystem remove (`rm`, `unlink`), so `isTeardownName`
+// (callee NAME only) cannot see it. Read on the RAW statement: the masked copy
+// has blanked the argv strings.
+const ARGV_CLEANUP_RES = [
+  /\[[^\]]*["'`]--abort["'`]\s*[,\]]/,
+  /["'`]worktree["'`]\s*,\s*["'`](?:remove|prune)["'`]/,
+  /\[\s*["'`](?:rm|unlink|rmdir)["'`]\s*,/,
+];
+const FS_REMOVE_CALLEES = new Set(['rm', 'rmsync', 'rmdir', 'rmdirsync', 'unlink', 'unlinksync', 'rimraf']);
+const MKDIR_CALLEES = new Set(['mkdir', 'mkdirsync']);
+const WRITE_CALL_RE = /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|Bun\.write)\s*\(/;
+const MKDIR_ARG_STOP = new Set(['join', 'resolve', 'dirname', 'path', 'recursive', 'true', 'false', 'await', 'fs', 'promises']);
+// A try body that is ONE statement: a Playwright settle-wait (a timeout there
+// is the tolerated outcome; the page's real state is judged elsewhere) or a
+// filesystem remove (temp-dir teardown).
+const SETTLE_WAIT_STMT_RE = /^(?:await\s+)?[\w$.]+\.(?:waitForLoadState|waitForTimeout)\s*\(/;
+const FS_REMOVE_STMT_RE = /^(?:await\s+)?(?:[\w$]+\.)*(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)\s*\(/;
 
 class ErrorSwallowModule extends BaseModule {
   constructor() {
@@ -152,7 +233,8 @@ class ErrorSwallowModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
-    const files = this._findFiles(projectRoot);
+    // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104).
+    const files = this._collectFiles(projectRoot, [...SOURCE_EXTS], EXTRA_EXCLUDES);
 
     if (files.length === 0) {
       result.addCheck('error-swallow:no-files', true, {
@@ -168,6 +250,7 @@ class ErrorSwallowModule extends BaseModule {
     });
 
     let issues = 0;
+    this._neverRejects = createNeverRejects();
     for (const file of files) {
       issues += this._scanFile(file, projectRoot, result);
     }
@@ -178,26 +261,6 @@ class ErrorSwallowModule extends BaseModule {
     });
   }
 
-  _findFiles(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 12) return;
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full, depth + 1);
-        else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (SOURCE_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(projectRoot);
-    return out;
-  }
-
   // Returns true if the current line or the previous line carries a
   // `// error-ok` or `// gatetest-fire-and-forget` suppressor comment,
   // meaning the developer has documented that this specific swallow is
@@ -206,7 +269,22 @@ class ErrorSwallowModule extends BaseModule {
     const line = lines[lineIdx] || '';
     const prev = lineIdx > 0 ? lines[lineIdx - 1] : '';
     const re = /\b(?:error-ok|gatetest-fire-and-forget)\b/;
-    return re.test(line) || re.test(prev);
+    if (re.test(line) || re.test(prev)) return true;
+    // A multi-line `catch {` whose FIRST body line is the marker comment:
+    //
+    //   } catch {
+    //     // error-ok — partial snapshot is still useful for the dashboard
+    //   }
+    //
+    // is the natural place to write the reason, and the self-scan of
+    // 2026-09-13 found the rule reading only the catch line and the one
+    // above it, so the documented swallow was reported anyway. Only a
+    // line that OPENS the block qualifies, and only its first body line.
+    if (/\bcatch\b[^{]*\{\s*$/.test(line)) {
+      const next = lines[lineIdx + 1] || '';
+      return re.test(next);
+    }
+    return false;
   }
 
   // Returns true when the `.catch(...)` on the current line is part of
@@ -215,9 +293,9 @@ class ErrorSwallowModule extends BaseModule {
   // intentional fire-and-forget. We walk back up to 2 lines looking
   // for a `void ` at statement start, stopping at a prior statement
   // boundary so we don't accidentally accept an unrelated `void` above.
-  _isVoidFireAndForget(lines, lineIdx) {
+  _isVoidFireAndForget(masked, lineIdx) {
     for (let j = lineIdx; j >= Math.max(0, lineIdx - 2); j -= 1) {
-      const trimmed = (lines[j] || '').trim();
+      const trimmed = (masked[j] || '').trim();
       if (/^void\s+[\w$(]/.test(trimmed)) return true;
       // Hit a prior statement boundary — stop walking back. The
       // current line itself is allowed to end with `;` (the chain
@@ -227,101 +305,155 @@ class ErrorSwallowModule extends BaseModule {
     return false;
   }
 
-  // Strips `//` line comments and `/* */` block comments from a catch
-  // body so a comment-only catch (`catch (err) { // nothing to do here }`)
-  // is treated as empty — comments document intent, they don't handle
-  // the error. `isInString` keeps us from truncating a line at a `//`
-  // that's actually inside a string literal in the catch body.
-  _stripComments(body) {
-    const withoutBlocks = body.replace(/\/\*[\s\S]*?\*\//g, '');
-    return withoutBlocks
-      .split('\n')
-      .map((l) => {
-        const idx = l.indexOf('//');
-        if (idx === -1 || isInString(l, idx)) return l;
-        return l.slice(0, idx);
-      })
-      .join('\n')
-      .trim();
-  }
-
   _scanFile(file, projectRoot, result) {
     let content;
     try { content = fs.readFileSync(file, 'utf-8'); } catch { return 0; }
 
-    const rel = path.relative(projectRoot, file);
-    const isTest = TEST_PATH_RE.test(rel.replace(/\\/g, '/'));
-    const lines = content.split('\n');
+    const rel = repoRelative(projectRoot, file);
+    const relPosix = rel.replace(/\\/g, '/');
+    // A benchmark is the same KIND of code as a test: a harness, not something
+    // that ships. `HARNESS_DIR_RE` is the engine's single definition of that
+    // (src/core/scan-scope.js) — this module used to know only about tests, so
+    // zod's `packages/zod/src/v3/benchmarks/` measured the throw path 22 times
+    // and was told 22 times that it had erased an error.
+    const isHarness = this._isTestPath(relPosix) || HARNESS_DIR_RE.test(relPosix);
+    const lines = content.split(/\r?\n/);
+    // Masked copy (string, regex and comment CONTENT blanked, offsets
+    // preserved): every pattern below matches on it, and the structural
+    // analysis in guarded-catch reads it. Built once per file. Found by
+    // self-scan 2026-09-04: the doc comment at the top of guarded-catch.js
+    // shows `try { await db.commit(); } catch {}` as the example of a genuine
+    // swallow, and this module reported it — twice, at ERROR.
+    const masked = this._maskedLines(content);
     let issues = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('//')) continue;
+      const line = lines[i];      // raw: only what lives inside quotes
+      const code = masked[i] || ''; // masked: every pattern match
+      if (!code.trim()) continue;
 
       // 1. Empty catch block — `catch (err) {}` or `catch {}` on one
       //    line, OR `catch (err) {` followed immediately by `}`.
-      const catchOnLine = line.match(/\bcatch\s*(?:\(([^)]*)\))?\s*\{/);
-      if (catchOnLine && !isInString(line, catchOnLine.index) && !this._isSuppressed(lines, i)) {
-        const bodyText = this._collectBlockBody(lines, i, catchOnLine.index);
-        const rawBody = bodyText.closed ? bodyText.body.trim() : bodyText.body;
-        const effectiveBody = bodyText.closed ? this._stripComments(bodyText.body) : bodyText.body;
-        const isBareEmpty = bodyText.closed && rawBody === '';
-        const isCommentOnly = bodyText.closed && !isBareEmpty && effectiveBody === '';
+      const catchOnLine = code.match(/\bcatch\s*(?:\(([^)]*)\))?\s*\{/);
+      if (catchOnLine && !this._isSuppressed(lines, i)) {
+        const block = this._collectBlockBody(masked, lines, i, catchOnLine.index);
+        // `body` is the raw text between the braces; `code` the same text with
+        // comments and strings blanked — a comment-only catch is one whose
+        // body is not empty but whose code is.
+        const isBareEmpty = block.closed && block.body === '';
+        const isCommentOnly = block.closed && !isBareEmpty && block.code === '';
         if (isBareEmpty || isCommentOnly) {
-          issues += this._flag(result, `error-swallow:empty-catch:${rel}:${i + 1}`, {
-            severity: isTest ? 'warning' : (isBareEmpty ? 'error' : 'warning'),
-            file: rel,
-            line: i + 1,
-            message: isBareEmpty
-              ? `${rel}:${i + 1} has an empty catch block — any error thrown in the try is erased`
-              : `${rel}:${i + 1} catch block contains only comments — a comment documents intent but does not handle the error`,
-            suggestion: isBareEmpty
-              ? 'At minimum log the error with context; preferably rethrow or handle it. If the error is genuinely expected and benign, comment WHY.'
-              : 'A comment alone doesn\'t handle the error — if it\'s genuinely safe to ignore, keep the comment AND add a log call so the swallow is visible in production.',
-          });
-        } else if (bodyText.closed && this._isLogAndEat(bodyText.body)) {
+          // Is the failure observable by the code around the catch? A
+          // fallthrough alternative, or a target the next statement tests, is
+          // a handled branch rather than a swallow. Only worth asking about a
+          // bare empty catch that would otherwise block.
+          // `lines` (raw) goes along for the DOCUMENTED judgement: the mask
+          // has blanked every comment, and a comment is exactly what it reads.
+          let guard = (isBareEmpty && !isHarness)
+            ? classifyEmptyCatch(masked, i, catchOnLine.index, lines)
+            : { guarded: false };
+          if (isBareEmpty && !isHarness && !guard.guarded) guard = this._toleratedEmptyCatch(masked, i, catchOnLine.index);
+          issues += this._flag(
+            result,
+            `error-swallow:empty-catch:${rel}:${i + 1}`,
+            this._emptyCatchDetails({ rel, line: i + 1, isHarness, isBareEmpty, guard }),
+          );
+        } else if (block.closed && this._isLogAndEat(block.code)) {
+          // WARNING, not blocking (issue #633): a logger call is evidence the
+          // author chose fail-soft-and-log on purpose, a materially
+          // different risk than a catch with no trace at all. That's still
+          // `empty-catch`/`catch-noop` above, unchanged at `error`.
           issues += this._flag(result, `error-swallow:log-and-eat:${rel}:${i + 1}`, {
-            severity: isTest ? 'info' : 'error',
+            severity: isHarness ? 'info' : 'warning',
             file: rel,
             line: i + 1,
             message: `${rel}:${i + 1} catch block only logs and does not re-throw — visible in logs but invisible to callers, breaks downstream error handling`,
             suggestion: 'Either re-throw after logging, call `next(err)` in Express, or convert to a typed Result. Don\'t pretend the operation succeeded.',
           });
         }
+        if (block.closed && !isHarness) {
+          const forgot = this._destructiveThenForget(masked, i, block);
+          if (forgot) {
+            issues += this._flag(result, `error-swallow:destructive-then-forget:${rel}:${i + 1}`, {
+              severity: 'error',
+              file: rel,
+              line: i + 1,
+              message: `${rel}:${i + 1} a failed ${forgot.call}() is caught without stopping, then the record that tracks it is deleted at line ${forgot.deleteLine} — the resource is orphaned and reported as gone`,
+              suggestion: 'Return or throw from the catch, and delete the tracking record only on the success path (ideally after verifying the resource is really gone).',
+            });
+          }
+        }
       }
 
       // 2. `.catch(() => {})` / `.catch(() => null)` / `.catch(noop)`
       // Suppressed when the chain is part of a `void expression`
       // statement — the idiomatic JS fire-and-forget pattern.
-      const catchNoop = line.match(/\.catch\s*\(\s*(?:\(\s*\w*\s*\)|\w+)?\s*=>\s*(?:\{\s*\}|null|undefined|void\s+0)\s*\)/);
-      if (catchNoop && !isInString(line, catchNoop.index) && !this._isSuppressed(lines, i) && !this._isVoidFireAndForget(lines, i)) {
-        issues += this._flag(result, `error-swallow:catch-noop:${rel}:${i + 1}`, {
-          severity: isTest ? 'warning' : 'error',
-          file: rel,
+      const catchNoop = noopCatchAt(code, line, /\.catch\s*\(\s*(?:\(\s*\w*\s*\)|\w+)?\s*=>\s*(?:\{\s*\}|null|undefined|false|void\s+0)\s*\)/);
+      if (catchNoop && !this._isSuppressed(lines, i) && !this._isVoidFireAndForget(masked, i)) {
+        // The sentinel idiom (issue #769): a catch that RETURNS a value
+        // (null/undefined/false — never a bare `{}` noop, which returns
+        // nothing meaningful) is not a swallow if the caller actually reads
+        // that value. Checked before the older stored-reference/rethrow/
+        // cleanup guards so a consumed sentinel is never mis-labelled as one
+        // of those shapes.
+        const returnsSentinel = /=>\s*(?:null|undefined|false|void\s+0)\s*\)$/.test(catchNoop[0]);
+        const sentinelGuard = (!isHarness && returnsSentinel) ? this._consumedSentinelGuard(masked, i, catchNoop) : { guarded: false };
+        const guard = isHarness
+          ? { guarded: false }
+          : (sentinelGuard.guarded ? sentinelGuard : this._catchNoopGuard(masked, i, catchNoop, file, content));
+        issues += this._flag(result, `error-swallow:catch-noop:${rel}:${i + 1}`, this._catchNoopDetails({
+          rel,
           line: i + 1,
-          message: `${rel}:${i + 1} has \`.catch(() => {})\` or equivalent — Promise rejection is silently dropped`,
+          isHarness,
+          guard,
+          commentOnly: catchNoop.commentOnly,
+          what: catchNoop.commentOnly ? 'has `.catch(() => { /* comment */ })` — a comment documents intent, it does not handle the error' : 'has `.catch(() => {})` or equivalent',
           suggestion: 'Replace with `.catch((err) => log.error({ err }, "context"))` and either rethrow or surface a typed error. If this is intentional fire-and-forget, use `void promise` (the JS idiom) or add `// gatetest-fire-and-forget` on the line above.',
-        });
+        }));
       }
       // `.catch(noop)` / `.catch(ignore)` / `.catch(() => { /* ignore */ })`
       // — same void-prefix suppression applies.
-      const catchNamedNoop = line.match(/\.catch\s*\(\s*(?:noop|ignore|swallow|_)\s*\)/);
-      if (catchNamedNoop && !isInString(line, catchNamedNoop.index) && !this._isSuppressed(lines, i) && !this._isVoidFireAndForget(lines, i)) {
-        issues += this._flag(result, `error-swallow:catch-noop:${rel}:${i + 1}`, {
-          severity: isTest ? 'warning' : 'error',
-          file: rel,
+      const catchNamedNoop = noopCatchAt(code, line, /\.catch\s*\(\s*(?:noop|ignore|swallow|_)\s*\)/);
+      if (catchNamedNoop && !this._isSuppressed(lines, i) && !this._isVoidFireAndForget(masked, i)) {
+        const guard = isHarness ? { guarded: false } : this._catchNoopGuard(masked, i, catchNamedNoop, file, content);
+        issues += this._flag(result, `error-swallow:catch-noop:${rel}:${i + 1}`, this._catchNoopDetails({
+          rel,
           line: i + 1,
-          message: `${rel}:${i + 1} passes a known noop (\`noop\`/\`ignore\`/\`swallow\`/\`_\`) to \`.catch()\``,
+          isHarness,
+          guard,
+          what: 'passes a known noop (`noop`/`ignore`/`swallow`/`_`) to `.catch()`',
           suggestion: 'Give the handler a real body, or use `void promise` for fire-and-forget, or add `// gatetest-fire-and-forget`.',
-        });
+        }));
       }
 
-      // 3. Global silent handlers
-      const globalHandler = line.match(/process\.on\s*\(\s*['"`](uncaughtException|unhandledRejection)['"`]/);
-      if (globalHandler && !isInString(line, globalHandler.index) && !this._isSuppressed(lines, i)) {
+      // 2c. `.catch((e) => { logger.warn(e); })` — a ONE-LINE arrow body that
+      // is only logger calls (the same `_isLogAndEat` test the try/catch
+      // rule uses). Deliberately narrow: `[^{}]*` does not cross a nested
+      // brace, so a multi-line or non-trivial handler body falls through
+      // unclaimed rather than being misread. This is `log-and-eat`, not
+      // `catch-noop` — the rejection IS visible, just not to the caller —
+      // so it shares that rule's WARNING severity (issue #633).
+      if (!catchNoop && !catchNamedNoop && !this._isSuppressed(lines, i) && !this._isVoidFireAndForget(masked, i)) {
+        const catchLoggerOnly = code.match(/\.catch\s*\(\s*(?:\(\s*\w*\s*\)|\w+)\s*=>\s*\{([^{}]*)\}\s*\)/);
+        if (catchLoggerOnly && this._isLogAndEat(catchLoggerOnly[1])) {
+          issues += this._flag(result, `error-swallow:log-and-eat:${rel}:${i + 1}`, {
+            severity: isHarness ? 'info' : 'warning',
+            file: rel,
+            line: i + 1,
+            message: `${rel}:${i + 1} \`.catch()\` handler only logs and does not re-throw — visible in logs but invisible to callers, breaks downstream error handling`,
+            suggestion: 'Either re-throw after logging or surface a typed error to the caller. If this is intentional fire-and-forget, use `void promise` or add `// gatetest-fire-and-forget`.',
+          });
+        }
+      }
+
+      // 3. Global silent handlers — the call shape on the masked line, the
+      //    event name from inside the quotes on the raw one.
+      const handlerOpen = code.match(/process\.on\s*\(\s*['"`]/);
+      const globalHandler = handlerOpen
+        && line.slice(handlerOpen.index + handlerOpen[0].length).match(/^(uncaughtException|unhandledRejection)['"`]/);
+      if (globalHandler && !this._isSuppressed(lines, i)) {
         // Look at next ~8 lines for a throw/exit/log-with-rethrow
-        const windowText = lines.slice(i, Math.min(lines.length, i + 10)).join('\n');
+        const windowText = masked.slice(i, Math.min(masked.length, i + 10)).join('\n');
         const hasExit = /\bprocess\.exit\s*\(/.test(windowText);
         const hasThrow = /\bthrow\b/.test(windowText);
         if (!hasExit && !hasThrow) {
@@ -336,18 +468,38 @@ class ErrorSwallowModule extends BaseModule {
         }
       }
 
-      // 4. Node-callback `(err, ...) => { ... }` that doesn't branch
-      //    on err. Conservative: only flag if the callback body in the
-      //    next ~5 lines doesn't mention `err` — we look ONLY after
-      //    the opening brace to avoid counting the param itself.
-      const nodeCb = line.match(/\(\s*(err|error)\s*,\s*[^)]+\)\s*=>\s*\{/);
-      if (nodeCb && !isInString(line, nodeCb.index) && !this._isSuppressed(lines, i)) {
+      // 4. Node-callback `(err, ...) => { ... }` / `function (err, ...) { }`
+      //    that doesn't branch on err. The classic `function` form is how
+      //    every legacy Mongo/Redis/fs API takes its callback — the
+      //    arrow-only regex missed all of them (2026-08-18 audit residue).
+      //    Conservative: only flag if the callback BODY never mentions
+      //    `err`, scanning to the brace-balanced end of the callback (the
+      //    old fixed 5-line window false-fired on bodies that handle the
+      //    error on line 6+). We look ONLY after the opening brace to
+      //    avoid counting the param itself.
+      const nodeCb = code.match(/\(\s*(err|error)\s*,\s*[^)]+\)\s*=>\s*\{/)
+        || code.match(/function\s*(?:[A-Za-z_$][\w$]*\s*)?\(\s*(err|error)\s*,\s*[^)]+\)\s*\{/);
+      if (nodeCb && !this._isSuppressed(lines, i)) {
         const errName = nodeCb[1];
-        // Body starts right after the `{` on this line.
-        const braceOffset = line.indexOf('{', nodeCb.index + nodeCb[0].length - 1);
-        const sameLineBody = braceOffset >= 0 ? line.slice(braceOffset + 1) : '';
-        const followingLines = lines.slice(i + 1, Math.min(lines.length, i + 6)).join('\n');
-        const bodyWindow = `${sameLineBody}\n${followingLines}`;
+        // Body starts right after the `{` on this line; scan until the
+        // callback's braces balance (capped at 60 lines for pathological
+        // files — a longer body that still never says `err` has earned it).
+        const braceOffset = code.indexOf('{', nodeCb.index + nodeCb[0].length - 1);
+        const sameLineBody = braceOffset >= 0 ? code.slice(braceOffset + 1) : '';
+        const bodyLines = [sameLineBody];
+        let depth = 1;
+        for (const ch of sameLineBody) {
+          if (ch === '{') depth += 1;
+          else if (ch === '}') depth -= 1;
+        }
+        for (let k = i + 1; k < Math.min(masked.length, i + 61) && depth > 0; k += 1) {
+          bodyLines.push(masked[k]);
+          for (const ch of masked[k]) {
+            if (ch === '{') depth += 1;
+            else if (ch === '}') { depth -= 1; if (depth === 0) break; }
+          }
+        }
+        const bodyWindow = bodyLines.join('\n');
         const mentionsErr = new RegExp(`\\b${errName}\\b`).test(bodyWindow);
         if (!mentionsErr) {
           issues += this._flag(result, `error-swallow:callback-err-ignored:${rel}:${i + 1}`, {
@@ -364,9 +516,9 @@ class ErrorSwallowModule extends BaseModule {
       //    known promise-returning method, NOT preceded by `await`,
       //    `return`, `void`, `=` etc., and NOT followed on the same
       //    line by `.then(` or `.catch(`. Deliberately narrow.
-      if (!isTest) {
-        const flt = line.match(/^(\s*)([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.([A-Za-z_$][\w$]*)\s*\(/);
-        if (flt && !isInString(line, flt.index) && !this._isSuppressed(lines, i)) {
+      if (!isHarness) {
+        const flt = code.match(/^(\s*)([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.([A-Za-z_$][\w$]*)\s*\(/);
+        if (flt && !this._isSuppressed(lines, i)) {
           const indent = flt[1];
           const receiver = flt[2];
           const method = flt[3];
@@ -382,13 +534,13 @@ class ErrorSwallowModule extends BaseModule {
           // when its first argument opens with `{`. Kills the Map/Set/cookie
           // false-positive class without losing real floating DB deletes.
           if (method.toLowerCase() === 'delete') {
-            const afterOpen = line.slice(flt.index + flt[0].length).trimStart();
+            const afterOpen = code.slice(flt.index + flt[0].length).trimStart();
             if (!afterOpen.startsWith('{')) continue;
           }
           if (PROMISE_METHOD_HINTS.includes(method.toLowerCase())) {
             // Prefix check — is the statement preceded by await/return/void/= ?
-            const before = line.slice(0, flt.index + indent.length);
-            const head = line.slice(flt.index + indent.length);
+            const before = code.slice(0, flt.index + indent.length);
+            const head = code.slice(flt.index + indent.length);
             const prevNonWs = before.trim();
             const looksAwaited = /\b(?:await|return|void|yield)\s*$/.test(prevNonWs)
               || /[=!?([,]\s*$/.test(prevNonWs);
@@ -411,54 +563,491 @@ class ErrorSwallowModule extends BaseModule {
     return issues;
   }
 
-  // Best-effort block-body extractor. Starting at `lines[lineIdx]`
-  // with `{` at `openIdx` on that line, walk forward counting braces
-  // (string-aware) and return the concatenated body (excluding the
-  // outermost braces) plus whether the block was closed.
-  _collectBlockBody(lines, lineIdx, hintIdx) {
-    const startLine = lines[lineIdx];
-    const braceIdx = startLine.indexOf('{', hintIdx);
-    if (braceIdx === -1) return { body: '', closed: false };
+  /**
+   * Issue #769 (AlecRae cross-test, GT-17): `.catch(() => null)` /
+   * `.catch(() => undefined)` / `.catch(() => false)` return a SENTINEL —
+   * unlike a bare `.catch(() => {})`, the resolved value carries information
+   * ("this failed"). When the caller actually reads that value, the pattern
+   * is the documented idiom (`const u = await load().catch(() => null); if
+   * (!u) return 404;`), not a swallow — 69 of AlecRae's 600 blocking findings
+   * were exactly this. Three shapes, checked on the masked text:
+   *
+   *   same-statement   the call is immediately followed, in the same
+   *                     statement, by `?? DEFAULT` or `|| fallback` — the
+   *                     nullish/logical operator IS the read.
+   *                     `const v = (await get().catch(() => undefined)) ??
+   *                     DEFAULT;`
+   *   direct-operand    nothing is assigned; the call is itself the
+   *                     condition of an `if (`/`if (!` or the expression of
+   *                     a `return` — the value is consumed on the spot.
+   *   property value    the call is the value of an object property
+   *                     (`defaultBranch: await getDefaultBranch(o, r).catch(()
+   *                     => null),`) — the sentinel travels to whoever reads
+   *                     the object, typed as nullable.
+   *   assignment        `const/let/var NAME = …catch(...)` or a plain
+   *                     `NAME = …catch(...)`, and NAME is READ — any
+   *                     reference that is not itself an assignment target —
+   *                     within the next dozen lines: a condition, `?.`, a
+   *                     ternary, `||`/`??` on either side, a `return`, a call
+   *                     argument, an object shorthand. `const u = await
+   *                     load().catch(() => null); if (!u) return 404;`
+   *                     Measured 2026-10-02 on Gluecron: 16 consumed
+   *                     sentinels blocked because the read was `body?.get()`,
+   *                     `refWrite ? … : 0`, `config.x || viewerIsAdmin`, a
+   *                     `{ defaultBranch }` shorthand, or a plain
+   *                     `prRisk = await …; if (!prRisk)` re-assignment.
+   *
+   * A sentinel assigned but never read again (`const r = await
+   * fetch().catch(() => null); res.json({ ok: true });`) matches none of
+   * these and keeps blocking — the value was thrown away, not consumed.
+   */
+  _consumedSentinelGuard(masked, lineIdx, match) {
+    const mline = masked[lineIdx] || '';
+    const before = mline.slice(0, match.index);
+    const rest = mline.slice(match.index + match[0].length);
+
+    // same-statement: `) ?? DEFAULT` / `) || fallback` right after the call
+    // closes (any wrapping parens from `(await x.catch(...))` close first).
+    if (/^\s*\)*\s*(?:\?\?|\|\|)\s*(?:\S|$)/.test(rest)) {
+      return { guarded: true, shape: 'consumed-sentinel', context: 'the following `??`/`||`' };
+    }
+
+    // direct-operand: nothing assigned — the call itself is the `if (`
+    // condition or the `return` expression.
+    // direct-operand. `before` holds the whole callee (`if (!(await
+    // s.isVisible()`), so an `if` whose paren is still open at the catch has
+    // the call inside its condition — `if (!(await x.catch(() => false)))
+    // continue;` included.
+    const depth = (before.match(/\(/g) || []).length - (before.match(/\)/g) || []).length;
+    if (/^\s*(?:\}\s*else\s+)?if\s*\(/.test(before) && depth >= 1) {
+      return { guarded: true, shape: 'consumed-sentinel', context: 'the `if` condition' };
+    }
+    if (/^\s*return\s/.test(before) && /^\)*\s*(?:;|\?\?|\|\||$)/.test(rest)) {
+      return { guarded: true, shape: 'consumed-sentinel', context: 'the `return` expression' };
+    }
+
+    // property value: `key: await f().catch(() => null),` on its own line of
+    // an object literal (`before` opens with the key).
+    const prop = before.match(/^\s*([A-Za-z_$][\w$]*)\s*:\s*(?:await\s+)?[A-Za-z_$(]/);
+    if (prop && /^\)*\s*(?:[,}]|$)/.test(rest)) {
+      return { guarded: true, shape: 'consumed-sentinel', context: `the \`${prop[1]}\` property` };
+    }
+
+    // Promise.all element: `const [a, b] = await Promise.all([ f(),
+    // g().catch(() => null), ]);` — the sentinel lands in a destructured
+    // slot the caller reads, exactly like an assignment.
+    // The array is found by bracket balance, not distance: an element can be
+    // a 10-line query chain (Gluecron health-score.ts).
+    if (/^\)*\s*,?\s*$/.test(rest)) {
+      const opener = this._enclosingArrayOpen(masked, lineIdx, before);
+      if (opener && /\bPromise\.(?:all|allSettled)\s*\(\s*$/.test(opener.head)) {
+        return { guarded: true, shape: 'consumed-sentinel', context: 'a `Promise.all` result', consumerLine: opener.line + 1 };
+      }
+    }
+
+    // A call that spans lines (`const x = await f(\n a,\n b\n).catch(...)`)
+    // keeps its assignment on the line where the call's parens open; walk
+    // back to it so the assignment shape below sees the statement head.
+    // A chain continued on its own line (`await getFlag(F)\n  .then(…)\n
+    // .catch(() => false);`) belongs to the statement above it the same way.
+    const balance = (t) => (t.match(/\)/g) || []).length - (t.match(/\(/g) || []).length;
+    let head = before;
+    let probe = mline;
+    let open = balance(before);
+    for (let k = lineIdx - 1; k >= Math.max(0, lineIdx - 12); k -= 1) {
+      if (open <= 0 && !/^\s*[.)]/.test(probe)) break;
+      const prev = masked[k] || '';
+      open += balance(prev);
+      head = prev;
+      probe = prev;
+    }
+
+    // assignment: `const/let/var NAME = …` or `NAME = …` — scan the rest of
+    // this statement plus the next dozen lines for a read of NAME, so the
+    // finding can cite the exact consumer line. A read is any reference that
+    // is not a property of something else (`obj.NAME`) and not itself the
+    // target of a new assignment (`NAME = other`).
+    const asg = head.match(/^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])/);
+    if (asg) {
+      const name = asg[1].replace(/\$/g, '\\$');
+      const readRe = new RegExp(`(?<![\\w$.])${name}(?![\\w$])(?!\\s*=(?![=>]))`);
+      if (readRe.test(rest)) {
+        return { guarded: true, shape: 'consumed-sentinel', context: name, consumerLine: lineIdx + 1 };
+      }
+      for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + 13); k += 1) {
+        if (readRe.test(masked[k] || '')) {
+          return { guarded: true, shape: 'consumed-sentinel', context: name, consumerLine: k + 1 };
+        }
+      }
+    }
+
+    // A `let` predicate assigned in a nested block and READ AS A CONDITION
+    // further down (`let ok = f(); if (!ok) { ok = await g().catch(() => false); }
+    // ... disabled={!ok} ... ok ? a : b`). The handler is a fail-closed default
+    // for the predicate, not a swallow. Condition reads only, within 150 lines.
+    if (asg && returnsBooleanSentinel(match[0])) {
+      const name = asg[1].replace(/\$/g, '\\$');
+      const cond = new RegExp(
+        `(?:!\\s*|\\bif\\s*\\([^)\\n]*|&&\\s*|\\|\\|\\s*)(?<![\\w$.])${name}(?![\\w$])|(?<![\\w$.])${name}(?![\\w$])\\s*(?:\\?(?![.?])|&&|\\|\\|)`,
+      );
+      for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + 151); k += 1) {
+        if (cond.test(masked[k] || '')) {
+          return { guarded: true, shape: 'consumed-sentinel', context: `${name} (read as a condition)`, consumerLine: k + 1 };
+        }
+      }
+    }
+
+    return { guarded: false };
+  }
+
+  /** The `[` enclosing the text before the catch (up to 60 lines back): its line and the text before it, or null. */
+  _enclosingArrayOpen(masked, lineIdx, before) {
+    let depth = 0;
+    for (let k = lineIdx; k >= Math.max(0, lineIdx - 60); k -= 1) {
+      const text = k === lineIdx ? before : (masked[k] || '');
+      for (let j = text.length - 1; j >= 0; j -= 1) {
+        if (text[j] === ']') depth += 1;
+        else if (text[j] === '[') {
+          if (depth === 0) return { line: k, head: text.slice(0, j) };
+          depth -= 1;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Is the rejection a `.catch(noop)` drops still observable, or already
+   * subsumed? Measured 2026-09-05 on nest, trpc and prisma — 30 blocking
+   * `catch-noop` findings, 25 of them one of three shapes. Text analysis on
+   * the masked file; the answer is a downgrade, never a suppression.
+   *
+   *   stored-reference  the receiver is a bare reference (`this.connectionPromise`,
+   *                     `connectPromise?`) that the file `await`s / `return`s /
+   *                     `.then`s elsewhere. `.catch()` returns a NEW promise; the
+   *                     stored one still rejects for whoever awaits it, so the
+   *                     noop handler only marks the rejection as observed. nest
+   *                     `client-redis.ts:129`: `this.connectionPromise =
+   *                     Promise.reject(...); this.connectionPromise.catch(() => {})`
+   *                     with `return this.connectionPromise` in `connect()`.
+   *   rethrow           the next statement is a `throw`. prisma
+   *                     `supabase-runtime.ts:72`: `await conn.destroy(err).catch(()
+   *                     => undefined); throw err;` — the function is already
+   *                     failing with the primary cause.
+   *   cleanup           the callee is a teardown verb, or the call sits inside a
+   *                     `finally` / a teardown function (`isTeardownName`). prisma
+   *                     `control.ts:39` `await this.client.end().catch(() => {})`
+   *                     inside `close()`; trpc `wsClient.ts:76` `this.close().catch(()
+   *                     => null)` from an inactivity timer.
+   *
+   * A `const p = db.commit(); p.catch(() => {})` whose `p` is never read again
+   * is NOT a stored reference — nothing awaits it — and keeps blocking; so does
+   * `db.commit().catch(() => {})` anywhere but a `finally` or a teardown.
+   */
+  _catchNoopGuard(masked, lineIdx, match, file, content) {
+    const mline = masked[lineIdx] || '';
+    const before = mline.slice(0, match.index);
+    const rest = mline.slice(match.index + match[0].length);
+
+    // rethrow: statement ends here and the next code line throws.
+    if (/^\s*;?\s*$/.test(rest)) {
+      for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + 4); k += 1) {
+        const next = masked[k] || '';
+        if (!next.trim()) continue;
+        if (/^\s*throw\b/.test(next)) return { guarded: true, shape: 'rethrow' };
+        break;
+      }
+    }
+
+    // cleanup that is not named like cleanup: an argv verb, a filesystem
+    // remove, or a `mkdir -p` whose very next statement writes there.
+    const stmt = this._statementBefore(masked, content, lineIdx, match.index);
+    if (stmt) {
+      if (ARGV_CLEANUP_RES.some((re) => re.test(stmt.raw))) {
+        return { guarded: true, shape: 'argv-cleanup', context: 'an argv `--abort` / `worktree remove` / `rm`' };
+      }
+      const stmtCallee = this._calleeBefore(stmt.masked);
+      const lower = stmtCallee ? stmtCallee.toLowerCase() : '';
+      if (FS_REMOVE_CALLEES.has(lower)) return { guarded: true, shape: 'cleanup', context: `${stmtCallee}()` };
+      if (MKDIR_CALLEES.has(lower) && /\brecursive\b/.test(stmt.masked) && this._writesWhereMkdirMade(masked, lineIdx, stmt.masked)) {
+        return { guarded: true, shape: 'mkdir-before-write', context: `${stmtCallee}()` };
+      }
+    }
+
+    // cleanup: `x.close().catch(...)` / `destroyPool(...).catch(...)`.
+    const callee = this._calleeBefore(before);
+    if (callee && isTeardownName(callee)) return { guarded: true, shape: 'cleanup', context: `${callee}()` };
+    const context = enclosingContext(masked, lineIdx, match.index);
+    if (context.finally) return { guarded: true, shape: 'cleanup', context: 'finally' };
+    if (context.teardown) return { guarded: true, shape: 'cleanup', context: `${context.fn}()` };
+
+    // stored reference, observed elsewhere in the file.
+    const ref = before.match(/(?:^|[^\w$.)\]])([A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*)\s*\??$/);
+    if (ref && !/^(?:this|self|window|globalThis|Promise)$/.test(ref[1])) {
+      const name = ref[1].replace(/\?\./g, '.');
+      const n = `(?<![\\w$.])${name.replace(/[.$]/g, '\\$&')}(?![\\w$])`;
+      const elsewhere = masked.filter((_, k) => k !== lineIdx).join('\n');
+      const observed = new RegExp(`\\b(?:await|return|yield)\\s+${n}|${n}\\s*!?\\s*\\??\\.then\\s*\\(`).test(elsewhere);
+      if (observed) return { guarded: true, shape: 'stored-reference', context: name };
+    }
+
+    // callee-never-rejects: `audit({ … }).catch(() => {})` where `audit` is
+    // an async function whose whole body is a non-rethrowing try/catch
+    // (src/core/never-rejects.js). The call may span lines, so the callee is
+    // read from the statement up to the `.catch`.
+    if (file && this._neverRejects) {
+      const upTo = [...masked.slice(Math.max(0, lineIdx - 40), lineIdx), before].join('\n');
+      const called = this._calleeBefore(upTo, true);
+      if (called && this._neverRejects(file, content, called)) {
+        return { guarded: true, shape: 'callee-never-rejects', context: called };
+      }
+    }
+    return { guarded: false };
+  }
+
+  /**
+   * The statement a `.catch` ends, as raw and masked text up to the catch: walk
+   * back (at most ten lines) to the line after the previous `;` / `{` / `}` /
+   * blank line. Null when there is no source text to read.
+   */
+  _statementBefore(masked, content, lineIdx, col) {
+    if (typeof content !== 'string') return null;
+    if (!this._rawLinesCache || this._rawLinesCache.content !== content) {
+      this._rawLinesCache = { content, lines: content.split(/\r?\n/) };
+    }
+    const raw = this._rawLinesCache.lines;
+    // Paren balance, not line endings: an options-object argument line ends
+    // in `}` and a call can continue on a `).exited.catch(` line.
+    const balance = (t) => (t.match(/\)/g) || []).length - (t.match(/\(/g) || []).length;
+    let start = lineIdx;
+    let open = balance((masked[lineIdx] || '').slice(0, col));
+    for (let k = lineIdx - 1; k >= Math.max(0, lineIdx - 12); k -= 1) {
+      if (open <= 0 && !/^\s*[.)]/.test(masked[start] || '')) break;
+      open += balance(masked[k] || '');
+      start = k;
+    }
+    const cut = (arr) => [...arr.slice(start, lineIdx), (arr[lineIdx] || '').slice(0, col)].join('\n');
+    return { raw: cut(raw), masked: cut(masked) };
+  }
+
+  /** `await mkdir(dir, { recursive: true }).catch(...)` whose next statement writes under the same path. */
+  _writesWhereMkdirMade(masked, lineIdx, mkdirStmt) {
+    const open = mkdirStmt.indexOf('(');
+    const ids = (mkdirStmt.slice(open + 1).match(/[A-Za-z_$][\w$]*/g) || []).filter((w) => !MKDIR_ARG_STOP.has(w) && w.length > 2);
+    for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + 4); k += 1) {
+      const next = masked[k] || '';
+      if (!next.trim()) continue;
+      return WRITE_CALL_RE.test(next) && ids.some((w) => new RegExp(`(?<![\\w$.])${w.replace(/\$/g, '\\$')}(?![\\w$])`).test(next));
+    }
+    return false;
+  }
+
+  /**
+   * A bare `catch {}` whose try body is one settle-wait or one filesystem
+   * remove. Downgrade, never suppress: the finding stays with the reason.
+   */
+  _toleratedEmptyCatch(masked, lineIdx, catchIdx) {
+    const tryInfo = tryBlockBefore(masked, lineIdx, catchIdx);
+    if (!tryInfo) return { guarded: false };
+    const body = tryInfo.body.trim().replace(/;\s*$/, '');
+    if (!body || body.includes(';')) return { guarded: false };
+    if (SETTLE_WAIT_STMT_RE.test(body)) return { guarded: true, shape: 'tolerated-timeout' };
+    if (FS_REMOVE_STMT_RE.test(body)) return { guarded: true, shape: 'cleanup', context: 'a filesystem remove' };
+    return { guarded: false };
+  }
+
+  /**
+   * `await this.client.end()` → `end`; `ownedDispose?.()` → `ownedDispose`; a
+   * bare reference → null. With `bareOnly`, a method call (`x.audit()`) → null:
+   * only a plain function name can be resolved to its definition.
+   */
+  _calleeBefore(before, bareOnly = false) {
+    const t = before.trimEnd();
+    if (!t.endsWith(')')) return null;
+    let depth = 0;
+    let p = t.length - 1;
+    for (; p >= 0; p -= 1) {
+      if (t[p] === ')') depth += 1;
+      else if (t[p] === '(') { depth -= 1; if (depth === 0) break; }
+    }
+    if (p <= 0) return null;
+    const head = t.slice(0, p);
+    const m = head.match(/([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*$/);
+    if (!m) return null;
+    if (bareOnly && /\.\s*$/.test(head.slice(0, m.index))) return null;
+    return m[1];
+  }
+
+  _catchNoopDetails({ rel, line, isHarness, guard, commentOnly, what, suggestion }) {
+    const at = `${rel}:${line}`;
+    if (guard && guard.guarded) {
+      const why = {
+        'stored-reference': `the promise is held in \`${guard.context}\`, which this file awaits or returns elsewhere — the noop handler only marks the rejection as observed`,
+        rethrow: 'the next statement is a `throw`, so the function is already failing with its primary cause',
+        'callee-never-rejects': `\`${guard.context}()\` catches its own errors and cannot reject, so this handler never runs — it is redundant, not a swallow`,
+        cleanup: `this is teardown (${guard.context}) — the resource is being discarded and a failure to discard it has no consumer`,
+        'argv-cleanup': `this is teardown by argv (${guard.context}) - an abort / worktree removal after the outcome is already decided, with no consumer for a failure to clean up`,
+        'mkdir-before-write': `\`${guard.context}\` is followed by the write into the same path - a real failure to create the directory surfaces there`,
+        'consumed-sentinel': guard.consumerLine
+          ? `the returned sentinel is read at line ${guard.consumerLine} (\`${guard.context}\`) — the checked-return idiom, not a swallow`
+          : `the returned sentinel is read by ${guard.context} in the same statement — the checked-return idiom, not a swallow`,
+      }[guard.shape];
+      return {
+        severity: 'warning',
+        file: rel,
+        line,
+        guarded: guard.shape,
+        message: `${at} ${what}, but the rejection is not lost — ${why}`,
+        suggestion: 'Not blocking. If the rejection carries information (a teardown that leaks, a connect that never succeeds), log it inside the handler instead of discarding it.',
+      };
+    }
+    return {
+      severity: isHarness || commentOnly ? 'warning' : 'error',
+      file: rel,
+      line,
+      message: `${at} ${what} — Promise rejection is silently dropped`,
+      suggestion,
+    };
+  }
+
+  /**
+   * The finding for an empty / comment-only catch, at the severity its
+   * evidence supports.
+   *
+   *   error    a bare `catch {}` in shipped code whose failure nothing
+   *            downstream can observe — the real swallow
+   *   warning  a comment-only catch (a comment documents intent, it does not
+   *            handle the error), a catch in a test/benchmark harness, or a
+   *            GUARDED ATTEMPT: the try's success path exits and code follows,
+   *            or the try only assigns a target the next statement tests
+   *
+   * A guarded attempt is downgraded, never dropped. "The repo went quiet" is
+   * not evidence that a rule got smarter, so the finding stays on the report
+   * with the reason it is not blocking written into it.
+   */
+  _emptyCatchDetails({ rel, line, isHarness, isBareEmpty, guard }) {
+    const at = `${rel}:${line}`;
+    if (!isBareEmpty) {
+      return {
+        severity: 'warning',
+        file: rel,
+        line,
+        message: `${at} catch block contains only comments — a comment documents intent but does not handle the error`,
+        suggestion: 'A comment alone doesn\'t handle the error — if it\'s genuinely safe to ignore, keep the comment AND add a log call so the swallow is visible in production.',
+      };
+    }
+    if (guard && guard.guarded) {
+      const docWhere = { before: 'right above the try', inside: 'on the first line of the try', after: 'after the catch' }[guard.where];
+      const why = {
+        fallthrough: 'the try block exits on success, so the code after the catch IS the failure path',
+        'checked-target': `the try block only sets \`${guard.target}\`, which the code after the catch then tests`,
+        rethrow: 'the code after the catch throws, so the function is already failing with its primary cause',
+        cleanup: guard.context === 'finally'
+          ? 'the catch is inside a `finally` block, where a thrown cleanup error would replace the primary result'
+          : `the catch is inside \`${guard.context}()\`, a teardown — the resource is being discarded`,
+        documented: `a comment ${docWhere} (line ${guard.commentLine}) explains the attempt — the same standing as a comment-only catch`,
+        'opt-in': `the catch sits under \`if (${guard.flag})\` — silence the caller switched on by name`,
+        nested: `the catch is inside a try whose own catch (line ${guard.outerLine}) is empty — the failure is erased one level up regardless, and that outer catch is the finding`,
+        observer: 'the try/catch is the whole body of an anonymous async function that only awaits — a rejection observer marking the promise handled, the same standing as `.catch(noop)` on a promise held elsewhere',
+        'tolerated-timeout': 'the try block is one settle-wait (`waitForLoadState` / `waitForTimeout`) - a timeout is the tolerated outcome and the page state is judged elsewhere',
+        'result-return': 'the try block returns on its success paths and the code after the catch returns its own value — the caller receives the outcome',
+      }[guard.shape];
+      return {
+        severity: 'warning',
+        file: rel,
+        line,
+        guarded: guard.shape,
+        message: `${at} has an empty catch block, but the failure is handled by the surrounding control flow — ${why}`,
+        suggestion: 'Not blocking: this reads as an attempted operation with a fallback path, not a swallowed error. Confirm the fallback covers every failure (a bare `catch` also swallows programmer errors such as TypeError); one comment naming the fallback makes that explicit.',
+      };
+    }
+    return {
+      severity: isHarness ? 'warning' : 'error',
+      file: rel,
+      line,
+      message: `${at} has an empty catch block — any error thrown in the try is erased`,
+      suggestion: 'At minimum log the error with context; preferably rethrow or handle it. If the error is genuinely expected and benign, comment WHY.',
+    };
+  }
+
+  // Best-effort block-body extractor. Starting at `masked[lineIdx]` with
+  // `{` at or after `hintIdx`, walk forward counting braces on the MASKED
+  // text (a brace inside a string or a comment is not a brace) and return
+  // the text between the outermost braces twice — `body` raw, `code` masked
+  // — plus whether the block was closed.
+  _collectBlockBody(masked, lines, lineIdx, hintIdx) {
+    const braceIdx = (masked[lineIdx] || '').indexOf('{', hintIdx);
+    if (braceIdx === -1) return { body: '', code: '', closed: false };
 
     let depth = 1;
     let body = '';
-    let firstLineRemainder = startLine.slice(braceIdx + 1);
-    const walkLine = (text) => {
-      for (let i = 0; i < text.length; i += 1) {
-        const ch = text[i];
-        if (ch === '{') { depth += 1; body += ch; }
+    let code = '';
+    const done = (closed) => ({ body: body.trim(), code: code.trim(), closed });
+    const walkLine = (j, from) => {
+      const m = masked[j] || '';
+      const r = lines[j] || '';
+      for (let k = from; k < m.length; k += 1) {
+        const ch = m[k];
+        if (ch === '{') depth += 1;
         else if (ch === '}') {
           depth -= 1;
-          if (depth === 0) return { closed: true, rest: text.slice(i + 1) };
-          body += ch;
+          if (depth === 0) return true;
         }
-        else body += ch;
+        body += r[k];
+        code += ch;
       }
-      return { closed: false, rest: '' };
+      return false;
     };
-    // Process first-line remainder
-    const first = walkLine(firstLineRemainder);
-    if (first.closed) return { body: body.trim(), closed: true };
-
-    body += '\n';
+    if (walkLine(lineIdx, braceIdx + 1)) return done(true);
     for (let j = lineIdx + 1; j < lines.length && j < lineIdx + 40; j += 1) {
-      const res = walkLine(lines[j]);
-      if (res.closed) return { body: body.trim(), closed: true };
       body += '\n';
+      code += '\n';
+      if (walkLine(j, 0)) return done(true);
     }
-    return { body: body.trim(), closed: false };
+    return done(false);
+  }
+
+  /**
+   * `try { await dropDatabase(x) } catch (e) { log }` followed by deleting the
+   * row that tracks x: the destroy failed, nothing stopped, and the only
+   * record of the still-running resource is erased. Tallrig shipped this in
+   * deleteTenantDB (TALLRIG-2026-016, fixed): a failed DROP left the
+   * customer's database alive with no row pointing at it.
+   */
+  _destructiveThenForget(masked, catchIdx, block) {
+    if (/\b(?:throw|return|reject\s*\(|process\.exit|next\s*\(\s*\w)/.test(block.code)) return null;
+    let tryIdx = -1;
+    for (let j = catchIdx; j >= Math.max(0, catchIdx - 40); j -= 1) {
+      if (/\btry\s*\{/.test(masked[j] || '')) { tryIdx = j; break; }
+    }
+    if (tryIdx === -1) return null;
+    const tryBody = masked.slice(tryIdx, catchIdx + 1).join('\n');
+    const call = /\bawait\s+(?:[\w$.]+\.)?((?:delete|drop|destroy|remove|purge|terminate|deprovision)\w*)\s*\(/i.exec(tryBody);
+    if (!call) return null;
+    const endIdx = catchIdx + (block.body.match(/\n/g) || []).length;
+    for (let j = endIdx + 1; j < Math.min(masked.length, endIdx + 13); j += 1) {
+      if (/\.delete\s*\(|\bDELETE\s+FROM\b|\.destroy\s*\(|\.deleteOne\s*\(|\.deleteMany\s*\(/i.test(masked[j] || '')) {
+        return { call: call[1], deleteLine: j + 1 };
+      }
+    }
+    return null;
   }
 
   // True if the catch body only contains `console.*` calls (or a
   // comment) and no throw / reject / return with an error.
   _isLogAndEat(body) {
-    const lines = body.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('//'));
+    const lines = body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('//'));
     if (lines.length === 0) return false;
     // Must not throw or reject or return an error value
     if (/\bthrow\b/.test(body)) return false;
     if (/\breject\s*\(/.test(body)) return false;
     if (/\breturn\s+.*\berr(?:or)?\b/.test(body)) return false;
     if (/\bnext\s*\(\s*\w+/.test(body)) return false; // Express-style next(err)
+    // A catch that ends the process is the opposite of a swallow: nothing
+    // downstream runs to be misled. `console.error(...); process.exit(2)`
+    // is the standard CLI shape and was reported as log-and-eat until
+    // 2026-09-05 (bin/gatetest.js verify-report).
+    if (/\bprocess\.(?:exit\s*\(|exitCode\s*=)/.test(body)) return false;
     // Every non-empty line must look like a log call
     return lines.every((l) => /^console\.(?:log|warn|error|info|debug)\s*\(/.test(l)
       || /^(?:log|logger)\.(?:log|warn|error|info|debug)\s*\(/.test(l));

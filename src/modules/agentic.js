@@ -27,10 +27,14 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const https = require('https');
+// MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
+// this call site — it was a hardcoded literal, invisible to the override (KI #78).
+const { CHEAP_MODEL } = require('../core/engine-models');
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
-const ANTHROPIC_API_HOST = 'api.anthropic.com';
-const MODEL = 'claude-sonnet-5';
+const MODEL = CHEAP_MODEL;
 const MAX_INVESTIGATIONS = 3;
 const MAX_FILE_SIZE = 40000;
 const TIMEOUT_MS = 45000;
@@ -114,7 +118,7 @@ class AgenticModule extends BaseModule {
   _listSourceFiles(projectRoot) {
     const exts = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.py', '.go', '.rs', '.rb', '.java', '.php'];
     return this._collectFiles(projectRoot, exts)
-      .map((f) => path.relative(projectRoot, f))
+      .map((f) => repoRelative(projectRoot, f))
       .filter((f) => !f.startsWith('.'));
   }
 
@@ -253,13 +257,13 @@ If the hypothesis is refuted (no bug found), return findings: [] and verdict: "r
 
       const req = https.request(
         {
-          hostname: ANTHROPIC_API_HOST,
-          port: 443,
-          path: '/v1/messages',
+          hostname: anthropicEndpoint().hostname,
+          port: anthropicEndpoint().port,
+          path: anthropicApiPath('/v1/messages'),
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'anthropic-version': '2023-06-01',
+            'anthropic-version': anthropicVersion(),
             'x-api-key': apiKey,
             'Content-Length': Buffer.byteLength(body),
           },

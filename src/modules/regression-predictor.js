@@ -24,10 +24,14 @@ const { execSync } = require('child_process');
 const https  = require('https');
 const fs     = require('fs');
 const path   = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+// MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
+// this call site — it was a hardcoded literal, invisible to the override (KI #78).
+const { CHEAP_MODEL } = require('../core/engine-models');
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
-const ANTHROPIC_HOST = 'api.anthropic.com';
-const MODEL          = 'claude-sonnet-5';
+const MODEL          = CHEAP_MODEL;
 const TIMEOUT_MS     = 45_000;
 
 function callAnthropic(apiKey, systemPrompt, userMessage) {
@@ -40,13 +44,14 @@ function callAnthropic(apiKey, systemPrompt, userMessage) {
     });
 
     const req = https.request({
-      hostname: ANTHROPIC_HOST,
-      path: '/v1/messages',
+      hostname: anthropicEndpoint().hostname,
+      port: anthropicEndpoint().port,
+      path: anthropicApiPath('/v1/messages'),
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
+        'anthropic-version': anthropicVersion(),
         'Content-Length': Buffer.byteLength(body),
       },
     }, (res) => {
@@ -84,13 +89,13 @@ function getCoChangedFiles(changedFiles, projectRoot, lookback = 50) {
       `git log --format="%H" --follow -n ${lookback} -- "${file}"`,
       projectRoot
     );
-    const commits = log.split('\n').filter(Boolean);
+    const commits = log.split(/\r?\n/).filter(Boolean);
 
     for (const commit of commits.slice(0, lookback)) {
       const filesInCommit = safeExec(
         `git diff-tree --no-commit-id -r --name-only "${commit}"`,
         projectRoot
-      ).split('\n').filter(Boolean);
+      ).split(/\r?\n/).filter(Boolean);
 
       for (const f of filesInCommit) {
         if (changedFiles.includes(f)) continue;
@@ -128,7 +133,7 @@ function findTestsForFiles(files, projectRoot) {
         break;
       }
       if (fs.existsSync(c)) {
-        testFiles.push(path.relative(projectRoot, c));
+        testFiles.push(repoRelative(projectRoot, c));
         break;
       }
     }
@@ -156,9 +161,9 @@ class RegressionPredictor extends BaseModule {
     const projectRoot = config.projectRoot;
 
     // Get changed files
-    let changedFiles = safeExec('git diff --name-only HEAD~1..HEAD', projectRoot).split('\n').filter(Boolean);
+    let changedFiles = safeExec('git diff --name-only HEAD~1..HEAD', projectRoot).split(/\r?\n/).filter(Boolean);
     if (!changedFiles.length) {
-      changedFiles = safeExec('git diff --name-only --staged', projectRoot).split('\n').filter(Boolean);
+      changedFiles = safeExec('git diff --name-only --staged', projectRoot).split(/\r?\n/).filter(Boolean);
     }
 
     if (!changedFiles.length) {

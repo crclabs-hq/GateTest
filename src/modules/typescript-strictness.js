@@ -11,8 +11,8 @@
  *
  * 1. `tsconfig.json` regressions (project-wide):
  *
- *      error:   `strict: false`                — the master switch off
- *      error:   `noImplicitAny: false`         — implicit any flood
+ *      warning: `strict: false`                — the master switch off
+ *      warning: `noImplicitAny: false`         — implicit any flood
  *      warning: `strictNullChecks: false`      — null/undefined errors disabled
  *      warning: `strictFunctionTypes: false`   — variance checks disabled
  *      warning: `skipLibCheck: true`           — type errors in deps are hidden
@@ -20,7 +20,19 @@
  *
  *    `tsconfig.test.json` and `tsconfig.*.test.*.json` files are allowed
  *    to relax strictness (tests often need it); the rules above apply
- *    only to the base config and non-test variants.
+ *    only to the base config and non-test variants. A tsconfig that lives
+ *    under a canonical test path (`BaseModule._isTestPath`) is a test
+ *    config too, whatever its basename.
+ *
+ *    None of the tsconfig rules BLOCK. A compiler flag is a decision the
+ *    project made on purpose and can defend in review; it is not a defect
+ *    on a line. nestjs/nest (corpus6, 2026-09-05) sets `noImplicitAny:
+ *    false` in seven tsconfigs — its root, its published-package build
+ *    config and its integration suites — and was gated on all seven.
+ *    Failing a framework's build for a flag it chose is the gate as the
+ *    bottleneck (CLAUDE.md Forbidden #25). The rules keep reporting the
+ *    flags, as warnings, so the slider is still visible; only `@ts-nocheck`
+ *    — a per-file opt-out that hides real type errors — stays an error.
  *
  * 2. Suppression-comment abuse (per-file):
  *
@@ -64,17 +76,20 @@
 
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor', '.terraform', 'out',
-];
+// Directory excludes beyond what `BaseModule._collectFiles` already skips
+// (node_modules, .git, dist, build, coverage, .next, out, …). The old
+// private walk (removed under KI #104) also skipped these.
+const EXTRA_EXCLUDES = ['.terraform'];
 
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 
-// Files that legitimately use `any` for test-subject purposes.
-const TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/i;
+// Test files legitimately use `any` for test-subject purposes. "Is this a
+// test path" has one definition, `BaseModule._isTestPath`; this module kept
+// a suffix-only copy until 2026-09-05, so `tests/foo.ts` was held to the
+// production bar while `foo.test.ts` was not.
 
 // Declaration files — we skip `any`-leak checks but still flag
 // `@ts-nocheck` / `@ts-ignore`.
@@ -127,6 +142,49 @@ function stripJsonc(src) {
   return out;
 }
 
+/**
+ * Code-only view of a TS source: comments and the CONTENTS of string and
+ * template literals are replaced by spaces, line for line, so a rule that
+ * looks for a token (`as any`, `: any`) cannot match prose. 2026-09-18: the
+ * JSDoc sentence "…same as any other host" on PR #606 was reported as an
+ * `as any` cast. Line count and column positions are preserved. Expressions
+ * inside `${…}` are masked with the rest of the template — a cast there is
+ * not checked, which is the conservative side for a warning-level rule.
+ */
+function maskCommentsAndStrings(lines) {
+  const out = [];
+  let state = 'code'; // code | block | single | double | template
+  for (const line of lines) {
+    let res = '';
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      const next = line[i + 1];
+      if (state === 'code') {
+        if (ch === '/' && next === '/') { res += ' '.repeat(line.length - i); break; }
+        if (ch === '/' && next === '*') { state = 'block'; res += '  '; i++; continue; }
+        if (ch === "'") { state = 'single'; res += ch; continue; }
+        if (ch === '"') { state = 'double'; res += ch; continue; }
+        if (ch === '`') { state = 'template'; res += ch; continue; }
+        res += ch;
+        continue;
+      }
+      if (state === 'block') {
+        if (ch === '*' && next === '/') { state = 'code'; res += '  '; i++; continue; }
+        res += ' ';
+        continue;
+      }
+      // inside a string or template literal
+      if (ch === '\\') { res += '  '; i++; continue; }
+      const closer = state === 'single' ? "'" : state === 'double' ? '"' : '`';
+      if (ch === closer) { state = 'code'; res += ch; continue; }
+      res += ' ';
+    }
+    // A quote left open at end of line is not a multi-line string in JS/TS.
+    if (state === 'single' || state === 'double') state = 'code';
+    out.push(res);
+  }
+  return out;
+}
 class TypeScriptStrictnessModule extends BaseModule {
   constructor() {
     super(
@@ -171,33 +229,19 @@ class TypeScriptStrictnessModule extends BaseModule {
   }
 
   _findFiles(projectRoot) {
+    // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104).
+    // `.json` is collected only to pick out tsconfig files; every other
+    // hit splits by TypeScript extension exactly as before.
     const tsconfigs = [];
     const sources = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 12) return;
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
+    for (const full of this._collectFiles(projectRoot, ['.json', ...TS_EXTS], EXTRA_EXCLUDES)) {
+      const name = path.basename(full);
+      if (name === 'tsconfig.json' || /^tsconfig\.[^/]+\.json$/.test(name)) {
+        tsconfigs.push(full);
+      } else if (TS_EXTS.has(path.extname(name).toLowerCase())) {
+        sources.push(full);
       }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          walk(full, depth + 1);
-        } else if (entry.isFile()) {
-          const name = entry.name;
-          if (name === 'tsconfig.json' || /^tsconfig\.[^/]+\.json$/.test(name)) {
-            tsconfigs.push(full);
-          } else {
-            const ext = path.extname(name).toLowerCase();
-            if (TS_EXTS.has(ext)) sources.push(full);
-          }
-        }
-      }
-    };
-    walk(projectRoot);
+    }
     return { tsconfigs, sources };
   }
 
@@ -209,10 +253,11 @@ class TypeScriptStrictnessModule extends BaseModule {
       return 0;
     }
 
-    const rel = path.relative(projectRoot, file);
+    const rel = repoRelative(projectRoot, file);
     const basename = path.basename(file);
     const isTestConfig = /tsconfig\.(?:test|spec|tests)\./i.test(basename)
-      || /tsconfig\.test\.json$/i.test(basename);
+      || /tsconfig\.test\.json$/i.test(basename)
+      || this._isTestPath(rel);
 
     let parsed;
     try {
@@ -237,9 +282,11 @@ class TypeScriptStrictnessModule extends BaseModule {
     // most dangerous one (`@ts-nocheck`-equivalent skipLibCheck disables
     // library type-checking), but don't escalate the rest.
     if (!isTestConfig) {
+      // Config preference, not a defect — warning, never blocking. See the
+      // header: a flag the project chose is not a line it got wrong.
       if (co.strict === false) {
         issues += this._flag(result, `typescript-strictness:tsconfig-strict-false:${rel}`, {
-          severity: 'error',
+          severity: 'warning',
           file: rel,
           message: `${rel} sets \`strict: false\` — the master strictness switch is off, effectively demoting TypeScript to a syntax linter`,
           suggestion: 'Set `"strict": true`. If a migration forced this, fix one file at a time behind `// @ts-expect-error` comments until you can flip it back.',
@@ -247,7 +294,7 @@ class TypeScriptStrictnessModule extends BaseModule {
       }
       if (co.noImplicitAny === false) {
         issues += this._flag(result, `typescript-strictness:tsconfig-no-implicit-any-false:${rel}`, {
-          severity: 'error',
+          severity: 'warning',
           file: rel,
           message: `${rel} sets \`noImplicitAny: false\` — parameters and returns default to \`any\`, which defeats the point of TS`,
           suggestion: 'Delete the override. Fix the resulting errors one file at a time.',
@@ -294,12 +341,14 @@ class TypeScriptStrictnessModule extends BaseModule {
       return 0;
     }
 
-    const rel = path.relative(projectRoot, file);
-    const isTest = TEST_FILE_RE.test(rel);
+    const rel = repoRelative(projectRoot, file);
+    const isTest = this._isTestPath(rel);
     const isDts = DTS_RE.test(rel);
-    const lines = content.split('\n');
+    const lines = content.split(/\r?\n/);
     let issues = 0;
 
+    // Token rules below read code, never prose (see maskCommentsAndStrings).
+    const codeLines = maskCommentsAndStrings(lines);
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       const trimmed = line.trim();
@@ -356,7 +405,7 @@ class TypeScriptStrictnessModule extends BaseModule {
 
       // `any` leak detection — skip test files and .d.ts
       if (!isTest && !isDts) {
-        issues += this._scanAnyLeak(line, i + 1, rel, result);
+        issues += this._scanAnyLeak(codeLines[i], i + 1, rel, result);
       }
     }
 
@@ -416,3 +465,4 @@ class TypeScriptStrictnessModule extends BaseModule {
 }
 
 module.exports = TypeScriptStrictnessModule;
+module.exports.maskCommentsAndStrings = maskCommentsAndStrings;

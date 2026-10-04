@@ -13,6 +13,7 @@
 
 import https from "https";
 import crypto from "crypto";
+import { appInstallUrl } from "./github-app-permissions";
 
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
 const GATETEST_APP_ID = process.env.GATETEST_APP_ID || "";
@@ -105,7 +106,7 @@ export function getPrivateKey(): string {
       const decoded = Buffer.from(key, "base64").toString("utf-8");
       if (decoded.includes("BEGIN")) key = decoded;
     } catch {
-      // fall through
+      // error-ok — not base64 — the key is used as given and validated below
     }
   }
 
@@ -152,7 +153,7 @@ export function getPrivateKey(): string {
         crypto.createPrivateKey({ key: recovered, format: "pem" });
         return recovered;
       } catch {
-        // fall through to original error
+        // error-ok — fall through to original error
       }
     }
 
@@ -229,7 +230,7 @@ export async function resolveGithubToken(
       return {
         token: null,
         source: null,
-        error: `GitHub App not installed on ${owner}/${repo} (status ${instRes.status}). Install it at https://github.com/apps/gatetesthq`,
+        error: `GitHub App not installed on ${owner}/${repo} (status ${instRes.status}). Install it at ${appInstallUrl()}`,
       };
     }
     const installationId = (instRes.data as { id?: number }).id;

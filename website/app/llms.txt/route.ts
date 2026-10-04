@@ -16,10 +16,11 @@ import { BLOG_POSTS } from "../blog/blog-catalog";
 import { getAllCweSlugs } from "../find/cwe-catalog";
 import { getAllRegulationSlugs } from "../regulation/catalog";
 import siteStats from "../data/site-stats.json";
+import { SITE_URL } from "../lib/site-url";
 
 export const dynamic = "force-static";
 
-const BASE = "https://gatetest.ai";
+const BASE = SITE_URL;
 
 // The site-wide marketed module count, taken from the same generated stats
 // file the homepage hero uses (scripts/generate-site-stats.js), so the public
@@ -58,7 +59,7 @@ function buildLlmsTxt(): string {
   lines.push(`- What it is: a unified code-quality and application-security gate (SAST + SCA + a DAST slice) with ${moduleCount} modules`);
   lines.push("- Languages: JavaScript, TypeScript, Python, Go, Java, Ruby, PHP, plus infrastructure-as-code (Docker, Terraform, Kubernetes, CI workflows)");
   lines.push("- Output formats: Console, JSON, HTML, SARIF (for GitHub code scanning), JUnit");
-  lines.push("- AI fix loop: each finding is fixed by Claude, validated through a syntax + re-scan gate, and shipped with a generated regression test in a reviewable pull request");
+  lines.push("- AI fix loop: each finding is fixed by the AI fix engine, validated through a syntax + re-scan gate, and shipped with a generated regression test in a reviewable pull request");
   lines.push("- Pricing: Quick Scan $29, Full Scan $99, Scan + Fix $199, Forensic $399 (one-time, per scan) · Continuous $49/mo · MCP $29/mo");
   lines.push("- Replaces or complements: SonarQube, Snyk, ESLint, GitHub code scanning, DeepSource, Semgrep, CodeQL");
   lines.push("");
@@ -102,7 +103,7 @@ function buildLlmsTxt(): string {
   lines.push("## Vulnerability & compliance references");
   lines.push("");
   lines.push(`- [CWE Top 25 — detection & fixes](${BASE}/find): ${cweCount} pages mapping each weakness to GateTest coverage`);
-  lines.push(`- [Compliance regimes](${BASE}/regulation): ${regCount} pages (GDPR, HIPAA, SOC 2, and more) framed for what GateTest checks`);
+  lines.push(`- [Compliance regimes](${BASE}/regulation): ${regCount} pages (GDPR, HIPAA, PCI DSS, and more) framed for what GateTest checks`);
   lines.push("");
 
   lines.push("## Optional");

@@ -5,8 +5,9 @@
  * in core.js (transport-agnostic, tested by the repo's node --test suite);
  * this file only does HTTP: CORS, session header, JSON-RPC envelope I/O.
  *
- * Runs on the Jarvis server (66.42.121.161) behind mcp.gatetest.ai — see
- * ../README.md for deployment. Start: `bun run src/index.ts`.
+ * The hosted endpoint is https://gatetest.io/api/mcp (website/app/api/mcp/
+ * route.ts, the same core). This wrapper is the optional self-hosted deploy —
+ * see ../README.md. Start: `bun run src/index.ts`.
  */
 
 import { Hono } from 'hono';
@@ -19,7 +20,7 @@ import { cors } from 'hono/cors';
 const { createMcpCore } = require('../../../website/app/lib/mcp-remote-core.cjs');
 
 const PORT = Number(process.env.PORT || 8787);
-const API_BASE = process.env.GATETEST_API_BASE_URL || 'https://gatetest.ai';
+const API_BASE = process.env.GATETEST_API_BASE_URL || 'https://gatetest.io';
 const TELEMETRY_FILE = process.env.GATETEST_MCP_TELEMETRY || '/var/log/gatetest/mcp-telemetry.jsonl';
 
 // Flywheel: append one JSONL event per tool call — the same contract the local
@@ -36,7 +37,7 @@ async function logToolCall(event: unknown) {
     }
     await appendFile(TELEMETRY_FILE, JSON.stringify(event) + '\n');
   } catch {
-    // telemetry must never break a tool call
+    // error-ok — telemetry must never break a tool call
   }
 }
 

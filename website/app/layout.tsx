@@ -1,15 +1,35 @@
 ﻿import type { Metadata, Viewport } from "next";
-import { Bricolage_Grotesque } from "next/font/google";
+import localFont from "next/font/local";
+import { headers } from "next/headers";
 import "./globals.css";
 import { ChatWidget } from "./components/ChatWidget";
+import { SiteHeader, SiteFooter } from "./components/SiteChrome";
 import { organizationSchema, webSiteSchema, jsonLd } from "./lib/seo/schema";
+import { SITE_URL } from "./lib/site-url";
+import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { THEME_INIT_SCRIPT } from "./components/ThemeToggle";
 
 // Editorial display face for headlines — gives the marketing surfaces a
 // distinctive, premium voice without restyling body copy. Exposed as a CSS
 // variable so only elements that opt in (.font-display) use it.
-const displayFont = Bricolage_Grotesque({
-  subsets: ["latin"],
-  weight: ["600", "700", "800"],
+const displayFont = localFont({
+  src: [
+    {
+      path: "../public/fonts/bricolage-grotesque-latin-600-800.woff2",
+      weight: "600",
+      style: "normal",
+    },
+    {
+      path: "../public/fonts/bricolage-grotesque-latin-600-800.woff2",
+      weight: "700",
+      style: "normal",
+    },
+    {
+      path: "../public/fonts/bricolage-grotesque-latin-600-800.woff2",
+      weight: "800",
+      style: "normal",
+    },
+  ],
   variable: "--font-display",
   display: "swap",
 });
@@ -22,10 +42,13 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://gatetest.ai"),
-  title: "GateTest — AI writes fast. GateTest keeps it honest.",
+  // Every relative `canonical` and `openGraph.url` in the app resolves
+  // against this. Page-level metadata must use relative paths ("/compare/snyk")
+  // so a domain move stays a one-variable change.
+  metadataBase: new URL(SITE_URL),
+  title: "GateTest — CI quality gate for AI-written code",
   description:
-    "120 modules scan your entire codebase. Security, accessibility, performance, and more. We find the bugs AND fix them. Pay per scan, no subscription.",
+    `${TOTAL_MODULES} deterministic checks in one CI gate. Fails on the diff, not the backlog. Precision published on pinned third-party repos. Optional fix PR with a regression test. Pay per run.`,
   keywords: [
     "QA",
     "testing",
@@ -48,23 +71,20 @@ export const metadata: Metadata = {
     "WCAG",
     "SEO audit",
   ],
-  alternates: {
-    canonical: "https://gatetest.ai",
-  },
   openGraph: {
-    title: "GateTest — AI writes fast. GateTest keeps it honest.",
+    title: "GateTest — CI quality gate for AI-written code",
     description:
-      "120 modules scan your entire codebase. We find the bugs AND fix them. Pay per scan, no subscription.",
-    url: "https://gatetest.ai",
+      `${TOTAL_MODULES} modules scan your entire codebase. We find the bugs AND fix them. Pay per scan — subscriptions optional.`,
+    url: "/",
     siteName: "GateTest",
     type: "website",
     locale: "en_US",
   },
   twitter: {
     card: "summary_large_image",
-    title: "GateTest — AI writes fast. GateTest keeps it honest.",
+    title: "GateTest — CI quality gate for AI-written code",
     description:
-      "120 modules scan your entire codebase. We find the bugs AND fix them. Pay per scan, no subscription.",
+      `${TOTAL_MODULES} modules scan your entire codebase. We find the bugs AND fix them. Pay per scan — subscriptions optional.`,
   },
   robots: {
     index: true,
@@ -86,18 +106,33 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // GT-10 (outside reviewer, 2026-09-26): script-src can no longer carry
+  // 'unsafe-inline' (website/proxy.ts + app/lib/csp.js), so every
+  // hand-written inline <script> below — the theme bootstrap and the
+  // JSON-LD blocks — needs the same per-request nonce Next.js already
+  // attaches to its own inline scripts. Reading `headers()` here opts the
+  // whole tree into dynamic rendering, which per-request nonces require.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     <html lang="en" className={`h-full antialiased ${displayFont.variable}`}>
       <head>
+        {/* Theme system (issue #690): read the stored light/dark choice and
+            stamp data-theme on <html> before first paint. Must be the first
+            thing in <head> and a plain synchronous script (not next/script,
+            which defers) — otherwise a stored explicit theme flashes the
+            other one for a frame. "system" needs no JS: globals.css's
+            prefers-color-scheme media query handles it on its own. */}
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <link rel="manifest" href="/manifest.json" />
       </head>
       <body className="min-h-full flex flex-col">
         <script
+          nonce={nonce}
           type="application/ld+json"
           dangerouslySetInnerHTML={{
             __html: JSON.stringify({
@@ -106,9 +141,9 @@ export default function RootLayout({
               name: "GateTest",
               applicationCategory: "DeveloperApplication",
               operatingSystem: "Any",
-              url: "https://gatetest.ai",
+              url: SITE_URL,
               description:
-                "AI-powered QA platform that scans your entire codebase with 120 modules — security, supply chain, auth flaws, CI hardening, and more. Pay per scan via Stripe. One-time payment, no subscription.",
+                `AI-powered QA platform that scans your entire codebase with ${TOTAL_MODULES} modules — security, supply chain, auth flaws, CI hardening, and more. Pay per scan via Stripe — one-time scan tiers, with optional Continuous and hosted MCP subscriptions.`,
               offers: [
                 {
                   "@type": "Offer",
@@ -123,7 +158,7 @@ export default function RootLayout({
                   price: "99.00",
                   priceCurrency: "USD",
                   description:
-                    "All 120 modules including AI code review, security, supply chain, auth flaws, and more",
+                    `The ${FULL_SCAN_MODULES}-module repository suite of the ${TOTAL_MODULES}-module engine, including AI code review, security, supply chain, auth flaws, and more`,
                 },
                 {
                   "@type": "Offer",
@@ -131,7 +166,7 @@ export default function RootLayout({
                   price: "199.00",
                   priceCurrency: "USD",
                   description:
-                    "All 120 modules plus an AI auto-fix pull request with regression tests, pair-review, and architecture annotations",
+                    `The ${FULL_SCAN_MODULES}-module repository suite plus an AI auto-fix pull request with regression tests, pair-review, and architecture annotations`,
                 },
                 {
                   "@type": "Offer",
@@ -139,21 +174,36 @@ export default function RootLayout({
                   price: "399.00",
                   priceCurrency: "USD",
                   description:
-                    "Deep scan with per-finding Claude diagnosis, cross-finding attack-chain correlation, auto-fix PR, pair-review, and an executive summary report",
+                    "Deep scan with per-finding AI diagnosis, cross-finding attack-chain correlation, auto-fix PR, pair-review, and an executive summary report",
                 },
               ],
             }),
           }}
         />
         <script
+          nonce={nonce}
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: jsonLd(organizationSchema()) }}
         />
         <script
+          nonce={nonce}
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: jsonLd(webSiteSchema()) }}
         />
-        {children}
+        {/* One header and one footer for the whole site — pages never render
+            their own (tests/site-shell.test.js). */}
+        <SiteHeader />
+        {/* min-w-0 matters here: this div is a flex item of an implicit
+            column flex context, and a flex item's default min-width is
+            "auto" — its content's min-content size — not 0. A page with any
+            wide-but-unbreakable content deep inside (a 4-column table, a
+            long unbroken token) can silently force this whole column wider
+            than the viewport at 375px even though the page's own overflow-x
+            guards are correct, because those guards only stop this element
+            from growing past ITS OWN min-content, not past the viewport.
+            min-w-0 makes it respect the actual available width instead. */}
+        <div className="flex-1 flex flex-col min-w-0">{children}</div>
+        <SiteFooter />
         <ChatWidget />
       </body>
     </html>

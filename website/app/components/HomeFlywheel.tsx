@@ -32,7 +32,7 @@ const LAYERS: Layer[] = [
     step: "01",
     name: "AST fix",
     cost: "$0",
-    share: "~47%",
+    share: "deterministic",
     blurb: "Deterministic transforms on the parse tree.",
     detail:
       "rejectUnauthorized: false → true. httpOnly: false → true. The compiler proves correctness; no LLM needed.",
@@ -41,7 +41,7 @@ const LAYERS: Layer[] = [
     step: "02",
     name: "Rule fix",
     cost: "$0",
-    share: "~22%",
+    share: "deterministic",
     blurb: "Codemod recipes per finding class.",
     detail:
       "Wildcard CORS origin + credentials. Missing CSP. Cookie hardening. One regex-bounded rewrite per pattern.",
@@ -50,16 +50,16 @@ const LAYERS: Layer[] = [
     step: "03",
     name: "Recipe lookup",
     cost: "$0",
-    share: "~16%",
+    share: "compounding",
     blurb: "Cached fixes from every prior scan, compounding.",
     detail:
       "When a scan resolves a novel finding, the diff is stored. Next time that finding shape arrives — local or someone else&apos;s repo — we apply the cached patch.",
   },
   {
     step: "04",
-    name: "Claude",
+    name: "AI fix",
     cost: "~$0.03",
-    share: "~5%",
+    share: "novel cases",
     blurb: "Only the genuinely novel cases reach the LLM.",
     detail:
       "Iterative loop with N retries, syntax gate, scanner re-validation, pair-review on $199+, attack-chain correlation on $399.",
@@ -80,8 +80,9 @@ export default function HomeFlywheel() {
           <p className="text-muted text-lg max-w-3xl mx-auto">
             Every competitor either ships pattern matchers (cheap, brittle)
             or ships LLM-only fixes (slow, expensive, hallucinates). We
-            stack four deterministic layers in front of Claude. Most fixes
-            never reach the LLM. Margin works. Quality compounds. And every
+            stack three deterministic layers in front of the AI layer, and every
+            recipe an AI fix produces makes the cheap layers catch more
+            next time. Margin improves as the cache grows. Quality compounds. And every
             fix is <span className="text-foreground font-semibold">re-scanned to prove it worked</span> —
             we don&apos;t tell you it&apos;s fixed, we show you the green.
           </p>
@@ -162,12 +163,12 @@ export default function HomeFlywheel() {
             </div>
             <div className="flex-1">
               <h3 className="text-lg font-bold text-foreground mb-2">
-                Self-healing CI
+                The fix workflow in your CI
               </h3>
               <p className="text-sm text-muted leading-relaxed">
                 When CI breaks, the agent reads the failing log, walks back to
                 the failing line, applies the right layer (AST &rarr; rule
-                &rarr; recipe &rarr; Claude), runs the gate again, opens a PR.
+                &rarr; recipe &rarr; AI), runs the gate again, opens a PR.
                 You review the diff and merge. The build was red for fifteen
                 minutes; you didn&apos;t have to look at it. The recipe layer
                 remembers, so the next time the same failure happens — your

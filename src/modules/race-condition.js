@@ -72,47 +72,40 @@
  */
 
 const fs = require('fs');
-const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
-
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor', '.terraform', 'out',
-];
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
-const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)(?:\/|$)|\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)$/i;
 
-// String-aware helper.
-function isInString(line, idx) {
-  let inS = false; let inD = false; let inT = false;
-  for (let i = 0; i < idx && i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '\\') { i += 1; continue; }
-    if (!inD && !inT && ch === '\'') inS = !inS;
-    else if (!inS && !inT && ch === '"') inD = !inD;
-    else if (!inS && !inD && ch === '`') inT = !inT;
-  }
-  return inS || inD || inT;
-}
-
-function matchOutsideString(line, re) {
-  const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
-  const gre = new RegExp(re.source, flags);
-  let m;
-  while ((m = gre.exec(line)) !== null) {
-    if (!isInString(line, m.index)) return m;
-    if (m.index === gre.lastIndex) gre.lastIndex += 1;
-  }
-  return null;
-}
-
-// fs check patterns — capture the first argument (the path expression).
+// fs check patterns — the first argument (the path expression) is read by
+// balancedFirstArg from the text after the `(`, NOT by a `[^,)]+` capture:
+// that cut `path.join(r.dir, 'node_modules')` down to `path.join(r.dir`,
+// which then "matched" a later `fs.writeFileSync(path.join(r.dir, 'src/a.js'))`
+// — two different files reported as one TOCTOU (our own scanner on PR #437,
+// 2026-09-05).
 const FS_CHECK_RES = [
-  /\bfs(?:\.promises)?\.(?:exists|existsSync|stat|statSync|lstat|lstatSync|access|accessSync)\s*\(\s*([^,)]+)/,
-  /\bexistsSync\s*\(\s*([^,)]+)/,
+  /\bfs(?:\.promises)?\.(?:exists|existsSync|stat|statSync|lstat|lstatSync|access|accessSync)\s*\(/,
+  /\bexistsSync\s*\(/,
 ];
+
+/**
+ * The first call argument in `text` (which starts just after the `(`),
+ * balanced across nested parens / brackets / braces on the MASKED twin
+ * `code` (a bracket or comma inside a string is not one — the one stripper
+ * decides), and sliced from the raw text, so `path.join(a, 'b')` comes back
+ * whole. Empty when there is none.
+ */
+function balancedFirstArg(text, code) {
+  let depth = 0;
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '(' || ch === '[' || ch === '{') { depth++; continue; }
+    if (ch === ')' || ch === ']' || ch === '}') { if (depth === 0) return text.slice(0, i).trim(); depth--; continue; }
+    if (ch === ',' && depth === 0) return text.slice(0, i).trim();
+  }
+  return text.trim();
+}
 
 // fs mutating operations that, when called on the same path, are
 // TOCTOU-risky. Restricted to DESTRUCTIVE / SECURITY-SENSITIVE ops:
@@ -208,45 +201,40 @@ class RaceConditionModule extends BaseModule {
     });
   }
 
+  // KI #104: the shared walk replaces a private readdir copy so `--diff` /
+  // `--pr` scans only touch changed files. `.terraform` is the one exclude
+  // not in the shared defaults.
   _findFiles(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 12) return;
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full, depth + 1);
-        else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (SOURCE_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(projectRoot);
-    return out;
+    return this._collectFiles(projectRoot, [...SOURCE_EXTS], ['.terraform']);
   }
 
   _scanFile(file, projectRoot, result) {
     let content;
     try { content = fs.readFileSync(file, 'utf-8'); } catch { return 0; }
 
-    const rel = path.relative(projectRoot, file);
-    const isTestFile = TEST_PATH_RE.test(rel);
-    const lines = content.split('\n');
+    const rel = repoRelative(projectRoot, file);
+    const isTestFile = this._isTestPath(rel);
+    const lines = content.split(/\r?\n/);
+    // Every call is matched on the masked line (BaseModule._maskedLines:
+    // strings, regexes and comments blanked, offsets kept); the path
+    // ARGUMENTS are read from the raw line at the same offsets, because a
+    // quoted path is string content. Masked line k is cut to raw line k's
+    // length: the stripper blanks a `\r` that sits inside a comment, and the
+    // two forward windows below are joined from both arrays and
+    // cross-referenced by offset.
+    const masked = this._maskedLines(content).map((l, k) => l.slice(0, lines[k].length));
     let issues = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('//')) continue;
+      const line = lines[i];      // raw: path expressions, SQL / error-code markers
+      const code = masked[i] || ''; // masked: every call match
+      if (!code.trim()) continue;
 
       // --- fs TOCTOU ---
       for (const checkRe of FS_CHECK_RES) {
-        const m = matchOutsideString(line, checkRe);
+        const m = checkRe.exec(code);
         if (!m) continue;
-        const pathExpr = (m[1] || '').trim();
+        const pathExpr = balancedFirstArg(line.slice(m.index + m[0].length), code.slice(m.index + m[0].length));
         if (!pathExpr) continue;
 
         // `stat`/`lstat` broadens the mutation set (symlink-race
@@ -257,8 +245,9 @@ class RaceConditionModule extends BaseModule {
         // Include the tail of the current line (anything after the
         // check expression) so single-line `if (exists(p)) unlink(p)`
         // patterns are caught.
-        const tail = line.slice(m.index + m[0].length);
-        const window = `${tail}\n${this._forwardWindow(lines, i, 15)}`;
+        const tailAt = m.index + m[0].length + pathExpr.length;
+        const window = `${line.slice(tailAt)}\n${this._forwardWindow(lines, i, 15)}`;
+        const windowCode = `${code.slice(tailAt)}\n${this._forwardWindow(masked, i, 15)}`;
 
         // Find a mutate call whose FIRST ARGUMENT actually references
         // the same path expression. This avoids false-positives when
@@ -270,12 +259,15 @@ class RaceConditionModule extends BaseModule {
         const mutateRegexGlobal = new RegExp(mutateRe.source, 'g');
         let mutateMatch = null;
         let gm;
-        while ((gm = mutateRegexGlobal.exec(window)) !== null) {
-          // Grab up to 80 chars after the mutate for the first arg.
-          const after = window.slice(gm.index + gm[0].length, gm.index + gm[0].length + 120);
-          const argCloseIdx = after.search(/[),]/);
-          const firstArg = argCloseIdx >= 0 ? after.slice(0, argCloseIdx) : after;
-          if (new RegExp(`(?:^|[^\\w$])${pathToken}(?:[^\\w$]|$)`).test(firstArg)) {
+        while ((gm = mutateRegexGlobal.exec(windowCode)) !== null) {
+          // The mutate's first argument, balanced, so a nested call is
+          // compared whole: the check's expression must be the argument or a
+          // token inside it, never merely its prefix. The call is found on the
+          // masked window; its argument is read from the raw one.
+          const after = window.slice(gm.index + gm[0].length, gm.index + gm[0].length + 200);
+          const afterCode = windowCode.slice(gm.index + gm[0].length, gm.index + gm[0].length + 200);
+          const firstArg = balancedFirstArg(after, afterCode).replace(/['"`]/g, '').trim();
+          if (firstArg === normalizedPath || (!/[(]/.test(normalizedPath) && new RegExp(`(?:^|[^\\w$])${pathToken}(?:[^\\w$]|$)`).test(firstArg))) {
             mutateMatch = gm;
             break;
           }
@@ -296,18 +288,21 @@ class RaceConditionModule extends BaseModule {
 
       // --- DB get-or-create / get-then-update races ---
       for (const findRe of DB_FIND_RES) {
-        const m = matchOutsideString(line, findRe);
+        const m = findRe.exec(code);
         if (!m) continue;
         const modelExpr = m[1];
         if (!modelExpr) continue;
 
+        // Raw window: the transaction and unique-constraint markers below are
+        // SQL (`FOR UPDATE`, `ON CONFLICT`) and error codes (`'P2002'`) — string
+        // content, blank on the masked lines.
         const window = this._forwardWindow(lines, i, 15);
 
-        // Is there a mutating call on the same model?
+        // Is there a mutating call on the same model? A call, so masked.
         const mutateRe = new RegExp(
           `\\b${modelExpr.replace(/[.$]/g, (c) => `\\${c}`)}\\.(?:${DB_MUTATE_METHODS.join('|')})\\s*\\(`,
         );
-        const mutateMatch = window.match(mutateRe);
+        const mutateMatch = this._forwardWindow(masked, i, 15).match(mutateRe);
         if (!mutateMatch) continue;
 
         // Transaction wrapper visible?

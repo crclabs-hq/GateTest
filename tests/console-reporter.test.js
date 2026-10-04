@@ -66,3 +66,142 @@ describe('ConsoleReporter — info-findings summary (self-scan 2026-07-15 fix)',
     assert.doesNotMatch(output, /Info:/);
   });
 });
+
+// Move 25 (2026-09-05): beside every finding in "What's blocking you", the
+// exact .gatetestignore line that silences it — verified against the matcher.
+describe('ConsoleReporter — offers the exact .gatetestignore line', () => {
+  it('prints module:rule@file for a blocking finding', () => {
+    const runner = new EventEmitter();
+    new ConsoleReporter(runner);
+    const output = captureLog(() => {
+      runner.emit('suite:end', {
+        gateStatus: 'BLOCKED',
+        modules: { passed: 0, total: 1 },
+        checks: { total: 1, passed: 0, failed: 1, errors: 1, blockingErrors: 1, softErrors: 0, warnings: 0, infoFindings: 0 },
+        fixes: { total: 0 },
+        duration: 10,
+        failedModules: ['hardcodedUrl'],
+        confidenceThreshold: 0.7,
+        results: [{
+          module: 'hardcodedUrl',
+          checks: [{
+            name: 'hardcoded-url:localhost:src/x.ts:12', passed: false, severity: 'error', confidence: 1,
+            file: 'src/x.ts', line: 12, message: 'hardcoded http://localhost:3000',
+          }],
+        }],
+      });
+    });
+    assert.match(output, /wrong\? add to \.gatetestignore: hardcodedUrl:localhost@src\/x\.ts/);
+  });
+});
+
+// Move 28: in CI, a blocked gate leads with the command that reproduces it.
+describe('ConsoleReporter — a blocked gate leads with `gatetest replay` in CI', () => {
+  const GHA = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42', GITHUB_SERVER_URL: 'https://github.com' };
+  function withEnv(vars, fn) {
+    const saved = {};
+    for (const k of Object.keys(vars)) { saved[k] = process.env[k]; process.env[k] = vars[k]; }
+    try { return fn(); } finally {
+      for (const k of Object.keys(vars)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    }
+  }
+  const blocked = {
+    gateStatus: 'BLOCKED', modules: { passed: 0, total: 1 },
+    checks: { total: 1, passed: 0, failed: 1, errors: 1, blockingErrors: 1, softErrors: 0, warnings: 0, infoFindings: 0 },
+    fixes: { total: 0 }, duration: 1, failedModules: ['x'], results: [],
+  };
+  it('prints the replay command right under GATE: BLOCKED', () => {
+    const output = withEnv(GHA, () => captureLog(() => {
+      const runner = new EventEmitter();
+      new ConsoleReporter(runner);
+      runner.emit('suite:end', blocked);
+    }));
+    const lines = output.split('\n').map((l) => l.replace(/\x1b\[[0-9;]*m/g, ''));
+    const i = lines.findIndex((l) => /GATE: BLOCKED/.test(l));
+    assert.ok(i >= 0);
+    assert.match(lines[i + 1], /Reproduce locally: npx gatetest replay https:\/\/github\.com\/o\/r\/actions\/runs\/42/);
+  });
+  it('says nothing about replay outside CI or when the gate passed', () => {
+    const local = withEnv({ GITHUB_ACTIONS: '' }, () => captureLog(() => {
+      const runner = new EventEmitter();
+      new ConsoleReporter(runner);
+      runner.emit('suite:end', blocked);
+    }));
+    assert.doesNotMatch(local, /Reproduce locally/);
+    const passed = withEnv(GHA, () => captureLog(() => {
+      const runner = new EventEmitter();
+      new ConsoleReporter(runner);
+      runner.emit('suite:end', { ...blocked, gateStatus: 'PASSED', checks: { ...blocked.checks, errors: 0, blockingErrors: 0 } });
+    }));
+    assert.doesNotMatch(passed, /Reproduce locally/);
+  });
+});
+
+describe('ConsoleReporter — field-silence demotion line (the Fifty, move 08)', () => {
+  const passedSummary = {
+    gateStatus: 'PASSED', modules: { passed: 1, total: 1 },
+    checks: { total: 1, passed: 1, failed: 0, errors: 0, blockingErrors: 0, softErrors: 0, warnings: 0, infoFindings: 0 },
+    fixes: { total: 0 }, duration: 1, failedModules: [],
+  };
+  it('prints one line naming the count and pointing at /noise when the active list is non-empty', () => {
+    const output = captureLog(() => {
+      const runner = new EventEmitter();
+      new ConsoleReporter(runner);
+      runner.emit('suite:end', { ...passedSummary, demotedRuleCount: 3 });
+    });
+    assert.match(output, /3 rule\(s\) demoted by field silence data \(see \/noise\)/);
+  });
+  it('says nothing when no demotion is active — not even an empty line', () => {
+    const output = captureLog(() => {
+      const runner = new EventEmitter();
+      new ConsoleReporter(runner);
+      runner.emit('suite:end', { ...passedSummary, demotedRuleCount: 0 });
+    });
+    assert.doesNotMatch(output, /demoted by field silence data/);
+  });
+  it('says nothing when the field is absent entirely (older summary shape)', () => {
+    const output = captureLog(() => {
+      const runner = new EventEmitter();
+      new ConsoleReporter(runner);
+      runner.emit('suite:end', passedSummary);
+    });
+    assert.doesNotMatch(output, /demoted by field silence data/);
+  });
+});
+
+// Issue #770 — per-module elapsed only ever surfaced in the top-5
+// "Slowest:" line; `--timings` prints every module's own elapsed plus a
+// running total, and default output (no flag) is unchanged.
+describe('ConsoleReporter — --timings prints every module\'s elapsed and a running total (#770)', () => {
+  const summaryWithResults = {
+    gateStatus: 'PASSED', modules: { passed: 3, total: 3 },
+    checks: { total: 3, passed: 3, failed: 0, errors: 0, blockingErrors: 0, softErrors: 0, warnings: 0, infoFindings: 0 },
+    fixes: { total: 0 }, duration: 6000, failedModules: [],
+    results: [
+      { module: 'lint', duration: 1000 },
+      { module: 'unitTests', duration: 2000 },
+      { module: 'ciSecurity', duration: 3000 },
+    ],
+  };
+
+  it('NEGATIVE: default output (no --timings) never prints the Timings block', () => {
+    const output = captureLog(() => {
+      const runner = new EventEmitter();
+      new ConsoleReporter(runner);
+      runner.emit('suite:end', summaryWithResults);
+    });
+    assert.doesNotMatch(output, /Timings \(--timings\)/);
+  });
+
+  it('POSITIVE: --timings prints every module in order with a running total', () => {
+    const output = captureLog(() => {
+      const runner = new EventEmitter();
+      new ConsoleReporter(runner, { timings: true });
+      runner.emit('suite:end', summaryWithResults);
+    });
+    assert.match(output, /Timings \(--timings\)/);
+    assert.match(output, /lint\s+1\.0s\s+total\s+1\.0s/);
+    assert.match(output, /unitTests\s+2\.0s\s+total\s+3\.0s/);
+    assert.match(output, /ciSecurity\s+3\.0s\s+total\s+6\.0s/);
+  });
+});

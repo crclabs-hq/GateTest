@@ -4,8 +4,13 @@
  * CommonJS and cannot import from website/. Keep the two in sync.
  *
  * See the website twin for the full rationale (hybrid: Fable 5 on paid fix
- * tiers, Sonnet 5 on cheap/high-volume paths, Opus 4.8 refusal fallback).
+ * tiers, Sonnet 5 on cheap/high-volume paths, Opus 4.8 declared as fallback).
  * Craig 2026-07-07; Sonnet 5 upgrade + user-selectable model Craig 2026-07-10.
+ *
+ * FALLBACK_MODEL is DECLARED, NOT WIRED — no production code retries on it.
+ * This header used to say "Opus 4.8 refusal fallback", which reads as an
+ * automatic retry that does not exist. See the website twin for the full
+ * note (KI #78).
  */
 
 'use strict';
@@ -20,15 +25,19 @@ const FIX_TIERS = new Set(['scan_fix', 'nuclear', 'forensic']);
 // CLI/MCP the spend rides the user's own ANTHROPIC_API_KEY (BYOK).
 const ALLOWED_FIX_MODELS = Object.freeze({
   'claude-sonnet-5': {
-    label: 'Sonnet 5 (default — fast, cheapest)',
+    label: 'default — fastest, cheapest',
     aliases: Object.freeze(['sonnet', 'sonnet-5']),
   },
+  'claude-opus-5': {
+    label: 'deeper reasoning, about half the cost of the top tier',
+    aliases: Object.freeze(['opus', 'opus-5']),
+  },
   'claude-opus-4-8': {
-    label: 'Opus 4.8 (deeper reasoning)',
-    aliases: Object.freeze(['opus', 'opus-4-8', 'opus-4.8']),
+    label: 'previous-generation deep-reasoning tier',
+    aliases: Object.freeze(['opus-4-8', 'opus-4.8']),
   },
   'claude-fable-5': {
-    label: 'Fable 5 (most capable, ~3.3x Sonnet cost)',
+    label: 'most capable, ~3.3x the default cost',
     aliases: Object.freeze(['fable', 'fable-5']),
   },
 });
@@ -61,6 +70,24 @@ function needsRefusalFallback(model) {
   return model === 'claude-fable-5' || model === 'claude-mythos-5';
 }
 
+// Editor-facing depth tiers (vscode-extension `gatetest.fixDepth`). The
+// extension exposes "standard | deep" instead of model ids so no vendor or
+// model name reaches a Marketplace visitor; the mapping lives HERE, beside the
+// allow-list, so the ids keep one home. `deep` is the engine's fix-tier model
+// (GATETEST_FIX_MODEL overrides it, exactly as for the paid fix tiers).
+const FIX_DEPTHS = Object.freeze({
+  standard: Object.freeze({ model: CHEAP_MODEL, label: "the engine's default model for fixes" }),
+  deep: Object.freeze({ model: FIX_MODEL, label: 'the most capable (slower, roughly 3x the cost per token)' }),
+});
+
+function modelForDepth(depth) {
+  const key = typeof depth === 'string' && depth.trim() ? depth.trim().toLowerCase() : 'standard';
+  if (!FIX_DEPTHS[key]) {
+    return { ok: false, error: `Unknown fix depth ${JSON.stringify(depth)}. Allowed: ${Object.keys(FIX_DEPTHS).join(', ')}.` };
+  }
+  return { ok: true, depth: key, model: FIX_DEPTHS[key].model };
+}
+
 module.exports = {
   FIX_MODEL,
   CHEAP_MODEL,
@@ -70,5 +97,7 @@ module.exports = {
   allowedModelIds,
   resolveModelChoice,
   modelForTier,
+  FIX_DEPTHS,
+  modelForDepth,
   needsRefusalFallback,
 };

@@ -1,10 +1,14 @@
 ﻿import type { Metadata } from "next";
 import Link from "next/link";
+import ComparisonReviewed from "@/app/components/ComparisonReviewed";
+import PageHero from "../../components/site/PageHero";
+import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { NonceScript } from "@/app/lib/seo/NonceScript";
 
 export const metadata: Metadata = {
   title: "GateTest vs Snyk — One config, every QA tool in 2026",
   description:
-    "Snyk ships separate Open Source, Code, Container, and IaC products. GateTest unifies those plus quality, performance, accessibility, and AI safety into a single config and a single bill — 120 modules, per-scan pricing.",
+    `Snyk ships separate Open Source, Code, Container, and IaC products. GateTest unifies those plus quality, performance, accessibility, and AI safety into a single config and a single bill — ${TOTAL_MODULES} modules, per-scan pricing.`,
   keywords: [
     "Snyk alternative",
     "Snyk vs GateTest",
@@ -15,13 +19,13 @@ export const metadata: Metadata = {
     "source code security",
   ],
   alternates: {
-    canonical: "https://gatetest.ai/compare/snyk",
+    canonical: "/compare/snyk",
   },
   openGraph: {
     title: "GateTest vs Snyk — One config, every QA tool in 2026",
     description:
-      "Snyk ships separate Open Source, Code, Container, and IaC products. GateTest unifies them — plus quality, performance, accessibility, and AI safety — into a single config and a single bill (120 modules).",
-    url: "https://gatetest.ai/compare/snyk",
+      `Snyk ships separate Open Source, Code, Container, and IaC products. GateTest unifies them — plus quality, performance, accessibility, and AI safety — into a single config and a single bill (${TOTAL_MODULES} modules).`,
+    url: "/compare/snyk",
     siteName: "GateTest",
     type: "website",
   },
@@ -34,23 +38,23 @@ const faqItems = [
   },
   {
     q: "Does GateTest also scan dependencies?",
-    a: "Yes — GateTest includes a polyglot dependency scanner covering npm, pip, Pipenv, Poetry, go.mod, Cargo, Bundler, Composer, Maven, and Gradle. It flags wildcard pins, 'latest' dependencies, missing lockfiles, and deprecated packages. Dependency scanning is one module out of 120.",
+    a: `Yes — GateTest includes a polyglot dependency scanner covering npm, pip, Pipenv, Poetry, go.mod, Cargo, Bundler, Composer, Maven, and Gradle. It flags wildcard pins, 'latest' dependencies, missing lockfiles, and deprecated packages. Dependency scanning is one module out of ${TOTAL_MODULES}.`,
   },
   {
     q: "How does GateTest pricing compare to Snyk?",
-    a: "Snyk charges per developer seat per month — pricing scales with headcount and enterprise contracts can reach thousands monthly. GateTest charges per scan: $99 for all 120 modules. No seat licensing, no annual contracts, no per-developer billing. A 100-person team pays the same per scan as a solo developer.",
+    a: `Snyk charges per developer seat per month — pricing scales with headcount and enterprise contracts can reach thousands monthly. GateTest charges per scan: $99 for every module that applies to a repository (${FULL_SCAN_MODULES} of the ${TOTAL_MODULES}). No seat licensing, no annual contracts, no per-developer billing. A 100-person team pays the same per scan as a solo developer.`,
   },
   {
     q: "Does GateTest include AI-app safety scanning?",
-    a: "Yes. GateTest's promptSafety module catches: browser-bundled API keys (NEXT_PUBLIC_* / VITE_* with AI keys), OpenAI/Anthropic calls without max_tokens limits (cost DoS vector), user-input interpolation in prompt templates without delimiters (injection surface), and deprecated AI models (claude-v1, text-davinci-*). Snyk does not advertise a dedicated AI / LLM safety SKU at time of writing.",
+    a: "Yes. GateTest's promptSafety module catches: browser-bundled API keys (NEXT_PUBLIC_* / VITE_* with AI keys), LLM API calls without max_tokens limits (cost DoS vector), user-input interpolation in prompt templates without delimiters (injection surface), and deprecated AI model ids. Snyk does not advertise a dedicated AI / LLM safety SKU at time of writing.",
   },
   {
     q: "Can GateTest fix vulnerabilities automatically?",
-    a: "Yes. The Scan + Fix tier ($199) uses AI to create pull requests with working code changes that address the issues found. Snyk can suggest fix PRs for dependency upgrades in its paid tiers; GateTest auto-fixes source code vulnerabilities — SSRF guards, TLS config fixes, cookie security flags, and more. The Forensic Scan tier ($399) adds Claude-driven diagnosis on every finding, cross-finding attack-chain correlation, a board-ready CISO report, and a CTO-readable executive summary. Mutation testing and chaos / fuzz pass also ship via the GitHub Action (mutation: true / chaos: true) — runs wherever your CI runs.",
+    a: "Yes. The Scan + Fix tier ($199) uses AI to create pull requests with working code changes that address the issues found. Snyk can suggest fix PRs for dependency upgrades in its paid tiers; GateTest auto-fixes source code vulnerabilities — SSRF guards, TLS config fixes, cookie security flags, and more. The Forensic Scan tier ($399) adds AI-driven diagnosis on every finding, cross-finding attack-chain correlation, a board-ready CISO report, and a CTO-readable executive summary. Mutation testing and chaos / fuzz pass also ship via the GitHub Action (mutation: true / chaos: true) — runs wherever your CI runs.",
   },
   {
     q: "Does GateTest work with private repos?",
-    a: "Yes. GateTest scans private repos via the GitHub App (which you install once and grants scoped read-only access per repo) or via direct GitHub API with a PAT. All scans run server-side — your code is read for scanning and never stored permanently.",
+    a: "Yes. GateTest scans private repos via the GitHub App (private beta today; you install it once and scope it to the repos you choose — read access for scanning, write access only so a fix PR can push its branch), via the GitHub Action in your own CI, or via the GitHub API with a personal access token. All scans run server-side: your source is held only for the duration of the scan and never stored; the findings (message, file path, line) are kept in your scan history.",
   },
 ];
 
@@ -62,9 +66,10 @@ const faqItems = [
 const comparisonRows = [
   { feature: "Source code SAST", gatetest: true, competitor: true },
   { feature: "Dependency / SCA scanning", gatetest: true, competitor: true },
-  { feature: "Container scanning", gatetest: true, competitor: true },
+  { feature: "Container image scanning (OS packages / CVEs)", gatetest: false, competitor: true },
+  { feature: "Dockerfile / Compose hardening rules", gatetest: true, competitor: true },
   { feature: "IaC scanning (Terraform / K8s)", gatetest: true, competitor: true },
-  { feature: "AI code review for logic bugs (Claude-based)", gatetest: true, competitor: false },
+  { feature: "AI code review for logic bugs", gatetest: true, competitor: false },
   { feature: "Auto-fix PRs for non-dependency code bugs", gatetest: true, competitor: false },
   { feature: "Prompt injection / AI-app safety scanning", gatetest: true, competitor: false },
   { feature: "N+1 query detection", gatetest: true, competitor: false },
@@ -90,77 +95,48 @@ export default function SnykPage() {
   };
 
   return (
-    <div className="min-h-screen" style={{ background: "#0a0a12" }}>
-      <script
+    <main>
+      <NonceScript
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
 
-      {/* Nav */}
-      <nav className="border-b border-white/[0.06] px-6 py-4">
-        <div className="max-w-5xl mx-auto flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center">
-              <span className="text-white font-bold text-sm font-mono">G</span>
-            </div>
-            <span className="text-xl font-bold tracking-tight text-white">
-              Gate<span className="text-teal-400">Test</span>
-            </span>
-          </Link>
-          <Link href="/" className="text-sm text-white/50 hover:text-white transition-colors">
-            &larr; Back to GateTest
-          </Link>
-        </div>
-      </nav>
-
-      <main className="px-6 py-16 max-w-5xl mx-auto">
-        {/* Breadcrumb */}
-        <nav className="flex items-center gap-2 text-sm text-white/40 mb-10">
-          <Link href="/" className="hover:text-white/70 transition-colors">GateTest</Link>
-          <span>/</span>
-          <span className="text-white/60">Compare</span>
-          <span>/</span>
-          <span className="text-white/60">Snyk</span>
-        </nav>
-
-        {/* Hero */}
-        <div className="mb-16">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-500/10 border border-teal-500/20 text-xs text-teal-400 font-medium mb-6">
-            Tool Comparison
-          </div>
-          <h1 className="text-4xl sm:text-5xl font-bold text-white leading-tight mb-6">
+      <PageHero
+        eyebrow="Tool Comparison"
+        title={
+          <>
             GateTest vs Snyk
             <br />
-            <span className="text-teal-400">Beyond Dependency Scanning in 2026</span>
-          </h1>
-          <p className="text-lg text-white/60 max-w-2xl leading-relaxed">
+            <span className="text-accent">Beyond Dependency Scanning in 2026</span>
+          </>
+        }
+        lede={
+          <>
             Snyk is excellent at finding known CVEs in your package.json. But the most dangerous
             bugs live in code <em>you wrote</em> — SSRF in your API handlers, N+1 queries in your
             loops, race conditions in your auth flows. Snyk can&rsquo;t see any of that.
             GateTest can.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-4 mt-8">
-            <Link
-              href="/"
-              className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm"
-              style={{ background: "#2dd4bf", color: "#0a0a12" }}
-            >
+          </>
+        }
+        actions={
+          <>
+            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
               Scan My Repo — From $29
             </Link>
-            <Link
-              href="/"
-              className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm border border-white/15 text-white/70 hover:border-white/30 hover:text-white transition-colors"
-            >
-              See All 120 Modules
+            <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
+              See All {TOTAL_MODULES} Modules
             </Link>
-          </div>
-        </div>
+          </>
+        }
+      />
+
+      <div className="mx-auto max-w-5xl px-6 py-16 sm:py-20">
 
         {/* What Snyk misses callout */}
-        <section className="mb-16 rounded-xl border border-amber-500/20 p-6" style={{ background: "rgba(245,158,11,0.05)" }}>
-          <h2 className="text-lg font-semibold text-amber-300 mb-3">What Snyk can&rsquo;t scan</h2>
-          <p className="text-white/60 text-sm mb-4">
-            Snyk scans your <code className="text-amber-300 bg-amber-500/10 px-1.5 py-0.5 rounded text-xs">package.json</code> for known CVEs. It has zero visibility into your application code. These bugs are invisible to Snyk:
+        <section className="mb-16 rounded-2xl border border-amber-500/20 p-6 bg-amber-500/5">
+          <h2 className="text-lg font-semibold text-warning mb-3">What Snyk can&rsquo;t scan</h2>
+          <p className="text-foreground-secondary text-sm mb-4">
+            Snyk scans your <code className="text-warning bg-amber-500/10 px-1.5 py-0.5 rounded text-xs">package.json</code> for known CVEs. It has zero visibility into your application code. These bugs are invisible to Snyk:
           </p>
           <div className="grid sm:grid-cols-2 gap-3">
             {[
@@ -173,9 +149,9 @@ export default function SnykPage() {
               "Cookie vuln: httpOnly: false on session cookies",
               "ReDoS: (a+)+ regex exposed to user input",
             ].map((item) => (
-              <div key={item} className="flex items-start gap-2 text-sm text-white/55">
-                <span className="text-red-400/70 shrink-0 mt-0.5">&#10007;</span>
-                <code className="text-xs text-white/50">{item}</code>
+              <div key={item} className="flex items-start gap-2 text-sm text-foreground-secondary">
+                <span className="text-danger/70 shrink-0 mt-0.5">&#10007;</span>
+                <code className="text-xs text-muted">{item}</code>
               </div>
             ))}
           </div>
@@ -183,35 +159,32 @@ export default function SnykPage() {
 
         {/* Comparison table */}
         <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-6">Feature Comparison</h2>
-          <div className="rounded-xl border border-white/[0.08] overflow-hidden">
-            <table className="w-full text-sm">
+          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
+          <div className="overflow-x-auto">
+            <table className="v2-table min-w-[560px]">
               <thead>
-                <tr className="border-b border-white/[0.08]" style={{ background: "rgba(255,255,255,0.03)" }}>
-                  <th className="text-left px-5 py-4 text-white/50 font-medium">Feature</th>
-                  <th className="text-center px-5 py-4 text-teal-400 font-semibold">GateTest</th>
-                  <th className="text-center px-5 py-4 text-white/40 font-medium">Snyk</th>
+                <tr>
+                  <th>Feature</th>
+                  <th className="text-center text-[var(--v2-accent)]">GateTest</th>
+                  <th className="text-center">Snyk</th>
                 </tr>
               </thead>
               <tbody>
                 {comparisonRows.map((row) => (
-                  <tr
-                    key={row.feature}
-                    className="border-b border-white/[0.05] last:border-0 hover:bg-white/[0.02] transition-colors"
-                  >
-                    <td className="px-5 py-3.5 text-white/70">{row.feature}</td>
-                    <td className="px-5 py-3.5 text-center">
+                  <tr key={row.feature}>
+                    <td>{row.feature}</td>
+                    <td className="text-center">
                       {row.gatetest ? (
-                        <span className="text-emerald-400 font-bold text-base">&#10003;</span>
+                        <span className="text-[var(--v2-ok)] font-bold text-base">&#10003;</span>
                       ) : (
-                        <span className="text-white/20">&#8212;</span>
+                        <span className="text-[var(--v2-muted)]">&#8212;</span>
                       )}
                     </td>
-                    <td className="px-5 py-3.5 text-center">
+                    <td className="text-center">
                       {row.competitor ? (
-                        <span className="text-emerald-400/60 font-bold text-base">&#10003;</span>
+                        <span className="text-[var(--v2-ok)]/70 font-bold text-base">&#10003;</span>
                       ) : (
-                        <span className="text-red-400/60">&#10007;</span>
+                        <span className="text-[var(--v2-bad)]/70">&#10007;</span>
                       )}
                     </td>
                   </tr>
@@ -223,7 +196,7 @@ export default function SnykPage() {
 
         {/* Key differentiators */}
         <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-8">Why GateTest goes further</h2>
+          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">Why GateTest goes further</h2>
           <div className="grid sm:grid-cols-2 gap-5">
             {[
               {
@@ -239,17 +212,16 @@ export default function SnykPage() {
                 body: "Snyk can open a PR to bump a dependency version. At the Scan + Fix tier ($199) and Forensic Scan ($399), GateTest writes a fix for the source code bug — adds the SSRF validation guard, removes the TLS bypass, restructures the N+1 query into a batched lookup — and opens the PR for your review.",
               },
               {
-                title: "One bill, 120 modules",
-                body: "Snyk's seat-based pricing means security costs scale with team size. GateTest is $99 for all 120 modules per scan. Run it daily on a 100-person team or run it once before a major release — the price is the same.",
+                title: `One bill, ${TOTAL_MODULES} modules`,
+                body: `Snyk's seat-based pricing means security costs scale with team size. GateTest is $99 for every module that applies to a repository (${FULL_SCAN_MODULES} of the ${TOTAL_MODULES}) per scan. Run it daily on a 100-person team or run it once before a major release — the price is the same.`,
               },
             ].map((card) => (
               <div
                 key={card.title}
-                className="rounded-xl p-5 border border-white/[0.08]"
-                style={{ background: "rgba(255,255,255,0.03)" }}
+                className="card p-5"
               >
-                <h3 className="text-white font-semibold mb-2">{card.title}</h3>
-                <p className="text-white/55 text-sm leading-relaxed">{card.body}</p>
+                <h3 className="text-foreground font-semibold mb-2">{card.title}</h3>
+                <p className="text-foreground-secondary text-sm leading-relaxed">{card.body}</p>
               </div>
             ))}
           </div>
@@ -257,54 +229,41 @@ export default function SnykPage() {
 
         {/* FAQ */}
         <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-8">Frequently asked questions</h2>
+          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">Frequently asked questions</h2>
           <div className="space-y-4">
             {faqItems.map((item) => (
               <div
                 key={item.q}
-                className="rounded-xl border border-white/[0.08] p-5"
-                style={{ background: "rgba(255,255,255,0.03)" }}
+                className="card p-5"
               >
-                <h3 className="text-white font-semibold mb-3 leading-snug">{item.q}</h3>
-                <p className="text-white/55 text-sm leading-relaxed">{item.a}</p>
+                <h3 className="text-foreground font-semibold mb-3 leading-snug">{item.q}</h3>
+                <p className="text-foreground-secondary text-sm leading-relaxed">{item.a}</p>
               </div>
             ))}
           </div>
         </section>
 
         {/* CTA */}
-        <section className="rounded-2xl border border-teal-500/20 p-10 text-center" style={{ background: "rgba(20,184,166,0.05)" }}>
-          <h2 className="text-3xl font-bold text-white mb-4">
+        <section className="rounded-2xl border border-accent/20 bg-accent/5 px-6 py-10 sm:p-12 text-center">
+          <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-foreground mb-4">
             One config across every QA category.
           </h2>
-          <p className="text-white/60 mb-8 max-w-xl mx-auto">
-            Get 120 modules — dependencies, code, containers, IaC, AI safety, accessibility, performance,
+          <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
+            Get {TOTAL_MODULES} modules — dependencies, code, containers, IaC, AI safety, accessibility, performance,
             and more — in a single scan. One-time payment per scan.
           </p>
           <Link
-            href="/"
-            className="inline-flex items-center justify-center px-8 py-4 rounded-xl font-semibold"
-            style={{ background: "#2dd4bf", color: "#0a0a12" }}
+            href="/playground"
+            className="btn-cta inline-flex items-center justify-center px-8 py-4"
           >
             Scan My Repo — From $29
           </Link>
-          <p className="text-white/30 text-xs mt-6">
-            One-time payment per scan via Stripe. No subscription, no auto-renew.
+          <p className="text-muted text-xs mt-6">
+            One-time payment per scan via Stripe — scan tiers never auto-renew. Continuous ($49/mo) and hosted MCP ($29/mo) are optional monthly plans.
           </p>
         </section>
-      </main>
-
-      <footer className="border-t border-white/[0.06] px-6 py-8 mt-16">
-        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-white/30">
-          <span>GateTest &copy; 2026</span>
-          <div className="flex items-center gap-6">
-            <Link href="/compare/sonarqube" className="hover:text-white/60 transition-colors">vs SonarQube</Link>
-            <Link href="/compare/eslint" className="hover:text-white/60 transition-colors">vs ESLint</Link>
-            <Link href="/compare/github-code-scanning" className="hover:text-white/60 transition-colors">vs GitHub Code Scanning</Link>
-            <Link href="/compare/deepsource" className="hover:text-white/60 transition-colors">vs DeepSource</Link>
-          </div>
-        </div>
-      </footer>
-    </div>
+        <ComparisonReviewed slug="snyk" />
+      </div>
+    </main>
   );
 }

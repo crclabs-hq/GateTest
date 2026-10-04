@@ -1,25 +1,24 @@
 /**
  * Admin Page — server-rendered entry point.
  *
- * Supports two auth methods (checked in order):
- *   1. GitHub OAuth session — HMAC-signed cookie, allowlisted by username
- *   2. Password-based cookie — HMAC-derived from GATETEST_ADMIN_PASSWORD
+ * Signed in as the admin (getAdminLoginFromCookies, lib/admin-session.ts)
+ * when ANY of:
+ *   1. GitHub OAuth admin session — HMAC-signed cookie, allowlisted by login
+ *   2. Customer sign-in (Google, GitHub, Gluecron, email + password) whose
+ *      provider-verified email is on the allowlist (lib/admin-allowlist.ts)
+ *   3. Password-based cookie — HMAC-derived from GATETEST_ADMIN_PASSWORD
  *
- * If neither cookie is valid, renders the login UI.
+ * Otherwise renders the login UI. "Sign in with Google" there starts the
+ * customer Google flow with next=/admin, so the callback lands back here;
+ * a signed-in account that is not an admin sees "This account is not an
+ * admin." and is never let in.
  */
 
 import { cookies } from "next/headers";
-import { createHmac } from "crypto";
-import {
-  getAdminConfig,
-  getAdminUser,
-  SESSION_COOKIE_NAME,
-} from "../lib/admin-session";
-import { ADMIN_COOKIE_NAME } from "../lib/admin-auth";
+import { getAdminConfig, getAdminLoginFromCookies, getCustomerAdminStatus } from "../lib/admin-session";
+import { getGoogleOAuthConfig } from "../lib/customer-session";
 import AdminPanel from "./AdminPanel";
 import AdminLogin from "./AdminLogin";
-
-const HMAC_PAYLOAD = "gatetest-admin-v1";
 
 export default async function AdminPage({
   searchParams,
@@ -29,38 +28,26 @@ export default async function AdminPage({
   const cookieStore = await cookies();
   const params = await searchParams;
 
-  // --- Auth check 1: GitHub OAuth session ---
-  const adminConfig = getAdminConfig();
-  if (adminConfig.ok && adminConfig.config) {
-    const sessionCookie = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const adminUser = getAdminUser(sessionCookie, adminConfig.config);
-    if (adminUser) {
-      return <AdminPanel adminLogin={adminUser} />;
-    }
-  }
-
-  // --- Auth check 2: Password-based cookie ---
-  const adminPassword = process.env.GATETEST_ADMIN_PASSWORD || "";
-  if (adminPassword) {
-    const passwordCookie = cookieStore.get(ADMIN_COOKIE_NAME)?.value;
-    if (passwordCookie) {
-      const expectedToken = createHmac("sha256", adminPassword)
-        .update(HMAC_PAYLOAD)
-        .digest("hex");
-      if (passwordCookie === expectedToken) {
-        return <AdminPanel adminLogin="admin" />;
-      }
-    }
+  const adminLogin = getAdminLoginFromCookies(cookieStore);
+  if (adminLogin) {
+    return <AdminPanel adminLogin={adminLogin} />;
   }
 
   // --- Not authenticated — show login UI ---
+  const adminConfig = getAdminConfig();
   const hasGitHubOAuth = adminConfig.ok;
-  const hasPasswordAuth = !!adminPassword;
+  const hasPasswordAuth = !!process.env.GATETEST_ADMIN_PASSWORD;
+  const hasGoogleOAuth = getGoogleOAuthConfig().ok;
+  // Signed in to the site, but not as the admin (not allowlisted, or the
+  // provider did not verify the address) — say so instead of a bare form.
+  const signedInNotAdmin = getCustomerAdminStatus(cookieStore).signedIn;
 
   return (
     <AdminLogin
       hasGitHubOAuth={hasGitHubOAuth}
       hasPasswordAuth={hasPasswordAuth}
+      hasGoogleOAuth={hasGoogleOAuth}
+      signedInNotAdmin={signedInNotAdmin}
       error={params.error}
     />
   );

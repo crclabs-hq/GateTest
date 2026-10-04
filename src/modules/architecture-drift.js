@@ -25,9 +25,12 @@ const https  = require('https');
 const fs     = require('fs');
 const path   = require('path');
 const BaseModule = require('./base-module');
+// MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
+// this call site — it was a hardcoded literal, invisible to the override (KI #78).
+const { CHEAP_MODEL } = require('../core/engine-models');
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
-const ANTHROPIC_HOST = 'api.anthropic.com';
-const MODEL          = 'claude-sonnet-5';
+const MODEL          = CHEAP_MODEL;
 const TIMEOUT_MS     = 50_000;
 const MAX_DOC_SIZE   = 8_000;
 const MAX_DIFF_SIZE  = 60_000;
@@ -42,13 +45,14 @@ function callAnthropic(apiKey, systemPrompt, userMessage) {
     });
 
     const req = https.request({
-      hostname: ANTHROPIC_HOST,
-      path: '/v1/messages',
+      hostname: anthropicEndpoint().hostname,
+      port: anthropicEndpoint().port,
+      path: anthropicApiPath('/v1/messages'),
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
+        'anthropic-version': anthropicVersion(),
         'Content-Length': Buffer.byteLength(body),
       },
     }, (res) => {
@@ -95,7 +99,7 @@ function loadArchitectureDocs(projectRoot) {
     try {
       const content = fs.readFileSync(full, 'utf-8').slice(0, MAX_DOC_SIZE);
       docs.push({ file: candidate, content });
-    } catch { /* skip */ }
+    } catch { /* error-ok — an unreadable doc is left out of the corpus */ }
     if (docs.reduce((s, d) => s + d.content.length, 0) > MAX_DOC_SIZE * 2) break;
   }
 
@@ -112,9 +116,9 @@ function loadArchitectureDocs(projectRoot) {
         try {
           const content = fs.readFileSync(path.join(full, f), 'utf-8').slice(0, 2000);
           docs.push({ file: path.join(adrDir, f), content });
-        } catch { /* skip */ }
+        } catch { /* error-ok — an unreadable ADR is left out of the corpus */ }
       }
-    } catch { /* skip */ }
+    } catch { /* error-ok — unreadable ADR directory — no ADRs to compare against */ }
   }
 
   return docs;

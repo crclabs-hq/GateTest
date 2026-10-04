@@ -33,21 +33,33 @@ import http from "http";
 import { URL } from "url";
 
 const DEFAULT_BASE_URL = "https://gluecron.com";
+const GITHUB_API_TIMEOUT_MS = 60000;
 
 function getBaseUrl(): string {
   const raw = process.env.GLUECRON_BASE_URL || DEFAULT_BASE_URL;
   return raw.replace(/\/+$/, "");
 }
 
+/**
+ * Fetch with timeout using AbortController. Throws on timeout.
+ */
+function fetchWithTimeout(url: string, options?: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GITHUB_API_TIMEOUT_MS);
+  return fetch(url, { ...options, signal: controller.signal }).finally(() =>
+    clearTimeout(timeoutId)
+  );
+}
+
 function getToken(): string {
   return process.env.GLUECRON_API_TOKEN || "";
 }
 
-function getGithubToken(): string {
+export function getGithubToken(): string {
   return process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
 }
 
-export function isGitHubToken(token: string): boolean {
+function isGitHubToken(token: string): boolean {
   if (!token) return false;
   const ghToken = getGithubToken();
   return (
@@ -59,83 +71,7 @@ export function isGitHubToken(token: string): boolean {
   );
 }
 
-/**
- * GitHub REST API wrapper — mirrors gluecronApi signature.
- * Used as a fallback when the resolved token is a GitHub PAT.
- */
-export async function githubRestApi(
-  method: string,
-  path: string,
-  token: string,
-  body?: Record<string, unknown>
-): Promise<GluecronApiResponse> {
-  const payload = body ? JSON.stringify(body) : undefined;
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    "User-Agent": "GateTest/1.2.0",
-    Accept: "application/vnd.github.v3+json",
-  };
-  if (payload) {
-    headers["Content-Type"] = "application/json";
-  }
-  const res = await fetch(`https://api.github.com${path}`, {
-    method,
-    headers,
-    body: payload,
-  });
-  let data: Record<string, unknown>;
-  try {
-    data = await res.json() as Record<string, unknown>;
-  } catch {
-    data = {};
-  }
-  return { status: res.status, data };
-}
-
-/**
- * Get the default branch name of a repo.
- */
-export async function getDefaultBranch(
-  owner: string,
-  repo: string,
-  token: string
-): Promise<string> {
-  if (isGitHubToken(token) && token) {
-    const res = await githubRestApi("GET", `/repos/${owner}/${repo}`, token);
-    if (res.status === 200) {
-      return (res.data.default_branch as string) || "main";
-    }
-  }
-  const res = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
-  if (res.status === 200) {
-    return (res.data.defaultBranch as string) || (res.data.default_branch as string) || "main";
-  }
-  return "main";
-}
-
-/**
- * Get the SHA at the tip of a branch.
- */
-export async function getBranchSha(
-  owner: string,
-  repo: string,
-  branch: string,
-  token: string
-): Promise<string | null> {
-  if (isGitHubToken(token) && token) {
-    const res = await githubRestApi("GET", `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(branch)}`, token);
-    if (res.status === 200) {
-      return ((res.data as { object?: { sha?: string } }).object?.sha) || null;
-    }
-  }
-  const res = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(branch)}?recursive=0`);
-  if (res.status === 200) {
-    return (res.data.sha as string) || null;
-  }
-  return null;
-}
-
-export interface GluecronApiResponse {
+interface GluecronApiResponse {
   status: number;
   data: Record<string, unknown>;
 }
@@ -212,9 +148,9 @@ export async function gluecronApi(
 // access. Returns a shape compatible with TokenResolution so call sites
 // can swap with minimal diffs.
 
-export type GluecronAuthSource = "gluecron" | "github-pat" | "none";
+type GluecronAuthSource ="gluecron" | "github-pat" | "none";
 
-export interface GluecronTokenResolution {
+interface GluecronTokenResolution {
   token: string | null;
   source: GluecronAuthSource;
   error?: string;
@@ -246,7 +182,7 @@ export async function resolveRepoAuth(
         return { token: glcToken, source: "gluecron" };
       }
     } catch {
-      // Gluecron unreachable — fall through to GitHub
+      // error-ok — Gluecron unreachable — fall through to GitHub
     }
   }
 
@@ -282,13 +218,154 @@ interface GluecronTreeResponse {
  * actual auth comes from GLUECRON_API_TOKEN — a future refactor may
  * thread token-per-call through, today it's env-global.
  */
-export interface FetchTreeResult {
+interface FetchTreeResult {
   paths: string[];
   truncated: boolean;
   warning: string | null;
 }
 
 const TREE_SIZE_WARN_THRESHOLD = 50_000;
+
+// ── Credential-free public snapshot (KI #100/#101 root-cause fix) ─────────
+// When every git-host credential fails (or none is configured), a PUBLIC repo
+// is still readable anonymously as a tarball — see repo-snapshot.js. This is
+// the LAST resort, tried after GitHub-token and Gluecron paths, so private
+// repos and configured hosts behave exactly as before.
+//
+// The memo below is a correctness-neutral cache, not state: fetchTree and the
+// N fetchBlob calls that follow it within one scan must not each re-download
+// the archive. Losing the memo (cold start, TTL expiry) only costs a repeat
+// download; the answer never changes. Bounded: 16 entries, 2-minute TTL.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const repoSnapshot = require("./repo-snapshot") as {
+  fetchPublicRepoSnapshot: (
+    owner: string,
+    repo: string,
+    ref?: string,
+    opts?: { token?: string; maxFiles?: number },
+  ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
+  fetchPublicGitlabSnapshot: (
+    projectPath: string,
+    ref: string,
+    opts?: { maxFiles?: number },
+  ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
+};
+type Snapshot = Awaited<ReturnType<typeof repoSnapshot.fetchPublicRepoSnapshot>>;
+const SNAPSHOT_TTL_MS = 120_000;
+const SNAPSHOT_FAIL_TTL_MS = 30_000;
+const SNAPSHOT_MEMO_MAX = 16;
+const snapshotMemo = new Map<string, { expires: number; promise: Promise<Snapshot> }>();
+
+function publicSnapshot(owner: string, repo: string, ref: string): Promise<Snapshot> {
+  const key = `${owner}/${repo}@${ref || "HEAD"}`;
+  const now = Date.now();
+  const hit = snapshotMemo.get(key);
+  if (hit && hit.expires > now) return hit.promise;
+  if (snapshotMemo.size >= SNAPSHOT_MEMO_MAX) {
+    const oldest = [...snapshotMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
+    if (oldest) snapshotMemo.delete(oldest[0]);
+  }
+  const promise = repoSnapshot.fetchPublicRepoSnapshot(owner, repo, ref || "HEAD");
+  snapshotMemo.set(key, { expires: now + SNAPSHOT_TTL_MS, promise });
+  // A failed download is memoised only briefly: long enough that the 200
+  // fetchBlob calls of ONE scan share a single failed attempt (an archive over
+  // the snapshot cap is refused deterministically, and re-downloading 40 MB
+  // per blob is how a scan of this repository would move 8 GB), short enough
+  // that a transient network failure is retried by the next scan.
+  promise.catch(() => snapshotMemo.set(key, { expires: Date.now() + SNAPSHOT_FAIL_TTL_MS, promise }));
+  return promise;
+}
+
+/**
+ * Name the cause of a failed GitHub tree read in terms the reader can act on,
+ * and — critically — say WHOSE fault it is. A 401 is our credential, not the
+ * customer's repo; sending them to check their URL wastes their time and hides
+ * an outage from us.
+ */
+function describeGithubTreeFailure(status: number): string {
+  if (status === 401)
+    return "GateTest's git-host credential was rejected (401 Bad credentials) — this is our configuration, not your repository";
+  if (status === 403)
+    return "GitHub refused the request (403) — GateTest's credential lacks access or the API rate limit is exhausted";
+  if (status === 404)
+    return "GitHub returned 404 — the repository does not exist, is private, or GateTest's credential cannot see it";
+  if (status >= 500) return `GitHub is returning ${status} — upstream outage, not a problem with your repository`;
+  return `GitHub returned ${status}`;
+}
+
+/** Compose the final "we could not read the tree" message from both attempts. */
+function treeUnreadable(
+  owner: string,
+  repo: string,
+  githubFailure: string | null,
+  fallbackFailure: string,
+): string {
+  const cause = githubFailure ? `${githubFailure}; fallback ${fallbackFailure}` : fallbackFailure;
+  return `Could not read the file tree for ${owner}/${repo}: ${cause}`;
+}
+
+/** GitHub REST headers — anonymous when `token` is empty. */
+function githubHeaders(token: string): Record<string, string> {
+  const headers: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+/**
+ * Generic GitHub REST GET with the same bearer→anonymous retry as
+ * `attemptGithubBaseBranchSha` below (issue #651): on 401/403 from a
+ * credentialed request, retry the identical path with no Authorization
+ * header before giving up. Factored out here (#729/testing-page fix) so
+ * callers outside this module reading a PUBLIC repo — e.g. the /testing
+ * page's PR list — get the same fix without re-deriving it. A refused or
+ * stale box credential must never make a public repo look unreachable or
+ * missing; the caller is responsible for interpreting the final response
+ * (status, rate-limit headers) since that meaning is caller-specific.
+ */
+export async function githubGetWithAnonymousFallback(
+  path: string,
+  token: string,
+): Promise<{ res: Response; usedAnonymous: boolean }> {
+  const bearerRes = await fetchWithTimeout(`https://api.github.com${path}`, {
+    headers: githubHeaders(token),
+  });
+  if (!token || bearerRes.ok || (bearerRes.status !== 401 && bearerRes.status !== 403)) {
+    return { res: bearerRes, usedAnonymous: !token };
+  }
+  const anonRes = await fetchWithTimeout(`https://api.github.com${path}`, {
+    headers: githubHeaders(""),
+  });
+  return { res: anonRes, usedAnonymous: true };
+}
+
+/**
+ * Anonymous GitHub tree read — the rung between "every credential failed and
+ * the public archive failed too" and "give up", for a PUBLIC repository.
+ *
+ * 2026-09-25: the production readiness probe reported "could not read repo
+ * file tree" on every run for its canary (this repository, public). The
+ * archive rungs failed honestly — its tarball is over the 40 MB snapshot cap
+ * — and the only remaining rung was the tree API with the box's refused
+ * token (401). Nothing ever asked GitHub the question a stranger can ask for
+ * free: `GET /git/trees/{ref}?recursive=1` with no Authorization header.
+ * That call has no size cap and answers for every public repo; it is metered
+ * (60/h per IP), which is why it is tried LAST, not first. A private repo
+ * answers 404 here and the composed error still names our 401 as the cause.
+ */
+async function anonymousGithubTree(owner: string, repo: string, ref: string): Promise<FetchTreeResult> {
+  const res = await fetchWithTimeout(
+    `https://api.github.com/repos/${owner}/${repo}/git/trees/${ref}?recursive=1`,
+    { headers: githubHeaders("") },
+  );
+  if (!res.ok) throw new Error(describeGithubTreeFailure(res.status));
+  const data = (await res.json()) as { tree?: Array<{ path: string; type: string }>; truncated?: boolean };
+  const paths = (data.tree || []).filter((f) => f.type === "blob").map((f) => f.path);
+  const truncated = data.truncated === true;
+  const warning = truncated
+    ? `Repository tree exceeded GitHub's single-response limit (~100k entries) and no credential is available for the per-directory walk — enumerated ${paths.length} file(s); more exist and were not scanned.`
+    : null;
+  return { paths, truncated, warning };
+}
 
 /**
  * Detailed tree fetch — returns paths PLUS truncation metadata so
@@ -306,7 +383,7 @@ const TREE_SIZE_WARN_THRESHOLD = 50_000;
  * rate limit — if even the fallback can't finish, the honest partial
  * result and warning are what's returned, never silent completeness.
  */
-export async function fetchTreeWithMetadata(
+async function fetchTreeWithMetadata(
   owner: string,
   repo: string,
   ref: string,
@@ -319,9 +396,16 @@ export async function fetchTreeWithMetadata(
     token === (process.env.GITHUB_TOKEN || "") ||
     token === (process.env.GATETEST_GITHUB_TOKEN || "");
 
+  // Why the tree fetch failed, if it did. An unreadable tree and a genuinely
+  // empty repo are DIFFERENT states, and conflating them told customers
+  // "your repo appears to be empty" when the real cause was our own dead
+  // credential — a lie that survived 10 days in production because the
+  // message pointed the reader at the wrong system (Bible Forbidden #16).
+  let githubFailure: string | null = null;
+
   if (isGitHub && token) {
     try {
-      const ghRes = await fetch(
+      const ghRes = await fetchWithTimeout(
         `https://api.github.com/repos/${owner}/${repo}/git/trees/${ref}?recursive=1`,
         {
           headers: {
@@ -331,6 +415,13 @@ export async function fetchTreeWithMetadata(
           },
         },
       );
+      if (!ghRes.ok) {
+        githubFailure = describeGithubTreeFailure(ghRes.status);
+        // eslint-disable-next-line no-console
+        console.error(
+          `[fetchTree] ${owner}/${repo}@${ref}: GitHub ${ghRes.status} — ${githubFailure}`,
+        );
+      }
       if (ghRes.ok) {
         const ghData = (await ghRes.json()) as {
           tree?: Array<{ path: string; type: string }>;
@@ -358,19 +449,63 @@ export async function fetchTreeWithMetadata(
         }
         return { paths, truncated, warning };
       }
-    } catch {
+    } catch (err) {
+      githubFailure = `GitHub API unreachable (${err instanceof Error ? err.message : "network error"})`;
+      // eslint-disable-next-line no-console
+      console.error(`[fetchTree] ${owner}/${repo}@${ref}: ${githubFailure}`);
       /* fall through to gluecron */
     }
   }
 
-  const res = await gluecronApi(
-    "GET",
-    `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(ref)}?recursive=1`,
-  );
-  if (res.status !== 200) return { paths: [], truncated: false, warning: null };
-  const payload = res.data as unknown as GluecronTreeResponse & { truncated?: boolean };
-  if (!payload.tree) return { paths: [], truncated: false, warning: null };
-  const paths = payload.tree.filter((f) => f.type === "blob").map((f) => f.path);
+  let gluecronFailure: string | null = null;
+  let payload: (GluecronTreeResponse & { truncated?: boolean }) | null = null;
+  if (!getToken()) gluecronFailure = "no Gluecron token configured";
+  else try {
+    const res = await gluecronApi(
+      "GET",
+      `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(ref)}?recursive=1`,
+    );
+    if (res.status !== 200) gluecronFailure = `git host returned ${res.status}`;
+    else {
+      payload = res.data as unknown as GluecronTreeResponse & { truncated?: boolean };
+      if (!payload.tree) { gluecronFailure = "git host returned no tree"; payload = null; }
+    }
+  } catch (err) {
+    gluecronFailure = `git host unreachable (${err instanceof Error ? err.message : "network error"})`;
+  }
+  if (!payload) {
+    // Both credentialed hosts failed. A PUBLIC repo is still readable
+    // anonymously — try the archive before giving up. Throwing is the honest
+    // outcome when that fails too: callers already wrap this in try/catch and
+    // surface the reason, whereas returning [] silently becomes "this repo is
+    // empty" downstream. A genuinely empty repo still returns 200 with an
+    // empty tree above and is unaffected.
+    try {
+      const snap = await publicSnapshot(owner, repo, ref);
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[fetchTree] ${owner}/${repo}@${ref}: served from anonymous public archive (${snap.paths.length} paths) — git-host credentials failed: ${githubFailure || "no GitHub token"}; ${gluecronFailure}`,
+      );
+      return { paths: snap.paths, truncated: snap.truncated, warning: snap.warning };
+    } catch (snapErr) {
+      const snapMsg = snapErr instanceof Error ? snapErr.message : "public archive unavailable";
+      if (!isGitHub) throw new Error(treeUnreadable(owner, repo, githubFailure, `${gluecronFailure}; ${snapMsg}`));
+      // The archive is the wrong tool for a public repo over the snapshot cap;
+      // the tree API has no such cap and answers anonymously — see
+      // anonymousGithubTree() for why this is the last rung, not the first.
+      try {
+        const anon = await anonymousGithubTree(owner, repo, ref);
+        console.warn(
+          `[fetchTree] ${owner}/${repo}@${ref}: served from the anonymous GitHub tree API (${anon.paths.length} paths) — git-host credentials failed: ${githubFailure || "no GitHub token"}; ${gluecronFailure}; ${snapMsg}`,
+        );
+        return anon;
+      } catch (anonErr) {
+        const anonMsg = anonErr instanceof Error ? anonErr.message : "anonymous tree read failed";
+        throw new Error(treeUnreadable(owner, repo, githubFailure, `${gluecronFailure}; ${snapMsg}; anonymous tree read: ${anonMsg}`));
+      }
+    }
+  }
+  const paths = (payload.tree || []).filter((f) => f.type === "blob").map((f) => f.path);
   const truncated = payload.truncated === true;
   let warning: string | null = null;
   if (truncated) {
@@ -416,7 +551,7 @@ export async function fetchBlob(
   const isGitHub = !getToken() || token.startsWith("ghp_") || token.startsWith("gho_") || token === (process.env.GITHUB_TOKEN || "") || token === (process.env.GATETEST_GITHUB_TOKEN || "");
   if (isGitHub && token) {
     try {
-      const ghRes = await fetch(
+      const ghRes = await fetchWithTimeout(
         `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${ref}`,
         { headers: { Authorization: `Bearer ${token}`, "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
       );
@@ -426,60 +561,423 @@ export async function fetchBlob(
           return Buffer.from(ghData.content, "base64").toString("utf-8");
         }
       }
-    } catch { /* fall through to gluecron */ }
+    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
   }
 
-  const qs = ref ? `?ref=${encodeURIComponent(ref)}&encoding=base64` : `?encoding=base64`;
-  const res = await gluecronApi(
-    "GET",
-    `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${filePath
-      .split("/")
-      .map(encodeURIComponent)
-      .join("/")}${qs}`
-  );
-  if (res.status !== 200) return "";
-  const payload = res.data as unknown as GluecronContentsResponse;
-  if (!payload.content || payload.encoding !== "base64") return "";
-  try {
-    return Buffer.from(payload.content, "base64").toString("utf-8");
-  } catch {
-    return "";
+  // Gluecron is PAT-only (resolveRepoAuth never selects it without a token),
+  // so an unauthenticated round-trip per blob would be 60 wasted requests per
+  // scan — skip straight to the public snapshot when there is no token.
+  if (getToken()) {
+    try {
+      const qs = ref ? `?ref=${encodeURIComponent(ref)}&encoding=base64` : `?encoding=base64`;
+      const res = await gluecronApi(
+        "GET",
+        `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${filePath
+          .split("/")
+          .map(encodeURIComponent)
+          .join("/")}${qs}`
+      );
+      if (res.status === 200) {
+        const payload = res.data as unknown as GluecronContentsResponse;
+        if (payload.content && payload.encoding === "base64") {
+          return Buffer.from(payload.content, "base64").toString("utf-8");
+        }
+      }
+    } catch {
+      /* error-ok — fall through to the public snapshot */
+    }
   }
+  // Every credentialed path failed — serve the blob from the anonymous public
+  // archive (memoised per repo, so this is a Map lookup after the first call).
+  try {
+    const snap = await publicSnapshot(owner, repo, ref || "HEAD");
+    return snap.contents.get(filePath) || "";
+  } catch {
+    // Archive over the cap (or unreachable): raw.githubusercontent.com serves
+    // a public repo's files one at a time, anonymously and outside the REST
+    // rate limit — the blob-side twin of anonymousGithubTree(). "" stays the
+    // answer for a private repo or an unreadable file: the loader's warning
+    // already says per-file reads were capped, and a missing file is never
+    // reported as a clean one.
+    if (!isGitHub) return "";
+    try {
+      const raw = await fetchWithTimeout(
+        `https://raw.githubusercontent.com/${owner}/${repo}/${ref || "HEAD"}/${filePath.split("/").map(encodeURIComponent).join("/")}`,
+        { headers: { "User-Agent": "GateTest" } },
+      );
+      return raw.ok ? await raw.text() : "";
+    } catch {
+      return "";
+    }
+  }
+}
+
+// ── Whole-repo loader ─────────────────────────────────────────────────────
+// Every scan path used to read a 50–60 file SAMPLE of a repo through N
+// per-blob API calls, so a $399 Forensic scan of a 2,000-file repo analysed
+// ~2.5% of it and could report "clean". One archive download hands back the
+// entire tree with contents; the per-blob API is now the fallback, not the
+// default. Order: credentialed archive (private repos too) → anonymous
+// archive (public repos, dead credential) → tree + capped blob reads.
+
+interface RepoFilesResult {
+  /** every path in the tree (including binaries and files not loaded) */
+  paths: string[];
+  /** text files actually loaded, after `filter`, up to `maxFiles` */
+  fileContents: Array<{ path: string; content: string }>;
+  source: "archive" | "archive-anonymous" | "api" | "gitlab-archive";
+  truncated: boolean;
+  warning: string | null;
+}
+
+interface LoadRepoFilesOptions {
+  /** cap on loaded text files (default 4000 — the engine, not the wire, is the limit now) */
+  maxFiles?: number;
+  /** cap on per-blob API reads when the archive path is unavailable (default 200) */
+  maxBlobReads?: number;
+  /** keep only these paths (default: everything except node_modules/.next/dist/vendor/lockfiles) */
+  filter?: (path: string) => boolean;
+  /** paths to load first when a cap applies (workspace manifests, files being fixed…) */
+  prioritize?: (path: string) => boolean;
+  /** wall-clock deadline (Date.now()-relative) — API blob reads stop when reached */
+  deadlineMs?: number;
+}
+
+const DEFAULT_EXCLUDED_SEGMENTS = ["node_modules/", ".next/", "dist/", "vendor/", ".git/"];
+const DEFAULT_EXCLUDED_FILES = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$|\.min\.(js|css)$|\.map$/;
+
+function defaultRepoFileFilter(p: string): boolean {
+  if (DEFAULT_EXCLUDED_SEGMENTS.some((seg) => p === seg.slice(0, -1) || p.startsWith(seg) || p.includes(`/${seg}`))) return false;
+  if (DEFAULT_EXCLUDED_FILES.test(p)) return false;
+  return true;
+}
+
+const archiveMemo = new Map<string, { expires: number; promise: Promise<Snapshot> }>();
+function archiveSnapshot(owner: string, repo: string, ref: string, token: string, maxFiles: number): Promise<Snapshot> {
+  const key = `${owner}/${repo}@${ref}#${token ? "auth" : "anon"}#${maxFiles}`;
+  const now = Date.now();
+  const hit = archiveMemo.get(key);
+  if (hit && hit.expires > now) return hit.promise;
+  if (archiveMemo.size >= SNAPSHOT_MEMO_MAX) {
+    const oldest = [...archiveMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
+    if (oldest) archiveMemo.delete(oldest[0]);
+  }
+  const promise = repoSnapshot.fetchPublicRepoSnapshot(owner, repo, ref, { token, maxFiles });
+  archiveMemo.set(key, { expires: now + SNAPSHOT_TTL_MS, promise });
+  promise.catch(() => archiveMemo.delete(key));
+  return promise;
+}
+
+function orderForLoad(paths: string[], filter: (p: string) => boolean, prioritize?: (p: string) => boolean): string[] {
+  const kept = paths.filter(filter);
+  if (!prioritize) return kept;
+  const first: string[] = [];
+  const rest: string[] = [];
+  for (const p of kept) (prioritize(p) ? first : rest).push(p);
+  return [...first, ...rest];
+}
+
+/**
+ * Load a repository's file tree AND text contents in as few requests as
+ * possible. Never throws for "we could read the tree but a blob failed";
+ * throws only when the tree itself is unreadable (same contract as
+ * fetchTree, so callers keep their existing error handling).
+ */
+export async function loadRepoFiles(
+  owner: string,
+  repo: string,
+  ref: string,
+  token: string,
+  opts: LoadRepoFilesOptions = {},
+): Promise<RepoFilesResult> {
+  const {
+    maxFiles = 4000,
+    maxBlobReads = 200,
+    filter = defaultRepoFileFilter,
+    prioritize,
+    deadlineMs,
+  } = opts;
+  const failures: string[] = [];
+
+  // 1 + 2: archive (credentialed, then anonymous). GitHub-hosted only —
+  // Gluecron repos have no codeload equivalent yet (TODO(host-parity)).
+  const attempts: Array<{ tok: string; source: RepoFilesResult["source"] }> = token
+    ? [{ tok: token, source: "archive" }, { tok: "", source: "archive-anonymous" }]
+    : [{ tok: "", source: "archive-anonymous" }];
+  for (const attempt of attempts) {
+    try {
+      // maxFiles caps TEXT files kept by the archive reader; ask for headroom
+      // so a filter that drops vendor dirs still leaves `maxFiles` to load.
+      const snap = await archiveSnapshot(owner, repo, ref || "HEAD", attempt.tok, Math.max(maxFiles * 3, maxFiles + 2000));
+      const ordered = orderForLoad(snap.paths, filter, prioritize);
+      const fileContents: Array<{ path: string; content: string }> = [];
+      let loadable = 0;
+      for (const p of ordered) {
+        const c = snap.contents.get(p);
+        if (!c) continue;
+        loadable++;
+        if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
+      }
+      const truncated = snap.truncated || loadable > fileContents.length;
+      const warning = truncated
+        ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
+        : snap.warning;
+      return { paths: snap.paths, fileContents, source: attempt.source, truncated, warning };
+    } catch (err) {
+      failures.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // 3: tree + capped blob reads (the historical path).
+  const tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", token);
+  const ordered = orderForLoad(tree.paths, filter, prioritize);
+  const toRead = ordered.slice(0, Math.min(maxBlobReads, maxFiles));
+  const fileContents: Array<{ path: string; content: string }> = [];
+  const CONCURRENCY = 8;
+  let cursor = 0;
+  const workers = Array.from({ length: CONCURRENCY }, async () => {
+    for (;;) {
+      if (deadlineMs && Date.now() > deadlineMs) return;
+      const i = cursor++;
+      if (i >= toRead.length) return;
+      const p = toRead[i];
+      try {
+        const content = await fetchBlob(owner, repo, p, ref || "HEAD", token);
+        if (content) fileContents.push({ path: p, content });
+      } catch {
+        /* error-ok — a single unreadable blob is not fatal */
+      }
+    }
+  });
+  await Promise.all(workers);
+  const truncated = tree.truncated || ordered.length > toRead.length;
+  const warning = truncated
+    ? `Archive read unavailable (${failures.join("; ") || "no archive attempt"}) — fell back to per-file reads capped at ${toRead.length} of ${ordered.length} files; findings in the remainder are not reported.`
+    : tree.warning;
+  return { paths: tree.paths, fileContents, source: "api", truncated, warning };
+}
+
+// ── gitlab.com support (board item, PR #599 follow-up) ────────────────────
+// isGitRepoUrl (scan-worker.js) has recognised gitlab.com URLs since #599;
+// nothing downstream fetched them, so every such scan retried and dead-
+// lettered. PUBLIC projects only, unauthenticated (Boss Rule #2 — no new
+// dependency, no credential to manage). Self-hosted GitLab is out of scope:
+// the caller (scan-executor.ts) only reaches here after matching the
+// hostname against exactly "gitlab.com".
+
+const GITLAB_BASE_URL = "https://gitlab.com";
+
+/**
+ * Resolve a PUBLIC gitlab.com project's default branch. GitLab's archive
+ * endpoint (unlike GitHub's codeload, which accepts the literal ref "HEAD")
+ * has no such alias, so a caller with no specific ref must be told the real
+ * default branch first. One extra unauthenticated call per scan (not memoised
+ * — this runs once per scan, not once per file like fetchBlob). Bounded by
+ * `fetchWithTimeout` (60s) like every other host API call in this file —
+ * never a bare `fetch`.
+ *
+ * Throws with `.httpStatus` set to the response status so the caller can
+ * tell "the host said no" (401/403/404) apart from a network failure.
+ */
+async function resolveGitlabDefaultBranch(projectPath: string): Promise<string> {
+  const res = await fetchWithTimeout(
+    `${GITLAB_BASE_URL}/api/v4/projects/${encodeURIComponent(projectPath)}`,
+    { headers: { "User-Agent": "GateTest", Accept: "application/json" } },
+  );
+  if (!res.ok) {
+    const err = new Error(`gitlab project lookup for ${projectPath} returned HTTP ${res.status}`) as Error & { httpStatus?: number };
+    err.httpStatus = res.status;
+    throw err;
+  }
+  const data = (await res.json()) as { default_branch?: string };
+  return typeof data.default_branch === "string" && data.default_branch ? data.default_branch : "main";
+}
+
+/**
+ * Load a PUBLIC gitlab.com project's files. Archive-only, unauthenticated —
+ * there is no credentialed path to fall back to here (gitlab.com support is
+ * public-repos-only by design), so unlike `loadRepoFiles` there is no
+ * "tree + capped blob reads" third attempt.
+ *
+ * `projectPath` is the FULL path including subgroups
+ * ("group/subgroup/project") — GitLab's API takes that as one URL-encoded
+ * segment, unlike GitHub's owner/repo split, which is why this is a sibling
+ * function rather than a branch inside `loadRepoFiles`.
+ *
+ * A read failure (private project, 404, self-hosted instance, network
+ * error) propagates with `.httpStatus` set when the failure was an HTTP
+ * status code (401/403/404) — the caller (scan-executor.ts) reports that as
+ * `gitlab:not-accessible`, never retried; no `.httpStatus` (network error,
+ * decompression failure, cap exceeded) falls through to the normal
+ * retry/dead-letter classification in scan-queue-store.js, same as any
+ * other host.
+ */
+export async function loadGitlabRepoFiles(
+  projectPath: string,
+  ref: string,
+  opts: LoadRepoFilesOptions = {},
+): Promise<RepoFilesResult> {
+  const { maxFiles = 4000, filter = defaultRepoFileFilter, prioritize } = opts;
+
+  const resolvedRef = ref && ref.toUpperCase() !== "HEAD"
+    ? ref
+    : await resolveGitlabDefaultBranch(projectPath);
+
+  const snap = await repoSnapshot.fetchPublicGitlabSnapshot(projectPath, resolvedRef, {
+    // maxFiles caps TEXT files kept by the archive reader; ask for headroom
+    // so a filter that drops vendor dirs still leaves `maxFiles` to load.
+    maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
+  });
+  const ordered = orderForLoad(snap.paths, filter, prioritize);
+  const fileContents: Array<{ path: string; content: string }> = [];
+  let loadable = 0;
+  for (const p of ordered) {
+    const c = snap.contents.get(p);
+    if (!c) continue;
+    loadable++;
+    if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
+  }
+  const truncated = snap.truncated || loadable > fileContents.length;
+  const warning = truncated
+    ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
+    : snap.warning;
+  return { paths: snap.paths, fileContents, source: "gitlab-archive", truncated, warning };
+}
+
+/** "GitHub rate-limited or forbade the request (403)" — one status → one
+ *  sentence, so a caller can tell an outage from a typo'd repo (N1/F2:
+ *  before this every failure here collapsed to a bare null with no reason). */
+function describeHttpFailure(host: string, status: number): string {
+  if (status === 401) return `${host} rejected the credential (401)`;
+  if (status === 403) return `${host} rate-limited or forbade the request (403)`;
+  if (status === 404) return `${host} could not find the repository (404)`;
+  return `${host} returned HTTP ${status}`;
+}
+
+function describeThrown(host: string, err: unknown): string {
+  if (err instanceof Error && err.name === "AbortError") return `${host} request timed out`;
+  return `${host} request failed (${err instanceof Error ? err.message : "network error"})`;
+}
+
+// Reason for a GitHub failure seen on a request that carried NO credential —
+// either the caller never had one, or a credentialed attempt already got
+// 401/403 and this is the anonymous retry. Deliberately never blames "our
+// credential": there wasn't one on this specific request, so a 404 here is
+// honestly ambiguous (private repo vs. one that doesn't exist), not a sign
+// our token is broken (issue #651: a public repo was showing a credential
+// failure to the customer even though it needs no credential at all).
+function describeAnonymousGithubFailure(status: number): string {
+  if (status === 404)
+    return "GitHub could not find this repository without a credential — it is private, was renamed, or does not exist";
+  if (status === 403) return "GitHub rate-limited or forbade the anonymous request (403)";
+  if (status === 401) return "GitHub requires a credential to view this repository (private or access-restricted)";
+  return `GitHub returned HTTP ${status} for an anonymous request`;
+}
+
+type GithubRepoRefResult =
+  | { ok: true; sha: string; defaultBranch: string }
+  | { ok: false; status: number; stage: "repo" | "ref" | "no-sha" };
+
+/** One repo-then-ref lookup with a given header set (bearer or anonymous). */
+async function fetchGithubRepoAndRefSha(
+  owner: string,
+  repo: string,
+  branch: string,
+  headers: Record<string, string>,
+): Promise<GithubRepoRefResult> {
+  const ghRepo = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}`, { headers });
+  if (!ghRepo.ok) return { ok: false, status: ghRepo.status, stage: "repo" };
+  const repoData = (await ghRepo.json()) as { default_branch?: string };
+  const defaultBranch = branch || repoData.default_branch || "main";
+  const ghRef = await fetchWithTimeout(
+    `https://api.github.com/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(defaultBranch)}`,
+    { headers },
+  );
+  if (!ghRef.ok) return { ok: false, status: ghRef.status, stage: "ref" };
+  const refData = (await ghRef.json()) as { object?: { sha?: string } };
+  if (refData.object?.sha) return { ok: true, sha: refData.object.sha, defaultBranch };
+  return { ok: false, status: ghRef.status, stage: "no-sha" };
+}
+
+/**
+ * Bearer attempt, with an anonymous retry on 401/403 (issue #651: a public
+ * repo needs no credential at all, and a stale host token must not make a
+ * public repo look broken). Returns a resolved sha, or a customer-safe
+ * failure reason — by the time a failure is reported, the anonymous
+ * request (no credential at all) is the one that actually failed, so the
+ * reason never blames "our credential".
+ */
+async function attemptGithubBaseBranchSha(
+  owner: string,
+  repo: string,
+  branch: string,
+  token: string,
+  logTag: string,
+): Promise<{ sha: string; defaultBranch: string } | { reason: string }> {
+  const bearerHeaders: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" };
+  if (token) bearerHeaders.Authorization = `Bearer ${token}`;
+
+  const bearer = await fetchGithubRepoAndRefSha(owner, repo, branch, bearerHeaders);
+  if (bearer.ok) return { sha: bearer.sha, defaultBranch: bearer.defaultBranch };
+
+  if (!token) return { reason: describeAnonymousGithubFailure(bearer.status) };
+  if (bearer.status !== 401 && bearer.status !== 403) {
+    return {
+      reason:
+        bearer.stage === "no-sha"
+          ? "GitHub returned the branch ref with no sha"
+          : describeHttpFailure("GitHub", bearer.status),
+    };
+  }
+
+  // Bearer call was 401/403 — retry the same calls with no Authorization
+  // header. A public repo resolves here even though our credential is bad.
+  const anonHeaders: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" };
+  const anon = await fetchGithubRepoAndRefSha(owner, repo, branch, anonHeaders);
+  if (anon.ok) {
+    if (bearer.status === 401) {
+      // Server-side only — the customer's repo just resolved fine via the
+      // anonymous retry, so this is purely "our box's GITHUB_TOKEN /
+      // GATETEST_GITHUB_TOKEN needs rotation," never the customer's problem.
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[resolveBaseBranchSha:${logTag}] host GitHub credential rejected (401) for ${owner}/${repo} — GITHUB_TOKEN/GATETEST_GITHUB_TOKEN needs rotation; anonymous retry resolved the sha`,
+      );
+    }
+    return { sha: anon.sha, defaultBranch: anon.defaultBranch };
+  }
+  if (anon.stage === "no-sha") return { reason: "GitHub returned the branch ref with no sha" };
+  return { reason: describeAnonymousGithubFailure(anon.status) };
 }
 
 /**
  * Resolve the tip SHA of a branch. Tries Gluecron's tree endpoint first
  * (which carries the branch-tip sha on the response per its wire contract),
  * then falls back to GitHub's git-ref endpoint. Returns null if neither
- * host can resolve it — caller should surface the error.
+ * host can resolve it — plus `reason`, the most recent attempt's own
+ * explanation, so the caller can print "sha not resolved: <reason>" instead
+ * of a silent null (N1/F2, 2026-09-22: three consecutive customer scans of a
+ * public repo all resolved to null with no way to tell why).
  */
 export async function resolveBaseBranchSha(
   owner: string,
   repo: string,
   branch: string,
   token: string
-): Promise<{ sha: string | null; defaultBranch: string; source: "gluecron" | "github" | "none" }> {
+): Promise<{ sha: string | null; defaultBranch: string; source: "gluecron" | "github" | "none"; reason?: string }> {
+  const attempts: string[] = [];
+
   // GitHub-first if the token is a GitHub credential
   if (isGitHubToken(token)) {
     try {
-      const ghRepo = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
-        headers: { Authorization: `Bearer ${token}`, "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" },
-      });
-      if (ghRepo.ok) {
-        const repoData = await ghRepo.json() as { default_branch?: string };
-        const defaultBranch = branch || repoData.default_branch || "main";
-        const ghRef = await fetch(
-          `https://api.github.com/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(defaultBranch)}`,
-          { headers: { Authorization: `Bearer ${token}`, "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
-        );
-        if (ghRef.ok) {
-          const refData = await ghRef.json() as { object?: { sha?: string } };
-          if (refData.object?.sha) {
-            return { sha: refData.object.sha, defaultBranch, source: "github" };
-          }
-        }
+      const result = await attemptGithubBaseBranchSha(owner, repo, branch, token, "github-first");
+      if ("sha" in result) {
+        return { sha: result.sha, defaultBranch: result.defaultBranch, source: "github" };
       }
-    } catch { /* fall through to gluecron */ }
+      attempts.push(result.reason);
+    } catch (err) {
+      attempts.push(describeThrown("GitHub", err));
+    }
   }
 
   // Try Gluecron
@@ -488,48 +986,56 @@ export async function resolveBaseBranchSha(
       "GET",
       `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
     );
-    const defaultBranch =
-      branch ||
-      ((repoRes.data.defaultBranch as string) ||
-        (repoRes.data.default_branch as string) ||
-        "main");
+    if (repoRes.status < 200 || repoRes.status >= 300) {
+      attempts.push(describeHttpFailure("Gluecron", repoRes.status));
+    } else {
+      const defaultBranch =
+        branch ||
+        ((repoRes.data.defaultBranch as string) ||
+          (repoRes.data.default_branch as string) ||
+          "main");
 
-    const treeMeta = await gluecronApi(
-      "GET",
-      `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(defaultBranch)}?recursive=1`
-    );
-    const sha =
-      (treeMeta.data.sha as string | undefined) ||
-      ((treeMeta.data as { tree?: Array<{ sha?: string }> }).tree?.[0]?.sha) ||
-      null;
+      const treeMeta = await gluecronApi(
+        "GET",
+        `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(defaultBranch)}?recursive=1`
+      );
+      const sha =
+        (treeMeta.data.sha as string | undefined) ||
+        ((treeMeta.data as { tree?: Array<{ sha?: string }> }).tree?.[0]?.sha) ||
+        null;
 
-    if (sha) return { sha, defaultBranch, source: "gluecron" };
-  } catch { /* fall through */ }
+      if (sha) return { sha, defaultBranch, source: "gluecron" };
+      attempts.push(
+        treeMeta.status >= 200 && treeMeta.status < 300
+          ? "Gluecron has no sha for this repository"
+          : describeHttpFailure("Gluecron", treeMeta.status)
+      );
+    }
+  } catch (err) {
+    attempts.push(describeThrown("Gluecron", err));
+  }
 
   // Last-ditch GitHub attempt even without a recognised token shape — many
   // public repos can be read unauthenticated, and in that case we still
   // want to be able to compute a base SHA rather than failing the whole PR.
   try {
-    const headers: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const ghRepo = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers });
-    if (ghRepo.ok) {
-      const repoData = await ghRepo.json() as { default_branch?: string };
-      const defaultBranch = branch || repoData.default_branch || "main";
-      const ghRef = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(defaultBranch)}`,
-        { headers }
-      );
-      if (ghRef.ok) {
-        const refData = await ghRef.json() as { object?: { sha?: string } };
-        if (refData.object?.sha) {
-          return { sha: refData.object.sha, defaultBranch, source: "github" };
-        }
-      }
+    const result = await attemptGithubBaseBranchSha(owner, repo, branch, token, "last-ditch");
+    if ("sha" in result) {
+      return { sha: result.sha, defaultBranch: result.defaultBranch, source: "github" };
     }
-  } catch { /* fall through */ }
+    attempts.push(result.reason);
+  } catch (err) {
+    attempts.push(describeThrown("GitHub", err));
+  }
 
-  return { sha: null, defaultBranch: branch || "main", source: "none" };
+  if (!token && attempts.length === 0) attempts.push("no git host token configured");
+
+  return {
+    sha: null,
+    defaultBranch: branch || "main",
+    source: "none",
+    reason: attempts[attempts.length - 1] || "sha resolution failed for an unknown reason",
+  };
 }
 
 /**
@@ -545,7 +1051,7 @@ export async function fetchFileSha(
 ): Promise<string> {
   if (isGitHubToken(token)) {
     try {
-      const ghRes = await fetch(
+      const ghRes = await fetchWithTimeout(
         `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`,
         { headers: { Authorization: `Bearer ${token}`, "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } }
       );
@@ -556,7 +1062,7 @@ export async function fetchFileSha(
       // 404 = file doesn't exist yet — caller treats empty sha as "create"
 
       if (ghRes.status === 404) return "";
-    } catch { /* fall through to gluecron */ }
+    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
   }
 
   const qs = ref ? `?ref=${encodeURIComponent(ref)}&encoding=base64` : `?encoding=base64`;
@@ -572,7 +1078,7 @@ export async function fetchFileSha(
   return payload.sha || "";
 }
 
-export type CommitState = "pending" | "success" | "failure" | "error";
+type CommitState ="pending" | "success" | "failure" | "error";
 
 /**
  * Post a commit status.
@@ -612,7 +1118,7 @@ export async function postPrComment(
 ): Promise<GluecronApiResponse> {
   if (isGitHubToken(token)) {
     try {
-      const ghRes = await fetch(
+      const ghRes = await fetchWithTimeout(
         `https://api.github.com/repos/${owner}/${repo}/issues/${prNumber}/comments`,
         {
           method: "POST",
@@ -627,7 +1133,7 @@ export async function postPrComment(
       );
       const data = await ghRes.json().catch(() => ({}));
       return { status: ghRes.status, data: data as Record<string, unknown> };
-    } catch { /* fall through to gluecron */ }
+    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
 
   }
   return gluecronApi(
@@ -649,7 +1155,7 @@ export async function createBranch(
 ): Promise<GluecronApiResponse> {
   if (isGitHubToken(token)) {
     try {
-      const ghRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/refs`, {
+      const ghRes = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}/git/refs`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -661,7 +1167,7 @@ export async function createBranch(
       });
       const data = await ghRes.json().catch(() => ({}));
       return { status: ghRes.status, data: data as Record<string, unknown> };
-    } catch { /* fall through to gluecron */ }
+    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
 
   }
   return gluecronApi(
@@ -694,7 +1200,7 @@ export async function upsertFile(
     try {
       const body: Record<string, unknown> = { message, content: contentBase64, branch };
       if (existingSha) body.sha = existingSha;
-      const ghRes = await fetch(
+      const ghRes = await fetchWithTimeout(
         `https://api.github.com/repos/${owner}/${repo}/contents/${path}`,
         {
           method: "PUT",
@@ -709,7 +1215,7 @@ export async function upsertFile(
       );
       const data = await ghRes.json().catch(() => ({}));
       return { status: ghRes.status, data: data as Record<string, unknown> };
-    } catch { /* fall through to gluecron */ }
+    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
 
   }
 
@@ -750,7 +1256,7 @@ export async function openPullRequest(
 ): Promise<GluecronApiResponse> {
   if (isGitHubToken(token)) {
     try {
-      const ghRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls`, {
+      const ghRes = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}/pulls`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -762,7 +1268,7 @@ export async function openPullRequest(
       });
       const data = await ghRes.json().catch(() => ({}));
       return { status: ghRes.status, data: data as Record<string, unknown> };
-    } catch { /* fall through to gluecron */ }
+    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
 
   }
   return gluecronApi(

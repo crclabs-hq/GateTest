@@ -9,8 +9,27 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { timingSafeEqual } from "crypto";
 import { getDb } from "../../../lib/db";
 import { deriveAdminToken } from "../../../lib/admin-auth";
+import { requireAdminRoute } from "@/app/lib/admin-guard";
+import { SITE_URL } from "@/app/lib/site-url";
+
+// Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
+// route — it was an inline literal, invisible to the override (KI #78).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
+
+// Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — this tick fires
+// automatically on a schedule, on OUR Anthropic key. One daily ceiling
+// shared by every automatic caller; see website/app/lib/server-spend-guard.js.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { checkServerSpend, recordServerSpend } = require("@/app/lib/server-spend-guard") as {
+  checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string }>;
+  recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
+};
 
 // Watchdog intelligence — anomaly detection + Claude diagnosis (pure JS, DI).
 const { detectAnomalies, diagnoseWatchEvent } = require("@/app/lib/watchdog-intelligence") as {
@@ -36,28 +55,29 @@ const MAX_DIAGNOSES_PER_TICK = 2;
 // Single-attempt, 15s-bounded Claude call. The watchdog must never let a
 // slow Anthropic response starve the scan loop — a missed diagnosis is
 // recoverable on the next tick, a blown function budget is not.
-async function askClaudeBounded(prompt: string): Promise<string> {
+async function askClaudeBounded(prompt: string, onUsage?: (u: { inputTokens: number; outputTokens: number }) => void): Promise<string> {
   const apiKey = process.env.ANTHROPIC_API_KEY || "";
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY not set");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   try {
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    const res = await fetch(anthropicApiUrl(), {
       method: "POST",
       headers: {
         "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
+        "anthropic-version": anthropicVersion(),
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        model: "claude-sonnet-5",
+        model: CHEAP_MODEL,
         max_tokens: 1024,
         messages: [{ role: "user", content: prompt }],
       }),
       signal: controller.signal,
     });
-    if (!res.ok) throw new Error(`Anthropic API ${res.status}`);
-    const data = await res.json() as { content?: Array<{ type: string; text: string }> };
+    if (!res.ok) throw new Error(`AI provider error ${res.status}`);
+    const data = await res.json() as { content?: Array<{ type: string; text: string }>; usage?: { input_tokens?: number; output_tokens?: number } };
+    if (onUsage) onUsage({ inputTokens: data.usage?.input_tokens || 0, outputTokens: data.usage?.output_tokens || 0 });
     return data.content?.[0]?.text || "";
   } finally {
     clearTimeout(timer);
@@ -80,17 +100,64 @@ interface WatchRow {
   auto_fix_enabled: boolean;
 }
 
-// Simple auth — Vercel Cron sets a specific header, or allow manual trigger with admin cookie
+/**
+ * Authorise a scheduler tick. Bearer secret only.
+ *
+ * SECURITY FIX 2026-07-28 — this was an auth bypass, live and exploitable
+ * on production. It previously returned true for any request carrying the
+ * header `x-vercel-cron: 1`. That was safe on Vercel, where the platform
+ * owns and strips that header. We left Vercel on 2026-07-14 and run on
+ * Vapron, where nothing strips it — so it became a boolean password that
+ * every client can set. Verified against live production:
+ *
+ *   curl https://gatetest.io/api/watches/tick                 -> 401
+ *   curl -H 'x-vercel-cron: 1' https://gatetest.io/...        -> 200 + data
+ *
+ * The 200 ran the tick unauthenticated AND returned customer watch targets
+ * and their health to the caller. Removed outright: we are Vapron-only, so
+ * there is no legitimate sender. The inline kicks use a different header
+ * (`x-vercel-cron-secret`) which carries the actual secret, not a boolean.
+ *
+ * The dev fallback also inverted dangerously: `NODE_ENV !== "production"`
+ * authorises everything whenever NODE_ENV is simply UNSET, which is the
+ * default on a bare Node process. It now requires an explicit
+ * "development", so an unset value fails CLOSED.
+ *
+ * Comparison is timing-safe and the secret being unset is a hard deny —
+ * never an open door.
+ */
 function authorizedTick(req: NextRequest): boolean {
-  const vercelCronSecret = process.env.CRON_SECRET || "";
+  const cronSecret = process.env.CRON_SECRET || "";
   const authHeader = req.headers.get("authorization") || "";
-  // Vercel Cron sends "Bearer <CRON_SECRET>"
-  if (vercelCronSecret && authHeader === `Bearer ${vercelCronSecret}`) return true;
-  // Also allow the request if it comes from vercel cron signature
-  if (req.headers.get("x-vercel-cron") === "1") return true;
-  // Dev mode fallback
-  if (process.env.NODE_ENV !== "production") return true;
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+
+  if (cronSecret && bearer) {
+    const a = Buffer.from(bearer);
+    const b = Buffer.from(cronSecret);
+    if (a.length === b.length && timingSafeEqual(a, b)) return true;
+  }
+
+  // Explicitly development only. An unset NODE_ENV must NOT authorise.
+  if (process.env.NODE_ENV === "development") return true;
+
   return false;
+}
+
+/**
+ * The two callers that may run a tick, in order:
+ *   1. the scheduler — `Authorization: Bearer $CRON_SECRET` (authorizedTick,
+ *      unchanged above);
+ *   2. the signed-in admin pressing "Run Tick Now" in the Watchdog tab —
+ *      the one admin gate every /api/admin route uses (requireAdminRoute),
+ *      with the same-origin check on (`mutating: true`) because a tick
+ *      spends scan and AI budget.
+ * Before this the button sent only the admin cookie, got a 401 in
+ * production, and reported "Tick complete: checked undefined watches".
+ * Returns the refusal to send, or null to run the tick.
+ */
+function tickRefusal(req: NextRequest): NextResponse | null {
+  if (authorizedTick(req)) return null;
+  return requireAdminRoute(req, { mutating: true });
 }
 
 async function scanServer(target: string, baseUrl: string): Promise<ScanResult | null> {
@@ -216,16 +283,15 @@ function extractFixableIssues(modules: Array<{ name: string; status: string; det
 }
 
 export async function GET(req: NextRequest) {
-  if (!authorizedTick(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const refused = tickRefusal(req);
+  if (refused) return refused;
 
   let sql;
   try { sql = getDb(); } catch {
     return NextResponse.json({ error: "Database not configured" }, { status: 503 });
   }
 
-  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://gatetest.ai";
+  const baseUrl = SITE_URL;
 
   // Find watches that are due for a check
   const due = (await sql`
@@ -317,20 +383,40 @@ export async function GET(req: NextRequest) {
 
       const critical = anomalies.some((a) => a.severity === "critical");
       if (critical && diagnosesUsed < MAX_DIAGNOSES_PER_TICK && process.env.ANTHROPIC_API_KEY) {
-        diagnosesUsed++;
-        const diag = await diagnoseWatchEvent({
-          watch: { target: watch.target, target_type: watch.target_type },
-          scanResult: result,
-          anomalies,
-          recentHistory,
-          askClaude: askClaudeBounded,
-        });
-        await sql`
-          INSERT INTO heal_history (watch_id, action, status, details, completed_at)
-          VALUES (${watch.id}, 'diagnosis', ${diag.ok ? "success" : "failed"},
-                  ${JSON.stringify({ target: watch.target, diagnosis: diag.diagnosis, reason: diag.reason })}, NOW())
-        `;
-        diagnosed = diag.ok;
+        const spendCheck = await checkServerSpend({ sql });
+        if (!spendCheck.allowed) {
+          console.warn(`[watches/tick] diagnosis skipped — server spend guard: ${spendCheck.reason}`);
+          await sql`
+            INSERT INTO heal_history (watch_id, action, status, details, completed_at)
+            VALUES (${watch.id}, 'diagnosis', 'skipped',
+                    ${JSON.stringify({ target: watch.target, reason: spendCheck.reason })}, NOW())
+          `;
+        } else {
+          diagnosesUsed++;
+          let diagUsage: { inputTokens: number; outputTokens: number } = { inputTokens: 0, outputTokens: 0 };
+          const diag = await diagnoseWatchEvent({
+            watch: { target: watch.target, target_type: watch.target_type },
+            scanResult: result,
+            anomalies,
+            recentHistory,
+            askClaude: (prompt: string) => askClaudeBounded(prompt, (u) => { diagUsage = u; }),
+          });
+          if (diag.ok) {
+            await recordServerSpend({
+              sql,
+              route: "/api/watches/tick",
+              model: CHEAP_MODEL,
+              inputTokens: diagUsage.inputTokens,
+              outputTokens: diagUsage.outputTokens,
+            });
+          }
+          await sql`
+            INSERT INTO heal_history (watch_id, action, status, details, completed_at)
+            VALUES (${watch.id}, 'diagnosis', ${diag.ok ? "success" : "failed"},
+                    ${JSON.stringify({ target: watch.target, diagnosis: diag.diagnosis, reason: diag.reason })}, NOW())
+          `;
+          diagnosed = diag.ok;
+        }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -340,7 +426,7 @@ export async function GET(req: NextRequest) {
           VALUES (${watch.id}, 'anomaly', 'failed',
                   ${JSON.stringify({ reason: "intelligence layer error", error: message })}, NOW())
         `;
-      } catch { /* DB write of the error itself failed — nothing left to do */ }
+      } catch { /* error-ok — DB write of the error itself failed — nothing left to do */ }
     }
 
     // Trigger auto-fix for repos if issues found and auto-fix is enabled.
@@ -448,3 +534,10 @@ export async function GET(req: NextRequest) {
     timestamp: new Date().toISOString(),
   });
 }
+
+// Cron schedulers are heterogeneous: Vercel's built-in cron issues GET, while
+// curl/systemd/GitHub-Actions stopgaps and our own deploy docs use POST. This
+// route was GET-only, so every POST scheduler got a silent 405 and watches
+// never ran off-Vercel — the same class of invisible outage as the disarmed
+// cron stopgap. /api/scan/worker/tick already exports both; match it.
+export const POST = GET;

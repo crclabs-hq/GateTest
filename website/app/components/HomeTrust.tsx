@@ -1,9 +1,10 @@
+import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../lib/platform-config";
 /**
  * <HomeTrust> — frameworks scanned + honest customer mention.
  *
  * Two parts:
  *   1. A row of frameworks we scan, text-only (no logo CDN, no asset bloat).
- *   2. "Used internally by Vapron.ai and Gluecron.com" — both real,
+ *   2. "Used internally by Tallrig.com and Gluecron.com" — both real,
  *      listed in CLAUDE.md PROTECTED PLATFORMS section.
  *
  * No fabricated customer logos. No fake testimonials. The audience can
@@ -69,12 +70,12 @@ export default function HomeTrust() {
             <p className="text-base text-foreground/90 leading-relaxed">
               GateTest currently protects{" "}
               <a
-                href="https://vapron.ai"
+                href={PLATFORM_SITE_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="font-bold text-accent hover:underline"
               >
-                Vapron.ai
+                {PLATFORM_NAME}
               </a>{" "}
               and{" "}
               <a

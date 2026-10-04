@@ -8,39 +8,20 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { createHmac, timingSafeEqual } from "crypto";
-import { getAdminConfig, getAdminUser, SESSION_COOKIE_NAME } from "../../../lib/admin-session";
-import { ADMIN_COOKIE_NAME } from "../../../lib/admin-auth";
+import { requireAdminRoute } from "@/app/lib/admin-guard";
 import { getDb } from "../../../lib/db";
-
-function checkPwCookie(v: string | undefined): boolean {
-  const pw = process.env.GATETEST_ADMIN_PASSWORD || "";
-  if (!pw || !v) return false;
-  const exp = createHmac("sha256", pw).update("gatetest-admin-v1").digest("hex");
-  const a = Buffer.from(v), b = Buffer.from(exp);
-  if (a.length !== b.length) return false;
-  try { return timingSafeEqual(a, b); } catch { return false; }
-}
+// Single source of truth for the scan_queue schema + its migrations.
+// Same require-style as /api/webhook's `queueStore` import — the store is CJS.
+const { ensureScanQueueTable } = require("@/app/lib/scan-queue-store");
+// Email + password sign-in: customers.password_hash / email_verified_at /
+// password_updated_at, auth_tokens, auth_login_failures. Same delegation
+// rule as scan_queue — the store owns the DDL and its ADD COLUMN IF NOT
+// EXISTS repairs, this route only calls it.
+const { ensureSchema: ensurePasswordAuthSchema } = require("@/app/lib/password-auth-store");
 
 export async function POST(req: NextRequest) {
-  const cookieStore = await cookies();
-
-  // Auth: GitHub OAuth OR password cookie
-  const oauthStatus = getAdminConfig();
-  let adminLogin: string | null = null;
-  if (oauthStatus.ok && oauthStatus.config) {
-    adminLogin = getAdminUser(cookieStore.get(SESSION_COOKIE_NAME)?.value, oauthStatus.config);
-  }
-  if (!adminLogin && checkPwCookie(cookieStore.get(ADMIN_COOKIE_NAME)?.value)) {
-    adminLogin = "admin";
-  }
-  if (!adminLogin) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  // Suppress unused variable warning — req is required by the route handler signature
-  void req;
+  const refused = requireAdminRoute(req, { mutating: true });
+  if (refused) return refused;
 
   try {
     const sql = getDb();
@@ -116,25 +97,26 @@ export async function POST(req: NextRequest) {
     )`;
 
     // Signal Bus E1 — scan_queue backs the async push-event pipeline from
-    // Gluecron. Rows are INSERTed by /api/events/push and claimed by the
-    // cron-driven consumer at /api/scan/worker/tick. event_id is the
-    // caller-supplied idempotency key.
-    await sql`CREATE TABLE IF NOT EXISTS scan_queue (
-      id BIGSERIAL PRIMARY KEY,
-      event_id TEXT UNIQUE NOT NULL,
-      repository TEXT NOT NULL,
-      sha TEXT NOT NULL,
-      ref TEXT,
-      pull_request_number INT,
-      status TEXT NOT NULL DEFAULT 'queued',
-      attempts INT NOT NULL DEFAULT 0,
-      last_error TEXT,
-      result_json JSONB,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      started_at TIMESTAMPTZ,
-      completed_at TIMESTAMPTZ,
-      next_run_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )`;
+    // Gluecron AND the GitHub App webhook. Rows are INSERTed by
+    // /api/events/push and /api/webhook, and claimed by the cron-driven
+    // consumer at /api/scan/worker/tick.
+    //
+    // DELEGATED, not duplicated. This route used to carry its own copy of the
+    // scan_queue DDL, and the two copies diverged: the store's version gained
+    // a `host` column for dual-host support while this one never did. Because
+    // CREATE TABLE IF NOT EXISTS silently does nothing on an existing table,
+    // production kept a scan_queue with no `host` column while the worker
+    // queried `q.host` — so EVERY tick died with
+    //   "column q.host does not exist"
+    // and the queue never drained. Pushes were enqueued and never scanned, so
+    // no commit status was ever posted.
+    //
+    // ensureScanQueueTable() owns this schema and ships the idempotent
+    // ALTER ... ADD COLUMN IF NOT EXISTS that repairs an already-created
+    // table, which is what makes calling this route a real fix for an
+    // existing database rather than a no-op.
+    await ensureScanQueueTable(sql);
+    await ensurePasswordAuthSchema(sql);
 
     await sql`CREATE INDEX IF NOT EXISTS idx_scans_session ON scans(session_id)`;
     await sql`CREATE INDEX IF NOT EXISTS idx_scans_email ON scans(customer_email)`;
@@ -148,8 +130,8 @@ export async function POST(req: NextRequest) {
     await sql`CREATE INDEX IF NOT EXISTS idx_api_calls_idem ON api_calls(idempotency_key)`;
     await sql`CREATE INDEX IF NOT EXISTS idx_installations_host_id ON installations(host, installation_id)`;
     await sql`CREATE INDEX IF NOT EXISTS idx_installations_customer_email ON installations(customer_email)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_scan_queue_ready ON scan_queue (status, next_run_at)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_scan_queue_repo_sha ON scan_queue (repository, sha)`;
+    // scan_queue indexes are created by ensureScanQueueTable() above — kept
+    // there so the schema and its indexes never drift apart again.
 
     // Watchdog: continuously monitored domains/repos
     await sql`CREATE TABLE IF NOT EXISTS watches (
@@ -187,8 +169,8 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       ok: true,
-      tables: ["scans", "customers", "api_keys", "api_calls", "installations", "scan_queue", "watches", "heal_history"],
-      indexes: 17,
+      tables: ["scans", "customers", "api_keys", "api_calls", "installations", "scan_queue", "auth_tokens", "auth_login_failures", "watches", "heal_history"],
+      indexes: 20,
       message: "Schema initialized (idempotent — safe to run multiple times)",
     });
   } catch (err) {

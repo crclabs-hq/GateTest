@@ -12,17 +12,19 @@
  *   - `outOfScopeForGateTest` always populated — every regulation
  *     has parts a code scanner CANNOT address (physical security,
  *     contracts, training, governance).
+ *   - No SOC 2 entry (Craig, 2026-10-01): a SOC 2 compliance scan is a
+ *     separate future product, not built or sold. /regulation/soc2
+ *     permanently redirects to /regulation (website/next.config.ts).
  *
  * Source citations:
  *   - GDPR fines: Art. 83(5) GDPR — https://gdpr-info.eu/art-83-gdpr/
  *   - HIPAA: 45 CFR §§ 160.404 / 164 Security Rule
- *   - SOC 2: AICPA Trust Services Criteria (TSP Section 100, 2017)
  *   - CCPA/CPRA: Cal. Civ. Code § 1798.155
  *   - PCI DSS v4.0: PCI SSC, effective 2024-03-31 (mandatory 2025-03)
  *   - ISO/IEC 27001:2022 — published 2022-10-25
  */
 
-export interface Regulation {
+interface Regulation {
   /** URL slug — lowercase, kebab. */
   slug: string;
   /** Short display name. */
@@ -63,13 +65,13 @@ export const REGULATIONS: Regulation[] = [
       "Regulators in 2025-26 have moved past warning letters — Meta, TikTok, and Amazon have each been fined nine figures. The fastest way to fail a GDPR review is logging request bodies that contain personal data, or hardcoding credentials in a public repo. Both are code-level findings, not policy ones.",
     topThreeModules: ["secrets", "logPii", "dataIntegrity"],
     catchableTechnicalFindings: [
-      "Personal data (req.body, req.user, headers, cookies) logged in plaintext via console.log / logger.info — violates Art. 5(1)(f) integrity-and-confidentiality.",
+      "Personal data (req.body, headers, cookies, session, password / token fields) logged in plaintext via console.log / logger.info — violates Art. 5(1)(f) integrity-and-confidentiality.",
       "Hardcoded database credentials or API keys in committed source — Art. 32 security-of-processing failure.",
-      "Database migrations that drop columns containing personal data with no documented retention basis — Art. 5(1)(e) storage limitation.",
+      "Database migrations that drop or rename columns and tables — surfaced so you can confirm the data had a retention basis before it disappears — Art. 5(1)(e) storage limitation.",
       "Missing TLS validation (rejectUnauthorized: false, verify=False) on calls that move personal data between services — Art. 32(1)(a).",
       "Cookies set without httpOnly / Secure / SameSite on endpoints handling identifiers — Art. 32 + ePrivacy Directive interaction.",
       "Stale credentials in repository older than 90 days (likely leaked via prior contributors) — Art. 32 risk-based-controls failure.",
-      "PII included in error messages or stack traces returned to the client — Art. 5(1)(f).",
+      "Unpinned third-party GitHub Actions and continue-on-error on the CI security gate for services that process personal data — Art. 32 technical-and-organisational measures.",
       "Wildcard CORS (Access-Control-Allow-Origin: *) with credentials: true on endpoints exposing user data — Art. 32.",
     ],
     outOfScopeForGateTest: [
@@ -111,37 +113,6 @@ export const REGULATIONS: Regulation[] = [
     ],
   },
   {
-    slug: "soc2",
-    name: "SOC 2",
-    longName: "SOC 2 Trust Services Criteria (Type I and Type II)",
-    jurisdiction: "Global — voluntary attestation framework, but contractually required by most enterprise SaaS buyers.",
-    authoritativeUrl: "https://www.aicpa-cima.com/topic/audit-assurance/audit-and-assurance-greater-than-soc-2",
-    countriesAffected: ["usa"],
-    fineRange: "Not a statutory regime — no government fines. The cost of failure is loss of enterprise deals: a failed Type II almost always means a customer pulling the contract.",
-    effectiveSince: "2010 (Trust Services Criteria revised 2017, refreshed 2022)",
-    whyDevsCareThisYear:
-      "By 2026 every Series B SaaS sale in North America requires a Type II report. The Type II window is 6-12 months of evidence, so the technical controls auditors sample (secret rotation, CI-pipeline hardening, supply-chain hygiene) need to be passing in your pipeline NOW.",
-    topThreeModules: ["secretRotation", "ciSecurity", "dependencies"],
-    catchableTechnicalFindings: [
-      "Long-lived credentials never rotated in the last 90+ days — CC6.1 logical-access controls.",
-      "CI workflow steps with continue-on-error: true on the security gate — CC7.1 change-management control bypass.",
-      "Unpinned third-party GitHub Actions (actions/checkout@v4 instead of SHA) — CC6.6 supply-chain controls.",
-      "Wildcard dependency pins (\"package\": \"*\" or \"latest\") in package.json / requirements.txt — CC6.6.",
-      "Hardcoded secrets in committed source — CC6.1.",
-      "Vulnerable dependency versions with public CVEs — CC7.1 vulnerability management.",
-      "Missing .env.example documentation for runtime configuration — CC8.1 change-management evidence.",
-      "Logging that captures credentials or tokens in plaintext — CC6.1 + CC7.2.",
-      "Drift between declared .env.example and code's process.env reads — CC8.1 baseline-configuration evidence.",
-    ],
-    outOfScopeForGateTest: [
-      "Defining and documenting your Trust Services Criteria scope.",
-      "Vendor risk-management program (CC9.2) — that is a procurement workflow.",
-      "Background checks on engineers (CC1.4) — HR control.",
-      "Incident response runbooks and tabletop exercises (CC7.3, CC7.4).",
-      "Auditor selection and the actual Type II engagement.",
-    ],
-  },
-  {
     slug: "ccpa",
     name: "CCPA",
     longName: "California Consumer Privacy Act (amended by the CPRA)",
@@ -156,8 +127,8 @@ export const REGULATIONS: Regulation[] = [
     catchableTechnicalFindings: [
       "Email / phone / device-ID logged in plaintext via console / logger / structlog — § 1798.100(c) reasonable security.",
       "Hardcoded credentials granting access to consumer data stores — § 1798.150 private right of action breach trigger.",
-      "Database migrations that drop / rename PII columns without a documented deletion-request path — § 1798.105 right-to-delete.",
-      "PII included in third-party analytics calls (Segment / Mixpanel / GA4) without a documented basis — \"selling/sharing\" disclosure trigger.",
+      "Database migrations that drop / rename columns and tables — surfaced so the deletion-request path can be confirmed before consumer data disappears — § 1798.105 right-to-delete.",
+      "Client-bundled NEXT_PUBLIC_* / VITE_* / REACT_APP_* keys and undeclared env reads that ship consumer-data credentials to the browser — § 1798.100(c) reasonable security.",
       "Missing TLS validation on calls that move consumer data — § 1798.150 unencrypted-data carve-out.",
       "Wildcard CORS with credentials on consumer endpoints — § 1798.100(c).",
       "Cookies on consumer-facing endpoints set without httpOnly / Secure — XSS-to-session-takeover risk.",
@@ -187,7 +158,7 @@ export const REGULATIONS: Regulation[] = [
       "Hardcoded API keys or DB credentials in source touching cardholder data — Req. 8.3 + 3.4 storage of authentication data.",
       "TLS validation disabled (rejectUnauthorized: false, verify=False) on any path moving card data — Req. 4.2 strong cryptography in transit.",
       "Currency arithmetic in IEEE-754 floats on amount / total / charge variables — Req. 6.3.1 secure coding (integrity of payment values).",
-      "PAN-shaped or CVV-shaped values logged via console / logger — Req. 3.3 prohibits storing CVV after authorisation; logs count.",
+      "Fields named cardNumber / creditCard / cvv / cvc passed to console or logger calls — Req. 3.3 prohibits storing CVV after authorisation; logs count.",
       "Outdated dependencies with known CVEs in card-handling services — Req. 6.3.3 patch management within 30 days for critical vulnerabilities.",
       "Cookies on payment endpoints set without httpOnly / Secure — Req. 6.4 + 8.3 session management.",
       "Missing CSP on payment pages — Req. 6.4.3 client-side script integrity (new in v4.0).",

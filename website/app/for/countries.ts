@@ -57,7 +57,7 @@ export const COUNTRIES: Country[] = [
     popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Vercel"],
     popularHosts: ["Vercel", "AWS", "Cloudflare"],
     whyGateTestFits:
-      "US dev shops live inside four overlapping regimes — HIPAA for health, CCPA for consumer data, SOX for finance, PCI-DSS for cards. GateTest's 120 modules catch the technical findings each auditor looks for, in one scan, before code ships.",
+      "US dev shops live inside four overlapping regimes — HIPAA for health, CCPA for consumer data, SOX for finance, PCI-DSS for cards. GateTest's 122 modules catch the technical findings each auditor looks for, in one scan, before code ships.",
     topThreeModules: ["secrets", "logPii", "dependencies"],
     complianceBullets: [
       {
@@ -82,7 +82,7 @@ export const COUNTRIES: Country[] = [
         clause: "SOX ITGC — change-management evidence",
         module: "prSize",
         explanation:
-          "prSize module enforces a per-PR file + line cap and produces a timestamped report attached to every commit status — the same evidence a SOX auditor wants for change-management controls.",
+          "prSize module enforces a per-PR file + line cap so no change lands unreviewably large, and every gate run leaves a timestamped scan record against the commit — the reviewable-change evidence a SOX auditor asks for under change-management controls.",
       },
       {
         clause: "HIPAA §164.312(b) — audit logs without PII leakage",
@@ -117,7 +117,7 @@ export const COUNTRIES: Country[] = [
     popularStack: ["Node.js", "TypeScript", "Postgres", "Stripe", "Next.js"],
     popularHosts: ["AWS London (eu-west-2)", "Vercel", "Cloudflare"],
     whyGateTestFits:
-      "UK GDPR and the NCSC's Cyber Essentials scheme set a high bar for software shipped to UK customers. GateTest's 120 modules surface the technical findings the ICO and Cyber Essentials assessors care about — secret hygiene, dependency safety, error swallowing, PII in logs.",
+      "UK GDPR and the NCSC's Cyber Essentials scheme set a high bar for software shipped to UK customers. GateTest's 122 modules surface the technical findings the ICO and Cyber Essentials assessors care about — secret hygiene, dependency safety, error swallowing, PII in logs.",
     topThreeModules: ["logPii", "secrets", "webHeaders"],
     complianceBullets: [
       {
@@ -171,14 +171,14 @@ export const COUNTRIES: Country[] = [
     popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Node.js"],
     popularHosts: ["Hetzner", "Vercel (eu region)", "AWS Frankfurt (eu-central-1)"],
     whyGateTestFits:
-      "GDPR is the floor. NIS2 widened the scope to thousands more 'essential' and 'important' entities in 2024. DORA hit financial entities in January 2025. GateTest's 120 modules cover the technical-control evidence each one asks for, without forcing a tool sprawl.",
+      "GDPR is the floor. NIS2 widened the scope to thousands more 'essential' and 'important' entities in 2024. DORA hit financial entities in January 2025. GateTest's 122 modules cover the technical-control evidence each one asks for, without forcing a tool sprawl.",
     topThreeModules: ["logPii", "envVars", "secrets"],
     complianceBullets: [
       {
         clause: "GDPR Article 32 — appropriate technical measures",
         module: "secrets",
         explanation:
-          "Hardcoded credentials are the single most common Article 32 failure cited in DPA notices. secrets module catches AKIA / ASIA / GitHub PAT / Stripe live / Slack / Anthropic / private-key shapes pre-commit.",
+          "Hardcoded credentials are the single most common Article 32 failure cited in DPA notices. secrets module catches AKIA-prefixed AWS keys, GitHub PAT / OAuth / fine-grained tokens, Stripe live keys, Slack tokens, private-key blocks, JWTs and password-bearing database URLs pre-commit.",
       },
       {
         clause: "GDPR Article 5(1)(f) — confidentiality",
@@ -225,7 +225,7 @@ export const COUNTRIES: Country[] = [
     popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Node.js"],
     popularHosts: ["AWS Sydney (ap-southeast-2)", "Vercel", "Cloudflare"],
     whyGateTestFits:
-      "The Privacy Act 1988 (as amended) and the ACSC Essential Eight together set the technical bar for Australian software. GateTest's 120 modules cover the secret-hygiene, dependency-safety, logging-discipline and configuration-hardening findings the OAIC and ACSC assessors look for.",
+      "The Privacy Act 1988 (as amended) and the ACSC Essential Eight together set the technical bar for Australian software. GateTest's 122 modules cover the secret-hygiene, dependency-safety, logging-discipline and configuration-hardening findings the OAIC and ACSC assessors look for.",
     topThreeModules: ["secrets", "dependencies", "tlsSecurity"],
     complianceBullets: [
       {
@@ -238,10 +238,10 @@ export const COUNTRIES: Country[] = [
         clause: "Essential Eight — patch applications",
         module: "dependencies",
         explanation:
-          "dependencies flags pinned-to-vulnerable, 'latest' pins (silent drift), deprecated packages and missing lockfiles across every major ecosystem — the gate ACSC Essential Eight maturity 2 asks for.",
+          "dependencies flags wildcard and 'latest' pins (silent drift), deprecated packages and missing lockfiles across every major ecosystem, and the security module's npm audit adds reachability-triaged advisories for npm projects — the patching evidence ACSC Essential Eight maturity 2 asks for.",
       },
       {
-        clause: "Essential Eight — configure Microsoft Office macro settings / restrict admin",
+        clause: "Essential Eight — restrict administrative privileges",
         module: "kubernetes",
         explanation:
           "kubernetes module flags privileged containers, hostNetwork, runAsUser: 0, docker.sock mounts and dangerous capabilities — the misconfigurations Essential Eight 'restrict administrative privileges' translates into for K8s.",
@@ -310,7 +310,7 @@ export const COUNTRIES: Country[] = [
         clause: "NZISM 14.1.8 — patching",
         module: "dependencies",
         explanation:
-          "dependencies flags out-of-date pins, deprecated packages, missing lockfiles. The NZISM patching control treats outdated runtime dependencies as a finding.",
+          "dependencies flags wildcard and 'latest' pins, deprecated packages and missing lockfiles, and the security module's npm audit surfaces known advisories in npm projects. The NZISM patching control treats outdated runtime dependencies as a finding.",
       },
     ],
     useCases: [
@@ -333,7 +333,7 @@ export const COUNTRIES: Country[] = [
     popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Node.js"],
     popularHosts: ["AWS Singapore (ap-southeast-1)", "Vercel", "Cloudflare"],
     whyGateTestFits:
-      "The PDPA and the IM8 Instruction Manual together govern what Singapore software must do at the technical layer. GateTest's 120 modules catch the secret-hygiene, configuration-hardening, and dependency-safety findings the PDPC and IM8 assessors look for in one scan.",
+      "The PDPA and the IM8 Instruction Manual together govern what Singapore software must do at the technical layer. GateTest's 122 modules catch the secret-hygiene, configuration-hardening, and dependency-safety findings the PDPC and IM8 assessors look for in one scan.",
     topThreeModules: ["secrets", "tlsSecurity", "dependencies"],
     complianceBullets: [
       {
@@ -387,14 +387,14 @@ export const COUNTRIES: Country[] = [
     popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Node.js"],
     popularHosts: ["Vercel", "AWS Canada (ca-central-1)", "Cloudflare"],
     whyGateTestFits:
-      "PIPEDA is the federal floor; Bill C-26 (the Critical Cyber Systems Protection Act) is layering critical-infrastructure obligations on top. GateTest's 120 modules cover the technical-control findings the OPC and CSE assessors look for under both regimes.",
+      "PIPEDA is the federal floor; Bill C-26 (the Critical Cyber Systems Protection Act) is layering critical-infrastructure obligations on top. GateTest's 122 modules cover the technical-control findings the OPC and CSE assessors look for under both regimes.",
     topThreeModules: ["secrets", "logPii", "dependencies"],
     complianceBullets: [
       {
         clause: "PIPEDA Principle 7 — safeguards",
         module: "secrets",
         explanation:
-          "secrets module catches AWS / GitHub / Stripe / Anthropic / Slack credential shapes pre-commit — the OPC's PIPEDA reports list exposed credentials as a recurring root cause.",
+          "secrets module catches AWS / GitHub / Stripe / Slack credential shapes, private keys and password-bearing database URLs pre-commit — the OPC's PIPEDA reports list exposed credentials as a recurring root cause.",
       },
       {
         clause: "PIPEDA Principle 7 — physical, organizational, technological",
@@ -406,7 +406,7 @@ export const COUNTRIES: Country[] = [
         clause: "Bill C-26 (CCSPA) — cyber-security programs",
         module: "dependencies",
         explanation:
-          "dependencies flags vulnerable / deprecated / wildcard pins and missing lockfiles — the supply-chain control CCSPA explicitly requires designated operators to maintain.",
+          "dependencies flags deprecated packages, wildcard / 'latest' pins and missing lockfiles, and the security module's npm audit adds known advisories for npm projects — the supply-chain control CCSPA explicitly requires designated operators to maintain.",
       },
       {
         clause: "PIPEDA Principle 7 — authentication strength",

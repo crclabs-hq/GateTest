@@ -1,8 +1,8 @@
 # ============================================================================
 # GateTest — Composite GitHub Action
 # ============================================================================
-# Lets any repo run the GateTest gate (102 modules) with a single
-# `uses: crclabs-hq/GateTest@v1.1.1` line in their workflow.
+# Lets any repo run the GateTest gate (122-module engine) with a single
+# `uses: crclabs-hq/GateTest@v1` line in their workflow.
 #
 # Optional AI auto-repair: when `auto-fix: true` AND the gate blocks AND
 # the workflow exposes ANTHROPIC_API_KEY, the action invokes the AI
@@ -14,8 +14,8 @@
 # ============================================================================
 
 name: 'GateTest Quality Gate'
-description: '102-module AI-powered quality gate with self-healing CI'
-author: 'GateTest (gatetest.ai)'
+description: '122-module AI-powered quality gate with self-healing CI'
+author: 'GateTest (gatetest.io)'
 
 branding:
   icon: 'shield'
@@ -23,9 +23,13 @@ branding:
 
 inputs:
   suite:
-    description: 'Which GateTest suite to run: quick (4 modules) / full (102) / scan_fix / nuclear'
+    description: 'Which GateTest suite to run: quick (42 modules) / standard (47) / full (89) / nuclear (97). Unknown values fall back to standard.'
     required: false
     default: 'quick'
+  diff-only:
+    description: 'On pull_request events, scan only the files the PR changes (vs the base branch). Keeps PRs from being flooded with pre-existing repo-wide findings. Set to false to scan the whole repo on every event. Non-PR events always scan the full repo.'
+    required: false
+    default: 'true'
   auto-fix:
     description: 'When true and the gate blocks, run the AI CI-fixer to propose a patch (requires ANTHROPIC_API_KEY).'
     required: false
@@ -34,10 +38,18 @@ inputs:
     description: 'Node.js version to use (GateTest requires Node 20+).'
     required: false
     default: '22'
+  github-token:
+    description: 'Token for the PR summary comment, inline suggestions, auto-repair PRs and issue tracking. Defaults to the workflow''s own token (github.token), so nothing needs to be passed — grant the job `pull-requests: write` (and `issues: write` for track-non-fixable). A GITHUB_TOKEN in the step''s env: block still wins over the default, for workflows written against earlier releases; pass a PAT here to act as a user instead of the workflow.'
+    required: false
+    default: ''
   working-directory:
     description: 'Directory to scan. Defaults to the repository root.'
     required: false
     default: '.'
+  compliance:
+    description: 'When true, ALSO write the compliance evidence pack — every finding filed under OWASP Top 10 2021 and CIS Controls v8, control by control, with the raw results and the signed provenance — to .gatetest/reports/gatetest-compliance-*.json and .md. A control is PASS only when a mapped module ran and found nothing; "not checked" is printed, never hidden. Upload .gatetest/reports as an artifact to keep it.'
+    required: false
+    default: 'false'
   report-format:
     description: 'Report format produced by the gate: console / json / sarif / junit.'
     required: false
@@ -51,7 +63,7 @@ inputs:
     required: false
     default: 'false'
   threshold:
-    description: 'Minimum acceptable letter grade (A/B/C/D) computed from the scan (same A-F scale as gatetest.ai/playground). When set, the gate ALSO fails if the computed grade is below this — on top of, not instead of, the `block`/`fail-on-warning` error-count gate. Default empty = grade never gates on its own.'
+    description: 'Minimum acceptable letter grade (A/B/C/D) computed from the scan (same A-F scale as gatetest.io/playground). When set, the gate ALSO fails if the computed grade is below this — on top of, not instead of, the `block`/`fail-on-warning` error-count gate. Default empty = grade never gates on its own.'
     required: false
     default: ''
   summary-comment:
@@ -59,15 +71,15 @@ inputs:
     required: false
     default: 'true'
   block:
-    description: 'When true, the gate FAILS the workflow on any confident error finding. Default FALSE — fresh installs report findings as a PR comment but never block CI, so pre-existing rot in a mature codebase does not stop deploys on day 1. Flip to `true` once the team has triaged the baseline and wants the gate to actually enforce.'
+    description: 'When true (the DEFAULT), the gate FAILS the workflow on a confident error finding. Day-1 rot is handled by scoping rather than by never failing: on pull requests `diff-only` (also default true) scans only the files the PR changes, and full-repo runs grandfather everything already present into .gatetest/baseline.json on their first run, so only NEW findings block. Set to `false` for a report-only gate that can never fail the build.'
     required: false
-    default: 'false'
+    default: 'true'
   share-learnings:
-    description: 'OPT-IN: sync successful fix recipes (anonymised — no paths, no repo names, no source code outside the 2KB before/after snippet) to gatetest.ai so every other customer benefits from this fix. Default off. See https://gatetest.ai/trust for what is and is not shared.'
+    description: 'OPT-IN: sync successful fix recipes (anonymised — no paths, no repo names, no source code outside the 2KB before/after snippet) to gatetest.io so every other customer benefits from this fix. Default off. See https://gatetest.io/trust for what is and is not shared.'
     required: false
     default: 'false'
   recipe-store-url:
-    description: 'HTTP endpoint to sync fix recipes to. Defaults to https://gatetest.ai/api/recipes when share-learnings is true. Set to your own URL for a private recipe store (the Action will sync there instead).'
+    description: 'HTTP endpoint to sync fix recipes to. Defaults to https://gatetest.io/api/recipes when share-learnings is true. Set to your own URL for a private recipe store (the Action will sync there instead).'
     required: false
     default: ''
   mutation:
@@ -101,11 +113,14 @@ outputs:
   warning-count:
     description: 'Number of warning-severity findings from the scan.'
     value: ${{ steps.gate.outputs.warning-count }}
+  blocking-error-count:
+    description: 'Number of error-severity findings confident enough to block the gate (error-count minus the low-confidence "soft" errors). All three counts are read from the JSON report the engine writes, not parsed from console output.'
+    value: ${{ steps.gate.outputs.blocking-error-count }}
   report-path:
     description: 'Filesystem path to the generated report (empty when report-format is "console").'
     value: ${{ steps.gate.outputs.report-path }}
   grade:
-    description: 'Letter grade (A/B/C/D/F) computed from the scan — same A-F scale as gatetest.ai/playground. Empty when no JSON report was produced.'
+    description: 'Letter grade (A/B/C/D/F) computed from the scan — same A-F scale as gatetest.io/playground. Empty when no JSON report was produced.'
     value: ${{ steps.grade.outputs.grade }}
   score:
     description: 'Numeric 0-100 score the grade above is derived from.'
@@ -123,32 +138,31 @@ runs:
         node-version: ${{ inputs.node-version }}
 
     # ----------------------------------------------------------------------
-    # 2. Install GateTest.
-    # First try the published npm package; fall back to cloning the repo
-    # if the package isn't published yet.
-    # TODO(publish): swap the fallback for `npm install -g @gatetest/cli`
-    # only once the npm package is published. Until then the clone path
-    # is the primary install method.
+    # 2. Install GateTest — from the action's own checkout.
+    # A composite action runs from a full checkout of this repo at the ref
+    # the user pinned (`uses: crclabs-hq/GateTest@vX`), so the engine AND
+    # the helper scripts (scripts/ai-ci-fixer.js, post-scan-summary-comment,
+    # suggestions, issue tracking) are already on disk at MATCHING versions.
+    # Do NOT swap this for `npm install -g @gatetest/cli`: the npm package
+    # ships only bin/ + src/ + lib/ (no scripts/), so an npm install leaves
+    # GATETEST_HOME unset and silently disables auto-repair, grades, and
+    # every PR-comment feature — exactly the bug this step used to have.
+    # Using the checkout also keeps the gate version-pinned instead of
+    # cloning mutable main at CI time.
     # ----------------------------------------------------------------------
     - name: Install GateTest
       shell: bash
       run: |
         set -euo pipefail
-        if npm install -g @gatetest/cli 2>/dev/null; then
-          echo "GATETEST_BIN=gatetest" >> "$GITHUB_ENV"
-          echo "Installed @gatetest/cli from npm."
-        else
-          # Fallback: clone the canonical repo (single source of truth).
-          # TODO(publish): remove this branch once @gatetest/cli is on npm.
-          GATETEST_HOME="$RUNNER_TEMP/gatetest"
-          git clone --depth 1 https://github.com/crclabs-hq/gatetest.git "$GATETEST_HOME"
-          chmod +x "$GATETEST_HOME/bin/gatetest.js"
-          # Install runtime deps without scripts to keep this fast + safe.
-          (cd "$GATETEST_HOME" && (npm ci --omit=dev --ignore-scripts 2>/dev/null || npm install --production --ignore-scripts 2>/dev/null || true))
-          echo "GATETEST_BIN=node $GATETEST_HOME/bin/gatetest.js" >> "$GITHUB_ENV"
-          echo "GATETEST_HOME=$GATETEST_HOME" >> "$GITHUB_ENV"
-          echo "Cloned GateTest from source (npm package not yet published)."
-        fi
+        GATETEST_HOME="${{ github.action_path }}"
+        chmod +x "$GATETEST_HOME/bin/gatetest.js"
+        # Install runtime deps without lifecycle scripts to keep this fast + safe.
+        # If both installs fail the gate cannot run; say so here rather than
+        # letting the next step fail on a missing module (KI #108).
+        (cd "$GATETEST_HOME" && (npm ci --omit=dev --ignore-scripts 2>/dev/null || npm install --production --ignore-scripts 2>/dev/null || { echo "::error::GateTest dependency install failed — npm ci and npm install both exited non-zero in $GATETEST_HOME; the gate cannot run without its dependencies"; exit 1; }))
+        echo "GATETEST_BIN=node $GATETEST_HOME/bin/gatetest.js" >> "$GITHUB_ENV"
+        echo "GATETEST_HOME=$GATETEST_HOME" >> "$GITHUB_ENV"
+        echo "GateTest engine + scripts loaded from the pinned action checkout."
 
     # ----------------------------------------------------------------------
     # 3. Run the gate. Capture the exit code without aborting the step so
@@ -177,31 +191,112 @@ runs:
             exit 2
             ;;
         esac
+        if [ "${{ inputs.compliance }}" = "true" ]; then
+          EXTRA_FLAGS="$EXTRA_FLAGS --compliance"
+        fi
 
-        # Report-only mode controls whether the workflow exits non-zero
-        # on a blocking finding. The default for the action input
-        # `block` is FALSE — fresh installs report but never block.
-        # Customers flip `block: true` once they trust the findings.
+        # Whether the workflow exits non-zero on a blocking finding.
+        #
+        # This used to default to report-only, and the justification written
+        # here was that a mature codebase should not have day-1 rot stop its
+        # deploys. That is a real concern with a real answer, and the answer
+        # is scoping — which this action ALREADY does, by defaulting
+        # diff-only to true so a PR is judged on the files it changes. The
+        # two protections were redundant, and the surviving one was the one
+        # that made the gate unable to fail. A quality gate that cannot say
+        # no is a linter with better marketing.
+        #
+        # So: enforcing by default, with the day-1 problem handled below by
+        # --pr on pull requests and a committed baseline on full-repo runs.
         BLOCK_FLAG=""
-        if [ "${{ inputs.block }}" = "true" ]; then
-          BLOCK_FLAG="--strict"
-        else
+        if [ "${{ inputs.block }}" = "false" ]; then
           BLOCK_FLAG="--report-only"
+          echo "::warning title=GateTest is not enforcing::block:false runs the gate in report-only mode — findings are reported but the build can never fail. Remove block:false to let the gate enforce."
+        else
+          BLOCK_FLAG="--strict"
+        fi
+
+        # Diff-aware PR scanning (inputs.diff-only, default true): on PR
+        # events, pass --pr so only files the PR touches are scanned —
+        # flooding a PR with pre-existing repo-wide findings is the #1
+        # reason teams rip out CI scanners. --pr diffs against
+        # origin/$GITHUB_BASE_REF, so fetch it first (user checkouts are
+        # usually shallow); if the fetch or diff fails, the engine itself
+        # falls back to a full scan rather than erroring.
+        DIFF_FLAG=""
+        if [ "${{ inputs.diff-only }}" = "true" ] && { [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "pull_request_target" ]; }; then
+          if [ -n "${GITHUB_BASE_REF:-}" ]; then
+            if ! git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"; then
+              echo "::warning::could not fetch origin/$GITHUB_BASE_REF — the engine will fall back to a full-repo scan"
+            fi
+          fi
+          DIFF_FLAG="--pr"
+          echo "Diff-aware mode: scanning only files changed vs origin/${GITHUB_BASE_REF:-main} (set diff-only: false for full-repo scans)."
+        fi
+        # A merge queue (`merge_group` event) is a PR judged against the
+        # QUEUE's base, which the event payload names in merge_group.base_sha;
+        # GITHUB_BASE_REF is empty there. Fetch that commit so the engine can
+        # diff against it (src/core/diff-base.js reads the payload); if the
+        # fetch fails the engine falls through to origin/<base_ref>.
+        if [ "${{ inputs.diff-only }}" = "true" ] && [ "${{ github.event_name }}" = "merge_group" ]; then
+          MQ_BASE="${{ github.event.merge_group.base_sha }}"
+          if [ -n "$MQ_BASE" ]; then
+            if ! git fetch --no-tags --depth=1 origin "$MQ_BASE"; then
+              echo "::warning::could not fetch merge-queue base $MQ_BASE — the engine will fall back to origin/<base_ref>"
+            fi
+          fi
+          DIFF_FLAG="--pr"
+          echo "Merge-queue mode: scanning only files this group changes vs its base ${MQ_BASE:-<unknown>}."
+        fi
+
+        # A full-repo scan is the one shape that can dump years of backlog on
+        # a team the first time it runs. When we are enforcing and NOT
+        # diff-scoped, grandfather what is already there: the first run
+        # snapshots .gatetest/baseline.json and passes, every run after it
+        # fails on NEW findings only.
+        #
+        # Measured on colinhacks/zod: 50 blocking before, 554 grandfathered,
+        # 0 blocking after — and a planted command injection plus a hardcoded
+        # live key still exited 1.
+        BASELINE_FLAG=""
+        if [ -z "$DIFF_FLAG" ] && [ "${{ inputs.block }}" != "false" ] && [ ! -f "$(pwd)/.gatetest/baseline.json" ]; then
+          BASELINE_FLAG="--baseline"
+          echo "::notice title=GateTest baseline created::No .gatetest/baseline.json found, so this full-repo run snapshots the findings already present and passes. Commit that file — from then on the gate fails on new findings only."
         fi
 
         # Run the gate, capture stdout for parsing.
         set +e
-        OUTPUT=$(${GATETEST_BIN} --suite "${{ inputs.suite }}" $EXTRA_FLAGS $BLOCK_FLAG --project "$(pwd)" 2>&1)
+        OUTPUT=$(${GATETEST_BIN} --suite "${{ inputs.suite }}" $EXTRA_FLAGS $BLOCK_FLAG $DIFF_FLAG $BASELINE_FLAG --project "$(pwd)" 2>&1)
         EXIT_CODE=$?
         set -e
         echo "$OUTPUT"
 
-        # Parse error / warning counts from the captured output. The runner
-        # emits a summary line like "Errors: N" / "Warnings: N".
-        ERR_COUNT=$(printf '%s\n' "$OUTPUT" | grep -Eio '^[[:space:]]*errors?:[[:space:]]*[0-9]+' | head -1 | grep -Eio '[0-9]+' | head -1)
-        WARN_COUNT=$(printf '%s\n' "$OUTPUT" | grep -Eio '^[[:space:]]*warnings?:[[:space:]]*[0-9]+' | head -1 | grep -Eio '[0-9]+' | head -1)
+        # Read the counts from the JSON report the engine writes on every run
+        # (json is in DEFAULT_CONFIG.reporting.formats whatever report-format
+        # says — --json/--sarif/--junit ADD a format). This used to grep the
+        # console "Errors: N" line, and the reporter coloured the number, so
+        # `errors?:[[:space:]]*[0-9]+` never matched and every run reported
+        # error-count=0 / warning-count=0 (2026-09-14 marketplace audit).
+        LATEST_REPORT=".gatetest/reports/gatetest-report-latest.json"
+        COUNTS=""
+        if [ -f "$LATEST_REPORT" ]; then
+          COUNTS=$(node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const c = (r.summary && r.summary.checks) || {};
+            const n = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+            console.log(n(c.errors) + " " + n(c.warnings) + " " + n(c.blockingErrors));
+          ' "$LATEST_REPORT" 2>/dev/null) && rc=0 || rc=$?
+          if [ "$rc" -ne 0 ]; then echo "::warning::reading $LATEST_REPORT exited $rc — the report is unreadable; counts fall back to 0"; COUNTS=""; fi
+        fi
+        if [ -z "$COUNTS" ]; then
+          echo "::warning title=GateTest counts unavailable::no readable JSON report at $LATEST_REPORT — error-count / warning-count / blocking-error-count fall back to 0; the gate verdict above is unaffected"
+        fi
+        ERR_COUNT=$(echo "$COUNTS" | awk '{print $1}')
+        WARN_COUNT=$(echo "$COUNTS" | awk '{print $2}')
+        BLOCKING_COUNT=$(echo "$COUNTS" | awk '{print $3}')
         ERR_COUNT="${ERR_COUNT:-0}"
         WARN_COUNT="${WARN_COUNT:-0}"
+        BLOCKING_COUNT="${BLOCKING_COUNT:-0}"
 
         if [ "$EXIT_CODE" -eq 0 ]; then
           GATE_STATUS="passed"
@@ -215,6 +310,7 @@ runs:
         echo "gate-status=$GATE_STATUS" >> "$GITHUB_OUTPUT"
         echo "error-count=$ERR_COUNT"   >> "$GITHUB_OUTPUT"
         echo "warning-count=$WARN_COUNT" >> "$GITHUB_OUTPUT"
+        echo "blocking-error-count=$BLOCKING_COUNT" >> "$GITHUB_OUTPUT"
         echo "report-path=$REPORT_PATH" >> "$GITHUB_OUTPUT"
         echo "exit-code=$EXIT_CODE"     >> "$GITHUB_OUTPUT"
 
@@ -235,7 +331,7 @@ runs:
     # above always produces (json is in GateTest's DEFAULT_CONFIG.reporting
     # .formats regardless of the report-format input — --json/--sarif/
     # --junit ADD a format, they don't replace it). Same formula as
-    # gatetest.ai/playground (website/api/playground/scan/route.ts
+    # gatetest.io/playground (website/api/playground/scan/route.ts
     # computeHealthScore) so a grade means the same thing in CI as it does
     # on the website. Runs on every event type (not just pull_request) so
     # `threshold` gating works on push-triggered runs too.
@@ -261,7 +357,7 @@ runs:
           const report = JSON.parse(fs.readFileSync(path, 'utf-8'));
           const g = computeGrade(report);
           console.log(g.grade + ' ' + g.score);
-        " "$SCRIPT" 2>/dev/null || echo "")
+        " "$SCRIPT" 2>/dev/null | tail -n 1 || echo "")
         GRADE=$(echo "$RESULT" | awk '{print $1}')
         SCORE=$(echo "$RESULT" | awk '{print $2}')
         echo "grade=$GRADE" >> "$GITHUB_OUTPUT"
@@ -282,14 +378,17 @@ runs:
       if: ${{ always() && inputs.summary-comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') }}
       shell: bash
       env:
-        GITHUB_TOKEN: ${{ env.GITHUB_TOKEN }}
+        GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
       run: |
         set -uo pipefail
         cd "${{ inputs.working-directory }}"
         if [ -z "${GATETEST_HOME:-}" ]; then
           exit 0
         fi
-        node "$GATETEST_HOME/scripts/post-scan-summary-comment.js" || true
+        # Non-blocking by design — a comment poster must never fail the gate —
+        # but a crash is recorded, not swallowed (KI #108).
+        node "$GATETEST_HOME/scripts/post-scan-summary-comment.js" && rc=0 || rc=$?
+        if [ "$rc" -ne 0 ]; then echo "::warning::post-scan-summary-comment.js exited $rc — the summary comment may be missing; the gate verdict is unaffected"; fi
         exit 0
 
     # ----------------------------------------------------------------------
@@ -301,14 +400,14 @@ runs:
       shell: bash
       env:
         ANTHROPIC_API_KEY: ${{ env.ANTHROPIC_API_KEY }}
-        GITHUB_TOKEN: ${{ env.GITHUB_TOKEN }}
+        GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
         # Memory-as-a-Service opt-in. When share-learnings is on, point the
-        # local recipe store at gatetest.ai/api/recipes (or the customer's
+        # local recipe store at gatetest.io/api/recipes (or the customer's
         # own URL if they supplied one). The remote-store glue
         # (website/app/lib/recipe-store-remote.js) reads this env var and
         # syncs successful fixes there. Off by default — strictly opt-in.
-        # See https://gatetest.ai/trust for the privacy guarantees.
-        GATETEST_RECIPE_STORE_URL: ${{ inputs.share-learnings == 'true' && (inputs.recipe-store-url != '' && inputs.recipe-store-url || 'https://gatetest.ai/api/recipes') || '' }}
+        # See https://gatetest.io/trust for the privacy guarantees.
+        GATETEST_RECIPE_STORE_URL: ${{ inputs.share-learnings == 'true' && (inputs.recipe-store-url != '' && inputs.recipe-store-url || 'https://gatetest.io/api/recipes') || '' }}
       run: |
         set -uo pipefail
         if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
@@ -348,7 +447,7 @@ runs:
       if: ${{ steps.gate.outputs.gate-status == 'blocked' && inputs.auto-fix == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') }}
       shell: bash
       env:
-        GITHUB_TOKEN: ${{ env.GITHUB_TOKEN }}
+        GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
       run: |
         set -uo pipefail
         if [ -z "${GATETEST_HOME:-}" ]; then
@@ -358,8 +457,9 @@ runs:
           exit 0
         fi
         cd "${{ inputs.working-directory }}"
-        # Non-blocking: the script ALWAYS exits 0. We just log.
-        node "$GATETEST_HOME/scripts/post-suggestions-from-snapshot.js" || true
+        # Non-blocking by design; a crash is recorded, not swallowed (KI #108).
+        node "$GATETEST_HOME/scripts/post-suggestions-from-snapshot.js" && rc=0 || rc=$?
+        if [ "$rc" -ne 0 ]; then echo "::warning::post-suggestions-from-snapshot.js exited $rc — inline suggestions may be missing; the auto-repair PR is unaffected"; fi
         exit 0
 
     # ----------------------------------------------------------------------
@@ -382,7 +482,7 @@ runs:
       if: ${{ inputs.track-non-fixable == 'true' && (always() || steps.gate.outputs.gate-status == 'blocked') }}
       shell: bash
       env:
-        GITHUB_TOKEN: ${{ env.GITHUB_TOKEN }}
+        GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
       run: |
         set -uo pipefail
         if [ -z "${GATETEST_HOME:-}" ]; then
@@ -392,7 +492,9 @@ runs:
           exit 0
         fi
         cd "${{ inputs.working-directory }}"
-        node "$GATETEST_HOME/scripts/track-non-fixable.js" || true
+        # Non-blocking by design; a crash is recorded, not swallowed (KI #108).
+        node "$GATETEST_HOME/scripts/track-non-fixable.js" && rc=0 || rc=$?
+        if [ "$rc" -ne 0 ]; then echo "::warning::track-non-fixable.js exited $rc — some findings may not have been filed as issues; the gate verdict is unaffected"; fi
         exit 0
 
     # ----------------------------------------------------------------------

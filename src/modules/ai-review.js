@@ -10,14 +10,82 @@
  */
 
 const BaseModule = require('./base-module');
+const { splitLines, joinLines } = require('../core/text-lines');
+const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const https = require('https');
+// MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
+// this call site — it was a hardcoded literal, invisible to the override (KI #78).
+const { CHEAP_MODEL } = require('../core/engine-models');
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
-const ANTHROPIC_API_HOST = 'api.anthropic.com';
-const MODEL = 'claude-sonnet-5';
+const MODEL = CHEAP_MODEL;
 const MAX_FILES_PER_REVIEW = 10;
 const MAX_FILE_SIZE = 50000; // 50KB per file
+
+/**
+ * Turn a raw Anthropic HTTP response into a review object, or throw.
+ *
+ * Extracted from the request handler so the failure modes can be tested
+ * without a live endpoint — they are the whole point of this function.
+ *
+ * The rule it enforces: **"no issues" is a claim, and we only make it when the
+ * model actually returned an issues array.** Previously a 200 carrying no
+ * content resolved to `{ issues: [] }`, which the caller reported to the
+ * customer as "AI review complete — code looks clean". An outage, a refusal
+ * and a genuinely clean codebase were indistinguishable, on a paid feature.
+ * (Bible Forbidden #16 — never silently fail.)
+ *
+ * @param {number} statusCode
+ * @param {string} raw  response body
+ * @returns {{issues: Array, summary?: string, unparsed?: boolean}}
+ */
+function interpretAnthropicResponse(statusCode, raw) {
+  let response;
+  try {
+    response = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`Failed to parse AI response: ${err.message}`);
+  }
+
+  if (statusCode !== 200) {
+    throw new Error(`API returned ${statusCode}: ${response.error?.message || raw}`);
+  }
+
+  const text = response.content?.[0]?.text || '';
+
+  // A 200 with no content means the review did not happen. Reporting that as
+  // a clean review is a false negative the customer cannot detect.
+  if (!String(text).trim()) {
+    throw new Error(
+      'API returned HTTP 200 with no content — the review did not run. ' +
+      'This is an outage or a refusal, not a clean result.'
+    );
+  }
+
+  // Claude may wrap the JSON in markdown.
+  const jsonMatch = text.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) {
+    // The model replied, but not in the requested shape. Still not a clean
+    // review — flag it so the caller reports it as inconclusive.
+    return { issues: [], summary: text, unparsed: true };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonMatch[0]);
+  } catch (err) {
+    throw new Error(`Failed to parse AI response: ${err.message}`);
+  }
+
+  // Valid JSON without an issues array is not a clean review either.
+  if (!Array.isArray(parsed.issues)) {
+    return { issues: [], summary: parsed.summary || text, unparsed: true };
+  }
+  return parsed;
+}
 
 class AiReviewModule extends BaseModule {
   constructor() {
@@ -75,9 +143,9 @@ class AiReviewModule extends BaseModule {
       try {
         const content = fs.readFileSync(file, 'utf-8');
         if (content.length > MAX_FILE_SIZE) continue;
-        const relPath = path.relative(projectRoot, file);
+        const relPath = repoRelative(projectRoot, file);
         fileContents.push({ path: relPath, content });
-      } catch { /* skip unreadable */ }
+      } catch { /* error-ok — an unreadable file is left out of the review sample */ }
     }
 
     if (fileContents.length === 0) {
@@ -90,7 +158,7 @@ class AiReviewModule extends BaseModule {
 
     try {
       const review = await this._callClaude(apiKey, fileContents, memory);
-      this._processReview(review, result, memory);
+      this._processReview(review, result, memory, fileContents);
     } catch (err) {
       result.addCheck('ai-review:error', false, {
         severity: 'warning',
@@ -163,6 +231,7 @@ For each issue found, respond in this exact JSON format:
     {
       "file": "path/to/file.js",
       "line": 42,
+      "evidence": "the EXACT code from the flagged line(s), copied verbatim from the file",
       "severity": "error|warning|info",
       "category": "security|performance|bug|quality|accessibility",
       "title": "Short description",
@@ -182,6 +251,10 @@ Rules:
 - Minor quality improvements are severity "info"
 - If the code is clean, return an empty issues array
 - Be specific about line numbers
+- EVERY issue MUST include "evidence": the flagged code copied VERBATIM from
+  the file. Findings whose evidence does not appear in the file are
+  DISCARDED by an automated gate — a finding without checkable evidence
+  does not exist.
 
 Files to review:
 
@@ -195,13 +268,13 @@ ${filesText}`;
       });
 
       const options = {
-        hostname: ANTHROPIC_API_HOST,
-        port: 443,
-        path: '/v1/messages',
+        hostname: anthropicEndpoint().hostname,
+        port: anthropicEndpoint().port,
+        path: anthropicApiPath('/v1/messages'),
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'anthropic-version': '2023-06-01',
+          'anthropic-version': anthropicVersion(),
           'x-api-key': apiKey,
           'Content-Length': Buffer.byteLength(body),
         },
@@ -213,24 +286,9 @@ ${filesText}`;
         res.on('end', () => {
           const raw = Buffer.concat(chunks).toString('utf-8');
           try {
-            const response = JSON.parse(raw);
-
-            if (res.statusCode !== 200) {
-              reject(new Error(`API returned ${res.statusCode}: ${response.error?.message || raw}`));
-              return;
-            }
-
-            const text = response.content?.[0]?.text || '';
-
-            // Extract JSON from response (Claude may wrap it in markdown)
-            const jsonMatch = text.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-              resolve(JSON.parse(jsonMatch[0]));
-            } else {
-              resolve({ issues: [], summary: text });
-            }
+            resolve(interpretAnthropicResponse(res.statusCode, raw));
           } catch (err) {
-            reject(new Error(`Failed to parse AI response: ${err.message}`));
+            reject(err);
           }
         });
       });
@@ -246,16 +304,26 @@ ${filesText}`;
     });
   }
 
-  _processReview(review, result, memory) {
-    if (!review || !review.issues) {
-      result.addCheck('ai-review:complete', true, {
-        severity: 'info',
-        message: 'AI review complete — no issues found',
+  _processReview(review, result, memory, fileContents) {
+    // "No issues found" is only sayable when the model actually returned an
+    // issues array. A missing array, or a reply we could not parse, means the
+    // review did not produce a verdict — claiming it was clean there is a
+    // false negative on a paid feature. Non-blocking (warning, not error) so
+    // an AI hiccup never becomes the bottleneck, but visible so nobody reads
+    // it as a pass.
+    if (!review || !Array.isArray(review.issues) || review.unparsed) {
+      const said = review && review.summary
+        ? ` Model returned: ${String(review.summary).slice(0, 200)}`
+        : '';
+      result.addCheck('ai-review:inconclusive', false, {
+        severity: 'warning',
+        message: `AI review did not return a usable verdict — treat this code as NOT reviewed.${said}`,
+        suggestion: 'Re-run the scan. If it persists, verify ANTHROPIC_API_KEY and the configured model.',
       });
       return;
     }
 
-    const issues = review.issues;
+    let issues = review.issues;
 
     if (issues.length === 0) {
       result.addCheck('ai-review:clean', true, {
@@ -263,6 +331,36 @@ ${filesText}`;
         message: `AI review complete — code looks clean. ${review.summary || ''}`,
       });
       return;
+    }
+
+    // Evidence gate (2026-08-18 audit advancement #5, complaint #9):
+    // every finding must quote code that ACTUALLY APPEARS in a reviewed
+    // file, or it does not ship as a defect. Relocated findings (real
+    // quote, wrong line number) survive with the corrected line — models
+    // see bugs well and count lines badly. Rejects are surfaced in one
+    // aggregate info line so the gate is auditable, never silent.
+    if (Array.isArray(fileContents) && fileContents.length > 0) {
+      const { gateAiReview } = require('../core/ai-evidence-gate');
+      const gated = gateAiReview(issues, fileContents);
+      if (gated.rejected.length > 0) {
+        const listed = gated.rejected
+          .slice(0, 5)
+          .map((r) => `"${String(r.issue && r.issue.title || 'untitled').slice(0, 60)}" (${r.reason})`)
+          .join('; ');
+        const extra = gated.rejected.length > 5 ? ` +${gated.rejected.length - 5} more` : '';
+        result.addCheck('ai-review:evidence-rejected', true, {
+          severity: 'info',
+          message: `${gated.rejected.length} AI finding(s) rejected by the evidence gate — the quoted code is not in the reviewed files: ${listed}${extra}`,
+        });
+      }
+      issues = gated.accepted;
+      if (issues.length === 0) {
+        result.addCheck('ai-review:clean', true, {
+          severity: 'info',
+          message: `AI review complete — every raised finding failed the evidence gate; nothing verifiable to report. ${review.summary || ''}`,
+        });
+        return;
+      }
     }
 
     // Convert AI findings to GateTest checks — but honour memory's
@@ -288,6 +386,12 @@ ${filesText}`;
         suggestion: issue.suggestion,
         explanation: issue.explanation,
         fixedCode: issue.fixedCode,
+        // Verified quote — reporters can attach it so the reader never has
+        // to take an AI finding on faith (advancement #5: evidence-attached).
+        evidence: issue.evidence,
+        ...(issue.evidenceVerdict === 'relocated'
+          ? { note: 'line corrected by the evidence gate — the model quoted real code at a different line' }
+          : {}),
       };
 
       // Wire up auto-fix: if Claude returned fixedCode, apply it to the file
@@ -328,8 +432,8 @@ ${filesText}`;
       if (!fs.existsSync(absPath)) return { fixed: false };
 
       const content = fs.readFileSync(absPath, 'utf-8');
-      const lines = content.split('\n');
-      const fixLines = fixedCode.split('\n');
+      const lines = splitLines(content);
+      const fixLines = splitLines(fixedCode);
       const idx = lineNum - 1;
 
       if (idx < 0 || idx >= lines.length) return { fixed: false };
@@ -340,7 +444,7 @@ ${filesText}`;
       const replaceCount = Math.min(fixLines.length, lines.length - idx);
       lines.splice(idx, replaceCount, ...fixLines);
 
-      fs.writeFileSync(absPath, lines.join('\n'), 'utf-8');
+      fs.writeFileSync(absPath, joinLines(lines, content), 'utf-8');
       return {
         fixed: true,
         description: `AI fix applied to ${relPath}:${lineNum}`,
@@ -363,15 +467,18 @@ ${filesText}`;
         cwd: projectRoot,
       });
 
-      return stdout.trim().split('\n')
+      return stdout.trim().split(/\r?\n/)
         .filter(f => f && this._isReviewableFile(f))
         .map(f => path.join(projectRoot, f))
         .filter(f => fs.existsSync(f));
     } catch {
       // Not a git repo or no commits — review all source files
-      return this._collectFiles(projectRoot, ['.js', '.ts', '.jsx', '.tsx']).slice(0, MAX_FILES_PER_REVIEW);
+      return this._collectFiles(projectRoot, JS_SOURCE_EXTS).slice(0, MAX_FILES_PER_REVIEW);
     }
   }
 }
 
 module.exports = AiReviewModule;
+// Attached as a static rather than changing the export shape — the registry
+// loads this file expecting the class itself.
+module.exports.interpretAnthropicResponse = interpretAnthropicResponse;

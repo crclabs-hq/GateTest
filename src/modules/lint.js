@@ -4,8 +4,10 @@
  */
 
 const BaseModule = require('./base-module');
+const { splitLines, detectEol } = require('../core/text-lines');
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 
 class LintModule extends BaseModule {
   constructor() {
@@ -36,6 +38,11 @@ class LintModule extends BaseModule {
       const jsFiles = this._collectFiles(projectRoot, ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
       if (jsFiles.length > 0) {
         result.addCheck('lint:eslint-config', false, {
+          // Warning, not error: a missing linter config is setup hygiene,
+          // not a defect in the customer's code. Blocking a fresh repo's
+          // very first scan over "you don't have ESLint yet" teaches
+          // people to distrust the gate (first-run audit 2026-07-23).
+          severity: 'warning',
           message: 'No ESLint configuration found',
           suggestion: 'Initialize ESLint: npx eslint --init',
         });
@@ -122,6 +129,45 @@ class LintModule extends BaseModule {
     return 'npx eslint';
   }
 
+  /**
+   * Top-level directories under `projectRoot` that the default scan treats
+   * as out of scope — the repo's own .gitignore plus the built-in
+   * build-output name set, ONE definition shared with `_collectFiles`
+   * (src/core/gitignore.js `getScanIgnoreMatcher`). Issue #771 GT-14a:
+   * `_runEslint` used to hand ESLint the bare directory (`eslintBin . ...`),
+   * so a gitignored `dist/bundle.js` full of pre-existing lint errors was
+   * scanned and counted toward the gate regardless of what #776 taught
+   * `_collectFiles` to skip. Returned as directory-level patterns (not a
+   * full file list) so a large repo doesn't blow past the shell's argument
+   * length passing every source file individually — each hit here also
+   * stops the walk from descending, matching `_collectFiles`'s own pruning.
+   */
+  _ignoredDirPatterns(projectRoot) {
+    const { getScanIgnoreMatcher, includeIgnoredFiles } = require('../core/gitignore');
+    const { WALK_EXCLUDES: defaultExcludes } = require('../core/walk-excludes');
+    // Hard excludes (node_modules, .git, dist, build, ...) apply
+    // unconditionally, same as `_collectFiles`; the gitignore/build-output
+    // matcher is the part `--include-ignored` opts back into.
+    const matcher = includeIgnoredFiles() ? null : getScanIgnoreMatcher(projectRoot);
+    const patterns = [];
+    const walk = (dir) => {
+      let entries;
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const full = path.join(dir, entry.name);
+        const rel = repoRelative(projectRoot, full);
+        if (defaultExcludes.includes(entry.name) || (matcher && matcher(rel, true))) {
+          patterns.push(rel.replace(/\\/g, '/'));
+          continue; // out of scope — do not descend, everything under it is too
+        }
+        walk(full);
+      }
+    };
+    walk(projectRoot);
+    return patterns;
+  }
+
   _runEslint(projectRoot, result) {
     // Run without --max-warnings so the gate only blocks on actual errors.
     // Warnings still surface in the report (with their own severity)
@@ -134,9 +180,14 @@ class LintModule extends BaseModule {
     // gitignored alongside the rest of our state, not the project's.
     const eslintBin = this._resolveEslintBin(projectRoot);
     const cacheLocation = path.join(projectRoot, '.gatetest', '.eslintcache');
-    try { fs.mkdirSync(path.dirname(cacheLocation), { recursive: true }); } catch { /* best-effort — eslint still runs without a cache dir */ }
+    try { fs.mkdirSync(path.dirname(cacheLocation), { recursive: true }); } catch { /* error-ok — best-effort — eslint still runs without a cache dir */ }
+    // GT-14a (#771): exclude gitignored / build-output directories so ESLint
+    // never counts errors it can find only because a bundler wrote them —
+    // the same scope `_collectFiles` already honours (issue #767 / #776).
+    const ignoreFlags = this._ignoredDirPatterns(projectRoot)
+      .map((rel) => `--ignore-pattern "${rel}/**"`).join(' ');
     const { exitCode, stdout, stderr, timedOut } = this._exec(
-      `${eslintBin} . --format json --cache --cache-location "${cacheLocation}"`,
+      `${eslintBin} . --format json --cache --cache-location "${cacheLocation}"${ignoreFlags ? ' ' + ignoreFlags : ''}`,
       { cwd: projectRoot, timeout: 180000 }
     );
 
@@ -169,9 +220,20 @@ class LintModule extends BaseModule {
       // ever showed stderr — which is exactly why this was silently blank.
       if (exitCode !== 0) {
         const diagnostic = (stderr || stdout || '').slice(0, 300).trim() || '(no output captured)';
+        // Warning, not error — same reasoning as the timeout branch above.
+        // A crash means we could not lint, which is not the same as finding a
+        // defect, and we must never block a customer's build on our own
+        // inability to run a tool.
+        //
+        // Why (neutral-repo audit 2026-08-12): scanning expressjs/express, the
+        // fallback `npx eslint` (v9) could not read that repo's legacy
+        // .eslintrc.yml, so it exited 2 — and GateTest reported the customer's
+        // code as failing. Express's own pinned ESLint passes cleanly. Our
+        // tool-version mismatch is our problem to report, not theirs to fix.
         result.addCheck('lint:eslint', false, {
-          message: `ESLint crashed (exit ${exitCode}): ${diagnostic}`,
-          suggestion: 'Run "npx eslint ." manually to diagnose',
+          severity: 'warning',
+          message: `ESLint could not run (exit ${exitCode}): ${diagnostic}`,
+          suggestion: 'Run "npx eslint ." manually to diagnose. If this project pins its own ESLint, install dependencies before scanning so GateTest uses it instead of the fallback.',
         });
         return;
       }
@@ -226,7 +288,7 @@ class LintModule extends BaseModule {
   }
 
   _lintMarkdown(file, projectRoot, result) {
-    const relPath = path.relative(projectRoot, file);
+    const relPath = repoRelative(projectRoot, file);
     const content = fs.readFileSync(file, 'utf-8');
     const issues = [];
 
@@ -260,9 +322,12 @@ class LintModule extends BaseModule {
         autoFix: () => {
           try {
             const raw = fs.readFileSync(file, 'utf-8');
-            let fixed = raw.split('\n').map(l => l.trimEnd()).join('\n');
+            // Keep the file's own line endings: trimEnd() strips a CRLF
+            // file's `\r` and a '\n' join would rewrite every ending (KI #77).
+            const eol = detectEol(raw);
+            let fixed = splitLines(raw).map(l => l.trimEnd()).join(eol);
             // Remove triple+ blank lines
-            fixed = fixed.replace(/\n{3,}/g, '\n\n');
+            fixed = fixed.replace(/(?:\r?\n){3,}/g, eol + eol);
             fs.writeFileSync(file, fixed, 'utf-8');
             return { fixed: true, description: `Fixed markdown whitespace in ${relPath}`, filesChanged: [relPath] };
           } catch { return { fixed: false }; }

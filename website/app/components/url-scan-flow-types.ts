@@ -8,6 +8,8 @@ export interface Finding {
   ruleKey: string;
   instanceCount?: number;
   highSignal?: boolean;
+  /** The Fifty, move 14: absent/'deterministic' on an older cached result. */
+  verdictSource?: "deterministic" | "model" | "mixed";
 }
 
 export interface HealthScore {
@@ -19,14 +21,43 @@ export interface HealthScore {
 export interface RuntimeBlock {
   status: "queued" | "completed" | "failed" | "unavailable";
   jobId?: string | null;
+  /**
+   * Reason code from web-runtime-gate.js when status is "unavailable":
+   * "not-configured" | "dispatch-failed:<http status|network|timeout>" |
+   * "callback-timeout". Mapped to plain English in RuntimeUnavailable.
+   */
   reason?: string | null;
+  /** Issue #768 item 5 — the same plain-English sentence, from the JSON route. */
+  explanation?: string;
+  /** True only once a signed runtime callback has landed. Queued is a promise, not a result. */
+  checked?: boolean;
   pollUrl?: string | null;
+  /** Seconds after which a queued job with no callback is reported as callback-timeout. */
+  timeoutSec?: number;
   payload?: {
     status?: string;
     durationMs?: number;
     findings?: Array<{ name: string; severity: Severity; passed: boolean; message: string }>;
     error?: string;
   };
+}
+
+/**
+ * Issue #648 item 4 — free-safe per-module check breakdown for the four
+ * live-URL modules (webHeaders/seo/accessibility/cookieSecurity). Check
+ * NAMES and pass/fail state are free; fix guidance (`Finding.body`) stays
+ * behind the existing paywall boundary on `ScanResult.findings`. Built by
+ * `deriveFreeCheckNames()` in website/app/lib/health-score.js — the one
+ * definition both /api/web/scan and /api/web/scan/stream import.
+ */
+export interface ModuleCheckSummary {
+  module: string;
+  status: "checked" | "not-checked";
+  /** Only present when status is "not-checked" — the module's own
+   *  `_notChecked()` message, never web-runtime-gate.js's reason text. */
+  reason?: string;
+  duration?: number;
+  checks: Array<{ name: string; passed: boolean; severity: Severity }>;
 }
 
 export interface ScanResult {
@@ -43,6 +74,42 @@ export interface ScanResult {
   preview: boolean;
   findings: Finding[];
   runtime?: RuntimeBlock | null;
+  /** Modules the suite defines for this scan (issue #643 — six of the web
+   *  suite's modules are file scanners with nothing to read on a URL-only
+   *  scan; they report themselves not-checked rather than a fabricated
+   *  pass). Optional so an older cached/shared result still renders. */
+  totalModules?: number;
+  /** `totalModules` minus `notCheckedModules.length` — what the Health
+   *  Score above was actually computed over. */
+  checkedModules?: number;
+  /** Module names that reported themselves not-checked on this scan. */
+  notCheckedModules?: string[];
+  /** Issue #658 item 1 — the module's own not-checked reason (the exact
+   *  text the live stream showed via `ModuleProgress.reason`), carried
+   *  through the completed report and the share-link payload. Optional so
+   *  an older cached/shared result (pre-fix) still renders — falls back to
+   *  the bare names in `notCheckedModules` above. */
+  notCheckedReasons?: Array<{ module: string; reason: string }>;
+  /** Issue #768 — present on POST /api/web/scan responses: absolute,
+   *  shareable link to this result (the `?s=` permalink). */
+  reportUrl?: string;
+  /** Issue #768 — true when the JSON route hit its wall-clock budget; the
+   *  unfinished modules are in `notCheckedReasons`. */
+  partial?: boolean;
+  /** Free check-name breakdown for the four live-URL modules (item 4).
+   *  Optional so an older cached/shared result still renders. */
+  moduleChecks?: ModuleCheckSummary[];
+  /** Issue #661 — the engine build stamp (same value `/api/platform-status`
+   *  reports as `commit`), so a score move with unchanged coverage between
+   *  two scans of the same URL can still be explained as "the engine
+   *  changed" rather than implying the customer's site did. Optional so an
+   *  older cached/shared result (pre-fix) still renders. */
+  build?: string;
+  /** Present only on a result restored from a `?s=` permalink (item 3) —
+   *  the client-side share encoding's own embedded timestamp, read by
+   *  `decodeShareData()` to expire a link after 48h. Never sent by the
+   *  server. */
+  sharedAt?: number;
   paywall: {
     remainingCount: number;
     fullReportPriceUsd: number;
@@ -86,10 +153,16 @@ export interface Recommendation {
 
 export interface ModuleProgress {
   name: string;
-  state: "queued" | "running" | "done" | "skipped";
+  /** "not-checked" — issue #648 item 1: a module whose own `_notChecked`
+   *  check fired must render distinctly from "done" (clean/found), never
+   *  as a clean tick. */
+  state: "queued" | "running" | "done" | "skipped" | "not-checked";
   errors?: number;
   warnings?: number;
   duration?: number;
+  /** Only present when state is "not-checked" — the module's own reason,
+   *  never web-runtime-gate.js's runtime-dispatch reason (item 2). */
+  reason?: string;
 }
 
 export const MODULE_TICKER: Record<"web" | "wp", string[]> = {

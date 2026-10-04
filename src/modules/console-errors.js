@@ -41,6 +41,7 @@
 
 const path = require('path');
 const BaseModule = require('./base-module');
+const { botUserAgent } = require('../core/site-url');
 
 // Matched against the error/warning TEXT. Deliberately narrow (specific
 // script names / vendor phrasing) rather than broad keyword matches, so
@@ -97,7 +98,7 @@ function resolvePlaywright() {
       try {
         const resolved = require.resolve('playwright', { paths: [fromDir] });
         return require(resolved);
-      } catch { /* try next candidate */ }
+      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
     }
   }
   return null;
@@ -172,7 +173,7 @@ class ConsoleErrorsModule extends BaseModule {
       try {
         await browser.close();
       } catch {
-        /* swallow close errors */
+        /* error-ok — teardown of a browser we are discarding; the findings are already recorded */
       }
     }
   }
@@ -184,7 +185,7 @@ class ConsoleErrorsModule extends BaseModule {
 
     const context = await browser.newContext({
       viewport: { width: 1280, height: 900 },
-      userAgent: 'GateTest/1.0 (+https://gatetest.ai/bot) ConsoleErrors',
+      userAgent: botUserAgent('ConsoleErrors'),
     });
     const page = await context.newPage();
 

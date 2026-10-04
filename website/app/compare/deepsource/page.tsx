@@ -1,10 +1,14 @@
 ﻿import type { Metadata } from "next";
 import Link from "next/link";
+import ComparisonReviewed from "@/app/components/ComparisonReviewed";
+import PageHero from "../../components/site/PageHero";
+import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { NonceScript } from "@/app/lib/seo/NonceScript";
 
 export const metadata: Metadata = {
-  title: "GateTest vs DeepSource — AI-Native Code Quality in 2026",
+  title: "GateTest vs DeepSource — per-run pricing and a fix PR instead of a report",
   description:
-    "DeepSource finds issues. GateTest finds them and — at the Scan + Fix tier ($199) and above — fixes them. 120 modules, per-scan pricing, no per-seat licensing, AI auto-fix PRs created in seconds.",
+    `DeepSource finds issues. GateTest finds them and — at the Scan + Fix tier ($199) and above — fixes them. ${TOTAL_MODULES} modules, per-scan pricing, no per-seat licensing, AI auto-fix PRs opened in minutes.`,
   keywords: [
     "DeepSource alternative",
     "DeepSource vs GateTest",
@@ -15,13 +19,13 @@ export const metadata: Metadata = {
     "DeepSource replacement",
   ],
   alternates: {
-    canonical: "https://gatetest.ai/compare/deepsource",
+    canonical: "/compare/deepsource",
   },
   openGraph: {
-    title: "GateTest vs DeepSource — AI-Native Code Quality in 2026",
+    title: "GateTest vs DeepSource — per-run pricing and a fix PR instead of a report",
     description:
-      "DeepSource finds issues. GateTest finds them and — at the Scan + Fix tier ($199) and above — fixes them. 120 modules, per-scan pricing, no per-seat licensing, AI auto-fix PRs.",
-    url: "https://gatetest.ai/compare/deepsource",
+      `DeepSource finds issues. GateTest finds them and — at the Scan + Fix tier ($199) and above — fixes them. ${TOTAL_MODULES} modules, per-scan pricing, no per-seat licensing, AI auto-fix PRs.`,
+    url: "/compare/deepsource",
     siteName: "GateTest",
     type: "website",
   },
@@ -30,27 +34,27 @@ export const metadata: Metadata = {
 const faqItems = [
   {
     q: "What does GateTest do that DeepSource doesn't?",
-    a: "GateTest's key advantages over DeepSource: AI-powered code review using Claude (DeepSource uses static analysis, not generative AI), AI auto-fix PRs at the Scan + Fix tier ($199) and Forensic Scan ($399) that write actual code changes (DeepSource shows issues, not fixes), pay-per-scan pricing (DeepSource is subscription per-seat), coverage of performance/visual regression/chaos testing/mutation testing (DeepSource is code quality and security only; chaos and mutation ship via the GitHub Action, which has a CI runner and headless browser to drive them), and prompt/LLM safety scanning for AI apps.",
+    a: "GateTest's key advantages over DeepSource: AI-powered code review that reasons about your code (DeepSource uses static analysis, not generative AI), AI auto-fix PRs at the Scan + Fix tier ($199) and Forensic Scan ($399) that write actual code changes (DeepSource shows issues, not fixes), pay-per-scan pricing (DeepSource is subscription per-seat), coverage of performance/visual regression/chaos testing/mutation testing (DeepSource is code quality and security only; chaos and mutation ship via the GitHub Action, which has a CI runner and headless browser to drive them), and prompt/LLM safety scanning for AI apps.",
   },
   {
     q: "DeepSource has a free tier. Does GateTest?",
-    a: "GateTest charges per scan: $29 quick scan (4 modules), $99 full scan (120 modules). The open-source CLI runs quick and full scans locally for free, and the website offers a free preview scan. The key difference: GateTest's $99 scan includes AI code review, performance analysis, accessibility, visual regression, and 60+ other modules that require multi-tool subscriptions to replicate with DeepSource + extras.",
+    a: `GateTest charges per scan: $29 quick scan (4 modules), $99 full scan (${TOTAL_MODULES} modules). The open-source CLI runs quick and full scans locally for free, and the website offers a free preview scan. The key difference: GateTest's $99 scan includes AI code review, performance analysis, accessibility, visual regression, and 60+ other modules that require multi-tool subscriptions to replicate with DeepSource + extras.`,
   },
   {
     q: "Does GateTest's AI fix code like DeepSource's Autofix?",
-    a: "GateTest's Scan + Fix tier ($199) goes further than DeepSource Autofix. DeepSource Autofix generates fixes for a specific subset of analysis issues. GateTest uses Claude to read your entire codebase context and write fixes for any issue it finds — security misconfigurations, logic bugs, N+1 queries, accessibility violations — and opens a pull request with complete, reviewable code. The Forensic Scan tier ($399) adds attack-chain correlation across findings, a board-ready CISO report, and an executive summary report you can hand to a CTO. Mutation testing on your existing tests also ships via the GitHub Action with mutation: true — runs wherever your CI runs.",
+    a: "GateTest's Scan + Fix tier ($199) goes further than DeepSource Autofix. DeepSource Autofix generates fixes for a specific subset of analysis issues. GateTest's fix engine reads your entire codebase context and write fixes for any issue it finds — security misconfigurations, logic bugs, N+1 queries, accessibility violations — and opens a pull request with complete, reviewable code. The Forensic Scan tier ($399) adds attack-chain correlation across findings, a board-ready CISO report, and an executive summary report you can hand to a CTO. Mutation testing on your existing tests also ships via the GitHub Action with mutation: true — runs wherever your CI runs.",
   },
   {
     q: "How do scan speeds compare?",
-    a: "GateTest quick scans (4 modules) complete in seconds. Full 120-module scans typically complete in a few minutes, depending on repo size. DeepSource runs asynchronously in the background and varies widely by repo size. GateTest gives you synchronous results within the CI timeout window — no waiting for background workers.",
+    a: `GateTest quick scans (4 modules) complete in seconds. Full scans (the ${FULL_SCAN_MODULES}-module repository suite) typically complete in a few minutes, depending on repo size. DeepSource runs asynchronously in the background and varies widely by repo size. GateTest gives you synchronous results within the CI timeout window — no waiting for background workers.`,
   },
   {
     q: "Does GateTest cover the same languages as DeepSource?",
-    a: "Yes and more. GateTest has dedicated modules for Python, Go, Java, JavaScript, TypeScript, Ruby, PHP, C#, Kotlin, Swift, and Rust — plus the universal checker engine applies security and quality patterns across all languages simultaneously. DeepSource supports Python, Go, JavaScript, TypeScript, Java, and Ruby in its primary analyzers.",
+    a: "Different shapes of coverage. GateTest is deepest on JavaScript/TypeScript (AST-level analysis), with pattern-level modules for Python, Go, Java, Ruby, PHP, C#, Kotlin, Swift, and Rust — the non-JS depth is honestly thinner than a dedicated per-language analyzer. DeepSource has deeper single-language analyzers for its ~16 supported languages; GateTest covers a wider surface (security, a11y, performance, infra, AI-code checks) in one engine.",
   },
   {
     q: "Can GateTest replace DeepSource for continuous scanning?",
-    a: "Yes. Install the GateTest GitHub App and every push to your repo triggers a scan automatically — commit status posted, PR comment added, full report available. The Continuous plan ($49/month) enables scans on every push. DeepSource's continuous model requires a subscription; GateTest's per-push scanning through the GitHub App is available on any paid plan.",
+    a: "Yes. Install the GateTest GitHub App (private beta today — the GitHub Action on the Marketplace runs the same gate in your CI now) and every push to your repo triggers a scan automatically — commit status posted, PR comment added, full report available. The Continuous plan ($49/month, one flat price for every repo in your org) is what enables scans on every push; the one-time tiers are single scans. Continuous includes unlimited deterministic scans plus a monthly AI-review allowance; fix PRs remain a per-scan purchase.",
   },
 ];
 
@@ -69,7 +73,7 @@ const comparisonRows = [
   { feature: "Race condition / TOCTOU detection", gatetest: true, competitor: false },
   { feature: "N+1 query detection", gatetest: true, competitor: false },
   { feature: "Pay per scan (not per seat subscription)", gatetest: true, competitor: false },
-  { feature: "120 modules in one gate", gatetest: true, competitor: false },
+  { feature: `${TOTAL_MODULES} modules in one gate`, gatetest: true, competitor: false },
 ];
 
 export default function DeepSourcePage() {
@@ -84,85 +88,56 @@ export default function DeepSourcePage() {
   };
 
   return (
-    <div className="min-h-screen" style={{ background: "#0a0a12" }}>
-      <script
+    <main>
+      <NonceScript
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
 
-      {/* Nav */}
-      <nav className="border-b border-white/[0.06] px-6 py-4">
-        <div className="max-w-5xl mx-auto flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center">
-              <span className="text-white font-bold text-sm font-mono">G</span>
-            </div>
-            <span className="text-xl font-bold tracking-tight text-white">
-              Gate<span className="text-teal-400">Test</span>
-            </span>
-          </Link>
-          <Link href="/" className="text-sm text-white/50 hover:text-white transition-colors">
-            &larr; Back to GateTest
-          </Link>
-        </div>
-      </nav>
-
-      <main className="px-6 py-16 max-w-5xl mx-auto">
-        {/* Breadcrumb */}
-        <nav className="flex items-center gap-2 text-sm text-white/40 mb-10">
-          <Link href="/" className="hover:text-white/70 transition-colors">GateTest</Link>
-          <span>/</span>
-          <span className="text-white/60">Compare</span>
-          <span>/</span>
-          <span className="text-white/60">DeepSource</span>
-        </nav>
-
-        {/* Hero */}
-        <div className="mb-16">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-500/10 border border-teal-500/20 text-xs text-teal-400 font-medium mb-6">
-            Tool Comparison
-          </div>
-          <h1 className="text-4xl sm:text-5xl font-bold text-white leading-tight mb-6">
+      <PageHero
+        eyebrow="Tool Comparison"
+        title={
+          <>
             GateTest vs DeepSource
             <br />
-            <span className="text-teal-400">AI-Native Code Quality in 2026</span>
-          </h1>
-          <p className="text-lg text-white/60 max-w-2xl leading-relaxed">
-            DeepSource is a solid static analysis tool. GateTest is an AI-native quality platform:
-            120 modules, generative AI code review using Claude, AI auto-fix PRs that write real code at the Scan + Fix tier ($199) and Forensic Scan ($399),
-            and per-scan pricing with no per-seat subscriptions.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-4 mt-8">
-            <Link
-              href="/"
-              className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm"
-              style={{ background: "#2dd4bf", color: "#0a0a12" }}
-            >
+            <span className="text-accent">Per-run pricing, and a fix PR instead of a report</span>
+          </>
+        }
+        lede={
+          <>
+            DeepSource is a static analysis service billed per seat. GateTest is {TOTAL_MODULES} deterministic
+            checks in one gate, a model-generated fix PR with a regression test at the Scan + Fix tier ($199) and Forensic Scan ($399),
+            and per-run pricing with no seats.
+          </>
+        }
+        actions={
+          <>
+            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
               Scan My Repo — From $29
             </Link>
-            <Link
-              href="/"
-              className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm border border-white/15 text-white/70 hover:border-white/30 hover:text-white transition-colors"
-            >
-              See All 120 Modules
+            <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
+              See All {TOTAL_MODULES} Modules
             </Link>
-          </div>
-        </div>
+          </>
+        }
+      />
+
+      <div className="mx-auto max-w-5xl px-6 py-16 sm:py-20">
 
         {/* AI advantage callout */}
-        <section className="mb-16 rounded-xl border border-teal-500/20 p-6" style={{ background: "rgba(20,184,166,0.04)" }}>
-          <h2 className="text-lg font-semibold text-teal-300 mb-3">The AI difference</h2>
+        <section className="mb-16 rounded-2xl border border-accent/20 p-6 bg-accent/5">
+          <h2 className="text-lg font-semibold text-accent mb-3">The AI difference</h2>
           <div className="grid sm:grid-cols-2 gap-6">
             <div>
-              <div className="text-white/40 text-xs font-semibold uppercase tracking-wider mb-3">DeepSource approach</div>
-              <p className="text-sm text-white/55 leading-relaxed">
+              <div className="text-muted text-xs font-semibold uppercase tracking-wider mb-3">DeepSource approach</div>
+              <p className="text-sm text-foreground-secondary leading-relaxed">
                 Rules-based static analysis. Detects patterns defined in analyzer rules — useful, but limited to what the rule authors anticipated. Can&rsquo;t reason about intent, context, or emergent bugs from code interaction.
               </p>
             </div>
             <div>
-              <div className="text-teal-400 text-xs font-semibold uppercase tracking-wider mb-3">GateTest AI approach</div>
-              <p className="text-sm text-white/55 leading-relaxed">
-                Claude reads your code with full context — the function, its callers, the data it processes — and reasons about what the code <em>does</em>, not just how it looks. Catches logic bugs, off-by-one errors in financial code, and security issues that emerge from how code components interact.
+              <div className="text-accent text-xs font-semibold uppercase tracking-wider mb-3">GateTest AI approach</div>
+              <p className="text-sm text-foreground-secondary leading-relaxed">
+                The AI review reads your code with full context — the function, its callers, the data it processes — and reasons about what the code <em>does</em>, not just how it looks. Catches logic bugs, off-by-one errors in financial code, and security issues that emerge from how code components interact.
               </p>
             </div>
           </div>
@@ -170,35 +145,32 @@ export default function DeepSourcePage() {
 
         {/* Comparison table */}
         <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-6">Feature Comparison</h2>
-          <div className="rounded-xl border border-white/[0.08] overflow-hidden">
-            <table className="w-full text-sm">
+          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
+          <div className="overflow-x-auto">
+            <table className="v2-table min-w-[560px]">
               <thead>
-                <tr className="border-b border-white/[0.08]" style={{ background: "rgba(255,255,255,0.03)" }}>
-                  <th className="text-left px-5 py-4 text-white/50 font-medium">Feature</th>
-                  <th className="text-center px-5 py-4 text-teal-400 font-semibold">GateTest</th>
-                  <th className="text-center px-5 py-4 text-white/40 font-medium">DeepSource</th>
+                <tr>
+                  <th>Feature</th>
+                  <th className="text-center text-[var(--v2-accent)]">GateTest</th>
+                  <th className="text-center">DeepSource</th>
                 </tr>
               </thead>
               <tbody>
                 {comparisonRows.map((row) => (
-                  <tr
-                    key={row.feature}
-                    className="border-b border-white/[0.05] last:border-0 hover:bg-white/[0.02] transition-colors"
-                  >
-                    <td className="px-5 py-3.5 text-white/70">{row.feature}</td>
-                    <td className="px-5 py-3.5 text-center">
+                  <tr key={row.feature}>
+                    <td>{row.feature}</td>
+                    <td className="text-center">
                       {row.gatetest ? (
-                        <span className="text-emerald-400 font-bold text-base">&#10003;</span>
+                        <span className="text-[var(--v2-ok)] font-bold text-base">&#10003;</span>
                       ) : (
-                        <span className="text-white/20">&#8212;</span>
+                        <span className="text-[var(--v2-muted)]">&#8212;</span>
                       )}
                     </td>
-                    <td className="px-5 py-3.5 text-center">
+                    <td className="text-center">
                       {row.competitor ? (
-                        <span className="text-emerald-400/60 font-bold text-base">&#10003;</span>
+                        <span className="text-[var(--v2-ok)]/70 font-bold text-base">&#10003;</span>
                       ) : (
-                        <span className="text-red-400/60">&#10007;</span>
+                        <span className="text-[var(--v2-bad)]/70">&#10007;</span>
                       )}
                     </td>
                   </tr>
@@ -210,7 +182,7 @@ export default function DeepSourcePage() {
 
         {/* Key differentiators */}
         <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-8">Why teams switch from DeepSource</h2>
+          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">Where GateTest and DeepSource differ</h2>
           <div className="grid sm:grid-cols-2 gap-5">
             {[
               {
@@ -219,7 +191,7 @@ export default function DeepSourcePage() {
               },
               {
                 title: "Pay for what you use",
-                body: "DeepSource charges a monthly subscription per seat. A 10-person team might run 5 scans a month or 500 — the bill is the same. GateTest charges per result: $99 for all 120 modules per scan. Scan before releases, scan after major features, scan daily — you control the spend.",
+                body: `DeepSource charges a monthly subscription per seat. A 10-person team might run 5 scans a month or 500 — the bill is the same. GateTest charges per result: $99 per scan for every module that applies to a repository (${FULL_SCAN_MODULES} of the ${TOTAL_MODULES}). Scan before releases, scan after major features, scan daily — you control the spend.`,
               },
               {
                 title: "Coverage beyond code quality",
@@ -232,11 +204,10 @@ export default function DeepSourcePage() {
             ].map((card) => (
               <div
                 key={card.title}
-                className="rounded-xl p-5 border border-white/[0.08]"
-                style={{ background: "rgba(255,255,255,0.03)" }}
+                className="card p-5"
               >
-                <h3 className="text-white font-semibold mb-2">{card.title}</h3>
-                <p className="text-white/55 text-sm leading-relaxed">{card.body}</p>
+                <h3 className="text-foreground font-semibold mb-2">{card.title}</h3>
+                <p className="text-foreground-secondary text-sm leading-relaxed">{card.body}</p>
               </div>
             ))}
           </div>
@@ -244,53 +215,40 @@ export default function DeepSourcePage() {
 
         {/* FAQ */}
         <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-8">Frequently asked questions</h2>
+          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">Frequently asked questions</h2>
           <div className="space-y-4">
             {faqItems.map((item) => (
               <div
                 key={item.q}
-                className="rounded-xl border border-white/[0.08] p-5"
-                style={{ background: "rgba(255,255,255,0.03)" }}
+                className="card p-5"
               >
-                <h3 className="text-white font-semibold mb-3 leading-snug">{item.q}</h3>
-                <p className="text-white/55 text-sm leading-relaxed">{item.a}</p>
+                <h3 className="text-foreground font-semibold mb-3 leading-snug">{item.q}</h3>
+                <p className="text-foreground-secondary text-sm leading-relaxed">{item.a}</p>
               </div>
             ))}
           </div>
         </section>
 
         {/* CTA */}
-        <section className="rounded-2xl border border-teal-500/20 p-10 text-center" style={{ background: "rgba(20,184,166,0.05)" }}>
-          <h2 className="text-3xl font-bold text-white mb-4">
+        <section className="rounded-2xl border border-accent/20 bg-accent/5 px-6 py-10 sm:p-12 text-center">
+          <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-foreground mb-4">
             Find issues. Fix issues. Ship faster.
           </h2>
-          <p className="text-white/60 mb-8 max-w-xl mx-auto">
-            120 modules and AI-powered review on every paid tier. AI auto-fix PRs at Scan + Fix ($199) and Forensic Scan ($399). One-time payment per scan.
+          <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
+            {TOTAL_MODULES} modules and AI-powered review on Full ($99) and above. AI auto-fix PRs at Scan + Fix ($199) and Forensic Scan ($399). One-time payment per scan.
           </p>
           <Link
-            href="/"
-            className="inline-flex items-center justify-center px-8 py-4 rounded-xl font-semibold"
-            style={{ background: "#2dd4bf", color: "#0a0a12" }}
+            href="/playground"
+            className="btn-cta inline-flex items-center justify-center px-8 py-4"
           >
             Scan My Repo — From $29
           </Link>
-          <p className="text-white/30 text-xs mt-6">
-            One-time payment per scan via Stripe. No subscription, no auto-renew.
+          <p className="text-muted text-xs mt-6">
+            One-time payment per scan via Stripe — scan tiers never auto-renew. Continuous ($49/mo) and hosted MCP ($29/mo) are optional monthly plans.
           </p>
         </section>
-      </main>
-
-      <footer className="border-t border-white/[0.06] px-6 py-8 mt-16">
-        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-white/30">
-          <span>GateTest &copy; 2026</span>
-          <div className="flex items-center gap-6">
-            <Link href="/compare/sonarqube" className="hover:text-white/60 transition-colors">vs SonarQube</Link>
-            <Link href="/compare/snyk" className="hover:text-white/60 transition-colors">vs Snyk</Link>
-            <Link href="/compare/eslint" className="hover:text-white/60 transition-colors">vs ESLint</Link>
-            <Link href="/compare/github-code-scanning" className="hover:text-white/60 transition-colors">vs GitHub Code Scanning</Link>
-          </div>
-        </div>
-      </footer>
-    </div>
+        <ComparisonReviewed slug="deepsource" />
+      </div>
+    </main>
   );
 }

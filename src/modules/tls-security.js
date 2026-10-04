@@ -58,8 +58,13 @@
  *
  * Suppressions:
  *   - `// tls-ok` / `# tls-ok` on same or preceding line.
- *   - Test / spec / fixture paths downgrade error → warning,
- *     warning → info.
+ *   - Test / spec / fixture / benchmark paths downgrade error → warning,
+ *     warning → info. The predicate is the shared `_isTestPath`
+ *     (src/core/test-paths.js); a benchmark that points a client at its
+ *     own local server with `rejectUnauthorized: false` is a harness, not
+ *     a deployment — got's `benchmark/index.ts` was gate-BLOCKED on four
+ *     such lines at confidence 1.0 (2026-09-14). `examples/` is NOT a
+ *     harness (tRPC keeps real workspaces there); a bypass in one blocks.
  *
  * Competitors:
  *   - ESLint has nothing cross-cutting. SonarQube has "TLS cert
@@ -79,31 +84,97 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
-
-const EXCLUDE_DIRS = new Set([
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', 'out', 'target', 'vendor', '.terraform', '__pycache__',
-]);
+const { repoRelative } = require('../core/repo-path');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
 ]);
 const PY_EXTS = new Set(['.py']);
 
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs|e2e|fixtures?|stories|reliability-corpus)\//i;
-const TEST_FILE_RE = /\.(?:test|spec|e2e|stories)\.[a-z0-9]+$/i;
 
 const SUPPRESS_RE = /\btls-ok\b/;
 
-// JS/TS patterns.
+// JS/TS patterns — every one is matched on the MASKED line
+// (BaseModule._maskedLines): string, template, regex and comment bodies are
+// blanked there, so `rejectUnauthorized: false` in a docstring, in a fixture
+// string, or in a test's `assert.doesNotMatch(out, /rejectUnauthorized: false/)`
+// cannot fire (self-scan 2026-07-15), and neither can one in a block comment
+// or template literal that started on an earlier line (2026-09-05).
 const JS_REJECT_UNAUTHORIZED_RE = /\brejectUnauthorized\s*:\s*false\b/;
 // Require `process.env.` / `process.env[...]` prefix so the rule only
 // fires on an actual Node env write, not on prose / error-message text
-// that references the variable name.
+// that references the variable name. The bracket key and the `"0"` are
+// string bodies — blanked on the masked line — so the SHAPE is matched
+// there and the full pattern is then confirmed on the raw line at the same
+// offset (the mask preserves offsets; sticky regex).
+const JS_NODE_TLS_ENV_SHAPE_RE =
+  /process\.env\s*(?:\.\s*NODE_TLS_REJECT_UNAUTHORIZED|\[\s*['"] *['"]\s*\])\s*=/;
 const JS_NODE_TLS_ENV_RE =
-  /process\.env\s*(?:\.\s*NODE_TLS_REJECT_UNAUTHORIZED|\[\s*['"]NODE_TLS_REJECT_UNAUTHORIZED['"]\s*\])\s*=\s*['"]?0['"]?/;
+  /process\.env\s*(?:\.\s*NODE_TLS_REJECT_UNAUTHORIZED|\[\s*['"]NODE_TLS_REJECT_UNAUTHORIZED['"]\s*\])\s*=\s*['"]?0['"]?/y;
 const JS_STRICT_SSL_RE = /\bstrictSSL\s*:\s*false\b/;
 const JS_INSECURE_RE = /\binsecure\s*:\s*true\b/;
+
+const JS_ENV_BYPASS_RULE = {
+  id: 'js-env-bypass',
+  message: '`NODE_TLS_REJECT_UNAUTHORIZED = "0"` globally disables TLS validation for the entire Node process. Every outbound HTTPS call becomes vulnerable to MITM.',
+};
+const JS_RULES = [
+  { re: JS_REJECT_UNAUTHORIZED_RE, id: 'js-reject-unauthorized', message: '`rejectUnauthorized: false` disables TLS cert validation — every cert, including attacker-issued ones, is trusted. MITM risk.' },
+  { re: JS_STRICT_SSL_RE, id: 'js-strict-ssl', message: '`strictSSL: false` disables TLS cert validation in the `request` / `superagent` / `got` family.' },
+  { re: JS_INSECURE_RE, id: 'js-insecure-flag', message: '`insecure: true` disables TLS validation in several HTTP-client configurations.' },
+];
+
+// issue #657 (Tallrig, apps/api/src/domains/tls-probe.ts:287): a raw TLS
+// handshake PROBE — `tls.connect({ …, rejectUnauthorized: false })` inside
+// a helper like `observeHandshake()` — must be able to complete the
+// handshake against a broken / self-signed peer certificate in order to
+// GRADE it (the verdict is read back from `socket.authorized` /
+// `getPeerCertificate()` / `authorizationError`). `tls.connect` itself
+// never sends a request over that socket — it hands back a `TLSSocket`;
+// the deliberate laxity is the point of a probe, not a weakened client.
+// That is a different shape from `https.request({ rejectUnauthorized:
+// false })` or an axios/got/superagent config, which stay firing
+// unconditionally — a real client trusting any cert is exactly what this
+// rule exists to catch, so the exemption requires BOTH:
+//   1. the enclosing call the property sits in is `(tls.)?connect(` —
+//      never an HTTP request/response call, and
+//   2. the SAME FILE inspects the handshake result it just relaxed
+//      (`socket.authorized`, `.getPeerCertificate(`, `authorizationError`)
+//      — the tell that this code grades the peer certificate instead of
+//      silently trusting it.
+// Both conditions are checked on the MASKED text (comments/strings blanked)
+// so a docstring mentioning "socket.authorized" cannot manufacture the
+// exemption.
+const TLS_CONNECT_CALLEE_RE = /(?:^|\.)connect$/;
+const TLS_PROBE_INSPECTION_RE = /\bsocket\s*\.\s*authorized\b|\.\s*getPeerCertificate\s*\(|\bauthorizationError\b/;
+
+/**
+ * Walk backward from `(lineIdx, col)` through `maskedLines`, tracking paren
+ * depth, to find the callee of the nearest enclosing, not-yet-closed call —
+ * the multi-line twin of hardcoded-url.js's `_enclosingCallee` (an options
+ * object almost always spans several lines: `tls.connect({\n  host: …,\n
+ * rejectUnauthorized: false,\n})`, so a single-line lookback never reaches
+ * the `tls.connect(` that opened it).
+ */
+function _enclosingCallName(maskedLines, lineIdx, col) {
+  let depth = 0;
+  for (let line = lineIdx; line >= 0; line -= 1) {
+    const text = line === lineIdx ? (maskedLines[line] || '').slice(0, col) : (maskedLines[line] || '');
+    for (let p = text.length - 1; p >= 0; p -= 1) {
+      const ch = text[p];
+      if (ch === ')') { depth += 1; continue; }
+      if (ch === '(') {
+        if (depth === 0) {
+          const head = text.slice(0, p);
+          const m = head.match(/([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*$/);
+          return m ? m[1].replace(/\s+/g, '') : null;
+        }
+        depth -= 1;
+      }
+    }
+  }
+  return null;
+}
 
 // Python patterns.
 // `verify=False`, `verify_ssl=False`, `ssl=False` — but NOT `ssl=False`
@@ -125,7 +196,21 @@ class TlsSecurityModule extends BaseModule {
   }
 
   async run(result, config) {
-    const projectRoot = (config && config.projectRoot) || process.cwd();
+    if (config && config.livePage) {
+      // A fetch's headers/HTML never carry the negotiated TLS protocol or
+      // the peer certificate — that needs its own raw socket connection,
+      // which the single shared `config.livePage` fetch deliberately does
+      // not make (Doctrine §1: no fabricated pass; honestly not-checked).
+      this._notChecked(result, 'this module reads source code for TLS-validation bypass patterns (rejectUnauthorized:false, verify=False, …) — inspecting a live certificate/protocol needs a raw socket connection, which the shared page fetch for this scan does not make');
+      return;
+    }
+
+    if (this._isUrlOnlyScan(config)) {
+      this._notChecked(result, 'this module reads source files (TLS-validation-bypass patterns), not a live URL — no project files were provided for this scan');
+      return;
+    }
+
+    const projectRoot = config.projectRoot;
     const files = this._collect(projectRoot);
 
     if (files.length === 0) {
@@ -145,7 +230,7 @@ class TlsSecurityModule extends BaseModule {
     let issues = 0;
 
     for (const abs of files) {
-      const rel = path.relative(projectRoot, abs).replace(/\\/g, '/');
+      const rel = repoRelative(projectRoot, abs);
       let text;
       try {
         text = fs.readFileSync(abs, 'utf-8');
@@ -170,118 +255,46 @@ class TlsSecurityModule extends BaseModule {
     });
   }
 
+  // KI #104: the shared walk replaces a private readdir copy so `--diff` /
+  // `--pr` scans only touch changed files. The old walk also skipped every
+  // dot-name (`.storybook/`, `.eslintrc.js`) — kept as a filter so the file
+  // set is unchanged; `.terraform` is the one exclude not in the defaults.
   _collect(root) {
-    const out = [];
-    const walk = (dir) => {
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (EXCLUDE_DIRS.has(e.name)) continue;
-        if (e.name.startsWith('.') && e.name !== '.') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          walk(full);
-        } else if (e.isFile()) {
-          const ext = path.extname(e.name).toLowerCase();
-          if (JS_EXTS.has(ext) || PY_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(root);
-    return out;
+    return this._collectFiles(root, [...JS_EXTS, ...PY_EXTS], ['.terraform'])
+      .filter((abs) => !repoRelative(root, abs).split('/').some((s) => s.startsWith('.')));
   }
 
   _scanJs(rel, text, result) {
-    const isTest = TEST_PATH_RE.test(rel) || TEST_FILE_RE.test(rel);
+    const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
+    const masked = this._maskedLines(text);
+    // Whole-file signal 2 of the tls-probe exemption (issue #657): computed
+    // once per file, not per match — "inspected … in the same function or
+    // file" is satisfied at file scope.
+    const fileInspectsHandshake = masked.some((l) => TLS_PROBE_INSPECTION_RE.test(l || ''));
     let issues = 0;
-    let inBlock = false;
-    let inTemplate = false;
 
     for (let i = 0; i < lines.length; i += 1) {
-      let line = lines[i];
-
-      // Block-comment state
-      if (inBlock) {
-        const endIdx = line.indexOf('*/');
-        if (endIdx === -1) continue;
-        line = line.slice(endIdx + 2);
-        inBlock = false;
-      }
-      const startBlock = line.indexOf('/*');
-      if (startBlock !== -1) {
-        const endBlock = line.indexOf('*/', startBlock + 2);
-        if (endBlock === -1) {
-          inBlock = true;
-          line = line.slice(0, startBlock);
-        } else {
-          line = line.slice(0, startBlock) + line.slice(endBlock + 2);
-        }
-      }
-
-      // Capture the block-stripped line BEFORE string-content strip —
-      // the env-bypass rule needs the `"0"` literal preserved.
-      const blockStripped = line;
-
-      // Strip strings across lines so pattern-mentions in docstrings
-      // don't FP for the rules whose patterns don't depend on the
-      // string value.
-      const stripRes = this._stripJsStrings(line, inTemplate);
-      line = stripRes.stripped;
-      inTemplate = stripRes.inTemplate;
-
-      const lc = line.indexOf('//');
-      if (lc !== -1) line = line.slice(0, lc);
-
+      const line = lines[i];        // raw: the `"0"` value, `tls-ok` markers
+      const code = masked[i] || ''; // masked: every pattern match
       if (this._suppressed(lines, i)) continue;
 
-      // env-bypass rule: run against block-stripped (line-comment
-      // stripped) line so `"0"` is preserved. Strip line comments
-      // off that version too.
-      let envLine = blockStripped;
-      const envLc = envLine.indexOf('//');
-      if (envLc !== -1) envLine = envLine.slice(0, envLc);
-      const envMatch = JS_NODE_TLS_ENV_RE.exec(envLine);
-      // A real bypass is never itself nested inside another string literal —
-      // that's fixture/example data (see self-scan 2026-07-15), not a live
-      // assignment. _isInsideStringLiteral is the general-purpose guard.
-      if (envMatch && !this._isInsideStringLiteral(envLine, envMatch.index)) {
-        result.addCheck(`tls-security:js-env-bypass:${rel}:${i + 1}`, false, {
-          severity: errSev,
-          message: '`NODE_TLS_REJECT_UNAUTHORIZED = "0"` globally disables TLS validation for the entire Node process. Every outbound HTTPS call becomes vulnerable to MITM.',
-          file: rel,
-          line: i + 1,
-        });
-        issues += 1;
+      const fired = [];
+      if (this._matchOnRaw(code, line, JS_NODE_TLS_ENV_SHAPE_RE, JS_NODE_TLS_ENV_RE)) fired.push(JS_ENV_BYPASS_RULE);
+      for (const rule of JS_RULES) {
+        const m = rule.re.exec(code);
+        if (!m) continue;
+        if (rule.id === 'js-reject-unauthorized' && fileInspectsHandshake) {
+          const callee = _enclosingCallName(masked, i, m.index);
+          if (callee && TLS_CONNECT_CALLEE_RE.test(callee)) continue; // a graded probe, not a weakened client
+        }
+        fired.push(rule);
       }
-
-      if (JS_REJECT_UNAUTHORIZED_RE.test(line)) {
-        result.addCheck(`tls-security:js-reject-unauthorized:${rel}:${i + 1}`, false, {
+      for (const rule of fired) {
+        result.addCheck(`tls-security:${rule.id}:${rel}:${i + 1}`, false, {
           severity: errSev,
-          message: '`rejectUnauthorized: false` disables TLS cert validation — every cert, including attacker-issued ones, is trusted. MITM risk.',
-          file: rel,
-          line: i + 1,
-        });
-        issues += 1;
-      }
-      if (JS_STRICT_SSL_RE.test(line)) {
-        result.addCheck(`tls-security:js-strict-ssl:${rel}:${i + 1}`, false, {
-          severity: errSev,
-          message: '`strictSSL: false` disables TLS cert validation in the `request` / `superagent` / `got` family.',
-          file: rel,
-          line: i + 1,
-        });
-        issues += 1;
-      }
-      if (JS_INSECURE_RE.test(line)) {
-        result.addCheck(`tls-security:js-insecure-flag:${rel}:${i + 1}`, false, {
-          severity: errSev,
-          message: '`insecure: true` disables TLS validation in several HTTP-client configurations.',
+          message: rule.message,
           file: rel,
           line: i + 1,
         });
@@ -292,10 +305,10 @@ class TlsSecurityModule extends BaseModule {
   }
 
   _scanPy(rel, text, result) {
-    const isTest = TEST_PATH_RE.test(rel) || TEST_FILE_RE.test(rel);
+    const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
     const warnSev = isTest ? 'info' : 'warning';
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
     let issues = 0;
     let inDocstring = false;
     let docQuote = null;
@@ -379,11 +392,6 @@ class TlsSecurityModule extends BaseModule {
     return (lines[i] && SUPPRESS_RE.test(lines[i])) ||
       (i > 0 && lines[i - 1] && SUPPRESS_RE.test(lines[i - 1]));
   }
-
-  // _stripJsStrings is inherited from BaseModule (also strips regex-literal
-  // bodies, e.g. `/rejectUnauthorized: false/` in a test assertion — this
-  // module and cookie-security.js used to carry identical private copies
-  // that only handled quotes; consolidated 2026-07-15).
 
   _findUnquotedHash(line) {
     let inStr = null;

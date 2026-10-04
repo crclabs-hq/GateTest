@@ -21,11 +21,24 @@ if [ "$count" -ge "$MAX_REWAKES" ]; then
   exit 0
 fi
 
+# Usage Doctrine (2026-09-16): a session that changed nothing has nothing to
+# sweep. Skip the suite, the build and the rewake when the tree is clean and
+# HEAD is already on origin/main — every rewake is a full model turn.
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  if [ -z "$(git status --porcelain 2>/dev/null)" ] \
+     && [ -n "$(git rev-parse --verify -q origin/main)" ] \
+     && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
+    rm -f "$SENTINEL"
+    exit 0
+  fi
+fi
 findings=""
 
-# 1. Tests
-if ! node --test tests/*.test.js >/tmp/gatetest-sweep-tests.log 2>&1; then
-  failed=$(grep -E "^(not ok|# fail)" /tmp/gatetest-sweep-tests.log | head -5 | sed 's/^/    /')
+# 1. Tests — through the project runner (Bible sweep checklist, 2026-09-05):
+# the bare `node --test` form hangs for hours on a leaked handle, and the
+# `--test-force-exit` form exits before every file has reported.
+if ! node scripts/run-tests.js --timeout 60000 tests/*.test.js >/tmp/gatetest-sweep-tests.log 2>&1; then
+  failed=$(grep -E "^(✗ |not ok|# fail|SUITE: FAILED)" /tmp/gatetest-sweep-tests.log | head -5 | sed 's/^/    /')
   findings+=$'\n- Tests failing:\n'"$failed"
 fi
 

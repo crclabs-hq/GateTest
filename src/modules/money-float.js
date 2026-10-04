@@ -77,19 +77,13 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
-
-const EXCLUDE_DIRS = new Set([
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', 'out', 'target', 'vendor', '.terraform', '__pycache__',
-]);
+const { repoRelative } = require('../core/repo-path');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
 ]);
 const PY_EXTS = new Set(['.py']);
 
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs|e2e|fixtures?|stories|reliability-corpus)\//i;
-const TEST_FILE_RE = /\.(?:test|spec|e2e|stories)\.[a-z0-9]+$/i;
 
 const SUPPRESS_RE = /\bmoney-float-ok\b/;
 
@@ -98,6 +92,59 @@ const SUPPRESS_RE = /\bmoney-float-ok\b/;
 // are unambiguously about money.
 const MONEY_NAME_RE =
   /\b(price|amount|total|cost|fee|tax|subtotal|balance|payment|charge|refund|credit|debit|salary|wage|rent|bill|invoice|revenue|profit|margin|discount|coupon|tip|gratuity|usd|eur|gbp|jpy|cad|aud|nzd|chf|dollar|dollars|euro|euros|pound|pounds|yen|yuan|rupee|peso|cents?)s?\b/i;
+
+// #666: `money-float:arithmetic` fired on a duration parser
+// (`apps/api/src/automation/freshness.ts:351`, seconds only, no money
+// anywhere in the file) because several MONEY_NAME_RE words (`cost`,
+// `charge`, `credit`, `discount`, currency codes, ...) double as ordinary
+// English outside a money domain. Bare mul/div arithmetic (the shape with
+// no cast and no compound accumulator, `price * 1.15`) now also requires a
+// money-CONTEXT signal to appear somewhere in the file before it fires.
+//
+// Two tiers, because a single generic word is not always enough evidence
+// on its own (customer follow-up, same file: `amount` appears three times
+// as the numeric part of a `(\d+)\s*(ms|s|min|h|d|w)` duration parser — no
+// other money signal anywhere — and firing on `amount` alone reproduced the
+// exact false positive `price`/`currency`/etc. were added to fix):
+//   - STRONG: unambiguous even alone (`cents`, `currency`, `price`,
+//     `invoice`, `payment`, `stripe`, `tax`, `fee`), or a money-typed
+//     import (`Money`) / an import from a payments-or-billing module.
+//   - WEAK: common enough as ordinary English (`amount`, `total`,
+//     `balance`, `cost`) that ONE occurrence — however many times it
+//     repeats — proves nothing; firing requires a SECOND, DISTINCT signal
+//     (strong or weak) elsewhere in the file. `total`+`balance` in the same
+//     file corroborate each other; three `amount`s alone do not.
+const STRONG_CONTEXT_WORD_RES = [
+  /\bcents?\b/i, /\bcurrency\b/i, /\bprice\b/i, /\binvoice\b/i,
+  /\bpayment\b/i, /\bstripe\b/i, /\btax\b/i, /\bfee\b/i,
+];
+const WEAK_CONTEXT_WORD_RES = [
+  /\bamount\b/i, /\btotal\b/i, /\bbalance\b/i, /\bcost\b/i,
+];
+// A shared `Money` type, imported or used as a type annotation.
+const MONEY_TYPED_IMPORT_RE = /\bimport\b[^;\n]{0,120}\bMoney\b|:\s*Money(?:\[\])?\b/;
+// An import/require whose module path names a payments or billing
+// subsystem (`from '../payments/client'`, `require('./billing/invoicer')`)
+// even when the imported binding itself carries no money-named word.
+const PAYMENTS_OR_BILLING_IMPORT_RE =
+  /\b(?:import|require)\b[^;\n]{0,160}['"][^'"]*\b(?:payments?|billing)\b[^'"]*['"]/i;
+
+function distinctWordTypesPresent(text, wordRes) {
+  let n = 0;
+  for (const re of wordRes) {
+    if (re.test(text)) n += 1;
+  }
+  return n;
+}
+
+function hasMoneyContext(text) {
+  if (MONEY_TYPED_IMPORT_RE.test(text) || PAYMENTS_OR_BILLING_IMPORT_RE.test(text)) return true;
+  if (distinctWordTypesPresent(text, STRONG_CONTEXT_WORD_RES) >= 1) return true;
+  // A weak signal only counts once corroborated by a SECOND, distinct
+  // signal — which, since no strong signal or typed import matched above,
+  // must be a second distinct WEAK word type.
+  return distinctWordTypesPresent(text, WEAK_CONTEXT_WORD_RES) >= 2;
+}
 
 // A handful of MONEY_NAME_RE entries double as plain accumulator/counter
 // names in non-money contexts (`all.total += 1`, `total += items.length`,
@@ -179,6 +226,155 @@ const JS_COMPOUND_ASSIGN_RE = /\b([A-Za-z_$][\w$]*)\s*(\+=|-=|\*=|\/=)/;
 // assignment rule above) and `==`/`===`.
 const JS_MONEY_MULDIV_RE = /\b((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\s*([*/])(?!=)\s*\S/;
 
+// Minor-units display: `cents / 100` (or 1000, 10000) whose result is
+// consumed by a formatter on the same line — Math.round/floor/ceil,
+// .toFixed, Intl.NumberFormat / toLocaleString — or interpolated straight
+// into a template literal. The identifier must NAME minor units (cents,
+// pence, minor, subunit, satoshi…) so `price / 100` still fires.
+const MINOR_UNITS_NAME_RE = /(?:^|[._$])(?:cents?|pence|pennies|minor(?:Units?)?|sub[-_]?units?|sat(?:oshi)?s?|_?in_?cents)$/i;
+const DISPLAY_FORMATTER_RE = /\bMath\.(?:round|floor|ceil|trunc)\s*\(|\.toFixed\s*\(|\bIntl\.NumberFormat\b|\.toLocaleString\s*\(|\.format\s*\(/;
+
+// issue #633 (2026-09-22): `const label = cents / 100;` — no formatter call
+// and no template literal on the SAME line, so it fell through the two
+// checks above and fired as "money arithmetic" even though nothing is
+// stored: the result goes straight into a variable the FILE ITSELF names
+// as display text. The identifier, not the value (same principle as
+// MONEY_NAME_RE) — a target named `label`/`display`/`text`/… is read by a
+// person, not persisted or computed on further, so this is the same
+// "render minor units for a human" idiom the formatter/template checks
+// already exempt. `total`/`amount`/etc. as a target name do NOT match this
+// list — only names that say "this is text for display", so `const total =
+// cents / 100` (a stored, further-computable total) still fires.
+const DISPLAY_TARGET_WORDS = new Set([
+  'label', 'display', 'formatted', 'text', 'caption', 'pretty', 'readable',
+  'string', 'str', 'html', 'markup', 'title', 'subtitle', 'placeholder',
+]);
+// `const label =` / `let display: string =` / bare `label = ` reassignment,
+// optionally opening one or more parens before the arithmetic starts
+// (`const label = (cents / 100).toFixed(2)`).
+const ASSIGN_TARGET_RE = /(?:\b(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*\(*$/;
+function nameWords(name) {
+  return String(name || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .split(/[_\-\s]+/)
+    .map((w) => w.toLowerCase())
+    .filter(Boolean);
+}
+function isDisplayTargetName(name) {
+  return nameWords(name).some((w) => DISPLAY_TARGET_WORDS.has(w));
+}
+
+// Object keys the file fills from SQL `count(...)` or a `::int` cast —
+// `{ total: count() }`, `{ n: sql<number>`count(*)::int` }`. A generic money
+// word (`total`) assigned from `Number(row.total)` where `total` is one of
+// these keys is a row count, not an amount (Gluecron symbols.tsx:536,
+// repair-flywheel.ts:193, health-score.ts:75).
+const SQL_COUNT_KEY_RE =
+  /\b([A-Za-z_$][\w$]*)\s*:\s*(?:sql\s*(?:<[^>]*>)?\s*`[^`]*?(?:\bcount\s*\(|::\s*int\b)[^`]*`|count\s*\(\s*\))/g;
+function sqlCountKeys(text) {
+  const keys = new Set();
+  const re = new RegExp(SQL_COUNT_KEY_RE.source, 'g');
+  let m;
+  while ((m = re.exec(text)) !== null) keys.add(m[1]);
+  return keys;
+}
+function isCountCast(name, rest, countKeys) {
+  if (!countKeys.size || !isGenericMoneyName(name)) return false;
+  const re = /(?:\.|\?\.)([A-Za-z_$][\w$]*)/g;
+  let m;
+  while ((m = re.exec(rest)) !== null) if (countKeys.has(m[1])) return true;
+  return false;
+}
+
+// Names the file itself pins to an integer: `const amount =
+// Math.max(0, Math.floor(x))` / `Math.round(x)`. An integer times an integer
+// constant (`amount * BPS`, `dollars * 100`) is exact — no IEEE-754 drift.
+const INT_DECL_RE =
+  /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:Math\.max\(\s*\d+\s*,\s*)?Math\.(?:floor|round|trunc|ceil)\s*\(/g;
+function integerNames(text) {
+  const names = new Set();
+  const re = new RegExp(INT_DECL_RE.source, 'g');
+  let m;
+  while ((m = re.exec(text)) !== null) names.add(m[1]);
+  return names;
+}
+const INT_CONSTANT_RE = /^\s*(?:\d[\d_]*|[A-Z][A-Z0-9_]*)\b(?!\s*[.(\w])/;
+function isIntegerTimesConstant(line, mArith, opIdx, intNames) {
+  if (mArith[2] !== '*' || !intNames.has(mArith[1])) return false;
+  return INT_CONSTANT_RE.test(line.slice(opIdx + 1));
+}
+
+function isMinorUnitsDisplay(line, mArith, opIdx) {
+  if (mArith[2] !== '/') return false;
+  if (!MINOR_UNITS_NAME_RE.test(mArith[1])) return false;
+  const rhs = line.slice(opIdx + 1).trimStart();
+  if (!/^(?:100|1000|10000|1e2|1e3|1e4)\b/.test(rhs)) return false;
+  // `(cents / 100).toFixed(2)` — the formatter FOLLOWS the division.
+  if (/^(?:100|1000|10000|1e2|1e3|1e4)\s*\)+\s*\.(?:toFixed|toLocaleString)\s*\(/.test(rhs)) return true;
+  const before = line.slice(0, mArith.index);
+  const inTemplate = /\$\{[^}]*$/.test(before);
+  if (DISPLAY_FORMATTER_RE.test(before) || inTemplate) return true;
+  const target = ASSIGN_TARGET_RE.exec(before);
+  return !!(target && isDisplayTargetName(target[1]));
+}
+
+// issue #771 (GT-06): JSX prose such as `<p>$19.99/month</p>` or
+// `<span>tax/fee included</span>` was read as arithmetic — a money-named
+// word ("tax") immediately followed by "/" and a non-space character is
+// exactly the shape JS_MONEY_MULDIV_RE looks for, and BaseModule's shared
+// masker (_maskedLines) only blanks JS strings/templates/comments, not JSX
+// text nodes (which carry no quotes at all). Text nodes and string literals
+// are never arithmetic, so a text run of the form `>...<` with no `{`/`}`
+// in it — a hole would be a `{expression}`, the only way real code can
+// appear between JSX tags — is always literal prose and gets blanked the
+// same way a string does, offsets preserved.
+const JSX_TEXT_NODE_RE = />([^<>{}]+)</g;
+function maskJsxTextNodes(line) {
+  return line.replace(JSX_TEXT_NODE_RE, (m, text) => `>${' '.repeat(text.length)}<`);
+}
+
+// issue #771 (GT-06): the micros/cents conversion helper itself — the code
+// whose entire job is `price * 100` (dollars to cents) or `micros /
+// 1_000_000` (micros to a float for display) — was flagged as the float-
+// unsafe arithmetic it exists to guard against. A function whose name says
+// what it converts (toCents/fromCents/toMicros/fromMicros/toMinorUnits/
+// fromMinorUnits) is the fix, not the bug; every rule in this module is
+// exempt for the lines inside its body.
+const CONVERSION_FN_NAME_RE = /toCents|fromCents|toMicros|fromMicros|toMinorUnits|fromMinorUnits/i;
+const CONVERSION_FN_OPEN_RE =
+  /\bfunction\s*\*?\s+([A-Za-z_$][\w$]*)\s*\(|\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)|\b([A-Za-z_$][\w$]*)\s*\([^()]*\)\s*\{/;
+
+// Walks the masked lines once and returns a boolean per line: true when that
+// line sits inside a conversion helper's body (brace-depth tracked from the
+// line that opens it), or IS a single-line arrow conversion with no braces
+// at all (`const toCents = (p) => p * 100;`).
+function computeConversionExemptLines(maskedLines) {
+  const flags = new Array(maskedLines.length).fill(false);
+  let depth = 0;
+  let activeDepth = null;
+  for (let i = 0; i < maskedLines.length; i += 1) {
+    const line = maskedLines[i];
+    let opensConversion = false;
+    if (activeDepth === null) {
+      const m = CONVERSION_FN_OPEN_RE.exec(line);
+      const name = m && (m[1] || m[2] || m[3]);
+      opensConversion = !!(name && CONVERSION_FN_NAME_RE.test(name));
+      if (opensConversion) flags[i] = true;
+    }
+    for (const ch of line) {
+      if (ch === '{') {
+        depth += 1;
+        if (opensConversion && activeDepth === null) activeDepth = depth;
+      } else if (ch === '}') {
+        if (activeDepth !== null && depth === activeDepth) activeDepth = null;
+        depth = Math.max(0, depth - 1);
+      }
+    }
+    if (activeDepth !== null) flags[i] = true;
+  }
+  return flags;
+}
+
 // Library-detection patterns. If any of these appear anywhere in
 // the file, we treat the file as safe-harbour for the float-cast
 // rules (but .toFixed is still checked, since devs sometimes use
@@ -222,7 +418,7 @@ class MoneyFloatModule extends BaseModule {
     let filesWithLibrary = 0;
 
     for (const abs of files) {
-      const rel = path.relative(projectRoot, abs).replace(/\\/g, '/');
+      const rel = repoRelative(projectRoot, abs);
       let text;
       try {
         text = fs.readFileSync(abs, 'utf-8');
@@ -258,181 +454,178 @@ class MoneyFloatModule extends BaseModule {
     });
   }
 
+  // KI #104: the shared walk replaces a private readdir copy so `--diff` /
+  // `--pr` scans only touch changed files. The old walk also skipped every
+  // dot-name (`.storybook/`, `.eslintrc.js`) — kept as a filter so the file
+  // set is unchanged; `.terraform` is the one exclude not in the defaults.
   _collect(root) {
-    const out = [];
-    const walk = (dir) => {
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (EXCLUDE_DIRS.has(e.name)) continue;
-        if (e.name.startsWith('.') && e.name !== '.') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          walk(full);
-        } else if (e.isFile()) {
-          const ext = path.extname(e.name).toLowerCase();
-          if (JS_EXTS.has(ext) || PY_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(root);
-    return out;
+    return this._collectFiles(root, [...JS_EXTS, ...PY_EXTS], ['.terraform'])
+      .filter((abs) => !repoRelative(root, abs).split('/').some((s) => s.startsWith('.')));
   }
 
   _scanJs(rel, text, result, hasLibrary) {
-    const isTest = TEST_PATH_RE.test(rel) || TEST_FILE_RE.test(rel);
-    const errSev = isTest ? 'warning' : 'error';
-    const warnSev = isTest ? 'info' : 'warning';
-    const lines = text.split('\n');
+    const isTest = this._isTestPath(rel);
+    const sev = { err: isTest ? 'warning' : 'error', warn: isTest ? 'info' : 'warning' };
+    const lines = text.split(/\r?\n/);
+    // Every rule matches on the MASKED line (BaseModule._maskedLines): string,
+    // template, regex and comment bodies are blanked, offsets preserved. A
+    // line of documentation like
+    //   moneyFloat: "const total = parseFloat(priceString)",
+    // was once reported at ERROR severity — blocking a build over a code
+    // sample that never executes (Bible Forbidden #25; caught by
+    // tests/heavy/inert-fixture-sweep.test.js). The per-line quote counter
+    // that replaced it could not see a template literal or a block comment
+    // that started on an earlier line; the whole-file mask can (2026-09-05).
+    const masked = this._maskedLines(text).map(maskJsxTextNodes);
+    // #666: computed once per file — see `hasMoneyContext` above for the
+    // strong/weak signal tiers this corroborates the bare mul/div
+    // arithmetic rule below with.
+    const fileHasMoneyContext = hasMoneyContext(text);
+    const countKeys = sqlCountKeys(text);
+    const intNames = integerNames(text);
+    // issue #771 (GT-06): lines inside a toCents/fromMicros-shaped
+    // conversion helper are the fix, not the bug — see computeConversionExemptLines.
+    const conversionExempt = computeConversionExemptLines(masked);
     let issues = 0;
-    let inBlock = false;
 
     for (let i = 0; i < lines.length; i += 1) {
-      let line = lines[i];
-
-      // Block-comment state
-      if (inBlock) {
-        const endIdx = line.indexOf('*/');
-        if (endIdx === -1) continue;
-        line = line.slice(endIdx + 2);
-        inBlock = false;
-      }
-      const startBlock = line.indexOf('/*');
-      if (startBlock !== -1) {
-        const endBlock = line.indexOf('*/', startBlock + 2);
-        if (endBlock === -1) {
-          inBlock = true;
-          line = line.slice(0, startBlock);
-        } else {
-          line = line.slice(0, startBlock) + line.slice(endBlock + 2);
-        }
-      }
-      // Strip line comments
-      const lc = line.indexOf('//');
-      if (lc !== -1) line = line.slice(0, lc);
-
-      if (this._suppressed(lines, i)) continue;
-
-      // Rule 1: money-named var assigned from parseFloat / Number
+      const code = masked[i] || '';
+      if (!code.trim() || this._suppressed(lines, i) || conversionExempt[i]) continue;
+      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames };
       if (!hasLibrary) {
-        const m1 = JS_ASSIGN_FLOAT_RE.exec(line);
-        if (m1 && MONEY_NAME_RE.test(m1[1])) {
-          result.addCheck(`money-float:js-parse-float:${rel}:${i + 1}`, false, {
-            severity: errSev,
-            message: `Money-named variable "${m1[1]}" assigned from ${m1[2]}(...) — IEEE-754 precision loss. Use Decimal.js / big.js / dinero.js.`,
-            file: rel,
-            line: i + 1,
-            variable: m1[1],
-          });
-          issues += 1;
-        }
-        const m2 = JS_PROP_FLOAT_RE.exec(line);
-        if (m2 && MONEY_NAME_RE.test(m2[1])) {
-          result.addCheck(`money-float:js-parse-float-prop:${rel}:${i + 1}`, false, {
-            severity: errSev,
-            message: `Money-named property ".${m2[1]}" assigned from ${m2[2]}(...) — IEEE-754 precision loss.`,
-            file: rel,
-            line: i + 1,
-            property: m2[1],
-          });
-          issues += 1;
-        }
+        issues += this._castRule(code, at, result);
+        issues += this._arithmeticRule(code, at, result);
       }
-
-      // Rule 2: plain arithmetic directly on a money-named identifier —
-      // no parseFloat/Number cast needed to trigger this bug class. JS has
-      // one numeric type (float64), so `price * (1 + taxRate)` and
-      // `total += item.price * item.qty` accumulate the exact same
-      // rounding error as an explicit cast. Compound-assign checked first
-      // so a line like `total += item.price * item.qty` reports once
-      // (on the accumulator) instead of twice (accumulator + RHS product).
-      //
-      // Generic accumulator names (total/balance/credit/margin) double as
-      // plain counters in real repos (`all.total += 1`, `total += items.length`)
-      // — those four names only fire when the SAME statement carries a second,
-      // distinct money-named identifier (`total += item.price * item.qty`
-      // fires via `price`) and never on a bare integer increment or a
-      // `.length` read. Specific names (price, cost, fee, salary, ...) keep
-      // firing alone, unchanged.
-      if (!hasLibrary) {
-        const mCompound = JS_COMPOUND_ASSIGN_RE.exec(line);
-        if (mCompound && MONEY_NAME_RE.test(mCompound[1]) && !this._isInsideStringLiteral(line, mCompound.index)) {
-          const rhs = line.slice(mCompound.index + mCompound[0].length);
-          const generic = isGenericMoneyName(mCompound[1]);
-          const fires = generic
-            ? hasCorroboratingMoneyIdentifier(line, mCompound[1]) && !isTrivialIncrementRhs(rhs)
-            : true;
-          if (fires) {
-            result.addCheck(`money-float:arithmetic:${rel}:${i + 1}`, false, {
-              severity: errSev,
-              message: `Money-named variable "${mCompound[1]}" accumulated via \`${mCompound[2]}\` — plain float arithmetic on a JS number, the same precision-loss risk as parseFloat/Number. Use Decimal.js / big.js / dinero.js.`,
-              file: rel,
-              line: i + 1,
-              variable: mCompound[1],
-            });
-            issues += 1;
-          }
-        } else {
-          const mArith = JS_MONEY_MULDIV_RE.exec(line);
-          if (mArith && MONEY_NAME_RE.test(mArith[1]) && !this._isInsideStringLiteral(line, mArith.index)) {
-            const opIdx = line.indexOf(mArith[2], mArith.index + mArith[1].length);
-            const isRegexLiteralTail = mArith[2] === '/' && REGEX_LITERAL_TAIL_RE.test(line.slice(opIdx + 1));
-            const generic = isGenericMoneyName(mArith[1]);
-            const fires = !isRegexLiteralTail && (generic ? hasCorroboratingMoneyIdentifier(line, mArith[1]) : true);
-            if (fires) {
-              result.addCheck(`money-float:arithmetic:${rel}:${i + 1}`, false, {
-                severity: errSev,
-                message: `Money-named value "${mArith[1]}" used directly in \`${mArith[2]}\` arithmetic — plain float math on a JS number, the same precision-loss risk as parseFloat/Number. Use Decimal.js / big.js / dinero.js.`,
-                file: rel,
-                line: i + 1,
-                variable: mArith[1],
-              });
-              issues += 1;
-            }
-          }
-        }
-      }
-
-      // Rule 3: .toFixed(N) with N < 2 on a money-named receiver
-      // Skip display-only contexts: inside template literals, JSX, or string concat.
-      const m3 = TOFIXED_RE.exec(line);
-      if (m3) {
-        const receiver = m3[1];
-        const precision = parseInt(m3[2], 10);
-        if (precision < 2 && MONEY_NAME_RE.test(receiver)) {
-          // Skip when used inside a template literal (display formatting)
-          const matchIdx = line.indexOf(m3[0]);
-          const beforeMatch = line.slice(0, matchIdx);
-          const isDisplayContext = /`[^`]*$/.test(beforeMatch)   // inside template literal
-            || /['"][^'"]*$/.test(beforeMatch)                   // inside string concat
-            || />\s*\{[^}]*$/.test(beforeMatch)                  // inside JSX children
-            || /return\s+$/.test(beforeMatch.trim());            // bare return (display fn)
-          if (!isDisplayContext) {
-            result.addCheck(`money-float:insufficient-precision:${rel}:${i + 1}`, false, {
-              severity: warnSev,
-              message: `${receiver}.toFixed(${precision}) — sub-cent precision on money variable. Use .toFixed(2) or a decimal library.`,
-              file: rel,
-              line: i + 1,
-              variable: receiver,
-              precision,
-            });
-            issues += 1;
-          }
-        }
-      }
+      issues += this._toFixedRule(code, at, result);
     }
     return issues;
   }
 
+  // Rule 1: money-named var assigned from parseFloat / Number
+  _castRule(code, at, result) {
+    let issues = 0;
+    const m1 = JS_ASSIGN_FLOAT_RE.exec(code);
+    if (m1 && MONEY_NAME_RE.test(m1[1]) && !isCountCast(m1[1], code.slice(m1.index + m1[0].length), at.countKeys)) {
+      result.addCheck(`money-float:js-parse-float:${at.rel}:${at.line}`, false, {
+        severity: at.sev.err,
+        message: `Money-named variable "${m1[1]}" assigned from ${m1[2]}(...) — IEEE-754 precision loss. Use Decimal.js / big.js / dinero.js.`,
+        file: at.rel,
+        line: at.line,
+        variable: m1[1],
+      });
+      issues += 1;
+    }
+    const m2 = JS_PROP_FLOAT_RE.exec(code);
+    if (m2 && MONEY_NAME_RE.test(m2[1])) {
+      result.addCheck(`money-float:js-parse-float-prop:${at.rel}:${at.line}`, false, {
+        severity: at.sev.err,
+        message: `Money-named property ".${m2[1]}" assigned from ${m2[2]}(...) — IEEE-754 precision loss.`,
+        file: at.rel,
+        line: at.line,
+        property: m2[1],
+      });
+      issues += 1;
+    }
+    return issues;
+  }
+
+  // Rule 2: plain arithmetic directly on a money-named identifier —
+  // no parseFloat/Number cast needed to trigger this bug class. JS has
+  // one numeric type (float64), so `price * (1 + taxRate)` and
+  // `total += item.price * item.qty` accumulate the exact same
+  // rounding error as an explicit cast. Compound-assign checked first
+  // so a line like `total += item.price * item.qty` reports once
+  // (on the accumulator) instead of twice (accumulator + RHS product).
+  //
+  // Generic accumulator names (total/balance/credit/margin) double as
+  // plain counters in real repos (`all.total += 1`, `total += items.length`)
+  // — those four names only fire when the SAME statement carries a second,
+  // distinct money-named identifier (`total += item.price * item.qty`
+  // fires via `price`) and never on a bare integer increment or a
+  // `.length` read. Specific names (price, cost, fee, salary, ...) keep
+  // firing alone, unchanged.
+  _arithmeticRule(code, at, result) {
+    const mCompound = JS_COMPOUND_ASSIGN_RE.exec(code);
+    if (mCompound && MONEY_NAME_RE.test(mCompound[1])) {
+      const rhs = code.slice(mCompound.index + mCompound[0].length);
+      const generic = isGenericMoneyName(mCompound[1]);
+      const fires = generic
+        ? hasCorroboratingMoneyIdentifier(code, mCompound[1]) && !isTrivialIncrementRhs(rhs)
+        : true;
+      if (!fires) return 0;
+      result.addCheck(`money-float:arithmetic:${at.rel}:${at.line}`, false, {
+        severity: at.sev.err,
+        message: `Money-named variable "${mCompound[1]}" accumulated via \`${mCompound[2]}\` — plain float arithmetic on a JS number, the same precision-loss risk as parseFloat/Number. Use Decimal.js / big.js / dinero.js.`,
+        file: at.rel,
+        line: at.line,
+        variable: mCompound[1],
+      });
+      return 1;
+    }
+    const mArith = JS_MONEY_MULDIV_RE.exec(code);
+    if (!mArith || !MONEY_NAME_RE.test(mArith[1])) return 0;
+    // #666: bare mul/div (no cast, no compound accumulator) is the shape a
+    // unit-conversion helper uses too (`seconds * 60`, `ms / 1000`) — unlike
+    // the compound-assign accumulator above, a single arithmetic expression
+    // is not on its own strong enough evidence of money without some other
+    // money-named identifier, import or type in the file.
+    if (!at.fileHasMoneyContext) return 0;
+    const opIdx = code.indexOf(mArith[2], mArith.index + mArith[1].length);
+    const isRegexLiteralTail = mArith[2] === '/' && REGEX_LITERAL_TAIL_RE.test(code.slice(opIdx + 1));
+    const generic = isGenericMoneyName(mArith[1]);
+    // Integer minor units rendered for display — `cents / 100` fed
+    // straight into Math.round / toFixed / Intl.NumberFormat or a
+    // template literal — is the correct way to SHOW money stored as
+    // cents; nothing is computed with the float and nothing stores
+    // it. Surfaced by the in-string guard learning that `${…}` is
+    // code (website/app/checkout/page.tsx:17, 2026-09-05). A value
+    // that is assigned, returned bare, or passed to anything else
+    // still fires.
+    const isDisplayOfMinorUnits = isMinorUnitsDisplay(code, mArith, opIdx);
+    const isExactIntegerScale = isIntegerTimesConstant(code, mArith, opIdx, at.intNames);
+    const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
+    if (!fires) return 0;
+    result.addCheck(`money-float:arithmetic:${at.rel}:${at.line}`, false, {
+      severity: at.sev.err,
+      message: `Money-named value "${mArith[1]}" used directly in \`${mArith[2]}\` arithmetic — plain float math on a JS number, the same precision-loss risk as parseFloat/Number. Use Decimal.js / big.js / dinero.js.`,
+      file: at.rel,
+      line: at.line,
+      variable: mArith[1],
+    });
+    return 1;
+  }
+
+  // Rule 3: .toFixed(N) with N < 2 on a money-named receiver
+  // Skip display-only contexts: inside template literals, JSX, or string concat.
+  _toFixedRule(code, at, result) {
+    const m3 = TOFIXED_RE.exec(code);
+    if (!m3) return 0;
+    const receiver = m3[1];
+    const precision = parseInt(m3[2], 10);
+    if (precision >= 2 || !MONEY_NAME_RE.test(receiver)) return 0;
+    // Skip when used inside a template literal (display formatting)
+    const beforeMatch = code.slice(0, m3.index);
+    const isDisplayContext = /`[^`]*$/.test(beforeMatch)   // inside template literal
+      || /['"][^'"]*$/.test(beforeMatch)                   // inside string concat
+      || />\s*\{[^}]*$/.test(beforeMatch)                  // inside JSX children
+      || /return\s+$/.test(beforeMatch.trim());            // bare return (display fn)
+    if (isDisplayContext) return 0;
+    result.addCheck(`money-float:insufficient-precision:${at.rel}:${at.line}`, false, {
+      severity: at.sev.warn,
+      message: `${receiver}.toFixed(${precision}) — sub-cent precision on money variable. Use .toFixed(2) or a decimal library.`,
+      file: at.rel,
+      line: at.line,
+      variable: receiver,
+      precision,
+    });
+    return 1;
+  }
+
   _scanPy(rel, text, result, hasLibrary) {
     if (hasLibrary) return 0;  // file uses `decimal` module — safe
-    const isTest = TEST_PATH_RE.test(rel) || TEST_FILE_RE.test(rel);
+    const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
     let issues = 0;
     let inDocstring = false;
     let docQuote = null;

@@ -2,27 +2,29 @@
 
 ## Overview
 
-This guide walks Craig through submitting GateTest to the GitHub Marketplace as a paid GitHub App listing.
+This guide walks Craig through submitting GateTest to the GitHub Marketplace as a **FREE** GitHub App listing.
 Complete every step in order. The listing will be reviewed by GitHub staff (typically 3–7 business days).
+
+> **Canonical copy lives in [`listing.md`](listing.md), not here.** This file is the click-through procedure; `listing.md` is the exact text to paste. The 2026-05-14 submission was rejected for describing PAID functionality on an app below GitHub's ≥100-install threshold — so the listing is **Free-only** (no paid Marketplace plan attached; paid tiers are sold separately on gatetest.io and must never be described as purchasable through this install). Any field below that still reads "paid," quotes a module count other than 121 (the number is generated from the engine registry — see Step 6), or says "enter payment details" is stale — defer to `listing.md`.
 
 ---
 
 ## Prerequisites (confirm before starting)
 
-- [ ] GitHub App **GateTestHQ** is already created under the `ccantynz-alt` organisation account
+- [ ] GitHub App **gatetest-hq** (App ID 3766251) is already created under the `crclabs-hq` organisation account
 - [ ] The app is installed on at least one repository (required to publish)
 - [ ] You are signed in to GitHub as the account that owns the app
-- [ ] A 1544×500 px banner image is ready (PNG or JPEG — see `assets/banner-1544x500.txt`)
-- [ ] A 256×256 px logo/icon is ready (PNG — see `assets/icon-256x256.txt`)
+- [ ] A 1544×500 px banner image is ready (PNG or JPEG — none is committed; compose one from the logo at `website/public/logo-512.png`)
+- [ ] The logo/icon is ready — use `website/public/logo-512.png` (512×512 PNG) or `website/public/icon-400.png` (400×400 PNG); both exceed GitHub's 200×200 minimum
 - [ ] At least 5 screenshots are captured (see `screenshots.md` for what to capture)
-- [ ] Stripe is live (or you are using GitHub's native billing — see Step 7)
+- [ ] No payment plan is attached — the listing is **Free-only**; paid tiers are bought on gatetest.io (see Step 6)
 
 ---
 
 ## Step 1 — Open the GitHub App settings
 
-1. Go to **https://github.com/settings/apps** (or **https://github.com/organizations/ccantynz-alt/settings/apps** if the app is owned by the org).
-2. Click **GateTestHQ**.
+1. Go to **https://github.com/organizations/crclabs-hq/settings/apps** (the app is owned by the `crclabs-hq` org, not a personal account).
+2. Click **gatetest-hq**.
 3. In the left sidebar, click **Marketplace listing**.
    - If you don't see this option, the app must first be installed on at least one repo. Install it on `crclabs-hq/gatetest` via the "Install App" tab.
 
@@ -34,9 +36,9 @@ On the **Marketplace listing** page:
 
 | Field | Value |
 |-------|-------|
-| **Listing name** | GateTest — AI Code Quality |
-| **Short description** | 67 AI-powered quality modules scan your repo on every PR. Security, performance, accessibility, and more. Issues found AND fixed automatically. |
-| **Categories** | Code review · Testing · Security · Continuous integration |
+| **Listing name** | GateTest |
+| **Short description** | (use the verified copy in `listing.md` → "Short description": 122-module code quality gate for GitHub. Free continuous scanning on every push. Deeper AI-powered scans and auto-fix PRs available on gatetest.io.) |
+| **Categories** | Code quality (primary) · Security (secondary) — per `listing.md` |
 | **Primary language** | (leave blank — GateTest is language-agnostic) |
 
 Paste the **Full description** from `listing.md` into the long description field. GitHub Marketplace renders standard Markdown.
@@ -47,9 +49,9 @@ Paste the **Full description** from `listing.md` into the long description field
 
 | Asset | Spec | File to use |
 |-------|------|-------------|
-| App logo / icon | 200×200 px minimum, PNG | Create from `assets/icon-256x256.txt` spec |
-| Banner image | 1544×500 px, PNG/JPEG | Create from `assets/banner-1544x500.txt` spec |
-| Screenshots (×5) | 1280×800 px, PNG | See `screenshots.md` |
+| App logo / icon | 200×200 px minimum, PNG | `website/public/logo-512.png` (512×512) or `website/public/icon-400.png` (400×400) |
+| Banner image | 1544×500 px, PNG/JPEG | Not committed — compose from `website/public/logo-512.png` |
+| Screenshots (×5) | 1280×800 px, PNG | See [`screenshots.md`](screenshots.md) |
 
 Upload images in the **Screenshots and video** section. Drag and drop screenshots in the order described in `screenshots.md`. Captions are optional but recommended — use the caption suggestions in that file.
 
@@ -57,24 +59,7 @@ Upload images in the **Screenshots and video** section. Drag and drop screenshot
 
 ## Step 4 — Configure app permissions and webhook events
 
-Confirm these are already set on the GitHub App itself (under **Permissions & events**). If not, update them before submitting the listing.
-
-**Repository permissions:**
-| Permission | Access level |
-|-----------|-------------|
-| Contents | Read |
-| Pull requests | Read & write |
-| Commit statuses | Read & write |
-| Issues | Read & write |
-| Metadata | Read (mandatory, set automatically) |
-
-**Webhook events:**
-- `push`
-- `pull_request`
-
-**Setup URL:** `https://gatetest.ai/github/setup`
-**Callback URL:** `https://gatetest.ai/api/github/callback`
-**Webhook URL:** `https://gatetest.ai/api/webhook`
+Confirm the App's **Permissions & events** and URLs match the generated table under [`listing.md` → "App configuration reference"](listing.md#app-configuration-reference). That table is rendered from `src/core/github-app-permissions.js` (the single source of truth — `tests/marketplace-sync.test.js` fails the suite if any surface drifts from it), so this guide deliberately does not repeat the permission list or the webhook-event list by hand; edit the source file, never a copy.
 
 ---
 
@@ -82,10 +67,10 @@ Confirm these are already set on the GitHub App itself (under **Permissions & ev
 
 In the **Optional features** section of the App settings (not the Marketplace listing), confirm:
 
-- **Setup URL (after installation):** `https://gatetest.ai/github/setup`
+- **Setup URL (after installation):** `https://gatetest.io/github/setup`
   - This is where GitHub redirects users immediately after they install the app.
-  - The page at this URL should prompt them to select a scan tier and enter payment details.
-- **Redirect on update:** `https://gatetest.ai/github/setup`
+  - The page at this URL (gatetest.io/github/setup) explains the free install — it must NOT prompt for payment. The free App install runs the quick gate with no card; paid deeper scans live separately on gatetest.io.
+- **Redirect on update:** `https://gatetest.io/github/setup`
 
 ---
 
@@ -93,25 +78,33 @@ In the **Optional features** section of the App settings (not the Marketplace li
 
 In the Marketplace listing editor, scroll to **Pricing and setup**. GitHub offers two billing models:
 
-### Option A — GitHub-native billing (recommended for launch)
+### The chosen approach — Free plan only, Stripe on gatetest.io (see `listing.md`)
 
-GitHub handles payments and remits to you monthly. Lower friction for users (one click — uses their existing GitHub payment method).
-
-Click **Add a plan** for each tier:
+**Submit with a single Free plan.** The 2026-05-14 submission was rejected for
+describing paid functionality without meeting GitHub's ≥100-install threshold for
+paid plans — `listing.md` (the canonical, verified listing copy) is written around
+a Free-only plan for exactly that reason. Do not re-add paid Marketplace plans
+without re-reading `listing.md`'s header note.
 
 | Plan name | Unit | Price | Description (shown to buyer) |
 |-----------|------|-------|-------------------------------|
-| Free | — | $0/month | 1 scan/month on public repos. No credit card required. |
-| Quick Scan | per-use or flat | $29/month | Quick Scan (4 modules): security, secrets, syntax, lint. |
-| Full Scan | per-use or flat | $99/month | All 67 AI-powered modules. Full report + SARIF output. |
-| Scan + Fix | per-use or flat | $199/month | All 67 modules + automatic fix PR opened in your repo. |
-| Continuous | flat | $49/month | Scan on every push. All 67 modules. Always-on protection. |
+| Free | — | $0/month | Continuous quality gate on every push and PR. Deeper scans and auto-fix PRs available at gatetest.io. |
 
-> **Note on per-use vs flat:** GitHub Marketplace currently supports flat-fee monthly/yearly plans and one-time charges via "per-unit" plans. For the one-time-per-scan model, select **per-unit** and set the unit label to "scan". Users purchase N scans upfront.
+Payment stays on Stripe via gatetest.io: the **Setup URL**
+(`https://gatetest.io/github/setup`) drives users to the site, where the real
+tiers live — Quick $29 / Full $99 / Scan + Fix $199 / Forensic $399 (one-time)
+plus Continuous $49/mo and MCP $29/mo. Marketplace copy must never hand-type a
+module count: the engine total (**121** today) is generated from the module
+registry and `tests/module-count-sync.test.js` fails any three-digit claim that
+drifts from it. The website's `full` suite runs 88 of those modules —
+mutation + chaos need the GitHub Action's CI runner.
 
-### Option B — Redirect to gatetest.ai (Stripe)
+### Later — GitHub-native billing (only after ≥100 installs)
 
-If you prefer to keep Stripe as the payment processor, set all Marketplace plans as **Free** and use the **Setup URL** (`https://gatetest.ai/github/setup`) to drive users to the Stripe checkout on your own site. This is a valid pattern and gives you full control over pricing and billing.
+GitHub Marketplace supports flat monthly/yearly plans and per-unit plans (unit
+label "scan" for one-time-style purchases). Revisit only once the Free listing
+crosses GitHub's paid-plan eligibility threshold, and with Craig's sign-off
+(pricing = Boss Rule #3).
 
 ---
 
@@ -135,8 +128,8 @@ This agreement covers revenue sharing (GitHub takes 0% as of 2024 for new listin
 | "App must be installable" | Install the app on at least one repo first |
 | "Description too short" | Full description must be 40+ words |
 | "Missing screenshots" | Upload at least 1 screenshot (5 recommended) |
-| "Webhook URL unreachable" | Ensure `https://gatetest.ai/api/webhook` returns 200 on a GET request (add a health-check handler if needed) |
-| "Setup URL not responding" | Ensure `https://gatetest.ai/github/setup` loads without auth errors |
+| "Webhook URL unreachable" | Ensure `https://gatetest.io/api/webhook` returns 200 on a GET request (add a health-check handler if needed) |
+| "Setup URL not responding" | Ensure `https://gatetest.io/github/setup` loads without auth errors |
 | "Pricing plans incomplete" | Each paid plan needs a description and unit price |
 
 ---
@@ -145,12 +138,12 @@ This agreement covers revenue sharing (GitHub takes 0% as of 2024 for new listin
 
 Once approved:
 
-1. The listing goes live at `https://github.com/marketplace/gatestesthq` (or similar slug).
+1. The listing goes live at `https://github.com/marketplace/gatetest-hq` (or similar slug). The composite Action is already live separately at `https://github.com/marketplace/actions/gatetest-quality-gate`.
 2. GitHub sends you a confirmation email with the live URL.
 3. Update `CLAUDE.md` Known Issue #29 to DONE.
 4. Add the Marketplace badge to `website/app/page.tsx` and `README.md`:
    ```
-   [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-GateTest-blue?logo=github)](https://github.com/marketplace/gatestesthq)
+   [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-GateTest-blue?logo=github)](https://github.com/marketplace/gatetest-hq)
    ```
 5. Announce in any mailing list / social channels.
 

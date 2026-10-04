@@ -30,6 +30,7 @@
 'use strict';
 
 const BaseModule = require('./base-module');
+const { botUserAgent } = require('../core/site-url');
 
 const HYDRATION_HINTS = [
   /hydration mismatch/i,
@@ -89,7 +90,7 @@ class RuntimeErrorsModule extends BaseModule {
           const resolved = require.resolve('playwright', { paths: [fromDir] });
           playwright = require(resolved);
           break;
-        } catch { /* try next candidate */ }
+        } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
       }
       if (!playwright) {
         result.addCheck('runtime-errors:playwright-missing', true, {
@@ -121,7 +122,7 @@ class RuntimeErrorsModule extends BaseModule {
       const captured = await this._captureRuntime(browser, baseUrl, moduleCfg);
       this._reportCaptured(result, captured, baseUrl);
     } finally {
-      try { await browser.close(); } catch { /* swallow close errors */ }
+      try { await browser.close(); } catch { /* error-ok — teardown of a browser we are discarding; the findings are already recorded */ }
     }
   }
 
@@ -129,7 +130,7 @@ class RuntimeErrorsModule extends BaseModule {
     const ctx = await browser.newContext({
       ignoreHTTPSErrors: false,
       viewport: { width: 1280, height: 800 },
-      userAgent: 'GateTest/1.0 (+https://gatetest.ai/bot)',
+      userAgent: botUserAgent(),
     });
     const page = await ctx.newPage();
 
@@ -152,7 +153,7 @@ class RuntimeErrorsModule extends BaseModule {
     page.on('pageerror', (err) => {
       captured.pageErrors.push({
         message: err && err.message ? String(err.message) : String(err),
-        stack: err && err.stack ? String(err.stack).split('\n').slice(0, 5).join('\n') : null,
+        stack: err && err.stack ? String(err.stack).split(/\r?\n/).slice(0, 5).join('\n') : null,
       });
     });
 
@@ -209,7 +210,7 @@ class RuntimeErrorsModule extends BaseModule {
       captured.navigationFailure = err && err.message ? String(err.message) : String(err);
     }
 
-    try { await ctx.close(); } catch { /* swallow */ }
+    try { await ctx.close(); } catch { /* error-ok — teardown of a context we are discarding; `captured` is already complete */ }
     return captured;
   }
 

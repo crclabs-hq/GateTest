@@ -28,6 +28,7 @@
 
 const path = require('path');
 const BaseModule = require('./base-module');
+const { botUserAgent } = require('../core/site-url');
 
 const DEFAULT_MAX_PAGES = 5;
 const DEFAULT_MAX_ELEMENTS_PER_PAGE = 1500;
@@ -74,7 +75,7 @@ function resolvePlaywright() {
       try {
         const resolved = require.resolve('playwright', { paths: [fromDir] });
         return require(resolved);
-      } catch { /* try next candidate */ }
+      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
     }
   }
   return null;
@@ -149,7 +150,7 @@ class DesignSystemComplianceModule extends BaseModule {
       try {
         await browser.close();
       } catch {
-        /* swallow close errors */
+        /* error-ok — teardown of a browser we are discarding; the findings are already recorded */
       }
     }
   }
@@ -161,7 +162,7 @@ class DesignSystemComplianceModule extends BaseModule {
 
     const context = await browser.newContext({
       viewport: { width: 1280, height: 900 },
-      userAgent: 'GateTest/1.0 (+https://gatetest.ai/bot) DesignSystemCompliance',
+      userAgent: botUserAgent('DesignSystemCompliance'),
     });
     const page = await context.newPage();
     const visited = new Set();

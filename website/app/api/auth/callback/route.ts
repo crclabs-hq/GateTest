@@ -10,9 +10,11 @@ import { cookies } from "next/headers";
 import {
   getOAuthConfig,
   signCustomerSession,
+  githubSessionEmail,
   CUSTOMER_COOKIE_NAME,
   CUSTOMER_MAX_AGE_SECONDS,
 } from "../../../lib/customer-session";
+import { safeNext } from "../../../lib/session-gate";
 
 export async function GET(req: NextRequest) {
   const url = new URL(req.url);
@@ -25,14 +27,17 @@ export async function GET(req: NextRequest) {
 
   // Clear state cookie
   cookieStore.delete("gh_oauth_state");
+  // Where /login?next=… wanted to go; re-validated here, the cookie is client-held.
+  const landing = safeNext(cookieStore.get("gh_oauth_next")?.value) ?? "/dashboard";
+  cookieStore.delete("gh_oauth_next");
 
   if (!code || !state || state !== storedState) {
-    return NextResponse.redirect(`${baseUrl}/dashboard?error=invalid_state`);
+    return NextResponse.redirect(`${baseUrl}/login?error=invalid_state`);
   }
 
   const status = getOAuthConfig();
   if (!status.ok || !status.config) {
-    return NextResponse.redirect(`${baseUrl}/dashboard?error=not_configured`);
+    return NextResponse.redirect(`${baseUrl}/login?error=not_configured`);
   }
 
   const { clientId, clientSecret, sessionSecret } = status.config;
@@ -55,15 +60,16 @@ export async function GET(req: NextRequest) {
     const tokenData = await tokenRes.json();
     accessToken = tokenData.access_token;
     if (!accessToken) {
-      return NextResponse.redirect(`${baseUrl}/dashboard?error=token_failed`);
+      return NextResponse.redirect(`${baseUrl}/login?error=token_failed`);
     }
   } catch {
-    return NextResponse.redirect(`${baseUrl}/dashboard?error=token_failed`);
+    return NextResponse.redirect(`${baseUrl}/login?error=token_failed`);
   }
 
   // Fetch user profile
   let login: string;
   let email: string;
+  let emailVerified: boolean;
   try {
     const userRes = await fetch("https://api.github.com/user", {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -71,25 +77,32 @@ export async function GET(req: NextRequest) {
     const user = await userRes.json();
     login = user.login;
 
-    // Get primary email
-    email = user.email || "";
-    if (!email) {
+    // /user/emails (scope user:email) says whether the address is verified —
+    // the admin allowlist by email needs that. It is always read now; a
+    // failure there is only fatal when there is no public email to fall back
+    // on (as before, when it was read only in that case).
+    const profileEmail = typeof user.email === "string" ? user.email : "";
+    let emails: unknown = null;
+    try {
       const emailsRes = await fetch("https://api.github.com/user/emails", {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
-      const emails = await emailsRes.json();
-      const primary = emails.find(
-        (e: { primary: boolean; verified: boolean; email: string }) =>
-          e.primary && e.verified
-      );
-      email = primary?.email || emails[0]?.email || "";
+      emails = await emailsRes.json();
+    } catch {
+      emails = null;
     }
+    if (!profileEmail && !Array.isArray(emails)) {
+      return NextResponse.redirect(`${baseUrl}/login?error=user_failed`);
+    }
+    const picked = githubSessionEmail(profileEmail, emails);
+    email = picked.email;
+    emailVerified = picked.verified;
 
     if (!login) {
-      return NextResponse.redirect(`${baseUrl}/dashboard?error=user_failed`);
+      return NextResponse.redirect(`${baseUrl}/login?error=user_failed`);
     }
   } catch {
-    return NextResponse.redirect(`${baseUrl}/dashboard?error=user_failed`);
+    return NextResponse.redirect(`${baseUrl}/login?error=user_failed`);
   }
 
   // Create session — include the OAuth access token so server-side
@@ -97,10 +110,10 @@ export async function GET(req: NextRequest) {
   // re-prompting for a PAT. The token is AES-256-GCM encrypted inside
   // the cookie payload; httpOnly prevents browser-script access; never
   // logged.
-  const token = signCustomerSession(login, email, sessionSecret, accessToken);
+  const token = signCustomerSession(login, email, sessionSecret, accessToken, emailVerified);
   const isProduction = process.env.NODE_ENV === "production";
 
-  const response = NextResponse.redirect(`${baseUrl}/dashboard`);
+  const response = NextResponse.redirect(`${baseUrl}${landing}`);
   response.headers.set(
     "Set-Cookie",
     [

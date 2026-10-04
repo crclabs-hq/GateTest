@@ -19,6 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
+const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('./anthropic-config');
 
 // ANSI colour codes — terminal-only; html-aware viewers will see plain text.
 const C = {
@@ -71,11 +72,11 @@ async function probeAnthropic(apiKey, timeoutMs = 8000) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const started = Date.now();
   try {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
+    const res = await fetch(anthropicApiUrl(), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'anthropic-version': '2023-06-01',
+        'anthropic-version': anthropicVersion(),
         'x-api-key': apiKey,
       },
       body: JSON.stringify({
@@ -251,7 +252,7 @@ async function runDoctor(opts = {}) {
   } else {
     record('warn',
       'NEXT_PUBLIC_BASE_URL not set — partners will see localhost URLs in webhook payloads',
-      'Set NEXT_PUBLIC_BASE_URL=https://gatetest.ai in Vercel env vars');
+      'Set NEXT_PUBLIC_BASE_URL=https://your-domain.example in your deploy host\'s env vars');
   }
 
   if (process.env.DATABASE_URL) {
@@ -259,7 +260,7 @@ async function runDoctor(opts = {}) {
   } else {
     record('bad',
       'DATABASE_URL not set — public API cannot authenticate keys or queue scans',
-      'Set DATABASE_URL=postgres://... in Vercel env vars');
+      'Set DATABASE_URL=postgres://... in your deploy host\'s env vars');
   }
 
   // ── 7. Disk space (lightweight check — Vercel /tmp + local) ───────
@@ -268,7 +269,7 @@ async function runDoctor(opts = {}) {
     if (diskCheck.ok) {
       record('info', `disk: ${diskCheck.output.split('\n').slice(-1)[0]}`);
     }
-  } catch { /* not fatal */ }
+  } catch { /* error-ok — `df` is a nicety; the doctor report ships without the disk line */ }
 
   return { lines, summary, projectRoot };
 }
@@ -314,4 +315,4 @@ function renderDoctor(result) {
   return out.join('\n');
 }
 
-module.exports = { runDoctor, renderDoctor, probeAnthropic, inspectGateWorkflow };
+module.exports = { runDoctor, renderDoctor, inspectGateWorkflow };

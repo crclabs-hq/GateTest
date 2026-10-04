@@ -1,19 +1,39 @@
 'use strict';
 /**
- * Digest mailer — sends weekly developer digest emails via Resend REST API.
+ * Digest mailer — builds the weekly digest, MCP API-key and billing-portal
+ * e-mails and hands them to ./mail-transport, which picks the provider
+ * (Resend today; the Tallrig platform API when MAIL_PROVIDER=tallrig —
+ * `vapron` is the deprecated pre-rename alias).
  *
- * Uses Node's built-in `https` module only — zero new npm dependencies.
- * Gracefully no-ops when RESEND_API_KEY is not set; callers should
- * treat { ok: false, error: 'RESEND_API_KEY not set' } as non-fatal.
+ * Zero npm dependencies. Gracefully no-ops when no provider is configured;
+ * callers treat { ok: false, error: 'mail provider not configured' } as
+ * non-fatal.
  *
- * Environment variables:
- *   RESEND_API_KEY   — from resend.com (required for email delivery)
- *   RESEND_FROM      — override the From address (default: support@gatetest.io)
+ * Environment variables (see mail-transport.js):
+ *   MAIL_PROVIDER    — 'resend' | 'tallrig' (unset = Resend while configured)
+ *   RESEND_API_KEY   — Resend key
+ *   TALLRIG_API_KEY (or TALLRIG_API_TOKEN; VAPRON_* and CRONTECH_* still read) — Tallrig platform
+ *   RESEND_FROM      — override the From address (default: watchdog@gatetest.io)
  */
 
-const https = require('https');
+const { deliver, mailConfigured } = require('./mail-transport');
+const { SITE_URL } = require('./site-url');
+// Read from the generated stats, never typed (the MCP server is the source).
+const MCP_TOOL_COUNT = require('../data/site-stats.json').mcpTools.count;
 
-const DEFAULT_FROM = 'GateTest <support@gatetest.io>';
+/**
+ * Sending address. Moved to gatetest.io on 2026-09-11 once Craig verified the
+ * domain in Resend (it sat on the legacy .ai domain from the 2026-07-30 move).
+ *
+ * An ESP will not send for a domain it has not verified — Resend needs the
+ * SPF/DKIM records present on whichever domain this names. Flipping this to
+ * gatetest.io before gatetest.io is verified in the Resend dashboard turns
+ * every digest, MCP key delivery and billing e-mail into a hard failure.
+ *
+ * To move it: verify gatetest.io in Resend, then set RESEND_FROM. Do not
+ * change this default without checking the dashboard first.
+ */
+const DEFAULT_FROM = 'GateTest <watchdog@gatetest.io>';
 
 // ── HTML email builder ────────────────────────────────────────────────────────
 
@@ -146,7 +166,7 @@ function buildDigestEmailHtml(digest) {
   <tr><td style="padding:20px 0 0;border-top:1px solid #1e293b;text-align:center;">
     <p style="margin:0;font-size:12px;color:#475569;">
       GateTest &nbsp;&middot;&nbsp;
-      <a href="https://gatetest.ai" style="color:#475569;text-decoration:none;">gatetest.ai</a>
+      <a href="${SITE_URL}" style="color:#475569;text-decoration:none;">gatetest.io</a>
       &nbsp;&middot;&nbsp; Weekly developer digest
     </p>
     ${unsubscribeUrl ? `<p style="margin:10px 0 0;font-size:11px;"><a href="${escapeHtml(unsubscribeUrl)}" style="color:#374151;text-decoration:underline;">Unsubscribe</a></p>` : ''}
@@ -205,7 +225,7 @@ function buildDigestEmailText(digest) {
     lines.push('', `View full history: ${dashboardUrl}`);
   }
 
-  lines.push('', '---', 'GateTest · gatetest.ai · Weekly developer digest');
+  lines.push('', '---', 'GateTest · gatetest.io · Weekly developer digest');
   return lines.join('\n');
 }
 
@@ -222,8 +242,7 @@ function buildDigestEmailText(digest) {
  * @returns {Promise<{ ok: boolean, id?: string, error?: string }>}
  */
 async function sendDigestEmail(opts) {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) return { ok: false, error: 'RESEND_API_KEY not set' };
+  if (!mailConfigured()) return { ok: false, error: 'mail provider not configured' };
 
   const { to, digest, dashboardUrl, unsubscribeUrl } = opts || {};
   if (!to)     return { ok: false, error: 'to is required' };
@@ -236,40 +255,7 @@ async function sendDigestEmail(opts) {
   const text     = buildDigestEmailText(enriched);
   const from     = process.env.RESEND_FROM || DEFAULT_FROM;
 
-  const body = JSON.stringify({ from, to: [to], subject, html, text });
-
-  return new Promise((resolve) => {
-    const req = https.request({
-      hostname: 'api.resend.com',
-      path:     '/emails',
-      method:   'POST',
-      headers: {
-        Authorization:  `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body),
-      },
-    }, (res) => {
-      const chunks = [];
-      res.on('data', c => chunks.push(c));
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString());
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve({ ok: true, id: parsed.id });
-          } else {
-            resolve({ ok: false, error: parsed.message || parsed.name || `HTTP ${res.statusCode}` });
-          }
-        } catch {
-          resolve({ ok: false, error: `HTTP ${res.statusCode}` });
-        }
-      });
-    });
-
-    req.on('error', e => resolve({ ok: false, error: e.message }));
-    req.setTimeout(12_000, () => { req.destroy(); resolve({ ok: false, error: 'timeout' }); });
-    req.write(body);
-    req.end();
-  });
+  return deliver({ from, to, subject, html, text });
 }
 
 /**
@@ -281,8 +267,7 @@ async function sendDigestEmail(opts) {
  * @returns {Promise<{ ok: boolean, id?: string, error?: string }>}
  */
 async function sendApiKeyEmail(opts) {
-  const resendKey = process.env.RESEND_API_KEY;
-  if (!resendKey) return { ok: false, error: 'RESEND_API_KEY not set' };
+  if (!mailConfigured()) return { ok: false, error: 'mail provider not configured' };
 
   const { to, apiKey } = opts || {};
   if (!to)     return { ok: false, error: 'to is required' };
@@ -309,7 +294,7 @@ async function sendApiKeyEmail(opts) {
     <h1 style="color:#f4f4f5;font-size:22px;font-weight:700;margin:0 0 8px;">Your MCP API Key</h1>
     <p style="color:#a1a1aa;font-size:14px;margin:0 0 24px;">
       Here&rsquo;s your GateTest MCP subscription key. Add it to Claude Code (or Cursor / Windsurf)
-      to unlock all 24 tools: full 120-module scans, AI fixes, live-page screenshots,
+      to unlock all ${MCP_TOOL_COUNT} tools: full-suite repository scans, AI fixes, live-page screenshots,
       production errors, test runs, and pass/fail fix verification.
     </p>
 
@@ -329,13 +314,13 @@ async function sendApiKeyEmail(opts) {
       <a href="mailto:support@gatetest.io" style="color:#22c55e;">support@gatetest.io</a>.
     </p>
 
-    <a href="https://gatetest.ai/mcp" style="display:inline-block;background:#22c55e;color:#09090b;font-weight:700;font-size:14px;text-decoration:none;padding:12px 24px;border-radius:8px;">
+    <a href="${SITE_URL}/mcp" style="display:inline-block;background:#22c55e;color:#09090b;font-weight:700;font-size:14px;text-decoration:none;padding:12px 24px;border-radius:8px;">
       View Tool Reference →
     </a>
   </td></tr>
   <tr><td style="padding-top:24px;text-align:center;">
     <p style="color:#52525b;font-size:11px;margin:0;">
-      GateTest · <a href="https://gatetest.ai" style="color:#52525b;">gatetest.ai</a>
+      GateTest · <a href="${SITE_URL}" style="color:#52525b;">gatetest.io</a>
     </p>
   </td></tr>
 </table>
@@ -352,48 +337,86 @@ async function sendApiKeyEmail(opts) {
     'Install in Claude Code:',
     installCmd,
     '',
-    'This unlocks all 24 MCP tools: full 120-module scans, AI fixes,',
+    `This unlocks all ${MCP_TOOL_COUNT} MCP tools: full-suite repository scans, AI fixes,`,
     'live-page screenshots, production errors, test runs, and fix verification.',
     '',
     'Keep this key secret. To regenerate contact support@gatetest.io.',
     '',
-    '-- GateTest | gatetest.ai',
+    '-- GateTest | gatetest.io',
   ].join('\n');
 
-  const body = JSON.stringify({ from, to: [to], subject: 'Your GateTest MCP API Key', html, text });
+  return deliver({ from, to, subject: 'Your GateTest MCP API Key', html, text });
+}
 
-  return new Promise((resolve) => {
-    const req = https.request({
-      hostname: 'api.resend.com',
-      path:     '/emails',
-      method:   'POST',
-      headers: {
-        Authorization:    `Bearer ${resendKey}`,
-        'Content-Type':   'application/json',
-        'Content-Length': Buffer.byteLength(body),
-      },
-    }, (res) => {
-      const chunks = [];
-      res.on('data', c => chunks.push(c));
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString());
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve({ ok: true, id: parsed.id });
-          } else {
-            resolve({ ok: false, error: parsed.message || parsed.name || `HTTP ${res.statusCode}` });
-          }
-        } catch {
-          resolve({ ok: false, error: `HTTP ${res.statusCode}` });
-        }
-      });
-    });
+/**
+ * Send a billing-portal link email. The link is a short-lived Stripe
+ * billing-portal session URL — emailed rather than returned over HTTP so
+ * only the inbox owner can reach the portal.
+ *
+ * @param {{ to: string, links: Array<{ url: string, source: string }> }} opts
+ * @returns {Promise<{ ok: boolean, id?: string, error?: string }>}
+ */
+async function sendBillingPortalEmail(opts) {
+  if (!mailConfigured()) return { ok: false, error: 'mail provider not configured' };
 
-    req.on('error', e => resolve({ ok: false, error: e.message }));
-    req.setTimeout(12_000, () => { req.destroy(); resolve({ ok: false, error: 'timeout' }); });
-    req.write(body);
-    req.end();
-  });
+  const { to, links } = opts || {};
+  if (!to) return { ok: false, error: 'to is required' };
+  if (!Array.isArray(links) || links.length === 0) return { ok: false, error: 'links are required' };
+
+  const from = process.env.RESEND_FROM || DEFAULT_FROM;
+  const sourceLabel = { continuous: 'Continuous ($49/mo)', mcp: 'MCP ($29/mo)' };
+
+  const linkBlocks = links.map(l => `
+    <tr><td style="padding-bottom:12px;">
+      <a href="${escapeHtml(l.url)}"
+         style="display:block;background:#22c55e;color:#09090b;font-size:14px;font-weight:700;text-decoration:none;border-radius:8px;padding:14px 20px;text-align:center;">
+        Manage ${escapeHtml(sourceLabel[l.source] || 'your')} subscription
+      </a>
+    </td></tr>`).join('');
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Manage your GateTest subscription</title></head>
+<body style="margin:0;padding:0;background:#09090b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<table width="100%" cellpadding="0" cellspacing="0" style="background:#09090b;padding:40px 16px;">
+<tr><td align="center">
+<table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+  <tr><td style="padding-bottom:24px;">
+    <span style="color:#22c55e;font-size:20px;font-weight:700;letter-spacing:-0.5px;">GateTest</span>
+  </td></tr>
+  <tr><td style="background:#18181b;border:1px solid #27272a;border-radius:12px;padding:32px;">
+    <h1 style="color:#f4f4f5;font-size:22px;font-weight:700;margin:0 0 8px;">Manage your subscription</h1>
+    <p style="color:#a1a1aa;font-size:14px;margin:0 0 24px;">
+      Use the secure link below to update your payment method, view invoices,
+      change plan, or cancel. The link expires shortly after being issued —
+      request a fresh one from gatetest.io/billing any time.
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0">${linkBlocks}</table>
+    <p style="color:#71717a;font-size:12px;margin:16px 0 0;">
+      Didn&rsquo;t request this? You can safely ignore this email — the link only
+      works for the subscription tied to this address. Questions:
+      <a href="mailto:support@gatetest.io" style="color:#22c55e;">support@gatetest.io</a>.
+    </p>
+  </td></tr>
+  <tr><td style="padding-top:24px;text-align:center;">
+    <p style="color:#3f3f46;font-size:11px;margin:0;">GateTest &middot; gatetest.io</p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+
+  const text = [
+    'Manage your GateTest subscription',
+    '',
+    ...links.map(l => `${sourceLabel[l.source] || 'Subscription'}: ${l.url}`),
+    '',
+    'The link expires shortly after being issued — request a fresh one from gatetest.io/billing any time.',
+    "Didn't request this? Ignore this email.",
+  ].join('\n');
+
+  return deliver({ from, to, subject: 'Manage your GateTest subscription', html, text });
 }
 
 module.exports = {
@@ -401,5 +424,6 @@ module.exports = {
   buildDigestEmailText,
   sendDigestEmail,
   sendApiKeyEmail,
+  sendBillingPortalEmail,
   escapeHtml,
 };

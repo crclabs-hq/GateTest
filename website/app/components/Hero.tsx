@@ -23,44 +23,36 @@
  * free scan, paywall, health score, and result rendering.
  */
 
-import { useState } from "react";
-import Link from "next/link";
-import { UrlScanFlow } from "./UrlScanFlow";
+import HeroScanTabs from "./HeroScanTabs";
 import CountUp from "./CountUp";
 import LiveStats from "./LiveStats";
 import siteStats from "../data/site-stats.json";
+import precision from "../data/precision.json";
 
-const SAMPLE_URLS = [
-  { label: "example.com", url: "https://example.com" },
-  { label: "nextjs.org", url: "https://nextjs.org" },
-  { label: "vercel.com", url: "https://vercel.com" },
-];
+// The corpus size in the headline is READ from the same file /precision
+// renders — never typed (doctrine §7). Repos with a ceiling are the precision
+// set; the recall floor (NodeGoat) is not a "real repository we scan clean".
+const CORPUS_SIZE = precision.repos.filter((r) => typeof r.ceiling === "number").length;
 
 // Honest positioning: the fragmented tools one GateTest gate replaces.
 const REPLACES = ["SonarQube", "Snyk", "ESLint", "Semgrep", "CodeQL", "DeepSource"];
 
 export default function Hero() {
-  const [seed, setSeed] = useState<{ url: string; nonce: number }>({ url: "", nonce: 0 });
-
-  function prefill(url: string) {
-    setSeed((s) => ({ url, nonce: s.nonce + 1 }));
-    requestAnimationFrame(() => {
-      const el = document.getElementById("url-scan-input") as HTMLInputElement | null;
-      if (el) el.focus();
-    });
-  }
-
   return (
-    <section className="hero-warm relative overflow-hidden pt-20">
-      <div className="hero-aurora" aria-hidden="true" />
-      <div className="hero-warm-grid" aria-hidden="true" />
+    <section className="hero-warm relative overflow-hidden">
 
       <div className="relative z-10 mx-auto max-w-7xl px-6 pb-12 pt-14">
         <div className="grid lg:grid-cols-[1.05fr_0.95fr] gap-12 lg:gap-10 items-center">
 
           {/* ── LEFT: editorial headline + live CTA ───────────────────── */}
-          <div className="max-w-2xl">
-            <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-white/70 border border-black/5 text-sm font-medium text-gray-700 mb-7 fade-up shadow-sm">
+          {/* min-w-0: below `lg` this is a single-column CSS grid, so without
+              an explicit min-width the item's automatic minimum size is its
+              own content's, and — with no cap — the RIGHT column's unbroken
+              terminal text (below) grows the shared column past the viewport,
+              carrying this paragraph off-screen with it at 375px
+              (issue #678 defect 3). */}
+          <div className="max-w-2xl min-w-0">
+            <div className="inline-flex items-center gap-2.5 text-[13px] font-mono text-gray-600 mb-7 fade-up">
               <span className="relative flex h-2 w-2" aria-hidden="true">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75" />
                 <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
@@ -68,118 +60,65 @@ export default function Hero() {
               <span>Live in beta &middot; {siteStats.modules.total} modules in the gate</span>
             </div>
 
-            <h1 className="font-display text-[2.7rem] leading-[1.04] sm:text-6xl lg:text-[4.1rem] font-extrabold text-gray-900 mb-6 fade-up">
-              Your CI just went red.
-              <br />
-              Minutes later, there&apos;s{" "}
-              <span className="text-[#0f766e]">a PR with the fix.</span>
+            <h1 className="font-display text-[2.4rem] leading-[1.06] sm:text-5xl lg:text-[3.5rem] font-semibold text-gray-900 mb-6 fade-up" style={{ textWrap: "balance" }}>
+              {siteStats.modules.total} checks, one CI gate.{" "}
+              <span className="text-[#0f766e]">Fails on the diff, not the backlog.</span>
             </h1>
 
             <p className="text-lg sm:text-xl text-gray-600 leading-relaxed mb-3 fade-up">
-              {siteStats.modules.total} checks. One gate. We catch the bug, security hole, or CI rot
-              that crashes your deploy &mdash; then open a pull request with the
-              fix already written, tested, and pair-reviewed by a second AI.
+              Deterministic static analysis on every push, scored against a baseline file you
+              commit, so the job fails only on new findings. Every report lists what was not
+              checked. Precision is measured nightly on {CORPUS_SIZE} pinned third-party
+              repositories and published, misses included. On the fix tiers a red gate opens a
+              pull request with the patch, a regression test, and a second-model review.
             </p>
             <p className="text-base text-gray-500 mb-8 fade-up">
-              Pay per scan &mdash; no subscription, no minimum. Built on{" "}
-              <span className="font-semibold text-gray-700">Claude Sonnet 5</span>.
+              Pay per run &mdash; no seats, no minimum. The engine is open source and free to run
+              yourself;{" "}
+              <span className="font-semibold text-gray-700">model-generated fixes are on the fix tiers only</span>.
             </p>
 
-            {/* Live URL scan — the real product, in-hero */}
+            {/* One action, three audiences: repository, website, WordPress. */}
             <div className="fade-up">
-              <UrlScanFlow
-                key={seed.nonce}
-                suite="web"
-                endpoint="/api/web/scan"
-                streamEndpoint="/api/web/scan/stream"
-                recommendEndpoint="/api/scan/recommend"
-                placeholderUrl="https://yoursite.com — free preview, no signup"
-                brandLabel="GateTest"
-                initialUrl={seed.url}
-              />
-
-              <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-gray-400 uppercase tracking-wider font-semibold">
-                  Try a sample
-                </span>
-                {SAMPLE_URLS.map((s) => (
-                  <button
-                    key={s.url}
-                    type="button"
-                    onClick={() => prefill(s.url)}
-                    className="replace-pill px-3 py-1.5 rounded-full text-gray-600 hover:text-gray-900 hover:border-[#0f766e]/30 transition-colors font-mono"
-                  >
-                    {s.label}
-                  </button>
-                ))}
-                <Link
-                  href="/playground"
-                  className="replace-pill px-3 py-1.5 rounded-full text-[#059669] hover:text-[#047857] hover:border-[#0f766e]/40 transition-colors font-semibold"
-                >
-                  Playground →
-                </Link>
-              </div>
+              <HeroScanTabs />
             </div>
           </div>
 
-          {/* ── RIGHT: polished auto-fix PR product card ──────────────── */}
-          <div className="relative fade-up">
-            <div className="product-card browser-frame card-float p-1.5">
-              {/* browser chrome with URL bar — reads as a real screenshot */}
-              <div className="flex items-center gap-3 px-4 py-3 border-b border-white/[0.06]">
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="h-3 w-3 rounded-full bg-red-400/80" />
-                  <span className="h-3 w-3 rounded-full bg-amber-400/80" />
-                  <span className="h-3 w-3 rounded-full bg-emerald-400/80" />
-                </div>
-                <div className="url-bar flex-1 flex items-center gap-2 rounded-md px-3 py-1.5 text-[11px] font-mono text-white/45 truncate">
-                  <span className="text-emerald-400/70" aria-hidden="true">&#128274;</span>
-                  github.com/your-org/your-repo
-                  <span className="text-white/25">/pull/248</span>
-                </div>
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 shrink-0">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  Gate green
+          {/* ── RIGHT: real scanner output. Captured 2026-09-22 from
+              `gatetest --suite quick --project reliability-corpus/known-bad/sqli-string-concat`
+              (exit 1). Trimmed to the lines that decide the gate; nothing invented. */}
+          <div className="relative fade-up min-w-0">
+            <div className="product-card p-0 overflow-hidden">
+              <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-white/[0.08]">
+                <span className="font-mono text-[12px] text-white/60 truncate min-w-0">
+                  $ npx -p @gatetest/cli gatetest --suite quick
                 </span>
+                <span className="font-mono text-[11px] text-red-300/90 shrink-0">exit 1</span>
               </div>
+              <pre className="px-4 py-4 font-mono text-[12.5px] leading-[1.55] text-white/80 overflow-x-auto whitespace-pre">
+{`  [RUN] crossFileTaint  [FAIL]  (2 errors, 18ms)
+  ----------------------------------------
+  GATE: BLOCKED
+  Checks:   62/67 passed
+  Errors:   2
+  Warnings: 3
+  Time:     1608ms
 
-              {/* PR body */}
-              <div className="px-5 py-5">
-                <div className="text-xs font-mono text-white/40 mb-1">pull request #248</div>
-                <div className="text-[15px] font-semibold text-white mb-4">
-                  fix: define <span className="text-teal-300">resolveTenantCapForHotPath</span>
-                </div>
-
-                <div className="rounded-lg bg-black/40 border border-white/[0.06] p-4 font-mono text-[12.5px] leading-relaxed overflow-hidden">
-                  <div className="text-white/30">apps/api/src/cdn/handler.ts</div>
-                  <div className="mt-2 text-red-300/90">
-                    <span className="text-red-400/60">- </span>ReferenceError: not defined
-                  </div>
-                  <div className="text-emerald-300/90">
-                    <span className="text-emerald-400/60">+ </span>import {"{ resolveTenantCapForHotPath }"}
-                  </div>
-                  <div className="text-emerald-300/90">
-                    <span className="text-emerald-400/60">+ </span>&nbsp;&nbsp;from &quot;./quotas&quot;;
-                  </div>
-                </div>
-
-                <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-[11.5px] text-white/55">
-                  <span>✓ 1 regression test added</span>
-                  <span>✓ pair-reviewed</span>
-                  <span>✓ 38s · ~$0.02</span>
-                </div>
+  What's blocking you
+  ✗ src/handler.js:12
+      Taint: \`q\` (from request input) reaches
+      \`sql-query\` sink without sanitisation
+      wrong? add to .gatetestignore:
+      crossFileTaint@src/handler.js`}
+              </pre>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 px-4 py-2.5 border-t border-white/[0.08] font-mono text-[11px] text-white/45">
+                <span>67 checks · {siteStats.suites.quick} modules · quick suite</span>
+                <span>SARIF, JUnit, JSON via --format</span>
               </div>
             </div>
-
-            {/* floating KPI chip for depth */}
-            <div className="product-chip hidden sm:flex items-center gap-2.5 absolute -bottom-5 -left-5 px-4 py-3 rounded-xl">
-              <div className="text-2xl font-extrabold text-[#0f766e] tabular-nums leading-none">
-                <CountUp value={String(siteStats.modules.green)} duration={1400} />/{siteStats.modules.scanned}
-              </div>
-              <div className="text-[11px] text-gray-500 leading-tight">
-                modules green<br />on our own repo
-              </div>
-            </div>
+            <p className="mt-3 font-mono text-[11px] text-gray-500 leading-relaxed">
+              Real run, 2026-09-22, on reliability-corpus/known-bad/sqli-string-concat. Exit code 1 fails the CI job; the same finding is posted as a commit status and PR comment by the App.
+            </p>
           </div>
         </div>
 
@@ -191,10 +130,7 @@ export default function Hero() {
             </span>
             <div className="flex flex-wrap items-center gap-2.5">
               {REPLACES.map((tool) => (
-                <span
-                  key={tool}
-                  className="replace-pill px-3.5 py-1.5 rounded-full text-sm font-medium text-gray-600"
-                >
+                <span key={tool} className="font-mono text-[13px] text-gray-600">
                   {tool}
                 </span>
               ))}
@@ -213,9 +149,11 @@ export default function Hero() {
       <div className="stats-band relative z-10">
         <div className="mx-auto max-w-7xl px-6 py-8 grid grid-cols-2 md:grid-cols-4 gap-y-7 gap-x-6">
           <BandStat num={siteStats.tests.displayPassing} label="tests passing, every commit" />
-          <BandStat num={String(siteStats.modules.total)} label="modules in one gate" />
-          <BandStat num={siteStats.modules.displayGreen} label="green on our own repo" />
-          <BandStat num="$29+" label="per scan · no subscription" />
+          <BandStat num={String(siteStats.modules.total)} label="modules in the engine" />
+          {siteStats.modules.greenSource === "measured"
+            ? <BandStat num={siteStats.modules.displayGreen} label="green on our own repo · nightly full suite" />
+            : <BandStat num="1" label="gate · one decision per push" />}
+          <BandStat num="$29+" label="per scan · no seat licences" />
         </div>
       </div>
     </section>

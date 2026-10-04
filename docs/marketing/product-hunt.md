@@ -11,13 +11,13 @@ available through the US morning for comments.
 
 - **Name:** GateTest
 - **Tagline (60 chars max):** Give Claude verified eyes, ears & hands on your codebase
-- **Links:** https://gatetest.ai (primary) · https://github.com/crclabs-hq/GateTest
+- **Links:** https://gatetest.io (primary) · https://github.com/crclabs-hq/GateTest
 - **Topics:** Developer Tools · Artificial Intelligence · GitHub · SaaS
 - **Pricing label:** Free options (free scan tools, paid tiers from $29)
 
 ## Description
 
-> GateTest is a 120-module code-quality and security engine your AI assistant can
+> GateTest is a 121-module code-quality and security engine your AI assistant can
 > actually use. Free, with no key: scan any live URL or public GitHub repo from
 > Claude, Cursor, or the CLI. Paid tiers add the part no scanner does — Claude
 > fixes the findings and opens the pull request, pair-reviews its own work, and
@@ -48,6 +48,6 @@ available through the US morning for comments.
 - [ ] Optional 30s screen capture: scan_url → findings → fix PR
 
 ## Pre-launch checklist
-- [ ] gatetest.ai live (Gate 0 in SUBMISSION-RUNBOOK.md)
+- [ ] gatetest.io live (Gate 0 in SUBMISSION-RUNBOOK.md)
 - [ ] Show HN done (link it in a comment if it went well)
 - [ ] Before/after fix PRs linked from README

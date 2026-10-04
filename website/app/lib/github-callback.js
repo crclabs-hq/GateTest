@@ -21,9 +21,24 @@
  *   - `fetchImpl` override allows unit testing without real HTTP calls.
  */
 
+const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
+const { computeGateVerdict } = require('./gate-verdict');
+
 const GITHUB_API = 'https://api.github.com';
 const STATUS_CONTEXT = 'gatetest / scan';
 const USER_AGENT = 'GateTest/1.0';
+
+// Per-fetch timeout (2026-08-18 audit advancement #11). A GitHub API call
+// that hangs holds the worker tick hostage — 10s is generous for a status
+// POST. Guarded so injected test fetchImpls without AbortSignal still work.
+const FETCH_TIMEOUT_MS = 10_000;
+function fetchTimeoutSignal() {
+  try {
+    return typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+      ? AbortSignal.timeout(FETCH_TIMEOUT_MS)
+      : undefined;
+  } catch { return undefined; }
+}
 
 /**
  * Pick the best available GitHub token from env.
@@ -50,21 +65,18 @@ function resolveGitHubToken(env) {
  * return 'error' regardless of mode — that's a GateTest problem, not a
  * customer-code finding, and the customer needs to know about it.
  *
+ * The decision itself lives in gate-verdict.js (shared with the Gluecron
+ * callback): only CONFIDENT errors fail, and only ones IN THIS CHANGE when
+ * the base commit was known. The previous body of this function read
+ * `module.checks` as an array; the engine emits a number, so strict mode
+ * could never go red (measured 2026-09-02).
+ *
  * @param {object} scanResult
- * @param {'advisory'|'strict'} [mode='advisory']
+ * @param {'advisory'|'strict'|'admin'} [mode='advisory']
  * @returns {'success'|'failure'|'error'}
  */
 function toCommitState(scanResult, mode = 'advisory') {
-  if (!scanResult || scanResult.error) return 'error';
-  if (scanResult.status !== 'complete') return 'error';
-  if (mode !== 'strict' && mode !== 'admin') return 'success';
-  // strict/admin mode — any error-severity issue → failure; warnings alone → success.
-  const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
-  const hasErrors = modules.some((m) => {
-    const checks = Array.isArray(m.checks) ? m.checks : [];
-    return checks.some((c) => c.severity === 'error');
-  });
-  return hasErrors ? 'failure' : 'success';
+  return computeGateVerdict(scanResult, mode).state;
 }
 
 /**
@@ -83,6 +95,17 @@ function buildDescription(scanResult, mode = 'advisory') {
   const suffix = (mode === 'strict' || mode === 'admin') ? '' : ' · advisory mode';
   if (totalIssues === 0) {
     return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
+  }
+  // A red check names what made it red; a green one with findings names
+  // what was held back. "N issues found" on its own explains neither.
+  const v = computeGateVerdict(scanResult, mode);
+  if (v.state === 'failure') {
+    const scope = v.attributed ? ' in this change' : '';
+    const held = v.blockingPreExisting > 0 ? ` · ${v.blockingPreExisting} pre-existing not enforced` : '';
+    return `${v.blockingInChange} blocking finding${v.blockingInChange === 1 ? '' : 's'}${scope} (${totalIssues} total)${held}`.slice(0, 140);
+  }
+  if (v.enforced && v.blocking > 0) {
+    return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found — ${v.blocking} blocking, all pre-existing, not enforced on this change`.slice(0, 140);
   }
   return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found across ${moduleCount} module${moduleCount === 1 ? '' : 's'}${suffix}`.slice(0, 140);
 }
@@ -119,6 +142,7 @@ async function fetchRepoMode(owner, repo, token, fetchImpl = fetch, env = proces
     const res = await fetchImpl(
       `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/.gatetest.json`,
       {
+        signal: fetchTimeoutSignal(),
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: 'application/vnd.github+json',
@@ -177,23 +201,62 @@ function linkifyFinding(detail, owner, repo, sha) {
  * @param {string|null} [targetUrl]
  * @returns {string}
  */
+/** Hard budget for the ranked "What matters" list — 5 inline items, never a wall. */
+const PR_COMMENT_TOP_FINDINGS = 5;
+
+/**
+ * The lines that say what a scan did not check — empty when it checked
+ * everything it claims to. Kept separate so the shape is testable on its own.
+ */
+function notCheckedLines(scanResult, modules) {
+  const out = [];
+  if (!scanResult) return out;
+  if (typeof scanResult.engine === 'string' && scanResult.engine !== 'cli') {
+    out.push(`> ⚠️ **Partial scan.** The full engine was unavailable for this run; an in-memory fallback ran ${modules.length} module${modules.length === 1 ? '' : 's'}. Findings are a subset — do not read a pass here as a full verdict. The next push re-runs the full engine.`);
+  }
+  if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
+    out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed — the repository is over the per-scan file cap, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
+  }
+  const deferred = scanResult.engineMeta && Array.isArray(scanResult.engineMeta.deferred) ? scanResult.engineMeta.deferred : [];
+  const skipped = modules.filter((m) => m && (m.status === 'skipped' || m.status === 'deferred')).map((m) => m.name);
+  const notRun = [
+    ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
+    ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => `\`${n}\``),
+  ];
+  if (notRun.length) out.push(`> **Not checked:** ${notRun.join(', ')}`);
+  if (out.length) out.push('');
+  return out;
+}
+
 function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'advisory') {
   const ownerRepoParts = String(repository || '').split('/');
   const owner = ownerRepoParts[0] || '';
   const repoName = ownerRepoParts[1] || '';
-  const state = toCommitState(scanResult, mode);
+  const verdict = computeGateVerdict(scanResult, mode);
+  const state = verdict.state;
   const totalIssues = typeof (scanResult && scanResult.totalIssues) === 'number' ? scanResult.totalIssues : 0;
   // Advisory mode with findings: surface them in the comment body, but
   // ICON stays neutral and headline calls it out as advisory.
   const advisoryWithFindings = mode === 'advisory' && totalIssues > 0 && state === 'success';
-  const icon = state === 'error' ? '⚠️' : advisoryWithFindings ? '🟡' : state === 'failure' ? '❌' : '✅';
+  // Enforcing mode, findings present, but none of them blocking in THIS
+  // change — the tick is green and the headline must say why, or the
+  // reader assumes the scanner missed what it actually held back.
+  const heldBack = verdict.enforced && state === 'success' && totalIssues > 0;
+  // A pass from the in-memory fallback is a pass over a subset of modules
+  // — it may not wear the green tick (move 17).
+  const partial = typeof (scanResult && scanResult.engine) === 'string' && scanResult.engine !== 'cli';
+  const icon = state === 'error' ? '⚠️' : (advisoryWithFindings || (partial && state === 'success')) ? '🟡' : state === 'failure' ? '❌' : '✅';
   const headline = state === 'error'
     ? 'Scan error'
     : advisoryWithFindings
       ? `${totalIssues} finding${totalIssues === 1 ? '' : 's'} (advisory)`
       : state === 'failure'
-        ? 'Issues found'
-        : 'All checks passed';
+        ? `${verdict.blockingInChange} blocking finding${verdict.blockingInChange === 1 ? '' : 's'}${verdict.attributed ? ' in this change' : ''}`
+        : heldBack
+          ? `Passed — ${totalIssues} finding${totalIssues === 1 ? '' : 's'}, none blocking${verdict.attributed ? ' in this change' : ''}`
+          : partial
+            ? 'Passed — partial scan (engine fallback)'
+            : 'All checks passed';
   const shortSha = sha ? sha.slice(0, 7) : '???????';
 
   const lines = [
@@ -215,10 +278,87 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
     lines.push(`**${modules.length} modules** scanned in **${durationSec}s** — **${totalIssues} issue${totalIssues === 1 ? '' : 's'}** found`);
     lines.push('');
 
+    // What this scan did NOT check (the Fifty, move 17). A report that only
+    // lists findings implies the rest was verified. Three things can make
+    // that implication false, and until 2026-09-05 none of them reached
+    // the reader: the full engine falling back to the in-memory tier, the
+    // file cap truncating coverage, and modules deferred or skipped.
+    for (const l of notCheckedLines(scanResult, modules)) lines.push(l);
+
     // Modules with issues first, then passed modules (collapsed).
     const failed = modules.filter((m) => m.issues > 0 || m.status === 'failed');
     const passed = modules.filter((m) => m.issues === 0 && m.status !== 'failed');
 
+    // "What matters" — the ranked, cross-module-deduped registry view when
+    // the engine produced one. A hard BUDGET of PR_COMMENT_TOP_FINDINGS
+    // findings, blocking first, then severity, then confidence; everything
+    // else lives in the collapsed per-module section. This is the direct
+    // answer to the loudest complaint about every review bot: walls of
+    // noise with the one thing that matters buried in the middle.
+    let ranked = Array.isArray(scanResult.findings) ? scanResult.findings.filter((f) => f && !f.duplicateOf) : [];
+    const fsum = scanResult.findingSummary || null;
+    // Attribution: when the scan knew the base commit, findings carry
+    // `inDiff` (on a line this change inserted or modified) and
+    // `inChangedFile` (the file moved, the line did not). Findings on lines
+    // THIS change touched come first (that is what a reviewer is here for),
+    // then old findings in touched files, then the rest; pre-existing ones
+    // are counted, not hidden — old code counted as new is the SonarQube
+    // complaint that has been open since 2023, and the answer is to say
+    // which is which.
+    const attributed = typeof scanResult.changedFiles === 'number' && ranked.some((f) => typeof f.inDiff === 'boolean');
+    let preExisting = 0;
+    if (attributed) {
+      preExisting = ranked.filter((f) => !f.inDiff).length;
+      const rank = (f) => (f.inDiff ? 0 : f.inChangedFile ? 1 : 2);
+      ranked = ranked.map((f, i) => [f, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([f]) => f);
+    }
+    if (ranked.length > 0) {
+      const top = ranked.slice(0, PR_COMMENT_TOP_FINDINGS);
+      const inDiffCount = attributed ? ranked.length - preExisting : null;
+      lines.push(attributed
+        ? `### What matters — ${inDiffCount} in this change, ${preExisting} pre-existing (${Math.min(top.length, ranked.length)} of ${ranked.length} shown, ranked)`
+        : `### What matters (${Math.min(top.length, ranked.length)} of ${ranked.length}, ranked)`);
+      lines.push('');
+      for (const f of top) {
+        const sev = f.blocking ? '🔴' : f.severity === 'error' ? '🟠' : f.severity === 'warning' ? '🟡' : '🔵';
+        const where = f.file ? linkifyFinding(`${f.file}${f.line ? `:${f.line}` : ''}`, owner, repoName, sha) : '';
+        const conf = typeof f.confidence === 'number' && f.confidence < 1 ? ` · confidence ${Math.round(f.confidence * 100)}%` : '';
+        const tag = attributed
+          ? (f.inDiff ? ' `in this change`' : f.inChangedFile ? ' `pre-existing, in a changed file`' : ' `pre-existing`')
+          : '';
+        lines.push(`- ${sev} **${f.rule || f.module}**${tag} ${where ? `${where} — ` : ''}${String(f.message || '').slice(0, 200)}${conf}`);
+        // Evidence-attached (advancement #5): the verified quote, so an
+        // AI finding is never taken on faith. One line, hard-truncated.
+        if (f.evidence) {
+          const quote = String(f.evidence).replace(/\s+/g, ' ').trim().slice(0, 120);
+          lines.push(`  <sub>evidence: \`${quote.replace(/`/g, "'")}\`</sub>`);
+        }
+        // The exact suppression for THIS finding, as the reply that applies
+        // it (move 25). The engine computed and verified the line; the
+        // reader copies, never composes.
+        if (typeof f.ignoreLine === 'string' && f.ignoreLine) {
+          lines.push(`  <sub>wrong? reply \`@gatetest ignore ${f.ignoreLine.replace(/[`\n]/g, '')}\`</sub>`);
+        }
+      }
+      if (ranked.length > top.length) {
+        lines.push(`- *…${ranked.length - top.length} more, by module below*`);
+      }
+      const notes = [];
+      if (fsum && fsum.duplicatesCollapsed > 0) notes.push(`${fsum.duplicatesCollapsed} duplicate report${fsum.duplicatesCollapsed === 1 ? '' : 's'} folded (the same line flagged by more than one module counts once)`);
+      if (fsum && fsum.hiddenLowConfidence > 0) notes.push(`${fsum.hiddenLowConfidence} low-confidence error${fsum.hiddenLowConfidence === 1 ? '' : 's'} held back from blocking (shown, not enforced)`);
+      if (verdict.blockingPreExisting > 0) notes.push(`${verdict.blockingPreExisting} blocking finding${verdict.blockingPreExisting === 1 ? '' : 's'} pre-date this change and ${verdict.blockingPreExisting === 1 ? 'is' : 'are'} not enforced on it — only code this change touched can fail the check`);
+      if (verdict.source === 'registry' && !verdict.attributed && verdict.blocking > 0) notes.push('base commit unknown, so the whole repository was enforced rather than just this change');
+      // Suppression in place (advancement #13): the dismissal affordance
+      // lives where the reviewer already is.
+      notes.push('disagree with a finding? reply `@gatetest ignore <module:rule>` — it lands in `.gatetestignore` on this branch and tunes GateTest\'s precision');
+      if (notes.length) { lines.push(''); lines.push(`<sub>${notes.join(' · ')}</sub>`); }
+      lines.push('');
+    }
+
+    if (failed.length > 0 && ranked.length > 0) {
+      lines.push('<details><summary>All findings by module</summary>');
+      lines.push('');
+    }
     if (failed.length > 0) {
       lines.push('### Issues by module');
       lines.push('');
@@ -239,6 +379,10 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
       if (failed.length > 15) {
         lines.push('');
         lines.push(`*…and ${failed.length - 15} more modules with issues*`);
+      }
+      if (ranked.length > 0) {
+        lines.push('');
+        lines.push('</details>');
       }
     }
 
@@ -296,7 +440,11 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
 
   lines.push('');
   lines.push('---');
-  lines.push('*Posted by [GateTest](https://gatetest.ai) — unified code quality*');
+  // Feedback affordance (launch checklist §4): the earliest users tell us
+  // what is wrong exactly here, in the PR, or not at all. One line, two
+  // channels — the in-thread suppression command for "this finding is
+  // noise", email for everything else.
+  lines.push(`*Posted by [GateTest](${siteUrl()}) — unified code quality · wrong or unhelpful result? reply \`@gatetest ignore <module:rule>\` or tell us: ${SUPPORT_EMAIL}*`);
   // Idempotency marker — postPrComment looks for this string to find a
   // prior bot comment and PATCH it in place instead of stacking duplicates
   // on every push (Known Issue #23). Hidden HTML comment, customer-invisible.
@@ -320,6 +468,7 @@ async function postCommitStatus({ owner, repo, sha, state, description, targetUr
 
   try {
     const res = await fetchImpl(`${GITHUB_API}/repos/${owner}/${repo}/statuses/${sha}`, {
+      signal: fetchTimeoutSignal(),
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -390,6 +539,7 @@ async function postPrComment({ owner, repo, prNumber, body, token, fetchImpl, id
         const updateRes = await fetchImpl(
           `${GITHUB_API}/repos/${owner}/${repo}/issues/comments/${existing.id}`,
           {
+            signal: fetchTimeoutSignal(),
             method: 'PATCH',
             headers: {
               Authorization: `Bearer ${token}`,
@@ -416,6 +566,7 @@ async function postPrComment({ owner, repo, prNumber, body, token, fetchImpl, id
 
   try {
     const res = await fetchImpl(`${GITHUB_API}/repos/${owner}/${repo}/issues/${prNumber}/comments`, {
+      signal: fetchTimeoutSignal(),
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -452,6 +603,7 @@ async function findExistingComment({ owner, repo, prNumber, token, fetchImpl, ma
     const res = await fetchImpl(
       `${GITHUB_API}/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`,
       {
+        signal: fetchTimeoutSignal(),
         method: 'GET',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -483,9 +635,11 @@ async function findExistingComment({ owner, repo, prNumber, token, fetchImpl, ma
  * @param {object} opts
  * @param {string} opts.repository         "owner/name"
  * @param {string} opts.sha                full 40-char commit SHA
- * @param {string|null} [opts.ref]
  * @param {number|null} [opts.pullRequestNumber]
  * @param {object} opts.scanResult
+ * @param {string} [opts.token]            explicit GitHub token (App installation
+ *                                         token minted per-repo by the caller);
+ *                                         takes precedence over env PATs
  * @param {string[]} [opts.dbAdminOrgs]    admin orgs pre-fetched from the platform registry DB
  * @param {typeof fetch} [opts.fetchImpl]  override for testing
  * @param {Record<string, string|undefined>} [opts.env]
@@ -501,10 +655,16 @@ async function sendGithubCallback(opts) {
   const mergedEnv = allAdminOrgs.length > 0
     ? { ...env, GATETEST_ADMIN_ORGS: allAdminOrgs.join(',') }
     : env;
-  const token = resolveGitHubToken(env);
+  // Token precedence: an explicit token from the caller (a GitHub App
+  // INSTALLATION token, minted per-repo in the TS layer that can reach
+  // github-app.ts) wins over an env PAT. Without this, a customer who
+  // installed the App but set no PAT got NO commit status at all — the
+  // free-tier's core promise silently failed, and a Marketplace reviewer
+  // installing on their own repo would see nothing post. (KI #29.)
+  const token = opts.token || resolveGitHubToken(env);
 
   if (!token) {
-    console.warn('[github-callback] no GitHub token configured — skipping feedback');
+    console.warn('[github-callback] no GitHub token configured (no App installation token and no PAT) — skipping feedback');
     return { statusSent: false, commentSent: false, reason: 'no-token' };
   }
 
@@ -521,7 +681,7 @@ async function sendGithubCallback(opts) {
   const [owner, repo] = parts;
 
   const doFetch = opts.fetchImpl || fetch;
-  const baseUrl = env.NEXT_PUBLIC_BASE_URL || 'https://gatetest.ai';
+  const baseUrl = resolveSiteUrl(env);
   const targetUrl = `${baseUrl}/scan/status`;
 
   // Read repo's gate mode. Fresh installs default to 'advisory' so a
@@ -561,6 +721,7 @@ module.exports = {
   toCommitState,
   buildDescription,
   buildMarkdownComment,
+  notCheckedLines,
   linkifyFinding,
   fetchRepoMode,
   sendGithubCallback,
@@ -568,4 +729,6 @@ module.exports = {
   postPrComment,
   findExistingComment,
   GATETEST_PR_COMMENT_MARKER,
+  // exposed for the enqueue-time pending status (advancement #11)
+  postCommitStatus,
 };

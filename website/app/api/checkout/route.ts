@@ -16,7 +16,8 @@
  *
  * Environment variables:
  *   STRIPE_SECRET_KEY — Stripe secret key (sk_live_... or sk_test_...)
- *   NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY — For client-side (pk_live_... or pk_test_...)
+ *   (No publishable key: the session is created here and the customer is
+ *   redirected to Stripe-hosted Checkout — no Stripe.js on the client.)
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -28,6 +29,9 @@ import https from "https";
 // stripe-checkout.js) can require() the tier data without pulling in
 // next/server (which isn't resolvable outside the Next.js build).
 import { TIERS } from "@/app/lib/checkout-tiers";
+import { SITE_URL } from "@/app/lib/site-url";
+// Sales pause (Craig 2026-10-01) — the one switch that stops checkout.
+import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
   createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
@@ -39,7 +43,7 @@ const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
 const _checkoutLimiter = createLimiter(PRESETS.checkout);
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY;
-const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || "https://gatetest.ai";
+const BASE_URL = SITE_URL;
 
 function stripeRequest(
   method: string,
@@ -88,6 +92,11 @@ function stripeRequest(
 }
 
 export async function POST(req: NextRequest) {
+  // First line, before the body, the rate limiter or Stripe: while sales are
+  // paused no Checkout Session can be created by any caller.
+  if (salesPaused()) {
+    return NextResponse.json(salesPausedBody(), { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
   if (!STRIPE_SECRET_KEY) {
     return NextResponse.json(
       { error: "Payments not configured yet" },
@@ -95,7 +104,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let input: { tier?: string; repoUrl?: string };
+  let input: { tier?: string; repoUrl?: string; url?: string };
   try {
     input = await req.json();
   } catch {
@@ -119,8 +128,25 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // MCP tier is key-based — no repo URL required. All other tiers need one.
-  if (input.tier !== "mcp") {
+  // URL tiers (web_scan / wp_health) take a live website URL; the MCP tier
+  // is key-based (no target at all); every other tier needs a repo URL.
+  let targetSiteUrl = "";
+  if (tier.target === "url") {
+    const raw = (input.url || "").trim();
+    let parsedUrl: URL | null = null;
+    try {
+      parsedUrl = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    } catch {
+      parsedUrl = null;
+    }
+    if (!parsedUrl || !/^https?:$/.test(parsedUrl.protocol) || !parsedUrl.hostname.includes(".")) {
+      return NextResponse.json(
+        { error: "A valid website URL is required (e.g. https://yoursite.com)" },
+        { status: 400 }
+      );
+    }
+    targetSiteUrl = `${parsedUrl.protocol}//${parsedUrl.host}${parsedUrl.pathname === "/" ? "" : parsedUrl.pathname}`;
+  } else if (input.tier !== "mcp") {
     if (
       !input.repoUrl ||
       !(input.repoUrl.includes("github.com") || input.repoUrl.includes("gluecron.com"))
@@ -131,6 +157,13 @@ export async function POST(req: NextRequest) {
       );
     }
   }
+
+  // URL tiers return the customer to the scanner page they came from —
+  // the page reads session_id + url from the query and re-runs the scan
+  // with the paid session attached (full-report-auth verifies it
+  // server-side before lifting the paywall).
+  const returnPath = input.tier === "wp_health" ? "/wp" : "/web";
+  const urlTierSuccess = `${BASE_URL}${returnPath}?session_id={CHECKOUT_SESSION_ID}&url=${encodeURIComponent(targetSiteUrl)}`;
 
   try {
     // Create Stripe Checkout Session — charge captures at checkout (no
@@ -158,7 +191,10 @@ export async function POST(req: NextRequest) {
           "line_items[0][price_data][product_data][name]": `GateTest ${tier.name}`,
           "line_items[0][price_data][product_data][description]": tier.description,
           "line_items[0][quantity]": "1",
-          success_url: `${BASE_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
+          // Subscriptions have no scan to start — the success page shows what
+          // happens next (key by email / every-push scanning) instead of
+          // handing off to /scan/status, which failed for them (2026-08-18).
+          success_url: `${BASE_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}&kind=subscription&tier=${encodeURIComponent(input.tier || "")}`,
           cancel_url: `${BASE_URL}/checkout/cancel`,
         })
       : new URLSearchParams({
@@ -166,17 +202,22 @@ export async function POST(req: NextRequest) {
           mode: "payment",
           "payment_intent_data[metadata][tier]": input.tier || "",
           "payment_intent_data[metadata][repo_url]": input.repoUrl || "",
+          "payment_intent_data[metadata][target_url]": targetSiteUrl,
           "payment_intent_data[metadata][modules]": tier.modules,
           "metadata[tier]": input.tier || "",
           "metadata[repo_url]": input.repoUrl || "",
+          "metadata[target_url]": targetSiteUrl,
           "metadata[modules]": tier.modules,
           "line_items[0][price_data][currency]": "usd",
           "line_items[0][price_data][unit_amount]": String(tier.priceInCents),
           "line_items[0][price_data][product_data][name]": `GateTest ${tier.name}`,
           "line_items[0][price_data][product_data][description]": tier.description,
           "line_items[0][quantity]": "1",
-          success_url: `${BASE_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
-          cancel_url: `${BASE_URL}/checkout/cancel`,
+          success_url:
+            tier.target === "url"
+              ? urlTierSuccess
+              : `${BASE_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${BASE_URL}${tier.target === "url" ? returnPath : "/checkout/cancel"}`,
         });
 
     const session = await stripeRequest(
@@ -219,7 +260,8 @@ export async function GET() {
       modules: tier.modules,
       description: tier.description,
     })),
+    salesPaused: salesPaused(),
     paymentModel: "per-scan-upfront",
-    note: "Scan tiers are one-time payments charged at checkout — no auto-renew. The Continuous tier is a $49/month subscription (cancel anytime). Refunds discretionary — contact support if a scan fails to start or crashes mid-way.",
+    note: "Scan tiers are one-time payments charged at checkout — no auto-renew. The Continuous ($49/month) and MCP ($29/month) tiers are subscriptions (cancel anytime). Refunds discretionary — contact support if a scan fails to start or crashes mid-way.",
   });
 }

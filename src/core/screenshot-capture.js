@@ -15,6 +15,7 @@
 'use strict';
 
 const path = require('path');
+const { botUserAgent } = require('./site-url');
 
 function slugifyRoute(route) {
   const cleaned = String(route).replace(/^\/+/, '').replace(/\/+$/, '');
@@ -34,7 +35,7 @@ function resolvePlaywright() {
       try {
         const resolved = require.resolve('playwright', { paths: [fromDir] });
         return require(resolved);
-      } catch { /* try next candidate */ }
+      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
     }
   }
   return null;
@@ -94,7 +95,7 @@ async function captureUrlScreenshot(opts = {}) {
   try {
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
-      userAgent: 'GateTest/1.0 (+https://gatetest.ai/bot) ScreenshotCapture',
+      userAgent: botUserAgent('ScreenshotCapture'),
     });
     const page = await context.newPage();
     try {
@@ -126,7 +127,7 @@ async function captureUrlScreenshot(opts = {}) {
           }));
           width = dims.w || width;
           height = dims.h || height;
-        } catch { /* dims stay viewport-approximate */ }
+        } catch { /* error-ok — dims stay viewport-approximate */ }
       }
 
       return {

@@ -1,8 +1,8 @@
 /**
- * Remote MCP endpoint — POST /api/mcp  (the hosted mcp.gatetest.ai transport).
+ * Remote MCP endpoint — POST /api/mcp  (the hosted transport — this IS the public endpoint).
  *
  * Runs the transport-agnostic MCP core (website/app/lib/mcp-remote-core.cjs) as
- * a Next.js route on Vercel, IN this repo, deployed with gatetest.ai. This is
+ * a Next.js route on Vercel, IN this repo, deployed with gatetest.io. This is
  * the deliberately-isolated home for the endpoint: it shares nothing with the
  * Jarvis / Vapron / Gluecron machines (Craig 2026-07-07 — no cross-contamination
  * between agents and sites). The Bun/Hono wrapper in packages/mcp-remote is the
@@ -19,6 +19,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { SITE_URL } from "@/app/lib/site-url";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createMcpCore } = require("@/app/lib/mcp-remote-core.cjs");
 
@@ -26,10 +27,10 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 300; // fix_issue opens a PR — generous ceiling
 
-// One core per warm instance. apiBase defaults to gatetest.ai (this same
+// One core per warm instance. apiBase defaults to gatetest.io (this same
 // deployment), so the tools proxy the site's own /api routes.
 const core = createMcpCore({
-  apiBase: process.env.NEXT_PUBLIC_BASE_URL || "https://gatetest.ai",
+  apiBase: SITE_URL,
 });
 
 const CORS_HEADERS: Record<string, string> = {
@@ -52,6 +53,11 @@ export async function GET() {
   );
 }
 
+// auth-public — the hosted MCP transport is deliberately reachable without a key:
+// free tools (check_health, list_modules, get_badge, scan_url, scan_repo,
+// scan_local) need none. Per-tool authorization happens INSIDE handleRpc —
+// mcp-remote-core.cjs extractKey() + GATED_TOOLS check the Bearer gtmcp_ key —
+// which is why no check is visible in this handler.
 export async function POST(req: NextRequest) {
   let body: unknown;
   try {

@@ -1,6 +1,7 @@
 {
-  "generatedAt": "2026-07-07",
-  "count": 120,
+  "generatedAt": "2026-10-01",
+  "source": "scripts/generate-mcp-remote-modules.js — generated from src/core/registry.js, do not hand-edit",
+  "count": 122,
   "modules": [
     {
       "name": "syntax",
@@ -36,7 +37,7 @@
     },
     {
       "name": "accessibility",
-      "description": "Accessibility (WCAG 2.2 automated audit — AA + AAA-aligned)"
+      "description": "Accessibility (WCAG 2.2, AA + AAA-aligned) Audit"
     },
     {
       "name": "performance",
@@ -224,7 +225,11 @@
     },
     {
       "name": "webHeaders",
-      "description": "Web Headers — CSP/HSTS/XFO/CORS misconfig across Next.js, Vercel, Netlify, Express, Fastify, nginx"
+      "description": "Web Headers — CSP/HSTS/XFO/CORS misconfig across Next.js, Vercel, Netlify, nginx, Apache, Caddy and server source in any language"
+    },
+    {
+      "name": "estate",
+      "description": "Estate — discover sibling hosts (list, sitemap, TLS SAN, links) and give each a verdict: ok, gateway-up-app-dead, dead, unexpected-ip, redirects-off-estate, auth-wall"
     },
     {
       "name": "typescriptStrictness",
@@ -347,6 +352,10 @@
       "description": "Import-cycle detector — catches circular dependencies that cause runtime TDZ / undefined-import bugs"
     },
     {
+      "name": "spineHealth",
+      "description": "Structural integrity — blast radius, layering violations, god files, and coupling trend"
+    },
+    {
       "name": "moneyFloat",
       "description": "Money / currency float-safety detector — catches IEEE-754 precision loss on currency-named variables"
     },
@@ -400,27 +409,27 @@
     },
     {
       "name": "liveSqlInjection",
-      "description": "Live SQL-injection probe — error-based, boolean, timing payloads against discovered endpoints (Pen Test tier — requires authorization)"
+      "description": "Live SQL-injection probe — error-based, boolean, timing payloads against discovered endpoints (dormant — not run by any scan; reserved for a future penetration-testing product)"
     },
     {
       "name": "liveXss",
-      "description": "Live reflected-XSS probe — reflection detection on discovered endpoints (Pen Test tier — requires authorization)"
+      "description": "Live reflected-XSS probe — reflection detection on discovered endpoints (dormant — not run by any scan; reserved for a future penetration-testing product)"
     },
     {
       "name": "livePathTraversal",
-      "description": "Live path-traversal probe — /etc/passwd / win.ini read detection (Pen Test tier — requires authorization)"
+      "description": "Live path-traversal probe — /etc/passwd / win.ini read detection (dormant — not run by any scan; reserved for a future penetration-testing product)"
     },
     {
       "name": "liveAuthBypass",
-      "description": "Live auth-bypass probe — tests if injected headers grant unauthenticated access (Pen Test tier — requires authorization)"
+      "description": "Live auth-bypass probe — tests if injected headers grant unauthenticated access (dormant — not run by any scan; reserved for a future penetration-testing product)"
     },
     {
       "name": "liveIdor",
-      "description": "Live IDOR probe — tests if other users' object IDs are reachable without authorization (Pen Test tier — requires authorization)"
+      "description": "Live IDOR probe — tests if other users' object IDs are reachable without authorization (dormant — not run by any scan; reserved for a future penetration-testing product)"
     },
     {
       "name": "monorepoConstraints",
-      "description": "Monorepo Constraints — enforces package boundary rules in apps/ packages/ libs/"
+      "description": "Monorepo Constraints — package boundaries from the declared workspaces (apps/ packages/ libs/, pnpm, lerna)"
     },
     {
       "name": "zodSchemaPresence",

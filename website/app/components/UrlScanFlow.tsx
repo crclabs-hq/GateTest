@@ -8,7 +8,7 @@
  *   - url-scan-flow-types.ts     — shared types + constants
  *   - url-scan-flow-cards.tsx    — HealthScore, Stat, Finding, Recommendation, Paywall
  *   - url-scan-flow-progress.tsx — LiveModule, Progress, RuntimePending tickers
- *   - url-scan-flow-export.tsx   — Copy-for-Claude prompt formatter + button
+ *   - url-scan-flow-export.tsx   — Copy-for-agent prompt formatter + button
  *   - url-scan-flow-sse.ts       — text/event-stream parser
  *
  * Design rules:
@@ -32,10 +32,74 @@ import type {
   ScanResult,
   UrlScanFlowProps,
 } from "./url-scan-flow-types";
-import { HealthScoreCard, StatCard, FindingRow, RecommendationCard, PaywallCard } from "./url-scan-flow-cards";
-import { LiveModuleTicker, ProgressTicker, RuntimePending } from "./url-scan-flow-progress";
-import { CopyForClaudeButton } from "./url-scan-flow-export";
+import { HealthScoreCard, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
+import { explainScoreChange } from "@/app/lib/health-score";
+import { encodeShareData, decodeShareData } from "@/app/lib/web-scan-share";
+import { LiveModuleTicker, ProgressTicker, RuntimePending, RuntimeUnavailable } from "./url-scan-flow-progress";
+import { CopyForAgentButton } from "./url-scan-flow-export";
+import { ScanFeedback } from "./ScanFeedback";
 import { consumeSseStream } from "./url-scan-flow-sse";
+import { sseErrorReason } from "./sse-error-reason";
+
+// Issue #648 item 3 — permalink + restore for /web (and /wp, which shares
+// this component) results. The `?s=` encoding (whole result, base64url, an
+// embedded `sharedAt`, 48h expiry) is defined ONCE in
+// website/app/lib/web-scan-share.js, which POST /api/web/scan also imports
+// to build its `reportUrl` (issue #768 item 2) — the link a customer copies
+// from this page and the one the API returns are the same mechanism. No
+// server-side store: there is no `scanId`-keyed persistence to restore from.
+
+/** Pushes the current result into the address bar as `?s=...` so reload
+ *  and copy-link both restore it. Returns the URL, or null when the
+ *  browser refuses the history write (a long encoded result) — a refusal
+ *  must not take the on-screen result down with it. */
+function pushPermalink(result: ScanResult): string | null {
+  try {
+    const url = `${window.location.origin}${window.location.pathname}?s=${encodeShareData(result)}`;
+    window.history.replaceState({}, "", url);
+    return url;
+  } catch {
+    return null; // error-ok — see above
+  }
+}
+
+// Issue #658 item 2 — "why did the score move" needs SOMETHING to compare
+// against. There's no server-side scanId-keyed history for /web scans (same
+// gap item 3/#647 already accepted for the permalink), so the last scan's
+// coverage numbers for THIS target URL are remembered client-side, same
+// pattern/tradeoff as ScanFeedback.tsx's per-scan "already answered" memory.
+// Per-viewer convenience only — never blocks rendering when storage is
+// unavailable (private browsing, quota, SSR).
+const COVERAGE_STORAGE_PREFIX = "gt_web_coverage:";
+
+function loadPreviousCoverage(targetUrl: string): { totalModules?: number; checkedModules?: number; notCheckedModules?: string[]; score?: number; build?: string } | null {
+  try {
+    const raw = window.localStorage.getItem(COVERAGE_STORAGE_PREFIX + targetUrl);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null; // error-ok — storage blocked/unavailable; nothing to compare against
+  }
+}
+
+function saveCoverage(targetUrl: string, result: ScanResult): void {
+  try {
+    window.localStorage.setItem(
+      COVERAGE_STORAGE_PREFIX + targetUrl,
+      JSON.stringify({
+        totalModules: result.totalModules,
+        checkedModules: result.checkedModules,
+        notCheckedModules: result.notCheckedModules,
+        // Issue #661 — score + engine build ride along so the NEXT scan of
+        // this URL can tell a build-caused score move apart from a real
+        // change on the customer's site, even when coverage is unchanged.
+        score: result.healthScore?.score,
+        build: result.build,
+      })
+    );
+  } catch {
+    /* error-ok — storage blocked; the explanation just won't be available next time */
+  }
+}
 
 export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint, placeholderUrl = "https://yoursite.com", brandLabel, initialUrl = "" }: UrlScanFlowProps) {
   type Phase = "idle" | "scanning" | "results" | "error";
@@ -46,9 +110,18 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
   const [elapsedSec, setElapsedSec] = useState(0);
   const [liveModules, setLiveModules] = useState<ModuleProgress[]>([]);
   const [recommendation, setRecommendation] = useState<Recommendation | null>(null);
+  // Issue #658 item 2 — "N checks added" / "M modules excluded" vs the last
+  // scan of this same URL from this browser.
+  const [scoreChangeNote, setScoreChangeNote] = useState<string | null>(null);
   const tickerRef = useRef<NodeJS.Timeout | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const recAbortRef = useRef<AbortController | null>(null);
+  // Paid full-report unlock: after Stripe Checkout, the success_url returns
+  // here as /web?session_id=cs_...&url=<target>. The sessionId rides on every
+  // scan request; the server verifies payment_status=paid via
+  // full-report-auth before lifting the paywall — nothing client-asserted.
+  const sessionIdRef = useRef<string>("");
+  const autoRanRef = useRef(false);
 
   // Debounced pre-scan recommendation fetch. Fires when URL looks valid
   // and hasn't changed for 600ms. Aborts any in-flight previous fetch.
@@ -78,11 +151,40 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
           setRecommendation(data as Recommendation);
         }
       } catch {
-        /* abort or network error — silent */
+        /* error-ok — abort or network error — silent */
       }
     }, 600);
     return () => clearTimeout(timer);
   }, [url, recommendEndpoint, phase]);
+
+  // Restore from a `?s=` permalink (item 3), or Stripe-return auto-run:
+  // /web?session_id=cs_...&url=<target> lands here after a successful
+  // full-report checkout — pick up both params, run the scan once with the
+  // paid session attached. A permalink takes priority: it's a completed
+  // result to render immediately, not a scan to (re-)run.
+  useEffect(() => {
+    if (autoRanRef.current) return;
+    autoRanRef.current = true;
+    const sp = new URLSearchParams(window.location.search);
+    const shared = sp.get("s");
+    if (shared) {
+      const restored = decodeShareData(shared);
+      if (restored) {
+        setUrl(restored.targetUrl || "");
+        setResult(restored);
+        setPhase("results");
+        return;
+      }
+    }
+    const sid = (sp.get("session_id") || "").trim();
+    const paidUrl = (sp.get("url") || "").trim();
+    if (sid) sessionIdRef.current = sid;
+    if (sid && paidUrl) {
+      setUrl(paidUrl);
+      void startScan(paidUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (phase === "scanning") {
@@ -105,7 +207,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
     const res = await fetch(streamEndpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-      body: JSON.stringify({ url: targetUrl }),
+      body: JSON.stringify({ url: targetUrl, ...(sessionIdRef.current ? { sessionId: sessionIdRef.current } : {}) }),
       signal: abort.signal,
     });
     if (!res.ok) {
@@ -113,7 +215,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       try {
         const j = await res.json();
         errMsg = j?.error || errMsg;
-      } catch { /* ignore */ }
+      } catch { /* error-ok — error body unreadable — the status alone is reported */ }
       throw new Error(errMsg);
     }
 
@@ -131,10 +233,17 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
           return [...prev, { name: d.module, state: "running" }];
         });
       } else if (event === "module:end") {
-        const d = data as { module: string; errors?: number; warnings?: number; duration?: number };
+        // Issue #648 items 1-2: the server now says explicitly whether a
+        // module was actually checked. A not-checked module gets its own
+        // ticker state (never "done") and carries its own reason — never
+        // the runtime-dispatch reason from a different part of the report.
+        const d = data as { module: string; status?: "checked" | "not-checked"; errors?: number; warnings?: number; duration?: number; reason?: string };
         setLiveModules((prev) => {
           const i = prev.findIndex((m) => m.name === d.module);
-          const updated: ModuleProgress = { name: d.module, state: "done", errors: d.errors, warnings: d.warnings, duration: d.duration };
+          const updated: ModuleProgress =
+            d.status === "not-checked"
+              ? { name: d.module, state: "not-checked", reason: d.reason, duration: d.duration }
+              : { name: d.module, state: "done", errors: d.errors, warnings: d.warnings, duration: d.duration };
           if (i >= 0) {
             const copy = [...prev];
             copy[i] = updated;
@@ -157,8 +266,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       } else if (event === "complete") {
         completed = data as ScanResult;
       } else if (event === "error") {
-        const d = data as { error?: string };
-        throw new Error(d?.error || "Scan errored mid-stream");
+        throw new Error(sseErrorReason(data));
       }
     }, abort.signal);
 
@@ -170,7 +278,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: targetUrl }),
+      body: JSON.stringify({ url: targetUrl, ...(sessionIdRef.current ? { sessionId: sessionIdRef.current } : {}) }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error || "Scan failed. Please try a different URL.");
@@ -180,7 +288,10 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!url.trim()) return;
-    const targetUrl = url.trim();
+    await startScan(url.trim());
+  }
+
+  async function startScan(targetUrl: string) {
     setError(null);
     setLiveModules([]);
     setPhase("scanning");
@@ -190,8 +301,24 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       const data = streamEndpoint
         ? await runStreaming(targetUrl, abort)
         : await runNonStreaming(targetUrl);
+      // Issue #658 item 2 — compare against the LAST scan of this exact
+      // URL from this browser before overwriting the remembered coverage.
+      const previousCoverage = loadPreviousCoverage(targetUrl);
+      setScoreChangeNote(
+        explainScoreChange(previousCoverage, {
+          totalModules: data.totalModules,
+          checkedModules: data.checkedModules,
+          notCheckedModules: data.notCheckedModules,
+          score: data.healthScore?.score,
+          build: data.build,
+        })
+      );
+      saveCoverage(targetUrl, data);
       setResult(data);
       setPhase("results");
+      // Item 3 — a completed scan gets a URL immediately, not only on an
+      // explicit "share" click, so reload/back never drops the report.
+      pushPermalink(data);
     } catch (err) {
       if ((err as Error)?.name === "AbortError") {
         setPhase("idle");
@@ -212,8 +339,27 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
     setResult(null);
     setError(null);
     setLiveModules([]);
+    setScoreChangeNote(null);
     setPhase("idle");
     setUrl("");
+    // Drop a restored/pushed `?s=` permalink so "scan a different URL"
+    // doesn't leave the old report's link sitting in the address bar.
+    try {
+      window.history.replaceState({}, "", window.location.pathname);
+    } catch { /* error-ok — an unwritable history entry is not worth failing the reset over */ }
+  }
+
+  const [linkCopied, setLinkCopied] = useState(false);
+  async function copyPermalink() {
+    if (!result) return;
+    const url = pushPermalink(result) || window.location.href;
+    try {
+      await navigator.clipboard.writeText(url);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2400);
+    } catch {
+      /* error-ok — clipboard denied; the address bar already carries the link */
+    }
   }
 
   function applyRuntimePayload(payload: RuntimeBlock["payload"]) {
@@ -232,12 +378,23 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
     setResult({
       ...result,
       findings: [...result.findings, ...newFindings],
-      runtime: { ...result.runtime!, status: "completed", payload },
+      runtime: { ...result.runtime!, status: "completed", checked: true, payload },
     });
   }
 
-  // Hide runtime block entirely when unavailable — don't leak infra gaps.
+  // Queued but no signed callback within the deadline + grace: the runtime
+  // pass did not run. Say so (callback-timeout) instead of spinning forever.
+  function markRuntimeTimedOut() {
+    setResult((prev) =>
+      prev && prev.runtime?.status === "queued"
+        ? { ...prev, runtime: { ...prev.runtime, status: "unavailable", reason: "callback-timeout", checked: false, pollUrl: null } }
+        : prev
+    );
+  }
+
   const showRuntime = result?.runtime?.status === "queued" || result?.runtime?.status === "completed";
+  // What the feedback row records as the tier: the free preview or the paid full report.
+  const feedbackTier = result?.preview ? "preview" : "full-report";
 
   return (
     <div className="w-full">
@@ -310,15 +467,29 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
               <span className="font-mono tabular-nums text-foreground">{(result.duration / 1000).toFixed(1)}s</span>
               {brandLabel && <span className="ml-2 text-muted">• {brandLabel}</span>}
             </p>
-            <button
-              onClick={reset}
-              className="text-accent hover:text-accent-hover font-medium transition-colors focus:outline-none focus-visible:underline"
-            >
-              Scan a different URL →
-            </button>
+            <div className="flex items-center gap-4">
+              <button
+                onClick={copyPermalink}
+                className="text-accent hover:text-accent-hover font-medium transition-colors focus:outline-none focus-visible:underline"
+              >
+                {linkCopied ? "Link copied!" : "Copy link to this result"}
+              </button>
+              <button
+                onClick={reset}
+                className="text-accent hover:text-accent-hover font-medium transition-colors focus:outline-none focus-visible:underline"
+              >
+                Scan a different URL →
+              </button>
+            </div>
           </div>
 
-          <HealthScoreCard {...result.healthScore} />
+          <HealthScoreCard
+            {...result.healthScore}
+            notCheckedModules={result.notCheckedModules}
+            notCheckedReasons={result.notCheckedReasons}
+            totalModules={result.totalModules}
+            scoreChangeNote={scoreChangeNote}
+          />
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <StatCard label="Errors" value={result.errorCount} accent="rose" />
@@ -328,8 +499,24 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
           </div>
 
           {showRuntime && result.runtime?.status === "queued" && result.runtime.pollUrl && (
-            <RuntimePending pollUrl={result.runtime.pollUrl} onComplete={applyRuntimePayload} />
+            <RuntimePending
+              pollUrl={result.runtime.pollUrl}
+              timeoutSec={result.runtime.timeoutSec}
+              onComplete={applyRuntimePayload}
+              onTimeout={markRuntimeTimedOut}
+            />
           )}
+
+          {/* The advertised browser pass did not run (not configured, refused,
+              or never called back). Say so — a report that silently omits a
+              whole layer reads as a clean bill of health. */}
+          {result.runtime?.status === "unavailable" && (
+            <RuntimeUnavailable reason={result.runtime.reason} />
+          )}
+
+          {/* Issue #648 item 4 — free regardless of `result.preview`: check
+              NAMES are not the paid part, only the fix guidance below is. */}
+          <ModuleChecksCard moduleChecks={result.moduleChecks} />
 
           {result.findings.length > 0 ? (
             <div>
@@ -345,12 +532,12 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
               </div>
               <div className="space-y-3">
                 {result.findings.map((f, i) => (
-                  <FindingRow key={`${f.ruleKey}-${i}`} finding={f} index={i} />
+                  <FindingRow key={`${f.ruleKey}-${i}`} finding={f} index={i} scanId={result.scanId} tier={feedbackTier} />
                 ))}
               </div>
 
               <div className="mt-6">
-                <CopyForClaudeButton result={result} />
+                <CopyForAgentButton result={result} />
               </div>
             </div>
           ) : (
@@ -362,6 +549,10 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             </div>
           )}
 
+          {/* One question, once per scan — the answer is what reaches us
+              before a review site does. */}
+          <ScanFeedback surface={suite} scanId={result.scanId} tier={feedbackTier} contextKey={result.targetUrl} />
+
           {result.paywall && result.paywall.remainingCount > 0 && (
             <PaywallCard paywall={result.paywall} targetUrl={result.targetUrl} />
           )}
@@ -372,7 +563,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
               <Link href="/" className="text-accent hover:underline font-medium">
                 GateTest
               </Link>{" "}
-              engine — 90+ static checks plus live browser runtime capture.
+              engine — 90+ live checks; the real-browser runtime pass is rolling out and is reported separately when it runs.
             </p>
           </div>
         </div>

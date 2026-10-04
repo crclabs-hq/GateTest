@@ -20,6 +20,13 @@
  * Free preview returns the top 3 highest-signal clusters plus a
  * health-score verdict (0-100). Full report unlocks once payment is
  * captured.
+ *
+ * Wall-clock budget (issue #768 item 1): `maxDuration` is not enforced by
+ * `next start`, so the route keeps its own deadline (web-scan-budget.js,
+ * default 50 s, env GATETEST_WEB_SCAN_BUDGET_MS). When it fires the answer is
+ * still a 200 — `partial: true`, the modules that finished, the rest listed
+ * in `notCheckedReasons` with the budget reason, and `streamUrl` for a full
+ * crawl. Every response carries `reportUrl`, the shareable `?s=` permalink.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -29,12 +36,53 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { engineBuild } = require("@/app/lib/engine-build") as { engineBuild: () => string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
   createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
     guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
   };
   PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
 };
+
+// One definition each (Doctrine #4): the budget/deadline, the permalink
+// encoding (shared with UrlScanFlow.tsx) and the runtime-not-run wording.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const {
+  resolveWebScanBudgetMs, perPageTimeoutMs, createDeadline, unfinishedModules, partialCoverage, partialNote,
+} = require("@/app/lib/web-scan-budget") as {
+  resolveWebScanBudgetMs: () => number;
+  perPageTimeoutMs: (budgetMs: number) => number;
+  createDeadline: (budgetMs: number) => {
+    readonly expired: boolean;
+    remainingMs: () => number;
+    raceOr: <T>(p: Promise<T>, fallback: T) => Promise<T>;
+    dispose: () => void;
+  };
+  unfinishedModules: (suite: string[], results: Array<{ module?: string; name?: string }>, budgetMs: number) => Array<{ module: string; reason: string }>;
+  partialCoverage: (
+    coverage: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> },
+    unfinished: Array<{ module: string; reason: string }>,
+    suiteSize: number,
+  ) => { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> };
+  partialNote: (budgetMs: number, streamUrl: string) => string;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { buildReportUrl } = require("@/app/lib/web-scan-share") as {
+  buildReportUrl: (result: Record<string, unknown>, origin: string) => string;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { RUNTIME_REASONS, DISPATCH_FAILED_PREFIX, runtimeNotRunExplanation, markRuntimeNotChecked } = require("@/app/lib/web-runtime-reasons") as {
+  RUNTIME_REASONS: { BUDGET_EXHAUSTED: string };
+  DISPATCH_FAILED_PREFIX: string;
+  runtimeNotRunExplanation: (reason: string | null | undefined) => string;
+  markRuntimeNotChecked: (
+    coverage: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> },
+    reason: string | null | undefined,
+  ) => { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> };
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
 
 const _webScanLimiter = createLimiter(PRESETS.webScan);
 
@@ -46,6 +94,60 @@ interface WebScanRequest {
   url?: string;
   fullReport?: boolean;
   sessionId?: string;
+  /**
+   * Optional session auth so the crawl can reach pages behind a login
+   * (Craig-authorized 2026-07-25, hosted half of the authed-crawl feature).
+   * Engine-side same-origin gating (src/modules/live-crawler-auth.js)
+   * guarantees these values are only ever sent to the scan target's origin.
+   * Per-request only — never stored, never logged, never echoed back.
+   */
+  auth?: {
+    headers?: Record<string, string>;
+    cookie?: string;
+  };
+}
+
+const AUTH_MAX_HEADERS = 10;
+const AUTH_MAX_VALUE_LEN = 4096;
+const AUTH_HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/;
+
+/**
+ * Validate + sanitize the optional auth block. Returns null when absent,
+ * a sanitized copy when valid, or an { error } when malformed — malformed
+ * auth must 400 rather than silently scan unauthenticated (the customer
+ * would get a report full of login-redirect noise believing it covered
+ * their authed pages).
+ */
+function sanitizeAuth(auth: WebScanRequest["auth"]): { headers?: Record<string, string>; cookie?: string } | { error: string } | null {
+  if (auth === undefined || auth === null) return null;
+  if (typeof auth !== "object" || Array.isArray(auth)) return { error: "auth must be an object" };
+  const out: { headers?: Record<string, string>; cookie?: string } = {};
+
+  if (auth.headers !== undefined) {
+    if (typeof auth.headers !== "object" || auth.headers === null || Array.isArray(auth.headers)) {
+      return { error: "auth.headers must be an object of header name → value" };
+    }
+    const entries = Object.entries(auth.headers);
+    if (entries.length > AUTH_MAX_HEADERS) return { error: `auth.headers: at most ${AUTH_MAX_HEADERS} headers` };
+    const headers: Record<string, string> = {};
+    for (const [name, value] of entries) {
+      if (!AUTH_HEADER_NAME_RE.test(name)) return { error: `auth.headers: invalid header name "${name.slice(0, 40)}"` };
+      if (typeof value !== "string" || value.length === 0 || value.length > AUTH_MAX_VALUE_LEN || /[\r\n]/.test(value)) {
+        return { error: `auth.headers: invalid value for "${name}"` };
+      }
+      headers[name] = value;
+    }
+    if (Object.keys(headers).length > 0) out.headers = headers;
+  }
+
+  if (auth.cookie !== undefined) {
+    if (typeof auth.cookie !== "string" || auth.cookie.length === 0 || auth.cookie.length > AUTH_MAX_VALUE_LEN || /[\r\n]/.test(auth.cookie)) {
+      return { error: "auth.cookie must be a non-empty single-line string" };
+    }
+    out.cookie = auth.cookie;
+  }
+
+  return out.headers || out.cookie ? out : null;
 }
 
 interface WebFinding {
@@ -54,174 +156,18 @@ interface WebFinding {
   body: string;
   module: string;
   ruleKey: string;
+  // The Fifty, move 14: 'deterministic' | 'model' | 'mixed' — set once in
+  // scan-finding-translate.js from the raw engine check.
+  verdictSource: "deterministic" | "model" | "mixed";
 }
 
-/**
- * Translate a raw check into a customer-facing finding. Reuses the same
- * pattern as /api/wp/scan but with generic web copy — no WordPress-isms.
- */
-function translateFinding(check: {
-  name: string;
-  severity?: string;
-  message?: string;
-}): WebFinding | null {
-  const sev = (check.severity || "info").toLowerCase();
-  if (sev !== "error" && sev !== "warning" && sev !== "info") return null;
-  if (sev === "info") return null; // summaries / config notes are not customer-facing
-
-  const name = check.name;
-  let title = check.message || name;
-  let body = check.message || "";
-  let module = "general";
-
-  if (name.startsWith("web-headers:")) {
-    module = "webHeaders";
-    title = "Missing or weak security header";
-    body =
-      (check.message || "") +
-      `\n\nFix: add the header in your reverse proxy (nginx, Caddy, Apache), CDN (Cloudflare, Fastly), or app server (Next.js headers(), Express helmet middleware).`;
-  } else if (name.startsWith("tls-")) {
-    module = "tlsSecurity";
-    title = "HTTPS / TLS issue";
-    body = check.message || "";
-  } else if (name.startsWith("cookie-")) {
-    module = "cookieSecurity";
-    title = "Cookie hardening missing";
-    body = check.message || "";
-  } else if (name.startsWith("runtime-errors:page-error") || name.startsWith("runtime-errors:initial-status")) {
-    module = "runtimeErrors";
-    title = "JavaScript error on page load";
-    body =
-      (check.message || "") +
-      `\n\nWhy it matters: uncaught JS errors break interactive features (forms, navigation, search). Real visitors see a blank or partially-loaded page.`;
-  } else if (name.startsWith("runtime-errors:console-error")) {
-    module = "runtimeErrors";
-    title = "Console error during load";
-    body = check.message || "";
-  } else if (name.startsWith("runtime-errors:network")) {
-    module = "runtimeErrors";
-    title = "Network resource failed to load";
-    body =
-      (check.message || "") +
-      `\n\nFailed assets (scripts, images, fonts) often mean broken features and a degraded experience.`;
-  } else if (name.startsWith("runtime-errors:csp-violation")) {
-    module = "runtimeErrors";
-    title = "Content Security Policy violation";
-    body =
-      (check.message || "") +
-      `\n\nA real browser blocked something the page tried to do. Often this means a third-party script or analytics tag is broken — or your CSP is too strict for your own code.`;
-  } else if (name.startsWith("runtime-errors:mixed-content")) {
-    module = "runtimeErrors";
-    title = "Mixed content blocked";
-    body =
-      (check.message || "") +
-      `\n\nYour HTTPS page tried to load HTTP assets — modern browsers refuse to load them. Convert all asset URLs to https://.`;
-  } else if (name.startsWith("runtime-errors:hydration")) {
-    module = "runtimeErrors";
-    title = "Hydration mismatch (React/Vue/Next.js)";
-    body =
-      (check.message || "") +
-      `\n\nServer-rendered HTML did not match the client React tree on first paint. Users see flicker, blank content, or interactive elements that don't respond until the page re-renders.`;
-  } else if (name.startsWith("runtime-errors:navigation")) {
-    module = "runtimeErrors";
-    title = "Page failed to load in a real browser";
-    body =
-      (check.message || "") +
-      `\n\nA headless Chromium instance could not reach this page. If a scanner can't load it, real visitors will hit the same wall.`;
-  } else if (name === "crawl:broken-links" || name === "crawl:broken-images") {
-    module = "liveCrawler";
-    title = name === "crawl:broken-images" ? "Broken image(s) on your site" : "Broken link(s) on your site";
-    body =
-      (check.message || "") +
-      `\n\nVisitors clicking these get a 404 — bad for conversion and SEO.`;
-  } else if (name === "crawl:broken-scripts") {
-    module = "liveCrawler";
-    title = "Broken JavaScript bundle";
-    body =
-      (check.message || "") +
-      `\n\nWhen a JS file 404s, the features depending on it silently break. Users may not even see an error — they just won't be able to use search, forms, or interactive elements.`;
-  } else if (name === "crawl:broken-stylesheets") {
-    module = "liveCrawler";
-    title = "Broken stylesheet";
-    body =
-      (check.message || "") +
-      `\n\nVisitors see raw HTML with no styling for the few seconds before the page falls back, or permanently if the file never loads.`;
-  } else if (name === "crawl:missing-meta-description") {
-    module = "liveCrawler";
-    title = "Pages missing meta description";
-    body =
-      (check.message || "") +
-      `\n\nGoogle's snippet text uses your meta description. Without one, Google guesses — usually poorly. Click-through rate suffers.`;
-  } else if (name === "crawl:missing-canonical") {
-    module = "liveCrawler";
-    title = "Pages missing canonical link";
-    body =
-      (check.message || "") +
-      `\n\nWithout a canonical, multiple URLs (with/without trailing slash, with/without query strings) can be indexed as separate pages — diluting SEO authority.`;
-  } else if (name === "crawl:slow-pages") {
-    module = "liveCrawler";
-    title = "Slow-loading pages";
-    body =
-      (check.message || "") +
-      `\n\nReal users bounce when TTFB exceeds ~2.5 seconds. Each second past that costs measurable revenue.`;
-  } else if (name === "crawl:anchor-missing-target") {
-    module = "liveCrawler";
-    title = "Anchor links pointing at non-existent targets";
-    body =
-      (check.message || "") +
-      `\n\nA visitor clicks the link and nothing happens. Either remove the anchor or add the id to the target element.`;
-  } else if (name === "crawl:duplicate-titles") {
-    module = "liveCrawler";
-    title = "Duplicate page titles";
-    body =
-      (check.message || "") +
-      `\n\nMultiple pages share a <title>. Browser tabs become indistinguishable and Google de-prioritises duplicated content.`;
-  } else if (name === "crawl:sitemap-missing") {
-    module = "liveCrawler";
-    title = "No sitemap.xml found";
-    body = check.message || "";
-  } else if (name === "crawl:robots-missing") {
-    module = "liveCrawler";
-    title = "No robots.txt found";
-    body = check.message || "";
-  } else if (name === "crawl:favicon-missing") {
-    module = "liveCrawler";
-    title = "No favicon found";
-    body = check.message || "";
-  } else if (name.startsWith("crawl:error:")) {
-    module = "liveCrawler";
-    const errType = name.replace("crawl:error:", "");
-    title = `Site issue detected: ${errType.replace(/-/g, " ")}`;
-    body = check.message || "";
-  } else if (name.startsWith("accessibility:") || name.includes("a11y")) {
-    module = "accessibility";
-    title = "Accessibility issue";
-    body = check.message || "";
-  } else if (name.startsWith("seo:")) {
-    module = "seo";
-    title = "SEO issue";
-    body = check.message || "";
-  } else if (name.startsWith("links:") || name.startsWith("broken-link")) {
-    module = "links";
-    title = "Broken link or image";
-    body = check.message || "";
-  } else if (name.startsWith("performance:")) {
-    module = "performance";
-    title = "Performance issue";
-    body = check.message || "";
-  } else {
-    title = (check.message || name).split(":").slice(0, 2).join(":");
-    body = check.message || `Raw finding: ${name}`;
-  }
-
-  return {
-    severity: sev as "error" | "warning" | "info",
-    title,
-    body,
-    module,
-    ruleKey: name,
-  };
-}
+// Doctrine #4 (one definition, imported) / issue #695: translateFinding
+// used to be a per-route copy; it now lives in scan-finding-translate.js
+// and is imported by all four hosted scan routes (web + wp, JSON + stream).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { translateFinding } = require("@/app/lib/scan-finding-translate") as {
+  translateFinding: (check: { name: string; severity?: string; message?: string; verdictSource?: string }) => WebFinding | null;
+};
 
 /**
  * Convert a url-prober finding (live HTTP response analysis) to WebFinding.
@@ -243,6 +189,7 @@ function translateProbeFinding(pf: {
     body: pf.message + "\n\n*Detected from the live server response — not from static config file analysis.*",
     module: pf.module,
     ruleKey: `live:${pf.rule}`,
+    verdictSource: "deterministic",
   };
 }
 
@@ -281,6 +228,11 @@ export async function POST(req: NextRequest) {
   // report for free.
   fullReport = await resolveFullReportAccess(req, body);
 
+  const sanitizedAuth = sanitizeAuth(body.auth);
+  if (sanitizedAuth && "error" in sanitizedAuth) {
+    return NextResponse.json({ error: sanitizedAuth.error }, { status: 400 });
+  }
+
   const validated = await resolveAndValidateUrl(url || "");
   if (!validated.ok) {
     return NextResponse.json(
@@ -293,6 +245,13 @@ export async function POST(req: NextRequest) {
     );
   }
   const parsed = validated.url;
+
+  // The wall-clock budget starts once the request is known to be scannable
+  // (issue #768 item 1); every await below that can hang is raced against it.
+  // Disposed on both exits below (the 500 path and the final response).
+  const budgetMs = resolveWebScanBudgetMs();
+  const perPageMs = perPageTimeoutMs(budgetMs);
+  const deadline = createDeadline(budgetMs);
 
   const targetUrl = `${parsed.protocol}//${parsed.host}`;
 
@@ -320,7 +279,7 @@ export async function POST(req: NextRequest) {
     GateTest: new (root: string, opts?: Record<string, unknown>) => {
       init: () => { runSuite: (name: string) => Promise<unknown> };
       registry: { list: () => string[] };
-      config: { set?: (key: string, value: unknown) => void; data?: Record<string, unknown> };
+      config: { set?: (key: string, value: unknown) => void; data?: Record<string, unknown>; getSuite?: (name: string) => string[] };
     };
   };
 
@@ -333,7 +292,7 @@ export async function POST(req: NextRequest) {
   const startTime = Date.now();
   const previousExitCode = process.exitCode;
   // Stable per-scan id used to link the static probe results with the
-  // runtime payload that Vapron will POST back to us.
+  // runtime payload that the platform worker (Tallrig) will POST back to us.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const cryptoMod = require("crypto") as typeof import("crypto");
   const scanId = `scn_${cryptoMod.randomBytes(9).toString("hex")}`;
@@ -345,41 +304,106 @@ export async function POST(req: NextRequest) {
   // the gap between what the config says and what the server actually returns.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   let liveProbePromise: Promise<Array<{ module: string; severity: string; rule: string; message: string }>> = Promise.resolve([]);
+  // Whether url-prober actually got a response (regardless of whether it
+  // found anything) — url-prober already covers webHeaders/cookieSecurity/
+  // tlsSecurity live checks for THIS route (module tags in
+  // src/core/reliability/url-prober.js), so those three must not also be
+  // reported `notChecked` in the coverage summary below just because zero
+  // findings came back from it.
+  let liveProbeOk = false;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const urlProber = require("@/app/lib/reliability/url-prober") as {
-      probeUrl: (args: { url: string; timeoutMs?: number }) => Promise<{
+      probeUrl: (args: { url: string; timeoutMs?: number; authHeaders?: Record<string, string> }) => Promise<{
         findings: Array<{ module: string; severity: string; rule: string; message: string; file: string }>;
         durationMs: number;
         status: number | null;
         error?: string;
       }>;
     };
-    liveProbePromise = urlProber.probeUrl({ url: targetUrl, timeoutMs: 12_000 })
-      .then((r) => r.findings)
+    // Authed scans: the probe carries the session too (same-origin only —
+    // url-prober drops these headers the moment a redirect leaves the
+    // target's origin).
+    const probeAuthHeaders = sanitizedAuth
+      ? { ...(sanitizedAuth.headers || {}), ...(sanitizedAuth.cookie ? { Cookie: sanitizedAuth.cookie } : {}) }
+      : undefined;
+    liveProbePromise = urlProber.probeUrl({
+      url: targetUrl,
+      timeoutMs: Math.min(12_000, perPageMs),
+      ...(probeAuthHeaders && Object.keys(probeAuthHeaders).length > 0 ? { authHeaders: probeAuthHeaders } : {}),
+    })
+      .then((r) => {
+        liveProbeOk = typeof r.status === "number" && !r.error;
+        return r.findings;
+      })
       .catch(() => []);
   } catch {
-    // url-prober unavailable — continue with static-only scan
+    // error-ok — url-prober unavailable — continue with static-only scan
   }
 
-  let summary: { results?: Array<{ module?: string; name?: string; checks?: Array<{ name: string; severity?: string; passed: boolean; message?: string }>; errors?: number; warnings?: number; info?: number; duration?: number; skipped?: string }>; gateStatus?: string; totalErrors?: number; totalWarnings?: number };
+  let summary: { results?: Array<{ module?: string; name?: string; checks?: Array<{ name: string; severity?: string; passed: boolean; message?: string }>; errors?: number; warnings?: number; info?: number; duration?: number; skipped?: string }>; gateStatus?: string; totalErrors?: number; totalWarnings?: number; budgetLimited?: boolean };
+  // Issue #768 item 1: what the suite finished, whether it finished at all,
+  // and which modules it was meant to run — so a deadline that fires mid-suite
+  // still yields the completed modules and an honest list of the rest.
+  const finishedResults: NonNullable<typeof summary.results> = [];
+  let suiteDone = false;
+  let suiteModules: string[] = [];
+
+  // ONE shared fetch (issue #643), and ONE shared definition (issue #681
+  // item 1) of how it's wired onto the engine —
+  // `website/app/lib/live-scan-config.js`, used by both this route and the
+  // streaming `/api/web/scan/stream` so the two routes cannot silently
+  // disagree about which modules a given URL scan checks. webHeaders, seo,
+  // accessibility and cookieSecurity all read the fetch result via
+  // `config.livePage` instead of each re-fetching the page, and report
+  // themselves not-checked when it's absent rather than fabricating a pass.
+  // A failed fetch here is not fatal.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { fetchLivePage, applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
+    fetchLivePage: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+    applyLiveScanConfig: (
+      gt: { config: ({ set?: (k: string, v: unknown) => void; data?: Record<string, unknown> } & Record<string, unknown>) | undefined | null },
+      args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null; sanitizedAuth?: { headers?: Record<string, string>; cookie?: string } | null }
+    ) => void;
+  };
+  // Per-page timeout is a quarter of the budget at most (never the whole of
+  // it), and the fetch is raced against the deadline as well: a dead page
+  // costs one page's timeout, and a fetch that ignores its abort signal
+  // cannot eat the budget either.
+  const livePage = await deadline.raceOr(fetchLivePage(targetUrl, { timeoutMs: perPageMs }), null);
 
   try {
-    const gt = new GateTest(workspace, { silent: true });
+    const gt = new GateTest(workspace, {
+      silent: true,
+      // Soft budget for the engine (stops STARTING modules once spent — also
+      // what stops an abandoned run after the deadline below has answered).
+      budgetMs: deadline.remainingMs(),
+      // liveCrawler paces its crawl against its own module timeout: give it
+      // 60% of the budget so the modules after it still run.
+      moduleTimeouts: { liveCrawler: Math.floor(budgetMs * 0.6) },
+      onProgress: (event: string, payload: unknown) => {
+        if (event !== "module:end" || !payload || typeof payload !== "object") return;
+        const raw = payload as { toJSON?: () => unknown };
+        finishedResults.push((typeof raw.toJSON === "function" ? raw.toJSON() : raw) as (typeof finishedResults)[number]);
+      },
+    });
     gt.init();
-    if (gt.config && typeof gt.config === "object") {
-      if (typeof (gt.config as { set?: (k: string, v: unknown) => void }).set === "function") {
-        (gt.config as { set: (k: string, v: unknown) => void }).set("targetUrl", targetUrl);
-        (gt.config as { set: (k: string, v: unknown) => void }).set("webUrl", targetUrl);
-      } else if ((gt.config as { data?: Record<string, unknown> }).data) {
-        (gt.config as { data: Record<string, unknown> }).data.targetUrl = targetUrl;
-        (gt.config as { data: Record<string, unknown> }).data.webUrl = targetUrl;
-      }
-    }
-    summary = (await gt.init().runSuite("web")) as typeof summary;
+    // GateTestConfig.set is a real dot-path setter as of 2026-07-25 — before
+    // that this whole block silently no-op'd (neither `.set` nor `.data`
+    // existed) and the suite ran without a targetUrl. See config.js set().
+    applyLiveScanConfig(gt, { targetUrl, livePage, sanitizedAuth });
+    if (typeof gt.config.set === "function") gt.config.set("modules.liveCrawler.pageTimeout", perPageMs);
+    suiteModules = typeof gt.config.getSuite === "function" ? gt.config.getSuite("web") : [];
+    const outcome = await deadline.raceOr<{ done: boolean; summary: typeof summary | null }>(
+      (gt.init().runSuite("web") as Promise<typeof summary>).then((done) => ({ done: true, summary: done })),
+      { done: false, summary: null },
+    );
+    suiteDone = outcome.done;
+    summary = outcome.summary ?? { results: finishedResults };
   } catch (err) {
+    deadline.dispose();
     process.exitCode = previousExitCode;
-    try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }
     const msg = err instanceof Error ? err.message : "Unexpected scan failure";
     return NextResponse.json(
       { error: `Scan failed: ${msg}. Please try again or contact support.` },
@@ -387,11 +411,11 @@ export async function POST(req: NextRequest) {
     );
   } finally {
     process.exitCode = previousExitCode;
-    try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }
   }
 
   // Await the concurrent live probe and fold its findings in with the static ones.
-  const liveProbeFindings = await liveProbePromise;
+  const liveProbeFindings = await deadline.raceOr(liveProbePromise, []);
   const allFindings: WebFinding[] = [];
   for (const r of summary.results || []) {
     if (!Array.isArray(r.checks)) continue;
@@ -412,24 +436,101 @@ export async function POST(req: NextRequest) {
       findings: WebFinding[],
       opts?: { includeInfo?: boolean }
     ) => {
-      clusters: Array<{ ruleKey: string; severity: 'error' | 'warning' | 'info'; title: string; body: string; module: string; count: number; instances: WebFinding[]; isHighSignal: boolean }>;
+      clusters: Array<{ ruleKey: string; severity: 'error' | 'warning' | 'info'; title: string; body: string; module: string; count: number; instances: WebFinding[]; isHighSignal: boolean; verdictSource: 'deterministic' | 'model' | 'mixed' }>;
       totalIn: number;
       totalInstances: number;
       droppedInfo: number;
     };
   };
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { computeHealthScore } = require("@/app/lib/health-score") as {
-    computeHealthScore: (clusters: Array<{ severity: string; isHighSignal: boolean; count: number; ruleKey?: string }>) => {
+  const { computeHealthScore, deriveModuleCoverage, deriveFreeCheckNames, LIVE_URL_MODULES } = require("@/app/lib/health-score") as {
+    computeHealthScore: (
+      clusters: Array<{ severity: string; isHighSignal: boolean; count: number; ruleKey?: string }>,
+      moduleCoverage?: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> },
+    ) => {
       score: number;
       grade: 'A' | 'B' | 'C' | 'D' | 'F';
       deductions: Array<unknown>;
       summary: string;
+      coverage?: { totalModules: number; checkedModules: number; notCheckedModules: string[] };
     };
+    deriveModuleCoverage: (results: typeof summary.results) => { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> };
+    deriveFreeCheckNames: (results: typeof summary.results, liveModules?: string[]) => Array<{ module: string; status: 'checked' | 'not-checked'; reason?: string; duration?: number; checks: Array<{ name: string; passed: boolean; severity: string }> }>;
+    LIVE_URL_MODULES: string[];
   };
 
   const clusterResult = clusterAndRankUrlFindings(allFindings);
-  const healthScore = computeHealthScore(clusterResult.clusters);
+  // Six of the fourteen `web`-suite modules are file scanners with nothing
+  // to read on a URL-only scan (issue #643) — they report `notChecked`
+  // instead of a fabricated pass. url-prober (above) already covers
+  // webHeaders/cookieSecurity/tlsSecurity live checks for this route
+  // independently of those modules, so a module that reports itself
+  // not-checked but WAS covered by url-prober must not double-count as
+  // uncovered.
+  let moduleCoverage = deriveModuleCoverage(summary.results || []);
+  // Issue #768 item 1: the deadline fired mid-suite (or the engine's own
+  // budget deferred modules) — the modules that never ran are not-checked
+  // with the budget reason, over the WHOLE suite as the denominator.
+  const partial = !suiteDone || summary.budgetLimited === true;
+  const unfinished = partial ? unfinishedModules(suiteModules, summary.results || [], budgetMs) : [];
+  if (partial) moduleCoverage = partialCoverage(moduleCoverage, unfinished, suiteModules.length);
+  if (liveProbeOk) {
+    const PROBE_COVERED = new Set(['webHeaders', 'cookieSecurity', 'tlsSecurity']);
+    moduleCoverage.notChecked = moduleCoverage.notChecked.filter((n) => !PROBE_COVERED.has(n.module));
+    moduleCoverage.checkedModules = Math.max(0, moduleCoverage.totalModules - moduleCoverage.notChecked.length);
+  }
+  // The headless-browser runtime pass (live JS errors, hydration mismatches,
+  // CSP violations, network failures) needs a long-running container with
+  // Chromium — the platform worker's job. web-runtime-gate.js is the ONE
+  // decision (shared with the stream routes): it dispatches only when token +
+  // secret + base URL are all present, otherwise it says so with a reason code
+  // and nothing leaves the box (KI #111 — fail closed, and say what did not run).
+  // Static-probe results ship below either way.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { gateRuntimeScan } = require("@/app/lib/web-runtime-gate") as {
+    gateRuntimeScan: (args: {
+      scanId: string;
+      targetUrl: string;
+      suite: "web" | "wp";
+      auth?: { headers?: Record<string, string>; cookie?: string };
+    }) => Promise<{
+      status: "queued" | "unavailable";
+      reason: string | null;
+      checked: false;
+      jobId: string | null;
+      pollUrl: string | null;
+      timeoutSec?: number;
+    }>;
+  };
+  // Issue #768 item 1: the dispatch is raced against the deadline too — and
+  // when the budget is already spent nothing is dispatched, and the reason
+  // says so rather than blaming a worker that was never asked.
+  const runtimeGate: Awaited<ReturnType<typeof gateRuntimeScan>> = deadline.expired
+    ? { status: "unavailable" as const, reason: RUNTIME_REASONS.BUDGET_EXHAUSTED, checked: false as const, jobId: null, pollUrl: null }
+    : await deadline.raceOr(
+        gateRuntimeScan({
+          scanId,
+          targetUrl,
+          suite: "web",
+          // Authed scans: forward the session so the headless-browser worker
+          // reaches the same pages the crawl did. The platform scopes it same-origin
+          // (its own live-crawler-auth). Rides the HMAC-signed body.
+          ...(sanitizedAuth ? { auth: sanitizedAuth } : {}),
+        }),
+        { status: "unavailable" as const, reason: `${DISPATCH_FAILED_PREFIX}timeout`, checked: false as const, jobId: null, pollUrl: null },
+      );
+  deadline.dispose();
+  // Issue #768 item 5: an unavailable runtime pass is a not-checked entry
+  // with its plain-English sentence, not a silent gap (see markRuntimeNotChecked).
+  if (runtimeGate.status === "unavailable") moduleCoverage = markRuntimeNotChecked(moduleCoverage, runtimeGate.reason);
+
+  const healthScore = computeHealthScore(clusterResult.clusters, moduleCoverage);
+  // Issue #648 item 4: check NAMES for the four live-URL modules are free —
+  // only the fix guidance (findings[].body) stays behind the paywall below.
+  const moduleChecks = deriveFreeCheckNames(summary.results || [], LIVE_URL_MODULES);
+  for (const u of unfinished) {
+    if (LIVE_URL_MODULES.includes(u.module)) moduleChecks.push({ module: u.module, status: "not-checked", reason: u.reason, checks: [] });
+  }
 
   const PREVIEW_LIMIT = 3;
   const isPreview = !fullReport;
@@ -442,51 +543,11 @@ export async function POST(req: NextRequest) {
     ruleKey: c.ruleKey,
     instanceCount: c.count,
     highSignal: c.isHighSignal,
+    verdictSource: c.verdictSource,
   }));
 
-  // Dispatch the headless-browser runtime scan to Vapron (worker tier).
-  // Static probes already ran inline on this serverless function. The
-  // runtime checks (live JS errors, hydration mismatches, CSP violations,
-  // network failures) need a long-running container with Chromium —
-  // that's Vapron's job. Best effort: if dispatch fails we still ship
-  // the static-probe results below.
-  let runtimeStatus: "queued" | "unavailable" = "unavailable";
-  let runtimeJobId: string | null = null;
-  let runtimeReason: string | null = null;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { dispatchRuntimeScan } = require("@/app/lib/vapron-dispatch") as {
-      dispatchRuntimeScan: (opts: {
-        scanId: string;
-        targetUrl: string;
-        suite: string;
-        callbackUrl: string;
-        deadlineSec?: number;
-      }) => Promise<{ ok: true; jobId: string; queuedAt: string } | { ok: false; reason: string; status?: number }>;
-    };
-    const callbackBase = process.env.GATETEST_PUBLIC_BASE_URL || process.env.NEXT_PUBLIC_BASE_URL || "";
-    if (callbackBase) {
-      const result = await dispatchRuntimeScan({
-        scanId,
-        targetUrl,
-        suite: "web",
-        callbackUrl: `${callbackBase.replace(/\/$/, "")}/api/web/scan/runtime-callback`,
-        deadlineSec: 60,
-      });
-      if (result.ok) {
-        runtimeStatus = "queued";
-        runtimeJobId = result.jobId;
-      } else {
-        runtimeReason = result.reason;
-      }
-    } else {
-      runtimeReason = "GATETEST_PUBLIC_BASE_URL not configured";
-    }
-  } catch (err) {
-    runtimeReason = err instanceof Error ? err.message : String(err);
-  }
-
-  return NextResponse.json({
+  const streamUrl = siteUrl("/api/web/scan/stream");
+  const result = {
     scanId,
     targetUrl,
     scannedAt: new Date().toISOString(),
@@ -503,21 +564,57 @@ export async function POST(req: NextRequest) {
     infoCount: clusterResult.droppedInfo,
     preview: isPreview,
     findings,
+    // Say what was not checked wherever the result is read (Doctrine #6).
+    totalModules: moduleCoverage.totalModules,
+    checkedModules: moduleCoverage.checkedModules,
+    notCheckedModules: moduleCoverage.notChecked.map((n) => n.module),
+    // Issue #658 item 1: carry the module's own not-checked reason through
+    // the persisted/returned scan record (and, since the share-link is this
+    // same JSON re-encoded client-side, through the share payload too) —
+    // before this fix only the bare module name survived past this route.
+    notCheckedReasons: moduleCoverage.notChecked,
+    // Free regardless of `preview` — check NAMES are not the paid part,
+    // only the fix guidance in `findings[].body` is (item 4).
+    moduleChecks,
+    // Issue #661 — the engine build stamp, the SAME value `/api/platform-
+    // status` reports as `commit`. Carried so a customer's client-side
+    // per-URL snapshot (UrlScanFlow.tsx) can tell "the engine changed
+    // between your two scans" apart from "your site changed".
+    build: engineBuild(),
+    // Honesty flag: true when the caller supplied a session. It is carried
+    // by the crawl, the live probe, AND (in the HMAC-signed dispatch body)
+    // the runtime browser worker — so authenticated coverage is end-to-end.
+    authenticatedScan: Boolean(sanitizedAuth),
+    // { status, reason, checked, jobId, pollUrl, timeoutSec } — see web-runtime-gate.js.
+    // The session-forwarded note is only true when a job was actually queued.
     runtime: {
-      status: runtimeStatus,
-      jobId: runtimeJobId,
-      reason: runtimeReason,
-      pollUrl: runtimeStatus === "queued" ? `/api/web/scan/runtime-status?scanId=${scanId}` : null,
+      ...runtimeGate,
+      // Issue #768 item 5: the same sentence the /web page renders and the
+      // runtimeErrors not-checked entry carries, from the one definition.
+      ...(runtimeGate.status === "unavailable" ? { explanation: runtimeNotRunExplanation(runtimeGate.reason) } : {}),
+      note: sanitizedAuth && runtimeGate.status === "queued"
+        ? "Your session was forwarded to the runtime browser worker — authenticated coverage applies to the crawl, live probe, and runtime checks."
+        : null,
     },
     paywall: isPreview
       ? {
           remainingCount: Math.max(0, clusterResult.clusters.length - findings.length),
           fullReportPriceUsd: 29,
           fullReportCadence: "one-shot",
-          ctaUrl: "/api/checkout?tier=quick",
+          ctaUrl: "/checkout?tier=web_scan",
         }
       : null,
-  });
+    // Issue #768 item 1: same keys whether or not the budget fired, so a
+    // caller never has to branch on shape.
+    partial,
+    budgetMs,
+    partialNote: partial ? partialNote(budgetMs, streamUrl) : null,
+    streamUrl: partial ? streamUrl : null,
+  };
+  // Issue #768 item 2: the shareable link IS this result, encoded (the one
+  // `?s=` mechanism /web restores from) — built last so it encodes everything
+  // above, never itself.
+  return NextResponse.json({ ...result, reportUrl: buildReportUrl(result, siteUrl()) });
 }
 
 export async function GET() {

@@ -20,6 +20,7 @@
 
 const fs   = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 
 const KB = 1024;
@@ -53,7 +54,7 @@ function parseNextManifest(nextDir) {
           chunks.push({ name: file, size, route: page });
         }
       }
-    } catch { /* skip */ }
+    } catch { /* error-ok — unreadable manifest entry — the chunk is not measured */ }
   }
 
   // static/chunks directory — scan for large chunks
@@ -68,7 +69,7 @@ function parseNextManifest(nextDir) {
           chunks.push({ name: `static/chunks/${f}`, size, route: null });
         }
       }
-    } catch { /* skip */ }
+    } catch { /* error-ok — unreadable chunks directory — nothing to measure */ }
   }
 
   return chunks;
@@ -97,10 +98,10 @@ function scanDistDir(distDir) {
         const full = path.join(dir, e.name);
         if (e.isDirectory()) { walk(full); continue; }
         if (e.name.endsWith('.js') && !e.name.endsWith('.min.js')) {
-          chunks.push({ name: path.relative(distDir, full), size: fs.statSync(full).size, route: null });
+          chunks.push({ name: repoRelative(distDir, full), size: fs.statSync(full).size, route: null });
         }
       }
-    } catch { /* skip */ }
+    } catch { /* error-ok — unreadable dist entry — the chunk is not measured */ }
   };
   walk(distDir);
   return chunks;
@@ -146,14 +147,22 @@ class BundleSize extends BaseModule {
             }
           }
         }
-      } catch { /* skip */ }
+      } catch { /* error-ok — unreadable manifest — this bundler's chunks are not measured */ }
     }
 
-    // Generic dist scan (if no manifest found)
+    // Generic dist scan (if no manifest found). Without a bundler manifest
+    // we cannot know these are PAGE bundles: lodash commits `dist/lodash.js`
+    // (533 KB) and it is a library artefact a consumer tree-shakes, not a
+    // chunk a browser downloads. Budgets designed for web apps report at
+    // WARNING here — visible, never blocking (corpus gate 2026-09-02).
+    let genericDist = false;
     if (chunks.length === 0) {
       const distDir = path.join(projectRoot, 'dist');
       chunks.push(...scanDistDir(distDir));
+      genericDist = chunks.length > 0;
     }
+    const overBudgetSeverity = genericDist ? 'warning' : 'error';
+    const budgetNote = genericDist ? ' (no bundler manifest found — dist/ measured as generic output, so this is advisory)' : '';
 
     if (chunks.length === 0) {
       result.addCheck('bundle-size:no-build-output', true, {
@@ -170,8 +179,8 @@ class BundleSize extends BaseModule {
     if (largest.size > budgets.largestSingleChunk.error) {
       issueCount++;
       result.addCheck('bundle-size:largest-chunk-error', false, {
-        severity: 'error',
-        message: `Largest JS chunk \`${largest.name}\` is ${fmtKB(largest.size)} — exceeds ${fmtKB(budgets.largestSingleChunk.error)} error budget`,
+        severity: overBudgetSeverity,
+        message: `Largest JS chunk \`${largest.name}\` is ${fmtKB(largest.size)} — exceeds ${fmtKB(budgets.largestSingleChunk.error)} error budget${budgetNote}`,
         fix: 'Use dynamic import() to code-split this chunk. Identify large dependencies with `npm run analyze` or `npx source-map-explorer`.',
       });
     } else if (largest.size > budgets.largestSingleChunk.warning) {
@@ -188,8 +197,8 @@ class BundleSize extends BaseModule {
     if (totalSize > budgets.totalPageJs.error) {
       issueCount++;
       result.addCheck('bundle-size:total-error', false, {
-        severity: 'error',
-        message: `Total JS output is ${fmtKB(totalSize)} — exceeds ${fmtKB(budgets.totalPageJs.error)} error budget`,
+        severity: overBudgetSeverity,
+        message: `Total JS output is ${fmtKB(totalSize)} — exceeds ${fmtKB(budgets.totalPageJs.error)} error budget${budgetNote}`,
         fix: 'Audit large dependencies with `npx bundlephobia`. Remove unused libraries. Use tree-shakeable alternatives.',
       });
     } else if (totalSize > budgets.totalPageJs.warning) {

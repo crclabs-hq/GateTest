@@ -1,62 +1,72 @@
-"use client";
+// Server Component on purpose (#679 item 5): /docs redirects here, and a
+// crawler or `curl` following that redirect must find the install snippets
+// — the CLI command, the Action YAML, the MCP config — in the FIRST HTML
+// response, not only after client-side JS runs. Only the copy-to-clipboard
+// button (CopyButton.tsx) needs the browser, so it is the one piece split
+// into its own "use client" file.
 
-import { useState } from "react";
 import Link from "next/link";
+// Version + module count come from the generated stats, never typed here.
+// This demo line read "v1.59.0 — 122 modules" while the CLI printed v1.61.0.
+import siteStats from "../data/site-stats.json";
+import { defaultStats } from "../components/site/StatTiles";
+import { Hero, Section, Card, Terminal } from "../components/v2";
+import CopyButton from "./CopyButton";
 
 const INSTALL_CMD = "curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integrations/scripts/install.sh | bash";
+// install.sh drops the CI workflow, hook and marker — it does NOT put a
+// `gatetest` binary on PATH. The local-scan card therefore installs the CLI
+// from npm first.
+const CLI_INSTALL_CMD = "npm install -g @gatetest/cli";
 const SCAN_CMD = "gatetest scan --suite quick --diff";
 
-type CopyState = "idle" | "copied" | "failed";
+// The same recommended workflow as README.md's "GitHub Action — recommended
+// for most users" section, comments included (#679 item 2): both optional
+// pieces — the secret and the write scope — say what happens without them,
+// on the lines they annotate, not only in prose underneath.
+const ACTION_YAML = `name: GateTest Quality Gate
+on: [push, pull_request]
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # optional: without it, the PR summary comment and inline suggestions
+      # are skipped (warning in the log) — the gate itself still runs and blocks
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crclabs-hq/GateTest@v1
+        with:
+          suite: full
+          auto-fix: \${{ github.event_name == 'pull_request' }}
+        env:
+          # optional: without it, the gate still runs and blocks on findings —
+          # only auto-fix and AI review are skipped
+          ANTHROPIC_API_KEY: \${{ secrets.ANTHROPIC_API_KEY }}`;
 
-function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
-  const [state, setState] = useState<CopyState>("idle");
-
-  async function handleCopy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setState("copied");
-      setTimeout(() => setState("idle"), 2000);
-    } catch (_err) {
-      setState("failed");
-      setTimeout(() => setState("idle"), 2000);
-    }
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={handleCopy}
-      className="shrink-0 flex items-center gap-1.5 text-xs text-white/40 hover:text-teal-400 transition-colors"
-    >
-      {state === "copied" ? (
-        <><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12" /></svg>Copied</>
-      ) : state === "failed" ? (
-        <>&#x2715; Failed</>
-      ) : (
-        <><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>{label}</>
-      )}
-    </button>
-  );
-}
+// The website names no specific MCP client (tests/public-copy-vendor-neutral
+// .test.js) — the generic mcpServers config block works with any of them.
+const MCP_CONFIG = `{ "mcpServers": { "gatetest": { "command": "npx", "args": ["-y", "@gatetest/mcp-server"] } } }`;
 
 const CATCHES = [
-  { icon: "💸", title: "Money in floats", desc: "parseFloat() on billing amounts — sub-cent drift becomes fraud at scale. Finds it across JS + Python with safe-harbour for decimal.js / big.js.", tag: "moneyFloat" },
-  { icon: "🔑", title: "Secrets + rotation age", desc: "Credentials older than 90 days flagged as error. Git-history dated, not guessed. Catches the ones that outlived the breach.", tag: "secrets" },
-  { icon: "⚡", title: "Race conditions", desc: "findOne → create with no transaction or ON CONFLICT guard. The duplicate-insert bug you hit only in prod under load.", tag: "raceCondition" },
-  { icon: "🔁", title: "Async-iteration bugs", desc: "forEach(async ...) — errors swallowed, events processed out of order. Also catches .filter(async) returning Promise-truthy nonsense.", tag: "asyncIteration" },
-  { icon: "🚨", title: "CI supply-chain", desc: "Unpinned GitHub Actions + write-scope GITHUB_TOKEN + ${{ github.event }} shell injection. The attack chain that hits unattended CI.", tag: "ciSecurity" },
-  { icon: "📦", title: "N+1 queries", desc: "Database calls inside map/forEach/for loops across Prisma, TypeORM, Sequelize, Mongoose, Drizzle. Understands Promise.all batching.", tag: "nPlusOne" },
-  { icon: "🌀", title: "Circular imports", desc: "Tarjan SCC across your full import graph. Finds the cycle that reproduces randomly depending on module-cache warmth.", tag: "importCycle" },
-  { icon: "🍪", title: "Session security", desc: "httpOnly:false, secure:false, placeholder secrets. Turns XSS into session takeover. Django / Express / FastAPI all covered.", tag: "cookieSecurity" },
-  { icon: "🔥", title: "Error swallowing", desc: "Empty catch blocks, .catch(noop), fire-and-forget .save() with no await. Failure becomes invisible success.", tag: "errorSwallow" },
-  { icon: "📡", title: "SSRF vectors", desc: "User input flowing into fetch() without hostname validation. Taint-tracks across assignments — not just inline calls.", tag: "ssrf" },
-  { icon: "💾", title: "ReDoS patterns", desc: "Nested quantifiers, overlapping alternation, user-controlled regex construction. Catastrophic backtracking before it hits prod.", tag: "redos" },
-  { icon: "⏰", title: "Cron expression bugs", desc: "Invalid field ranges, impossible dates (Feb 30), typo aliases (@weely). The silent-failure class nobody checks.", tag: "cronExpression" },
+  { title: "Money in floats", desc: "parseFloat() on billing amounts — sub-cent drift becomes fraud at scale. Finds it across JS + Python with safe-harbour for decimal.js / big.js.", tag: "moneyFloat" },
+  { title: "Secrets + rotation age", desc: "Credentials older than 90 days flagged as error. Git-history dated, not guessed. Catches the ones that outlived the breach.", tag: "secrets" },
+  { title: "Race conditions", desc: "findOne → create with no transaction or ON CONFLICT guard. The duplicate-insert bug you hit only in prod under load.", tag: "raceCondition" },
+  { title: "Async-iteration bugs", desc: "forEach(async ...) — errors swallowed, events processed out of order. Also catches .filter(async) returning Promise-truthy nonsense.", tag: "asyncIteration" },
+  { title: "CI supply-chain", desc: "Unpinned GitHub Actions + write-scope GITHUB_TOKEN + ${{ github.event }} shell injection. The attack chain that hits unattended CI.", tag: "ciSecurity" },
+  { title: "N+1 queries", desc: "Database calls inside map/forEach/for loops across Prisma, TypeORM, Sequelize, Mongoose, Drizzle. Understands Promise.all batching.", tag: "nPlusOne" },
+  { title: "Circular imports", desc: "Tarjan SCC across your full import graph. Finds the cycle that reproduces randomly depending on module-cache warmth.", tag: "importCycle" },
+  { title: "Session security", desc: "httpOnly:false, secure:false, placeholder secrets. Turns XSS into session takeover. Django / Express / FastAPI all covered.", tag: "cookieSecurity" },
+  { title: "Error swallowing", desc: "Empty catch blocks, .catch(noop), fire-and-forget .save() with no await. Failure becomes invisible success.", tag: "errorSwallow" },
+  { title: "SSRF vectors", desc: "User input flowing into fetch() without hostname validation. Taint-tracks across assignments — not just inline calls.", tag: "ssrf" },
+  { title: "ReDoS patterns", desc: "Nested quantifiers, overlapping alternation, user-controlled regex construction. Catastrophic backtracking before it hits prod.", tag: "redos" },
+  { title: "Cron expression bugs", desc: "Invalid field ranges, impossible dates (Feb 30), typo aliases (@weely). The silent-failure class nobody checks.", tag: "cronExpression" },
 ];
 
 const TERMINAL_LINES = [
   { t: "cmd",  text: "$ gatetest scan --suite quick --diff" },
-  { t: "info", text: "  GateTest v1.59.0 — 120 modules, Claude Sonnet 5" },
+  { t: "info", text: `  GateTest v${siteStats.version} — ${siteStats.modules.total} modules loaded` },
   { t: "info", text: "  Scanning 14 changed files vs main..." },
   { t: "pass", text: "  [PASS] syntax" },
   { t: "pass", text: "  [PASS] lint" },
@@ -73,210 +83,193 @@ const TERMINAL_LINES = [
   { t: "sum",  text: "  3 issues · 2 errors · 1 warning · 8.3s" },
 ];
 
-const T_CLR: Record<string, string> = {
-  cmd:  "text-white font-semibold",
-  info: "text-white/40",
-  pass: "text-emerald-400",
-  fail: "text-red-400",
-  err:  "text-red-300",
-  warn: "text-amber-300",
-  dim:  "text-white/45",
-  sum:  "text-white/70 font-semibold",
-  sep:  "block h-3",
+// Colour by v2 status token, not a Tailwind palette shade, so the terminal
+// reads correctly in both themes without its own overrides.
+const T_STYLE: Record<string, { color?: string; fontWeight?: number }> = {
+  cmd:  { color: "var(--v2-fg)", fontWeight: 600 },
+  info: { color: "var(--v2-muted)" },
+  pass: { color: "var(--v2-ok)" },
+  fail: { color: "var(--v2-bad)" },
+  err:  { color: "var(--v2-bad)" },
+  warn: { color: "var(--v2-warn)" },
+  dim:  {}, // .term-body's own dimmed default colour
+  sum:  { color: "var(--v2-fg)", fontWeight: 600 },
 };
 
+const CMD_ROW = "rounded-[var(--v2-radius-sm)] bg-[var(--v2-bg-alt)] border border-[var(--v2-line-strong)] px-4 py-3 font-mono text-xs flex items-center justify-between gap-3";
+
 export default function DevelopersPage() {
+  const modules = siteStats.modules.total;
+  const stats = defaultStats();
   return (
-    <main className="min-h-screen bg-[#0d1117] text-white">
-
-      {/* Nav */}
-      <nav className="border-b border-white/[0.06] px-6 py-4">
-        <div className="max-w-5xl mx-auto flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-md bg-teal-600 flex items-center justify-center">
-              <span className="text-white font-bold text-xs font-mono">G</span>
+    <main>
+      <Section wrap={false}>
+        <div className="v2-wrap">
+          <Hero
+            kicker={`${modules} modules · 6 tiers · pay per scan or subscribe`}
+            title={<>The QA gate your CI is missing.</>}
+            lede="GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PR on every failure."
+            actions={
+              <>
+                <Link href="/scan/preview" className="v2-btn v2-btn-primary">Free preview scan</Link>
+                <Link href="/github/setup" className="v2-btn">Install on GitHub</Link>
+              </>
+            }
+          >
+            <div className="mt-10 max-w-2xl">
+              <Terminal label="gatetest scan --suite quick --diff" status={<span style={{ color: "var(--v2-bad)" }}>2 issues</span>}>
+                {TERMINAL_LINES.map((l, i) =>
+                  l.t === "sep" ? <div key={i} className="h-2" /> : (
+                    <div key={i} style={T_STYLE[l.t]}>{l.text}</div>
+                  )
+                )}
+              </Terminal>
             </div>
-            <span className="text-base font-bold tracking-tight">Gate<span className="text-teal-400">Test</span></span>
-          </Link>
-          <div className="flex items-center gap-5 text-sm text-white/50">
-            <Link href="/scan/preview" className="hover:text-white transition-colors">Free Preview</Link>
-            <Link href="/scans" className="hover:text-white transition-colors">Hall of Scans</Link>
-            <Link href="/github/setup" className="hover:text-teal-400 transition-colors">Install GitHub App</Link>
-            <Link href="/#pricing" className="px-4 py-1.5 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-500 transition-colors">Pricing</Link>
-          </div>
+          </Hero>
         </div>
-      </nav>
+      </Section>
 
-      <div className="max-w-5xl mx-auto px-6 py-16">
-
-        {/* Hero */}
-        <div className="mb-20 grid lg:grid-cols-2 gap-12 items-center">
-          <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-500/10 border border-teal-500/20 text-xs text-teal-400 font-medium mb-6">
-              <span className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse" />
-              120 modules · 6 tiers · no subscription
-            </div>
-            <h1 className="text-4xl sm:text-5xl font-bold mb-4 leading-tight">
-              The QA gate<br />your CI is{" "}
-              <span className="text-teal-400">missing.</span>
-            </h1>
-            <p className="text-white/55 text-lg leading-relaxed mb-8">
-              GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PR on every failure.
-            </p>
-            <div className="flex flex-wrap gap-3">
-              <Link href="/scan/preview" className="px-6 py-3 rounded-xl bg-teal-600 text-white font-semibold text-sm hover:bg-teal-500 transition-colors">
-                Free preview scan →
-              </Link>
-              <Link href="/github/setup" className="px-6 py-3 rounded-xl border border-white/15 text-white/70 font-semibold text-sm hover:bg-white/[0.04] hover:text-white transition-all">
-                Install on GitHub
-              </Link>
-            </div>
-          </div>
-
-          {/* Terminal */}
-          <div className="rounded-xl bg-[#161b22] border border-white/[0.08] overflow-hidden shadow-2xl">
-            <div className="flex items-center gap-1.5 px-4 py-3 border-b border-white/[0.06] bg-white/[0.02]">
-              <div className="w-3 h-3 rounded-full bg-[#ff5f57]" />
-              <div className="w-3 h-3 rounded-full bg-[#febc2e]" />
-              <div className="w-3 h-3 rounded-full bg-[#28c840]" />
-              <span className="ml-3 text-xs text-white/30 font-mono">terminal</span>
-            </div>
-            <div className="p-5 font-mono text-xs space-y-1">
-              {TERMINAL_LINES.map((l, i) =>
-                l.t === "sep" ? <div key={i} className="h-2" /> : (
-                  <div key={i} className={T_CLR[l.t]}>{l.text}</div>
-                )
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Stats */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-20">
-          {[
-            { v: "1,564", l: "real issues found" },
-            { v: "9",     l: "critical attack chains" },
-            { v: "120",   l: "modules" },
-            { v: "<30s",  l: "quick scan" },
-          ].map((s) => (
-            <div key={s.l} className="rounded-xl bg-[#161b22] border border-white/[0.08] p-5 text-center">
-              <div className="text-3xl font-bold font-mono text-teal-400 mb-1">{s.v}</div>
-              <div className="text-xs text-white/35 uppercase tracking-wider">{s.l}</div>
+      <Section tight>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-8 gap-y-10">
+          {stats.map((s) => (
+            <div key={s.label} className="v2-stat">
+              <div className="v2-stat-value v2-mono">{s.value}</div>
+              <div className="v2-stat-label">{s.label}</div>
+              {s.note && <div className="v2-stat-source v2-kicker">{s.note}</div>}
             </div>
           ))}
         </div>
+      </Section>
 
-        {/* What it catches */}
-        <div className="mb-20">
-          <div className="mb-8">
-            <h2 className="text-2xl font-bold mb-2">What it catches</h2>
-            <p className="text-white/50 text-sm">The patterns code review misses because they&apos;re invisible in a diff.</p>
-          </div>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {CATCHES.map((c) => (
-              <div key={c.tag} className="rounded-xl bg-[#161b22] border border-white/[0.08] p-5 hover:border-teal-500/30 transition-colors">
-                <div className="flex items-center gap-2 mb-3">
-                  <span className="text-xl">{c.icon}</span>
-                  <span className="font-semibold text-sm text-white">{c.title}</span>
-                  <span className="ml-auto text-[10px] font-mono text-teal-400/70">{c.tag}</span>
-                </div>
-                <p className="text-xs text-white/45 leading-relaxed">{c.desc}</p>
+      <Section>
+        <div className="v2-kicker mb-3">what it catches</div>
+        <h2 className="v2-h2 max-w-2xl">The patterns code review misses because they&apos;re invisible in a diff.</h2>
+        <div className="mt-10 grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {CATCHES.map((c) => (
+            <Card key={c.tag}>
+              <div className="flex items-center gap-2 mb-3">
+                <span className="font-semibold text-sm text-[var(--v2-fg)]">{c.title}</span>
+                <span className="ml-auto v2-mono text-[10px] text-[var(--v2-accent)]">{c.tag}</span>
               </div>
-            ))}
-          </div>
-          <p className="mt-4 text-xs text-white/30 text-center">
-            + 98 more modules across security, CI/CD, TypeScript, async patterns, and runtime correctness.
-          </p>
+              <p className="text-xs text-[var(--v2-muted)] leading-relaxed">{c.desc}</p>
+            </Card>
+          ))}
         </div>
+        <p className="mt-6 v2-kicker">
+          + {modules - CATCHES.length} more modules across security, CI/CD, TypeScript, async patterns, and runtime correctness.
+        </p>
+      </Section>
 
-        {/* npx / local scan */}
-        <div className="mb-20 rounded-xl bg-[#161b22] border border-white/[0.08] overflow-hidden">
-          <div className="px-5 py-3 border-b border-white/[0.06] bg-white/[0.02] flex items-center justify-between">
-            <span className="text-xs font-mono text-white/50">try it on your own repo — 10 seconds, no signup</span>
-          </div>
-          <div className="p-6 space-y-5">
+      <Section>
+        <div className="v2-kicker mb-3">10 seconds, no signup</div>
+        <h2 className="v2-h2 mb-10">Try it on your own repo</h2>
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card className="space-y-5">
             <div>
-              <p className="text-sm text-white/60 mb-3">
+              <p className="text-sm text-[var(--v2-muted)] mb-3">
                 Public repos: paste your GitHub URL into the free preview scan.
               </p>
-              <Link href="/scan/preview" className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 text-white font-semibold text-sm hover:bg-teal-500 transition-colors">
-                Open free preview →
-              </Link>
+              <Link href="/scan/preview" className="v2-btn v2-btn-primary">Open free preview</Link>
             </div>
-            <div className="border-t border-white/[0.06] pt-5">
-              <p className="text-sm text-white/60 mb-3">
+            <div className="border-t border-[var(--v2-line)] pt-5">
+              <p className="text-sm text-[var(--v2-muted)] mb-3">
                 Any repo (public or private): install the CLI once, then scan locally.
               </p>
               <div className="space-y-2">
-                <div className="rounded-lg bg-black/40 border border-white/[0.06] px-4 py-3 font-mono text-xs text-emerald-300 flex items-center justify-between gap-3">
-                  <span className="break-all"><span className="text-white/30">$ </span>{INSTALL_CMD}</span>
-                  <CopyButton text={INSTALL_CMD} label="Copy" />
+                <div className={CMD_ROW} style={{ color: "var(--v2-ok)" }}>
+                  <span className="break-all"><span className="text-[var(--v2-muted)]">$ </span>{CLI_INSTALL_CMD}</span>
+                  <CopyButton text={CLI_INSTALL_CMD} label="Copy" />
                 </div>
-                <div className="rounded-lg bg-black/40 border border-white/[0.06] px-4 py-3 font-mono text-xs text-teal-300 flex items-center justify-between gap-3">
-                  <span><span className="text-white/30">$ </span>{SCAN_CMD}</span>
+                <div className={CMD_ROW} style={{ color: "var(--v2-accent)" }}>
+                  <span><span className="text-[var(--v2-muted)]">$ </span>{SCAN_CMD}</span>
                   <CopyButton text={SCAN_CMD} label="Copy" />
                 </div>
               </div>
-              <p className="mt-2 text-xs text-white/30">
+              <p className="mt-2 v2-kicker">
                 Requires Node 20+. Scans in memory — code never leaves your machine.
               </p>
             </div>
-          </div>
-        </div>
+          </Card>
 
-        {/* CI install */}
-        <div className="mb-20 rounded-xl bg-[#161b22] border border-white/[0.08] overflow-hidden">
-          <div className="px-5 py-3 border-b border-white/[0.06] bg-white/[0.02] flex items-center justify-between">
-            <span className="text-xs font-mono text-white/50">add to CI — 30 seconds</span>
-            <span className="text-xs font-mono text-teal-400/70">drops workflow + pre-push hook</span>
-          </div>
-          <div className="p-6 space-y-5">
-            <p className="text-sm text-white/60">
+          <Card className="space-y-5">
+            <div className="flex items-center justify-between gap-3">
+              <span className="v2-kicker">add to CI — 30 seconds</span>
+              <span className="v2-mono text-xs text-[var(--v2-accent)]">drops workflow + pre-push hook</span>
+            </div>
+            <p className="text-sm text-[var(--v2-muted)]">
               One command adds a GitHub Actions workflow, pre-push hook, and protection marker. Works on any public or private repo.
             </p>
-            <div className="rounded-lg bg-black/40 border border-white/[0.06] px-4 py-3 font-mono text-xs text-emerald-300 flex items-start justify-between gap-3">
+            <div className={CMD_ROW} style={{ color: "var(--v2-ok)", alignItems: "flex-start" }}>
               <span className="break-all">{INSTALL_CMD}</span>
               <CopyButton text={INSTALL_CMD} />
             </div>
-            <div className="grid sm:grid-cols-3 gap-3 text-xs text-white/50">
+            <div className="grid sm:grid-cols-3 gap-3 v2-kicker">
               {[
                 { label: "Workflow added", desc: ".github/workflows/gatetest-gate.yml — runs quick scan on every PR" },
                 { label: "Pre-push hook", desc: ".husky/pre-push — advisory output before you push, CI is the gate" },
-                { label: "Protection marker", desc: ".gatetest.json — tells Claude sessions this repo is protected" },
+                { label: "Protection marker", desc: ".gatetest.json — tells AI coding agents this repo is protected" },
               ].map((item) => (
-                <div key={item.label} className="rounded-lg bg-white/[0.03] border border-white/[0.06] p-3">
-                  <div className="font-semibold text-white/70 mb-1">{item.label}</div>
+                <div key={item.label} className="rounded-[var(--v2-radius-sm)] border border-[var(--v2-line)] p-3">
+                  <div className="font-semibold text-[var(--v2-fg)] mb-1 normal-case">{item.label}</div>
                   <div>{item.desc}</div>
                 </div>
               ))}
             </div>
-          </div>
+          </Card>
         </div>
+      </Section>
 
-        {/* GitHub App (private repos) */}
-        <div className="mb-16 rounded-xl bg-white/[0.03] border border-teal-500/20 p-8 flex flex-col sm:flex-row items-start sm:items-center gap-6">
+      <Section>
+        <div className="v2-kicker mb-3">copy-paste — the same files README.md ships, comments included</div>
+        <h2 className="v2-h2 mb-10">The exact CI workflow, and the MCP config</h2>
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card className="space-y-4">
+            <p className="text-sm text-[var(--v2-muted)]">
+              The composite Action, recommended for most users. Both optional
+              pieces say what happens without them, on the line each is on.
+            </p>
+            <Terminal
+              label=".github/workflows/gatetest.yml"
+              status={<CopyButton text={ACTION_YAML} label="Copy YAML" />}
+            >
+              <code>{ACTION_YAML}</code>
+            </Terminal>
+          </Card>
+
+          <Card className="space-y-4">
+            <p className="text-sm text-[var(--v2-muted)]">
+              Give your AI client the scanner, test runner and fix verifier as
+              tools — free, runs on your machine and your own keys.
+            </p>
+            <div className={CMD_ROW} style={{ color: "var(--v2-accent)", alignItems: "flex-start" }}>
+              <span className="break-all">{MCP_CONFIG}</span>
+              <CopyButton text={MCP_CONFIG} />
+            </div>
+            <p className="v2-kicker">
+              Full tool list and the exact config line for your specific
+              client: <Link href="/mcp" className="text-[var(--v2-accent)] hover:underline">/mcp</Link>.
+            </p>
+          </Card>
+        </div>
+      </Section>
+
+      <Section>
+        <Card className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
           <div className="flex-1">
-            <h3 className="font-semibold text-white mb-1">Private repos — install the GitHub App</h3>
-            <p className="text-sm text-white/50">
-              One click. Auto-scans every push and PR. Results posted as commit statuses and PR comments. Findings show as inline annotations in the diff.
+            <h3 className="font-semibold text-[var(--v2-fg)] mb-1">Private repos — install the GitHub App</h3>
+            <p className="text-sm text-[var(--v2-muted)]">
+              One click. Auto-scans every push and PR. Results posted as commit statuses and PR comments.
+              The App is in private beta today — the curl | bash workflow above and the GitHub Action on the Marketplace run the same gate in your own CI now.
             </p>
           </div>
-          <Link href="/github/setup" className="shrink-0 px-5 py-2.5 rounded-xl border border-teal-500/40 text-teal-400 font-semibold text-sm hover:bg-teal-500/10 transition-colors whitespace-nowrap">
-            Install GitHub App →
+          <Link href="/github/setup" className="v2-btn shrink-0 whitespace-nowrap">Install GitHub App</Link>
+        </Card>
+        <p className="text-center mt-12">
+          <Link href="/precision" className="text-sm text-[var(--v2-accent)] hover:underline">
+            Measured on real repositories — see the precision numbers →
           </Link>
-        </div>
-
-        {/* Proof */}
-        <div className="text-center">
-          <p className="text-xs text-white/30 mb-2">
-            Real scans. Real repos. No cherry-picked data.
-          </p>
-          <Link href="/scans" className="text-sm text-teal-400 hover:underline">
-            Hall of Scans — see what GateTest found in production codebases →
-          </Link>
-        </div>
-
-      </div>
+        </p>
+      </Section>
     </main>
   );
 }

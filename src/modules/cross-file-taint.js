@@ -91,21 +91,16 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-const EXCLUDE_DIRS = new Set([
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', 'out', 'target', 'vendor', '.terraform', '__pycache__',
-  '.turbo', '.vercel',
-]);
+const { WALK_EXCLUDE_SET: EXCLUDE_DIRS } = require('../core/walk-excludes');
 
 const JS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs|e2e|fixtures?|stories|reliability-corpus)\//i;
-const TEST_FILE_RE = /\.(?:test|spec|e2e|stories)\.[a-z0-9]+$/i;
 
 // Import/require regexes (top-level only)
 const IMPORT_FROM_RE = /^\s*import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/;
@@ -138,22 +133,51 @@ const TAINT_SOURCE_RES = [
   /\bcontext\.request\.body\b/,
 ];
 
+// Route parameters, and every other request source (for paramOnly).
+const ROUTE_PARAM_SOURCE_RE = /\breq(?:uest)?\.params\b|\bctx\.request\.params\b|\bc\.req\.param\b/;
+const NON_PARAM_SOURCE_RE = /\breq(?:uest)?\.(?:body|query|headers)\b|\bctx\.request\.(?:body|query)\b|\bc\.req\.(?:body|query)\b|\b(?:event|evt|e)\.body\b|\bcontext\.request\.body\b/;
+const SAFE_REDIRECT_CALL_RE = /\bsafe(?:Redirect|ReturnTo|Next|Url|Path)\w*\s*\(/;
+
 // Variable assignment from taint source: const x = req.body.x
 const TAINT_ASSIGN_RE = /(?:const|let|var)\s+(\w+)\s*=\s*(.*)/;
 // Destructure from taint: const { x, y } = req.body
 const TAINT_DESTRUCT_RE = /(?:const|let|var)\s+\{([^}]+)\}\s*=\s*(.*)/;
 
+const CONST_TABLE_LOOKUP_RE = /^\s*(?:await\s+)?[A-Z][A-Z0-9_]{2,}\s*(?:\.\s*(?:find|get)\s*\(|\[)/;
+
 // Dangerous sink patterns
 const SINKS = [
-  { name: 'sql-query',         re: /\.\s*(?:query|raw|execute|run|all)\s*\(/ },
+  // `.all(` alone made `Promise.all(...)` a SQL sink, and `.query(` made
+  // every HTTP query-string read one (`c.req.query()`, `req.query()`).
+  // Measured on honojs/hono: 4 of 4 sql-query findings were `c.req.query()`.
+  // The receiver decides — `not` lists the shapes that are never SQL.
+  {
+    name: 'sql-query',
+    // `execute` / `run` / `all` are everyday method names (`tool.execute`,
+    // `this.idempotency.run`, Tallrig 2026-10-03), so they count only on a
+    // database-shaped receiver; `query` / `raw` keep the `not` list below.
+    re: /\.\s*(?:query|raw)\s*\(|(?<![\w$])[\w$]*(?:db|Db|DB|[Dd]atabase|[Cc]lient|[Pp]ool|[Cc]onn|[Cc]onnection|knex|[Ss]ql|SQL|prisma|tx|trx|[Ss]tmt|[Ss]tatement|sqlite|[Cc]ursor)\s*\.\s*(?:execute|run|all)\s*\(/,
+    not: /\bPromise\s*\.\s*(?:all|allSettled|race|any)\s*\(|(?:^|[^.\w])(?:req|request|ctx|c)\s*\.\s*(?:req\s*\.\s*)?query\s*\(|\.\s*req\s*\.\s*query\s*\(/,
+  },
   { name: 'eval',              re: /\beval\s*\(/ },
   { name: 'new-function',      re: /\bnew\s+Function\s*\(/ },
   { name: 'vm-run',            re: /\bvm\.runIn(?:New)?Context\s*\(/ },
-  { name: 'exec',              re: /\b(?:exec|execSync)\s*\(/ },
+  // `\bexec\s*\(` matched `RegExp.prototype.exec` — the commonest `.exec(`
+  // in JavaScript by a wide margin. On honojs/hono both `exec` findings were
+  // `CREDENTIALS_REGEXP.exec(...)` in basic-auth.ts, reported as a blocking
+  // command-execution sink in a security file. A bare `exec(` still counts,
+  // as does one qualified by a child_process alias; a method call on some
+  // other object does not.
+  {
+    name: 'exec',
+    re: /(?:^|[^.\w])(?:exec|execSync)\s*\(|\b(?:child_process|childProcess|cp)\s*\.\s*(?:exec|execSync)\s*\(/,
+  },
   { name: 'spawn',             re: /\b(?:spawn|spawnSync)\s*\(/ },
   { name: 'file-read',         re: /\b(?:readFile|readFileSync|createReadStream)\s*\(/ },
   { name: 'file-write',        re: /\b(?:writeFile|writeFileSync|appendFile|unlink|rm|rmdir)\s*\(/ },
-  { name: 'path-join',         re: /\bpath\.(?:join|resolve)\s*\(/ },
+  // Not a member named `path` — `issue.path.join(".")` is Array.join on a
+  // zod issue path (Tallrig agents/door/app.ts).
+  { name: 'path-join',         re: /(?<![\w$.])path\.(?:join|resolve)\s*\(/ },
   { name: 'dom-inject',        re: /dangerouslySetInnerHTML|\.innerHTML\s*=|document\.write\s*\(|insertAdjacentHTML\s*\(/ },
   { name: 'redirect',          re: /\bres\.redirect\s*\(|\bctx\.redirect\s*\(|\bc\.redirect\s*\(/ },
   { name: 'child-process',     re: /\bexecFile(?:Sync)?\s*\(|\bfork\s*\(/ },
@@ -162,7 +186,15 @@ const SINKS = [
 // Sanitisation / validation patterns — if present on the same or prev 3 lines,
 // suppress the cross-file finding
 const SANITISE_RES = [
-  /validateUrl|isValidUrl|assertSafeUrl|sanitize|sanitise|escape\(|parameterize|parameterise/i,
+  // issue #633 (2026-09-22): a literal `escape\(` matches `escape(` but NOT
+  // `escapeForLike(` / `escapeLikePattern(` / `mysqlEscape(` — a SQL LIKE-
+  // clause escaper (Tallrig's `verifyCollabToken`-adjacent query helper)
+  // was invisible to this check because its name has "escape" as a PREFIX,
+  // not the whole identifier before `(`. `escape\w*\s*\(` catches any
+  // escape-shaped helper name while still requiring the word "escape" —
+  // `unescape(` also matches, deliberately (it's still string-transform
+  // sanitisation-adjacent, not the injection itself).
+  /validateUrl|isValidUrl|assertSafeUrl|sanitize|sanitise|escape\w*\s*\(|parameterize|parameterise/i,
   /allowedHosts\.includes|ALLOWLIST\.has|whitelist\.includes/i,
   /new URL\([^)]+\)\.hostname/,
   /parseInt\s*\(|parseFloat\s*\(|Number\s*\(|Boolean\s*\(/,
@@ -174,7 +206,74 @@ const SANITISE_RES = [
   /\bsql\s*`/,
   /\bPrisma\.sql\s*`/,
   /\bdb\.sql\s*`/,
+  // issue #633: a redirect target that is verified against an HMAC/
+  // signature (a collab-invite or webhook-callback token bound to its
+  // destination, checked with a constant-time compare) is not an open
+  // redirect — the server already proved the URL wasn't tampered with
+  // before following it. Covers Node's own primitives (createHmac,
+  // timingSafeEqual) and the common verify*/check* naming a hand-rolled
+  // signature check uses.
+  /\bcreateHmac\s*\(|\btimingSafeEqual\s*\(|\bcreateHash\s*\(|verifySignature|verifyHmac|checkSignature/i,
+  // A same-origin redirect helper — `safeRedirect(c.req.query("redirect"), "")`
+  // (gluecron-src auth.tsx, 2026-10-02), `isSafeRedirect`, `isSameOrigin`,
+  // `isRelativeUrl`. The name states the contract; the helper's own body is
+  // its tests' business, not this sink's.
+  /\bsafe(?:Redirect|ReturnTo|Next|Url|Path)\w*\s*\(|\bisSafe(?:Redirect|Url)\w*\s*\(|\bisSameOrigin\w*\s*\(|\bisRelativeUrl\s*\(/,
 ];
+
+// GT-03 (#771): a redirect whose HOST is a literal — `res.redirect(
+// `https://example.com/${path}`)` — cannot be an open redirect no matter what
+// the interpolated path segment is: the browser can only ever be sent to
+// `example.com`, a destination the file's own author chose, never one an
+// attacker supplies. Matched on the SINK LINE alone (not the context window
+// `_hasSanitiser` also reads) because the fixed host has to sit in the same
+// call as the redirect for this to hold. Only the scheme+host is required to
+// be literal — immediately after it, `/`, the closing quote/backtick, or
+// end-of-string ends the literal-host run; a `${` there instead means the
+// host ITSELF is templated (`https://${host}.example.com/`) and this must
+// NOT match. Negative control: `res.redirect(req.query.next)` has no literal
+// host at all and still fires.
+const FIXED_HOST_REDIRECT_RE =
+  /\b(?:res|ctx|c)\.redirect\s*\(\s*[`'"]https?:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:[/'"`]|$)/;
+
+// GT-03 (#771), the two shapes AlecRae.com actually had:
+//
+// 1. apps/api/src/routes/connect.ts:164 —
+//      c.redirect(`${webUrl}/onboarding?connected=gmail&email=${encodeURIComponent(tokens.email)}`)
+//    The tainted value sits in the QUERY STRING of a template literal whose
+//    host/path come first. A query parameter cannot change where the
+//    browser goes — `https://h/onboarding?email=//evil.example` still lands
+//    on `h`. So: parse the template argument; if every hole that references
+//    a tainted variable begins AFTER the first literal `?` (outside any
+//    hole), the redirect is not open. A tainted hole before the `?`
+//    (`${webUrl}` if webUrl were tainted, or `/${path}?x=1`) still fires.
+//
+// 2. apps/api/src/routes/tracking.ts:193 — `c.redirect(targetUrl, 302)`,
+//    gated twenty lines earlier by
+//      if (!verifyTrackedUrl(emailId, targetUrl, sig)) return c.text(..., 400);
+//    An HMAC-signed link: only the server can produce the signature, so the
+//    target can only be a URL the server itself put in the message. The
+//    existing #633 sanitiser list only looked three lines up and only for
+//    `verifySignature|verifyHmac|checkSignature` by name. Now: walk back
+//    through the enclosing handler for a NEGATED GUARD — `if (!verify…(…,
+//    <target>, …))` / `if (!isValid…(<target>))` / `if (!check…(<target>))`
+//    — whose body returns or throws. The guard must name the tainted
+//    target as an argument, and the walk stops at the enclosing route
+//    registration / function head, so a check in a different handler
+//    proves nothing. Negative control: `res.redirect(req.query.next)` with
+//    no guard, and a guard on a DIFFERENT variable, both still fire.
+const REDIRECT_TEMPLATE_ARG_RE = /\b(?:res|ctx|c)\.redirect\s*\(\s*`/;
+const REDIRECT_VERIFY_GUARD_RE =
+  /\bif\s*\(\s*!\s*(?:await\s+)?(?:[\w$]+\s*\.\s*)*(?:verif|validat|check|assert|isValid|isSafe|isAllowed|isTrusted)[\w$]*\s*\(([^)]*)\)/i;
+const GUARD_EXIT_RE = /\b(?:return|throw)\b/;
+const MEMBERSHIP_GUARD_RE = /\bif\s*\(\s*!\s*(?:await\s+)?[\w$.]+(?:\([^)]*\))?\.(?:includes|has)\s*\(\s*([\w$]+)\s*\)\s*\)/;
+// Where the backward walk for the guard stops: the enclosing route
+// registration or function head. `.catch(() => {` / `.then(` are not
+// handler heads and do not stop it (tracking.ts has a fire-and-forget
+// `.catch` between the guard and the redirect).
+const HANDLER_HEAD_RE =
+  /\.\s*(?:get|post|put|patch|delete|all|use|route|on|head|options)\s*\(|^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/;
+const GUARD_WALK_LIMIT = 80;
 
 const SUPPRESS_TAINT_OK_RE = /\/\/\s*taint-ok\b/;
 
@@ -238,8 +337,8 @@ class CrossFileTaintModule extends BaseModule {
     for (const [abs, data] of fileData) {
       totalSourcesFound += data.localTaintedVars.size;
 
-      const rel = path.relative(projectRoot, abs).replace(/\\/g, '/');
-      const isTest = TEST_PATH_RE.test(rel) || TEST_FILE_RE.test(rel);
+      const rel = repoRelative(projectRoot, abs);
+      const isTest = this._isTestPath(rel);
 
       for (const hit of data.sinkHits) {
         if (SUPPRESS_TAINT_OK_RE.test(hit.rawLine)) continue;
@@ -249,12 +348,17 @@ class CrossFileTaintModule extends BaseModule {
         const triggerVar = Array.from(data.localTaintedVars).find(
           (v) => this._lineReferencesVar(hit.rawLine, v),
         );
+        // An allowlist membership check that leaves the handler first:
+        // `if (!branches.includes(branchName)) return …` (gluecron-src
+        // web.tsx, 2026-10-02) — the value can only be one the server listed.
+        if (triggerVar && this._membershipGuarded(data.lines, hit.line - 1, triggerVar)) continue;
 
         // Parameterised-ORM safe-harbour: downgrade sql-query sinks in
         // files that import drizzle / prisma / kysely / etc. These ORMs
         // parameterise every interpolation; raw-with-concat shapes are
         // still caught by the tagged-template sanitiser (handled above).
         let severity = isTest ? 'warning' : 'error';
+        if (hit.sink === 'redirect' && hit.paramOnly) severity = isTest ? 'info' : 'warning';
         if (hit.sink === 'sql-query' && data.hasParameterisedOrm) {
           severity = isTest ? 'info' : 'warning';
         }
@@ -291,7 +395,7 @@ class CrossFileTaintModule extends BaseModule {
           for (const binding of taintedImports) {
             if (this._lineReferencesVar(hit.rawLine, binding)) {
               if (!this._hasSanitiser(hit.rawLine, hit.contextLines)) {
-                const importeeRel = path.relative(projectRoot, importee).replace(/\\/g, '/');
+                const importeeRel = repoRelative(projectRoot, importee);
                 let severity = isTest ? 'warning' : 'error';
                 if (hit.sink === 'sql-query' && data.hasParameterisedOrm) {
                   severity = isTest ? 'info' : 'warning';
@@ -341,7 +445,7 @@ class CrossFileTaintModule extends BaseModule {
               if (!argText) continue;
               if (!this._isArgTainted(argText, data.localTaintedVars)) continue;
 
-              const importeeRel = path.relative(projectRoot, importee).replace(/\\/g, '/');
+              const importeeRel = repoRelative(projectRoot, importee);
               let severity = isTest ? 'warning' : 'error';
               if (def.sink === 'sql-query' && importeeData.hasParameterisedOrm) {
                 severity = isTest ? 'info' : 'warning';
@@ -447,23 +551,36 @@ class CrossFileTaintModule extends BaseModule {
       data.hasParameterisedOrm = true;
     }
 
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
+    // The one stripper (BaseModule._maskedLines): string, template, regex and
+    // comment bodies blanked, offsets preserved, a `${…}` hole inside a
+    // template kept live because it IS code. A backtick fixture spanning
+    // multiple lines (e.g. `run({ 'index.js': \`...eval(code)...\` })` in a
+    // test file) reads as blank on every line inside it.
+    const masked = this._maskedLines(text);
     const dir = path.dirname(abs);
 
     // Track tainted vars (grows as we parse)
     const tainted = new Set();
-
-    // Cross-line template-literal state, for sink detection only (see
-    // sinkSafeLine below) — a backtick fixture spanning multiple lines
-    // (e.g. `run({ 'index.js': \`...eval(code)...\` })` in a test file)
-    // would otherwise read as real code on every line inside it.
-    let inTemplate = false;
+    // Tainted only through ROUTE PARAMETERS (`/:owner`) — the router hands
+    // them over one path segment at a time, so a redirect that starts `/`
+    // with one in a path segment can be a protocol-relative open redirect
+    // only through a backslash (`/\\evil.example`): real but low, so a
+    // warning (gluecron-src 2026-10-02: ~180 of these were blocking).
+    const paramOnly = new Set();
+    // Assigned straight from a same-origin redirect helper
+    // (`const redirect = safeRedirect(c.req.query("redirect"), "/")`).
+    const redirectSafe = new Set();
+    const markTainted = (name, line) => {
+      tainted.add(name);
+      if (ROUTE_PARAM_SOURCE_RE.test(line) && !NON_PARAM_SOURCE_RE.test(line)) paramOnly.add(name);
+      else paramOnly.delete(name);
+      if (SAFE_REDIRECT_CALL_RE.test(line)) redirectSafe.add(name);
+      else redirectSafe.delete(name);
+    };
 
     for (let i = 0; i < lines.length; i++) {
       const raw = lines[i];
-      const stripped = this._stripComments(raw);
-      const stripRes = this._stripJsStrings(raw, inTemplate);
-      inTemplate = stripRes.inTemplate;
       // Sink patterns only — text inside a string/template/regex literal
       // isn't executable in the current file, so a sink match there is
       // example/fixture data, not a live vulnerability (self-scan
@@ -472,8 +589,10 @@ class CrossFileTaintModule extends BaseModule {
       // propagation / export tracking above untouched — narrowly scoping
       // this to sink detection is enough to kill the false positive,
       // since a hit requires a sink match AND a tainted-var reference on
-      // the SAME line.
-      const sinkSafeLine = this._stripComments(stripRes.stripped);
+      // the SAME line. Before 2026-09-05 this was a per-line quote counter
+      // that also blanked `${…}` holes, so a tainted variable interpolated
+      // into a query template was invisible to the reference check.
+      const sinkSafeLine = masked[i] || '';
 
       // ----------------------------------------------------------------
       // Collect imports (top-level only — stop at first blank-ish line
@@ -549,21 +668,27 @@ class CrossFileTaintModule extends BaseModule {
       // ----------------------------------------------------------------
       // Taint source detection
       // ----------------------------------------------------------------
-      const isTaintSource = TAINT_SOURCE_RES.some((re) => re.test(stripped));
+      // Sources and the assignments that carry them are read on the masked
+      // line too (2026-09-05): a fixture such as
+      //     "const fs = require('fs'); … req.body.name …"
+      // quoted on one line tainted `fs` for the rest of the file, and every
+      // later `fs.writeFileSync(path.join(…))` became a finding. A `${…}`
+      // hole is code, so `\`…${req.query.q}\`` still taints.
+      const isTaintSource = TAINT_SOURCE_RES.some((re) => re.test(sinkSafeLine));
 
       if (isTaintSource) {
         // Destructure: const { id, name } = req.body
-        const destruct = TAINT_DESTRUCT_RE.exec(raw);
+        const destruct = TAINT_DESTRUCT_RE.exec(sinkSafeLine);
         if (destruct) {
           for (const part of destruct[1].split(',')) {
             const t = part.trim().split(':')[0].trim(); // handle { id: userId }
-            if (t && /^\w+$/.test(t)) tainted.add(t);
+            if (t && /^\w+$/.test(t)) markTainted(t, sinkSafeLine);
           }
         }
         // Direct assignment: const userId = req.params.id
-        const assign = TAINT_ASSIGN_RE.exec(raw);
+        const assign = TAINT_ASSIGN_RE.exec(sinkSafeLine);
         if (assign && isTaintSource) {
-          if (/^\w+$/.test(assign[1])) tainted.add(assign[1]);
+          if (/^\w+$/.test(assign[1])) markTainted(assign[1], sinkSafeLine);
         }
         // Parameter receives req directly: function foo(req, res) — we
         // mark the function param if we see req.body inside the function
@@ -571,14 +696,19 @@ class CrossFileTaintModule extends BaseModule {
       }
 
       // Also propagate taint: if rhs contains a known tainted var
-      const assignProp = TAINT_ASSIGN_RE.exec(raw);
-      if (assignProp && !isTaintSource) {
+      const assignProp = TAINT_ASSIGN_RE.exec(sinkSafeLine);
+      // A lookup in a constant table (`POSTS.find((p) => p.slug === slug)`,
+      // `ROUTES[key]`) returns a row the code wrote, not the input that
+      // selected it — the table is the allowlist (Gluecron blog.tsx).
+      if (assignProp && !isTaintSource && !CONST_TABLE_LOOKUP_RE.test(assignProp[2] || '')) {
         const rhs = assignProp[2] || '';
-        for (const v of tainted) {
-          if (this._lineReferencesVar(rhs, v)) {
-            if (/^\w+$/.test(assignProp[1])) tainted.add(assignProp[1]);
-            break;
-          }
+        const carried = Array.from(tainted).filter((v) => this._lineReferencesVar(rhs, v));
+        if (carried.length > 0 && /^\w+$/.test(assignProp[1])) {
+          const name = assignProp[1];
+          tainted.add(name);
+          if (carried.every((v) => paramOnly.has(v))) paramOnly.add(name); else paramOnly.delete(name);
+          if (SAFE_REDIRECT_CALL_RE.test(rhs) || carried.every((v) => redirectSafe.has(v))) redirectSafe.add(name);
+          else redirectSafe.delete(name);
         }
       }
 
@@ -607,6 +737,18 @@ class CrossFileTaintModule extends BaseModule {
 
       for (const sink of SINKS) {
         if (!sink.re.test(sinkSafeLine)) continue;
+        if (sink.not && sink.not.test(sinkSafeLine)) continue;
+        // GT-03 (#771): a redirect whose tainted value can only land in the
+        // query string, or whose target was verified by a negated guard
+        // earlier in the same handler, is not an open redirect.
+        let paramOnlyRedirect = false;
+        if (sink.name === 'redirect') {
+          const allRefs = Array.from(tainted).filter((v) => this._lineReferencesVar(sinkSafeLine, v));
+          const refs = allRefs.filter((v) => !redirectSafe.has(v));
+          if (allRefs.length > 0 && refs.length === 0) continue;
+          if (refs.length > 0 && this._redirectCannotBeOpen(raw, masked, i, refs)) continue;
+          paramOnlyRedirect = refs.length > 0 && refs.every((v) => paramOnly.has(v));
+        }
         // Is a tainted var present on this line?
         for (const v of tainted) {
           if (this._lineReferencesVar(sinkSafeLine, v)) {
@@ -616,6 +758,7 @@ class CrossFileTaintModule extends BaseModule {
               rawLine: raw,
               sink: sink.name,
               contextLines,
+              paramOnly: paramOnlyRedirect,
             });
             break; // one hit per line per sink type is enough
           }
@@ -625,49 +768,39 @@ class CrossFileTaintModule extends BaseModule {
 
     data.localTaintedVars = tainted;
     data.lines = lines;
-    data.paramTaintFunctions = this._analyseFunctionParamTaint(lines);
+    data.paramTaintFunctions = this._analyseFunctionParamTaint(lines, masked);
     return data;
   }
 
   // ---------------------------------------------------------------------------
-  // Function-parameter taint (own pass, own template-literal state) — finds
+  // Function-parameter taint (own pass over the same masked lines) — finds
   // functions whose OWN parameter reaches a dangerous sink internally, e.g.
   // `function findOrderById(orderId) { ...conn.query(\`...${orderId}\`)... }`.
   // Consumed by phase 2c in run() to catch a caller in another file passing
   // a tainted argument into that parameter.
   // ---------------------------------------------------------------------------
 
-  _analyseFunctionParamTaint(lines) {
+  _analyseFunctionParamTaint(lines, masked) {
     const funcs = new Map();
     const FUNC_DEF_RE = /^\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(([^)]*)\)/;
 
     let activeFn = null;
     let depth = 0;
     let everOpened = false;
-    let inTemplate = false;
-    let inTemplateInterp = false;
 
     for (let i = 0; i < lines.length; i += 1) {
       const raw = lines[i];
-      const stripRes = this._stripJsStrings(raw, inTemplate);
-      inTemplate = stripRes.inTemplate;
-      // Match against string/comment-stripped text only — a function
-      // definition whose text sits entirely inside a multi-line template
-      // literal (test fixtures writing sample code as strings) is blanked
-      // to spaces here and can never match, so it can't start a phantom
-      // activeFn whose brace depth would never close.
-      const codeLine = this._stripComments(stripRes.stripped);
-
-      // Same blanking, EXCEPT `${...}` template-literal interpolations stay
-      // live — those are executable expressions (e.g. `${orderId}`), not
-      // string content, so the reassignment-propagation match below needs
-      // to see identifiers referenced there. FUNC_DEF_RE and sink detection
-      // deliberately keep using the fully-blanked `codeLine` above so
-      // fixture strings full of sample code can never open a phantom
-      // activeFn or fake a sink hit.
-      const interpRes = this._stripStringsKeepTemplateInterp(raw, inTemplateInterp);
-      inTemplateInterp = interpRes.inTemplate;
-      const propagationLine = this._stripComments(interpRes.stripped);
+      // Match against the masked line only — a function definition whose
+      // text sits entirely inside a multi-line template literal (test
+      // fixtures writing sample code as strings) is blanked to spaces there
+      // and can never match, so it can't start a phantom activeFn whose
+      // brace depth would never close. A `${...}` interpolation stays live
+      // on the masked line — it is an executable expression (`${orderId}`),
+      // not string content — so the reassignment-propagation and
+      // identifier-reference matches below see the names referenced there.
+      // Until 2026-09-05 that took a second, private stripper
+      // (_stripStringsKeepTemplateInterp) beside the fully-blanking one.
+      const codeLine = masked[i] || '';
 
       if (!activeFn) {
         const m = FUNC_DEF_RE.exec(codeLine);
@@ -686,7 +819,7 @@ class CrossFileTaintModule extends BaseModule {
 
       // Propagate parameter taint through simple reassignment:
       // const sql = `...${orderId}...` — 'sql' inherits orderId's origin index.
-      const assign = TAINT_ASSIGN_RE.exec(propagationLine);
+      const assign = TAINT_ASSIGN_RE.exec(codeLine);
       if (assign && /^\w+$/.test(assign[1]) && !activeFn.origin.has(assign[1])) {
         const rhs = assign[2] || '';
         for (const [name, idx] of activeFn.origin) {
@@ -698,18 +831,16 @@ class CrossFileTaintModule extends BaseModule {
       }
 
       // Sink detection scoped to this function's tracked (param-derived) names.
-      // The sink pattern itself is matched against `codeLine` (fully-blanked
-      // strings/templates) so fixture strings can't fake a sink hit, but the
-      // identifier-reference check runs against `propagationLine`, where
-      // `${...}` template interpolations stay live — otherwise the flagship
-      // inline-sink shape (`conn.query(\`...${orderId}\`)`) is invisible
-      // because `codeLine` blanks the interpolation along with the rest of
-      // the template.
+      // The sink pattern and the identifier reference are both matched on
+      // `codeLine`: string bodies are blanked so fixture strings can't fake
+      // a sink hit, and `${...}` holes stay live so the flagship inline-sink
+      // shape (`conn.query(\`...${orderId}\`)`) is seen.
       if (!SUPPRESS_TAINT_OK_RE.test(raw)) {
         for (const sink of SINKS) {
           if (!sink.re.test(codeLine)) continue;
+          if (sink.not && sink.not.test(codeLine)) continue;
           for (const [name, idx] of activeFn.origin) {
-            if (!this._lineReferencesVar(propagationLine, name)) continue;
+            if (!this._lineReferencesVar(codeLine, name)) continue;
             const contextLines = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
             if (!this._hasSanitiser(raw, contextLines)) {
               activeFn.hits.push({
@@ -743,48 +874,6 @@ class CrossFileTaintModule extends BaseModule {
     return funcs;
   }
 
-  // Like BaseModule._stripJsStrings, but a `${...}` interpolation inside a
-  // template literal is left LIVE instead of being blanked — it's an
-  // executable expression, not string content. Single/double-quoted strings
-  // and the non-interpolation portions of a template literal are still
-  // fully blanked, so SQL-injection-shaped text nested inside an unrelated
-  // outer string (fixture data) can't leak an identifier into the match.
-  _stripStringsKeepTemplateInterp(line, inTemplate) {
-    let out = '';
-    let state = inTemplate ? '`' : null;
-    let interpDepth = 0;
-    let j = 0;
-    while (j < line.length) {
-      const ch = line[j];
-      if (state === '`') {
-        if (interpDepth > 0) {
-          out += ch;
-          if (ch === '{') interpDepth += 1;
-          else if (ch === '}') interpDepth -= 1;
-          j += 1;
-          continue;
-        }
-        if (ch === '\\') { out += '  '; j += 2; continue; }
-        if (ch === '$' && line[j + 1] === '{') { out += '${'; interpDepth = 1; j += 2; continue; }
-        if (ch === '`') { out += ch; state = null; j += 1; continue; }
-        out += ' ';
-        j += 1;
-        continue;
-      }
-      if (state) {
-        if (ch === '\\') { out += '  '; j += 2; continue; }
-        if (ch === state) { out += ch; state = null; j += 1; continue; }
-        out += ' ';
-        j += 1;
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') { out += ch; state = ch; j += 1; continue; }
-      out += ch;
-      j += 1;
-    }
-    return { stripped: out, inTemplate: state === '`' };
-  }
-
   // True when `argText` (raw call-site argument text) is tainted: either it
   // directly reads a request field (`req.params.id`) or its root identifier
   // is a variable already known to be tainted in the calling file.
@@ -800,9 +889,123 @@ class CrossFileTaintModule extends BaseModule {
   // ---------------------------------------------------------------------------
 
   _lineReferencesVar(line, varName) {
-    // Match the variable as a whole word (not as part of a longer identifier)
-    const re = new RegExp(`\\b${varName}\\b`);
+    // The variable as a whole token — not part of a longer identifier, and
+    // not a PROPERTY of the same name: `c.redirect(` is not a use of a
+    // variable called `redirect` (gluecron-src auth.tsx, 2026-10-02 — every
+    // multi-line `return c.redirect(` in the file was reported as the
+    // already-sanitised `redirect` reaching the sink). Doctrine §5: tokens,
+    // not substrings.
+    const re = new RegExp(`(?<![\\w$.])${varName}(?![\\w$])`);
     return re.test(line);
+  }
+
+  // GT-03 (#771): see REDIRECT_TEMPLATE_ARG_RE / REDIRECT_VERIFY_GUARD_RE.
+  // `refs` are the tainted variables referenced on the sink line. Either
+  // shape on its own is enough; each must hold for EVERY tainted ref.
+  _redirectCannotBeOpen(rawLine, masked, lineIdx, refs) {
+    // Literal host on the sink line (FIXED_HOST_REDIRECT_RE). Judged on the
+    // RAW line: `_stripComments` cuts at the first `//`, which is the one
+    // inside `https://`. A commented-out redirect never reaches here — sink
+    // detection runs on the masked line.
+    if (FIXED_HOST_REDIRECT_RE.test(rawLine)) return true;
+    if (this._redirectFixedPath(rawLine)) return true;
+    if (this._redirectTaintOnlyInQuery(rawLine, refs)) return true;
+    return refs.every((v) => this._redirectTargetVerified(masked, lineIdx, v));
+  }
+
+  // Shape 3 (gluecron-src, 2026-10-02 — 279 of its 282 crossFileTaint
+  // blockers): the target is a constant string, or a template whose literal
+  // text BEFORE the first hole is a same-origin path with a real first
+  // segment — `c.redirect(\`/orgs/${slug}\`)`. Whatever `slug` holds, the
+  // URL starts with `/o`, so the browser stays on this origin (dot segments
+  // and a later `//` are path, not authority). Still fires: `/${x}` (x =
+  // `/evil.example` makes `//evil.example`, protocol-relative), `${x}/…`,
+  // and any non-literal argument.
+  _redirectFixedPath(rawLine) {
+    const m = /\b(?:res|ctx|c)\.redirect\s*\(\s*(['"`])/.exec(rawLine);
+    if (!m) return false;
+    const q = m[1];
+    const start = m.index + m[0].length;
+    if (q !== '`') {
+      const end = rawLine.indexOf(q, start);
+      return end !== -1 && /^\s*[),]/.test(rawLine.slice(end + 1));
+    }
+    const hole = rawLine.indexOf('${', start);
+    const close = rawLine.indexOf('`', start);
+    if (hole === -1 || (close !== -1 && close < hole)) return close !== -1 && /^\s*[),]/.test(rawLine.slice(close + 1));
+    return /^\/[A-Za-z0-9_~.-]/.test(rawLine.slice(start, hole));
+  }
+
+  // Shape 1: `c.redirect(\`${webUrl}/onboarding?x=${encodeURIComponent(t)}\`)`.
+  // Walks the template literal on the RAW line (the masked line has its
+  // literal text blanked, and the `?` we need IS literal text), tracking
+  // `${…}` depth so a `?` inside a hole does not count as the query start.
+  _redirectTaintOnlyInQuery(rawLine, refs) {
+    const m = REDIRECT_TEMPLATE_ARG_RE.exec(rawLine);
+    if (!m) return false;
+    let depth = 0;
+    let queryIdx = -1;
+    let holeStart = -1;
+    let hole = '';
+    const holes = [];
+    for (let idx = m.index + m[0].length; idx < rawLine.length; idx += 1) {
+      const ch = rawLine[idx];
+      if (depth === 0) {
+        if (ch === '\\') { idx += 1; continue; }
+        if (ch === '`') break;
+        if (ch === '$' && rawLine[idx + 1] === '{') {
+          depth = 1; holeStart = idx; hole = ''; idx += 1; continue;
+        }
+        if (ch === '?' && queryIdx === -1) queryIdx = idx;
+        continue;
+      }
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) { holes.push({ start: holeStart, text: hole }); continue; }
+      }
+      hole += ch;
+    }
+    if (queryIdx === -1) return false;
+    const taintedHoles = holes.filter((h) => refs.some((v) => this._lineReferencesVar(h.text, v)));
+    if (taintedHoles.length === 0) return false;
+    return taintedHoles.every((h) => h.start > queryIdx);
+  }
+
+  // Shape 2: `if (!verifyTrackedUrl(emailId, targetUrl, sig)) return …;`
+  // somewhere above the sink, inside the same handler. Reads the MASKED
+  // lines so a guard quoted in a string or a comment does not count.
+  _redirectTargetVerified(masked, lineIdx, varName) {
+    const floor = Math.max(0, lineIdx - GUARD_WALK_LIMIT);
+    for (let j = lineIdx - 1; j >= floor; j -= 1) {
+      const line = masked[j] || '';
+      if (HANDLER_HEAD_RE.test(line)) return false;
+      const g = REDIRECT_VERIFY_GUARD_RE.exec(line);
+      if (!g) continue;
+      if (!this._lineReferencesVar(g[1], varName)) continue;
+      // The guard has to leave the handler: `return`/`throw` on the guard
+      // line itself or on one of the next two lines (the usual
+      // `if (!ok) {\n  return res.status(400)…` layout).
+      const body = [line, masked[j + 1] || '', masked[j + 2] || ''].join('\n');
+      if (GUARD_EXIT_RE.test(body)) return true;
+    }
+    return false;
+  }
+
+  // `if (!list.includes(v))` / `if (!set.has(v))` above the sink, inside the
+  // same handler, whose body returns or throws. Same walk and exit rule as
+  // _redirectTargetVerified; the guard must name the exact variable.
+  _membershipGuarded(lines, lineIdx, varName) {
+    const floor = Math.max(0, lineIdx - GUARD_WALK_LIMIT);
+    for (let j = lineIdx - 1; j >= floor; j -= 1) {
+      const line = this._stripComments(lines[j] || '');
+      if (HANDLER_HEAD_RE.test(line)) return false;
+      const g = MEMBERSHIP_GUARD_RE.exec(line);
+      if (!g || g[1] !== varName) continue;
+      const body = [line, lines[j + 1] || '', lines[j + 2] || ''].join('\n');
+      if (GUARD_EXIT_RE.test(body)) return true;
+    }
+    return false;
   }
 
   _hasSanitiser(rawLine, contextLines) {
@@ -810,7 +1013,7 @@ class CrossFileTaintModule extends BaseModule {
     // comment shouldn't falsely suppress a real injection finding.
     const stripped = this._stripComments(rawLine);
     const ctxStripped = (contextLines || '')
-      .split('\n')
+      .split(/\r?\n/)
       .map((l) => this._stripComments(l))
       .join('\n');
     const combined = ctxStripped + '\n' + stripped;

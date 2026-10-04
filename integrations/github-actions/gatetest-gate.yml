@@ -18,6 +18,9 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  # Merge queues: the same diff-scoped gate runs on each group, judged
+  # against the queue's base (src/core/diff-base.js reads the event payload).
+  merge_group:
 
 permissions:
   contents: read
@@ -76,7 +79,7 @@ jobs:
       - name: Install GateTest dependencies
         run: |
           cd "$RUNNER_TEMP/gatetest"
-          npm ci --omit=dev --ignore-scripts 2>/dev/null || npm install --production --ignore-scripts 2>/dev/null || true
+          npm ci --omit=dev --ignore-scripts 2>/dev/null || npm install --production --ignore-scripts 2>/dev/null || { echo "::error::GateTest dependency install failed — npm ci and npm install both exited non-zero; the gate cannot run without its dependencies"; exit 1; }
 
       - name: Verify GateTest installed
         run: node "$GATETEST_HOME/bin/gatetest.js" --version
@@ -132,7 +135,7 @@ jobs:
           if [ "$IS_ADMIN" = "true" ]; then
             echo "[GateTest] ADMIN MODE — strict enforcement, auto-fix on. No advisory labels."
           else
-            echo "[GateTest] ADVISORY MODE — findings reported, gate never blocks."
+            echo "[GateTest] ENFORCING — PRs are judged on changed files only; full scans on new findings only (.gatetest/baseline.json)."
           fi
 
       # --parallel runs all modules concurrently — ~3x speedup on GitHub
@@ -143,15 +146,20 @@ jobs:
       # render as inline annotations on the PR diff (red squiggles on the
       # offending line) instead of being buried in the run log.
       - name: GateTest — Quick (diff-mode) on PRs
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GATETEST_ADMIN: ${{ steps.admin_detect.outputs.is_admin == 'true' && '1' || '' }}
         run: |
+          # ENFORCING, not advisory. `--diff` scopes the scan to the files
+          # this PR actually changed, so the author is only ever blocked on
+          # code they just wrote — a repo's existing debt lives in files the
+          # diff does not touch and is never scanned here. That is what makes
+          # blocking safe on a PR without any baseline.
           if [ "${{ steps.admin_detect.outputs.is_admin }}" = "true" ]; then
             node "$GATETEST_HOME/bin/gatetest.js" --suite quick --diff --sarif --junit --parallel --fix --project "$GITHUB_WORKSPACE"
           else
-            node "$GATETEST_HOME/bin/gatetest.js" --suite quick --diff --sarif --junit --parallel --report-only --project "$GITHUB_WORKSPACE"
+            node "$GATETEST_HOME/bin/gatetest.js" --suite quick --diff --sarif --junit --parallel --project "$GITHUB_WORKSPACE"
           fi
 
       - name: GateTest — Full on main push
@@ -160,10 +168,26 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GATETEST_ADMIN: ${{ steps.admin_detect.outputs.is_admin == 'true' && '1' || '' }}
         run: |
+          # A repo-wide full scan is the one place a mature codebase would eat
+          # years of backlog on day one, so this path is baselined rather than
+          # made advisory. With .gatetest/baseline.json committed the gate
+          # fails on NEW findings only; without it, the first run snapshots
+          # what is already there and passes once.
+          #
+          # Measured on colinhacks/zod: 50 blocking findings before, 554
+          # grandfathered, 0 blocking after — and a planted command injection
+          # plus a hardcoded live key still failed the build (exit 1). That is
+          # the difference between a gate and a report: this one can still say
+          # no.
           if [ "${{ steps.admin_detect.outputs.is_admin }}" = "true" ]; then
             node "$GATETEST_HOME/bin/gatetest.js" --suite full --sarif --junit --parallel --fix --project "$GITHUB_WORKSPACE"
+          elif [ -f "$GITHUB_WORKSPACE/.gatetest/baseline.json" ]; then
+            node "$GATETEST_HOME/bin/gatetest.js" --suite full --sarif --junit --parallel --project "$GITHUB_WORKSPACE"
           else
-            node "$GATETEST_HOME/bin/gatetest.js" --suite full --sarif --junit --parallel --report-only --project "$GITHUB_WORKSPACE"
+            echo "[GateTest] No .gatetest/baseline.json found — snapshotting this repo's existing findings."
+            echo "[GateTest] This run will PASS. Commit the baseline file and every run after it enforces."
+            node "$GATETEST_HOME/bin/gatetest.js" --suite full --sarif --junit --parallel --baseline --project "$GITHUB_WORKSPACE"
+            echo "::notice title=GateTest baseline created::Commit .gatetest/baseline.json to turn the gate on. Until you do, full-scan runs stay in snapshot mode."
           fi
 
       - name: Upload SARIF to GitHub Security
@@ -227,12 +251,12 @@ jobs:
         run: |
           # --auto-pr does the whole flow in one step:
           #   1. Re-runs the scan to collect every actionable finding
-          #   2. Calls the AI fix engine per finding (Claude-driven)
+          #   2. Calls the AI fix engine per finding
           #   3. Creates a new branch, commits the fixes
           #   4. Opens a pull request via the gh CLI
           #
           # Configure git identity so the auto-commit has a sensible author.
-          git config user.email "auto-repair@gatetest.ai"
+          git config user.email "auto-repair@gatetest.io"
           git config user.name "GateTest Auto-Repair"
 
           # Capture all output so we can post it as a GitHub Actions
@@ -280,12 +304,12 @@ jobs:
           echo "   1. Go to: https://github.com/organizations/<your-org>/settings/secrets/actions"
           echo "   2. Click 'New organization secret'"
           echo "   3. Name:  ANTHROPIC_API_KEY"
-          echo "      Value: <your Anthropic API key>"
+          echo "      Value: <your AI provider API key>"
           echo "   4. Repository access: 'All repositories' (or 'Selected')"
           echo "   5. Save."
           echo ""
           echo " Every future failing run in those repos will then ALSO open"
-          echo " an auto-repair PR with Claude-generated fixes. No per-repo"
+          echo " an auto-repair PR with AI-generated fixes. No per-repo"
           echo " setup needed."
           echo "============================================================"
           # Annotation surfaces in the GitHub UI directly on the PR — not

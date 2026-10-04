@@ -104,6 +104,165 @@ describe('RetryHygieneModule — unbounded loop', () => {
   });
 });
 
+// ── GT-07 (issue #771): a hop-bounded for(;;) has a visible bound the old
+// check could not see — it only knew the words attempts/tries/retries/
+// maxAttempts/MAX_<UPPER>, and separately treated ANY `break` anywhere in
+// the body (even a bare break-on-success, no counter, no delay) as proof of
+// a bound.
+describe('RetryHygieneModule — GT-07: a visible bound quiets the loop; no bound still fires (issue #771)', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rh-771-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const unbounded = (r) => r.checks.filter((c) => !c.passed && c.name.startsWith('retry-hygiene:unbounded-loop:'));
+
+  it('NEGATIVE: an incremented hop counter compared to a bound, then thrown, is quiet', async () => {
+    write(tmp, 'src/a.ts', [
+      'async function callWithHops() {',
+      '  let hops = 0;',
+      '  const MAX = 5;',
+      '  for (;;) {',
+      '    const res = await fetch(url);',
+      '    if (res.ok) return res;',
+      '    if (hops++ > MAX) throw new Error("too many hops");',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(unbounded(await run(tmp)).length, 0);
+  });
+
+  it('NEGATIVE: a Date.now() < deadline wall-clock bound is quiet', async () => {
+    write(tmp, 'src/b.ts', [
+      'async function callWithDeadline(deadline) {',
+      '  for (;;) {',
+      '    const res = await fetch(url);',
+      '    if (res.ok) return res;',
+      '    if (Date.now() < deadline) continue;',
+      '    throw new Error("deadline exceeded");',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(unbounded(await run(tmp)).length, 0);
+  });
+
+  it('POSITIVE: for(;;) with a bare break-on-success — no counter, no deadline, no delay — still fires', async () => {
+    write(tmp, 'src/c.ts', [
+      'async function run() {',
+      '  for (;;) {',
+      '    try {',
+      '      await fetch(url);',
+      '      break;',
+      '    } catch {}',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(unbounded(await run(tmp)).length, 1);
+  });
+});
+
+// ── GT-07 residual (issue #771): AlecRae apps/api/src/lib/ssrf-guard.ts:369 —
+// the bound is `if (hops >= maxRedirects) return err(...)`, a comparison that
+// RETURNS rather than throws, with `hops` advanced later in the loop.
+describe('RetryHygieneModule — GT-07 residual: a compared-and-mutated counter that returns/throws/breaks is a bound', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rh-771b-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const unbounded = (r) => r.checks.filter((c) => !c.passed && c.name.startsWith('retry-hygiene:unbounded-loop:'));
+
+  it('NEGATIVE: the exact ssrf-guard shape (>= then return err, `hops += 1` later) is quiet', async () => {
+    write(tmp, 'src/ssrf-guard.ts', [
+      'export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}) {',
+      '  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;',
+      '  let currentUrl = rawUrl;',
+      '  let hops = 0;',
+      '',
+      '  for (;;) {',
+      '    const validation = await validateUrl(currentUrl);',
+      '    if (!validation.ok) return validation;',
+      '    const response = await fetch(validation.value.href, { redirect: "manual" });',
+      '    if (!isRedirectStatus(response.status)) {',
+      '      return ok(response);',
+      '    }',
+      '    if (hops >= maxRedirects) {',
+      '      return err({ reason: "too_many_redirects", url: currentUrl });',
+      '    }',
+      '    const location = response.headers.get("location");',
+      '    currentUrl = new URL(location, validation.value).href;',
+      '    hops += 1;',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(unbounded(await run(tmp)).length, 0);
+  });
+
+  it('NEGATIVE: the other counter spellings (n = n + 1, ++n, break) and the reversed compare are quiet', async () => {
+    const shapes = [
+      ['a.ts', '    if (n > limit) break;', '    n = n + 1;'],
+      ['b.ts', '    if (limit <= n) throw new Error("x");', '    ++n;'],
+    ];
+    for (const [file, cmp, bump] of shapes) {
+      write(tmp, `src/${file}`, [
+        'async function run(limit) {',
+        '  let n = 0;',
+        '  for (;;) {',
+        '    const res = await fetch(url);',
+        '    if (res.ok) return res;',
+        cmp,
+        bump,
+        '  }',
+        '}',
+        '',
+      ].join('\n'));
+    }
+    assert.strictEqual(unbounded(await run(tmp)).length, 0, JSON.stringify(unbounded(await run(tmp)).map((c) => c.file)));
+  });
+
+  it('POSITIVE CONTROL: for(;;) { await fetch(); } with no counter at all still fires', async () => {
+    write(tmp, 'src/d.ts', [
+      'async function spin() {',
+      '  for (;;) {',
+      '    await fetch(url);',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(unbounded(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE CONTROL: a counter that is compared and returned on but never mutated is infinite — still fires', async () => {
+    write(tmp, 'src/e.ts', [
+      'async function stuck(maxRedirects) {',
+      '  let hops = 0;',
+      '  for (;;) {',
+      '    const res = await fetch(url);',
+      '    if (res.ok) return res;',
+      '    if (hops >= maxRedirects) {',
+      '      return null;',
+      '    }',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(unbounded(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE CONTROL: an HTTP status compared and thrown on is not a counter — still fires', async () => {
+    write(tmp, 'src/f.ts', [
+      'async function poll() {',
+      '  for (;;) {',
+      '    const res = await fetch(url);',
+      '    if (res.status >= 500) throw new Error("upstream");',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(unbounded(await run(tmp)).length, 1);
+  });
+});
+
 describe('RetryHygieneModule — no backoff / no jitter', () => {
   let tmp;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rh-nb-')); });
@@ -324,5 +483,88 @@ describe('RetryHygieneModule — clean baseline', () => {
     const s = r.checks.find((c) => c.name === 'retry-hygiene:summary');
     assert.ok(s);
     assert.match(s.message, /1 file\(s\)/);
+  });
+});
+
+describe('retry-hygiene — prose about sleep() is not a call to sleep()', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-retry-cmt-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  async function scan(source) {
+    fs.writeFileSync(path.join(tmp, 'probe.js'), source);
+    const mod = new RetryHygieneModule();
+    const result = makeResult();
+    await mod.run(result, { projectRoot: tmp });
+    return result.checks.filter((c) => !c.passed && /no-backoff|no-jitter/.test(c.name));
+  }
+
+  // Real case: website/app/lib/pentest/probes.js:145 was reported as an
+  // un-backed-off retry because the line above reads
+  //   // Time-based: send sleep(5), expect response delay
+  // The module matched sleep(5) in a sentence ABOUT sleep(5).
+  it('does not flag a literal sleep that only appears in a comment', async () => {
+    const found = await scan([
+      'async function probe(client) {',
+      '  for (let attempt = 0; attempt < 3; attempt++) {',
+      '    // Time-based: send sleep(5), expect response delay',
+      '    // Only run if we have a baseline duration to compare against',
+      '    await client.send();',
+      '  }',
+      '}',
+      'module.exports = { probe };',
+    ].join('\n'));
+    assert.deepStrictEqual(found.map((f) => f.name), []);
+  });
+
+  it('still flags a REAL constant-delay retry', async () => {
+    const found = await scan([
+      'async function probe(client) {',
+      '  for (let attempt = 0; attempt < 3; attempt++) {',
+      '    try { await client.send(); return; } catch (e) { /* retry */ }',
+      '    await new Promise((r) => setTimeout(r, 250));',
+      '  }',
+      '}',
+      'module.exports = { probe };',
+    ].join('\n'));
+    assert.ok(found.length > 0, 'a genuine constant-delay retry must still be reported');
+  });
+});
+
+describe('RetryHygieneModule — one stripper (control pair)', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rh-mask-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('a constant-delay retry inside a string, a template or a comment is not a retry; the real one beside them is (2026-09-05)', async () => {
+    write(tmp, 'src/poll.js', [
+      'const doc = "while (true) { await fetch(url); await sleep(1000); }";',
+      'const tpl = `while (true) {',
+      '  await fetch(url);',
+      '  await sleep(1000);',
+      '}`;',
+      '/*',
+      'while (true) {',
+      '  await fetch(url);',
+      '  await sleep(1000);',
+      '}',
+      '*/',
+      'async function real(url) {',
+      '  for (let attempt = 0; attempt < 5; attempt += 1) {',
+      '    const res = await fetch(url);',
+      '    if (res.ok) return res;',
+      '    await sleep(1000);',
+      '  }',
+      '}',
+      'module.exports = { doc, tpl, real };',
+    ].join('\n'));
+    const r = await run(tmp);
+    const flagged = r.checks.filter((c) => !c.passed && /^retry-hygiene:/.test(c.name));
+    assert.deepStrictEqual(
+      flagged.map((c) => c.name).sort(),
+      ['retry-hygiene:no-backoff:src/poll.js:16', 'retry-hygiene:no-jitter:src/poll.js:16'],
+      'only the real sleep(1000) on line 16 is a retry delay; the string, the template and the comment are not',
+    );
+    assert.ok(!r.checks.some((c) => c.name.startsWith('retry-hygiene:unbounded-loop:')), 'the `while (true)` in the comment is prose, not a loop');
   });
 });

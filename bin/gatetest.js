@@ -18,6 +18,37 @@
 const path = require('path');
 const fs = require('fs');
 const { GateTest } = require('../src/index');
+// Argument parsing lives in src/core so it can be unit-tested — this file
+// runs main() at import time and exports nothing, so anything defined here
+// is unreachable from a test. See the module header for the silent
+// unknown-flag bug that survived because of exactly that.
+const {
+  parseArgs,
+  describeArgProblems,
+  argProblemsAreFatal,
+  projectPathProblem,
+  resolveFileFilter,
+  USAGE_EXIT_CODE,
+} = require('../src/core/cli-args');
+const { buildJsonOutput, scanExitCode } = require('../src/core/json-output');
+const { crawlReportPaths, crawlExitCode, crawlResultLabel, buildCrawlFindings, crawlFindingIds } = require('../src/modules/live-crawler-report');
+const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('../src/core/convergence-guard');
+const { resolveReportDir, ENV_REPORT_DIR, ENV_NO_ARTIFACTS } = require('../src/core/report-paths');
+const { isValidIsoDate } = require('../src/core/onboarding-mode');
+
+/**
+ * `--project <path>` must name an existing directory, or the run is a usage
+ * error — never a green scan of a directory this process created to have
+ * somewhere to write the report (reproduced 2026-09-14). Shared by the scan
+ * flow and `gatetest fix`, which resolve the root separately.
+ */
+function requireProjectDir(projectRoot) {
+  const problem = projectPathProblem(projectRoot);
+  if (!problem) return;
+  console.error(`[GateTest] Error: ${problem}`);
+  console.error('[GateTest] Nothing was scanned. Check the --project path (it is resolved against the current directory).');
+  process.exit(USAGE_EXIT_CODE);
+}
 
 const HELP = `
   GateTest - Advanced QA Gate System
@@ -34,6 +65,7 @@ const HELP = `
                                      (same as running gatetest with no
                                      subcommand). Useful for unambiguous
                                      scripts.
+    gatetest verify-report <file>    Check a report's signature + findings digest
     gatetest replay <run-url>        Reproduce a failing CI run locally
                                      (run 'gatetest replay --help' for detail)
     gatetest fix --apply [options]   Run AI fix engine and apply changes directly
@@ -57,9 +89,36 @@ const HELP = `
                                      tree. Same engine as the MCP
                                      blame_regression tool. See
                                      'gatetest blame --help'.
+    gatetest usage [options]         Your usage meter: scans, fixes,
+                                     findings, AI tokens and estimated cost
+                                     across every surface, BYOK and metered
+                                     runs listed separately. Reads
+                                     GATETEST_API_KEY (a gt_live_ REST key);
+                                     --json for the raw report. See
+                                     'gatetest usage --help'.
+    gatetest report-fp <id> --reason "<text>"
+                                     Print a prefilled GitHub issue URL
+                                     reporting a false positive. Sends
+                                     nothing. <id> is the module:rule id
+                                     .gatetestignore uses. See
+                                     'gatetest report-fp --help'.
+    gatetest baseline --init        Onboarding wizard: scans, captures
+                                     .gatetest/baseline.json, and prints the
+                                     per-module count, the .gatetest.json
+                                     snippet for a --report-only-until grace
+                                     period, and the CI line that enforces on
+                                     NEW findings only. See
+                                     'gatetest baseline --help'.
 
   OPTIONS
     --suite <name>     Run a test suite: quick, standard, full (default: standard)
+                       "full" is the 88-module engine. It deliberately does
+                       NOT run mutation testing, which re-runs your whole
+                       test suite once per mutant — minutes, not seconds.
+                       Every scan prints what it deferred. Run it directly
+                       with "gatetest --module mutation", or via --suite
+                       nuclear / the GitHub Action, where a CI runner can
+                       afford a complete pass.
     --module <name>    Run a specific module by name
     --skip-module <name>
                        Skip a specific module within the chosen suite.
@@ -68,11 +127,19 @@ const HELP = `
                        mutation testing) to a nightly run.
     --validate         Validate the CLAUDE.md file
     --report           Display the latest test report
+    --all              Show every finding. By default the scan ends with a
+                       short ranked list of what matters plus a count of
+                       what was not shown — 800 streamed warnings is not a
+                       report, it is a wall.
     --noise            Show which modules are noisy for this repo (fire-rate +
                        dismissals, learned from scan history) and which have
                        been auto-softened. Silence noise via .gatetestignore.
     --list             List all available test modules
     --init             Initialize GateTest in the current project
+    --init-claude-md   Generate CLAUDE.md for this project, install the Claude Code
+                       hooks (.claude/settings.json) and write gatetest-scan.js
+    --health           Check the GitHub API connection (reachability, latency,
+                       rate-limit budget) without running a scan
     --parallel         Run modules in parallel
     --stop-first       Stop on first module failure
     --fix              Auto-fix safe issues (formatting, imports, etc.)
@@ -83,12 +150,13 @@ const HELP = `
                        BUT here is a PR to merge."
     --auto-pr-base <ref>    Base branch for the auto-PR (default: current branch)
     --auto-pr-branch <name> Override the auto-generated branch name
-    --model <name>     Claude model for AI fixes (fix --apply and --auto-pr):
-                       sonnet (default) | opus | fable — or full model ids.
-                       Env fallback: GATETEST_FIX_MODEL. Runs on YOUR OWN
-                       ANTHROPIC_API_KEY (bring-your-own-key): calls go straight
-                       from your machine to api.anthropic.com, you control the
-                       spend. Fable 5 is ~3.3x Sonnet cost per token.
+    --model <name>     AI model for fixes (fix --apply and --auto-pr):
+                       sonnet (default) | opus | fable — or a full model id
+                       from your provider. Env fallback: GATETEST_FIX_MODEL.
+                       Runs on YOUR OWN ANTHROPIC_API_KEY (bring-your-own-key):
+                       calls go straight from your machine to the provider, you
+                       control the spend. fable is the most capable at ~3.3x
+                       the default's cost per token.
     --since <ref>      Incremental scan: only check files changed since <ref>
                        (branch, tag, or commit SHA). Skips full-graph modules
                        (importCycle, deadCode, crossFileTaint, openapiDrift).
@@ -96,18 +164,126 @@ const HELP = `
     --pr               Incremental scan: auto-detect base branch from
                        GITHUB_BASE_REF (CI) or fall back to origin/main.
                        Shortcut for --since in pull-request workflows.
-    --diff             Only scan git-changed files (fast pre-commit mode)
+    --diff             Only scan git-changed files (fast pre-commit mode), and
+                       run only the project's test files that transitively
+                       import a changed file (import graph). Falls back to
+                       the full test set, and says why, when a change cannot
+                       be mapped (config, deleted or non-JS files, a test
+                       script it cannot pass files to). Tests that reach a
+                       computed require are kept and named.
+    --all-tests        With --diff: run every test file, not just the ones
+                       the diff touches.
     --report-only      Report findings but NEVER fail the gate. Use this
                        on a fresh GateTest install so CI stays green from
                        day 1 while the team triages pre-existing findings.
                        Default for new installs; opt INTO strict mode.
-    --strict           Force blocking behaviour even when --report-only or
-                       a report-only env/config flag is set. Use once
-                       you've triaged the baseline and want the gate to
-                       enforce. Wins over --report-only when both pass.
+    --report-only-until <YYYY-MM-DD>
+                       Time-boxed --report-only (move 15, onboarding mode):
+                       report findings but never fail the gate BEFORE this
+                       UTC date; on or after it the flag is ignored and the
+                       gate enforces automatically — no second flag to
+                       remember to remove. Same as the .gatetest.json
+                       "reportOnlyUntil" key (this flag wins when both are
+                       set); --strict wins over either. The console, --format
+                       json (summary.reportOnlyUntil / summary.enforcing) and
+                       the PR comment all say which mode ran and why. An
+                       invalid date is a usage error (exit 2); 'gatetest
+                       baseline --init' prints a ready-to-paste snippet dated
+                       14 days out.
+    --strict           Force blocking behaviour even when --report-only,
+                       --report-only-until, or a report-only env/config flag
+                       is set. Use once you've triaged the baseline and want
+                       the gate to enforce. Wins over both when they conflict.
+    --model-verdicts-block
+                       A model-judged finding (one whose verdict came from
+                       asking an AI to review the code, not from a
+                       deterministic rule) never blocks the gate by default
+                       — it's reported as a warning with the block it would
+                       have caused preserved. Pass this flag (or set
+                       gate.modelVerdictsBlock in .gatetest.json, or
+                       GATETEST_MODEL_VERDICTS_BLOCK=1) to opt model-judged
+                       findings INTO blocking like a deterministic one.
+    --baseline         Snapshot every CURRENT finding into
+                       .gatetest/baseline.json ("clean as you code").
+                       Commit the file; later runs only fail on NEW
+                       findings — pre-existing ones stay visible but never
+                       block. Onboard a mature repo without eating the
+                       backlog on day one. Re-run to refresh; delete the
+                       file to see everything again. Respects --suite. For a
+                       guided first run with a printed recap (per-module
+                       count, .gatetest.json snippet, CI line), use
+                       'gatetest baseline --init' instead.
+    --accept-risk <finding-id> --reason "<text>" [--until YYYY-MM-DD] [--by <name>]
+                       Recorded, expiring override for ONE finding (repeatable —
+                       repeat the whole group per finding). Unlike
+                       .gatetestignore (a silent, permanent "this rule is
+                       wrong"), an accepted risk says "this finding is real,
+                       we accept it, here is why, and here is when we stop":
+                       it never blocks the gate while active, but it is
+                       ALWAYS reported — in a separate "overrides" section of
+                       every report/PR comment, as a SARIF suppression with
+                       your reason attached, never silently dropped from
+                       view. <finding-id> is the id shown in --format json
+                       (issues[].id) and the PR comment, "<module>:<check>".
+                       --reason is required — without it the override is a
+                       loud warning (exit 2 under --strict/CI) and is not
+                       applied. --until expires it: past that date the
+                       finding blocks again, with a message naming the
+                       expired override. Without --persist an override
+                       applies to this run only; --persist also writes it to
+                       .gatetest/accepted-risks.json, reviewed in PRs like
+                       any other file.
     --watch            Watch for file changes and re-scan continuously
+    --format <json|text>
+                       Output format for a scan (--suite / --module runs).
+                       "json" prints ONE JSON document on stdout and nothing
+                       else there — progress, warnings and notices go to
+                       stderr — so an editor or script can JSON.parse it.
+                       The exit code is unchanged: 0 gate passed (or
+                       --report-only: gateStatus REPORT_ONLY, gate not
+                       applied), 1 gate blocked, 2 usage error. Shape:
+                         { version, generatedAt, suite, module, project,
+                           files, passed, gateStatus, exitCode, summary,
+                           counts: { errors, warnings, notes, blocking,
+                                     total, duplicatesCollapsed },
+                           modules, checks, duration, deferred,
+                           failedModules, report,
+                           issues: [ { id, module, ruleId,
+                                       severity: error|warning|info,
+                                       message, file (repo-relative, '/'),
+                                       line, column (1-based; null when
+                                       unknown), blocking, confidence,
+                                       fixable, suggestion, ignoreLine } ] }
+                       Cross-module duplicates are folded into one issue,
+                       as the console does; the folded count is reported.
+                       Default: text.
+    --json             Same as --format json.
+    --file <path>      Scan only the named file(s). Repeatable, or one
+                       comma-separated list; relative paths are taken from
+                       --project (absolute paths work). Same narrowing as
+                       --diff: modules that walk the tree see only these
+                       files and findings anchored in other files are
+                       dropped. Modules that read a fixed file
+                       (package.json, the lockfile, CI config) still run,
+                       so repo-level findings — which carry no file — can
+                       still appear. A path outside the project, a
+                       directory or a missing file is reported on stderr;
+                       when nothing scannable remains the run is a usage
+                       error (exit 2), never a green scan of nothing.
+                       Alias: --files.
     --sarif            Output results in SARIF format (for GitHub Security)
     --junit            Output results in JUnit XML format (for CI)
+    --offline          Air-gapped mode: nothing leaves this machine. No
+                       telemetry upload, no AI calls (--fix / --auto-pr are
+                       refused with a message, not silently skipped), no
+                       live API ping from --doctor. The summary and the signed
+                       provenance record it. Same as GATETEST_OFFLINE=1.
+    --compliance       Write the compliance evidence pack: findings filed
+                       under OWASP Top 10 2021 / CIS Controls v8, control by
+                       control, with the raw results and the signed
+                       provenance (.gatetest/reports/gatetest-compliance-*).
+                       A control is PASS only when a mapped module ran and
+                       found nothing; "not checked" is printed, never hidden.
     --github-annotations
                        Emit GitHub Actions workflow commands so findings
                        appear as inline annotations on the PR diff (red
@@ -117,6 +293,41 @@ const HELP = `
                        on outside Actions (e.g. local debugging).
     --ci-init <type>   Generate CI config: github, gitlab, circleci
     --project <path>   Set project root (default: cwd)
+    --report-dir <path>
+                       Redirect every report (JSON/HTML/SARIF/JUnit/
+                       compliance) and the two memory stores away from the
+                       default .gatetest/ inside the scanned checkout.
+                       Absolute, or relative to --project. Same as
+                       GATETEST_REPORT_DIR; this flag wins when both are
+                       set. Default: .gatetest/reports (reports) and
+                       .gatetest/ (memory), inside the scanned checkout —
+                       add ".gatetest/" to that repo's .gitignore, or use
+                       this flag / --no-artifacts, so "git status" stays
+                       clean on a CI runner, a monorepo, or a read-only tree.
+    --no-artifacts     Write nothing to disk — no reports, no scan history,
+                       no memory. The console summary still prints and
+                       --format json still emits its document on stdout;
+                       exit codes are unchanged. Same as
+                       GATETEST_NO_ARTIFACTS=1.
+    --no-quarantine    Block on every failing test. By default a test the
+                       engine has measured as flaky (passed and failed on
+                       one commit, or flipped 2+ times in its last 10 runs)
+                       has its failure reported as a warning for 14 days
+                       instead of blocking — listed in the report, the JSON
+                       (flaky[]) and the PR comment, and blocking again once
+                       the quarantine expires. A test that fails on every
+                       run is never quarantined. Tune with "flaky":
+                       { flips, window, quarantineDays, quarantine } in
+                       .gatetest.json.
+    --include-ignored Also scan paths matched by the repo's .gitignore
+                       (root + nested, negation-aware) and the built-in
+                       build-output name set (.next/.next-*, dist, build,
+                       out, coverage, .turbo, .cache, .nuxt, .svelte-kit,
+                       target). Off by default (issue #767) — a customer's
+                       committed build output is not their code, and
+                       scanning it was 300 of 600 findings on one real
+                       monorepo. Untracked-but-not-ignored files are always
+                       scanned either way.
     --confidence-threshold <0..1>
                        Confidence threshold below which error-severity
                        findings are downgraded to "soft errors" (visible
@@ -126,19 +337,90 @@ const HELP = `
                        in test files, fixtures, docs, and inside string
                        literals get a confidence multiplier <1 so they
                        fall below threshold by default.
+    --budget <seconds> Whole-run wall-clock budget (move 4, time-to-verdict
+                       contract). Modules not yet started when it runs out
+                       are DEFERRED — reported in the console, JSON
+                       (summary.deferred / budgetLimited) and the PR
+                       comment, same as SUITE_DEFERRALS. Never a fake pass:
+                       the exit code still reflects only the modules that
+                       ran. Under --strict, an exceeded budget is itself a
+                       usage failure (exit 2). Also settable via
+                       GATETEST_BUDGET_S; --budget wins when both are set.
+    --timings          Print every module's own elapsed plus a running total
+                       after the run (issue #770). Default output already
+                       shows each module's elapsed inline and a top-5
+                       "Slowest:" line; this adds the full accounting for a
+                       "where did the time go" run. Off by default.
     --help, -h         Show this help message
     --doctor           Audit your environment — checks every prerequisite for
                        auto-fix to work (Node version, gh CLI, ANTHROPIC_API_KEY,
                        workflow file version, etc.) and reports what's missing
                        with copy-paste fix commands. Run this any time you
                        suspect something isn't working.
-    --doctor-quick     Same but skips the live Anthropic API ping (offline mode)
+    --doctor-quick     Same but skips the live AI provider API ping (offline mode)
+    --telemetry-status Print whether anonymized scan telemetry is on or off, which
+                       setting decided it, and the host an upload would go to
     --version, -v      Show version
 
-    --server <url>     Scan a live server: SSL, headers, DNS, performance
-    --crawl <url>      Crawl a live website and test every page
+    --server <url>     Scan a live server: SSL, headers, DNS, performance.
+                       Exit code follows severity: errors fail the gate,
+                       warnings alone do not unless --strict is also given.
+                       With --format json (or --json), prints ONE JSON
+                       document on stdout and nothing else there — progress
+                       and the human report go to stderr instead. Shape:
+                         { target, startedAt, durationMs, exitCode,
+                           groups: [ { name, checks: [ { name, passed,
+                                       severity, message } ] } ],
+                           summary }
+                       Default (no flag): unchanged text output.
+    --crawl <url>      Crawl a live website and test every page. The exit
+                       code comes only from this run's own report: broken
+                       links/images/scripts/stylesheets and page errors
+                       always fail; a page that timed out or was skipped by
+                       the crawl budget only fails once the not-checked
+                       share of pages exceeds 20% (the report always says
+                       "N pages not checked (reason)" either way).
+                       With --format json (or --json), prints ONE JSON
+                       document on stdout and nothing else there — progress
+                       and the human report go to stderr instead. Shape:
+                         { url, pagesScanned, generatedAt, result, exitCode,
+                           findings: [ { type, severity, message, url, pages? } ],
+                           pageChecks?: { crawled, checked, notChecked, cap } }
+                       Default (no flag): unchanged text output.
+                       --crawl alone runs the crawl (liveCrawler) only.
+                       --crawl <url> --module X / --suite S also runs the
+                       crawl-capable members of the selection against the
+                       site: ${require('../src/core/config').CRAWL_CAPABLE_MODULES.join(', ')}
+                       (webHeaders, cookieSecurity, accessibility and seo
+                       audit EVERY crawled HTML page, up to
+                       --crawl-check-pages, each finding citing its page —
+                       one finding listing N pages when N pages share it;
+                       links reads the crawl's own result).
+                       --suite web gives the hosted /web scan's set. Members
+                       that cannot run on a live site are named on one line,
+                       "not crawl-capable, skipped: a, b", and listed in the
+                       summary. A selection with no crawl-capable member is
+                       a usage error (exit 2) under --strict or in CI, a
+                       warning otherwise. To add a module, list it in
+                       CRAWL_CAPABLE_MODULES (src/core/config.js).
     --crawl-loop <url> Crawl, report failures, wait for fixes, repeat until clean
     --crawl-max <n>    Max pages to crawl (default: 100)
+    --crawl-page-timeout <ms>  Per-page fetch budget (default: 15000). A
+                       stalled page costs at most this much, not the whole
+                       crawl's wall-clock ceiling.
+    --crawl-check-pages <n>  How many crawled pages the page-level modules
+                       audit (default: 25). Pages past the cap are named
+                       on the "N pages not checked" line, never silently
+                       skipped. Only with --module / --suite beside --crawl.
+    --crawl-header "Name: value"   Send a header on same-origin requests so the
+                       crawler can reach pages behind auth (repeatable;
+                       values support \${ENV_VAR} expansion)
+    --crawl-cookie "name=value; n2=v2"  Send session cookies (same-origin only)
+    --crawl-storage-state <file>   Playwright storage-state JSON for a fully
+                       logged-in browser crawl (export via
+                       npx playwright codegen --save-storage=state.json <url>)
+    --hosts a.example,b.example  Extra hosts for the estate module (--module estate; URL from
+                       modules.estate.url in .gatetest.json)
     --feedback         Show the latest crawl feedback report
 
     --diagnose <url>   Full real-time diagnosis: availability, response time, cache, bottleneck, action plan
@@ -155,8 +437,10 @@ const HELP = `
     gatetest --module security        Security scan only
     gatetest --module visual          Visual regression only
     gatetest --suite quick            Fast pre-commit checks
-    gatetest --server https://gatetest.ai    Scan server SSL, headers, DNS
+    gatetest --server https://gatetest.io    Scan server SSL, headers, DNS
     gatetest --crawl https://zoobicon.com   Crawl and test live site
+    gatetest --crawl https://app.example.com --crawl-cookie "session=\${SESSION}"
+                                      Authenticated crawl (reaches /dashboard/*)
     gatetest --diagnose https://mysite.com  Full real-time diagnosis + action plan
     gatetest --monitor https://mysite.com   Start continuous monitoring (60s poll)
     gatetest --monitor https://mysite.com --monitor-interval 30 --monitor-heal
@@ -195,7 +479,31 @@ async function main() {
   //                            every existing invocation keeps working.
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame']);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline']);
+  if (first === 'verify-report') {
+    // gatetest verify-report <report.json> [--key <key>]
+    // Checks the HMAC signature over the provenance block and that the
+    // findings still match the digest the provenance recorded (move 21).
+    const { verifyReport } = require('../src/core/report-provenance');
+    const file = rawArgs.slice(1).find((a) => !a.startsWith('--'));
+    const kidx = rawArgs.indexOf('--key');
+    const key = kidx >= 0 ? rawArgs[kidx + 1] : process.env.GATETEST_REPORT_SIGNING_KEY;
+    if (!file) { console.error('usage: gatetest verify-report <report.json> [--key <key>]  (or GATETEST_REPORT_SIGNING_KEY)'); process.exit(2); }
+    if (!key) { console.error('verify-report: no key — pass --key or set GATETEST_REPORT_SIGNING_KEY'); process.exit(2); }
+    let report;
+    try { report = JSON.parse(require('fs').readFileSync(file, 'utf8')); } catch (err) { console.error(`verify-report: cannot read ${file}: ${err.message}`); process.exit(2); }
+    const v = verifyReport(report, key);
+    const p = report.provenance || {};
+    console.log(`${v.ok ? 'VERIFIED' : 'NOT VERIFIED'}: ${v.reason}`);
+    if (p.engine) console.log(`  engine ${p.engine.name} v${p.engine.version}${p.engine.commit ? ` @ ${p.engine.commit}` : ''} · gate ${p.gateStatus} · ${p.findings ? p.findings.count : '?'} findings · digest ${p.findings ? p.findings.sha256.slice(0, 12) : '?'}…`);
+    // The policy the run was judged under — so two reports that disagree
+    // can be told apart by policy, not only by engine (move 26).
+    if (p.policy) {
+      const d = (f) => (!f || !f.present ? 'absent' : f.sha256 ? `${f.sha256.slice(0, 12)}…` : 'unreadable');
+      console.log(`  policy .gatetest.json ${d(p.policy.configFile)} · .gatetestignore ${d(p.policy.ignoreFile)}`);
+    }
+    process.exit(v.ok ? 0 : 1);
+  }
   if (first === 'sweep') {
     const { runSweep } = require('./gatetest-sweep');
     const code = await runSweep(rawArgs.slice(1));
@@ -221,17 +529,92 @@ async function main() {
     const code = await blame.main(rawArgs.slice(1));
     process.exit(code || 0);
   }
+  if (first === 'usage') {
+    // gatetest usage — the customer usage meter (GET /api/v1/usage) rendered
+    // as a table or --json. Reads GATETEST_API_KEY; no key → one line, exit 2.
+    const usage = require('./gatetest-usage');
+    const code = await usage.main(rawArgs.slice(1));
+    process.exit(code || 0);
+  }
+  if (first === 'report-fp') {
+    // gatetest report-fp <module:rule> --reason "<text>" — prints a
+    // prefilled GitHub issue URL for a false positive; sends nothing itself
+    // (the Fifty, move 20 — false-positive SLA, entrance 1 of 2).
+    const reportFp = require('./gatetest-report-fp');
+    const code = await reportFp.main(rawArgs.slice(1));
+    process.exit(code || 0);
+  }
+  if (first === 'baseline') {
+    // gatetest baseline --init — the onboarding wizard (LAUNCH_BOARD row 15
+    // / the Fifty, move 15): scans, captures .gatetest/baseline.json, and
+    // prints the per-module recap + the --report-only-until snippet.
+    const baselineCmd = require('./gatetest-baseline');
+    const code = await baselineCmd.main(rawArgs.slice(1));
+    process.exit(code || 0);
+  }
   if (first === 'fix') {
+    if (require('../src/core/offline').isOffline()) {
+      console.error('[GateTest] offline mode: `gatetest fix` needs the AI provider API. Unset GATETEST_OFFLINE to use it.');
+      process.exit(2);
+    }
     const projectRoot = (() => {
       const pidx = rawArgs.indexOf('--project');
       return pidx !== -1 ? rawArgs[pidx + 1] : process.cwd();
     })();
+    requireProjectDir(projectRoot);
     const code = await runFixApply(rawArgs.slice(1), projectRoot);
     process.exit(code || 0);
   }
   // 'scan' is an explicit alias for the default behavior. Consume it.
   const effectiveArgv = first === 'scan' ? rawArgs.slice(1) : rawArgs;
-  const args = parseArgs(effectiveArgv);
+  // Accepted-risk overrides (move 3, docs/LAUNCH_BOARD.md): `--accept-risk`
+  // and its trailing `--reason` / `--until` / `--by` / `--persist` are
+  // pulled out BEFORE the generic table-driven parser sees the rest — they
+  // are grouped/repeatable in a way FLAG_SPEC does not model. Everything
+  // else goes on to parseArgs exactly as before.
+  const { parseAcceptRiskArgs } = require('../src/core/accept-risk');
+  const acceptRiskParse = parseAcceptRiskArgs(effectiveArgv);
+  const args = parseArgs(acceptRiskParse.remainingArgv);
+  // Anything the parser could not use is reported before the scan starts.
+  // Advisory on a developer's machine — a stray argument from a wrapper
+  // script must not cost someone their scan (Forbidden #25). But it must not
+  // be SILENT either: an ignored `--report-only` blocks a build nobody meant
+  // to gate, and an ignored `--strict` is a green that cannot turn red.
+  // Under --strict or in CI it is a usage error (exit 2): there, a scan that
+  // ran on a command line it only partly understood is not a pass. See
+  // argProblemsAreFatal in src/core/cli-args.js.
+  // (`--help` / `--version` still answer: the operator is asking what the
+  // flags are, which is the one time a wrong one should not end the run.)
+  const fatalArgs = argProblemsAreFatal(args) && !args.help && !args.version;
+  for (const line of describeArgProblems(args, { fatal: fatalArgs })) console.error(line);
+  if (fatalArgs) process.exit(USAGE_EXIT_CODE);
+  // A `--accept-risk` group with no `--reason` is never silently applied
+  // (Bible Forbidden #16) — same fatal-vs-advisory rule as every other
+  // unusable argument (argProblemsAreFatal), reused rather than a second
+  // "is this CI/--strict" check (doctrine #4).
+  const acceptRiskFatal = acceptRiskParse.errors.length > 0
+    && argProblemsAreFatal({ strict: args.strict, unknownArgs: acceptRiskParse.errors.map((arg) => ({ arg })) })
+    && !args.help && !args.version;
+  for (const err of acceptRiskParse.errors) {
+    console.error(`[GateTest] ${acceptRiskFatal ? 'Error' : 'Warning'}: ${err} — ${acceptRiskFatal ? 'refused' : 'ignored, override not applied'}.`);
+  }
+  if (acceptRiskFatal) process.exit(USAGE_EXIT_CODE);
+  // --offline: one switch, recorded everywhere (src/core/offline.js). The
+  // AI-backed paths need api.anthropic.com, so they are refused out loud
+  // rather than run against a network that is not there.
+  const { isOffline, enableOffline } = require('../src/core/offline');
+  if (args.offline) enableOffline();
+  // --include-ignored (issue #767): opt back into scanning paths matched by
+  // the repo's .gitignore and the built-in build-output name set. Same
+  // process-wide-switch shape as --offline above (src/core/gitignore.js
+  // `setIncludeIgnored`), read directly by BaseModule._collectFiles.
+  const { setIncludeIgnored } = require('../src/core/gitignore');
+  setIncludeIgnored(args.includeIgnored === true);
+  if (isOffline() && (args.fix || args.autoPr)) {
+    console.error('[GateTest] offline mode: --fix / --auto-pr need the AI provider API and are not run. The scan continues without them.');
+    args.fix = false;
+    args.autoPr = false;
+  }
   // Ignore stale "scan" token if it somehow re-appears later.
   if (args._subcommand === 'scan') delete args._subcommand;
   // (KNOWN_SUBCOMMANDS export only used to keep the route table in one place.)
@@ -249,6 +632,28 @@ async function main() {
   }
 
   const projectRoot = args.project || process.cwd();
+  // A --project that does not exist is a usage error, not an empty repo.
+  // Checked before anything below can create it: GateTestConfig, the
+  // reporters and `--init` all mkdir under the root on demand.
+  requireProjectDir(projectRoot);
+
+  // Complaint C22: --report-dir / --no-artifacts normalize into the env vars
+  // GateTestConfig and the memory stores read (src/core/report-paths.js) —
+  // ONE place decides precedence (flag > env > .gatetest.json > default)
+  // before GateTestConfig or any MemoryStore is constructed below. Resolved
+  // against --project, not cwd, so `--project ../other --report-dir out`
+  // lands under ../other/out, matching every other path flag on this CLI.
+  if (args.reportDir) {
+    process.env[ENV_REPORT_DIR] = path.resolve(projectRoot, args.reportDir);
+  }
+  if (args.noArtifacts) {
+    process.env[ENV_NO_ARTIFACTS] = '1';
+  }
+  // Launch move 6: read by src/core/flaky-ledger.js resolveFlakyConfig, the
+  // one place that decides whether a measured flake is quarantined.
+  if (args.noQuarantine) {
+    process.env.GATETEST_NO_QUARANTINE = '1';
+  }
 
   if (args.init) {
     initProject(projectRoot);
@@ -262,10 +667,18 @@ async function main() {
     const { runDoctor, renderDoctor } = require('../src/core/doctor');
     const result = await runDoctor({
       projectRoot,
-      probeAnthropic: !args.doctorQuick,
+      probeAnthropic: !args.doctorQuick && !isOffline(),
     });
     console.log(renderDoctor(result));
     process.exit(result.summary.bad > 0 ? 1 : 0);
+  }
+
+  // Telemetry status — on/off, which switch decided, and where an upload
+  // would go. Reads only; never scans, never uploads.
+  if (args.telemetryStatus) {
+    const { telemetryStatusLines } = require('../src/core/telemetry-notice');
+    console.log(telemetryStatusLines(projectRoot).join('\n'));
+    process.exit(0);
   }
 
   // Health check — verify GitHub API access before starting scans
@@ -324,30 +737,126 @@ async function main() {
     return;
   }
 
-  // Resolve the incremental base ref for --since / --pr
+  // Resolve the incremental base ref for --since / --pr. In a merge queue
+  // (GITHUB_EVENT_NAME=merge_group) the base is the queue's, named in the
+  // event payload — not GITHUB_BASE_REF, which is empty there (the Fifty,
+  // move 27). Everything else the modules decide through src/core/diff-base.js.
+  const { mergeGroupBase } = require('../src/core/diff-base');
   const incrementalSince = args.since
     || (args.pr
-      ? (process.env.GITHUB_BASE_REF
-          ? `origin/${process.env.GITHUB_BASE_REF}`
-          : 'origin/main')
+      ? ((mergeGroupBase() || [])[0]
+          || (process.env.GITHUB_BASE_REF
+            ? `origin/${process.env.GITHUB_BASE_REF}`
+            : 'origin/main'))
       : undefined);
 
+  // --report-only-until <date> (move 15, onboarding mode): a malformed date
+  // on the command line is a usage error — never a silent "ignored, so the
+  // default applies" like the rest of cli-args.js's advisory-by-default
+  // problems (this one has no sensible default to fall back to: running
+  // enforcing when the operator asked for a time-boxed grace period is the
+  // exact "green that cannot turn red" / silently-wrong-mode failure the
+  // module header warns about). A malformed `.gatetest.json` value is
+  // handled separately, as a warning, inside GateTestRunner's constructor.
+  if (typeof args.reportOnlyUntil === 'string' && !isValidIsoDate(args.reportOnlyUntil)) {
+    console.error(`[GateTest] Error: --report-only-until expects an ISO date (YYYY-MM-DD), got "${args.reportOnlyUntil}".`);
+    console.error('[GateTest] Nothing was scanned.');
+    process.exit(USAGE_EXIT_CODE);
+  }
+
+  // --file: narrow the scan to named files. Same wire as --diff (runner.js
+  // `diffOnly` + `changedFiles`): BaseModule._collectFiles intersects with
+  // the set, and the runner drops findings anchored elsewhere at the seam
+  // every module passes through. Resolved before anything runs so a list
+  // that names nothing scannable is a usage error, not a green empty scan.
+  let fileFilter = null;
+  if (Array.isArray(args.files) && args.files.length > 0) {
+    const resolved = resolveFileFilter(args.files, projectRoot);
+    for (const problem of resolved.problems) console.error(`[GateTest] Warning: ${problem}`);
+    if (resolved.files.length === 0) {
+      console.error('[GateTest] Error: --file named nothing under the project root that can be scanned. Nothing was scanned.');
+      process.exit(USAGE_EXIT_CODE);
+    }
+    fileFilter = resolved.files;
+  }
+
+  // --format json: stdout belongs to the one JSON document. The console
+  // reporter is not attached (`silent`), and everything else that would
+  // reach stdout during the run — a module's console.log, a reporter's
+  // notice, the telemetry notice — is routed to stderr until the document
+  // is written. Only the scan flow honours it; --list, --report, --crawl
+  // and friends keep their own output. (--module / --suite ARE honoured beside
+  // --crawl — see crawlSelectionFromArgs, #802.)
+  const jsonMode = args.format === 'json';
+
+  // Accepted-risk overrides: merge `.gatetest/accepted-risks.json` (reviewed
+  // in PRs like any other repo file) with any valid `--accept-risk` groups
+  // from this invocation (CLI wins on a shared id). `--persist` writes the
+  // merged set back to the file; without it, CLI overrides apply to this
+  // run only. A group with no reason was already reported above and is
+  // dropped here rather than silently applied.
+  const { loadAcceptedRisks, saveAcceptedRisks, mergeOverrides } = require('../src/core/accept-risk');
+  const validAcceptRisk = acceptRiskParse.overrides.filter((o) => o.reason);
+  const acceptRiskOverrides = mergeOverrides(loadAcceptedRisks(projectRoot), validAcceptRisk);
+  if (acceptRiskParse.persist && validAcceptRisk.length > 0) {
+    const written = saveAcceptedRisks(projectRoot, acceptRiskOverrides);
+    console.error(`[GateTest] ${validAcceptRisk.length} accepted risk(s) written to ${written}`);
+  }
+
+  // Whole-run wall-clock budget (move 4, time-to-verdict contract):
+  // `--budget <seconds>` wins over `GATETEST_BUDGET_S`, the same
+  // explicit-flag-beats-env precedence every other override in this file
+  // uses. Neither set means unlimited (today's behaviour, unchanged).
+  const envBudgetS = Number(process.env.GATETEST_BUDGET_S);
+  const budgetS = typeof args.budget === 'number'
+    ? args.budget
+    : (Number.isFinite(envBudgetS) ? envBudgetS : null);
+  // `budgetS === 0` is a real, valid budget (defer every module — nothing
+  // has "started yet" at t=0) — checked with `>= 0`, never plain truthiness.
+  const budgetMs = typeof budgetS === 'number' && budgetS >= 0 ? budgetS * 1000 : null;
+
   const gatetest = new GateTest(projectRoot, {
+    acceptRiskOverrides,
     parallel: args.parallel || false,
     stopOnFirstFailure: args['stop-first'] || false,
     autoFix: args.fix || false,
-    diffOnly: args.diff || false,
+    diffOnly: args.diff || fileFilter !== null,
+    allTests: args.allTests === true,
+    ...(fileFilter ? { changedFiles: fileFilter } : {}),
+    silent: jsonMode,
     sarif: args.sarif || false,
+    // --all restores the full per-module finding dump. Default output is a
+    // ranked shortlist: 813 streamed warnings reads as noise and the
+    // developer stops running the tool.
+    showAll: args.all || false,
+    // Issue #770 — every module's elapsed plus a running total, printed
+    // once after the run. Default output (no flag) is unchanged.
+    timings: args.timings || false,
     junit: args.junit || false,
+    compliance: args.compliance || false,
     githubAnnotations: args.githubAnnotations || false,
     // Report-only mode — gate reports findings but never fails the
     // workflow on them. Strict mode (default OFF) reverses this and
     // blocks on confident errors. See `runner.js` for the mechanism.
     reportOnly: args.reportOnly === true && args.strict !== true,
+    // --strict also makes an EMPTY scan (no source files under the root) a
+    // failed gate — see runner.js `nothingChecked`.
+    strict: args.strict === true,
+    // Move 15 (onboarding mode) — already validated above; the
+    // `.gatetest.json` `reportOnlyUntil` fallback is read inside
+    // GateTestRunner's constructor when this is absent.
+    ...(typeof args.reportOnlyUntil === 'string' ? { reportOnlyUntil: args.reportOnlyUntil } : {}),
+    // The Fifty, move 14 — CLI flag wins; config key / env var are read
+    // inside GateTestRunner's constructor when this is absent.
+    ...(args.modelVerdictsBlock === true ? { modelVerdictsBlock: true } : {}),
+    ...(args.baseline ? { captureBaseline: true } : {}),
     ...(incrementalSince ? { incrementalSince } : {}),
     ...(typeof args.confidenceThreshold === 'number'
       ? { confidenceThreshold: args.confidenceThreshold }
       : {}),
+    // Whole-run wall-clock budget (move 4) — see budgetMs resolution above.
+    // `!== null`, not truthiness: `--budget 0` is a real budget of zero.
+    ...(budgetMs !== null ? { budgetMs } : {}),
   });
 
   gatetest.init();
@@ -401,15 +910,31 @@ async function main() {
     return;
   }
 
+  // estate module: --hosts a,b joins modules.estate.hosts (config / hosts.txt still apply)
+  if (args.hosts) {
+    const estate = gatetest.config.config.modules.estate || {};
+    gatetest.config.config.modules.estate = { ...estate, hosts: [...(estate.hosts || []), ...args.hosts] };
+  }
+
   // Live site crawl
   if (args.crawl) {
-    await runCrawl(gatetest, args.crawl, args.crawlMax || 100);
+    // --module / --suite beside --crawl are honoured (or refused) here,
+    // never silently ignored (#802).
+    const selection = crawlSelectionFromArgs(args, gatetest);
+    await runCrawl(gatetest, args.crawl, args.crawlMax || 100,
+      {
+        ...crawlAuthFromArgs(args),
+        ...(args.crawlPageTimeout ? { pageTimeout: args.crawlPageTimeout } : {}),
+        ...(args.crawlCheckPages ? { checkPages: args.crawlCheckPages } : {}),
+      },
+      jsonMode, selection);
     return;
   }
 
   // Continuous crawl-fix loop
   if (args.crawlLoop) {
-    await runCrawlLoop(gatetest, args.crawlLoop, args.crawlMax || 100);
+    await runCrawlLoop(gatetest, args.crawlLoop, args.crawlMax || 100,
+      { ...crawlAuthFromArgs(args), ...(args.crawlPageTimeout ? { pageTimeout: args.crawlPageTimeout } : {}) });
     return;
   }
 
@@ -485,32 +1010,163 @@ async function main() {
     const ServerScanner = require('../src/scanners/server-scanner');
     const scanner = new ServerScanner();
     const url = args.server.startsWith('http') ? args.server : `https://${args.server}`;
-    console.log(`\n  GATETEST — Server Scan\n  Target: ${url}\n`);
+    // --format json: stdout is the one JSON document, so progress and the
+    // human-readable report go to stderr instead (same convention as the
+    // suite scan's jsonMode, and as --crawl above).
+    const log = jsonMode ? console.error : console.log;
+    log(`\n  GATETEST — Server Scan\n  Target: ${url}\n`);
 
     try {
+      const startedAt = new Date().toISOString();
       const result = await scanner.scan(url);
       for (const mod of result.modules) {
         const icon = mod.status === 'passed' ? '\x1b[32m✓\x1b[0m' : mod.status === 'warning' ? '\x1b[33m!\x1b[0m' : '\x1b[31m✗\x1b[0m';
-        console.log(`  ${icon} ${mod.label || mod.name} — ${mod.checks} checks, ${mod.issues} issues`);
+        log(`  ${icon} ${mod.label || mod.name} — ${mod.checks} checks, ${mod.issues} issues`);
         for (const d of (mod.details || [])) {
           const color = d.startsWith('error') ? '\x1b[31m' : d.startsWith('warning') ? '\x1b[33m' : d.startsWith('pass') ? '\x1b[32m' : '\x1b[90m';
-          console.log(`      ${color}${d}\x1b[0m`);
+          log(`      ${color}${d}\x1b[0m`);
         }
       }
-      console.log(`\n  ${result.totalIssues === 0 ? '\x1b[32mSERVER: CLEAN\x1b[0m' : `\x1b[33mSERVER: ${result.totalIssues} ISSUES\x1b[0m`} — ${result.totalChecks} checks, ${result.duration}ms\n`);
-      process.exit(result.totalIssues === 0 ? 0 : 1);
+      // Severity-based gate (issue #677 item 3): `result.totalIssues`
+      // conflated errors and warnings into one count, so a single warning
+      // (e.g. a CSP 'unsafe-inline' warning) failed the gate the same way
+      // an SSL failure would. ServerScanner.exitCode/summaryLabel are the
+      // one definition of the severity split, shared with the test suite.
+      const exitCode = ServerScanner.exitCode(result, { strict: args.strict === true });
+      const { errors } = ServerScanner.countSeverities(result);
+      const summaryText = `SERVER: ${ServerScanner.summaryLabel(result)} — ${result.totalChecks} checks, ${result.duration}ms`;
+
+      if (jsonMode) {
+        const doc = {
+          target: url,
+          startedAt,
+          durationMs: result.duration,
+          exitCode,
+          groups: ServerScanner.toJsonGroups(result),
+          summary: summaryText,
+        };
+        // Never process.exit() right after a stdout write: a piped stdout is
+        // asynchronous on POSIX (synchronous only on Windows — see Node's own
+        // docs on process.stdout), so a forced exit can race the write and
+        // hand the consumer a truncated or empty document even from inside
+        // the write's own callback (reproduced in CI on Linux, not on
+        // Windows). Setting exitCode and returning lets the event loop drain
+        // naturally — nothing else is scheduled once a --server scan is
+        // done, so the process exits on its own right after the write
+        // actually completes.
+        process.stdout.write(`${JSON.stringify(doc)}\n`);
+        process.exitCode = exitCode;
+        return;
+      }
+
+      const summaryColor = exitCode === 0 ? '\x1b[32m' : (errors > 0 ? '\x1b[31m' : '\x1b[33m');
+      console.log(`\n  ${summaryColor}${summaryText}\x1b[0m\n`);
+      process.exit(exitCode);
     } catch (err) {
       console.error(`\n  \x1b[31mError: ${err.message}\x1b[0m\n`);
       process.exit(1);
     }
   }
 
+  // Progress and ETA (issue #630, extended for move 4 — the time-to-verdict
+  // contract): a customer on a large tree saw no file count and no ETA
+  // before the CLI went quiet, so a slow-but-healthy scan read identically
+  // to a hang. Every number comes from a real walk, the resolved suite
+  // (src/core/scan-scope.js `scanInventory`, one definition, the same
+  // exclude set every module honours) and this repo's own recorded run
+  // history (src/core/scan-history.js) — never typed. Printed within ~2s of
+  // start, before any module runs. Always stderr, unconditionally: a
+  // `--format json` run's stdout is the one JSON document, and this line
+  // must never land inside it either way.
+  let etaInventory = null;
+  if (!args.module) {
+    const { scanInventory } = require('../src/core/scan-scope');
+    const { readPathFilter } = require('../src/core/scan-paths');
+    const { loadHistory } = require('../src/core/scan-history');
+    const { estimateScanMs, formatEta } = require('../src/core/scan-eta');
+    const pathFilter = readPathFilter(gatetest.config);
+    const inventory = scanInventory(projectRoot, pathFilter);
+    etaInventory = inventory;
+    const suiteModules = gatetest.config.getSuite(args.suite || 'standard');
+    const history = loadHistory(projectRoot);
+    const estimate = estimateScanMs({
+      fileCount: inventory.inScopeCount,
+      modules: suiteModules,
+      history,
+      parallel: Boolean(args.parallel),
+    });
+    console.error(
+      // One pre-scan line, two contracts: issue #630's
+      // "Scanning N files in P packages across M modules" and move 4's
+      // in-scope count + ETA. tests/cli-prescan-line + tests/time-to-verdict.
+      `[GateTest] Scanning ${inventory.fileCount} files in ${inventory.packageCount} packages ` +
+      `across ${suiteModules.length} modules (${inventory.inScopeCount} in scope) ` +
+      `· suite ${args.suite || 'standard'} · estimated ${formatEta(estimate)}`
+    );
+  }
+
   // Run tests
+  const realStdoutWrite = process.stdout.write;
+  if (jsonMode) {
+    process.stdout.write = function redirectedToStderr(chunk, encoding, cb) {
+      return process.stderr.write(chunk, encoding, cb);
+    };
+  }
+  // The one way a scan ends. Human mode exits with the code; JSON mode
+  // writes the document (with that same code inside it) and then exits with
+  // it — computed once, so the two can never disagree.
+  const finish = (summary, exitCode) => {
+    if (!jsonMode) process.exit(exitCode);
+    const reportDir = resolveReportDir(gatetest.config);
+    const latest = path.join(reportDir, 'gatetest-report-latest.json');
+    const doc = buildJsonOutput(summary, {
+      projectRoot,
+      suite: args.module ? null : (args.suite || 'standard'),
+      module: args.module || null,
+      files: fileFilter,
+      exitCode,
+      reportPath: fs.existsSync(latest) ? latest : null,
+    });
+    process.stdout.write = realStdoutWrite;
+    // Exit from the write callback, not after it: a pipe write is
+    // asynchronous on Windows and process.exit() would cut the document off.
+    process.stdout.write(`${JSON.stringify(doc)}\n`, () => process.exit(exitCode));
+  };
+
   let summary;
   if (args.module) {
     summary = await gatetest.runModule(args.module);
   } else {
     summary = await gatetest.runSuite(args.suite || 'standard', { skipModules: args.skipModules });
+  }
+
+  // --baseline: the run above executed with captureBaseline (old baseline
+  // ignored, full failure surface visible) and the runner wrote the
+  // snapshot. Capturing is setup, not a gate run — exit green so a team
+  // can baseline a red repo, which is the entire point.
+  if (args.baseline) {
+    const b = summary.baseline || {};
+    if (b.error) {
+      console.error(`\n  \x1b[31m[GateTest] Baseline capture failed: ${b.error}\x1b[0m\n`);
+      return finish(summary, scanExitCode(summary, { baseline: true }));
+    }
+    console.log(`\n  \x1b[32m[GateTest] Baseline captured: ${b.captured} pre-existing finding(s) grandfathered.\x1b[0m`);
+    console.log(`  File: ${b.path}`);
+    console.log('  Commit this file. From now on the gate only fails on NEW findings.');
+    console.log('  Refresh after paying down debt: gatetest --baseline');
+    console.log('  See everything again: delete .gatetest/baseline.json\n');
+    return finish(summary, scanExitCode(summary, { baseline: true }));
+  }
+
+  // Feed this run's per-module timing back into scan-history.json (move 4)
+  // so the NEXT scan's ETA line has one more real sample instead of the
+  // static cold-start table. Best-effort — recordRun never throws, and a
+  // module run (no suite, no ETA line above) has nothing to record against.
+  if (etaInventory) {
+    require('../src/core/scan-history').recordRun(projectRoot, {
+      fileCount: etaInventory.inScopeCount,
+      results: (summary.results || []).map((r) => ({ module: r.module, duration: r.duration })),
+    });
   }
 
   // Flywheel: record this scan's anonymized finding signal (module names +
@@ -549,70 +1205,71 @@ async function main() {
   // Plain-English recap + the single next command — the approachability layer
   // for entry-level users. Suppressed for machine-readable output modes and
   // when the developer opted into automation (--auto-pr / --sarif / --junit).
-  if (!args.sarif && !args.junit && !args.githubAnnotations && !args.reportOnly) {
-    printPlainSummary(summary);
+  if (!jsonMode && !args.sarif && !args.junit && !args.githubAnnotations && !args.reportOnly) {
+    printPlainSummary(summary, projectRoot);
   }
 
-  process.exit(summary.gateStatus === 'PASSED' ? 0 : 1);
+  // Complaint C22 first-time hint — after the summary, never in --format
+  // json (stdout is the one JSON document), never under --no-artifacts
+  // (nothing was written), never when --report-dir moved reports outside
+  // the default `.gatetest/` (the hint is specifically about that path).
+  if (!jsonMode && process.env[ENV_NO_ARTIFACTS] !== '1' && !process.env[ENV_REPORT_DIR]) {
+    maybeNoticeGitignore(projectRoot);
+  }
+
+  // Move 4 — under --strict, a budget that cut modules off is a USAGE
+  // failure (exit 2, same family as a bad --project path or an unknown
+  // flag under --strict/CI), never a fake pass. Non-strict runs keep
+  // whatever the completed modules decided (runner.js already guarantees
+  // deferred modules cannot flip the verdict either way).
+  if (args.strict === true && summary.budgetLimited === true) {
+    console.error(
+      `[GateTest] Usage error: --budget ${budgetS}s was exhausted after ${summary.budgetDeferredCount} ` +
+      `module(s) were deferred, and --strict treats an incomplete budgeted run as a usage failure ` +
+      `(exit ${USAGE_EXIT_CODE}).`
+    );
+    return finish(summary, USAGE_EXIT_CODE);
+  }
+
+  return finish(summary, scanExitCode(summary));
 }
 
 /**
- * A short, human-first recap after a scan: what happened, and the ONE next
- * command to run. Written for someone who has never used GateTest — no jargon,
- * no wall of findings (the reporter already printed those). The developer-facing
- * machine output modes skip this entirely.
+ * The plain-English recap lives in src/core/plain-summary.js so its copy is
+ * tested without running a scan; this only decides the context and prints.
  */
-function printPlainSummary(summary) {
-  const c = { g: '\x1b[32m', y: '\x1b[33m', r: '\x1b[31m', b: '\x1b[36m', bold: '\x1b[1m', dim: '\x1b[2m', off: '\x1b[0m' };
-  const checks = summary.checks || {};
-  const blocking = checks.blockingErrors || 0;
-  const soft = checks.softErrors || 0;
-  const warnings = checks.warnings || 0;
-
-  console.log(`  ${c.dim}${'─'.repeat(52)}${c.off}`);
-
-  if (summary.gateStatus === 'PASSED') {
-    console.log(`  ${c.g}${c.bold}✓ You're good.${c.off} Nothing is blocking this commit.`);
-    if (soft || warnings) {
-      console.log(`  ${c.dim}${soft + warnings} low-priority note(s) noted — worth a look, but not blockers.${c.off}`);
-    }
-    console.log(`  ${c.dim}Next: commit with confidence.${c.off}\n`);
-    return;
+function printPlainSummary(summary, projectRoot) {
+  const { plainSummaryLines, plainSummaryContext } = require('../src/core/plain-summary');
+  const { colorEnabled } = require('../src/core/color');
+  for (const line of plainSummaryLines(summary, plainSummaryContext(summary, projectRoot), { color: colorEnabled() })) {
+    console.log(line);
   }
-
-  // BLOCKED
-  const issueWord = blocking === 1 ? 'issue is' : 'issues are';
-  console.log(`  ${c.r}${c.bold}✗ ${blocking} ${issueWord} blocking this commit.${c.off}`);
-  if (soft) console.log(`  ${c.dim}(+${soft} low-confidence finding(s) shown but NOT blocking.)${c.off}`);
-  console.log('');
-  console.log(`  ${c.bold}What now?${c.off} Pick one:`);
-  console.log(`    ${c.b}gatetest fix --apply${c.off}   ${c.dim}— let AI fix them, then review the diff (needs ANTHROPIC_API_KEY)${c.off}`);
-  console.log(`    ${c.b}gatetest --noise${c.off}       ${c.dim}— if these look like false alarms, see which modules are noisy${c.off}`);
-  console.log(`    ${c.dim}add a line to ${c.off}${c.bold}.gatetestignore${c.off}${c.dim} — permanently silence a check you've judged safe${c.off}`);
-  console.log('');
 }
 
 /**
- * Show the anonymized-telemetry notice exactly once per machine. Writes a
- * marker under ~/.gatetest so it never repeats. Best-effort — a failure to
- * read/write the marker simply means the notice may show again, never a crash.
+ * Show the anonymized-telemetry notice exactly once per machine, before the
+ * first upload. The copy and the marker live in src/core/telemetry-notice.js
+ * (shared with the MCP server); this only routes it to the console.
  */
 function maybeNoticeTelemetry() {
+  const { maybeNoticeTelemetry: notice } = require('../src/core/telemetry-notice');
+  notice({ write: (text) => console.log(text) });
+}
+
+/**
+ * Complaint C22 hint — one stderr line when a scan just wrote into a git
+ * repo whose OWN .gitignore does not cover `.gatetest/`, so `git status`
+ * goes dirty every run with no signal that a flag exists to stop it.
+ * Self-clearing, unlike maybeNoticeTelemetry: once `.gatetest/` is
+ * gitignored the condition is false and the hint stops for good, so no
+ * "shown once" marker is needed. Best-effort — never throws.
+ */
+function maybeNoticeGitignore(projectRoot) {
   try {
-    const osMod = require('os');
-    const fsMod = require('fs');
-    const pathMod = require('path');
-    const marker = pathMod.join(osMod.homedir(), '.gatetest', '.telemetry-notice-shown');
-    if (fsMod.existsSync(marker)) return;
-    fsMod.mkdirSync(pathMod.dirname(marker), { recursive: true });
-    fsMod.writeFileSync(marker, new Date().toISOString(), 'utf-8');
-    console.log(
-      '\n  \x1b[2mGateTest sends anonymized scan stats (module names + counts only —\n' +
-      '  never your code, paths, or findings) to improve the engine.\n' +
-      '  Opt out any time: set GATETEST_NO_TELEMETRY=1 or add "telemetry": false\n' +
-      '  to .gatetest.json.\x1b[0m\n'
-    );
-  } catch { /* best-effort notice */ } // error-ok
+    const { gatetestDirIsGitignored, isGitRepo } = require('../src/core/gitignore-hint');
+    if (!isGitRepo(projectRoot) || gatetestDirIsGitignored(projectRoot)) return;
+    console.error('hint: add .gatetest/ to .gitignore, or use --report-dir / --no-artifacts');
+  } catch { /* best-effort hint */ } // error-ok
 }
 
 /**
@@ -666,37 +1323,29 @@ async function runAutoPr(summary, projectRoot, args) {
   // Capture original branch so we can return to it if needed
   let originalBranch = 'main';
   try { originalBranch = sh('git rev-parse --abbrev-ref HEAD').trim(); }
-  catch { /* default to main */ }
+  catch { /* error-ok — no git repo or detached HEAD — main is the documented default base */ }
 
   const baseBranch = args.autoPrBase || originalBranch;
   const ts = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14);
   const fixBranch = args.autoPrBranch || `gatetest/auto-fix-${ts}`;
-
-  // Collect every fixable finding from the summary
-  const { extractFileFromCheck } = require('../src/core/parse-finding');
-  const fixable = [];
-  const needsManualReview = [];
-  for (const moduleResult of summary.results || []) {
-    for (const check of moduleResult.checks || []) {
-      if (check.passed) continue;
-      if (check.severity !== 'error' && check.severity !== 'warning') continue;
-      const checkWithModule = { ...check, module: moduleResult.module || moduleResult.name };
-      const { file, line } = extractFileFromCheck(checkWithModule);
-      const entry = {
-        moduleName: moduleResult.module || moduleResult.name || 'unknown',
-        checkName: check.name || 'unnamed-check',
-        file,
-        line,
-        message: check.message || check.details?.message || check.name || '',
-        severity: check.severity,
-      };
-      if (file) {
-        fixable.push(entry);
-      } else {
-        needsManualReview.push(entry);
-      }
+  // Return to the original branch and drop the fix branch after a failed
+  // run. A cleanup that itself fails leaves the user checked out on the fix
+  // branch, so it is reported in the error rather than erased (self-scan
+  // 2026-09-13 — two `catch { /* ignore */ }` here).
+  const abandonFixBranch = () => {
+    try {
+      sh(`git checkout ${originalBranch}`);
+      sh(`git branch -D ${fixBranch}`);
+      return '';
+    } catch (cleanupErr) {
+      return ` (cleanup failed: ${cleanupErr.message?.slice(0, 120) || cleanupErr} — you may still be on ${fixBranch})`;
     }
-  }
+  };
+
+  // Collect every fixable finding from the summary (one definition, shared
+  // with `fix --apply` — src/core/fix-collector.js).
+  const { collectFixableFindings } = require('../src/core/fix-collector');
+  const { fixable, needsManualReview } = collectFixableFindings(summary, projectRoot);
 
   if (fixable.length === 0 && needsManualReview.length === 0) {
     return { error: 'No actionable findings — nothing to fix automatically' };
@@ -723,15 +1372,13 @@ async function runAutoPr(summary, projectRoot, args) {
       model: fixModel,
     });
   } catch (err) {
-    try { sh(`git checkout ${originalBranch}`); sh(`git branch -D ${fixBranch}`); } catch { /* ignore */ }
-    return { error: `Fix orchestration failed: ${err.message?.slice(0, 200) || err}` };
+    return { error: `Fix orchestration failed: ${err.message?.slice(0, 200) || err}${abandonFixBranch()}` };
   }
 
   const { accepted, testFiles, allFixes, prBody } = orchestration;
 
   if (accepted.length === 0) {
-    try { sh(`git checkout ${originalBranch}`); sh(`git branch -D ${fixBranch}`); } catch { /* ignore */ }
-    return { error: 'No fixes passed the syntax gate — nothing to commit' };
+    return { error: `No fixes passed the syntax gate — nothing to commit${abandonFixBranch()}` };
   }
 
   // Write accepted fixes to disk
@@ -740,6 +1387,11 @@ async function runAutoPr(summary, projectRoot, args) {
     const absPath = require_path.isAbsolute(fix.file) ? fix.file : require_path.join(projectRoot, fix.file);
     require('fs').writeFileSync(absPath, fix.fixed, 'utf-8');
     console.log(`  [\x1b[32m✓\x1b[0m] ${fix.file} (${fix.issues.length} issue${fix.issues.length !== 1 ? 's' : ''})`);
+    if (fix.result?.testName) {
+      console.log(fix.result.verified
+        ? `      failing test ${fix.result.testName} → fixed and re-verified`
+        : `      failing test ${fix.result.testName} → fix applied but re-verification failed (test still red)`);
+    }
   }
 
   // Write generated test files
@@ -794,8 +1446,7 @@ async function runAutoPr(summary, projectRoot, args) {
  */
 async function runFixApply(argv, rootDir) {
   const { GateTest } = require('../src/index');
-  const { runFixBatch } = require('../src/core/cli-fix-orchestrator');
-  const { extractFileFromCheck } = require('../src/core/parse-finding');
+  const { runFixBatch, formatDryRunPlan } = require('../src/core/cli-fix-orchestrator');
   const { resolveModelChoice, CHEAP_MODEL, ALLOWED_FIX_MODELS } = require('../src/core/engine-models');
 
   const localArgs = { suite: 'standard' };
@@ -824,16 +1475,18 @@ async function runFixApply(argv, rootDir) {
     --apply               Required guard flag (prevents accidental invocation)
     --suite <name>        Suite to scan (default: standard)
     --project <path>      Project root (default: cwd)
-    --dry-run             Show what would be fixed without writing any files
-    --model <name>        Claude model for the fix engine. One of:
-                            sonnet (claude-sonnet-5, default)
-                            opus   (claude-opus-4-8)
-                            fable  (claude-fable-5, most capable, ~3.3x Sonnet cost)
+    --dry-run             Print the plan (per-file diff) and write NOTHING —
+                          no fixes, no temp files, no test swap-in
+    --model <name>        AI model for the fix engine. One of:
+${Object.entries(ALLOWED_FIX_MODELS)
+    .map(([id, m]) => `                            ${m.aliases[0]}${id === CHEAP_MODEL ? ' [default]' : ''}`)
+    .join('\n')}
+                          — or a full model id from your provider.
                           Env fallback: GATETEST_FIX_MODEL.
 
   REQUIRES
-    ANTHROPIC_API_KEY — YOUR OWN Anthropic key (bring-your-own-key). Fix calls
-    go straight from this machine to api.anthropic.com — you control the spend,
+    ANTHROPIC_API_KEY — YOUR OWN AI provider key (bring-your-own-key). Fix calls
+    go straight from this machine to the provider — you control the spend,
     and nothing is proxied through GateTest servers.
 `);
     return 0;
@@ -868,7 +1521,7 @@ async function runFixApply(argv, rootDir) {
   if (!apiKey) {
     console.error('\n  [GateTest fix] ANTHROPIC_API_KEY is not set.\n');
     console.error('  Bring your own key: https://console.anthropic.com/ → API keys, then');
-    console.error('  export ANTHROPIC_API_KEY=sk-ant-... (you pay Anthropic directly).\n');
+    console.error('  export ANTHROPIC_API_KEY=sk-ant-... (you pay the provider directly).\n');
     return 1;
   }
 
@@ -883,26 +1536,10 @@ async function runFixApply(argv, rootDir) {
     return 0;
   }
 
-  // Collect every finding that has a file path
-  const fixable = [];
-  const noFile = [];
-  for (const moduleResult of summary.results || []) {
-    for (const check of moduleResult.checks || []) {
-      if (check.passed) continue;
-      if (check.severity !== 'error' && check.severity !== 'warning') continue;
-      const merged = { ...check, module: moduleResult.module || moduleResult.name };
-      const { file } = extractFileFromCheck(merged);
-      const entry = {
-        moduleName: merged.module || 'unknown',
-        checkName: check.name || 'unnamed-check',
-        file,
-        message: check.message || check.details?.message || check.name || '',
-        severity: check.severity,
-      };
-      if (file) fixable.push(entry);
-      else noFile.push(entry);
-    }
-  }
+  // Collect every finding that has a file path (one definition, shared with
+  // --auto-pr — src/core/fix-collector.js).
+  const { collectFixableFindings } = require('../src/core/fix-collector');
+  const { fixable, needsManualReview: noFile } = collectFixableFindings(summary, rootDir);
 
   if (fixable.length === 0) {
     console.log(`\n  \x1b[33m[GateTest fix]\x1b[0m No file-level findings to fix.`);
@@ -912,9 +1549,15 @@ async function runFixApply(argv, rootDir) {
 
   console.log(`  \x1b[36m[GateTest fix]\x1b[0m ${fixable.length} finding(s). Running AI fix engine...\n`);
 
+  // --dry-run is decided HERE, before the orchestrator runs: until KI #112
+  // the flag was only consulted after runFixBatch had already written every
+  // winning hypothesis (and swapped candidates in for test runs), so the
+  // "would apply" plan described changes that were already on disk.
   let orchestration;
   try {
-    orchestration = await runFixBatch(fixable, rootDir, apiKey, { maxAttempts: 3, fileCap: 50, model: fixModel });
+    orchestration = await runFixBatch(fixable, rootDir, apiKey, {
+      maxAttempts: 3, fileCap: 50, model: fixModel, dryRun: Boolean(localArgs.dryRun),
+    });
   } catch (err) {
     console.error(`\n  \x1b[31m[GateTest fix]\x1b[0m Fix engine error: ${err.message?.slice(0, 300) || err}\n`);
     return 1;
@@ -923,13 +1566,18 @@ async function runFixApply(argv, rootDir) {
   const { accepted, testFiles } = orchestration;
 
   if (accepted.length === 0) {
-    console.log('\n  \x1b[33m[GateTest fix]\x1b[0m No fixes passed the syntax gate.\n');
+    const testChangeProposed = (orchestration.failed || []).find((f) => f.reason === 'test-change proposed');
+    if (testChangeProposed) {
+      console.log(`\n  \x1b[33m[GateTest fix]\x1b[0m Refused: the model proposed changing the test, not the implementation (${testChangeProposed.file}) — nothing applied.\n`);
+    } else {
+      console.log('\n  \x1b[33m[GateTest fix]\x1b[0m No fixes passed the syntax gate.\n');
+    }
     return 1;
   }
 
   if (localArgs.dryRun) {
     console.log(`\n  \x1b[36m[GateTest fix --dry-run]\x1b[0m Would apply ${accepted.length} fix(es):\n`);
-    for (const fix of accepted) console.log(`    \x1b[32m✓\x1b[0m ${fix.file}`);
+    console.log(formatDryRunPlan(accepted));
     if (testFiles.length > 0) console.log(`\n  Would write ${testFiles.length} regression test(s).`);
     console.log('');
     return 0;
@@ -940,6 +1588,11 @@ async function runFixApply(argv, rootDir) {
     const absPath = path.isAbsolute(fix.file) ? fix.file : path.join(rootDir, fix.file);
     fs.writeFileSync(absPath, fix.fixed, 'utf-8');
     console.log(`  [\x1b[32m✓\x1b[0m] ${fix.file} (${fix.issues.length} issue${fix.issues.length !== 1 ? 's' : ''} fixed)`);
+    if (fix.result?.testName) {
+      console.log(fix.result.verified
+        ? `      failing test ${fix.result.testName} → fixed and re-verified`
+        : `      failing test ${fix.result.testName} → fix applied but re-verification failed (test still red)`);
+    }
   }
 
   // Write regression tests
@@ -953,63 +1606,6 @@ async function runFixApply(argv, rootDir) {
   console.log(`\n  \x1b[32m[GateTest fix]\x1b[0m Applied ${accepted.length} fix(es) to disk.`);
   console.log('  Run \x1b[1mgit diff\x1b[0m to review, then commit.\n');
   return 0;
-}
-
-function parseArgs(argv) {
-  const args = {};
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--help' || arg === '-h') args.help = true;
-    else if (arg === '--version' || arg === '-v') args.version = true;
-    else if (arg === '--validate') args.validate = true;
-    else if (arg === '--list') args.list = true;
-    else if (arg === '--report') args.report = true;
-    else if (arg === '--noise') args.noise = true;
-    else if (arg === '--init') args.init = true;
-    else if (arg === '--init-claude-md') args.initClaudeMd = true;
-    else if (arg === '--health') args.health = true;
-    else if (arg === '--doctor') args.doctor = true;
-    else if (arg === '--doctor-quick') { args.doctor = true; args.doctorQuick = true; }
-    else if (arg === '--parallel') args.parallel = true;
-    else if (arg === '--github-annotations') args.githubAnnotations = true;
-    else if (arg === '--stop-first') args['stop-first'] = true;
-    else if (arg === '--fix') args.fix = true;
-    else if (arg === '--auto-pr') args.autoPr = true;
-    else if (arg === '--auto-pr-base' && argv[i + 1]) args.autoPrBase = argv[++i];
-    else if (arg === '--auto-pr-branch' && argv[i + 1]) args.autoPrBranch = argv[++i];
-    else if (arg === '--model' && argv[i + 1]) args.model = argv[++i];
-    else if (arg === '--since' && argv[i + 1]) args.since = argv[++i];
-    else if (arg === '--pr') args.pr = true;
-    else if (arg === '--diff') args.diff = true;
-    else if (arg === '--report-only') args.reportOnly = true;
-    else if (arg === '--strict') args.strict = true;
-    else if (arg === '--watch') args.watch = true;
-    else if (arg === '--sarif') args.sarif = true;
-    else if (arg === '--junit') args.junit = true;
-    else if (arg === '--ci-init' && argv[i + 1]) args.ciInit = argv[++i];
-    else if (arg === '--confidence-threshold' && argv[i + 1]) {
-      const v = parseFloat(argv[++i]);
-      if (!Number.isNaN(v) && v >= 0 && v <= 1) args.confidenceThreshold = v;
-    }
-    else if (arg === '--suite' && argv[i + 1]) args.suite = argv[++i];
-    else if (arg === '--module' && argv[i + 1]) args.module = argv[++i];
-    else if (arg === '--skip-module' && argv[i + 1]) {
-      args.skipModules = args.skipModules || [];
-      args.skipModules.push(argv[++i]);
-    }
-    else if (arg === '--project' && argv[i + 1]) args.project = argv[++i];
-    else if (arg === '--server' && argv[i + 1]) args.server = argv[++i];
-    else if (arg === '--crawl' && argv[i + 1]) args.crawl = argv[++i];
-    else if (arg === '--crawl-loop' && argv[i + 1]) args.crawlLoop = argv[++i];
-    else if (arg === '--crawl-max' && argv[i + 1]) args.crawlMax = parseInt(argv[++i]);
-    else if (arg === '--feedback') args.feedback = true;
-    else if (arg === '--diagnose' && argv[i + 1]) args.diagnose = argv[++i];
-    else if (arg === '--monitor' && argv[i + 1]) args.monitor = argv[++i];
-    else if (arg === '--monitor-interval' && argv[i + 1]) args.monitorInterval = parseInt(argv[++i]);
-    else if (arg === '--monitor-heal') args.monitorHeal = true;
-    else if (arg === '--flush' && argv[i + 1]) args.flush = argv[++i];
-  }
-  return args;
 }
 
 function initProject(projectRoot) {
@@ -1123,37 +1719,285 @@ function showLatestReport(projectRoot) {
   console.log('');
 }
 
-async function runCrawl(gatetest, url, maxPages) {
-  // Inject crawl URL into config
-  gatetest.config.config.modules.liveCrawler = {
-    url,
-    maxPages,
-    timeout: 10000,
-    checkExternal: true,
-  };
-
-  console.log(`\n[GateTest] Crawling ${url} (max ${maxPages} pages)...\n`);
-  const summary = await gatetest.runModule('liveCrawler');
-
-  // Show the feedback report
-  const feedbackPath = path.join(gatetest.projectRoot, '.gatetest/reports/crawl-feedback.md');
-  if (fs.existsSync(feedbackPath)) {
-    console.log('\n' + fs.readFileSync(feedbackPath, 'utf-8'));
+/** Translate --crawl-header/--crawl-cookie/--crawl-storage-state into liveCrawler config. */
+function crawlAuthFromArgs(args) {
+  const auth = {};
+  if (args.crawlHeaders) {
+    auth.headers = {};
+    for (const raw of args.crawlHeaders) {
+      const sep = raw.indexOf(':');
+      if (sep > 0) auth.headers[raw.slice(0, sep).trim()] = raw.slice(sep + 1).trim();
+      else console.warn(`[GateTest] Ignoring malformed --crawl-header "${raw}" — expected "Name: value"`);
+    }
   }
-
-  process.exit(summary.gateStatus === 'PASSED' ? 0 : 1);
+  if (args.crawlCookie) auth.cookie = args.crawlCookie;
+  if (args.crawlStorageState) auth.storageState = args.crawlStorageState;
+  return auth;
 }
 
-async function runCrawlLoop(gatetest, url, maxPages) {
+/**
+ * A run's own crawl report, keyed by pid + target origin (crawlReportPaths,
+ * same definition the module writes with) so two concurrent `--crawl`
+ * processes from the same project root never read each other's file. Belt
+ * and suspenders on top of the path keying: also refuse to print a file
+ * whose own "# URL:" header does not match the URL this run just crawled —
+ * a leftover file from a crashed/reused pid must never be presented as this
+ * run's result (reproduced 2026-09-21/22: a tallrig run printed gluecron's
+ * report; a timed-out run printed a stale report from an earlier crawl).
+ */
+function readOwnCrawlReport(mdPath, url) {
+  if (!fs.existsSync(mdPath)) return null;
+  const content = fs.readFileSync(mdPath, 'utf-8');
+  const urlLine = content.split(/\r?\n/).find((l) => l.startsWith('# URL: '));
+  if (!urlLine || urlLine.slice('# URL: '.length).trim() !== url) return null;
+  return content;
+}
+
+/** If the liveCrawler module hit its wall-clock timeout, the message to show instead of any report. */
+function crawlTimeoutMessage(summary) {
+  const failed = (summary.failedModules || []).find((m) => m.module === 'liveCrawler');
+  if (!failed) return null;
+  const match = /timed out after (\d+)ms/.exec(failed.error || '');
+  if (!match) return null;
+  return `No crawl report: module timed out after ${match[1]}ms — no data was collected for this run.`;
+}
+
+/** This run's own crawl JSON data (the same file generateFeedbackReport writes the .md report from), or null if absent/mismatched. */
+function readOwnCrawlJsonData(jsonPath, url) {
+  if (!fs.existsSync(jsonPath)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(jsonPath, 'utf-8'));
+    if (!data || data.baseUrl !== url) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Print this run's own crawl report (or say plainly why there isn't one).
+ * Shared by runCrawl/runCrawlLoop.
+ *
+ * Checks for an actual report FIRST, ahead of the runner's timeout verdict:
+ * an outer wall-clock race can mark the module "failed" moments after its
+ * (abandoned, still-running) run() call already finished writing a clean
+ * report to disk (issue #677 item 2) — a genuine report on disk, keyed to
+ * THIS run's pid+origin and carrying THIS run's own URL, is never stale by
+ * construction, so there is nothing to lose by trusting it over the
+ * runner's crash flag. Only when no such report exists do we explain why,
+ * via the timeout message when the module truly never got that far.
+ */
+function printOwnCrawlReport(gatetest, url) {
+  const { mdPath } = crawlReportPaths(gatetest.projectRoot, url);
+  const report = readOwnCrawlReport(mdPath, url);
+  if (report) {
+    console.log('\n' + report);
+    return report;
+  }
+  const timeoutMessage = crawlTimeoutMessage(gatetest._lastCrawlSummary);
+  console.log(`\n[GateTest] ${timeoutMessage || `No crawl report was produced for ${url} this run.`}\n`);
+  return null;
+}
+
+/**
+ * This run's own crawl data — the real report if `generateFeedbackReport`
+ * wrote one for this exact pid+origin+URL, or an honest "nothing was
+ * verified" fallback when the module's run() never got that far (its own
+ * outer wall-clock timeout fired first). Both the exit code and the
+ * `--format json` document are built from this SAME object, so they can
+ * never disagree (issue #677 item 2, reproduced once on a 40-page crawl of
+ * tallrig.com — the report said ALL CLEAR, the process still exited 1 with
+ * nothing anywhere explaining why, because the exit code used to come from
+ * the runner's generic module status instead of the report's findings).
+ */
+function crawlDataForRun(gatetest, url, maxPages) {
+  const { jsonPath } = crawlReportPaths(gatetest.projectRoot, url);
+  const data = readOwnCrawlJsonData(jsonPath, url);
+  if (data) return data;
+  return {
+    baseUrl: url, pagesScanned: 0, maxPages,
+    errors: [], brokenLinks: [], brokenImages: [], brokenScripts: [], brokenStylesheets: [],
+    timedOutPages: [], budgetExhausted: false,
+  };
+}
+
+/**
+ * Point the crawl-capable modules at the crawl target the way the hosted /web
+ * scan does: targetUrl/webUrl plus the entry page fetched once as
+ * `config.livePage` (src/core/live-scan-config.js, the one definition). The
+ * fetch carries the same-origin --crawl-header/--crawl-cookie session. A
+ * failed fetch leaves livePage null and each module reports itself
+ * not-checked with its own reason; it never fabricates a pass.
+ */
+async function wireCrawlTarget(gatetest, url, authConfig) {
+  const { fetchLivePage, applyLiveScanConfig } = require('../src/core/live-scan-config');
+  const { resolveAuth, authHeadersFor } = require('../src/modules/live-crawler-auth');
+  const headers = authHeadersFor(url, resolveAuth(authConfig, url));
+  const livePage = await fetchLivePage(url, { ...(headers ? { headers } : {}), timeoutMs: authConfig.pageTimeout });
+  applyLiveScanConfig(gatetest, { targetUrl: url, livePage });
+}
+
+/**
+ * What `--module` / `--suite` mean beside `--crawl` (#802). The selection's
+ * crawl-capable members (CRAWL_CAPABLE_MODULES, src/core/config.js, the one
+ * list) run against the crawl target; the rest are reported as skipped. A
+ * selection with NO crawl-capable member is ignored: a usage error (exit 2)
+ * under --strict / in CI, a loud warning otherwise. Never silent.
+ * No selection gives `{ requestedBy: null }`: today's crawl, unchanged.
+ */
+function crawlSelectionFromArgs(args, gatetest) {
+  const requestedBy = args.module ? `--module ${args.module}` : (args.suite ? `--suite ${args.suite}` : null);
+  if (!requestedBy) return { requestedBy: null, modules: [], skipped: [] };
+  const { CRAWL_CAPABLE_MODULES, partitionCrawlSelection } = require('../src/core/config');
+  const requested = args.module ? [args.module] : gatetest.config.getSuite(args.suite);
+  const { capable, skipped } = partitionCrawlSelection(requested);
+  if (capable.length === 0) {
+    const why = `${requestedBy} is ignored with --crawl: ${skipped.join(', ')} cannot run against a crawled site ` +
+      `(crawl-capable: ${CRAWL_CAPABLE_MODULES.join(', ')}).`;
+    if (argProblemsAreFatal({ strict: args.strict, unknownArgs: [{ arg: requestedBy }] })) {
+      console.error(`[GateTest] Error: ${why} Refused under --strict and in CI (exit ${USAGE_EXIT_CODE}). Nothing was crawled.`);
+      process.exit(USAGE_EXIT_CODE);
+    }
+    console.error(`[GateTest] Warning: ${why} Running the crawl alone.`);
+  }
+  return { requestedBy, modules: capable, skipped };
+}
+
+/**
+ * The crawl's own "which pages did the page-level modules get" counts
+ * (`crawl:page-checks`, LiveCrawlerModule#_retainPagesForChecks — the one
+ * computation), read back from the run's summary. Null when no page-level
+ * module ran (bare --crawl, or a selection without one).
+ */
+function crawlPageChecks(summary) {
+  const crawl = (summary && summary.results || []).find((r) => r && r.module === 'liveCrawler');
+  const check = crawl && (crawl.checks || []).find((c) => c && c.name === 'crawl:page-checks');
+  return check && check.details ? check.details : null;
+}
+
+async function runCrawl(gatetest, url, maxPages, crawlOptions = {}, jsonMode = false, selection = { requestedBy: null, modules: [], skipped: [] }) {
+  const { CRAWL_PAGE_MODULES, DEFAULT_CRAWL_CHECK_PAGES } = require('../src/core/config');
+  const { checkPages: requestedCheckPages, ...authConfig } = crawlOptions;
+  // Per-page checks (#815): only when the selection has a page-level
+  // module does the crawler keep its pages for them, capped by
+  // --crawl-check-pages. A bare --crawl keeps nothing (unchanged).
+  const pageModules = selection.modules.filter((m) => CRAWL_PAGE_MODULES.includes(m));
+  const checkPages = pageModules.length > 0 ? (requestedCheckPages || DEFAULT_CRAWL_CHECK_PAGES) : undefined;
+  // Inject crawl URL into config — merged over any .gatetest config so
+  // file-based crawl settings (headers, cookie, thresholds) still apply
   gatetest.config.config.modules.liveCrawler = {
+    ...(gatetest.config.config.modules.liveCrawler || {}),
     url,
     maxPages,
     timeout: 10000,
     checkExternal: true,
+    ...authConfig,
+    ...(checkPages ? { checkPages } : {}),
   };
 
-  let round = 1;
+  // --format json: stdout is the one JSON document, so progress goes to
+  // stderr instead (same convention as the suite scan's jsonMode, and as
+  // --server below).
+  const log = jsonMode ? console.error : console.log;
+  log(`\n[GateTest] Crawling ${url} (max ${maxPages} pages)...\n`);
+  // The crawl always runs; the selection's other crawl-capable modules run
+  // after it, against the same target (`links` reads the crawl's result).
+  const extraModules = selection.modules.filter((m) => m !== 'liveCrawler');
+  let summary;
+  if (extraModules.length === 0 && selection.skipped.length === 0) {
+    summary = await gatetest.runModule('liveCrawler');
+  } else {
+    if (extraModules.length > 0) await wireCrawlTarget(gatetest, url, authConfig);
+    summary = await gatetest.runModules(['liveCrawler', ...extraModules], {
+      module: 'liveCrawler',
+      deferred: selection.skipped.map((module) => ({
+        module,
+        reason: `not crawl-capable (${selection.requestedBy} with --crawl)`,
+        runsIn: `gatetest ${selection.requestedBy} on the project, without --crawl`,
+      })),
+    });
+  }
+  gatetest._lastCrawlSummary = summary;
+
+  const data = crawlDataForRun(gatetest, url, maxPages);
+  // The crawl's verdict comes from its own report (#677). Every OTHER module
+  // the selection added decides for itself: a blocking finding or a crash
+  // fails the run. liveCrawler is excluded so its runner-level status can
+  // never override the report.
+  const moduleFindings = (summary.findings || []).filter((f) => f.module !== 'liveCrawler' && !f.duplicateOf && f.severity !== 'info');
+  const moduleFailed = moduleFindings.some((f) => f.blocking)
+    || (summary.failedModules || []).some((f) => f.module !== 'liveCrawler');
+  const exitCode = crawlExitCode(data) || (moduleFailed ? 1 : 0);
+  if (selection.skipped.length > 0) log(`[GateTest] not crawl-capable, skipped: ${selection.skipped.join(', ')}`);
+  // Where the page-level findings came from (#815): "on K of M crawled
+  // pages", and how many pages were NOT checked and why — never silent.
+  const pageChecks = crawlPageChecks(summary);
+  const pagesNote = pageChecks
+    ? ` on ${pageChecks.checked} of ${pageChecks.crawled} crawled page${pageChecks.crawled === 1 ? '' : 's'}`
+      + (pageChecks.notChecked > 0
+        ? `; ${pageChecks.notChecked} page${pageChecks.notChecked === 1 ? '' : 's'} not checked (--crawl-check-pages ${pageChecks.cap}${pageChecks.oversize > 0 ? ', per-page size cap' : ''})`
+        : '')
+    : '';
+  if (extraModules.length > 0) log(`[GateTest] ran against ${url}: ${extraModules.join(', ')} (${moduleFindings.length} finding${moduleFindings.length === 1 ? '' : 's'}${pagesNote})`);
+
+  if (jsonMode) {
+    const doc = {
+      url: data.baseUrl || url,
+      pagesScanned: data.pagesScanned || 0,
+      generatedAt: new Date().toISOString(),
+      result: crawlResultLabel(data),
+      exitCode,
+      findings: [
+        ...buildCrawlFindings(data),
+        // A page-level finding cites the crawled page it was found on
+        // (#815) — `file` is that page's URL — and lists every page it was
+        // folded from; a finding with no page of its own cites the target.
+        ...moduleFindings.map((f) => ({
+          type: f.id,
+          severity: f.severity,
+          message: f.message || null,
+          url: typeof f.file === 'string' && /^https?:\/\//i.test(f.file) ? f.file : url,
+          ...(Array.isArray(f.pages) ? { pages: f.pages } : {}),
+        })),
+      ],
+      ...(selection.requestedBy ? { modules: { ran: ['liveCrawler', ...extraModules], notCrawlCapable: selection.skipped } } : {}),
+      ...(pageChecks ? { pageChecks: { crawled: pageChecks.crawled, checked: pageChecks.checked, notChecked: pageChecks.notChecked, cap: pageChecks.cap } } : {}),
+    };
+    // Never process.exit() right after a stdout write — see the matching
+    // comment on the --server JSON path above. A piped stdout is
+    // asynchronous on POSIX, so a forced exit (even from inside the write's
+    // own callback) can race the write and hand the consumer a truncated or
+    // empty document; reproduced in CI on Linux against this exact code
+    // path, not on Windows. Setting exitCode and returning lets the event
+    // loop drain naturally instead.
+    process.stdout.write(`${JSON.stringify(doc)}\n`);
+    process.exitCode = exitCode;
+    return;
+  }
+
+  printOwnCrawlReport(gatetest, url);
+  process.exit(exitCode);
+}
+
+async function runCrawlLoop(gatetest, url, maxPages, authConfig = {}) {
+  gatetest.config.config.modules.liveCrawler = {
+    ...(gatetest.config.config.modules.liveCrawler || {}),
+    url,
+    maxPages,
+    timeout: 10000,
+    checkExternal: true,
+    ...authConfig,
+  };
+
   const maxRounds = 20;
+  // Convergence guard (complaint C23, src/core/convergence-guard.js): every
+  // round's findings — the SAME array `--format json` and the exit code
+  // both read (crawlDataForRun + buildCrawlFindings), so this can never
+  // disagree with what the human report shows — feed the guard. It decides
+  // converged / no-progress / oscillating / max-iterations, so the loop
+  // always ends with a stated reason instead of a bare round counter.
+  const guard = createConvergenceGuard({ maxIterations: maxRounds });
+  let round = 1;
 
   while (round <= maxRounds) {
     console.log(`\n${'='.repeat(50)}`);
@@ -1161,17 +2005,18 @@ async function runCrawlLoop(gatetest, url, maxPages) {
     console.log(`[GateTest] Testing: ${url}`);
     console.log(`${'='.repeat(50)}\n`);
 
-    await gatetest.runModule('liveCrawler');
+    const summary = await gatetest.runModule('liveCrawler');
+    gatetest._lastCrawlSummary = summary;
+    printOwnCrawlReport(gatetest, url);
 
-    const feedbackPath = path.join(gatetest.projectRoot, '.gatetest/reports/crawl-feedback.md');
-    if (fs.existsSync(feedbackPath)) {
-      const feedback = fs.readFileSync(feedbackPath, 'utf-8');
-      console.log('\n' + feedback);
+    const data = crawlDataForRun(gatetest, url, maxPages);
+    const step = guard.step({ findingIds: crawlFindingIds(data) });
 
-      if (feedback.includes('ALL CLEAR')) {
-        console.log('\n[GateTest] SITE IS CLEAN. All pages verified. Loop complete.\n');
-        process.exit(0);
-      }
+    if (step.done) {
+      console.log(`\n[GateTest] ${step.message}\n`);
+      // `converged` is the only reason that means the site actually came up
+      // clean — every other reason is a stated stop, not a pass.
+      process.exit(step.reason === CONVERGENCE_REASONS.CONVERGED ? 0 : 1);
     }
 
     console.log(`\n[GateTest] Issues found. Waiting for fixes...`);
@@ -1185,9 +2030,6 @@ async function runCrawlLoop(gatetest, url, maxPages) {
 
     round++;
   }
-
-  console.log(`\n[GateTest] Maximum rounds (${maxRounds}) reached. Exiting.\n`);
-  process.exit(1);
 }
 
 function showCrawlFeedback(projectRoot) {
@@ -1239,7 +2081,12 @@ async function runWatchMode(gatetest, args) {
   // Initial scan
   await runScan();
 
-  // Watch directories
+  // Watch directories. A watcher that cannot be attached is reported, and a
+  // session that attached none exits: "Watching for changes..." over zero
+  // watchers is the report-success-while-doing-nothing shape (doctrine §1;
+  // self-scan 2026-09-13 found the failure erased by an empty catch).
+  const unwatchable = [];
+  let watching = 0;
   for (const dir of watchDirs) {
     const fullPath = path.join(projectRoot, dir);
     if (!fs.existsSync(fullPath)) continue;
@@ -1247,16 +2094,26 @@ async function runWatchMode(gatetest, args) {
     try {
       fs.watch(fullPath, { recursive: true }, (eventType, filename) => {
         if (!filename) return;
-        // Ignore generated files
-        if (filename.includes('.gatetest') || filename.includes('node_modules')) return;
+        // Ignore generated files — by path segment, not substring: an edit
+        // to `.gatetestignore` SHOULD trigger a rescan, and `.gatetest`
+        // matched it (2026-09-05).
+        const segments = String(filename).split(/[\\/]/);
+        if (segments.includes('.gatetest') || segments.includes('node_modules')) return;
         if (filename.endsWith('.map') || filename.endsWith('.d.ts')) return;
 
         if (timer) clearTimeout(timer);
         timer = setTimeout(runScan, debounceMs);
       });
-    } catch {
-      // fs.watch may not support recursive on all platforms
+      watching += 1;
+    } catch (watchErr) {
+      // fs.watch may not support recursive on all platforms — say so.
+      unwatchable.push(`${dir} (${watchErr.message})`);
+      console.error(`[GateTest] Cannot watch ${dir}: ${watchErr.message}`);
     }
+  }
+  if (watching === 0) {
+    console.error(`[GateTest] Watch mode attached no watchers${unwatchable.length ? ` — ${unwatchable.join(', ')}` : ''}. Exiting.`);
+    process.exit(1);
   }
 
   // Keep process alive

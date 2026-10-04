@@ -1,0 +1,407 @@
+# Pull-based deploy — the box deploys itself
+
+> **Why this exists:** Box 161 closed public SSH (port 22) on 2026-09-16 as
+> part of estate hardening ("CI keys never get a shell"). Before that,
+> `.github/workflows/deploy-box.yml` SSHed a GitHub-hosted runner onto the box
+> and ran `scripts/deploy/deploy-on-box.sh` there. With port 22 closed, every
+> run of that path ends `ssh: connect to host … port 22: Connection timed
+> out` — nothing inbound can reach the box any more, by design, permanently.
+>
+> The fix is not to re-open 22. It is to flip the direction: the box now
+> **pulls**. A systemd timer on the box, `gatetest-pull-deploy.timer`, runs
+> `scripts/deploy/pull-deploy.sh` every 5 minutes. It checks `origin/main` and,
+> if it has moved, deploys itself using `scripts/deploy/deploy-on-box.sh` —
+> exactly the same deploy script the old SSH path ran, unchanged. The common
+> case (nothing new since the last tick) costs one `git fetch` and nothing
+> else: no build, no restart, no work.
+
+**Status (2026-09-19):** the box was recovered manually over the mesh at
+15:02Z (`DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh`, see "How
+recovery differs" below) — it is now clean, on `main`, at `4b63bada`. The
+timer is not installed yet (see "One-time install"); once it is, its first
+tick will see `up to date at 4b63bada` and do nothing, which is the point.
+
+## "Up to date" ignores the deploy script's own dirty files
+
+Every real deploy leaves the tree with a handful of tracked files modified —
+`deploy-on-box.sh`'s own `SELF_DIRTIED` list: `package-lock.json`,
+`website/package-lock.json`, `website/app/data/build-info.json`,
+`website/app/data/changelog.json` (confirmed present after the 2026-09-19
+15:02Z recovery deploy). `pull-deploy.sh`'s up-to-date fast path judges
+"nothing to do" **purely by comparing commits** (`git rev-parse HEAD` vs
+`git rev-parse origin/main`) — it never runs `git status` and never treats a
+dirty tree as a reason to deploy or to refuse. Working-tree cleanliness is
+`deploy-on-box.sh`'s own job (`SELF_DIRTIED` in that script), and it only
+runs at all once `pull-deploy.sh` has already decided `origin/main` moved.
+`tests/pull-deploy.test.js` pins this: a box with exactly those four files
+dirty and `origin/main` unchanged still reports `up-to-date` and never
+invokes the deploy script.
+
+## Security model — read this before installing
+
+Box 161 hosts other products. **Whoever can land a commit on this repo's
+`main` effectively gets root on the box the moment this timer runs it** — the
+timer runs as root (see "Recommended hardening" below) and executes whatever
+`scripts/deploy/deploy-on-box.sh` says to do, straight from `origin/main`.
+That is not a new risk pull-deploy introduces — the old SSH path had the exact
+same property, just triggered from the other direction — but a timer that
+polls unattended every 5 minutes deserves the guardrails spelled out, not
+assumed.
+
+**What actually stands between a contributor and the box today:** branch
+protection on `main` — four required status checks (`Test + Build`,
+`Pre-Merge Sweep`, `GateTest Quality Gate`, `GateTest Full Scan`) and no force
+pushes allowed. Nobody merges to `main` without all four green, and nobody
+rewrites `main`'s history once merged. `pull-deploy.sh`'s own checks below are
+a **box-side backstop behind that gate, not a substitute for it** — they
+protect against the gate being reconfigured, a compromised token that can
+still push (but not force-push) to `main`, or `origin` on the box being
+pointed somewhere else by mistake or by an attacker with disk access.
+
+Before running anything piped from git, `pull-deploy.sh` refuses unless:
+
+1. **`origin` is the expected repository.** `git remote get-url origin` must
+   normalize to `https://github.com/crclabs-hq/GateTest` (the `https://` and
+   `git@github.com:` forms both match, `.git` suffix optional). A remote
+   pointed anywhere else — deliberately or by mistake — is refused with
+   `origin remote is not the expected GateTest repository`, before any
+   network call. (Overridable only by `PULL_DEPLOY_EXPECTED_ORIGIN`, which
+   exists solely so `tests/pull-deploy.test.js` can point it at a throwaway
+   repo — there is no operational reason to set it on the box.)
+2. **`origin/main` is a fast-forward of the commit already deployed.** A
+   force-pushed or rewritten `main` — which branch protection already
+   forbids, but a backstop assumes the front stop can fail — is refused with
+   `origin/main is not a fast-forward of the deployed commit` rather than
+   deployed silently.
+
+Both failures write `result: "failed"` to the status file with the reason,
+and neither ever runs `scripts/deploy/deploy-on-box.sh`.
+
+**Next step if the estate wants more than branch protection:** commit-signature
+verification (`required_signatures` on the branch protection rule, or
+`pull-deploy.sh` calling `git verify-commit` on `origin/main` before
+deploying). Not implemented here — flagged for Craig, since it changes what a
+contributor's local git setup must do to land a change at all.
+
+## One-time install (someone with mesh access to the box, as root)
+
+Three commands, from a checkout at `/opt/gatetest` (or `GATETEST_APP_DIR`):
+
+```bash
+cd /opt/gatetest
+git pull   # make sure this file's changes are actually on the box first
+sudo scripts/deploy/install-pull-deploy.sh
+```
+
+The installer copies the pull-deploy unit files plus the `gatetest-web@.service`
+blue/green template into `/etc/systemd/system/`, runs `systemctl daemon-reload`,
+enables and starts the timer, and prints
+`systemctl list-timers gatetest-pull-deploy.timer` so you can see it scheduled
+immediately. It is idempotent — re-run it any time a later commit ships an
+updated unit file or a fixed `pull-deploy.sh`. It refuses to run as anything
+but root, and it never touches `ufw`, `ssh`, or `tailscale` — those are
+estate-managed and out of scope for a repo-shipped script. It does **not**
+start a `gatetest-web@<port>` instance or touch the existing `gatetest-web`
+unit — see "Blue/green" below for that one-time migration.
+
+## Blue/green — no more 502s on every deploy (issue #663)
+
+**The problem this replaces:** every deploy used to restart `gatetest-web` in
+place — the old process stops, the new one starts, and for the few seconds in
+between the reverse proxy has nothing to send traffic to and answers 502.
+Tallrig's own express re-walk caught two such 502s during the `9a9b9d84`
+deploy; a customer polling `/api/platform-status`, or mid-scan on the
+playground, sees the same thing.
+
+**The fix:** `pull-deploy.sh` now runs deploys through
+`scripts/deploy/blue-green-restart.sh` instead of restarting the unit in
+place. It starts the new build on whichever port is NOT currently live
+(`gatetest-web@3000.service` / `gatetest-web@3001.service`, both instances of
+the `gatetest-web@.service` template), polls that instance's
+`/api/platform-status` **directly on localhost** (bypassing the proxy) until
+it answers 200 with the commit that was just deployed, hands off to a
+proxy-switch step, and only then stops the old instance. If the new instance
+never becomes healthy within 120s, the script aborts — the old instance is
+never touched, so production keeps serving the previous build — and exits
+non-zero. After the switch, it polls the **public** `/api/platform-status`
+(through the proxy) once a second for 30 seconds and exits non-zero with a
+clear log line on the first non-200.
+
+**The real front door — corrected 2026-09-22, verified read-only on box 161
+by the platform team.** CLAUDE.md's Deployment Doctrine describes the
+*intended end state* — Tallrig's own `tallrig-bun-gateway` fronting the box,
+Caddy/nginx banned — but that migration has not actually happened. **Nothing
+of Tallrig's is in front of gatetest.io today.** Ports 80/443 belong to the
+`coolify-proxy` container: **Traefik v3.6**, running with its **file
+provider** (`--providers.file.watch=true`), which reloads a watched dynamic
+config file **without dropping connections** — exactly the zero-downtime
+primitive this fix needs. gatetest.io's route is one file:
+
+```
+/data/coolify/proxy/dynamic/gatetest-web.yaml
+```
+
+with router `gatetest-web` → service `gatetest-web` → a **single-server**
+`loadBalancer` pointed at `http://10.0.1.1:<port>`. (This is a factual
+correction to this runbook, not to `CLAUDE.md` — the doctrine there still
+describes the intended Tallrig end state and is left as-is.)
+
+`blue-green-restart.sh` calls an external command,
+`PULL_DEPLOY_PROXY_SWITCH_CMD` (default `scripts/deploy/switch-proxy.sh`),
+as `"$CMD" <port> <expected-commit>`. **`switch-proxy.sh` implements the real
+switch**: it copies the Traefik dynamic file's own bytes aside, atomically
+rewrites the one `http://10.0.1.1:300[01]` line to the new port (`sed` into a
+temp file, then `mv` onto the watched file — the `mv` is the atomic step
+Traefik's file watcher picks up), then polls the **public** hostname
+(`--resolve host:443:127.0.0.1` so it hits this box's own Traefik regardless
+of DNS/CDN in front of it) for up to 15s until the commit it reports
+matches. It refuses before touching anything if the file doesn't contain a
+matching upstream line (`grep -q` guard) or doesn't exist.
+
+**It restores its own pre-switch bytes on a failed receipt** (platform-team
+review, 2026-09-22) — if the 15-second verification loop times out, it `mv`s
+the copy it made back over the file before exiting non-zero, so the pointer
+never rests on a port that never answered through the real front door, even
+if `blue-green-restart.sh` itself dies immediately afterward (OOM, SSH drop,
+Ctrl-C) before it gets a chance to react. `blue-green-restart.sh` still calls
+`switch-proxy.sh` again with the **old port and the commit the old instance
+was proven to be serving** (learned by direct curl before the new instance
+was even started) as an explicit, logged belt-and-braces confirmation — since
+the file is already back to that state by then, that call is a same-content
+rewrite that verifies immediately and must not itself be treated as a
+failure. Then it stops the (still-unhealthy-for-this-purpose) new instance
+and exits non-zero. The old instance is never stopped until the *new* switch
+has verified, so there is always something for either restore path to point
+back at.
+
+Environment variables `switch-proxy.sh` reads (defaults match the box
+exactly as verified):
+
+| Var | Default | Meaning |
+|---|---|---|
+| `PULL_DEPLOY_TRAEFIK_FILE` | `/data/coolify/proxy/dynamic/gatetest-web.yaml` | the one dynamic-config file Traefik's file provider watches for this route |
+| `PULL_DEPLOY_BIND_HOST` | `10.0.1.1` | the interior address both blue/green instances bind |
+| `PULL_DEPLOY_PUBLIC_HOST` | `gatetest.io` | the public hostname verified through the real front door after the switch |
+
+**Deliberately ONE server in the `loadBalancer`, never two servers plus a
+`healthCheck` failover.** While both ports are healthy, Traefik would
+round-robin across the two builds — a page served by one build fetching
+`/_next/static/<hash>/...` assets built into the *other* build 404s. Single
+server, atomic file rewrite, verify through the real front door: never a
+rolling failover between two live builds.
+
+**A box that is not ready for blue/green yet should set
+`PULL_DEPLOY_INPLACE=1`**, which restores the exact old behaviour (restart
+`gatetest-web` in place, brief 502s, no health check, no switch step).
+
+### Exact install commands (owner-run — never run by an agent against the box)
+
+One-time migration from the single `gatetest-web.service` onto the blue/green
+template, from a checkout at `/opt/gatetest` (or `GATETEST_APP_DIR`), as root:
+
+```bash
+cd /opt/gatetest
+git pull
+sudo scripts/deploy/install-pull-deploy.sh   # copies gatetest-web@.service too, idempotent
+sudo systemctl daemon-reload
+
+# Bootstrap: start the SAME build already running, on port 3000, under the
+# new template unit, then stop the old single unit. This does not change
+# what code is serving — it only changes which systemd unit owns it.
+sudo systemctl start gatetest-web@3000.service
+curl -s http://10.0.1.1:3000/api/platform-status   # confirm it answers before stopping the old unit
+sudo systemctl stop gatetest-web.service
+sudo systemctl disable gatetest-web.service        # the template units own it from here
+echo 3000 | sudo tee /var/lib/gatetest/pull-deploy-active-port
+
+# Confirm the Traefik dynamic file is really there and really points at
+# 10.0.1.1:3000 before the first automatic blue/green deploy tries to
+# rewrite it (switch-proxy.sh refuses harmlessly if this doesn't match, but
+# check by hand once so the first real deploy isn't the first time you look):
+grep -n 'http://10.0.1.1:300[01]' /data/coolify/proxy/dynamic/gatetest-web.yaml
+```
+
+**Verify** (after a real deploy has gone through blue/green at least once):
+
+```bash
+# Confirms which port is live and that pull-deploy's own bookkeeping agrees.
+cat /var/lib/gatetest/pull-deploy-active-port
+curl -s http://10.0.1.1:"$(cat /var/lib/gatetest/pull-deploy-active-port)"/api/platform-status | jq .commit
+
+# Confirms the Traefik dynamic file agrees.
+grep -n 'http://10.0.1.1:' /data/coolify/proxy/dynamic/gatetest-web.yaml
+
+# Confirms the public path (through the real proxy) matches the same commit.
+curl -s https://gatetest.io/api/platform-status | jq .commit
+
+# Confirms the OTHER port is not still holding an instance open.
+systemctl list-units 'gatetest-web@*' --no-legend
+
+journalctl -u gatetest-pull-deploy -n 50 --no-pager   # the [blue-green] and [switch-proxy] log lines from the last deploy
+```
+
+A box with only one port free should skip the migration above and instead
+add one line to `gatetest-pull-deploy.service`'s `[Service]` block —
+`Environment=PULL_DEPLOY_INPLACE=1` — then `sudo systemctl daemon-reload`.
+`pull-deploy.sh` reads that and keeps restarting the single `gatetest-web`
+unit in place exactly as it always has (brief 502s, no health check, no
+switch step) until the box is ready to migrate.
+
+## Build in staging, then swap — no more 500s during the build (2026-10-04)
+
+Blue/green closes the *restart* window. It does not close the *build*
+window: both instances serve the same checkout's `website/.next`, and
+`deploy-on-box.sh` used to run `npm run build` straight into it. For the
+whole build the live process answered **HTTP 500 for every
+`/_next/static` chunk** — the HTML loaded, its JavaScript and CSS did not.
+A live crawl of gatetest.io hit 31 of them during the 00:40Z deploy on
+2026-10-04; locally, an in-place build returned 500 for a chunk on 58 of
+60 seconds.
+
+`deploy-on-box.sh` now builds with `NEXT_DIST_DIR=.next-staging`
+(`website/next.config.ts` reads it; unset everywhere else, so it is `.next`),
+refuses to swap if the build wrote no `BUILD_ID`, then:
+
+1. copies the serving build's hashed `static/` files into the new build
+   (never overwriting; files older than seven days are pruned so `static/`
+   does not grow for ever) — a page the old process rendered, a tab left
+   open across the deploy, or the old instance during the blue/green
+   handover still finds its own chunk names;
+2. renames `.next` → `.next-prev` and `.next-staging` → `.next`;
+3. restarts as before.
+
+Verified locally against a running `next start`: 0 non-200 responses on a
+page and its chunk across the whole staged build and swap (35 probes), and
+routes the old process had not yet loaded still answered 200 before the
+restart. `website/tsconfig.json` already lists the `.next-staging` type
+paths, so a staging build does not rewrite a tracked file (the dirty-tree
+check, exit 11); `.next-staging/` and `.next-prev/` are gitignored.
+`tests/deploy-build-swap.test.js` runs the script's own swap block.
+
+## Recommended hardening: run as non-root
+
+**Today's default is `User=root`**, because `/opt/gatetest` is root-owned and
+`deploy-on-box.sh` needs root to `systemctl restart gatetest-web`. That
+matches every deploy that has ever touched this checkout (the old SSH path
+also ran as root on the box) — it is not a regression, but it is not the
+end state either, especially on a box that hosts other products.
+
+**Before enabling this timer on a shared box**, consider migrating to a
+dedicated non-root `gatetest` user:
+
+1. `chown -R gatetest:gatetest /opt/gatetest` (create the user first if it
+   does not exist: `useradd --system --home /opt/gatetest gatetest`).
+2. Grant exactly the one privileged operation the deploy needs — the restart —
+   via a narrow sudoers rule, not a shell:
+   ```
+   # /etc/sudoers.d/gatetest-pull-deploy
+   gatetest ALL=(root) NOPASSWD: /usr/bin/systemctl restart gatetest-web
+   ```
+   `deploy-on-box.sh`'s restart step would need to call
+   `sudo systemctl restart gatetest-web` instead of `systemctl restart
+   gatetest-web` for this to work — that script is out of scope for this
+   change (see the PR that shipped pull-deploy: it touches only the files
+   listed there) and is a **follow-up**, not something this installer does
+   silently.
+3. Change `User=root` to `User=gatetest` in
+   `scripts/deploy/systemd/gatetest-pull-deploy.service` and re-run
+   `install-pull-deploy.sh`.
+
+The installer never performs any of these three steps itself — ownership
+changes and sudoers rules are exactly the kind of privileged, once-per-box
+decision that should be made deliberately by whoever has root, not embedded in
+a script that runs unattended every 5 minutes.
+
+## Seeing the last result
+
+**Status file** — one line of JSON, `at` / `before` / `after` / `result`
+(`up-to-date` | `deployed` | `failed`) / `reason`:
+
+```bash
+cat /var/lib/gatetest/pull-deploy-status.json
+```
+
+**Reading `deploy-on-box.sh exited N` from outside the box** — the status
+reason (and `/api/platform-status` → `lastPullDeploy.reason`) carries only the
+exit code, so each refusal has its own:
+
+| N | Meaning | What to do on the box |
+|---|---|---|
+| 3 | post-deploy smoke: a probed route did not return 200 | `journalctl -u gatetest-pull-deploy -n 100` for the route |
+| 10 | checkout is not on `main` | stash hand edits, `git checkout main` (or `DEPLOY_RECOVER=1`, below) |
+| 11 | tracked files changed that the deploy did not change | `git status` / `git diff` in the app dir; keep what matters in a PR, then `DEPLOY_RECOVER=1` |
+| 12 | a `next build` is still running after the wait | `pgrep -af "next build"` |
+| 13 | `systemctl list-unit-files` failed | systemd health |
+| 128 | a git command failed | the journal names it |
+| 1 | the install or build failed (npm / next) | the journal |
+
+**The OnFailure safety net** (`gatetest-pull-deploy-onfailure.service`,
+`scripts/deploy/pull-deploy-onfailure.sh`) appends its "killed before it could
+record its own status" line only when the failed run did not record itself:
+`pull-deploy.sh` writes its systemd `$INVOCATION_ID` as `"run"` in every status
+line, and the safety net appends only if that is not the failed unit's
+`InvocationID` (from `systemctl show -p InvocationID --value`). An ordinary
+refusal or failure that `pull-deploy.sh` already explained (such as "not a
+fast-forward") is left exactly as written; if systemd cannot say which
+invocation failed, the appended line says so instead of guessing a cause.
+
+**Logs** — everything `pull-deploy.sh` and (when it runs)
+`deploy-on-box.sh` printed:
+
+```bash
+journalctl -u gatetest-pull-deploy -n 100 --no-pager
+```
+
+**Is the timer actually scheduled:**
+
+```bash
+systemctl list-timers gatetest-pull-deploy.timer
+```
+
+## How recovery differs
+
+**Without SSH — a recovery request on main.** The pull timer cannot pass
+`DEPLOY_RECOVER=1`. Commit `scripts/deploy/RECOVER_REQUEST` holding
+`from=<sha>`, where `<sha>` is the commit the box is stuck on
+(`/api/platform-status` → `lastPullDeploy.from`), through a reviewed PR.
+`deploy-on-box.sh` honours it only while the box HEAD is exactly that commit,
+so it is inert everywhere else and goes inert once the box moves. Remove the
+file in a follow-up once the box is current. The edits are kept as described
+below: the patch in `/var/tmp`, plus a named stash.
+
+`pull-deploy.sh` **never sets `DEPLOY_RECOVER`**. If the box is stuck on the
+wrong branch or has hand edits — the scenario `DEPLOY_RECOVER=1` fixes (see
+[PR #611](https://github.com/crclabs-hq/GateTest/pull/611)) — the pull timer's
+own guards refuse the same way `deploy-on-box.sh` always has: loudly, without
+touching anything. Recovery stays a **deliberate human act**, run manually:
+
+```bash
+cd /opt/gatetest
+DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh
+```
+
+This is unchanged by pull-deploy — it is documented here only so recovery is
+not confused with something the timer does on its own.
+
+## Rollback
+
+Disable the timer; production stops deploying itself and holds at whatever
+commit it last reached (it does **not** revert):
+
+```bash
+sudo systemctl disable --now gatetest-pull-deploy.timer
+```
+
+Re-enable with `sudo systemctl enable --now gatetest-pull-deploy.timer`, or
+re-run `install-pull-deploy.sh`.
+
+## Why `deploy-box.yml` no longer turns red on every push
+
+`.github/workflows/deploy-box.yml`'s `deploy` job (the SSH path) now only runs
+on a manual `workflow_dispatch` — kept for the day SSH-over-mesh exists, not
+for every push, since a push can no longer reach the box that way. A push
+instead triggers `poll-pull-deploy`, which polls `/api/platform-status` (the
+`commit` field — **not** `/api/status`, which is the operator-readiness probe
+and carries no commit stamp at all) for up to 15 minutes via
+`scripts/ops/verify-deploy.js`, and goes red only if the pull timer has not
+picked up the pushed commit in that window.

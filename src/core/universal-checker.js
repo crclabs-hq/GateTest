@@ -19,15 +19,12 @@
 
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('./repo-path');
 
 /**
  * Skip these files & directories entirely.
  */
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', '.venv', 'venv', 'target', 'vendor', '.gradle',
-  '.dart_tool', 'Pods', '.mypy_cache', '.pytest_cache',
-];
+const { WALK_EXCLUDES: DEFAULT_EXCLUDES } = require('./walk-excludes');
 
 /**
  * Patterns are applied per line. Comments that look like examples are
@@ -40,10 +37,16 @@ const LANGUAGE_SPECS = {
     extensions: ['.py'],
     testFilePattern: /(^|\/)(test_|.*_test)\.py$|(^|\/)tests?\//i,
     patterns: [
-      { name: 'eval', pattern: /\beval\s*\(/, severity: 'error',
+      // `(?<!def\s)` — django/template/smartif.py defines `def eval(self,
+      // context)` on its expression nodes; a method DEFINITION named eval
+      // is not a call to the builtin. Four of Django's eight real-source
+      // hits were definitions.
+      { name: 'eval', pattern: /(?<![.\w])(?<!def\s)eval\s*\(/, severity: 'error',
         message: 'eval() — arbitrary code execution risk',
         suggestion: 'Use ast.literal_eval for literals, or refactor to avoid eval entirely.' },
-      { name: 'exec', pattern: /\bexec\s*\(/, severity: 'error',
+      // `(?<![.\w])` — a METHOD named exec (`session.exec(select(...))` in
+      // SQLModel, `cursor.exec`, `re.compile(...).exec`) is not the builtin.
+      { name: 'exec', pattern: /(?<![.\w])(?<!def\s)exec\s*\(/, severity: 'error',
         message: 'exec() — arbitrary code execution risk',
         suggestion: 'Refactor to call the target function directly. Exec is rarely needed.' },
       { name: 'bare-except', pattern: /^\s*except\s*:/, severity: 'warning',
@@ -67,13 +70,27 @@ const LANGUAGE_SPECS = {
     extensions: ['.go'],
     testFilePattern: /_test\.go$/,
     patterns: [
-      { name: 'ignored-error', pattern: /^\s*_\s*,\s*_\s*:?=\s/, severity: 'warning',
-        message: 'Both return values discarded — likely ignored error',
+      // `_, _ =` is the RAREST way a Go programmer ignores an error. The
+      // canonical form is `f, _ := os.Open(path)` — keep the value, discard
+      // the error — and the old line-anchored `^\s*_\s*,\s*_` matched none
+      // of it. Verified on a planted file: `f, _ := os.Open("/etc/passwd")`
+      // and `data, _ := io.ReadAll(r)` were both silent.
+      //
+      // Now: `_` as the LAST assigned name, with a CALL on the right. The
+      // negative lookahead excludes `for i, _ := range xs`, where the `_`
+      // discards a value, not an error — Go puts the error last by
+      // convention, and range has none.
+      { name: 'ignored-error', pattern: /,\s*_\s*:?=\s*(?![^\n]*\brange\b)[^\n]*\(/, severity: 'warning',
+        message: 'Error return discarded with `_` — the failure is invisible',
         suggestion: 'Check the error return, even if only to log it.' },
       { name: 'fmt-println-lib', pattern: /^\s*fmt\.Println\s*\(/, severity: 'info',
         message: 'fmt.Println in source — consider structured logging',
         suggestion: 'Use log package or a structured logger for anything beyond main().' },
-      { name: 'panic-in-lib', pattern: /^\s*panic\s*\(/, severity: 'warning',
+      // Line-anchored, so `if err != nil { panic(err) }` — the shape panic
+      // almost always takes in real Go — never matched. Whole-line comments
+      // are already skipped before patterns run (isLikelyCommentOrFixture),
+      // so dropping the anchor does not start matching prose.
+      { name: 'panic-in-lib', pattern: /\bpanic\s*\(/, severity: 'warning',
         message: 'panic() call — library code should return errors, not panic',
         suggestion: 'Return an error value. Reserve panic for truly unrecoverable conditions.' },
       { name: 'goroutine-wait-missing', pattern: /^\s*go\s+func\s*\(/, severity: 'info',
@@ -133,12 +150,62 @@ const LANGUAGE_SPECS = {
     extensions: ['.rb'],
     testFilePattern: /(^|\/)(spec|test)\/|_(spec|test)\.rb$/,
     patterns: [
-      { name: 'eval', pattern: /\beval\s*\(?\s*['"]/, severity: 'error',
-        message: 'eval() of string literal — arbitrary code execution risk',
-        suggestion: 'Refactor to call the target method directly.' },
-      { name: 'system-interp', pattern: /(system|`|exec)\s*\(?\s*["'][^"']*#\{/, severity: 'error',
+      // eval of a STRING LITERAL is the one safe form (nothing external
+      // reaches it); the risk is eval of an expression/variable. The old
+      // pattern flagged exactly the safe case (`binding.eval('@_out_buf')`
+      // in sinatra) and missed the dangerous one.
+      // A `*_eval` whose argument list carries a source location —
+      // `__FILE__`, `__LINE__`, or a `.lineno` — is code GENERATION: Rails'
+      // attribute accessors do `class_eval reader, __FILE__, reader_line` and
+      // `module_eval(definition.join(";"), location.path, location.lineno)`.
+      // User input never arrives with its own file and line number. Five of
+      // eleven real-source hits on rails @1ec64ce were this shape; the other
+      // six (`rails runner`, `rails query`, the routes loader) evaluate what
+      // they are handed by design and stay reported.
+      { name: 'eval', pattern: /(?<![.\w])(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"])[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error',
+        message: 'eval() of a non-literal expression — arbitrary code execution risk',
+        suggestion: 'Refactor to call the target method directly; never eval user-controlled strings.' },
+      // `exec` only when bare or on Kernel — `pg_conn.exec("NOTIFY #{...}")`
+      // is a database query on a PG connection, not a shell. Same defect as
+      // RegExp.prototype.exec being read as child_process.exec in JS: a
+      // method NAME is not a shell. Backticks keep their own alternative.
+      //
+      // The backtick form is a COMMAND LITERAL only when the backtick opens
+      // an expression — line start, or after `=` `(` `,` — and closes on the
+      // same line. A bare `` `[^`]*#\{ `` matched every error message with a
+      // backtick-quoted word before an interpolation: rails @1ec64ce has
+      // dozens of `raise ArgumentError, "expected Array (got #{x}) for `k`"`,
+      // and that one alternative took the repo from 56 to 127 blocking. The
+      // closing backtick and the leading context are what separate
+      // `out = \`git diff #{sha}\`` from prose about `layout`.
+      //
+      // Not line-start: a continued multi-line message that begins
+      // `\`t.column(.., #{opt}: true)\` from inside a change_table` looks
+      // identical to a bare command statement, and Rails has four of those
+      // for every real one. A command literal in Ruby is assigned or passed;
+      // the bare-statement form is rare enough to be an accepted miss.
+      // `(?<!\\)` keeps a regex literal's `\(\`?` out of it.
+      { name: 'system-interp', pattern: /(?:(?<![.\w])(?:system|exec|Kernel\.exec)\s*\(?\s*["'][^"']*#\{|(?<!\\)[=(,]\s*`[^`\n]*#\{[^`\n]*`)/, severity: 'error',
         message: 'Shell command with string interpolation — command injection risk',
-        suggestion: 'Use the array form: system("cmd", arg1, arg2) to avoid shell parsing.' },
+        suggestion: 'Use the array form: system("cmd", arg1, arg2) to avoid shell parsing.',
+        // `system "kill -9 #{pid}"` where pid came from `fork` cannot inject
+        // anything — an Integer has no shell metacharacters. When EVERY
+        // interpolation on the line is provably numeric ($$, Process.pid,
+        // .to_i/.size/.length/.count, Integer(...), a digit literal, or an
+        // identifier the file assigns from fork/Process.*/an integer), keep
+        // the finding visible but below the block threshold. 2026-08-18
+        // audit residue (sinatra, "debatable").
+        downgrade(line, content) {
+          const interps = [...line.matchAll(/#\{([^}]*)\}/g)].map((m) => m[1].trim());
+          if (interps.length === 0) return null;
+          const NUMERIC_RE = /^(?:\$\$|\d+|Process\.pid|Integer\([^)]*\)|[\w.@$[\]]+\.(?:to_i|size|length|count))$/;
+          const numericById = (id) => new RegExp(
+            `^\\s*${id}\\s*=\\s*(?:fork\\b|Process\\.(?:fork|spawn|pid)\\b|\\d+\\s*$|[^\\n]*\\.to_i\\s*$)`, 'm'
+          ).test(content);
+          const allNumeric = interps.every((expr) =>
+            NUMERIC_RE.test(expr) || (/^[a-z_][\w]*$/.test(expr) && numericById(expr)));
+          return allNumeric ? 'every interpolated value is a provable integer (pid/count), which cannot carry shell metacharacters' : null;
+        } },
       { name: 'rescue-all', pattern: /^\s*rescue\s*(=>|\n|$)/, severity: 'warning',
         message: 'rescue without a class catches StandardError silently',
         suggestion: 'Rescue a specific exception, e.g. `rescue ArgumentError => e`.' },
@@ -154,7 +221,12 @@ const LANGUAGE_SPECS = {
     extensions: ['.php'],
     testFilePattern: /Test\.php$|(^|\/)tests?\//i,
     patterns: [
-      { name: 'eval', pattern: /\beval\s*\(/, severity: 'error',
+      // `(?<![\w$>:])` — `$redis->eval($lua)` and `Redis::eval(...)` are Lua
+      // EVAL on a Redis connection, not PHP eval. 23 of laravel/framework's
+      // 28 blocking findings (2026-09-05) were that method.
+      // `(?<!function\s)` — laravel's PhpRedisConnection DEFINES
+      // `public function eval($script, …)`; a method definition is not a call.
+      { name: 'eval', pattern: /(?<![\w$>:])(?<!function\s)eval\s*\(/, severity: 'error',
         message: 'eval() in PHP — arbitrary code execution',
         suggestion: 'Refactor. eval is almost never the right answer.' },
       { name: 'mysql-legacy', pattern: /\bmysql_(query|connect|fetch_)/, severity: 'error',
@@ -275,8 +347,15 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
     filesScanned += 1;
 
     const lines = content.split('\n');
+    // Rust keeps its unit tests INSIDE the source file, under
+    // `#[cfg(test)] mod tests { … }` at the bottom. The path pattern cannot
+    // see that; the file's own text can. From that attribute to EOF the
+    // rules run at test severity — axum's `todo!()` / `unimplemented!()`
+    // inside `mod tests` were 13 of its 28 blocking findings (2026-09-05).
+    let inTestScope = Boolean(isTest);
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
+      if (spec.name === 'rust' && !inTestScope && /^\s*#\[cfg\(test\)\]/.test(line)) inTestScope = true;
       // Skip obvious comments and string-only lines where heuristics often
       // fire false positives. This is intentional: we prefer missing a
       // genuine issue to burning trust on a bad warning.
@@ -285,16 +364,36 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
       for (const p of spec.patterns) {
         // For test files, downgrade info/warning patterns to info to reduce noise.
         let severity = p.severity;
-        if (isTest && severity !== 'error') severity = 'info';
+        // A test file is not an attack surface. `eval(method)` iterating a
+        // table of helper names in actionview/test/, or `cursor.execute("..."
+        // + sql)` in django/tests/backends/, exercises the thing under test;
+        // it does not expose it. The old rule downgraded only NON-error
+        // severities here, so every error-severity rule (eval, exec,
+        // sql-concat, system-interp) kept blocking inside test trees.
+        // Measured on rails @1ec64ce: 40+ of 54 `ruby:eval` blocking findings
+        // were test files; on django @b3f4d83, 30 of 39 `sql-concat` were.
+        // Errors drop to warning (still reported, no longer a build verdict);
+        // warnings and below drop to info, as before.
+        if (inTestScope) severity = severity === 'error' ? 'warning' : 'info';
         if (!p.pattern.test(line)) continue;
 
-        const relPath = path.relative(projectRoot, file);
+        // A pattern may prove a matched line is materially safer than the
+        // rule's headline case (e.g. shell interpolation of a provable
+        // integer). It returns a reason string; the finding stays visible
+        // but drops below the block threshold instead of gating the build.
+        let downgradeNote = '';
+        if (severity === 'error' && typeof p.downgrade === 'function') {
+          const reason = p.downgrade(line, content);
+          if (reason) { severity = 'warning'; downgradeNote = ` — ${reason}`; }
+        }
+
+        const relPath = repoRelative(projectRoot, file);
         const passed = severity === 'info';
         result.addCheck(`${lang}:${p.name}:${relPath}:${i + 1}`, passed, {
           severity,
           file: relPath,
           line: i + 1,
-          message: `[${spec.displayName}] ${p.message}`,
+          message: `[${spec.displayName}] ${p.message}${downgradeNote}`,
           suggestion: p.suggestion,
         });
         if (!passed) issuesFound += 1;

@@ -22,7 +22,7 @@ const path = require('path');
 // with the SDK fully installed. That silent skip hid stale assertions for
 // months (e.g. "exactly 9 tools" while the server shipped 13).
 let hasSDK = false;
-try { require.resolve('@modelcontextprotocol/sdk/server/index.js'); hasSDK = true; } catch { /* not installed */ }
+try { require.resolve('@modelcontextprotocol/sdk/server/index.js'); hasSDK = true; } catch { /* error-ok — SDK not installed — the suite is skipped, and says so */ }
 const describeOrSkip = hasSDK ? describe : describe.skip;
 
 // Gated tools (run_module, verify_fix, …) require a valid $29/mo GATETEST_API_KEY.
@@ -86,7 +86,7 @@ function callMcp(method, params = {}, timeoutMs = 60000, envOverride = null) {
             resolve(parsed);
           }
         } catch {
-          // incomplete line — wait for more
+          // error-ok — incomplete line — wait for more
         }
       }
     });
@@ -242,7 +242,15 @@ describeOrSkip('MCP server — scan_local', () => {
     const res = await callMcp(
       'tools/call',
       { name: 'scan_local', arguments: { path: TINY_SCAN_PATH, suite: 'quick' } },
-      30000
+      // 60s (the helper default), not 30s — same rationale as the two gating
+      // tests below, which this call was inconsistent with. Measured
+      // 2026-08-29 on a cold spawn: initialize round-trip 12.8s (Node start
+      // + module registry load), the scan itself only 2.9s, 15.7s total.
+      // Solo that fits in 30s; under the parallel heavy suite the cold start
+      // alone approaches it, and this test failed on 2 of 3 sweeps while the
+      // scan was never the slow part. The assertion is about RESPONSE SHAPE,
+      // not latency — engine throughput is benchmarked in docs/benchmarks/.
+      60000
     );
     assert.ok(res.result, `expected result: ${JSON.stringify(res).slice(0, 200)}`);
     const text = res.result.content[0].text;
@@ -265,28 +273,35 @@ describeOrSkip('MCP server — scan_local', () => {
     );
   });
 
-  it('gates a call with no suite arg (defaults to standard, not quick)', async () => {
+  // INVERTED 2026-07-23 (KI #39 resolved, Craig-authorized): the local
+  // stdio server is 100% free — no suite or modules-array combination may
+  // be gated. These two tests now pin the FREE policy.
+  it('does NOT gate a call with no suite arg (local tools are free)', async () => {
     const noKeyEnv = { ...process.env };
     delete noKeyEnv.GATETEST_API_KEY;
     const res = await callMcp(
       'tools/call',
       { name: 'scan_local', arguments: { path: TINY_SCAN_PATH } },
-      10000,
+      // 60s (the helper default), not 10s. These assert a GATING POLICY, not
+      // latency — and spawning the server plus a real scan can exceed 10s
+      // when the heavy suite runs its files in parallel. Observed flaking
+      // exactly here on 2026-07-27 while green in isolation.
+      60000,
       noKeyEnv
     );
-    assert.ok(res.result.content[0].text.includes('🔒'), 'omitted suite must be gated, not silently free');
+    assert.ok(!res.result.content[0].text.includes('🔒'), 'local scan_local must be free for any suite (KI #39)');
   });
 
-  it('gates a call with an explicit modules array and no key', async () => {
+  it('does NOT gate an explicit modules array without a key (local tools are free)', async () => {
     const noKeyEnv = { ...process.env };
     delete noKeyEnv.GATETEST_API_KEY;
     const res = await callMcp(
       'tools/call',
       { name: 'scan_local', arguments: { path: TINY_SCAN_PATH, modules: ['memory', 'syntax'] } },
-      10000,
+      60000, // same rationale as above — policy assertion, not a latency budget
       noKeyEnv
     );
-    assert.ok(res.result.content[0].text.includes('🔒'), 'modules array must not bypass the payment gate');
+    assert.ok(!res.result.content[0].text.includes('🔒'), 'modules array must be free on the local server (KI #39)');
   });
 });
 

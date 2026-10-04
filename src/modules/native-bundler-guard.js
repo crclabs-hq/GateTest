@@ -19,6 +19,7 @@
 
 const fs   = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
 
@@ -93,6 +94,16 @@ function detectBundlerTools(scripts) {
 
 // ─── module ────────────────────────────────────────────────────────────────
 
+
+/**
+ * Is `name` a whole path SEGMENT of `rel`? `rel.includes('node_modules')`
+ * is a substring test — it also matches a directory merely CONTAINING the
+ * word. Same mistake as `.includes('.git')` matching `.github`.
+ */
+function hasSegment(rel, name) {
+  return typeof rel === 'string' && rel.split(/[\\/]+/).includes(name);
+}
+
 class NativeBundlerGuard extends BaseModule {
   constructor() {
     super('nativeBundlerGuard', 'Native Bundler Guard — catches native Node addons that cannot be bundled');
@@ -156,15 +167,15 @@ class NativeBundlerGuard extends BaseModule {
     // Also scan source for require('*.node')
     const jsFiles = this._collectFiles(projectRoot, ['.js', '.ts', '.mjs', '.cjs']);
     for (const file of jsFiles) {
-      const rel = path.relative(projectRoot, file);
-      if (rel.includes('node_modules')) continue;
+      const rel = repoRelative(projectRoot, file);
+      if (hasSegment(rel, 'node_modules')) continue;
       let content;
       try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
 
       let m;
       const re = /require\s*\(\s*['"`][^'"]+\.node['"`]\s*\)/g;
       while ((m = re.exec(content)) !== null) {
-        const lineNo = content.slice(0, m.index).split('\n').length;
+        const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
         issueCount++;
         result.addCheck(`native-bundler-guard:dot-node:${rel}:${lineNo}`, false, {
           severity: 'error',

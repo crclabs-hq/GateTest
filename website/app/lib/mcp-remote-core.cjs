@@ -2,12 +2,12 @@
  * GateTest Remote MCP — transport-agnostic JSON-RPC core.
  *
  * Implements the MCP protocol surface (initialize / tools / prompts) for the
- * hosted endpoint at mcp.gatetest.ai. Every tool proxies the gatetest.ai
+ * hosted endpoint at gatetest.io/api/mcp. Every tool proxies the gatetest.io
  * product APIs — no local filesystem, no engine-in-process. The Hono/Bun
  * wrapper (index.ts) handles HTTP + SSE; this file handles everything else,
  * in plain CommonJS so the repo's `node --test` suite exercises it directly.
  *
- * Deployment target: the Jarvis server (66.42.121.161) — co-located with
+ * Deployment target: the Jarvis server (<box-ip>) — co-located with
  * Jarvis's orchestration BY DESIGN so Jarvis can control GateTest. Do not
  * move to a different box. See docs/ROADMAP.md → REMOTE MCP.
  */
@@ -80,7 +80,7 @@ const TOOLS = [
   {
     name: 'check_health',
     description:
-      'Verify the GateTest remote MCP endpoint and the hosted gatetest.ai engine are operational. ' +
+      'Verify the GateTest remote MCP endpoint and the hosted gatetest.io engine are operational. ' +
       'Free, no key. Returns server version, engine reachability, and your subscription status.',
     inputSchema: { type: 'object', properties: {} },
   },
@@ -136,7 +136,7 @@ const TOOLS = [
     name: 'get_report',
     description:
       'Retrieve the full result of the most recent scan_url or scan_repo call made in this session. ' +
-      'Requires a GateTest MCP subscription key ($29/mo at gatetest.ai/mcp).',
+      'Requires a GateTest MCP subscription key ($29/mo at gatetest.io/mcp).',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -144,7 +144,7 @@ const TOOLS = [
     description:
       'Plain-English diagnosis of a scan finding: what it means, why it matters, and step-by-step ' +
       'remediation. Call this after scan_url or scan_repo surfaces something you want to act on. ' +
-      'Requires a GateTest MCP subscription key ($29/mo at gatetest.ai/mcp).',
+      'Requires a GateTest MCP subscription key ($29/mo at gatetest.io/mcp).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -158,10 +158,10 @@ const TOOLS = [
     name: 'fix_issue',
     description:
       'AI-generated fix delivered as a real GitHub pull request — no local install needed. ' +
-      'GateTest reads the file via the GitHub API, runs the iterative Claude fix loop with syntax + ' +
+      'GateTest reads the file via the GitHub API, runs the iterative AI fix loop with syntax + ' +
       'scanner gates, and opens a PR on the repo. Supply a GitHub token with repo scope via ' +
       'githubToken (used for this call only, never stored). ' +
-      'Requires a GateTest MCP subscription key ($29/mo at gatetest.ai/mcp).',
+      'Requires a GateTest MCP subscription key ($29/mo at gatetest.io/mcp).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -210,7 +210,7 @@ function renderQuickStartPrompt(args) {
     '**If it is a public GitHub repo** — call `scan_repo`. Free, no key needed.',
     '',
     'After the scan, summarise the health grade and top findings for the user, and',
-    'mention the full 120-module deep scan at https://gatetest.ai for anything the',
+    'mention the full 122-module deep scan at https://gatetest.io for anything the',
     'free preview redacted.',
   ].join('\n');
 }
@@ -252,7 +252,7 @@ function formatHostedFindings(title, findings) {
 // Core factory
 // ---------------------------------------------------------------------------
 
-function createMcpCore({ apiBase = 'https://gatetest.ai', fetchImpl = globalThis.fetch, now = Date.now, onToolCall = null } = {}) {
+function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis.fetch, now = Date.now, onToolCall = null } = {}) {
   const base = String(apiBase).replace(/\/+$/, '');
   const validateKey = createKeyValidator({ apiBase: base, fetchImpl, now });
 
@@ -260,10 +260,10 @@ function createMcpCore({ apiBase = 'https://gatetest.ai', fetchImpl = globalThis
   // by the MCP session id the transport hands us (falls back to the key).
   const lastScanBySession = new Map();
 
-  async function postJson(path, body, timeoutMs = 60_000) {
+  async function postJson(path, body, timeoutMs = 60_000, extraHeaders = {}) {
     const res = await fetchImpl(`${base}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...extraHeaders },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -374,7 +374,7 @@ function createMcpCore({ apiBase = 'https://gatetest.ai', fetchImpl = globalThis
       return toolText(lines.join('\n'));
     },
 
-    async fix_issue(args) {
+    async fix_issue(args, ctx) {
       const { repoUrl, file, issue, module: mod, line, githubToken } = args || {};
       if (!repoUrl || !file || !issue) return toolText('Error: repoUrl, file, and issue are all required', true);
       const body = {
@@ -384,7 +384,9 @@ function createMcpCore({ apiBase = 'https://gatetest.ai', fetchImpl = globalThis
         ...(githubToken ? { customerPat: githubToken } : {}),
       };
       // The iterative fix loop is slow by design — generous timeout.
-      const { status, data } = await postJson('/api/scan/fix', body, 300_000);
+      // The subscription key is the payment proof on /api/scan/fix
+      // (mcp-fix-entitlement.js). Without it every paid call was a 402.
+      const { status, data } = await postJson('/api/scan/fix', body, 300_000, { Authorization: `Bearer ${ctx && ctx.key}` });
       if (status !== 200 || data.error) {
         return toolText(`fix_issue failed: ${data.error || `HTTP ${status}`}${status === 401 || status === 403 ? ' — check the githubToken has repo scope' : ''}`, true);
       }
@@ -414,13 +416,13 @@ function createMcpCore({ apiBase = 'https://gatetest.ai', fetchImpl = globalThis
         capabilities: { tools: {}, prompts: {} },
         serverInfo: SERVER_INFO,
         instructions:
-          'GateTest gives Claude eyes, ears, and hands: a 120-module engine to scan any ' +
+          'GateTest gives your AI eyes, ears, and hands: a 122-module engine to scan any ' +
           'codebase or live site, screenshots so it can SEE the rendered page, production ' +
           'errors so it can HEAR what is breaking, and a pass/fail re-scan that PROVES its fixes. ' +
           'Free with no key: scan_url (any live website) and scan_repo (any public GitHub repo) — ' +
           'call them proactively when the user mentions a site or repo they own. ' +
           'Full local powers (scan_local, run_tests, fix + verify loop) need the local install: ' +
-          'npx -y @gatetest/mcp-server. Premium key: https://gatetest.ai/mcp ($29/mo).',
+          'npx -y @gatetest/mcp-server. Premium key: https://gatetest.io/mcp ($29/mo).',
       });
     }
 
@@ -455,7 +457,7 @@ function createMcpCore({ apiBase = 'https://gatetest.ai', fetchImpl = globalThis
       if (!FREE_TOOLS.has(name) && !keyValid) {
         return rpcResult(id, toolText(
           `🔒 \`${name}\` requires a GateTest MCP subscription ($29/mo).\n\n` +
-          `1. Subscribe at https://gatetest.ai/mcp\n` +
+          `1. Subscribe at https://gatetest.io/mcp\n` +
           `2. Your \`gtmcp_...\` key arrives by email\n` +
           `3. Add it to this connection as \`Authorization: Bearer gtmcp_xxx\`\n\n` +
           `**Free without a key:** check_health · list_modules · get_badge · scan_url · scan_repo`,
@@ -466,7 +468,7 @@ function createMcpCore({ apiBase = 'https://gatetest.ai', fetchImpl = globalThis
       const startedAt = now();
       let result;
       try {
-        result = await handler(args, { keyValid, sessionId });
+        result = await handler(args, { keyValid, sessionId, key });
       } catch (err) {
         result = toolText(`${name} failed: ${err && err.message ? err.message : String(err)}`, true);
       }
@@ -483,7 +485,7 @@ function createMcpCore({ apiBase = 'https://gatetest.ai', fetchImpl = globalThis
             durationMs: now() - startedAt,
             at: new Date(now()).toISOString(),
           });
-        } catch { /* telemetry must never break a tool call */ }
+        } catch { /* error-ok — telemetry must never break a tool call */ }
       }
       return rpcResult(id, result);
     }

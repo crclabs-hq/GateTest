@@ -43,6 +43,14 @@
  *            variable is never passed to `clearInterval`.
  *            (rule: `resource-leak:uncleared-interval:<rel>:<line>`)
  *
+ *   Both setInterval rules downgrade to `info` when the call lives inside
+ *   a process-entrypoint function (start/startServer/startDaemon/main/run/
+ *   init/bootstrap/listen — whole-word match, case-insensitive). Issue
+ *   #633: a daemon's heartbeat/poller interval is meant to live exactly as
+ *   long as the process, so there is no shorter scope for it to leak past.
+ *   An ordinary function unrelated to process startup still fires at full
+ *   severity — see tests/resource-leak.test.js.
+ *
  *   warning: `new WebSocket(...)` / `new EventSource(...)` /
  *            `client.connect()` whose handle is never `.close()`ed
  *            in the visible window.
@@ -58,40 +66,15 @@
  */
 
 const fs = require('fs');
-const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor', '.terraform', 'out',
-];
+// Directory excludes beyond what `BaseModule._collectFiles` already skips
+// (node_modules, .git, dist, build, coverage, .next, out, …). The old
+// private walk (removed under KI #104) also skipped these.
+const EXTRA_EXCLUDES = ['.terraform'];
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
-
-const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)(?:\/|$)|\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)$/i;
-
-function isInString(line, idx) {
-  let inS = false; let inD = false; let inT = false;
-  for (let i = 0; i < idx && i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '\\') { i += 1; continue; }
-    if (!inD && !inT && ch === '\'') inS = !inS;
-    else if (!inS && !inT && ch === '"') inD = !inD;
-    else if (!inS && !inD && ch === '`') inT = !inT;
-  }
-  return inS || inD || inT;
-}
-
-function matchOutsideString(line, re) {
-  const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
-  const gre = new RegExp(re.source, flags);
-  let m;
-  while ((m = gre.exec(line)) !== null) {
-    if (!isInString(line, m.index)) return m;
-    if (m.index === gre.lastIndex) gre.lastIndex += 1;
-  }
-  return null;
-}
 
 // Acquire patterns. Each entry:
 //   re:   matches the acquire call, with capture group for the
@@ -134,6 +117,15 @@ const ACQUIRE_PATTERNS = [
 const SETINTERVAL_ASSIGNED_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*setInterval\s*\(/;
 const SETINTERVAL_BARE_RE = /(?:^|[;\s])setInterval\s*\(/;
 
+// Issue #633 (Tallrig false-positive report): a setInterval that lives
+// inside a process-entrypoint function — start/startServer/main/run/init/
+// bootstrap/listen — has no shorter lifetime to leak past. It's meant to
+// run for the entire life of the process (a heartbeat, a poller), so
+// "never cleared" isn't a leak there the way it is in an ordinary
+// function. Whole-word match only — `startupCheck` or `startTicker` do
+// not count, just the bare entrypoint-shaped names themselves.
+const PROCESS_ENTRYPOINT_NAMES = new Set(['start', 'startserver', 'startdaemon', 'main', 'run', 'init', 'bootstrap', 'listen']);
+
 class ResourceLeakModule extends BaseModule {
   constructor() {
     super(
@@ -144,7 +136,8 @@ class ResourceLeakModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
-    const files = this._findFiles(projectRoot);
+    // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104).
+    const files = this._collectFiles(projectRoot, [...SOURCE_EXTS], EXTRA_EXCLUDES);
 
     if (files.length === 0) {
       result.addCheck('resource-leak:no-files', true, {
@@ -170,54 +163,27 @@ class ResourceLeakModule extends BaseModule {
     });
   }
 
-  _findFiles(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 12) return;
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full, depth + 1);
-        else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (SOURCE_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(projectRoot);
-    return out;
-  }
-
   _scanFile(file, projectRoot, result) {
     let content;
     try { content = fs.readFileSync(file, 'utf-8'); } catch { return 0; }
 
-    const rel = path.relative(projectRoot, file);
-    const isTestFile = TEST_PATH_RE.test(rel);
-    const lines = content.split('\n');
+    const rel = repoRelative(projectRoot, file);
+    const isTestFile = this._isTestPath(rel);
+    // Every acquire, close, return and clear is matched on the masked lines
+    // (BaseModule._maskedLines: strings, regexes and comments blanked, offsets
+    // kept): `* setInterval (never cleared)` in a module doc, a
+    // `setInterval(` quoted in a string, and a `handle.close()` that exists
+    // only in a comment are all data. Line numbers index the raw file.
+    const lines = this._maskedLines(content);
     let issues = 0;
 
-    // Track JSDoc / block-comment state so `* setInterval (never
-    // cleared)` lines in module docs don't false-positive.
-    let inBlockComment = false;
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      const trimmed = line.trim();
-      if (inBlockComment) {
-        if (/\*\//.test(line)) inBlockComment = false;
-        continue;
-      }
-      if (/^\s*\/\*/.test(line) && !/\*\//.test(line)) {
-        inBlockComment = true;
-        continue;
-      }
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
+      const line = lines[i] || '';
+      if (!line.trim()) continue;
 
       // --- Standard acquire patterns ---
       for (const pattern of ACQUIRE_PATTERNS) {
-        const m = matchOutsideString(line, pattern.re);
+        const m = pattern.re.exec(line);
         if (!m) continue;
         const varName = m[1];
         if (!varName) continue;
@@ -241,34 +207,51 @@ class ResourceLeakModule extends BaseModule {
       }
 
       // --- setInterval — captured but not cleared ---
-      const siAssigned = matchOutsideString(line, SETINTERVAL_ASSIGNED_RE);
+      const siAssigned = SETINTERVAL_ASSIGNED_RE.exec(line);
+      if (siAssigned && this._isInsideInterfaceDeclaration(lines, i)) continue;
       if (siAssigned) {
         const varName = siAssigned[1];
         const cleared = this._isIntervalCleared(lines, i, varName);
         const returned = this._isReturnedOrExported(lines, i, varName);
         if (!cleared && !returned) {
+          const entrypoint = this._isProcessEntrypoint(lines, i);
           issues += this._flag(result, `resource-leak:uncleared-interval:${rel}:${i + 1}`, {
-            severity: isTestFile ? 'info' : 'warning',
+            severity: (isTestFile || entrypoint) ? 'info' : 'warning',
             file: rel,
             line: i + 1,
             variable: varName,
-            message: `${rel}:${i + 1} \`${varName} = setInterval(...)\` is captured but never \`clearInterval(${varName})\`-ed — the interval keeps the event loop alive forever`,
-            suggestion: 'Store the handle and call `clearInterval(handle)` in your shutdown path. For servers, listen on `SIGTERM`/`SIGINT` and clear all intervals before exit.',
+            message: entrypoint
+              ? `${rel}:${i + 1} \`${varName} = setInterval(...)\` lives inside a process-entrypoint function — it is meant to run for the life of the process, so an uncleared interval here is not a leak`
+              : `${rel}:${i + 1} \`${varName} = setInterval(...)\` is captured but never \`clearInterval(${varName})\`-ed — the interval keeps the event loop alive forever`,
+            suggestion: entrypoint
+              ? 'No action needed if this interval is meant to run for the whole process lifetime. Add a `clearInterval` on SIGTERM/SIGINT only if the process is expected to shut down cleanly.'
+              : 'Store the handle and call `clearInterval(handle)` in your shutdown path. For servers, listen on `SIGTERM`/`SIGINT` and clear all intervals before exit.',
           });
         }
         continue;
       }
 
       // --- setInterval — bare call, return value discarded ---
-      const siBare = matchOutsideString(line, SETINTERVAL_BARE_RE);
-      // Reject when the line already had an assignment (handled above)
-      if (siBare && !SETINTERVAL_ASSIGNED_RE.test(line) && !/=\s*setInterval/.test(line)) {
+      const siBare = SETINTERVAL_BARE_RE.exec(line);
+      // Reject when the line already had an assignment (handled above), or
+      // when `setInterval(...)` is a TS `interface`/method-signature member
+      // named like a timer — a type declaration never runs, so it cannot
+      // leak a handle (AlecRae issue #771 GT-04: `interface Scheduler {
+      // setInterval(fn: () => void, ms: number): NodeJS.Timeout; }`).
+      if (siBare && !SETINTERVAL_ASSIGNED_RE.test(line) && !/=\s*setInterval/.test(line)
+        && !this._isInsideInterfaceDeclaration(lines, i)
+        && !this._isUnrefdInterval(lines, i)) {
+        const entrypoint = this._isProcessEntrypoint(lines, i);
         issues += this._flag(result, `resource-leak:setinterval:${rel}:${i + 1}`, {
-          severity: isTestFile ? 'info' : 'error',
+          severity: (isTestFile || entrypoint) ? 'info' : 'error',
           file: rel,
           line: i + 1,
-          message: `${rel}:${i + 1} bare \`setInterval(...)\` — return value discarded, \`clearInterval\` is impossible; the interval runs forever`,
-          suggestion: 'Capture the handle: `const h = setInterval(...)`; clear it on shutdown: `clearInterval(h)`.',
+          message: entrypoint
+            ? `${rel}:${i + 1} bare \`setInterval(...)\` lives inside a process-entrypoint function — meant to run for the life of the process, so the discarded handle is not a leak`
+            : `${rel}:${i + 1} bare \`setInterval(...)\` — return value discarded, \`clearInterval\` is impossible; the interval runs forever`,
+          suggestion: entrypoint
+            ? 'No action needed if this interval is meant to run for the whole process lifetime.'
+            : 'Capture the handle: `const h = setInterval(...)`; clear it on shutdown: `clearInterval(h)`.',
         });
       }
     }
@@ -280,6 +263,12 @@ class ResourceLeakModule extends BaseModule {
     const escaped = this._escapeRegex(varName);
     const verbGroup = closeVerbs.map((v) => this._escapeRegex(v)).join('|');
     const closeRe = new RegExp(`\\b${escaped}\\.(?:${verbGroup})\\s*\\(`);
+    // A numeric descriptor from `fs.openSync` has no `.close()` — it is
+    // closed with `fs.closeSync(fd)` / `fs.close(fd, cb)`. Until 2026-09-05
+    // this was invisible, and `src/core/log-streamer.js:90` escaped only
+    // because a template string 70 lines later happened to contain `/fd/1`
+    // and the raw-line return check read it as a reference.
+    const closeArgRe = new RegExp(`\\bclose(?:Sync)?\\s*\\(\\s*${escaped}\\b`);
     // `stream.pipeline(x, ...)` also counts as cleanup.
     const pipelineRe = new RegExp(`\\bpipeline\\s*\\([^)]*\\b${escaped}\\b`);
     // `stream.finished(x, ...)` emits close — also counts.
@@ -289,7 +278,7 @@ class ResourceLeakModule extends BaseModule {
     const end = Math.min(lines.length, startLine + 80);
     for (let i = startLine; i < end; i += 1) {
       const line = lines[i];
-      if (closeRe.test(line) || pipelineRe.test(line) || finishedRe.test(line)) {
+      if (closeRe.test(line) || closeArgRe.test(line) || pipelineRe.test(line) || finishedRe.test(line)) {
         return true;
       }
     }
@@ -299,9 +288,63 @@ class ResourceLeakModule extends BaseModule {
   _isIntervalCleared(lines, startLine, varName) {
     const escaped = this._escapeRegex(varName);
     const clearRe = new RegExp(`\\bclearInterval\\s*\\(\\s*${escaped}\\b`);
+    // `handle.unref()` detaches the interval from keeping the event loop
+    // alive — the documented idiom for a background timer that must not
+    // block process exit (AlecRae issue #771 GT-04). It is not a leak the
+    // way a still-`ref`'d, never-cleared interval is, so it counts as
+    // cleanup the same way `clearInterval` does.
+    const unrefRe = new RegExp(`\\b${escaped}\\s*\\??\\.\\s*unref\\s*\\(`);
     const end = Math.min(lines.length, startLine + 200);
     for (let i = startLine; i < end; i += 1) {
-      if (clearRe.test(lines[i])) return true;
+      if (clearRe.test(lines[i]) || unrefRe.test(lines[i])) return true;
+    }
+    return false;
+  }
+
+  // A `setInterval(...)` shape inside a TS `interface Foo { … }` body is a
+  // METHOD SIGNATURE — `setInterval(fn: () => void, ms: number):
+  // NodeJS.Timeout;` — never a call. It cannot leak a handle because it
+  // never runs. Reuses the same brace-walk as `_enclosingFunctionName`.
+  _isInsideInterfaceDeclaration(lines, index) {
+    const braceLine = this._findEnclosingBraceLine(lines, index);
+    if (braceLine === -1) return false;
+    return /\binterface\s+[A-Za-z_$][\w$]*/.test(lines[braceLine]);
+  }
+
+  // `setInterval(...)` whose handle is `.unref()`'d without a same-line
+  // assignment, in the two shapes AlecRae ships (issue #771 GT-04):
+  //   setInterval(() => { ... }, 60_000).unref();      // chained on the call
+  //   const h = cond ? setInterval(...) : null; h?.unref();  // ternary-assigned
+  // An unref'd interval no longer keeps the event loop alive, so it cannot
+  // block shutdown. A bare, never-unref'd, never-cleared call still fires.
+  _isUnrefdInterval(lines, index) {
+    const start = lines[index].search(/setInterval\s*\(/);
+    if (start === -1) return false;
+    // Chained: walk the parens (masked lines, so string parens are blanked)
+    // to the call's closing `)` and look at what follows it.
+    let depth = 0;
+    for (let i = index; i < Math.min(lines.length, index + 200); i += 1) {
+      const text = lines[i] || '';
+      for (let c = i === index ? start : 0; c < text.length; c += 1) {
+        if (text[c] === '(') depth += 1;
+        else if (text[c] === ')') {
+          depth -= 1;
+          if (depth === 0) {
+            const rest = text.slice(c + 1) + ' ' + (lines[i + 1] || '');
+            if (/^\s*\??\.\s*unref\s*\(/.test(rest)) return true;
+            i = lines.length;
+            break;
+          }
+        }
+      }
+    }
+    // Ternary-assigned: `const h = cond ? setInterval(...) : null;` split over
+    // lines, the handle unref'd (or cleared) further down.
+    if (/^\s*[?:]\s*setInterval/.test(lines[index])) {
+      for (let k = index - 1; k >= Math.max(0, index - 3); k -= 1) {
+        const m = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(lines[k] || '');
+        if (m) return this._isIntervalCleared(lines, index, m[1]);
+      }
     }
     return false;
   }
@@ -322,6 +365,60 @@ class ResourceLeakModule extends BaseModule {
       if (returnRe.test(ln) || exportRe.test(ln) || propAssignRe.test(ln) || pushRe.test(ln)) return true;
     }
     return false;
+  }
+
+  // Whether the setInterval at `lines[index]` sits inside a function whose
+  // name strongly suggests a process entrypoint (start/main/run/init/
+  // bootstrap/listen and friends) — see PROCESS_ENTRYPOINT_NAMES above.
+  _isProcessEntrypoint(lines, index) {
+    const name = this._enclosingFunctionName(lines, index);
+    return !!name && PROCESS_ENTRYPOINT_NAMES.has(name.toLowerCase());
+  }
+
+  // Walk outward through enclosing braces (on the already-masked lines, so
+  // braces inside strings/comments are not counted) looking for the
+  // nearest one that reads as a function/method definition. No AST here —
+  // same line-heuristic style as the rest of this module — so this can
+  // miss unusual formatting, but it's enough to tell `function main() {
+  // setInterval(...) }` from `function pollOnce() { setInterval(...) }`.
+  _enclosingFunctionName(lines, index) {
+    let searchFrom = index;
+    for (let depth = 0; depth < 10; depth += 1) {
+      const braceLine = this._findEnclosingBraceLine(lines, searchFrom);
+      if (braceLine === -1) return null;
+      const name = this._extractFnNameFromLine(lines[braceLine]);
+      if (name) return name;
+      searchFrom = braceLine;
+    }
+    return null;
+  }
+
+  // Scans backward from `index` tracking brace balance to find the line
+  // holding the nearest unmatched `{` that encloses `index`.
+  _findEnclosingBraceLine(lines, index) {
+    let balance = 0;
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const line = lines[i] || '';
+      const opens = (line.match(/\{/g) || []).length;
+      const closes = (line.match(/\}/g) || []).length;
+      balance += closes - opens;
+      if (balance < 0) return i;
+    }
+    return -1;
+  }
+
+  _extractFnNameFromLine(line) {
+    let m = /\bfunction\s*\*?\s+([A-Za-z_$][\w$]*)\s*\(/.exec(line);
+    if (m) return m[1];
+    m = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/.exec(line);
+    if (m) return m[1];
+    m = /\b([A-Za-z_$][\w$]*)\s*:\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>)/.exec(line);
+    if (m) return m[1];
+    // Class/object method shorthand: `name(...) {` — exclude control-flow
+    // keywords that share the same shape.
+    m = /(?:^|[\s;{}])([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{\s*$/.exec(line);
+    if (m && !/^(?:if|for|while|switch|catch|function|return|typeof|new|else)$/i.test(m[1])) return m[1];
+    return null;
   }
 
   _escapeRegex(s) {

@@ -5,6 +5,16 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # 2026-09-19: GitHub does not start `pull_request` workflows for events
+  # created with secrets.GITHUB_TOKEN, so a bot-opened/updated PR branch
+  # (dogfood-nightly.yml, trainer-nightly.yml, head-to-head.yml) never gets
+  # this workflow's required checks and sits BLOCKED forever. workflow_dispatch
+  # IS one of GitHub's documented exceptions — it starts workflows even when
+  # triggered via GITHUB_TOKEN, and a workflow_dispatch run on branch X
+  # attaches its check runs to X's head commit with the same job names used
+  # on pull_request, which is what required status checks match on. No
+  # inputs needed — scripts/ops/dispatch-required-ci.sh just names the ref.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -58,16 +68,26 @@ jobs:
       - name: Install website dependencies
         run: cd website && npm ci
 
+      # tests/heavy/admin-signed-in-smoke.test.js starts `next start` against
+      # this build. Built here, once, because Node 22 applies --test-timeout
+      # to the whole test file, hooks included, and a cold build on this
+      # runner is longer than the 120 s cap below (#725).
+      - name: Build the website once for the signed-in smoke test
+        run: cd website && npx next build
+
       - name: Run heavy test suite
         id: heavy
         run: |
           set -o pipefail
-          node --test --test-force-exit --test-timeout=120000 tests/heavy/*.test.js | tee /tmp/heavy-suite.tap
+          # scripts/run-tests.js: one plain `node --test` per file, ended only
+          # after its summary is read. `--test-force-exit` across files cut
+          # children off mid-stream and still exited 0 (measured 2026-09-05).
+          node scripts/run-tests.js --timeout 120000 tests/heavy/*.test.js | tee /tmp/heavy-suite.tap
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "## Heavy test failures" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            grep -A 12 "^not ok " /tmp/heavy-suite.tap | head -100 >> "$GITHUB_STEP_SUMMARY" || true
+            grep -A 14 "^✗ " /tmp/heavy-suite.tap | head -120 >> "$GITHUB_STEP_SUMMARY" || true
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             exit "$STATUS"
           fi
@@ -75,7 +95,7 @@ jobs:
       - name: Post summary on success
         if: success()
         run: |
-          PASS=$(grep -c "^ok " /tmp/heavy-suite.tap || echo 0)
+          PASS=$(awk '/^# pass /{p=$3} END{print p+0}' /tmp/heavy-suite.tap)
           echo "## Heavy tests: $PASS passed" >> "$GITHUB_STEP_SUMMARY"
 
   test:
@@ -145,10 +165,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload SARIF to GitHub Security
-        if: always()
+        # ONE Code Scanning configuration for both SARIF jobs (`category`
+        # below, shared with gatetest-full). Before this, each job uploaded
+        # under its default category (workflow:job), so every PR check
+        # carried "1 configuration present on main was not found" —
+        # gatetest-full only runs on main.
+        #
+        # PR-only: on push to main the full job's upload IS the baseline
+        # every PR is compared against, and a diff-scoped upload landing
+        # after it under the same category would shrink that baseline to
+        # one commit's findings, making old alerts read as new on every PR.
+        if: always() && github.event_name == 'pull_request'
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: .gatetest/reports/
+          category: gatetest
         continue-on-error: true
 
       - name: Upload JUnit results
@@ -172,6 +203,13 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Same history as the Quality Gate job above. At depth 1 prSize
+          # finds no merge-base and reports "PR-size check skipped", so the
+          # two self-scan jobs measured different things on the same PR
+          # (KI #107): one blocked #426 at 3,526 lines, the other said
+          # nothing.
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -191,7 +229,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Best-effort publish of the self-scan result to gatetest.ai for
+      # Best-effort publish of the self-scan result to gatetest.io for
       # the live trust badge. Fail-soft — `publish-self-scan.js` always
       # exits 0 so a network blip or missing token never breaks CI.
       - name: Publish self-scan stats to live badge endpoint
@@ -224,17 +262,22 @@ jobs:
       - name: All tests pass
         run: |
           set -o pipefail
-          # --test-force-exit: a test file that leaves a timer/socket/child
-          # open otherwise keeps node --test alive forever (this was the 2.5h
-          # hang). --test-timeout: bound any single genuinely-stuck test.
-          node --test --test-force-exit --test-timeout=60000 tests/*.test.js | tee /tmp/test-suite.tap
+          # scripts/run-tests.js runs one plain `node --test` per file and ends
+          # the child only after its final summary line has been read — so a
+          # leaked timer/socket/child (the 2.5h hang) is killed on our terms,
+          # after every result is in. The `--test-force-exit` flag it replaces
+          # exited as soon as the tests it had HEARD OF were done: children
+          # still streaming were cut off, their tests never counted, exit 0
+          # (measured 2026-09-05: the same tree reported 50, 77 and 61 tests).
+          # A file whose stream ends without a summary is a FAILURE here.
+          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite.tap
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo ""
             echo "=========================================================="
             echo "  TEST FAILURES (extracted for CI-log-tail visibility):"
             echo "=========================================================="
-            grep -A 12 "^not ok " /tmp/test-suite.tap || echo "(no 'not ok' lines found — failure may be a process-level error)"
+            grep -A 14 "^✗ " /tmp/test-suite.tap || echo "(no failing file block found — failure may be a process-level error)"
             echo "=========================================================="
             exit "$STATUS"
           fi
@@ -251,10 +294,30 @@ jobs:
           echo "$OUTPUT"
           LINES="$(printf '%s\n' "$OUTPUT" | wc -l)"
           echo "module list line count: $LINES"
-          if [ "$LINES" -lt 90 ]; then
-            echo "FAIL: expected at least 90 module-list lines, got $LINES" >&2
+          if [ "$LINES" -lt 120 ]; then
+            echo "FAIL: expected at least 120 module-list lines, got $LINES" >&2
             exit 1
           fi
+
+      # Blocking on purpose. Every other check in this file runs from a git
+      # checkout, where website/ exists — which is why KI #74 shipped SEVEN
+      # binaries that loaded from website/ and died with MODULE_NOT_FOUND for
+      # `npm i -g` users while this workflow stayed green. reliability-corpus.yml
+      # was literally invoking one of the broken binaries and passing.
+      #
+      # This packs the real tarball and runs every shipped binary from it, so it
+      # is the only check here that sees what a customer sees. ~4s.
+      - name: Published package actually runs (npm pack smoke)
+        run: node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js
+
+      # Blocking because it has earned it. Every risky token in the fixture sits
+      # inside a string or comment, so any finding naming that file is a false
+      # positive by construction. It has caught four real defects so far, two of
+      # them ERROR severity that would fail a customer's build over a quoted
+      # code sample: money-float:js-parse-float, data:pii, auth-bypass (which had
+      # no string guard at all), integration:untested. ~1s.
+      - name: No module flags inert code (false-positive gate)
+        run: node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js
 
       - name: Self-scan green
         run: node bin/gatetest.js --suite quick --parallel
@@ -269,7 +332,14 @@ jobs:
             echo "no tracked files to scan"
             exit 0
           fi
-          HITS="$(printf '%s\n' "$FILES" | xargs -d '\n' grep -EnH "$PATTERN" 2>/dev/null || true)"
+          # AWS publishes AKIAIOSFODNN7EXAMPLE / AKIAI44QH8DHBEXAMPLE as
+          # deliberately non-functional documentation keys, and src/modules/secrets.js
+          # names one in a comment explaining why its `example` suppression is
+          # word-bounded. A secrets DETECTOR has to be able to write down the
+          # shapes it detects. Filtering only the documented ...EXAMPLE form keeps
+          # every real-shaped AKIA key failing this step.
+          ALLOW='AKIA[0-9A-Z]*EXAMPLE'
+          HITS="$(printf '%s\n' "$FILES" | xargs -d '\n' grep -EnH "$PATTERN" 2>/dev/null | grep -Ev "$ALLOW" || true)"
           if [ -n "$HITS" ]; then
             echo "FAIL: secret-shape strings found in tracked files:" >&2
             printf '%s\n' "$HITS" >&2
@@ -283,11 +353,22 @@ jobs:
           echo "TODO/FIXME occurrences in src/ and website/app/: $COUNT"
 
   gatetest-full:
-    name: GateTest Full Scan (Push to main)
+    name: GateTest Full Scan
     runs-on: ubuntu-latest
     needs: test
     timeout-minutes: 15
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Runs on pull requests too (2026-09-16). It was push-to-main only, and
+    # not required, so main sat red for a day on three rule false positives
+    # that no PR had ever been asked to pass. Same suite, same skips; the
+    # SARIF upload below stays gated to main so it remains main's baseline.
+    #
+    # workflow_dispatch too (2026-09-19): this job is one of the four
+    # required checks, and a bot-authored PR's workflow_dispatch nudge
+    # (scripts/ops/dispatch-required-ci.sh) must produce the same check run
+    # on that branch's head commit that a human PR gets — excluding this
+    # event here would leave the job SKIPPED (not reported) on a dispatched
+    # run, which required status checks treat the same as never running.
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     permissions:
       security-events: write
       contents: read
@@ -306,23 +387,35 @@ jobs:
         run: bash scripts/install-workspaces.sh
 
       - name: Run GateTest full scan
+        # This job was NAMED "Full Scan" and ran `--suite quick` from the day
+        # it was written until 2026-09-06 (#418's audit found it; the comment
+        # above the step cited a nightly-mutation.yml that does not exist).
+        # It now runs the full deterministic suite — the same set the nightly
+        # dogfood measures (dogfood-nightly.yml), minus the four modules that
+        # need the repo's own test runner or a browser: mutation (~28 min,
+        # mutation-nightly.yml), e2e, unitTests, dataIntegrity. Measured
+        # 2026-09-06 on main: GATE PASSED, 0 blocking, 37 s. No
+        # continue-on-error on this step (Bible Forbidden #24).
         # --confidence-threshold 0.95 — same rationale as the quick-scan job
         # above. This is the SARIF-feeding job, not the dogfood gate. The
         # strict `self-scan` job keeps the default 0.7 and is the one that
         # decides whether main is green.
-        # --skip-module mutation — mutation testing mutates source files and
-        # re-runs the full test suite per mutation (~28 min in CI). It's run
-        # nightly via .github/workflows/nightly-mutation.yml instead so the
-        # main CI gate stays under 5 min.
-        run: node bin/gatetest.js --suite quick --sarif --junit --confidence-threshold 0.95 --parallel
+        run: >-
+          node bin/gatetest.js --suite full --sarif --junit --confidence-threshold 0.95 --parallel
+          --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GATETEST_NO_TELEMETRY: '1'
 
       - name: Upload SARIF to GitHub Security
-        if: always()
+        # Same category as the PR job above — this upload is main's
+        # baseline for every PR's "new alerts" comparison; PR runs of
+        # this job must not overwrite it.
+        if: always() && github.event_name == 'push'
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: .gatetest/reports/
+          category: gatetest
         continue-on-error: true
 
       - name: Upload full scan report

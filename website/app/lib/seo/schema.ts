@@ -14,17 +14,18 @@
  */
 
 import type { Metadata } from "next";
+import { SITE_URL } from "../site-url";
 
 export const SITE = {
-  baseUrl: "https://gatetest.ai",
+  baseUrl: SITE_URL,
   name: "GateTest",
   twitter: "@gatetest",
-  ogImage: "https://gatetest.ai/og.png",
+  ogImage: `${SITE_URL}/og.png`,
   locale: "en_US",
 } as const;
 
 /** Absolute URL for a site-relative path. */
-export function absUrl(path: string): string {
+function absUrl(path: string): string {
   if (path.startsWith("http")) return path;
   return `${SITE.baseUrl}${path.startsWith("/") ? "" : "/"}${path}`;
 }
@@ -33,7 +34,7 @@ export function absUrl(path: string): string {
 // JSON-LD schema builders
 // ─────────────────────────────────────────────────────────────────────────
 
-export interface FaqItem {
+interface FaqItem {
   q: string;
   a: string;
 }
@@ -51,7 +52,7 @@ export function faqSchema(items: FaqItem[]) {
   };
 }
 
-export interface Crumb {
+interface Crumb {
   name: string;
   /** Site-relative path, e.g. "/glossary". Omit for the current (last) crumb. */
   path?: string;
@@ -146,7 +147,7 @@ export function organizationSchema() {
     url: SITE.baseUrl,
     logo: absUrl("/icon.svg"),
     description:
-      "GateTest is an AI-powered code quality and security gate. 120 modules scan your codebase for security, supply-chain, accessibility, and reliability issues, then open auto-fix pull requests. Pay per scan, no subscription.",
+      "GateTest is an AI-powered code quality and security gate. 122 modules scan your codebase for security, supply-chain, accessibility, and reliability issues, then open auto-fix pull requests. Pay per scan — subscriptions optional.",
     sameAs: ["https://github.com/crclabs-hq/gatetest"],
   };
 }

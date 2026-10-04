@@ -33,6 +33,7 @@ test("module-slugs.ts: exports the right public surface", () => {
   assert.match(src, /export function getRelatedModules/);
   assert.match(src, /export function getTotalModuleCount/);
   assert.match(src, /export function getModulesByCategory/);
+  assert.match(src, /export function getSlugForModuleName/);
   // Public type imported by the page
   assert.match(src, /export interface ResolvedModule/);
   // Internal helpers — should NOT be exported
@@ -57,7 +58,7 @@ test("modules/[slug]/page.tsx: produces canonical URL", () => {
   // We compute the canonical as a const above the metadata block, so the
   // page is canonical-URL aware whether the literal string or a variable
   // reference appears here.
-  assert.match(src, /https:\/\/gatetest\.ai\/modules\/\$\{mod\.slug\}/);
+  assert.match(src, /canonical\s*=\s*`\/modules\/\$\{mod\.slug\}`/);
   assert.match(src, /alternates:\s*\{\s*canonical/);
 });
 

@@ -94,6 +94,7 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
+const { resolveDiffBase } = require('../core/diff-base');
 
 // Default excludes: auto-generated / locked / vendored content that
 // inflates diffs without reflecting human-review effort.
@@ -110,6 +111,9 @@ const DEFAULT_EXCLUDE_PATTERNS = [
   /(?:^|\/)composer\.lock$/,
   /(?:^|\/)go\.sum$/,
   /(?:^|\/)mix\.lock$/,
+  /(?:^|\/)bun\.lockb?$/,
+  /(?:^|\/)deno\.lock$/,
+  /(?:^|\/)uv\.lock$/,
   /(?:^|\/)flake\.lock$/,
   // Generated / build output
   /(?:^|\/)dist\//,
@@ -210,6 +214,47 @@ class PrSizeModule extends BaseModule {
     const totalRemoved = counted.reduce((s, f) => s + f.removed, 0);
     const totalLines = totalAdded + totalRemoved;
 
+    // Paths whose content git attributed to a copy/rename elsewhere in this same
+    // diff — `git diff -C` emits both `0 0 {old => new}/file` and the source
+    // path's own `+shim / -original`. Those removals are the copy's lines counted
+    // a second time.
+    const relocationSources = new Set(
+      counted.map((f) => f.relocatedFrom).filter(Boolean),
+    );
+
+    // Two figures, deliberately:
+    //   totalLines  — the true diff, always reported in the summary. Nothing hidden.
+    //   reviewLines — what a human actually has to review, which is what the
+    //                 ceilings are FOR. Relocated content has already been
+    //                 reviewed; re-reading it at its new path is not review work.
+    // Moving three modules into src/core produced +89 / -1038, of which 1019 was
+    // relocation. Charging that against a 1000-line ceiling blocks the gate on a
+    // change with 89 lines of actual new code.
+    const relocatedLines = counted
+      .filter((f) => relocationSources.has(f.path))
+      .reduce((s, f) => s + f.added + f.removed, 0);
+    // A file deleted outright — numstat says +0 / -N and the path is gone
+    // from the tree — is reviewed by its header ("should this go?"), not
+    // line by line; tests and the build answer whether anything needed it.
+    // Deleting 24 files nothing imported (KI #96) was +0 / -4,167 and blocked
+    // on both ceilings, which is the one kind of change the ceilings were
+    // never meant to slow down. Still reported (below), never counted.
+    const deletedFiles = new Set(
+      counted
+        .filter((f) => f.added === 0 && f.removed > 0 && !fs.existsSync(path.join(projectRoot, f.path)))
+        .map((f) => f.path),
+    );
+    const deletedLines = counted
+      .filter((f) => deletedFiles.has(f.path))
+      .reduce((s, f) => s + f.removed, 0);
+    const reviewLines = Math.max(0, totalLines - relocatedLines - deletedLines);
+    const excludedNotes = [];
+    if (relocatedLines > 0) excludedNotes.push(`${relocatedLines} relocated line(s)`);
+    if (deletedLines > 0) excludedNotes.push(`${deletedLines} line(s) in ${deletedFiles.size} deleted file(s)`);
+    const relocNote = excludedNotes.length > 0
+      ? ` (${reviewLines} excluding ${excludedNotes.join(' and ')})`
+      : '';
+
     const bypassNote = bypass ? ' [pr-size-ok trailer present — downgraded to warning]' : '';
 
     // --- files-changed ceiling ---
@@ -229,21 +274,25 @@ class PrSizeModule extends BaseModule {
       });
     }
 
-    // --- lines-changed ceiling ---
-    if (totalLines > thresholds.maxLinesChangedError) {
+    // --- lines-changed ceiling (judged on reviewLines, reported with both) ---
+    if (reviewLines > thresholds.maxLinesChangedError) {
       result.addCheck('pr-size:too-many-lines', !!bypass, {
         severity: bypass ? 'warning' : 'error',
-        message: `${totalLines} lines changed (+${totalAdded} / -${totalRemoved}) — exceeds hard ceiling of ${thresholds.maxLinesChangedError}.${bypassNote}`,
+        message: `${totalLines} lines changed (+${totalAdded} / -${totalRemoved})${relocNote} — exceeds hard ceiling of ${thresholds.maxLinesChangedError}.${bypassNote}`,
         lines: totalLines,
+        reviewLines,
+        relocatedLines,
         added: totalAdded,
         removed: totalRemoved,
         threshold: thresholds.maxLinesChangedError,
       });
-    } else if (totalLines > thresholds.maxLinesChangedWarning) {
+    } else if (reviewLines > thresholds.maxLinesChangedWarning) {
       result.addCheck('pr-size:many-lines', false, {
         severity: 'warning',
-        message: `${totalLines} lines changed (+${totalAdded} / -${totalRemoved}) — review quality collapses above ${thresholds.maxLinesChangedWarning}.`,
+        message: `${totalLines} lines changed (+${totalAdded} / -${totalRemoved})${relocNote} — review quality collapses above ${thresholds.maxLinesChangedWarning}.`,
         lines: totalLines,
+        reviewLines,
+        relocatedLines,
         added: totalAdded,
         removed: totalRemoved,
         threshold: thresholds.maxLinesChangedWarning,
@@ -251,8 +300,44 @@ class PrSizeModule extends BaseModule {
     }
 
     // --- per-file size ---
+    //
+    // Paths whose content git attributed to a copy/rename elsewhere in this same
+    // diff. When a module is moved and a re-export shim is left behind, git emits
+    // BOTH `0 0 {old => new}/file` (the copy) and `11 517 old/file` (the shim
+    // replacing the original). The 517 removals are the same lines the copy line
+    // already accounted for, so charging the source path for them counts the
+    // relocation twice — and a file gutted to a one-line shim is the most trivially
+    // reviewable change there is, which is the opposite of what this ceiling exists
+    // to catch (see its doc comment: "a single-file rewrite that needs to be
+    // committed in stages").
+    //
+    // Downgraded to a warning, not dropped: the reviewer should still see that a
+    // file was emptied. Only paths git itself identified as a relocation source
+    // qualify — a genuine 600-line deletion with no copy still errors.
+    // (`relocationSources` is computed with the totals above.)
     for (const f of counted) {
       const fileLines = f.added + f.removed;
+      if (deletedFiles.has(f.path)) {
+        if (fileLines > thresholds.maxLinesPerFileWarning) {
+          result.addCheck(`pr-size:deleted-file:${f.path}`, true, {
+            severity: 'warning',
+            message: `${f.path} deleted (-${f.removed} lines) — a whole-file deletion is not counted against the per-file ceiling; check nothing needed it.`,
+            file: f.path,
+            lines: fileLines,
+          });
+        }
+        continue;
+      }
+      if (relocationSources.has(f.path) && fileLines > thresholds.maxLinesPerFileWarning) {
+        result.addCheck(`pr-size:relocated-source:${f.path}`, true, {
+          severity: 'warning',
+          message: `${f.path} lost ${f.removed} line(s) to a relocation (+${f.added} / -${f.removed}) — `
+            + 'content moved elsewhere in this diff, so it is not counted against the per-file ceiling.',
+          file: f.path,
+          lines: fileLines,
+        });
+        continue;
+      }
       if (fileLines > thresholds.maxLinesPerFileError) {
         result.addCheck(`pr-size:file-too-large:${f.path}`, false, {
           severity: 'error',
@@ -318,8 +403,14 @@ class PrSizeModule extends BaseModule {
    */
   _hasOversizeBypass(projectRoot, runnerOptions, moduleConfig) {
     try {
+      const resolved = resolveDiffBase({
+        projectRoot,
+        explicit: (moduleConfig && moduleConfig.baseBranch) || (runnerOptions && runnerOptions.baseBranch),
+        incrementalSince: runnerOptions && runnerOptions.incrementalSince,
+      });
       const base = (moduleConfig && moduleConfig.against)
         || (runnerOptions && runnerOptions.against)
+        || (resolved && resolved.ref)
         || 'origin/main';
       const { execSync } = require('child_process');
       // Cheap: just grep the merge-range commit subjects + bodies.
@@ -331,52 +422,85 @@ class PrSizeModule extends BaseModule {
     } catch { return false; }
   }
 
+  /**
+   * Every git strategy below passes `-C` (find copies), and that matters more
+   * than it looks.
+   *
+   * Without it, relocating a file counts as brand-new code. Moving a 521-line
+   * module into another directory reported `+521 / -0` and blocked the gate for
+   * exceeding the 500-line per-file ceiling — while the content was byte-identical
+   * and already reviewed. Nothing about that change carries the risk the ceiling
+   * exists to catch.
+   *
+   * `-M` (renames) is not enough on its own. A rename requires the source path to
+   * disappear; the common real-world shape is a move that leaves a re-export shim
+   * behind, so the old path still exists and git classifies it as add + modify.
+   * `-C` recognises that as a copy.
+   *
+   * Measured on the commit that exposed this: plain numstat gave
+   * `521  0  src/core/auto-distill.js`; with `-C` it gives
+   * `0  0  {website/app/lib => src/core}/auto-distill.js`, and a file that really
+   * was edited during the move still reports its real `5  2`. So this suppresses
+   * nothing except the miscount. `_parseDiff` already understood the
+   * `{old => new}/file` form — only the flag was missing.
+   *
+   * Directory reorganisation is routine; a gate that blocks it is a gate people
+   * route around (Bible Forbidden #25 — a false positive that stops the gate is
+   * the worst kind).
+   */
   _getDiff(projectRoot, runnerOptions, moduleConfig) {
     // 1. Explicit diff provided (tests / CI).
     if (moduleConfig.diff != null) return moduleConfig.diff;
     if (runnerOptions.diff != null) return runnerOptions.diff;
 
-    // 2. baseBranch configured → resolve merge-base, diff
-    //    `<merge-base>..HEAD`. This is the bulletproof path for
-    //    long-running feature branches: it counts ONLY the changes
-    //    introduced on this branch, not changes merged into main
-    //    since the branch was created.
-    const explicitBase =
-      moduleConfig.baseBranch || runnerOptions.baseBranch || null;
-    if (explicitBase) {
-      const diff = this._diffSinceMergeBase(projectRoot, explicitBase);
-      if (diff !== null) return diff;
-      // explicitly configured base failed to resolve — fall through
-      // to other strategies rather than silently producing no output.
+    // 2. The base — ONE decision shared with fakeFixDetector and the
+    //    runner's --diff (src/core/diff-base.js): configured baseBranch,
+    //    --since / --pr, a merge-queue base, GITHUB_BASE_REF (a PR stacked
+    //    on another PR is sized against THAT branch, or the gate sizes the
+    //    whole stack — PR #426 part 2, 2026-09-05), origin/main, and a
+    //    local `main` only when no origin exists (HEAD == origin/main with
+    //    a four-file edit was measured as 152 files against a `main` 221
+    //    files behind). `<merge-base>..HEAD` counts only this branch's
+    //    changes. An empty committed diff means the working tree, below.
+    const configuredBase = moduleConfig.baseBranch || runnerOptions.baseBranch || null;
+    const base = resolveDiffBase({
+      projectRoot,
+      explicit: configuredBase,
+      incrementalSince: runnerOptions.incrementalSince,
+    });
+    if (base) {
+      // HEAD already ON a remote base (merge-base == HEAD) means there is no
+      // pull request to size: a checkout of a pinned commit, a scan of main
+      // itself, a nightly. The fall-through below would size `HEAD~1..HEAD`
+      // — or, for a pinned commit behind the base, whatever git produced:
+      // axios @81df7a5 came back as "366 files, 52,447 lines — split the PR"
+      // for a repo with no PR at all (#418's corpus run, 2026-09-02). Only a
+      // REMOTE base proves it; a local `main` with no remote is the developer
+      // committing directly and running the pre-push hook, where the last
+      // commit is the thing to size.
+      if (base.ref.startsWith('origin/')) {
+        const headRes = this._exec('git rev-parse HEAD', { cwd: projectRoot });
+        if (headRes.exitCode === 0 && (headRes.stdout || '').trim() === base.mergeBase) return '';
+      }
+      const diffRes = this._exec(`git diff --numstat -C ${base.mergeBase}..HEAD`, { cwd: projectRoot });
+      if (diffRes.exitCode === 0 && diffRes.stdout && diffRes.stdout.trim()) return diffRes.stdout;
     }
-
     // 3. Legacy `against` ref (three-dot range, equivalent to
     //    merge-base..HEAD).
     const against = moduleConfig.against || runnerOptions.against;
     if (against) {
       const { stdout, exitCode } = this._exec(
-        `git diff --numstat ${against}...HEAD`,
+        `git diff --numstat -C ${against}...HEAD`,
         { cwd: projectRoot },
       );
       if (exitCode === 0 && stdout && stdout.trim()) return stdout;
       // fall through to auto-detect on failure
     }
 
-    // 4. Auto-detect: try origin/main → main merge-base first (the
-    //    "long-running feature branch" case), then fall back to
-    //    staged / working-tree / HEAD~1..HEAD (the "local pre-push"
-    //    case).
-    if (!explicitBase && !against) {
-      for (const candidate of ['origin/main', 'main']) {
-        const diff = this._diffSinceMergeBase(projectRoot, candidate);
-        if (diff) return diff;
-      }
-    }
-
     const fallbackCommands = [
-      'git diff --numstat --cached',
-      'git diff --numstat',
-      'git diff --numstat HEAD~1 HEAD',
+      'git diff --numstat -C --cached',
+      'git diff --numstat -C',
+      'git diff --numstat -C HEAD~1 HEAD',
     ];
     for (const cmd of fallbackCommands) {
       const { stdout, exitCode } = this._exec(cmd, { cwd: projectRoot });
@@ -397,35 +521,19 @@ class PrSizeModule extends BaseModule {
    *                       clone, unknown ref, unrelated branch).
    *                       Caller should fall through to next strategy.
    */
-  _diffSinceMergeBase(projectRoot, base) {
-    const mergeBaseRes = this._exec(`git merge-base HEAD ${base}`, {
-      cwd: projectRoot,
-    });
-    if (mergeBaseRes.exitCode !== 0) return null;
-    const mergeBase = (mergeBaseRes.stdout || '').trim();
-    if (!mergeBase) return null;
-
-    const diffRes = this._exec(
-      `git diff --numstat ${mergeBase}..HEAD`,
-      { cwd: projectRoot },
-    );
-    if (diffRes.exitCode !== 0) return null;
-    return diffRes.stdout || '';
-  }
-
   // ------------------------------------------------------------------
   // Parsers
   // ------------------------------------------------------------------
 
   /**
-   * Parses either `git diff --numstat` output (preferred) or a unified
+   * Parses either `git diff --numstat -C` output (preferred) or a unified
    * diff body (for test convenience). Returns
    *   [{ path, added, removed }, ...]
    */
   _parseDiff(diff) {
     // numstat format: "<added>\t<removed>\t<path>"
     const numstatLine = /^(\d+|-)\t(\d+|-)\t(.+)$/;
-    const lines = diff.split('\n');
+    const lines = diff.split(/\r?\n/);
     const looksLikeNumstat = lines.some((l) => numstatLine.test(l));
 
     if (looksLikeNumstat) {
@@ -436,17 +544,23 @@ class PrSizeModule extends BaseModule {
         const added = m[1] === '-' ? 0 : parseInt(m[1], 10);
         const removed = m[2] === '-' ? 0 : parseInt(m[2], 10);
         let filePath = m[3];
-        // numstat rename form: "old => new" or "src/{a => b}/file"
+        // numstat rename/copy form: "old => new" or "src/{a => b}/file".
+        // Capture the SOURCE path too — the per-file ceiling needs it to avoid
+        // counting relocated content twice (see the note on `relocatedFrom` use
+        // in run()).
+        let relocatedFrom = null;
         if (filePath.includes(' => ')) {
           const braceMatch = filePath.match(/^(.*)\{(.+?) => (.+?)\}(.*)$/);
           if (braceMatch) {
+            relocatedFrom = `${braceMatch[1]}${braceMatch[2]}${braceMatch[4]}`;
             filePath = `${braceMatch[1]}${braceMatch[3]}${braceMatch[4]}`;
           } else {
             const arrow = filePath.split(' => ');
+            relocatedFrom = arrow[0].trim();
             filePath = arrow[arrow.length - 1].trim();
           }
         }
-        files.push({ path: filePath, added, removed });
+        files.push({ path: filePath, added, removed, relocatedFrom });
       }
       return files;
     }
@@ -457,7 +571,7 @@ class PrSizeModule extends BaseModule {
   _parseUnifiedDiff(diff) {
     const files = [];
     let current = null;
-    for (const line of diff.split('\n')) {
+    for (const line of diff.split(/\r?\n/)) {
       if (line.startsWith('diff --git ')) {
         if (current) files.push(current);
         const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);

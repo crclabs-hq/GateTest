@@ -169,7 +169,7 @@ class SbomModule extends BaseModule {
               if (name && val.version) exactVersions[name] = val.version;
             }
           }
-        } catch { /* use range from package.json */ }
+        } catch { /* error-ok — use range from package.json */ }
       }
 
       for (const [name, range] of Object.entries(allDeps)) {
@@ -181,7 +181,7 @@ class SbomModule extends BaseModule {
           purl: `pkg:npm/${name.replace('/', '%2F')}@${version}`,
         });
       }
-    } catch { /* file unreadable */ }
+    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
     return components;
   }
 
@@ -191,7 +191,7 @@ class SbomModule extends BaseModule {
     try {
       const content = fs.readFileSync(filePath, 'utf8');
       if (name === 'requirements.txt') {
-        for (const line of content.split('\n')) {
+        for (const line of content.split(/\r?\n/)) {
           const clean = line.split('#')[0].trim();
           if (!clean) continue;
           const m = clean.match(/^([A-Za-z0-9_.-]+)\s*[=><~!]+\s*([^\s,]+)/);
@@ -207,7 +207,7 @@ class SbomModule extends BaseModule {
           }
         }
       }
-    } catch { /* file unreadable */ }
+    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
     return components;
   }
 
@@ -216,7 +216,7 @@ class SbomModule extends BaseModule {
     const seen = new Set();
     try {
       const content = fs.readFileSync(goSumPath, 'utf8');
-      for (const line of content.split('\n')) {
+      for (const line of content.split(/\r?\n/)) {
         const parts = line.trim().split(/\s+/);
         if (parts.length < 2) continue;
         const [modver] = parts;
@@ -229,7 +229,7 @@ class SbomModule extends BaseModule {
         seen.add(key);
         components.push({ type: 'golang', name: modPath, version, purl: `pkg:golang/${modPath}@${version}` });
       }
-    } catch { /* file unreadable */ }
+    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
     return components;
   }
 
@@ -245,7 +245,7 @@ class SbomModule extends BaseModule {
           components.push({ type: 'cargo', name: nameM[1], version: verM[1], purl: `pkg:cargo/${nameM[1]}@${verM[1]}` });
         }
       }
-    } catch { /* file unreadable */ }
+    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
     return components;
   }
 
@@ -254,7 +254,7 @@ class SbomModule extends BaseModule {
     let inSpecs = false;
     try {
       const content = fs.readFileSync(gemfileLockPath, 'utf8');
-      for (const line of content.split('\n')) {
+      for (const line of content.split(/\r?\n/)) {
         if (line.match(/^\s{4}SPECS:/)) { inSpecs = true; continue; }
         if (inSpecs && line.match(/^[A-Z]/)) { inSpecs = false; }
         if (inSpecs) {
@@ -262,7 +262,7 @@ class SbomModule extends BaseModule {
           if (m) components.push({ type: 'gem', name: m[1], version: m[2], purl: `pkg:gem/${m[1]}@${m[2]}` });
         }
       }
-    } catch { /* file unreadable */ }
+    } catch { /* error-ok — unreadable manifest — its components are not listed */ }
     return components;
   }
 }

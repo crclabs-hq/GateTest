@@ -28,7 +28,7 @@ function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'gt-flywheel-test-'));
 }
 function cleanup(dir) {
-  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* error-ok — temp dir cleanup; a busy handle on Windows cannot fail the assertion */ }
 }
 
 // ── module shape ──────────────────────────────────────────────────────────────
@@ -372,6 +372,282 @@ describe('distillRecipes', () => {
       const r = distillRecipes(c);
       assert.equal(typeof r.distilled, 'boolean');
     }
+  });
+});
+
+// ── distillRecipes — it must actually WRITE (KI #74) ──────────────────────────
+//
+// Every test above stops at a guard: missing args, no-change, no recipePath.
+// Not one drove distillRecipes far enough to call distillClaudeFix, which is
+// precisely how three bugs lived in that one call for months:
+//
+//   1. it passed `fixedContent` / `ruleKey` / `module` / `fileExt` / `modelId`,
+//      none of which distillClaudeFix reads — it wants `issue` /
+//      `patchedContent` / `originalModel`. So `issue` was always undefined and
+//      it bailed at its first guard.
+//   2. the success check was `if (!result)`. distillClaudeFix signals failure as
+//      `{ written: false, reason }` — truthy — so every rejection was reported
+//      as `{ distilled: true }`.
+//   3. it read the id from `result.id`; the recipe is at `result.recipe.id`.
+//
+// The test at "returns an object with distilled boolean in all cases" DID reach
+// the bug, and passed anyway, because asserting `typeof r.distilled === 'boolean'`
+// cannot fail. These tests assert the write.
+
+describe('distillRecipes — writes a real recipe', () => {
+  // Small literal diff: isTemplatey() accepts this shape (see auto-distill tests).
+  const BEFORE = "const opts = {\n  rejectUnauthorized: false,\n  host: 'api.example.com'\n};";
+  const AFTER = "const opts = {\n  rejectUnauthorized: true,\n  host: 'api.example.com'\n};";
+
+  const tmpStore = () => path.join(
+    os.tmpdir(),
+    `gt-flywheel-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`,
+  );
+
+  test('a templatey fix is distilled and lands on disk', () => {
+    const store = tmpStore();
+    const r = distillRecipes({
+      originalContent: BEFORE,
+      fixedContent:    AFTER,
+      ruleKey:         'js-reject-unauthorized',
+      module:          'tlsSecurity',
+      fileExt:         '.js',
+      recipePath:      store,
+      modelId:         'claude-sonnet-5',
+    });
+
+    assert.equal(r.distilled, true, `expected a write, got ${JSON.stringify(r)}`);
+    assert.ok(r.recipeId, 'recipeId must be populated — it used to read result.id, which is undefined');
+
+    const persisted = JSON.parse(fs.readFileSync(store, 'utf-8'));
+    assert.equal(persisted.recipes.length, 1, 'the recipe must actually be on disk');
+    assert.equal(persisted.recipes[0].id, r.recipeId);
+    assert.equal(persisted.recipes[0].ruleKey, 'js-reject-unauthorized');
+    assert.equal(persisted.recipes[0].module, 'tlsSecurity');
+    assert.equal(persisted.recipes[0].fileExt, '.js', 'the extension must survive the issue.file hop');
+    assert.equal(persisted.recipes[0].provenance.originalModel, 'claude-sonnet-5',
+      'modelId must arrive as originalModel');
+
+    fs.unlinkSync(store);
+  });
+
+  test('a rejected write NEVER reports distilled:true', () => {
+    // A sprawling rewrite is not templatey, so distillClaudeFix returns
+    // { written: false, reason } — the truthy object that used to be misread.
+    const store = tmpStore();
+    const r = distillRecipes({
+      originalContent: 'function a() {\n  return 1;\n}\n',
+      fixedContent:    'function a() {\n  const x = compute();\n  const y = process(x);\n'
+                     + '  const z = persist(y);\n  return finalize(z);\n}\n',
+      ruleKey:         'whole-rewrite',
+      module:          'codeQuality',
+      fileExt:         '.js',
+      recipePath:      store,
+    });
+
+    assert.equal(r.distilled, false, 'a non-templatey diff must not be reported as distilled');
+    assert.ok(r.reason && r.reason !== 'not-written',
+      `the real reason must be propagated, got ${JSON.stringify(r.reason)}`);
+    assert.equal(fs.existsSync(store), false, 'nothing should have been written');
+  });
+
+  // KI #74f — the "promotion deadlock" — RESOLVED in auto-distill.js.
+  //
+  // The replay machinery below is still deliberately unchanged: a freshly
+  // distilled recipe stays `confidence: 'low'` and executePlaybackSimulation
+  // still asks for stable recipes only (`includeLowConfidence: false`) — never
+  // auto-apply an unproven patch. That gate is correct, not the bug.
+  //
+  // The bug was that `applicationCount` (bumped only on a playback HIT) was
+  // the ONLY thing that could promote a recipe to stable — and a playback hit
+  // itself requires already being stable. Circular: distil -> low -> never
+  // replayed -> never counted -> never promoted -> never replayed.
+  //
+  // Fixed by counting a second, independent kind of evidence that was
+  // previously discarded: `derivationCount`, bumped when `distillClaudeFix`
+  // hits its "duplicate" branch — i.e. Claude independently re-derives the
+  // identical bidirectionally-certified fix for a NEW occurrence of the same
+  // bug. See the "distillRecipes — the duplicate-derivation counting fix"
+  // describe block below for the end-to-end proof.
+  test('a distilled recipe is low-confidence, so playback deliberately skips it', () => {
+    const store = tmpStore();
+    const d = distillRecipes({
+      originalContent: BEFORE,
+      fixedContent:    AFTER,
+      ruleKey:         'js-reject-unauthorized',
+      module:          'tlsSecurity',
+      fileExt:         '.js',
+      recipePath:      store,
+    });
+    assert.equal(d.distilled, true, 'precondition: the recipe must exist');
+
+    const persisted = JSON.parse(fs.readFileSync(store, 'utf-8'));
+    assert.equal(persisted.recipes[0].confidence, 'low');
+    assert.equal(persisted.recipes[0].applicationCount, 0);
+
+    const play = executePlaybackSimulation({
+      content: BEFORE, issues: ['js-reject-unauthorized'],
+      fileExt: '.js', module: 'tlsSecurity', recipePath: store,
+    });
+    assert.equal(play.hit, false,
+      'an unproven recipe must NOT be auto-applied — this is the designed gate, not a defect');
+
+    fs.unlinkSync(store);
+  });
+
+  test('once promoted to stable, the same recipe replays — so only promotion is broken', () => {
+    // Proves the replay half of the flywheel is sound: drive the documented
+    // promotion path by hand (3 applications -> stable) and the recipe applies.
+    // Nothing in production drives it, which is the whole finding.
+    const store = tmpStore();
+    distillRecipes({
+      originalContent: BEFORE,
+      fixedContent:    AFTER,
+      ruleKey:         'js-reject-unauthorized',
+      module:          'tlsSecurity',
+      fileExt:         '.js',
+      recipePath:      store,
+    });
+
+    const autoDistill = require('../src/core/auto-distill');
+    const id = JSON.parse(fs.readFileSync(store, 'utf-8')).recipes[0].id;
+    for (let i = 0; i < 3; i += 1) autoDistill.incrementApplicationCount(id, store);
+
+    assert.equal(
+      JSON.parse(fs.readFileSync(store, 'utf-8')).recipes[0].confidence, 'stable',
+      'three applications must promote to stable',
+    );
+
+    const play = executePlaybackSimulation({
+      content: BEFORE, issues: ['js-reject-unauthorized'],
+      fileExt: '.js', module: 'tlsSecurity', recipePath: store,
+    });
+    assert.equal(play.hit, true, `expected a replay hit once stable, got ${JSON.stringify(play)}`);
+    assert.ok(play.code && play.code.includes('rejectUnauthorized: true'),
+      'the replayed patch must contain the fix, with zero API spend');
+
+    fs.unlinkSync(store);
+  });
+});
+
+// ── KI #74f control pair: the promotion deadlock, fixed ────────────────────────
+//
+// Unlike the test above (which drives promotion by hand via
+// incrementApplicationCount to prove the replay machinery is sound), these
+// tests drive promotion through the ACTUAL production path: repeated calls to
+// distillClaudeFix/distillRecipes when Claude independently re-derives the
+// identical certified fix for new occurrences of the same bug. This is the
+// path that was completely dead before the fix (derivationCount never
+// existed, so the "duplicate" branch discarded the evidence).
+
+describe('KI #74f — duplicate-derivation counting fixes the deadlock', () => {
+  const BEFORE = "const opts = {\n  rejectUnauthorized: false,\n  host: 'api.example.com'\n};";
+  const AFTER = "const opts = {\n  rejectUnauthorized: true,\n  host: 'api.example.com'\n};";
+
+  const tmpStore = () => path.join(
+    os.tmpdir(),
+    `gt-flywheel-74f-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`,
+  );
+
+  test('control (a): a saved recipe is replayed on the next scan and counted exactly once', () => {
+    const store = tmpStore();
+
+    // Scan 1: Claude fixes the bug the first time -- recipe distilled, low confidence.
+    distillRecipes({
+      originalContent: BEFORE, fixedContent: AFTER,
+      ruleKey: 'js-reject-unauthorized', module: 'tlsSecurity', fileExt: '.js',
+      recipePath: store,
+    });
+    assert.equal(JSON.parse(fs.readFileSync(store, 'utf-8')).recipes[0].confidence, 'low');
+
+    // Three MORE independent occurrences of the identical bug, each one a
+    // real, bidirectionally-certified Claude fix (this is what
+    // cli-fix-orchestrator.js does when playback declines a low-confidence
+    // recipe and has to call Claude again) -- distillRecipes hits the
+    // "duplicate" branch each time and now counts it.
+    for (let i = 0; i < 3; i += 1) {
+      distillRecipes({
+        originalContent: BEFORE, fixedContent: AFTER,
+        ruleKey: 'js-reject-unauthorized', module: 'tlsSecurity', fileExt: '.js',
+        recipePath: store,
+      });
+    }
+
+    const promoted = JSON.parse(fs.readFileSync(store, 'utf-8')).recipes[0];
+    assert.equal(promoted.derivationCount, 3, 'one increment per distinct fix, never per hypothesis');
+    assert.equal(promoted.applicationCount, 0, 'promotion here came from derivations, not replays');
+    assert.equal(promoted.confidence, 'stable', 'independent re-derivation must be able to promote a recipe');
+
+    // Next scan: a brand-new file shows the same bug pattern. Playback must
+    // now hit -- zero Claude calls -- and applicationCount must go up by
+    // EXACTLY one (not per issue, not per hypothesis).
+    const nextFile = "const opts = {\n  rejectUnauthorized: false,\n  host: 'other.example.com'\n};";
+    const play = executePlaybackSimulation({
+      content: nextFile, issues: ['js-reject-unauthorized'],
+      fileExt: '.js', module: 'tlsSecurity', recipePath: store,
+    });
+    assert.equal(play.hit, true, `expected a replay hit once stable, got ${JSON.stringify(play)}`);
+    assert.ok(play.code && play.code.includes('rejectUnauthorized: true'));
+
+    const afterReplay = JSON.parse(fs.readFileSync(store, 'utf-8')).recipes[0];
+    assert.equal(afterReplay.applicationCount, 1, 'counted exactly once for the one replay that happened');
+
+    fs.unlinkSync(store);
+  });
+
+  test('control (b): with no saved recipe, playback reports 0 and the promotion report is honest, not fabricated', () => {
+    const store = tmpStore(); // never created — no recipe was ever saved here
+
+    const play = executePlaybackSimulation({
+      content: BEFORE, issues: ['js-reject-unauthorized'],
+      fileExt: '.js', module: 'tlsSecurity', recipePath: store,
+    });
+    assert.equal(play.hit, false, 'no saved recipe means nothing to replay');
+
+    const { assessPromotionCandidate } = require('../src/core/recipe-promotion');
+    const assessment = assessPromotionCandidate({
+      ruleKey: 'js-reject-unauthorized', module: 'tlsSecurity',
+      before: 'x', after: 'y', customers: 5, winRate: 1,
+      // No occurrences, applicationCount or derivationCount supplied —
+      // the honest answer is 0 occurrences, not a guessed pass.
+    });
+    assert.equal(assessment.promote, false);
+    assert.match(assessment.reason, /insufficient-occurrences: 0\//,
+      `expected an honest zero, not a fabricated count: ${assessment.reason}`);
+  });
+
+  test('derivationCount and applicationCount both count toward the same stable threshold', () => {
+    const store = tmpStore();
+    distillRecipes({
+      originalContent: BEFORE, fixedContent: AFTER,
+      ruleKey: 'js-reject-unauthorized', module: 'tlsSecurity', fileExt: '.js',
+      recipePath: store,
+    });
+    const autoDistill = require('../src/core/auto-distill');
+    const id = JSON.parse(fs.readFileSync(store, 'utf-8')).recipes[0].id;
+
+    // Two real re-derivations plus one manually-driven replay application —
+    // mixed evidence should still cross the threshold at 3 total.
+    distillRecipes({
+      originalContent: BEFORE, fixedContent: AFTER,
+      ruleKey: 'js-reject-unauthorized', module: 'tlsSecurity', fileExt: '.js',
+      recipePath: store,
+    });
+    distillRecipes({
+      originalContent: BEFORE, fixedContent: AFTER,
+      ruleKey: 'js-reject-unauthorized', module: 'tlsSecurity', fileExt: '.js',
+      recipePath: store,
+    });
+    let recipe = JSON.parse(fs.readFileSync(store, 'utf-8')).recipes[0];
+    assert.equal(recipe.derivationCount, 2);
+    assert.equal(recipe.confidence, 'low', 'two of three is not yet enough');
+
+    autoDistill.incrementApplicationCount(id, store);
+    recipe = JSON.parse(fs.readFileSync(store, 'utf-8')).recipes[0];
+    assert.equal(recipe.applicationCount, 1);
+    assert.equal(recipe.confidence, 'stable', '2 derivations + 1 application = 3 total evidence');
+
+    fs.unlinkSync(store);
   });
 });
 

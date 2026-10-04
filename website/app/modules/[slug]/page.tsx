@@ -8,6 +8,9 @@ import {
   getTotalModuleCount,
   type ResolvedModule,
 } from "../../components/howitworks/module-slugs";
+import PageHero from "../../components/site/PageHero";
+import { availabilityFor } from "./availability";
+import { NonceScript } from "@/app/lib/seo/NonceScript";
 
 interface PageParams {
   params: Promise<{ slug: string }>;
@@ -24,8 +27,8 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
     return { title: "Module not found — GateTest" };
   }
   const title = `${prettify(mod.name)} — GateTest module that catches it before you ship`;
-  const description = `${mod.description} Runs as part of the GateTest scan suite — one config, ${getTotalModuleCount()} modules, AI auto-fix PR included.`;
-  const canonical = `https://gatetest.ai/modules/${mod.slug}`;
+  const description = `${mod.description} Runs as part of the GateTest scan suite — one config, ${getTotalModuleCount()} modules, AI auto-fix PR on the fix tiers.`;
+  const canonical = `/modules/${mod.slug}`;
   return {
     title,
     description,
@@ -67,6 +70,8 @@ function buildKeywords(mod: { name: string }): string[] {
   ];
 }
 
+const COMPARISONS = ["snyk", "sonarqube", "semgrep", "codeql", "deepsource", "eslint", "github-code-scanning"];
+
 export default async function ModulePage({ params }: PageParams) {
   const { slug } = await params;
   const mod: ResolvedModule | null = getModuleBySlug(slug);
@@ -76,6 +81,10 @@ export default async function ModulePage({ params }: PageParams) {
   const pretty = prettify(mod.name);
   const totalModules = getTotalModuleCount();
   const comingSoon = mod.category.comingSoon;
+  // Which tiers really run this module — from the engine's suite table and
+  // the Stripe tier table, so the page cannot promise a tier that skips it.
+  const avail = availabilityFor(mod.name, pretty, totalModules);
+  const repoFix = avail.kind !== "live" && avail.kind !== "action";
 
   // FAQPage structured data — 4 questions per module
   const faqs = comingSoon
@@ -86,11 +95,11 @@ export default async function ModulePage({ params }: PageParams) {
         },
         {
           q: `Can I buy a scan that includes ${pretty} today?`,
-          a: `Not yet — ${comingSoon.reason} It's registered in the engine and documented here so it's discoverable, but it isn't included in any purchasable tier yet.`,
+          a: `No. ${comingSoon.reason} It's registered in the engine and documented here, but it isn't included in any purchasable tier.`,
         },
         {
           q: `Which tiers include the ${pretty} module?`,
-          a: `None yet — this module is Coming Soon. ${comingSoon.reason}`,
+          a: `None. ${comingSoon.reason}`,
         },
       ]
     : [
@@ -100,15 +109,19 @@ export default async function ModulePage({ params }: PageParams) {
         },
         {
           q: `Does GateTest fix ${pretty} issues automatically?`,
-          a: `Yes — on the Scan + Fix tier ($199) and Forensic Scan tier ($399), Claude reads the finding, writes the fix, validates against the scanner, writes a regression test, and opens a pull request for your review.`,
+          a: repoFix
+            ? `Yes — on the Scan + Fix tier ($199) and Forensic Scan tier ($399), the fix engine reads the finding, writes the fix, validates against the scanner, writes a regression test, and opens a pull request for your review.`
+            : avail.kind === "live"
+              ? `Live-URL findings ship with plain-English fix instructions and, where the platform allows it, a generated config file. Auto-fix pull requests are written for repository findings on the Scan + Fix ($199) and Forensic ($399) tiers.`
+              : `On the GitHub Action, with your own ANTHROPIC_API_KEY, \`--auto-pr\` opens the fix PR from the same fix engine. The hosted Scan + Fix ($199) and Forensic ($399) tiers auto-fix the repository findings they run.`,
         },
         {
           q: `Which tiers include the ${pretty} module?`,
-          a: `The Full tier ($99), Scan + Fix tier ($199), and Forensic Scan tier ($399) include all ${totalModules} modules including ${pretty}. The Quick tier ($29) only includes 4 essential modules.`,
+          a: avail.tiers,
         },
         {
           q: `Can I run the ${pretty} module from the CLI for free?`,
-          a: `Yes — install with \`npm i -g gatetest\` and run \`gatetest --module ${mod.name}\` against any local repository. Paid tiers add AI auto-fix and the cross-finding correlation work.`,
+          a: `Yes — install with \`npm i -g @gatetest/cli\` and run \`${avail.cli}\`. The local CLI is free; paid tiers add AI auto-fix and the cross-finding correlation work.`,
         },
       ];
 
@@ -122,133 +135,113 @@ export default async function ModulePage({ params }: PageParams) {
     })),
   };
 
-  // SoftwareApplication structured data — omit the Offer entirely when the
-  // module isn't purchasable yet (Coming Soon); a schema.org Offer implies
-  // it's for sale today, which would be false for these modules.
+  // SoftwareApplication structured data — omit the Offer entirely when
+  // nothing purchasable runs the module (Coming Soon, or CLI/Action-only);
+  // a schema.org Offer implies it's for sale today, which would be false.
   const softwareJsonLd = {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     name: `GateTest — ${pretty}`,
     applicationCategory: "DeveloperApplication",
     operatingSystem: "Cross-platform (Node.js 20+)",
-    ...(comingSoon
+    ...(comingSoon || !avail.offer
       ? {}
       : {
           offers: {
             "@type": "Offer",
-            price: "99",
+            price: avail.offer.price,
             priceCurrency: "USD",
-            description: `Full Scan — all ${totalModules} modules including ${pretty}`,
+            description: avail.offer.description,
           },
         }),
     aggregateRating: undefined, // not faked
   };
 
+  const h2 = "v2-h2 !text-2xl sm:!text-3xl";
+
   return (
-    <main className="min-h-screen bg-black text-white">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }} />
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareJsonLd) }} />
+    <main>
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }} />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareJsonLd) }} />
 
-      {/* Nav */}
-      <nav className="border-b border-white/[0.06] px-6 py-4">
-        <div className="max-w-5xl mx-auto flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center">
-              <span className="text-white font-bold text-sm font-mono">G</span>
-            </div>
-            <span className="text-xl font-bold tracking-tight text-white">
-              Gate<span className="text-teal-400">Test</span>
-            </span>
-          </Link>
-          <Link href="/modules" className="text-sm text-white/50 hover:text-white transition-colors">
-            All {totalModules} modules &rarr;
-          </Link>
-        </div>
-      </nav>
-
-      <main className="px-6 py-16 max-w-4xl mx-auto">
-        {/* Breadcrumb */}
-        <nav className="flex items-center gap-2 text-sm text-white/40 mb-10">
-          <Link href="/" className="hover:text-white/70 transition-colors">GateTest</Link>
-          <span>/</span>
-          <Link href="/modules" className="hover:text-white/70 transition-colors">Modules</Link>
-          <span>/</span>
-          <Link href={`/modules#${mod.category.id}`} className="hover:text-white/70 transition-colors">{mod.category.title}</Link>
-          <span>/</span>
-          <span className="text-white/60">{pretty}</span>
-        </nav>
-
-        {/* Hero */}
-        <div className="mb-12">
-          <div className="flex flex-wrap items-center gap-2 mb-6">
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-500/10 border border-teal-500/20 text-xs text-teal-400 font-medium">
-              {mod.category.title} module
-            </div>
-            {comingSoon && (
-              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-400/10 border border-amber-400/30 text-xs text-amber-300 font-medium">
-                Coming soon — {comingSoon.reason}
-              </div>
-            )}
+      <PageHero
+        eyebrow={
+          <>
+            <Link href="/modules" className="hover:text-foreground transition-colors">Modules</Link>
+            <span aria-hidden="true">/</span>
+            <Link href={`/modules#${mod.category.id}`} className="hover:text-foreground transition-colors">{mod.category.title}</Link>
+            {comingSoon && <span className="text-[var(--v2-warn)]">· Not available</span>}
+          </>
+        }
+        title={pretty}
+        lede={mod.description}
+        actions={
+          comingSoon ? (
+            <p className="text-sm text-[var(--v2-muted)] leading-relaxed">Not included in any purchasable tier. {comingSoon.reason}</p>
+          ) : (
+            <p className="text-sm text-[var(--v2-muted)] leading-relaxed">
+              One of {totalModules} modules in the GateTest scan suite. Catches the issue before it reaches code review, and on paid tiers opens a pull request with the fix already written.
+            </p>
+          )
+        }
+      >
+        {/* Example finding — what CI sees, so it stays a dark panel */}
+        <div className="rounded-2xl bg-panel border border-panel-border overflow-hidden">
+          <div className="border-b border-panel-border px-4 py-2.5 flex items-center gap-2">
+            <span className="w-3 h-3 rounded-full bg-danger/80" aria-hidden="true" />
+            <span className="w-3 h-3 rounded-full bg-warning/80" aria-hidden="true" />
+            <span className="w-3 h-3 rounded-full bg-success/80" aria-hidden="true" />
+            <span className="ml-2 text-xs text-panel-muted font-mono">gatetest --module {mod.name}</span>
           </div>
-          <h1 className="text-4xl sm:text-5xl font-bold text-white leading-tight mb-6">
-            {pretty}
-          </h1>
-          <p className="text-lg text-white/70 leading-relaxed mb-2">
-            {mod.description}
-          </p>
-          <p className="text-sm text-white/45 leading-relaxed">
-            {comingSoon
-              ? `Not yet included in any purchasable tier. ${comingSoon.reason}`
-              : `One of ${totalModules} modules in the GateTest scan suite. Catches the issue before it reaches code review, and on paid tiers opens a pull request with the fix already written.`}
-          </p>
+          <pre className="p-5 text-sm font-mono text-panel-foreground whitespace-pre-wrap leading-relaxed">{mod.example}</pre>
         </div>
+      </PageHero>
 
-        {/* Example finding */}
-        <section className="mb-12 rounded-xl border border-white/[0.08] p-6" style={{ background: "rgba(255,255,255,0.02)" }}>
-          <h2 className="text-sm uppercase tracking-wider text-white/40 font-semibold mb-3">Example finding from the {mod.name} module</h2>
-          <pre className="text-sm font-mono text-amber-200/90 whitespace-pre-wrap leading-relaxed">{mod.example}</pre>
-        </section>
-
+      <div className="v2-wrap-narrow py-16 sm:py-20">
         {/* Category context */}
         <section className="mb-12">
-          <h2 className="text-2xl font-bold text-white mb-4">Why we catch it</h2>
-          <p className="text-white/65 leading-relaxed mb-3">{mod.category.blurb}</p>
-          <p className="text-white/65 leading-relaxed">
-            The <span className="text-teal-300 font-medium">{pretty}</span> module sits in this category alongside {related.length} related modules. Together they form one of the layers of a GateTest scan — checks fire in parallel, findings cluster by root cause, and on paid tiers the AI auto-fix loop reads each finding, writes the fix, validates against the scanner, and opens a PR.
+          <h2 className={`${h2} mb-4`}>Why we catch it</h2>
+          <p className="text-[var(--v2-muted)] leading-relaxed mb-3">{mod.category.blurb}</p>
+          <p className="text-[var(--v2-muted)] leading-relaxed">
+            The <span className="text-[var(--v2-accent)] font-medium">{pretty}</span> module sits in this category alongside {related.length} related modules. Together they form one of the layers of a GateTest scan — checks fire in parallel, findings cluster by root cause, and on paid tiers the AI auto-fix loop reads each finding, writes the fix, validates against the scanner, and opens a PR.
           </p>
         </section>
 
         {/* How GateTest covers this */}
         <section className="mb-12">
-          <h2 className="text-2xl font-bold text-white mb-4">How GateTest covers {pretty.toLowerCase()}</h2>
+          <h2 className={`${h2} mb-4`}>How GateTest covers {pretty.toLowerCase()}</h2>
           {comingSoon ? (
-            <ul className="space-y-3 text-white/70 leading-relaxed">
+            <ul className="space-y-3 text-[var(--v2-muted)] leading-relaxed">
               <li className="flex items-start gap-2">
-                <span className="text-amber-400 mt-1">&#9679;</span>
-                <span><strong className="text-white">Not yet purchasable.</strong> {comingSoon.reason} It&apos;s registered in the engine today so it&apos;s discoverable, but no tier includes it yet.</span>
+                <span className="text-[var(--v2-warn)] mt-1" aria-hidden="true">&#9679;</span>
+                <span><strong className="text-[var(--v2-fg)]">Not purchasable.</strong> {comingSoon.reason} It&apos;s registered in the engine, but no tier includes it.</span>
               </li>
               <li className="flex items-start gap-2">
-                <span className="text-amber-400 mt-1">&#9679;</span>
-                <span><strong className="text-white">Requires explicit authorization when it ships.</strong> Live probes only ever run against a target you&apos;ve proven you own — a three-layer consent check gates every run.</span>
+                <span className="text-[var(--v2-warn)] mt-1" aria-hidden="true">&#9679;</span>
+                <span><strong className="text-[var(--v2-fg)]">Would require explicit authorization.</strong> If the future product ships, live probes will only run against a target you&apos;ve proven you own.</span>
               </li>
             </ul>
           ) : (
-            <ul className="space-y-3 text-white/70 leading-relaxed">
+            <ul className="space-y-3 text-[var(--v2-muted)] leading-relaxed">
               <li className="flex items-start gap-2">
-                <span className="text-teal-400 mt-1">&#10003;</span>
-                <span><strong className="text-white">Runs in every scan.</strong> Included on the Full ($99), Scan + Fix ($199), and Forensic Scan ($399) tiers. No additional configuration.</span>
+                <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
+                <span><strong className="text-[var(--v2-fg)]">{avail.lead}</strong> {avail.tiers} No additional configuration.</span>
               </li>
               <li className="flex items-start gap-2">
-                <span className="text-teal-400 mt-1">&#10003;</span>
-                <span><strong className="text-white">Free CLI.</strong> <code className="text-white/80 text-sm bg-white/5 px-1.5 py-0.5 rounded">npm i -g gatetest && gatetest --module {mod.name}</code> against any local repo. No paywall on the scanning itself.</span>
+                <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
+                <span><strong className="text-[var(--v2-fg)]">Free CLI.</strong> <code className="text-[var(--v2-fg)] text-sm bg-[var(--v2-bg-alt)] border border-[var(--v2-line-strong)] px-1.5 py-0.5 rounded">npm i -g @gatetest/cli && {avail.cli}</code>{avail.kind === "live" ? " against a site you own." : " against any local repo."} No paywall on the scanning itself.</span>
               </li>
               <li className="flex items-start gap-2">
-                <span className="text-teal-400 mt-1">&#10003;</span>
-                <span><strong className="text-white">AI auto-fix PR.</strong> Scan + Fix tier opens a pull request with the fix, a regression test, and a pair-review by a second Claude. Forensic Scan tier adds per-finding diagnosis and cross-finding attack-chain correlation.</span>
+                <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
+                <span><strong className="text-[var(--v2-fg)]">AI auto-fix PR.</strong> {repoFix
+                  ? "Scan + Fix tier opens a pull request with the fix, a regression test, and a pair-review by a second AI reviewer. Forensic Scan tier adds per-finding diagnosis and cross-finding attack-chain correlation."
+                  : avail.kind === "live"
+                    ? "Live-URL findings come with plain-English fix instructions. Auto-fix pull requests are for repository findings on the Scan + Fix and Forensic tiers."
+                    : "On the GitHub Action, with your own ANTHROPIC_API_KEY, --auto-pr opens the fix PR from the same fix engine that powers Scan + Fix and Forensic."}</span>
               </li>
               <li className="flex items-start gap-2">
-                <span className="text-teal-400 mt-1">&#10003;</span>
-                <span><strong className="text-white">Honest confidence rating.</strong> Findings come with high / medium / low confidence so noisy patterns don&apos;t block the gate. The confidence-calibrator trainer reads customer suppressions and tightens rules over time.</span>
+                <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
+                <span><strong className="text-[var(--v2-fg)]">Honest confidence rating.</strong> Findings come with high / medium / low confidence so noisy patterns don&apos;t block the gate. The confidence-calibrator trainer reads customer suppressions and tightens rules over time.</span>
               </li>
             </ul>
           )}
@@ -256,41 +249,30 @@ export default async function ModulePage({ params }: PageParams) {
 
         {/* CTA */}
         {comingSoon ? (
-          <section className="mb-12 rounded-2xl border border-amber-400/20 p-8 text-center" style={{ background: "rgba(251,191,36,0.05)" }}>
-            <h2 className="text-2xl font-bold text-white mb-3">{pretty} is coming soon</h2>
-            <p className="text-white/60 mb-6">{comingSoon.reason} Want early access when it ships?</p>
+          <section className="mb-12 v2-callout text-center py-8" data-tone="warn">
+            <h2 className={`${h2} mb-3`}>{pretty} is not available</h2>
+            <p className="text-[var(--v2-muted)] mb-6">{comingSoon.reason} Want to hear if the penetration-testing product launches?</p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <a
-                href={`mailto:support@gatetest.io?subject=${encodeURIComponent(`Early access: ${pretty}`)}`}
-                className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm"
-                style={{ background: "#fbbf24", color: "#0a0a12" }}
+                href={`mailto:support@gatetest.io?subject=${encodeURIComponent(`Notify me: ${pretty}`)}`}
+                className="v2-btn v2-btn-primary"
               >
-                Request early access
+                Email me if it launches
               </a>
-              <Link
-                href="/modules"
-                className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm border border-white/15 text-white/70 hover:border-white/30 hover:text-white transition-colors"
-              >
+              <Link href="/modules" className="v2-btn">
                 See all {totalModules} modules
               </Link>
             </div>
           </section>
         ) : (
-          <section className="mb-12 rounded-2xl border border-teal-500/20 p-8 text-center" style={{ background: "rgba(20,184,166,0.05)" }}>
-            <h2 className="text-2xl font-bold text-white mb-3">Scan your repo for {pretty.toLowerCase()}</h2>
-            <p className="text-white/60 mb-6">Free preview of the headline findings. Pay per scan — no subscription.</p>
+          <section className="mb-12 v2-callout text-center py-8">
+            <h2 className={`${h2} mb-3`}>Scan your repo for {pretty.toLowerCase()}</h2>
+            <p className="text-[var(--v2-muted)] mb-6">Free preview of the headline findings. Pay per scan, not per seat — one-time scans never auto-renew.</p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <Link
-                href="/#pricing"
-                className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm"
-                style={{ background: "#2dd4bf", color: "#0a0a12" }}
-              >
+              <Link href="/#pricing" className="v2-btn v2-btn-primary">
                 Run a scan &mdash; from $29
               </Link>
-              <Link
-                href="/modules"
-                className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm border border-white/15 text-white/70 hover:border-white/30 hover:text-white transition-colors"
-              >
+              <Link href="/modules" className="v2-btn">
                 See all {totalModules} modules
               </Link>
             </div>
@@ -299,16 +281,12 @@ export default async function ModulePage({ params }: PageParams) {
 
         {/* FAQ */}
         <section className="mb-12">
-          <h2 className="text-2xl font-bold text-white mb-6">Frequently asked questions</h2>
+          <h2 className={`${h2} mb-6`}>Frequently asked questions</h2>
           <div className="space-y-4">
             {faqs.map((f) => (
-              <div
-                key={f.q}
-                className="rounded-xl border border-white/[0.08] p-5"
-                style={{ background: "rgba(255,255,255,0.02)" }}
-              >
-                <h3 className="text-white font-semibold mb-2 leading-snug">{f.q}</h3>
-                <p className="text-white/60 text-sm leading-relaxed">{f.a}</p>
+              <div key={f.q} className="v2-card">
+                <h3 className="text-[var(--v2-fg)] font-semibold mb-2 leading-snug">{f.q}</h3>
+                <p className="text-[var(--v2-muted)] text-sm leading-relaxed">{f.a}</p>
               </div>
             ))}
           </div>
@@ -317,17 +295,12 @@ export default async function ModulePage({ params }: PageParams) {
         {/* Related modules — internal linking */}
         {related.length > 0 && (
           <section className="mb-12">
-            <h2 className="text-2xl font-bold text-white mb-6">Related modules in {mod.category.title}</h2>
+            <h2 className={`${h2} mb-6`}>Related modules in {mod.category.title}</h2>
             <div className="grid sm:grid-cols-2 gap-3">
               {related.map((r) => (
-                <Link
-                  key={r.slug}
-                  href={`/modules/${r.slug}`}
-                  className="block rounded-xl border border-white/[0.08] p-4 hover:border-teal-500/30 transition-colors"
-                  style={{ background: "rgba(255,255,255,0.02)" }}
-                >
-                  <div className="text-white font-semibold mb-1">{prettify(r.name)}</div>
-                  <div className="text-white/55 text-sm leading-snug">{r.description.slice(0, 120)}{r.description.length > 120 ? "…" : ""}</div>
+                <Link key={r.slug} href={`/modules/${r.slug}`} className="v2-card block">
+                  <div className="text-[var(--v2-fg)] font-semibold mb-1">{prettify(r.name)}</div>
+                  <div className="text-[var(--v2-muted)] text-sm leading-snug">{r.description.slice(0, 120)}{r.description.length > 120 ? "…" : ""}</div>
                 </Link>
               ))}
             </div>
@@ -335,32 +308,21 @@ export default async function ModulePage({ params }: PageParams) {
         )}
 
         {/* Cross-links to comparisons */}
-        <section className="mb-12 rounded-xl border border-white/[0.08] p-6" style={{ background: "rgba(255,255,255,0.02)" }}>
-          <h2 className="text-sm uppercase tracking-wider text-white/40 font-semibold mb-3">Comparing GateTest to another tool?</h2>
+        <section className="v2-card">
+          <h2 className="v2-kicker font-semibold mb-3">Comparing GateTest to another tool?</h2>
           <div className="flex flex-wrap gap-2">
-            {["snyk", "sonarqube", "semgrep", "codeql", "deepsource", "eslint", "github-code-scanning"].map((c) => (
+            {COMPARISONS.map((c) => (
               <Link
                 key={c}
                 href={`/compare/${c}`}
-                className="px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-sm text-white/70 hover:text-white hover:border-white/20 transition-colors"
+                className="px-3 py-1.5 rounded-full bg-[var(--v2-bg)] border border-[var(--v2-line-strong)] text-sm text-[var(--v2-muted)] hover:text-[var(--v2-fg)] hover:border-[var(--v2-accent)] transition-colors"
               >
                 vs. {c.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
               </Link>
             ))}
           </div>
         </section>
-      </main>
-
-      <footer className="border-t border-white/[0.06] px-6 py-8">
-        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-white/30">
-          <span>GateTest &copy; 2026</span>
-          <div className="flex gap-6">
-            <Link href="/modules" className="hover:text-white/60 transition-colors">Modules</Link>
-            <Link href="/#pricing" className="hover:text-white/60 transition-colors">Pricing</Link>
-            <Link href="/legal/terms" className="hover:text-white/60 transition-colors">Terms</Link>
-          </div>
-        </div>
-      </footer>
+      </div>
     </main>
   );
 }

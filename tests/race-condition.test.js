@@ -265,3 +265,57 @@ describe('RaceConditionModule — clean baseline', () => {
     assert.match(s.message, /1 file\(s\)/);
   });
 });
+
+describe('RaceConditionModule — fs TOCTOU compares the WHOLE path argument (PR #437 bot finding)', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rc-arg-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('NEGATIVE: lstat on path.join(dir, "a") then write to path.join(dir, "b") is two files, not a race', async () => {
+    write(tmp, 'src/a.js', [
+      "const link = fs.lstatSync(path.join(r.dir, 'node_modules')).isSymbolicLink();",
+      "fs.writeFileSync(path.join(r.dir, 'src/a.js'), 'MUTANT');",
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    assert.ok(!r.checks.find((c) => c.name.startsWith('race-condition:fs-toctou:')), r.checks.map((c) => c.name).join(', '));
+  });
+
+  it('POSITIVE: the same nested expression on both sides still fires', async () => {
+    write(tmp, 'src/b.js', [
+      "if (fs.statSync(path.join(root, 'cfg.json')).isFile()) {",
+      "  fs.writeFileSync(path.join(root, 'cfg.json'), data);",
+      '}',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    assert.ok(r.checks.find((c) => c.name.startsWith('race-condition:fs-toctou:')));
+  });
+});
+
+// ── the one stripper (2026-09-05, Doctrine §4): the private per-line quote
+// counter this module carried could not see a template continuation line or a
+// block comment that opened earlier, and read comment text as code ──
+describe('RaceConditionModule — matches on the masked line', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rc-strip-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('a check-then-act inside a string, a template or a comment is not a race; the real one beside them is (2026-09-05)', async () => {
+    write(tmp, 'src/a.ts', [
+      'const doc = "if (fs.existsSync(p)) fs.unlinkSync(p);";', // 1 string
+      'const tpl = `',                                            // 2
+      '  if (fs.existsSync(q)) fs.unlinkSync(q);',                // 3 template continuation
+      '`;',                                                       // 4
+      '/* the bug we fixed:',                                     // 5
+      '   if (fs.existsSync(r)) fs.unlinkSync(r);',               // 6 block comment
+      ' */',                                                      // 7
+      'function drop(target) {',
+      '  if (fs.existsSync(target)) fs.unlinkSync(target);',      // 9 real
+      '}',
+    ].join('\n'));
+    const r = await run(tmp);
+    const names = r.checks.filter((c) => c.passed === false).map((c) => c.name);
+    assert.deepStrictEqual(names, ['race-condition:fs-toctou:src/a.ts:9']);
+  });
+});

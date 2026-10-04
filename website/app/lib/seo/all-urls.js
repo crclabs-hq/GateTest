@@ -12,7 +12,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const BASE = "https://gatetest.ai";
+const { SITE_URL: BASE } = require("../site-url");
 
 const COMPARISON_SLUGS = [
   "sonarqube",
@@ -35,7 +35,9 @@ const COUNTRY_SLUGS = [
   "singapore",
   "canada",
 ];
-const LEGAL_SLUGS = ["terms", "privacy", "refunds", "acceptable-use"];
+// Kept in lockstep with LEGAL_NAV in components/legal/LegalDocument.tsx —
+// tests/legal-facts.test.js fails if a document is missing here.
+const LEGAL_SLUGS = ["terms", "privacy", "dpa", "sub-processors", "cookies", "refunds", "acceptable-use"];
 
 // Glossary slugs — kept in lockstep with
 // website/app/glossary/glossary-catalog.ts. Drift test asserts no skew.
@@ -156,6 +158,10 @@ function buildAllUrls({ modulesDataPath } = {}) {
   return [
     BASE,
     `${BASE}/modules`,
+    // Kept in lockstep with the `core` block in sitemap.ts.
+    `${BASE}/pricing`,
+    `${BASE}/enterprise`,
+    `${BASE}/precision`,
     `${BASE}/find`,
     `${BASE}/how-it-works`,
     `${BASE}/trust`,

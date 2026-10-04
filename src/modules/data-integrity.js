@@ -4,8 +4,33 @@
  */
 
 const BaseModule = require('./base-module');
+const { hasMutatingHandler } = require('../core/route-grammar');
+const { scanMigrationDirs, listMigrationFiles } = require('../core/migration-dirs');
+const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extensions');
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
+const { isOperatorCliFile } = require('../core/operator-cli');
+
+const SENSITIVE_WORD_RE = /password|secret|token/i;
+
+/** Every `JSON.stringify(` call on one line, with the text inside its own
+ *  balanced parentheses (to end of line when the call continues below). */
+function stringifyCallsOnLine(line) {
+  const calls = [];
+  const re = /JSON\.stringify\s*\(/g;
+  let m;
+  while ((m = re.exec(line)) !== null) {
+    let depth = 1;
+    let j = re.lastIndex;
+    for (; j < line.length && depth > 0; j += 1) {
+      if (line[j] === '(') depth += 1;
+      else if (line[j] === ')') depth -= 1;
+    }
+    calls.push({ index: m.index, args: line.slice(re.lastIndex, depth === 0 ? j - 1 : j) });
+  }
+  return calls;
+}
 
 class DataIntegrityModule extends BaseModule {
   constructor() {
@@ -15,104 +40,162 @@ class DataIntegrityModule extends BaseModule {
   async run(result, config) {
     const projectRoot = config.projectRoot;
 
-    this._checkMigrations(projectRoot, result);
+    // One walk for both migration rules, by the shared convention
+    // (src/core/migration-dirs.js). Until 2026-09-05 this module probed
+    // four literal root paths and read only the files directly inside, so
+    // Rails `db/migrate`, Alembic `alembic/versions`, Flyway, Django
+    // `<app>/migrations`, Supabase, Drizzle — and Prisma's own nested
+    // `prisma/migrations/<ts>/migration.sql` — all read as "no migrations".
+    // Fixture trees under test paths (django's `tests/migrations/`, rails'
+    // `test/dummy/db/migrate`) are not production migrations, and a dir
+    // merely NAMED like one (`django/db/migrations/` is Django's migration
+    // framework) is not a tree; both are reported as not checked
+    // (Doctrine §6) rather than silently passed.
+    const { dirs: allDirs, skipped } = scanMigrationDirs(projectRoot);
+    const migrationDirs = allDirs.filter((d) => !this._isTestPath(d.rel));
+    const notChecked = [
+      ...allDirs.filter((d) => this._isTestPath(d.rel)).map((d) => `${d.rel} (fixture)`),
+      ...skipped.map((d) => `${d.rel} (${d.reason})`),
+    ];
+
+    this._checkMigrations(projectRoot, result, migrationDirs, notChecked);
     this._checkModels(projectRoot, result);
     this._checkPiiHandling(projectRoot, result);
     this._checkDataValidation(projectRoot, result);
     this._checkSqlInjection(projectRoot, result);
-    this._checkIdempotency(projectRoot, result);
+    this._checkIdempotency(projectRoot, result, migrationDirs);
     this._checkBackupConfig(projectRoot, result);
   }
 
-  _checkMigrations(projectRoot, result) {
-    const migrationDirs = ['migrations', 'db/migrations', 'database/migrations', 'prisma/migrations'];
-    let migrationDir = null;
+  _checkMigrations(projectRoot, result, migrationDirs, notCheckedDirs) {
+    const notChecked = notCheckedDirs.length
+      ? ` — not checked: ${notCheckedDirs.join(', ')}`
+      : '';
 
-    for (const dir of migrationDirs) {
-      const fullPath = path.join(projectRoot, dir);
-      if (fs.existsSync(fullPath)) {
-        migrationDir = fullPath;
-        break;
-      }
-    }
-
-    if (!migrationDir) {
+    if (migrationDirs.length === 0) {
       result.addCheck('data:migrations', true, {
-        message: 'No migration directory found — skipping',
+        message: `No migration directory found — skipping${notChecked}`,
         severity: 'info',
       });
       return;
     }
 
-    const files = fs.readdirSync(migrationDir).filter(f => !f.startsWith('.'));
+    const perDir = migrationDirs.map((d) => ({ ...d, files: this._migrationStatements(d.abs) }));
+    const total = perDir.reduce((n, d) => n + d.files.length, 0);
     result.addCheck('data:migrations-exist', true, {
-      message: `${files.length} migration(s) found in ${path.relative(projectRoot, migrationDir)}`,
+      message: `${total} migration file(s) found in ${perDir.map((d) => d.rel).join(', ')}${notChecked}`,
       severity: 'info',
     });
 
-    // Check migration naming convention (should be sequential/timestamped)
-    const hasTimestamps = files.some(f => /^\d{4}|^\d{13,}/.test(f));
-    const hasSequential = files.some(f => /^\d{3,4}_/.test(f));
+    for (const dir of perDir) {
+      this._checkMigrationNaming(dir, result);
+      for (const filePath of dir.files) this._checkDestructiveMigration(projectRoot, filePath, result);
+    }
+  }
 
-    if (files.length > 1 && !hasTimestamps && !hasSequential) {
-      result.addCheck('data:migration-naming', false, {
-        severity: 'warning',
-        message: 'Migration files lack sequential or timestamp naming',
-        suggestion: 'Use timestamp or sequential naming: 001_create_users.sql, 002_add_email.sql',
+  /**
+   * The files in a tree an author WROTE. Tool state beside them — Drizzle's
+   * `_journal.json`, Prisma 8's `ops.json` / `migration.json` manifests —
+   * embeds the same DDL as data, and its `precheck` blocks are the tool's own
+   * idempotency; a substring rule reading "CREATE TABLE" out of that JSON
+   * reported "not idempotent" on a migration that checks before it creates
+   * (prisma corpus, 2026-09-05).
+   */
+  _migrationStatements(dirAbs) {
+    return listMigrationFiles(dirAbs).filter((f) => !/\.json$/i.test(f));
+  }
+
+  /**
+   * Migration ORDER should be visible in the name. Whether it is was decided
+   * by the shared convention (`ORDERED_NAME_RE` in src/core/migration-dirs.js
+   * — the entry in the migration root, since Prisma stamps the DIRECTORY, not
+   * the file): the only tree that reaches here unordered is a hand-named raw
+   * SQL set, which is exactly what this rule is for.
+   */
+  _checkMigrationNaming(dir, result) {
+    if (dir.ordered) return;
+    result.addCheck(`data:migration-naming:${dir.rel}`, false, {
+      file: dir.rel,
+      severity: 'warning',
+      message: `Migration files in ${dir.rel} lack sequential or timestamp naming`,
+      suggestion: 'Use timestamp or sequential naming: 001_create_users.sql, 002_add_email.sql',
+    });
+  }
+
+  /** Destructive operations without safeguards, in one migration file. */
+  _checkDestructiveMigration(projectRoot, filePath, result) {
+    const file = repoRelative(projectRoot, filePath);
+    let content;
+    try {
+      content = fs.readFileSync(filePath, 'utf-8').toLowerCase();
+    } catch { return; /* error-ok — unreadable migration file, nothing to judge */ }
+
+    if (content.includes('drop table') && !content.includes('if exists')) {
+      result.addCheck(`data:migration-drop:${file}`, false, {
+        file,
+        severity: 'error',
+        message: 'DROP TABLE without IF EXISTS — dangerous in production',
+        suggestion: 'Use DROP TABLE IF EXISTS for safety',
       });
     }
 
-    // Check for destructive operations without safeguards
-    for (const file of files) {
-      const filePath = path.join(migrationDir, file);
-      if (!fs.statSync(filePath).isFile()) continue;
+    // A TRUNCATE statement, not the word: strip SQL comments first (a header
+    // saying "stats are truncated" is prose), then need `truncate [table] name`.
+    const sqlCode = content.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
+    if (/\btruncate\s+(?:table\s+)?\w/.test(sqlCode)) {
+      result.addCheck(`data:migration-truncate:${file}`, false, {
+        file,
+        severity: 'error',
+        message: 'TRUNCATE in migration — will destroy data in production',
+        suggestion: 'Avoid TRUNCATE in migrations; use conditional deletes instead',
+      });
+    }
 
-      try {
-        const content = fs.readFileSync(filePath, 'utf-8').toLowerCase();
-
-        if (content.includes('drop table') && !content.includes('if exists')) {
-          result.addCheck(`data:migration-drop:${file}`, false, {
-            file: path.relative(projectRoot, filePath),
-            severity: 'error',
-            message: 'DROP TABLE without IF EXISTS — dangerous in production',
-            suggestion: 'Use DROP TABLE IF EXISTS for safety',
-          });
-        }
-
-        if (content.includes('truncate')) {
-          result.addCheck(`data:migration-truncate:${file}`, false, {
-            file: path.relative(projectRoot, filePath),
-            severity: 'error',
-            message: 'TRUNCATE in migration — will destroy data in production',
-            suggestion: 'Avoid TRUNCATE in migrations; use conditional deletes instead',
-          });
-        }
-
-        // Check for NOT NULL without DEFAULT on ALTER TABLE
-        if (content.includes('alter table') && content.includes('not null') && !content.includes('default')) {
-          result.addCheck(`data:migration-notnull:${file}`, false, {
-            file: path.relative(projectRoot, filePath),
-            severity: 'warning',
-            message: 'Adding NOT NULL column without DEFAULT — will fail on existing rows',
-            suggestion: 'Add DEFAULT value or make the migration multi-step',
-          });
-        }
-      } catch { /* skip unreadable files */ }
+    // Check for NOT NULL without DEFAULT on ALTER TABLE
+    if (content.includes('alter table') && content.includes('not null') && !content.includes('default')) {
+      result.addCheck(`data:migration-notnull:${file}`, false, {
+        file,
+        severity: 'warning',
+        message: 'Adding NOT NULL column without DEFAULT — will fail on existing rows',
+        suggestion: 'Add DEFAULT value or make the migration multi-step',
+      });
     }
   }
 
   _checkModels(projectRoot, result) {
-    // Prisma
+    // Prisma — and then the Mongoose sweep regardless. Until 2026-09-05 a
+    // Prisma schema `return`ed here, so a repo carrying both (the shape of
+    // every Mongo → Postgres migration in progress) never had its Mongoose
+    // schemas checked.
     const prismaSchema = path.join(projectRoot, 'prisma/schema.prisma');
-    if (fs.existsSync(prismaSchema)) {
-      const { exitCode } = this._exec('npx prisma validate 2>&1', { cwd: projectRoot });
-      if (exitCode === 0) {
-        result.addCheck('data:prisma-schema', true, { message: 'Prisma schema valid' });
-      } else {
-        result.addCheck('data:prisma-schema', false, {
-          message: 'Prisma schema validation failed',
-          suggestion: 'Run "npx prisma validate" to see errors',
+    const hasPrisma = fs.existsSync(prismaSchema);
+    if (hasPrisma) {
+      // Never let `npx` DOWNLOAD prisma to validate with it: on a fresh
+      // clone that spent 60 s fetching the CLI, then reported a blocking
+      // "schema validation failed" (2026-08-18 audit). Not installed → skip.
+      const prismaInstalled = fs.existsSync(path.join(projectRoot, 'node_modules', 'prisma'));
+      if (!prismaInstalled) {
+        result.addCheck('data:prisma-schema', true, {
+          severity: 'info',
+          message: 'Prisma schema present but the prisma CLI is not installed in this environment — validation deferred to CI',
+          suggestion: 'Run "npm ci" before scanning to include schema validation',
         });
+      } else {
+        const { exitCode, stdout, stderr } = this._exec('npx --no-install prisma validate 2>&1', { cwd: projectRoot });
+        if (exitCode === 0) {
+          result.addCheck('data:prisma-schema', true, { message: 'Prisma schema valid' });
+        } else if (/could not determine executable|not found|ENOENT|Cannot find module/i.test(stdout + stderr)) {
+          result.addCheck('data:prisma-schema', true, {
+            severity: 'info',
+            message: 'prisma CLI could not start in this environment — validation deferred to CI',
+          });
+        } else {
+          result.addCheck('data:prisma-schema', false, {
+            message: 'Prisma schema validation failed',
+            details: (stdout + stderr).split(/\r?\n/).slice(-15),
+            suggestion: 'Run "npx prisma validate" to see errors',
+          });
+        }
       }
 
       // Check for missing @unique / @@unique constraints
@@ -125,18 +208,16 @@ class DataIntegrityModule extends BaseModule {
           suggestion: 'Add @unique to email fields to prevent duplicates',
         });
       }
-
-      return;
     }
 
     // Mongoose
-    const jsFiles = this._collectFiles(projectRoot, ['.js', '.ts']);
+    const jsFiles = this._collectFiles(projectRoot, JS_SOURCE_EXTS_NO_JSX);
     let hasMongoose = false;
     for (const file of jsFiles) {
       const content = fs.readFileSync(file, 'utf-8');
       if (content.includes('mongoose.Schema') || content.includes('new Schema(')) {
         hasMongoose = true;
-        const relPath = path.relative(projectRoot, file);
+        const relPath = repoRelative(projectRoot, file);
 
         // Check for missing validation
         if (!content.includes('required:') && !content.includes('validate:')) {
@@ -150,7 +231,7 @@ class DataIntegrityModule extends BaseModule {
       }
     }
 
-    if (!hasMongoose) {
+    if (!hasMongoose && !hasPrisma) {
       result.addCheck('data:models', true, {
         message: 'No ORM schema detected — skipping',
         severity: 'info',
@@ -159,11 +240,37 @@ class DataIntegrityModule extends BaseModule {
   }
 
   _checkPiiHandling(projectRoot, result) {
-    const jsFiles = this._collectFiles(projectRoot, ['.js', '.ts', '.jsx', '.tsx']);
+    const jsFiles = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
 
     const piiPatterns = [
-      { regex: /console\.(log|info|debug)\s*\(.*(?:email|password|ssn|credit.?card|phone)/gi, type: 'PII in logs' },
-      { regex: /JSON\.stringify\s*\(.*(?:password|secret|token)/gi, type: 'Sensitive data serialized' },
+      {
+        regex: /console\.(log|info|debug)\s*\(.*(?:email|password|ssn|credit.?card|phone)/gi,
+        type: 'PII in logs',
+      },
+      {
+        regex: /JSON\.stringify\s*\(.*(?:password|secret|token)/gi,
+        type: 'Sensitive data serialized',
+        // A credential serialized as an HTTP REQUEST BODY is the credential
+        // doing its job, not leaking. `body: JSON.stringify({ token })` is the
+        // shape of every login form and every "save my API key" form ever
+        // written — including this repo's own admin PAT form
+        // (website/app/admin/tabs/AccountsTab.tsx:49), which POSTs the token to
+        // our own API so it can be stored. Nothing is written to a log, a
+        // URL, or localStorage; the matching read path already returns only
+        // the last four characters.
+        //
+        // What this rule is actually for is serialization to somewhere
+        // OBSERVABLE or PERSISTENT — console.log(JSON.stringify({password})),
+        // localStorage.setItem(k, JSON.stringify({token})), an error string, a
+        // query param. Those all still fire, because only the `body:`/`body =`
+        // position is exempt.
+        // The credential word must sit INSIDE the call's own balanced
+        // parentheses. The greedy `.*` in the regex above spans past the
+        // closing paren, so `JSON.stringify(instance) ... is not a plain
+        // token` matched on prose after the call (Gluecron box-env.ts:79).
+        // Every `JSON.stringify(` on the line is judged on its own argument.
+        exempt: (line) => !stringifyCallsOnLine(line).some((c) => SENSITIVE_WORD_RE.test(c.args) && !/\bbody\s*[:=]\s*$/.test(line.slice(0, c.index))),
+      },
       { regex: /localStorage\.setItem\s*\(.*(?:token|password|secret)/gi, type: 'Sensitive data in localStorage' },
       { regex: /document\.cookie\s*=.*(?:token|password|auth)/gi, type: 'Sensitive data in cookies' },
     ];
@@ -173,32 +280,71 @@ class DataIntegrityModule extends BaseModule {
 
     let piiCount = 0;
     for (const file of jsFiles) {
-      const relPath = path.relative(projectRoot, file);
-      if (relPath.includes('test') || relPath.includes('.test.')) continue;
+      const relPath = repoRelative(projectRoot, file);
+      if (this._isTestPath(relPath)) continue;
       // Skip GateTest's own scanner modules — they contain detection patterns
       // (e.g. regex strings matching console.log(password)) that are not PII leaks.
       if (/^src[\\/]modules[\\/]/.test(relPath)) continue;
 
       const content = fs.readFileSync(file, 'utf-8');
-      const lines = content.split('\n');
+      // GT-12 (#771) / DR-6 (#842): an operator or dev-only tool — bin/,
+      // scripts/, cli/, a shebang file, a package.json-named tools/ dir —
+      // printing the address it was asked to act on, generating a one-time
+      // password for the human running it (AlecRae.com
+      // apps/api/scripts/create-admin-user.ts), or seeding a token into the
+      // Playwright context it drives (DavenRoe frontend/scripts/inspect.mjs)
+      // is the tool doing its job. Nothing ships, nothing reaches a log
+      // stack. The same line in application code still fires. One
+      // definition, shared with logPii and hardcodedUrl:
+      // src/core/operator-cli.js.
+      if (isOperatorCliFile(relPath, content, projectRoot)) continue;
+      const lines = content.split(/\r?\n/);
+      // Strings, regex literals and comments blanked to spaces, offsets kept
+      // (BaseModule._maskedLines — the one stripper). The PII regexes read
+      // words out of string content (`console.log('password:', pw)`), so
+      // they run on the raw line; whether the match START is code is decided
+      // against the masked line: a character the mask blanked sits inside a
+      // string literal or a comment. The per-line quote counter this
+      // replaced (2026-09-05) could not see a template literal or a block
+      // comment that spans lines.
+      const masked = this._maskedLines(content);
 
-      for (const { regex, type } of piiPatterns) {
+      for (const { regex, type, exempt } of piiPatterns) {
         regex.lastIndex = 0;
         // Check each line individually so suppression comments can work.
         // Also skip if the ENTIRE file has a file-level suppression.
-        let matched = false;
-        for (let i = 0; i < lines.length; i++) {
+        //
+        // exec, not test, so there is a match POSITION to judge — the same change
+        // KI #77 made to security.js and data-integrity's own SQL rule, for the
+        // same two reasons:
+        //   1. `console.log(user.password)` quoted inside a string literal, or sat
+        //      in a comment, does not log anything. Reported at ERROR severity it
+        //      blocks a build over a code sample (Forbidden #25). Caught by
+        //      tests/heavy/inert-fixture-sweep.test.js — this rule was the one
+        //      remaining unguarded PII path after the SQL rule was fixed.
+        //   2. the finding carried no line or column, so the confidence scorer had
+        //      no position to reason about and had to fall back to whole-line
+        //      guessing. Both are now passed through.
+        let hit = null;
+        for (let i = 0; i < lines.length && !hit; i++) {
           const line = lines[i];
           const prevLine = i > 0 ? lines[i - 1] : '';
           if (PII_OK.test(line) || PII_OK.test(prevLine)) continue;
+          if (this._isCommentLine(line)) continue;
           regex.lastIndex = 0;
-          if (regex.test(line)) { matched = true; break; }
+          const m = regex.exec(line);
+          if (!m) continue;
+          if (this._insideLiteral(masked, lines, i, m.index)) continue;
+          if (exempt && exempt(line, m.index)) continue;
+          hit = { line: i + 1, column: m.index + 1 };
         }
-        if (matched) {
+        if (hit) {
           piiCount++;
           if (piiCount <= 5) {
             result.addCheck(`data:pii:${type}:${relPath}`, false, {
               file: relPath,
+              line: hit.line,
+              column: hit.column,
               severity: 'error',
               message: `Potential ${type} detected`,
               suggestion: 'Ensure PII is never logged, serialized unsafely, or stored in localStorage',
@@ -219,11 +365,14 @@ class DataIntegrityModule extends BaseModule {
   }
 
   _checkDataValidation(projectRoot, result) {
-    const jsFiles = this._collectFiles(projectRoot, ['.js', '.ts', '.jsx', '.tsx']);
+    const jsFiles = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
 
     for (const file of jsFiles) {
-      const relPath = path.relative(projectRoot, file);
-      if (relPath.includes('test') || relPath.includes('node_modules')) continue;
+      const relPath = repoRelative(projectRoot, file);
+      // `includes('test')` also matched `src/latest/`, `attestation.js`
+      // and `testimonials/` — real shipped code, silently skipped.
+      // BaseModule._isTestPath() is the canonical segment-anchored form.
+      if (this._isTestPath(relPath) || relPath.split(/[\\/]/).includes('node_modules')) continue;
 
       const content = fs.readFileSync(file, 'utf-8');
 
@@ -232,9 +381,11 @@ class DataIntegrityModule extends BaseModule {
           !content.includes('schema') && !content.includes('zod') &&
           !content.includes('joi') && !content.includes('yup')) {
 
-        // Only flag handler files, not utility files
-        if (content.includes('app.post') || content.includes('router.post') ||
-            content.includes('export async function POST')) {
+        // Only flag handler files, not utility files — by the shared route
+        // grammar, not a hand-spelled Express test: a Fastify / Hono / Koa /
+        // NestJS handler reading req.body unvalidated passed here until
+        // 2026-09-05 (the Fifty, move 11).
+        if (hasMutatingHandler(content)) {
           result.addCheck(`data:no-validation:${relPath}`, false, {
             file: relPath,
             severity: 'warning',
@@ -247,7 +398,7 @@ class DataIntegrityModule extends BaseModule {
   }
 
   _checkSqlInjection(projectRoot, result) {
-    const jsFiles = this._collectFiles(projectRoot, ['.js', '.ts']);
+    const jsFiles = this._collectFiles(projectRoot, JS_SOURCE_EXTS_NO_JSX);
 
     // Scanner modules and our own non-DB source contain string concatenation
     // patterns that look like SQL but aren't. Restrict the check to files
@@ -255,12 +406,18 @@ class DataIntegrityModule extends BaseModule {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/admin|tests|integrations\/infra|lib)\//;
 
     for (const file of jsFiles) {
-      const relPath = path.relative(projectRoot, file);
+      const relPath = repoRelative(projectRoot, file);
       const normalisedPath = relPath.replace(/\\/g, '/');
       if (normalisedPath.includes('test')) continue;
       if (SCANNER_PATH_RE.test(normalisedPath)) continue;
 
       const content = fs.readFileSync(file, 'utf-8');
+      // The one stripper (BaseModule._maskedLines) decides whether `query(`
+      // below sits in code: a character the mask blanked is inside a string
+      // literal or a comment — including a template literal or a block
+      // comment opened on an earlier line, which the per-line quote counter
+      // this replaced (2026-09-05) could not see.
+      const masked = this._maskedLines(content);
 
       // SQL string concatenation INSIDE a query/execute/raw call. The old
       // regex had a runaway `(?:\+\s*\w+\s*\+)` alternation that matched
@@ -268,50 +425,76 @@ class DataIntegrityModule extends BaseModule {
       // and module-summary strings as SQL injections. This narrower form
       // only matches the actual unsafe shape: a query function call with
       // SELECT/INSERT/UPDATE/DELETE followed by an interpolation.
-      const sqlConcatPattern = /(?:query|execute|raw)\s*\(\s*[`'"](?:SELECT|INSERT|UPDATE|DELETE)\b[^`'"]*\$\{/gi;
-      if (sqlConcatPattern.test(content)) {
-        result.addCheck(`data:sql-injection:${relPath}`, false, {
+      // `\s*` after the opening quote closes a false NEGATIVE: the very
+      // common formatting
+      //     db.query(`
+      //       SELECT * FROM users WHERE id = ${id}
+      //     `)
+      // was never detected, because the pattern demanded SELECT immediately
+      // after the quote. Verified against the pre-change code: only the
+      // single-line form was ever caught (found 2026-07-28 while fixing the
+      // FP below — the multi-line case was checked rather than assumed).
+      const sqlConcatPattern = /(?:query|execute|raw)\s*\(\s*[`'"]\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^`'"]*\$\{/gi;
+
+      // Matched against the WHOLE file so the multi-line form above is
+      // reachable at all; a line-by-line scan could not see it.
+      //
+      // The false positive it caused: a handbook/docs file where the whole
+      // snippet sits inside an OUTER string —
+      //     sqlTmpl: "db.query(`SELECT * FROM u WHERE id = ${req.query.id}`)",
+      // — was reported as a blocking SQL-injection error (found 2026-07-28
+      // by scanning an all-inert fixture, KI #77).
+      //
+      // The discriminator is the position of `query(` itself: in real code
+      // it IS code, and in the doc string it is inside a string literal. So
+      // check the match START rather than dropping to line-by-line. The
+      // pattern itself reads the SQL keyword out of the quotes, so it runs
+      // on the raw content, not the masked one.
+      sqlConcatPattern.lastIndex = 0;
+      let sqlMatch;
+      while ((sqlMatch = sqlConcatPattern.exec(content)) !== null) {
+        const before = content.slice(0, sqlMatch.index);
+        const lineNo = before.split(/\r?\n/).length;
+        const lineStart = before.lastIndexOf('\n') + 1;
+        const lineText = content.slice(lineStart, content.indexOf('\n', sqlMatch.index) === -1
+          ? content.length
+          : content.indexOf('\n', sqlMatch.index));
+        const col = sqlMatch.index - lineStart;
+
+        if (this._isCommentLine(lineText)) continue;
+        if ((masked[lineNo - 1] || '')[col] !== lineText[col]) continue;
+
+        result.addCheck(`data:sql-injection:${relPath}:${lineNo}`, false, {
           file: relPath,
+          line: lineNo,
+          column: col,
           severity: 'error',
-          message: 'Possible SQL injection — string interpolation inside a SQL query call',
+          message: `${relPath}:${lineNo} Possible SQL injection — string interpolation inside a SQL query call`,
           suggestion: 'Use parameterized queries or prepared statements',
         });
+        break; // one finding per file is enough; the fix is the same everywhere
       }
     }
   }
 
-  _checkIdempotency(projectRoot, result) {
-    const migrationDirs = ['migrations', 'db/migrations', 'database/migrations', 'prisma/migrations'];
-    let migrationDir = null;
-
+  _checkIdempotency(projectRoot, result, migrationDirs) {
     for (const dir of migrationDirs) {
-      const fullPath = path.join(projectRoot, dir);
-      if (fs.existsSync(fullPath)) {
-        migrationDir = fullPath;
-        break;
+      for (const filePath of this._migrationStatements(dir.abs)) {
+        const file = repoRelative(projectRoot, filePath);
+        try {
+          const content = fs.readFileSync(filePath, 'utf-8').toLowerCase();
+
+          // Check CREATE TABLE without IF NOT EXISTS
+          if (content.includes('create table') && !content.includes('if not exists')) {
+            result.addCheck(`data:idempotent:${file}`, false, {
+              file,
+              severity: 'warning',
+              message: 'CREATE TABLE without IF NOT EXISTS — not idempotent',
+              suggestion: 'Use CREATE TABLE IF NOT EXISTS for idempotent migrations',
+            });
+          }
+        } catch { /* error-ok — unreadable migration file, nothing to judge */ }
       }
-    }
-
-    if (!migrationDir) return;
-
-    const files = fs.readdirSync(migrationDir).filter(f => !f.startsWith('.'));
-    for (const file of files) {
-      const filePath = path.join(migrationDir, file);
-      if (!fs.statSync(filePath).isFile()) continue;
-
-      try {
-        const content = fs.readFileSync(filePath, 'utf-8').toLowerCase();
-
-        // Check CREATE TABLE without IF NOT EXISTS
-        if (content.includes('create table') && !content.includes('if not exists')) {
-          result.addCheck(`data:idempotent:${file}`, false, {
-            file: path.relative(projectRoot, filePath),
-            severity: 'warning',
-            message: 'CREATE TABLE without IF NOT EXISTS — not idempotent',
-            suggestion: 'Use CREATE TABLE IF NOT EXISTS for idempotent migrations',
-          });
-        }
-      } catch { /* skip */ }
     }
   }
 
@@ -322,7 +505,7 @@ class DataIntegrityModule extends BaseModule {
       'docker-compose.yml', // Often includes backup volumes
     ];
 
-    const hasDbOps = this._collectFiles(projectRoot, ['.js', '.ts']).some(f => {
+    const hasDbOps = this._collectFiles(projectRoot, JS_SOURCE_EXTS_NO_JSX).some(f => {
       try {
         const content = fs.readFileSync(f, 'utf-8');
         return content.includes('prisma') || content.includes('mongoose') ||

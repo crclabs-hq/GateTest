@@ -24,9 +24,12 @@
 const { execSync } = require('child_process');
 const https = require('https');
 const BaseModule = require('./base-module');
+// MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
+// this call site — it was a hardcoded literal, invisible to the override (KI #78).
+const { CHEAP_MODEL } = require('../core/engine-models');
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
-const ANTHROPIC_HOST = 'api.anthropic.com';
-const MODEL          = 'claude-sonnet-5';
+const MODEL          = CHEAP_MODEL;
 const MAX_DIFF_SIZE  = 80_000; // 80 KB cap
 const TIMEOUT_MS     = 45_000;
 
@@ -40,13 +43,14 @@ function callAnthropic(apiKey, messages, systemPrompt) {
     });
 
     const req = https.request({
-      hostname: ANTHROPIC_HOST,
-      path: '/v1/messages',
+      hostname: anthropicEndpoint().hostname,
+      port: anthropicEndpoint().port,
+      path: anthropicApiPath('/v1/messages'),
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
+        'anthropic-version': anthropicVersion(),
         'Content-Length': Buffer.byteLength(body),
       },
     }, (res) => {
@@ -123,7 +127,7 @@ class IntentVerification extends BaseModule {
 
     result.addCheck('intent-verification:running', true, {
       severity: 'info',
-      message: `Verifying intent: "${commitMsg.split('\n')[0].slice(0, 80)}"`,
+      message: `Verifying intent: "${commitMsg.split(/\r?\n/)[0].slice(0, 80)}"`,
     });
 
     try {

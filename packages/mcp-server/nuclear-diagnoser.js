@@ -178,7 +178,7 @@ async function diagnoseFinding(opts) {
     raw = await askClaudeForDiagnosis(prompt);
   } catch (err) {
     const message = err && err.message ? err.message : String(err);
-    return { finding, ok: false, diagnosis: null, reason: `Claude API error: ${message}` };
+    return { finding, ok: false, diagnosis: null, reason: `AI provider error: ${message}` };
   }
 
   const parsed = parseDiagnosisOutput(raw);
@@ -272,7 +272,7 @@ function renderDiagnosesReport(diagnoses, summary) {
   const lines = [];
   lines.push('## GateTest Nuclear Diagnosis Report');
   lines.push('');
-  lines.push(`Each finding below was diagnosed individually by Claude — explanation, root cause, recommendation, platform notes. No category-matched templates.`);
+  lines.push(`Each finding below was diagnosed individually by the AI — explanation, root cause, recommendation, platform notes. No category-matched templates.`);
   if (summary) {
     lines.push('');
     lines.push(`*${summary}*`);
@@ -288,7 +288,7 @@ function renderDiagnosesReport(diagnoses, summary) {
   lines.push('');
   lines.push('---');
   lines.push('');
-  lines.push('<sub>This report is part of the <a href="https://gatetest.ai">GateTest $399 Nuclear</a> tier. Each diagnosis is reasoned from your specific evidence — not a category-matched template.</sub>');
+  lines.push('<sub>This report is part of the <a href="https://gatetest.io">GateTest $399 Nuclear</a> tier. Each diagnosis is reasoned from your specific evidence — not a category-matched template.</sub>');
   return lines.join('\n');
 }
 

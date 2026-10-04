@@ -2,36 +2,16 @@
 
 const fs = require('fs');
 const path = require('path');
-const BaseModule = require('./base-module');
+const { resolvePackageEntry, resolveAlias, stripJsoncLite, tsEquivalents, inlineComputedRequires } = require('../core/module-resolution');
+const { logicalLines } = require('../core/python-imports');
+const { stripStringsAndComments } = require('../core/source-strip');
 
 const JS_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs']);
 const PY_EXTS = new Set(['.py']);
 const ALL_EXTS = new Set([...JS_EXTS, ...PY_EXTS]);
 
-function resolvePackageEntry(pkgDir) {
-  let mainBase = 'index';
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf-8'));
-    const mainField = (typeof pkg.module === 'string' && pkg.module)
-      || (typeof pkg.main === 'string' && pkg.main)
-      || null;
-    if (mainField) mainBase = mainField.replace(/\.(js|mjs|cjs|ts|tsx)$/, '');
-  } catch { /* use default */ }
 
-  const base = path.isAbsolute(mainBase) ? mainBase : path.join(pkgDir, mainBase);
-  const candidates = [
-    base,
-    ...Array.from(ALL_EXTS).map((e) => base + e),
-    ...Array.from(ALL_EXTS).map((e) => path.join(pkgDir, 'index' + e)),
-    ...Array.from(ALL_EXTS).map((e) => path.join(pkgDir, 'src', 'index' + e)),
-  ];
-  for (const c of candidates) {
-    try { if (fs.statSync(c).isFile()) return path.normalize(c); }
-    catch { /* keep trying */ }
-  }
-  return null;
-}
-
+// ---------------------------------------------------------------------------
 function resolveImportPath(fromFile, importPath, projectRoot, workspacePackages = null) {
   if (!importPath) return null;
   if (workspacePackages && !importPath.startsWith('.') && !importPath.startsWith('/')) {
@@ -39,14 +19,40 @@ function resolveImportPath(fromFile, importPath, projectRoot, workspacePackages 
       || (importPath.startsWith('@')
         ? workspacePackages.get(importPath.split('/').slice(0, 2).join('/'))
         : workspacePackages.get(importPath.split('/')[0]));
-    if (pkgDir) return resolvePackageEntry(pkgDir);
+    if (pkgDir) return resolvePackageEntry(pkgDir, ALL_EXTS);
   }
-  if (!importPath.startsWith('.') && !importPath.startsWith('/')) return null;
+  if (!importPath.startsWith('.') && !importPath.startsWith('/')) {
+    const bases = resolveAlias(fromFile, importPath, projectRoot);
+    if (!bases) return null;
+    for (const b of bases) {
+      const hit = resolveFromBase(b);
+      if (hit) return hit;
+    }
+    return null;
+  }
   const base = importPath.startsWith('/')
     ? path.join(projectRoot, importPath)
     : path.resolve(path.dirname(fromFile), importPath);
+  return resolveFromBase(base);
+}
+
+/** The on-disk file a base path (without or with an extension) denotes, or null. */
+function resolveFromBase(base) {
+  // TypeScript's NodeNext/ESM convention writes the OUTPUT extension in the
+  // specifier: `import … from "./external.js"` resolves to `external.ts` on
+  // disk. Without this, the candidates for "./external.js" are `external.js`,
+  // `external.js.ts` and `external.js/index.ts` — none of which exist — so
+  // resolution fails on a file that is plainly there.
+  //
+  // Measured on colinhacks/zod @764ac59: its package entry re-exports with
+  // `export * from "./v4/classic/external.js"`, the chain broke at the first
+  // hop, and the package export surface came back with 414 names instead of
+  // the full public API. Every export the surface missed was then reported as
+  // "candidate dead code" — 1806 findings in packages/zod alone, on a library
+  // whose exports exist precisely to be imported from outside the repo.
   const candidates = [
     base,
+    ...tsEquivalents(base),
     ...Array.from(ALL_EXTS).map((e) => base + e),
     ...Array.from(ALL_EXTS).map((e) => path.join(base, 'index' + e)),
     ...Array.from(ALL_EXTS).map((e) => path.join(base, '__init__' + e)),
@@ -55,18 +61,22 @@ function resolveImportPath(fromFile, importPath, projectRoot, workspacePackages 
     try {
       const st = fs.statSync(c);
       if (st.isFile()) return path.normalize(c);
-    } catch { /* keep going */ }
+    } catch { continue; } // error-ok — not this candidate; the next spelling may exist
   }
   return null;
 }
 
 function extractJsExports(content) {
   const out = [];
-  const lines = content.split('\n');
+  // Every shape is matched on the MASKED line (src/core/source-strip.js, the
+  // one stripper: string, template, regex and comment bodies blanked, offsets
+  // preserved), so an `export const x` inside a multi-line fixture string or a
+  // block comment is not an export; every captured name is an identifier and
+  // survives. Until 2026-09-05 only `module.exports = {…}` had a guard, blind to both.
+  const lines = stripStringsAndComments(content).split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
+    if (!line.trim()) continue;
 
     let m = line.match(/^\s*export\s+(?:async\s+)?(?:function\*?|class|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)/);
     if (m) { out.push({ name: m[1], line: i + 1 }); continue; }
@@ -94,7 +104,7 @@ function extractJsExports(content) {
     // export missed, the file's exports list came back empty, so downstream
     // "unused export" AND "orphaned file" checks both silently no-op on it.
     m = line.match(/\bmodule\.exports\s*=\s*\{([^}]*)\}/);
-    if (m && !BaseModule.prototype._isInsideStringLiteral(line, m.index)) {
+    if (m) {
       for (const part of m[1].split(',')) {
         const trimmed = part.trim();
         if (!trimmed) continue;
@@ -265,25 +275,34 @@ function buildPackageExportSurface(entryFile, pkgDir, seen = new Set()) {
       const sub = buildPackageExportSurface(resolved, pkgDir, seen);
       for (const f of sub.reachableFiles) reachableFiles.add(f);
       for (const n of sub.exportedNames) exportedNames.add(n);
-    } catch { /* non-blocking */ }
+    } catch { /* error-ok — a workspace package that fails to resolve keeps the blanket suppression below */ }
   }
 
   return { reachableFiles, exportedNames };
 }
 
 // Merge a workspace package's entry surface into the global index sets (Phase 1B precision suppression).
-function populatePackageSurface(pkgDir, pkgName, referencedFiles, importedNames, workspacePackagesWithSurface) {
-  const entryFile = resolvePackageEntry(pkgDir);
+// File reachability is the import graphs' job (src/core/import-graph.js,
+// src/core/python-imports.js); this merges only the NAMES the package exports.
+function populatePackageSurface(pkgDir, pkgName, importedNames, workspacePackagesWithSurface) {
+  const entryFile = resolvePackageEntry(pkgDir, ALL_EXTS);
   if (!entryFile) return;
   try {
-    const { reachableFiles, exportedNames } = buildPackageExportSurface(entryFile, pkgDir);
-    for (const f of reachableFiles) referencedFiles.add(f);
+    const { exportedNames } = buildPackageExportSurface(entryFile, pkgDir);
     for (const n of exportedNames) importedNames.add(n);
     workspacePackagesWithSurface.add(pkgName);
-  } catch { /* non-blocking — blanket suppression fallback stays in effect */ }
+  } catch { /* error-ok — non-blocking — blanket suppression fallback stays in effect */ }
 }
 
-function extractJsImports(content) {
+/**
+ * @param {string} content
+ * @param {string} [fromFile] absolute path — lets `require(path.join(__dirname, …))`
+ *   resolve (module-resolution.js `inlineComputedRequires`); without it only
+ *   literal specifiers are read.
+ * @param {string} [projectRoot]
+ */
+function extractJsImports(content, fromFile, projectRoot) {
+  if (fromFile) content = inlineComputedRequires(content, fromFile, projectRoot);
   const names = new Set();
   const paths = new Set();
   // Paths imported as a WHOLE module (namespace / default / bare require, or a
@@ -383,12 +402,39 @@ function extractJsImports(content) {
 
 function extractPyExports(content) {
   const out = [];
-  const lines = content.split('\n');
+  const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     let m = line.match(/^(?:async\s+)?def\s+([A-Za-z_][\w]*)\s*\(/);
     if (m) {
-      if (!m[1].startsWith('_')) out.push({ name: m[1], line: i + 1 });
+      // A decorated def is REGISTERED by its decorator — route handlers
+      // (@app.get), fixtures (@pytest.fixture), CLI commands (@cli.command),
+      // celery tasks. Zero in-file references and zero imports is its normal,
+      // healthy state, so it can never be a dead-code signal. Walk up through
+      // the decorator block: blank lines, stacked decorators, and the
+      // argument/continuation lines of a multi-line decorator call (tracked
+      // by unbalanced parens on the walk up — a line that closes more parens
+      // than it opens is the tail of a call started above it).
+      let decorated = false;
+      let openDebt = 0; // parens the lines below still owe to lines above
+      for (let j = i - 1; j >= 0; j -= 1) {
+        const t = lines[j].trim();
+        const opens = (t.match(/\(/g) || []).length;
+        const closes = (t.match(/\)/g) || []).length;
+        if (t === '') continue;
+        if (/^@/.test(t)) {
+          if (closes + openDebt <= opens) { decorated = true; break; }
+          openDebt -= (opens - closes);
+          continue; // a stacked decorator above may still open the debt
+        }
+        if (closes > opens || openDebt > 0) {
+          // continuation/tail of a multi-line call — keep walking up
+          openDebt += (closes - opens);
+          continue;
+        }
+        break; // an ordinary statement — no decorator block here
+      }
+      if (!m[1].startsWith('_') && !decorated) out.push({ name: m[1], line: i + 1 });
       continue;
     }
     m = line.match(/^class\s+([A-Za-z_][\w]*)/);
@@ -417,7 +463,11 @@ function extractPyExports(content) {
 function extractPyImports(content) {
   const names = new Set();
   const paths = new Set();
-  const lines = content.split('\n');
+  // Statement continuations (backslash, parenthesised import list) are joined
+  // into logical lines first — one definition, src/core/python-imports.js.
+  // Without it every name after the `(` in `from x import (\n  a,\n  b,\n)`
+  // was invisible (2026-08-18 audit residue: python deadCode multi-line imports).
+  const lines = logicalLines(content);
   for (const line of lines) {
     let m = line.match(/^\s*from\s+([.\w]+)\s+import\s+(.+?)(?:\s*#.*)?$/);
     if (m) {
@@ -447,7 +497,7 @@ function extractPyImports(content) {
 
 module.exports = {
   ALL_EXTS, JS_EXTS, PY_EXTS,
-  resolvePackageEntry, resolveImportPath,
+  resolvePackageEntry, resolveImportPath, resolveAlias, stripJsoncLite,
   extractJsExports, parseExportsWithAcorn,
   buildPackageExportSurface, populatePackageSurface,
   extractJsImports, extractPyExports, extractPyImports,

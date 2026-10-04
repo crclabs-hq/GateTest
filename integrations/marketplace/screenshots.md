@@ -12,7 +12,7 @@ GitHub Marketplace allows up to 10 screenshots. Capture at least 5. All screensh
 **What to capture:**
 - Open a pull request on a test repository where GateTest is installed and the scan passes.
 - Scroll to the **Checks** section at the bottom of the PR (below the timeline, above the merge button).
-- The GateTest check should show a green checkmark with the text "GateTest — Quality Gate" and a subtitle like "All 67 modules passed · 0 errors · 0 warnings".
+- The GateTest check should show a green checkmark with whatever text the LIVE App check actually renders. IMPORTANT: every push scan from the App runs the `deterministic` tier — the engine's `full` repository suite (89 of the 122 modules) with the model-powered modules skipped (website/app/lib/scan-engine-dispatch.ts) — NOT all 122, so do not stage a "122 modules passed" subtitle. Capture the real status text the App posts (generated from real module counts in `github-callback.js`); a screenshot claiming more coverage than the free install delivers is exactly what a reviewer flags. No scan runs all 122: live-site and WordPress modules need a deployed site, and the five live probes are dormant.
 - The merge button should be green and unblocked.
 - Frame the screenshot to show: the PR title at the top, the diff summary line, and the full checks section.
 - Include the browser chrome (URL bar showing `github.com/...`) for authenticity.
@@ -30,7 +30,7 @@ GitHub Marketplace allows up to 10 screenshots. Capture at least 5. All screensh
 - Open a pull request where GateTest found real issues (or a staged repo with intentional bugs).
 - Scroll to the GateTest bot comment on the PR timeline.
 - The comment should show:
-  - A header like "GateTest Scan Results — 3 errors, 12 warnings"
+  - The real comment header the bot posts (e.g. `## ✅ GateTest — All checks passed` or the failing-state equivalent from `github-callback.js`) — screenshot the LIVE format, not an invented "Scan Results — N errors" string
   - A table or list of failing modules with issue counts
   - At least 2–3 specific issue examples with file path, line number, and description. For example:
     - `src/api/proxy.js:47` — **SSRF** — User-controlled URL passed to `fetch()` without validation
@@ -49,7 +49,7 @@ GitHub Marketplace allows up to 10 screenshots. Capture at least 5. All screensh
 **Caption:** "GateTest opens a fix PR automatically — review the diff, merge, done"
 
 **What to capture:**
-- Open the auto-fix PR that GateTest created (on Scan + Fix or Nuclear tier).
+- Open the auto-fix PR that GateTest created (on Scan + Fix or Forensic tier — Forensic was renamed from "Nuclear" 2026-06-02). NOTE: auto-fix is a paid gatetest.io tier, not part of the free App install — if this screenshot appears on the free Marketplace listing, caption it clearly as a gatetest.io feature so it doesn't imply the free App auto-fixes.
 - Show the **Files changed** tab of the fix PR.
 - The diff should show a real, sensible fix — for example:
   - Before: `rejectUnauthorized: false` in an HTTPS agent options object
@@ -64,17 +64,17 @@ GitHub Marketplace allows up to 10 screenshots. Capture at least 5. All screensh
 
 ---
 
-## Screenshot 4 — gatetest.ai landing page
+## Screenshot 4 — gatetest.io landing page
 
-**Caption:** "Scan any repository in seconds from gatetest.ai"
+**Caption:** "Scan any repository in seconds from gatetest.io"
 
 **What to capture:**
-- Navigate to `https://gatetest.ai` in a browser with the dark theme rendering correctly.
+- Navigate to `https://gatetest.io` in a browser with the dark theme rendering correctly.
 - Capture the **hero section** (top of the page, above the fold) showing:
   - The GateTest logo and headline
   - The animated background / terminal animation (capture mid-animation if possible)
   - The primary CTA button ("Start a Scan" or "Scan Your Repo")
-  - The "67 modules" and "800+ quality checks" stat tiles
+  - The "122 modules" stat tiles (capture whatever stat tiles the live hero actually renders — never a number the site doesn't show)
 - Use a 1280×800 viewport. If the page looks better at a larger size, crop to 1280×800 centred on the hero.
 - Dark mode only — the site is designed dark-first.
 - Ensure no localhost URLs or test content is visible in the screenshot.
@@ -85,10 +85,10 @@ GitHub Marketplace allows up to 10 screenshots. Capture at least 5. All screensh
 
 ## Screenshot 5 — Live scan results dashboard
 
-**Caption:** "Watch 67 modules scan your repo in real time"
+**Caption:** "Watch 122 modules scan your repo in real time"
 
 **What to capture:**
-- Navigate to the scan status page (`https://gatetest.ai/scan/status?session_id=...`) for a completed scan.
+- Navigate to the scan status page (`https://gatetest.io/scan/status?session_id=...`) for a completed scan.
 - The page should be in its **completed** state — showing the full results breakdown, not the loading state.
 - Ideally shows:
   - The "Scan Complete" header with a green pass indicator
@@ -104,12 +104,12 @@ GitHub Marketplace allows up to 10 screenshots. Capture at least 5. All screensh
 
 ## Optional screenshot 6 — Module list
 
-**Caption:** "67 modules covering security, quality, infrastructure, and more"
+**Caption:** "122 modules covering security, quality, infrastructure, and more"
 
 **What to capture:**
 - Run `node bin/gatetest.js --list` in a terminal and capture the output.
 - A modern terminal (iTerm2, Warp, or similar) with a dark theme preferred.
-- The output should show all 67 modules with their names and descriptions in a clean, readable format.
+- The output should show all 122 modules with their names and descriptions in a clean, readable format.
 - Crop to show approximately 30–40 modules at once so the list density is visible.
 
 ---
@@ -117,7 +117,7 @@ GitHub Marketplace allows up to 10 screenshots. Capture at least 5. All screensh
 ## Tips for all screenshots
 
 - Use a **real browser** (Chrome or Safari), not a headless screenshot tool — the rendering looks more authentic.
-- **Dark mode** for the gatetest.ai screenshots (the site is designed for it).
+- **Dark mode** for the gatetest.io screenshots (the site is designed for it).
 - **No browser extensions visible** — hide extension icons from the toolbar.
 - **No personal account names visible** — use a test GitHub account or blur your username.
 - **Consistent resolution** — 1280×800 or 2560×1600 (retina) for all screenshots.

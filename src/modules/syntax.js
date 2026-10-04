@@ -5,8 +5,53 @@
  */
 
 const BaseModule = require('./base-module');
+const { stripStringsAndComments } = require('../core/source-strip');
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
+const { WALK_EXCLUDE_SET } = require('../core/walk-excludes');
+const { stripJsonc, isJsoncPath } = require('../core/jsonc');
+
+// Issue #630 — a real `npx tsc --noEmit` per workspace package is O(packages),
+// not O(files): a 76-package monorepo turned the quick suite's ~15s bar into
+// a 10-minute kill (and worse, because `_exec` is synchronous, it blocked the
+// event loop even under --parallel, starving every other module until it was
+// done). This budgets the WALL-CLOCK the TypeScript phase may spend across
+// ALL projects in one run, checked only BETWEEN projects — a single real
+// tsconfig (the common case, and every repo in the precision corpus) always
+// gets its one compile in full; the cap only stops a large tree from growing
+// the module's cost with its package count. See `_checkTypeScript`.
+const DEFAULT_TS_TIME_BUDGET_MS = 20_000;
+
+/**
+ * npm/yarn/bun `workspaces`, pnpm-workspace.yaml or lerna.json at the root.
+ * @param {string} projectRoot
+ */
+function isWorkspaceRoot(projectRoot) {
+  if (fs.existsSync(path.join(projectRoot, 'pnpm-workspace.yaml')) || fs.existsSync(path.join(projectRoot, 'lerna.json'))) return true;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf-8'));
+    const ws = pkg && pkg.workspaces;
+    return Array.isArray(ws) ? ws.length > 0 : Boolean(ws && Array.isArray(ws.packages) && ws.packages.length > 0);
+  } catch { return false; } // error-ok — no or unreadable package.json: not a workspace root
+}
+
+/**
+ * The project's OWN TypeScript compiler, nearest node_modules/.bin first
+ * (package, then up to the root). Never a downloaded one: bare `npx tsc`
+ * with nothing installed fetches whatever version the registry serves and
+ * type-checks the customer's code against a compiler they do not use.
+ */
+function tscCommand(dir, projectRoot) {
+  const bin = process.platform === 'win32' ? 'tsc.cmd' : 'tsc';
+  const stop = path.resolve(projectRoot);
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    const candidate = path.join(d, 'node_modules', '.bin', bin);
+    if (fs.existsSync(candidate)) return JSON.stringify(candidate);
+    if (d === stop || path.dirname(d) === d) break;
+  }
+  return 'npx --no-install tsc';
+}
 
 class SyntaxModule extends BaseModule {
   constructor() {
@@ -30,7 +75,7 @@ class SyntaxModule extends BaseModule {
     // TypeScript
     const tsFiles = this._collectFiles(projectRoot, ['.ts', '.tsx']);
     if (tsFiles.length > 0) {
-      this._checkTypeScript(projectRoot, result);
+      this._checkTypeScript(projectRoot, result, config);
     }
 
     // JSX (React)
@@ -87,10 +132,27 @@ class SyntaxModule extends BaseModule {
   }
 
   _checkJsSyntax(file, result, projectRoot) {
-    const relPath = path.relative(projectRoot, file);
+    const relPath = repoRelative(projectRoot, file);
     try {
       const content = fs.readFileSync(file, 'utf-8');
       const ext = path.extname(file).toLowerCase();
+
+      // A server-side TEMPLATE that renders to JavaScript is not JavaScript
+      // yet. django's `django/views/templates/i18n_catalog.js` opens with
+      // `{% autoescape off %}` and is rendered by the JavaScriptCatalog view;
+      // the parser read the `%` and the scan of django/django was gate-BLOCKED
+      // on "Unexpected token '%'" at confidence 1.0 (2026-09-14). Recorded as
+      // a passing info check — the file is on the report, classified — and
+      // returned as "parsed" so the dangling-pattern heuristics, which would
+      // trip on the same tags, leave it alone.
+      if (SyntaxModule.isTemplateSource(relPath, content)) {
+        result.addCheck(`syntax:${relPath}`, true, {
+          severity: 'info',
+          file: relPath,
+          message: `${relPath} is a Django/Jinja template that renders to JavaScript — not parsed as JavaScript`,
+        });
+        return true;
+      }
 
       // .mjs files are always ESM. .js files in a "type":"module" package are ESM.
       // .js files that contain top-level import/export are also ESM.
@@ -142,6 +204,33 @@ class SyntaxModule extends BaseModule {
     }
   }
 
+  /**
+   * Is this `.js` file a Django / Jinja / Twig / Nunjucks TEMPLATE rather
+   * than JavaScript? Two signals:
+   *
+   *   - a `{% tag %}` occupying a line of its own. `{% ... %}` is never
+   *     valid JavaScript, so one whole line of it settles the question on
+   *     content alone (django's `i18n_catalog.js` opens with
+   *     `{% autoescape off %}`);
+   *   - a `templates/` (`template/`) directory segment — the convention
+   *     every one of those engines loads from — AND a `{{` / `{%` somewhere
+   *     in the content. Path alone is not enough: a JS project can keep real
+   *     modules under `src/templates/`, and those still deserve a parse.
+   *
+   * `{{ x }}` alone is deliberately not a signal: `{{ b(); }}` is a legal
+   * block inside a block.
+   *
+   * @param {string} relPath — repo-relative path, either separator
+   * @param {string} content
+   * @returns {boolean}
+   */
+  static isTemplateSource(relPath, content) {
+    const text = String(content || '');
+    if (/^[ \t]*\{%-?\s*[a-zA-Z_]+[^\n]*%\}[ \t]*\r?$/m.test(text)) return true;
+    const posix = String(relPath || '').replace(/\\/g, '/');
+    return /(?:^|\/)templates?\//i.test(posix) && /\{[{%]/.test(text);
+  }
+
   // Detect whether a .js file is an ES module so we use node --check instead
   // of vm.Script (which rejects top-level import/export/import.meta).
   _isEsmFile(content, file) {
@@ -165,12 +254,12 @@ class SyntaxModule extends BaseModule {
         if (parent === dir) break;
         dir = parent;
       }
-    } catch { /* ignore */ }
+    } catch { /* error-ok — unreadable ancestor directory — treated as no tsconfig */ }
     return false;
   }
 
   _checkJsxSyntax(file, result, projectRoot) {
-    const relPath = path.relative(projectRoot, file);
+    const relPath = repoRelative(projectRoot, file);
     const content = fs.readFileSync(file, 'utf-8');
 
     // Check for unclosed JSX tags.
@@ -204,12 +293,41 @@ class SyntaxModule extends BaseModule {
   }
 
   _checkJsonSyntax(file, result, projectRoot) {
-    const relPath = path.relative(projectRoot, file);
+    const relPath = repoRelative(projectRoot, file);
+    // Declared out here on purpose: the JSONC retry below lives in the
+    // `catch`, and a `const` inside the `try` is not in scope there. It
+    // used to be, which made the retry throw ReferenceError — swallowed by
+    // the bare `catch` on the retry itself, so every commented tsconfig.json
+    // was reported as a plain JSON syntax error and the JSONC branch below
+    // had never once run.
+    let content;
     try {
-      const content = fs.readFileSync(file, 'utf-8');
+      // A UTF-8 BOM is not JSON to JSON.parse but every editor that writes
+      // one (Visual Studio's launchSettings.json) reads it back fine.
+      content = fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '');
       JSON.parse(content);
       result.addCheck(`json:${relPath}`, true);
     } catch (err) {
+      // tsconfig / jsconfig / devcontainer / .vscode files are JSONC by
+      // specification — comments and trailing commas are legal there, and the
+      // tools that own those formats read them without complaint. Retrying is
+      // scoped to those filenames, so a trailing comma in an ordinary
+      // `data/config.json` is still the real error it has always been, and a
+      // genuinely malformed tsconfig still fails the second parse.
+      if (isJsoncPath(relPath)) {
+        try {
+          JSON.parse(stripJsonc(content));
+          result.addCheck(`json:${relPath}`, true, {
+            message: 'Valid JSONC (comments / trailing commas permitted in this file type)',
+          });
+          return;
+        } catch (retryErr) {
+          // Malformed even as JSONC — fall through to the real error. Only
+          // a parse failure belongs here; anything else is a bug in this
+          // module and must not be silently absorbed.
+          if (retryErr instanceof ReferenceError || retryErr instanceof TypeError) throw retryErr;
+        }
+      }
       result.addCheck(`json:${relPath}`, false, {
         file: relPath,
         message: err.message,
@@ -219,11 +337,11 @@ class SyntaxModule extends BaseModule {
   }
 
   _checkYamlSyntax(file, result, projectRoot) {
-    const relPath = path.relative(projectRoot, file);
+    const relPath = repoRelative(projectRoot, file);
     const content = fs.readFileSync(file, 'utf-8');
 
     // Basic YAML validation — check for common errors
-    const lines = content.split('\n');
+    const lines = content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       // Tab indentation (YAML requires spaces)
@@ -242,11 +360,11 @@ class SyntaxModule extends BaseModule {
   }
 
   _checkTomlSyntax(file, result, projectRoot) {
-    const relPath = path.relative(projectRoot, file);
+    const relPath = repoRelative(projectRoot, file);
     const content = fs.readFileSync(file, 'utf-8');
 
     // Basic TOML validation
-    const lines = content.split('\n');
+    const lines = content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const raw = lines[i];
       const line = raw.trim();
@@ -270,7 +388,7 @@ class SyntaxModule extends BaseModule {
   }
 
   _checkCssSyntax(file, result, projectRoot) {
-    const relPath = path.relative(projectRoot, file);
+    const relPath = repoRelative(projectRoot, file);
     const content = fs.readFileSync(file, 'utf-8');
 
     // Check for balanced braces
@@ -298,7 +416,7 @@ class SyntaxModule extends BaseModule {
   }
 
   _checkHtmlSyntax(file, result, projectRoot) {
-    const relPath = path.relative(projectRoot, file);
+    const relPath = repoRelative(projectRoot, file);
     const content = fs.readFileSync(file, 'utf-8');
 
     // Check for doctype
@@ -327,7 +445,7 @@ class SyntaxModule extends BaseModule {
     }
   }
 
-  _checkTypeScript(projectRoot, result) {
+  _checkTypeScript(projectRoot, result, config) {
     // Discover every tsconfig.json in the workspace (depth-limited so we
     // don't walk node_modules). Then run tsc only in directories where
     // the tsconfig is "real" — i.e. has compilerOptions configured. Stub
@@ -337,11 +455,44 @@ class SyntaxModule extends BaseModule {
     // inputs found" noise that drowns out real findings.
     const tscDirs = this._discoverRealTsconfigs(projectRoot);
 
+    // A workspace monorepo's root tsconfig is the shared BASE its packages
+    // extend, not a project: compiled from the root, every package loses
+    // its own `paths` / `jsx` / `types`. On Tallrig (audit 2026-10-02) that
+    // produced 1,699 "Cannot find module '~/lib/…'" errors while the repo's
+    // own per-package typecheck (95 tasks) was green. When member packages
+    // have their own real tsconfig, each is checked with it and the root
+    // compile is skipped (and said so). Hoisted workspaces keep a single
+    // node_modules at the root, so members may borrow it.
+    const workspaceRoot = isWorkspaceRoot(projectRoot);
+    const skipRootCompile = workspaceRoot && tscDirs.some((d) => d !== projectRoot);
+    const rootDepsInstalled = fs.existsSync(path.join(projectRoot, 'node_modules'));
+    let rootSkipped = false;
+
     let anyRan = false;
-    let allPass = true;
+    let ranCount = 0;
     const allErrors = [];
 
+    // Issue #630: each iteration below is a synchronous `npx tsc` subprocess
+    // (spawn + module resolution + real type-check), so this loop's cost is
+    // O(real tsconfigs found), not O(files). On a 76-package monorepo that
+    // is 76 sequential compiles — measured at ~272s of a ~273s total quick
+    // suite on a throwaway 76-package/~4200-file fixture, vs ~50s for the
+    // next-slowest module, and because `_exec` (execSync) is synchronous it
+    // blocks the event loop, so nothing else in --parallel mode could
+    // progress either. The budget below is consulted only BETWEEN projects,
+    // never mid-compile, so a repo with one real tsconfig — the common case,
+    // and every repo in reliability-corpus/real-world.json — always gets its
+    // one full compile; only a tree with many real tsconfigs has the tail
+    // cut, and honestly (three-state: says what was not checked), never
+    // silently.
+    const syntaxConfig = config && config.getModuleConfig ? config.getModuleConfig('syntax') : {};
+    const timeBudgetMs = (syntaxConfig && syntaxConfig.tsTimeBudgetMs) || DEFAULT_TS_TIME_BUDGET_MS;
+    const deadline = Date.now() + timeBudgetMs;
+    const skippedDirs = [];
+
     for (const dir of tscDirs) {
+      if (Date.now() > deadline) { skippedDirs.push(dir); continue; }
+
       // Skip subprojects whose deps aren't installed. `tsc --noEmit` against
       // a directory without node_modules emits "Cannot find type definition
       // for X" noise that has nothing to do with the user's code. The CI
@@ -349,32 +500,89 @@ class SyntaxModule extends BaseModule {
       // root); leaf packages without their own node_modules (vscode-extension/,
       // mcp-server stubs, etc.) are intentionally not type-checked here.
       const isRoot = dir === projectRoot;
+      if (isRoot && skipRootCompile) { rootSkipped = true; continue; }
       const hasOwnDeps = fs.existsSync(path.join(dir, 'node_modules'));
-      const inheritsRootDeps = isRoot && fs.existsSync(path.join(projectRoot, 'node_modules'));
+      const inheritsRootDeps = (isRoot || workspaceRoot) && rootDepsInstalled;
       if (!hasOwnDeps && !inheritsRootDeps) continue;
       anyRan = true;
-      const { exitCode, stdout, stderr } = this._exec('npx tsc --noEmit 2>&1', {
+      ranCount += 1;
+      const { exitCode, stdout, stderr } = this._exec(`${tscCommand(dir, projectRoot)} --noEmit 2>&1`, {
         cwd: dir,
         timeout: 120000,
       });
       if (exitCode !== 0) {
-        allPass = false;
+        // Issue #649 (D2): a nonzero exit does not by itself mean tsc found
+        // a type error — `npx` failing to resolve, a per-call timeout, or a
+        // compiler crash also exit nonzero but leave nothing matching
+        // `error TS` in the output. Only real `error TSxxxx` diagnostics
+        // are collected here; pass/fail below is decided from THIS array,
+        // never from the raw exit code, so a checked-clean project can
+        // never be reported as "0 TypeScript error(s)" and failed.
         const output = stdout + stderr;
-        const errors = output.split('\n').filter(l => l.includes('error TS'));
+        const errors = output.split(/\r?\n/).filter(l => l.includes('error TS'));
         allErrors.push(...errors);
       }
     }
 
-    if (!anyRan) {
-      result.addCheck('typescript-strict', true, { message: 'No real tsconfig.json found (stub configs without compilerOptions are skipped)', severity: 'info' });
-    } else if (allPass) {
-      result.addCheck('typescript-strict', true);
-    } else {
+    if (rootSkipped) {
+      result.addCheck('typescript-strict:workspace-root', true, {
+        severity: 'info',
+        message: 'Root tsconfig.json is the shared base of a workspace monorepo — each package was type-checked ' +
+          'with its own tsconfig instead of compiling the whole tree from the root',
+      });
+    }
+
+    if (skippedDirs.length > 0) {
+      const shown = skippedDirs.slice(0, 5).map((d) => repoRelative(projectRoot, d) || '.');
+      result.addCheck('typescript-strict:budget', true, {
+        severity: 'info',
+        // Every skipped project is named in `details` so "quick suite green" can never
+        // be read as "types checked" on a tree where most packages were not (Tallrig, 22 Sep).
+        details: skippedDirs.map((d) => repoRelative(projectRoot, d) || '.'),
+        message: `${skippedDirs.length} additional TypeScript project(s) NOT type-checked — ` +
+          `the ${Math.round(timeBudgetMs / 1000)}s tsc time budget was reached on a large tree ` +
+          `(not checked: ${shown.join(', ')}${skippedDirs.length > shown.length ? ', …' : ''}). ` +
+          'Run "gatetest --project <package>" to check one directly, or raise ' +
+          'modules.syntax.tsTimeBudgetMs in .gatetest.json.',
+      });
+    }
+
+    // Issue #649 (D2): a check must never contradict its own message
+    // (Doctrine #1), and a budget cut is "not checked", not a failure. The
+    // three states, in priority order:
+    //   1. Real tsc errors were found in a checked project → failed, with
+    //      the errors in details (unchanged from before).
+    //   2. Nothing ran (no real tsconfig, or the budget was gone before the
+    //      first project) → the existing info line.
+    //   3. Everything that ran was clean, but the budget skipped the rest →
+    //      passed:true, severity info, and the message says exactly what
+    //      was and was not checked — never a bare "0 TypeScript error(s)"
+    //      FAILURE, which is what a budget-limited run on Tallrig's
+    //      75-package monorepo produced before this fix (nonzero exits
+    //      from timed-out/uninstallable `npx tsc` calls were treated as
+    //      real type errors even though nothing matched `error TS`).
+    if (allErrors.length > 0) {
       result.addCheck('typescript-strict', false, {
         message: `${allErrors.length} TypeScript error(s)`,
         details: allErrors.slice(0, 10),
         suggestion: 'Run "npx tsc --noEmit" to see all errors',
       });
+    } else if (!anyRan) {
+      result.addCheck('typescript-strict', true, {
+        message: skippedDirs.length > 0
+          ? 'The tsc time budget was reached before any project could be checked — see typescript-strict:budget above'
+          : 'No real tsconfig.json found (stub configs without compilerOptions are skipped)',
+        severity: 'info',
+      });
+    } else if (skippedDirs.length > 0) {
+      const totalProjects = ranCount + skippedDirs.length;
+      result.addCheck('typescript-strict', true, {
+        severity: 'info',
+        message: `${ranCount} of ${totalProjects} TypeScript projects type-checked, ${skippedDirs.length} not checked — ` +
+          'tsc time budget; see typescript-strict:budget',
+      });
+    } else {
+      result.addCheck('typescript-strict', true);
     }
   }
 
@@ -391,11 +599,7 @@ class SyntaxModule extends BaseModule {
    */
   _discoverRealTsconfigs(projectRoot) {
     const found = new Set();
-    const skip = new Set([
-      'node_modules', '.git', 'dist', 'build', 'coverage',
-      '.next', '.nuxt', '.svelte-kit', '.output', '.vercel', '.turbo',
-      '.gatetest', '.claude', 'out', 'vendor', '__pycache__',
-    ]);
+    const skip = WALK_EXCLUDE_SET;
 
     const isRealConfig = (configPath) => {
       try {
@@ -438,7 +642,7 @@ class SyntaxModule extends BaseModule {
     const maxReports = 10;
 
     for (const file of jsFiles) {
-      const relPath = path.relative(projectRoot, file);
+      const relPath = repoRelative(projectRoot, file);
       const raw = fs.readFileSync(file, 'utf-8');
       const dir = path.dirname(file);
 
@@ -549,7 +753,7 @@ class SyntaxModule extends BaseModule {
       // could only false-positive.
       if (parsedOk.has(file)) continue;
 
-      const relPath = path.relative(projectRoot, file);
+      const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
 
       // Strip strings / template literals / regex / comments FIRST, so a
@@ -581,142 +785,6 @@ class SyntaxModule extends BaseModule {
       }
     }
   }
-}
-
-// State-machine source stripper. Walks char-by-char and replaces the
-// contents of strings / template literals / regex literals / comments
-// with a single space, leaving structural punctuation intact for
-// downstream paren-counting. Approximate (regex vs. division heuristic
-// is the standard one), but far more accurate than a single regex.
-function stripStringsAndComments(src) {
-  const out = [];
-  const STATE = {
-    NORMAL: 0,
-    LINE_COMMENT: 1,
-    BLOCK_COMMENT: 2,
-    SQ_STRING: 3,
-    DQ_STRING: 4,
-    TEMPLATE: 5,
-    TEMPLATE_EXPR: 6,
-    REGEX: 7,
-    REGEX_CLASS: 8,
-  };
-  let state = STATE.NORMAL;
-  let templateExprDepth = 0;
-  // Tokens after which `/` is interpreted as a regex literal (otherwise division).
-  const REGEX_PRECEDERS = /[=(,;:!&|?{}[\n+\-*<>%^~]/;
-  let lastSig = '\n';
-
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i];
-    const next = src[i + 1] || '';
-    if (state === STATE.NORMAL || state === STATE.TEMPLATE_EXPR) {
-      if (c === '/' && next === '/') {
-        state = STATE.LINE_COMMENT;
-        out.push(' ', ' ');
-        i++;
-        continue;
-      }
-      if (c === '/' && next === '*') {
-        state = STATE.BLOCK_COMMENT;
-        out.push(' ', ' ');
-        i++;
-        continue;
-      }
-      if (c === "'") { state = STATE.SQ_STRING; out.push(c); continue; }
-      if (c === '"') { state = STATE.DQ_STRING; out.push(c); continue; }
-      if (c === '`') { state = STATE.TEMPLATE; out.push(c); continue; }
-      if (c === '/' && REGEX_PRECEDERS.test(lastSig)) {
-        state = STATE.REGEX;
-        out.push(c);
-        continue;
-      }
-      if (state === STATE.TEMPLATE_EXPR) {
-        if (c === '{') templateExprDepth++;
-        else if (c === '}') {
-          templateExprDepth--;
-          if (templateExprDepth === 0) {
-            state = STATE.TEMPLATE;
-            out.push(c);
-            continue;
-          }
-        }
-      }
-      out.push(c);
-      if (!/\s/.test(c)) lastSig = c;
-      continue;
-    }
-    if (state === STATE.LINE_COMMENT) {
-      if (c === '\n') { state = STATE.NORMAL; out.push(c); lastSig = '\n'; }
-      else out.push(' ');
-      continue;
-    }
-    if (state === STATE.BLOCK_COMMENT) {
-      if (c === '*' && next === '/') {
-        state = STATE.NORMAL;
-        out.push(' ', ' ');
-        i++;
-      } else {
-        out.push(c === '\n' ? '\n' : ' ');
-      }
-      continue;
-    }
-    if (state === STATE.SQ_STRING) {
-      if (c === '\\') { out.push(' '); if (next) { out.push(' '); i++; } continue; }
-      if (c === "'") { state = STATE.NORMAL; out.push(c); lastSig = c; continue; }
-      out.push(c === '\n' ? '\n' : ' ');
-      continue;
-    }
-    if (state === STATE.DQ_STRING) {
-      if (c === '\\') { out.push(' '); if (next) { out.push(' '); i++; } continue; }
-      if (c === '"') { state = STATE.NORMAL; out.push(c); lastSig = c; continue; }
-      out.push(c === '\n' ? '\n' : ' ');
-      continue;
-    }
-    if (state === STATE.TEMPLATE) {
-      if (c === '\\') { out.push(' '); if (next) { out.push(' '); i++; } continue; }
-      if (c === '`') { state = STATE.NORMAL; out.push(c); lastSig = c; continue; }
-      if (c === '$' && next === '{') {
-        state = STATE.TEMPLATE_EXPR;
-        templateExprDepth = 1;
-        out.push(c, next);
-        i++;
-        continue;
-      }
-      out.push(c === '\n' ? '\n' : ' ');
-      continue;
-    }
-    if (state === STATE.REGEX) {
-      if (c === '\\') { out.push(' '); if (next) { out.push(' '); i++; } continue; }
-      if (c === '[') { state = STATE.REGEX_CLASS; out.push(' '); continue; }
-      if (c === '/') {
-        state = STATE.NORMAL;
-        out.push(c);
-        // Consume any flag chars (gimsuy)
-        let j = i + 1;
-        while (j < src.length && /[gimsuy]/.test(src[j])) { out.push(src[j]); j++; }
-        i = j - 1;
-        lastSig = '/';
-        continue;
-      }
-      if (c === '\n') {
-        // Unterminated regex — bail back to NORMAL to avoid eating the rest of the file.
-        state = STATE.NORMAL;
-        out.push(c);
-        lastSig = '\n';
-        continue;
-      }
-      out.push(' ');
-      continue;
-    }
-    if (state === STATE.REGEX_CLASS) {
-      if (c === '\\') { out.push(' '); if (next) { out.push(' '); i++; } continue; }
-      if (c === ']') { state = STATE.REGEX; out.push(' '); continue; }
-      out.push(c === '\n' ? '\n' : ' ');
-      continue;
-    }
-  }
-  return out.join('');
 }
 
 module.exports = SyntaxModule;

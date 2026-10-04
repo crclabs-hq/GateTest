@@ -28,12 +28,31 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { createLimiter: _createChatLimiter, PRESETS: _CHAT_PRESETS } = require("@lib/rate-limit") as {
+  createLimiter: (preset: { windowMs: number; maxRequests: number }) => {
+    guard: (req: NextRequest) => Promise<{ allowed: boolean; body?: unknown; status?: number; headers?: Record<string, string> }>;
+  };
+  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
+};
+const _chatLimiter = _createChatLimiter(_CHAT_PRESETS.chat || { windowMs: 60_000, maxRequests: 10 });
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
+
+// Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — chat runs on OUR
+// Anthropic key with no per-request payment. One daily ceiling shared by
+// every automatic caller; see website/app/lib/server-spend-guard.js.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { checkServerSpend, recordServerSpend } = require("@/app/lib/server-spend-guard") as {
+  checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string }>;
+  recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
+};
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
+const ANTHROPIC_API_URL = anthropicApiUrl();
 
 interface InboundMessage {
   role?: string;
@@ -91,22 +110,24 @@ export async function POST(req: NextRequest) {
   // Best-effort rate limit. Reusing the existing limiter avoids a new
   // dep. Failures fall through (don't crash chat over rate-limit infra).
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-      createLimiter: (preset: { windowMs: number; maxRequests: number }) => {
-        guard: (req: NextRequest) => Promise<{ allowed: boolean; body?: unknown; status?: number; headers?: Record<string, string> }>;
-      };
-      PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-    };
-    const limiter = createLimiter(PRESETS.chat || { windowMs: 60_000, maxRequests: 10 });
-    const rl = await limiter.guard(req);
+    // Module-scoped: a limiter created per request starts every window at
+    // zero, so the 10/min cap never fired (2026-08-18 audit).
+    const rl = await _chatLimiter.guard(req);
     if (!rl.allowed) {
       return new Response(makeLocalStream("You're sending messages a bit fast — give it a moment and I'll catch up."), {
         status: 200,
         headers: sseHeaders(),
       });
     }
-  } catch { /* limiter unavailable — proceed */ }
+  } catch { /* error-ok — rate limiter unavailable — the support widget proceeds unthrottled rather than failing closed */ }
+
+  const spendCheck = await checkServerSpend({});
+  if (!spendCheck.allowed) {
+    return NextResponse.json(
+      { error: "AI assistance is paused for today: daily budget reached", reason: spendCheck.reason },
+      { status: 503 }
+    );
+  }
 
   const systemPrompt = sp.buildSystemPrompt();
   const upstreamBody = JSON.stringify({
@@ -123,7 +144,7 @@ export async function POST(req: NextRequest) {
       method: "POST",
       headers: {
         "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
+        "anthropic-version": anthropicVersion(),
         "Content-Type": "application/json",
       },
       body: upstreamBody,
@@ -138,7 +159,7 @@ export async function POST(req: NextRequest) {
 
   if (!upstream.ok || !upstream.body) {
     let detail = "";
-    try { detail = (await upstream.text()).slice(0, 200); } catch { /* ignore */ }
+    try { detail = (await upstream.text()).slice(0, 200); } catch { /* error-ok — error body unreadable — the status alone is reported to the user */ }
     return new Response(makeLocalStream(`The chat agent is having a hiccup (status ${upstream.status}). Try again in a few seconds — these are usually transient. ${detail}`.trim()), {
       status: 200,
       headers: sseHeaders(),
@@ -156,11 +177,13 @@ export async function POST(req: NextRequest) {
     async start(controller) {
       let buffer = "";
       let closed = false;
+      let usageIn = 0;
+      let usageOut = 0;
       const send = (event: string, data: unknown) => {
         if (closed) return;
         try {
           controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-        } catch { /* stream closed */ }
+        } catch { /* error-ok — stream closed */ }
       };
       try {
         while (true) {
@@ -178,17 +201,31 @@ export async function POST(req: NextRequest) {
               const evt = JSON.parse(payload);
               if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
                 send("token", { text: String(evt.delta.text || "") });
+              } else if (evt.type === "message_start") {
+                usageIn = evt.message?.usage?.input_tokens || usageIn;
+                usageOut = evt.message?.usage?.output_tokens || usageOut;
+              } else if (evt.type === "message_delta") {
+                usageOut = evt.usage?.output_tokens || usageOut;
               } else if (evt.type === "message_stop") {
                 send("done", {});
               }
-            } catch { /* ignore malformed event */ }
+            } catch { /* error-ok — ignore malformed event */ }
           }
         }
+        // Record AFTER the stream completes — usage numbers only arrive
+        // once Anthropic has sent the full message_start/message_delta pair.
+        // Best-effort; never blocks or fails the response already sent.
+        await recordServerSpend({
+          route: "/api/chat",
+          model: sp.CHAT_MODEL,
+          inputTokens: usageIn,
+          outputTokens: usageOut,
+        });
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Stream interrupted" });
       } finally {
         closed = true;
-        try { controller.close(); } catch { /* already closed */ }
+        try { controller.close(); } catch { /* error-ok — already closed */ }
       }
     },
   });

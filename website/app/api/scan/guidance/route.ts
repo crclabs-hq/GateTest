@@ -10,7 +10,38 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { createLimiter: _mkLimiter, PRESETS: _RL_PRESETS } = require("@lib/rate-limit") as {
+  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
+    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
+  };
+  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
+};
+const _guidanceLimiter = _mkLimiter(_RL_PRESETS.scanFix);
 import { httpsJsonRequest } from "../../../lib/github-app";
+
+// Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
+// route — it was an inline literal, invisible to the override (KI #78).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
+
+// Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — guidance runs on OUR
+// Anthropic key with no per-request payment. One daily ceiling shared by
+// every automatic caller; see website/app/lib/server-spend-guard.js.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { checkServerSpend, recordServerSpend } = require("@/app/lib/server-spend-guard") as {
+  checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string }>;
+  recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
+};
+
+// Input bounds (issue count, field lengths, AI calls per request) — one
+// definition, node-tested in tests/scan-public-routes.test.js.
+const { cleanGuidanceIssues, MAX_AI_ISSUES } = require("@/app/lib/guidance-input") as {
+  cleanGuidanceIssues: (raw: unknown) => IssueInput[];
+  MAX_AI_ISSUES: number;
+};
 
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "";
 
@@ -159,7 +190,7 @@ const PATTERNS: Array<{
   },
 ];
 
-async function askClaudeGuidance(issue: IssueInput): Promise<Guidance> {
+async function askClaudeGuidance(issue: IssueInput, onUsage?: (u: { inputTokens: number; outputTokens: number }) => void): Promise<Guidance> {
   if (!ANTHROPIC_API_KEY) {
     return {
       module: issue.module,
@@ -190,26 +221,29 @@ Rules:
 - 3-5 steps max.`;
 
   const body = JSON.stringify({
-    model: "claude-sonnet-5",
+    model: CHEAP_MODEL,
     max_tokens: 1024,
     messages: [{ role: "user", content: prompt }],
   });
 
   try {
     const res = await httpsJsonRequest({
-      hostname: "api.anthropic.com",
-      port: 443,
-      path: "/v1/messages",
+      hostname: anthropicEndpoint().hostname,
+      port: anthropicEndpoint().port,
+      path: anthropicApiPath("/v1/messages"),
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "anthropic-version": "2023-06-01",
+        "anthropic-version": anthropicVersion(),
         "x-api-key": ANTHROPIC_API_KEY,
         "Content-Length": String(Buffer.byteLength(body)),
       },
     }, body);
 
     if (res.status !== 200) throw new Error(`API ${res.status}`);
+
+    const usage = res.data.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+    if (onUsage) onUsage({ inputTokens: usage?.input_tokens || 0, outputTokens: usage?.output_tokens || 0 });
 
     const content = res.data.content as Array<{ type: string; text: string }>;
     const text = content?.[0]?.text || "";
@@ -236,14 +270,36 @@ Rules:
   }
 }
 
+// auth-public — reached credential-free ON PURPOSE: the hosted MCP core
+// (app/lib/mcp-remote-core.cjs) proxies explain_finding here server-to-server and
+// forwards no caller key, and the admin panels call it from the browser. The
+// deliberate control for the Claude spend is _guidanceLimiter above (chosen over
+// auth in the 2026-08-18 audit, asserted by tests/api-hardening-2026-08-18.test.js).
+// KNOWN GAP, escalated to Craig 2026-08-31: because the paid MCP gate sits in the
+// MCP layer and not here, calling this route directly bypasses the $29/mo tier.
+// Closing it means threading an internal service token through mcp-remote-core —
+// a paid-tier change, so Boss Rule, not a unilateral fix.
+// Spend controls: cleanGuidanceIssues bounds each request (at most 50 issues,
+// 2,000-character fields, MAX_AI_ISSUES model calls — its cost is capped
+// before the ceiling is asked), the per-IP limiter bounds how many requests,
+// and checkServerSpend is the daily server-key ceiling
+// (GATETEST_DAILY_API_BUDGET_USD; unset = no ceiling, so it must be set on
+// the box for Meter 3 to hold).
 export async function POST(req: NextRequest) {
-  let body: { issues?: IssueInput[] };
+  let body: { issues?: unknown };
   try { body = await req.json(); } catch {
     return NextResponse.json({ error: "Invalid request" }, { status: 400 });
   }
 
-  const issues = body.issues || [];
+  const issues = cleanGuidanceIssues(body && typeof body === "object" ? body.issues : undefined);
   if (issues.length === 0) return NextResponse.json({ guidance: [] });
+
+  // Up to 20 Claude calls per request on OUR key with no limiter was free
+  // AI spend for anyone (2026-08-18 audit).
+  const rl = await _guidanceLimiter.guard(req);
+  if (!rl.allowed) {
+    return NextResponse.json(rl.body || { error: "Too many requests — try again in a minute" }, { status: rl.status || 429, headers: rl.headers });
+  }
 
   // First pass: match known patterns instantly (no API call)
   const guidance: Guidance[] = [];
@@ -262,10 +318,39 @@ export async function POST(req: NextRequest) {
     if (!matched) unmatched.push(issue);
   }
 
-  // Second pass: Claude for the rest (parallel, capped)
-  const claudeResults = await Promise.allSettled(
-    unmatched.slice(0, 20).map(askClaudeGuidance) // cap at 20 to control cost
-  );
+  // Second pass: Claude for the rest (parallel, capped). Gated by the daily
+  // server-key spend ceiling (Usage Doctrine Meter 3) — only when there's
+  // actually an AI call to make; the pattern-matched issues above are free.
+  let claudeResults: PromiseSettledResult<Guidance>[] = [];
+  if (unmatched.length > 0) {
+    const spendCheck = await checkServerSpend({});
+    if (!spendCheck.allowed) {
+      return NextResponse.json(
+        { error: "AI assistance is paused for today: daily budget reached", reason: spendCheck.reason },
+        { status: 503 }
+      );
+    }
+
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    const onUsage = (u: { inputTokens: number; outputTokens: number }) => {
+      totalInputTokens += u.inputTokens;
+      totalOutputTokens += u.outputTokens;
+    };
+
+    claudeResults = await Promise.allSettled(
+      unmatched.slice(0, MAX_AI_ISSUES).map((issue) => askClaudeGuidance(issue, onUsage)) // cap to control cost
+    );
+
+    if (totalInputTokens > 0 || totalOutputTokens > 0) {
+      await recordServerSpend({
+        route: "/api/scan/guidance",
+        model: CHEAP_MODEL,
+        inputTokens: totalInputTokens,
+        outputTokens: totalOutputTokens,
+      });
+    }
+  }
 
   for (const r of claudeResults) {
     if (r.status === "fulfilled") guidance.push(r.value);

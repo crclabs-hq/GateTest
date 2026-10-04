@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import path from "node:path";
+import { LEGACY_SITE_HOSTS } from "./app/lib/legacy-site-hosts.js";
 
 // Treat the REPO root (one level above this file) as the build / tracing
 // root so `@lib/*` aliases that point at `../lib/*` resolve correctly.
@@ -29,7 +30,66 @@ const CLI_ENGINE_ROUTES = [
   "/api/scan/run/route",
 ];
 
+// The one public origin (CLAUDE.md THE DOMAIN: never a domain literal in
+// runtime code). `www.` is not a second site: the proxy in front of the box
+// forwards both hosts to this process, so the redirect has to live here.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { DEFAULT_SITE_URL } = require("./app/lib/site-url.js") as { DEFAULT_SITE_URL: string };
+
+const siteOrigin = new URL(process.env.NEXT_PUBLIC_BASE_URL || DEFAULT_SITE_URL);
+
+// URLs people guess that never existed here. Each target was checked live
+// (200) on 2026-09-14 before the redirect was written; /support and /contact
+// land on the FAQ's "Still have questions? support@…" line because there is
+// no dedicated support page — a redirect to a 404 is worse than the 404.
+const GUESSED_URLS: Array<{ source: string; destination: string; permanent: boolean }> = [
+  { source: "/support", destination: "/#faq", permanent: false },
+  { source: "/contact", destination: "/#faq", permanent: false },
+  { source: "/terms", destination: "/legal/terms", permanent: true },
+  { source: "/privacy", destination: "/legal/privacy", permanent: true },
+  // /account never existed; the weekly-digest email's unsubscribe link
+  // (website/app/lib/weekly-digest.js) points at /account/notifications and
+  // already-sent mails carry it. Subscriptions are managed on /billing.
+  { source: "/account", destination: "/dashboard", permanent: false },
+  { source: "/account/notifications", destination: "/billing", permanent: false },
+];
+
+// Sign-in with GitHub IS sign-up (#810), so the URLs a prospect types to
+// register all go to /login. `statusCode: 301`, not `permanent: true`, because
+// Next sends `permanent: true` as 308 and the ask was a 301.
+const SIGNUP_URLS = ["/register", "/signup", "/sign-up"].map((source) => ({
+  source,
+  destination: "/login",
+  statusCode: 301,
+}));
+
+// Redirect-only routes live here, not in a page.tsx that calls redirect().
+// A statically prerendered page that redirects is served as its 307 PLUS the
+// rendered Next.js error shell (`<html id="__next_error__">`, 16,518 bytes for
+// /docs — #812), which crawlers and monitors read as an error page. A config
+// redirect is the same 307 with an empty body. Same targets as the pages they
+// replaced: /docs has no index of its own (live-site audit 2026-09-10), /scan
+// was a primary CTA target with no page, and the Hall of Scans was retired
+// 2026-09-10 (current numbers live on /precision).
+const REDIRECT_ONLY_ROUTES: Array<{ source: string; destination: string; permanent: boolean }> = [
+  { source: "/docs", destination: "/developers", permanent: false },
+  { source: "/scan", destination: "/playground", permanent: false },
+  { source: "/scans", destination: "/precision", permanent: false },
+];
+
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
+  // `.next/standalone` is what the Dockerfile ships. It is opt-in because
+  // `next start` — how the systemd unit on the box runs the site — refuses
+  // to serve a standalone build; the Dockerfile sets the flag, the box does
+  // not. (Declared in website/.env.example like every other env read.)
+  output: process.env.NEXT_OUTPUT_STANDALONE === "1" ? "standalone" : undefined,
+  // The deploy builds into a staging directory (NEXT_DIST_DIR=.next-staging)
+  // while the running server keeps serving .next, then swaps the two and
+  // restarts. Building in place served HTTP 500 for every /_next/static
+  // chunk for the length of the build, on every deploy (2026-10-04 crawl).
+  // Unset (local dev, `next start`, CI), it is the default `.next`.
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   outputFileTracingRoot: repoRoot,
   outputFileTracingIncludes: Object.fromEntries(
     CLI_ENGINE_ROUTES.map((route) => [route, ["../src/**"]])
@@ -38,6 +98,53 @@ const nextConfig: NextConfig = {
     root: repoRoot,
   },
   serverExternalPackages: ["ssh2"],
+  async redirects() {
+    return [
+      {
+        // www → apex, 301, path and query preserved.
+        source: "/:path*",
+        has: [{ type: "host", value: `www.${siteOrigin.host}` }],
+        destination: `${siteOrigin.origin}/:path*`,
+        permanent: true,
+      },
+      // Former domains (lib/legacy-site-hosts.js), apex and www →
+      // the canonical origin, permanent, path and query preserved — the
+      // badge URLs in customers' READMEs keep rendering. 308 keeps the
+      // method, so an old API client's POST is not turned into a GET.
+      ...LEGACY_SITE_HOSTS.flatMap((host) => [host, `www.${host}`]).map((host) => ({
+        source: "/:path*",
+        has: [{ type: "host" as const, value: host }],
+        destination: `${siteOrigin.origin}/:path*`,
+        permanent: true,
+      })),
+      // /preview reviewed the v2 homepage in isolation before launch
+      // (issue #636); the owner approved it 2026-09-23 and it is now
+      // promoted to / (issue #686 phase 3, website/app/page.tsx). Kept as a
+      // permanent redirect rather than deleted outright — the link was
+      // shared and bookmarked during the review period.
+      { source: "/preview", destination: "/", permanent: true },
+      // /regulation/soc2 sold a SOC 2 readiness angle GateTest does not
+      // provide: a SOC 2 compliance scan is a separate future product, not
+      // built or sold (Craig, 2026-10-01). The page was indexed, so it
+      // redirects permanently to the regulation index instead of 404ing.
+      { source: "/regulation/soc2", destination: "/regulation", permanent: true },
+      ...GUESSED_URLS,
+      ...SIGNUP_URLS,
+      ...REDIRECT_ONLY_ROUTES,
+    ];
+  },
+  async rewrites() {
+    return [
+      // /health and /healthz are the orchestrator-convention paths a load
+      // balancer or uptime checker tries by default; the real liveness
+      // route is /api/health (P2, outside reviewer 2026-09-26 — both 404'd
+      // as HTML before this). A rewrite keeps the URL in the address bar
+      // (unlike a redirect) and answers with the same JSON `/api/health`
+      // already serves, in one request.
+      { source: "/health", destination: "/api/health" },
+      { source: "/healthz", destination: "/api/health" },
+    ];
+  },
   async headers() {
     return [
       {
@@ -54,24 +161,13 @@ const nextConfig: NextConfig = {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=(), interest-cohort=()",
           },
-          {
-            key: "Content-Security-Policy",
-            value: [
-              "default-src 'self'",
-              "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com", // web-headers-ok — unsafe-eval required by Stripe.js (https://stripe.com/docs/security/guide#content-security-policy)
-              "style-src 'self' 'unsafe-inline'",
-              "img-src 'self' data: https: blob:",
-              "font-src 'self' data:",
-              "worker-src 'self' blob:",
-              "connect-src 'self' https://api.stripe.com https://api.anthropic.com https://api.github.com https://github.com",
-              "frame-src https://js.stripe.com https://hooks.stripe.com",
-              "frame-ancestors 'self'",
-              "form-action 'self' https://checkout.stripe.com",
-              "base-uri 'self'",
-              "object-src 'none'",
-              "upgrade-insecure-requests",
-            ].join("; "),
-          },
+          // Content-Security-Policy is NOT set here (GT-10, outside reviewer
+          // 2026-09-26): it needs a fresh nonce every request, which a
+          // static `headers()` config can't generate. `website/proxy.ts`
+          // sets it per request from the one CSP definition in
+          // `app/lib/csp.js`; `tests/website-csp-nonce.test.js` is the
+          // control pair proving script-src never regains 'unsafe-eval' /
+          // 'unsafe-inline' in production.
           { key: "X-DNS-Prefetch-Control", value: "on" },
         ],
       },

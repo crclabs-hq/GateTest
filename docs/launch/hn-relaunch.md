@@ -61,7 +61,7 @@ blog post is live with real numbers.
 **Body draft (verify starred facts at launch hour, per show-hn-FINAL.md):**
 
 ```
-GateTest is a CI quality gate: 120 checks, and instead of just failing
+GateTest is a CI quality gate: 121 checks, and instead of just failing
 your build it opens a PR that fixes what it found — each fix re-scanned
 against the gate, with an auto-written regression test and a second-AI
 pair review before anything ships. Pay per scan, no subscription.
@@ -74,7 +74,7 @@ of our own marketing claims found numbers that had drifted from reality
 scanner's findings forced the copy to change, and that's now a test in
 our CI: marketing claims that drift from the product fail the build.
 
-Try it free, no signup: https://gatetest.ai/web scans any public site in
+Try it free, no signup: https://gatetest.io/web scans any public site in
 a real browser. The CLI is MIT: npx -p @gatetest/cli gatetest
 
 Happy to answer anything, including "why should I trust an AI to write
@@ -109,7 +109,7 @@ regression test and never auto-merges.
 | Angle used | |
 | Posted (UTC + ET) | |
 | Peak rank / points / comments | |
-| gatetest.ai visits in 24h | |
+| gatetest.io visits in 24h | |
 | Free scans run | |
 | Paid conversions | |
 | What we'd change | |

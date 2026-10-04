@@ -1,29 +1,52 @@
 'use strict';
 
-const { checkUrl } = require('./live-crawler-http-helpers');
+const {
+  normaliseCrawlUrl, aliasTarget, errorContentTypes,
+  createExternalLinkChecker, recordBrokenLink,
+} = require('./live-crawler-http-helpers');
+const { sameOrigin, parseCookiesForBrowser } = require('./live-crawler-auth');
 
-const RENDERED_ERROR_PATTERNS = [
-  { regex: /application error/i, type: 'app-error' },
-  { regex: /internal server error/i, type: 'server-error' },
-  { regex: /page not found/i, type: '404-content' },
-  { regex: /something went wrong/i, type: 'generic-error' },
-  { regex: /uncaught (type)?error/i, type: 'js-error-in-html' },
-  { regex: /cannot read propert/i, type: 'js-runtime-error' },
-  { regex: /module not found/i, type: 'module-error' },
-  { regex: /hydration failed/i, type: 'hydration-error' },
-  { regex: /unhandled runtime error/i, type: 'runtime-error' },
-];
+
 
 async function crawlWithBrowser(playwright, ctx) {
   const {
-    baseUrl, maxPages, timeout, checkExternal,
+    baseUrl, maxPages, timeout, pageTimeout, checkExternal,
     visited, pages, errors, brokenLinks, brokenImages, queue,
+    redirects, timedOutPages, auth, crawlDeadlineTs,
+    aliasOf = new Map(), // #806: canonical alias URL -> the canonical it was folded into
+    rateLimited = [],
   } = ctx;
+  const checkExternalLink = createExternalLinkChecker(timeout);
+
+  let budgetExhausted = false;
 
   const browser = await playwright.chromium.launch({ headless: true });
-  const context = await browser.newContext({
+  const contextOptions = {
     userAgent: 'GateTest/1.0 (Quality Assurance Browser Crawler)',
-  });
+  };
+  if (auth && auth.enabled && auth.storageState) {
+    contextOptions.storageState = auth.storageState;
+  }
+  const context = await browser.newContext(contextOptions);
+
+  if (auth && auth.enabled) {
+    if (auth.cookie) {
+      await context.addCookies(parseCookiesForBrowser(auth.cookie, baseUrl));
+    }
+    if (Object.keys(auth.headers).length > 0) {
+      // Route interception instead of setExtraHTTPHeaders: auth headers must
+      // ONLY reach the crawl target's origin, never third-party requests the
+      // page happens to make (analytics, CDNs, external links).
+      await context.route('**/*', (route) => {
+        const request = route.request();
+        if (sameOrigin(request.url(), auth.origin)) {
+          route.continue({ headers: { ...request.headers(), ...auth.headers } });
+        } else {
+          route.continue();
+        }
+      });
+    }
+  }
 
   const consoleErrors = [];
   const jsErrors = [];
@@ -41,16 +64,53 @@ async function crawlWithBrowser(playwright, ctx) {
     });
 
     while (queue.length > 0 && visited.size < maxPages) {
-      const url = queue.shift();
+      // Crawl-wide wall-clock budget (#640) — same deadline, reasoning, and
+      // always-attempt-the-first-page exception as the HTTP engine.
+      if (crawlDeadlineTs && visited.size > 0 && Date.now() + pageTimeout > crawlDeadlineTs) {
+        budgetExhausted = true;
+        break;
+      }
+
+      const rawUrl = queue.shift();
+      const url = rawUrl && normaliseCrawlUrl(rawUrl);
       if (!url || visited.has(url)) continue;
       visited.add(url);
 
+      const pageStartedAt = Date.now();
       try {
-        const response = await page.goto(url, { timeout, waitUntil: 'networkidle' });
+        // Same per-page budget as the HTTP engine (live-crawler.js's
+        // pageTimeout, one definition) — a page that never settles must not
+        // consume the module's whole wall-clock ceiling on its own.
+        const response = await page.goto(url, { timeout: pageTimeout, waitUntil: 'networkidle' });
         const status = response?.status() || 0;
         const body = await page.content();
+
+        // #806: same canonical-alias fold as the HTTP engine — one definition
+        // (aliasTarget), fed the rendered DOM's canonical link.
+        if (status < 400) {
+          const canonicalHref = await page.evaluate(() => document.querySelector('link[rel~="canonical"]')?.getAttribute('href') || null);
+          const canonical = aliasTarget({ url, canonicalHref, aliasOf });
+          if (canonical) {
+            aliasOf.set(url, canonical);
+            if (!visited.has(canonical) && !queue.includes(canonical)) queue.unshift(canonical);
+            continue;
+          }
+        }
+
         pages.push({ url, status, body });
 
+        const finalUrl = page.url();
+        if (redirects && finalUrl && finalUrl !== url) {
+          redirects.push({ from: url, to: finalUrl, status });
+        }
+
+        // A 429 is the site's answer to our request rate, not to the page:
+        // record it as not checked and skip the page checks below, which
+        // would otherwise judge the limiter's reply as an empty page.
+        if (status === 429) {
+          rateLimited.push({ url, status, kind: 'page' });
+          continue;
+        }
         if (status >= 400) {
           errors.push({ url, status, type: 'http-error', message: `HTTP ${status}` });
         }
@@ -66,10 +126,12 @@ async function crawlWithBrowser(playwright, ctx) {
           errors.push({ url, type: 'missing-title', message: 'Page has no <title> or title is empty' });
         }
 
-        for (const { regex, type } of RENDERED_ERROR_PATTERNS) {
-          if (regex.test(textContent)) {
-            errors.push({ url, type, message: `Error pattern "${type}" visible on rendered page` });
-          }
+        // Same rule as the HTTP engine (errorContentTypes): the title, the
+        // rendered h1/h2 text, or a short page.
+        const headings = await page.evaluate(() => Array.from(document.querySelectorAll('h1, h2'))
+          .map((h) => (h.innerText || '').trim()).filter(Boolean));
+        for (const type of errorContentTypes({ title, headings, visibleText: textContent })) {
+          errors.push({ url, type, message: `Error pattern "${type}" visible on rendered page` });
         }
 
         const broken = await page.evaluate(() => {
@@ -87,7 +149,8 @@ async function crawlWithBrowser(playwright, ctx) {
             .filter(href => href.startsWith(base) && !href.includes('#'));
         }, baseUrl);
         for (const link of renderedLinks) {
-          if (!visited.has(link) && !queue.includes(link)) queue.push(link);
+          const normalised = normaliseCrawlUrl(link);
+          if (!visited.has(normalised) && !queue.includes(normalised)) queue.push(normalised);
         }
 
         if (checkExternal) {
@@ -97,13 +160,13 @@ async function crawlWithBrowser(playwright, ctx) {
               .filter(href => href.startsWith('http') && !href.startsWith(base));
           }, baseUrl);
           for (const extLink of extLinks.slice(0, 20)) {
-            try {
-              const linkResult = await checkUrl(extLink, timeout);
-              if (linkResult.status >= 400) {
-                brokenLinks.push({ page: url, link: extLink, status: linkResult.status, type: 'external' });
-              }
-            } catch {
-              brokenLinks.push({ page: url, link: extLink, status: 'timeout/error', type: 'external' });
+            const linkResult = await checkExternalLink(extLink);
+            if (linkResult.error) {
+              recordBrokenLink(brokenLinks, { page: url, link: extLink, status: 'timeout/error', type: 'external' });
+            } else if (linkResult.rateLimited) {
+              if (!rateLimited.some((r) => r.url === extLink)) rateLimited.push({ url: extLink, status: linkResult.status, kind: 'external-link', ...(linkResult.reason ? { reason: linkResult.reason } : {}) });
+            } else if (linkResult.status >= 400) {
+              recordBrokenLink(brokenLinks, { page: url, link: extLink, status: linkResult.status, type: 'external' });
             }
           }
         }
@@ -121,7 +184,13 @@ async function crawlWithBrowser(playwright, ctx) {
         }
 
       } catch (err) {
-        errors.push({ url, type: 'fetch-error', message: `Failed to load: ${err.message}` });
+        const isTimeout = err && (err.name === 'TimeoutError' || /timeout.*exceeded/i.test(err.message || ''));
+        if (isTimeout && timedOutPages) {
+          const elapsedMs = Date.now() - pageStartedAt;
+          timedOutPages.push({ url, elapsedMs, message: `Page load timed out after ${elapsedMs}ms (budget ${pageTimeout}ms)` });
+        } else {
+          errors.push({ url, type: 'fetch-error', message: `Failed to load: ${err.message}` });
+        }
       }
     }
 
@@ -146,6 +215,8 @@ async function crawlWithBrowser(playwright, ctx) {
   } finally {
     await browser.close();
   }
+
+  return { budgetExhausted };
 }
 
 module.exports = { crawlWithBrowser };

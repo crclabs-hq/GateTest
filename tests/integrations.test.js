@@ -50,6 +50,128 @@ describe('Protected integration artifacts', () => {
     );
   });
 
+  // ───────────────────────────────────────────────────────────────────────
+  // The gate must be able to say no.
+  //
+  // `continue-on-error` is not the only way to soft-fail a gate, and it was
+  // not the way this one was soft-failed. Both customer branches ran with
+  // `--report-only`, whose own `--help` text reads "Report findings but
+  // NEVER fail the gate". Admin repos got real enforcement; every paying
+  // customer got a report that could not fail their build. A quality gate
+  // that cannot fail is a linter with better marketing.
+  //
+  // Adoption is a real problem and `--report-only` was a real answer to it,
+  // just a permanent one. The replacements are scoped instead of silent:
+  // PR runs use `--diff`, so only files the author changed are scanned;
+  // full repo scans use `.gatetest/baseline.json`, so existing debt is
+  // grandfathered once and only NEW findings block.
+  //
+  // Measured on colinhacks/zod @ HEAD: 50 blocking before, 554 findings
+  // grandfathered, 0 blocking after — and a planted command injection plus
+  // a hardcoded live key still exited 1.
+  // ───────────────────────────────────────────────────────────────────────
+  it('CI gate must not run in report-only mode', () => {
+    const wf = fs.readFileSync(
+      path.join(ROOT, 'integrations/github-actions/gatetest-gate.yml'),
+      'utf8',
+    );
+    // `(?!-until\b)` excludes `--report-only-until <date>` (move 15,
+    // onboarding mode) from this ban — that flag is TIME-BOXED and governed
+    // by its own disclosure rule below, not this permanent-report-only one.
+    // Bare `--report-only` (this flag, forever, no expiry) is still forbidden.
+    const offending = wf
+      .split('\n')
+      .map((line, i) => [i + 1, line])
+      .filter(([, line]) => /gatetest\.js/.test(line) && /--report-only(?!-until\b)\b/.test(line));
+
+    assert.deepStrictEqual(
+      offending.map(([n, line]) => `${n}: ${line.trim()}`),
+      [],
+      'A gate invocation runs with --report-only, which never fails the build. ' +
+        'Use --diff (PRs) or --baseline (full scans) to stay adoptable without ' +
+        'giving up enforcement.',
+    );
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // Move 15 (onboarding mode): `--report-only-until <date>` is exempt from
+  // the ban above BECAUSE it expires on its own — but only if the template
+  // actually says so where a reviewer reads it. An uncommented
+  // `--report-only-until` is indistinguishable from `--report-only` wearing
+  // a fig leaf: a reviewer skimming the workflow has no way to tell "this
+  // turns itself off" from "this is permanently advisory" without reading
+  // this test. Control pair below proves the check can both fire and stay
+  // quiet, not just always pass on the real (currently report-only-until-free)
+  // template.
+  // ───────────────────────────────────────────────────────────────────────
+  function reportOnlyUntilLinesMissingExpiryNote(wfText) {
+    const lines = wfText.split('\n');
+    const offending = [];
+    lines.forEach((line, i) => {
+      if (!/--report-only-until\b/.test(line)) return;
+      if (/^\s*#/.test(line.trim())) return; // a comment mentioning the flag, not a real invocation
+      const context = lines.slice(Math.max(0, i - 2), i + 1).join('\n');
+      if (!/#.*expir/i.test(context)) offending.push(`${i + 1}: ${line.trim()}`);
+    });
+    return offending;
+  }
+
+  it('control: flags a bare, uncommented --report-only-until as undisclosed', () => {
+    const fixture = [
+      'jobs:',
+      '  gate:',
+      '    steps:',
+      '      - run: node bin/gatetest.js --suite full --report-only-until 2026-10-15',
+    ].join('\n');
+    assert.deepStrictEqual(reportOnlyUntilLinesMissingExpiryNote(fixture), [
+      '4: - run: node bin/gatetest.js --suite full --report-only-until 2026-10-15',
+    ]);
+  });
+
+  it('control: stays quiet when a comment above says it expires', () => {
+    const fixture = [
+      'jobs:',
+      '  gate:',
+      '    steps:',
+      '      # Onboarding window — expires 2026-10-15, then this run enforces.',
+      '      - run: node bin/gatetest.js --suite full --report-only-until 2026-10-15',
+    ].join('\n');
+    assert.deepStrictEqual(reportOnlyUntilLinesMissingExpiryNote(fixture), []);
+  });
+
+  it('the real CI gate template discloses any --report-only-until it uses', () => {
+    const wf = fs.readFileSync(
+      path.join(ROOT, 'integrations/github-actions/gatetest-gate.yml'),
+      'utf8',
+    );
+    assert.deepStrictEqual(
+      reportOnlyUntilLinesMissingExpiryNote(wf),
+      [],
+      '--report-only-until on the CI gate template must have a nearby comment saying it expires.',
+    );
+  });
+
+  it('CI gate keeps a baseline path so enforcement is adoptable', () => {
+    const wf = fs.readFileSync(
+      path.join(ROOT, 'integrations/github-actions/gatetest-gate.yml'),
+      'utf8',
+    );
+    // The load-bearing half of the rule above. Turning enforcement on
+    // without an onboarding ramp just moves the failure from "never blocks"
+    // to "blocks everyone on day one", and the second one gets uninstalled
+    // faster.
+    assert.match(
+      wf,
+      /baseline\.json/,
+      'the full-scan path must consult .gatetest/baseline.json',
+    );
+    assert.match(
+      wf,
+      /--baseline\b/,
+      'the full-scan path must snapshot a baseline when none exists',
+    );
+  });
+
   it('CI workflow must reference the GateTest repo', () => {
     const wf = fs.readFileSync(
       path.join(ROOT, 'integrations/github-actions/gatetest-gate.yml'),

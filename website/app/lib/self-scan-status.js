@@ -67,6 +67,17 @@ const crypto = require('crypto');
 const HISTORY_LIMIT = 30;
 
 /**
+ * The self-scan badge always measures the quick suite (`.github/workflows/ci.yml`,
+ * job "Run quick self-scan against the gatetest repo itself" — `gatetest --suite
+ * quick --parallel`). Every surface that shows this badge's module count must say
+ * so, one definition, imported: the 2026-09-22 buyer walk read the live badge's
+ * bare "42/42 modules" next to "122 modules" and "88 of 122" elsewhere on the
+ * homepage as contradictory, because only the fallback (committed, dated) copy
+ * spelled out which suite 42 refers to — the live path did not.
+ */
+const SELF_SCAN_SUITE_LABEL = 'quick suite, the CI gate';
+
+/**
  * Module-level mutable state. See storage strategy note above.
  * @type {null | StoredStats}
  */
@@ -312,7 +323,8 @@ function _resetForTests() {
 }
 
 /**
- * Pure derivation: turn a SelfScanStatusData (or null / fetch error)
+ * Pure derivation: turn the JSON the GET endpoint returns — the stored
+ * status object (`{ ok, blocking, warnings, ... }`) or null / fetch error —
  * into the three semantic UI states the badge renders. Lives here so
  * the badge component's rendering logic is unit-testable.
  *
@@ -364,7 +376,7 @@ function deriveBadgeState(data, fetchError) {
   const sha = typeof d.commitSha === 'string' ? d.commitSha : '';
 
   const metricLine =
-    `${d.modulesPassedCount}/${d.modulesTotalCount} modules · ` +
+    `${d.modulesPassedCount}/${d.modulesTotalCount} modules (${SELF_SCAN_SUITE_LABEL}) · ` +
     `${d.errorCount} errors · ${d.warningCount} warnings · ${ageText}`;
 
   return {
@@ -390,6 +402,7 @@ function _formatAge(minutes) {
 
 module.exports = {
   HISTORY_LIMIT,
+  SELF_SCAN_SUITE_LABEL,
   verifyInternalSignature,
   signBody,
   validateStatusPayload,

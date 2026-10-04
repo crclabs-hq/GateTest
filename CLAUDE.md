@@ -35,8 +35,78 @@ The Bible holds **rules + current truth only**. Deep reference material lives in
 | `docs/MODULES.md` | Adding/changing a module, or writing competitive/marketing copy about module coverage |
 | `docs/ROADMAP.md` | Picking up new work — evolution tiers, Inclusive Agentic QA spec, **open Known Issues**, remote-MCP distribution plan |
 | `docs/HISTORY.md` | Wondering whether something was already built/decided — completed build plans, all version changelogs, resolved Known Issues |
+| `docs/DOCTRINE.md` | Before touching the engine or a rule — the fourteen working principles, each with the defect that proved it and the method that prevents it |
+| `docs/THE-FIFTY.md` | Picking up new work — the current fifty-move plan with status and evidence per move; the work queue |
 
-**Session-start rule:** read this file end to end, then `docs/ROADMAP.md` for open work. Never re-implement something without checking `docs/HISTORY.md` first.
+**Session-start rule:** read this file end to end, then `docs/DOCTRINE.md`, then `docs/THE-FIFTY.md` and the Known Issues in `docs/ROADMAP.md` for open work. Never re-implement something without checking `docs/HISTORY.md` first.
+
+---
+
+## THE SYNC RULE (Craig 2026-07-30, extended 2026-08-05, STRICT)
+
+**"All changes must reflect on the website at the same time."** (2026-07-30)
+**"Whatever we do we have to be in sync with the website and our GitHub
+Marketplace listing and Marketplace app."** (2026-08-05)
+
+There are **four** surfaces that describe this product, and they move together
+in the SAME commit:
+
+| # | Surface | Lives in | Enforced by |
+|---|---|---|---|
+| 1 | **The engine** | `src/`, `bin/` | it *is* the truth |
+| 2 | **The website** | `website/app/` | `tests/module-count-sync.test.js` |
+| 3 | **The Marketplace listing** | `integrations/marketplace/listing.md` | `tests/marketplace-sync.test.js` |
+| 4 | **The Marketplace App config** | GitHub, not this repo | `tests/marketplace-sync.test.js` + `scripts/marketplace-preflight.js` |
+
+Surface 4 is the dangerous one: **it lives on github.com and cannot be edited
+from this repo.** A commit can therefore leave it stale without any local
+signal. So the rule for surface 4 is: when a change alters what the App needs
+(a new API call, a new webhook event, a changed URL), **declare it in
+`src/core/github-app-permissions.js` in that same commit** — the test then
+fails until the listing and install page agree, and the preflight script checks
+the live App the next time it runs with `gh` authenticated. Anything still
+needing Craig's hands goes in `docs/marketplace/CRAIG-PRE-SUBMIT-CHECKLIST.md`,
+not a code comment.
+
+Never ship a product change and leave a surface describing the old product;
+never defer copy to "a later pass."
+
+**Why:** the site is the product's only public description. A gap between what
+ships and what the site claims is a correctness bug in the customer's view of the
+product, not a cosmetic follow-up.
+
+**This overrides the instinct to defer counts and capability copy to Craig under
+Boss Rule #8.** Factual sync — module counts, capability lists, what a tier
+includes — is expected work. Boss Rule #8 still governs genuine *brand*
+decisions: taglines, logos, positioning, pricing. "We have 122 modules, not 120"
+is a fact, not a brand decision.
+
+**Two things it does NOT mean:**
+1. **Never rewrite dated evidence.** A page recording "scanned with the
+   120-module engine on 2026-07-12, 137 errors" is a measurement, not a claim.
+   Updating it falsifies the record. `website/app/scans/page.tsx` is excluded
+   for exactly this reason.
+2. **Prefer generated values over hardcoded ones**, so the sync cannot rot:
+   `website/app/data/site-stats.json` derives the module count from a real
+   `gatetest --list` via `scripts/generate-site-stats.js`. Wire new claims to
+   that rather than typing a number.
+
+**Enforced by two tests** — remembering a rule is weaker than a test that fails:
+- `tests/module-count-sync.test.js` — any three-digit "N modules" claim in
+  shipped copy must equal the live module count.
+- `tests/marketplace-sync.test.js` — the listing, the install page, and the
+  preflight script must all agree with `src/core/github-app-permissions.js`,
+  **and that file must cover every GitHub endpoint the bridge actually calls.**
+  That last assertion is the one that matters: copy going stale is the symptom,
+  code quietly gaining an API call nobody disclosed is the cause. It found two
+  such gaps the first time it ran.
+
+**Never hand-write a permission list, a webhook-event list, or a module count.**
+Import it. The 2026-08-05 audit found `Contents` disclosed as `Read` on both the
+install page and the listing while the App-installed fix path pushes a branch
+(`contents: write`) — we were promising customers *less* access than GitHub's
+install prompt actually requests, which is the exact disclosure mismatch a
+Marketplace reviewer audits.
 
 ---
 
@@ -47,7 +117,7 @@ The following actions require **explicit authorization from Craig BEFORE executi
 1. **Major architectural changes** — swapping frameworks, changing core stack
 2. **New dependencies not already approved** — we don't add bloat
 3. **Pricing changes** — any modification to plans, tiers, or billing logic
-4. **Domain or DNS changes** — anything touching gatetest.ai
+4. **Domain or DNS changes** — anything touching gatetest.io
 5. **Production deployments** — first-time deploy and any rollback
 6. **Stripe configuration** — webhook URLs, price IDs, plan structures
 7. **External API integrations** — adding new third-party services
@@ -60,6 +130,54 @@ The following actions require **explicit authorization from Craig BEFORE executi
 
 ---
 
+## ENGINEERING DOCTRINE (READ THIS EVERY SESSION)
+
+Fourteen principles, each paid for by a defect that reached this codebase.
+The method for each — how to write the control pair, how to run the corpus,
+how to brief an agent — lives in `docs/DOCTRINE.md`. The principles:
+
+1. **The bug that matters most is "reports success while doing nothing."** Prefer three-state answers: clean, found, **not checked** — and print the third.
+2. **Precision is measured on code we did not write.** `scripts/real-world-precision.js` over `reliability-corpus/real-world.json`; ceilings only ratchet down; NodeGoat is a floor. A rule change is unvalidated until the corpus says otherwise.
+3. **No rule ships without a control pair** — the real line that fires it, and the idiom beside it that must stay quiet. A probe that reports *silence* needs its own positive control first.
+4. **One definition, imported.** Files a module sees, test paths, harness dirs, route handlers, the import graph, a finding's identity, the ignore line, the domain, the counts — each has one home (table in `docs/DOCTRINE.md` §4). A second answer to any of these is a bug.
+5. **Segments, not substrings; tokens, not substrings.** `includes('.git')` matches `.github`; `/==[^=]/` matches inside `===`. `tests/test-path-canonical.test.js` forbids the shape — extend its word list, don't fix one instance.
+6. **Say what was not checked** wherever the report is read: console, PR comment, JSON provenance. A pass from a fallback never wears the green tick.
+7. **Generated over typed.** Counts, corpus numbers, dates, permission lists come from scripts and are import-checked by tests.
+8. **Verify in the environment that decides, after the last edit.** Fast suite plain **and** under `GITHUB_ACTIONS=true`; quick self-scan last; corpus on rule changes; determinism check on module changes.
+9. **Our own scanner reviewing our own PR is the best bug report we get.** Every bot finding on this repo is closed against one defendant — the code or the rule — never ignored.
+10. **Expect the worst of prior work, and prove it either way.** Run a subsystem end to end on real input before trusting its comments; reconstruct and diff when replacing.
+11. **Parallelise mechanical work; verify by reconstruction.** Agents get exact files, the tests to run, the control to show, and "do not commit"; the orchestrator runs the sweep and commits in units.
+12. **Edit files the way their bytes are stored.** CRLF and BOMs survive scripted edits; a diff far larger than the change is a line-ending accident.
+13. **Commit as coherent units; push and merge without being asked** (Craig). One cause per commit with the measurement in the message; a red PR is never "waiting on review".
+14. **Speed is a precision feature.** Measure wall-clock before and after any change to the runner, a walker, or a file set.
+
+---
+
+## USAGE DOCTRINE — THREE METERS (Craig 2026-09-16, READ THIS EVERY SESSION)
+
+Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend Claude on this project and each is capped by a rule below. **Lower usage outranks "never idle": a green, quiet session is the correct end state.**
+
+### Meter 1 — how we build (Claude Code sessions and their agents)
+
+1. **The orchestrator plans, delegates, verifies. It does not read the codebase.** Bulk reading, call-site hunts and log triage go to the `scout` agent (cheapest model, read-only). Implementation goes to `builder` (mid-tier model). Merge proof goes to `reviewer` (mid-tier, read-only). The definitions live in `.claude/agents/`; use them by name and never override their `model` upward.
+2. **At most two agents at once** unless Craig says otherwise in the current session. Five parallel agents on the top model is how the 16 Sep limit was hit.
+3. **A brief is a contract**: the exact files it may touch (disjoint from every other running agent), the tests to run, the control to show, the report shape. A brief that says "audit everything" is refused and split.
+4. **No polling.** Waiting on CI, a build or a registry is one background command with a long sleep, never a loop of turns. One completion notification per wait.
+5. **Ask the tree, not the model.** Before spawning anything: `gh pr list`, `git fetch`, `git diff --stat origin/main`. Half of tonight's re-work was fixing what a concurrent PR had already changed.
+6. **Say what was checked, then stop.** The report is the deliverable. No re-verifying a green result, no summarising the summary.
+6a. **Claim before you change (Craig 2026-10-01).** The site medic and Claude sessions both write to this repo. Before editing, run `node scripts/work-claims.js acquire --repo crclabs-hq/GateTest --files <every file you will edit>` (add `--main-red` when fixing red main): `acquired` → go; `held` → do not start, that work is someone else's; `not_checked` → say so and do not start blind. Release the leases when the PR merges. The medic uses `medic/` branches only and yields to sessions; `.github/workflows/work-claims.yml` fails a medic PR that overlaps an open session PR. Protocol: `docs/ops/WORK-CLAIMS.md`.
+
+### Meter 2 — the API key in the Anthropic console (CI and ops automation)
+
+7. **The AI CI Fixer runs for the default branch only, once per 30 minutes, two attempts.** On 16 Sep one red merge fired it eleven times on one commit and 21 times in a day, and it opened 30 "couldn't repair" issues it could never fix because the cause was doctrine, not code. The gate in `.github/workflows/ai-ci-fixer.yml` enforces this; a PR branch that is red is its author's job.
+8. **A red merge is the most expensive event in this repo.** It fires the fixer, the deploy, the smoke and a human session. Branch protection requiring `GateTest Full Scan` is on Craig's queue for this reason.
+
+### Meter 3 — the platform (gatetest.io calling the API with our key)
+
+9. **Every server-key call site is metered and capped.** Per-request budgets already exist in `/api/scan/fix`; the automatic callers (`/api/heal/sentry-webhook`, `/api/watches/tick`, chat) sit under one daily ceiling read from `GATETEST_DAILY_API_BUDGET_USD`, enforced from the usage ledger, and say **not checked** when the ceiling is reached rather than silently spending. BYOK requests (customer key) are never counted against it.
+10. **Cheapest model that passes the control pair.** `CHEAP_MODEL` is the default everywhere; the deep tier is chosen by the customer, never by us on our key.
+
+---
 ## ALWAYS-ON MODE — NEVER IDLE (READ THIS EVERY SESSION)
 
 **Idle Claude = lost revenue. Craig's directive:** *"if you're coding and you see something that's broken you fix it, if you think you have an advanced feature that needs adding just add it. We can't have you sitting idle — that's loss of revenue, downtime, loss of coding time."*
@@ -75,13 +193,17 @@ While working on any task in this repo, if you observe any of the following, **a
 
 ### The loop
 
-Every turn ends with the **sweep checklist**:
-- [ ] `node --test --test-force-exit --test-timeout=60000 tests/*.test.js` — all pass (the bare `node --test` form hangs for HOURS locally — a leaked timer/socket keeps the runner alive; CI got the same force-exit fix in `180bf7c`)
-- [ ] `node --test --test-force-exit --test-timeout=120000 tests/heavy/*.test.js` — heavy suite (subprocess/CLI tests moved here in v1.57.1); non-blocking in CI but must be green before shipping
-- [ ] `cd website && npx next build` — zero errors
-- [ ] `node bin/gatetest.js --list` — all modules load
-- [ ] `grep -rn "TODO\|FIXME" src/ website/app/ --include="*.js" --include="*.ts" --include="*.tsx"` — none left unresolved in code you touched
-- [ ] Known Issues table reviewed — any HIGH item still in the pre-authorization scope gets picked up
+Every turn ends with the **sweep checklist**, in this order — the self-scan and the corpus go LAST because they judge the tree as it will be pushed:
+1. `node scripts/run-tests.js --timeout 60000 tests/*.test.js` — `SUITE: PASSED`, every file reported its summary (2026-09-05: the `node --test --test-force-exit` form this replaces exited as soon as the tests it had heard of were done — the same tree reported 50, 77 and 61 tests on three runs, exit 0 each time; the bare `node --test` form hangs for hours on a leaked handle. The runner runs one plain `node --test` per file and ends it after its summary line, so a leak cannot hang it and a file that ends before its summary is a failure)
+2. The same suite under the Actions environment — `GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest GITHUB_RUN_ID=1 node scripts/run-tests.js …` — `src/index.js` auto-attaches two reporters under that env and anything keyed on it is invisible locally (2026-09-05: four reporter tests green here, red in CI)
+3. `node scripts/run-tests.js --timeout 120000 tests/heavy/*.test.js` — heavy suite; non-blocking in CI but green before shipping
+4. `npx eslint .` — exit 0 (the root config ignores `website/`; `cd website && npx eslint` covers it)
+5. `cd website && npx tsc --noEmit && npx next build` — zero errors
+6. `node bin/gatetest.js --list` — 122 modules, matches `src/core/registry.js`
+7. `grep -rn "TODO\|FIXME" src/ website/app/ --include="*.js" --include="*.ts" --include="*.tsx"` — none left in code you touched
+8. **If a rule's recall or scope changed:** `node scripts/real-world-precision.js` — 11/11 at ceilings. **If a module's file set or the runner changed:** `node scripts/determinism-check.js`.
+9. **Last:** `GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --suite quick --parallel` — GATE: PASSED, 0 blocking, run AFTER the final edit (2026-09-05: an env var read without a `.env.example` line blocked CI's self-scan; the earlier green scan predated the edit)
+10. Known Issues (`docs/ROADMAP.md`) and `docs/THE-FIFTY.md` reviewed — any HIGH item in the pre-authorisation scope gets picked up; any move that landed gets its status and evidence
 
 If the sweep is red, **fix it before stopping**. The Stop hook enforces this.
 
@@ -93,8 +215,8 @@ This rule does NOT override **THE BOSS RULE**. The Boss Rule's 9 items still req
 
 ### The operational floor
 
-- **No "nothing to do" ending.** If the sweep is green and Craig's current ask is satisfied, pick the next HIGH-priority Known Issue that falls under pre-authorization and start it. Only stop when everything pre-authorized is clear.
-- **No "I'll note that for later."** You either do it now (pre-auth) or escalate to Craig now (Boss Rule). There is no third option.
+- **A green sweep is a valid ending (Usage Doctrine, 2026-09-16).** If the sweep is green and Craig's current ask is satisfied, stop and report. Picking up the next Known Issue unasked happens only when Craig has said "go autonomous" in the current session.
+- **No "I'll note that for later" for broken state.** A failing test, build or gate you caused is fixed now; anything else is written to `docs/ROADMAP.md` Known Issues or escalated to Craig (Boss Rule).
 - **Commit as you go.** A broken-then-fixed state must be captured in a commit, not left in the working tree.
 
 ---
@@ -117,13 +239,76 @@ The `HostBridge` refactor is pre-authorized, and both bridges (GitHub + Gluecron
 
 ---
 
+## DEPLOYMENT DOCTRINE — GATETEST.IO RUNS ON TALLRIG (Craig 2026-09-11, read before any infra work)
+
+**The platform is Tallrig — tallrig.com / api.tallrig.com, entity Tallrig Labs
+LLC. It was named Vapron until 2026-09-14** (Craig: "vapron is no longer, we've
+had a name change to Tallrig.com"; before that it was Crontech, renamed
+2026-06-12). Every hostname and the product name is read from ONE place,
+`website/app/lib/platform-config.js`, whose defaults are the Tallrig values
+(measured live 2026-09-15). The `VAPRON_*` env names and the `vapron-*`
+identifiers that remain in code are compatibility aliases for a box that has
+not renamed its variables yet — never write a new one. Box-side flip:
+`docs/ops/tallrig-cutover.md`.
+
+Gatetest.io is being onboarded onto the Tallrig platform. Previous hosting
+(Vercel/Render/Cloudflare-class services) is being CUT OFF once the cutover
+completes — do not configure, repair, or re-deploy to the old providers, and
+do not re-add their SDKs or env vars.
+
+Facts every session must respect:
+- **Runtime:** systemd service on shared bare metal, binding **127.0.0.1 only**.
+  Never bind 0.0.0.0, never bind ports 80/443.
+- **Reverse proxy:** the platform's bun gateway (`tallrig-bun-gateway`; the
+  unit was `vapron-bun-gateway` before the rename and may still carry that
+  name until the platform's own release) owns 80/443, ALL TLS termination, and
+  ACME certificates. Caddy, nginx, certbot, and every other proxy are BANNED —
+  never suggest, install, or configure one. Public hostnames are added on the
+  Tallrig side, not here.
+- **Data:** PostgreSQL and Redis run locally on the box (127.0.0.1). Never
+  suggest Neon, Upstash, Supabase, RDS, or any hosted database/queue.
+- **Email / comms / storage / AI gateway:** use the Tallrig platform APIs via
+  `TALLRIG_BASE_URL` + `TALLRIG_API_KEY` (the `VAPRON_*` names still in the env
+  file on the box are read as aliases — never print or commit their values).
+- **Env:** `/opt/<service>/.env` on the box, chmod 600. Secrets flow keyboard →
+  env file, never through chat in either direction.
+- **Deploys:** build ON the box from a git pull, then restart the systemd unit.
+  No Vercel/Netlify/Render build pipelines.
+
+If an instruction you are about to give conflicts with any line above, the
+line above wins. When infrastructure outside this repo seems wrong (DNS, TLS,
+routing), report it to the operator — it is managed from the Tallrig side and
+is usually already correct.
+
+**Cutover status (2026-09-11 — what the code still does that the doctrine
+forbids; each is a Craig-sequenced migration, not a session's initiative):**
+1. Database is Neon over `@neondatabase/serverless` (`website/app/lib/db.ts`,
+   `DATABASE_URL`). Local PostgreSQL needs a `pg`-class driver + data migration.
+2. E-mail is Resend by default (`website/app/lib/digest-mailer.js`; domain
+   verified 2026-09-11). The Tallrig platform transport exists
+   (`website/app/lib/mail-transport.js`, `MAIL_PROVIDER=tallrig`; `vapron` is
+   a deprecated alias) and is flipped by Craig after
+   `node scripts/ops/mail-test.js` proves it on the box. `vapron-dispatch.js`
+   (pre-rename filename) only dispatches URL scans.
+3. The service binds `10.0.1.1:3000` (`scripts/deploy/tick.sh`,
+   `gatetest-web.service`), not 127.0.0.1.
+4. Env lives at `/opt/gatetest/website/.env.local`, not `/opt/<service>/.env`.
+5. DNS/registrar is Cloudflare (DNS-only) and error monitoring is Sentry; the
+   legal sub-processor list (`website/app/legal/_facts.js`) names Neon, Vultr,
+   Cloudflare, Resend, Sentry and must change in the same commit as any cutover
+   (Sync Rule).
+The deploy path itself (`deploy-box.yml` → `deploy-on-box.sh`: git pull, build
+on the box, restart `gatetest-web`) already conforms.
+
+---
+
 ## PROTECTED PLATFORMS — PERMANENT INTEGRATIONS (READ THIS EVERY SESSION)
 
 **GateTest protects the following Craig-owned platforms. These integrations are PERMANENT. They must survive every future Claude session. They cannot be removed, weakened, or "simplified" without Craig's explicit authorization.**
 
 | Platform     | Repository                                         | Status     |
 | ------------ | -------------------------------------------------- | ---------- |
-| Vapron (formerly Crontech.ai — renamed per Craig 2026-06-12) | https://github.com/ccantynz-alt/Vapron | **INTEGRATED — bespoke** (verified live 2026-07-20) |
+| Tallrig (tallrig.com — formerly Vapron, renamed per Craig 2026-09-14; formerly Crontech.ai, renamed 2026-06-12) | https://github.com/ccantynz-alt/Vapron (repository name not yet confirmed renamed) | **INTEGRATED — bespoke** (verified live 2026-07-20, as Vapron) |
 | Gluecron.com | https://github.com/ccantynz-alt/Gluecron.com       | **INTEGRATED — bespoke** (verified live 2026-07-20) |
 
 **Verified 2026-07-20 (prior "INTEGRATING" status and the `Gate-Test/Crontech` repo URL above were both stale):**
@@ -134,7 +319,7 @@ The `HostBridge` refactor is pre-authorized, and both bridges (GitHub + Gluecron
 
 ### How the integration works
 
-GateTest remains a **standalone subscription product** on gatetest.ai. Protected platforms consume the same engine — either by cloning this repo at CI time via the generic `integrations/` template (Vapron does this, with its own SHA-pinning hardening layered on top), or via a bespoke integration that calls GateTest a different way (Gluecron's API webhook). Either is a valid protection mechanism; what matters is that the platform is actually gated, not that every platform uses an identical file. Ship a fix here → every protected platform that consumes the generic template picks it up on the next CI run; bespoke integrations (like Gluecron's webhook) need their own update if the API contract changes.
+GateTest remains a **standalone subscription product** on gatetest.io. Protected platforms consume the same engine — either by cloning this repo at CI time via the generic `integrations/` template (Tallrig does this, with its own SHA-pinning hardening layered on top), or via a bespoke integration that calls GateTest a different way (Gluecron's API webhook). Either is a valid protection mechanism; what matters is that the platform is actually gated, not that every platform uses an identical file. Ship a fix here → every protected platform that consumes the generic template picks it up on the next CI run; bespoke integrations (like Gluecron's webhook) need their own update if the API contract changes.
 
 ### What lives in THIS repo (`crclabs-hq/gatetest`)
 
@@ -171,9 +356,9 @@ curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integration
 
 ## THE MISSION
 
-Build the most advanced, most aggressive, most beautiful QA testing platform ever made. 120 modules. One gate. One decision. AI-powered code review that no competitor can match. Pay-per-scan pricing that eliminates customer risk. A scan experience so visually stunning that customers WANT to watch it run.
+Build the most advanced, most aggressive, most beautiful QA testing platform ever made. 122 modules. One gate. One decision. AI-powered code review that no competitor can match. Pay-per-scan pricing that eliminates customer risk. A scan experience so visually stunning that customers WANT to watch it run.
 
-**The customer sees:** Their repo scanned by 120 modules in real time. Issues found. Issues fixed. Delivered.
+**The customer sees:** Their repo scanned by 122 modules in real time. Issues found. Issues fixed. Delivered.
 **The competition sees:** A force they cannot match without rebuilding from scratch.
 **Craig sees:** Recurring revenue with high margins on a moat that compounds over time.
 
@@ -183,8 +368,8 @@ Build the most advanced, most aggressive, most beautiful QA testing platform eve
 
 ### 1. Tests & Build
 
-- [ ] All fast tests pass (`node --test --test-force-exit --test-timeout=60000 tests/*.test.js`)
-- [ ] Heavy tests pass (`node --test --test-force-exit --test-timeout=120000 tests/heavy/*.test.js`) — non-blocking in CI but green before shipping
+- [ ] All fast tests pass (`node scripts/run-tests.js --timeout 60000 tests/*.test.js` — `SUITE: PASSED`)
+- [ ] Heavy tests pass (`node scripts/run-tests.js --timeout 120000 tests/heavy/*.test.js`) — non-blocking in CI but green before shipping
 - [ ] Website builds clean (`cd website && npx next build`)
 - [ ] All modules load (`node bin/gatetest.js --list`)
 - [ ] Fake-fix detector flags symptom patches on diffs
@@ -266,15 +451,16 @@ Build the most advanced, most aggressive, most beautiful QA testing platform eve
 
 - [ ] Meta title and description set
 - [ ] Open Graph tags set
-- [ ] Canonical URL set to gatetest.ai
+- [ ] Canonical URL set to gatetest.io
 - [ ] Structured data valid
 
 ### 12. Deployment
 
-- [ ] Vercel deploys from main branch
-- [ ] Root Directory set to website
-- [ ] All 9 environment variables set
-- [ ] DNS pointing to Vercel
+- [ ] Production runs on **Tallrig** (named Vapron until 2026-09-14; Craig 2026-07-14, re-confirmed 2026-07-23 — "zero old services"); deploy per `docs/deploy/VAPRON-DEPLOY.md` (file keeps its pre-rename name)
+- [ ] Built with `npm run build` in `website/` (prebuild stamps the git SHA — `/api/platform-status` must show the deployed commit, never "unknown")
+- [ ] All required environment variables set on Tallrig (`/api/status` lists what's missing, and `platform.pointed_at` must read `tallrig` — see `docs/ops/tallrig-cutover.md`)
+- [ ] Cron scheduler hitting `/api/scan/worker/tick` (~2 min) + `/api/watches/tick` (~5 min) with `Authorization: Bearer $CRON_SECRET` — nothing else fires them (KI #41)
+- [ ] DNS pointing to Tallrig; Vercel project retired/disconnected (no second deployment processing the shared queue with stale code)
 
 ### 13. Pre-Launch
 
@@ -282,7 +468,7 @@ Build the most advanced, most aggressive, most beautiful QA testing platform eve
 - [ ] GitHub App installed and posting commit statuses
 - [ ] Legal pages accessible from footer
 - [ ] Stripe webhook endpoint configured
-- [ ] Email forwarding set up for hello@gatetest.ai
+- [ ] Mailboxes live on gatetest.io: `support@` (site contact), `admin@`, `billing@` — there is no `hello@`, and the old `.ai` domain is NXDOMAIN (verified 2026-09-11)
 
 ---
 
@@ -336,8 +522,8 @@ Before writing a single line of new code:
 
 After writing the code:
 
-1. `node --test --test-force-exit --test-timeout=60000 tests/*.test.js` — ALL pass
-1b. `node --test --test-force-exit --test-timeout=120000 tests/heavy/*.test.js` — heavy suite green
+1. `node scripts/run-tests.js --timeout 60000 tests/*.test.js` — `SUITE: PASSED`
+1b. `node scripts/run-tests.js --timeout 120000 tests/heavy/*.test.js` — heavy suite green
 2. `cd website && npx next build` — ZERO errors
 3. `node bin/gatetest.js --list` — all modules load
 4. No `console.log` left in library code
@@ -381,13 +567,14 @@ When something breaks:
 | Tier | Price | Deliverable |
 |------|-------|---------|
 | Quick Scan | $29 | 4 modules (scan-only, no auto-fix) |
-| Full Scan | $99 | All 120 modules (scan-only, no auto-fix) |
-| Scan + Fix | $199 | 120 modules + auto-fix PR + pair-review + architecture annotator |
-| Forensic (renamed from Nuclear, Craig 2026-06-02) | $399 | Everything on the website-only scan: full deep scan, per-finding Claude diagnosis, cross-finding correlation, auto-fix PR, pair-review, executive summary, board-ready CISO report. Mutation testing + chaos / fuzz pass are NOT part of the website-only flow — they ship via the GitHub Action (`mutation: true` / `chaos: true`) because they need a CI runner to execute the customer's test suite and a headless browser. |
-| Continuous | $49/mo | Scan every push — **LIVE** (Craig green-light 2026-06-12). Stripe subscription checkout (mode=subscription, inline recurring price_data — no dashboard product needed). Unlimited deterministic scans (near-zero marginal cost); AI reviews metered by `continuous_ai_ledger` monthly allowance (default $10/mo, env `CONTINUOUS_AI_BUDGET_USD`). Fix PRs NOT included — per-scan upsell. Store: `website/app/lib/continuous-subscription-store.js` (19 tests). Lifecycle synced via `customer.subscription.updated/deleted` webhooks. |
-| MCP | $29/mo | Premium MCP tools (Eyes/Ears/Hands + debug tools) gated behind `GATETEST_API_KEY` (`gtmcp_` prefix, 70 chars), delivered by email after Stripe checkout — **LIVE** (Craig-authorized 2026-07-04). Free without a key: `check_health`, `list_modules`, `get_badge`, `scan_url`, `scan_repo`, `scan_local` (quick suite). `scan_repo` was fixed onto this list 2026-07-20 — it was already documented as free in the tool's own description/quick-start prompt, but `GATED_TOOLS` in `bin/gatetest-mcp.mjs` charged for it anyway; the code now matches. Store: `website/app/lib/mcp-subscription-store.js`. |
+| Full Scan | $99 | The engine's `full` suite — 89 of the 122 modules, every one that applies to a repository (live-site / WordPress modules need a deployed site; mutation + chaos via the GitHub Action; the 5 dormant live probes run nowhere). Scan-only, no auto-fix. Count is generated into `website/app/data/site-stats.json` `suites.full` and imported as `FULL_SCAN_MODULES` (Craig 2026-10-01: never sell it as "all 122"). |
+| Scan + Fix | $199 | 122 modules + auto-fix PR + pair-review + architecture annotator |
+| Forensic (renamed from Nuclear, Craig 2026-06-02) | $399 | Everything on the website-only scan: full deep scan, per-finding Claude diagnosis, cross-finding correlation, auto-fix PR, pair-review, executive summary, board-ready CISO report (findings mapped to OWASP Top 10 and CIS Controls v8, with a 30/60/90-day plan). **2026-10-01: no SOC 2 mapping and no pen testing in any tier — both are separate future products (Craig 2026-10-01).** Mutation testing + chaos / fuzz pass are NOT part of the website-only flow — they ship via the GitHub Action (`mutation: true` / `chaos: true`) because they need a CI runner to execute the customer's test suite and a headless browser. |
+| Continuous | $49/mo | **ORG-FLAT (Craig-authorized 2026-07-23): one subscription covers every repo under the same owner/org** — no per-seat, no per-repo; `findActiveByRepo` matches by host/owner prefix, exact-repo match preferred; the AI allowance is shared org-wide. Scan every push — **LIVE** (Craig green-light 2026-06-12). Stripe subscription checkout (mode=subscription, inline recurring price_data — no dashboard product needed). Unlimited deterministic scans (near-zero marginal cost); AI reviews metered by `continuous_ai_ledger` monthly allowance (default $10/mo, env `CONTINUOUS_AI_BUDGET_USD`). Fix PRs NOT included — per-scan upsell. Store: `website/app/lib/continuous-subscription-store.js` (19 tests). Lifecycle synced via `customer.subscription.updated/deleted` webhooks. |
+| MCP | $29/mo | **REPOSITIONED (Craig-authorized 2026-07-23, closes KI #39): the LOCAL stdio MCP server is now 100% free — `GATED_TOOLS` in `bin/gatetest-mcp.mjs` is empty; every tool runs on the user's own machine/keys (principle: free where it runs on your machine, paid where it runs on ours).** The $29/mo tier now sells the HOSTED remote MCP endpoint (claude.ai web/mobile, locked-down machines; `mcp-remote-core.cjs` keeps its gate) + hosted scan history, behind `GATETEST_API_KEY` (`gtmcp_` prefix, 70 chars), delivered by email after Stripe checkout — **LIVE** (Craig-authorized 2026-07-04). Free without a key: `check_health`, `list_modules`, `get_badge`, `scan_url`, `scan_repo`, `scan_local` (quick suite). `scan_repo` was fixed onto this list 2026-07-20 — it was already documented as free in the tool's own description/quick-start prompt, but `GATED_TOOLS` in `bin/gatetest-mcp.mjs` charged for it anyway; the code now matches. Store: `website/app/lib/mcp-subscription-store.js`. |
+| Enterprise | Contact | **Contact-based (Craig 2026-07-23)** — no fixed price, no Stripe tier; negotiated per deal (custom scan volume, raised AI-review budget, priority support, invoicing). Pricing-page card links mailto:support@gatetest.io (`website/app/components/Pricing.tsx`). |
 
-**Honesty note (Bible Forbidden #1 / Boss Rule #8):** the website-only Nuclear path cannot run mutation testing or chaos / fuzz pass — those two modules need the customer's CI environment (Vercel serverless cannot safely run a customer's test suite, and Chromium typically cannot launch inside the function). Both modules are first-class in the engine and run cleanly via the GitHub Action where `mutation.js` and `chaos.js` have a real runner. Marketing copy must reflect this on every public surface; future sessions DO NOT regress this wording back to "every Nuclear scan includes mutation + chaos."
+**Honesty note (Bible Forbidden #1 / Boss Rule #8):** the website-only Nuclear path cannot run mutation testing or chaos / fuzz pass — those two modules need the customer's CI environment (the hosted scan runs inside a web request on the Tallrig box and cannot safely run a customer's test suite or hold a headless browser for it). Both modules are first-class in the engine and run cleanly via the GitHub Action where `mutation.js` and `chaos.js` have a real runner. Marketing copy must reflect this on every public surface; future sessions DO NOT regress this wording back to "every Nuclear scan includes mutation + chaos."
 
 ---
 
@@ -402,20 +589,21 @@ When something breaks:
 6. If unclear, ask Craig
 
 ### At the END of every session:
-1. Run ALL tests — `node --test --test-force-exit --test-timeout=60000 tests/*.test.js` (fast) + `node --test --test-force-exit --test-timeout=120000 tests/heavy/*.test.js` (heavy)
+1. Run ALL tests — `node scripts/run-tests.js --timeout 60000 tests/*.test.js` (fast) + `node scripts/run-tests.js --timeout 120000 tests/heavy/*.test.js` (heavy)
 2. Build website — `cd website && npx next build`
 3. Verify all modules load — `node bin/gatetest.js --list`
-4. Update Known Issues in `docs/ROADMAP.md` if anything found (resolved ones move to `docs/HISTORY.md`)
-5. Commit and push everything
+4. Update Known Issues in `docs/ROADMAP.md` if anything found (resolved ones move to `docs/HISTORY.md`); update `docs/THE-FIFTY.md` status for any move that landed
+5. Commit and push everything; open the PR as a draft, drive it green, merge it, restart the branch from `main` — a branch left unmerged is work the customer cannot use
 6. Leave the codebase in a WORKING state
+7. If a principle in `docs/DOCTRINE.md` was proven or disproven this session, change it there and say why
 
 ### MCP Debug Protocol — MANDATORY
 When debugging ANY issue in this repo or any customer repo via GateTest MCP:
-1. **ALWAYS run `scan_local` FIRST** — never manually inspect files for bugs before scanning. The 120-module engine finds in seconds what manual inspection takes minutes to locate.
+1. **ALWAYS run `scan_local` FIRST** — never manually inspect files for bugs before scanning. The 121-module engine finds in seconds what manual inspection takes minutes to locate.
 2. **ALWAYS run `run_tests` after editing** — never assume a fix worked without verification.
 3. **ALWAYS call `get_production_errors` before deciding what to fix** on live customer issues.
 4. **Full debug loop:** `scan_local` → `explain_finding` → `fix_issue` → `run_tests` → `verify_fix`
-5. **Never bypass GateTest** to "just look at the code." The 120-module engine finds what manual inspection misses.
+5. **Never bypass GateTest** to "just look at the code." The 121-module engine finds what manual inspection misses.
 
 ### When something breaks:
 1. **FIX IT.** Don't ask. Don't wait. Don't patch symptoms.
@@ -446,7 +634,9 @@ If a competitor does something we don't, that's a GateTest bug. Fix it.
 
 ## VERSION
 
-GateTest v1.59.0 — **120 modules**, **hybrid AI layer** (Craig 2026-07-07;
+**2026-09-29 — estate module (module 122; #807 R3, PR #822):** sibling-host discovery (list / sitemap / TLS SAN / links) with a per-host outside-in verdict; runs in `full` (now 89), `nuclear` (97) and `wp` (31), not in `quick` or `standard`.
+
+GateTest v1.62.0 — **released by tag `v1.62.0` 2026-10-03 (Craig: "publish npm"); `publish.yml` publishes `@gatetest/cli` and advances the `v1` Action tag. The previous release, 1.61.1, went to npm 2026-09-16** — **122 modules** (spineHealth added 2026-07-30), **hybrid AI layer** (Craig 2026-07-07;
 Sonnet 5 upgrade + user-selectable model + BYOK Craig 2026-07-10):
 **Fable 5** (`claude-fable-5`) on the paid fix tiers (Scan+Fix, Forensic),
 **Sonnet 5** (`claude-sonnet-5`) on free/cheap/high-volume paths, **Opus
@@ -466,21 +656,172 @@ machine, their spend); the website fix route accepts optional
 BYOK lifts the USD cap, keeps the tier token cap as runaway protection.
 **Six tiers live** — Quick $29 / Full $99 / Scan+Fix $199 / Forensic $399
 (one-time) + Continuous $49/mo + **MCP $29/mo** (Craig-authorized 2026-07-04).
-The MCP tier gates premium Eyes/Ears/Hands tools behind a `GATETEST_API_KEY`
-delivered by email after Stripe checkout; BYOK does NOT bypass that gate
-(open question for Craig — until he rules, the gate stays). MCP + CLI fix
+The MCP tier sells the HOSTED remote endpoint behind a `GATETEST_API_KEY`
+delivered by email after Stripe checkout; the LOCAL stdio server is free —
+`GATED_TOOLS` in `bin/gatetest-mcp.mjs` is empty (Craig 2026-07-23, KI #39),
+so there is no local gate for BYOK to bypass. MCP + CLI fix
 paths default to Sonnet (flat-rate / no per-scan payment — Fable isn't funded
 there, but BYOK users may pick it since the spend is theirs).
 MCP server: `bin/gatetest-mcp.mjs`, 24 tools (run_tests / stream_logs / query_db / http_request restored to tools/list 2026-07-11 — they had handlers but were never registered).
 **Flywheel (v1.59.0, 2026-07-11):** EVERY scan (not just fixes) now feeds the
-flywheel — anonymized module+count signal to `~/.gatetest/telemetry/scan-findings.jsonl`
-+ best-effort upload to `POST /api/telemetry/scan` (opt-out: `GATETEST_NO_TELEMETRY=1`
-or `.gatetest.json {telemetry:false}`; NEVER code/paths/findings). **False-positive
+flywheel — anonymized module+count signal, and since 2026-09-05 per-rule
+`fired` / `silenced` counts (rule IDS only, `src/core/rule-identity.js`), to
+`~/.gatetest/telemetry/scan-findings.jsonl` + best-effort upload to
+`POST /api/telemetry/scan` (switches: `GATETEST_TELEMETRY=1|0` or `.gatetest.json` `telemetry:true|false`, `GATETEST_NO_TELEMETRY=1` = alias for off; default is `TELEMETRY_DEFAULT` in `scan-telemetry.js`, the owner's one-line choice; uploads only to gatetest.io unless `GATETEST_TELEMETRY_ALLOW_HOST=1`; first-run notice + `--telemetry-status` in `src/core/telemetry-notice.js`; NEVER code/paths/findings/repo names). The silenced rate is
+published rule by rule at `/noise` (the Fifty, move 07). **False-positive
 control:** repo-root `.gatetestignore` suppresses findings (`module:rule` | `module`
 | `*:rule` | `module:rule@glob` | `path/**`); `gatetest --noise` shows noisy modules;
 chronically-dismissed high-fire modules auto-soften below the block threshold. See
 `src/core/{scan-telemetry,telemetry-uploader,ignore-file,noise-model}.js`.
+**v1.60.0 (2026-07-25):** authenticated crawls — `--crawl-header` /
+`--crawl-cookie` / `--crawl-storage-state` (+ hosted `/api/web/scan` auth,
+same-origin-gated engine-side); self-serve Stripe billing portal
+(gatetest.io/billing); npm publishing via OIDC trusted publishing (token-free).
 Date stamp last fully reconciled: 2026-07-11 (core-engine program: every-scan
 flywheel + false-positive control + entry-level CLI recap).
+
+### v1.62.0 (2026-10-03) — precision batch from the Gluecron/Tallrig triage
+
+Full scans of Gluecron and Tallrig were triaged line by line. Every finding was
+judged either a platform bug (sent to that platform's session, fixed there) or
+a rule defect (fixed here with a control pair). The rule fixes were #913 and
+#924:
+- presence-checked env reads; JS-comment and string-template noise in
+  a11y/performance;
+- teardown idioms in bashSafety;
+- chunked/retry loops in nPlusOne;
+- authBypass inline `use()` callbacks;
+- undefinedRef regex literals;
+- crossFileTaint receivers;
+- secrets location fallbacks;
+- hardcodedUrl multi-line tables.
+
+Three new warning-level security rules, `unset-credential-allows`,
+`wildcard-bind` and optional-verifier handling in `client-identity-header`,
+take the Tallrig bug corpus to 32 of 59 caught (26 of 53 before). Precision
+corpus: 20/20 at ceilings, NodeGoat 41 ≥ 40. Module count unchanged at 122.
+
+### v1.61.0 (2026-07-30) — spineHealth: structural analysis, module #121
+
+**The first module that asks what it COSTS TO CHANGE the codebase**, rather than
+whether a line is wrong. Every other module scans files; this one analyses the
+dependency graph, where cost of change actually lives. A file can be clean by
+every lint rule and still be the most dangerous file in the repo because 230
+files transitively depend on it.
+
+Reports (all **warning** severity, deliberately — these are refactor-scale
+observations and blocking a build on "your fan-in distribution got worse" would
+make us the bottleneck, Forbidden #25; runtime cycles stay in `importCycle`
+where they block):
+- `fragile-spine` — load-bearing AND untested/oversized/high-fan-out
+- `layering-violation` — an import against the direction dependencies
+  demonstrably flow between two directories, with the grain **inferred from the
+  codebase** so it needs no config and cannot go stale
+- `god-file` — high fan-in AND high fan-out; cannot be moved
+- `unstable-dependency` — a widely-depended-on module importing a volatile one
+  (Martin's Stable Dependencies Principle)
+- `coupling-trend` — **the flywheel**: delta vs the last scan of this repo, from
+  `.gatetest/memory.json`, behind the same consent gate as all telemetry. A
+  coupling index of 0.83 means nothing in isolation; the direction of travel is
+  what a team can act on.
+
+New shared core: **`src/core/import-graph.js`** (one definition of "what depends
+on what" — extracted from `import-cycle.js`, which had it private; verified
+byte-identical on 1191 files / 930 static edges before the swap) and
+**`src/core/spine-metrics.js`** (pure maths, no fs, so it can be tested against
+hand-built graphs with known answers). The extraction also surfaced **199
+coupling edges the engine previously could not see** — 179 lazy `require`s and
+20 type-only imports, which do not form cycles but are absolutely still coupling.
+
+**Thresholds are calibrated per repo, never hardcoded** — percentiles over
+files that *participate* (non-zero degree), with absolute floors, nothing below
+20 source files. Three false positives were found by measurement and fixed
+before shipping: test files inflating fan-in (an entrypoint imported by its own
+8 tests was called a god file), percentiles over all files putting p90 at 2, and
+the "untested" signal firing whenever `tests/` was outside the scan scope.
+Tests include **negative controls** that plant a real god file / layering
+violation and assert the rules fire — without them, tightening thresholds until
+the repo goes quiet is indistinguishable from the rule working.
+
+**The website was synced in the same pass** — 231 count claims across 104 files
+(comparison pages, blog, glossary, quickstart, MCP tools, PR footers, OG images,
+package descriptions, the Marketplace listing, editor extensions). I had first
+deferred this as brand/marketing copy under Boss Rule #8; Craig ruled otherwise
+the same day — see **THE WEBSITE-SYNC RULE** below. `tests/module-count-sync.test.js`
+now enforces it, so the next module cannot ship with the site selling the old
+number.
+
+**Not swept:** `website/app/scans/page.tsx` labels dated scan results
+("Full suite · 120-module engine", 2026-07-12, 137 errors). Those runs really
+were on 120 modules; rewriting the label falsifies evidence instead of updating
+a claim.
+
+### 2026-09-05 — current truth (in v1.61.1, unreleased)
+
+- **The gate enforces for customers.** `integrations/github-actions/gatetest-gate.yml` and `action.yml` block on PRs (`--diff` / `--pr` scope) and on full runs against `.gatetest/baseline.json`; `--report-only` is forbidden on the gate by `tests/integrations.test.js`. Before 2026-09-04 every customer ran advisory.
+- **Precision is measured on twenty third-party repositories — all eight advertised languages and four monorepos** (`reliability-corpus/real-world.json`; ceilings after the 2026-09-05 passes: express 0, flask 2, fastify 3, got 14, hono 23, zod 5, django 60, rails 41, spring-petclinic 8, gin 2, axum 5, laravel 4, CleanArchitecture 11, ktor 7, vapor 0, nest 9, trpc 7, apollo-server 0, prisma 13; NodeGoat floor 40, measured 57 — hono / trpc / prisma ratcheted down when importCycle learned type-only elision: every cycle it had blocked on was deferred or type-only). The monorepos were first-contact 39 / 33 / 4 / 90 — every drop was a scanner defect with the line that exposed it, and every ceiling drop since is diffed engine-against-engine on a fresh clone before it is accepted. CI job "real repos must not be blocked"; rendered at `/precision` from `website/app/data/precision.json`, regenerated nightly. **Head to head (2026-09-16, Craig: "publish the corpus numbers against SonarQube, Semgrep and CodeQL on the same twenty repos, bad columns included"):** `scripts/head-to-head.js` runs GateTest, Semgrep (`--config auto`) and ESLint + eslint-plugin-security on the same pinned clones, time-boxed ten minutes per tool per repo, and writes `website/app/data/head-to-head.json` (validated and rendered through `website/app/lib/head-to-head.js`, the one definition; `tests/head-to-head.test.js` proves no cell renders blank). SonarQube and CodeQL are written as **not measured** with the reason — never a typed number. Weekly on `head-to-head.yml` (rolling PR `flywheel/head-to-head`); the ceilings in `real-world.json` are never touched by it.
+- **Diff scans report only the diff** (runner-level `_scopeResultToChangedFiles`), one file walk for 36 modules, quick `--diff` on a PR ≈ 8s; full self-scan ≈ 65s with mutation deferred to `mutation-nightly.yml`.
+- **Every JSON report carries provenance and a signature** (`src/core/report-provenance.js`, `GATETEST_REPORT_SIGNING_KEY`, `gatetest verify-report`). SARIF reports the level the gate used. A CI job asserts same tree → same findings. **`gatetest --compliance` writes the compliance evidence pack** (OWASP / SOC 2 / CIS control by control, three-state, signed the same way; `src/core/compliance-evidence.js`); the mapping table lives in `src/core/compliance-mappings.js` and the website + SARIF import it.
+- **Hosted PR comments** attribute findings by line (`inDiff` / `inChangedFile`), say what was not checked, and carry the exact `@gatetest ignore …` reply per finding. The CLI prints the exact `.gatetestignore` line and, in CI, the `gatetest replay` command under a blocked gate.
+- **The test suite is run by `scripts/run-tests.js` (2026-09-05).** One plain `node --test` per file, ended after its summary is read; a file that ends without a summary, reports zero tests, fails or is cancelled (its event loop never drained — a leaked timer, socket or child) fails the suite, and the total says how many files did not finish. The `node --test --test-force-exit` form it replaces exited before every file had reported and counted only what had finished (the same tree: 50, 77, 61 tests on three runs, exit 0 each) — every green suite between `180bf7c` and this fix was evidence about the tests that finished first. `npm test`, CI, publish, the nightly dogfood sweep and the site-stats generator all call the runner; `tests/run-tests.test.js` is its control pair.
+- **KI #106 closed (2026-09-05):** no module decides "nothing to check" from a framework marker its rules do not need — 15 of 15 fixed, three new one-definition homes (`src/core/workspaces.js`, `migration-dirs.js`, `shell-files.js`), corpus 20/20 at ceilings. **Open, measured:** KI #105 — stale Code Scanning categories need an API delete; KI #107 — prSize on the Dogfood job's depth-1 checkout.
+
+The narratives for 2026-09-04/05 (how each number was reached, which fixes regressed and were caught) live in `docs/HISTORY.md` under "VERSION CHANGELOGS".
+
+### 2026-09-14 — launch-readiness merge (PR #499, main `e101d517`)
+
+One integration merge carried six verified fix branches and two follow-ups. Measured against `origin/main` and the live site on 2026-09-15:
+
+- **Publish surface (#495):** `@gatetest/cli` gains a `cli` bin so bare `npx @gatetest/cli` resolves; the composite Action's counts, `permissions:` block and stale strings fixed; **the `v1` tag exists** (`uses: crclabs-hq/GateTest@v1` → `e101d517`). `package.json` is **1.61.1 and not published** — `npm view @gatetest/cli version` is still **1.61.0** (release 2026-09-13), so the bare-npx form is not real until 1.61.1 ships. The Marketplace listing (`github.com/marketplace/actions/gatetest-quality-gate`) is 404 — not listed yet.
+- **Vendor-neutral public copy (#503):** every customer-facing surface describes the AI layer by capability; `tests/public-copy-vendor-neutral.test.js` guards it with a justified allowlist (MCP client names, BYOK env vars, identifiers). This file is internal and NOT in that scope — it still names models on purpose (`tests/heavy/marketing-claim-verification.test.js` pins them here).
+- **Tallrig rename (#504):** `platform-config.js` defaults to Tallrig, `MAIL_PROVIDER=tallrig`, the callback reads the dispatch secret through platform-config. Live `/api/status` says `platform.name: "Tallrig"`, `pointed_at: "mixed"` — the box still dispatches through the `VAPRON_*` aliases until Craig runs `docs/ops/tallrig-cutover.md`.
+- **Engine + rules (#496, #497):** bad input stops passing green; the secrets rule stops blocking clean repos; seven false positives closed against django, got and gin with the third-party line as the fixture.
+- **Tests (#498):** `npm test` green and deterministic on main — Windows globbing, Node 24 leak reporting, three flaky files, one dead fixture. **KI #109 (Windows path identity) closed** with it.
+- **WordPress plugin (#492), Docker + website (#494):** findings render, no key needed, honest $19 offer, zip + CI; the image builds again; the dead `.ai` address and the guessed-URL 404s are gone.
+- **Docs truth pass (the PR after #499):** `editors/vscode/` deleted (KI #68, extension-tree half), README commands re-verified against `--help` and npm, no dead `hello@` address left in current-state text. **Still open:** KI #105 (stale Code Scanning categories need an API delete — NOT closed by this merge), #107 (admin softening), #110 (cve-feed).
+- **Live:** `gatetest.io/api/platform-status` → `version 1.61.1`, `commit e101d517`, `healthy: true`.
+
+### THE DOMAIN — gatetest.io (moved 2026-07-30)
+
+**The canonical domain is `gatetest.io`. It was `gatetest.ai`.** Craig decided to
+keep the GateTest name and move the TLD (`baretest.ai` was considered and
+rejected on the merits — do not re-open it). The move became urgent rather than
+cosmetic when `gatetest.ai` entered **registry redemption on 2026-07-29** and
+started returning NXDOMAIN; see Known Issue #93 in `docs/ROADMAP.md`.
+
+**Never write a `gatetest.io` literal in runtime code.** The domain is ONE
+environment variable, resolved in two places:
+
+| File | Used by |
+|---|---|
+| `website/app/lib/site-url.js` | the Next app (reads `NEXT_PUBLIC_BASE_URL` as a static member expression so it inlines into client bundles) |
+| `src/core/site-url.js` | the engine, CLI, MCP server, reporters (standalone — the npm package ships `src/` + `bin/` without `website/`) |
+
+Precedence: `NEXT_PUBLIC_BASE_URL` → `GATETEST_PUBLIC_BASE_URL` → default.
+`tests/site-url.test.js` fails the suite if the two copies drift, or if a
+literal reappears in a guarded file. Import `siteUrl()` / `badgeUrl()` /
+`botUserAgent()` / `apiBaseUrl()` / `FIXTURE_EMAIL` instead.
+
+**E-mail moved to `gatetest.io` on 2026-09-11 (Craig verified the domain in
+Resend and confirmed MX receiving into real mailboxes).** The mailboxes that
+exist are **`admin@`, `support@`, `billing@`** — there is no `hello@`. The
+site's contact address is `support@gatetest.io` (`SUPPORT_EMAIL` default in
+both `site-url.js` copies; `tests/site-url.test.js` now forbids the `.ai`
+domain and any mailbox that does not exist), and Resend sends from
+`watchdog@gatetest.io` (`DEFAULT_FROM` in `digest-mailer.js`; `RESEND_FROM`
+overrides). `gatetest.ai` is NXDOMAIN, so any address there bounces — never
+reintroduce one.
+
+**One thing deliberately did NOT move. Do not "fix" it without reading why:**
+
+1. **Historical records were not rewritten** — `docs/HISTORY.md`, `docs/proofs/`,
+   `docs/benchmarks/`, captured scan reports, and dated code comments still say
+   `gatetest.ai` because that is what was true when they were written. Editing
+   them would falsify evidence, not migrate a domain.
+
+**The old domain must keep serving or 301'ing indefinitely**, because badge
+markdown pasted into customers' READMEs is a URL we can never edit. Retiring
+`.ai` turns every customer's build status into a broken image, and if it reaches
+pendingDelete someone else can serve images inside our customers' repos.
 
 **Full version-by-version changelog:** see `docs/HISTORY.md`.

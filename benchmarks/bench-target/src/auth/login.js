@@ -6,7 +6,7 @@
 // the value looks real. A generic assignment isn't a recognized partner
 // format, so it's still a real hardcoded-secret plant without being an
 // actual push-blocked credential shape.
-const API_KEY = 'REDACTED_BY_GLUECRON';
+const API_KEY = 'a1B2c3D4e5F6g7H8i9J0k1L2';
 
 function chargeCustomer(amount, token) {
   return { amount, token, key: API_KEY };

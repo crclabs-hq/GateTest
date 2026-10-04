@@ -36,6 +36,24 @@ const { execSync } = require('child_process');
  */
 
 const DEFAULT_SUITE = 'full';
+
+/**
+ * Modules the HOSTED engine must never run, whatever the suite says.
+ *
+ * The workspace is a customer's repository materialised on OUR production
+ * box. Any module that executes something the customer controls is remote
+ * code execution by design — the exact shape of the 2025 CodeRabbit breach
+ * (a PR-supplied tool config executed with the platform's credentials):
+ *   - mutation / chaos          — run the customer's test suite / a browser
+ *   - unitTests / integrationTests / e2e — `npm test`, `npm run <script>`,
+ *                                  `pytest`, `go test`, cypress…
+ *   - lint                      — ESLint LOADS `eslint.config.js`, which is
+ *                                  arbitrary JavaScript (stylelint likewise)
+ * These modules are first-class in the CLI and the GitHub Action, where the
+ * customer's own runner executes the customer's own code. Here they are
+ * reported as skipped. (2026-08-18 hardening; see docs/ARCHITECTURE.md.)
+ */
+const HOSTED_UNSAFE_MODULES = ['mutation', 'chaos', 'unitTests', 'integrationTests', 'e2e', 'lint'];
 const DEFAULT_TIME_BUDGET_MS = 240_000;
 const DETAIL_CAP_PER_MODULE = 200;
 
@@ -88,7 +106,7 @@ function seedGitRepo(workspaceRoot) {
   // will just return their "no git" info-level fallback.
   try {
     execSync('git init -q -b main', { cwd: workspaceRoot, stdio: 'pipe' });
-    execSync('git config user.email "support@gatetest.io"', { cwd: workspaceRoot, stdio: 'pipe' });
+    execSync('git config user.email "scan@gatetest.io"', { cwd: workspaceRoot, stdio: 'pipe' });
     execSync('git config user.name "GateTest Scanner"', { cwd: workspaceRoot, stdio: 'pipe' });
     execSync('git config commit.gpgsign false', { cwd: workspaceRoot, stdio: 'pipe' });
     // Initial seed commit so HEAD~1 exists. Empty allowed.
@@ -182,9 +200,12 @@ function translateSummary(summary) {
  * @param {string} [opts.suite='full']             quick | full | nuclear etc.
  * @param {number} [opts.deadlineMs]               wall-clock deadline (Date.now()-relative)
  * @param {string} [opts.workspaceParent]          override for /tmp (tests)
+ * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
+ *   Anthropic-calling modules for a "deterministic" run) — merged with the
+ *   always-skipped mutation/chaos pair, never replacing it
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [] }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -263,7 +284,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // mutation) to keep the main gate fast; reused here to keep the
       // website's paid scans honest about what actually ran.
       summary = await new GateTest(workspaceRoot, opts).init().runSuite(suite, {
-        skipModules: ['mutation', 'chaos'],
+        skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...(Array.isArray(skipModules) ? skipModules : [])])],
       });
     } catch (err) {
       process.exitCode = previousExitCode;
@@ -282,6 +303,11 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     return {
       modules: translated.modules,
       totalIssues: translated.totalIssues,
+      // Ranked, cross-module-deduped findings from src/core/finding-registry
+      // (severity/confidence/file/line intact — the flat `details` strings
+      // above lose all of that). Consumers render THIS when present.
+      findings: Array.isArray(summary.findings) ? summary.findings.slice(0, 500) : [],
+      findingSummary: summary.findingSummary || null,
       duration: Date.now() - started,
       engine: 'cli',
       engineMeta: {
@@ -289,6 +315,10 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         filesSkipped: writeStats.filesSkipped,
         workspaceBytes: writeStats.bytesWritten,
         gateStatus: summary.gateStatus,
+        // Modules the suite held back (mutation on `full`, etc.). Carried
+        // so the PR comment can say what was NOT checked (move 17) instead
+        // of letting "86 modules" read as "the whole engine ran".
+        deferred: Array.isArray(summary.deferred) ? summary.deferred : [],
       },
     };
   } finally {
@@ -309,5 +339,4 @@ module.exports = {
   isPathSafe,
   DEFAULT_SUITE,
   MAX_WORKSPACE_BYTES,
-  DETAIL_CAP_PER_MODULE,
-};
+  DETAIL_CAP_PER_MODULE, HOSTED_UNSAFE_MODULES };

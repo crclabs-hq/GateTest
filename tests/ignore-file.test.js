@@ -4,9 +4,12 @@
 // .gatetestignore — user-facing finding suppression (WS2, Craig 2026-07-11).
 // =============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
-const { parse } = require('../src/core/ignore-file');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { parse, load } = require('../src/core/ignore-file');
 
 describe('ignore-file — module:rule matching', () => {
   it('module:rule suppresses exactly that rule in that module', () => {
@@ -144,5 +147,74 @@ describe('ignore-file — module-name spelling normalization (2026-07-12 fix)', 
       }),
       false,
     );
+  });
+});
+
+// suggestLine (move 25): the line offered beside a finding must be one the
+// matcher honours — most specific first, never broader than needed.
+describe('ignore-file — suggestLine round-trips through the matcher', () => {
+  const { suggestLine } = require('../src/core/ignore-file');
+  const { ruleKeyOf } = require('../src/core/finding-registry');
+  const mk = (module, name, file) => ({ module, name, file, ruleKey: ruleKeyOf(name, file) });
+
+  const cases = [
+    [mk('hardcodedUrl', 'hardcoded-url:localhost:src/x.ts:12', 'src/x.ts'), 'hardcodedUrl:localhost@src/x.ts'],
+    [mk('prSize', 'pr-size:too-large'), 'prSize:too-large'],
+    // a path-shaped rule segment is not a rule: scope by file, not by "rule"
+    [mk('secrets', 'secrets:src/config.js', 'src/config.js'), 'secrets@src/config.js'],
+    [mk('security', 'security:secret:src/a.js:3', 'src/a.js'), 'security:secret@src/a.js'],
+    [mk('crossFileTaint', 'cross-file-taint:sink:sql-query:src/db.js:12', 'src/db.js'), 'crossFileTaint:sink@src/db.js'],
+  ];
+  for (const [finding, expected] of cases) {
+    it(`${finding.name} → ${expected}`, () => {
+      const line = suggestLine(finding);
+      assert.strictEqual(line, expected);
+      assert.strictEqual(parse(line).matches(finding), true, 'the suggested line must silence the finding');
+    });
+  }
+
+  it('the suggested line does not silence a sibling rule or another file', () => {
+    const f = mk('hardcodedUrl', 'hardcoded-url:localhost:src/x.ts:12', 'src/x.ts');
+    const m = parse(suggestLine(f));
+    assert.strictEqual(m.matches(mk('hardcodedUrl', 'hardcoded-url:production-ip:src/x.ts:4', 'src/x.ts')), false);
+    assert.strictEqual(m.matches(mk('hardcodedUrl', 'hardcoded-url:localhost:src/y.ts:1', 'src/y.ts')), false);
+  });
+
+  it('returns null without a module', () => {
+    assert.strictEqual(suggestLine({ name: 'x' }), null);
+  });
+});
+
+// KI #112 G4 (issue #633): `.gatetest.json`'s `ignore` array is not a second
+// matcher — it feeds the SAME parser as `.gatetestignore`, via load()'s
+// second argument.
+describe('ignore-file — load() merges .gatetest.json\'s `ignore` array (KI #112 G4)', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ignore-load-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('extraLines alone suppress, with no .gatetestignore file present at all', () => {
+    const m = load(tmp, ['secrets:apiKey']);
+    assert.equal(m.matches({ module: 'secrets', ruleKey: 'secrets:apiKey', file: 'a.js' }), true);
+  });
+
+  it('.gatetestignore and config extraLines combine — either suppresses', () => {
+    fs.writeFileSync(path.join(tmp, '.gatetestignore'), 'lint:todoComment\n');
+    const m = load(tmp, ['secrets:apiKey']);
+    assert.equal(m.matches({ module: 'lint', ruleKey: 'lint:todoComment', file: 'a.js' }), true, 'file rule still works');
+    assert.equal(m.matches({ module: 'secrets', ruleKey: 'secrets:apiKey', file: 'a.js' }), true, 'config rule also works');
+    assert.equal(m.matches({ module: 'secrets', ruleKey: 'secrets:other', file: 'a.js' }), false);
+  });
+
+  it('no file, no extraLines → empty matcher, nothing suppressed', () => {
+    const m = load(tmp, []);
+    assert.equal(m.isEmpty, true);
+    assert.equal(m.matches({ module: 'secrets', ruleKey: 'secrets:apiKey', file: 'a.js' }), false);
+  });
+
+  it('non-array / undefined extraLines is tolerated (defensive callers)', () => {
+    fs.writeFileSync(path.join(tmp, '.gatetestignore'), 'secrets:apiKey\n');
+    const m = load(tmp, undefined);
+    assert.equal(m.matches({ module: 'secrets', ruleKey: 'secrets:apiKey', file: 'a.js' }), true);
   });
 });

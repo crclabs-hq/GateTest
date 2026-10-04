@@ -23,8 +23,9 @@ Every tool here was chosen because it is the **best in its class right now.** If
 |---|---|---|
 | **Framework** | Next.js 16 (App Router) | Latest, fastest, Vercel-native |
 | **Styling** | Tailwind CSS 4 | Utility-first, dark theme, zero unused CSS |
-| **Hosting** | Vercel | Auto-deploy from main, serverless |
-| **Domain** | gatetest.ai | Secured |
+| **UI components** | shadcn/ui + Radix UI (Craig-authorized 2026-08-12 — "should be available to us for any coding session to help with output/polish") | Pre-approved under Boss Rule #2. Base wired up: `cn()` in `website/app/lib/cn.ts`, `website/components.json`, and the four base deps. **`shadcn init` was deliberately NOT run** — its default tokens redefine `--muted` and `--accent`, which mean different things here (482 + 486 call sites). Read **`docs/UI-COMPONENTS.md`** before running `shadcn add`. |
+| **Hosting** | **Tallrig** (Craig's platform — named Vapron until 2026-09-14; 2026-07-14 cutover, re-confirmed "zero old services" 2026-07-23) | Deploy per `docs/deploy/VAPRON-DEPLOY.md` (file keeps its pre-rename name). Vercel is RETIRED for production — its GitHub integration may still build PR previews until Craig disconnects it. |
+| **Domain** | gatetest.io | Secured |
 
 ### Payments
 | Layer | Choice | Why |
@@ -93,12 +94,12 @@ GateTest/
 ├── src/
 │   ├── index.js            ← Main library entry
 │   ├── core/               ← Config, runner, registry, cache, CI gen, GitHub bridge
-│   ├── modules/            ← 120 REGISTERED MODULES (128 .js files in this directory — 8 are shared helpers/base classes, not standalone scanners; verify with `node bin/gatetest.js --list | grep -cE '^  [a-zA-Z]'`). This directory has grown steadily since launch — see docs/MODULES.md for the full current breakdown by category rather than an enumerated count here, which drifts every time a module is added and was found stale (claiming 53) during the 2026-07-20 audit.
+│   ├── modules/            ← 121 REGISTERED MODULES (128 .js files in this directory — 8 are shared helpers/base classes, not standalone scanners; verify with `node bin/gatetest.js --list | grep -cE '^  [a-zA-Z]'`). This directory has grown steadily since launch — see docs/MODULES.md for the full current breakdown by category rather than an enumerated count here, which drifts every time a module is added and was found stale (claiming 53) during the 2026-07-20 audit.
 │   ├── reporters/          ← Console, JSON, HTML, SARIF, JUnit
 │   ├── scanners/           ← Continuous scanner
 │   └── hooks/              ← Pre-commit, pre-push
 ├── tests/                  ← 200+ tests (MUST ALL PASS)
-└── website/                ← gatetest.ai (Next.js 16 + Tailwind 4)
+└── website/                ← gatetest.io (Next.js 16 + Tailwind 4)
     └── app/
         ├── page.tsx                 ← Main page
         ├── layout.tsx               ← Root layout
@@ -127,10 +128,13 @@ GateTest/
 | File | What it controls | Read before... |
 |------|-----------------|---------------|
 | `MARKETING.md` | All marketing copy, pricing | Any website change |
+| `website/app/lib/usage-ledger.js` | The customer usage meter's ledger (`usage_events`), its identity rule (hashed customer e-mail), the best-effort writer every hosted path calls, and the `GET /api/v1/usage` logic — see USAGE LEDGER below | Adding a surface, a writer, or a column to what a customer sees about their own usage |
 | `src/index.js` | All public exports, reporter wiring | Adding exports |
 | `src/core/runner.js` | Severity, auto-fix, diff-mode, gate | Changing how checks work |
 | `src/core/config.js` | Thresholds, suite definitions | Changing what modules run |
 | `src/core/registry.js` | Module registration | Adding new modules |
+| `src/core/site-url.js` | **The canonical public origin for the engine/CLI/MCP/reporters.** Exports `siteUrl` / `siteHost` / `badgeUrl` / `apiBaseUrl` / `botUserAgent` / `FIXTURE_EMAIL` / `SUPPORT_EMAIL`. Never write a domain literal — import from here | Emitting ANY absolute URL, bot User-Agent, or probe address |
+| `website/app/lib/site-url.js` | Same contract for the Next app. Separate file because it must read `NEXT_PUBLIC_BASE_URL` as a static member expression so Next inlines it into CLIENT bundles, and because the npm package ships `src/`+`bin/` without `website/`. `tests/site-url.test.js` fails if the two drift | Touching canonicals, OG URLs, Stripe returns, OAuth redirects, sitemap, robots |
 | `src/core/memory.js` | Persistent codebase memory — the compounding moat | Changing memory schema or persistence |
 | `src/modules/memory.js` | Surfaces memory, runs FIRST, enriches `config._memory` | Before any module that consumes memory |
 | `src/modules/agentic.js` | AI agent that investigates memory-informed hypotheses | Changing agentic prompts / flow |
@@ -159,7 +163,7 @@ GateTest/
 | `src/modules/async-iteration.js` | Async-iteration detector — flags `.reduce(async ...)` / `.reduceRight(async ...)` (error: silent-serialisation + Promise accumulator), `.filter(async ...)` / `.some(async ...)` / `.every(async ...)` / `.find*(async ...)` (error: Promise-truthy predicate), `.forEach(async ...)` (warning: enclosing function returns before inner awaits), and `.map(async ...)` / `.flatMap(async ...)` not wrapped in `Promise.all` / `Promise.allSettled` / `Promise.any` / `Promise.race` and not chained with `.then`/`.catch`/`.finally` (warning: unwrapped-map). String, line-comment, and block-comment contexts are skipped; test-path hits downgrade error → warning; `// async-iteration-ok` on the same or preceding line suppresses. Paren-depth walk backwards from the call site detects whether `.map` is inside a Promise combinator argument, avoiding false-positives on `Promise.all(arr.map(...))` | Adding new iterator methods, Promise combinators, or suppression markers |
 | `src/modules/openapi-drift.js` | OpenAPI ↔ code drift detector — walks `openapi.{yaml,yml,json}` / `swagger.*` / `api-spec/*` and builds a (method, path) set. Walks JS/TS source and harvests routes from Express/Connect (`app.get`/`router.post`/etc.), Fastify (`fastify.get` + `fastify.route({ method, url })` object form), Koa + koa-router, Hono, and Next.js App Router (`app/api/**/route.{ts,js}` with exported `GET`/`POST`/`PATCH`/`PUT`/`DELETE`/`OPTIONS`/`HEAD` functions). Normalises Express-style `:id` to OpenAPI-style `{id}` and fuzzy-matches `{id}` ~= `{userId}` so param-name differences don't false-positive. Flags: code route missing from spec (error: `undocumented-route`), spec path with no matching handler (warning: `spec-ghost-route`). Test paths are excluded from code-harvest. Module is a no-op when no spec file is present | Adding new framework route shapes, new spec file conventions, or new method forms |
 | `src/modules/cron-expression.js` | Cron-expression validator — harvests cron strings from `.github/workflows/*.yml` (GitHub Actions `schedule: [{ cron: "..." }]`), Kubernetes `CronJob` `spec.schedule`, `vercel.json` `crons[].schedule`, and source-code call sites: node-cron `cron.schedule('...')`, croner `new Cron('...')`, node-schedule `schedule.scheduleJob('...')`, APScheduler `CronTrigger.from_crontab('...')` (Python), Spring `@Scheduled(cron = "...")` (Java/Kotlin). Validates: field count (5 standard / 6 with seconds / predefined alias — error), per-field value ranges (minute 0-59, hour 0-23, DoM 1-31, month 1-12/JAN-DEC, DoW 0-7/SUN-SAT — error), step/range/list syntax, Quartz extensions (L/W/#), and impossible dates (Feb 30/31, Apr/Jun/Sep/Nov 31 — error, silent-killer). Warns on `* * * * *` every-minute cron and typo aliases (`@weely`). Test paths downgrade error → warning. `# cron-ok` / `// cron-ok` suppresses | Adding new cron harvest sources (Temporal schedules, Celery beat, AWS EventBridge cron), extended syntax (`?`/`L`/`W`/`#`), or alias lists |
-| `src/modules/datetime-bug.js` | Datetime / timezone bug detector — walks JS/TS and Python sources for the five classic clock bugs: Python `datetime.now()` with no `tz=` argument (error: naive datetime — CI and prod use different timezones), Python `datetime.utcnow()` (error: deprecated in 3.12+, still returns naive), JS `new Date(yyyy, 1-12, dd)` (warning: months are 0-indexed — ambiguous between `Feb` bug and `Dec` correct-by-accident), JS `Date.UTC(yyyy, 1-12, dd)` (warning: same 0-vs-1 trap), `moment()` without a `.tz(...)` call on the same line (warning: silently uses local time, library in legacy mode since 2020). Block-comment, line-comment, Python `#` comments and triple-quoted docstrings are stripped before matching. Test paths downgrade error → warning (Python) and warning → info (JS). `// datetime-ok` / `# datetime-ok` on same or preceding line suppresses | Adding new clock-bug shapes (Luxon naive `DateTime.local()`, date-fns `startOfDay` without tz, Java `java.util.Date`, Go `time.Now()` without `Location`), or extending suppression markers |
+| `src/modules/datetime-bug.js` | Datetime / timezone bug detector — walks JS/TS and Python sources for the five classic clock bugs: Python `datetime.now()` with no `tz=` argument (warning: naive datetime — CI and prod use different timezones; advice, not a gate, since 2026-09-14), Python `datetime.utcnow()` (warning: deprecated in 3.12+, still returns naive), JS `new Date(yyyy, 1-12, dd)` (warning: months are 0-indexed — ambiguous between `Feb` bug and `Dec` correct-by-accident), JS `Date.UTC(yyyy, 1-12, dd)` (warning: same 0-vs-1 trap), `moment()` without a `.tz(...)` call on the same line (warning: silently uses local time, library in legacy mode since 2020). Block-comment, line-comment, Python `#` comments and triple-quoted docstrings are stripped before matching. Test paths downgrade warning → info. A Python finding drops to info when the value is formatted on the same line (`.strftime(`), the file imports an aware-time toolkit (`django.utils.timezone`, `zoneinfo`, `pytz`, `dateutil.tz`, `pendulum`), or the project ships its own `timezone.py`. `// datetime-ok` / `# datetime-ok` on same or preceding line suppresses | Adding new clock-bug shapes (Luxon naive `DateTime.local()`, date-fns `startOfDay` without tz, Java `java.util.Date`, Go `time.Now()` without `Location`), or extending suppression markers |
 | `src/modules/import-cycle.js` | Import-cycle / circular-dependency detector — walks JS/TS sources (`.js`/`.jsx`/`.mjs`/`.cjs`/`.ts`/`.tsx`/`.mts`/`.cts`), builds an import graph from top-level `import ... from './x'`, `export { ... } from './x'`, top-level `require('./x')` (indent-0 only — lazy in-function requires are correctly ignored), resolves relative specifiers through extension-retry and `./x/index.<ext>` fallback, then runs iterative Tarjan's SCC algorithm to find every strongly-connected component of size ≥ 2. Reports: cycle of 2+ files (error: runtime TDZ / undefined-import bug), self-loop (error: file imports itself), summary (info). Skips: type-only imports (`import type` / `export type` / `import { type X }` — erased at build time), bare-package specifiers (`react`, `lodash` — external, cannot form cycles with local files). Test paths downgrade error → warning. `// import-cycle-ok` on the import line suppresses that edge | Adding new import forms (dynamic `import(...)` with string literal, tagged templates), TypeScript path-alias resolution via `tsconfig.json` paths, or new suppression markers |
 | `src/modules/tls-security.js` | TLS / cert-validation-bypass detector — walks JS/TS and Python sources for the pattern that ships MITM-vulnerable code to prod: a developer disables TLS validation once for staging self-signed certs, forgets to re-enable. Nine rule classes: (1) JS `rejectUnauthorized: false` in https.Agent / tls options (error: `js-reject-unauthorized`). (2) JS `process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"` global nuclear disable in both dot-form and bracket-form `process.env["..."] = "0"` — regex requires `process.env.` prefix so prose references don't FP (error: `js-env-bypass`). (3) JS `strictSSL: false` in request / superagent / got family (error: `js-strict-ssl`). (4) JS `insecure: true` (error: `js-insecure-flag`). (5) Python `verify=False` / `verify_ssl=False` / `ssl=False` as a kwarg — regex requires `[,(]` prefix to ensure it's an argument, not a type annotation (error: `py-verify-false`). (6) Python `ssl._create_unverified_context()` (error: `py-unverified-context`). (7) Python `.check_hostname = False` (error: `py-check-hostname-false`). (8) Python `ssl.CERT_NONE` / `cert_reqs='CERT_NONE'` (error: `py-cert-none`). (9) Python `urllib3.disable_warnings(InsecureRequestWarning)` (warning: `py-disable-warnings`). Two-phase JS line scan: env-bypass rule runs on block-stripped line (preserves `"0"` literal); all other rules run on fully string-stripped line (handles multi-line backtick templates). Python-side strips block/line/hash/triple-quoted-docstring comments. Test paths downgrade error → warning and warning → info. `// tls-ok` / `# tls-ok` on same or preceding line suppresses | Adding new bypass shapes (Go `tls.Config{InsecureSkipVerify: true}`, Java `TrustAllCerts`, .NET `ServerCertificateValidationCallback`), hostname-spoofing detection, cert-pinning enforcement, or cert-expiry scanning |
 | `src/modules/cookie-security.js` | Cookie / session-security config detector — walks JS/TS and Python sources for the misconfigurations that turn XSS into session takeover and let cookies ride over plain HTTP. Six rule classes: (1) JS `httpOnly: false` in cookie / session options (error: `js-httponly-false`) — cookie readable from `document.cookie`. (2) JS `secure: false` in cookie / session options (warning: `js-secure-false`) — cookie rides over plain HTTP. (3) JS `secret: '<known-weak>'` where the value is an obvious placeholder (`changeme`, `secret`, `default`, `password`, `keyboard cat`, `test`, `mysecret`, `sessionsecret`, `session-secret`, `abcd1234`, `foo`, `bar`, `change[_-]?me`, `your[_-]?secret[_-]?here`, `replace[_-]?me`, case-insensitive) (error: `js-weak-secret`). (4) Python `SESSION_COOKIE_SECURE = False` / `CSRF_COOKIE_SECURE = False` (warning: `py-cookie-secure-false`). (5) Python `SESSION_COOKIE_HTTPONLY = False` / `CSRF_COOKIE_HTTPONLY = False` (error: `py-cookie-httponly-false`). (6) Python `httponly=False` kwarg on `response.set_cookie` / Starlette / FastAPI cookie helpers — regex requires `[,(]` prefix to ensure it's an argument (error: `py-fastapi-httponly-false`). Two-phase JS line scan: weak-secret rule runs on block-stripped line (preserves the string literal value for capture and reporting); other rules run on fully string-stripped line to avoid doc-string FPs. Python-side strips block/line/hash/triple-quoted-docstring comments. Test paths downgrade error → warning and warning → info. `// cookie-ok` / `# cookie-ok` on same or preceding line suppresses | Adding new cookie-setter libraries (cookie-session, iron-session specific shapes), Go `http.Cookie{Secure: false, HttpOnly: false}`, Java `Cookie.setHttpOnly(false)`, or stronger weak-secret heuristics (entropy-based detection) |
@@ -182,16 +186,30 @@ GateTest/
 | `integrations/husky/pre-push` | Local pre-push gate for protected platforms | Any change to local enforcement |
 | `integrations/scripts/install.sh` | One-command installer into a protected repo | Any change to install flow |
 | `tests/integrations.test.js` | Tripwire that prevents silent removal of protection | DO NOT modify without Craig auth |
+| `src/modules/base-module.js` | `_collectFiles` (the ONE file walk — honours `--diff`, excludes, `_respectsIncremental`), `_isTestPath` / exported `TEST_PATH_RE` | Adding a walk or a test-path test anywhere — don't; import these |
+| `src/core/route-grammar.js` | One answer to "is this file an HTTP handler / is session middleware in play" across Express, Fastify, Hono, Koa, Nest, Next, CJS+ESM | Any module that gates a rule on "this looks like an API" |
+| `src/core/scan-scope.js` | Illustration / harness directory definitions shared by every module | Downgrading or skipping by directory |
+| `src/core/ignore-file.js` | `.gatetestignore` grammar, matcher, and `suggestLine` (the exact line offered beside a finding, verified against the matcher) | Changing suppression or the hint |
+| `src/core/report-provenance.js` | Report provenance, findings digest (shared with the determinism gate), HMAC signature, `verifyReport` | Changing the JSON report or `gatetest verify-report` |
+| `src/core/ci-run-url.js` | The Actions run URL / `gatetest replay` command printed under a blocked gate | Changing CI-facing output |
+| `src/reporters/sarif-reporter.js` | SARIF level = the level the GATE used; security-severity banded by effective level; suppressed findings dropped | Anything Code Scanning will show |
+| `website/app/lib/changed-lines.js` | Line-level PR attribution (Myers diff, edit cap) — `inDiff` vs `inChangedFile` | Changing what "in this change" means |
+| `website/app/lib/github-callback.js` | The PR comment: ranked findings, attribution tags, "not checked" disclosure, the `@gatetest ignore` reply | Any change to what a reviewer reads |
+| `scripts/real-world-precision.js` + `reliability-corpus/real-world.json` | The precision gate: pinned third-party repos, ceilings that only ratchet down, `--write-json` for `/precision` | Any rule change — run it |
+| `scripts/determinism-check.js` | Same tree, same findings; `fingerprint` shared with provenance | Any runner / walker / module file-set change — run it |
+| `scripts/generate-build-info.js` | Build stamp + per-page git dates for `/compare/*` (`pageUpdated`) | Adding a page that must carry a date |
 
 ---
 
-## ENVIRONMENT VARIABLES (Vercel)
+## ENVIRONMENT VARIABLES (production host — Tallrig; see `docs/deploy/VAPRON-DEPLOY.md`)
 
 | Variable | Purpose |
 |----------|---------|
-| `STRIPE_SECRET_KEY` | Stripe API (sk_live_... or sk_test_...) |
-| `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | Stripe client key |
-| `NEXT_PUBLIC_BASE_URL` | https://gatetest.ai |
+| `STRIPE_SECRET_KEY` | Stripe API (sk_live_... or sk_test_...). No publishable key is read anywhere — checkout is Stripe-hosted (server-created session + redirect), so there is no Stripe.js on the client |
+| `NEXT_PUBLIC_BASE_URL` | **The one variable that decides the domain** (default `https://gatetest.io`). Every canonical, OG URL, sitemap entry, IndexNow submission, Stripe return, OAuth redirect, badge snippet and bot User-Agent derives from it. Inlined at BUILD time — changing it needs a rebuild, not a restart |
+| `GATETEST_PUBLIC_BASE_URL` | Server-side alias for the above; lower precedence. Set both to the same value |
+| `GATETEST_BADGE_ORIGIN` | Origin for NEWLY generated badge/embed snippets only. Leave unset — tracks the base URL. Cannot migrate badges already pasted into customers' READMEs |
+| `GATETEST_SUPPORT_EMAIL` | Public support mailbox (default `support@gatetest.io` — mail moved to gatetest.io on 2026-09-11 once Resend verified the domain and MX delivered; the mailboxes that exist are `admin@`, `support@`, `billing@` — there is no `hello@`) |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing |
 | `GLUECRON_BASE_URL` | Gluecron deployment URL (default https://gluecron.com) |
 | `GLUECRON_API_TOKEN` | Gluecron PAT (scope: `repo`, format `glc_<64hex>`) |
@@ -202,6 +220,9 @@ GateTest/
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth App client secret — pairs with GITHUB_CLIENT_ID |
 | `GOOGLE_CLIENT_ID` | Google OAuth Client ID — enables customer "Continue with Google" sign-in at `/dashboard` via `/api/auth/google` |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth Client secret — pairs with GOOGLE_CLIENT_ID; redirect URI `{NEXT_PUBLIC_BASE_URL}/api/auth/google/callback` must be registered in Google Cloud Console |
+| `GLUECRON_OAUTH_CLIENT_ID` | Gluecron OAuth app client ID — enables customer "Sign in with Gluecron" on `/login` via `/api/auth/gluecron` (PKCE S256, scope `read:user`). Register the app at gluecron.com/settings/applications/new with redirect URI `{NEXT_PUBLIC_BASE_URL}/api/auth/gluecron/callback`. The button is absent until this is set |
+| `GLUECRON_OAUTH_CLIENT_SECRET` | Optional — with it the token exchange uses client_secret_post + PKCE; without it GateTest is a public client with PKCE only (both accepted by Gluecron) |
+| `GLUECRON_OAUTH_BASE_URL` | Optional — where Gluecron's OAuth server lives. Falls back to `GLUECRON_BASE_URL`, then `https://gluecron.com`. Endpoints are discovered from `/.well-known/oauth-authorization-server` once per process (5 s), fixed URLs if unreachable (`website/app/lib/gluecron-oauth.js`) |
 | `SESSION_SECRET` | Random 40+ char secret — AES-256-GCM encrypts customer session cookies |
 | `SLACK_WEBHOOK_URL` | Default Slack Incoming Webhook URL — scan results posted here when no per-request webhook provided |
 | `SLACK_SIGNING_SECRET` | Slack App Basic Information → Signing Secret — verifies `/gatetest` slash command requests |
@@ -209,18 +230,66 @@ GateTest/
 | `RESEND_API_KEY` | Resend.com API key — weekly digest emails to Continuous subscribers (`watchdog@gatetest.ai` sender). Optional: if not set, email delivery is silently skipped; Slack digests still fire via `SLACK_WEBHOOK_URL`. |
 | `RESEND_FROM` | Override the From address for digest emails (default: `GateTest <watchdog@gatetest.ai>`) |
 | `GATETEST_API_KEY` | *(MCP server env, not Vercel)* Premium MCP subscription key (`gtmcp_<64hex>`, 70 chars). Set in the MCP server's environment. Unlocks premium tools in `bin/gatetest-mcp.mjs`. Free tools work without it. |
-| `CRON_SECRET` | Vercel Cron auth — sent as `Authorization: Bearer <value>`. **Without this, `/api/watches/tick` and `/api/scan/worker/tick` are open to any caller in production** — see Known Issue #41. |
+| `CRON_SECRET` | Cron-endpoint auth — the scheduler (Tallrig cron / systemd timer / GH Actions stopgap) sends `Authorization: Bearer <value>` to `/api/scan/worker/tick` (~2 min) and `/api/watches/tick` (~5 min). **Both endpoints fail closed without it (KI #57e), and nothing schedules them off-Vercel unless Vapron does (KI #41).** |
 | `GATETEST_APP_ID` | GitHub App ID for the dual-host GitHub Marketplace distribution flow — backs the JWT (RS256) auth described above. |
 | `GATETEST_PRIVATE_KEY` | GitHub App private key (`.pem`) — pairs with `GATETEST_APP_ID` for JWT signing. |
 | `GATETEST_WEBHOOK_SECRET` | GitHub App webhook payload signature verification. |
+| `GATETEST_REPORT_SIGNING_KEY` | Optional (≥16 chars). When set, every JSON report's `provenance` block (engine, runtime, modules ran/skipped/deferred, suppression state, SHA-256 of the canonical findings) is HMAC-SHA256 signed; `gatetest verify-report <file>` checks the signature and that the findings still match the digest. Unset → the report says `signature.unsigned` explicitly. Engine-side, not website-only: set it wherever reports are produced for an auditor. |
 | `GATETEST_GITHUB_TOKEN` | Fallback GitHub token used where the App installation token isn't available. |
 | `GIT_HOST` | `HostBridge` selector — `github` or `gluecron`, see the STRATEGIC DIRECTION section of CLAUDE.md. |
 | `GITLAB_CLIENT_ID` / `GITLAB_CLIENT_SECRET` | GitLab OAuth App credentials (parallel to the GitHub OAuth pair above). |
 | `GITHUB_OAUTH_REDIRECT_URI` | Explicit override for the GitHub OAuth callback URL when it can't be derived from `NEXT_PUBLIC_BASE_URL`. |
 | `OPENAI_API_KEY` | Second-agent GPT-4o cross-check for Multi-Agent Consensus (Forensic-tier opt-in, `website/app/lib/openai-client.ts` + `multi-agent-consensus.ts`, Craig-authorized 2026-06-02). Built and tested but **not yet wired into `/api/scan/fix/route.ts`** — see Known Issue in docs/ROADMAP.md added 2026-07-20. |
 | `GATETEST_ADMIN_USERNAMES` | Comma-separated allowlist of admin usernames for `/admin` (pairs with `GATETEST_ADMIN_PASSWORD`). |
+| `GATETEST_ADMIN_EMAILS` | Comma-separated admin email addresses. A customer sign-in (Google, GitHub, Gluecron, email + password) whose provider-verified address is listed is the admin. An entry with `@` in `GATETEST_ADMIN_USERNAMES` counts the same way (`website/app/lib/admin-allowlist.ts`). |
 | `GLUECRON_API_URL` / `GLUECRON_TOKEN` | Fallback aliases for `GLUECRON_BASE_URL` / `GLUECRON_API_TOKEN` above — read by `integrations/gluecron/client.ts` (the `HostBridge` abstraction), NOT by `website/app/lib/gluecron-client.ts` (a different, similarly-named file the website route uses directly). Both files exist; don't assume one covers the other when auditing this connection — confirmed 2026-07-20 after an initial audit pass wrongly flagged these as dead by checking only the website-side file. |
-| `NEXT_PUBLIC_APP_VERSION` | Client-visible app version string. |
 
 ---
-
+
+
+
+## HOSTED SCAN PATH (2026-08-18 — read before touching any /api/scan/* route)
+
+Every hosted scan — `/api/scan/run`, the worker tick behind the GitHub App /
+Gluecron webhooks, the Stripe `checkout.session.completed` job, `/api/v1/scan`
+— goes through TWO shared pieces, and only those:
+
+| Piece | File | Rule |
+|---|---|---|
+| Repo loading | `website/app/lib/gluecron-client.ts` → `loadRepoFiles()` (uses `repo-snapshot.js`) | ONE archive download (credentialed → anonymous → per-blob API fallback). Default cap 4,000 text files for engine tiers, 60 for the in-memory quick tier. Never re-add a "read 50 files through the Contents API" loop. |
+| Engine choice | `website/app/lib/scan-engine-dispatch.ts` → `runEngineForTier()` | quick/quick_shadow → in-memory `runTier` (23 TS modules, the free funnel); **deterministic** / full / scan_fix → CLI engine `full` suite via `cli-engine-runner.js`; nuclear → `nuclear` suite. `deterministic` = full engine with the Anthropic-calling modules skipped (`AI_ENGINE_MODULES`, asserted against `src/` by `tests/helpers/ai-module-names.js`). |
+
+The worker's default tier is `deterministic` (was `quick`), it scans the
+pushed SHA (`runScan(repoUrl, tier, { ref })`), and responses carry
+`coverage { filesAnalysed, filesInRepo, truncated, engine }` so a customer can
+see how much of the repo the engine actually saw. `tests/scan-engine-dispatch.test.js`
+fails the suite if any path bypasses the dispatcher.
+
+**Why:** until 2026-08-18 only `/api/scan/run` bridged to the real engine; the
+worker/Stripe/v1 paths ran the 23-module in-memory re-implementation on a
+50-file sample at HEAD, and even `/api/scan/run` read 50 files with 12
+extensions — a $399 Forensic scan of a 2,000-file repo analysed ~2.5% of it.
+
+---
+
+## USAGE LEDGER (2026-09-16 — the customer's usage meter; the Fifty, move 51)
+
+Until 2026-09-16 a customer could see nothing about their own usage: no ledger,
+no dashboard view, no CLI command. The foundation is one append-only table and
+one read API; the dashboard page, `gatetest usage`, the editor status bar and
+ceiling alerts are the follow-ups (move 51 in `docs/THE-FIFTY.md`).
+
+| Piece | File | Rule |
+|---|---|---|
+| Store | `website/app/lib/usage-ledger.js` | Table `usage_events` — `id, occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking, ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier`. Schema is created idempotently on first use (`CREATE TABLE IF NOT EXISTS` + `CREATE INDEX IF NOT EXISTS` + `ADD COLUMN IF NOT EXISTS`), the same pattern as `continuous-subscription-store.js`; the caller injects the `sql` tagged template (`getDb()` in routes, a recorder in tests). No new env var — it rides `DATABASE_URL`. |
+| Identity | `accountKeyForEmail` / `resolveAccountKey` / `accountKeysForApiKey` | **`account_key` is `em:<sha256(salt\|lower(email))>`** — the customer's e-mail is the one identity every surface shares (`api_keys.customer_email`, `mcp_subscriptions.customer_email`, `continuous_subscriptions.customer_email`, the OAuth session `payload.e`, the Stripe checkout `customer_details.email`), so keying on it gives one view across web, hosted fix, push and REST; hashing keeps PII out of the table. When no e-mail is known the row is still written under a namespaced fallback (`stripe:<cus>`, `apikey:<id>`, `checkout:<cs>`, `org:<host>/<owner>`). The read side queries every key the caller owns and nothing else. |
+| Writers | `/api/scan/fix/route.ts` (surface `hosted-fix`, tracker tokens + price-table USD, `key_owner` from the BYOK flag, written once after `budgetSummary` and once on the 402 budget-exceeded path) · `/api/scan/run/route.ts` and `scan-executor.ts` `runScanJob` (surface `web`; `ai_calls` 0 for deterministic scans, the AI module's `costUsd`/`tokensIn`/`tokensOut` when it ran) · `scan-worker.js` via the injected `usageStore` (surface `push`, Continuous subscriber e-mail → Stripe customer → repo org) | **Best-effort by contract.** `recordUsageIfConfigured` never throws: no `DATABASE_URL` → no-op; any failure → one `console.warn`, the customer's scan/fix result is untouched. Rows carry `owner/name` only (`redactRepo`), never a URL, token or key. BYOK rows keep the same tokens and estimated USD as GateTest-paid rows, flagged `key_owner='byok'`. `model_tier` is `standard` / `deep`, never a model id. |
+| Read API | `GET /api/v1/usage` (`website/app/api/v1/usage/route.ts`) | Authenticated exactly like `POST /api/v1/scans` (`authenticateApiKey`; 401 missing/invalid, 403 revoked). Query `from` / `to` (ISO; default last 30 days, max 366). Returns `{ summary, series, bySurface, recent, nextCursor }` — totals incl. `usdGatetestPaid` / `usdByok`, a gap-filled per-UTC-day series, per-surface breakdown, newest-first events. The framework-free logic is `handleUsageRequest`; `summarizeUsage` / `listUsage` (keyset pagination on `id`) are the primitives. |
+| Tests | `tests/usage-ledger.test.js` | recorder-backed: row written, aggregation (tokens / USD / per surface / per day, BYOK flagged), pagination, the writer swallowing a ledger error, 401 with no DB touched, and source contracts pinning the route wiring. |
+
+Surfaces: `web`, `action`, `mcp`, `cli`, `vscode`, `hosted-fix` (Craig's six) plus
+`push` (webhook scans drained by the worker) and `api` (`POST /api/v1/scans`) so
+hosted work the customer did is never hidden from their meter. The local
+surfaces (`action`, `mcp`, `cli`, `vscode`) have no writer yet — they run on the
+customer's machine and will report through the existing telemetry upload when
+the follow-ups land.

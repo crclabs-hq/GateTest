@@ -436,9 +436,7 @@ describe('PRIVACY CONTRACT — no source content / paths in the output', () => {
     const fp = extractFingerprint({
       modules: [
         { name: 'secrets', details: [
-          // Fixture: this test asserts fingerprint output leaks no secret
-          // VALUES, so it must feed one in.
-          'src/api/keys/internal.ts:42 — sk-ant-AAAA1234567890BBBB1234567890CCCC1234567890', // gluecron:allow-secret
+          'src/api/keys/internal.ts:42 — sk-ant-AAAA1234567890BBBB1234567890CCCC1234567890',
         ]},
       ],
       files: [{ path: 'src/api/keys/internal.ts', bytes: 100 }],

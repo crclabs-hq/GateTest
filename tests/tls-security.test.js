@@ -249,3 +249,136 @@ describe('TlsSecurityModule — test path downgrade', () => {
     assert.strictEqual(hit.severity, 'warning');
   });
 });
+
+describe('TlsSecurityModule — one stripper: the masked line decides', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-tls-mask-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('rejectUnauthorized: false inside a string, a template, a comment or a regex is not a bypass; the real one beside them is (2026-09-05)', async () => {
+    write(tmp, 'src/agent.js', [
+      'const doc = "set rejectUnauthorized: false to skip validation";',
+      'const tpl = `',
+      '  rejectUnauthorized: false,',
+      '  strictSSL: false,',
+      '`;',
+      '/* a block comment that starts on this line',
+      '   rejectUnauthorized: false',
+      '   insecure: true */',
+      'assert.doesNotMatch(out, /rejectUnauthorized: false/);',
+      'const agent = new https.Agent({ rejectUnauthorized: false });',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hits = r.checks.filter((c) => c.name.startsWith('tls-security:js-reject-unauthorized:'));
+    assert.deepStrictEqual(hits.map((c) => c.line), [10]);
+    assert.ok(!r.checks.some((c) => c.name.startsWith('tls-security:js-strict-ssl:')), 'strictSSL in a template is not a config');
+    assert.ok(!r.checks.some((c) => c.name.startsWith('tls-security:js-insecure-flag:')), 'insecure in a block comment is not a config');
+  });
+
+  it('NODE_TLS_REJECT_UNAUTHORIZED = "0" inside a template or a comment is not a bypass; the real bracket-form write beside them is, its "0" read from the raw line (2026-09-05)', async () => {
+    write(tmp, 'src/env.js', [
+      'const snippet = `',
+      '  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";',
+      '`;',
+      '// process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"',
+      "process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';",
+      "process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '1';",
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hits = r.checks.filter((c) => c.name.startsWith('tls-security:js-env-bypass:'));
+    assert.deepStrictEqual(hits.map((c) => c.line), [5]);
+  });
+});
+
+// Issue #657 (Tallrig, apps/api/src/domains/tls-probe.ts:287): a diagnostic
+// TLS handshake — `tls.connect({ …, rejectUnauthorized: false })` — must be
+// able to complete against a broken/self-signed peer cert in order to GRADE
+// it; the verdict is read from `socket.authorized` / `getPeerCertificate()`
+// / `authorizationError` in the same file. That is not the same shape as a
+// real client trusting any cert, which must keep firing.
+describe('TlsSecurityModule — CONTROL PAIR (issue #657): a graded TLS probe is quiet, a weakened client still fires', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-tls-657-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('a tls.connect() probe that grades the handshake result is quiet (deliberate, must-not-fire)', async () => {
+    write(tmp, 'src/tls-probe.ts', [
+      'import * as tls from "tls";',
+      '',
+      '// Chain verification still runs even with rejectUnauthorized:false below —',
+      '// the verdict is read back from socket.authorized / authorizationError,',
+      '// never trusted silently.',
+      'function evaluatePeerCertificate(socket) {',
+      '  return {',
+      '    authorized: socket.authorized,',
+      '    authorizationError: socket.authorizationError,',
+      '    cert: socket.getPeerCertificate(),',
+      '  };',
+      '}',
+      '',
+      'function observeHandshake(host, port) {',
+      '  return new Promise((resolve, reject) => {',
+      '    const socket = tls.connect({',
+      '      host,',
+      '      port,',
+      '      servername: host,',
+      '      rejectUnauthorized: false,',
+      '    });',
+      '    socket.on("secureConnect", () => {',
+      '      resolve(evaluatePeerCertificate(socket));',
+      '      socket.end();',
+      '    });',
+      '    socket.on("error", reject);',
+      '  });',
+      '}',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    assert.deepStrictEqual(r.checks.filter((c) => c.name.startsWith('tls-security:js-reject-unauthorized:')), []);
+  });
+
+  it('https.request({ rejectUnauthorized: false }) with a response body read still fires (real client weakening, must-fire) — even beside probe-shaped code in the SAME file', async () => {
+    write(tmp, 'src/insecure-client.ts', [
+      'import * as https from "https";',
+      '',
+      '// This file also happens to mention socket.authorized / getPeerCertificate',
+      '// / authorizationError elsewhere (see the comment below) — the exemption',
+      '// requires the ENCLOSING call to be tls.connect, not just those tokens',
+      '// appearing somewhere in the file.',
+      '// (socket.authorized, getPeerCertificate, authorizationError)',
+      '',
+      'function fetchInsecure(url) {',
+      '  return new Promise((resolve, reject) => {',
+      '    const req = https.request(url, { rejectUnauthorized: false }, (res) => {',
+      '      let body = "";',
+      '      res.on("data", (chunk) => { body += chunk; });',
+      '      res.on("end", () => resolve(body));',
+      '    });',
+      '    req.on("error", reject);',
+      '    req.end();',
+      '  });',
+      '}',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('tls-security:js-reject-unauthorized:'));
+    assert.ok(hit, 'a real https.request client weakening must still block, even in a file that also mentions handshake-inspection tokens');
+    assert.strictEqual(hit.severity, 'error');
+  });
+
+  it('tls.connect({ rejectUnauthorized: false }) with NO handshake grading anywhere in the file still fires', async () => {
+    write(tmp, 'src/lazy-connect.ts', [
+      'import * as tls from "tls";',
+      '',
+      'function connectInsecure(host, port) {',
+      '  return tls.connect({ host, port, rejectUnauthorized: false });',
+      '}',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('tls-security:js-reject-unauthorized:'));
+    assert.ok(hit, 'a tls.connect() that never inspects the handshake result is not a proven probe — it still blocks');
+  });
+});

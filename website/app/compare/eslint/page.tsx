@@ -1,10 +1,14 @@
 ﻿import type { Metadata } from "next";
 import Link from "next/link";
+import ComparisonReviewed from "@/app/components/ComparisonReviewed";
+import PageHero from "../../components/site/PageHero";
+import { TOTAL_MODULES } from "@/app/lib/module-count";
+import { NonceScript } from "@/app/lib/seo/NonceScript";
 
 export const metadata: Metadata = {
-  title: "GateTest vs ESLint — Why 2026 Developers Are Moving On",
+  title: "GateTest vs ESLint — what a syntax-tree linter does not check",
   description:
-    "ESLint is one tool. GateTest is 120. Security, performance, accessibility, visual regression, mutation testing, AI code review — all in one gate. AI auto-fix at the Scan + Fix tier and above.",
+    `ESLint is one tool. GateTest is ${TOTAL_MODULES}. Security, performance, accessibility, visual regression, mutation testing, AI code review — all in one gate. AI auto-fix at the Scan + Fix tier and above.`,
   keywords: [
     "ESLint alternative",
     "ESLint vs GateTest",
@@ -15,13 +19,13 @@ export const metadata: Metadata = {
     "static analysis 2026",
   ],
   alternates: {
-    canonical: "https://gatetest.ai/compare/eslint",
+    canonical: "/compare/eslint",
   },
   openGraph: {
-    title: "GateTest vs ESLint — Why 2026 Developers Are Moving On",
+    title: "GateTest vs ESLint — what a syntax-tree linter does not check",
     description:
-      "ESLint is one tool. GateTest is 120. Security, performance, accessibility, visual regression, mutation testing, AI code review — all in one gate.",
-    url: "https://gatetest.ai/compare/eslint",
+      `ESLint is one tool. GateTest is ${TOTAL_MODULES}. Security, performance, accessibility, visual regression, mutation testing, AI code review — all in one gate.`,
+    url: "/compare/eslint",
     siteName: "GateTest",
     type: "website",
   },
@@ -30,7 +34,7 @@ export const metadata: Metadata = {
 const faqItems = [
   {
     q: "Does GateTest replace ESLint, or do I use both?",
-    a: "GateTest includes an ESLint-equivalent lint module as one of 120. You get linting plus security scanning, performance analysis, accessibility checks, AI code review, mutation testing, and 60+ more dimensions — all in a single scan. Most teams use GateTest at the CI gate and optionally keep ESLint running in their editor for instant feedback while coding.",
+    a: `GateTest includes an ESLint-equivalent lint module as one of ${TOTAL_MODULES}. You get linting plus security scanning, performance analysis, accessibility checks, AI code review, mutation testing, and 60+ more dimensions — all in a single scan. Most teams use GateTest at the CI gate and optionally keep ESLint running in their editor for instant feedback while coding.`,
   },
   {
     q: "ESLint is free. Why would I pay for GateTest?",
@@ -42,7 +46,7 @@ const faqItems = [
   },
   {
     q: "Can GateTest auto-fix issues like ESLint --fix?",
-    a: "ESLint --fix handles formatting and simple pattern replacements. GateTest's AI auto-fix (Scan + Fix, $199) handles actual bug fixes — adding validation guards, restructuring dangerous code patterns, fixing security misconfigurations — and opens a pull request with the changes for your review. The Forensic Scan tier ($399) goes deeper: Claude-driven per-finding diagnosis, attack-chain correlation, a board-ready CISO report, and an executive summary. Mutation testing on your existing tests also ships via the GitHub Action with mutation: true — runs wherever your CI runs.",
+    a: "ESLint --fix handles formatting and simple pattern replacements. GateTest's AI auto-fix (Scan + Fix, $199) handles actual bug fixes — adding validation guards, restructuring dangerous code patterns, fixing security misconfigurations — and opens a pull request with the changes for your review. The Forensic Scan tier ($399) goes deeper: AI-driven per-finding diagnosis, attack-chain correlation, a board-ready CISO report, and an executive summary. Mutation testing on your existing tests also ships via the GitHub Action with mutation: true — runs wherever your CI runs.",
   },
   {
     q: "What does GateTest catch that ESLint misses?",
@@ -50,7 +54,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest support TypeScript like ESLint does?",
-    a: "Yes. GateTest's TypeScript module goes beyond @typescript-eslint: it catches tsconfig regressions (strict: false, noImplicitAny: false), @ts-ignore abuse, any-type leaks in exported signatures, and unused exports. It also includes the full lint module for TypeScript-specific style rules.",
+    a: "Yes. GateTest's typescriptStrictness module goes beyond @typescript-eslint: it catches tsconfig regressions (strict: false, noImplicitAny: false), @ts-ignore abuse, and any-type leaks in exported signatures; the deadCode module catches unused exports. The lint module runs ESLint for TypeScript-specific style rules in the CLI and GitHub Action.",
   },
 ];
 
@@ -68,7 +72,7 @@ const comparisonRows = [
   { feature: "Mutation testing (via GitHub Action)", gatetest: true, competitor: false },
   { feature: "Zero configuration required", gatetest: true, competitor: false },
   { feature: "Pay per scan (not per seat)", gatetest: true, competitor: false },
-  { feature: "120 scanning modules total", gatetest: true, competitor: false },
+  { feature: `${TOTAL_MODULES} scanning modules total`, gatetest: true, competitor: false },
 ];
 
 export default function EsLintPage() {
@@ -83,91 +87,62 @@ export default function EsLintPage() {
   };
 
   return (
-    <div className="min-h-screen" style={{ background: "#0a0a12" }}>
-      <script
+    <main>
+      <NonceScript
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
 
-      {/* Nav */}
-      <nav className="border-b border-white/[0.06] px-6 py-4">
-        <div className="max-w-5xl mx-auto flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center">
-              <span className="text-white font-bold text-sm font-mono">G</span>
-            </div>
-            <span className="text-xl font-bold tracking-tight text-white">
-              Gate<span className="text-teal-400">Test</span>
-            </span>
-          </Link>
-          <Link href="/" className="text-sm text-white/50 hover:text-white transition-colors">
-            &larr; Back to GateTest
-          </Link>
-        </div>
-      </nav>
-
-      <main className="px-6 py-16 max-w-5xl mx-auto">
-        {/* Breadcrumb */}
-        <nav className="flex items-center gap-2 text-sm text-white/40 mb-10">
-          <Link href="/" className="hover:text-white/70 transition-colors">GateTest</Link>
-          <span>/</span>
-          <span className="text-white/60">Compare</span>
-          <span>/</span>
-          <span className="text-white/60">ESLint</span>
-        </nav>
-
-        {/* Hero */}
-        <div className="mb-16">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-500/10 border border-teal-500/20 text-xs text-teal-400 font-medium mb-6">
-            Tool Comparison
-          </div>
-          <h1 className="text-4xl sm:text-5xl font-bold text-white leading-tight mb-6">
+      <PageHero
+        eyebrow="Tool Comparison"
+        title={
+          <>
             GateTest vs ESLint
             <br />
-            <span className="text-teal-400">Why 2026 Developers Are Moving On</span>
-          </h1>
-          <p className="text-lg text-white/60 max-w-2xl leading-relaxed">
+            <span className="text-accent">What a syntax-tree linter does not check</span>
+          </>
+        }
+        lede={
+          <>
             ESLint is great at what it does — and what it does is pattern matching on syntax trees.
-            GateTest is 120 tools in one: it includes everything ESLint does, plus security scanning,
+            GateTest is {TOTAL_MODULES} modules in one: it includes everything ESLint does, plus security scanning,
             AI code review, N+1 detection, accessibility, performance, mutation testing, and 60 more
             dimensions that no linter can touch.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-4 mt-8">
-            <Link
-              href="/"
-              className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm"
-              style={{ background: "#2dd4bf", color: "#0a0a12" }}
-            >
+          </>
+        }
+        actions={
+          <>
+            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
               Scan My Repo — From $29
             </Link>
-            <Link
-              href="/"
-              className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm border border-white/15 text-white/70 hover:border-white/30 hover:text-white transition-colors"
-            >
-              See All 120 Modules
+            <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
+              See All {TOTAL_MODULES} Modules
             </Link>
-          </div>
-        </div>
+          </>
+        }
+      />
+
+      <div className="mx-auto max-w-5xl px-6 py-16 sm:py-20">
 
         {/* The linting iceberg */}
-        <section className="mb-16 rounded-xl border border-teal-500/20 p-6" style={{ background: "rgba(20,184,166,0.04)" }}>
-          <h2 className="text-lg font-semibold text-teal-300 mb-3">The linting iceberg</h2>
-          <p className="text-white/60 text-sm mb-5">
+        <section className="mb-16 rounded-2xl border border-accent/20 p-6 bg-accent/5">
+          <h2 className="text-lg font-semibold text-accent mb-3">The linting iceberg</h2>
+          <p className="text-foreground-secondary text-sm mb-5">
             ESLint catches the surface — style violations, unused variables, missing semicolons. GateTest also scans below the waterline:
           </p>
           <div className="grid sm:grid-cols-3 gap-4">
-            <div className="rounded-lg border border-teal-500/20 p-4" style={{ background: "rgba(20,184,166,0.06)" }}>
-              <div className="text-teal-400 text-xs font-semibold uppercase tracking-wider mb-2">ESLint handles</div>
-              <ul className="text-xs text-white/55 space-y-1">
+            <div className="rounded-lg border border-accent/20 p-4 bg-accent/5">
+              <div className="text-accent text-xs font-semibold uppercase tracking-wider mb-2">ESLint handles</div>
+              <ul className="text-xs text-foreground-secondary space-y-1">
                 <li>Syntax errors</li>
                 <li>Unused variables</li>
                 <li>Consistent style</li>
                 <li>Simple anti-patterns</li>
               </ul>
             </div>
-            <div className="rounded-lg border border-white/10 p-4 sm:col-span-2" style={{ background: "rgba(255,255,255,0.03)" }}>
-              <div className="text-white/40 text-xs font-semibold uppercase tracking-wider mb-2">GateTest adds (+66 more dimensions)</div>
-              <ul className="text-xs text-white/55 space-y-1 grid grid-cols-2 gap-x-4">
+            <div className="card p-4 sm:col-span-2">
+              <div className="text-muted text-xs font-semibold uppercase tracking-wider mb-2">GateTest adds (+66 more dimensions)</div>
+              <ul className="text-xs text-foreground-secondary space-y-1 grid grid-cols-2 gap-x-4">
                 <li>N+1 database queries</li>
                 <li>SSRF vulnerabilities</li>
                 <li>Race conditions</li>
@@ -187,35 +162,32 @@ export default function EsLintPage() {
 
         {/* Comparison table */}
         <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-6">Feature Comparison</h2>
-          <div className="rounded-xl border border-white/[0.08] overflow-hidden">
-            <table className="w-full text-sm">
+          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
+          <div className="overflow-x-auto">
+            <table className="v2-table min-w-[560px]">
               <thead>
-                <tr className="border-b border-white/[0.08]" style={{ background: "rgba(255,255,255,0.03)" }}>
-                  <th className="text-left px-5 py-4 text-white/50 font-medium">Feature</th>
-                  <th className="text-center px-5 py-4 text-teal-400 font-semibold">GateTest</th>
-                  <th className="text-center px-5 py-4 text-white/40 font-medium">ESLint</th>
+                <tr>
+                  <th>Feature</th>
+                  <th className="text-center text-[var(--v2-accent)]">GateTest</th>
+                  <th className="text-center">ESLint</th>
                 </tr>
               </thead>
               <tbody>
                 {comparisonRows.map((row) => (
-                  <tr
-                    key={row.feature}
-                    className="border-b border-white/[0.05] last:border-0 hover:bg-white/[0.02] transition-colors"
-                  >
-                    <td className="px-5 py-3.5 text-white/70">{row.feature}</td>
-                    <td className="px-5 py-3.5 text-center">
+                  <tr key={row.feature}>
+                    <td>{row.feature}</td>
+                    <td className="text-center">
                       {row.gatetest ? (
-                        <span className="text-emerald-400 font-bold text-base">&#10003;</span>
+                        <span className="text-[var(--v2-ok)] font-bold text-base">&#10003;</span>
                       ) : (
-                        <span className="text-white/20">&#8212;</span>
+                        <span className="text-[var(--v2-muted)]">&#8212;</span>
                       )}
                     </td>
-                    <td className="px-5 py-3.5 text-center">
+                    <td className="text-center">
                       {row.competitor ? (
-                        <span className="text-emerald-400/60 font-bold text-base">&#10003;</span>
+                        <span className="text-[var(--v2-ok)]/70 font-bold text-base">&#10003;</span>
                       ) : (
-                        <span className="text-red-400/60">&#10007;</span>
+                        <span className="text-[var(--v2-bad)]/70">&#10007;</span>
                       )}
                     </td>
                   </tr>
@@ -227,7 +199,7 @@ export default function EsLintPage() {
 
         {/* Key differentiators */}
         <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-8">What ESLint simply can&rsquo;t do</h2>
+          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">What ESLint simply can&rsquo;t do</h2>
           <div className="grid sm:grid-cols-2 gap-5">
             {[
               {
@@ -236,7 +208,7 @@ export default function EsLintPage() {
               },
               {
                 title: "AI code review with real reasoning",
-                body: "GateTest sends your code to Claude with full context — the function, its callers, its data flow. The AI identifies real bugs: off-by-one errors in financial calculations, missing error handling in async chains, logic inversions in conditional branches. ESLint has no rule for any of this.",
+                body: "GateTest's AI review reads your code with full context — the function, its callers, its data flow. The AI identifies real bugs: off-by-one errors in financial calculations, missing error handling in async chains, logic inversions in conditional branches. ESLint has no rule for any of this.",
               },
               {
                 title: "Security that ESLint plugins miss",
@@ -249,11 +221,10 @@ export default function EsLintPage() {
             ].map((card) => (
               <div
                 key={card.title}
-                className="rounded-xl p-5 border border-white/[0.08]"
-                style={{ background: "rgba(255,255,255,0.03)" }}
+                className="card p-5"
               >
-                <h3 className="text-white font-semibold mb-2">{card.title}</h3>
-                <p className="text-white/55 text-sm leading-relaxed">{card.body}</p>
+                <h3 className="text-foreground font-semibold mb-2">{card.title}</h3>
+                <p className="text-foreground-secondary text-sm leading-relaxed">{card.body}</p>
               </div>
             ))}
           </div>
@@ -261,53 +232,40 @@ export default function EsLintPage() {
 
         {/* FAQ */}
         <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-8">Frequently asked questions</h2>
+          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">Frequently asked questions</h2>
           <div className="space-y-4">
             {faqItems.map((item) => (
               <div
                 key={item.q}
-                className="rounded-xl border border-white/[0.08] p-5"
-                style={{ background: "rgba(255,255,255,0.03)" }}
+                className="card p-5"
               >
-                <h3 className="text-white font-semibold mb-3 leading-snug">{item.q}</h3>
-                <p className="text-white/55 text-sm leading-relaxed">{item.a}</p>
+                <h3 className="text-foreground font-semibold mb-3 leading-snug">{item.q}</h3>
+                <p className="text-foreground-secondary text-sm leading-relaxed">{item.a}</p>
               </div>
             ))}
           </div>
         </section>
 
         {/* CTA */}
-        <section className="rounded-2xl border border-teal-500/20 p-10 text-center" style={{ background: "rgba(20,184,166,0.05)" }}>
-          <h2 className="text-3xl font-bold text-white mb-4">
-            One gate. 120 modules. Zero config.
+        <section className="rounded-2xl border border-accent/20 bg-accent/5 px-6 py-10 sm:p-12 text-center">
+          <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-foreground mb-4">
+            One gate. {TOTAL_MODULES} modules. Zero config.
           </h2>
-          <p className="text-white/60 mb-8 max-w-xl mx-auto">
+          <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
             Keep ESLint in your editor. Add GateTest to your CI gate for everything ESLint can&rsquo;t see.
           </p>
           <Link
-            href="/"
-            className="inline-flex items-center justify-center px-8 py-4 rounded-xl font-semibold"
-            style={{ background: "#2dd4bf", color: "#0a0a12" }}
+            href="/playground"
+            className="btn-cta inline-flex items-center justify-center px-8 py-4"
           >
             Scan My Repo — From $29
           </Link>
-          <p className="text-white/30 text-xs mt-6">
-            One-time payment per scan via Stripe. No subscription, no auto-renew.
+          <p className="text-muted text-xs mt-6">
+            One-time payment per scan via Stripe — scan tiers never auto-renew. Continuous ($49/mo) and hosted MCP ($29/mo) are optional monthly plans.
           </p>
         </section>
-      </main>
-
-      <footer className="border-t border-white/[0.06] px-6 py-8 mt-16">
-        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-white/30">
-          <span>GateTest &copy; 2026</span>
-          <div className="flex items-center gap-6">
-            <Link href="/compare/sonarqube" className="hover:text-white/60 transition-colors">vs SonarQube</Link>
-            <Link href="/compare/snyk" className="hover:text-white/60 transition-colors">vs Snyk</Link>
-            <Link href="/compare/github-code-scanning" className="hover:text-white/60 transition-colors">vs GitHub Code Scanning</Link>
-            <Link href="/compare/deepsource" className="hover:text-white/60 transition-colors">vs DeepSource</Link>
-          </div>
-        </div>
-      </footer>
-    </div>
+        <ComparisonReviewed slug="eslint" />
+      </div>
+    </main>
   );
 }

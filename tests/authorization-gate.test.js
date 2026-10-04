@@ -192,7 +192,7 @@ describe('authorization-gate — audit log', () => {
         consent: freshConsent('https://example.com', VALID_TOKEN),
         auditDir: tmpDir,
       });
-    } catch { /* expected to throw */ }
+    } catch { /* error-ok — the refusal is the point; the audit line written before it is asserted below */ }
     const day = new Date().toISOString().slice(0, 10);
     const log = fs.readFileSync(path.join(tmpDir, `pentest-audit-${day}.jsonl`), 'utf-8');
     const entry = JSON.parse(log.trim());
@@ -212,14 +212,20 @@ describe('authorization-gate — helpers', () => {
     assert.strictEqual(normalizeUrl(''), null);
   });
 
-  it('isFreshConsent accepts a 1h-old timestamp', () => {
-    const t = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-    assert.strictEqual(isFreshConsent(t), true);
+  // The consent window is measured against the real clock inside
+  // isFreshConsent; pin it so the fixture ages are exact, not "about".
+  const NOW = new Date('2026-06-01T12:00:00Z');
+
+  it('isFreshConsent accepts a 1h-old timestamp', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: NOW });
+    const ts = new Date(NOW.getTime() - 60 * 60 * 1000).toISOString();
+    assert.strictEqual(isFreshConsent(ts), true);
   });
 
-  it('isFreshConsent rejects 25h-old', () => {
-    const t = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
-    assert.strictEqual(isFreshConsent(t), false);
+  it('isFreshConsent rejects 25h-old', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: NOW });
+    const ts = new Date(NOW.getTime() - 25 * 60 * 60 * 1000).toISOString();
+    assert.strictEqual(isFreshConsent(ts), false);
   });
 
   it('isFreshConsent rejects malformed', () => {
@@ -245,4 +251,31 @@ describe('authorization-gate — helpers', () => {
     const result = await verifyDomainOwnership('not-a-url', VALID_TOKEN, async () => []);
     assert.strictEqual(result, false);
   });
+});
+
+// Craig 2026-10-01: there is no Pen Test tier. The five live probes are
+// dormant (in no suite) and their user-visible descriptions — shown by
+// `gatetest --list`, the MCP module list and the website — must say so.
+describe('dormant live probes — descriptions never sell a Pen Test tier', () => {
+  const { DEFAULT_CONFIG } = require('../src/core/config');
+  const PROBES = {
+    liveSqlInjection: '../src/modules/live-sql-injection',
+    liveXss: '../src/modules/live-xss',
+    livePathTraversal: '../src/modules/live-path-traversal',
+    liveAuthBypass: '../src/modules/live-auth-bypass',
+    liveIdor: '../src/modules/live-idor',
+  };
+  for (const [name, rel] of Object.entries(PROBES)) {
+    it(`${name}: dormant, in no suite, no "Pen Test tier"`, () => {
+      const Mod = require(rel);
+      const m = new Mod();
+      assert.strictEqual(m.name, name);
+      assert.doesNotMatch(m.description, /pen ?test tier/i);
+      assert.match(m.description, /dormant — not run by any scan; reserved for a future penetration-testing product/);
+      assert.match(m.description, /^Live .+ probe — /, 'keeps the what-it-does phrase');
+      const inSuites = Object.entries(DEFAULT_CONFIG.suites)
+        .filter(([, mods]) => Array.isArray(mods) && mods.includes(name)).map(([s]) => s);
+      assert.deepStrictEqual(inSuites, [], `${name} must stay out of every suite`);
+    });
+  }
 });

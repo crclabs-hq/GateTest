@@ -68,12 +68,10 @@
 
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
-
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor', '.terraform', 'out',
-];
+const { stripStringsAndComments, stripPythonStringsAndComments, stripLineLiterals } = require('../core/source-strip');
+const JS_FAMILY = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 
 const SOURCE_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -86,7 +84,6 @@ const SOURCE_EXTS = new Set([
 const LOCALE_PATH_RE = /(?:^|\/)(?:locales?|i18n|lang(?:uages?)?|translations?|intl|l10n)(?:\/|$)/i;
 const LOCALE_EXT_RE = /\.(?:po|pot|xliff|xlf|arb|lang|locale|mo)$/i;
 const DOC_EXT_RE = /\.(?:md|mdx|markdown|rst|txt)$/i;
-const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec|fixtures?)(?:\/|$)/i;
 
 // Bidi-override / isolate — the Trojan Source range.
 // U+202A LRE, U+202B RLE, U+202C PDF, U+202D LRO, U+202E RLO,
@@ -208,40 +205,37 @@ class HomoglyphModule extends BaseModule {
     });
   }
 
+  // KI #104: the shared walk replaces a private readdir copy so `--diff` /
+  // `--pr` scans only touch changed files. `.terraform` is the one exclude
+  // not in the shared defaults.
   _findFiles(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 12) return;
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full, depth + 1);
-        else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (SOURCE_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(projectRoot);
-    return out;
+    return this._collectFiles(projectRoot, [...SOURCE_EXTS], ['.terraform']);
   }
 
   _scanFile(file, projectRoot, result) {
     let content;
     try { content = fs.readFileSync(file, 'utf-8'); } catch { return 0; }
 
-    const rel = path.relative(projectRoot, file);
+    const rel = repoRelative(projectRoot, file);
     const relFwd = rel.replace(/\\/g, '/');
     const isLocale = LOCALE_PATH_RE.test(relFwd) || LOCALE_EXT_RE.test(relFwd);
     const isDoc = DOC_EXT_RE.test(relFwd);
-    const isTestFile = TEST_PATH_RE.test(relFwd);
+    const isTestFile = this._isTestPath(relFwd);
 
     // Locale and doc files are allowed any Unicode.
     if (isLocale || isDoc) return 0;
 
-    const lines = content.split('\n');
+    const lines = content.split(/\r?\n/);
+    // "Where do the strings, comments and regex literals begin and end" has
+    // one definition for JavaScript / TypeScript (src/core/source-strip.js,
+    // whole-file, offset-preserving). The line-level heuristic below is only
+    // for the languages that stripper does not parse: it cannot see a block
+    // comment or a template literal that spans lines, so a Cyrillic letter on
+    // the second line of either was reported as a mixed-script identifier.
+    const ext = path.extname(file).toLowerCase();
+    const jsStripped = JS_FAMILY.has(ext)
+      ? stripStringsAndComments(content).split(/\r?\n/)
+      : (ext === '.py' ? stripPythonStringsAndComments(content).split(/\r?\n/) : null);
     let issues = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -299,7 +293,7 @@ class HomoglyphModule extends BaseModule {
       // Walk each identifier-ish run and check if it mixes Latin with
       // Cyrillic/Greek lookalikes. Skip string-literal interiors so
       // translation strings in non-locale files don't false-positive.
-      const scrubbed = this._stripStringsAndComments(scanLine);
+      const scrubbed = jsStripped ? (jsStripped[i] || '') : stripLineLiterals(scanLine);
       let j = 0;
       while (j < scrubbed.length) {
         if (!IDENT_CHAR_RE.test(scrubbed[j])) { j += 1; continue; }
@@ -342,50 +336,6 @@ class HomoglyphModule extends BaseModule {
     return issues;
   }
 
-  /**
-   * Replace string-literal and comment contents with spaces so
-   * identifier extraction doesn't walk into them. Keeps positions
-   * stable so line indexing still lines up.
-   */
-  _stripStringsAndComments(line) {
-    const out = [];
-    let inS = false; let inD = false; let inT = false;
-    let i = 0;
-    while (i < line.length) {
-      const ch = line[i];
-      if (!inS && !inD && !inT && ch === '/' && line[i + 1] === '/') {
-        // Rest of line is a line comment.
-        while (i < line.length) { out.push(' '); i += 1; }
-        break;
-      }
-      if (!inS && !inD && !inT && ch === '#') {
-        // Python / shell / YAML comment.
-        while (i < line.length) { out.push(' '); i += 1; }
-        break;
-      }
-      if (!inS && !inD && !inT && ch === '/' && line[i + 1] === '*') {
-        out.push(' '); out.push(' '); i += 2;
-        while (i < line.length) {
-          if (line[i] === '*' && line[i + 1] === '/') {
-            out.push(' '); out.push(' '); i += 2; break;
-          }
-          out.push(' '); i += 1;
-        }
-        continue;
-      }
-      if (ch === '\\') {
-        out.push(ch);
-        if (i + 1 < line.length) { out.push(line[i + 1]); i += 2; continue; }
-        i += 1; continue;
-      }
-      if (!inD && !inT && ch === '\'') { inS = !inS; out.push(' '); i += 1; continue; }
-      if (!inS && !inT && ch === '"') { inD = !inD; out.push(' '); i += 1; continue; }
-      if (!inS && !inD && ch === '`') { inT = !inT; out.push(' '); i += 1; continue; }
-      if (inS || inD || inT) { out.push(' '); i += 1; continue; }
-      out.push(ch); i += 1;
-    }
-    return out.join('');
-  }
 
   _flag(result, name, details) {
     result.addCheck(name, false, details);

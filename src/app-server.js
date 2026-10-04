@@ -25,7 +25,12 @@ const crypto = require('crypto');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { execSync, execFileSync } = require('child_process');
+const { siteUrl } = require('./core/site-url');
+// execFileSync only — this file must never build a shell command string out
+// of webhook-supplied owner/repo/branch text. Deliberately not importing
+// execSync, so reaching for it is a visible change rather than a one-liner.
+const { execFileSync } = require('child_process');
+const { blocksGate } = require('./core/report-schema');
 
 const PORT = process.env.PORT || 3333;
 const APP_ID = process.env.GATETEST_APP_ID;
@@ -45,7 +50,7 @@ process.on('unhandledRejection', (reason) => {
   // Do NOT exit. Per-request handlers are the first line of defence;
   // this is the safety net. Log loudly so the deploy log captures it.
 });
-process.on('uncaughtException', (err) => {
+process.on('uncaughtException', (err) => { // error-ok — deliberate log-and-stay-up: exiting would drop every in-flight webhook delivery (see the posture above)
   console.error('[GateTest] CRITICAL uncaught exception:', err);
   // Same posture — log, don't exit. A crash here would drop all
   // in-flight webhook deliveries from GitHub.
@@ -192,9 +197,11 @@ async function handlePush(event, token) {
   await githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, {
     state: result.passed ? 'success' : 'failure',
     context: 'GateTest',
-    description: result.passed
-      ? `All clear — ${result.checksPassed} checks passed`
-      : `${result.issuesFound} issues found (${result.checksPassed}/${result.checksTotal} passed)`,
+    description: result.reportOnly
+      ? `Report only — ${result.issuesFound} issues found, gate not applied`
+      : result.passed
+        ? `All clear — ${result.checksPassed} checks passed`
+        : `${result.issuesFound} issues found (${result.checksPassed}/${result.checksTotal} passed)`,
   });
 
   console.log(`[GateTest] ${owner}/${name}: ${result.passed ? 'PASSED' : 'BLOCKED'} — ${result.issuesFound} issues`);
@@ -255,8 +262,13 @@ async function cloneAndScan(owner, name, branch, token) {
     // Run GateTest
     let output = '';
     try {
-      output = execSync(
-        `node ${path.join(GATETEST_DIR, 'bin/gatetest.js')} --suite standard --project ${tmpDir}`,
+      // Array-args execFileSync, same reasoning as the clone above: `tmpDir`
+      // embeds the webhook-supplied owner and repo name, so the string form
+      // put attacker-influenced text through a shell. GATETEST_DIR is also
+      // deployment-controlled and may contain spaces.
+      output = execFileSync(
+        process.execPath,
+        [path.join(GATETEST_DIR, 'bin/gatetest.js'), '--suite', 'standard', '--project', tmpDir],
         { stdio: 'pipe', timeout: 120000, encoding: 'utf-8' }
       );
     } catch (e) {
@@ -278,7 +290,10 @@ async function cloneAndScan(owner, name, branch, token) {
       // (see console-reporter.js for the same fix on the CLI output).
       const infoFindings = report.summary.checks.infoFindings || 0;
       return {
-        passed: report.gatetest.gateStatus === 'PASSED',
+        // REPORT_ONLY (#842 DR-a) is not a failure — the customer asked for
+        // advisory mode — but the status text must not read as clean.
+        passed: !blocksGate(report.gatetest.gateStatus),
+        reportOnly: report.gatetest.gateStatus === 'REPORT_ONLY',
         issuesFound: report.summary.checks.failed - infoFindings,
         checksPassed: report.summary.checks.passed,
         checksTotal: report.summary.checks.total - infoFindings,
@@ -306,7 +321,11 @@ async function cloneAndScan(owner, name, branch, token) {
 
   } finally {
     // Cleanup
-    try { execSync(`rm -rf ${tmpDir}`, { stdio: 'pipe' }); } catch {} // error-ok — cleanup in finally; failure is harmless
+    // fs.rmSync, not `rm -rf ${tmpDir}` through a shell. `tmpDir` is built
+    // from the webhook's owner/repo names, and `rm -rf` is the worst possible
+    // sink to interpolate untrusted text into. It is also no longer
+    // POSIX-only, and no longer silently a no-op on Windows.
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} // error-ok — cleanup in finally; failure is harmless
   }
 }
 
@@ -352,7 +371,7 @@ function formatPrComment(result) {
     }
   }
 
-  return `${status}\n\n${summary}${failureList}${issueDetails}\n\n---\n*Scanned by [GateTest](https://gatetest.ai) — the QA gate for AI-generated code*`;
+  return `${status}\n\n${summary}${failureList}${issueDetails}\n\n---\n*Scanned by [GateTest](${siteUrl()}) — the QA gate for AI-generated code*`;
 }
 
 // ============================================================
@@ -376,7 +395,7 @@ const server = http.createServer(async (req, res) => {
     // above, but handling it here is the cleaner first line of defence.
     req.on('error', (err) => {
       console.error('[GateTest] Webhook request stream error (client disconnected?):', err.message);
-      try { if (!res.headersSent) { res.writeHead(400); res.end('Request error'); } } catch { /* socket-ok */ }
+      try { if (!res.headersSent) { res.writeHead(400); res.end('Request error'); } } catch { /* error-ok — the client socket is already gone; there is nobody to answer */ }
     });
     req.on('data', (c) => chunks.push(c));
     req.on('end', async () => {
@@ -440,7 +459,7 @@ if (!APP_ID) {
 ║                                                          ║
 ║  2. Fill in:                                             ║
 ║     Name:        GateTest                                ║
-║     Homepage:    https://gatetest.ai                     ║
+║     Homepage:    https://gatetest.io                     ║
 ║     Webhook URL: https://your-server.com/webhook         ║
 ║     Secret:      (generate one, save it)                 ║
 ║                                                          ║
@@ -476,7 +495,7 @@ if (!APP_ID) {
 // truncated or garbage HTTP preamble logs an uncaught socket error.
 server.on('clientError', (err, socket) => {
   console.error('[GateTest] HTTP client error:', err.message);
-  try { socket.destroy(); } catch { /* socket-ok */ }
+  try { socket.destroy(); } catch { /* error-ok — the socket may already be destroyed by the parser error */ }
 });
 
 server.listen(PORT, () => {

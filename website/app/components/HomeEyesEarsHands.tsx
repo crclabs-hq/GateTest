@@ -9,6 +9,7 @@
  */
 
 import { TOOL_COUNT } from "../mcp/tools-data";
+import { TOTAL_MODULES } from "@/app/lib/module-count";
 
 const CAPABILITIES = [
   {
@@ -25,7 +26,7 @@ const CAPABILITIES = [
     tool: "capture_screenshot",
     code: `// See the rendered page — works with localhost too
 capture_screenshot({
-  url: "http://localhost:3000/pricing",
+  url: "https://preview.your-site.example/pricing",
   width: 390  // mobile viewport
 })
 // → returns an actual image the AI can see`,
@@ -48,7 +49,7 @@ get_production_errors({ source: "all" })
 // → TypeError: cart is undefined | src/checkout.ts:44 | 412 occurrences
 
 // Or check your local dev server right now
-run_live_checks({ url: "http://localhost:3000" })
+run_live_checks({ url: "https://preview.your-site.example" })
 // → apiHealth: 2 broken, runtimeErrors: CSP violation on /dashboard`,
     when: "before deciding what to fix",
   },
@@ -88,7 +89,7 @@ export default function HomeEyesEarsHands() {
             MCP tools for AI agents
           </span>
           <h2 className="text-3xl sm:text-4xl font-bold mt-4 mb-4 text-foreground">
-            Give Claude{" "}
+            Give your AI agent{" "}
             <span className="text-emerald-400">eyes</span>,{" "}
             <span className="text-amber-400">ears</span>{" "}
             &amp;{" "}
@@ -98,8 +99,8 @@ export default function HomeEyesEarsHands() {
             The three things every AI coding agent is missing — it writes UI it
             can&apos;t see, guesses at errors it can&apos;t read, and claims
             &ldquo;fixed&rdquo; without proof. GateTest closes all three over one
-            connection: {TOOL_COUNT} tools driven by the full 120-module engine,
-            in Claude Code, Cursor, Windsurf, and any MCP agent.
+            connection: {TOOL_COUNT} tools driven by the full {TOTAL_MODULES}-module engine,
+            in Cursor, Windsurf, and any MCP agent.
           </p>
         </div>
 
@@ -108,7 +109,7 @@ export default function HomeEyesEarsHands() {
           {CAPABILITIES.map((cap) => (
             <div
               key={cap.id}
-              className={`rounded-2xl border ${cap.borderColor} ${cap.bgGlow} p-6 flex flex-col`}
+              className={`rounded-2xl border ${cap.borderColor} ${cap.bgGlow} p-6 flex flex-col min-w-0`}
             >
               {/* Badge: the metaphor tag + the plain benefit it names */}
               <div className="flex items-center gap-2 mb-1.5">
@@ -154,18 +155,18 @@ export default function HomeEyesEarsHands() {
         <div className="rounded-2xl border border-border bg-surface-solid p-8 flex flex-col sm:flex-row items-start sm:items-center gap-6">
           <div className="flex-1">
             <h3 className="text-lg font-bold text-foreground mb-1">
-              Add to Claude Code in 30 seconds
+              Add to your MCP client in 30 seconds
             </h3>
             <p className="text-sm text-muted">
-              Works with any MCP-compatible AI — Claude Code, Cursor, Windsurf,
-              Continue, Cline. No account, no webhook, no infra. The engine
+              Works with any MCP-compatible AI — Cursor, Windsurf, Continue,
+              Cline, and CLI agents. No account, no webhook, no infra. The engine
               runs in-process on your local filesystem.
             </p>
           </div>
-          <div className="flex-shrink-0 w-full sm:w-auto">
+          <div className="flex-shrink-0 w-full sm:w-auto min-w-0 max-w-full">
             <pre className="rounded-xl bg-background border border-border text-xs font-mono text-foreground/90 px-5 py-3 overflow-x-auto">
               <span className="text-muted select-none">$ </span>
-              claude mcp add gatetest -- npx @gatetest/cli --mcp
+              npx -y @gatetest/mcp-server
             </pre>
           </div>
         </div>

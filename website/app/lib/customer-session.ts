@@ -1,11 +1,12 @@
 /**
  * Customer session utilities — HMAC-signed cookies for multi-provider OAuth.
  *
- * Supports GitHub, GitLab, and Google. All providers share the same session
+ * Supports GitHub, GitLab, Google and Gluecron. All providers share the same session
  * cookie format (HMAC-SHA256 signed JWT). Session lasts 30 days.
  */
 
 import crypto from "crypto";
+import { gluecronOAuthBaseUrl } from "./gluecron-oauth.js";
 
 export const CUSTOMER_COOKIE_NAME = "gatetest_customer";
 export const CUSTOMER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 days
@@ -21,6 +22,13 @@ interface CustomerPayload {
   // Node-side handlers. httpOnly prevents browser-script reads.
   // Optional because pre-encryption sessions don't have it (they re-login).
   a?: string;
+  // True only when the sign-in provider verified `e` at sign-in time:
+  // Google `verified_email`, GitHub's /user/emails `verified`, Gluecron
+  // `email_verified` (the callback refuses anything else), email + password
+  // only after the #837 verify link. Absent on sessions signed before the
+  // flag existed and on GitLab sessions — both read as NOT verified. The
+  // admin allowlist by email (admin-allowlist.ts) needs it to be `true`.
+  ev?: boolean;
 }
 
 interface OAuthConfig {
@@ -30,7 +38,7 @@ interface OAuthConfig {
   sessionSecret: string;
 }
 
-export interface OAuthConfigStatus {
+interface OAuthConfigStatus {
   ok: boolean;
   missing: string[];
   config?: OAuthConfig;
@@ -84,11 +92,13 @@ function b64urlDecode(str: string): Buffer {
 // encrypt AND sign for defence in depth.
 
 function deriveKey(secret: string): Buffer {
-  // Derive a 32-byte key from the session secret via SHA-256.
-  // SESSION_SECRET is expected to be a high-entropy string (per the env
-  // hygiene we already enforce). SHA-256 normalises whatever shape the
-  // operator provides into a usable AES-256 key.
-  return crypto.createHash("sha256").update(secret).digest();
+  // SESSION_SECRET also signs the cookie (sign() below), so the encryption
+  // key must not be the same material: HKDF with a purpose label separates
+  // the two. Until 2026-10-02 this was sha256(SESSION_SECRET) — the exact
+  // defect GateTest's security:weak-kdf rule now finds (Tallrig corpus
+  // TALLRIG-2026-017), caught here by our own self-scan. Cookies sealed under
+  // the old key no longer decrypt, so those customers sign in once more.
+  return Buffer.from(crypto.hkdfSync("sha256", secret, "gatetest-customer-session", "aes-256-gcm-payload-v1", 32));
 }
 
 function encryptPayload(plaintext: string, secret: string): string {
@@ -129,13 +139,15 @@ export function signCustomerSession(
   login: string,
   email: string,
   secret: string,
-  accessToken?: string
+  accessToken?: string,
+  emailVerified = false
 ): string {
   const payload: CustomerPayload = {
     u: login,
     e: email,
     exp: Math.floor(Date.now() / 1000) + CUSTOMER_MAX_AGE_SECONDS,
     ...(accessToken ? { a: accessToken } : {}),
+    ...(emailVerified === true ? { ev: true } : {}),
   };
   // ENCRYPT the payload before signing — the access token bytes must not
   // be readable from a stolen cookie. The encrypted blob ("v2." prefix)
@@ -215,16 +227,49 @@ export function generateState(): string {
   return b64urlEncode(crypto.randomBytes(24));
 }
 
+/**
+ * The email a GitHub sign-in carries, and whether GitHub verified it.
+ *
+ * `profileEmail` is /user's public email (kept as the session email when
+ * set, as before); `emails` is the /user/emails answer (scope user:email).
+ * Verified means that very address appears in /user/emails with
+ * `verified: true` — a public email we cannot match there is NOT verified.
+ * With no public email the primary verified address is used, else the first
+ * listed one (unverified unless GitHub says otherwise).
+ */
+export function githubSessionEmail(
+  profileEmail: unknown,
+  emails: unknown
+): { email: string; verified: boolean } {
+  const list = Array.isArray(emails)
+    ? (emails as Array<{ email?: unknown; primary?: unknown; verified?: unknown }>).filter(
+        (x) => x && typeof x.email === "string"
+      )
+    : [];
+  const profile = typeof profileEmail === "string" ? profileEmail.trim() : "";
+  if (profile) {
+    const lower = profile.toLowerCase();
+    const verified = list.some(
+      (x) => x.verified === true && String(x.email).trim().toLowerCase() === lower
+    );
+    return { email: profile, verified };
+  }
+  const primary = list.find((x) => x.primary === true && x.verified === true);
+  if (primary) return { email: String(primary.email), verified: true };
+  const first = list[0];
+  return first ? { email: String(first.email), verified: first.verified === true } : { email: "", verified: false };
+}
+
 // ── GitLab OAuth ──────────────────────────────────────────────────────────────
 
-export interface GitLabOAuthConfig {
+interface GitLabOAuthConfig {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
   sessionSecret: string;
 }
 
-export interface GitLabOAuthConfigStatus {
+interface GitLabOAuthConfigStatus {
   ok: boolean;
   missing: string[];
   config?: GitLabOAuthConfig;
@@ -251,14 +296,14 @@ export function getGitLabOAuthConfig(): GitLabOAuthConfigStatus {
 
 // ── Google OAuth ──────────────────────────────────────────────────────────────
 
-export interface GoogleOAuthConfig {
+interface GoogleOAuthConfig {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
   sessionSecret: string;
 }
 
-export interface GoogleOAuthConfigStatus {
+interface GoogleOAuthConfigStatus {
   ok: boolean;
   missing: string[];
   config?: GoogleOAuthConfig;
@@ -281,4 +326,49 @@ export function getGoogleOAuthConfig(): GoogleOAuthConfigStatus {
 
   if (missing.length > 0) return { ok: false, missing };
   return { ok: true, missing: [], config: { clientId, clientSecret, redirectUri, sessionSecret } };
+}
+
+// ── Gluecron OAuth ────────────────────────────────────────────────────────────
+// Same shape as the three above, two deliberate differences: the client
+// secret is optional (PKCE + client_secret_post when set, a public client
+// with PKCE when not — both accepted by Gluecron), and the authorization
+// server's base URL is part of the config so the routes discover its
+// endpoints from one place (lib/gluecron-oauth.js).
+
+interface GluecronOAuthConfig {
+  clientId: string;
+  clientSecret: string; // "" for a public client
+  redirectUri: string;
+  sessionSecret: string;
+  gluecronBaseUrl: string;
+}
+
+interface GluecronOAuthConfigStatus {
+  ok: boolean;
+  missing: string[];
+  config?: GluecronOAuthConfig;
+}
+
+export function getGluecronOAuthConfig(): GluecronOAuthConfigStatus {
+  const clientId = process.env.GLUECRON_OAUTH_CLIENT_ID || "";
+  const clientSecret = process.env.GLUECRON_OAUTH_CLIENT_SECRET || "";
+  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "";
+  const redirectUri = baseUrl
+    ? `${baseUrl.replace(/\/$/, "")}/api/auth/gluecron/callback`
+    : "";
+  const sessionSecret = process.env.SESSION_SECRET || "";
+  const gluecronBaseUrl: string = gluecronOAuthBaseUrl(process.env);
+
+  const missing: string[] = [];
+  if (!clientId) missing.push("GLUECRON_OAUTH_CLIENT_ID");
+  if (!redirectUri) missing.push("NEXT_PUBLIC_BASE_URL");
+  if (!sessionSecret) missing.push("SESSION_SECRET");
+  if (!gluecronBaseUrl) missing.push("GLUECRON_OAUTH_BASE_URL");
+
+  if (missing.length > 0) return { ok: false, missing };
+  return {
+    ok: true,
+    missing: [],
+    config: { clientId, clientSecret, redirectUri, sessionSecret, gluecronBaseUrl },
+  };
 }

@@ -36,6 +36,7 @@
  */
 
 const { ANTI_INJECTION_PREAMBLE, wrapUntrusted, scanOutputForLeaks } = require('./prompt-injection-guard');
+const { SITE_URL } = require('./site-url');
 
 /**
  * Build the prompt. Exposed for tests.
@@ -50,7 +51,7 @@ function buildCorrelationPrompt({ findings, hostname }) {
   const hostLine = hostname ? `\nHOST: ${wrapUntrusted('host', hostname)}` : '';
 
   return `${ANTI_INJECTION_PREAMBLE}
-You are the cross-finding correlation engine for GateTest's $399 Nuclear tier. Per-finding diagnoses already exist (those are produced separately). YOUR job is different — find COMBINATIONS of findings that together form a real attack chain or an unintended interaction.
+You are the cross-finding correlation engine for GateTest's $399 Forensic tier. Per-finding diagnoses already exist (those are produced separately). YOUR job is different — find COMBINATIONS of findings that together form a real attack chain or an unintended interaction.
 
 Examples of valid chains:
 - CSP unsafe-inline + CORS wildcard + cookie httpOnly:false → XSS to session takeover
@@ -194,7 +195,7 @@ async function correlateFindings(opts) {
       ok: false,
       chains: [],
       summary: `cross-finding correlation: failed (${message})`,
-      reason: `Claude API error: ${message}`,
+      reason: `AI provider error: ${message}`,
     };
   }
 
@@ -258,7 +259,7 @@ function renderCorrelationReport(result) {
     lines.push('');
     lines.push('This is the *good* outcome. It means your security posture has no compounding weaknesses.');
   } else {
-    lines.push(`Claude analysed ${result.chains.length === 1 ? 'this chain' : `these ${result.chains.length} chains`} across the full finding set. Each chain combines individually-survivable findings into something materially worse than the sum of its parts.`);
+    lines.push(`The AI analysed ${result.chains.length === 1 ? 'this chain' : `these ${result.chains.length} chains`} across the full finding set. Each chain combines individually-survivable findings into something materially worse than the sum of its parts.`);
     lines.push('');
     for (const chain of result.chains) {
       lines.push(`### ${SEVERITY_BADGE[chain.severity] || chain.severity} — ${chain.title}`);
@@ -276,7 +277,7 @@ function renderCorrelationReport(result) {
   }
   lines.push('---');
   lines.push('');
-  lines.push('<sub>Cross-finding correlation is part of the <a href="https://gatetest.ai">GateTest $399 Nuclear</a> tier. No per-finding scanner can see these patterns — only an agent reading all findings together can identify the attack chains.</sub>');
+  lines.push(`<sub>Cross-finding correlation is part of the <a href="${SITE_URL}">GateTest $399 Forensic</a> tier. No per-finding scanner can see these patterns — only an agent reading all findings together can identify the attack chains.</sub>`);
   return lines.join('\n');
 }
 

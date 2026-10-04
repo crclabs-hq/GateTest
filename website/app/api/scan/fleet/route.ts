@@ -9,6 +9,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { SITE_URL } from "@/app/lib/site-url";
 
 export const maxDuration = 60;
 
@@ -73,7 +74,7 @@ export async function POST(req: NextRequest) {
   // Filter out archived and forked repos
   const activeRepos = repos.filter((r) => !r.archived && !r.fork).slice(0, 20); // Cap at 20
 
-  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://gatetest.ai";
+  const baseUrl = SITE_URL;
 
   // Scan each repo (sequential to avoid overwhelming the API)
   const results: RepoHealth[] = [];

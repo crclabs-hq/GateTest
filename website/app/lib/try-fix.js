@@ -31,16 +31,25 @@
 
 const fs = require('fs');
 const path = require('path');
+const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('./anthropic-config');
 
 const LAYER_TIMEOUT_MS = 30_000;
 
 // Anthropic pricing (approximate, USD per 1K tokens) — used for telemetry cost
 // roll-up. Treat as best-effort: the bill of record is the Anthropic console.
+// USD per 1K tokens. Previously this table had 'claude-sonnet-5' as a
+// DUPLICATE key — a botched model rename clobbered the second model's row, so
+// every Fable/Opus fix through this path was costed at Sonnet's rate (a 3.3x
+// under-count for Fable). Keep one row per model id and never let two keys
+// collide.
 const CLAUDE_PRICING = {
-  // claude-sonnet-5 — sonnet pricing as of 2026-04
-  'claude-sonnet-5':       { inputPer1K: 0.003, outputPer1K: 0.015 },
-  'claude-sonnet-5':{ inputPer1K: 0.003, outputPer1K: 0.015 },
-  default:                   { inputPer1K: 0.003, outputPer1K: 0.015 },
+  'claude-fable-5':   { inputPer1K: 0.010, outputPer1K: 0.050 },
+  'claude-mythos-5':  { inputPer1K: 0.010, outputPer1K: 0.050 },
+  'claude-opus-5':    { inputPer1K: 0.005, outputPer1K: 0.025 },
+  'claude-opus-4-8':  { inputPer1K: 0.005, outputPer1K: 0.025 },
+  'claude-sonnet-5':  { inputPer1K: 0.003, outputPer1K: 0.015 },
+  'claude-haiku-4-5': { inputPer1K: 0.001, outputPer1K: 0.005 },
+  default:            { inputPer1K: 0.003, outputPer1K: 0.015 },
 };
 
 // Lazy-require so the orchestrator loads even if optional deps (babel) aren't
@@ -115,7 +124,7 @@ function recordSafely(telemetryFn, entry, telemetryPath) {
       telemetryFn(entry, telemetryPath ? { path: telemetryPath } : undefined);
     }
   } catch {
-    // swallow — telemetry is a side-channel
+    // error-ok — telemetry is a side-channel; the fix result is already computed
   }
 }
 
@@ -183,7 +192,7 @@ async function runRecipeLayer(issue, opts) {
   if (!patched || patched === issue.content) return null;
 
   // Bump usage counter — promotes low → stable at 3.
-  try { distill.incrementApplicationCount(recipe.id, opts.recipeStorePath); } catch { /* non-fatal */ }
+  try { distill.incrementApplicationCount(recipe.id, opts.recipeStorePath); } catch { /* error-ok — the usage counter is bookkeeping; the patch is already applied */ }
   return { patched, recipeId: recipe.id };
 }
 
@@ -304,15 +313,36 @@ async function runClaudeLayer(issue, opts) {
     messages: [{ role: 'user', content: prompt }],
   });
 
-  const res = await fetchFn('https://api.anthropic.com/v1/messages', {
+  const res = await fetchFn(anthropicApiUrl(), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'anthropic-version': '2023-06-01',
+      'anthropic-version': anthropicVersion(),
       'x-api-key': opts.anthropicApiKey,
     },
     body,
   });
+
+  // An HTTP error body has no `content` array, so before this check a 404
+  // (model retired), 401 (bad key), 429 (rate limited) and 529 (overloaded)
+  // all fell through to `return null` and were reported as "Claude had no
+  // fix" — an outage indistinguishable from a quality miss (Forbidden #16).
+  // Detect failure only when the response positively says so, so test doubles
+  // that return a bare `{ json }` keep working.
+  const failed = res && (res.ok === false || (typeof res.status === 'number' && res.status >= 400));
+  if (failed) {
+    let detail = '';
+    try {
+      const errBody = await res.json();
+      detail = (errBody && errBody.error && errBody.error.message) || '';
+    } catch { /* error-ok — non-JSON error body — status alone still tells the story */ }
+    return {
+      apiError: true,
+      status: res.status,
+      model,
+      reason: `api-error:${res.status}${detail ? ` ${String(detail).slice(0, 200)}` : ''}`,
+    };
+  }
 
   let data;
   try {
@@ -371,6 +401,23 @@ async function runLayer({ name, fn, issue, opts, telemetryFn, telemetryPath, ext
         ...extraTelemetry,
       }, telemetryPath);
       return { ok: false, skipped: true, reason: raw.reason };
+    }
+    if (raw.apiError) {
+      // The provider answered with an error. Distinct from a miss: the layer
+      // never got the chance to produce a fix, so callers must not report
+      // this as "no fix available".
+      recordSafely(telemetryFn, {
+        layer: name,
+        success: false,
+        issueRuleKey: issue.ruleKey,
+        module: issue.module,
+        durationMs,
+        costUsd: 0,
+        reason: raw.reason,
+        model: raw.model,
+        ...extraTelemetry,
+      }, telemetryPath);
+      return { ok: false, apiError: true, status: raw.status, reason: raw.reason };
     }
     if (typeof raw.patched === 'string') patched = raw.patched;
     if (Number.isFinite(raw.costUsd)) costUsd = raw.costUsd;
@@ -553,7 +600,7 @@ async function tryFix(issue, opts = {}) {
             originalModel: model,
           });
         }
-      } catch { /* non-fatal */ }
+      } catch { /* error-ok — recipe distillation is best-effort; the Claude patch is already returned */ }
     }
     return {
       layer: 'claude',
@@ -561,6 +608,19 @@ async function tryFix(issue, opts = {}) {
       durationMs: claudeResult.durationMs,
       costUsd: claudeResult.costUsd,
       model,
+    };
+  }
+
+  // An Anthropic outage/misconfiguration must never masquerade as a clean
+  // "nothing to fix here". Without this, retiring a model would look like a
+  // sudden quality regression across every customer, and `doctor` would
+  // blame the customer's API key.
+  if (claudeResult.apiError) {
+    return {
+      layer: null,
+      patched: null,
+      reason: 'claude-api-error',
+      apiError: { status: claudeResult.status, detail: claudeResult.reason },
     };
   }
 

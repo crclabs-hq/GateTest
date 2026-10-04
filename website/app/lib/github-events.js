@@ -37,39 +37,10 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const crypto = require('crypto');
+const { verifyGitHubSignature } = require('./github-signature');
 
 const QUEUE_FULL_THRESHOLD = 500;
 const RETRY_AFTER_SECONDS = 30;
-
-function safeEqual(a, b) {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  try {
-    return crypto.timingSafeEqual(bufA, bufB);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Verify GitHub's X-Hub-Signature-256 header.
- * Format: `sha256=<hex-hmac-of-raw-body-keyed-with-secret>`.
- *
- * @param {string} rawBody
- * @param {string|null} headerValue
- * @param {string} secret
- */
-function verifyGitHubSignature(rawBody, headerValue, secret) {
-  if (!secret) return false;
-  if (!headerValue || typeof headerValue !== 'string') return false;
-  const expected =
-    'sha256=' +
-    crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
-  return safeEqual(expected, headerValue);
-}
 
 /**
  * Translate a GitHub webhook payload into the canonical scan-queue shape.
@@ -101,6 +72,40 @@ function extractGitHubEvent(eventType, delivery, parsed) {
   const fullName = repo && typeof repo.full_name === 'string' ? repo.full_name : null;
   if (!fullName || !/^[^/]+\/[^/]+$/.test(fullName)) {
     return { kind: 'error', reason: 'repository.full_name is required' };
+  }
+
+  if (eventType === 'issue_comment') {
+    // Suppression in place (advancement #13): a repo insider replies
+    // `@gatetest ignore <rule>` under the PR comment. Anything else on
+    // this event type is ignored.
+    const action = typeof p.action === 'string' ? p.action : '';
+    if (action !== 'created') return { kind: 'ignore', reason: `issue_comment action=${action || '<none>'}` };
+    const issue = p.issue && typeof p.issue === 'object' ? /** @type {Record<string, unknown>} */ (p.issue) : null;
+    const comment = p.comment && typeof p.comment === 'object' ? /** @type {Record<string, unknown>} */ (p.comment) : null;
+    if (!issue || !comment) return { kind: 'ignore', reason: 'issue_comment without issue/comment' };
+    if (!issue.pull_request) return { kind: 'ignore', reason: 'comment is not on a pull request' };
+    // eslint-disable-next-line global-require
+    const { parseSuppressionCommand, isAuthorizedCommenter } = require('./suppression-command');
+    const cmd = parseSuppressionCommand(typeof comment.body === 'string' ? comment.body : '');
+    if (!cmd) return { kind: 'ignore', reason: 'no suppression command in comment' };
+    const user = comment.user && typeof comment.user === 'object' ? /** @type {Record<string, unknown>} */ (comment.user) : null;
+    if (!isAuthorizedCommenter({
+      authorAssociation: comment.author_association,
+      userType: user && user.type,
+    })) {
+      return { kind: 'ignore', reason: 'commenter is not an owner/member/collaborator (or is a bot)' };
+    }
+    const prNumber = typeof issue.number === 'number' ? issue.number : null;
+    if (!prNumber) return { kind: 'error', reason: 'issue.number is required' };
+    return {
+      kind: 'suppress',
+      payload: {
+        repository: fullName,
+        prNumber,
+        rule: cmd.rule,
+        actor: user && typeof user.login === 'string' ? user.login : 'unknown',
+      },
+    };
   }
 
   if (eventType === 'workflow_run') {
@@ -155,6 +160,9 @@ function extractGitHubEvent(eventType, delivery, parsed) {
     if (/^0{40}$/.test(sha)) {
       return { kind: 'ignore', reason: 'branch delete push (all-zero sha)' };
     }
+    // push.before is the previous tip — the base for "what did this push
+    // change" attribution. All-zeros on a branch create → no base.
+    const before = typeof p.before === 'string' && /^[0-9a-f]{40}$/i.test(p.before) && !/^0{40}$/.test(p.before) ? p.before : null;
     return {
       kind: 'enqueue',
       payload: {
@@ -163,6 +171,7 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         sha,
         ref,
         pullRequestNumber: null,
+        baseSha: before,
       },
     };
   }
@@ -197,6 +206,8 @@ function extractGitHubEvent(eventType, delivery, parsed) {
     if (number === null) {
       return { kind: 'error', reason: 'pull_request.number is required' };
     }
+    const base = pr.base && typeof pr.base === 'object' ? /** @type {Record<string, unknown>} */ (pr.base) : null;
+    const baseSha = base && typeof base.sha === 'string' && /^[0-9a-f]{40}$/i.test(base.sha) ? base.sha : null;
     return {
       kind: 'enqueue',
       payload: {
@@ -205,6 +216,7 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         sha,
         ref,
         pullRequestNumber: number,
+        baseSha,
       },
     };
   }
@@ -269,6 +281,36 @@ async function processGitHubEvent({
     return { status: 204, body: null };
   }
 
+  // Suppression command (advancement #13) — write .gatetestignore on the
+  // PR head branch and record the dismissal for the precision flywheel.
+  if (extracted.kind === 'suppress') {
+    const { repository, prNumber, rule, actor } = extracted.payload;
+    // eslint-disable-next-line global-require
+    const { applySuppression, recordSuppression } = require('./suppression-command');
+    // eslint-disable-next-line global-require
+    const { resolveGitHubToken } = require('./github-callback');
+    const token = resolveGitHubToken(env);
+    if (!token) {
+      return { status: 200, body: { suppressed: false, reason: 'no GitHub token configured' } };
+    }
+    const [owner, repo] = repository.split('/');
+    const outcome = await applySuppression({
+      owner, repo, prNumber, rule, actor, token,
+      fetchImpl: fetchImpl || fetch,
+    });
+    if (outcome.ok && !outcome.already && sql) {
+      try {
+        await recordSuppression(sql, { repository, rule, actor, prNumber });
+      } catch (err) { // error-ok — telemetry must never undo a landed suppression
+        console.error('[github-webhook] recordSuppression failed:', err && err.message ? err.message : err);
+      }
+    }
+    return {
+      status: 200,
+      body: { suppressed: outcome.ok, ...(outcome.already ? { already: true } : {}), ...(outcome.reason ? { reason: outcome.reason } : {}) },
+    };
+  }
+
   // workflow_run failure — kick the CI-fix route (fire-and-forget, never blocks).
   if (extracted.kind === 'ci_fix') {
     if (fetchImpl && baseUrl) {
@@ -317,6 +359,7 @@ async function processGitHubEvent({
       sha: payload.sha,
       ref: payload.ref,
       pullRequestNumber: payload.pullRequestNumber,
+      baseSha: payload.baseSha || null,
       host: 'github',
       sql,
     });
@@ -324,6 +367,46 @@ async function processGitHubEvent({
     const msg = err && err.message ? err.message : 'enqueue failed';
     console.error('[github-webhook] enqueueScan failed:', msg);
     return { status: 500, body: { error: msg } };
+  }
+
+  // Enqueue-time `pending` commit status (2026-08-18 audit advancement
+  // #11). Between the push and the scan completing, the customer's commit
+  // previously showed NOTHING from GateTest — indistinguishable from "the
+  // integration is dead". Fire-and-forget: a status failure never affects
+  // the webhook response, and no token simply skips it (posting statuses
+  // is the callback path's problem to report).
+  if (!enq.duplicate && payload.repository && payload.repository.includes('/') && payload.sha) {
+    try {
+      // eslint-disable-next-line global-require
+      const { resolveGitHubToken, postCommitStatus } = require('./github-callback');
+      const token = resolveGitHubToken(env);
+      if (token) {
+        const [owner, repo] = payload.repository.split('/');
+        const p = postCommitStatus({
+          owner,
+          repo,
+          sha: payload.sha,
+          state: 'pending',
+          description: 'GateTest — scan queued',
+          targetUrl: baseUrl ? `${baseUrl}/scan/status` : undefined,
+          token,
+          fetchImpl: fetchImpl || fetch,
+        });
+        if (p && typeof p.catch === 'function') {
+          p.catch((err) => {
+            console.error(
+              '[github-webhook] pending status failed:',
+              err && err.message ? err.message : err
+            );
+          });
+        }
+      }
+    } catch (err) {
+      console.error(
+        '[github-webhook] pending status threw:',
+        err && err.message ? err.message : err
+      );
+    }
   }
 
   if (!enq.duplicate && fetchImpl && baseUrl) {

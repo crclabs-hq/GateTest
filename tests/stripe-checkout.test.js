@@ -18,18 +18,28 @@
 // No live calls, no new deps. Uses node:test + node:assert.
 // ============================================================================
 
-const { describe, it } = require('node:test');
+const { describe, it, test } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
 
-const {
-  TIERS,
-  validateCheckoutInput,
-  buildStripeCheckoutParams,
-  createCheckoutSession,
-} = require(
-  path.resolve(__dirname, '..', 'website', 'app', 'lib', 'stripe-checkout.js')
-);
+// stripe-checkout.js require()s checkout-tiers.ts, which needs Node >= 22.18
+// (type-stripping). On older runtimes the require throws a SyntaxError on
+// TS-only syntax — skip the suite there rather than hard-fail, matching the
+// graceful-degradation pattern in extraction-regex.test.js.
+let TIERS, validateCheckoutInput, buildStripeCheckoutParams, createCheckoutSession;
+try {
+  ({
+    TIERS,
+    validateCheckoutInput,
+    buildStripeCheckoutParams,
+    createCheckoutSession,
+  } = require(
+    path.resolve(__dirname, '..', 'website', 'app', 'lib', 'stripe-checkout.js')
+  ));
+} catch {
+  test('stripe-checkout suite skipped — runtime cannot require .ts (needs Node >= 22.18 type-stripping)', { skip: true }, () => {});
+  return;
+}
 
 const VALID_REPO = 'https://github.com/crclabs-hq/gatetest';
 
@@ -132,7 +142,7 @@ describe('buildStripeCheckoutParams', () => {
       tier: TIERS.quick,
       tierKey: 'quick',
       repoUrl: VALID_REPO,
-      baseUrl: 'https://gatetest.ai',
+      baseUrl: 'https://gatetest.io',
     });
 
     assert.strictEqual(params.get('payment_method_types[0]'), 'card');
@@ -178,11 +188,11 @@ describe('buildStripeCheckoutParams', () => {
     // success page can read the session back.
     assert.strictEqual(
       params.get('success_url'),
-      'https://gatetest.ai/checkout/success?session_id={CHECKOUT_SESSION_ID}'
+      'https://gatetest.io/checkout/success?session_id={CHECKOUT_SESSION_ID}'
     );
     assert.strictEqual(
       params.get('cancel_url'),
-      'https://gatetest.ai/checkout/cancel'
+      'https://gatetest.io/checkout/cancel'
     );
   });
 
@@ -191,10 +201,10 @@ describe('buildStripeCheckoutParams', () => {
       tier: TIERS.full,
       tierKey: 'full',
       repoUrl: VALID_REPO,
-      baseUrl: 'https://staging.gatetest.ai',
+      baseUrl: 'https://staging.gatetest.io',
     });
-    assert.match(params.get('success_url'), /^https:\/\/staging\.gatetest\.ai\//);
-    assert.match(params.get('cancel_url'), /^https:\/\/staging\.gatetest\.ai\//);
+    assert.match(params.get('success_url'), /^https:\/\/staging\.gatetest\.io\//);
+    assert.match(params.get('cancel_url'), /^https:\/\/staging\.gatetest\.io\//);
   });
 
   it('encodes Full Scan ($99) price correctly', () => {
@@ -202,7 +212,7 @@ describe('buildStripeCheckoutParams', () => {
       tier: TIERS.full,
       tierKey: 'full',
       repoUrl: VALID_REPO,
-      baseUrl: 'https://gatetest.ai',
+      baseUrl: 'https://gatetest.io',
     });
     assert.strictEqual(
       params.get('line_items[0][price_data][unit_amount]'),
@@ -215,10 +225,25 @@ describe('buildStripeCheckoutParams', () => {
 // createCheckoutSession — orchestrates validate → build → fetchImpl → map
 // ---------------------------------------------------------------------------
 describe('createCheckoutSession', () => {
+  // Sales are paused unless GATETEST_SALES_PAUSED is exactly "0"
+  // (lib/sales-pause.js); these cases exercise the open-checkout path.
   const BASE_ENV = {
+    GATETEST_SALES_PAUSED: '0',
     STRIPE_SECRET_KEY: 'sk_test_abc123',
-    NEXT_PUBLIC_BASE_URL: 'https://gatetest.ai',
+    NEXT_PUBLIC_BASE_URL: 'https://gatetest.io',
   };
+
+  it('refuses with sales_paused and never calls Stripe while sales are paused (switch unset)', async () => {
+    const { fetchImpl, calls } = makeMockFetch({
+      body: { id: 'cs_test_1', url: 'https://checkout.stripe.com/cs_test_1' },
+    });
+    const { GATETEST_SALES_PAUSED: _open, ...pausedEnv } = BASE_ENV;
+    const result = await createCheckoutSession({ input: { tier: 'quick', repoUrl: VALID_REPO }, env: pausedEnv, fetchImpl });
+    assert.strictEqual(result.ok, false);
+    assert.strictEqual(result.status, 503);
+    assert.strictEqual(result.code, 'sales_paused');
+    assert.strictEqual(calls.length, 0, 'must not call Stripe while sales are paused');
+  });
 
   it('returns 503 when STRIPE_SECRET_KEY is unset', async () => {
     const { fetchImpl, calls } = makeMockFetch({
@@ -226,7 +251,7 @@ describe('createCheckoutSession', () => {
     });
     const result = await createCheckoutSession({
       input: { tier: 'quick', repoUrl: VALID_REPO },
-      env: {},
+      env: { GATETEST_SALES_PAUSED: '0' },
       fetchImpl,
     });
     assert.strictEqual(result.ok, false);
@@ -392,18 +417,18 @@ describe('createCheckoutSession', () => {
     assert.match(result.error, /Stripe HTTP 500/);
   });
 
-  it('falls back to https://gatetest.ai when NEXT_PUBLIC_BASE_URL is unset', async () => {
+  it('falls back to https://gatetest.io when NEXT_PUBLIC_BASE_URL is unset', async () => {
     const { fetchImpl, calls } = makeMockFetch({
       body: { id: 'cs_test_2', url: 'https://checkout.stripe.com/cs_test_2' },
     });
     const result = await createCheckoutSession({
       input: { tier: 'full', repoUrl: VALID_REPO },
-      env: { STRIPE_SECRET_KEY: 'sk_test_xyz' },
+      env: { GATETEST_SALES_PAUSED: '0', STRIPE_SECRET_KEY: 'sk_test_xyz' },
       fetchImpl,
     });
     assert.strictEqual(result.ok, true);
     const sent = new URLSearchParams(calls[0].init.body);
-    assert.match(sent.get('success_url'), /^https:\/\/gatetest\.ai\//);
-    assert.match(sent.get('cancel_url'), /^https:\/\/gatetest\.ai\//);
+    assert.match(sent.get('success_url'), /^https:\/\/gatetest\.io\//);
+    assert.match(sent.get('cancel_url'), /^https:\/\/gatetest\.io\//);
   });
 });

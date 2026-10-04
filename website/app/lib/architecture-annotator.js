@@ -29,6 +29,7 @@
  */
 
 const { ANTI_INJECTION_PREAMBLE, wrapUntrusted, scanOutputForLeaks } = require('./prompt-injection-guard');
+const { SITE_URL } = require('./site-url');
 
 const DEFAULT_SAMPLE_COUNT = 8;
 const DEFAULT_MAX_FILE_BYTES = 10_000;
@@ -315,7 +316,7 @@ async function annotateArchitecture(opts) {
       body: null,
       summary,
       sampleFiles: sample.map((s) => ({ path: s.path, bytes: s.originalBytes })),
-      reason: `Claude API error: ${message}`,
+      reason: `AI provider error: ${message}`,
     };
   }
 
@@ -364,7 +365,7 @@ function renderArchitectureComment(annotationResult) {
   const sampleNote = annotationResult.sampleFiles && annotationResult.sampleFiles.length > 0
     ? `\n\n<sub>Sampled ${annotationResult.sampleFiles.length} of ${annotationResult.summary?.sourceFiles ?? '?'} source files for this analysis (largest first).</sub>`
     : '';
-  const footer = `\n\n---\n\n<sub>Architecture observations are part of the <a href="https://gatetest.ai">GateTest $199 Scan + Fix</a> tier. This report is INFORMATIONAL — GateTest never auto-refactors your architecture. Your senior engineer decides whether to act on these observations.</sub>${sampleNote}`;
+  const footer = `\n\n---\n\n<sub>Architecture observations are part of the <a href="${SITE_URL}">GateTest $199 Scan + Fix</a> tier. This report is INFORMATIONAL — GateTest never auto-refactors your architecture. Your senior engineer decides whether to act on these observations.</sub>${sampleNote}`;
   return annotationResult.body + footer;
 }
 

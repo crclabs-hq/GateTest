@@ -6,9 +6,13 @@ import { getAllCountrySlugs } from "./for/countries";
 import { getAllGlossarySlugs } from "./glossary/glossary-catalog";
 import { getAllUseCaseSlugs } from "./use-cases/use-cases-catalog";
 import { getAllBlogSlugs } from "./blog/blog-catalog";
+import { SITE_URL } from "./lib/site-url";
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const base = "https://gatetest.ai";
+  // Must come from the resolver, not a literal: a sitemap that advertises a
+  // different host than the pages actually serve on is how you ask Google to
+  // index a domain you no longer own.
+  const base = SITE_URL;
   const now = new Date();
 
   const core: MetadataRoute.Sitemap = [
@@ -16,9 +20,26 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: `${base}/github/setup`, lastModified: now, changeFrequency: "monthly", priority: 0.8 },
     { url: `${base}/dashboard`, lastModified: now, changeFrequency: "monthly", priority: 0.7 },
     { url: `${base}/modules`, lastModified: now, changeFrequency: "weekly", priority: 0.95 },
+    // /pricing and /enterprise were components only — pricing rendered as the
+    // homepage `#pricing` section, Enterprise sat unshipped under preview/.
+    // An anchor cannot be canonicalised or indexed on its own.
+    { url: `${base}/pricing`, lastModified: now, changeFrequency: "monthly", priority: 0.95 },
+    { url: `${base}/enterprise`, lastModified: now, changeFrequency: "monthly", priority: 0.8 },
+    // /precision renders website/app/data/precision.json, which the corpus
+    // runner writes from its own measurement — the same contract as
+    // site-stats.json. Refreshed on the nightly, so "weekly" is honest.
+    { url: `${base}/precision`, lastModified: now, changeFrequency: "weekly", priority: 0.85 },
+    // /changelog renders website/app/data/changelog.json, generated from the
+    // main branch history at build time and on the nightly.
+    { url: `${base}/changelog`, lastModified: now, changeFrequency: "weekly", priority: 0.7 },
+    // /status is derived from live probes every 30s — "always" is the honest
+    // change frequency, and a low priority keeps it out of the way of the
+    // pages that sell.
+    { url: `${base}/status`, lastModified: now, changeFrequency: "always", priority: 0.5 },
     { url: `${base}/how-it-works`, lastModified: now, changeFrequency: "monthly", priority: 0.8 },
     { url: `${base}/trust`, lastModified: now, changeFrequency: "monthly", priority: 0.7 },
     { url: `${base}/quickstart`, lastModified: now, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${base}/docs/configuration`, lastModified: now, changeFrequency: "monthly", priority: 0.7 },
   ];
 
   // Comparison hub index — links every "X alternative" page.
@@ -99,7 +120,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     priority: 0.7,
   }));
 
-  // Programmatic module pages — 120 entries from modules-data.ts.
+  // Programmatic module pages — one entry per module in modules-data.ts.
   // Each is a real piece of indexable content tied to a registered
   // module in src/core/registry.js.
   const moduleSlugs = getAllModuleSlugs();
@@ -141,6 +162,9 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const legal: MetadataRoute.Sitemap = [
     { url: `${base}/legal/terms`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
     { url: `${base}/legal/privacy`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
+    { url: `${base}/legal/dpa`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
+    { url: `${base}/legal/sub-processors`, lastModified: now, changeFrequency: "monthly", priority: 0.3 },
+    { url: `${base}/legal/cookies`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
     { url: `${base}/legal/refunds`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
     { url: `${base}/legal/acceptable-use`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
   ];

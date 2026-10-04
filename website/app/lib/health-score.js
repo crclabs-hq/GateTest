@@ -44,9 +44,13 @@ function instanceMultiplier(count) {
  *   grade: 'A'|'B'|'C'|'D'|'F',
  *   deductions: Array<{ruleKey?:string, severity:string, deduction:number, instances:number, highSignal:boolean}>,
  *   summary: string,
+ *   coverage?: {totalModules:number, checkedModules:number, notCheckedModules:string[]},
  * }}
+ * @param {{totalModules:number, checkedModules:number, notChecked:Array<{module:string, reason:string}>}} [moduleCoverage]
+ *   From `deriveModuleCoverage()` below. Optional — omit for a caller (repo
+ *   scans, existing callers) that has no notion of per-module coverage.
  */
-function computeHealthScore(clusters) {
+function computeHealthScore(clusters, moduleCoverage) {
   const safe = Array.isArray(clusters) ? clusters : [];
   const deductions = [];
   let score = 100;
@@ -70,8 +74,199 @@ function computeHealthScore(clusters) {
 
   score = Math.max(0, Math.min(100, Math.round(score)));
   const grade = scoreToGrade(score);
-  const summary = renderSummary(score, grade, deductions, safe.length);
-  return { score, grade, deductions, summary };
+  const summary = renderSummary(score, grade, deductions, safe.length, moduleCoverage);
+  const result = { score, grade, deductions, summary };
+  if (moduleCoverage && Array.isArray(moduleCoverage.notChecked) && moduleCoverage.notChecked.length > 0) {
+    // Never invent a percentage over modules that never ran — this is the
+    // real denominator (Doctrine #7: generated, not typed) the caller
+    // measured from the modules that actually reported this scan.
+    result.coverage = {
+      totalModules: moduleCoverage.totalModules,
+      checkedModules: moduleCoverage.checkedModules,
+      notCheckedModules: moduleCoverage.notChecked.map((n) => n.module),
+      // Issue #658 item 1: the module's own not-checked reason, carried
+      // alongside the name-only list above (kept for back-compat with
+      // existing callers/tests) so a completed report and a restored
+      // share-link can render the SAME reason text the live stream showed —
+      // before this, only the name survived past the live ticker.
+      notChecked: moduleCoverage.notChecked,
+    };
+  }
+  return result;
+}
+
+/**
+ * Which modules in a scan's raw per-module results reported themselves
+ * `notChecked` (BaseModule#_notChecked — "I never looked", distinct from
+ * "I looked and found nothing"). One definition (Doctrine §4) consumed by
+ * every surface that needs to say "N of M modules not checked": the
+ * result card, the JSON summary, the markdown export.
+ *
+ * @param {Array<{module?:string, name?:string, checks?:Array<{notChecked?:boolean, message?:string}>}>} results
+ *   `summary.results` from a suite run (each entry is a per-module
+ *   TestResult#toJSON()-shaped object, or close enough — only `module`/
+ *   `name` and `checks` are read).
+ * @returns {{totalModules:number, checkedModules:number, notChecked:Array<{module:string, reason:string}>}}
+ */
+function deriveModuleCoverage(results) {
+  const safe = Array.isArray(results) ? results : [];
+  const notChecked = [];
+  for (const r of safe) {
+    if (!r || !Array.isArray(r.checks)) continue;
+    const nc = r.checks.find((c) => c && c.notChecked === true);
+    if (nc) {
+      notChecked.push({
+        module: r.module || r.name || '(unknown)',
+        reason: nc.message || 'not checked',
+      });
+    }
+  }
+  return {
+    totalModules: safe.length,
+    checkedModules: Math.max(0, safe.length - notChecked.length),
+    notChecked,
+  };
+}
+
+/**
+ * The `web`-suite modules that have a real live-URL mode: four gained one
+ * in #645 (driven by `config.livePage` — one shared page fetch, the exact
+ * check functions the static-file path uses), and `links` gained one in
+ * #681 item 4 (it consumes `liveCrawler`'s already-crawled broken-link
+ * result via `config._allResults` instead of declaring itself
+ * not-checked — `liveCrawler` runs before it in the suite order for
+ * exactly this reason). `tlsSecurity` is still deliberately absent — a
+ * live-URL scan has no raw-socket TLS-protocol/cert inspection mode. One
+ * definition (Doctrine §4) so the free check-name view
+ * (`deriveFreeCheckNames` below) and any other caller agree on which
+ * modules have real names worth showing.
+ */
+const LIVE_URL_MODULES = Object.freeze(['webHeaders', 'seo', 'accessibility', 'cookieSecurity', 'links']);
+
+/**
+ * Free-safe check-name breakdown for the four live-URL modules (issue #648
+ * item 4). A free viewer could see per-module durations but never WHAT ran —
+ * the pass/fail detail was entirely behind the paywall, so "checked, found
+ * nothing" and "never checked" looked identical from outside (Doctrine #6:
+ * say what was checked where the result is read). This returns check NAMES
+ * and their pass/fail state only — never `message` (the fix guidance),
+ * which stays behind the existing paywall boundary on `findings[].body`.
+ *
+ * One definition (Doctrine §4), imported by both `/api/web/scan` and
+ * `/api/web/scan/stream` so the two routes cannot drift on what "free"
+ * means.
+ *
+ * @param {Array<{module?:string, name?:string, duration?:number, checks?:Array<{name:string, passed:boolean, severity?:string, notChecked?:boolean, message?:string}>}>} results
+ * @param {string[]} [liveModules] — defaults to `LIVE_URL_MODULES`; a param
+ *   only so tests can exercise the function against a smaller fixture set.
+ * @returns {Array<{module:string, status:'checked'|'not-checked', reason?:string, duration?:number, checks:Array<{name:string, passed:boolean, severity:string}>}>}
+ */
+function deriveFreeCheckNames(results, liveModules) {
+  const safe = Array.isArray(results) ? results : [];
+  const live = new Set(Array.isArray(liveModules) && liveModules.length > 0 ? liveModules : LIVE_URL_MODULES);
+  const out = [];
+  for (const r of safe) {
+    if (!r) continue;
+    const moduleName = r.module || r.name;
+    if (!moduleName || !live.has(moduleName)) continue;
+    const checks = Array.isArray(r.checks) ? r.checks : [];
+    const notCheckedCheck = checks.find((c) => c && c.notChecked === true);
+    if (notCheckedCheck) {
+      out.push({
+        module: moduleName,
+        status: 'not-checked',
+        reason: notCheckedCheck.message || 'not checked',
+        duration: r.duration,
+        checks: [],
+      });
+      continue;
+    }
+    // Name + pass/fail only — `message` (fix guidance) is the paid part.
+    const safeChecks = checks
+      .filter((c) => c && c.name && !c.notChecked)
+      .map((c) => ({
+        name: c.name,
+        passed: Boolean(c.passed),
+        severity: c.severity || (c.passed ? 'info' : 'error'),
+      }));
+    out.push({ module: moduleName, status: 'checked', duration: r.duration, checks: safeChecks });
+  }
+  return out;
+}
+
+/**
+ * Issue #658 item 2 / #661 — a score that moves between two scans of an
+ * unchanged URL needs to say WHY when the cause is (a) the suite gaining
+ * real checks, (d) more modules being excluded as not-checked, or (e) the
+ * engine build itself changed (a rule changed between the two scans), so a
+ * customer isn't left assuming their site changed when the ENGINE did.
+ * (b) false positives and (c) nondeterminism are fixed in the module/crawl
+ * code itself, not explained after the fact — this only covers causes that
+ * are legitimate, disclosed differences in what was measured.
+ *
+ * Pure and deterministic: given the same two snapshots it always returns
+ * the same line (or `null` when nothing legitimate explains a score move —
+ * that is either no change at all, or a real change on the customer's site).
+ *
+ * @param {{totalModules?:number, checkedModules?:number, notCheckedModules?:string[], score?:number, build?:string}|null|undefined} previous
+ *   The snapshot the CALLER remembers from an earlier scan of the SAME
+ *   target URL (e.g. persisted client-side, per issue #658 item 2 — there
+ *   is no server-side scanId store for /web scans to read this back from).
+ *   `null`/`undefined` when there is no prior scan to compare against.
+ *   `build` (issue #661) is the engine build stamp — the same `commit`
+ *   value `/api/platform-status` reports — carried alongside coverage so a
+ *   score move with unchanged coverage can still be explained when the
+ *   ENGINE changed between the two scans.
+ * @param {{totalModules?:number, checkedModules?:number, notCheckedModules?:string[], score?:number, build?:string}} current
+ *   This scan's snapshot (`ScanResult.totalModules/checkedModules/notCheckedModules/healthScore.score/build`).
+ * @returns {string|null}
+ */
+function explainScoreChange(previous, current) {
+  if (!previous || !current) return null;
+  if (typeof previous.checkedModules !== 'number' || typeof current.checkedModules !== 'number') return null;
+  const prevNotChecked = Array.isArray(previous.notCheckedModules) ? previous.notCheckedModules.length : 0;
+  const curNotChecked = Array.isArray(current.notCheckedModules) ? current.notCheckedModules.length : 0;
+
+  // Coverage causes first — (d) fewer modules counted is the more
+  // customer-alarming direction (the score now covers LESS of the site),
+  // so it takes priority over (a) when both shifted in the same scan.
+  let coverageLine = null;
+  if (curNotChecked > prevNotChecked) {
+    coverageLine = `${curNotChecked} of ${current.totalModules} modules were excluded as not-checked this scan (previously ${prevNotChecked}) — the score is computed over fewer modules than your last scan of this URL.`;
+  } else if (current.checkedModules > previous.checkedModules) {
+    const added = current.checkedModules - previous.checkedModules;
+    coverageLine = `${added} check${added === 1 ? '' : 's'} ${added === 1 ? 'was' : 'were'} added since your last scan of this URL (${previous.checkedModules} → ${current.checkedModules} of ${current.totalModules} modules now run real checks) — part of any score change reflects new coverage, not a change on your site.`;
+  }
+
+  // (e) the engine build changed between the two scans AND the score
+  // actually moved — same build or same score means nothing to say here
+  // (a rebuild with no rule change, or a build change that happened not to
+  // move this URL's score, is not worth surfacing).
+  let buildLine = null;
+  if (
+    typeof previous.build === 'string' && previous.build.length > 0 &&
+    typeof current.build === 'string' && current.build.length > 0 &&
+    previous.build !== current.build &&
+    typeof previous.score === 'number' && typeof current.score === 'number' &&
+    previous.score !== current.score
+  ) {
+    const prevShort = previous.build.slice(0, 8);
+    const curShort = current.build.slice(0, 8);
+    buildLine = `GateTest was updated between your scans (build ${prevShort} → ${curShort}). Rule changes in that update can move the score without any change on your site.`;
+  }
+
+  if (coverageLine && buildLine) return `${coverageLine} ${buildLine}`;
+  return coverageLine || buildLine;
+}
+
+/** One line, reusable verbatim on the result card, the JSON, and the
+ *  markdown export: `null` when nothing was skipped (nothing to say). */
+function renderCoverageLine(moduleCoverage) {
+  if (!moduleCoverage || !Array.isArray(moduleCoverage.notChecked) || moduleCoverage.notChecked.length === 0) {
+    return null;
+  }
+  const names = moduleCoverage.notChecked.map((n) => n.module).join(', ');
+  return `${moduleCoverage.notChecked.length} of ${moduleCoverage.totalModules} modules not checked: ${names}`;
 }
 
 /** @param {number} score */
@@ -83,9 +278,16 @@ function scoreToGrade(score) {
   return 'F';
 }
 
-function renderSummary(score, grade, deductions, clusterCount) {
+function renderSummary(score, grade, deductions, clusterCount, moduleCoverage) {
+  const coverageLine = renderCoverageLine(moduleCoverage);
+  // "Computed over N of M modules" — the score above is real, but only
+  // over what actually ran; say so in the same sentence it's read in,
+  // never in a separate place someone can miss (Doctrine #6).
+  const coverageSuffix = coverageLine
+    ? ` Score computed over ${moduleCoverage.checkedModules} of ${moduleCoverage.totalModules} modules — ${coverageLine}.`
+    : '';
   if (clusterCount === 0) {
-    return `Health Score: ${score}/100 (${grade}) — no findings to deduct from.`;
+    return `Health Score: ${score}/100 (${grade}) — no findings to deduct from.${coverageSuffix}`;
   }
   const errorCount = deductions.filter((d) => d.severity === 'error').length;
   const warningCount = deductions.filter((d) => d.severity === 'warning').length;
@@ -95,6 +297,7 @@ function renderSummary(score, grade, deductions, clusterCount) {
   if (errorCount > 0) parts.push(`${errorCount} error-severity.`);
   if (warningCount > 0) parts.push(`${warningCount} warning-severity.`);
   if (highSignalCount > 0) parts.push(`${highSignalCount} high-signal (urgent).`);
+  if (coverageSuffix) parts.push(coverageSuffix.trim());
   return parts.join(' ');
 }
 
@@ -134,4 +337,9 @@ module.exports = {
   scoreToGrade,
   computeHealthScore,
   renderHealthScoreCard,
+  deriveModuleCoverage,
+  renderCoverageLine,
+  explainScoreChange,
+  LIVE_URL_MODULES,
+  deriveFreeCheckNames,
 };

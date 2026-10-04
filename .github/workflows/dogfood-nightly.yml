@@ -14,6 +14,7 @@ permissions:
   contents: write          # site-stats PR branch push
   pull-requests: write
   issues: write
+  actions: write           # dispatch ci.yml on the bot's PR branch (dispatch-required-ci.sh)
 
 jobs:
   dogfood:
@@ -31,14 +32,20 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install dependencies
+      - name: Install all workspaces
         # Without this, node_modules never exists in this job — modules that
         # need a real npm package (pngjs/pixelmatch for visualRegression +
         # crossBrowser) silently drop out of --list, dragging the module
         # count below the real 120 and feeding a wrong number into
         # site-stats.json / the public website (caught 2026-07-09: a nightly
         # run measured 118 modules + 8 spurious test failures this way).
-        run: npm ci
+        # ALL workspaces, the same script ci.yml uses — a root-only `npm ci`
+        # leaves website/node_modules empty, so `typescript` (a website
+        # devDependency) is unresolvable and the three cross-fix-syntax-gate
+        # tests that prove broken TypeScript is REJECTED fail. That is what
+        # published "failing: 3" to site-stats.json on 2026-09-06 while this
+        # job stayed green.
+        run: bash scripts/install-workspaces.sh
 
       - name: Verify all modules load
         run: node bin/gatetest.js --list | wc -l
@@ -46,8 +53,30 @@ jobs:
       - name: Run full test sweep
         run: |
           mkdir -p .dogfood
-          node --test --test-force-exit --test-timeout=60000 tests/*.test.js 2>&1 | tee .dogfood/sweep.log || true
-          grep -E "^# (tests|pass|fail|skip)" .dogfood/sweep.log > .dogfood/sweep-summary.txt || true
+          node scripts/run-tests.js --timeout 60000 tests/*.test.js 2>&1 | tee .dogfood/sweep.log && rc=0 || rc=$?
+          grep -E "^# (files|tests|pass|fail|cancelled|skipped)" .dogfood/sweep.log > .dogfood/sweep-summary.txt || true
+          echo "# exit $rc" >> .dogfood/sweep-summary.txt
+
+      - name: Self-scan — full suite (measures "green on our own repo")
+        # The hero's "N/N modules green" chip was CARRIED (greenSource:
+        # "carried", greenMeasuredAt: null) since it was first typed — nothing
+        # ever measured it (2026-08-18 audit). Run the full deterministic
+        # engine on this repo and count modules that reported zero errors.
+        # mutation/e2e/unitTests are CI-runner concerns already covered by the
+        # sweep above and are skipped so the count is about the SCANNER.
+        run: |
+          GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --suite full \
+            --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity \
+            > .dogfood/self-full.log 2>&1 && rc=0 || rc=$?
+          echo "self-scan exit $rc (1 = findings, by design; anything else is a crash — read the log)"
+          # scripts/self-scan-green-count.js is the one definition of "green"
+          # (Doctrine #4/#7) — a module's `errors` field already excludes
+          # .gatetestignore-suppressed findings, unlike a naive
+          # checks.every(passed-or-not-error) recount which double-penalized
+          # deliberately-excluded fixture corpora (KI: 2026-09-16 self-scan).
+          node scripts/self-scan-green-count.js \
+            .gatetest/reports/gatetest-report-latest.json .dogfood/self-green.env
+          cat .dogfood/self-green.env >> "$GITHUB_ENV"
 
       - name: Regenerate website testing statistics
         # Bridges continuous self-testing → the numbers shown on the site.
@@ -56,38 +85,71 @@ jobs:
         # the public "N+" claim is always an under-statement. The next step
         # opens a PR if the JSON changed — Craig reviews before it ships.
         run: |
-          node scripts/generate-site-stats.js --tap-log .dogfood/sweep.log
-          cp website/app/data/site-stats.json .dogfood/site-stats.json || true
+          node scripts/generate-site-stats.js --tap-log .dogfood/sweep.log \
+            ${GREEN:+--green $GREEN} ${SCANNED:+--scanned $SCANNED}
+          if [ -f website/app/data/site-stats.json ]; then cp website/app/data/site-stats.json .dogfood/site-stats.json; fi
 
+      - name: Regenerate the public precision table
+        # website/app/data/precision.json feeds /precision — blocking counts
+        # from a full scan of pinned commits of repositories we do not
+        # control (reliability-corpus/real-world.json). Same contract as
+        # site-stats.json: written by the script from its own measurement,
+        # never typed. The script refuses to write if any repo could not be
+        # measured or any ceiling/floor was breached, and exits non-zero so
+        # the regression is VISIBLE here (Forbidden #16) — the PR step below
+        # then ships only what did change. No `|| true`: a red corpus is a
+        # red step.
+        run: |
+          # --ratchet (the Fifty, move 06): a fully-green run lowers every
+          # ceiling above its count to that count — never raises one, never
+          # touches a floor — and the manifest rides the rolling PR below,
+          # so a human still names each drop before it merges.
+          GATETEST_NO_TELEMETRY=1 node scripts/real-world-precision.js \
+            --ratchet --write-json website/app/data/precision.json
+          if [ -f website/app/data/precision.json ]; then cp website/app/data/precision.json .dogfood/precision.json; fi
+
+      - name: Regenerate the public changelog
+        # website/app/data/changelog.json feeds /changelog — the main branch's
+        # first-parent history (PR, date, areas, modules touched, version).
+        # Same contract as the two files above: written by the script from
+        # the repository, never typed. fetch-depth is 0 on this job, so the
+        # history is complete.
+        run: node scripts/generate-changelog.js --ref origin/main
+
+      # Each self-scan step records the engine's exit code in the report
+      # instead of `|| true`-ing it away: gatetest exits 1 on findings by
+      # design, but a crash exits 1 too, and a swallowed crash reads as
+      # "0 checks" (bash-safety's own `pipe-true` rule, once `.github/`
+      # became visible to it, 2026-09-05).
       - name: Self-scan — dependencies module
         run: |
           mkdir -p .dogfood
-          node bin/gatetest.js --module dependencies --json > .dogfood/dependencies.json 2>&1 || true
-          echo "## Dependencies" > .dogfood/report.md
+          node bin/gatetest.js --module dependencies > .dogfood/dependencies.json 2>&1 && rc=0 || rc=$?
+          echo "## Dependencies (exit $rc)" > .dogfood/report.md
           jq -r '.checks // [] | length as $n | "\($n) checks"' .dogfood/dependencies.json >> .dogfood/report.md 2>/dev/null || true
 
       - name: Self-scan — secrets module
         run: |
-          node bin/gatetest.js --module secrets --json > .dogfood/secrets.json 2>&1 || true
-          echo "## Secrets" >> .dogfood/report.md
+          node bin/gatetest.js --module secrets > .dogfood/secrets.json 2>&1 && rc=0 || rc=$?
+          echo "## Secrets (exit $rc)" >> .dogfood/report.md
           jq -r '.checks // [] | length as $n | "\($n) checks"' .dogfood/secrets.json >> .dogfood/report.md 2>/dev/null || true
 
       - name: Self-scan — secret rotation module
         run: |
-          node bin/gatetest.js --module secretRotation --json > .dogfood/secret-rotation.json 2>&1 || true
-          echo "## Secret rotation" >> .dogfood/report.md
+          node bin/gatetest.js --module secretRotation > .dogfood/secret-rotation.json 2>&1 && rc=0 || rc=$?
+          echo "## Secret rotation (exit $rc)" >> .dogfood/report.md
           jq -r '.checks // [] | length as $n | "\($n) checks"' .dogfood/secret-rotation.json >> .dogfood/report.md 2>/dev/null || true
 
       - name: Self-scan — TypeScript strictness
         run: |
-          node bin/gatetest.js --module typescriptStrictness --json > .dogfood/ts-strictness.json 2>&1 || true
-          echo "## TypeScript strictness" >> .dogfood/report.md
+          node bin/gatetest.js --module typescriptStrictness > .dogfood/ts-strictness.json 2>&1 && rc=0 || rc=$?
+          echo "## TypeScript strictness (exit $rc)" >> .dogfood/report.md
           jq -r '.checks // [] | length as $n | "\($n) checks"' .dogfood/ts-strictness.json >> .dogfood/report.md 2>/dev/null || true
 
       - name: Self-scan — log PII
         run: |
-          node bin/gatetest.js --module logPii --json > .dogfood/log-pii.json 2>&1 || true
-          echo "## Log PII" >> .dogfood/report.md
+          node bin/gatetest.js --module logPii > .dogfood/log-pii.json 2>&1 && rc=0 || rc=$?
+          echo "## Log PII (exit $rc)" >> .dogfood/report.md
           jq -r '.checks // [] | length as $n | "\($n) checks"' .dogfood/log-pii.json >> .dogfood/report.md 2>/dev/null || true
 
       - name: Upload dogfood artifacts
@@ -103,8 +165,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set +e
-          ERR_COUNT=$(jq -r '[.checks[]? | select(.severity=="error")] | length' .dogfood/dependencies.json 2>/dev/null)
+          # No `set +e`: the one command that can fail outside an `&&` / `||`
+          # list is the jq read, which falls back to 0 explicitly.
+          ERR_COUNT=$(jq -r '[.checks[]? | select(.severity=="error")] | length' .dogfood/dependencies.json 2>/dev/null || echo 0)
           if [ -n "$ERR_COUNT" ] && [ "$ERR_COUNT" -gt 0 ]; then
             TITLE="Dogfood: $ERR_COUNT dependency error(s) in self-scan ($(date -u +%Y-%m-%d))"
             BODY=$(printf '%s\n\nFull artifact: see %s actions run.' \
@@ -130,13 +193,12 @@ jobs:
         id: claim_check
         if: always()
         run: |
-          node --test --test-force-exit --test-timeout=60000 tests/heavy/marketing-claim-verification.test.js 2>&1 \
-            | tee .dogfood/claim-check.log || true
-          # `|| true` (not `|| echo 0`): grep -c already prints "0" and exits 1 on
-          # zero matches — under `bash -e` (this step's shell) that exit code aborts
-          # the whole script before the echo below runs, unless guarded. `|| true`
-          # adds no stdout of its own, so it can't double up grep's own "0" line.
-          FAIL_COUNT=$(grep -c "^not ok" .dogfood/claim-check.log 2>/dev/null || true)
+          node scripts/run-tests.js --timeout 60000 tests/heavy/marketing-claim-verification.test.js 2>&1 \
+            | tee .dogfood/claim-check.log && rc=0 || rc=$?
+          echo "# exit $rc" >> .dogfood/claim-check.log
+          # The runner's own totals: failing tests plus files that never
+          # reported a summary (a crash is drift too, not a zero).
+          FAIL_COUNT=$(awk '/^# fail /{f=$3} /^# files that did not finish /{u=$NF} END{print f+u+0}' .dogfood/claim-check.log 2>/dev/null || echo 0)
           echo "fail_count=${FAIL_COUNT:-0}" >> "$GITHUB_OUTPUT"
 
       - name: Open issue if marketing claims drifted
@@ -144,7 +206,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set +e
           FAIL_COUNT="${{ steps.claim_check.outputs.fail_count }}"
           TITLE="Claim drift: $FAIL_COUNT marketing-claim test(s) failed ($(date -u +%Y-%m-%d))"
           BODY=$(printf '## Marketing claim drift detected\n\n%s test(s) in `tests/heavy/marketing-claim-verification.test.js` failed the nightly check.\n\nThis means a public-facing claim (module count, model name, pricing, etc.) no longer matches the shipping code.\n\n**Action:** run `node --test tests/heavy/marketing-claim-verification.test.js` locally, read the failures, then update either the marketing copy or the code to match.\n\nFull log in dogfood artifact for run `%s`.' \
@@ -158,29 +219,115 @@ jobs:
 
       - name: Open / update site-stats PR if the numbers changed
         # The continuous loop: last night's self-test produced fresh numbers,
-        # this opens a PR so the website's displayed statistics track reality.
-        # Idempotent — reuses today's branch and edits the PR if it exists.
+        # this keeps the website's displayed statistics tracking reality.
+        #
+        # ROLLING BRANCH, NOT A DATED ONE (2026-08-04). This used to cut
+        # `flywheel/site-stats-YYYYMMDD` and open a *draft* PR every night.
+        # Nothing ever merged them — `main` requires 1 approving review and
+        # github-actions[bot] has no bypass allowance, so the bot could
+        # neither push to main nor self-merge, and a draft PR cannot be
+        # merged at all. Ten identical PRs had piled up by 2026-08-03, each
+        # rewriting the same one file, so merging them in sequence would
+        # have meant replaying stale numbers over fresh ones.
+        #
+        # Now: ONE branch, ONE PR, reset onto main each night. site-stats.json
+        # is fully regenerated every run, so the newest is always a complete
+        # superset — there is nothing to accumulate and resetting loses
+        # nothing. Craig reviews one always-current PR instead of a backlog.
+        #
+        # THE RACE (2026-09-15). "Reset onto main" happens when this job
+        # runs, not when the PR merges. If main ratchets the corpus after the
+        # nightly push (an integration branch ran --ratchet), this PR is
+        # stale: its precision.json still carries the pre-ratchet counts next
+        # to main's lowered real-world.json, and "Update branch" asks a human
+        # to resolve that conflict. On 2026-09-14 that resolution kept the
+        # bot's side (#491 via 20531fdd) and main went red on
+        # tests/precision-page-sync.test.js at 118331dc. Rule: never merge
+        # this PR over a branch that ratcheted after it was cut — close it and
+        # let tonight's run re-cut it on the merged tree. The required
+        # `Test + Build` check is the guard: a stale PR goes red the moment it
+        # is brought up to date with main, whichever side a conflict is
+        # resolved to.
+        id: site_stats_pr
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          if git diff --quiet -- website/app/data/site-stats.json; then
-            echo "site-stats.json unchanged — no PR"
+          # Both generated files ride the same rolling PR. precision.json is
+          # only rewritten by a fully-passing corpus run, so a red corpus
+          # night still ships the site-stats refresh and nothing stale.
+          GENERATED="website/app/data/site-stats.json website/app/data/precision.json reliability-corpus/real-world.json website/app/data/changelog.json"
+          if git diff --quiet -- $GENERATED; then
+            echo "generated site data unchanged — nothing to ship"
             exit 0
           fi
-          BRANCH="flywheel/site-stats-$(date -u +%Y%m%d)"
+          BRANCH="flywheel/site-stats"
           git config user.name  "gatetest-dogfood[bot]"
           git config user.email "gatetest-dogfood@users.noreply.github.com"
-          git checkout -b "$BRANCH" || git checkout "$BRANCH"
-          git add website/app/data/site-stats.json
+
+          # Keep the regenerated files across the branch switch, then re-apply
+          # them on top of current main so the PR diff is only generated data.
+          mkdir -p "$RUNNER_TEMP/generated"
+          for f in $GENERATED; do cp "$f" "$RUNNER_TEMP/generated/$(basename "$f")"; done
+          git fetch origin main
+          git checkout -B "$BRANCH" origin/main
+          for f in $GENERATED; do cp "$RUNNER_TEMP/generated/$(basename "$f")" "$f"; done
+
+          git add $GENERATED
+          if git diff --cached --quiet; then
+            echo "already current on main — nothing to ship"
+            exit 0
+          fi
           git -c commit.gpgsign=false commit -m "chore(stats): refresh website testing statistics $(date -u +%Y-%m-%d)"
-          git push -u origin "$BRANCH" --force-with-lease
-          PR_BODY=$(printf 'Nightly self-test refreshed the numbers the website displays.\n\nSource of truth: `website/app/data/site-stats.json` (regenerated by `scripts/generate-site-stats.js` from the real `node --test` sweep + `gatetest --list` + flywheel telemetry). Displayed counts round DOWN — the public "N+" claim is always an under-statement.\n\nReview the diff and merge to ship the updated stats.')
+          git push -u origin "$BRANCH" --force
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+          PR_BODY=$(printf 'Nightly self-test refreshed the numbers the website displays.\n\nIf `reliability-corpus/real-world.json` is in this diff, the corpus RATCHETED: a fully-green run lowered a ceiling to what it measured (`--ratchet`, the Fifty move 06). Each lowered ceiling should be named to the fix that earned it before this merges — a drop nobody can explain is a recall hole, not a win.\n\nSource of truth: `website/app/data/site-stats.json` (regenerated by `scripts/generate-site-stats.js` from the real `node --test` sweep + `gatetest --list` + flywheel telemetry). Displayed counts round DOWN — the public "N+" claim is always an under-statement.\n\n`website/app/data/precision.json` (regenerated by `scripts/real-world-precision.js --write-json`) feeds /precision — blocking counts from a full scan of pinned third-party commits. It is only rewritten by a run in which every repo was measured and every ceiling/floor held.\n\nThis is a ROLLING PR — it is reset onto `main` every night, so it always shows current numbers against current `main`. Approve it and auto-merge lands it; it will reopen tomorrow with the next run.')
           gh pr create \
             --base main \
             --head "$BRANCH" \
             --title "Refresh website testing statistics — $(date -u +%Y-%m-%d)" \
             --body "$PR_BODY" \
-            --draft \
-          || gh pr edit "$BRANCH" --body "Updated $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          || gh pr edit "$BRANCH" \
+               --title "Refresh website testing statistics — $(date -u +%Y-%m-%d)" \
+               --body "$PR_BODY"
+
+          # Not a draft, and auto-merge armed: the moment the required review
+          # lands, so does the PR. A draft can never merge — that was the bug.
+          gh pr ready "$BRANCH" || echo "gh pr ready: already ready, or unavailable ($?)"
+          gh pr merge "$BRANCH" --auto --squash || echo "auto-merge unavailable — PR left open for review"
+
+      - name: Dispatch CI on the site-stats PR branch
+        # GitHub does not start `pull_request` workflows for events created
+        # with secrets.GITHUB_TOKEN (the push/PR above), so ci.yml's four
+        # required checks would never report and this PR would sit BLOCKED
+        # forever (2026-09-19; see scripts/ops/dispatch-required-ci.sh).
+        # Only runs when the step above actually pushed the branch.
+        if: always() && steps.site_stats_pr.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: flywheel/site-stats
+        run: bash scripts/ops/dispatch-required-ci.sh "$BRANCH"
+
+      - name: Fail the job if the test sweep was red
+        # The sweep is a MEASUREMENT (its numbers go to the site whatever they
+        # say), so it runs `&& rc=0 || rc=$?` and the stats still regenerate.
+        # But a green nightly over a failing suite is "reports success while
+        # doing nothing" (Doctrine §1): on 2026-09-06 three tests failed here
+        # for weeks-worth of runs with nothing red anywhere a human looks.
+        # This runs last, after every artifact, issue and PR step, so nothing
+        # is lost — the job just tells the truth.
+        if: always()
+        run: |
+          rc=$(sed -n 's/^# exit //p' .dogfood/sweep-summary.txt 2>/dev/null | tail -1)
+          if [ -z "$rc" ]; then
+            echo "::error title=Test sweep did not run::.dogfood/sweep-summary.txt has no exit line — the sweep step never finished."
+            exit 1
+          fi
+          if [ "$rc" != "0" ]; then
+            echo "::error title=Nightly test sweep failed (exit $rc)::See the 'Run full test sweep' step. The site stats were still regenerated from the real numbers."
+            grep -E "^(✗ |    not ok|# fail|SUITE:)" .dogfood/sweep.log | head -20
+            exit 1
+          fi
+          echo "test sweep exit 0"

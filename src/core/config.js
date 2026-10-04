@@ -5,6 +5,50 @@
 
 const fs = require('fs');
 const path = require('path');
+const { innerHtmlAssignmentIsSafe } = require('./inner-html-safety');
+const { ENV_REPORT_DIR, ENV_NO_ARTIFACTS } = require('./report-paths');
+
+/**
+ * Modules a suite deliberately does NOT run, and where they run instead.
+ *
+ * A module dropped from a suite with no trace is a silent coverage cut —
+ * the user believes they ran "the full engine" and no longer did
+ * (Forbidden #16: never silently fail). So every omission is recorded
+ * here, surfaced in the console summary ("Deferred: ..."), carried on the
+ * scan summary as `summary.deferred` for API/MCP/website consumers, and
+ * covered by tests/suite-deferrals.test.js — which also asserts each
+ * deferred module still runs in at least one suite, so this table can
+ * never become a way to quietly retire a module.
+ *
+ * mutation (2026-09-04): mutation testing re-runs the customer's ENTIRE
+ * test suite once per mutant. Measured on this repo: the suite is 7559
+ * tests / ~55s, so the mutation module's own BASELINE run alone costs as
+ * much as the rest of the scan put together, and a real 50-mutant pass
+ * would cost ~45 minutes. It cannot fit the 60s interactive bar in
+ * CLAUDE.md §9 at any budget, and a truncated 4-mutant sample is a worse
+ * answer than a complete nightly one. Worse, the per-mutant timeout
+ * (30s) is SHORTER than this suite's runtime, so every mutant would time
+ * out and be scored as "killed" — a fake 100%. It runs in full, uncapped,
+ * in .github/workflows/mutation-nightly.yml, on demand via
+ * `gatetest --module mutation`, and in the `nuclear` suite (CI path).
+ */
+const SUITE_DEFERRALS = {
+  quick: [
+    {
+      module: 'security',
+      reason: 'the OWASP injection/XSS/auth-bypass/SSRF-style scan re-reads every ' +
+        'source file several times over — too slow for the sub-10s pre-commit bar',
+      runsIn: '`gatetest --suite standard` (the CLI default), `--suite full`/`nuclear`, or `gatetest --module security`',
+    },
+  ],
+  full: [
+    {
+      module: 'mutation',
+      reason: 're-runs your whole test suite once per mutant — minutes, not seconds',
+      runsIn: 'nightly CI, `gatetest --module mutation`, or --suite nuclear',
+    },
+  ],
+};
 
 const DEFAULT_CONFIG = {
   // Quality thresholds (from CLAUDE.md)
@@ -74,6 +118,7 @@ const DEFAULT_CONFIG = {
       'cronExpression',
       'datetimeBug',
       'importCycle',
+      'spineHealth',
       'moneyFloat',
       'logPii',
       'featureFlag',
@@ -90,6 +135,16 @@ const DEFAULT_CONFIG = {
       'codeQuality',
       'unitTests',
       'integrationTests',
+      // 'security' (move 1, launch-board complaint C16, 2026-09-25): the
+      // OWASP injection/XSS/auth-bypass/SSRF-style probes were full/nuclear
+      // only, so a plain `gatetest` on OWASP NodeGoat passed the exact
+      // injections it was built to find. `standard` is the CLI default
+      // (bin/gatetest.js), so this is the fix. `quick` (the sub-10s
+      // pre-commit suite) deliberately still excludes it — see
+      // SUITE_DEFERRALS.quick below — and the module's own file-scan time
+      // budget (src/modules/security.js) keeps it inside standard's
+      // interactive bar on a large tree.
+      'security',
       'dependencies',
       'dockerfile',
       'ciSecurity',
@@ -121,6 +176,7 @@ const DEFAULT_CONFIG = {
       'cronExpression',
       'datetimeBug',
       'importCycle',
+      'spineHealth',
       'moneyFloat',
       'logPii',
       'featureFlag',
@@ -159,6 +215,7 @@ const DEFAULT_CONFIG = {
       'deadCode',
       'secretRotation',
       'webHeaders',
+      'estate',
       'typescriptStrictness',
       'undefinedRef',
       'flakyTests',
@@ -179,13 +236,19 @@ const DEFAULT_CONFIG = {
       'cronExpression',
       'datetimeBug',
       'importCycle',
+      'spineHealth',
       'moneyFloat',
       'logPii',
       'featureFlag',
       'tlsSecurity',
       'cookieSecurity',
       'crossFileTaint',
-      'mutation',
+      // NOTE: 'mutation' is deliberately NOT here — see SUITE_DEFERRALS below.
+      // It re-runs the customer's ENTIRE test suite once per mutant, which
+      // cannot fit an interactive scan. It stays in `nuclear` (CI/Action
+      // path) and runs nightly. This also makes the code match what the
+      // README has always promised for the $99 Full Scan: "88 modules;
+      // mutation + chaos run via the GitHub Action instead".
       'python',
       'go',
       'rust',
@@ -255,6 +318,7 @@ const DEFAULT_CONFIG = {
       'deadCode',
       'secretRotation',
       'webHeaders',
+      'estate',
       'typescriptStrictness',
       'undefinedRef',
       'flakyTests',
@@ -275,6 +339,7 @@ const DEFAULT_CONFIG = {
       'cronExpression',
       'datetimeBug',
       'importCycle',
+      'spineHealth',
       'moneyFloat',
       'logPii',
       'featureFlag',
@@ -322,7 +387,7 @@ const DEFAULT_CONFIG = {
       'intentVerification',
       'regressionPredictor',
     ],
-    // WordPress side product (wp.gatetest.ai) — Boss Rule D, Craig 2026-05-13.
+    // WordPress side product (wp subdomain) — Boss Rule D, Craig 2026-05-13.
     // Reuses some general-purpose modules from the developer suites where
     // they apply to a live WP URL (webHeaders, tlsSecurity, cookieSecurity,
     // accessibility, seo, links, performance) plus the new WP-specific
@@ -340,17 +405,23 @@ const DEFAULT_CONFIG = {
       'wpThemeAbandonment',
       'wpBackupValidation',
       'webHeaders',
+      'estate',
       'tlsSecurity',
       'cookieSecurity',
       'accessibility',
       'seo',
-      'links',
       'performance',
       // liveCrawler: HTTP-only by default on Vercel (Playwright unavailable);
       // catches 404/500 + broken images + redirect chains + mixed-content
       // across the customer's site. Falls back to "no URL configured" if
-      // targetUrl isn't set.
+      // targetUrl isn't set. Runs BEFORE `links` (#681 item 4) — on a live
+      // scan `links` reads liveCrawler's already-crawled link results via
+      // `config._allResults` instead of declaring itself not-checked.
       'liveCrawler',
+      // links: on a repo scan, resolves link targets against files on
+      // disk. On a live-URL scan it consumes liveCrawler's broken-link
+      // result (must run after liveCrawler in this list — #681 item 4).
+      'links',
       'runtimeErrors',
       // explorer: clicks every button + form + dropdown via Playwright,
       // catches "button doesn't fire" and post-click JS errors. Skips
@@ -411,9 +482,9 @@ const DEFAULT_CONFIG = {
       'cookieSecurity',
       'accessibility',
       'seo',
-      'links',
       'performance',
-      'liveCrawler',     // 404 / 500 / broken-image / redirect-chain on the live URL
+      'liveCrawler',     // 404 / 500 / broken-image / redirect-chain on the live URL; runs BEFORE `links` (#681 item 4)
+      'links',           // repo scan: file-based link check; live scan: consumes liveCrawler's result via config._allResults
       'runtimeErrors',   // live JS errors / CSP violations (needs Crontech worker)
       'explorer',        // "button doesn't fire" detection (needs Crontech worker)
       'visualRegression', // full-page screenshot diff vs stored baseline (needs Crontech worker)
@@ -530,12 +601,13 @@ const DEFAULT_CONFIG = {
       maxTitleLength: 60,
       maxDescriptionLength: 160,
     },
+    // The links module is static — it resolves internal references against
+    // the tree and never opens a connection. `checkExternal`, `checkInternal`,
+    // `timeout`, `retries` and `concurrency` described a live checker that was
+    // never built and were read by nothing (KI #52); a key nothing reads is a
+    // promise the product does not keep. `excludePatterns` is the one key the
+    // module honours: link targets to skip, `paths` glob grammar.
     links: {
-      checkExternal: true,
-      checkInternal: true,
-      timeout: 10000,
-      retries: 2,
-      concurrency: 10,
       excludePatterns: [],
     },
     compatibility: {
@@ -584,7 +656,16 @@ const DEFAULT_CONFIG = {
         { pattern: /\/\/\s*(TODO|FIXME|HACK|XXX)/gi, message: 'Unresolved TODO/FIXME/HACK/XXX comment' },
         { pattern: /(?<![\w.$])eval\s*\(/g, message: 'eval() usage detected' },
         { pattern: /new\s+Function\s*\(/g, message: 'Function constructor usage detected' },
-        { pattern: /\.innerHTML\s*=/g, message: 'innerHTML assignment detected — use textContent or sanitize' },
+        // safeIf shares ONE predicate with the security module's innerHTML
+        // rule (src/core/inner-html-safety.js). Without it this rule failed
+        // the gate on `el.innerHTML = ''` and on correctly-escaped output —
+        // measured 2026-09-01, after the security module had already been
+        // guarded and this second copy went on reporting the same line.
+        {
+          pattern: /\.innerHTML\s*=/g,
+          message: 'innerHTML assignment detected — use textContent or sanitize',
+          safeIf: innerHtmlAssignmentIsSafe,
+        },
       ],
     },
   },
@@ -595,6 +676,10 @@ const DEFAULT_CONFIG = {
     formats: ['json', 'html', 'console'],
     retainReports: 30,   // days
     timestamped: true,
+    // --no-artifacts / GATETEST_NO_ARTIFACTS=1 (complaint C22): suppress
+    // every on-disk report + memory write for this scan. Applied below in
+    // the constructor, alongside the outputDir env override.
+    noArtifacts: false,
   },
 
   // Scanning (continuous monitoring)
@@ -619,7 +704,42 @@ const DEFAULT_CONFIG = {
     autoFix: true,
     autoRollback: true,
     rollbackWindow: 900,  // seconds (15 minutes)
+    // The Fifty, move 14 (complaints C1/C4): a model-judged finding
+    // (verdictSource === 'model' — its verdict came from asking an AI to
+    // review the code, not a deterministic rule) never blocks the gate on
+    // its own by default. Opt in with this key, `--model-verdicts-block`,
+    // or `GATETEST_MODEL_VERDICTS_BLOCK=1` (see runner.js GateTestRunner
+    // constructor for precedence). `wouldBlock` on the finding always shows
+    // what a stricter policy would have decided.
+    modelVerdictsBlock: false,
   },
+
+  // Flaky-test ledger (launch board move 6, src/core/flaky-ledger.js). When
+  // the engine runs the customer's tests it records each test's pass/fail in
+  // `.gatetest/memory.json` (same consent as telemetry; names are hashed). A
+  // test that passed AND failed on one commit, or flipped `flips` times in the
+  // last `window` runs, is flaky: its failure is a warning, not a block, for
+  // `quarantineDays` days from when it was first flagged — then it blocks
+  // again unless the flake is fixed. `quarantine: false` (or --no-quarantine)
+  // keeps the measuring and turns the downgrading off. A test that fails on
+  // every run in the window never quarantines.
+  flaky: {
+    flips: 2,
+    window: 10,
+    quarantineDays: 14,
+    quarantine: true,
+  },
+
+  // Onboarding mode (LAUNCH_BOARD row 15 / the Fifty, move 15): time-boxed
+  // `--report-only` for a fresh install on a mature repo. `null` — no
+  // config-level onboarding window (the default). A string is read as a
+  // UTC ISO date (`YYYY-MM-DD`) by `src/core/onboarding-mode.js`; a
+  // malformed value warns and is treated as absent (never crashes a scan
+  // over a typo in a committed config file — see `GateTestRunner`'s
+  // constructor for how it merges with the `--report-only-until` CLI flag,
+  // which wins when both are set). `gatetest baseline --init` prints the
+  // exact snippet to paste here, dated 14 days out.
+  reportOnlyUntil: null,
 
   // Incremental scan — used by --since <ref> / --pr to skip unchanged files.
   // skipList: modules that must scan the whole tree (cross-file graph analysis
@@ -631,6 +751,7 @@ const DEFAULT_CONFIG = {
   incremental: {
     skipList: [
       'importCycle',
+      'spineHealth',
       'deadCode',
       'crossFileTaint',
       'openapiDrift',
@@ -652,8 +773,149 @@ const DEFAULT_CONFIG = {
       '.json', '.yaml', '.yml', '.toml', '.env', '.md', '.sh', '.bash',
       '.tf', '.hcl', '.dockerfile', 'dockerfile',
       '.sql', '.graphql',
+      // The gate's own policy file: extensionless, so it is matched by name.
+      // Without it a PR that only adds a suppression is "no source changed"
+      // and the policy-change finding is scoped out (move 26).
+      '.gatetestignore',
     ],
   },
+
+  // Monorepo path filters (src/core/scan-paths.js): globs relative to the
+  // project root; a bare directory means everything under it; exclude
+  // wins. Empty = no filter. Applied at BaseModule._collectFiles and to
+  // findings at the runner, and reported as scope in every summary.
+  paths: {
+    include: [],
+    exclude: [],
+  },
+
+  // Finding suppression (KI #112 G4, widened issue #657): the SAME line
+  // syntax as a repo-root `.gatetestignore` (`module:rule` | `module` |
+  // `*:rule` | `module:rule@glob` | `path/glob/**`), fed to the same parser
+  // (src/core/ignore-file.js — one definition, no second matcher) by
+  // src/core/runner.js. Lets a `.gatetest.json`-templating build pipeline
+  // suppress findings without also hand-maintaining a second file. Accepts
+  // a top-level array OR a nested `{ paths: [...] }` object — both read by
+  // `runner.js`'s `_configIgnoreLines`, both rendered as bare path-glob
+  // lines. The default is the array shape; `_deepMerge` (below) preserves
+  // whichever shape the customer's file actually uses.
+  ignore: [],
+};
+
+/**
+ * Which modules can run against a live site under `gatetest --crawl <url>`
+ * (issue #802) — the ONE definition. `--crawl` with `--module X` / `--suite S`
+ * runs the members of the selection that are listed here, against the crawl
+ * target, and reports the rest as "not crawl-capable, skipped" (and in
+ * `summary.deferred`). Before this list existed `--module` beside `--crawl`
+ * was silently ignored: a customer crawl of a 40-page site ran ONE module.
+ *
+ * Every entry is a subset of the hosted /web scan's module list
+ * (`suites.web`, in the same order — liveCrawler first, because `links`
+ * reads its result) and is one that produces real findings from a URL with
+ * no Playwright and no project files:
+ *   - liveCrawler: the crawl itself (always runs under --crawl)
+ *   - webHeaders, cookieSecurity, accessibility, seo: read `config.livePage`
+ *     (the crawl target's page, fetched once — src/core/live-scan-config.js)
+ *   - links: consumes liveCrawler's crawled-link result
+ *   - apiHealth: pure-HTTP endpoint checks against the crawl target
+ * NOT listed, on purpose: tlsSecurity (needs a raw socket — reports
+ * not-checked on a live page), performance (reads build output on disk), and
+ * the browser-driven modules in `suites.web` (runtimeErrors, explorer,
+ * visualRegression, interactiveElements, performanceBudget, mobileRendering,
+ * formTesting, consoleErrors, designSystemCompliance, crossBrowser) — they
+ * need Playwright / the Crontech worker and would report an info "skipped"
+ * pass, which is not a check. To add a module: implement its live mode
+ * (`config.livePage` or `config.get('targetUrl')`), add its name here in web
+ * suite order, and tests/crawl-honours-modules.test.js proves it is a member
+ * of `suites.web`.
+ */
+const CRAWL_CAPABLE_MODULES = [
+  'webHeaders',
+  'cookieSecurity',
+  'accessibility',
+  'seo',
+  'liveCrawler',
+  'links',
+  'apiHealth',
+];
+
+/**
+ * Split a requested module list into what a crawl can run and what it
+ * cannot. `capable` keeps `CRAWL_CAPABLE_MODULES` order (liveCrawler before
+ * links); `skipped` keeps the caller's order. Pure.
+ *
+ * @param {string[]} requested
+ * @returns {{ capable: string[], skipped: string[] }}
+ */
+function partitionCrawlSelection(requested) {
+  const want = new Set(requested || []);
+  return {
+    capable: CRAWL_CAPABLE_MODULES.filter((m) => want.has(m)),
+    skipped: (requested || []).filter((m) => !CRAWL_CAPABLE_MODULES.includes(m)),
+  };
+}
+
+/**
+ * The crawl-capable members that audit a PAGE (`config.livePage`) rather
+ * than the crawl's result or the target host (#815). Under `--crawl` these
+ * run once per crawled page — the crawler hands them every HTML page it
+ * fetched (`result.crawledPages`, capped by `--crawl-check-pages`) so a
+ * missing title on /pricing is found even when / is clean. A subset of
+ * CRAWL_CAPABLE_MODULES, in its order; tests/crawl-honours-modules.test.js
+ * proves that.
+ */
+const CRAWL_PAGE_MODULES = ['webHeaders', 'cookieSecurity', 'accessibility', 'seo'];
+
+/** Default `--crawl-check-pages`: how many crawled pages the page-level modules audit. */
+const DEFAULT_CRAWL_CHECK_PAGES = 25;
+
+/**
+ * Top-level `.gatetest.json` keys the product actually consumes.
+ *
+ * `_deepMerge` accepts ANY key, so an unrecognised one lands in the config
+ * object and is then read by nobody — configuration that looks live and is
+ * decorative. Found 2026-08-26 on a protected platform whose config pinned
+ * `aiReview.model` at the ROOT: the key had been inert since it was written,
+ * because module config lives under `modules.<name>`. Same failure shape as a
+ * CI workflow that can never fire — it looks configured, it is not
+ * (Forbidden #16: never silently fail).
+ *
+ * Not every key here is read by THIS process, and that is deliberate:
+ * `owner` / `admin` / `mode` are consumed by the husky pre-push hook (shell,
+ * greps the raw file) and by the website's repo-mode detection; `telemetry`
+ * by scan-telemetry.js. They are legitimate, so they must not warn.
+ */
+const KNOWN_ROOT_KEYS = new Set([
+  ...Object.keys(DEFAULT_CONFIG),
+  // Read outside this process — see the doc block above.
+  'owner', 'admin', 'mode', 'telemetry',
+  // Descriptive / provenance only; deliberately no-ops.
+  '$schema', 'version', 'name', 'description', 'notes', 'gatetest_source',
+  // Protection-marker keys (integrations/scripts/install.sh writes these —
+  // see PROTECTED PLATFORMS in CLAUDE.md). `gatetest_source` is above;
+  // these three are the rest of the marker block install.sh generates.
+  // They exist to be read by our own tooling (a future session checking
+  // "is this repo protected?"), not by a scan — legitimate no-ops here.
+  'protected', 'do_not_remove', 'integration_version',
+]);
+
+/**
+ * "Did you mean X?" for a root key that is not read — keyed on the exact
+ * unknown key. Kept deliberately small and explicit: a guess that is WRONG
+ * is worse than "no equivalent in this version", so this only names a
+ * substitute when the mapping is genuinely close (the same concept, a
+ * different key name), never a fuzzy string match.
+ *
+ * `severity` has no entry on purpose — there is no per-module severity
+ * override mechanism in this version (only the field-measured demotions in
+ * rule-demotion.js, which are not user-configurable), so a customer setting
+ * it gets an honest "no equivalent" rather than a guess.
+ */
+const KEY_HINTS = {
+  gating: 'gate',
+  output: 'reporting',
+  artifacts: 'reporting.outputDir',
 };
 
 class GateTestConfig {
@@ -661,10 +923,32 @@ class GateTestConfig {
     this.projectRoot = projectRoot || process.cwd();
     this.configPath = path.join(this.projectRoot, '.gatetest', 'config.json');
     this.config = this._loadConfig();
+    this._applyArtifactEnvOverrides();
+  }
+
+  /**
+   * `--report-dir` / `--no-artifacts` (bin/gatetest.js, complaint C22)
+   * normalize into GATETEST_REPORT_DIR / GATETEST_NO_ARTIFACTS BEFORE
+   * GateTest is constructed, so applying them here — after the
+   * `.gatetest.json` merge above — gives the flag/env pair precedence over
+   * both a configured `reporting.outputDir` and the hardcoded default.
+   * Every reporter reads `reporting.outputDir` / `reporting.noArtifacts` off
+   * this config and needs no separate plumbing; the two memory stores
+   * (which only ever see a bare `projectRoot`) read the same env vars
+   * directly via `src/core/report-paths.js` — one definition either way.
+   */
+  _applyArtifactEnvOverrides() {
+    if (process.env[ENV_REPORT_DIR]) {
+      this.config.reporting.outputDir = process.env[ENV_REPORT_DIR];
+    }
+    if (process.env[ENV_NO_ARTIFACTS] === '1') {
+      this.config.reporting.noArtifacts = true;
+    }
   }
 
   _loadConfig() {
     let fileConfig = {};
+    let sourcePath = null;
 
     // Priority 1: .gatetest.json at project root (user-facing config)
     const rootConfigPath = path.join(this.projectRoot, '.gatetest.json');
@@ -672,6 +956,7 @@ class GateTestConfig {
       try {
         const raw = fs.readFileSync(rootConfigPath, 'utf-8');
         fileConfig = JSON.parse(raw);
+        sourcePath = rootConfigPath;
       } catch (err) { // error-ok — malformed config warns and falls back to defaults
         console.error(`[GateTest] Warning: Failed to parse ${rootConfigPath}: ${err.message}`);
       }
@@ -681,12 +966,87 @@ class GateTestConfig {
       try {
         const raw = fs.readFileSync(this.configPath, 'utf-8');
         fileConfig = JSON.parse(raw);
+        sourcePath = this.configPath;
       } catch (err) { // error-ok — malformed config warns and falls back to defaults
         console.error(`[GateTest] Warning: Failed to parse ${this.configPath}: ${err.message}`);
       }
     }
 
+    this.unknownKeyHints = {};
+    this.unknownKeys = sourcePath ? this._reportUnknownKeys(fileConfig, sourcePath) : [];
+
     return this._deepMerge(DEFAULT_CONFIG, fileConfig);
+  }
+
+  /**
+   * Report `.gatetest.json` keys nothing will ever read. Warns, never throws —
+   * a stale key must not break a customer's scan.
+   *
+   * The module-name hint is the whole value here: a root-level `aiReview` is
+   * one word away from `modules.aiReview`, and today the difference between
+   * the two is completely silent. Returns the offending keys so callers (and
+   * tests) can assert on them without capturing stderr.
+   *
+   * A key starting with `$` (e.g. `$comment`, `$schema`) is documentation by
+   * convention, not configuration — never reported, whatever it's named.
+   * Sets `this.unknownKeyHints`, a `{key: hint|null}` map (`hint` is the
+   * known key a customer probably meant, or `null` for "no equivalent in
+   * this version") — the same data the `config:unknown-keys` check
+   * (src/core/runner.js) reports as a three-state, never-blocking finding.
+   */
+  _reportUnknownKeys(fileConfig, sourcePath) {
+    this.unknownKeyHints = {};
+    if (!fileConfig || typeof fileConfig !== 'object' || Array.isArray(fileConfig)) return [];
+    const unknown = Object.keys(fileConfig).filter((key) => !key.startsWith('$') && !KNOWN_ROOT_KEYS.has(key));
+    if (unknown.length === 0) return [];
+
+    let moduleNames;
+    try {
+      moduleNames = new Set(Object.keys(require('./registry').BUILT_IN_MODULES));
+    } catch (err) { // error-ok — the "did you mean" hint is a nicety; the warning ships without it
+      moduleNames = new Set();
+    }
+
+    const hintFor = (key) => (moduleNames.has(key) ? `modules.${key}` : (KEY_HINTS[key] || null));
+    const described = unknown.map((key) => {
+      const hint = hintFor(key);
+      this.unknownKeyHints[key] = hint;
+      if (moduleNames.has(key)) return `${key} (module config belongs under "modules.${key}")`;
+      return hint ? `${key} (did you mean "${hint}"?)` : `${key} (no equivalent in this version)`;
+    });
+
+    console.error(
+      `[GateTest] Warning: ${sourcePath} sets ${unknown.length} key(s) GateTest does not read: `
+      + `${described.join(', ')}. They have no effect on this scan.`
+    );
+    return unknown;
+  }
+
+  /**
+   * The `config:unknown-keys` finding (KI #112, issue #633's "13 unread
+   * keys" report) — an INFO-severity, never-blocking, three-state check:
+   * `null` when every root key is one this version reads (nothing to say,
+   * so nothing is emitted — Doctrine #1's "clean" state), otherwise an
+   * object naming every unrecognised key and, per key, the known key a
+   * customer probably meant (or "no equivalent in this version"). One
+   * definition — src/core/runner.js reads this, not a second computation,
+   * so the console/PR-comment/JSON-report copies can never disagree.
+   * @returns {{name:string, passed:boolean, severity:string, message:string, keys:string[], hints:Object}|null}
+   */
+  getUnknownKeysCheck() {
+    if (!Array.isArray(this.unknownKeys) || this.unknownKeys.length === 0) return null;
+    const hints = this.unknownKeyHints || {};
+    const parts = this.unknownKeys.map((key) => (
+      hints[key] ? `${key} (did you mean "${hints[key]}"?)` : `${key} (no equivalent in this version)`
+    ));
+    return {
+      name: 'config:unknown-keys',
+      passed: false,
+      severity: 'info',
+      message: `.gatetest.json sets ${this.unknownKeys.length} key(s) this version does not read: ${parts.join(', ')}. They have no effect on this scan.`,
+      keys: [...this.unknownKeys],
+      hints: { ...hints },
+    };
   }
 
   _deepMerge(target, source) {
@@ -710,6 +1070,29 @@ class GateTestConfig {
     return keyPath.split('.').reduce((obj, key) => obj?.[key], this.config);
   }
 
+  /**
+   * Dot-path setter, the write twin of get(). Creates intermediate objects
+   * as needed: set('modules.liveCrawler.cookie', 'x').
+   *
+   * NOTE this existed as an ASSUMED API long before it existed as a real
+   * one — website/app/api/web/scan/route.ts guarded `typeof config.set ===
+   * "function"` and silently fell through when it wasn't, which meant the
+   * hosted URL scan ran the whole web suite with NO targetUrl configured
+   * (every URL-driven module no-op'd; findings came only from the separate
+   * live probe + runtime worker). Found 2026-07-25 wiring authed crawls.
+   */
+  set(keyPath, value) {
+    const keys = keyPath.split('.');
+    let obj = this.config;
+    for (let i = 0; i < keys.length - 1; i += 1) {
+      if (typeof obj[keys[i]] !== 'object' || obj[keys[i]] === null) {
+        obj[keys[i]] = {};
+      }
+      obj = obj[keys[i]];
+    }
+    obj[keys[keys.length - 1]] = value;
+  }
+
   getThreshold(name) {
     return this.config.thresholds[name];
   }
@@ -726,6 +1109,15 @@ class GateTestConfig {
     return this.config.suites[suiteName] || this.config.suites.standard;
   }
 
+  /**
+   * What this suite deliberately does NOT run, and where it runs instead.
+   * Always an array (empty for suites that defer nothing) so callers can
+   * render it without a null check. See SUITE_DEFERRALS above.
+   */
+  getSuiteDeferrals(suiteName) {
+    return SUITE_DEFERRALS[suiteName] || [];
+  }
+
   save() {
     const dir = path.dirname(this.configPath);
     if (!fs.existsSync(dir)) {
@@ -735,4 +1127,7 @@ class GateTestConfig {
   }
 }
 
-module.exports = { GateTestConfig, DEFAULT_CONFIG };
+module.exports = {
+  GateTestConfig, DEFAULT_CONFIG, SUITE_DEFERRALS, CRAWL_CAPABLE_MODULES, partitionCrawlSelection,
+  CRAWL_PAGE_MODULES, DEFAULT_CRAWL_CHECK_PAGES,
+};

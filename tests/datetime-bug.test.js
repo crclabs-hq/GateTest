@@ -50,12 +50,12 @@ describe('DatetimeBugModule — Python naive datetime.now()', () => {
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-dt-pynow-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('errors on bare datetime.now()', async () => {
+  it('warns on bare datetime.now() — advice, not a gate (was error until 2026-09-14)', async () => {
     write(tmp, 'src/a.py', 'from datetime import datetime\nnow = datetime.now()\n');
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name && c.name.startsWith('datetime-bug:naive-now:'));
     assert.ok(hit);
-    assert.strictEqual(hit.severity, 'error');
+    assert.strictEqual(hit.severity, 'warning');
   });
 
   it('errors on datetime.datetime.now()', async () => {
@@ -82,12 +82,12 @@ describe('DatetimeBugModule — Python naive datetime.now()', () => {
     assert.strictEqual(hits.length, 0);
   });
 
-  it('downgrades error -> warning in test/ paths', async () => {
+  it('downgrades warning -> info in test/ paths', async () => {
     write(tmp, 'tests/test_a.py', 'from datetime import datetime\nnow = datetime.now()\n');
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name && c.name.startsWith('datetime-bug:naive-now:'));
     assert.ok(hit);
-    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.severity, 'info');
   });
 });
 
@@ -96,12 +96,12 @@ describe('DatetimeBugModule — Python datetime.utcnow() deprecated', () => {
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-dt-utcnow-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('errors on datetime.utcnow()', async () => {
+  it('warns on datetime.utcnow() — advice, not a gate (was error until 2026-09-14)', async () => {
     write(tmp, 'src/a.py', 'from datetime import datetime\nnow = datetime.utcnow()\n');
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name && c.name.startsWith('datetime-bug:utcnow-deprecated:'));
     assert.ok(hit);
-    assert.strictEqual(hit.severity, 'error');
+    assert.strictEqual(hit.severity, 'warning');
   });
 
   it('errors on datetime.datetime.utcnow()', async () => {
@@ -283,5 +283,42 @@ describe('DatetimeBugModule — comment stripping', () => {
       (c) => c.passed === false && c.name && c.name.startsWith('datetime-bug:'),
     );
     assert.strictEqual(hits.length, 0);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Measured on django/django @b3f4d83 (2026-09-05): 11 `naive-now` blocking
+// findings, 4 of them `datetime.now(tz)` — a positional tz argument, which
+// makes the result AWARE. The rule looked for keyword spellings only.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('datetime-bug — naive-now judges the argument, not the spelling', () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const DatetimeBug = require('../src/modules/datetime-bug');
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-dt-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  async function naive(src) {
+    fs.mkdirSync(path.join(tmp, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'app', 'm.py'), src);
+    const checks = [];
+    await new DatetimeBug().run({ checks, addCheck: (n, p, d = {}) => checks.push({ name: n, passed: p, ...d }), addInfo() {} }, { projectRoot: tmp });
+    return checks.filter((c) => !c.passed && c.name.startsWith('datetime-bug:naive-now')).length;
+  }
+  it('a positional tz is aware', async () => {
+    // django/core/mail/message.py:358 · humanize.py:197 · timesince.py:68
+    assert.strictEqual(await naive('msg["Date"] = datetime.now(tz)\n'), 0);
+    assert.strictEqual(await naive('today = datetime.now(tzinfo).date()\n'), 0);
+    assert.strictEqual(await naive('now = datetime.now(UTC if is_aware(value) else None)\n'), 0);
+  });
+  it('keyword tz is still aware', async () => {
+    assert.strictEqual(await naive('now = datetime.now(tz=timezone.utc)\n'), 0);
+  });
+  it('an empty call is naive and still fires', async () => {
+    // django/contrib/auth/tokens.py:129 — reported, and Django means it.
+    assert.strictEqual(await naive('return datetime.now()\n'), 1);
+    assert.strictEqual(await naive('timestamp = datetime.datetime.now().strftime("%Y")\n'), 1);
+  });
+  it('an explicit None is naive and still fires', async () => {
+    assert.strictEqual(await naive('now = datetime.now(None)\n'), 1);
   });
 });

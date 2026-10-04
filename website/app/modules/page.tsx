@@ -1,15 +1,18 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getModulesByCategory, getTotalModuleCount } from "../components/howitworks/module-slugs";
+import { SITE_URL } from "@/app/lib/site-url";
+import { Hero, Section, Card } from "../components/v2";
+import { NonceScript } from "@/app/lib/seo/NonceScript";
 
 export const metadata: Metadata = {
   title: `${getTotalModuleCount()} GateTest modules — one config, every QA check in 2026`,
   description: `Browse all ${getTotalModuleCount()} modules in the GateTest scan suite — security, IaC, accessibility, performance, AI-app safety, code quality, and more. One config, AI auto-fix PR included.`,
-  alternates: { canonical: "https://gatetest.ai/modules" },
+  alternates: { canonical: "/modules" },
   openGraph: {
     title: `${getTotalModuleCount()} GateTest modules — one config replaces 12 tools`,
     description: `Every QA check GateTest runs. Browse by category — security, IaC, accessibility, performance, code quality, more.`,
-    url: "https://gatetest.ai/modules",
+    url: "/modules",
     siteName: "GateTest",
     type: "website",
   },
@@ -31,11 +34,14 @@ export default function ModulesIndexPage() {
     "@context": "https://schema.org",
     "@type": "CollectionPage",
     name: `GateTest modules — ${total} checks in one config`,
-    url: "https://gatetest.ai/modules",
+    url: `${SITE_URL}/modules`,
     hasPart: categories.flatMap((cat) =>
       cat.modules.map((mod) => ({
         "@type": "WebPage",
-        url: `https://gatetest.ai/modules/${mod.slug}`,
+        // Never a literal — CLAUDE.md THE DOMAIN. This one survived the
+        // .ai -> .io sweep and would publish a dead host in structured data
+        // the moment NEXT_PUBLIC_BASE_URL moves again.
+        url: `${SITE_URL}/modules/${mod.slug}`,
         name: prettify(mod.name),
         description: mod.description,
       }))
@@ -43,83 +49,78 @@ export default function ModulesIndexPage() {
   };
 
   return (
-    <main className="min-h-screen bg-black text-white">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(collectionJsonLd) }} />
+    <main>
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(collectionJsonLd) }} />
 
-      <nav className="border-b border-white/[0.06] px-6 py-4">
-        <div className="max-w-6xl mx-auto flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center">
-              <span className="text-white font-bold text-sm font-mono">G</span>
-            </div>
-            <span className="text-xl font-bold tracking-tight text-white">
-              Gate<span className="text-teal-400">Test</span>
-            </span>
-          </Link>
-          <Link href="/#pricing" className="text-sm text-white/70 hover:text-white transition-colors">
-            Pricing &rarr;
-          </Link>
+      <Section wrap={false}>
+        <div className="v2-wrap">
+          <Hero
+            kicker={`All ${total} modules`}
+            title={<>One scan. {total} modules. Every QA check unified.</>}
+            lede={
+              <>
+                GateTest runs {total} distinct checks against your codebase — security, infrastructure, accessibility, performance, code quality, AI-app safety, and more. Each module is the GateTest equivalent of a separate tool: Snyk, SonarQube, Semgrep, ESLint, hadolint, kube-score, axe, Lighthouse, and 20 more. One config, one bill.
+              </>
+            }
+            actions={
+              <>
+                <Link href="/#pricing" className="v2-btn v2-btn-primary">See pricing</Link>
+                <Link href="/compare/snyk" className="v2-btn">Compare to Snyk</Link>
+              </>
+            }
+          />
         </div>
-      </nav>
+      </Section>
 
-      <main className="px-6 py-16 max-w-6xl mx-auto">
-        <nav className="flex items-center gap-2 text-sm text-white/40 mb-10">
-          <Link href="/" className="hover:text-white/70 transition-colors">GateTest</Link>
-          <span>/</span>
-          <span className="text-white/60">Modules</span>
+      <Section>
+        <p className="max-w-2xl text-[15px] leading-relaxed text-[var(--v2-muted)] mb-10">
+          Click any module to see what it catches, example findings, pricing tiers it&apos;s included on, and how the AI auto-fix loop handles it.
+        </p>
+        <nav aria-label="Contents" className="flex flex-wrap gap-2 mb-14">
+          {categories.map((cat) => (
+            <a
+              key={cat.id}
+              href={`#${cat.id}`}
+              className="v2-kicker !text-xs px-3 py-1.5 rounded-full border border-[var(--v2-line-strong)] hover:text-[var(--v2-fg)] hover:border-[var(--v2-fg)] transition-colors"
+            >
+              {cat.title} <span className="ml-1">{cat.modules.length}</span>
+            </a>
+          ))}
         </nav>
-
-        <div className="mb-16 max-w-3xl">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-500/10 border border-teal-500/20 text-xs text-teal-400 font-medium mb-6">
-            All {total} modules
-          </div>
-          <h1 className="text-4xl sm:text-5xl font-bold text-white leading-tight mb-6">
-            One scan. {total} modules. Every QA check unified.
-          </h1>
-          <p className="text-lg text-white/65 leading-relaxed">
-            GateTest runs {total} distinct checks against your codebase — security, infrastructure, accessibility, performance, code quality, AI-app safety, and more. Each module is the GateTest equivalent of a separate tool: Snyk, SonarQube, Semgrep, ESLint, hadolint, kube-score, axe, Lighthouse, and 20 more. One config, one bill.
-          </p>
-          <p className="text-sm text-white/45 leading-relaxed mt-4">
-            Click any module to see what it catches, example findings, pricing tiers it&apos;s included on, and how the AI auto-fix loop handles it.
-          </p>
-        </div>
 
         <div className="space-y-16">
           {categories.map((cat) => (
-            <section key={cat.id} id={cat.id}>
+            <section key={cat.id} id={cat.id} className="scroll-mt-24">
               <div className="mb-6">
-                <div className="flex items-center gap-3 mb-2">
-                  <h2 className="text-2xl sm:text-3xl font-bold text-white">{cat.title}</h2>
+                <div className="flex flex-wrap items-center gap-3 mb-2">
+                  <h2 className="v2-h2 !text-2xl sm:!text-3xl">{cat.title}</h2>
                   {cat.comingSoon && (
-                    <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full border border-amber-400/30 bg-amber-400/10 text-amber-300 font-mono">
-                      Coming soon
+                    <span className="v2-kicker !text-[10px] uppercase px-2 py-0.5 rounded-full border border-[var(--v2-warn)]/40 text-[var(--v2-warn)]">
+                      Not available
                     </span>
                   )}
                 </div>
-                <p className="text-white/55 leading-relaxed max-w-3xl">{cat.blurb}</p>
+                <p className="text-[var(--v2-muted)] leading-relaxed max-w-3xl">{cat.blurb}</p>
                 {cat.comingSoon && (
-                  <p className="text-xs text-amber-300/70 mt-2">{cat.comingSoon.reason}</p>
+                  <p className="text-xs text-[var(--v2-warn)] mt-2">{cat.comingSoon.reason}</p>
                 )}
-                <p className="text-xs text-white/30 mt-2">{cat.modules.length} module{cat.modules.length === 1 ? "" : "s"} in this category</p>
+                <p className="v2-kicker mt-2">{cat.modules.length} module{cat.modules.length === 1 ? "" : "s"} in this category</p>
               </div>
               <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {cat.modules.map((mod) => (
-                  <Link
-                    key={mod.slug}
-                    href={`/modules/${mod.slug}`}
-                    className="block rounded-xl border border-white/[0.08] p-5 hover:border-teal-500/30 transition-colors"
-                    style={{ background: "rgba(255,255,255,0.02)" }}
-                  >
-                    <div className="flex items-center gap-2 mb-1">
-                      <div className="text-white font-semibold">{prettify(mod.name)}</div>
-                      {cat.comingSoon && (
-                        <span className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded-full border border-amber-400/30 bg-amber-400/10 text-amber-300 font-mono">
-                          Soon
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs font-mono text-teal-300/70 mb-2">{mod.name}</div>
-                    <div className="text-white/60 text-sm leading-snug">{mod.description.slice(0, 130)}{mod.description.length > 130 ? "…" : ""}</div>
+                  <Link key={mod.slug} href={`/modules/${mod.slug}`} className="block min-w-0">
+                    <Card className="min-w-0 break-words">
+                      <div className="flex items-center gap-2 mb-1">
+                        <div className="text-[var(--v2-fg)] font-semibold min-w-0 break-words">{prettify(mod.name)}</div>
+                        {cat.comingSoon && (
+                          <span className="v2-kicker !text-[9px] uppercase px-1.5 py-0.5 rounded-full border border-[var(--v2-warn)]/40 text-[var(--v2-warn)]">
+                            Not available
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs v2-mono text-[var(--v2-accent)] mb-2 break-all">{mod.name}</div>
+                      <div className="text-[var(--v2-muted)] text-sm leading-snug">{mod.description.slice(0, 130)}{mod.description.length > 130 ? "…" : ""}</div>
+                    </Card>
                   </Link>
                 ))}
               </div>
@@ -127,41 +128,19 @@ export default function ModulesIndexPage() {
           ))}
         </div>
 
-        <section className="mt-20 rounded-2xl border border-teal-500/20 p-10 text-center" style={{ background: "rgba(20,184,166,0.05)" }}>
-          <h2 className="text-3xl font-bold text-white mb-4">
+        <section className="mt-20 v2-card !border-[var(--v2-accent)] px-6 py-10 sm:p-12 text-center">
+          <h2 className="v2-h2 mb-4">
             {total} checks. One scan. From $29.
           </h2>
-          <p className="text-white/60 mb-8 max-w-xl mx-auto">
-            Per-scan pricing. No subscription. AI auto-fix PR on the Scan + Fix and Forensic Scan tiers.
+          <p className="text-[var(--v2-muted)] mb-8 max-w-xl mx-auto">
+            Per-scan pricing, not per seat — one-time scans never auto-renew. AI auto-fix PR on the Scan + Fix and Forensic Scan tiers.
           </p>
           <div className="flex flex-col sm:flex-row gap-3 justify-center">
-            <Link
-              href="/#pricing"
-              className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm"
-              style={{ background: "#2dd4bf", color: "#0a0a12" }}
-            >
-              See pricing &rarr;
-            </Link>
-            <Link
-              href="/compare/snyk"
-              className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm border border-white/15 text-white/70 hover:border-white/30 hover:text-white transition-colors"
-            >
-              Compare to Snyk
-            </Link>
+            <Link href="/#pricing" className="v2-btn v2-btn-primary">See pricing</Link>
+            <Link href="/compare/snyk" className="v2-btn">Compare to Snyk</Link>
           </div>
         </section>
-      </main>
-
-      <footer className="border-t border-white/[0.06] px-6 py-8">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-white/30">
-          <span>GateTest &copy; 2026</span>
-          <div className="flex gap-6">
-            <Link href="/" className="hover:text-white/60 transition-colors">Home</Link>
-            <Link href="/#pricing" className="hover:text-white/60 transition-colors">Pricing</Link>
-            <Link href="/legal/terms" className="hover:text-white/60 transition-colors">Terms</Link>
-          </div>
-        </div>
-      </footer>
+      </Section>
     </main>
   );
 }

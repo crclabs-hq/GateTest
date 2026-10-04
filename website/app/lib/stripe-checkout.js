@@ -21,7 +21,9 @@
  * directly from route.ts so there is exactly one tier table to update.
  */
 
+const { salesPaused, salesPausedBody } = require('./sales-pause');
 const { TIERS } = require("./checkout-tiers.ts");
+const { resolveSiteUrl } = require("./site-url");
 
 /**
  * Validate the request input. Returns `{ ok: true, tier, tierKey, repoUrl }`
@@ -109,6 +111,11 @@ function buildStripeCheckoutParams({ tier, tierKey, repoUrl, baseUrl }) {
  * }} args
  */
 async function createCheckoutSession({ input, env, fetchImpl }) {
+  // Same switch as POST /api/checkout (lib/sales-pause.js): closed unless
+  // GATETEST_SALES_PAUSED is exactly "0".
+  if (salesPaused(env)) {
+    return { ok: false, status: 503, ...salesPausedBody() };
+  }
   const secret = env.STRIPE_SECRET_KEY;
   if (!secret) {
     return { ok: false, status: 503, error: 'Payments not configured yet' };
@@ -119,7 +126,7 @@ async function createCheckoutSession({ input, env, fetchImpl }) {
     return { ok: false, status: validation.status, error: validation.error };
   }
 
-  const baseUrl = env.NEXT_PUBLIC_BASE_URL || 'https://gatetest.ai';
+  const baseUrl = resolveSiteUrl(env);
   const params = buildStripeCheckoutParams({
     tier: validation.tier,
     tierKey: validation.tierKey,

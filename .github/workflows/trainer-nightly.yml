@@ -28,6 +28,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  actions: write           # dispatch ci.yml on the bot's PR branch (dispatch-required-ci.sh)
 
 jobs:
   train:
@@ -47,13 +48,13 @@ jobs:
       - name: Install (no-op if no deps)
         run: |
           if [ -f package-lock.json ]; then
-            npm ci --ignore-scripts || true
+            npm ci --ignore-scripts
           fi
 
       - name: Ingest last 30d of git history into session-fix corpus
         run: |
           node -e "
-            const ST = require('./website/app/lib/session-telemetry.js');
+            const ST = require('./src/core/session-telemetry.js');
             const stats = ST.ingestGitHistory({ since: '30 days ago' });
             console.log('ingest:', JSON.stringify(stats));
           "
@@ -113,7 +114,13 @@ jobs:
         # commits) — never auto-applies rules. Fails silently when corpus
         # is thin (e.g. first run): no proposals → no pending files.
         run: |
-          node website/app/lib/trainers/recipe-auto-promoter.js > .gatetest-train/recipe-auto-promoter.md || true
+          # No `|| true`: a thin corpus is already a clean exit 0 inside the
+          # trainer (verified 2026-08-31 on an empty corpus). A non-zero exit
+          # therefore means the trainer CRASHED, and four of the eight trainers
+          # in this job have always been allowed to fail the run for exactly
+          # that reason. A trainer that dies every night while the job stays
+          # green is a flywheel that has quietly stopped turning.
+          node website/app/lib/trainers/recipe-auto-promoter.js > .gatetest-train/recipe-auto-promoter.md
           if [ -f "$HOME/.gatetest/trainers/recipe-auto-promoter-latest.json" ]; then
             cp "$HOME/.gatetest/trainers/recipe-auto-promoter-latest.json" .gatetest-train/recipe-auto-promoter.json
           fi
@@ -124,7 +131,9 @@ jobs:
         # No-op when corpus is empty. SOC2-safe: customer strings never
         # leave the local store.
         run: |
-          node website/app/lib/trainers/cross-repo-promoter.js > .gatetest-train/cross-repo-promoter.md || true
+          # No `|| true` — see the recipe-auto-promoter step above. An empty
+          # corpus is a no-op exit 0; anything else is a crash worth seeing.
+          node website/app/lib/trainers/cross-repo-promoter.js > .gatetest-train/cross-repo-promoter.md
           if [ -f "$HOME/.gatetest/trainers/cross-repo-promoter-latest.json" ]; then
             cp "$HOME/.gatetest/trainers/cross-repo-promoter-latest.json" .gatetest-train/cross-repo-promoter.json
           fi
@@ -135,7 +144,10 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
-          node website/app/lib/trainers/confidence-calibrator.js > .gatetest-train/confidence-calibrator.md || true
+          # No `|| true` — the trainer already degrades gracefully when
+          # DATABASE_URL is unset (exit 0, empty report); a non-zero exit is a
+          # crash, not a missing secret.
+          node website/app/lib/trainers/confidence-calibrator.js > .gatetest-train/confidence-calibrator.md
           if [ -f "$HOME/.gatetest/trainers/confidence-calibrator-latest.json" ]; then
             cp "$HOME/.gatetest/trainers/confidence-calibrator-latest.json" .gatetest-train/confidence-calibrator.json
           fi
@@ -145,7 +157,11 @@ jobs:
         # competitor pain-points, draft replies marked FOR CRAIG REVIEW.
         # Never posts anywhere. Authorized by Craig 2026-06-12 (Boss Rule #7).
         run: |
-          node website/app/lib/trainers/hacker-news-monitor.js > .gatetest-train/hacker-news.md || true
+          # No `|| true`: hacker-news-monitor.js already catches its own fatal
+          # errors and exits 0 (see its `require.main` block), so the guard was
+          # pure noise — it could only ever have hidden a Node-level crash,
+          # which is precisely what we want to see.
+          node website/app/lib/trainers/hacker-news-monitor.js > .gatetest-train/hacker-news.md
           if [ -f "$HOME/.gatetest/trainers/hacker-news-latest.json" ]; then
             cp "$HOME/.gatetest/trainers/hacker-news-latest.json" .gatetest-train/hacker-news.json
           fi
@@ -158,43 +174,65 @@ jobs:
           retention-days: 90
 
       - name: Open / update trainer PR
+        id: trainer_pr
         if: steps.train.outputs.lines != '' && steps.train.outputs.lines != '0'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          BRANCH="flywheel/trainer-report-$(date -u +%Y%m%d)"
+          # ROLLING BRANCH, NOT A DATED ONE (2026-08-04). This used to cut
+          # `flywheel/trainer-report-YYYYMMDD` and open a *draft* PR nightly.
+          # Nothing ever merged them — `main` requires 1 approving review and
+          # github-actions[bot] has no bypass allowance, so the bot could
+          # neither push to main nor self-merge, and a draft PR cannot be
+          # merged at all. Nine had piled up by 2026-08-03.
+          #
+          # Unlike site-stats, these reports must ACCUMULATE: each night adds
+          # its own dated files, so an unmerged day's evidence lives only on
+          # its branch. So rather than reset onto main (which would discard
+          # it), rebuild from main and carry the previous rolling branch's
+          # docs/trainer/ forward. Result: one PR, always based on current
+          # main, holding every not-yet-merged night. No conflicts to resolve
+          # because dated filenames never collide.
+          BRANCH="flywheel/trainer-report"
           git config user.name  "gatetest-trainer[bot]"
           git config user.email "gatetest-trainer@users.noreply.github.com"
-          git checkout -b "$BRANCH" || git checkout "$BRANCH"
+
+          git fetch origin main
+          git checkout -B "$BRANCH" origin/main
+          if git fetch origin "$BRANCH" 2>/dev/null; then
+            # Carry forward reports from nights that have not been merged yet.
+            if git checkout FETCH_HEAD -- docs/trainer/ 2>/dev/null; then
+              echo "carried forward $(git diff --cached --name-only -- docs/trainer/ | wc -l) unmerged report file(s)"
+            else
+              echo "no docs/trainer/ on $BRANCH yet — nothing to carry forward"
+            fi
+          fi
 
           mkdir -p docs/trainer
           DATE=$(date -u +%Y-%m-%d)
           cp .gatetest-train/report.md                   "docs/trainer/${DATE}-pattern-miner.md"
           cp .gatetest-train/report.json                 "docs/trainer/${DATE}-pattern-miner.json"
-          cp .gatetest-train/recipe-promoter.md          "docs/trainer/${DATE}-recipe-promoter.md"  2>/dev/null || true
-          cp .gatetest-train/recipe-promoter.json        "docs/trainer/${DATE}-recipe-promoter.json" 2>/dev/null || true
-          cp .gatetest-train/regression-test-generator.md "docs/trainer/${DATE}-regression-test-generator.md"  2>/dev/null || true
-          cp .gatetest-train/regression-test-generator.json "docs/trainer/${DATE}-regression-test-generator.json" 2>/dev/null || true
-          cp .gatetest-train/adversarial-mutator.md "docs/trainer/${DATE}-adversarial-mutator.md"  2>/dev/null || true
-          cp .gatetest-train/adversarial-mutator.json "docs/trainer/${DATE}-adversarial-mutator.json" 2>/dev/null || true
-          cp .gatetest-train/recipe-auto-promoter.md "docs/trainer/${DATE}-recipe-auto-promoter.md"  2>/dev/null || true
-          cp .gatetest-train/recipe-auto-promoter.json "docs/trainer/${DATE}-recipe-auto-promoter.json" 2>/dev/null || true
-          cp .gatetest-train/cross-repo-promoter.md "docs/trainer/${DATE}-cross-repo-promoter.md"  2>/dev/null || true
-          cp .gatetest-train/cross-repo-promoter.json "docs/trainer/${DATE}-cross-repo-promoter.json" 2>/dev/null || true
-          cp .gatetest-train/confidence-calibrator.md "docs/trainer/${DATE}-confidence-calibrator.md"  2>/dev/null || true
-          cp .gatetest-train/confidence-calibrator.json "docs/trainer/${DATE}-confidence-calibrator.json" 2>/dev/null || true
-          cp .gatetest-train/hacker-news.md "docs/trainer/${DATE}-hacker-news.md"  2>/dev/null || true
-          cp .gatetest-train/hacker-news.json "docs/trainer/${DATE}-hacker-news.json" 2>/dev/null || true
+          # Optional reports: a trainer that did not run this night leaves no
+          # file, which is information, not an error to swallow — say which.
+          for name in recipe-promoter regression-test-generator adversarial-mutator recipe-auto-promoter cross-repo-promoter confidence-calibrator hacker-news; do
+            for ext in md json; do
+              if [ -f ".gatetest-train/$name.$ext" ]; then
+                cp ".gatetest-train/$name.$ext" "docs/trainer/${DATE}-$name.$ext"
+              else
+                echo "no $name.$ext this run"
+              fi
+            done
+          done
 
           # recipe-auto-promoter writes pending rule files here for review
           if [ -d website/app/lib/rule-based-fixer-pending ]; then
-            git add website/app/lib/rule-based-fixer-pending/ || true
+            git add website/app/lib/rule-based-fixer-pending/
           fi
 
           # regression-test-generator writes pending test stubs here
           if [ -d tests/auto-generated ]; then
-            git add tests/auto-generated/ || true
+            git add tests/auto-generated/
           fi
 
           git add docs/trainer/
@@ -203,14 +241,33 @@ jobs:
             exit 0
           fi
           git -c commit.gpgsign=false commit -m "chore(trainer): all-8-trainers report $(date -u +%Y-%m-%d)"
-          git push -u origin "$BRANCH" --force-with-lease
+          git push -u origin "$BRANCH" --force
+          echo "changed=true" >> "$GITHUB_OUTPUT"
 
           # Create PR (idempotent — gh fails harmlessly if PR exists)
-          PR_BODY=$(printf '## Nightly flywheel trainer report (%s)\n\nAll 8 trainers ran. Review each section and merge to land reports in docs/trainer/.\n\n**Pending rule files** (if any) are under `website/app/lib/rule-based-fixer-pending/` — verify the source SHAs in the header comment, then move the rule into `rule-based-fixer.js` RULES array.\n\n**Pending test stubs** (if any) are under `tests/auto-generated/*.pending.test.js` — fill in assertions and rename to `.test.js` to activate.' "$(date -u +%Y-%m-%d)")
+          PR_BODY=$(printf '## Nightly flywheel trainer report (through %s)\n\nAll 8 trainers ran. Review each section and merge to land reports in docs/trainer/.\n\n**Pending rule files** (if any) are under `website/app/lib/rule-based-fixer-pending/` — verify the source SHAs in the header comment, then move the rule into `rule-based-fixer.js` RULES array.\n\n**Pending test stubs** (if any) are under `tests/auto-generated/*.pending.test.js` — fill in assertions and rename to `.test.js` to activate.\n\nThis is a ROLLING PR — rebuilt on current `main` every night, carrying every night not yet merged. Approve it and auto-merge lands the lot.' "$(date -u +%Y-%m-%d)")
           gh pr create \
             --base main \
             --head "$BRANCH" \
             --title "Flywheel trainer report — $(date -u +%Y-%m-%d)" \
             --body "$PR_BODY" \
-            --draft \
-          || gh pr edit "$BRANCH" --body "Updated $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          || gh pr edit "$BRANCH" \
+               --title "Flywheel trainer report — $(date -u +%Y-%m-%d)" \
+               --body "$PR_BODY"
+
+          # Not a draft, and auto-merge armed: the moment the required review
+          # lands, so does the PR. A draft can never merge — that was the bug.
+          gh pr ready "$BRANCH" || echo "gh pr ready: already ready, or unavailable ($?)"
+          gh pr merge "$BRANCH" --auto --squash || echo "auto-merge unavailable — PR left open for review"
+
+      - name: Dispatch CI on the trainer-report PR branch
+        # GitHub does not start `pull_request` workflows for events created
+        # with secrets.GITHUB_TOKEN (the push/PR above), so ci.yml's four
+        # required checks would never report and this PR would sit BLOCKED
+        # forever (2026-09-19; see scripts/ops/dispatch-required-ci.sh).
+        # Only runs when the step above actually pushed the branch.
+        if: always() && steps.trainer_pr.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: flywheel/trainer-report
+        run: bash scripts/ops/dispatch-required-ci.sh "$BRANCH"

@@ -80,13 +80,48 @@ test('buildDispatchPayload — happy path', () => {
     scanId: 'scn_abc',
     targetUrl: 'https://example.com',
     suite: 'web',
-    callbackUrl: 'https://gatetest.ai/api/web/scan/runtime-callback',
+    callbackUrl: 'https://gatetest.io/api/web/scan/runtime-callback',
   });
   assert.equal(p.scanId, 'scn_abc');
   assert.equal(p.targetUrl, 'https://example.com');
   assert.equal(p.suite, 'web');
-  assert.equal(p.callbackUrl, 'https://gatetest.ai/api/web/scan/runtime-callback');
+  assert.equal(p.callbackUrl, 'https://gatetest.io/api/web/scan/runtime-callback');
   assert.equal(p.deadlineSec, 60);
+});
+
+test('buildDispatchPayload — omits auth entirely when absent (unchanged unauth bytes)', () => {
+  const p = buildDispatchPayload({ scanId: 'a', targetUrl: 'b', suite: 'web', callbackUrl: 'c' });
+  assert.ok(!('auth' in p), 'auth key must not appear when no session supplied');
+});
+
+test('buildDispatchPayload — includes scoped auth (headers + cookie) when supplied', () => {
+  const p = buildDispatchPayload({
+    scanId: 'a', targetUrl: 'b', suite: 'web', callbackUrl: 'c',
+    auth: { headers: { Authorization: 'Bearer tok' }, cookie: 'session=x' },
+  });
+  assert.deepEqual(p.auth, { headers: { Authorization: 'Bearer tok' }, cookie: 'session=x' });
+});
+
+test('buildDispatchPayload — drops empty auth sub-fields', () => {
+  const p = buildDispatchPayload({
+    scanId: 'a', targetUrl: 'b', suite: 'web', callbackUrl: 'c',
+    auth: { headers: {}, cookie: '' },
+  });
+  assert.ok(!('auth' in p), 'empty headers + empty cookie yields no auth key');
+});
+
+test('buildDispatchPayload — auth is inside the body, so it rides the HMAC signature', () => {
+  const { signBody, verifySignature } = require('../website/app/lib/vapron-dispatch');
+  const p = buildDispatchPayload({
+    scanId: 'a', targetUrl: 'b', suite: 'web', callbackUrl: 'c',
+    auth: { cookie: 'session=secret' },
+  });
+  const body = JSON.stringify(p);
+  const sig = signBody(body, 'shared-secret');
+  assert.ok(verifySignature(body, sig, 'shared-secret'));
+  // Tampering with the auth after signing must break verification.
+  const tampered = body.replace('session=secret', 'session=stolen');
+  assert.ok(!verifySignature(tampered, sig, 'shared-secret'));
 });
 
 test('buildDispatchPayload — deadline clamped 10-300', () => {
@@ -112,7 +147,7 @@ test('dispatchRuntimeScan — returns reason when env vars missing', async () =>
     deps: {},
   });
   assert.equal(r.ok, false);
-  assert.ok(/VAPRON_BASE_URL/.test(r.reason));
+  assert.ok(/TALLRIG_BASE_URL/.test(r.reason), r.reason);
 });
 
 test('dispatchRuntimeScan — happy path with injected fetch', async () => {
@@ -129,7 +164,7 @@ test('dispatchRuntimeScan — happy path with injected fetch', async () => {
     scanId: 'scn_abc',
     targetUrl: 'https://example.com',
     suite: 'web',
-    callbackUrl: 'https://gatetest.ai/cb',
+    callbackUrl: 'https://gatetest.io/cb',
     deps: {
       baseUrl: 'https://vapron.test',
       apiToken: 'tok_xyz',

@@ -2,7 +2,7 @@
  * Module catalogue grouped by category for the /how-it-works page.
  *
  * Source of truth: `node bin/gatetest.js --list` against src/core/registry.js
- * at v1.43.0 (120 modules). Descriptions match the registered module
+ * at v1.43.0 (122 modules). Descriptions match the registered module
  * `description` field (kept short for card display).
  *
  * Examples are honest representative findings each module emits, drawn from
@@ -20,7 +20,8 @@ export type ModuleCategory = {
   title: string;
   blurb: string;
   modules: ModuleDef[];
-  /** Set when a category is publicly listed but not yet purchasable/live. */
+  /** Set when a category is registered in the engine but NOT available in any
+   *  scan or tier. Every renderer badges it "Not available". */
   comingSoon?: { reason: string };
 };
 
@@ -38,6 +39,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
       { name: "documentation", description: "README, CHANGELOG, LICENSE, JSDoc coverage, env documentation.", example: "Missing README section: Installation" },
       { name: "duplicateCode", description: "Copy-pasted blocks that should be extracted into utilities.", example: "16-line block duplicated 4x across src/handlers/" },
       { name: "importCycle", description: "Circular dependencies that cause runtime TDZ / undefined-import bugs.", example: "Cycle: src/user.ts → src/post.ts → src/user.ts" },
+      { name: "spineHealth", description: "Structural analysis of the dependency graph — what the codebase costs to change. Load-bearing files that are untested, god files, layering violations, and the direction coupling is trending.", example: "fragile-spine: src/core/registry.js — 230 files depend on it, no direct test" },
       { name: "asyncIteration", description: "Async callbacks handed to .reduce/.filter/.some/.every/.forEach/.map where Promise semantics silently break.", example: ".filter(async x => await isValid(x)) — predicate is a Promise, always truthy" },
       { name: "datetimeBug", description: "Naive datetimes, JS 0-vs-1 month, moment-legacy.", example: "datetime.now() without tz= at jobs/scheduler.py:31" },
       { name: "moneyFloat", description: "IEEE-754 precision loss on currency-named variables.", example: "parseFloat(amount) on trust-account money in TrustActions.tsx" },
@@ -109,7 +111,8 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
       { name: "designSystemCompliance", description: "Audits live computed styles for near-duplicate colors, off-grid spacing, and type-scale drift — catches design-token erosion no pixel diff or source lint sees.", example: "52 distinct colors in use, 20 recommended — palette drifting from shared tokens" },
       { name: "crossBrowser", description: "Runs the same page load across Chromium, Firefox, and WebKit and diffs navigation success, runtime errors, and rendering against Chromium as the reference engine.", example: "Firefox throws a CSP error Chromium doesn't — engine-specific bug" },
       { name: "chaos", description: "Chaos & Resilience Testing — slow network, API failure, offline, missing resources, server timeouts. Runs via the GitHub Action where a headless browser is available; the website-only Forensic scan does not include it.", example: "App freezes on 3G simulation — no loading state shown" },
-      { name: "webHeaders", description: "CSP/HSTS/XFO/CORS misconfig across Next.js, Vercel, Netlify, Express, Fastify, nginx.", example: "CSP missing — defaults to inline-everything" },
+      { name: "webHeaders", description: "CSP/HSTS/XFO/CORS misconfig across Next.js, Vercel, Netlify, nginx, Apache, Caddy and server source in any language.", example: "CSP missing — defaults to inline-everything" },
+      { name: "estate", description: "Every host the target owns — list, sitemap, TLS SAN, links — each given an outside-in verdict.", example: "api.example.com: gateway-up-app-dead (502)" },
       { name: "cacheHeaders", description: "Cache Headers & CDN Configuration.", example: "/api/user has Cache-Control: public — PII cacheable at CDN" },
     ],
   },
@@ -146,7 +149,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
     modules: [
       { name: "prSize", description: "Blocks unreviewably-large pull requests (files / lines / sprawl across top-level dirs).", example: "PR touches 142 files, 3,400 lines across 6 top-level dirs" },
       { name: "prQuality", description: "Weak commit messages, missing tests, mixed deps+code.", example: "Commit message 'fix' on a 200-line change" },
-      { name: "flakyTests", description: "Committed .only/.skip, real clock/network/timers, env leaks, self-admitted flakes.", example: "describe.only( found in tests/checkout.test.ts" },
+      { name: "flakyTests", description: "Committed .only/.skip, real clock/network/timers, env leaks, self-admitted flakes. When the engine runs your tests it also records each test per run: one that flips is quarantined as a warning for 14 days, then blocks again unless fixed.", example: "describe.only( found in tests/checkout.test.ts" },
       { name: "fakeFixDetector", description: "AI-generated symptom patches — skipped tests, swallowed errors, dead code.", example: "Test changed from expect(x).toBe(2) to .toBe.any() — patching test, not bug" },
       { name: "hardcodedUrl", description: "localhost / 127.0.0.1 / RFC1918 / internal TLDs / non-TLS URLs leaking into production.", example: "A dev URL (loop-back, RFC1918, internal TLD) shipped into the production bundle" },
       { name: "openapiDrift", description: "Routes defined in code missing from openapi.yaml, and spec paths with no matching handler.", example: "GET /api/v2/orders defined in code but absent from spec" },
@@ -161,7 +164,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
     title: "AI & advanced",
     blurb: "Where deterministic scanning stops and reasoning starts. Used sparingly, not by default.",
     modules: [
-      { name: "aiReview", description: "Claude reads your code and finds real bugs — not patterns, actual understanding.", example: "Token refresh races with logout — second auth call uses dead token" },
+      { name: "aiReview", description: "AI reads your code and finds real bugs — not patterns, actual understanding.", example: "Token refresh races with logout — second auth call uses dead token" },
       { name: "agentic", description: "Memory-driven AI investigation — picks hypotheses from past scans, walks the code.", example: "Recurring null-deref in user.profile — root cause traced to login flow" },
       { name: "memory", description: "Codebase memory — compounding intelligence across scans (issue history + fix patterns).", example: "This file had 14 prior findings — focus areas: auth, session" },
       { name: "aiHallucination", description: "Fake imports, invented APIs, non-existent methods.", example: "An import named { useFoo } from a library that has no such export" },
@@ -200,7 +203,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
   {
     id: "wp-specific",
     title: "WordPress",
-    blurb: "Live-URL probes for the wp.gatetest.ai product. Run against any public WordPress site.",
+    blurb: "Live-URL probes for the WordPress health check at /wp. Run against any public WordPress site.",
     modules: [
       { name: "wpVersionLeak", description: "Where the site leaks its core version (readme.html, meta generator, RSS feed, CSS/JS ver=).", example: "Meta generator: 'WordPress 5.8.1' — readable from view-source" },
       { name: "wpPluginCveCheck", description: "Detects installed plugins via fingerprinting and flags any with known CVEs.", example: "elementor 3.5.2 detected — CVE-2023-XXXX critical" },
@@ -212,9 +215,9 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
   },
   {
     id: "pen-test",
-    title: "Live pen-test probes",
-    blurb: "Active probes against your running site. Pen Test tier only — requires explicit written authorization for the target.",
-    comingSoon: { reason: "Pending attorney review before this tier ships live." },
+    title: "Live attack probes",
+    blurb: "Active probes against a running site. Not available — reserved for a future penetration-testing product. No GateTest scan or tier runs these probes today.",
+    comingSoon: { reason: "Not available — reserved for a future penetration-testing product; no scan runs these probes." },
     modules: [
       { name: "liveSqlInjection", description: "Live SQL-injection probe — error-based, boolean, and timing payloads against discovered endpoints.", example: "Timing payload on /api/search?q= delayed response 5.1s — injectable" },
       { name: "liveXss", description: "Live reflected-XSS probe — reflection detection on discovered endpoints.", example: "Payload reflected unencoded in /search results page" },

@@ -5,6 +5,30 @@ Completed build plans, shipped specs, version changelogs, and resolved Known Iss
 > Split out of CLAUDE.md (the Bible) 2026-07-07 to keep every session's context lean.
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.
 
+## 2026-09-14 — Launch-readiness merge (PR #499, main `e101d517`) and the docs truth pass
+
+**What merged (one integration merge, six verified fix branches plus two follow-ups, all landed 2026-09-15 UTC):** #492 WordPress plugin launch blockers (findings render, no key needed, honest $19 offer, zip + CI); #494 the Docker image builds again, stale self-scan badge, dead `.ai` address, guessed-URL 404s, www, module-count labels; #495 the seven Marketplace publish-surface blockers (tarball, a `cli` bin so bare `npx @gatetest/cli` resolves, the `v1` tag, action counts, the `permissions:` block, stale strings, version 1.61.1); #496 bad input stops passing green and the secrets rule stops blocking clean repos (django, got, self); #497 seven false positives closed against django, got and gin, each with the third-party line as its fixture; #498 `npm test` green and deterministic on main (Windows globbing, Node 24 leak reporting, three flaky files, one dead fixture — KI #109 closed); #503 vendor-neutral public copy with `tests/public-copy-vendor-neutral.test.js` as the guard; #504 Vapron → Tallrig (platform-config defaults, `MAIL_PROVIDER=tallrig`, the callback reads the dispatch secret through platform-config, `docs/ops/tallrig-cutover.md`).
+
+**Measured after the merge (2026-09-15):** `node bin/gatetest.js --version` → 1.61.1; `npm view @gatetest/cli version` → 1.61.0 (1.61.1 unreleased, so the bare-npx form is not real on npm yet); `--list` → 121 modules (quick 42 / standard 46 / full 88 / nuclear 96 per `src/core/config.js`); `git rev-parse v1` → `e101d517`; `gatetest.io/api/platform-status` → 1.61.1 at `e101d517`, healthy; `/api/status` → `platform.name` Tallrig, `pointed_at` mixed (the box still dispatches through the `VAPRON_*` aliases); `github.com/marketplace/actions/gatetest-quality-gate` → 404 (not listed).
+
+**Docs truth pass (the PR after #499):** README re-verified command by command — the Marketplace badge pointed at that 404 and now names the `v1` Action; `cd gatetest` after cloning `GateTest` fails on a case-sensitive filesystem → `cd GateTest`; the hosted-scan cap read "50 source files" while `route.ts` reads 60 for Quick and 4,000 for the engine tiers; the Vercel-era "serverless" wording is gone. The Bible's VERSION line says what npm serves; the "v1.61.2" heading no package ever carried is the dated 2026-09-05 entry; two `hello@` lines on the dead domain → `support@gatetest.io`; the MCP-tier paragraph agrees with the pricing table (local server free, `GATED_TOOLS` empty). `editors/vscode/` deleted with its only test (KI #68, extension-tree half — `vscode-extension/` is the one tree; shipping it is still Craig's call, the Fifty #49). Not closed by any of this: KI #105 (Code Scanning categories need an API delete), #107 (admin softening), #110 (cve-feed).
+
+## 2026-09-10 — Legal & security pages rebuilt; production GitHub App wired; Marketplace identity corrected
+
+**Production unblocked (Craig, on the box):** the real private key for GitHub App **3766251** (`gatetest-hq`) replaced the pasted documentation example that had killed App auth since 2026-08-06 (`invalid_placeholders` cleared; `scripts/ops/fire-test-webhook.js` completed a job end to end). `RESEND_API_KEY` set (MCP-tier key delivery). `GLUECRON_EMITTER_SECRET` set on the box and `GATETEST_URL` / `GATETEST_API_KEY` set in Gluecron's Vapron platform secrets — `/api/events/push` went 503 → 401 (authenticating). Lesson recorded in `src/core/github-app-permissions.js`: the website's `getPrivateKey()` needs the raw PEM (single line, `\n`-escaped), never a file path — only the engine's `src/app-server.js` accepts a path.
+
+**Legal set (commit "feat(legal)"):** Terms (30 sections), Privacy (17), Data Processing Addendum (15, SCC Module 2 elections, generated Annex II), Sub-processors, Cookie Policy, rebuilt `/trust`, and RFC 9116 `public/.well-known/security.txt`. Every document is data (`*-content.ts`, all < 300 lines) rendered by `website/app/components/legal/LegalDocument.tsx` (anchor ids, contents list, cross-document footer). Every fact comes from `website/app/legal/_facts.js`; vendor and cookie tables are mapped from `F.SUB_PROCESSORS` / `F.COOKIES`; the GitHub App permission table is generated from `github-app-permissions.js` via `website/app/lib/legal-access-table.ts`. `tests/legal-facts.test.js` fails the suite if a stated retention window, the hosted-unsafe module list, the telemetry opt-out, or the sub-processor list drifts from the code that enforces it, and greps every legal source for DRAFT / TBD / "to be confirmed". The amber "Draft notice" banners and 22 attorney-review JSX comments are gone. Honesty lines held: standard 30-day AI-provider retention (not ZDR); AI-fix paths send complete files; findings retained until deletion is requested; no self-serve delete/export; no sandbox ("we do not execute your code"); no SOC 2 / ISO / pentest claims; Sentry session replay disclosed. Still owed by Craig: registered legal entity + postal address (`LEGAL_ENTITY` / `POSTAL_ADDRESS`), attorney review, and a look at the public commitments introduced (30-day deletion, 5-business-day disclosure acknowledgement, 72-hour GDPR breach notice). Footer and checkout now link the documents; checkout previously linked no legal page.
+
+**Marketplace identity (commit "fix(marketplace)"):** every surface said 3322634 was live and told the operator to delete 3766251. Install button, preflight, docs and the sync test repointed; identity is one import (`APP_SLUG` / `APP_ID` / `appInstallUrl()`) guarded by `tests/github-app-identity.test.js`. Post-install and admin OAuth callbacks redirected to the box's private IP (`10.0.1.1:3000`) — fixed via `siteUrl()`. Preflight gained event / description / over-grant / external_url checks and now reports the live App's real gaps.
+
+**Site fixes (commit "fix(website)"):** `/scan/status` with no id sat at 5% forever (Forbidden #4) — now a failed state; `/docs` 404 → redirects to `/developers`; global `:focus-visible` ring; `X-Powered-By` removed.
+
+**Site shell (commit "feat(website): one site shell"):** Craig, later the same day — *"the design is completely different on every page… the navigation is really bad… this site should be a marketing beast… leading them to our git host Gluecron and the platform of the next decade Vapron."* Measured before the fix (Playwright over all 227 public routes × 3 widths): 208 of 227 pages rendered a dark page surface while home and pricing were light; three different navigation bars; the root layout rendered no header or footer at all. Now: `app/layout.tsx` renders `<SiteHeader/>`/`<SiteFooter/>` once (`components/SiteChrome.tsx`), navigation is one definition (`components/site-nav.ts`: Product · Solutions · Ecosystem(Gluecron, Vapron, /stack) · Docs · Pricing), pages use `PageHero` / `Section` / `StatTiles` and tokens only, dark accent panels use `bg-panel` tokens, the dark theme is opt-in (`data-theme="dark"`) until every component is token-based. Home: Repository / Website / WordPress hero tabs, the Gluecron + Vapron section moved up, a WordPress door added. `tests/site-shell.test.js` guards all of it. Measured after: every route has exactly one header and one footer, no horizontal scroll at 390px, nine click-through journeys green (menus, phone drawer, hero → running playground scan, tier CTA expand, checkout prefill, legal shell, scan-status no-id, install link). `/fixes` no longer 500s when its own API is unreachable.
+
+**Copy fact-check (commit "fix(copy)"):** Craig, after the shell shipped — *"a lot of information on the site is incorrect which you didn't pick up in the render or journeys sweep."* Render and journey passes check layout and links, not truth. Three page-by-page audits checked every factual claim against the engine (registry, module code, `config.js` suites, `checkout-tiers.ts`, `engine-models.js`, the MCP tool list, `site-stats.json`, `legal/_facts.js`). The site had been describing a product we do not ship: a "CVE-feed" module that is not registered, an `authFlaws` module that does not exist, an `install-hook` command, a "blocking" pre-push hook that is advisory, Action inputs and a repo name that are wrong, `npx @gatetest/cli` (fails — three binaries; now `npx -p @gatetest/cli gatetest`), "no subscription" on a site selling two, every module "included on Full" when 34 are not, stale counts (90, 110, 67x), "never stored / read-only access / SOC 2–aligned" data claims the code does not back, and GitHub App pages underselling the free install (full deterministic engine on every push since 2026-08-18). Module pages now derive tier availability from `config.js` (`modules/[slug]/availability.ts`, `lib/module-suites.js`). Also: the "fad" band no longer names a model generation; selection colour inside dark panels fixed; Hall of Scans retired (`/scans` → `/precision`). Engine follow-up: `src/modules/cve-feed.js` is dead code and `lib/cve-to-fix.js` can never fire because no module emits CVE/GHSA ids.
+
+**Known, not fixed tonight:** 27 engine-module test files fail on Windows only (backslash paths in expected finding ids, e.g. `a11y:html-lang:src\index.html`) — reproduced on a clean checkout of `c51f923b`; CI (Linux) is green. Live-site audit (`docs/` not updated; see session) also lists: home hero "68/85 modules" copy, 13-item navbar, per-page canonicals/titles on billing/checkout/status, CSP `unsafe-inline`/`unsafe-eval`, no dark theme.
+
 ## THE FIX-FIRST BUILD PLAN — MAKE THE PRODUCT MATCH THE PRICING (READ THIS EVERY SESSION)
 
 **Authorization:** Granted by Craig 2026-04-26 — *"I want an honest product that does what it says it's going to do and it fixes everything for that pricing tier... we make a plan, this is the project we're going to build, we don't stop until it's built and then we'll reassess."*
@@ -78,6 +102,7 @@ The thing that doesn't exist anywhere else today.
 
 | # | Issue | Severity | Status |
 |---|-------|----------|--------|
+| 68 | **Two competing unshipped VS Code extension trees** (`editors/vscode/` JS + `vscode-extension/` TS, publisher GateTestHQ) with no canonical choice; site honestly says no extension ships yet (`how-it-works/page.tsx`). **ENGINE HALF DONE 2026-09-15:** `vscode-extension` 1.1.0 runs the engine in-process — `@gatetest/cli` is a bundled dependency loaded in a `worker_threads` worker (`vscode-extension/engine/engine-bridge.js` + `engine-worker.js`); the CLI spawn with the non-existent `--format json` / `--file` flags, the PATH lookup (Windows `spawn EINVAL`) and the global-settings write on activation are gone. Guarded by `tests/vscode-extension-engine-bridge.test.js` (fast) and `tests/heavy/vscode-extension-engine-worker.test.js` (real engine, fixture repo). `vsce package` builds a 6.3 MB vsix. Still unpublished — publishing to the VS Code Marketplace is Craig's (publisher `GateTestHQ` PAT). **MERGE REPAIR 2026-09-16:** #516 (CLI `--format json` / `--file`, extension spawning the shipped CLI) and #517 (in-process) landed the same night; the GitHub "Update branch" merge into #517 produced an invalid `vscode-extension/package.json` (duplicate commandPalette block, missing comma) and an `extension.ts` with both designs and duplicate functions, so every `npm ci` on main failed. Repaired on `hotfix/vscode-extension-merge-repair`: the extension is in-process (Craig's ask), #516's `addWorkspaceMcp` (.vscode/mcp.json) and its suite copy kept, the CLI's `--format json` / `--file` stay for other editors, and `tests/cli-format-json.test.js` now asserts the extension does NOT spawn the CLI. Also: `--ci-init gitlab\|circleci` generators exist (`src/core/ci-generator.js`) but are documented nowhere — README/site only show GitHub Actions. **CI-GENERATOR HALF DONE 2026-07-30.** `--ci-init github\|gitlab\|circleci` was verified working before being written up (all three exit 0 and emit conventional paths: `.github/workflows/gatetest.yml`, `.gitlab-ci.yml`, `.circleci/config.yml`; the generated configs are substantial, not stubs — quick diff-scoped scan on merge requests, full scan on main, separate security stage, JUnit+SARIF wired to native test reporting). Documented in README (new "Wire it into CI" section) and on `/quickstart`, whose GitLab/CircleCI answer had been telling people to hand-write a pipeline that a generator already writes for them. **Extension-tree half left for Craig:** choosing between `editors/vscode/` (JS, 6 files) and `vscode-extension/` (TS, 5 files) and deleting one is a product-direction decision about an unshipped surface, not cleanup — I am not deleting someone else's unshipped work on a LOW-severity row. | MEDIUM | **DONE (2026-09-16)** — one tree (`vscode-extension/`, editors/vscode deleted #505), engine in-process (#517 → #521 repair), Marketplace-safe metadata (#523), published as **GateTestHQ.gatetest 1.1.0** — https://marketplace.visualstudio.com/items?itemName=GateTestHQ.gatetest (validated, public 2026-09-16 04:36Z). CI generators for GitLab/CircleCI were documented 2026-07-30 (README + /quickstart). Left open on purpose: a new icon (1.1.1) and Cursor/Windsurf install verification. |
 | 1 | Scan page needs fresh checkout — stale sessions show "cancelled" | MEDIUM | DONE (2026-04-16) — `/api/scan/status` now returns a new `status: "expired"` state when `piStatus === "canceled"` AND no `scan_status` metadata exists (i.e. session expired BEFORE scan ran). Page renders a dedicated slate-palette "Session Expired" block with a prominent "Start New Scan" CTA, distinct from the amber failure state. |
 | 2 | Website design needs major upgrade — current is basic | HIGH | **DONE** (2026-06-03, PR #177) — Full wishlist complete: navbar dual-layer glass (backdrop-blur-2xl + inset highlight shadow), stats counter-animation on scroll (CountUp in Hero StatusCell, fixed comma-number handling), comparison-bar fill-on-scroll (staggered delays, GateTest row fills last), module-card 3D perspective (perspective(900px) rotateX/Y tilt on hover, prefers-reduced-motion guarded). |
 | 8 | Gluecron-first direction ratified in the Bible — still need Gluecron's API surface (endpoints, auth, webhook model) before the `HostBridge` refactor can ship a `GluecronBridge`. | HIGH | DONE (2026-04-19) — GluecronBridge shipped, website callers swapped off GitHub App. `src/core/gluecron-bridge.js` implements the HostBridge contract; `website/app/lib/gluecron-client.ts` replaces `github-app.ts` in scan/run, scan/fix, scan-executor, and admin/health. Env migrated to `GLUECRON_BASE_URL` + `GLUECRON_API_TOKEN`. `src/core/github-bridge.js` kept as a sibling implementation per the HostBridge architecture. **REVERSED 2026-04-22 on the `/api/webhook` sub-clause** — see Known Issue #27 (dual-host revival). The Gluecron migration as a whole stands; only the GitHub webhook shutdown was premature. |
@@ -100,6 +125,14 @@ The thing that doesn't exist anywhere else today.
 | 30 | **Five test files renamed `.test.skip.js`** to unblock CI — all five now RESTORED. (1) `datadog-client` — rewritten for actual API (fetchTopErrors/fetchErrorTraces/extractSourceLocation). (2) `incremental-filter` — fixed wrong property name + implemented missing universal-checker incremental support + config.incremental shape. (3) `incremental-scan` — implemented --since/--pr CLI flags + runner._resolveIncrementalFiles + skip/alwaysRun list logic. (4) `cross-repo-lookup` — replaced stale priorArt assertions with correct buildDiagnosisPrompt shape tests. (5) `mcp-server` — changed hardcoded "90 modules" to `\d{2,3}` regex. All 5 test files active, full suite 4721/4722 pass. | MEDIUM | **DONE** — all 5 skip files restored across PR #120 + PR #121. |
 | 35 | **Public Pricing UI ↔ backend pricing mismatch (DISCOVERED 2026-06-30)** — `website/app/components/Pricing.tsx` renders Quick Scan $29, Full Deep Scan $99, and **Continuous Guard Shield $299/mo**, with NO $199 Scan+Fix or $399 Nuclear/Forensic cards. The checkout backend (`website/app/api/checkout/route.ts` `TIERS`) still defines quick $29, full $99, scan_fix $199, nuclear $399, and continuous at **$49/mo** (4900¢). So: (a) the UI advertises Continuous at $299 while checkout charges $49 — a live public-facing price discrepancy; (b) the $199 and $399 tiers are unreachable from the pricing page despite being "LIVE FOR SALE" per Phases 2-3; (c) commit 14e6e36 claimed to remove $29/$99 from the grid but they are present again (Pricing.tsx was rewritten as "Guard Shield" after that). Public copy also claimed "90+ modules" vs the real 111. | HIGH | **DONE (2026-06-30)** — Craig authorized the fix and confirmed the canonical lineup (Quick $29 / Full $99 / Scan+Fix $199 / Forensic $399 one-time + Continuous $49/mo). `Pricing.tsx` rewritten to render all five tiers matching the backend `TIERS` exactly, plus the free-CLI callout (`npx @gatetest/cli`); module-count copy fixed to "111". `marketing-claim-verification` pricing test green; `next build` clean. |
 | 33 | **Hacker-news-monitor trainer built + tested but UNWIRED** — `website/app/lib/trainers/hacker-news-monitor.js` (Craig's 2026-05-29 HN-feedback directive) was absent from `trainer-nightly.yml` and the `bin/gatetest-train.js` TRAINERS array, held for Craig's Boss Rule #7 OK. | HIGH | DONE (2026-06-12) — **Craig authorized same-session** ("Yes, wire it in"). Trainer #8 now in `trainer-nightly.yml` (own step + docs/trainer artifact copy + "all 8 trainers" PR copy) and `gatetest train` (`--only hn`). Added `renderMarkdown()` + CLI main writing `~/.gatetest/trainers/hacker-news-latest.json`, matching the other trainers' contract. Verified end-to-end locally; still read-only / drafts-only — posting remains Craig's call (Boss Rule #8). |
+| 104 | **22 of the 25 quick-suite modules walk the tree with their own copy of the directory loop and ignore the incremental context, so `--diff` / `--pr` never made them faster.** Found 2026-09-05 on PR #422: `Mode: diff-only (20 changed files)`, SARIF with 961 results across 379 files, 945 of them in files the PR never touched, uploaded to GitHub Code Scanning as alerts the PR introduced; the PR check went red on a test fixture the engine's own verdict had passed. **The correctness half is FIXED** — `GateTestRunner._scopeResultToChangedFiles` filters every module's result at the one seam they all pass through (changed file, repo-wide, or caused by a changed file via `source`/`related`/message; `incremental.alwaysRunList` exempt), `tests/diff-scope.test.js` pins it, and the SARIF reporter now reports the level the gate used (soft error → warning, security-severity banded by effective level, suppressed findings dropped). **The speed half is OPEN:** `errorSwallow`, `deadCode`, `hardcodedUrl`, `flakyTests`, `envVars`, `shell`, `redos`, `webHeaders`, `retryHygiene`, `resourceLeak`, `typescriptStrictness`, `datetimeBug`, `moneyFloat`, `asyncIteration`, `homoglyph`, `logPii`, `tlsSecurity`, `promptSafety`, `raceCondition`, `ssrf`, `cronExpression`, `cookieSecurity` each define a private `_findFiles`/`walk` (measured: `grep -c _collectFiles` = 0 in every one). The ci.yml comment promising "PR scan drops from ~30s to ~3-10s" was never true for them (measured 17s on a 20-file diff). Fix is mechanical and pre-authorised: replace each private walk with `this._collectFiles(projectRoot, exts)` (which already honours `_incrementalContext` and the exclude rules), one module per commit, with the module's own tests as the control; `tests/incremental-filter.test.js` shows the contract. Do NOT add a second filter inside modules — the runner-level one is the guarantee, the per-module change is only for speed. **Speed half DONE 2026-09-05 (same day):** 36 modules now call `_collectFiles` — every quick-suite walker plus n-plus-one, feature-flag, openapi-drift (2 of its 3 walks), sql-migrations, terraform, kubernetes, dockerfile, secret-rotation, bash-safety, cache-headers, deploy-contract, rollback-honesty, service-consistency, claude-compliance, systemd. Each replacement was checked by reconstructing the deleted walk and diffing file sets on this repo (identical, or narrowed only by build-output dirs the shared defaults exclude), module tests green, self-scan unchanged, real-world corpus 11/11 at ceilings. Measured: quick `--diff` on a 27-file PR 17s → 8s. Five modules OPT OUT via the documented `_respectsIncremental = false` because they are whole-repo set comparisons that would produce false findings *inside* changed files on a narrowed list: `deadCode` (unused exports), `envVars` (declared vs referenced), `openapiDrift` (spec ↔ routes), `cacheHeaders` (express.static ↔ Cache-Control across files), `deployContract` (deploy URLs ↔ routes). Left as targeted lookups, deliberately: `bundleSize` (walks build output the defaults exclude), `ciSecurity` / `ciParamValidator` (`.github/workflows` only), `envIntegrity` (root + one level for `apps/*/.env`), `architectureDrift` (fixed doc paths, first 10 ADRs in dir order), `deadCodeIndex` (receives its list), `openapiDrift._harvestNextAppRouter` (derives URLs from directory names while descending). Two latent bugs died with the private walks: `cache-headers` / `deploy-contract` / `bash-safety` tested excludes with `dir.includes(x)` on the ABSOLUTE path, so `.git` hid `.github` and a checkout under `/…/build/repo` saw zero files. | HIGH | DONE both halves — runner filter + SARIF effective severity (PR #422), walks unified (next PR). |
+| 106 | **Framework-gated early exits — 15 modules decide "nothing to check" from a marker their rules do not need (audit 2026-09-05, the Fifty move 11).** Precedent: auth-bypass treated any `/api/` path as Next.js and returned before its Express grammar ran. **FIXED in this pass (shared `src/core/route-grammar.js` + control pairs):** `dataIntegrity` req.body-without-validation only ran on `app.post`/`router.post`/Next `POST` (Fastify/Hono/Koa/Nest handlers passed); `documentation` `_hasApiRoutes` same grammar (a Fastify API with no docs read as "no API"); `cookieSecurity` and `security` (CSRF precondition) only saw CommonJS `require('express-session')` — every ESM `import session from 'express-session'` skipped both rules. **FIXED later the same day (each with a control pair, corpus re-run):** `webHeaders` opens any file its rules can fire on — server source in every scanned language, `.htaccess`/Caddyfile with a header directive, `res.writeHead`, Koa `ctx.set`, Flask/Gin header assignment; `integrationTests` builds its endpoint capture from `route-grammar.js` (Fastify/Hono/Koa/Nest decorators/SvelteKit `+server`) — and its test-file walk had matched NOTHING since the module was written (`_collectFiles(['.test.js'])` matches on extname; tripwire added); `webhookPayload` uses the grammar objects + `@Post('…webhook…')` + `await req.json()` reads, and no longer reads every React `hooks/` file as a handler; `cacheHeaders` sees `pages/api`, `+server.*`, root `api/`; `monorepoConstraints` (and `aiHallucination`, `deadCodeIndex`) read the declared workspaces through one `src/core/workspaces.js`. **FIXED 2026-09-05, the last eight (PR: the KI #106 gates branch), each with a control pair and the corpus re-run at every ceiling:** `promptSafety` opens any file that looks AI-adjacent (SDK packages, endpoints, model ids, client classes for OpenAI/Anthropic/Gemini/Vertex/Bedrock/Ollama/LangChain/AI SDK) and the output-cap rule names each provider's field; `zodSchema` and `trpcContract` read the manifest that governs the file (deepest workspace member, root covers hoisted installs) through `src/core/workspaces.js` `manifestDeclares` / `nearestWorkspacePackage` — the tRPC harvester, once its gate opened, needed balanced-brace parsing, alias resolution and comment/test skipping to go from 62 blocking on trpc/trpc to 0 with 48 call sites checked against 103 procedures; `dataIntegrity` and `sqlMigrations` read every migration tree through `src/core/migration-dirs.js` (Rails, Alembic, Flyway, Django, Prisma nested dirs, Drizzle, Liquibase, Atlas), where the finding was that the NAME is necessary, not sufficient — framework source under `db/migrations` is reported as not checked; `shell` and `bashSafety` decide what is a shell script through `src/core/shell-files.js` (extension or shebang, binaries and prose out), which surfaced our own `integrations/husky/pre-push` and taught bashSafety that a swallow whose outcome is tested on the next line is a warning; `ciSecurity` reads GitLab `script:`, CircleCI, Azure, Bitbucket and Buildkite through a HOSTS table with each host's pre-shell template expansions; `seo.looksLikeWebsite` knows Remix, Angular, Vite, Svelte, Astro, Nuxt, Gatsby, Docusaurus, Eleventy, Hugo, Jekyll. Corpus after all eight: 20/20 exactly at ceilings; the rule defects the widening exposed (django's `--pwfile=<(echo "$PGPASSWORD")`, prisma's DDL renderer under `src/core/migrations/`, Prisma 8 `ops.json` manifests) were each judged rule and planted as negative controls. | HIGH | DONE (2026-09-05) — 15 of 15: 4 in PR #423, 5 in PR #426, 6 on the gates branch. |
+| 109 | **114 tests in 27 engine-module files fail on Windows only** (found 2026-09-10): expected finding ids are built with forward slashes (`a11y:html-lang:src/index.html`) while the module emits `path.relative()`'s raw answer, which carries the OS separator (`src\index.html` on Windows). Not a test problem — the same finding had two identities, so a `.gatetestignore` line or a `.gatetest/baseline.json` fingerprint written on Windows would not match on Linux CI and vice versa. | MEDIUM | DONE (2026-09-13) — one definition: `src/core/repo-path.js` (`repoRelative`, `toPosix`); 150 `path.relative` call sites in 86 files under `src/modules` + `src/core` routed through it by script (private `.replace(/\\/g, '/')` / `.split(path.sep).join('/')` suffixes dropped, 17 now-unused `path` requires removed); `finding-registry.normPath`, `ignore-file._normPath` and `baseline.fingerprint` delegate to `toPosix`; `tests/visual.test.js` was the one test that built its expectation with `path.sep` and now asserts the canonical id. 101 of the 114 went green on Windows; `SUITE: PASSED`, determinism check and quick self-scan green. |
+| 103 | **The Gluecron push→scan→verdict path was code-complete on both sides and connected to nothing in production until the emitter secret was set.** Established 2026-09-01 with vapron-4f and gluecron-com-78 while answering "what does GateTest expose for a Gluecron push webhook". Two defects were fixed on the way: `528e2ad7` — `/api/events/push` dropped Gluecron's `baseSha` before `scan_queue`, so every Gluecron scan would have been whole-repo enforced; `0737dc32` + `e3bd4e98` — the gate-verdict-aware `website/app/lib/gluecron-callback.js` was shadowed by a sibling `.ts` that every route actually bundled and that posted `passed` for any completed scan (tests were green because they imported the file that did not ship; `tests/lib-basename-collision.test.js` now guards the class). The intake accepts Gluecron gate.ts's legacy bearer shape AND the Signal Bus + HMAC shape on ONE secret, derives the same deterministic UUID eventId as Gluecron's emitter (constant `gluecron-gatetest-v1`; three vectors confirmed byte-identical against `gateTestEventId` at a56fef2 and pinned in `tests/events-push-base-sha.test.js`), and posts a `gatetest / scan` commit status to `POST /api/v2/repos/:o/:r/statuses/:sha`. | HIGH | **RESOLVED 2026-09-10** — `GLUECRON_EMITTER_SECRET` set on the gatetest.io box and `GATETEST_API_KEY` set to the same value on the Gluecron side (both sides, per Craig); `https://gatetest.io/api/events/push` moved from **503** (secret missing) to **401** (secret present, unsigned probe rejected) — the fail-closed shape the intake is supposed to have. The first real Gluecron push (`scan_queue` row with `host='gluecron'` and a non-null `base_sha`, then a `gatetest / scan` status on the commit) is the remaining proof point and will show up in production logs, not this table. |
+| 112 | **`gatetest fix --apply --dry-run` wrote every fix to disk BEFORE printing "Would apply".** Found 2026-09-16 by reading the path end to end: `bin/gatetest.js` consulted `--dry-run` only after `runFixBatch` had returned, and `runFixOrchestration` writes the winning hypothesis (and swaps every candidate into the source path to run its tests, and a playback hit) on the way — the "plan" described changes already on disk, and `runFixBatch` then read the "would-be" content back FROM disk. Fix: `dryRun` is an orchestrator option — no winner write, no test swap-in (tests are reported **not checked**, Doctrine #1, rather than a pass never measured), no scratch dir, no flywheel event; the result carries `code` + `original` and `formatDryRunPlan` renders a per-file `+`/`-` diff. Control pair in `tests/cli-fix-orchestrator.test.js`: same fixture + same fake model — with `dryRun` every project file is byte-identical with its mtime pinned to 2001 unmoved and the plan names the change; without it the file is modified and the mtime moves. | HIGH | RESOLVED 2026-09-16 — three new tests green; the mtime assertion is proven non-vacuous by the apply-mode control. |
+| 113 | **`enqueueScan` dropped `host` / `triggeredBy` and `/api/v1/scans` never wrote a row.** Found 2026-09-16 tracing the public API: `POST /api/v1/scans` called `enqueueScan` with `owner`/`repo`/`triggeredBy`/`metadata` and no `sql` — the store requires `repository`, `sha`, `sql` and had no `triggeredBy` at all — so it threw on every request, the catch logged it and the route still answered **201 "queued"**; `GET /api/v1/scans/:id` imported a `getScanByEventId` the store did not export, so every poll was a 404. Independently, the store coerced every host that was not `'github'` to `'gluecron'`, so an `'api'` row would have been labelled a Gluecron push and the worker would have fetched `https://gluecron.com/<hostname>/<path>` for five ticks then dead-lettered to Gluecron's callback. Fix: `KNOWN_HOSTS` (`gluecron`, `github`, `api`) is the one definition; `normalizeHost` keeps the documented default (`gluecron` when omitted) and **throws** on an unknown value instead of relabelling it as a trusted producer; `triggered_by TEXT` + `metadata JSONB` columns (idempotent `ADD COLUMN IF NOT EXISTS`), stored verbatim and returned by `claimNextJob` and the new `getScanByEventId(eventId, sql)`; the POST passes `sql`/`repository`/`sha`(digest of the URL)/`host:'api'`/`triggeredBy:'api_key:<id>'` and returns **503 QUEUE_UNAVAILABLE** when the row cannot be written; the GET reads the row with `getDb()`, maps queue `done`/`dead` to `completed`/`failed`, and returns `host` + `triggeredBy`; the worker marks non-`REPO_HOSTS` rows terminal with no scan and no callback. Control pairs: `tests/scan-queue-store.test.js` (host+triggeredBy+metadata persist as supplied; omitted → `gluecron`/null/null; `bitbucket` rejected with nothing INSERTed) and `tests/scan-worker-tick.test.js` (`api` row → terminal, 0 scans, 0 callbacks; identical `github` row → scanned). | HIGH | RESOLVED 2026-09-16 — 33 store tests, 42 worker/schema tests green. Not done: executing URL scans from the queue (Phase 2) — an `api` row is recorded and attributed, and the GET reports its terminal state honestly. **Phase 2 landed 2026-09-17** — the worker now tells the two `api`-row shapes apart by `metadata.url`: a git URL (github.com/gitlab.com) runs the SAME `runScan` path a repo-host job uses (same budget/time guards), `markDone`s the row, and records usage on the ledger under `apikey:<id>` via the existing `resolveAccountKey`/`recordUsage` (surface `'api'`) — no new identity scheme; a bare website URL is checked against `web-runtime-gate.js`'s own prerequisite list and, since the browser-runtime pass is not configured (and this synchronous one-job-per-tick worker cannot drive that gate's queued+polled dispatch to completion inline either way), the row is marked with the new terminal `not_checked` status (`markNotChecked`) and reason `web-runtime:not-configured` — never `done` with zero findings. No callback is ever sent for `api` rows (no Gluecron/GitHub consumer). `GET /api/v1/scans/:id` now imports one shared `publicStatusFor` (Doctrine #4, replacing a second hand-typed status table) that adds the `not_checked` public state and surfaces `reason` when present. Control pairs added: `tests/scan-queue-store.test.js` (`markNotChecked` stores the reason + empty findings, never `done`; `publicStatusFor` covers every internal status incl. `not_checked`), `tests/scan-worker-tick.test.js` (`api`+git URL → executed, `markDone`, usage recorded once, no callback; `api`+bare URL without the runtime configured → `markNotChecked`, no scan, no usage, no callback; `github` row unchanged), `tests/scan-worker-api-host.test.js` (`isGitRepoUrl` classifier: github.com/gitlab.com positive, lookalike domains and gluecron.com negative). **Phase 3 landed 2026-09-18** — gitlab.com is now actually fetched, not just recognised: `gluecron-client.ts`'s new `loadGitlabRepoFiles` reads a PUBLIC gitlab.com project (incl. subgroup paths, `group/subgroup/project`) via GitLab REST API v4's unauthenticated archive endpoint (`resolveGitlabDefaultBranch` first, since the archive endpoint has no "HEAD" alias like GitHub's codeload does), reusing `repo-snapshot.js`'s existing tar/gzip parser (GitLab's archive wraps entries in the same shape GitHub's does) via the new `fetchPublicGitlabSnapshot`/`gitlabTarballUrl` — no new dependency, no credential (self-hosted GitLab and private projects are out of scope by construction: `scan-executor.ts`'s `GITLAB_URL_RE` matches the `gitlab.com` hostname SEGMENT only). `scan-executor.ts`'s `runScan` now branches to a `runGitlabScan` BEFORE the two-segment owner/repo regexes (which would truncate a subgroup path); a 401/403/404 from gitlab.com — private, missing, or otherwise inaccessible — comes back `notChecked`/`gitlab:not-accessible` (`ScanResult`'s new fields) rather than a plain failure, and `runApiHostJob` (`scan-worker.js`) now marks that `not_checked` via the existing `markNotChecked` instead of retrying/dead-lettering a target that will answer identically forever; any other failure (network, timeout) keeps the normal retry/terminal classification every other host gets. Control pairs: `tests/repo-snapshot.test.js` (`fetchPublicGitlabSnapshot` — positive: subgroup path fetched and parsed; negative: 401/403/404 throw with `.httpStatus` set, a 500/network failure does not, so it is never mistaken for "not accessible"; project-path validation rejects `..` traversal segments) and its new `gitlab.com fetch-layer wiring` describe block (source-text contract on the TS files, same approach `tests/github-hardening.test.js` uses), plus `tests/scan-worker-tick.test.js` (a `notChecked` git-URL scan → `markNotChecked`, never `markFailed`/retried, no callback) and `tests/scan-worker-api-host.test.js` (`gitlab.com.evil.example`, `notgitlab.com`, and a self-hosted `gitlab.mycompany.com` all still miss the classifier). github.com path unchanged. |
+| 107 | **Admin softening of the CI/CLI gate — investigated, and turned out to be a promise with no code behind it.** KI #107 had flagged the risk that this repo's `.gatetest.json` (`owner: "crclabs-hq"`, `admin: true`) could make our own CI gate advisory, in direct tension with Doctrine #9 (our own scanner must be able to block our own PR) and with Forbidden #25's own wording in CLAUDE.md ("admin paths ... auto-fix and pass"). **Reproduction 2026-09-16 found the risk had never materialized in code:** no file in the plain scan/gate path (`bin/gatetest.js`, `src/core/runner.js`) ever read `.gatetest.json`'s `admin`/`owner` keys or `process.env.GATETEST_ADMIN` — `config.js`'s own `KNOWN_ROOT_KEYS` comment says those keys are consumed *outside this process*. A synthetic blocking `secrets` finding on a fixture carrying this repo's exact admin config returned `GATE: BLOCKED` / exit 1 identically with and without `GATETEST_ADMIN=1` set — the flag was completely inert for gate enforcement; the only place admin softening existed in code was the customer-facing local pre-push template (`integrations/husky/pre-push`), never this repo's own CI. **Fixed per Forbidden #25's own recommendation on file:** `src/core/admin-override.js` is the one definition (Doctrine #4) of the softening decision, imported by `runner.js` and `json-output.js`. `.gatetest.json`'s `admin`/`owner` keys NEVER soften the gate — `admin: true` was removed from this repo's `.gatetest.json` (`owner` stays; it is a legitimate no-op for this decision, read by other consumers per `config.js`). ONLY `GATETEST_ADMIN=1` in the environment of the current run can soften a BLOCKED result, no workflow in `.github/workflows/` sets it, and it is never silent (Forbidden #16): `runner.js` prints a loud `GATE SOFTENED` notice and every summary carries `adminOverride` + `rawGateStatus`, which `json-output.js` exposes so an editor/CI consumer sees the override too, not just the terminal. Documented for legitimate local use: one line in `.env.example`. Control pair in `tests/admin-override.test.js` (unit-level runner + spawned real CLI against a fixture with this repo's exact `.gatetest.json` shape): (a) blocking finding, no env var → `GATE: BLOCKED`, exit 1; (b) same finding, `GATETEST_ADMIN=1` → exit 0, stderr AND the JSON contract both name the env var and say `SOFTENED`, and the finding is still reported, never hidden. | MEDIUM | RESOLVED 2026-09-16 — softening is now real, opt-in only via the env var, and never silent; `.gatetest.json` no longer carries a repo-wide `admin: true`. The `prSize` dogfood-depth half of this KI was already DONE 2026-09-05 (`fetch-depth: 0` on the Self-Scan job). |
+| 112 | **Issue #630 follow-ups G3/G4/G5, surfaced by the same reporter, not fixed by the #630 PR (a second, unrelated KI already used #112 above — see `docs/ROADMAP.md`'s Known Issues numbering; this row is the G3/G4/G5 item, not the dry-run one).** **G3** — `--json` had whole-run `duration` but no per-module timing. **G4** — `.gatetest.json`'s `ignore` key was accepted and read by nobody; a customer whose build pipeline templates the JSON file but doesn't also hand-maintain `.gatetestignore` got silent no-op suppression. **G5** — `envVars` checked "does an `.env.example` exist" once at the repo ROOT and applied that answer to every workspace; on Tallrig's 76-workspace platform monorepo this turned 291 of 1,081 findings in unrelated packages into blocking errors. Plus one item added to the same PR: **`.gatetest.json`'s 13-unread-keys warning was stderr-only**, invisible to `--format json` and the PR comment. All four RESOLVED 2026-09-22: G5 — `.env.example` is resolved per the OWNING workspace (`src/core/workspaces.js`, the one definition); a miss only blocks when the reading package itself ships its own `.env.example` and fell through it, proven on a synthetic 3-workspace fixture (2 blocking → 0 blocking, 1 → 3 warnings). G4 — `ignore-file.js`'s `load()` takes the config array as extra lines into the SAME parser, no second matcher; `runner.js` reads `config.get('ignore')`. G3 — `doc.modules.list` carries `{module, status, durationMs}` per module, sourced from the same `TestResult.duration` the console reporter already prints. Unknown-keys — `GateTestConfig#getUnknownKeysCheck()` is `null` when clean (nothing emitted) or a `config:unknown-keys` info-severity, never-blocking finding naming every key with a "did you mean X?" hint or an honest "no equivalent in this version"; threaded onto `summary.configCheck`, read by both `console-reporter.js` and `json-output.js`. Control pairs in `tests/env-vars.test.js`, `tests/ignore-file.test.js`, `tests/runner-suppression.test.js`, `tests/cli-format-json.test.js`, `tests/config-unknown-keys.test.js`. | MEDIUM | RESOLVED 2026-09-22 — all three original defects plus the config-check addition; corpus (`scripts/real-world-precision.js`) and determinism (`scripts/determinism-check.js`) re-run clean. |
 
 ## VISUAL & RUNTIME TESTING SPEC — TOOL 1 SHIPPED (READ THIS EVERY SESSION)
 
@@ -414,6 +447,497 @@ pre-existing skips), 0 fail. Website builds clean throughout.
 ---
 
 ## VERSION CHANGELOGS (moved from the Bible)
+
+### 2026-09-06 — the #418 port: a conflicted PR replaced by four measured pieces
+
+Craig, from a phone at sea: *"I cant have this many conflicts when only
+working from iphone"*. PR #418 carried real fixes from a 2026-09-02 audit and
+23 conflicted files; it could not be resolved from a phone and had drifted
+twenty-plus commits behind main. It was closed with the port plan in a comment
+and re-landed as four PRs, each re-derived against main's current control
+pairs and re-measured, never merged:
+
+- **#465 — direct-repair verifies or reverts.** A fix that failed a syntax
+  check or still fired on rescan was pushed anyway. `_verifyOrRevert` now
+  fails closed (`verify: false` opts out; `report.verified` says which).
+- **#467 — ten rule and reporter fixes.** Two of #418's rules were NOT taken
+  because main had since added a control pair they would have silenced
+  (hardcoded-url's bare-localhost rule; links' "no slash, no extension"
+  skip). One of #418's rules was narrowed after measurement: "a file outside
+  the package's `files` list is not library code" is right for a package that
+  publishes its source and wrong for one that compiles — on the pinned corpus
+  it silenced five blocking `console.log` errors in hono (`files: ["dist"]`)
+  and one in rails' actioncable. The rule now stands only where the owning
+  package has no `build` / `compile` / `prepare` / `prepack` / `prepublish`
+  script. Corpus 20/20 at ceiling; django 60→59 (a README section is a
+  warning, not an error — Forbidden #25).
+- **#468 — nine website contradictions, and the guard that let them through.**
+  "See All 120 Modules" survived because the module-count guard's prefilter
+  was case-sensitive and the claim regex was not, so the file was skipped
+  whole. Suite sizes (42 / 46 / 88) and the MCP tool count (24) are now
+  written into `site-stats.json` from `DEFAULT_CONFIG` and the server's
+  `TOOLS` array and imported; `tests/website-claims-sync.test.js` guards each
+  class. `Cta.tsx` from #418 no longer existed; its copy lives on scan/status.
+- **#469 — the job named "Full Scan" ran the quick suite** since it was
+  written, with a comment citing a nightly workflow that does not exist. It
+  now runs the full deterministic suite minus the four modules that need a
+  test runner or a browser (measured on main: GATE PASSED, 0 blocking, 37 s).
+  The Stop hook the Bible's ALWAYS-ON section relies on was never wired; it
+  is now, through `scripts/run-tests.js` rather than #418's
+  `--test-force-exit` form, which the runner had already replaced.
+
+Not ported: #418's `corpus-gate.js`, baselines and workflow (superseded by
+`scripts/real-world-precision.js` and the "real repos must not be blocked"
+job); its `_pemHasBody` rule in secrets ("a PEM header with no key material
+within three lines is documentation"), because main had since answered the
+same runbook false positive by ELISION (`illustrationIfElided`: `MIIE...`
+cannot authenticate, and neither a `.pem` on disk nor a key inlined in
+source ever carries an ellipsis) — a second definition of "is this a key"
+is a Doctrine §4 bug; and its docs hunks (rewritten here).
+
+**Method note.** Every cherry-pick failed on a comment line between two
+statements, so each hunk was re-anchored on the exact adjacent code and the
+result diffed engine-against-engine on the kept pinned clones
+(`--repo X --keep`) before the corpus gate was believed. The two false
+negatives the port would have introduced were only visible that way: the
+corpus gate reports *fewer* blocking findings as a pass.
+
+### 2026-09-05 — one stripper: where a string or a comment begins
+
+"Where do the strings, comments and regex literals begin and end in this
+source?" had one home (`src/core/source-strip.js`) and **twenty-six other
+answers**: `BaseModule._isInsideStringLiteral` (a per-line quote counter, in
+eight modules), `_stripJsStrings` (three), and a private walker in each of
+`resource-leak` (`isInString`), `guarded-catch` and `bash-safety`
+(`maskNonCode`, two different bodies), `redos` / `cron-expression`
+(`_maskedSource`), `cross-file-taint` (`_stripStringsKeepTemplateInterp`),
+`homoglyph` (`_stripLineLiterals`), `confidence` (`_isInsideStringText`),
+`inner-html-safety` (a `quote = ch` walker), `hardcoded-url`
+(`quoteOpenAfter`), `auth-bypass` (none at all). None of them could see a
+template literal or a block comment opened on an earlier line, and each
+counted quotes its own way — an apostrophe in a trailing comment opened a
+phantom string for one and not for another.
+
+What the one stripper changed, measured module by module on fourteen
+repositories (per-module failed-check snapshots of the engine at `main`
+against this tree, every delta read at its source line):
+
+- **False positives gone because the text was not code.** got's
+  `auth-bypass` / `integration-tests` findings were a `server.get('/proxy', …)`
+  inside a JSDoc `@example`; hono's were the app template the benchmark holds
+  in a 15-line template literal, and its three `cross-file-taint` errors
+  traced back to a `c.req.query('name')` inside that same template. NodeGoat's
+  `$where` at `allocations-dao.js:73` is inside `/* … */` (only `:78` is live).
+  prisma's three `money-float` findings were `toThrow(/price/)` regex literals.
+  zod's four `dead-code` exports sat inside a `custom: \`…\`` fixture. Eight
+  `resource-leak` `setInterval` findings on this repo were fixture templates
+  in `tests/multi-file-refactor.test.js`. Five `cross-file-taint` errors on
+  `tests/security-inert-patterns.test.js` came from a one-line fixture string
+  `"const fs = require('fs'); … req.body.name …"` that tainted `fs` for the
+  rest of the file — sources are now read on the masked line too.
+- **Recall the counters had lost.** `\`http://localhost:${PORT}/\`` and a URL
+  in a double-quoted string that contains an apostrophe now fire (fourteen
+  `hardcoded-url` fixtures in this repo's tests, four in fastify's WebDAV
+  XML bodies, all `info` in test files); hono's `jwt({ secret: 'secret' })`
+  in a runtime test is a weak secret; NodeGoat's `function(err, resp)` whose
+  only use of `err` is `//else console.log(err)` ignores it; a
+  `catch { /* best-effort */ }` is a comment-only catch (warning, seven on
+  this repo — a comment documents intent, it does not handle the error);
+  `cross-file-taint` sees a tainted variable inside a `${…}` hole.
+- **Three rules whose real defect the move exposed.** `security`'s shell-exec
+  pattern matched `RegExp#exec` (got, two criticals) and a database handle's
+  `exec` (prisma) — the raw form had skipped prisma only because `[^)]*`
+  stopped inside the SQL string; the callee must now be a shell exec.
+  `resource-leak` did not know `fs.closeSync(fd)` closes a descriptor —
+  `src/core/log-streamer.js:90` and `secrets.js:318` had escaped because a
+  template string 70 lines later contained `/fd/1`. `env-vars` lost the two
+  `GATETEST_SANDBOX_*` keys read inside the playwright bootstrap source
+  string; a key SET in a child's `env: { … }` block is now a use of the key
+  (and not a missing-from-example — `GIT_TERMINAL_PROMPT: '0'` is an output).
+- **Nothing else moved.** 23 modules × 14 repositories otherwise identical;
+  corpus 20/20 at ceilings; determinism identical across runs.
+
+New in the home: `stripPythonStringsAndComments`, `stripShellLiterals` (moved
+from `bash-safety`), `stripLineLiterals`, `literalKindAt`, `splitTopLevel`;
+`BaseModule._maskedLines(content, rel)` / `_insideLiteral` / `_matchOnRaw`.
+`tests/string-guard-canonical.test.js` fails on the shape of a new private
+walker anywhere under `src/` except the home. Every migrated module carries a
+control pair: the token inside a string, a template continuation line and a
+block comment silent, the real one beside them reported.
+
+**What the corpus then found (the same day).** With the modules masking
+correctly, the corpus gate failed on spring-petclinic (9 > 8) and ktor
+(8 > 7) — and both new blockers were old **false negatives** that the
+ceilings had been set on top of:
+
+- **The confidence scorer masked every file as JavaScript.** In `gradlew`
+  the case pattern `/*)` on line 80 opened a phantom block comment that never
+  closed, so the real `eval "set -- $(…)"` on line 241 scored 0.2 and never
+  blocked (KI #85's class, on a shell file); ktor's
+  `origin_url=$(git remote get-url … 2>/dev/null || true)` was hidden the
+  same way. Which stripper a file gets is now decided once, in
+  `source-strip.js` `maskSource(text, filePath)` — Python by extension, shell
+  by extension or shebang, `#`-comment languages (Ruby, YAML, TOML, Dockerfile,
+  Makefile) line by line, the JavaScript grammar for the C-like rest — and
+  both `BaseModule._maskedLines` and the scorer import it. The scorer's memo
+  is keyed on the file as well as the text.
+- **`gradlew` / `mvnw` are vendored** (`shell-files.js` `isVendoredWrapper`):
+  the `shell` module reports their findings at info with the reason —
+  every Gradle and Maven project carries the stock script, and a build the
+  project cannot change must not block on it.
+- **`bash-safety` scanned only the FIRST line of every multi-line
+  `run: |` block**: `_isInRunBlock` broke at the first line above that began
+  with a word character. A `|| true` on line two of a step was never seen —
+  this repo's own dogfood workflow carried six, `ci.yml` read as clean, and
+  bash-safety's own control pairs all put the swallow on line one. The walk
+  now follows YAML indentation out of the block. On this repo that surfaced
+  **42 error-severity swallows** in our own workflows and `action.yml`
+  (`trainer-nightly.yml` 27, `action.yml` 9, the three
+  `integrations/github-actions/*.yml` 5, `flywheel-train.yml` 1) — and
+  `tests/infra-oracles.test.js`, which asserts the audited deploy/CI paths
+  are free of swallows, went red on files it had been calling clean.
+  Fixed here: dogfood (each self-scan step records the engine's exit code
+  instead of `|| true`-ing it away), trainer-nightly (twelve optional
+  `cp … 2>/dev/null || true` became one loop that says which report was
+  absent; `npm ci || true` fails loudly; `git add … || true` inside an
+  `if [ -d ]` has nothing to swallow), flywheel-train, and the install
+  fallback in the three integrations workflows — `npm ci || npm install ||
+  true` now ends in an explicit `::error::` and `exit 1`, a *stricter* gate,
+  not a weaker one (PROTECTED PLATFORMS: nothing removed, nothing softened;
+  flagged for Craig's acknowledgement in the PR). `action.yml`'s nine were
+  KI #108 and closed in the PR after #458: the install fallback fails
+  loudly, the two `git fetch` fallbacks say they fell back, and the three
+  PR-comment / issue posters annotate a crash with `::warning::` while still
+  exiting 0 — non-blocking by design, never silent. bash-safety on this
+  repository: 0 error-severity findings. Also: `VAR=$(cmd || true)` is the capture shape too, downgraded when
+  `$VAR` is read below, as `VAR=$(cmd) || true` already was.
+- **`ci-security` could not see a redirected brace group.** prisma's
+  `{ echo "SUPABASE_JWT_SECRET=$JWT_SECRET"; … } >> "$GITHUB_ENV"` had scored
+  0.2 by the same phantom-comment accident (a `/*` in YAML text); masked as
+  YAML it scored 1.0, and it is not a leak — the group's output goes to the
+  file. `_groupRedirected` reads the closing brace's redirect; control pair
+  in `tests/ci-security.test.js`. prisma 14 → 13, at its ceiling.
+
+Corpus after all of it: 20/20 at ceilings, NodeGoat above its floor.
+
+### 2026-09-05 — one definition of what a walk skips
+
+"Which directories does a walk never enter" had one home
+(`src/core/walk-excludes.js`, three importers) and fifteen other answers —
+the import graph (and so importCycle, deadCode, spineHealth, aiHallucination,
+dependencyReachability), crossFileTaint, undefinedRef, openapiDrift,
+workspaces, safe-fs, universal-checker, the gitignore hard-skips, memory,
+env-integrity, mutation, secrets and syntax — each a different subset with a
+different extra. The import graph's copy also skipped every dot-directory, so
+`.storybook/`, `.configs/` and trpc's `examples/.experimental/` were invisible
+to the graph while the modules walking with the home list scanned them;
+undefinedRef's skipped `bin/`, where a Node project's CLIs live; safe-fs's
+skipped a directory named `env`, which is NodeGoat's `config/env`. The home is
+now the union, every walker imports it, and `tests/walk-excludes.test.js`
+forbids the shape of a private copy anywhere under `src/` — its first run
+found the last six. Measured on fourteen corpus repositories across six walker
+modules: finding sets identical everywhere; determinism 1,292 = 1,292; corpus
+20/20 at ceilings. One definition, not a new signal.
+
+### 2026-09-05 — the test runner counted whatever finished first
+
+Noticed because the same four test files reported 59, 48 and 55 passes on
+three consecutive runs with zero failures. `node --test --test-force-exit`
+(adopted in `180bf7c` because one file leaked a handle and the bare runner hung
+for hours) exits the runner as soon as the tests it has heard of are done: a
+child still streaming its later suites is cut off, its tests are never counted,
+and the exit code is 0. Measured on one tree: four files → 50, 77, 61 tests;
+one file alone → 63, 40, 33, 63 test names, with whole `describe` blocks
+missing from the middle of the file. CI's "All tests pass" step, `npm test`,
+the publish workflow, the nightly dogfood sweep and the website's test count
+all used that form, so every green suite since `180bf7c` was evidence about
+the tests that happened to finish first.
+
+`scripts/run-tests.js` replaces it everywhere: one plain `node --test` per file,
+its TAP stream read line by line, the child ended only after its `# duration_ms`
+summary — a leaked handle is killed on our terms after every result is in. A
+file that ends without its summary, reports zero tests, fails, or is cancelled
+(Node cancels a file whose event loop never drains after `--test-timeout`)
+fails the suite; the totals say how many files did not finish. First run on
+the full fast suite: 468 files, 9,228 tests, 0 failing, 2 cancelled in 83 s —
+`tests/mcp-http-request.test.js` registered its server teardown on
+`process.on('exit')`, which never fires while that server keeps the loop
+alive, and `website/app/lib/multi-file-refactor.js` raced Claude against a
+90 s timer it never cleared. Both fixed at the root. Control pairs in
+`tests/run-tests.test.js`; the method is in Doctrine §8.
+
+### 2026-09-05 — confidence calibrated on the corpus (the Fifty, move 09)
+
+The block threshold was 0.7 because 0.7 sounded right. A full corpus run
+(twenty repos, every error-severity finding with its confidence) showed that
+confidence is not a continuum: the multipliers in `src/core/confidence.js`
+are 0.6 (test file), 0.4 (fixture, example, string literal), 0.3 (doc file),
+0.2 (comment) and their products, so the run produced seven values — 1.0,
+0.6, 0.4, 0.3, 0.24, 0.2, 0.12 — and nothing near 0.7. Every threshold in
+(0.6, 1.0] gives the identical gate; 0.6 would admit 87 more findings on the
+clean repositories and zero more on NodeGoat. What the signals buy: 194 of
+416 error findings on real code kept off the gate, for 1 of 58 on NodeGoat
+(a `$where` inside a comment). The measurement now ships with the engine:
+`src/core/confidence-calibration.js` (pure — bands, sweep, gap, cost), the
+corpus runner writes it into `website/app/data/precision.json` on every run,
+`/precision` renders the sweep with the shipped row marked, and
+`tests/confidence-calibration.test.js` holds `BLOCK_THRESHOLD` to the
+calibrated value and inside a band gap, so the first signal that produces a
+band at the threshold fails the suite and forces a reason.
+
+### 2026-09-05 — the second precision session (PRs #422, #423)
+
+Sixteen commits on #423 and eight on #422, each found by the one before it.
+What landed: the corpus grown to eleven repos with four non-JavaScript ones
+(django 89 → 65, rails 56 → 47, spring 9, gin 2); `/precision` generated from
+the corpus run; diff scans report only the diff (the runner filters every
+module's result — 22 of 25 quick-suite modules had ignored the incremental
+context) and SARIF reports the level the gate used (a test fixture had
+reached Code Scanning as a 9.1 CRITICAL); 36 private directory walks
+replaced with `_collectFiles`, proven identical by reconstruction, 17s → 8s
+on a PR; line-level PR attribution; a determinism gate in CI; signed report
+provenance and `gatetest verify-report`; the PR comment says what it did not
+check; the exact `.gatetestignore` line per finding; `gatetest replay` under
+a blocked gate in CI; comparison pages dated by git; the graded README badge
+(`?repo=` had never been read); 55 domain literals removed; one route
+grammar and session-middleware detection in both module systems (four of
+fifteen framework-gated exits — KI #106 holds the rest).
+
+Seven engine precision bugs were found by GateTest itself reviewing the PR:
+`strict-to-loose` matched inside `===`; the pattern engine ran on Markdown;
+a catch that calls `process.exit` was "log-and-eat"; `@/` alias imports were
+orphans; and a CRLF→LF rewrite by a scripted edit read as a 510-line change.
+The lessons became `docs/DOCTRINE.md`.
+
+**Later the same day — the other five languages.** Rust, PHP, C#, Kotlin and
+Swift had never been measured. tokio-rs/axum, laravel/framework,
+jasontaylordev/CleanArchitecture, ktorio/ktor and vapor/vapor at pinned
+commits: first contact 28 / 28 / 39 / 21 / 6 blocking, after 6 / 4 / 13 / 7 /
+1. Every drop was a scanner defect: `$redis->eval($lua)` read as PHP eval
+(23 of laravel's 28); `todo!()` inside `#[cfg(test)]` modules (13 of axum's
+28); `dtolnay/rust-toolchain@stable` and a repository's own reusable workflow
+on `@main` treated as third-party supply-chain risk; two SPA `index.html`
+shells scored as public pages (26 of CleanArchitecture's 39); a `test.html`
+under Maven's `test-resources/` scored as a page (14 of ktor's 21); a Gradle
+compile failure in our environment and a bare `node --test` on an Angular
+`test.ts` reported as "Unit tests failed"; a UTF-8 BOM and a `vscode/`
+settings file reported as invalid JSON; a README without an "install"
+heading blocking three of the five. Each fix shipped with a control pair;
+the eleven original repos held their ceilings. One scope fix went too wide on
+the first cut and was pulled back before it shipped: a SPA shell's `<body>` is
+rendered at runtime, but its `<head>` and `<html>` are the file's own, so
+`visual:viewport` and `a11y:html-lang` still fire on it — both shells in
+CleanArchitecture carried both, so the numbers did not move; the control
+tests are what would have caught it later. NodeGoat 59 → 58: the finding
+that left was `docs:readme-usage`, deliberately downgraded to a warning.
+Three ceilings ratcheted the same way, each drop diffed engine-against-engine
+on a fresh clone before it was accepted: zod 20 → 10 (its `packages/docs-v3/
+index.html` is a docsify shell — `<div id="app"></div>` and scripts — and the
+ten were seo/a11y findings on a body the framework fills at runtime), django
+65 → 64 and rails 47 → 46 (the README usage heading).
+
+**Then the monorepos, and the corpus reached twenty.** nestjs/nest,
+trpc/trpc, apollographql/apollo-server and prisma/prisma at pinned commits:
+first contact 39 / 33 / 4 / 90 blocking, after 9 / 8 / 0 / 16. Six agents
+triaged in parallel, one module family each, disjoint files, no commits,
+every rule change with a control pair; the orchestrator committed per
+cause and ran the sweep once on the combined tree. What was ours: a logger
+class told it uses console, a CLI and build configs likewise; tsconfig flags
+and a missing print stylesheet as build verdicts; `mongodb://localhost`
+fixtures, `postgres:postgres@127.0.0.1` and an Algolia search key as
+secrets; `.catch(() => {})` on a stored promise the caller awaits,
+teardown catches and catch-then-throw as swallows; `${STORAGE_TABLE}`
+constants as SQL injection and seeding loops under test/ as N+1; five
+declaration shapes the undefined-reference harvester could not see (every
+one would not have compiled); a framework adapter registering a handler it
+was handed as an unauthenticated route; an OG-image generator scored as a
+web page; README links the resolver could not follow, at error severity;
+`base.sha` in a shell as injection; tsconfig/ and turbo.json as invalid
+JSON; an un-runnable `test:integration` as failing tests. What is theirs
+and still blocks: six `reduce(async …)`, a committed PKCS#8 key, real
+import cycles, `<img>` without alt, `DROP DATABASE ${dbName}`, a silent
+connect in a constructor.
+
+Five of KI #106's framework gates fell in the same pass — webHeaders,
+integrationTests (whose test-file walk had matched nothing since the module
+was written), webhookPayload, cacheHeaders, monorepoConstraints — the last
+on a new `src/core/workspaces.js` that three modules now share. Two shared
+guards were wrong and are fixed: `_isInsideStringLiteral` did not know
+`${…}` is code, and `confidence.isTestFile` was a private copy of
+TEST_PATH_RE. Two CI-only failures taught the same lesson twice: the
+scanned project's remote decides "our own workflow", not the workflow's
+GITHUB_REPOSITORY; and a test command that times out is not a failing
+suite. Corpus ceilings ratcheted to the twenty-repo run: fastify 3, got 14,
+hono 27, zod 5, django 60, rails 41, spring-petclinic 8, axum 5,
+CleanArchitecture 11, vapor 0; NodeGoat measured 57 (a README link now a
+warning). Each drop was named to a fix — console roles, link severity,
+the SPA shell, env-fallback URLs, teardown catches, Math.random words, and
+`${{ …sha }}` no longer read as shell injection (fastify −1, django −2).
+
+### v1.61.1 (2026-09-04) — the gate can fail again
+
+**The single most important fact in this file changed: GateTest now ENFORCES
+for customers. It did not before.**
+
+Both shipped enforcement surfaces were advisory for everyone except us:
+
+| Surface | Customer behaviour before |
+|---|---|
+| `integrations/github-actions/gatetest-gate.yml` | `--report-only` on both PR and push |
+| `action.yml` (the Marketplace action) | `block` input defaulted to `'false'` → `--report-only` |
+
+`--report-only`'s own `--help` text is *"Report findings but NEVER fail the
+gate."* Admin repos (`GATETEST_ADMIN`, `crclabs-hq`) got `--fix` and real
+enforcement; every paying customer got a report that could not fail their
+build. **A gate that cannot say no is a linter with better marketing.**
+
+The justification written into both files was real — a mature repo should not
+eat years of backlog on day one — but *never fail* is a permanent answer to a
+first-run problem. The fix is scoping, which both files already had and were
+not relying on:
+
+- **PR runs enforce**, scoped by `--diff` / `--pr`, so an author is only ever
+  blocked on code they just wrote. Existing debt lives in files the diff never
+  opens.
+- **Full-repo runs enforce against `.gatetest/baseline.json`** — the "clean as
+  you code" machinery from KI #66, built long ago and never wired into the
+  shipped gate. First run grandfathers what is already there and passes; every
+  run after fails on NEW findings only.
+- `action.yml` `block` now defaults to `true`. Setting it `false` still works
+  and emits a `::warning` saying the gate cannot fail.
+
+Measured end to end on `colinhacks/zod` @ HEAD:
+
+```
+no baseline              50 blocking   exit 1
+gatetest --baseline     554 grandfathered
+re-scan                   0 blocking   exit 0   "Nothing NEW is blocking"
++ planted danger.js       5 blocking   exit 1
+```
+
+That last run caught a command injection (`exec` with interpolated
+`req.query`), a hardcoded `sk_live` key, and an unauthenticated `/admin/run`
+route — **through a 554-finding baseline.** Adoptable and still able to fail.
+
+`tests/integrations.test.js` gains the tripwire: no gate invocation may carry
+`--report-only`, and the full-scan path must keep a baseline ramp. Turning
+enforcement on without a ramp only moves the failure from "never blocks" to
+"blocks everyone on day one", and that gets uninstalled faster.
+
+**Precision work that made enforcement defensible.** Six third-party repos
+cloned fresh and scanned (`--suite full`); every one was blocked beforehand:
+
+| Repo | Before | After |
+|---|---|---|
+| express | 2 | **0** |
+| flask | 2 | 2 |
+| fastify | 6 | 5 |
+| got | 20 | 16 |
+| zod | 51 | 50 |
+| hono | 55 | 37 |
+
+OWASP/NodeGoat still blocks with 60, so recall is intact. Twelve defects, all
+failing toward silence or toward blocking clean code — among them
+`Promise.all()` counting as a SQL sink, `RegExp.prototype.exec()` as a
+command-execution sink, `.github/` excluded by a `.git` substring match,
+`server/api/` invisible to `authBypass`, and `.npmrc` reported CRITICAL merely
+for being tracked. See `docs/HISTORY.md` and PR #419 for the full list.
+
+**Corpus grown to 11 repos, four of them non-JavaScript (2026-09-05).** The
+engine advertises eight languages; until this pass its false-positive rate was
+measured on JavaScript plus Flask. First contact, `--suite full`, blocking:
+
+| Repo | First scan | After | What was wrong |
+|---|---|---|---|
+| django/django | 89 | **65** | 74 of 76 "secrets" were `password='secret'` fixtures under tests/; `datetime.now(tz)` read as naive; `def eval(self, …)` read as a call |
+| rails/rails | 56 | **47** | `pg_conn.exec("NOTIFY #{…}")` read as a shell; `class_eval reader, __FILE__, line` read as eval; error-severity rules stayed blocking inside test/ |
+| spring-petclinic | 9 | 9 | — |
+| gin-gonic/gin | 2 | 2 | — |
+
+One regression caught by the same gate: a first fix for the Ruby backtick form
+matched every error message with a backtick-quoted word before an
+interpolation and took Rails from 56 to **127**. Narrowed to a command literal
+that opens an expression and closes on the same line. The lesson is the
+session's: **added recall is unvalidated until the corpus says otherwise.**
+
+Django's remaining 65 and Rails' 47 are honest residue, not bugs — the ORM's
+SQL compiler in `django/db` building SQL by string, `rails runner` evaluating
+stdin by design, `datetime.now()` for a file timestamp. A scanner should
+report those; the project is right to ignore them. Ceilings are pinned at the
+measured numbers and ratchet down from here.
+
+**Two things every future session should carry from this:**
+
+1. **The recurring bug shape is a substring test where a segment test was
+   meant.** `includes('.git')` matches `.github`; `includes('test')` matches
+   `src/latest/` and `attestation.js`. `tests/test-path-canonical.test.js` now
+   forbids the shape across all 121 modules — it found five more the moment it
+   ran.
+2. **Precision is measured on third-party repos, never on this one.** Every
+   rule here was tuned against this repo, which is why they looked clean here
+   and blocked express. Clone real repos and scan them before believing any
+   precision claim.
+
+**Known gaps, measured and open:** a full self-scan does not finish (`timeout
+1200`, exit 124, still inside `mutation`, against the §9 bar of 60s);
+`checkTsSyntax` cannot verify when `typescript` is absent and now says so
+rather than reporting "all clean"; `npm run lint` is red on main with 7
+pre-existing errors.
+
+### errorSwallow precision, 2026-09-04 — measured on zod, not on us
+
+The worst repo in the corpus was `colinhacks/zod` @7a002366: **50 blocking, 33
+of them from one module.** Two separate causes, and fixing either alone would
+have hidden the other:
+
+| | zod | got | hono |
+|---|---|---|---|
+| before | 50 | 16 | 37 |
+| after | **20** | **15** | **33** |
+
+express 0, flask 2, fastify 5 unchanged; **OWASP/NodeGoat still blocks with
+60**, so this is precision, not silence. Ceilings in
+`reliability-corpus/real-world.json` ratcheted down to match.
+
+1. **Scope.** 23 of the 33 were benchmark harnesses — `packages/zod/src/v3/
+   benchmarks/` times the *throw* path, and was told 22 times it had erased an
+   error. The module already treated a test file as harness code; a benchmark
+   is the same kind of code. It now asks `HARNESS_DIR_RE` from
+   `src/core/scan-scope.js` instead of knowing only about tests. Reduced
+   severity, not removal — exactly what the module already did for tests.
+
+2. **Rule precision.** 7 were in shipped source, and all 7 were the parsing
+   idiom, not a swallow:
+   `if (def.coerce) try { payload.value = Number(payload.value); } catch {}`
+   followed by `if (typeof input === "number") return payload;`. The
+   discriminator is **not** "is this a parser" but *can the code around the
+   catch observe the failure* — `src/core/guarded-catch.js` recognises two
+   shapes (the try exits on success and an alternative follows; or the try
+   only assigns a target the following code TESTS). A target that is merely
+   *read* afterwards still blocks, because `try { user = await find(id) }
+   catch {} return user` cannot tell "no user" from "database down".
+
+**Do not widen this into an exclusion.** Both fixes ship with control pairs in
+`tests/guarded-catch.test.js` and `tests/error-swallow.test.js`: every negative
+control (the idiom stays quiet) is paired with a positive control (the swallow
+it resembles still blocks). Two zod findings deliberately still block —
+`scripts/compile-fuzz.ts` builds a debug string with a `""` default that
+nothing ever checks — and that is the rule working, not a gap.
+
+Third defect, found by self-scan in the same pass: the module reported the
+examples in its own documentation. A `catch {}` inside a `/** ... */` block was
+executable code as far as it was concerned, at ERROR severity. `_isExecutableAt`
+now answers that from the masked copy the guard analysis already builds.
+
+Fourth defect, caught by a control test before it shipped and the reason to
+write the masker's tests in both directions: a regex literal carrying a quote
+(`/["']/`) desynced `maskNonCode`, blanking the rest of the file — after which
+every finding below it read as prose and was **dropped**. Precision work fails
+toward silence far more quietly than it fails toward noise, so every masking
+change needs a test that a real finding survives it.
+
+
+**Deep audit day (2026-08-18, commits b0b45c25 → 5df15098):** four parallel audits (competitor complaints ~60 sources; engine false positives on 8 real repos; website/sync; engineering/security) → same-day fixes. (1) Free funnel reads public repos through one anonymous archive download (`repo-snapshot.js`) — KI #101 product half closed in production without the box key. (2) Every hosted scan path runs the real engine on the whole repo via `scan-engine-dispatch.ts` + `loadRepoFiles`; worker default tier `deterministic`, pushed SHA scanned, coverage reported. (3) Blocking false positives −~90% on express/flask/gin/sinatra/petclinic/taxonomy/NodeGoat/fastapi with positive+negative controls per rule (seo fragments, authBypass grammar/handler/heuristics/severity-by-risk, visual, a11y, subprocess "couldn't run" = info, unitTests toolchains, undefinedRef multi-declarators, secrets comments/placeholders/dedupe, python/ruby exec/eval, claudeCompliance abstract methods, links schemes/templates, envVars guarded reads, deployScriptValidator, performance images, deployReadiness never blocks alone); fakeFixDetector diff scoped to the project path. (4) Security: SSRF guard + rate limits on url/nuclear/server scans, Slack fail-closed, cron header bypass removed, recipe writes tokenised, server-fix Forensic admin-only, chat limiter fixed, webhook status passthrough, ssrf-guard reserved ranges. (5) Website: playground upsell price/tier, subscription success page, single scan trigger + honest progress + re-run, MCP button pauses without email, generated MCP manifest (120→121), 15 stale counts, root canonical, OG images, compare-page facts, Nuclear→Forensic deliverables, measured self-scan green stat, phantom Continuous cards removed. Report: `docs/audits/2026-08-18-deep-audit.md`.
 
 **Pre-launch credibility pass — overnight session (2026-07-12, commits 81d6382 + ca4ce4b + follow-ups):** Craig's directive: website info must be correct, professional, trust-building, no cyberpunk; full autonomy granted overnight. Two fronts:
 - **Website correctness (81d6382 + ca4ce4b):** every stale module count fixed (90/110/111/118 → 120) across compare pages, blog, country pages (incl. the test that had itself gone stale asserting 110 — now reads the measured count from site-stats.json), Slack bot, chat prompt (also Nuclear→Forensic rename, Full-Scan-is-scan-only correction per Bible honesty note), deepsource FAQ mutation-testing claim removed, hero "Launching today" → "Live in beta". Hall of Scans: typo fixed, Gluecron correctly described as a git host, misleading "$399" tags dropped from dogfood scans, per-entry engine-version honesty. Dead trust panel ("STANDBY / Awaiting first scan") replaced by dated MEASURED fallback: `scripts/generate-self-scan-fallback.js` writes `website/app/data/self-scan-fallback.json` from the real report; `HomeSelfScan` + the status API route serve it when no live CI publish exists. KEY DIAGNOSIS: most live-site wrongness was a **stale deploy on the Coolify box**, already fixed in main — redeploy is on Craig's checklist (`CRAIG-MORNING-CHECKLIST.md`), along with the missing `GATETEST_INTERNAL_TOKEN` secret + `SELF_SCAN_STATUS_URL` var that have made CI's badge publish silently no-op forever.

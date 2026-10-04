@@ -5,13 +5,15 @@
  * application-security space — the exact phrasing developers type into Google
  * AND into AI answer engines. Each entry is original prose (not copied from a
  * standards body), grounded in how the concept actually shows up in GateTest's
- * 120-module scan so the page earns its place instead of being a thin stub.
+ * 122-module scan so the page earns its place instead of being a thin stub.
  *
  * Source of truth for the /glossary URL set. `getAllGlossarySlugs()` feeds the
  * sitemap; the drift test asserts the sitemap and all-urls.js stay in lockstep.
  */
 
-export interface GlossaryEntry {
+import { TOTAL_MODULES } from "@/app/lib/module-count";
+
+interface GlossaryEntry {
   /** URL slug (kebab-case). */
   slug: string;
   /** The term as a human reads it. */
@@ -45,7 +47,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "The trade-off is precision. A static analyzer reasons about all possible paths, so it can flag code that is technically reachable but practically safe (a false positive), and it can't see issues that only appear at runtime — misconfigured infrastructure, an exposed admin route, a broken auth check under real load. Mature programs pair SAST with DAST and software-composition analysis rather than treating any one of them as complete.",
     ],
     gatetest:
-      "Most of GateTest's 120 modules are SAST checks: secret scanning, SSRF and injection detection, the TLS/cookie/CORS hardening scanners, the cross-file taint tracker, and language analyzers for JavaScript, TypeScript, Python, Go, Java, Ruby, and PHP. Every finding carries a file and line, and on the Scan + Fix tier Claude opens a pull request with the fix.",
+      `Most of GateTest's ${TOTAL_MODULES} modules are SAST checks: secret scanning, SSRF and injection detection, the TLS/cookie/CORS hardening scanners, the cross-file taint tracker, and language analyzers for JavaScript, TypeScript, Python, Go, Rust, Java, Ruby, PHP, C#, Kotlin, and Swift. Every finding carries a file and line, and on the Scan + Fix tier the fix engine opens a pull request with the fix.`,
     related: ["dast", "sca", "quality-gate", "false-positive-rate", "shift-left"],
     modules: ["security", "secrets", "ssrf", "crossFileTaint", "tlsSecurity"],
     faqs: [
@@ -71,9 +73,9 @@ export const GLOSSARY: GlossaryEntry[] = [
       "The cost is that DAST needs something running and reachable, it lands later in the lifecycle, and a finding tells you the symptom (an exposed endpoint) without always pointing at the line of code responsible. Good pipelines run DAST against staging on every deploy and feed the results back to the team that owns the code.",
     ],
     gatetest:
-      "GateTest's live-scan modules are DAST: the headless-browser runtime-error capture, the live auth-bypass / IDOR / XSS / path-traversal probes, and the web-headers and TLS checks against a deployed URL. They run where a browser and a target URL are available (the GitHub Action, a worker, or the URL-scan flow) and complement the static modules.",
+      "GateTest's live-scan modules are DAST: the headless-browser runtime-error capture, the visual-regression screenshot diff, the live crawler, and the API health probe. They observe how the deployed site responds; they do not send attack payloads — GateTest does not run penetration tests. They run where a browser and a target URL are available (the GitHub Action, a worker, or the URL-scan flow) and complement the static modules — the header, TLS and cookie scanners read your config and source rather than probing the deployed site.",
     related: ["sast", "quality-gate", "shift-left", "secret-scanning"],
-    modules: ["runtimeErrors", "liveAuthBypass", "liveXss", "webHeaders"],
+    modules: ["runtimeErrors", "liveCrawler", "apiHealth", "visualRegression"],
     faqs: [
       {
         q: "When should I run DAST instead of SAST?",
@@ -97,9 +99,9 @@ export const GLOSSARY: GlossaryEntry[] = [
       "Because the dependency graph changes whenever you update a lockfile, SCA belongs in CI and in a scheduled re-scan: a package that was clean at merge time can have a CVE disclosed against it next week.",
     ],
     gatetest:
-      "GateTest's dependencies module is polyglot SCA — npm, pip, Pipenv, Poetry, go.mod, Cargo, Bundler, Composer, Maven, and Gradle. It flags wildcard and `latest` pins, missing lockfiles, deprecated packages, and git-without-rev specifiers, and the CVE-feed module maps findings to version-bump fixes the auto-fix PR can apply.",
+      "GateTest's dependencies module is polyglot SCA hygiene — npm, pip, Pipenv, Poetry, go.mod, Cargo, Bundler, Composer, Maven, and Gradle — with zero network calls: it flags wildcard and `latest` pins, missing lockfiles, deprecated packages, and git-without-rev specifiers. Known-vulnerability lookup is the security module's job: for npm projects it runs npm audit and triages each advisory by reachability, so only critical/high advisories in packages your code actually imports block the gate; dev-only and installed-but-unused advisories are shown, not blocking.",
     related: ["sbom", "supply-chain-security", "sast", "quality-gate"],
-    modules: ["dependencies", "cveFeed", "secretRotation"],
+    modules: ["dependencies", "security", "secretRotation"],
     faqs: [
       {
         q: "What is the difference between SCA and SAST?",
@@ -173,7 +175,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "Surviving mutants are the most actionable signal in testing: each one points at a specific line where your assertions don't actually constrain behaviour. It is more expensive than coverage (you rerun the suite many times), so it is usually reserved for critical code paths.",
     ],
     gatetest:
-      "GateTest's mutation module applies 19 canonical operators — equality flips, boundary swaps, math-operator swaps, return-value flips — and reports any mutant that slips through your suite as a coverage hole. Because it has to run your tests, it executes via the GitHub Action where a CI runner is available rather than in the serverless web scan.",
+      "GateTest's mutation module applies 19 canonical operators — equality flips, boundary swaps, math-operator swaps, return-value flips — and reports any mutant that slips through your suite as a coverage hole. Because it has to run your tests, it executes via the GitHub Action (`mutation: true`) or the CLI on your own machine; the hosted scan refuses to execute customer code, so it never runs there.",
     related: ["quality-gate", "technical-debt", "false-positive-rate"],
     modules: ["mutation"],
     faqs: [
@@ -183,7 +185,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       },
       {
         q: "Why does mutation testing need a CI runner?",
-        a: "Because it works by rerunning your test suite against each injected bug. That requires executing your tests, which GateTest does in the GitHub Action rather than in the serverless web scan.",
+        a: "Because it works by rerunning your test suite against each injected bug. That requires executing your tests, which GateTest does in the GitHub Action or the CLI — never on the hosted scan servers, which do not execute customer code.",
       },
     ],
   },
@@ -223,7 +225,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "Defences are concrete: pin dependencies and Actions to immutable versions (a commit SHA, not a moving tag), generate and verify an SBOM, scan for known-vulnerable packages, lock down CI permissions so a poisoned step can't exfiltrate secrets, and watch for typosquatted or newly-malicious packages.",
     ],
     gatetest:
-      "Several GateTest modules target the supply chain directly: dependencies (vulnerable / wildcard / unpinned packages), ci-security (unpinned Actions, pwn-request, secret-echo, missing permissions blocks), dockerfile (untrusted base images, curl-pipe-sh), and secret-rotation. Together they harden the chain, not just first-party code.",
+      "Several GateTest modules target the supply chain directly: dependencies (wildcard / unpinned packages, missing lockfiles), security (npm audit with reachability triage), ci-security (unpinned Actions, pwn-request, secret-echo, missing permissions blocks, soft-failed gates), dockerfile (`:latest` or untagged base images, curl-pipe-sh, running as root), and secret-rotation. Together they harden the chain, not just first-party code.",
     related: ["sca", "sbom", "sast"],
     modules: ["dependencies", "ciSecurity", "dockerfile", "secretRotation"],
     faqs: [
@@ -249,9 +251,9 @@ export const GLOSSARY: GlossaryEntry[] = [
       "An SBOM is only useful if it's current and verifiable, so it's generated as part of the build and stored alongside the artifact — not written by hand after the fact.",
     ],
     gatetest:
-      "GateTest exposes an SBOM endpoint and inventories dependencies as part of a scan, so the components it's reasoning about are enumerated rather than implicit. Paired with the dependencies and CVE-feed modules, the same inventory drives 'are we affected' answers and version-bump fixes.",
+      "GateTest's sbom module generates a CycloneDX 1.4 bill of materials as part of a scan, and the hosted API exposes an SBOM endpoint, so the components it's reasoning about are enumerated rather than implicit. Paired with the dependencies module (manifest hygiene) and the security module (npm audit with reachability triage), the same inventory drives 'are we affected' answers.",
     related: ["sca", "supply-chain-security", "sast"],
-    modules: ["dependencies", "cveFeed"],
+    modules: ["sbom", "dependencies", "security"],
     faqs: [
       {
         q: "Why do I need an SBOM?",
@@ -274,7 +276,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "That's why secret scanning belongs at the gate, before the push lands: catching the key in a pre-push hook or a pull-request check is the difference between 'don't commit that' and an incident-response exercise.",
     ],
     gatetest:
-      "GateTest's secrets module detects AWS keys, GitHub PAT/OAuth/fine-grained tokens, Stripe live/restricted keys, Slack, Google, and Anthropic keys, private keys, and JWTs. The secret-rotation module goes further — it dates credential-shaped strings via git history and flags ones that are stale or overdue for rotation, plus .env vs .env.example drift.",
+      "GateTest's secrets module detects AWS access keys and credentials, GitHub PAT/OAuth/fine-grained tokens, Stripe live keys and other sk-prefixed API keys, Slack tokens, database connection strings with embedded passwords, private-key blocks, JWTs, and generic password/token/api-key assignments. The secret-rotation module goes further — it dates credential-shaped strings via git history and flags ones that are stale or overdue for rotation, plus .env vs .env.example drift.",
     related: ["sast", "supply-chain-security", "shift-left"],
     modules: ["secrets", "secretRotation"],
     faqs: [
@@ -299,7 +301,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "In practice, shifting left means a SAST check in CI on every pull request, a secret scan in a pre-push hook, dependency checks at install time, and fast feedback that lands while the change is fresh. The failure mode to avoid is shifting left so aggressively (or noisily) that developers route around the checks — speed and signal-to-noise matter as much as placement.",
     ],
     gatetest:
-      "GateTest is built to shift left: it runs as a GitHub Action on every pull request, as a local pre-push hook for instant feedback, and as an on-demand scan — surfacing findings while the author still has the context, with auto-fix PRs on the Scan + Fix tier so the fix is as fast as the finding.",
+      "GateTest is built to shift left: it runs as a GitHub Action on every pull request, as a local pre-push hook that reports before the push, and as an on-demand scan — surfacing findings while the author still has the context, with auto-fix PRs on the Scan + Fix tier so the fix is as fast as the finding.",
     related: ["sast", "quality-gate", "secret-scanning", "false-positive-rate"],
     modules: [],
     faqs: [

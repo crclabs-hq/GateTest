@@ -5,13 +5,41 @@ import Link from "next/link";
 import {
   type Finding,
   type HealthScore,
+  type ModuleCheckSummary,
   type Recommendation,
   type ScanResult,
   GRADE_COLORS,
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
+import { FindingWrong } from "./FindingWrong";
 
-export function HealthScoreCard({ score, grade, summary }: HealthScore) {
+function IconMark() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+      <circle cx="12" cy="12" r="8" />
+    </svg>
+  );
+}
+
+interface HealthScoreCardProps extends HealthScore {
+  /** Issue #643 — modules that reported themselves not-checked on this
+   *  scan (a URL-only scan has no source files for the six file-scanning
+   *  modules to read). Optional so an older cached/shared result still
+   *  renders without this line. */
+  notCheckedModules?: string[];
+  /** Issue #658 item 1 — per-module not-checked reason, same text the live
+   *  stream showed. Optional so an older cached/shared result (pre-fix)
+   *  still renders, falling back to the bare names in `notCheckedModules`. */
+  notCheckedReasons?: Array<{ module: string; reason: string }>;
+  totalModules?: number;
+  /** Issue #658 item 2 — why the score moved since the last scan of THIS
+   *  URL from this browser (persisted client-side; there's no server-side
+   *  scan history for /web to read instead). `null`/absent when there's
+   *  nothing to explain (no prior scan, or coverage unchanged). */
+  scoreChangeNote?: string | null;
+}
+
+export function HealthScoreCard({ score, grade, summary, notCheckedModules, notCheckedReasons, totalModules, scoreChangeNote }: HealthScoreCardProps) {
   const colors = GRADE_COLORS[grade];
   const [displayScore, setDisplayScore] = useState(0);
 
@@ -74,6 +102,36 @@ export function HealthScoreCard({ score, grade, summary }: HealthScore) {
           </div>
 
           <p className="text-sm text-muted mt-3">{summary}</p>
+          {notCheckedModules && notCheckedModules.length > 0 && (
+            <p className="text-xs text-muted mt-2">
+              {notCheckedModules.length} of {totalModules ?? notCheckedModules.length} modules not checked:{" "}
+              {notCheckedReasons && notCheckedReasons.length > 0
+                // Issue #658 item 1: show WHY each module was not checked —
+                // the same reason the live stream showed — not just its name.
+                ? notCheckedReasons.map((n, i) => (
+                    <span key={n.module}>
+                      {i > 0 && ", "}
+                      <span className="font-medium text-foreground">{n.module}</span> ({n.reason})
+                    </span>
+                  ))
+                : notCheckedModules.join(", ")}
+            </p>
+          )}
+          {scoreChangeNote && (
+            <p className="text-xs text-amber-800 bg-amber-50 ring-1 ring-inset ring-amber-200 rounded-lg px-3 py-2 mt-3">
+              {scoreChangeNote}
+            </p>
+          )}
+          {/* Issue #658 item 2 (Tallrig correction 2026-09-22): a hosted
+              scan's page budget and browser engine set are NOT the same
+              as a desktop CLI crawl's — a customer comparing the two
+              numbers needs to know they are different measurements, not
+              a regression. */}
+          <p className="text-xs text-muted/80 mt-2">
+            This is a hosted scan — it uses this engine&apos;s own page budget and browser engine set.
+            A desktop CLI crawl of the same site may use a different page budget or browser engines,
+            so the two scores are not directly comparable.
+          </p>
         </div>
       </div>
     </div>
@@ -95,9 +153,11 @@ export function StatCard({ label, value, accent }: { label: string; value: numbe
   );
 }
 
-export function FindingRow({ finding, index }: { finding: Finding; index: number }) {
+export function FindingRow({ finding, index, scanId, tier }: { finding: Finding; index: number; scanId?: string | null; tier?: string | null }) {
   const sev = SEVERITY_STYLES[finding.severity];
   const showCount = finding.instanceCount && finding.instanceCount > 1;
+  // The .gatetestignore identity of the cluster — module:rule, never content.
+  const ruleId = finding.ruleKey.includes(":") ? finding.ruleKey : `${finding.module}:${finding.ruleKey}`;
   return (
     <details
       className="group rounded-2xl border border-border bg-white overflow-hidden transition-shadow hover:shadow-sm"
@@ -112,12 +172,20 @@ export function FindingRow({ finding, index }: { finding: Finding; index: number
             </span>
             {finding.highSignal && (
               <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 ring-1 ring-inset ring-orange-200">
-                🔥 High signal
+                High signal
               </span>
             )}
             {showCount && (
               <span className="text-xs font-medium text-muted">
                 {finding.instanceCount} occurrence{finding.instanceCount! > 1 ? "s" : ""}
+              </span>
+            )}
+            {(finding.verdictSource === "model" || finding.verdictSource === "mixed") && (
+              <span
+                className="text-xs font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200"
+                title="This finding's verdict came from a model reviewing the code, not a deterministic rule."
+              >
+                Model-judged
               </span>
             )}
             <span className="text-xs font-mono text-muted truncate">{finding.module}</span>
@@ -138,7 +206,10 @@ export function FindingRow({ finding, index }: { finding: Finding; index: number
         <div className="border-t border-border pt-4 text-sm text-muted whitespace-pre-line leading-relaxed">
           {finding.body || "No additional detail."}
         </div>
-        <p className="mt-3 text-xs font-mono text-muted">Rule: <span className="text-foreground">{finding.ruleKey}</span></p>
+        <p className="mt-3 text-xs font-mono text-muted flex flex-wrap items-center gap-3">
+          <span>Rule: <span className="text-foreground">{finding.ruleKey}</span></span>
+          <FindingWrong rule={ruleId} scanId={scanId} tier={tier} className="font-sans" />
+        </p>
       </div>
     </details>
   );
@@ -155,7 +226,9 @@ export function RecommendationCard({ rec }: { rec: Recommendation }) {
   return (
     <div className="mt-6 max-w-2xl mx-auto rounded-2xl border border-accent/20 bg-accent/5 p-5">
       <div className="flex items-start gap-3">
-        <span className="shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-full bg-accent/15 text-accent text-sm font-bold">✦</span>
+        <span className="shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-full bg-accent/15 text-accent">
+          <IconMark />
+        </span>
         <div className="flex-1">
           <div className="flex flex-wrap items-baseline gap-2 mb-2">
             <p className="font-semibold text-foreground">Detected</p>
@@ -187,6 +260,58 @@ export function RecommendationCard({ rec }: { rec: Recommendation }) {
             </p>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Free "what we checked" view for the four live-URL modules (issue #648
+ * item 4). Check NAMES and pass/fail state render for every viewer,
+ * free or paid — this component never reads `Finding.body` (the fix
+ * guidance), which stays behind the paywall on the findings list below it.
+ * Renders nothing when the scan carries no module breakdown (an older
+ * cached/shared result, or a scan with zero live modules run).
+ */
+export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckSummary[] }) {
+  if (!moduleChecks || moduleChecks.length === 0) return null;
+  return (
+    <div className="rounded-2xl border border-border bg-white p-6">
+      <h3 className="font-semibold text-foreground mb-1">What we checked</h3>
+      <p className="text-xs text-muted mb-4">
+        Check names and pass/fail status are always free. Fix guidance for each finding is below, in the findings list.
+      </p>
+      <div className="space-y-4">
+        {moduleChecks.map((m) => (
+          <div key={m.module}>
+            <div className="flex items-center gap-2">
+              <p className="text-sm font-semibold text-foreground">{m.module}</p>
+              {typeof m.duration === "number" && (
+                <span className="text-xs font-mono text-muted">{m.duration}ms</span>
+              )}
+            </div>
+            {m.status === "not-checked" ? (
+              <p className="text-xs text-muted italic mt-1">not checked — {m.reason}</p>
+            ) : m.checks.length === 0 ? (
+              <p className="text-xs text-muted italic mt-1">no applicable checks on this page</p>
+            ) : (
+              <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                {m.checks.map((c) => (
+                  <li
+                    key={c.name}
+                    className={`text-xs font-mono px-2 py-0.5 rounded-md ring-1 ring-inset ${
+                      c.passed
+                        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                        : "bg-rose-50 text-rose-700 ring-rose-200"
+                    }`}
+                  >
+                    {c.passed ? "✓" : "✗"} {c.name}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ))}
       </div>
     </div>
   );

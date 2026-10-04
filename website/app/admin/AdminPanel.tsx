@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import Link from "next/link";
 import { StatCard, AdminTabs, type TabDef } from "./ui";
+import { OverviewDashboard } from "./OverviewDashboard";
+import { LiveOps } from "./LiveOps";
 import type { DbData } from "./tabs/types";
 import { RepoScanTab } from "./tabs/RepoScanTab";
 import { ServerScanTab } from "./tabs/ServerScanTab";
@@ -20,7 +21,10 @@ import { AccountsTab } from "./tabs/AccountsTab";
 // shares: the /api/admin/stats data (stats bar + Scans + Customers) and the
 // active-tab switch.
 
+// "overview" is first and the default: /admin opens on what is happening
+// now (live operations + the overview cards), not on an empty scan form.
 const ADMIN_TABS: TabDef[] = [
+  { id: "overview", label: "Overview" },
   { id: "scan", label: "Repo Scan" },
   { id: "server", label: "Server Scan" },
   { id: "nuclear", label: "Forensic Scan", danger: true },
@@ -31,7 +35,24 @@ const ADMIN_TABS: TabDef[] = [
   { id: "platforms", label: "Platforms" },
   { id: "accounts", label: "GitHub Accounts" },
 ];
-type AdminTabId = "scan" | "server" | "nuclear" | "watchdog" | "scans" | "customers" | "keys" | "platforms" | "accounts";
+
+/**
+ * Live problem signals painted onto the tab bar, so a broken section is
+ * visible without clicking into it.
+ *
+ * Motivated by the 2026-07-27 audit: production was 102 commits stale with
+ * RESEND_API_KEY unset (paid MCP keys silently never sending) and nothing in
+ * this console said so. Every signal below is read from an endpoint that
+ * already existed — the data was there, it just had nowhere to surface.
+ */
+interface TabSignals {
+  /** siblings reporting down/unreachable → Platforms */
+  siblingsDown: number;
+  siblingNames: string[];
+  /** scans in a failed state → Recent Scans */
+  failedScans: number;
+}
+type AdminTabId = "overview" | "scan" | "server" | "nuclear" | "watchdog" | "scans" | "customers" | "keys" | "platforms" | "accounts";
 
 interface AdminPanelProps {
   adminLogin: string;
@@ -41,7 +62,9 @@ export default function AdminPanel({ adminLogin }: AdminPanelProps) {
   const [dbData, setDbData] = useState<DbData | null>(null);
   const [dbLoading, setDbLoading] = useState(true);
   const [dbError, setDbError] = useState("");
-  const [activeTab, setActiveTab] = useState<AdminTabId>("scan");
+  const [activeTab, setActiveTab] = useState<AdminTabId>("overview");
+  const [statsError, setStatsError] = useState("");
+  const [signals, setSignals] = useState<TabSignals>({ siblingsDown: 0, siblingNames: [], failedScans: 0 });
 
   const loadDbData = useCallback(async () => {
     try {
@@ -49,17 +72,73 @@ export default function AdminPanel({ adminLogin }: AdminPanelProps) {
       if (res.ok) {
         const data = await res.json();
         setDbData(data);
+        setStatsError("");
+      } else {
+        // Was swallowed as "DB not available yet — that's fine", which made a
+        // broken stats endpoint indistinguishable from an empty database.
+        setStatsError(`Stats unavailable — HTTP ${res.status}`);
       }
-    } catch {
-      // DB not available yet — that's fine
+    } catch (err) {
+      setStatsError(err instanceof Error ? err.message : "Stats request failed");
     } finally {
       setDbLoading(false);
     }
   }, []);
 
+  // Sibling health drives the Platforms badge. Best-effort: this panel must
+  // still render if the aggregator is down, so a failure here is recorded as
+  // "no signal" rather than surfaced as a false all-clear.
+  const loadSignals = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/platform-siblings", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        siblings?: Array<{ name: string; healthy: boolean; status?: string }>;
+      };
+      // "needs_key" means we are not allowed to look (no status key set), not
+      // that the sibling is down — counting it painted a red badge over
+      // healthy platforms. It is shown on the Platforms tab itself instead.
+      const unhealthy = (data.siblings || []).filter((s) => !s.healthy && s.status !== "needs_key");
+      setSignals((prev) => ({
+        ...prev,
+        siblingsDown: unhealthy.length,
+        siblingNames: unhealthy.map((s) => s.name),
+      }));
+    } catch {
+      /* error-ok — leave the previous signal rather than inventing a clean one */
+    }
+  }, []);
+
   useEffect(() => {
     loadDbData();
-  }, [loadDbData]);
+    loadSignals();
+  }, [loadDbData, loadSignals]);
+
+  useEffect(() => {
+    const failed = Number(dbData?.stats?.failed_scans || 0);
+    setSignals((prev) => (prev.failedScans === failed ? prev : { ...prev, failedScans: failed }));
+  }, [dbData]);
+
+  // Decorate the static tab list with whatever is currently wrong.
+  const tabs: TabDef[] = ADMIN_TABS.map((t) => {
+    if (t.id === "platforms" && signals.siblingsDown > 0) {
+      return {
+        ...t,
+        status: "error",
+        count: signals.siblingsDown,
+        statusLabel: `${signals.siblingNames.join(", ")} not reporting healthy`,
+      };
+    }
+    if (t.id === "scans" && signals.failedScans > 0) {
+      return {
+        ...t,
+        status: "warn",
+        count: signals.failedScans,
+        statusLabel: `${signals.failedScans} scan(s) in a failed state`,
+      };
+    }
+    return t;
+  });
 
   async function initDb() {
     setDbError("");
@@ -78,52 +157,24 @@ export default function AdminPanel({ adminLogin }: AdminPanelProps) {
 
   const stats = dbData?.stats;
 
+  // adminLogin is shown by the admin shell's sidebar (AdminShell.tsx) now —
+  // this component used to render its own header with the same "Signed in
+  // as" line plus links to four sections; both are redundant once every
+  // page moved into the shell (issue #691), so the parameter stays (kept
+  // for API stability / tests) but this component itself is chrome-free.
+  void adminLogin;
+
   return (
-    <div className="min-h-screen bg-slate-50">
-      {/* Header */}
-      <div className="bg-white border-b border-gray-200 px-6 py-4">
-
-        <div className="max-w-6xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-emerald-600 flex items-center justify-center shadow-sm">
-              <span className="text-white font-bold text-base font-[var(--font-mono)]">G</span>
-            </div>
-            <div>
-              <h1 className="text-lg font-semibold text-gray-900">GateTest Admin</h1>
-              <p className="text-xs text-gray-500">
-                Signed in as <span className="font-mono text-emerald-600 font-medium">{adminLogin}</span>
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-3">
-            <a
-              href="/admin/triage"
-              className="text-xs px-3 py-2 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors font-medium"
-            >
-              Triage
-            </a>
-            <a
-              href="/admin/pipeline-trace"
-              className="text-xs px-3 py-2 rounded-lg bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 transition-colors font-medium"
-            >
-              Pipeline
-            </a>
-            <a
-              href="/admin/health"
-              className="text-xs px-3 py-2 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors font-medium"
-            >
-              Self-Test
-            </a>
-            <Link href="/" className="text-xs text-gray-400 hover:text-gray-600 transition-colors">
-              &larr; Site
-            </Link>
-          </div>
-        </div>
-      </div>
-
+    <div>
       <div className="relative max-w-6xl mx-auto px-6 py-6">
+        {/* Live operations — first on screen, auto-refreshing every 30s */}
+        <LiveOps />
+
         {/* Stats bar */}
-        {stats && (
+        {/* /api/admin/stats answers zeros plus a `note` when the database is
+            not configured — those zeros are a read that did not happen, so
+            the bar is hidden then and the note below says why. */}
+        {stats && !dbData?.note && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
             <StatCard label="Total Scans" value={stats.total_scans} />
             <StatCard label="Customers" value={stats.total_customers} />
@@ -133,12 +184,20 @@ export default function AdminPanel({ adminLogin }: AdminPanelProps) {
         )}
 
         {/* Tab navigation — accessible (role=tab, aria-selected, arrow-key nav) */}
-        <AdminTabs tabs={ADMIN_TABS} active={activeTab} onChange={(id) => setActiveTab(id as AdminTabId)} />
+        <AdminTabs tabs={tabs} active={activeTab} onChange={(id) => setActiveTab(id as AdminTabId)} />
+
+        {/* A failing stats endpoint used to be indistinguishable from an
+            empty database. Say which it is. */}
+        {statsError && (
+          <div className="gt-admin-card gt-admin-ops-banner" data-state="fail">
+            <p>{statsError}</p>
+          </div>
+        )}
 
         {/* DB init notice */}
         {dbData?.note && (
-          <div className="rounded-xl bg-white border border-yellow-200 shadow-sm p-4 mb-6 border-l-4 border-l-yellow-400">
-            <p className="text-sm text-gray-600">{dbData.note}</p>
+          <div className="gt-admin-card gt-admin-ops-banner" data-state="warn">
+            <p>{dbData.note}</p>
             <button onClick={initDb} className="btn-primary px-4 py-2 text-xs mt-2">
               Initialize Database
             </button>
@@ -146,6 +205,8 @@ export default function AdminPanel({ adminLogin }: AdminPanelProps) {
           </div>
         )}
 
+        {/* Real dashboard — issue #691 item 2 */}
+        {activeTab === "overview" && <OverviewDashboard />}
         {activeTab === "scan" && <RepoScanTab onScanRecorded={loadDbData} />}
         {activeTab === "server" && <ServerScanTab />}
         {activeTab === "nuclear" && <NuclearScanTab />}

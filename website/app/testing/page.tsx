@@ -12,22 +12,25 @@
  *
  * This is the HN-launch proof asset. Every claim on the landing page
  * about "AI opens the fix PR while you sleep" is backed by this page.
+ *
+ * The fetch + classify logic lives in ./arena-fetch.ts (no JSX there), so it
+ * can be unit-tested directly. See that file's header for the 2026-09-25
+ * anonymous-fallback fix.
  */
 
+import PageHero from "../components/site/PageHero";
+import Section from "../components/site/Section";
+import {
+  ARENA_REPO,
+  fetchArenaPRs,
+  getLastGoodSnapshot,
+  describeArenaFailure,
+  type PullRequest,
+} from "./arena-fetch";
+import { selectProofTone } from "../lib/testing-proof-tone";
+import { siteUrl } from "@/app/lib/site-url";
+
 export const revalidate = 60;
-
-const ARENA_REPO = process.env.ARENA_REPO || "crclabs-hq/gatetest-arena";
-
-interface PullRequest {
-  number: number;
-  title: string;
-  state: string;
-  created_at: string;
-  merged_at: string | null;
-  html_url: string;
-  user: { login: string } | null;
-  body: string | null;
-}
 
 interface Cycle {
   patternId: string | null;
@@ -38,27 +41,6 @@ interface Cycle {
   mergedAt: string | null;
   timeToFixMs: number | null;
   outcome: "fixed" | "fix-pending" | "fix-failed" | "no-fix-yet";
-}
-
-async function fetchArenaPRs(): Promise<PullRequest[] | { error: string }> {
-  const url = `https://api.github.com/repos/${ARENA_REPO}/pulls?state=all&per_page=100&sort=created&direction=desc`;
-  try {
-    const res = await fetch(url, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": "gatetest.ai-testing-page",
-        ...(process.env.GITHUB_TOKEN
-          ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` }
-          : {}),
-      },
-      next: { revalidate: 60 },
-    });
-    if (res.status === 404) return { error: "arena-not-yet-created" };
-    if (!res.ok) return { error: `github-api-${res.status}` };
-    return (await res.json()) as PullRequest[];
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
-  }
 }
 
 // Extract pattern id from the injector's PR body marker.
@@ -145,10 +127,31 @@ function aggregate(cycles: Cycle[]) {
       ? fixTimes[Math.floor(fixTimes.length / 2)]
       : null;
   const successRate = total > 0 ? Math.round((fixed / total) * 100) : 0;
-  return { total, fixed, failed, pending, median, successRate };
+  // The most recently merged fix, if any — GT-01's tone decision needs this,
+  // not just the historical percentage, so a page can't stay green forever
+  // on a single old win.
+  const lastFixedAt = cycles
+    .filter((c) => c.outcome === "fixed" && c.mergedAt)
+    .map((c) => c.mergedAt as string)
+    .reduce<string | null>(
+      (latest, iso) =>
+        latest === null || new Date(iso).getTime() > new Date(latest).getTime() ? iso : latest,
+      null,
+    );
+  return { total, fixed, failed, pending, median, successRate, lastFixedAt };
+}
+
+// Known cause for zero merged fixes, when the data itself makes it obvious —
+// optional per GT-01: the page stays honest even without it.
+function inferStalledReason(stats: { fixed: number; pending: number; failed: number }): string | null {
+  if (stats.fixed > 0) return null;
+  if (stats.pending > 0) return "fixes are in flight but none has merged yet";
+  if (stats.failed > 0) return "the fixer's attempts did not merge";
+  return null;
 }
 
 export const metadata = {
+  alternates: { canonical: siteUrl("/testing") },
   title: "Testing — live arena | GateTest",
   description:
     "Every 2 hours, GateTest's arena repo gets a bug injected. The ai-ci-fixer opens the PR with the fix. Every cycle is public. This page is the receipts.",
@@ -157,28 +160,59 @@ export const metadata = {
 export default async function TestingPage() {
   const result = await fetchArenaPRs();
 
-  if (!Array.isArray(result)) {
-    return <ErrorState reason={result.error} repo={ARENA_REPO} />;
+  if (result.kind === "ok") {
+    return renderArena(result.prs, null);
   }
 
-  const cycles = buildCycles(result);
+  // A transient live failure (rate limit, network blip, GitHub 5xx) still
+  // has an honest answer if we've read this repo successfully before: the
+  // last snapshot, labeled as such, beats an error page.
+  const cached = getLastGoodSnapshot();
+  if (cached) {
+    return renderArena(cached.prs, describeArenaFailure(result));
+  }
+
+  if (result.kind === "not-found") {
+    return <ErrorState reason="arena-not-yet-created" repo={ARENA_REPO} honestlyMissing />;
+  }
+  if (result.kind === "rate-limited") {
+    return <RateLimitedState repo={ARENA_REPO} resetAt={result.resetAt} />;
+  }
+  return <ErrorState reason={result.reason} repo={ARENA_REPO} honestlyMissing={false} />;
+}
+
+function renderArena(prs: PullRequest[], staleNotice: string | null) {
+  const cycles = buildCycles(prs);
   const stats = aggregate(cycles);
 
   if (cycles.length === 0) {
     return <WarmingUpState repo={ARENA_REPO} />;
   }
 
+  // GT-01: a green "AUTO-FIXED 0%" is a lie by colour even when the number is
+  // honest. This decides, from the numbers alone, whether the page may use
+  // its success tone — see website/app/lib/testing-proof-tone.ts.
+  const proofTone = selectProofTone({
+    fixed: stats.fixed,
+    total: stats.total,
+    lastFixedAt: stats.lastFixedAt,
+    reason: inferStalledReason(stats),
+  });
+  const isWarning = proofTone.tone === "warning";
+  // Zero merged fixes is a harder failure than "it used to work" — reach for
+  // the danger token there, the amber warning token for stale-but-proven.
+  const severeTone: "warn" | "bad" = stats.fixed === 0 ? "bad" : "warn";
+  const autoFixedTone: "ok" | "warn" | "bad" = isWarning ? severeTone : "ok";
+  const medianTone: "warn" | "bad" | undefined = isWarning ? severeTone : undefined;
+
   return (
-    <main className="min-h-screen bg-background text-foreground px-6 py-16">
-      <div className="max-w-5xl mx-auto">
-        <header className="text-center mb-12">
-          <span className="text-sm font-semibold text-accent uppercase tracking-wider">
-            Live arena
-          </span>
-          <h1 className="text-4xl sm:text-5xl font-bold mt-3 mb-4 text-foreground">
-            Watch the auto-fix loop, live.
-          </h1>
-          <p className="text-lg text-muted max-w-2xl mx-auto">
+    <main>
+      <PageHero
+        eyebrow="Live arena"
+        align="center"
+        title="Watch the auto-fix loop, live."
+        lede={
+          <>
             Every 2 hours, a bug is injected into{" "}
             <a
               href={`https://github.com/${ARENA_REPO}`}
@@ -190,21 +224,27 @@ export default async function TestingPage() {
             </a>
             . The ai-ci-fixer opens the PR with the fix. Nothing here is
             curated — this is the live data feed.
-          </p>
-        </header>
+          </>
+        }
+      />
 
-        <section className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-12">
+      {staleNotice && <StaleSnapshotNotice notice={staleNotice} />}
+      {isWarning && <ProofToneNotice tone={severeTone} headline={proofTone.headline} />}
+
+      <Section>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-12">
           <StatTile label="Cycles" value={String(stats.total)} sub="last 40" />
           <StatTile
             label="Auto-fixed"
             value={`${stats.successRate}%`}
             sub={`${stats.fixed} / ${stats.total}`}
-            tone="ok"
+            tone={autoFixedTone}
           />
           <StatTile
             label="Median fix time"
             value={stats.median !== null ? formatDuration(stats.median) : "—"}
-            sub="injection → fix PR"
+            sub={stats.median !== null ? "injection → fix PR" : "no fix has landed yet"}
+            tone={medianTone}
           />
           <StatTile
             label="Pending"
@@ -212,28 +252,26 @@ export default async function TestingPage() {
             sub="fix in flight"
             tone="info"
           />
-        </section>
+        </div>
 
-        <section className="space-y-3">
+        <div className="space-y-3">
           {cycles.map((cycle) => (
             <CycleRow key={cycle.bugPr.number} cycle={cycle} />
           ))}
-        </section>
+        </div>
 
-        <footer className="mt-16 text-center text-sm text-muted">
-          <p>
-            Data sourced live from the GitHub REST API. Updated every 60s.{" "}
-            <a
-              href={`https://github.com/${ARENA_REPO}/pulls?q=is%3Apr`}
-              className="text-accent hover:underline"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              See all PRs on GitHub &rarr;
-            </a>
-          </p>
-        </footer>
-      </div>
+        <p className="mt-16 text-center text-sm text-muted">
+          Data sourced live from the GitHub REST API. Updated every 60s.{" "}
+          <a
+            href={`https://github.com/${ARENA_REPO}/pulls?q=is%3Apr`}
+            className="text-accent hover:underline"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            See all PRs on GitHub &rarr;
+          </a>
+        </p>
+      </Section>
     </main>
   );
 }
@@ -247,20 +285,22 @@ function StatTile({
   label: string;
   value: string;
   sub: string;
-  tone?: "ok" | "info";
+  tone?: "ok" | "info" | "warn" | "bad";
 }) {
   const valueColor =
     tone === "ok"
-      ? "text-emerald-600"
-      : tone === "info"
-        ? "text-amber-600"
-        : "text-foreground";
+      ? "text-success"
+      : tone === "info" || tone === "warn"
+        ? "text-warning"
+        : tone === "bad"
+          ? "text-danger"
+          : "text-foreground";
   return (
-    <div className="rounded-xl border border-border bg-background-alt p-5 text-center">
+    <div className="card p-5 text-center">
       <div className="text-xs uppercase tracking-wider text-muted font-semibold">
         {label}
       </div>
-      <div className={`text-3xl font-bold mt-2 tabular-nums ${valueColor}`}>
+      <div className={`font-display text-3xl font-bold mt-2 tabular-nums ${valueColor}`}>
         {value}
       </div>
       <div className="text-xs text-muted mt-1">{sub}</div>
@@ -273,18 +313,18 @@ function CycleRow({ cycle }: { cycle: Cycle }) {
     Cycle["outcome"],
     { text: string; cls: string }
   > = {
-    fixed: { text: "FIXED", cls: "bg-emerald-100 text-emerald-800" },
+    fixed: { text: "FIXED", cls: "bg-success/10 text-success" },
     "fix-pending": {
       text: "FIX IN FLIGHT",
-      cls: "bg-amber-100 text-amber-800",
+      cls: "bg-warning/10 text-warning",
     },
-    "fix-failed": { text: "FIX FAILED", cls: "bg-red-100 text-red-800" },
-    "no-fix-yet": { text: "AWAITING FIX", cls: "bg-gray-100 text-gray-700" },
+    "fix-failed": { text: "FIX FAILED", cls: "bg-danger/10 text-danger" },
+    "no-fix-yet": { text: "AWAITING FIX", cls: "bg-surface-light border border-border text-muted" },
   };
   const badge = outcomeBadge[cycle.outcome];
 
   return (
-    <div className="rounded-lg border border-border bg-background-alt p-4 sm:p-5">
+    <div className="card p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-3 mb-3">
         <span
           className={`text-[10px] uppercase tracking-wider font-bold px-2 py-1 rounded-full ${badge.cls}`}
@@ -302,7 +342,7 @@ function CycleRow({ cycle }: { cycle: Cycle }) {
       </div>
 
       <div className="grid sm:grid-cols-3 gap-3 text-sm">
-        <div>
+        <div className="min-w-0">
           <div className="text-xs uppercase tracking-wider text-muted font-semibold mb-1">
             Bug injected
           </div>
@@ -310,12 +350,12 @@ function CycleRow({ cycle }: { cycle: Cycle }) {
             href={cycle.bugPr.html_url}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-accent hover:underline font-mono text-xs"
+            className="inline-flex items-center min-h-6 text-accent hover:underline font-mono text-xs break-words"
           >
             #{cycle.bugPr.number} {cycle.bugPr.title.replace(/^arena\(bug\):\s*/, "")}
           </a>
         </div>
-        <div>
+        <div className="min-w-0">
           <div className="text-xs uppercase tracking-wider text-muted font-semibold mb-1">
             Fix PR
           </div>
@@ -324,7 +364,7 @@ function CycleRow({ cycle }: { cycle: Cycle }) {
               href={cycle.fixPr.html_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-accent hover:underline font-mono text-xs"
+              className="inline-flex items-center min-h-6 text-accent hover:underline font-mono text-xs break-words"
             >
               #{cycle.fixPr.number} {cycle.fixPr.title.slice(0, 50)}
               {cycle.fixPr.title.length > 50 ? "…" : ""}
@@ -348,48 +388,126 @@ function CycleRow({ cycle }: { cycle: Cycle }) {
 
 function WarmingUpState({ repo }: { repo: string }) {
   return (
-    <main className="min-h-screen bg-background text-foreground px-6 py-24">
-      <div className="max-w-3xl mx-auto text-center">
-        <h1 className="text-4xl font-bold mb-4 text-foreground">
-          Arena is warming up
-        </h1>
-        <p className="text-lg text-muted mb-6">
-          The arena repo{" "}
-          <code className="text-accent">{repo}</code> exists, but no cycles
-          have run yet. The injector cron runs every 2 hours at :17 past —
-          the first cycle should appear shortly.
-        </p>
-        <a
-          href={`https://github.com/${repo}/actions`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-accent hover:underline"
-        >
-          See workflow runs on GitHub &rarr;
-        </a>
-      </div>
+    <main>
+      <PageHero
+        eyebrow="Live arena"
+        align="center"
+        title="Arena is warming up"
+        lede={
+          <>
+            The arena repo{" "}
+            <code className="text-accent font-mono">{repo}</code> exists, but no cycles
+            have run yet. The injector cron runs every 2 hours at :17 past —
+            the first cycle should appear shortly.
+          </>
+        }
+        actions={
+          <a
+            href={`https://github.com/${repo}/actions`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm"
+          >
+            See workflow runs on GitHub &rarr;
+          </a>
+        }
+      />
     </main>
   );
 }
 
-function ErrorState({ reason, repo }: { reason: string; repo: string }) {
+// `honestlyMissing` gates the "hasn't been created yet" suggestion: it is
+// only true for a genuine 404 (no credential could see the repo either).
+// A refused/stale credential (401/403 on both the bearer and the anonymous
+// retry) or a transient GitHub error must never carry that suggestion —
+// the repo may well exist; GateTest's own read was what failed.
+function ErrorState({
+  reason,
+  repo,
+  honestlyMissing,
+}: {
+  reason: string;
+  repo: string;
+  honestlyMissing: boolean;
+}) {
   return (
-    <main className="min-h-screen bg-background text-foreground px-6 py-24">
-      <div className="max-w-3xl mx-auto text-center">
-        <h1 className="text-4xl font-bold mb-4 text-foreground">
-          Arena not reachable
-        </h1>
-        <p className="text-lg text-muted mb-2">
-          Tried to fetch from{" "}
-          <code className="text-accent">{repo}</code> but got back:{" "}
-          <code className="text-red-600">{reason}</code>
+    <main>
+      <PageHero
+        eyebrow="Live arena"
+        align="center"
+        title="Arena not reachable"
+        lede={
+          <>
+            Tried to fetch from{" "}
+            <code className="text-accent font-mono">{repo}</code> but got back:{" "}
+            <code className="text-danger font-mono">{reason}</code>
+          </>
+        }
+      />
+      <Section narrow>
+        <p className="text-sm text-muted text-center">
+          {honestlyMissing ? (
+            <>
+              If the arena repo hasn&apos;t been created yet, see{" "}
+              <code className="font-mono">arena-scaffold/README.md</code> in the main GateTest repo
+              for setup instructions.
+            </>
+          ) : (
+            <>
+              This means GitHub refused the read itself — it does not mean the repo is missing.
+              Check{" "}
+              <code className="font-mono">{repo}</code> directly on GitHub to confirm it still
+              exists.
+            </>
+          )}
         </p>
-        <p className="text-sm text-muted">
-          If the arena repo hasn&apos;t been created yet, see{" "}
-          <code>arena-scaffold/README.md</code> in the main GateTest repo for
-          setup instructions.
-        </p>
-      </div>
+      </Section>
     </main>
+  );
+}
+
+function RateLimitedState({ repo, resetAt }: { repo: string; resetAt: number | null }) {
+  const retryText = resetAt
+    ? `Retry after ${new Date(resetAt).toISOString()}.`
+    : "Retry shortly.";
+  return (
+    <main>
+      <PageHero
+        eyebrow="Live arena"
+        align="center"
+        title="Rate limited — retry shortly"
+        lede={
+          <>
+            Reading{" "}
+            <code className="text-accent font-mono">{repo}</code> anonymously hit GitHub&apos;s
+            public API rate limit (60 unauthenticated requests/hour, per IP). {retryText}
+          </>
+        }
+      />
+    </main>
+  );
+}
+
+function StaleSnapshotNotice({ notice }: { notice: string }) {
+  return (
+    <Section narrow>
+      <p className="text-sm text-warning text-center">
+        Showing the last successful read — {notice}. This refreshes automatically once the live
+        read succeeds again.
+      </p>
+    </Section>
+  );
+}
+
+// GT-01: the honest sentence that goes with a warning-tone stat row —
+// "cycles ran, fixes did not land", and why if known. Rendered whenever
+// selectProofTone() (website/app/lib/testing-proof-tone.ts) says the page
+// may not use its success tone.
+function ProofToneNotice({ tone, headline }: { tone: "warn" | "bad"; headline: string }) {
+  const cls = tone === "bad" ? "text-danger" : "text-warning";
+  return (
+    <Section narrow>
+      <p className={`text-sm text-center font-medium ${cls}`}>{headline}</p>
+    </Section>
   );
 }

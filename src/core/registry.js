@@ -62,6 +62,7 @@ const BUILT_IN_MODULES = {
   deadCode: '../modules/dead-code.js',
   secretRotation: '../modules/secret-rotation.js',
   webHeaders: '../modules/web-headers.js',
+  estate: '../modules/estate.js',
   typescriptStrictness: '../modules/typescript-strictness.js',
   undefinedRef: '../modules/undefined-ref.js',
   flakyTests: '../modules/flaky-tests.js',
@@ -92,6 +93,7 @@ const BUILT_IN_MODULES = {
   cronExpression: '../modules/cron-expression.js',
   datetimeBug: '../modules/datetime-bug.js',
   importCycle: '../modules/import-cycle.js',
+  spineHealth: '../modules/spine-health.js',
   moneyFloat: '../modules/money-float.js',
   logPii: '../modules/log-pii.js',
   featureFlag: '../modules/feature-flag.js',
@@ -108,8 +110,9 @@ const BUILT_IN_MODULES = {
   // P2 — code quality (AI-specific)
   aiHallucination: '../modules/ai-hallucination.js',
   claudeCompliance: '../modules/claude-compliance.js',
-  // Pen Test tier — dormant. Registered so they're discoverable + testable,
-  // NOT in any tier suite. They refuse to send a payload unless the
+  // Dormant live probes — reserved for a future, separate penetration-testing
+  // product (Craig 2026-10-01: not sold today; there is no Pen Test tier).
+  // Registered so they're discoverable + testable, NOT in any suite. They refuse to send a payload unless the
   // authorization-gate grants — see src/core/authorization-gate.js.
   // Will ship customer-facing once the legal layer (lawyer-drafted ToS +
   // RoE template + cyber insurance + DNS-TXT verification) is built.

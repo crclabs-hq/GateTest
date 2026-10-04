@@ -11,6 +11,8 @@
  * No external CDN dependency — text chips, monospace style.
  */
 
+import { TOTAL_MODULES } from "@/app/lib/module-count";
+
 interface KillTile {
   tool: string;
   module: string;
@@ -37,7 +39,7 @@ const CAP_ROWS: CapRow[] = [
   { label: "You pick the AI model", gt: "yes", sonar: "no", snyk: "no", deep: "no" },
   { label: "Bring your own API key", gt: "yes", sonar: "no", snyk: "no", deep: "no" },
   { label: "Pay per scan — no per-seat tax", gt: "yes", sonar: "no", snyk: "no", deep: "no" },
-  { label: "One gate across the whole stack", gt: "yes", sonar: "no", snyk: "no", deep: "no", note: "120 modules, one verdict" },
+  { label: "One gate across the whole stack", gt: "yes", sonar: "no", snyk: "no", deep: "no", note: `${TOTAL_MODULES} modules, one verdict` },
 ];
 
 function CapCell({ v }: { v: Cap }) {
@@ -49,9 +51,9 @@ function CapCell({ v }: { v: Cap }) {
 const TILES: KillTile[] = [
   { tool: "Snyk", module: "security", blurb: "OWASP + supply chain + CVE database, no SaaS lock-in." },
   { tool: "SonarQube", module: "codeQuality", blurb: "Same rules, no Java daemon, no per-seat seat tax." },
-  { tool: "ESLint", module: "lint", blurb: "Plus 90 more checks ESLint never tries to run." },
-  { tool: "Cypress", module: "e2e", blurb: "Browser E2E plus 89 things Cypress doesn't do." },
-  { tool: "BrowserStack", module: "compatibility", blurb: "Cross-browser matrix, no monthly device farm bill." },
+  { tool: "ESLint", module: "lint", blurb: `Plus ${TOTAL_MODULES - 1} more modules ESLint never tries to run.` },
+  { tool: "Cypress", module: "e2e", blurb: "Runs your existing Cypress/Playwright suites inside the gate — one verdict." },
+  { tool: "BrowserStack", module: "compatibility", blurb: "Static browser-compat checks against your browserslist — catches the common breakages before a device farm ever runs." },
   { tool: "Lighthouse", module: "performance", blurb: "Perf, SEO, A11y unified — and gate-blocking, not advisory." },
   { tool: "axe-core", module: "accessibility", blurb: "WCAG 2.2 automated audit (AA + AAA-aligned) — built in, not a separate plugin." },
   { tool: "Renovate", module: "dependencies", blurb: "Polyglot freshness + CVE fix-PR, not just notifications." },
@@ -96,8 +98,8 @@ export default function HomeKills() {
             Head to head
           </h3>
           <p className="text-center text-sm text-muted mb-6">
-            The others tell you what&apos;s wrong. GateTest fixes it, proves it,
-            and lets you drive.
+            The others report the issue. GateTest opens the fix PR and re-runs
+            the gate to confirm it.
           </p>
           <div className="rounded-2xl border border-border bg-background-alt overflow-x-auto">
             <table className="w-full text-sm min-w-[640px]">
@@ -166,19 +168,23 @@ export default function HomeKills() {
               ["git-secrets / truffleHog", "secrets"],
               ["broken-link-checker", "links"],
             ].map(([from, to]) => (
-              <div key={from + to} className="flex items-center gap-2 py-1.5 border-b border-border/40 last:border-b-0">
-                <span className="text-muted truncate" title={from}>{from}</span>
+              <div key={from + to} className="flex items-center gap-2 py-1.5 border-b border-border/40 last:border-b-0 min-w-0">
+                {/* min-w-0 on BOTH the row (a grid item) and the label (a flex item): a grid
+                    item's min-width is its content width unless told otherwise, so the longest
+                    label forced the whole page 230px wider than a phone (audit 2026-09-10). */}
+                <span className="text-muted truncate min-w-0 flex-1" title={from}>{from}</span>
                 <span className="text-muted/40 shrink-0">&rarr;</span>
                 <code className="font-mono text-accent text-xs shrink-0">{to}</code>
               </div>
             ))}
           </div>
           <p className="text-xs text-muted mt-6 pt-6 border-t border-border/40">
-            Plus 12 more modules with no direct competitor: AI code review,
+            Plus ten modules with no direct competitor: AI code review,
             fake-fix detector, mutation testing (via GitHub Action), chaos / fuzz
             pass (via GitHub Action), autonomous exploration, live crawling, data
             integrity, documentation validation, compatibility analysis,
-            integration-test detection, CI generation, SARIF output.
+            integration-test detection &mdash; and CI config generation and SARIF
+            output built into the CLI.
           </p>
         </div>
       </div>

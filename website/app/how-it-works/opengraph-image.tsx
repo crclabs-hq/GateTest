@@ -1,6 +1,8 @@
 ﻿import { ImageResponse } from "next/og";
+import { TOTAL_MODULES } from "@/app/lib/module-count";
 
-export const runtime = "edge";
+// Rendered on the Node runtime: production is a Node server (the box), where
+// `runtime = "edge"` made this route 502 and every social share lost its image.
 export const alt = "How GateTest works — architecture, modules, flywheel, tiers";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
@@ -82,6 +84,9 @@ export default async function Image() {
         {/* Subtext */}
         <div
           style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 10,
             fontSize: 28,
             color: "rgba(255,255,255,0.65)",
             maxWidth: 920,
@@ -89,7 +94,9 @@ export default async function Image() {
             marginBottom: 36,
           }}
         >
-          120 modules — deterministic first. <span style={{ color: "#2dd4bf" }}>One Claude pass when it&apos;s worth it.</span> Zero hype.
+          <span>{`${TOTAL_MODULES} modules — deterministic first.`}</span>
+          <span style={{ color: "#2dd4bf" }}>One AI pass when it&apos;s worth it.</span>
+          <span>Deterministic first.</span>
         </div>
 
         {/* Pillars row */}
@@ -103,16 +110,16 @@ export default async function Image() {
           }}
         >
           <span style={{ padding: "6px 14px", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 999 }}>
-            AST
-          </span>
-          <span style={{ padding: "6px 14px", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 999 }}>
-            Rule
-          </span>
-          <span style={{ padding: "6px 14px", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 999 }}>
             Recipe
           </span>
           <span style={{ padding: "6px 14px", border: "1px solid rgba(45,212,191,0.4)", borderRadius: 999, color: "#2dd4bf" }}>
-            Claude
+            AI fix
+          </span>
+          <span style={{ padding: "6px 14px", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 999 }}>
+            Syntax gate
+          </span>
+          <span style={{ padding: "6px 14px", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 999 }}>
+            Scanner gate
           </span>
         </div>
 
@@ -129,7 +136,7 @@ export default async function Image() {
             fontSize: 18,
           }}
         >
-          <span>gatetest.ai/how-it-works</span>
+          <span>gatetest.io/how-it-works</span>
           <span>From $29 · One-time per scan</span>
         </div>
       </div>

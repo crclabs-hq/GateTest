@@ -9,7 +9,33 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { isAdminRequest } from "@/app/lib/admin-auth";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { createLimiter: _mkLimiter, PRESETS: _RL_PRESETS } = require("@lib/rate-limit") as {
+  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
+    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
+  };
+  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
+};
+const _serverFixLimiter = _mkLimiter(_RL_PRESETS.scanFix);
 import https from "https";
+
+// Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
+// route — it was an inline literal, invisible to the override (KI #78).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
+
+// Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — the Forensic branch
+// below runs on OUR Anthropic key with no per-request payment (Quick/Full
+// use free templates and never call Claude). One daily ceiling shared by
+// every automatic caller; see website/app/lib/server-spend-guard.js.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { checkServerSpend, recordServerSpend } = require("@/app/lib/server-spend-guard") as {
+  checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string }>;
+  recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
+};
 
 // Phase 3.5 — executive summary composer. Synthesises diagnoses +
 // chains + scan stats into a single CTO-readable report.
@@ -346,23 +372,23 @@ RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]`,
  * /api/scan/fix's anthropicCallWithRetry (jittered exp backoff,
  * 6 attempts) without duplicating the full helper.
  */
-async function askClaudeForDiagnosis(prompt: string): Promise<string> {
+async function askClaudeForDiagnosis(prompt: string, onUsage?: (u: { inputTokens: number; outputTokens: number }) => void): Promise<string> {
   if (!ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY not set");
   const body = JSON.stringify({
-    model: "claude-sonnet-5",
+    model: CHEAP_MODEL,
     max_tokens: 2048,
     messages: [{ role: "user", content: prompt }],
   });
 
   const doCall = () => new Promise<{ status: number; data: Record<string, unknown> }>((resolve, reject) => {
     const req = https.request({
-      hostname: "api.anthropic.com",
-      port: 443,
-      path: "/v1/messages",
+      hostname: anthropicEndpoint().hostname,
+      port: anthropicEndpoint().port,
+      path: anthropicApiPath("/v1/messages"),
       method: "POST",
       headers: {
         "x-api-key": ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
+        "anthropic-version": anthropicVersion(),
         "content-type": "application/json",
         "content-length": String(Buffer.byteLength(body)),
       },
@@ -375,7 +401,7 @@ async function askClaudeForDiagnosis(prompt: string): Promise<string> {
       });
     });
     req.on("error", reject);
-    req.setTimeout(60_000, () => { req.destroy(); reject(new Error("Anthropic request timed out")); });
+    req.setTimeout(60_000, () => { req.destroy(); reject(new Error("AI provider request timed out")); });
     req.write(body);
     req.end();
   });
@@ -387,18 +413,20 @@ async function askClaudeForDiagnosis(prompt: string): Promise<string> {
     try {
       const res = await doCall();
       if (res.status === 200) {
+        const usage = res.data.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+        if (onUsage) onUsage({ inputTokens: usage?.input_tokens || 0, outputTokens: usage?.output_tokens || 0 });
         const content = res.data.content as Array<{ type: string; text: string }>;
         return content?.[0]?.text || "";
       }
       // Non-200 with non-retryable status — bail
       if (res.status !== 429 && res.status < 500) {
-        throw new Error(`Anthropic API ${res.status}: ${JSON.stringify(res.data).slice(0, 200)}`);
+        throw new Error(`AI provider error ${res.status}: ${JSON.stringify(res.data).slice(0, 200)}`);
       }
     } catch (err) {
       if (attempt === 3) throw err;
     }
   }
-  throw new Error("Anthropic API unreachable after retries");
+  throw new Error("AI provider unreachable after retries");
 }
 
 export async function POST(req: NextRequest) {
@@ -416,13 +444,49 @@ export async function POST(req: NextRequest) {
   const hostname = body.hostname || "your-domain.com";
   const modules = body.modules || [];
 
+  const rl = await _serverFixLimiter.guard(req);
+  if (!rl.allowed) {
+    return NextResponse.json(rl.body || { error: "Too many requests — try again in a minute" }, { status: rl.status || 429, headers: rl.headers });
+  }
+  // The Forensic (Claude-driven) branch spends OUR Anthropic budget. A
+  // client-supplied `tier: "nuclear"` used to unlock it for anyone
+  // (2026-08-18 audit). This route is only called from the admin console
+  // tabs, so the branch requires the admin session; everyone else gets the
+  // free template path below.
+  const forensicAllowed = body.tier === "nuclear" && isAdminRequest(req);
+
   // Phase 3.1 — Forensic-tier diagnosis branch. When the caller's tier
   // is `nuclear`, replace category-matched shell templates with
   // Claude-driven evidence-tied diagnosis. The Quick / Full flows
   // continue to use the legacy template generators below — they ship
   // free with those tiers and their snippets are useful starting
   // points for non-Nuclear customers.
-  if (body.tier === "nuclear" && ANTHROPIC_API_KEY) {
+  if (forensicAllowed && ANTHROPIC_API_KEY) {
+    const spendCheck = await checkServerSpend({});
+    if (!spendCheck.allowed) {
+      return NextResponse.json(
+        { error: "AI assistance is paused for today: daily budget reached", reason: spendCheck.reason },
+        { status: 503 }
+      );
+    }
+
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    const askClaudeMetered = (prompt: string) => askClaudeForDiagnosis(prompt, (u) => {
+      totalInputTokens += u.inputTokens;
+      totalOutputTokens += u.outputTokens;
+    });
+    const recordForensicSpend = async () => {
+      if (totalInputTokens > 0 || totalOutputTokens > 0) {
+        await recordServerSpend({
+          route: "/api/scan/server-fix",
+          model: CHEAP_MODEL,
+          inputTokens: totalInputTokens,
+          outputTokens: totalOutputTokens,
+        });
+      }
+    };
+
     const findings: Array<{ detail: string; module: string; severity: string }> = [];
     for (const mod of modules) {
       if (mod.status === "passed") continue;
@@ -448,12 +512,12 @@ export async function POST(req: NextRequest) {
           findings,
           hostname,
           scanContext: body.scanContext,
-          askClaudeForDiagnosis,
+          askClaudeForDiagnosis: askClaudeMetered,
         }),
         correlateFindings({
           findings,
           hostname,
-          askClaudeForCorrelation: askClaudeForDiagnosis, // same Claude wrapper, different prompt
+          askClaudeForCorrelation: askClaudeMetered, // same Claude wrapper, different prompt
         }),
       ]);
       // Executive summary depends on diagnoses + chains, so it runs
@@ -466,12 +530,13 @@ export async function POST(req: NextRequest) {
           topFindings: findings.slice(0, 10),
           chains: corrResult.chains,
           hostname,
-          askClaudeForSummary: askClaudeForDiagnosis,
+          askClaudeForSummary: askClaudeMetered,
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : "executive summary failed";
         execResult = { ok: false, sections: null, reason: message };
       }
+      await recordForensicSpend();
       const execMarkdown = renderExecutiveSummary(execResult, { hostname });
       return NextResponse.json({
         hostname,
@@ -492,6 +557,10 @@ export async function POST(req: NextRequest) {
           + renderCorrelationReport(corrResult),
       });
     } catch (err) {
+      // Some Claude calls may have already succeeded (Promise.all rejects on
+      // the first failure but earlier calls still cost real money) — record
+      // whatever was actually spent even on this failure path.
+      await recordForensicSpend();
       const message = err instanceof Error ? err.message : "diagnosis failed";
       return NextResponse.json({
         error: `Nuclear diagnosis failed: ${message}`,

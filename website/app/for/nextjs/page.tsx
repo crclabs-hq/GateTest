@@ -1,10 +1,15 @@
 ﻿import type { Metadata } from "next";
 import Link from "next/link";
+import { TOTAL_MODULES } from "@/app/lib/module-count";
+import PageHero from "../../components/site/PageHero";
+import Section from "../../components/site/Section";
+import { NonceScript } from "@/app/lib/seo/NonceScript";
+
+const DESCRIPTION = `Next.js-aware checks from GateTest's ${TOTAL_MODULES}-module engine: App Router conventions, import cycles, TypeScript strict mode, performance budgets, security headers, NEXT_PUBLIC_* exposure, accessibility. AI-powered fixes at the Scan + Fix tier and above.`;
 
 export const metadata: Metadata = {
   title: "Code Quality for Next.js Apps — GateTest",
-  description:
-    "120 checks built for Next.js: App Router route validation, React Hook exhaustive-deps, TypeScript strict mode, Core Web Vitals, OpenGraph tags, accessibility, security headers. AI-powered fixes at the Scan + Fix tier and above.",
+  description: DESCRIPTION,
   keywords: [
     "Next.js code quality",
     "Next.js testing",
@@ -16,13 +21,12 @@ export const metadata: Metadata = {
     "Next.js TypeScript strict mode",
   ],
   alternates: {
-    canonical: "https://gatetest.ai/for/nextjs",
+    canonical: "/for/nextjs",
   },
   openGraph: {
     title: "Code Quality for Next.js Apps — GateTest",
-    description:
-      "120 checks built for Next.js: App Router route validation, React Hook exhaustive-deps, TypeScript strict mode, Core Web Vitals, OpenGraph tags, accessibility, security headers. AI-powered fixes at the Scan + Fix tier and above.",
-    url: "https://gatetest.ai/for/nextjs",
+    description: DESCRIPTION,
+    url: "/for/nextjs",
     siteName: "GateTest",
     type: "website",
   },
@@ -73,8 +77,8 @@ const nextjsModules = [
   },
   {
     name: "performance",
-    label: "Core Web Vitals",
-    description: "Lighthouse-equivalent performance analysis — LCP, CLS, FID, bundle size, image optimization, font loading, and render-blocking resources.",
+    label: "Performance Budgets",
+    description: "JS and CSS bundle-size budgets against your build output, oversized and non-modern images, missing lazy-loading, render-blocking resources, and leaked listeners / intervals — plus a Lighthouse run where a browser is available.",
     tag: "Performance",
   },
   {
@@ -110,13 +114,51 @@ const faqItems = [
   },
   {
     q: "Does GateTest scan Next.js Server Actions?",
-    a: "Server Actions are TypeScript/JavaScript source files — all GateTest source-code modules apply: security patterns, N+1 query detection, SSRF checks, error-swallow detection, and AI code review. The agentic module investigates the most suspicious patterns in your action handlers with full context from Claude.",
+    a: "Server Actions are TypeScript/JavaScript source files — all GateTest source-code modules apply: security patterns, N+1 query detection, SSRF checks, error-swallow detection, and AI code review. The agentic module investigates the most suspicious patterns in your action handlers with full AI context.",
   },
   {
     q: "How does GateTest handle Vercel deployment checks?",
     a: "GateTest reads vercel.json for security header configuration, env var declarations, and cron job expressions. The cronExpression module validates vercel.json crons[].schedule fields — catching impossible cron expressions like '0 0 31 2 *' (Feb 31 — never fires) before they reach production.",
   },
 ];
+
+const realBugs = [
+  {
+    bug: "NEXT_PUBLIC_ANTHROPIC_KEY exposed in client bundle", // prompt-safety-ok — demo description
+    module: "envVars + promptSafety",
+    severity: "error",
+    detail: "Any NEXT_PUBLIC_* variable is bundled into JavaScript sent to every user's browser. GateTest flags this at the CI gate before it reaches production.",
+  },
+  {
+    bug: "import cycle: app/components/Modal → app/lib/auth → app/components/Modal",
+    module: "importCycle",
+    severity: "error",
+    detail: "Circular imports in Next.js cause random 'undefined' values depending on module-cache initialization order. Tarjan's SCC finds every cycle — not just the obvious ones.",
+  },
+  {
+    bug: "Strict-Transport-Security max-age=86400 in next.config.js headers()",
+    module: "webHeaders",
+    severity: "warning",
+    detail: "GateTest reads your next.config.js headers() export and flags HSTS below the 180-day floor (preload-ineligible), CSP unsafe-eval / unsafe-inline, wildcard CORS with credentials, and missing nosniff / X-Frame-Options.",
+  },
+  {
+    bug: "await prisma.user.findMany() inside users.map(async u => ...)",
+    module: "nPlusOne",
+    severity: "error",
+    detail: "N+1 queries in Next.js Server Components and API routes are invisible to linters. GateTest detects database calls inside loop bodies — including .map(), .forEach(), .filter(), and for loops.",
+  },
+];
+
+const tagColors: Record<string, string> = {
+  Security: "text-danger bg-danger/10 border-danger/20",
+  Quality: "text-accent bg-accent/10 border-accent/20",
+  Reliability: "text-warning bg-warning/10 border-warning/20",
+  UX: "text-purple-600 bg-purple-500/10 border-purple-500/20",
+  Performance: "text-blue-600 bg-blue-500/10 border-blue-500/20",
+};
+
+const severityTone = (severity: string) =>
+  severity === "error" ? "text-danger bg-danger/10 border-danger/20" : "text-warning bg-warning/10 border-warning/20";
 
 export default function NextJsPage() {
   const jsonLd = {
@@ -129,211 +171,126 @@ export default function NextJsPage() {
     })),
   };
 
-  const tagColors: Record<string, string> = {
-    Security: "text-red-400 bg-red-500/10 border-red-500/20",
-    Quality: "text-teal-400 bg-teal-500/10 border-teal-500/20",
-    Reliability: "text-amber-400 bg-amber-500/10 border-amber-500/20",
-    UX: "text-purple-400 bg-purple-500/10 border-purple-500/20",
-    Performance: "text-blue-400 bg-blue-500/10 border-blue-500/20",
-  };
-
   return (
-    <div className="min-h-screen" style={{ background: "#0a0a12" }}>
-      <script
+    <main>
+      <NonceScript
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
 
-      {/* Nav */}
-      <nav className="border-b border-white/[0.06] px-6 py-4">
-        <div className="max-w-5xl mx-auto flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center">
-              <span className="text-white font-bold text-sm font-mono">G</span>
-            </div>
-            <span className="text-xl font-bold tracking-tight text-white">
-              Gate<span className="text-teal-400">Test</span>
-            </span>
-          </Link>
-          <Link href="/" className="text-sm text-white/50 hover:text-white transition-colors">
-            &larr; Back to GateTest
-          </Link>
-        </div>
-      </nav>
-
-      <main className="px-6 py-16 max-w-5xl mx-auto">
-        {/* Breadcrumb */}
-        <nav className="flex items-center gap-2 text-sm text-white/40 mb-10">
-          <Link href="/" className="hover:text-white/70 transition-colors">GateTest</Link>
-          <span>/</span>
-          <span className="text-white/60">For</span>
-          <span>/</span>
-          <span className="text-white/60">Next.js</span>
+      <div className="section-alt relative z-10 -mb-8">
+        <nav aria-label="Breadcrumb" className="mx-auto max-w-7xl px-6 pt-6 flex flex-wrap items-center gap-2 text-sm text-muted">
+          <Link href="/" className="hover:text-foreground transition-colors">GateTest</Link>
+          <span aria-hidden="true">/</span>
+          <Link href="/for" className="hover:text-foreground transition-colors">For</Link>
+          <span aria-hidden="true">/</span>
+          <span className="text-foreground-secondary">Next.js</span>
         </nav>
+      </div>
 
-        {/* Hero */}
-        <div className="mb-16">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-500/10 border border-teal-500/20 text-xs text-teal-400 font-medium mb-6">
-            Framework-specific scanning
-          </div>
-          <h1 className="text-4xl sm:text-5xl font-bold text-white leading-tight mb-6">
+      <PageHero
+        eyebrow="Framework-specific scanning"
+        title={
+          <>
             Code Quality for
             <br />
-            <span className="text-teal-400">Next.js Applications</span>
-          </h1>
-          <p className="text-lg text-white/60 max-w-2xl leading-relaxed">
+            <span className="text-accent">Next.js Applications</span>
+          </>
+        }
+        lede={
+          <>
             GateTest understands Next.js — App Router conventions, server actions, Vercel deployment config,
-            next.config.js security headers, and NEXT_PUBLIC_* environment variable exposure. 120 modules
+            next.config.js security headers, and NEXT_PUBLIC_* environment variable exposure. {TOTAL_MODULES} modules
             built for the way modern Next.js apps are actually structured.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-4 mt-8">
-            <Link
-              href="/"
-              className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm"
-              style={{ background: "#2dd4bf", color: "#0a0a12" }}
-            >
+          </>
+        }
+        actions={
+          <>
+            <Link href="/" className="btn-cta px-6 py-3 text-sm">
               Scan My Next.js App — From $29
             </Link>
-            <Link
-              href="/"
-              className="inline-flex items-center justify-center px-6 py-3 rounded-xl font-semibold text-sm border border-white/15 text-white/70 hover:border-white/30 hover:text-white transition-colors"
-            >
-              See All 120 Modules
+            <Link href="/" className="btn-secondary px-6 py-3 text-sm">
+              See All {TOTAL_MODULES} Modules
             </Link>
-          </div>
+          </>
+        }
+      />
+
+      <Section
+        title="Modules built for Next.js"
+        lede="These modules have first-class Next.js awareness. Each applies to all JS/TS projects, but understands Next.js-specific patterns."
+      >
+        <div className="grid sm:grid-cols-2 gap-4">
+          {nextjsModules.map((mod) => (
+            <div key={mod.name} className="card p-5">
+              <div className="flex items-start justify-between gap-3 mb-2">
+                <div className="min-w-0">
+                  <code className="text-accent text-xs font-mono">{mod.name}</code>
+                  <h3 className="text-foreground font-semibold text-sm mt-0.5">{mod.label}</h3>
+                </div>
+                <span className={`text-xs font-medium px-2 py-0.5 rounded-full border shrink-0 ${tagColors[mod.tag] ?? "text-muted bg-surface-solid border-border"}`}>
+                  {mod.tag}
+                </span>
+              </div>
+              <p className="text-foreground-secondary text-xs leading-relaxed">{mod.description}</p>
+            </div>
+          ))}
         </div>
+      </Section>
 
-        {/* Next.js-specific modules */}
-        <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-3">Modules built for Next.js</h2>
-          <p className="text-white/50 text-sm mb-8">
-            These modules have first-class Next.js awareness. Each applies to all JS/TS projects, but understands Next.js-specific patterns.
-          </p>
-          <div className="grid sm:grid-cols-2 gap-4">
-            {nextjsModules.map((mod) => (
-              <div
-                key={mod.name}
-                className="rounded-xl p-5 border border-white/[0.08]"
-                style={{ background: "rgba(255,255,255,0.03)" }}
-              >
-                <div className="flex items-start justify-between gap-3 mb-2">
-                  <div>
-                    <code className="text-teal-400 text-xs font-mono">{mod.name}</code>
-                    <h3 className="text-white font-semibold text-sm mt-0.5">{mod.label}</h3>
+      <Section alt title="Real bugs in real Next.js apps">
+        <div className="space-y-4">
+          {realBugs.map((item) => (
+            <div key={item.bug} className="card p-5">
+              <div className="flex flex-col sm:flex-row items-start gap-3">
+                <span className={`text-xs font-semibold px-2 py-0.5 rounded border shrink-0 mt-0.5 ${severityTone(item.severity)}`}>
+                  {item.severity}
+                </span>
+                <div className="min-w-0">
+                  <code className="text-foreground text-sm font-mono break-words">{item.bug}</code>
+                  <div className="flex items-center gap-2 mt-1.5 mb-2">
+                    <code className="text-accent text-xs">{item.module}</code>
                   </div>
-                  <span className={`text-xs font-medium px-2 py-0.5 rounded-full border shrink-0 ${tagColors[mod.tag] ?? "text-white/40 bg-white/5 border-white/10"}`}>
-                    {mod.tag}
-                  </span>
-                </div>
-                <p className="text-white/50 text-xs leading-relaxed">{mod.description}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* What GateTest catches */}
-        <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-8">Real bugs in real Next.js apps</h2>
-          <div className="space-y-4">
-            {[
-              {
-                bug: "NEXT_PUBLIC_ANTHROPIC_KEY exposed in client bundle", // prompt-safety-ok — demo description
-                module: "envVars + promptSafety",
-                severity: "error",
-                detail: "Any NEXT_PUBLIC_* variable is bundled into JavaScript sent to every user's browser. GateTest flags this at the CI gate before it reaches production.",
-              },
-              {
-                bug: "import cycle: app/components/Modal → app/lib/auth → app/components/Modal",
-                module: "importCycle",
-                severity: "error",
-                detail: "Circular imports in Next.js cause random 'undefined' values depending on module-cache initialization order. Tarjan's SCC finds every cycle — not just the obvious ones.",
-              },
-              {
-                bug: "CSP header missing 'upgrade-insecure-requests' in next.config.js",
-                module: "webHeaders",
-                severity: "warning",
-                detail: "GateTest reads your next.config.js headers() export and validates the full Content Security Policy against OWASP recommendations.",
-              },
-              {
-                bug: "await prisma.user.findMany() inside users.map(async u => ...)",
-                module: "nPlusOne",
-                severity: "error",
-                detail: "N+1 queries in Next.js Server Components and API routes are invisible to linters. GateTest detects database calls inside loop bodies — including .map(), .forEach(), .filter(), and for loops.",
-              },
-            ].map((item) => (
-              <div
-                key={item.bug}
-                className="rounded-xl border border-white/[0.08] p-5"
-                style={{ background: "rgba(255,255,255,0.03)" }}
-              >
-                <div className="flex items-start gap-3">
-                  <span className={`text-xs font-semibold px-2 py-0.5 rounded border shrink-0 mt-0.5 ${
-                    item.severity === "error"
-                      ? "text-red-400 bg-red-500/10 border-red-500/20"
-                      : "text-amber-400 bg-amber-500/10 border-amber-500/20"
-                  }`}>
-                    {item.severity}
-                  </span>
-                  <div>
-                    <code className="text-white/80 text-sm font-mono">{item.bug}</code>
-                    <div className="flex items-center gap-2 mt-1.5 mb-2">
-                      <code className="text-teal-400/70 text-xs">{item.module}</code>
-                    </div>
-                    <p className="text-white/45 text-xs leading-relaxed">{item.detail}</p>
-                  </div>
+                  <p className="text-foreground-secondary text-xs leading-relaxed">{item.detail}</p>
                 </div>
               </div>
-            ))}
-          </div>
-        </section>
+            </div>
+          ))}
+        </div>
+      </Section>
 
-        {/* FAQ */}
-        <section className="mb-16">
-          <h2 className="text-2xl font-bold text-white mb-8">Frequently asked questions</h2>
-          <div className="space-y-4">
-            {faqItems.map((item) => (
-              <div
-                key={item.q}
-                className="rounded-xl border border-white/[0.08] p-5"
-                style={{ background: "rgba(255,255,255,0.03)" }}
-              >
-                <h3 className="text-white font-semibold mb-3 leading-snug">{item.q}</h3>
-                <p className="text-white/55 text-sm leading-relaxed">{item.a}</p>
-              </div>
-            ))}
-          </div>
-        </section>
+      <Section title="Frequently asked questions">
+        <div className="space-y-4">
+          {faqItems.map((item) => (
+            <div key={item.q} className="card p-5">
+              <h3 className="text-foreground font-semibold mb-3 leading-snug">{item.q}</h3>
+              <p className="text-foreground-secondary text-sm leading-relaxed">{item.a}</p>
+            </div>
+          ))}
+        </div>
+      </Section>
 
-        {/* CTA */}
-        <section className="rounded-2xl border border-teal-500/20 p-10 text-center" style={{ background: "rgba(20,184,166,0.05)" }}>
-          <h2 className="text-3xl font-bold text-white mb-4">
+      <Section alt>
+        <div className="rounded-2xl border border-accent/20 bg-accent/5 p-8 sm:p-10 text-center">
+          <h2 className="font-display text-3xl font-bold text-foreground mb-4">
             Ship Next.js apps with confidence.
           </h2>
-          <p className="text-white/60 mb-8 max-w-xl mx-auto">
-            120 modules, App Router awareness, AI-powered review on every paid tier, and AI auto-fix PRs at the Scan + Fix tier ($199) and Forensic Scan ($399). Pay only when results are delivered.
+          <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
+            {TOTAL_MODULES} modules, App Router awareness, AI-powered review from the Full tier ($99) up, and AI auto-fix PRs at the Scan + Fix tier ($199) and Forensic Scan ($399). One price per scan, no seats.
           </p>
-          <Link
-            href="/"
-            className="inline-flex items-center justify-center px-8 py-4 rounded-xl font-semibold"
-            style={{ background: "#2dd4bf", color: "#0a0a12" }}
-          >
+          <Link href="/" className="btn-cta px-8 py-4">
             Scan My Next.js App — From $29
           </Link>
-          <p className="text-white/30 text-xs mt-6">
-            Card hold only. Charged after successful scan delivery.
+          <p className="text-muted text-xs mt-6">
+            One-time charge at checkout for per-scan tiers — no per-seat licensing. Continuous ($49/mo) is optional if you want every push scanned.
           </p>
-        </section>
-      </main>
-
-      <footer className="border-t border-white/[0.06] px-6 py-8 mt-16">
-        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-white/30">
-          <span>GateTest &copy; 2026</span>
-          <div className="flex items-center gap-6">
-            <Link href="/for/typescript" className="hover:text-white/60 transition-colors">TypeScript</Link>
-            <Link href="/for/nodejs" className="hover:text-white/60 transition-colors">Node.js</Link>
-          </div>
         </div>
-      </footer>
-    </div>
+        <p className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-muted">
+          <span>Also for:</span>
+          <Link href="/for/typescript" className="hover:text-accent transition-colors">TypeScript</Link>
+          <Link href="/for/nodejs" className="hover:text-accent transition-colors">Node.js</Link>
+        </p>
+      </Section>
+    </main>
   );
 }

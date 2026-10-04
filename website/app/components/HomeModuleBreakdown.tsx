@@ -1,15 +1,16 @@
 /**
- * <HomeModuleBreakdown> — "What the 120 modules actually check."
+ * <HomeModuleBreakdown> — "What the 122 modules actually check."
  *
- * "All 120 modules" means nothing to a buyer. This groups them into human
+ * "All 122 modules" means nothing to a buyer. This groups them into human
  * categories with real counts, pulled straight from the module registry
  * (MODULE_CATEGORIES) so the numbers can NEVER drift from the engine. The
- * coming-soon Live-Security category is flagged, consistent with the pentest
- * waitlist section and honest about what's live today.
+ * live-attack-probe category is flagged "Not available": those probes belong
+ * to a future penetration-testing product and no scan runs them today.
  */
 
 import Link from "next/link";
 import { MODULE_CATEGORIES, totalModuleCount } from "./howitworks/modules-data";
+import siteStats from "../data/site-stats.json";
 
 // One glyph per category id — decorative, keeps the grid scannable.
 const ICONS: Record<string, string> = {
@@ -44,6 +45,17 @@ export default function HomeModuleBreakdown() {
             One command runs all {TOTAL} — deterministic, zero AI tokens, under a
             minute. One verdict at the end. Here&apos;s what&apos;s inside the gate.
           </p>
+          {/* One number, one definition, one source (issue #678): every count
+              below is read from site-stats.json, generated from
+              src/core/config.js at build time — never hand-typed. This line
+              exists because the same page used to show "85/85", "42/42" and
+              "88 of 121" with nothing explaining they are three different
+              measurements of the same 122-module engine. */}
+          <p className="text-muted text-sm max-w-2xl mx-auto mt-4">
+            {TOTAL} modules in the engine · {siteStats.suites.quick} run in the quick CI gate on
+            this repo · {siteStats.suites.full} run in a full scan · {siteStats.modules.displayGreen}{" "}
+            green on our own repo&apos;s nightly full-suite self-scan
+          </p>
         </div>
 
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-10">
@@ -63,7 +75,7 @@ export default function HomeModuleBreakdown() {
                 </div>
                 {cat.comingSoon ? (
                   <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border bg-violet-500/10 text-violet-500 border-violet-500/25">
-                    Soon
+                    Not available
                   </span>
                 ) : (
                   <span className="text-sm font-bold text-accent tabular-nums">

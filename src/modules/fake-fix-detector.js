@@ -21,11 +21,18 @@
  */
 
 const BaseModule = require('./base-module');
+const { resolveDiffBase } = require('../core/diff-base');
 const https = require('https');
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
-const ANTHROPIC_API_HOST = 'api.anthropic.com';
 const MODEL_SONNET = 'claude-sonnet-5';
-const MODEL_HAIKU = 'claude-sonnet-5';
+// The cheap model the cost ledger downgrades to at 80% of the ceiling. This
+// MUST stay a genuinely different (and cheaper) model from MODEL_SONNET: a
+// prior model upgrade set both to the same id, which silently (a) collapsed
+// MODEL_PRICING to one entry so Sonnet was billed at Haiku's rate — a 3.75x
+// under-count of real spend against the ceiling — and (b) turned the 80%
+// downgrade into a no-op. Never point these two at the same model.
+const MODEL_HAIKU = 'claude-haiku-4-5';
 const MAX_DIFF_SIZE = 120000; // 120KB — cap the payload sent to AI
 const AI_TIMEOUT_MS = 60000;
 
@@ -54,8 +61,15 @@ const DEFAULT_CEILING_USD = 3.0;
 // Anthropic pricing changes. Both figures cover input AND output.
 const MODEL_PRICING = {
   [MODEL_SONNET]: { inputPerMTok: 3.0, outputPerMTok: 15.0 },
-  [MODEL_HAIKU]: { inputPerMTok: 0.8, outputPerMTok: 4.0 },
+  [MODEL_HAIKU]: { inputPerMTok: 1.0, outputPerMTok: 5.0 },
 };
+
+// Fail-safe: an unrecognised model id is almost always a NEWER, pricier one,
+// so price it at the most expensive rate we know rather than the cheapest.
+const MAX_KNOWN_PRICING = Object.values(MODEL_PRICING).reduce(
+  (worst, rate) => (rate.outputPerMTok > worst.outputPerMTok ? rate : worst),
+  MODEL_PRICING[MODEL_SONNET]
+);
 
 const DOWNGRADE_RATIO = 0.8;  // 80% → switch to Haiku
 const HARD_STOP_RATIO = 0.95; // 95% → stop calling Claude
@@ -72,11 +86,19 @@ function estimateTokens(text) {
 }
 
 function estimateCostUsd(model, inputTokens, outputTokens) {
-  const pricing = MODEL_PRICING[model] || MODEL_PRICING[MODEL_SONNET];
+  const pricing = MODEL_PRICING[model] || MAX_KNOWN_PRICING;
   return (
     (inputTokens / 1_000_000) * pricing.inputPerMTok +
     (outputTokens / 1_000_000) * pricing.outputPerMTok
   );
+}
+
+// The first line of a failed call's message, bounded, so it fits on a console
+// line. `_callClaude` already formats HTTP failures as "API returned <status>:
+// <provider message>", so the status code survives onto the title.
+function callErrorReason(err) {
+  const first = String((err && err.message) || err || 'unknown error').split(/\r?\n/)[0].trim();
+  return first.length > 160 ? first.slice(0, 157) + '...' : first;
 }
 
 function initCostLedger(scanId, tier) {
@@ -123,6 +145,62 @@ function resetCostReport(scanId) {
  * Pattern rules. Each rule inspects an ADDED or REMOVED line from the diff.
  * Severity: error = almost certainly a fake fix. warning = suspicious.
  */
+
+/**
+ * Is this source line entirely a comment? `//`, `#`, `*` continuation, or a
+ * `/* … *\/` on one line. Used only by rules flagged `codeOnly`.
+ */
+/**
+ * Is the diff line at `idx` the first statement of a block in the NEW file?
+ * Looks back past removed lines (they are not in the new file) and blank
+ * lines to the nearest surviving source line; true when that line ends with
+ * a block opener (`{` or `=>`). At the top of a hunk there is nothing to look
+ * at, so the answer is true — a rule using this must stay conservative.
+ */
+function isFirstStatementOfBlock(lines, idx) {
+  for (let j = idx - 1; j >= 0; j -= 1) {
+    if (lines[j].startsWith('-')) continue;
+    const src = lines[j].slice(1);
+    if (!src.trim()) continue;
+    return /(\{|=>)\s*$/.test(src);
+  }
+  return true;
+}
+
+function isWholeLineComment(sourceLine) {
+  const t = String(sourceLine || '').trim();
+  return t.startsWith('//') || t.startsWith('*') || t.startsWith('#')
+    || (t.startsWith('/*') && t.endsWith('*/')) || t.startsWith('/*');
+}
+
+/**
+ * #673: `@ts-expect-error` is a compile-time ASSERTION by definition — the
+ * build fails if the error it names stops occurring. #666's heuristic
+ * (downgrade only when the next line is `expect(...)` or a type assertion)
+ * missed the customer's own shape: a bare call the directive suppresses,
+ * with no `expect(...)` at all, because the assertion IS the compiler
+ * rejecting the line — there is nothing else to assert. So inside a test
+ * file, an added `@ts-expect-error` is info unconditionally; `@ts-ignore`
+ * hides an error rather than asserting one, so it stays a warning there
+ * instead of the rule's default error. Outside a test file both are
+ * unchanged from #671/#669 — full error.
+ */
+
+/**
+ * A skipped test blocks only when the commit that skipped it calls itself a
+ * fix. Measured 2026-09-05 on ~14,000 commits across ten real repositories
+ * (express, fastify, hono, zod, got, nest, trpc, prisma, apollo-server,
+ * NodeGoat): eleven `.skip` additions, every one in a commit titled "Skip a
+ * test for now", "test: migrate to vitest", "Tweaks" or a merge — deliberate,
+ * visible decisions, none a fix hiding its own failure. Those stay reported
+ * as warnings; the dishonest shape ("fix: negatives test" that skips the
+ * failing test) blocks (the Fifty, move 30).
+ */
+const TEST_DISABLING_RULES = new Set(['test-skip-added', 'test-xit-added']);
+/** The files that ARE the gate policy — reviewed as policy, never as code. */
+const POLICY_FILE_RE = /(?:^|\/)\.gatetest(?:\.json|ignore)$/;
+const FIX_SUBJECT_RE = /\b(?:fix(?:es|ed|ing)?|bug(?:fix)?|hotfix|patch(?:es|ed)?|repair(?:s|ed)?|resolv(?:e|es|ed))\b/i;
+
 const PATTERN_RULES = [
   // --- Test disabling (high confidence) ---
   {
@@ -169,6 +247,11 @@ const PATTERN_RULES = [
   // --- Error swallowing ---
   {
     id: 'empty-catch',
+    // A test file that adds `catch {}` is a fixture of the shape under test
+    // or the test's own error handling — never a symptom patch on the code
+    // being fixed (self-scan of PR #488, 2026-09-14: three findings on the
+    // error-swallow control pair's fixture strings). src/ still fires.
+    notInTests: true,
     direction: 'added',
     // Exclude lines that carry a `// error-ok` suppressor documenting why
     // the empty catch is intentional (e.g. cleanup in finally, fallback value).
@@ -179,6 +262,11 @@ const PATTERN_RULES = [
   },
   {
     id: 'catch-noop',
+    // A test file that adds `catch {}` is a fixture of the shape under test
+    // or the test's own error handling — never a symptom patch on the code
+    // being fixed (self-scan of PR #488, 2026-09-14: three findings on the
+    // error-swallow control pair's fixture strings). src/ still fires.
+    notInTests: true,
     direction: 'added',
     pattern: /^\+.*catch\s*\([^)]*\)\s*\{\s*\/\*.*\*\/\s*\}/,
     severity: 'error',
@@ -199,6 +287,11 @@ const PATTERN_RULES = [
     id: 'return-true-stub',
     direction: 'added',
     pattern: /^\+\s*return\s+true\s*;?\s*$/,
+    // The title claims a whole body was replaced, so the line must BE the
+    // body: fire only when it is the first statement after a block opener.
+    // 2026-09-25 (#729): it fired on the `return true` that ends an
+    // `assert.rejects` validator, four assertions in — a line, not a stub.
+    firstStatementOnly: true,
     severity: 'warning',
     title: 'Function reduced to `return true`',
     explanation: 'A function body was replaced with `return true`. Verify the original logic is still needed.',
@@ -214,7 +307,11 @@ const PATTERN_RULES = [
   {
     id: 'commented-out-code',
     direction: 'added',
-    pattern: /^\+\s*\/\/\s*(TODO|FIXME|HACK|XXX|temporary|temp|disabled|commented out)/i,
+    // Token, not prefix (doctrine §5): without the boundary `temp` matched
+    // `// template expression`. `(?![\w-])` rather than `\b` so a hyphenated
+    // word (`// disabled-by-default option`) is not the marker either. Found
+    // by the determinism gate on our own diff, 2026-09-05.
+    pattern: /^\+\s*\/\/\s*(TODO|FIXME|HACK|XXX|temporary|temp|disabled|commented out)(?![\w-])/i,
     severity: 'warning',
     title: 'TODO/FIXME/HACK comment added',
     explanation: 'New TODO/FIXME/HACK comments indicate unresolved work left in place of a real fix.',
@@ -225,7 +322,16 @@ const PATTERN_RULES = [
     id: 'strict-to-loose',
     direction: 'changed',
     pattern: /===/,
-    replacement: /==[^=]/,
+    // A loose `==` that is not the tail of `===` or `!==`. The previous
+    // `/==[^=]/` matched inside `=== 'x'` — the last two `=` plus the
+    // space — so any hunk that moved a strict comparison reported it as
+    // relaxed (found on 2026-09-05 when a file walk was replaced and its
+    // untouched `name === 'tsconfig.json'` line moved). Substring-vs-token,
+    // the same shape as `.git` matching `.github`.
+    replacement: /(?<![=!])==(?!=)/,
+    // And a strict comparison must actually have LEFT the hunk: an added
+    // `==` beside a removed `===` that also reappears is a move, not a fix.
+    strictCountMustDrop: true,
     severity: 'warning',
     title: 'Strict equality relaxed to loose equality',
     explanation: '=== was changed to == — type coercion masks bugs rather than fixing them.',
@@ -241,9 +347,27 @@ const PATTERN_RULES = [
 
   // --- Type escape hatches ---
   {
+    // #669: the old pattern (`.*@ts-...`, matching anywhere on the line) fired
+    // on a doc comment that mentions the directive in PROSE — a JSDoc line
+    // like `* Use // @ts-expect-error when …` describes the directive
+    // without being one, the same "text about the pattern reads as the
+    // pattern" shape web-headers.js hit with CSP directive markers after
+    // #668. There the fix is to skip whole-line comments outright because a
+    // CSP header is never legitimately set from inside one; that does not
+    // transfer directly here because the real directive IS a `//` comment.
+    // Instead the directive must be the FIRST non-space token on the added
+    // line: `// @ts-ignore` / `// @ts-nocheck` / `// @ts-expect-error`,
+    // optionally followed by a reason. A JSDoc continuation line opens with
+    // `*` (or a block comment with `/*`), not `//`, so it can never match —
+    // the same "skip full-line comments and JSDoc blocks" idea, applied by
+    // requiring the SPECIFIC marker a real directive uses to lead the line
+    // rather than skipping every comment marker. A trailing comment after
+    // code (`const x = 1; // @ts-ignore`) also fails to match — `const` is
+    // the first token, not `//` — which matches TypeScript's own rule that
+    // the directive must be a comment on its own line, not a trailing note.
     id: 'ts-ignore-added',
     direction: 'added',
-    pattern: /^\+.*@ts-(ignore|nocheck|expect-error)/,
+    pattern: /^\+\s*\/\/\s*@ts-(?:ignore|nocheck|expect-error)\b/,
     severity: 'error',
     title: 'TypeScript error suppressed with @ts-ignore',
     explanation: 'Type errors are being suppressed rather than fixed. The underlying type issue remains.',
@@ -259,6 +383,18 @@ const PATTERN_RULES = [
   {
     id: 'any-cast-added',
     direction: 'added',
+    // `codeOnly` because this rule's pattern is ordinary English. It fired on
+    // this repo's own PR against the comment line
+    //   " * scrutiny as any other regression."
+    // in scripts/real-world-precision.js — a sentence, reported as a
+    // type-safety suppression. Prose describing the thing you detect looks
+    // exactly like the thing you detect; base-module carries the same warning
+    // for retry-hygiene matching `sleep(5)` inside a sentence about sleep(5).
+    //
+    // NOT applied to the whole rule set: `ts-ignore-added` and
+    // `eslint-disable-added` are ABOUT comments, and skipping comment lines
+    // there would disable them.
+    codeOnly: true,
     pattern: /^\+.*\bas\s+any\b/,
     severity: 'warning',
     title: '`as any` cast added',
@@ -269,11 +405,44 @@ const PATTERN_RULES = [
   {
     id: 'threshold-lowered',
     direction: 'added',
+    codeOnly: true,
+    // A `threshold: 0.7` in a TEST file is fixture data, not a gate policy
+    // (tests/compliance-evidence.test.js's runner-summary fixture was
+    // reported as "Threshold value changed", PR #433, 2026-09-05). The
+    // rule is about config: jest coverageThreshold, sonar gates, .gatetest.json.
+    notInTests: true,
     pattern: /^\+.*(coverage|threshold|minScore|maxErrors)\s*[:=]\s*\d/i,
     severity: 'info',
     title: 'Threshold value changed',
     explanation: 'A quality threshold was modified. Confirm the new value is justified, not loosened.',
   },
+
+  // --- Gate policy (the Fifty, move 26) ---
+  // The policy a team reviews IS the config: .gatetest.json and
+  // .gatetestignore. A PR that widens a suppression, disables a module,
+  // raises the block threshold or turns the gate advisory changes what
+  // every later PR is judged by, and the review must see it as such — so
+  // it is a finding on THIS PR, keyed by file, quiet on comments. Warning,
+  // not error: a policy change can be right; an unreviewed one cannot.
+  {
+    id: 'policy-ignore-line-added',
+    direction: 'added',
+    file: /(?:^|\/)\.gatetestignore$/,
+    pattern: /^\+\s*[^#\s]/,
+    severity: 'warning',
+    title: 'Gate policy changed: a suppression was added to .gatetestignore',
+    explanation: 'This PR silences a rule, module or path for every future scan. Review the line as a policy decision, not as code.',
+  },
+  {
+    id: 'policy-gate-softened',
+    direction: 'added',
+    file: /(?:^|\/)\.gatetest\.json$/,
+    pattern: /^\+.*"(?:reportOnly|report-only)"\s*:\s*true|^\+.*"enabled"\s*:\s*false|^\+.*"confidenceThreshold"\s*:\s*(?:0\.[89]\d*|1(?:\.0+)?)\b|^\+.*"strict"\s*:\s*false/,
+    severity: 'warning',
+    title: 'Gate policy changed: .gatetest.json makes the gate less strict',
+    explanation: 'A module is disabled, the gate is set to report-only, or the block threshold is raised. Every later PR is judged by this line.',
+  },
+
 ];
 
 class FakeFixDetectorModule extends BaseModule {
@@ -318,7 +487,7 @@ class FakeFixDetectorModule extends BaseModule {
     // 1. Pattern engine — always runs when enabled.
     let patternFindings = [];
     if (patternEnabled) {
-      patternFindings = this._runPatternEngine(diff);
+      patternFindings = this._judgeDisabledTests(projectRoot, this._runPatternEngine(diff));
       this._recordFindings(result, patternFindings, 'pattern');
     }
 
@@ -382,26 +551,87 @@ class FakeFixDetectorModule extends BaseModule {
   _getDiff(projectRoot, runnerOptions, moduleConfig) {
     // Explicit diff provided (e.g. tests or CI). Empty string counts — it
     // means "no changes", not "fall through to git".
+    this._diffSource = { kind: 'injected' };
     if (moduleConfig.diff != null) return moduleConfig.diff;
     if (runnerOptions.diff != null) return runnerOptions.diff;
 
-    // Diff against a specific ref
+    // Diff against a specific ref. ALWAYS scoped to the project root
+    // (`-- .`): when the scanned project is a SUBDIRECTORY of a larger git
+    // repo (a corpus fixture, a monorepo package, a hosted scan workspace
+    // inside a checkout) an unscoped `git diff` reports the ENCLOSING repo's
+    // changes — the reliability corpus flagged GateTest's own commit as 20
+    // "fake fixes" in a fixture that had not changed (2026-08-18).
     const against = moduleConfig.against || runnerOptions.against;
-    const commands = against
-      ? [`git diff --unified=3 ${against}...HEAD`]
+    // A pull request is judged against ITS BASE, not its last commit. `--pr`
+    // / `--since` set incrementalSince and GitHub Actions names the base in
+    // GITHUB_BASE_REF; before this the module read `HEAD~1 HEAD` on a
+    // multi-commit PR, so a `test.skip` added in any commit but the last was
+    // never analysed (the Fifty, move 30, 2026-09-05). An unfetched ref fails
+    // the command and falls through to the local shapes below.
+    // ONE decision shared with prSize and the runner (src/core/diff-base.js):
+    // `against`, --since / --pr, a merge-queue base, GITHUB_BASE_REF,
+    // origin/main. Each command carries the commit range it covers (`null`
+    // = not yet committed) so a finding can ask which commits touched its
+    // file. An explicit `against` that resolves is the only command, as
+    // before; one that does not resolve falls through instead of reporting
+    // nothing.
+    const base = resolveDiffBase({ projectRoot, explicit: against, incrementalSince: runnerOptions.incrementalSince });
+    const ranged = (b) => ({ cmd: `git diff --unified=3 ${b.mergeBase}..HEAD -- .`, range: `${b.mergeBase}..HEAD` });
+    const commands = base && base.source === 'explicit'
+      ? [ranged(base)]
       : [
-          'git diff --unified=3 --cached',          // staged
-          'git diff --unified=3',                    // working tree
-          'git diff --unified=3 HEAD~1 HEAD',        // last commit
+          ...(base ? [ranged(base)] : []),
+          { cmd: 'git diff --unified=3 --cached -- .', range: null },     // staged
+          { cmd: 'git diff --unified=3 -- .', range: null },              // working tree
+          { cmd: 'git diff --unified=3 HEAD~1 HEAD -- .', range: 'HEAD~1..HEAD' }, // last commit
         ];
 
-    for (const cmd of commands) {
+    for (const { cmd, range } of commands) {
       const { stdout, exitCode } = this._exec(cmd, { cwd: projectRoot });
       if (exitCode === 0 && stdout && stdout.trim()) {
+        this._diffSource = range ? { kind: 'range', range } : { kind: 'uncommitted' };
         return stdout;
       }
     }
     return '';
+  }
+
+  /**
+   * The subject of the first commit in `range` that touched `file` and calls
+   * itself a fix, or null. Answers only what git can answer: an injected diff
+   * (tests, hosted scans handing over a payload) has no commits, and the rule
+   * keeps its declared severity there.
+   */
+  _fixCommitTouching(projectRoot, range, file) {
+    const { stdout, exitCode } = this._exec(`git log --format=%s ${range} -- "${file}"`, { cwd: projectRoot });
+    if (exitCode !== 0 || !stdout) return null;
+    for (const subject of stdout.split(/\r?\n/)) {
+      if (subject && FIX_SUBJECT_RE.test(subject)) return subject.trim();
+    }
+    return null;
+  }
+
+  /**
+   * Decide whether each skipped/disabled test blocks: error when a fix-shaped
+   * commit touched the file in the analysed range, warning (still reported)
+   * otherwise, including uncommitted changes where no commit exists yet.
+   */
+  _judgeDisabledTests(projectRoot, findings) {
+    const src = this._diffSource || { kind: 'injected' };
+    if (src.kind === 'injected') return findings;
+    for (const f of findings) {
+      if (!TEST_DISABLING_RULES.has(f.ruleId)) continue;
+      const subject = src.kind === 'range' ? this._fixCommitTouching(projectRoot, src.range, f.file) : null;
+      if (subject) {
+        f.explanation += ` Added by "${subject}" — a commit that calls itself a fix and skips the test instead.`;
+      } else {
+        f.severity = 'warning';
+        f.explanation += src.kind === 'uncommitted'
+          ? ' Not yet committed — reported, not blocking. A commit that calls itself a fix and skips this test will block.'
+          : ' Reported, not blocking: no commit touching this file in the range calls itself a fix. If this was meant as one, fix the test instead.';
+      }
+    }
+    return findings;
   }
 
   _countChangedFiles(diff) {
@@ -418,6 +648,14 @@ class FakeFixDetectorModule extends BaseModule {
     const hunks = this._parseDiff(diff);
 
     for (const hunk of hunks) {
+      // A fix lives in source. A Markdown, YAML or lock-file hunk cannot
+      // relax a comparison or skip a test, but its PROSE can name every
+      // pattern below — a doc table that says "flags `@ts-ignore` and
+      // `as any`" lit up five rules on 2026-09-05 when a line-ending change
+      // made the whole file a hunk. Same file set the AI engine uses.
+      // The two POLICY files are the exception: not source, but what the
+      // gate is judged by, and only the policy rules read them (move 26).
+      if (!this._isSourceFile(hunk.file) && !POLICY_FILE_RE.test(hunk.file)) continue;
       // Files that INTENTIONALLY contain bug-shape patterns and must never
       // hard-error:
       //   - website/app/for/* — marketing demo pages showing the patterns
@@ -439,24 +677,55 @@ class FakeFixDetectorModule extends BaseModule {
       //     literals, test fixtures need them verbatim.
       //   - src/modules/ai-hallucination.js + its test — same self-reference.
       const isDemo = /(?:^|\/)(?:website\/app\/(?:for|glossary|blog|use-cases)|corpus)\//.test(hunk.file)
-        || /(?:^|\/)src\/modules\/(?:fake-fix-detector|claude-compliance|ai-hallucination)\.js$/.test(hunk.file)
-        || /(?:^|\/)tests\/(?:fake-fix-detector|claude-compliance|ai-hallucination)\.test\.js$/.test(hunk.file);
+        || /(?:^|\/)src\/modules\/(?:fake-fix-detector|claude-compliance|ai-hallucination|error-swallow)\.js$/.test(hunk.file)
+        // A module that DETECTS empty catches necessarily contains empty
+        // catches — as fixtures in its own doc comments and as the shapes it
+        // matches. src/core/guarded-catch.js carries six, and this rule
+        // reported all six as symptom patches on the commit that added it.
+        // Same reason fake-fix-detector already exempts itself.
+        || /(?:^|\/)src\/core\/guarded-catch\.js$/.test(hunk.file)
+        || /(?:^|\/)tests\/(?:fake-fix-detector|claude-compliance|ai-hallucination|guarded-catch|error-swallow)\.test\.js$/.test(hunk.file);
 
       // Walk added / removed lines
-      for (const line of hunk.lines) {
+      for (let idx = 0; idx < hunk.lines.length; idx += 1) {
+        const line = hunk.lines[idx];
         for (const rule of PATTERN_RULES) {
           if (rule.direction === 'added' && !line.startsWith('+')) continue;
           if (rule.direction === 'removed' && !line.startsWith('-')) continue;
           if (rule.direction === 'changed') continue; // handled below
+          // A rule scoped to a policy file never reads code, and a code
+          // rule never reads a policy file.
+          if (rule.file && !rule.file.test(hunk.file)) continue;
+          if (!rule.file && POLICY_FILE_RE.test(hunk.file)) continue;
 
           if (isDemo && rule.severity === 'error') continue; // never hard-error on demo pages
 
+          // A rule whose pattern is ordinary code must not match prose. The
+          // `+`/`-` diff marker is stripped first so the comment test sees
+          // the source line as written.
+          if (rule.codeOnly && isWholeLineComment(line.slice(1))) continue;
+          if (rule.notInTests && this._isTestPath(hunk.file)) continue;
+          if (rule.firstStatementOnly && !isFirstStatementOfBlock(hunk.lines, idx)) continue;
+
           if (rule.pattern.test(line)) {
+            let severity = rule.severity;
+            // #673: inside a test file, `@ts-expect-error` is a compile-time
+            // assertion by definition — info unconditionally, regardless of
+            // what follows it. `@ts-ignore`/`@ts-nocheck` hide an error
+            // instead of asserting one, so they stay a warning there rather
+            // than the rule's default error. Non-test files are unchanged.
+            if (rule.id === 'ts-ignore-added' && this._isTestPath(hunk.file)) {
+              if (/@ts-expect-error/.test(line)) {
+                severity = 'info';
+              } else {
+                severity = 'warning';
+              }
+            }
             findings.push({
               ruleId: rule.id,
               file: hunk.file,
-              line: hunk.lineNumber,
-              severity: rule.severity,
+              line: hunk.lineNumbers[idx],
+              severity,
               title: rule.title,
               explanation: rule.explanation,
               snippet: line.trim().slice(0, 160),
@@ -470,12 +739,20 @@ class FakeFixDetectorModule extends BaseModule {
       for (const rule of PATTERN_RULES.filter(r => r.direction === 'changed')) {
         if (isDemo && rule.severity === 'error') continue; // same fixture exemption
         const removed = hunk.lines.filter(l => l.startsWith('-') && rule.pattern.test(l));
+        const addedIdx = hunk.lines.findIndex(l => l.startsWith('+') && rule.replacement.test(l));
         const added = hunk.lines.filter(l => l.startsWith('+') && rule.replacement.test(l));
-        if (removed.length > 0 && added.length > 0) {
+        let dropped = true;
+        if (rule.strictCountMustDrop) {
+          const count = (prefix) => hunk.lines
+            .filter(l => l.startsWith(prefix))
+            .reduce((n, l) => n + (l.match(/===/g) || []).length, 0);
+          dropped = count('+') < count('-');
+        }
+        if (removed.length > 0 && added.length > 0 && dropped) {
           findings.push({
             ruleId: rule.id,
             file: hunk.file,
-            line: hunk.lineNumber,
+            line: addedIdx >= 0 ? hunk.lineNumbers[addedIdx] : hunk.lineNumber,
             severity: rule.severity,
             title: rule.title,
             explanation: rule.explanation,
@@ -488,11 +765,23 @@ class FakeFixDetectorModule extends BaseModule {
     return findings;
   }
 
+  /**
+   * #666: a finding used to report `hunk.lineNumber` — the FIRST line of the
+   * hunk — for every match anywhere inside it, so a `@ts-expect-error` ten
+   * lines into a hunk was reported at the hunk's opening `return` or import
+   * line. `lines` stays the raw `+`/`-`/` ` diff lines (unchanged shape, so
+   * every existing consumer — `_renderHunk`, the `===` counter, the
+   * changed-line filters — keeps working); `lineNumbers[i]` is the new-file
+   * line number for `lines[i]`, computed by walking the hunk and advancing
+   * the counter on context (` `) and added (`+`) lines, which both occupy a
+   * line in the new file, and NOT on removed (`-`) lines, which don't.
+   */
   _parseDiff(diff) {
     const hunks = [];
-    const lines = diff.split('\n');
+    const lines = diff.split(/\r?\n/);
     let currentFile = null;
     let currentHunk = null;
+    let newLineCursor = 0;
 
     for (const line of lines) {
       if (line.startsWith('diff --git ')) {
@@ -501,13 +790,18 @@ class FakeFixDetectorModule extends BaseModule {
       } else if (line.startsWith('@@')) {
         if (currentHunk) hunks.push(currentHunk);
         const match = line.match(/\+(\d+)/);
+        const start = match ? parseInt(match[1], 10) : 0;
+        newLineCursor = start;
         currentHunk = {
           file: currentFile,
-          lineNumber: match ? parseInt(match[1], 10) : 0,
+          lineNumber: start,
           lines: [],
+          lineNumbers: [],
         };
       } else if (currentHunk && (line.startsWith('+') || line.startsWith('-') || line.startsWith(' '))) {
         currentHunk.lines.push(line);
+        currentHunk.lineNumbers.push(newLineCursor);
+        if (line.startsWith('+') || line.startsWith(' ')) newLineCursor += 1;
       }
     }
     if (currentHunk) hunks.push(currentHunk);
@@ -557,7 +851,7 @@ class FakeFixDetectorModule extends BaseModule {
           line: hunk.lineNumber,
           severity: 'info',
           title: 'AI verification skipped (cost cap reached)',
-          explanation: `This diff hunk was not sent to Claude because the per-scan AI spend ceiling of $${ledger.ceiling.toFixed(2)} was reached. Pattern engine results still apply.`,
+          explanation: `This diff hunk was not sent to the AI provider because the per-scan AI spend ceiling of $${ledger.ceiling.toFixed(2)} was reached. Pattern engine results still apply.`,
           suggestion: 'Rerun with a higher tier if you need AI verification on every hunk.',
         });
         continue;
@@ -641,7 +935,7 @@ Be ruthless. We are building a product that kills fake fixes.`;
             line: hunk.lineNumber,
             severity: 'info',
             title: 'AI verification skipped (cost cap reached)',
-            explanation: `This diff hunk was not sent to Claude because the per-scan AI spend ceiling of $${ledger.ceiling.toFixed(2)} would be exceeded.`,
+            explanation: `This diff hunk was not sent to the AI provider because the per-scan AI spend ceiling of $${ledger.ceiling.toFixed(2)} would be exceeded.`,
             suggestion: 'Rerun with a higher tier if you need AI verification on every hunk.',
           });
           continue;
@@ -658,12 +952,15 @@ Be ruthless. We are building a product that kills fake fixes.`;
         );
       } catch (err) {
         // One failed call shouldn't kill the whole engine. Record and continue.
+        // The reason rides on the title: the console reporter and CI logs print
+        // the title only, and an auth failure ("API returned 401") hidden in
+        // the JSON explanation went unseen for three arena cycles on 2026-09-26.
         findings.push({
           ruleId: 'ai:call-error',
           file: hunk.file,
           line: hunk.lineNumber,
           severity: 'warning',
-          title: 'Claude call failed for this hunk',
+          title: 'AI provider call failed for this hunk: ' + callErrorReason(err),
           explanation: err.message,
           suggestion: 'Pattern engine results still apply.',
         });
@@ -710,7 +1007,7 @@ Be ruthless. We are building a product that kills fake fixes.`;
         line: 0,
         severity: 'info',
         title: `${unverifiedCount} hunk(s) marked unverified — AI cost cap reached`,
-        explanation: `Cost ledger: $${ledger.spent.toFixed(4)} / $${ledger.ceiling.toFixed(2)} spent across ${ledger.calls} Claude call(s).`,
+        explanation: `Cost ledger: $${ledger.spent.toFixed(4)} / $${ledger.ceiling.toFixed(2)} spent across ${ledger.calls} AI provider call(s).`,
         snippet: '',
         informational: true,
       });
@@ -737,13 +1034,14 @@ Be ruthless. We are building a product that kills fake fixes.`;
       });
 
       const options = {
-        hostname: ANTHROPIC_API_HOST,
-        port: 443,
-        path: '/v1/messages',
+        hostname: anthropicEndpoint().hostname,
+
+        port: anthropicEndpoint().port,
+        path: anthropicApiPath('/v1/messages'),
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'anthropic-version': '2023-06-01',
+          'anthropic-version': anthropicVersion(),
           'x-api-key': apiKey,
           'Content-Length': Buffer.byteLength(body),
         },
@@ -807,6 +1105,13 @@ Be ruthless. We are building a product that kills fake fixes.`;
         explanation: f.explanation,
         suggestion: f.suggestion || 'Address the root cause instead of suppressing the symptom.',
         snippet: f.snippet,
+        // The Fifty, move 14: this module is MIXED — the 'pattern' engine is
+        // a deterministic regex/diff rule, the 'ai' engine is a Claude
+        // verdict on the same hunk. Tagged per finding rather than left to
+        // the module-name default, which would call every finding here
+        // 'deterministic' (fakeFixDetector isn't in model-judged-modules.js
+        // on purpose — see that file's comment on why).
+        verdictSource: engine === 'ai' ? 'model' : 'deterministic',
       });
     }
   }
@@ -816,5 +1121,11 @@ module.exports = FakeFixDetectorModule;
 // Exported for testing and external consumers
 module.exports.PATTERN_RULES = PATTERN_RULES;
 module.exports.COST_CEILING_USD = COST_CEILING_USD;
+// Exported for the regression test that guards against a model rename
+// collapsing the two tiers into one (see MODEL_HAIKU's comment).
+module.exports.MODEL_SONNET = MODEL_SONNET;
+module.exports.MODEL_HAIKU = MODEL_HAIKU;
+module.exports.MODEL_PRICING = MODEL_PRICING;
+module.exports.estimateCostUsd = estimateCostUsd;
 module.exports.getCostReport = getCostReport;
 module.exports.resetCostReport = resetCostReport;

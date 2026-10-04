@@ -3,7 +3,7 @@
  *
  * Handles Slack slash commands from the GateTest bot.
  * Configure the slash command endpoint in your Slack App settings:
- *   URL: https://gatetest.ai/api/slack/events
+ *   URL: https://gatetest.io/api/slack/events
  *   Command: /gatetest
  *
  * Supported commands:
@@ -29,12 +29,14 @@ import {
   postToWebhook,
   buildScanCompleteBlocks,
 } from "@/app/lib/slack-notifier";
+import { SITE_URL } from "@/app/lib/site-url";
+import { FULL_SCAN_MODULES } from "@/app/lib/module-count";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const SIGNING_SECRET = process.env.SLACK_SIGNING_SECRET || "";
-const BASE_URL       = process.env.NEXT_PUBLIC_BASE_URL || "https://gatetest.ai";
+const BASE_URL       = SITE_URL;
 
 // Respond immediately (within Slack's 3s window) then fire async work
 export async function POST(req: NextRequest): Promise<NextResponse> {
@@ -42,8 +44,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const timestamp = req.headers.get("x-slack-request-timestamp") || "";
   const signature = req.headers.get("x-slack-signature") || "";
 
-  // ── 1. Verify signature ───────────────────────────────────────────────────
-  if (SIGNING_SECRET && !verifySlashSignature(timestamp, rawBody, signature, SIGNING_SECRET)) {
+  // ── 1. Verify signature — FAIL CLOSED ─────────────────────────────────────
+  // With no signing secret configured this route used to accept ANY POST as
+  // a genuine slash command: a forged request could trigger a scan on the
+  // internal key and have the result posted to an attacker-chosen
+  // response_url (2026-08-18 audit). Unconfigured means unavailable.
+  if (!SIGNING_SECRET) {
+    return NextResponse.json({ error: "Slack integration is not configured on this deployment" }, { status: 503 });
+  }
+  if (!verifySlashSignature(timestamp, rawBody, signature, SIGNING_SECRET)) {
     return NextResponse.json({ error: "Invalid Slack signature" }, { status: 401 });
   }
 
@@ -60,7 +69,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       slashResponse(
         "*GateTest slash commands:*\n" +
         "`/gatetest scan <github-url>`  — Quick scan of a repo (4 core modules, ~8s)\n" +
-        "`/gatetest scan <github-url> full`  — Full 120-module deep scan\n" +
+        `\`/gatetest scan <github-url> full\`  — Full scan (${FULL_SCAN_MODULES}-module repository suite)\n` +
         "`/gatetest scan <github-url> smart`  — Diff-aware smart scan (auto-selects relevant modules)\n" +
         "`/gatetest status`  — Platform health check\n" +
         "`/gatetest help`  — This message\n\n" +

@@ -4,12 +4,13 @@
  * Central ingest for anonymized per-scan finding signal. CLI/MCP machines
  * flush their local buffer here (see src/core/telemetry-uploader.js); the
  * body is { records: [...] } where each record is module names + integer
- * counts + gate status. NEVER code, paths, finding text, or repo identity.
+ * counts + gate status, plus per-rule ids with fired / silenced integers
+ * (the /noise leaderboard). NEVER code, paths, finding text, or repo identity.
  *
  * Defense in depth: the recorder already strips PII, and sanitizeRecord here
  * REJECTS any record carrying a path/content/message-shaped key. The store
  * degrades softly when DATABASE_URL is unset (returns 503 so the client keeps
- * buffering) — which is exactly today's state while gatetest.ai is stale.
+ * buffering) — which is exactly today's state while gatetest.io is stale.
  *
  *   200 { ok: true, accepted, rejected }   — persisted (client drops the batch)
  *   400 { ok: false, error }               — malformed / all records rejected
@@ -31,6 +32,9 @@ const _telemetryLimiter = createLimiter(PRESETS.telemetry);
 
 export const runtime = "nodejs";
 
+// auth-public — anonymous flywheel ingest from CLI/MCP machines, which hold no
+// credential by design. Body is module names + integer counts only (sanitizeRecord
+// REJECTS path/content/message-shaped keys); rate limited above.
 export async function POST(req: NextRequest) {
   const _rl = await _telemetryLimiter.guard(req);
   if (!_rl.allowed) {

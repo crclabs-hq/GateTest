@@ -6,6 +6,11 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
+const { isNonUserFacingPage, isSpaShell, isImageRenderer } = require('../core/scan-scope');
+const { maskSource } = require('../core/source-strip');
+const { lineLocator } = require('../core/line-at');
+const { isApiEndpointPath } = require('../core/api-path');
 
 // Named CSS colors mapped to RGB values
 const NAMED_COLORS = {
@@ -31,6 +36,14 @@ const NAMED_COLORS = {
   fuchsia: { r: 255, g: 0, b: 255 },
 };
 
+// Reusable fragments/partials/components get their labels and alt text from
+// the page that includes them; a missing attribute THERE is a warning, on a
+// real page it stays an error.
+const FRAGMENT_PATH_RE = /(^|\/)(fragments?|partials?|includes?|_includes|components?|snippets?|layouts?)\//i;
+
+// `isImageRenderer` lives in src/core/scan-scope.js beside isSpaShell (one
+// definition); re-exported below for callers that still reach it here.
+
 class AccessibilityModule extends BaseModule {
   constructor() {
     super('accessibility', 'Accessibility (WCAG 2.2, AA + AAA-aligned) Audit');
@@ -38,6 +51,29 @@ class AccessibilityModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
+
+    // Hosted URL scan: the route fetched the page once and shared the HTML
+    // via config.livePage — audit the ACTUAL rendered markup instead of
+    // reading source files that don't exist for this scan.
+    if (config && config.livePage) {
+      if (this._isJsonApiHost(config)) {
+        this._notChecked(result, 'JSON API host — HTML checks do not apply');
+        return;
+      }
+      // Under --crawl the crawler hands over every page it fetched (#815):
+      // each is audited by the same checks, findings folded per page.
+      const pages = this._crawledPages(config);
+      if (pages) this._runLiveCrawl(pages, result);
+      else this._runLive(config.livePage, result);
+      await this._checkLiveContrast(config, result);
+      return;
+    }
+
+    if (this._isUrlOnlyScan(config)) {
+      this._notChecked(result, 'this module reads HTML/CSS source files, not a live URL — no project files or fetched page were provided for this scan');
+      return;
+    }
+
     const htmlFiles = this._collectFiles(projectRoot, ['.html', '.htm', '.jsx', '.tsx', '.vue', '.svelte']);
 
     if (htmlFiles.length === 0) {
@@ -47,29 +83,54 @@ class AccessibilityModule extends BaseModule {
       // don't hurt our launch. Static test fixtures under public/ are also
       // excluded (logos.html is a logo grid for screenshots, not a user page).
       const INTERNAL_PATH_RE = /(?:^|\/)(?:website\/app\/admin\/|website\/app\/dashboard\/|website\/public\/)/;
+      // Per-run state for the input-label rule (#842 DR-c): literal <input>
+      // findings wait here until every file has been read, so a component
+      // defined in the repo can be reported ONCE, at its definition, with
+      // its call sites — not once per call site.
+      const collapse = { literal: [], components: new Map(), defCache: new Map() };
       for (const file of htmlFiles) {
-        const relPath = path.relative(projectRoot, file);
+        const relPath = repoRelative(projectRoot, file);
         const normalised = relPath.replace(/\\/g, '/');
         if (INTERNAL_PATH_RE.test('/' + normalised)) continue;
+        // The list above is OUR paths and excludes nothing on a customer's
+        // repo. A library's examples/ and sandbox/ are documentation on any
+        // repo — axios @81df7a5 had 23 a11y findings on demo HTML alone.
+        // Scope only: a11y stays error-severity in application code
+        // (Craig 2026-09-01, "keep the a11y blocking, thats quality").
+        if (isNonUserFacingPage(normalised)) continue;
         const content = fs.readFileSync(file, 'utf-8');
+        // Rendered to a PNG by satori / ImageResponse — not a page at all.
+        if (isImageRenderer(content)) continue;
+        // An Angular / React index.html shell OWNS its <head> — `<html lang>`
+        // is checked here like any full document — but its <body> is a mount
+        // point the application fills at runtime: no images, headings or
+        // landmarks to audit in the file (the live a11y probe covers the
+        // rendered page). CleanArchitecture's two shells were told they had
+        // no <main> and no <h1> (2026-09-05).
+        // Every per-element finding carries the line (and column) of the
+        // element it names (#842 DR-b): the checks match by regex over the
+        // whole file, and the match offset is turned into a line here.
+        const at = lineLocator(content);
+        this._checkLanguageAttribute(relPath, content, result, at);
+        if (isSpaShell(content)) continue;
 
-        this._checkImages(relPath, content, result);
-        this._checkFormLabels(relPath, content, result);
-        this._checkHeadingHierarchy(relPath, content, result);
-        this._checkAriaUsage(relPath, content, result);
-        this._checkLanguageAttribute(relPath, content, result);
+        this._checkImages(relPath, content, result, at);
+        this._checkFormLabels(relPath, content, result, { file, projectRoot, at, collapse });
+        this._checkHeadingHierarchy(relPath, content, result, at);
+        this._checkAriaUsage(relPath, content, result, at);
         this._checkLandmarks(relPath, content, result);
-        this._checkFocusManagement(relPath, content, result);
+        this._checkFocusManagement(relPath, content, result, at);
         this._checkReducedMotion(relPath, content, result);
       }
+      this._emitFormLabelFindings(result, collapse);
     }
 
     // Check CSS for contrast and focus styles
     const cssFiles = this._collectFiles(projectRoot, ['.css', '.scss', '.less']);
     for (const file of cssFiles) {
-      const relPath = path.relative(projectRoot, file);
+      const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
-      this._checkCssFocus(relPath, content, result);
+      this._checkCssFocus(relPath, content, result, lineLocator(content));
       this._checkCssReducedMotion(relPath, content, result);
     }
 
@@ -78,15 +139,108 @@ class AccessibilityModule extends BaseModule {
     await this._checkLiveContrast(config, result);
   }
 
-  _checkImages(relPath, content, result) {
+  /**
+   * Live-URL mode: `livePage` is `{ url, status, headers, html }` from ONE
+   * shared fetch the route already made (config.livePage). Reuses the same
+   * check functions the static-file path uses — one definition (Doctrine
+   * §4) of "what makes a page accessible" whether the HTML came from disk
+   * or from the wire.
+   */
+  _runLive(livePage, result) {
+    const before = result.checks.length;
+    if (!this._auditLivePage(livePage, result)) return;
+    const added = result.checks.slice(before).filter((c) => !c.passed).length;
+    result.addCheck('a11y:live-summary', true, {
+      severity: 'info',
+      message: added === 0
+        ? 'Live accessibility check: no issues found on the fetched page'
+        : `Live accessibility check: ${added} issue(s) found on the fetched page`,
+    });
+  }
+
+  /**
+   * Every page the crawl fetched (#815), audited by `_auditLivePage` and
+   * folded per finding by `BaseModule#_foldLivePages`: a missing <main> on
+   * /login cites /login; a site-wide miss is one finding listing pages.
+   */
+  _runLiveCrawl(pages, result) {
+    const issues = this._foldLivePages(pages, result, (page, sink) => this._auditLivePage(page, sink));
+    result.addCheck('a11y:live-summary', true, {
+      severity: 'info',
+      message: issues === 0
+        ? `Live accessibility check: no issues found on ${pages.length} crawled page(s)`
+        : `Live accessibility check: ${issues} distinct issue(s) found across ${pages.length} crawled page(s)`,
+    });
+  }
+
+  /** The checks themselves, against one live page. False when the page could not be fully audited (no body, image, SPA shell). */
+  _auditLivePage(livePage, result) {
+    const html = (livePage && livePage.html) || '';
+    const label = (livePage && livePage.url) || 'fetched page';
+    if (!html) {
+      this._notChecked(result, 'the shared page fetch for this scan returned no HTML body to audit');
+      return false;
+    }
+    if (isImageRenderer(html)) {
+      result.addCheck('a11y:live-summary', true, {
+        severity: 'info',
+        message: 'Fetched response does not look like an HTML page — nothing to audit',
+      });
+      return false;
+    }
+    // An API / GraphQL endpoint is served by a tool, not authored as a content
+    // page — landmark / lang checks do not apply (gluecron.com /api/graphql).
+    if (isApiEndpointPath(label)) {
+      result.addCheck('a11y:live-summary', true, {
+        severity: 'info',
+        message: `${label} is an API / GraphQL endpoint, not a content page — landmark and lang checks not applicable`,
+      });
+      return false;
+    }
+    this._checkLanguageAttribute(label, html, result);
+    if (isSpaShell(html)) {
+      result.addCheck('a11y:live-summary', true, {
+        severity: 'info',
+        message: 'Page is a client-rendered SPA shell — no server-rendered content to audit beyond <html lang>',
+      });
+      return false;
+    }
+    this._checkImages(label, html, result);
+    this._checkFormLabels(label, html, result);
+    this._checkHeadingHierarchy(label, html, result);
+    this._checkAriaUsage(label, html, result);
+    this._checkLandmarks(label, html, result);
+    return true;
+  }
+
+  _checkImages(relPath, content, result, at) {
     // Find <img> tags without alt attribute
     const imgRegex = /<img\b([^>]*?)>/gi;
     let match;
     while ((match = imgRegex.exec(content)) !== null) {
       const attrs = match[1];
+      const where = at ? at(match.index) : {};
+      // The `[^>]*?` stops at the FIRST `>`, which is not always this tag's own.
+      // In JSX a tag can be split across expression boundaries — the badge page
+      // renders a copy-paste HTML snippet as
+      //
+      //   {`<a ...><img src="https://…/api/badge?repo=`}
+      //   <span className="text-emerald-400">owner/repo</span>
+      //   {`" alt="GateTest"></a>`}
+      //
+      // so the first `>` we reach belongs to the <span>, the captured "attrs"
+      // swallow `<span className="…"`, and the alt (which IS there, one line
+      // further down) is never seen. A `<` inside the attributes means we never
+      // found this tag's closing bracket — we have not observed whether alt is
+      // present, so we must not claim it is missing. Reporting our own parse
+      // overrun as a defect in the customer's page is the bug e530232d fixed
+      // for the live-browser checks; this is the static-parse version of it.
+      if (attrs.includes('<')) continue;
       if (!/\balt\s*=/i.test(attrs)) {
         result.addCheck(`a11y:img-alt:${relPath}`, false, {
+          ...(FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
           file: relPath,
+          ...where,
           message: 'Image missing alt attribute',
           suggestion: 'Add alt="description" for informative images or alt="" for decorative',
         });
@@ -94,55 +248,306 @@ class AccessibilityModule extends BaseModule {
     }
   }
 
-  _checkFormLabels(relPath, content, result) {
+  /**
+   * `ctx` is present on the static-file path only: `{ file, projectRoot, at,
+   * collapse }`. With it, every finding carries its line/column, a literal
+   * <input> finding is parked in `collapse.literal` and a call site of a
+   * component the repo defines is parked in `collapse.components`, both
+   * emitted by `_emitFormLabelFindings` once every file has been read
+   * (#842 DR-b/DR-c). Without it (a fetched live page) findings are
+   * emitted as they are found, with no line — a line in served HTML is not
+   * a line anyone can annotate.
+   */
+  /**
+   * Does `behind` end inside an open uppercase component whose opening tag
+   * carries label= / aria-label= / aria-labelledby=? (`<Field label=…>` with
+   * no `</Field>` since.)
+   */
+  /** Is `id` named by a label for= / htmlFor=, an aria-labelledby, or a lookup? */
+  _idIsReferenced(id, text) {
+    if (!id) return false;
+    const esc = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`\\b(?:for|htmlFor)\\s*=\\s*\\{?\\s*["'\`]${esc}["'\`]|aria-labelledby\\s*=\\s*\\{?\\s*["'\`][^"'\`]*\\b${esc}\\b|getElementById\\(\\s*["'\`]${esc}["'\`]|querySelector(?:All)?\\(\\s*["'\`][^"'\`]*#${esc}\\b`).test(text);
+  }
+
+  _openLabelledComponent(behind) {
+    const opens = [...behind.matchAll(/<([A-Z][\w$.]*)\b/g)];
+    for (let k = opens.length - 1; k >= 0; k--) {
+      const name = opens[k][1];
+      const rest = behind.slice(opens[k].index);
+      if (rest.includes(`</${name}>`)) continue;
+      const tagEnd = rest.search(/[^=]>/);
+      const openTag = tagEnd >= 0 ? rest.slice(0, tagEnd + 2) : rest;
+      if (/\/>\s*$/.test(openTag)) continue;
+      return /(^|[\s{])(?:label|aria-label|aria-labelledby)\s*=/.test(openTag);
+    }
+    return false;
+  }
+
+  _checkFormLabels(relPath, content, result, ctx) {
     // Find <input> without associated <label> or aria-label.
     // JSX attributes can contain `>` inside arrow functions (e.g. onChange={() => ...}),
     // so we look ahead up to 600 chars after <input to find label-related attributes
     // rather than trying to capture all attrs in one regex stop-at->  pass.
-    const inputStart = /<input\b/gi;
+    // A UI-kit PRIMITIVE (`components/ui/input.tsx` and friends) forwards
+    // its props — the label is attached wherever it is used, not inside the
+    // primitive. Checking it produces one guaranteed false positive per
+    // design system (shadcn/ui, Radix wrappers; 2026-08-18 audit).
+    if (/(^|\/)(components?\/ui|ui\/primitives?|primitives?)\/(input|textarea|select|checkbox|radio|switch|form)[^/]*$/i.test(relPath.replace(/\\/g, '/'))) return;
+    // Strip HTML and JSX comments so a commented-out <input> is not
+    // "unlabelled" (offsets preserved: the blank is the comment's length).
+    // In a script file, a JS comment that OPENS a line too — a JSDoc
+    // `@param {HTMLInputElement} el  the name <input> element` is prose
+    // (Gluecron workflow-secrets.tsx:160, 2026-10-03). Only line-initial
+    // comments: `accept="image/*"` mid-line must not open a "comment".
+    // Newlines are kept so line numbers stay true.
+    const isScript = /\.(?:[cm]?[jt]sx?)$/i.test(relPath);
+    const contentNoComments = content
+      .replace(/<!--[\s\S]*?-->|\{\s*\/\*(?:(?!\*\/)[\s\S])*\*\/\s*\}/g, (m) => m.replace(/[^\n]/g, ' '))
+      .replace(isScript ? /^[ \t]*\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '))
+      // A code SAMPLE held in a top-level `const EXAMPLE = \`…\`;` is a
+      // string a docs page prints, not markup it renders (Tallrig
+      // docs/components/catalog.tsx:73). Only that declaration shape: a
+      // JSX attribute's template (`class={\`…\`}`) must keep scanning.
+      .replace(isScript ? /^(?:export\s+)?const\s+[\w$]+\s*=\s*`(?:\\[\s\S]|\$\{[^}]*\}|[^`\\])*`\s*;/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '));
+    const at = ctx && ctx.at;
+    const collapse = ctx && ctx.collapse;
+    // Uppercase-initial definitions in this file, in order, so a literal
+    // <input> can be tied to the component that renders it (DR-c).
+    const defs = collapse ? this._componentDefs(contentNoComments) : [];
+    // <select> and <textarea> need a name exactly as <input> does (WCAG
+    // 4.1.2); until 2026-10-04 only <input> was read.
+    const inputStart = /<(?:input|select|textarea)\b/gi;
     let startMatch;
-    while ((startMatch = inputStart.exec(content)) !== null) {
+    while ((startMatch = inputStart.exec(contentNoComments)) !== null) {
       const pos = startMatch.index;
+      const tagName = startMatch[0].slice(1).toLowerCase();
       // Grab a generous lookahead window (covers multiline JSX props + arrow fns)
-      const window = content.slice(pos, pos + 600);
-      // Determine type (default "text")
-      const typeMatch = window.match(/\btype\s*=\s*["'](\w+)["']/i);
-      const type = typeMatch ? typeMatch[1].toLowerCase() : 'text';
-      if (['hidden', 'submit', 'button', 'reset'].includes(type)) continue;
+      const window = contentNoComments.slice(pos, pos + 600);
 
-      // Element ends at the first self-closing /> or the first standalone >
-      // that isn't part of an arrow function (=>) or JSX expression.
-      // We look for the closing marker inside the window.
+      // Element ends at the first self-closing /> or, for <select>/<textarea>,
+      // at the end of the opening tag (the first `>` not part of `=>`).
       const closingSlash = window.search(/\/>/);
-      const snippet = closingSlash >= 0 ? window.slice(0, closingSlash + 2) : window;
+      const openEnd = tagName === 'input' ? -1 : window.search(/[^=]>/);
+      const end = [closingSlash >= 0 ? closingSlash + 2 : -1, openEnd >= 0 ? openEnd + 2 : -1].filter((n) => n > 0);
+      const snippet = end.length ? window.slice(0, Math.min(...end)) : window;
+      // Type from THIS element only — the window can run into the next one
+      // (Tallrig groups.tsx:182 was reported as the next input's "password").
+      const typeMatch = tagName === 'input' && snippet.match(/\btype\s*=\s*["'](\w+)["']/i);
+      const type = typeMatch ? typeMatch[1].toLowerCase() : (tagName === 'input' ? 'text' : tagName);
+      if (['hidden', 'submit', 'button', 'reset'].includes(type)) continue;
+      // A template-engine placeholder REPLACED by a fragment at render time
+      // (Thymeleaf `th:replace` / `th:insert`, spring-petclinic's
+      // inputField fragment renders its own <label for>): not this element.
+      if (/\b(?:data-)?th[:-](?:replace|insert|include)\s*=/.test(snippet)) continue;
 
-      const hasLabel = /aria-label\s*[={]/i.test(snippet) ||
+      // Implicit association: `<label>Text <input …/></label>` needs no
+      // aria-label/id at all — the wrapping <label> IS the accessible name.
+      // Look behind a bounded window for the nearest <label — if no </label>
+      // has closed since, the input sits inside an open label.
+      const behind = contentNoComments.slice(Math.max(0, pos - 500), pos).toLowerCase();
+      const lastLabelOpen = behind.lastIndexOf('<label');
+      const lastLabelClose = behind.lastIndexOf('</label');
+      const isNestedInLabel = lastLabelOpen !== -1 && lastLabelOpen > lastLabelClose;
+
+      // `<Input label="Email" />` (#771 GT-02): an UPPERCASE-initial tag is a
+      // design-system component, not the DOM element, and its label is a
+      // prop the component renders. `/<input\b/gi` matches both spellings,
+      // so the component was judged as if it were a bare `<input>` — 92
+      // blocking findings on AlecRae, mostly this shape.
+      const isComponent = /^<[A-Z][a-z]/.test(contentNoComments.slice(pos, pos + 3));
+      const hasLabelProp = isComponent && (
+        /(^|[\s{])label\s*=/.test(snippet) ||
+        /(^|[\s{])(aria-label|aria-labelledby)\s*=/.test(snippet) ||
+        (/(^|[\s{])placeholder\s*=/.test(snippet) && /(^|[\s{])title\s*=/.test(snippet))
+      );
+
+      // `<Field label="Domain" id="dd">{(control) => <input {...control} />}</Field>`:
+      // the wrapper renders <label for> and hands the id to the control through
+      // the spread (Tallrig web-v3 forms.tsx, 8 sites). Trust the spread only
+      // inside an open uppercase component whose opening tag names a label.
+      const inLabelledRenderProp = /\{\s*\.\.\.[\w$.]+\s*\}/.test(snippet)
+        && this._openLabelledComponent(contentNoComments.slice(Math.max(0, pos - 800), pos));
+
+      // An id is a label only when something points at it: a <label for> /
+      // htmlFor, an aria-labelledby, or a script that looks it up. A literal
+      // id nothing references is not a name (Gluecron, 2026-10-04: any id=
+      // passed). A computed id (`id={x}`) cannot be resolved here: trusted.
+      const idMatch = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|\{)/.exec(snippet);
+      const literalId = idMatch && (idMatch[1] ?? idMatch[2]);
+      const idNamesLabel = Boolean(idMatch) && (literalId == null || this._idIsReferenced(literalId, contentNoComments));
+      const idUnreferenced = Boolean(idMatch) && !idNamesLabel;
+
+      const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp ||
+                       /aria-label\s*[={]/i.test(snippet) ||
                        /aria-labelledby\s*[={]/i.test(snippet) ||
-                       /\bid\s*=\s*["'{]/i.test(snippet);
+                       // A native control's title is its accessible name of last
+                       // resort (accname 1.2 step 2I) — Gluecron's merge-strategy select.
+                       (!isComponent && /(^|[\s{])title\s*=\s*["'{]/.test(snippet)) ||
+                       idNamesLabel;
 
-      if (!hasLabel) {
-        result.addCheck(`a11y:input-label:${relPath}`, false, {
-          file: relPath,
-          message: `Input (type="${type}") missing accessible label`,
-          suggestion: 'Add aria-label, aria-labelledby, or an associated <label> element',
-        });
+      if (hasLabel) continue;
+      const where = at ? at(pos) : {};
+
+      // A component the REPO defines, whose definition file renders the
+      // actual <input>, is one root cause however many times it is used
+      // (#842 DR-c: DavenRoe's `Input` wrappers, 27 call sites). Record
+      // the call site against the definition and report there, once.
+      if (isComponent && collapse) {
+        const name = startMatch[0].slice(1);
+        const def = this._resolveComponent(name, content, ctx);
+        if (def && def.rendersInput) {
+          const key = `${def.rel}#${name}`;
+          let entry = collapse.components.get(key);
+          if (!entry) {
+            entry = { name, defRel: def.rel, defLine: def.line, callSites: [] };
+            collapse.components.set(key, entry);
+          }
+          entry.callSites.push(where.line ? `${relPath}:${where.line}` : relPath);
+          continue;
+        }
       }
+
+      const details = {
+        // A component we cannot open is "not verified", not "proven bad".
+        // <select>/<textarea> joined the check 2026-10-04: a warning until
+        // the next minor release, so a customer's gate does not turn red on
+        // unchanged code the day the engine learns to read them.
+        // …and an input whose only "label" is an id nothing points at, which
+        // the check accepted until 2026-10-04.
+        ...(isComponent || tagName !== 'input' || idUnreferenced || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
+        file: relPath,
+        ...where,
+        message: isComponent
+          ? `<${startMatch[0].slice(1)} /> has no label, aria-label or aria-labelledby prop — cannot verify that this component labels itself (unknown component)`
+          : (tagName === 'input' ? `Input (type="${type}") missing accessible label` : `<${tagName}> missing accessible label`),
+        suggestion: isComponent
+          ? 'Pass label=, aria-label= or aria-labelledby= to the component, or wrap it in a <label>'
+          : 'Add aria-label, aria-labelledby, or an associated <label> element',
+      };
+      if (collapse && !isComponent) {
+        // The enclosing uppercase-initial definition, if any, is the
+        // component this <input> belongs to.
+        let owner = null;
+        for (const d of defs) { if (d.index < pos) owner = d; else break; }
+        collapse.literal.push({ name: `a11y:input-label:${relPath}`, key: owner ? `${relPath}#${owner.name}` : null, details });
+        continue;
+      }
+      result.addCheck(`a11y:input-label:${relPath}`, false, details);
     }
   }
 
-  _checkHeadingHierarchy(relPath, content, result) {
+  /**
+   * Uppercase-initial function / const / class definitions in a file, with
+   * the offset of each, in source order.
+   */
+  _componentDefs(content) {
+    const re = /(?:^|\n)[ \t]*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s+([A-Z]\w*)\s*[(<]|(?:const|let|var)\s+([A-Z]\w*)\s*(?::[^=\n]+)?=|class\s+([A-Z]\w*)\b)/g;
+    const defs = [];
+    let m;
+    while ((m = re.exec(content)) !== null) {
+      const name = m[1] || m[2] || m[3];
+      defs.push({ name, index: m.index + m[0].indexOf(name) });
+    }
+    return defs;
+  }
+
+  /**
+   * Where is `<Name …>` defined — in this file, or in a relative import the
+   * repo contains? Answers `{ rel, line, rendersInput }` or null when the
+   * definition is not in the repo (a package, an alias we cannot follow), in
+   * which case the call site is judged as an unknown component, as before.
+   * `rendersInput` is whether the definition file contains a literal
+   * `<input`, `<select>` or `<textarea>` — the element the finding is really about.
+   */
+  _resolveComponent(name, content, ctx) {
+    const { file, projectRoot, collapse } = ctx;
+    const defRe = new RegExp(`(?:^|\\n)[ \\t]*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\s+${name}\\s*[(<]|(?:const|let|var)\\s+${name}\\s*(?::[^=\\n]+)?=|class\\s+${name}\\b)`);
+    const locate = (abs, text) => {
+      const m = defRe.exec(text);
+      const first = /<(?:input|select|textarea)\b/.exec(text);
+      const idx = m ? m.index + m[0].indexOf(name) : (first ? first.index : 0);
+      return { rel: repoRelative(projectRoot, abs), line: lineLocator(text)(idx).line, rendersInput: Boolean(first) };
+    };
+    if (defRe.test(content)) return locate(file, content);
+
+    const importRe = /import\s+(?:([A-Za-z_$][\w$]*)\s*,?\s*)?(?:\{([^}]*)\})?\s*from\s*['"]([^'"]+)['"]/g;
+    let m;
+    while ((m = importRe.exec(content)) !== null) {
+      const named = (m[2] || '').split(',').map((s) => s.trim().split(/\s+as\s+/).pop()).filter(Boolean);
+      if (m[1] !== name && !named.includes(name)) continue;
+      const spec = m[3];
+      if (!spec.startsWith('.')) return null;
+      const base = path.resolve(path.dirname(file), spec);
+      const candidates = [base];
+      for (const ext of ['.jsx', '.tsx', '.js', '.ts', '.vue', '.svelte']) candidates.push(base + ext, path.join(base, 'index' + ext));
+      for (const abs of candidates) {
+        let text = collapse.defCache.get(abs);
+        if (text === undefined) {
+          try { text = fs.statSync(abs).isFile() ? fs.readFileSync(abs, 'utf-8') : null; } catch { text = null; }
+          collapse.defCache.set(abs, text);
+        }
+        if (typeof text === 'string') return locate(abs, text);
+      }
+      return null;
+    }
+    return null;
+  }
+
+  /**
+   * Emit the parked input-label findings. A literal <input> inside a
+   * component that is used unlabelled elsewhere carries its call sites; a
+   * component whose own <input> raised nothing (it labels itself from a
+   * prop the callers did not pass) gets ONE warning at its definition.
+   * Either way the definition is the one finding and counts once.
+   */
+  _emitFormLabelFindings(result, collapse) {
+    const cite = (entry) => {
+      const n = entry.callSites.length;
+      const shown = entry.callSites.slice(0, 5).join(', ');
+      return `rendered at ${n} call site${n === 1 ? '' : 's'}: ${shown}${n > 5 ? ` (+${n - 5} more)` : ''}`;
+    };
+    const attached = new Set();
+    for (const f of collapse.literal) {
+      const entry = f.key && collapse.components.get(f.key);
+      if (entry) {
+        attached.add(f.key);
+        f.details.message += ` — inside <${entry.name} /> (defined at line ${entry.defLine}), ${cite(entry)}`;
+        f.details.component = { name: entry.name, line: entry.defLine };
+        f.details.callSites = entry.callSites.slice(0, 5);
+        f.details.callSiteCount = entry.callSites.length;
+      }
+      result.addCheck(f.name, false, f.details);
+    }
+    for (const [key, entry] of collapse.components) {
+      if (attached.has(key)) continue;
+      result.addCheck(`a11y:input-label:${entry.defRel}`, false, {
+        severity: 'warning',
+        file: entry.defRel,
+        line: entry.defLine,
+        message: `<${entry.name} /> renders a form control and is used without a label, aria-label or aria-labelledby prop — cannot verify that it labels itself; ${cite(entry)}`,
+        suggestion: 'Pass label=, aria-label= or aria-labelledby= at each call site, or label the <input> inside the component',
+        callSites: entry.callSites.slice(0, 5),
+        callSiteCount: entry.callSites.length,
+      });
+    }
+  }
+
+  _checkHeadingHierarchy(relPath, content, result, at) {
     const headingRegex = /<h([1-6])\b/gi;
     const headings = [];
     let match;
     while ((match = headingRegex.exec(content)) !== null) {
-      headings.push(parseInt(match[1]));
+      headings.push({ level: parseInt(match[1]), index: match.index });
     }
 
     for (let i = 1; i < headings.length; i++) {
-      if (headings[i] > headings[i - 1] + 1) {
+      if (headings[i].level > headings[i - 1].level + 1) {
         result.addCheck(`a11y:heading-hierarchy:${relPath}`, false, {
+          severity: 'warning',
           file: relPath,
-          message: `Heading level skipped: h${headings[i - 1]} to h${headings[i]}`,
+          ...(at ? at(headings[i].index) : {}),
+          message: `Heading level skipped: h${headings[i - 1].level} to h${headings[i].level}`,
           suggestion: 'Use sequential heading levels (h1 > h2 > h3) without skipping',
         });
         break;
@@ -150,7 +555,7 @@ class AccessibilityModule extends BaseModule {
     }
   }
 
-  _checkAriaUsage(relPath, content, result) {
+  _checkAriaUsage(relPath, content, result, at) {
     // Check for invalid ARIA roles.
     // No space before = so we don't match TypeScript type declarations like
     // `type Role = "user"` which the case-insensitive flag would otherwise
@@ -176,6 +581,7 @@ class AccessibilityModule extends BaseModule {
       if (!validRoles.has(match[1].toLowerCase())) {
         result.addCheck(`a11y:invalid-role:${relPath}`, false, {
           file: relPath,
+          ...(at ? at(match.index) : {}),
           message: `Invalid ARIA role: "${match[1]}"`,
           suggestion: 'Use a valid WAI-ARIA role',
         });
@@ -183,10 +589,37 @@ class AccessibilityModule extends BaseModule {
     }
   }
 
-  _checkLanguageAttribute(relPath, content, result) {
-    if (content.includes('<html') && !/lang\s*=\s*["']\w/i.test(content)) {
+  _checkLanguageAttribute(relPath, content, result, at) {
+    // Only a FULL document owns <html lang>: fragments/partials that merely
+    // mention "<html" (or Thymeleaf `<html xmlns:th>` layout stubs with no
+    // <head>) inherit it from the layout that wraps them.
+    //
+    // Match on the MASKED text first (src/core/source-strip.js — the one
+    // stripper shared with base-module.js's _maskedLines / secrets.js /
+    // typescript-strictness.js, Doctrine §4): a literal "<html" sitting
+    // inside a script string, a comment, or a query like
+    // `document.querySelector("html")` / `document.documentElement` is
+    // blanked before we ever look for the tag, so mentioning it in prose
+    // can't turn a component into a document. Issue #707: a JSDoc comment
+    // reading "stamps `data-theme` on <html>... first thing in <head>" fired
+    // this on ThemeToggle.tsx, a component that never renders <html>.
+    const masked = maskSource(content, relPath);
+    const htmlTagMatch = /<html[\s>]/i.exec(masked);
+    if (!htmlTagMatch || !/<head[\s>]/i.test(masked)) return;
+
+    // The lang value (and any `{expression}` form of it) lives inside a
+    // quoted string or a JSX hole, which the mask just blanked — read the
+    // real opening tag's attributes back from the RAW source at the masked
+    // match's own offset (source-strip.js is offset-preserving) instead of
+    // re-scanning `content` from scratch, so a second, unrelated "<html"
+    // elsewhere in the file can't supply the answer.
+    const tagEndsAt = content.indexOf('>', htmlTagMatch.index);
+    const rawTag = content.slice(htmlTagMatch.index, tagEndsAt === -1 ? content.length : tagEndsAt + 1);
+    const hasLang = /\blang\s*=\s*["']\w/i.test(rawTag) || /lang\s*=\s*\{/.test(rawTag);
+    if (!hasLang) {
       result.addCheck(`a11y:html-lang:${relPath}`, false, {
         file: relPath,
+        ...(at ? at(htmlTagMatch.index) : {}),
         message: 'Missing lang attribute on <html> element',
         suggestion: 'Add lang="en" (or appropriate language) to <html>',
       });
@@ -197,7 +630,7 @@ class AccessibilityModule extends BaseModule {
     // Only check standalone HTML files, not React/Vue/Svelte components.
     // TSX/JSX files render as part of a component tree; the <main> will
     // live in a child page component, not the layout wrapper.
-    if (!content.includes('<html')) return;
+    if (!/<html[\s>]/i.test(content) || !/<head[\s>]/i.test(content)) return;
     if (/\.(tsx?|jsx?|vue|svelte)$/i.test(relPath)) return;
 
     const landmarks = ['<main', 'role="main"', '<nav', 'role="navigation"'];
@@ -212,7 +645,7 @@ class AccessibilityModule extends BaseModule {
     }
   }
 
-  _checkFocusManagement(relPath, content, result) {
+  _checkFocusManagement(relPath, content, result, at) {
     // Check for tabindex > 0 (anti-pattern)
     const tabindexRegex = /tabindex\s*=\s*["'](\d+)["']/gi;
     let match;
@@ -221,6 +654,7 @@ class AccessibilityModule extends BaseModule {
       if (value > 0) {
         result.addCheck(`a11y:tabindex-positive:${relPath}`, false, {
           file: relPath,
+          ...(at ? at(match.index) : {}),
           message: `Positive tabindex="${value}" creates confusing tab order`,
           suggestion: 'Use tabindex="0" or tabindex="-1" instead',
         });
@@ -235,7 +669,9 @@ class AccessibilityModule extends BaseModule {
     // called more than once (suggesting an animation loop) or when the file
     // also calls .animate().
     const rafCount = (content.match(/requestAnimationFrame/g) || []).length;
-    const hasAnimate = content.includes('.animate(') || content.includes('gsap.') || content.includes('tween.');
+    // Tokens, not substrings: `commitsBetween.length` contains "tween."
+    // (Gluecron src/routes/compare.tsx, 2026-10-03).
+    const hasAnimate = /\.animate\s*\(|(?<![\w$])(?:gsap|tween|TWEEN)\s*\./.test(content);
     if ((rafCount > 1 || hasAnimate) && !content.includes('prefers-reduced-motion')) {
       result.addCheck(`a11y:reduced-motion-js:${relPath}`, false, {
         file: relPath,
@@ -245,16 +681,36 @@ class AccessibilityModule extends BaseModule {
     }
   }
 
-  _checkCssFocus(relPath, content, result) {
-    if (content.includes(':focus') && content.includes('outline: none') ||
-        content.includes('outline:none') || content.includes('outline: 0')) {
-      if (!content.includes(':focus-visible')) {
-        result.addCheck(`a11y:focus-outline:${relPath}`, false, {
-          file: relPath,
-          message: 'Focus outline removed without alternative',
-          suggestion: 'Use :focus-visible instead of :focus, or provide custom focus indicators',
-        });
-      }
+  /**
+   * "Focus outline removed without alternative" is a claim about a RULE — a
+   * `:focus` selector whose block sets `outline: none|0` and offers nothing
+   * in its place — so it is judged rule by rule, not by substrings over the
+   * whole file. The substring version had an operator-precedence hole
+   * (`a && b || c || d`): any `outline: none` anywhere fired it, with or
+   * without `:focus`. trpc www/src/css/custom.css:130 resets the outline on a
+   * footnote LINK (no :focus) and styles its `:focus::after` with a dotted
+   * outline; prisma examples/…/globals.css:359 removes the ring on
+   * `input:focus` and replaces it with a border + box-shadow. Both were
+   * reported. A `:focus-visible` anywhere in the file still exempts it.
+   */
+  _checkCssFocus(relPath, content, result, at) {
+    if (content.includes(':focus-visible')) return;
+    const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+    let m;
+    while ((m = ruleRe.exec(content)) !== null) {
+      const [, selector, body] = m;
+      if (!/:focus(?![\w-])/.test(selector)) continue;
+      if (!/\boutline\s*:\s*(?:none|0)(?:px)?\s*(?:!important)?\s*[;}]?/.test(body)) continue;
+      // The same rule paints another indicator — that IS the alternative.
+      if (/\b(?:box-shadow|border(?:-[a-z]+)?|background(?:-color)?|text-decoration|outline\s*:\s*(?!none|0\b)[^;]+)\s*:?/.test(body.replace(/\boutline\s*:\s*(?:none|0)(?:px)?[^;]*;?/, ''))) continue;
+      result.addCheck(`a11y:focus-outline:${relPath}`, false, {
+        file: relPath,
+        // The selector's own line, past any blank lines the rule regex swallowed.
+        ...(at ? at(m.index + (selector.length - selector.trimStart().length)) : {}),
+        message: 'Focus outline removed without alternative',
+        suggestion: 'Use :focus-visible instead of :focus, or provide custom focus indicators',
+      });
+      return;
     }
   }
 
@@ -262,6 +718,7 @@ class AccessibilityModule extends BaseModule {
     if ((content.includes('animation') || content.includes('transition')) &&
         !content.includes('prefers-reduced-motion')) {
       result.addCheck(`a11y:reduced-motion-css:${relPath}`, false, {
+        severity: 'warning',
         file: relPath,
         message: 'CSS animations/transitions without prefers-reduced-motion media query',
         suggestion: 'Add @media (prefers-reduced-motion: reduce) { ... } to disable animations',
@@ -353,8 +810,9 @@ class AccessibilityModule extends BaseModule {
     let totalChecked = 0;
 
     for (const file of cssFiles) {
-      const relPath = path.relative(projectRoot, file);
+      const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
+      const at = lineLocator(content);
 
       // Extract CSS rule blocks (match selector { declarations })
       const ruleRegex = /([^{}]+)\{([^{}]*)\}/g;
@@ -363,6 +821,7 @@ class AccessibilityModule extends BaseModule {
       while ((ruleMatch = ruleRegex.exec(content)) !== null) {
         const selector = ruleMatch[1].trim();
         const declarations = ruleMatch[2];
+        const where = at(ruleMatch.index + (ruleMatch[1].length - ruleMatch[1].trimStart().length));
 
         // Extract color and background-color from declarations
         const colorMatch = declarations.match(
@@ -392,6 +851,7 @@ class AccessibilityModule extends BaseModule {
             false,
             {
               file: relPath,
+              ...where,
               selector,
               foreground: colorMatch[1].trim(),
               background: bgMatch[1].trim(),
@@ -402,12 +862,17 @@ class AccessibilityModule extends BaseModule {
             }
           );
         } else if (ratio < 7) {
-          // Passes large text AAA but fails normal text AAA
+          // Passes WCAG AA (4.5:1) — fails only the AAA target. AAA is an
+          // aspiration, not the legal/contractual bar most teams ship to;
+          // blocking a build on it (57 errors on compiled Bootstrap in the
+          // 2026-08-18 audit) makes us the bottleneck. Warning.
           result.addCheck(
             `a11y:contrast-static:${relPath}:${totalChecked}`,
             false,
             {
+              severity: 'warning',
               file: relPath,
+              ...where,
               selector,
               foreground: colorMatch[1].trim(),
               background: bgMatch[1].trim(),
@@ -569,4 +1034,6 @@ class AccessibilityModule extends BaseModule {
   }
 }
 
+AccessibilityModule.isImageRenderer = isImageRenderer;
 module.exports = AccessibilityModule;
+module.exports.isImageRenderer = isImageRenderer;

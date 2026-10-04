@@ -65,20 +65,22 @@
 
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor', '.terraform', 'out',
+// One definition (src/core/walk-excludes.js); `.terraform` — the extra this
+// module once had to add beyond BaseModule's defaults (KI #104) — is in it.
+const { WALK_EXCLUDES: DEFAULT_EXCLUDES } = require('../core/walk-excludes');
+const EXTRA_EXCLUDES = [];
+
+const SOURCE_EXTS = [
+  '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
 ];
 
-const SOURCE_EXTS = new Set([
-  '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
-]);
+const SPEC_EXTS = ['.yaml', '.yml', '.json'];
 
 const SPEC_BASENAME_RE = /^(?:openapi|swagger|api-spec|api)(?:\.[A-Za-z0-9_-]+)?\.(?:ya?ml|json)$/i;
 
-const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec|fixtures?|stories|storybook|e2e)(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)$/i;
 
 // Route-definition shapes across common Node frameworks.
 // Captures: method (lowercase), path literal (quoted).
@@ -94,6 +96,12 @@ class OpenApiDriftModule extends BaseModule {
       'openapiDrift',
       'OpenAPI ↔ code drift detector — flags routes defined in code but missing from openapi.yaml, and spec paths with no matching handler',
     );
+    // Cross-file comparison: a spec path is only "ghost" if NO handler in the
+    // whole repo matches, and a route is only "undocumented" against the whole
+    // spec. Narrowing either side to the diff would invent findings, so the
+    // walk is shared but never scoped (same precedent as duplicateCode /
+    // crossFileTaint); the runner still scopes the findings.
+    this._respectsIncremental = false;
   }
 
   async run(result, config) {
@@ -171,47 +179,22 @@ class OpenApiDriftModule extends BaseModule {
     });
   }
 
+  // Both discovery sweeps go through the shared walk (KI #104); only the
+  // Next.js app-router walk below stays private because it derives the URL
+  // from the directory structure as it descends.
   _findSpecs(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 6) return;
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full, depth + 1);
-        else if (entry.isFile() && SPEC_BASENAME_RE.test(entry.name)) out.push(full);
-      }
-    };
-    walk(projectRoot);
-    return out;
+    return this._collectFiles(projectRoot, SPEC_EXTS, EXTRA_EXCLUDES)
+      .filter((f) => SPEC_BASENAME_RE.test(path.basename(f)));
   }
 
   _findCodeFiles(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 12) return;
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full, depth + 1);
-        else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (SOURCE_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(projectRoot);
-    return out;
+    return this._collectFiles(projectRoot, SOURCE_EXTS, EXTRA_EXCLUDES);
   }
 
   _harvestSpec(file, projectRoot, specPaths) {
     let content;
     try { content = fs.readFileSync(file, 'utf-8'); } catch { return; }
-    const rel = path.relative(projectRoot, file);
+    const rel = repoRelative(projectRoot, file);
 
     if (file.toLowerCase().endsWith('.json')) {
       let parsed;
@@ -222,7 +205,7 @@ class OpenApiDriftModule extends BaseModule {
 
     // YAML — minimal extractor. We look for the `paths:` top-level
     // section and walk indented entries.
-    const lines = content.split('\n');
+    const lines = content.split(/\r?\n/);
     let inPaths = false;
     let pathsIndent = 0;
     let currentPath = null;
@@ -292,10 +275,10 @@ class OpenApiDriftModule extends BaseModule {
     let content;
     try { content = fs.readFileSync(file, 'utf-8'); } catch { return; }
 
-    const rel = path.relative(projectRoot, file);
-    if (TEST_PATH_RE.test(rel)) return;
+    const rel = repoRelative(projectRoot, file);
+    if (this._isTestPath(rel)) return;
 
-    const lines = content.split('\n');
+    const lines = content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       const trimmed = line.trim();
@@ -328,7 +311,7 @@ class OpenApiDriftModule extends BaseModule {
       const p = m[2];
       if (!p.startsWith('/')) continue;
       const before = content.slice(0, m.index);
-      const lineNum = before.split('\n').length;
+      const lineNum = before.split(/\r?\n/).length;
       const key = `${method} ${this._normalizeCodePath(p)}`;
       if (!codeRoutes.has(key)) codeRoutes.set(key, { file: rel, line: lineNum });
     }
@@ -338,7 +321,7 @@ class OpenApiDriftModule extends BaseModule {
       const method = m[2].toUpperCase();
       if (!p.startsWith('/')) continue;
       const before = content.slice(0, m.index);
-      const lineNum = before.split('\n').length;
+      const lineNum = before.split(/\r?\n/).length;
       const key = `${method} ${this._normalizeCodePath(p)}`;
       if (!codeRoutes.has(key)) codeRoutes.set(key, { file: rel, line: lineNum });
     }
@@ -367,7 +350,7 @@ class OpenApiDriftModule extends BaseModule {
         } else if (entry.isFile() && /^route\.(?:ts|tsx|js|jsx|mts|cts|mjs|cjs)$/i.test(entry.name)) {
           let content;
           try { content = fs.readFileSync(full, 'utf-8'); } catch { continue; }
-          const rel = path.relative(projectRoot, full);
+          const rel = repoRelative(projectRoot, full);
           const pathStr = '/' + urlParts.join('/');
           const normalized = pathStr === '/' ? '/' : pathStr.replace(/\/+$/, '');
           for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']) {
@@ -376,7 +359,7 @@ class OpenApiDriftModule extends BaseModule {
             if (methodRe.test(content)) {
               const key = `${method} ${normalized}`;
               const m = content.match(methodRe);
-              const lineNum = content.slice(0, m.index).split('\n').length;
+              const lineNum = content.slice(0, m.index).split(/\r?\n/).length;
               if (!codeRoutes.has(key)) codeRoutes.set(key, { file: rel, line: lineNum });
             }
           }

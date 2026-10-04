@@ -1,5 +1,14 @@
 # GateTest Go-Live Runbook
 
+> **SUPERSEDED 2026-09-25 — kept as a dated record, not a procedure.** This runbook
+> describes the original Vercel + Neon launch (102 modules). Production now runs on
+> box 161 behind Coolify's Traefik, deployed by the pull-deploy timer
+> (`docs/deploy/PULL-DEPLOY.md`), and is judged by `scripts/ops/readiness-probe.js`
+> (`readiness-probe.yml`, every 30 min against gatetest.io). What still needs the owner's
+> hands lives in `docs/ops/blocking-on-craig.json` and is rendered daily to the pinned
+> `craig-only` issue. Do not follow the Vercel steps below; the Bible's DEPLOYMENT
+> DOCTRINE forbids them.
+
 ## You are here
 Code is ready. 909 tests pass. 102 modules load. All the hard stuff is done.
 This runbook gets you from "code ready" to "first $29 scan paid" in 9 steps.
@@ -33,29 +42,29 @@ most of it waiting for DNS and SSL.
 
 ## Step 2 — Point DNS
 
-In your DNS provider (Cloudflare, Namecheap, Route 53 — wherever `gatetest.ai`
+In your DNS provider (Cloudflare, Namecheap, Route 53 — wherever `gatetest.io`
 lives):
 
 1. Add a CNAME record:
-   - **Name:** `gatetest.ai` (or `@` depending on provider)
+   - **Name:** `gatetest.io` (or `@` depending on provider)
    - **Target:** `cname.vercel-dns.com`
    - **TTL:** default / automatic
 2. Add a second CNAME record:
    - **Name:** `www`
    - **Target:** `cname.vercel-dns.com`
-3. If your provider does not allow CNAME on the apex (`gatetest.ai`), use an
+3. If your provider does not allow CNAME on the apex (`gatetest.io`), use an
    ALIAS/ANAME record instead with the same target. Cloudflare handles this
    automatically with "CNAME flattening."
 
 Back in Vercel:
 
 4. Open the GateTest project → **Settings → Domains**.
-5. Add `gatetest.ai`. Vercel will verify the DNS and show "Valid Configuration."
-6. Add `www.gatetest.ai` and set it to redirect to `gatetest.ai` (apex).
+5. Add `gatetest.io`. Vercel will verify the DNS and show "Valid Configuration."
+6. Add `www.gatetest.io` and set it to redirect to `gatetest.io` (apex).
 7. Wait ~5 minutes for SSL to provision. The padlock in Vercel's domain list
    goes from grey to green when it's ready.
 
-**Done signal:** `https://gatetest.ai` loads with a valid SSL cert. No browser
+**Done signal:** `https://gatetest.io` loads with a valid SSL cert. No browser
 warnings.
 
 ---
@@ -71,11 +80,11 @@ take effect.
 | # | Name | Where to get it | Example / format |
 |---|------|-----------------|------------------|
 | 1 | `STRIPE_SECRET_KEY` | [stripe.com/dashboard/apikeys](https://dashboard.stripe.com/apikeys) — use **test** key for now | `sk_test_51...` |
-| 2 | `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | Same dashboard, publishable key | `pk_test_51...` |
-| 3 | `NEXT_PUBLIC_BASE_URL` | You set this | `https://gatetest.ai` |
+| 2 | *(no publishable key)* | Checkout is Stripe-hosted — the server creates the session and redirects; nothing loads Stripe.js, so `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` is not read | — |
+| 3 | `NEXT_PUBLIC_BASE_URL` | You set this | `https://gatetest.io` |
 | 4 | `STRIPE_WEBHOOK_SECRET` | Filled in after **Step 6** — leave blank for now or use a placeholder | `whsec_...` |
 | 5 | `GATETEST_APP_ID` | From GitHub App settings after **Step 5** | `123456` (6-ish digit integer) |
-// // // | 6 | `GATETEST_PRIVATE_KEY` <!-- gluecron:allow-secret: names the env var, holds no key --> | Paste entire contents of the `.pem` file downloaded in **Step 5**. Keep the `-----BEGIN…` / `-----END…` lines and all newlines intact. In Vercel, use the multi-line text field. | `-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----` | // REDACTED_BY_GLUECRON // REDACTED_BY_GLUECRON // REDACTED_BY_GLUECRON
+| 6 | `GATETEST_PRIVATE_KEY` | Paste entire contents of the `.pem` file downloaded in **Step 5**. Keep the `-----BEGIN…` / `-----END…` lines and all newlines intact. In Vercel, use the multi-line text field. | `-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----` |
 | 7 | `GATETEST_WEBHOOK_SECRET` | You generate: run `openssl rand -hex 32` in a terminal, copy output | `a1b2c3d4...` (64 hex chars) |
 | 8 | `ANTHROPIC_API_KEY` | [console.anthropic.com](https://console.anthropic.com) → API Keys → Create | `sk-ant-api03-...` |
 | 9 | `GATETEST_ADMIN_PASSWORD` | You pick. Use 1Password/Bitwarden to generate a 20+ char password and save it. | `(long strong password)` |
@@ -107,10 +116,10 @@ Production.
 4. Paste that value into the Vercel `DATABASE_URL` env var (Step 3, row 10).
 5. Redeploy the Vercel project so it picks up `DATABASE_URL`.
 6. Initialize the schema:
-   - Visit `https://gatetest.ai/api/db/init`, **OR**
-   - Log into `https://gatetest.ai/admin` (Step 7) and click **Initialize
+   - Visit `https://gatetest.io/api/db/init`, **OR**
+   - Log into `https://gatetest.io/admin` (Step 7) and click **Initialize
      database** in the admin panel.
-7. Visit `https://gatetest.ai/admin/health` — the **Database** row should turn
+7. Visit `https://gatetest.io/admin/health` — the **Database** row should turn
    green.
 
 **Done signal:** `/admin/health` shows Database = green with a table count of
@@ -124,9 +133,9 @@ at least 3.
    GitHub App**.
 2. Fill in:
    - **GitHub App name:** `GateTestHQ`
-   - **Homepage URL:** `https://gatetest.ai`
+   - **Homepage URL:** `https://gatetest.io`
    - **Webhook → Active:** checked
-   - **Webhook URL:** `https://gatetest.ai/api/webhook`
+   - **Webhook URL:** `https://gatetest.io/api/webhook`
    - **Webhook secret:** paste the same value you set for
      `GATETEST_WEBHOOK_SECRET` in Step 3
 3. **Repository permissions:**
@@ -160,7 +169,7 @@ non-zero installation count.
 
 1. Go to [dashboard.stripe.com](https://dashboard.stripe.com) → **Developers →
    Webhooks → Add endpoint**.
-2. **Endpoint URL:** `https://gatetest.ai/api/stripe-webhook`
+2. **Endpoint URL:** `https://gatetest.io/api/stripe-webhook`
 3. **Events to send:** click **Select events** and tick:
    - `checkout.session.completed`
    - `payment_intent.succeeded`
@@ -178,7 +187,7 @@ non-zero installation count.
 
 ## Step 7 — Run the admin health check
 
-1. Visit `https://gatetest.ai/admin`.
+1. Visit `https://gatetest.io/admin`.
 2. Log in with `GATETEST_ADMIN_PASSWORD` (Step 3, row 9).
 3. Click **Run Full Self-Test**.
 4. The panel runs 8 checks: Environment, Database, Stripe, GitHub App,
@@ -220,7 +229,7 @@ branch you just pulled.
    ```
 6. Push. Vercel auto-deploys from `main` (~2 min).
 
-**Done signal:** `https://gatetest.ai` no longer shows the yellow pre-launch
+**Done signal:** `https://gatetest.io` no longer shows the yellow pre-launch
 banner. Clicking a pricing CTA now opens a Stripe Checkout page (not an email
 client).
 
@@ -228,7 +237,7 @@ client).
 
 ## Step 9 — First end-to-end test
 
-1. Open `https://gatetest.ai` in an incognito window.
+1. Open `https://gatetest.io` in an incognito window.
 2. Click **Quick Scan — $29**.
 3. On the Stripe Checkout page, use the test card:
    - **Card:** `4242 4242 4242 4242`
@@ -253,8 +262,8 @@ payment is green in Stripe.
 ## When you're ready for real money
 
 1. Swap Stripe keys in Vercel env vars:
-   - `STRIPE_SECRET_KEY` → your `sk_live_...` key.
-   - `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` → `pk_live_...`.
+   - `STRIPE_SECRET_KEY` → your `sk_live_...` key (the only Stripe key the
+     site reads — checkout is Stripe-hosted, no publishable key).
    - Update the Stripe webhook signing secret too — the live-mode endpoint has
      a different `whsec_` than test-mode. Re-do Step 6 in **live mode** and
      update `STRIPE_WEBHOOK_SECRET`.
@@ -278,6 +287,6 @@ payment is green in Stripe.
 | Scan page infinite loop | Known Issue #1 — stale checkout session | Start a fresh checkout session (new incognito window). |
 | GitHub API `503` | Circuit breaker engaged | Visit `/admin/health` → GitHub row. Click **Reset circuit breaker**. Wait 60s. Retry. |
 | Stripe webhook 400s | `STRIPE_WEBHOOK_SECRET` mismatch | Re-copy from Stripe dashboard (test vs. live are different secrets), paste, redeploy. |
-| DNS "Invalid Configuration" in Vercel | Record not propagated yet | Wait 10 more min. Check with `dig gatetest.ai` — should return Vercel IP. |
+| DNS "Invalid Configuration" in Vercel | Record not propagated yet | Wait 10 more min. Check with `dig gatetest.io` — should return Vercel IP. |
 | Admin login fails | Wrong `GATETEST_ADMIN_PASSWORD` or trailing whitespace | Re-set the env var (watch for spaces), redeploy. |
 | `GATETEST_PRIVATE_KEY` errors on app startup | Newlines got collapsed | Re-paste the `.pem` into Vercel; use the multi-line input, not a single-line paste. |

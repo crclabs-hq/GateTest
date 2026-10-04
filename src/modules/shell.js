@@ -3,8 +3,11 @@
  *
  * Shell scripts are the soft underbelly of every repo: they run with full
  * developer/CI privileges, are almost never unit-tested, and a single
- * unquoted variable can become `rm -rf /`. This module walks every `.sh`,
- * `.bash`, `.zsh` file and flags the highest-impact classes of mistake:
+ * unquoted variable can become `rm -rf /`. This module scans every shell
+ * script — `.sh` / `.bash` / `.zsh` / `.ksh` by extension, plus every
+ * extensionless file with a shell shebang (`bin/deploy`, `.githooks/pre-push`,
+ * `scripts/release` — decided once in `src/core/shell-files.js`, KI #106) —
+ * and flags the highest-impact classes of mistake:
  *
  *   - curl | sh / wget | bash          → remote-exec (supply-chain)
  *   - `rm -rf $VAR`                    → empty-var root-wipe
@@ -25,14 +28,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
-
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor',
-];
-
-const SHELL_EXTENSIONS = new Set(['.sh', '.bash', '.zsh']);
+const { collectShellScripts, isVendoredWrapper } = require('../core/shell-files');
 
 // Hard-coded credentials baked into scripts — same catalogue as secrets
 // module but trimmed to the patterns that show up in CI/ops scripts most.
@@ -52,6 +50,29 @@ const BASHISMS = [
   { name: 'process-sub',    pattern: /<\(/ },
 ];
 
+/** True when `index` sits inside a quoted argument of `echo` / `printf` /
+ *  `fail`: a hint or usage message printed to the operator, nothing fetched
+ *  or run (Gluecron install.sh `fail "... curl | sh ..."`). The quote must
+ *  open right after the printing command (flags allowed), so `bash -c "curl |
+ *  sh"` and a bare `curl | bash` are untouched. */
+function insidePrintedStringArg(line, index) {
+  const re = /\b(?:echo|printf|fail)\b(?:\s+-[A-Za-z]+)*\s+(["'])/g;
+  let m;
+  while ((m = re.exec(line)) !== null) {
+    const open = m.index + m[0].length - 1;
+    if (open >= index) return false;
+    let close = -1;
+    for (let j = open + 1; j < line.length; j += 1) {
+      if (m[1] === '"' && line[j] === '\\') { j += 1; continue; }
+      if (line[j] === m[1]) { close = j; break; }
+    }
+    // An unterminated string runs past the line: the match is inside it.
+    if (close === -1 || close > index) return true;
+    re.lastIndex = close + 1;
+  }
+  return false;
+}
+
 class ShellModule extends BaseModule {
   constructor() {
     super('shell', 'Shell Script Security — curl|sh, unsafe rm, eval injection, hardcoded secrets, set -e, POSIX compliance');
@@ -59,7 +80,9 @@ class ShellModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
-    const scripts = this._findScripts(projectRoot);
+    // Shared walk + shared "is this a shell script" (KI #104 / #106) —
+    // honours --diff/--pr scoping and finds extensionless shebang scripts.
+    const { scripts } = collectShellScripts(this, projectRoot);
 
     if (scripts.length === 0) {
       result.addCheck('shell:no-files', true, {
@@ -85,31 +108,6 @@ class ShellModule extends BaseModule {
     });
   }
 
-  _findScripts(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 10) return;
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          walk(full, depth + 1);
-        } else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (SHELL_EXTENSIONS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(projectRoot);
-    return out;
-  }
-
   _scanFile(file, projectRoot, result) {
     let content;
     try {
@@ -118,9 +116,16 @@ class ShellModule extends BaseModule {
       return 0;
     }
 
-    const rel = path.relative(projectRoot, file);
-    const lines = content.split('\n');
+    const rel = repoRelative(projectRoot, file);
+    const lines = content.split(/\r?\n/);
     let issues = 0;
+    // A vendored build-tool wrapper (src/core/shell-files.js isVendoredWrapper)
+    // is reported at info: the finding is real, the file is not the project's
+    // to edit, and blocking on it would block every Gradle and Maven project.
+    const vendored = isVendoredWrapper(rel);
+    const flag = (name, details) => this._flag(result, name, vendored
+      ? { ...details, severity: 'info', message: `${details.message} — in a vendored build-tool wrapper (${path.basename(rel)}); regenerate it with the tool rather than editing it, and read the finding as information` }
+      : details);
 
     const firstNonBlank = lines.find((l) => l.trim().length > 0) || '';
     const hasShebang = firstNonBlank.startsWith('#!');
@@ -166,8 +171,9 @@ class ShellModule extends BaseModule {
       if (!trimmed || trimmed.startsWith('#')) continue;
 
       // 1. curl | sh / wget | bash
-      if (/\b(?:curl|wget)\b[^|]*\|\s*(?:sh|bash|zsh)\b/.test(trimmed)) {
-        issues += this._flag(result, `shell:curl-pipe-sh:${rel}:${i + 1}`, {
+      const curlPipe = /\b(?:curl|wget)\b[^|]*\|\s*(?:sh|bash|zsh)\b/.exec(trimmed);
+      if (curlPipe && !insidePrintedStringArg(trimmed, curlPipe.index)) {
+        issues += flag(`shell:curl-pipe-sh:${rel}:${i + 1}`, {
           severity: 'error',
           file: rel,
           line: i + 1,
@@ -176,15 +182,27 @@ class ShellModule extends BaseModule {
         });
       }
 
-      // 2. rm -rf with unquoted variable / path expansion
-      const rmMatch = trimmed.match(/\brm\s+-[rRfF]+[a-zA-Z]*\s+([^\s#;&|]+)/);
-      if (rmMatch) {
-        const target = rmMatch[1];
+      // 2. rm -rf with unquoted variable / path expansion.
+      //
+      // RECURSIVE is the whole hazard. The flag cluster must carry `r` / `R`
+      // (or `--recursive`): an empty `$VAR` turns `rm -rf $VAR` into
+      // `rm -rf` of the current tree (or, with a trailing `/`, of `/`), but
+      // `rm -f $VAR` with an empty variable is `rm -f` — "missing operand",
+      // a no-op that `-f` even silences. The old `-[rRfF]+` accepted a bare
+      // `-f`, and the message then reported it as `rm -rf`: django's
+      // `scripts/backport.sh:33` (`rm -f ${TMPFILE}` after `mktemp`) was a
+      // gate-blocking "wipes the filesystem root" (2026-09-14). Flags are
+      // matched as a run of clusters so `rm -r -f $X` and `rm -f -r $X` both
+      // read the same, and the target is the first non-flag word.
+      const rmMatch = trimmed.match(/\brm\s+((?:--?[a-zA-Z-]+\s+)+)([^\s#;&|-][^\s#;&|]*)/);
+      const rmRecursive = rmMatch && /(?:^|\s)-[a-zA-Z]*[rR]|(?:^|\s)--recursive\b/.test(rmMatch[1]);
+      if (rmRecursive) {
+        const target = rmMatch[2];
         // Bare `$VAR` or `${VAR}` without quotes, or literal `/` / `/*`.
         const unquotedVar = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/.test(target);
         const rootish = /^\/(?:\*)?$/.test(target) || /^\/[^/]+\/\*?$/.test(target) && target.split('/').length <= 3;
         if (unquotedVar || rootish) {
-          issues += this._flag(result, `shell:unsafe-rm:${rel}:${i + 1}`, {
+          issues += flag(`shell:unsafe-rm:${rel}:${i + 1}`, {
             severity: 'error',
             file: rel,
             line: i + 1,
@@ -195,8 +213,20 @@ class ShellModule extends BaseModule {
       }
 
       // 3. eval of variables or command substitution
-      if (/\beval\s+["']?\$/.test(trimmed) || /\beval\s+.*\$\(/.test(trimmed) || /\beval\s+.*`/.test(trimmed)) {
-        issues += this._flag(result, `shell:eval-var:${rel}:${i + 1}`, {
+      //
+      // issue #633 (2026-09-22): `run(){ eval "$@"; }` — the standard
+      // dry-run/verbose-command wrapper idiom (`run "$@"` logs then
+      // `eval`s the caller's own already-tokenized positional
+      // parameters) — was reported 5x on one repo, 0 of them real. `"$@"`
+      // is structurally different from `eval "$VAR"` or `eval "$(cmd)"`:
+      // the shell has already split it into the caller's own argument
+      // vector, not a single string an attacker can smuggle metacharacters
+      // through by controlling ONE variable's contents. Scoped narrowly to
+      // eval's entire argument being `$@`/`"$@"`/`${@}`/`"$*"` and nothing
+      // else — `eval "$@ extra"` or `eval "$1"` still fire below.
+      const evalArgsPassthrough = /\beval\s+["']?\$\{?[@*]\}?["']?\s*;?\s*\}?\s*$/.test(trimmed);
+      if (!evalArgsPassthrough && (/\beval\s+["']?\$/.test(trimmed) || /\beval\s+.*\$\(/.test(trimmed) || /\beval\s+.*`/.test(trimmed))) {
+        issues += flag(`shell:eval-var:${rel}:${i + 1}`, {
           severity: 'error',
           file: rel,
           line: i + 1,
@@ -208,7 +238,7 @@ class ShellModule extends BaseModule {
       // 4. Hard-coded secrets
       for (const { name, pattern } of SECRET_PATTERNS) {
         if (pattern.test(line)) {
-          issues += this._flag(result, `shell:hardcoded-secret:${name}:${rel}:${i + 1}`, {
+          issues += flag(`shell:hardcoded-secret:${name}:${rel}:${i + 1}`, {
             severity: 'error',
             file: rel,
             line: i + 1,
@@ -222,7 +252,7 @@ class ShellModule extends BaseModule {
       if (shebangIsSh) {
         for (const { name, pattern } of BASHISMS) {
           if (pattern.test(line)) {
-            issues += this._flag(result, `shell:sh-but-bashism:${name}:${rel}:${i + 1}`, {
+            issues += flag(`shell:sh-but-bashism:${name}:${rel}:${i + 1}`, {
               severity: 'warning',
               file: rel,
               line: i + 1,
@@ -236,7 +266,7 @@ class ShellModule extends BaseModule {
 
       // 6. Backtick command substitution
       if (/`[^`]+`/.test(line) && !/^#/.test(trimmed)) {
-        issues += this._flag(result, `shell:backticks:${rel}:${i + 1}`, {
+        issues += flag(`shell:backticks:${rel}:${i + 1}`, {
           severity: 'info',
           file: rel,
           line: i + 1,

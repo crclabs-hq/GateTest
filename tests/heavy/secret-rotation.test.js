@@ -90,7 +90,7 @@ describe('SecretRotationModule — stale & aging credentials (git-aware)', () =>
 
   it('warns on a credential between 30 and 90 days old', async () => {
     initGit(tmp);
-    write(tmp, 'src/a.js', 'ghp_1234567890abcdefghijklmnopqrstuvwxyz1\n'); // gluecron:allow-secret
+    write(tmp, 'src/a.js', 'ghp_1234567890abcdefghijklmnopqrstuvwxyz1\n');
     commit(tmp, 'seed', { date: daysAgo(45) });
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name.startsWith('secret-rotation:aging:'));
@@ -119,7 +119,7 @@ describe('SecretRotationModule — stale & aging credentials (git-aware)', () =>
 
   it('detects anthropic keys', async () => {
     initGit(tmp);
-    write(tmp, 'src/a.js', 'const a = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz01234567";\n'); // gluecron:allow-secret
+    write(tmp, 'src/a.js', 'const a = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz01234567";\n');
     commit(tmp, 'seed', { date: daysAgo(200) });
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name.startsWith('secret-rotation:stale:anthropic-key:'));
@@ -134,6 +134,30 @@ describe('SecretRotationModule — stale & aging credentials (git-aware)', () =>
     assert.strictEqual(
       r.checks.find((c) => c.name.startsWith('secret-rotation:stale:')),
       undefined,
+    );
+  });
+
+  // Control pair (Doctrine #3): the same stale credential fires in src/ and
+  // stays silent in tests/ — a *.test.js fixture is never rotated, so
+  // flagging it as "past the rotation window" is noise, not signal.
+  it('control: a stale credential in src/ still fires', async () => {
+    initGit(tmp);
+    write(tmp, 'src/config.js', 'const key = "AKIAIOSFODNN7EXAMPLE";\n');
+    commit(tmp, 'seed', { date: daysAgo(200) });
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('secret-rotation:stale:aws-access-key:'));
+    assert.ok(hit, 'expected src/ credential to still fire');
+  });
+
+  it('control: the same credential string in a *.test.js fixture stays quiet', async () => {
+    initGit(tmp);
+    write(tmp, 'tests/config.test.js', 'const key = "AKIAIOSFODNN7EXAMPLE";\n');
+    commit(tmp, 'seed', { date: daysAgo(200) });
+    const r = await run(tmp);
+    assert.strictEqual(
+      r.checks.find((c) => c.name.startsWith('secret-rotation:stale:')),
+      undefined,
+      'test-path fixtures must not be flagged for rotation',
     );
   });
 });
@@ -166,7 +190,7 @@ describe('SecretRotationModule — .env drift', () => {
   });
 
   it('warns when .env.example contains a real-looking credential', async () => {
-    write(tmp, '.env', 'GITHUB_TOKEN=ghp_realrealrealrealrealrealrealreal1234\n'); // gluecron:allow-secret
+    write(tmp, '.env', 'GITHUB_TOKEN=ghp_realrealrealrealrealrealrealreal1234\n');
     write(tmp, '.env.example', 'GITHUB_TOKEN=ghp_realrealrealrealrealrealrealreal1234\n');
     const r = await run(tmp);
     assert.ok(r.checks.find(
@@ -175,7 +199,7 @@ describe('SecretRotationModule — .env drift', () => {
   });
 
   it('does NOT warn when example uses an obvious placeholder', async () => {
-    write(tmp, '.env', 'GITHUB_TOKEN=ghp_realrealrealrealrealrealrealreal1234\n'); // gluecron:allow-secret
+    write(tmp, '.env', 'GITHUB_TOKEN=ghp_realrealrealrealrealrealrealreal1234\n');
     write(tmp, '.env.example', 'GITHUB_TOKEN=your-github-pat-here\n');
     const r = await run(tmp);
     assert.strictEqual(

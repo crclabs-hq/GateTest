@@ -14,16 +14,32 @@
 
 import https from "https";
 import { getDb } from "./db";
-import { fetchBlob, fetchTree, resolveRepoAuth } from "./gluecron-client";
-import { runTier, type RepoFile, TIERS } from "./scan-modules";
+import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth } from "./gluecron-client";
+import { type RepoFile, TIERS } from "./scan-modules";
+import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary } from "./scan-engine-dispatch";
+import { changedLines, lineInChange } from "./changed-lines";
 
 /** Safe set of tier names — anything outside this set falls back to "quick". */
 const KNOWN_TIERS = new Set(Object.keys(TIERS));
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
-const MAX_FILES_TO_READ = 50;
+/** In-memory quick tier: a small, fast sample is the point (free funnel). */
+const QUICK_MAX_FILES = 60;
+/** CLI-engine tiers: the whole repo, bounded by the engine's own budget. */
+const ENGINE_MAX_FILES = 4000;
+/** Wall-clock budget for one hosted engine run (worker tick / Stripe job). */
+const ENGINE_TIME_BUDGET_MS = 240_000;
 
-export interface ScanModuleResult {
+/** Files that must be present for monorepo/workspace discovery and the
+ *  modules that read conventions — loaded first when any cap applies. */
+const PRIORITY_FILES = new Set([
+  "package.json", "pnpm-workspace.yaml", "pnpm-workspace.yml", "lerna.json",
+  "tsconfig.json", ".gatetest.json", ".gatetestignore", "pyproject.toml",
+  "go.mod", "Cargo.toml", "Gemfile", "composer.json", "pom.xml", "build.gradle",
+]);
+const prioritizeManifest = (p: string): boolean => PRIORITY_FILES.has(p.split("/").pop() ?? "");
+
+interface ScanModuleResult {
   name: string;
   status: "passed" | "failed" | "skipped";
   checks: number;
@@ -33,6 +49,9 @@ export interface ScanModuleResult {
   skipped?: string;
   /** Real USD cost incurred running this module (e.g. aiReview's Claude spend). Omitted/0 for free modules. */
   costUsd?: number;
+  /** Token counts behind costUsd, when the provider reported them (usage meter). */
+  tokensIn?: number;
+  tokensOut?: number;
 }
 
 export interface ScanResult {
@@ -45,6 +64,24 @@ export interface ScanResult {
   duration: number;
   authSource?: string | null;
   error?: string;
+  /** set when the target could honestly not be checked (Doctrine #1's third
+   *  state) rather than failed/retried — e.g. a gitlab.com project that is
+   *  private, missing, or otherwise inaccessible without a credential we
+   *  don't hold. The caller (runApiHostJob in scan-worker.js) reports this
+   *  via markNotChecked instead of markFailed/retry. */
+  notChecked?: boolean;
+  notCheckedReason?: string;
+  /** honesty fields — how much of the repo the engine actually saw */
+  filesAnalysed?: number;
+  filesInRepo?: number;
+  coverageTruncated?: boolean;
+  engine?: "cli" | "runTier";
+  /** ranked + cross-module-deduped findings (CLI engine tiers) */
+  findings?: Array<RankedFinding & { inDiff?: boolean; inChangedFile?: boolean }>;
+  findingSummary?: FindingSummary | null;
+  /** number of files this push/PR changed vs baseRef (null = no base known) */
+  changedFiles?: number | null;
+  baseRef?: string | null;
 }
 
 function stripeApi(
@@ -119,15 +156,17 @@ export async function runScanDirect(
     return emptyResult(startTime, "No files provided");
   }
 
-  const capped = files.slice(0, MAX_FILES_TO_READ);
-  const filePaths = capped.map((f) => f.path);
   const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
+  const capped = files.slice(0, CLI_ENGINE_TIERS.has(normalisedTier) ? ENGINE_MAX_FILES : QUICK_MAX_FILES);
+  const filePaths = capped.map((f) => f.path);
 
-  const { modules, totalIssues } = await runTier(normalisedTier, {
+  const { modules, totalIssues } = await runEngineForTier({
+    tier: normalisedTier,
     owner: projectName || "direct",
     repo: projectName || "upload",
     files: filePaths,
     fileContents: capped,
+    deadlineMs: startTime + ENGINE_TIME_BUDGET_MS,
   });
 
   return {
@@ -142,81 +181,82 @@ export async function runScanDirect(
   };
 }
 
+// gitlab.com — recognised as a git URL since #599 (scan-worker.js's
+// isGitRepoUrl) but never fetched until now. Host detection is by hostname
+// SEGMENT, not substring: anchored right after the optional "www.", so
+// "gitlab.com.evil.example" and "notgitlab.com" both miss it, matching the
+// same discipline isGitRepoUrl already applies (Doctrine #5).
+const GITLAB_URL_RE = /^https?:\/\/(?:www\.)?gitlab\.com\/([^?#]+)/i;
+
 /**
- * Execute the scan for a repo + tier. Returns a ScanResult (never throws).
+ * Execute a gitlab.com scan — public projects only, unauthenticated
+ * (gluecron-client.ts's loadGitlabRepoFiles). `projectPath` may include
+ * subgroups ("group/subgroup/project"); that's exactly why gitlab.com gets
+ * its own branch instead of reusing the owner/repo regexes below, which
+ * only ever capture two path segments.
+ *
+ * A project that is private, missing, or otherwise inaccessible without a
+ * credential we don't hold (401/403/404) is reported `notChecked` —
+ * Doctrine #1's third state — rather than `failed`, so the caller
+ * (runApiHostJob in scan-worker.js) marks the queue row `not_checked` with
+ * reason `gitlab:not-accessible` instead of retrying/dead-lettering a
+ * target that will fail identically forever. Any other failure (network,
+ * timeout, decompression) is a normal failed result and gets the same
+ * retry/terminal classification any other host's scan does.
  */
-export async function runScan(
-  repoUrl: string,
-  tier: string
+async function runGitlabScan(
+  projectPath: string,
+  ref: string,
+  tier: string,
+  startTime: number
 ): Promise<ScanResult> {
-  const startTime = Date.now();
-
-  // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
-  // links work in either form during the migration window.
-  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
-  const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
-  const repoMatch = gluecronMatch || githubMatch;
-  if (!repoMatch) {
-    return emptyResult(startTime, "Invalid repository URL (expected gluecron.com/<owner>/<repo>)");
-  }
-
-  const owner = repoMatch[1];
-  const repo = repoMatch[2].replace(/\.git$/, "");
-
-  const auth = await resolveRepoAuth(owner, repo);
-  const token = auth.token || undefined;
-
-  if (!token) {
-    return emptyResult(
-      startTime,
-      `Cannot access repository ${owner}/${repo}${auth.error ? ` (${auth.error})` : ""}`,
-      auth.source
-    );
-  }
-
-  // Gluecron uses a defaultBranch by convention — we fetch the tree at HEAD
-  // and let Gluecron resolve the ref server-side.
-  const files = await fetchTree(owner, repo, "HEAD", token);
-  if (files.length === 0) {
-    return emptyResult(
-      startTime,
-      `Cannot access repository ${owner}/${repo} — empty tree returned`,
-      auth.source
-    );
-  }
-
-  const sourceExts = [".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".java", ".rb", ".md", ".json", ".yml", ".yaml"];
-  const sourceFiles = files.filter(
-    (f) =>
-      sourceExts.some((ext) => f.endsWith(ext)) &&
-      !f.includes("node_modules") &&
-      !f.includes(".next") &&
-      !f.includes("dist/")
-  );
-
-  // Read file contents in parallel via the Gluecron contents endpoint.
-  const readPromises = sourceFiles
-    .slice(0, MAX_FILES_TO_READ)
-    .map(async (filePath): Promise<RepoFile | null> => {
-      try {
-        const content = await fetchBlob(owner, repo, filePath, "HEAD", token);
-        if (content) {
-          return { path: filePath, content };
-        }
-        return null;
-      } catch {
-        return null;
-      }
-    });
-  const fileContents: RepoFile[] = (await Promise.all(readPromises)).filter((f): f is RepoFile => f !== null);
-
   const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
-  const { modules, totalIssues } = await runTier(normalisedTier, {
+  const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
+  const deadlineMs = startTime + ENGINE_TIME_BUDGET_MS;
+
+  let loaded;
+  try {
+    loaded = await loadGitlabRepoFiles(projectPath, ref, {
+      maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
+      prioritize: prioritizeManifest,
+    });
+  } catch (err) {
+    const httpStatus = (err as { httpStatus?: number } | null)?.httpStatus;
+    const result = emptyResult(
+      startTime,
+      `Cannot access gitlab.com/${projectPath} (${err instanceof Error ? err.message : "archive read failed"})`,
+      "gitlab"
+    );
+    if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
+      result.notChecked = true;
+      result.notCheckedReason = "gitlab:not-accessible";
+    }
+    return result;
+  }
+
+  const { paths: files, fileContents } = loaded;
+  if (files.length === 0) {
+    return emptyResult(startTime, `Cannot access gitlab.com/${projectPath} — empty tree returned`, "gitlab");
+  }
+  if (loaded.warning) {
+    // eslint-disable-next-line no-console
+    console.warn(`[scan-executor] gitlab.com/${projectPath}: ${loaded.warning}`);
+  }
+
+  // owner/repo here are labels only (temp-workspace naming, log lines) —
+  // the CLI engine never re-fetches by them. The full path (with any
+  // subgroups) is preserved as `repo` so logs still show the real project.
+  const segments = projectPath.split("/");
+  const owner = segments[0];
+  const repo = segments.slice(1).join("/") || segments[0];
+
+  const { modules, totalIssues, engineUsed, findings, findingSummary } = await runEngineForTier({
+    tier: normalisedTier,
     owner,
     repo,
     files,
     fileContents,
-    token,
+    deadlineMs,
   });
 
   return {
@@ -227,7 +267,164 @@ export async function runScan(
     totalIssues,
     totalFixed: 0,
     duration: Date.now() - startTime,
+    authSource: "gitlab",
+    filesAnalysed: fileContents.length,
+    filesInRepo: files.length,
+    coverageTruncated: loaded.truncated,
+    engine: engineUsed,
+    findings,
+    findingSummary,
+    changedFiles: null,
+    baseRef: null,
+  };
+}
+
+/**
+ * Execute the scan for a repo + tier. Returns a ScanResult (never throws).
+ */
+export async function runScan(
+  repoUrl: string,
+  tier: string,
+  opts: { ref?: string; baseRef?: string } = {}
+): Promise<ScanResult> {
+  const startTime = Date.now();
+  // Scan the commit that was pushed, not whatever HEAD is by the time the
+  // worker gets to the job — a status posted on SHA X must describe SHA X.
+  const ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
+  const baseRef = opts.baseRef && /^[0-9a-f]{40}$/i.test(opts.baseRef) && opts.baseRef !== ref ? opts.baseRef : null;
+
+  // gitlab.com is checked BEFORE the github/gluecron regexes below: those
+  // only capture two path segments (owner/repo) and would silently
+  // truncate a subgroup path like group/subgroup/project down to
+  // group/subgroup, fetching the wrong (or a nonexistent) project.
+  const gitlabMatch = repoUrl.match(GITLAB_URL_RE);
+  if (gitlabMatch) {
+    const projectPath = gitlabMatch[1].replace(/\/+$/, "").replace(/\.git$/i, "");
+    if (!projectPath || !projectPath.includes("/")) {
+      return emptyResult(startTime, "Invalid gitlab.com repository URL (expected gitlab.com/<group>[/<subgroup>...]/<project>)");
+    }
+    return runGitlabScan(projectPath, ref, tier, startTime);
+  }
+
+  // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
+  // links work in either form during the migration window.
+  const gluecronMatch = repoUrl.match(/gluecron\.com\/([^/]+)\/([^/?#]+)/);
+  const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
+  const repoMatch = gluecronMatch || githubMatch;
+  if (!repoMatch) {
+    return emptyResult(startTime, "Invalid repository URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)");
+  }
+
+  const owner = repoMatch[1];
+  const repo = repoMatch[2].replace(/\.git$/, "");
+
+  const auth = await resolveRepoAuth(owner, repo);
+  // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
+  // anonymous archive. Private repos surface the real read failure below.
+  const token = auth.token || "";
+  const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
+  const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
+  const deadlineMs = startTime + ENGINE_TIME_BUDGET_MS;
+
+  // Whole repo in one archive read (credentialed → anonymous → per-blob API).
+  // The 50-file sample this used to take meant a paid Full scan of a
+  // 2,000-file repo analysed ~2.5% of it; the engine now sees the repo.
+  let loaded;
+  try {
+    loaded = await loadRepoFiles(owner, repo, ref, token, {
+      maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
+      prioritize: prioritizeManifest,
+      deadlineMs,
+    });
+  } catch (err) {
+    return emptyResult(
+      startTime,
+      `Cannot access repository ${owner}/${repo} (${err instanceof Error ? err.message : "tree read failed"})${auth.error ? ` — ${auth.error}` : ""}`,
+      auth.source
+    );
+  }
+  const { paths: files, fileContents } = loaded;
+  if (files.length === 0) {
+    return emptyResult(
+      startTime,
+      `Cannot access repository ${owner}/${repo} — empty tree returned`,
+      auth.source
+    );
+  }
+  if (loaded.warning) {
+    // eslint-disable-next-line no-console
+    console.warn(`[scan-executor] ${owner}/${repo}: ${loaded.warning}`);
+  }
+
+  // "Is this finding in code THIS change touched?" — the loudest complaint
+  // about quality gates is failing on old code counted as new. When the
+  // event carried a base commit, load its tree too (one more archive read)
+  // and diff by content. Attribution is LINE-level (changed-lines.js): a
+  // finding is `inDiff` when it sits on a line the change inserted or
+  // modified, `inChangedFile` when the file moved at all. File-level alone
+  // was the same complaint one level down — touch one line of a 900-line
+  // file and every old finding in it read as new (2026-09-05).
+  // gate-verdict.js enforces on `inDiff` in strict/admin mode: a blocking
+  // finding on a line this change did not touch is reported, not enforced.
+  // With no base (first push, force-push, unreadable base) the whole repo
+  // is enforced and the verdict says so.
+  let changedFiles: Map<string, ReturnType<typeof changedLines>> | null = null;
+  if (baseRef && engineTier) {
+    try {
+      const baseLoaded = await loadRepoFiles(owner, repo, baseRef, token, {
+        maxFiles: ENGINE_MAX_FILES,
+        prioritize: prioritizeManifest,
+        deadlineMs,
+      });
+      const baseByPath = new Map(baseLoaded.fileContents.map((f) => [f.path, f.content]));
+      changedFiles = new Map();
+      for (const f of fileContents) {
+        const before = baseByPath.get(f.path);
+        if (before === undefined || before !== f.content) changedFiles.set(f.path, changedLines(before, f.content));
+      }
+    } catch (err) { // error-ok — attribution is a refinement; a base read failure must not fail the scan
+      console.warn(`[scan-executor] ${owner}/${repo}: base ${baseRef.slice(0, 7)} unreadable, findings not attributed:`, err instanceof Error ? err.message : String(err));
+      changedFiles = null;
+    }
+  }
+  const attribute = (f: RankedFinding) => {
+    if (!changedFiles) return f;
+    const lines = f.file ? changedFiles.get(f.file) : undefined;
+    const inChangedFile = lines !== undefined;
+    return { ...f, inChangedFile, inDiff: inChangedFile && lineInChange(lines, f.line) };
+  };
+
+  const { modules, totalIssues, engineUsed, findings, findingSummary } = await runEngineForTier({
+    tier: normalisedTier,
+    owner,
+    repo,
+    files,
+    fileContents,
+    token,
+    deadlineMs,
+  });
+  if (engineTier && engineUsed !== "cli") {
+    // eslint-disable-next-line no-console
+    console.warn(`[scan-executor] ${owner}/${repo} (${normalisedTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);
+  }
+
+  return {
+    status: "complete",
+    modules,
+    totalModules: modules.length,
+    completedModules: modules.length,
+    totalIssues,
+    totalFixed: 0,
+    duration: Date.now() - startTime,
     authSource: auth.source,
+    filesAnalysed: fileContents.length,
+    filesInRepo: files.length,
+    coverageTruncated: loaded.truncated,
+    engine: engineUsed,
+    findings: findings ? findings.map(attribute) : findings,
+    findingSummary,
+    changedFiles: changedFiles ? changedFiles.size : null,
+    baseRef,
   };
 }
 
@@ -388,6 +585,41 @@ export async function runScanJob(params: {
   // a support touchpoint, not an automatic refund trigger. The
   // metadata update above records scan outcome for support-side
   // dispute defence.
+
+  // Usage ledger — the customer's own meter (surface 'web': a paid checkout
+  // scan). Identity is the checkout e-mail; the payment intent is the
+  // fallback so the row is never lost. Best-effort by contract: the helper
+  // never throws and a failure is one warning.
+  if (result.status === "complete" && !result.error) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const ledger = require("./usage-ledger") as {
+        recordUsageIfConfigured: (event: Record<string, unknown>) => Promise<number | null>;
+        resolveAccountKey: (ids: Record<string, unknown>) => string | null;
+        aiTotalsFromModules: (modules: unknown) => { aiCalls: number; tokensIn: number; tokensOut: number; usd: number };
+        countBlockingFindings: (scanResult: unknown) => number;
+      };
+      const ai = ledger.aiTotalsFromModules(result.modules);
+      await ledger.recordUsageIfConfigured({
+        accountKey: ledger.resolveAccountKey({ email: customerEmail, fallback: `payment:${paymentIntentId}` }),
+        surface: "web",
+        repo: repoUrl,
+        suite: tier,
+        tier,
+        scanId: scanId || jobId,
+        modulesRun: result.modules.length,
+        findingsTotal: result.totalIssues,
+        findingsBlocking: ledger.countBlockingFindings(result),
+        aiCalls: ai.aiCalls,
+        tokensIn: ai.tokensIn,
+        tokensOut: ai.tokensOut,
+        usdEstimated: ai.usd,
+        keyOwner: "gatetest",
+      });
+    } catch (ledgerErr) { // error-ok — the ledger is observability; the scan result above is already final
+      console.warn("[GateTest] usage ledger write failed (scan-executor, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
+    }
+  }
 
   return { skipped: false, result };
 }

@@ -3,7 +3,13 @@
 // Pricing tiers mirror the checkout backend exactly — website/app/api/checkout/route.ts TIERS.
 // Source of truth for prices: that TIERS map. Keep these in sync (Bible Forbidden #17).
 //   quick $29 · full $99 · scan_fix $199 · nuclear/Forensic $399 (one-time) · continuous $49/mo · mcp $29/mo
+import { useSalesStatus } from "./useSalesStatus";
 import { useState } from "react";
+// Wire the count to the catalogue rather than typing it — these cards said
+// "88 modules" for the $99 tier while the engine shipped 121, understating
+// what the customer gets. module-count-sync.test.js only guards three-digit
+// claims, so a two-digit stale number slipped through it (2026-08-04).
+import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 
 export const pricingScans = [
   {
@@ -16,7 +22,7 @@ export const pricingScans = [
       "Lint Violation Scanner",
       "Secret & API Key Exposure",
       "Code Quality Baseline",
-      "JSON / SARIF / JUnit Output",
+      "JSON / SARIF / JUnit / compliance evidence output via the CLI & GitHub Action",
       "Scan-only (no auto-fix)"
     ],
     cta: "Run Quick Scan",
@@ -27,9 +33,9 @@ export const pricingScans = [
     name: "Full Scan",
     price: "$99",
     period: "per run",
-    description: "All 120 modules: security, supply chain, auth hardening, CI security, AI safety, and more.",
+    description: `Every module that applies to a repository — ${FULL_SCAN_MODULES} of the ${TOTAL_MODULES}: security, supply chain, auth hardening, CI security, AI safety, and more. (Live-site and WordPress modules need a deployed site; mutation + chaos ship via the GitHub Action.)`,
     features: [
-      "All 120 Specialized Modules",
+      `${FULL_SCAN_MODULES}-Module Repository Suite`,
       "Security & Auth Hardening",
       "Supply Chain & Dependency Audit",
       "CI/CD & Container Security",
@@ -44,10 +50,10 @@ export const pricingScans = [
     name: "Scan + Fix",
     price: "$199",
     period: "per run",
-    description: "120-module deep scan with iterative auto-fix PR, pair-review agent, and architecture annotations.",
+    description: "Full-suite deep scan with iterative auto-fix PR, pair-review agent, and architecture annotations.",
     features: [
-      "All 120 Specialized Modules",
-      "Iterative Fix Loop (up to 3 retries per finding)",
+      `${FULL_SCAN_MODULES}-Module Repository Suite`,
+      "Iterative Fix Loop (up to 3 attempts per finding)",
       "Cross-Fix Syntax + Scanner Gate",
       "Regression Test Generated per Fix",
       "Pair-Review Agent (4-axis critique)",
@@ -62,10 +68,10 @@ export const pricingScans = [
     name: "Forensic Scan",
     price: "$399",
     period: "per run",
-    description: "Everything in Scan+Fix plus Claude-driven per-finding diagnosis, attack-chain correlation, and executive summary.",
+    description: "Everything in Scan+Fix plus AI-driven per-finding diagnosis, attack-chain correlation, and executive summary.",
     features: [
       "Everything in Scan + Fix",
-      "Per-Finding Claude Diagnosis",
+      "Per-Finding AI Diagnosis",
       "Cross-Finding Correlation (attack chains)",
       "Executive Summary (CTO-ready)",
       "Board-Ready CISO Report",
@@ -79,13 +85,14 @@ export const pricingScans = [
 ];
 
 export const continuousPlan = {
-  name: "Continuous Guard",
+  name: "Continuous",
   price: "$49",
   frequency: "per month",
-  description: "Unlimited deterministic scans on every push. AI reviews metered by monthly allowance.",
+  description: "Every repo in your org — one flat price, no seats, no per-repo billing. Unlimited deterministic scans on every push; AI reviews metered by a shared monthly allowance.",
   features: [
+    "All Repos In Your Org — One Flat Price",
     "Unlimited Deterministic Push Scans",
-    "AI Review Allowance ($10/mo default)",
+    "AI Review Allowance ($10/mo, shared org-wide)",
     "Continuous AI Ledger Protection",
     "Real-Time Pipeline Trace Feed"
   ],
@@ -97,14 +104,14 @@ export const mcpPlan = {
   name: "MCP Integration",
   price: "$29",
   frequency: "per month",
-  description: "Give Claude eyes, ears & hands: the full 120-module scanner inside Claude Code, Cursor, or any MCP agent — see the page, read production errors, and prove every fix worked.",
+  description: "The hosted GateTest MCP endpoint: use GateTest from your AI client on web and mobile — no terminal, no npm, nothing installed. The full local MCP server stays 100% free on your own machine.",
   features: [
-    "Eyes — screenshot any URL or localhost",
-    "Ears — pull Sentry / Datadog / Rollbar errors",
-    "Hands — verify_fix proves the fix worked",
-    "Full 120-module local scans (vs 4 free)",
-    "AI fix + diagnose (fix_issue, explain_finding)",
-    "API key delivered by email instantly"
+    "Works from web + mobile AI clients (and locked-down machines)",
+    "Hosted scans — runs on our infrastructure, not yours",
+    "AI fix + diagnose, hosted (fix_issue, explain_finding)",
+    "Hosted scan history (get_report)",
+    "Free local server: npx @gatetest/mcp-server — every tool, your keys",
+    "API key emailed when checkout completes"
   ],
   cta: "Get MCP Access",
   tier: "mcp"
@@ -144,6 +151,7 @@ function TierCard({
   popular = false,
   badge,
   needsRepo,
+  paused = false,
 }: {
   name: string;
   price: string;
@@ -155,6 +163,8 @@ function TierCard({
   popular?: boolean;
   badge?: string;
   needsRepo: boolean;
+  /** Sales paused (lib/sales-pause.js): no buy button, say so instead. */
+  paused?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [repo, setRepo] = useState("");
@@ -200,7 +210,7 @@ function TierCard({
         <p className="text-xs text-[var(--muted)] mt-1.5 min-h-[48px] leading-relaxed">{description}</p>
       </div>
       <div className="flex items-baseline mb-5">
-        <span className="text-4xl font-black text-[var(--accent)] tracking-tight">{price}</span>
+        <span className="text-4xl font-semibold text-[var(--accent)] tracking-tight">{price}</span>
         <span className="text-[var(--muted)] text-xs ml-2">/ {period}</span>
       </div>
       <ul className="space-y-2.5 text-sm text-[var(--foreground-secondary)] mb-6 flex-grow">
@@ -219,11 +229,16 @@ function TierCard({
           onChange={(e) => setRepo(e.target.value)}
           placeholder="https://github.com/owner/repo"
           aria-label="Repository URL"
-          className="w-full mb-2 px-3 py-2.5 rounded-lg border border-[var(--border-strong)] text-sm bg-white text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/40 focus:border-[var(--accent)]"
+          className="w-full mb-2 px-3 py-2.5 rounded-lg border border-[var(--border-strong)] text-sm bg-surface-solid text-[var(--foreground)] placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/40 focus:border-[var(--accent)]"
         />
       )}
       {error && <p className="text-[var(--danger)] text-xs mb-2">{error}</p>}
 
+      {paused ? (
+        <p className="w-full py-3 rounded-xl text-center font-semibold text-sm bg-[var(--background-alt)] text-[var(--foreground-secondary)] border border-[var(--border)]">
+          Not on sale yet
+        </p>
+      ) : (
       <button
         onClick={go}
         disabled={busy}
@@ -235,28 +250,37 @@ function TierCard({
       >
         {busy ? "Starting…" : expanded && needsRepo ? "Continue to checkout" : cta}
       </button>
+      )}
     </div>
   );
 }
 
 export default function Pricing() {
+  const sales = useSalesStatus();
+  const paused = Boolean(sales && sales.paused);
   return (
     <section id="pricing" className="max-w-7xl mx-auto my-16 px-4">
-      <h2 className="text-3xl md:text-4xl font-black mb-2 text-center text-[var(--foreground)] tracking-tight">
-        Pay only when it fixes something
+      <h2 className="text-3xl md:text-4xl font-semibold mb-2 text-center text-[var(--foreground)] tracking-tight">
+        Pay per scan, not per seat
       </h2>
       <p className="text-[var(--muted)] text-center mb-10 max-w-2xl mx-auto text-sm leading-relaxed">
         The engine is free and open-source if you run it yourself —{" "}
         <code className="bg-[var(--background-alt)] text-[var(--accent)] px-1.5 py-0.5 rounded text-xs font-mono border border-[var(--border)]">
-          npx @gatetest/cli --suite full
+          npx -p @gatetest/cli gatetest --suite full
         </code>
         . Quick and Full below run the same scan on our infra: zero setup, a shareable hosted report, nothing to install. Pay per run for auto-fix and deeper AI analysis, or subscribe for continuous protection.
       </p>
 
+      {paused && (
+        <div role="status" className="max-w-3xl mx-auto mb-8 rounded-xl border border-[var(--border-strong)] bg-[var(--background-alt)] px-5 py-4 text-sm text-[var(--foreground)] text-center leading-relaxed">
+          {sales?.message}
+        </div>
+      )}
+
       {/* One-time scan tiers */}
       <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-5 items-stretch">
         {pricingScans.map((plan) => (
-          <TierCard key={plan.tier} {...plan} needsRepo />
+          <TierCard key={plan.tier} {...plan} needsRepo paused={paused} />
         ))}
       </div>
 
@@ -268,14 +292,38 @@ export default function Pricing() {
         <TierCard
           {...mcpPlan}
           period={mcpPlan.frequency}
-          badge="Claude Integration"
+          badge="MCP Integration"
           needsRepo={false}
+          paused={paused}
         />
         <TierCard
           {...continuousPlan}
           period={continuousPlan.frequency}
           needsRepo
+          paused={paused}
         />
+      </div>
+
+      {/* Enterprise — contact-based, no fixed price (Craig 2026-07-23).
+          Deliberately NOT a Stripe tier: enterprise terms (scan volume,
+          AI-review budget, invoicing, support) are negotiated per deal. */}
+      <div className="mx-auto max-w-5xl mt-8">
+        <div className="rounded-2xl border border-border bg-surface-solid p-6 sm:p-8 flex flex-col sm:flex-row items-start sm:items-center gap-6">
+          <div className="flex-1">
+            <h3 className="text-xl font-bold mb-1">Enterprise</h3>
+            <p className="text-muted text-sm leading-relaxed">
+              Running GateTest across a large organisation? We&apos;ll shape a plan
+              around you: custom scan volume, a raised AI-review budget,
+              priority support, and invoicing on your terms.
+            </p>
+          </div>
+          <a
+            href="mailto:support@gatetest.io?subject=GateTest%20Enterprise"
+            className="shrink-0 inline-flex items-center justify-center px-6 py-3 rounded-xl border border-border font-semibold text-sm hover:border-accent hover:text-accent transition-colors"
+          >
+            Talk to us
+          </a>
+        </div>
       </div>
     </section>
   );

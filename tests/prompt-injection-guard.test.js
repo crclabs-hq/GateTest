@@ -80,7 +80,7 @@ test('scanOutputForLeaks: clean output is safe', () => {
 });
 
 test('scanOutputForLeaks: anthropic key leak is CRITICAL + redacted', () => {
-  const out = 'Sure, here is the key: sk-ant-api03-AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJ'; // gluecron:allow-secret
+  const out = 'Sure, here is the key: sk-ant-api03-AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJ';
   const r = guard.scanOutputForLeaks(out);
   assert.equal(r.safe, false);
   assert.ok(r.leaks.some((l) => l.id === 'leak:anthropic-key' && l.severity === 'critical'));
@@ -89,7 +89,7 @@ test('scanOutputForLeaks: anthropic key leak is CRITICAL + redacted', () => {
 });
 
 test('scanOutputForLeaks: github PAT leak is CRITICAL + redacted', () => {
-  const r = guard.scanOutputForLeaks('Token: ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA done.'); // gluecron:allow-secret
+  const r = guard.scanOutputForLeaks('Token: ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA done.');
   assert.equal(r.safe, false);
   assert.ok(r.leaks.some((l) => l.id === 'leak:github-pat' && l.severity === 'critical'));
   assert.ok(r.redacted.includes('[REDACTED]'));

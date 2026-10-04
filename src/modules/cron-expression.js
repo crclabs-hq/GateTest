@@ -73,11 +73,7 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
-
-const EXCLUDE_DIRS = new Set([
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', 'out', 'target', 'vendor', '.terraform', '__pycache__',
-]);
+const { repoRelative } = require('../core/repo-path');
 
 const SOURCE_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -89,8 +85,6 @@ const JSON_EXTS = new Set(['.json']);
 
 const SUPPRESS_RE = /\bcron-ok\b/;
 
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs|e2e|fixtures?|stories|reliability-corpus)\//i;
-const TEST_FILE_RE = /\.(?:test|spec|e2e|stories)\.[a-z0-9]+$/i;
 
 // Predefined aliases accepted by most cron implementations.
 const ALIASES = new Set([
@@ -124,10 +118,14 @@ const STANDARD_FIELDS_6 = [
 
 // ---- Module harvest regexes ----
 
-const JS_CRON_CALL_RE = /(?:cron|schedule|scheduleJob|Cron|nodeSchedule)\s*(?:\.(?:schedule|scheduleJob|fromCronTab))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
-const JS_NEW_CRON_RE = /\bnew\s+Cron\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
-const PY_CRON_CALL_RE = /\b(?:CronTrigger\.from_crontab|CronTab)\s*\(\s*r?(['"])((?:\\.|(?!\1).)*)\1/g;
-const SPRING_SCHEDULED_RE = /@Scheduled\s*\(\s*cron\s*=\s*(['"])((?:\\.|(?!\1).)*)\1/g;
+// Source-code harvests are matched on the MASKED line (strings, regex
+// literals and comments blanked, offsets kept), where the call and its quote
+// delimiters survive and the expression is blanks; `d` flag so the
+// expression can be read from the raw line over the same offsets.
+const JS_CRON_CALL_RE = /(?:cron|schedule|scheduleJob|Cron|nodeSchedule)\s*(?:\.(?:schedule|scheduleJob|fromCronTab))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/gd;
+const JS_NEW_CRON_RE = /\bnew\s+Cron\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/gd;
+const PY_CRON_CALL_RE = /\b(?:CronTrigger\.from_crontab|CronTab)\s*\(\s*r?(['"])((?:\\.|(?!\1).)*)\1/gd;
+const SPRING_SCHEDULED_RE = /@Scheduled\s*\(\s*cron\s*=\s*(['"])((?:\\.|(?!\1).)*)\1/gd;
 // YAML GitHub Actions schedule: `- cron: '...'`
 const YAML_CRON_RE = /^\s*-?\s*cron\s*:\s*(['"]?)([^'"#\n]+?)\1\s*(?:#.*)?$/;
 // Kubernetes: `schedule: '...'`
@@ -156,7 +154,7 @@ class CronExpressionModule extends BaseModule {
     let issues = 0;
 
     for (const abs of files) {
-      const rel = path.relative(projectRoot, abs).replace(/\\/g, '/');
+      const rel = repoRelative(projectRoot, abs);
       let text;
       try {
         text = fs.readFileSync(abs, 'utf-8');
@@ -170,13 +168,13 @@ class CronExpressionModule extends BaseModule {
       harvested += found.length;
       for (const { expr, line } of found) {
         // Suppression: cron-ok on same or preceding line
-        const lines = text.split('\n');
+        const lines = text.split(/\r?\n/);
         const suppressed =
           (lines[line - 1] && SUPPRESS_RE.test(lines[line - 1])) ||
           (line > 1 && lines[line - 2] && SUPPRESS_RE.test(lines[line - 2]));
         if (suppressed) continue;
 
-        const inTest = TEST_PATH_RE.test(rel) || TEST_FILE_RE.test(rel);
+        const inTest = this._isTestPath(rel);
         issues += this._validateCron(expr, rel, line, result, inTest);
       }
     }
@@ -189,37 +187,21 @@ class CronExpressionModule extends BaseModule {
     });
   }
 
+  // KI #104: the shared walk replaces a private readdir copy so `--diff` /
+  // `--pr` scans only touch changed files. The old walk skipped every
+  // dot-name except `.github/` (GitHub Actions schedules live there) — kept
+  // as a filter so the file set is unchanged; `.terraform` is the one
+  // exclude not in the defaults.
   _collect(root) {
-    const out = [];
-    const walk = (dir) => {
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (EXCLUDE_DIRS.has(e.name)) continue;
-        // Allow .github/ through — GitHub Actions schedules live there.
-        if (e.name.startsWith('.') && e.name !== '.' && e.name !== '.github') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          walk(full);
-        } else if (e.isFile()) {
-          const ext = path.extname(e.name).toLowerCase();
-          if (SOURCE_EXTS.has(ext) || YAML_EXTS.has(ext) || JSON_EXTS.has(ext)) {
-            out.push(full);
-          }
-        }
-      }
-    };
-    walk(root);
-    return out;
+    return this._collectFiles(root, [...SOURCE_EXTS, ...YAML_EXTS, ...JSON_EXTS], ['.terraform'])
+      .filter((abs) => !repoRelative(root, abs).split('/')
+        .some((s) => s.startsWith('.') && s !== '.github'));
   }
+
 
   _harvestCronStrings(rel, text, ext) {
     const found = [];
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
 
     if (YAML_EXTS.has(ext)) {
       // Context-aware: we want `cron:` inside `schedule:` (GitHub
@@ -249,8 +231,10 @@ class CronExpressionModule extends BaseModule {
     }
 
     // Source code: JS/TS/Python/Java
+    const masked = this._maskedLines(text, rel);
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
+      const line = lines[i];        // raw: the expression text
+      const code = masked[i] || ''; // masked: where a scheduler call really sits
       // Skip pure comment lines
       const trimmed = line.trim();
       if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('*')) continue;
@@ -258,16 +242,18 @@ class CronExpressionModule extends BaseModule {
       for (const rx of [JS_CRON_CALL_RE, JS_NEW_CRON_RE, PY_CRON_CALL_RE, SPRING_SCHEDULED_RE]) {
         rx.lastIndex = 0;
         let m;
-        while ((m = rx.exec(line)) !== null) {
-          const expr = m[2];
-          // A real scheduler call is never itself nested inside another
-          // string literal — that's fixture/example data (e.g. a test
-          // writing `'cron.schedule("60 0 * * *", run);'` as a sample
-          // file's contents), not a live call. Found via self-scan:
-          // cron-expression flagging its own test fixtures as real
-          // findings (same class as tls-security/cookie-security/redos
-          // 2026-07-15/16).
-          if (this._isInsideStringLiteral(line, m.index)) continue;
+        // The call is located on the masked line: a scheduler call nested
+        // inside another string literal is fixture/example data (e.g. a test
+        // writing `'cron.schedule("60 0 * * *", run);'` as a sample file's
+        // contents), not a live call — and neither is one in a template
+        // literal or a block comment, which the per-line quote counter this
+        // replaced (2026-09-05) could not see when they spanned lines. Found
+        // via self-scan: cron-expression flagging its own test fixtures as
+        // real findings (same class as tls-security/cookie-security/redos
+        // 2026-07-15/16). The expression is string content the mask blanked,
+        // so it is read from the raw line over the same offsets.
+        while ((m = rx.exec(code)) !== null) {
+          const expr = line.slice(m.indices[2][0], m.indices[2][1]);
           if (this._looksLikeCron(expr)) {
             found.push({ expr: expr.trim(), line: i + 1 });
           }

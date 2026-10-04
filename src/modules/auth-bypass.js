@@ -28,9 +28,14 @@
 'use strict';
 
 const fs   = require('fs');
-const path = require('path');
+const { stripStringsAndComments } = require('../core/source-strip');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
+const { isIllustrationPath } = require('../core/scan-scope');
+const { isPublicDiscoveryRoute } = require('../core/public-discovery-routes');
+const { isHttpClientCall } = require('../core/http-client-calls');
+const { isPythonRouteFile, findPythonRoutes, appLevelProtectedRouters } = require('../core/python-routes');
 
 // ─── auth signal patterns ──────────────────────────────────────────────────
 
@@ -51,31 +56,67 @@ const AUTH_READS = [
   'jwt\\.verify', 'jsonwebtoken', 'Bearer ', 'Authorization',
   'headers\\.authorization', 'headers\\.get\\([\'"]authorization',
   'context\\.user', 'ctx\\.user', 'ctx\\.state\\.user',
+  // Evidence the handler ENFORCES something itself — a 401/403 response,
+  // a cookie/session read, an HMAC/signature or API-key/secret comparison.
+  // Absent from the original list, which is why five admin routes on this
+  // repo that return 401 on a bad cookie were reported "unprotected".
+  'status:\\s*40[13]\\b', "['\"]Unauthorized['\"]", "['\"]Forbidden['\"]",
+  // Hono / Fetch-style status argument: `return c.json({ error }, 401)`,
+  // `c.text("…", 403)`. Gluecron's live-PR routes (2026-10-02) run `softAuth`
+  // (populates, never denies) and then `if (!c.get("user")) return c.json(
+  // {…}, 401)` — enforced inline, and reported "unprotected" because only the
+  // Express `status: 401` / `res.status(401)` spellings were known.
+  '\\.(?:json|text|body|html|newResponse)\\([^;]*,\\s*40[13]\\s*\\)',
+  'cookies\\(\\)', 'cookieStore', '_COOKIE_NAME', 'SESSION_COOKIE',
+  'getAdminUser', 'x-admin-token', 'timingSafeEqual', 'safeEqual\\(',
+  'authenticateApiKey', 'apiKey', 'API_KEY', 'CRON_SECRET', 'SIGNING_SECRET',
+  'WEBHOOK_SECRET', 'verifySignature', 'verifyHmac', 'x-hub-signature',
+  'stripe-signature', 'x-signature', 'checkPwCookie', 'requireSession',
+  // Any vendor-shaped signature header, not just the three we happened to
+  // hardcode. GateTest's own Signal Bus receiver reads `x-signal-signature`
+  // and the CI status publisher reads `x-internal-signature`; both HMAC-verify
+  // the raw body, and both were reported "unprotected" because the literal
+  // `x-signature` never matched them (2026-08-31 audit).
+  'x-[a-z0-9]+(?:-[a-z0-9]+)*-signature', '\\bsignatureHeader\\b', '\\bsigHeader\\b',
 ];
+
+// Naming-convention signal: any identifier shaped like an auth guard
+// (`isAdminRequest`, `requireOwner`, `verifyApiKey`, `ensureLoggedIn`,
+// `hasAccessTo`, `passport.authenticate`). The fixed list above cannot keep
+// up with how teams name their guards — GateTest's own admin API uses
+// `isAdminRequest`, which `\bisAdmin\b` never matched, so the module reported
+// 83 "unprotected" admin routes on this repo (2026-08-18 audit).
+const AUTH_HEURISTIC_RE = /\b(?:is|has|require|requires|verify|check|assert|ensure|need|needs|with|must|guard|enforce|validate|authorize|authorise|protect)(?:[A-Z][A-Za-z0-9]*?)?(?:Auth|Admin|Access|Session|Permission|Perm|User|Owner|Role|Login|Logged|Token|Scope|Api[Kk]ey|Secret|Signature|Signed|Cron|Tick|Bearer|Credential|Identity|Principal|Member|Tenant|Account)\w*\b|\bpassport\.authenticate\b|\bauthenticate[A-Z]\w*\b|\bresolve\w*Access\b|\b(?:auth|authn|authz|authGuard|jwtGuard|apiKeyGuard|adminOnly|adminGuard|requireAdmin|isAuthorisedTick|isAuthorizedTick)\b/;
 
 const AUTH_SIGNAL_RE = new RegExp(
   [
     ...AUTH_MIDDLEWARE.map(m => `\\b${m}\\b`),
     ...AUTH_READS,
+    AUTH_HEURISTIC_RE.source,
   ].join('|')
 );
 
 // ─── route detection patterns ──────────────────────────────────────────────
 
-// Express: app.get/post/put/patch/delete/all
-const EXPRESS_ROUTE_RE = /(?:app|router)\s*\.\s*(get|post|put|patch|delete|all)\s*\(\s*['"`]([^'"`,]+)['"`]/g;
+// A ROUTE registration is `<obj>.<verb>('<path>', <handler...>)`: the path
+// starts with `/` (or `*`) AND is followed by a comma — there is always at
+// least a handler argument. `app.get('trust proxy fn')` is Express's
+// SETTINGS GETTER, not a route; it produced "unprotected routes" in express
+// core itself (2026-08-18 audit). One regex covers Express / Hono / Koa /
+// Fastify receivers so the same route is not reported 2–3× by overlapping
+// per-framework patterns. The receiver is captured so the same shape on an
+// HTTP CLIENT — `api.post('/support/tickets', body)` where `api` is
+// `axios.create(...)` — can be told apart (src/core/http-client-calls.js).
+const EXPRESS_ROUTE_RE = /\b(app|router|hono|fastify|server|api|route[rs]?)\s*\.\s*(get|post|put|patch|delete|all|route)\s*\(\s*['"`]([/*][^'"`,\n]*)['"`]\s*,/g;
 
 // Next.js App Router: exported async function GET/POST/PUT/PATCH/DELETE
 const NEXTJS_EXPORT_RE = /^export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|ALL)\s*\(/gm;
 
-// Fastify: fastify.get/post etc.
-const FASTIFY_ROUTE_RE = /fastify\s*\.\s*(get|post|put|patch|delete|route)\s*\(\s*['"`]([^'"`,]+)['"`]/g;
-
-// Hono: app.get/post etc.
-const HONO_ROUTE_RE = /(?:app|router|hono)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`]([^'"`,]+)['"`]/g;
-
-// Koa Router
-const KOA_ROUTE_RE = /router\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`]([^'"`,]+)['"`]/g;
+// Kept as named aliases for readers of the code paths below; all four are
+// the same registration grammar.
+const FASTIFY_ROUTE_RE = EXPRESS_ROUTE_RE;
+const HONO_ROUTE_RE = EXPRESS_ROUTE_RE;
+const KOA_ROUTE_RE = EXPRESS_ROUTE_RE;
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
@@ -84,15 +125,36 @@ const PUBLIC_ROUTE_KEYWORDS = [
   '/webhook', '/callback', '/oauth', '/auth/callback',
   '/public/', '/static/', '/assets/', '/favicon',
   '/login', '/signup', '/register', '/logout',
-  '/verify-email', '/reset-password', '/forgot-password',
+  '/verify-email', '/reset-password', '/forgot-password', '/password-reset',
+  // Public-by-design website surfaces: badges, sitemaps, robots, LLM manifests,
+  // OG images, platform status, checkout creation (Stripe hosts the payment).
+  '/badge', '/sitemap', '/robots', 'llms.txt', '.txt', '/og', '/opengraph',
+  '/platform-status', '/checkout', '/preview', '/playground',
 ];
 
+// Paths whose data is sensitive whatever the HTTP method.
+const SENSITIVE_PATH_RE = /\b(admin|internal|private|account|settings|billing|user|users|me|profile|secret|token|key|keys|db|database|config|debug|cron|tick|worker|fix|server-fix|nuclear|delete|export)\b/i;
+const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE', 'ALL', 'ROUTE']);
+
 function isPublicRoute(routePath) {
+  // GT-11 (#771): `/`, `/v1`, `/v1/uptime`, `/openapi.yaml`, `/.well-known/*`,
+  // `/healthz`, `/api/version` — public-by-design discovery endpoints, one
+  // definition in src/core/public-discovery-routes.js (whole-path matched,
+  // so `/api/admin/users`, `/v1/users` and `/api/versions/1` are never
+  // caught by this branch). Checked ahead of the substring keyword list
+  // below, which is looser by design for the rest of this module's
+  // exemptions.
+  if (isPublicDiscoveryRoute(routePath)) return true;
   return PUBLIC_ROUTE_KEYWORDS.some(kw => routePath.toLowerCase().includes(kw));
 }
 
+// Illustration directories come from src/core/scan-scope.js — ONE definition
+// shared with a11y, visual and seo, which all had the same false positives on
+// the same third-party repos. Measured 2026-09-01: all 12 of this module's
+// findings on expressjs/express @023767f were inside `examples/`.
 function isPublicFile(relPath) {
   const lower = relPath.toLowerCase();
+  if (isIllustrationPath(lower)) return true;
   return (
     lower.includes('public/') ||
     lower.includes('/health') ||
@@ -104,30 +166,251 @@ function isPublicFile(relPath) {
     lower.includes('logout') ||
     lower.includes('signup') ||
     lower.includes('register') ||
-    lower.includes('test') ||
-    lower.includes('spec') ||
-    lower.includes('.test.') ||
-    lower.includes('.spec.')
+    // Test trees by SEGMENT (base-module's TEST_PATH_RE), not substring:
+    // `lower.includes('test')` exempted src/latest/, contest/ and
+    // attestation.js from the auth check entirely (Move 10, 2026-09-05).
+    BaseModule.TEST_PATH_RE.test(lower)
   );
 }
 
+/**
+ * Return the WHOLE registration call expression starting at the match —
+ * `app.get('/x', isLoggedIn, handler)` — by balancing parentheses (strings
+ * skipped). The previous implementation walked to the first `{`, so a route
+ * whose middleware and handler were bare identifiers (no brace on that
+ * statement) was judged by whatever the NEXT statement's body contained, and
+ * every `isLoggedIn`-guarded route in OWASP NodeGoat came out "unprotected".
+ * Falls back to the handler's brace body, then to a 300-char window.
+ */
+// The mask of the file last asked about — every handler in a file is
+// extracted in one pass, so the file is masked once (offsets preserved).
+let lastContent = null;
+let lastMask = null;
+function maskOf(content) {
+  if (content !== lastContent) { lastContent = content; lastMask = stripStringsAndComments(content); }
+  return lastMask;
+}
+
+// Brackets are balanced on the MASKED text (a paren inside a string or a
+// comment is not a paren — src/core/source-strip.js, one definition) and the
+// body is sliced from the raw content at the same offsets.
 function extractHandlerBody(content, matchIndex) {
-  // Walk forward from the match to find the handler function body
+  const code = maskOf(content);
+  const open = code.indexOf('(', matchIndex);
+  // `export function GET(req)` is a DECLARATION — its parens are the
+  // parameter list, so balance braces (the body) instead of parens.
+  const isDeclaration = open !== -1 && /function\s+[A-Za-z0-9_$]*\s*$/.test(code.slice(matchIndex, open));
+  if (!isDeclaration && open !== -1 && open - matchIndex < 120) {
+    let depth = 0;
+    for (let i = open; i < code.length; i++) {
+      if (code[i] === '(') depth++;
+      else if (code[i] === ')' && --depth === 0) return content.slice(matchIndex, i + 1);
+    }
+  }
   let depth = 0;
   let start = -1;
-  for (let i = matchIndex; i < content.length; i++) {
-    if (content[i] === '{') {
+  for (let i = matchIndex; i < code.length; i++) {
+    if (code[i] === '{') {
       if (start === -1) start = i;
       depth++;
-    } else if (content[i] === '}') {
+    } else if (code[i] === '}') {
       depth--;
-      if (depth === 0 && start !== -1) {
-        return content.slice(start, i + 1);
+      if (depth === 0 && start !== -1) return content.slice(start, i + 1);
+    }
+  }
+  return content.slice(matchIndex, matchIndex + 300);
+}
+
+/**
+ * A handler whose ENTIRE behaviour is "return 405 Method Not Allowed" is the
+ * absence of an endpoint, not an unauthenticated one — there is nothing behind
+ * it to authenticate. Next.js already 405s an unexported method; teams export
+ * these stubs only to return a JSON body the client can distinguish from a
+ * transient error.
+ *
+ * Deliberately tight so a handler that does real work and 405s on one branch
+ * still counts as a route: exactly one `return`, no `await`, and every status
+ * literal in the body is 405. (2026-08-31 audit — five of GateTest's sixteen
+ * blocking findings were 405 stubs: `GET /api/mcp`, `GET /api/billing/portal`,
+ * `GET /api/scan/recommend`, `POST` + `DELETE /api/recipes`.)
+ */
+function isMethodNotAllowedStub(body) {
+  if (/\bawait\b/.test(body)) return false;
+  const statuses = body.match(/status\s*:\s*(\d{3})/g) || [];
+  if (statuses.length === 0) return false;
+  if (!statuses.every((s) => /405/.test(s))) return false;
+  return (body.match(/\breturn\b/g) || []).length === 1;
+}
+
+/**
+ * The comment block ATTACHED to a declaration — every contiguous comment line
+ * immediately above it, however long, terminating at the first line that is not
+ * a comment.
+ *
+ * The suppression window used to be a flat 5 lines, which meant a marker that
+ * actually justified itself scrolled out of its own window: the `// auth-public`
+ * on `POST /api/scan/guidance` sat 9 lines above the handler, explaining exactly
+ * why the route is reachable credential-free, and was not seen. A rule that only
+ * accepts unexplained suppressions is backwards. Attachment (not a line count) is
+ * the right boundary — a contiguous block cannot leak onto a different handler.
+ */
+function precedingCommentBlock(lines, lineNo) {
+  const out = [];
+  for (let i = lineNo - 2; i >= 0; i--) {
+    const t = lines[i].trim();
+    if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) { out.push(lines[i]); continue; }
+    break;
+  }
+  return out.join('\n');
+}
+
+/** Parameter list source of a function declaration starting at `idx`. */
+function paramListAt(content, idx) {
+  const open = content.indexOf('(', idx);
+  if (open === -1) return '';
+  let depth = 0;
+  for (let i = open; i < content.length; i++) {
+    if (content[i] === '(') depth++;
+    else if (content[i] === ')') {
+      depth--;
+      if (depth === 0) return content.slice(open + 1, i);
+    }
+  }
+  return '';
+}
+
+/** First identifier in a parameter list — the request object, by convention. */
+function firstParamName(params) {
+  const m = params.match(/^\s*([A-Za-z_$][\w$]*)/);
+  return m ? m[1] : null;
+}
+
+/**
+ * Index every function DEFINED in this file, name → body, so a handler that
+ * merely forwards the request can be judged by what actually runs.
+ */
+function sameFileFunctionBodies(content) {
+  const bodies = new Map();
+  const re = /(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g;
+  let m;
+  while ((m = re.exec(content)) !== null) {
+    const name = m[1] || m[2];
+    if (bodies.has(name)) continue;
+    // Keep the DEFINITION offset: the body string starts at `{`, so re-finding
+    // it in `content` would resolve the wrong parentheses when recursing.
+    bodies.set(name, {
+      body: extractHandlerBody(content, m.index),
+      param: firstParamName(paramListAt(content, m.index)),
+    });
+  }
+  return bodies;
+}
+
+/**
+ * Follow request-forwarding delegation before calling a handler unprotected.
+ *
+ * `export async function GET(req) { return POST(req); }` and
+ * `export async function POST(req) { return await _postImpl(req); }` carry no
+ * auth signal of their own — the check lives one hop away, in the same file.
+ * Judging the wrapper alone reported `GET /api/scan/worker/tick` as having no
+ * authentication when it 401s in production (verified 2026-08-31), and
+ * `POST /api/scan/run` likewise, whose `_postImpl` calls `isAdminRequest`.
+ *
+ * Precision comes from requiring the callee to RECEIVE THE REQUEST OBJECT —
+ * `helper(req)`, not any local call — so a handler that merely formats output
+ * with a local helper does not inherit that helper's vocabulary. Two hops max;
+ * a name is never re-entered, so mutual recursion terminates.
+ */
+function delegatedAuth(content, body, paramName, bodies, seen = new Set(), depth = 0) {
+  if (!paramName || depth >= 2) return false;
+  const callRe = new RegExp(`\\b([A-Za-z_$][\\w$]*)\\s*\\(\\s*${paramName}\\b`, 'g');
+  let m;
+  while ((m = callRe.exec(body)) !== null) {
+    const callee = m[1];
+    if (seen.has(callee) || !bodies.has(callee)) continue;
+    seen.add(callee);
+    const { body: calleeBody, param: calleeParam } = bodies.get(callee);
+    if (AUTH_SIGNAL_RE.test(calleeBody)) return true;
+    if (delegatedAuth(content, calleeBody, calleeParam || paramName, bodies, seen, depth + 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * Router-level protection: `app.use(requireAuth)` / `router.use('/admin',
+ * adminOnly)` before a route protects every route registered after it.
+ * Returns the content offset after which routes count as guarded, or -1.
+ */
+function routerLevelAuthOffset(content) {
+  // The argument list is read to its MATCHING paren: `[^)]*` stopped at the
+  // first `)`, so `app.use("/agents/v1/*", async (c, next) => { …
+  // authenticateFleetAgent… })` was read as `"/agents/v1/*", async (c, next`
+  // and the auth inside the callback was never seen (Tallrig, 2026-10-03:
+  // eight Hono services whose every route sits behind such a use()).
+  const re = /\.use\s*\(/g;
+  let m;
+  while ((m = re.exec(content)) !== null) {
+    if (AUTH_SIGNAL_RE.test(balancedArgs(content, re.lastIndex - 1))) return m.index;
+  }
+  return -1;
+}
+
+/** Text between `(` at `open` and its matching `)`, capped at `cap` chars. */
+function balancedArgs(content, open, cap = 4000) {
+  let depth = 0;
+  const end = Math.min(content.length, open + cap);
+  for (let i = open; i < end; i += 1) {
+    const ch = content[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && (depth -= 1) === 0) return content.slice(open + 1, i);
+  }
+  return content.slice(open + 1, end);
+}
+
+/**
+ * A registration whose handler is a PARAMETER of the enclosing function —
+ *
+ *     public setNotFoundHandler(handler: Function, prefix?: string) {
+ *       const router = express.Router();
+ *       router.all('*path', handler as any);
+ *
+ * (nestjs/nest packages/platform-express/adapters/express-adapter.ts:171) — is
+ * a framework adapter registering on behalf of the application. The adapter
+ * cannot carry the auth check: whether `handler` is guarded is decided by
+ * whoever passes it in. Reporting it as an unauthenticated route says "you
+ * shipped an endpoint with no auth" about code that ships no endpoint.
+ *
+ * Precision: EVERY argument after the path must be a bare identifier (a TS
+ * `as` cast allowed) that appears in a parameter list declared before the
+ * registration. An inline `(req, res) => …`, a member expression
+ * (`ctrl.list`), or a module-level `const handler = …` all still fire.
+ */
+const FN_PARAMS_RE = /\b(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)[A-Za-z_$][\w$]*\s*(?:<[^>]*>)?\s*\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*\{/g;
+const ARROW_PARAMS_RE = /\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*=>/g;
+
+function handlerIsForwardedParameter(content, callExpr, matchIdx) {
+  const firstComma = callExpr.indexOf(',');
+  if (firstComma === -1) return false;
+  const args = callExpr
+    .slice(firstComma + 1)
+    .replace(/\)\s*$/, '')
+    .split(',')
+    .map((a) => a.trim().replace(/\s+as\s+[\s\S]*$/, '').trim());
+  if (args.length === 0 || !args.every((a) => /^[A-Za-z_$][\w$]*$/.test(a))) return false;
+
+  const declaredBefore = content.slice(0, matchIdx);
+  const params = new Set();
+  for (const re of [FN_PARAMS_RE, ARROW_PARAMS_RE]) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(declaredBefore)) !== null) {
+      for (const raw of m[1].split(',')) {
+        const name = raw.match(/^\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)/);
+        if (name) params.add(name[1]);
       }
     }
   }
-  // Fallback: return 300 chars after the match
-  return content.slice(matchIndex, matchIndex + 300);
+  return args.every((a) => params.has(a));
 }
 
 // ─── module ────────────────────────────────────────────────────────────────
@@ -139,21 +422,46 @@ class AuthBypassDetector extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
-    const extensions  = ['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs'];
+    // `.py` — FastAPI / Starlette / Flask registrations (issue #842, DR-4):
+    // on an SPA + API repo the endpoints are the Python half, and the auth
+    // check is a dependency (`Depends(get_current_user)`), a router-level
+    // `dependencies=[...]`, or an `app.include_router(..., dependencies=)`
+    // in another file. src/core/python-routes.js is the one grammar.
+    const extensions  = ['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs', '.py'];
     const files = this._collectFiles(projectRoot, extensions);
 
     let routeFiles  = 0;
     let unprotected = 0;
+    // Built once per run, lazily — only when a Python route file is seen.
+    let appProtected = null;
+    const appProtectedRouters = () => {
+      if (appProtected === null) {
+        const py = [];
+        for (const f of files) {
+          if (!f.endsWith('.py')) continue;
+          try { py.push({ content: fs.readFileSync(f, 'utf-8') }); } catch { /* unreadable: not a router include */ }
+        }
+        appProtected = appLevelProtectedRouters(py);
+      }
+      return appProtected;
+    };
 
     for (const file of files) {
-      const rel = path.relative(projectRoot, file);
+      // Forward slashes always — findings must not differ by host OS.
+      const rel = repoRelative(projectRoot, file);
       if (isPublicFile(rel)) continue;
 
       let content;
       try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
 
+      // IDOR / identity-shadowing runs on EVERY file that touches
+      // req.session — the vulnerable handler is often in a module the
+      // route regexes don't recognise (NodeGoat exports a function that
+      // receives `app`).
+      this._checkSessionIdentityShadowing(rel, content, result);
+
       // Skip files with no route definitions
-      const hasRoutes = (
+      const hasRoutes = file.endsWith('.py') ? isPythonRouteFile(content) : (
         EXPRESS_ROUTE_RE.test(content) ||
         NEXTJS_EXPORT_RE.test(content) ||
         FASTIFY_ROUTE_RE.test(content) ||
@@ -171,8 +479,10 @@ class AuthBypassDetector extends BaseModule {
       if (!hasRoutes) continue;
       routeFiles++;
 
-      const lines = content.split('\n');
-      const issues = this._findUnauthenticatedRoutes(file, rel, content, lines);
+      const lines = content.split(/\r?\n/);
+      const issues = file.endsWith('.py')
+        ? this._findUnauthenticatedPythonRoutes(rel, content, appProtectedRouters)
+        : this._findUnauthenticatedRoutes(file, rel, content, lines);
 
       if (issues.length === 0) continue;
       unprotected += issues.length;
@@ -184,8 +494,14 @@ class AuthBypassDetector extends BaseModule {
         .map((i) => `\`${i.method.toUpperCase()} ${i.route}\` (line ${i.line})`)
         .join(', ');
       const extra = issues.length > 10 ? ` + ${issues.length - 10} more` : '';
+      // Severity is decided by RISK, not by "no keyword matched": an
+      // unauthenticated write, or a read of a sensitive path, blocks; an
+      // anonymous GET of a non-sensitive path is a warning — most public
+      // APIs serve exactly that on purpose, and blocking a build for it is
+      // Forbidden #25 (we are the painkiller, not the bottleneck).
+      const risky = issues.some((i) => MUTATING.has(i.method.toUpperCase()) || SENSITIVE_PATH_RE.test(i.route));
       result.addCheck(`auth-bypass:${rel}`, false, {
-        severity: 'error',
+        severity: risky ? 'error' : 'warning',
         message: `${issues.length} unprotected route${issues.length !== 1 ? 's' : ''} in \`${rel}\`: ${routeList}${extra}`,
         file: rel,
         line: issues[0].line,
@@ -217,32 +533,141 @@ class AuthBypassDetector extends BaseModule {
     }
   }
 
+  /**
+   * IDOR by identity shadowing (2026-08-18 audit advancement #6 — the
+   * NodeGoat A4 plant): a handler reads an identity value from the
+   * session, then re-reads THE SAME NAME from req.params/query/body,
+   * silently replacing the authenticated identity with a client-supplied
+   * one:
+   *     const { userId } = req.session;
+   *     const { userId } = req.params;   // ← any user can pass any id
+   *
+   * Precision comes from requiring the SAME identifier on both sides and
+   * the client read to come AFTER the session read within a 40-line
+   * window (same handler in practice). Suppress with `// idor-ok`.
+   */
+  _checkSessionIdentityShadowing(rel, content, result) {
+    const lines = content.split(/\r?\n/);
+    const sessionReads = new Map(); // name → first line (1-indexed)
+    const SESSION_DESTRUCTURE = /(?:const|let|var)\s*\{([^}]*)\}\s*=\s*req\.session\b/;
+    const SESSION_ASSIGN = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*req\.session\.([A-Za-z_$][\w$]*)/;
+    let flagged = 0;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (/^\s*(?:\/\/|\*)/.test(line)) continue;
+      let m = line.match(SESSION_DESTRUCTURE);
+      if (m) {
+        for (const raw of m[1].split(',')) {
+          const name = raw.split(':')[0].trim();
+          if (/^[A-Za-z_$][\w$]*$/.test(name) && !sessionReads.has(name)) sessionReads.set(name, i + 1);
+        }
+      }
+      m = line.match(SESSION_ASSIGN);
+      if (m && !sessionReads.has(m[1])) sessionReads.set(m[1], i + 1);
+    }
+    if (sessionReads.size === 0) return 0;
+
+    for (const [name, sessionLine] of sessionReads) {
+      // The destructure regularly spans lines —
+      //     const {
+      //         userId
+      //     } = req.params;
+      // — so the client-read is matched against a joined 40-line WINDOW
+      // ([^}]* crosses newlines), and the finding line is recovered from
+      // the match offset.
+      const windowEnd = Math.min(lines.length, sessionLine + 40);
+      const windowText = lines.slice(sessionLine, windowEnd).join('\n');
+      const clientRe = new RegExp(
+        `(?:const|let|var)\\s*\\{[^}]*\\b${name}\\b[^}]*\\}\\s*=\\s*req\\.(?:params|query|body)\\b` +
+        `|\\b${name}\\s*=\\s*req\\.(?:params|query|body)\\.`);
+      const m = windowText.match(clientRe);
+      if (!m) continue;
+      const matchedUpTo = windowText.slice(0, m.index + m[0].length);
+      const lineIdx = sessionLine + matchedUpTo.split(/\r?\n/).length - 1; // 0-indexed into lines
+      const line = lines[lineIdx] || '';
+      if (/^\s*(?:\/\/|\*)/.test(line)) continue;
+      if (/\bidor-ok\b/.test(line) || (lineIdx > 0 && /\bidor-ok\b/.test(lines[lineIdx - 1]))) continue;
+      result.addCheck(`auth-bypass:idor-shadow:${rel}:${lineIdx + 1}`, false, {
+        severity: 'error',
+        message: `\`${name}\` from the session (line ${sessionLine}) is overridden by client-controlled \`req.params/query/body\` at line ${lineIdx + 1} — any caller can act as any ${name} (IDOR)`,
+        file: rel,
+        line: lineIdx + 1,
+        fix: `Use the session-derived \`${name}\` for authorization; if the client may pass one, verify it matches the session identity (or the caller's permissions) before use. Mark a reviewed exception with \`// idor-ok\`.`,
+      });
+      flagged += 1;
+    }
+    return flagged;
+  }
+
+  /**
+   * FastAPI / Starlette / Flask (issue #842, DR-4). A route is protected by
+   * a dependency on the endpoint, a router-level `dependencies=[...]`, a
+   * guard the handler enforces itself, or an app-level
+   * `include_router(<stem>.router, dependencies=[...])` matched by this
+   * file's basename. Suppression is `# auth-public` / `# no-auth` on or
+   * above the decorator.
+   */
+  _findUnauthenticatedPythonRoutes(rel, content, appProtectedRouters) {
+    const routes = findPythonRoutes(content);
+    if (routes.length === 0) return [];
+    const stem = rel.replace(/\\/g, '/').split('/').pop().replace(/\.py$/, '');
+    const appGuarded = appProtectedRouters().has(stem);
+    const issues = [];
+    for (const r of routes) {
+      if (r.suppressed || r.protectedBy || appGuarded) continue;
+      if (isPublicRoute(r.route)) continue;
+      issues.push({ method: r.method, route: r.route, line: r.line });
+    }
+    return issues;
+  }
+
   _findUnauthenticatedRoutes(file, rel, content, lines) {
     const issues = [];
 
     // Check Next.js App Router exports first (method-level granularity)
     if (file.includes('/api/') || file.endsWith('route.ts') || file.endsWith('route.js')) {
       let m;
+      // Built once per file, lazily — most route files never need it.
+      let fnBodies = null;
+      // `/api/` is a directory name, not a framework. An Express app at
+      // `server/api/account.js` used to enter this branch, match no Next.js
+      // export, and return [] — its routes were never scanned by any
+      // grammar. Track whether this really is an App Router file; if not,
+      // fall through to the Express/Fastify pass below.
+      let sawNextExport = false;
       NEXTJS_EXPORT_RE.lastIndex = 0;
       while ((m = NEXTJS_EXPORT_RE.exec(content)) !== null) {
         const method = m[1];
+        sawNextExport = true;
         const matchIdx = m.index;
-        const lineNo   = content.slice(0, matchIdx).split('\n').length;
+        const lineNo   = content.slice(0, matchIdx).split(/\r?\n/).length;
         const lineText = lines[lineNo - 1] || '';
 
         if (lineText.includes('// auth-public') || lineText.includes('// no-auth')) continue;
 
-        // Check previous 5 lines for suppression
-        const context5 = lines.slice(Math.max(0, lineNo - 6), lineNo).join('\n');
-        if (context5.includes('// auth-public') || context5.includes('// no-auth')) continue;
+        // Suppression may be anywhere in the comment block attached above.
+        const context = precedingCommentBlock(lines, lineNo);
+        if (context.includes('// auth-public') || context.includes('// no-auth')) continue;
 
         const body = extractHandlerBody(content, matchIdx);
         if (AUTH_SIGNAL_RE.test(body)) continue;
 
-        // Derive route from file path
+        // A method stub that only 405s is not an endpoint.
+        if (isMethodNotAllowedStub(body)) continue;
+
+        // The check may live one hop away: `GET(req) { return POST(req); }`.
+        if (fnBodies === null) fnBodies = sameFileFunctionBodies(content);
+        const paramName = firstParamName(paramListAt(content, matchIdx));
+        if (delegatedAuth(content, body, paramName, fnBodies, new Set([method]))) continue;
+
+        // Derive route from file path. The app dir may be nested
+        // (`website/app/api/...`), so strip everything up to and including
+        // the LAST `app/` (or `pages/`) segment, not just a leading one.
         const routePath = rel
           .replace(/\\/g, '/')
-          .replace(/^app/, '')
+          .replace(/^(?:.*\/)?(?:app|pages)\//, '/')
+          .replace(/^app$/, '/')
           .replace(/\/route\.(ts|js|tsx|jsx)$/, '')
           .replace(/\/\(.*?\)/g, '') // remove Next.js route groups
           || '/';
@@ -252,32 +677,73 @@ class AuthBypassDetector extends BaseModule {
         issues.push({ method, route: routePath, line: lineNo });
       }
       NEXTJS_EXPORT_RE.lastIndex = 0;
-      return issues;
+      if (sawNextExport) return issues;
+      // Not an App Router handler after all — keep going.
     }
 
-    // Express / Fastify / Hono / Koa pattern
-    const routePatterns = [
-      { re: EXPRESS_ROUTE_RE,  framework: 'express' },
-      { re: FASTIFY_ROUTE_RE,  framework: 'fastify' },
-      { re: HONO_ROUTE_RE,     framework: 'hono' },
-      { re: KOA_ROUTE_RE,      framework: 'koa' },
-    ];
+    // Express / Fastify / Hono / Koa — one registration grammar, one pass
+    // (the per-framework regexes used to overlap and list each route 2–3×).
+    const routePatterns = [{ re: EXPRESS_ROUTE_RE, framework: 'express' }];
+    const guardedFrom = routerLevelAuthOffset(content);
+    const seen = new Set();
+    // Strings, regex literals and comments blanked to spaces, offsets kept
+    // (BaseModule._maskedLines — the one stripper). The route regex reads the
+    // path out of its quotes (it must start with `/`), so it still runs on
+    // the raw content; whether the match START is code is decided against
+    // the masked line below.
+    const masked = this._maskedLines(content);
 
     for (const { re } of routePatterns) {
       re.lastIndex = 0;
       let m;
       while ((m = re.exec(content)) !== null) {
-        const [, method, routePath] = m;
+        const [, receiver, method, routePath] = m;
         if (isPublicRoute(routePath)) continue;
 
         const matchIdx = m.index;
-        const lineNo   = content.slice(0, matchIdx).split('\n').length;
+        // Registered after a router-level auth middleware → protected.
+        if (guardedFrom !== -1 && matchIdx > guardedFrom) continue;
+        const key = `${method}:${routePath}:${matchIdx}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const lineNo   = content.slice(0, matchIdx).split(/\r?\n/).length;
         const lineText = lines[lineNo - 1] || '';
 
         if (lineText.includes('// auth-public') || lineText.includes('// no-auth')) continue;
 
+        // A route quoted inside a string literal or a comment is not a route.
+        //
+        // This module had NO string guard at all — KI #77 listed it as the
+        // highest-severity class with no guards — and its route regexes run
+        // against whole-file content, so
+        //     example: "app.get('/r', (req, res) => handler(req))",
+        // in a documentation object read as a real unauthenticated endpoint and
+        // reported at ERROR severity. Blocking a build over a quoted example is
+        // Forbidden #25, and auth-bypass is the worst place for it: the finding
+        // says "you shipped an endpoint with no auth", which nobody ignores.
+        // Caught by tests/heavy/inert-fixture-sweep.test.js. A character the
+        // mask blanked sits inside a string literal or a comment — including
+        // a template literal or a block comment opened on an earlier line,
+        // which the per-line quote counter this replaced (2026-09-05) could
+        // not see.
+        if (this._isCommentLine(lineText)) continue;
+        const col = matchIdx - (content.lastIndexOf('\n', matchIdx - 1) + 1);
+        if ((masked[lineNo - 1] || '')[col] !== lineText[col]) continue;
+
         const body = extractHandlerBody(content, matchIdx);
+
+        // `api.post('/support/tickets', body)` on an axios instance is the
+        // CLIENT asking a route, not the server defining one — 73 of 73
+        // DavenRoe errors (#842 DR-4). One definition, three signals:
+        // src/core/http-client-calls.js.
+        const callEnd = body.startsWith(receiver) ? matchIdx + body.length : -1;
+        if (isHttpClientCall({ content, masked: maskOf(content), receiver, start: matchIdx, end: callEnd })) continue;
+
         if (AUTH_SIGNAL_RE.test(body)) continue;
+
+        // A handler forwarded from the enclosing function's parameters is
+        // framework plumbing, not an endpoint (nest's express adapter).
+        if (handlerIsForwardedParameter(content, body, matchIdx)) continue;
 
         issues.push({ method, route: routePath, line: lineNo });
       }

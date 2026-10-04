@@ -26,9 +26,9 @@
 | AI model | **Claude Sonnet 5** (Fable 5 on Scan+Fix/Forensic) | Per CLAUDE.md `## VERSION`, current as of v1.59.0. Don't hardcode a model name in the post body itself — it's gone stale twice already; say "Claude" and let CLAUDE.md carry the specific model. |
 | Pricing | **$29 / $99 / $199 / $399 one-time + $49/mo Continuous + $29/mo MCP** | No per-fix billing. No "Starter" tier. No monthly fix credit. |
 | $399 tier name | **Forensic** | Renamed from "Nuclear" 2026-06-02. |
-| npm package | **Published** ✅ | `npm view @gatetest/cli version` → live (currently 1.58.1). Note the package has two bins (gatetest, gatetest-mcp), so plain `npx @gatetest/cli` fails with "could not determine executable to run" — verified 2026-07-19. Use `npx -p @gatetest/cli gatetest --suite quick ./` in the post instead. |
+| npm package | **Published** ✅ | `npm view @gatetest/cli version` → live (currently 1.58.1). Plain `npx @gatetest/cli` failed with "could not determine executable to run" up to 1.61.0 (three bins, none named after the package — verified 2026-07-19 and 2026-09-14); 1.61.1 adds a `cli` bin. Use `npx -p @gatetest/cli gatetest --suite quick ./` in the post — it works on every release. |
 | GitHub Marketplace | **Rejected 2026-05-14, resubmitting free-only** ⭐ | Do not claim "on the Marketplace" until it's actually approved — check `github.com/organizations/crclabs-hq/settings/apps/gatetest-hq` for current status before posting. Install the Action by ref or `npx -p @gatetest/cli gatetest` until then. |
-| gatetest.ai live + scan works ⭐ | verify in incognito before posting | |
+| gatetest.io live + scan works ⭐ | verify in incognito before posting | |
 | Stripe test checkout works ⭐ | verify with 4242 4242 4242 4242 before posting | |
 
 ---
@@ -44,7 +44,7 @@ badly to that even when the Bible loves it).
 
 ## URL to submit
 
-`https://gatetest.ai` — the website is the demo. The repo link goes in the body.
+`https://gatetest.io` — the website is the demo. The repo link goes in the body.
 
 ## Body (copy-paste ready)
 
@@ -60,7 +60,7 @@ to open a pull request that fixes what it found. You review and merge; it
 never auto-merges. Every fix passes a syntax gate and a re-scan gate
 before the PR opens.
 
-Try it free, no signup, no install: https://gatetest.ai (paste a repo or
+Try it free, no signup, no install: https://gatetest.io (paste a repo or
 a live URL).
 
 Run the CLI locally (MIT-licensed, free):
@@ -68,7 +68,7 @@ Run the CLI locally (MIT-licensed, free):
 
 Pricing is per-scan, one-time, not a subscription:
   $29  Quick    — 4 fast modules, scan-only
-  $99  Full     — all 120 modules, scan-only
+  $99  Full     — all 121 modules, scan-only
   $199 Scan+Fix — auto-fix PR + a second Claude pair-reviews each fix
   $399 Forensic — per-finding diagnosis + cross-finding attack-chain
                   correlation + a CTO-readable executive summary
@@ -135,7 +135,7 @@ Marketplace listing isn't up yet — use npx or the Action in the meantime.
 > that want every push gated.
 
 **"What if my scan crashes after I've paid?"**
-> Email hello@gatetest.ai within 7 days — we re-run at no cost or credit
+> Email support@gatetest.io within 7 days — we re-run at no cost or credit
 > you. Cash refunds are discretionary, not automatic. We moved off
 > hold-then-capture because it invited "pay, read the report, dispute"
 > chargeback abuse; per-scan upfront with support exceptions is what most
@@ -148,13 +148,13 @@ Marketplace listing isn't up yet — use npx or the Action in the meantime.
 > $199+ a second Claude pair-reviews every fix on a 4-axis rubric.
 
 **"Is it open source?"**
-> The CLI/engine is MIT in the repo — run the full 120-module scan locally
+> The CLI/engine is MIT in the repo — run the full 121-module scan locally
 > for free. The hosted auto-fix layer (the Claude calls, the PR
 > composition) is the paid product.
 
 ## Launch-hour checklist
 
-1. ⭐ `https://gatetest.ai` loads and a Quick scan completes, in incognito,
+1. ⭐ `https://gatetest.io` loads and a Quick scan completes, in incognito,
    on desktop **and** phone.
 2. ⭐ One real Stripe checkout end-to-end with `4242 4242 4242 4242` reaches
    a result.

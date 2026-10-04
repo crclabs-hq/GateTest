@@ -156,12 +156,239 @@ describe('ErrorSwallowModule — empty catch', () => {
   });
 });
 
+describe('ErrorSwallowModule — harness scope (control pair)', () => {
+  // Measured on colinhacks/zod @7a002366: 23 of the module's 33 blocking
+  // findings were benchmark harnesses deliberately measuring the throw path
+  // (`packages/zod/src/v3/benchmarks/`, `packages/bench/memory/`). The module
+  // already treated a test file as harness code; a benchmark is the same KIND
+  // of code. SCOPE, not silence — it still reports, it stops blocking.
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-scope-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const SWALLOW = [
+    'function run(i) {',
+    '  try {',
+    '    bigSchema.parse({ n: "not-a-number" });',
+    '  } catch {}',
+    '}',
+    '',
+  ].join('\n');
+
+  it('downgrades — but still reports — an empty catch in a benchmark harness', async () => {
+    write(tmp, 'packages/zod/src/v3/benchmarks/primitives.ts', SWALLOW);
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('error-swallow:empty-catch:'));
+    assert.ok(hit, 'benchmark findings must stay visible, not vanish');
+    assert.strictEqual(hit.severity, 'warning');
+  });
+
+  it('still ERRORS on the identical code in shipped source', async () => {
+    write(tmp, 'packages/zod/src/v3/parse.ts', SWALLOW);
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('error-swallow:empty-catch:'));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'error', 'the downgrade must be about the path, not the code');
+  });
+
+  it('does not treat `src/latest/` or `src/benchmarking.ts` as a harness', async () => {
+    // Segment-anchored: the recurring bug in this engine is a substring test
+    // where a segment test was meant.
+    write(tmp, 'src/latest/a.ts', SWALLOW);
+    write(tmp, 'src/benchmarking.ts', SWALLOW);
+    const r = await run(tmp);
+    const hits = r.checks.filter((c) => c.name.startsWith('error-swallow:empty-catch:'));
+    assert.strictEqual(hits.length, 2);
+    for (const h of hits) assert.strictEqual(h.severity, 'error', `${h.file} should not read as a harness`);
+  });
+
+  it('skips the floating-promise heuristic in a benchmark, keeps it in source', async () => {
+    const FLOATING = [
+      'function main() {',
+      '  queue.publish({ id: 1 });',
+      '}',
+      '',
+    ].join('\n');
+    write(tmp, 'bench/run.js', FLOATING);
+    write(tmp, 'src/run.js', FLOATING);
+    const r = await run(tmp);
+    const hits = r.checks.filter((c) => c.name.startsWith('error-swallow:floating-promise:'));
+    assert.strictEqual(hits.length, 1, `expected only the src/ finding, got ${JSON.stringify(hits.map((h) => h.file))}`);
+    assert.strictEqual(hits[0].file.replace(/\\/g, '/'), 'src/run.js');
+  });
+});
+
+describe('ErrorSwallowModule — guarded attempt (control pair)', () => {
+  // In a PARSING library, `try { ... } catch {}` is frequently "that shape did
+  // not parse, fall through and try the next one". The discriminator is not
+  // the library, it is whether the code around the catch can OBSERVE the
+  // failure. See src/core/guarded-catch.js for the measurement.
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-guard-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('warns (not errors) on coerce-then-check, and says why', async () => {
+    write(tmp, 'src/schemas.ts', [
+      'export const parseNumber = (payload) => {',
+      '  if (def.coerce)',
+      '    try {',
+      '      payload.value = Number(payload.value);',
+      '    } catch (_) {}',
+      '  const input = payload.value;',
+      '  if (typeof input === "number") return payload;',
+      '  payload.issues.push({ expected: "number" });',
+      '  return payload;',
+      '};',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('error-swallow:empty-catch:'));
+    assert.ok(hit, 'a guarded attempt is downgraded, never dropped');
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'checked-target');
+    assert.match(hit.message, /handled by the surrounding control flow/);
+  });
+
+  it('warns on the sync-attempt / async-fallback fallthrough', async () => {
+    write(tmp, 'src/standard.ts', [
+      'export const validate = (value) => {',
+      '  try {',
+      '    const r = inst._zod.run({ value, issues: [] }, ctx);',
+      '    if (!(r instanceof Promise)) return toStandardResult(r, ctx);',
+      '  } catch (_) {}',
+      '  return validateAsync(inst, value);',
+      '};',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('error-swallow:empty-catch:'));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'fallthrough');
+  });
+
+  it('STILL ERRORS on a swallow the following code cannot observe', async () => {
+    write(tmp, 'src/checkout.ts', [
+      'export async function checkout(order, res) {',
+      '  try {',
+      '    await sendReceipt(order.email);',
+      '  } catch {}',
+      '  await db.markPaid(order.id);',
+      '  return res.json({ ok: true });',
+      '}',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('error-swallow:empty-catch:'));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'error');
+    assert.strictEqual(hit.guarded, undefined);
+  });
+
+  it('STILL ERRORS when the value is read afterwards but never tested', async () => {
+    write(tmp, 'src/load.ts', [
+      'export async function load(id) {',
+      '  let user = null;',
+      '  try {',
+      '    user = await db.users.find(id);',
+      '  } catch {}',
+      '  return user;',
+      '}',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('error-swallow:empty-catch:'));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'error');
+  });
+});
+
+describe('ErrorSwallowModule — prose is not code (control pair)', () => {
+  // Found by self-scan 2026-09-04: `src/core/guarded-catch.js` documents the
+  // shape it detects, and this module reported the two examples in its doc
+  // comment at ERROR — blocking our own repo on its own documentation.
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-prose-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('does NOT flag an example inside a /** block comment */', async () => {
+    write(tmp, 'src/doc.js', [
+      '/**',
+      ' * The swallow this rule is about:',
+      ' *',
+      ' *     try { await db.commit(); } catch {}',
+      ' *',
+      ' * Do not write that.',
+      ' */',
+      'module.exports = {};',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hits = r.checks.filter((c) => c.passed === false);
+    assert.strictEqual(hits.length, 0, `documentation is not a defect, got: ${JSON.stringify(hits, null, 2)}`);
+  });
+
+  it('does NOT flag `.catch(() => {})` quoted in a doc comment', async () => {
+    write(tmp, 'src/doc.js', [
+      '/** Never write `.catch(() => {})` on a payment call. */',
+      'module.exports = {};',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    assert.strictEqual(r.checks.filter((c) => c.passed === false).length, 0);
+  });
+
+  it('STILL flags a swallow that sits below a regex literal containing a quote', async () => {
+    // The false-NEGATIVE direction of the same machinery: `/["']/` carries an
+    // unbalanced quote, and a masker that mishandles it blanks the rest of the
+    // file — after which every finding below reads as prose and disappears.
+    write(tmp, 'src/tokenize.js', [
+      'const QUOTE_RE = /["\']/;',
+      'async function run() {',
+      '  try {',
+      '    await db.commit();',
+      '  } catch {}',
+      '}',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('error-swallow:empty-catch:'));
+    assert.ok(hit, 'a regex literal must not silence the rest of the file');
+    assert.strictEqual(hit.severity, 'error');
+  });
+
+  it('STILL flags the same code when it is code, on the line below the comment', async () => {
+    write(tmp, 'src/doc.js', [
+      '/**',
+      ' *     try { await db.commit(); } catch {}',
+      ' */',
+      'async function run() {',
+      '  try {',
+      '    await db.commit();',
+      '  } catch {}',
+      '}',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hits = r.checks.filter((c) => c.name.startsWith('error-swallow:empty-catch:'));
+    assert.strictEqual(hits.length, 1, `expected exactly the executable one, got: ${JSON.stringify(hits.map((h) => h.line))}`);
+    assert.strictEqual(hits[0].line, 7);
+    assert.strictEqual(hits[0].severity, 'error');
+  });
+});
+
 describe('ErrorSwallowModule — log-and-eat', () => {
   let tmp;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-log-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('errors on catch that only console.errors', async () => {
+  // WARNING, not ERROR (issue #633, 2026-09-22): Tallrig sampled 20 of 134
+  // error-swallow findings on their monorepo — 12 were this exact shape,
+  // used ON PURPOSE (bootstrap-admin.ts:100 warns then continues by
+  // design), at what was BLOCKING severity. A logged swallow is visible in
+  // production logs; a bare/undefined one (below) has NO trace at all and
+  // stays blocking — the two are not the same risk.
+  it('WARNS (not blocks) on catch that only console.errors', async () => {
     write(tmp, 'src/a.js', [
       'async function run() {',
       '  try {',
@@ -175,7 +402,7 @@ describe('ErrorSwallowModule — log-and-eat', () => {
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name.startsWith('error-swallow:log-and-eat:'));
     assert.ok(hit);
-    assert.strictEqual(hit.severity, 'error');
+    assert.strictEqual(hit.severity, 'warning');
   });
 
   it('does NOT flag catch that logs AND rethrows', async () => {
@@ -557,5 +784,443 @@ describe('ErrorSwallowModule — clean baseline', () => {
     const s = r.checks.find((c) => c.name === 'error-swallow:summary');
     assert.ok(s);
     assert.match(s.message, /1 file\(s\)/);
+  });
+});
+
+// A catch that ends the process is the opposite of a swallow — nothing
+// downstream runs to be misled. `console.error(...); process.exit(2)` is the
+// standard CLI shape and was reported as log-and-eat (2026-09-05).
+describe('ErrorSwallowModule — log then exit is handling, not eating', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-exit-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  for (const terminal of ['process.exit(2);', 'process.exitCode = 1;']) {
+    it(`does not report a catch that logs and then \`${terminal}\``, async () => {
+      write(tmp, 'bin/cli.js', [
+        'function main(file) {',
+        '  let report;',
+        '  try {',
+        '    report = JSON.parse(require("fs").readFileSync(file, "utf8"));',
+        '  } catch (err) {',
+        '    console.error(`cannot read ${file}: ${err.message}`);',
+        `    ${terminal}`,
+        '  }',
+        '  return report;',
+        '}',
+        'module.exports = main;',
+        '',
+      ].join('\n'));
+      const r = await run(tmp);
+      assert.strictEqual(r.checks.find((c) => c.name.startsWith('error-swallow:log-and-eat:')), undefined);
+    });
+  }
+
+  it('still reports the same catch without the exit (positive control)', async () => {
+    write(tmp, 'bin/cli.js', [
+      'function main(file) {',
+      '  let report;',
+      '  try {',
+      '    report = JSON.parse(require("fs").readFileSync(file, "utf8"));',
+      '  } catch (err) {',
+      '    console.error(`cannot read ${file}: ${err.message}`);',
+      '  }',
+      '  return report;',
+      '}',
+      'module.exports = main;',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    assert.ok(r.checks.find((c) => c.name.startsWith('error-swallow:log-and-eat:')));
+  });
+});
+
+describe('ErrorSwallowModule — guarded .catch(noop) (control pair)', () => {
+  // Measured 2026-09-05 on nestjs/nest, trpc/trpc and prisma/prisma: 30
+  // blocking `catch-noop` findings, 25 of them one of three shapes where the
+  // rejection is not actually lost. Each negative control is the repo's line;
+  // each positive control is the swallow it resembles, which must still block.
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-noop-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const noop = (r) => r.checks.find((c) => c.name.startsWith('error-swallow:catch-noop:'));
+
+  it('warns (not errors) when the promise is stored and awaited elsewhere', async () => {
+    // nest packages/microservices/client/client-redis.ts:124-129, with the
+    // `connect()` that returns the same field. `.catch()` returns a NEW
+    // promise; the stored one still rejects for whoever awaits it.
+    write(tmp, 'src/client-redis.ts', [
+      'export class ClientRedis {',
+      '  protected connectionPromise: Promise<any> | null = null;',
+      '  public async connect(): Promise<any> {',
+      '    if (this.connectionPromise) {',
+      '      return this.connectionPromise;',
+      '    }',
+      '    this.connectionPromise = this.handleConnection();',
+      '    return this.connectionPromise;',
+      '  }',
+      '  public registerReconnectListener(client) {',
+      '    client.on("reconnecting", () => {',
+      '      this.connectionPromise = Promise.reject(',
+      '        "Error: Connection lost. Trying to reconnect...",',
+      '      );',
+      '      // Prevent unhandled rejections',
+      '      this.connectionPromise.catch(() => {});',
+      '    });',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit, 'a guarded noop is downgraded, never dropped');
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'stored-reference');
+    assert.match(hit.message, /held in `this\.connectionPromise`/);
+  });
+
+  it('STILL ERRORS when the stored promise is never read again', async () => {
+    write(tmp, 'src/checkout.ts', [
+      'export async function checkout(order) {',
+      '  const p = db.commit();',
+      '  p.catch(() => {});',
+      '  return { ok: true };',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'error');
+    assert.strictEqual(hit.guarded, undefined);
+  });
+
+  it('STILL ERRORS on `db.commit().catch(() => {})` — the promise exists nowhere else', async () => {
+    write(tmp, 'src/checkout.ts', [
+      'export async function checkout(order) {',
+      '  db.commit().catch(() => {});',
+      '  return { ok: true };',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'error');
+  });
+
+  it('warns when the next statement throws — the function is already failing', async () => {
+    // prisma packages/3-extensions/supabase/src/runtime/supabase-runtime.ts:70-73
+    write(tmp, 'src/supabase-runtime.ts', [
+      'export async function executeWithRole(plan, binding, options) {',
+      '  const session = await this.openRoleSession(binding);',
+      '  try {',
+      '    const stats = await session.execute(plan, options);',
+      '    await session.release();',
+      '    return stats;',
+      '  } catch (err) {',
+      '    await session.evict(err).catch(() => undefined);',
+      '    throw err;',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'rethrow');
+  });
+
+  it('STILL ERRORS when the function goes on to succeed after the noop', async () => {
+    write(tmp, 'src/checkout.ts', [
+      'export async function checkout(order, res) {',
+      '  await db.commit().catch(() => {});',
+      '  return res.json({ ok: true });',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'error');
+  });
+
+  it('warns on a teardown call — `client.end()` inside `close()`', async () => {
+    // prisma packages/3-targets/7-drivers/postgres/src/exports/control.ts:36-40
+    write(tmp, 'src/control.ts', [
+      'export class PostgresControl {',
+      '  async close(): Promise<void> {',
+      '    // On a dropped connection end() itself can reject; the caller already has',
+      '    // the real failure.',
+      '    await this.client.end().catch(() => {});',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'cleanup');
+    assert.match(hit.message, /teardown \(end\(\)\)/);
+  });
+
+  it('warns on `this.close().catch(() => null)` fired from a timer', async () => {
+    // trpc packages/client/src/links/wsLink/wsClient/wsClient.ts:66-77
+    write(tmp, 'src/wsClient.ts', [
+      'export class WsClient {',
+      '  constructor(opts) {',
+      '    this.inactivityTimeout = new ResettableTimeout(() => {',
+      '      if (this.requestManager.hasPendingRequests()) {',
+      '        this.inactivityTimeout.reset();',
+      '        return;',
+      '      }',
+      '      this.close().catch(() => null);',
+      '    }, opts.closeMs);',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'cleanup');
+  });
+
+  it('warns on any noop inside a `finally` block', async () => {
+    // prisma packages/1-framework/3-tooling/cli/src/commands/init/probe-db.ts:221-230
+    write(tmp, 'src/probe-db.ts', [
+      'export async function probe(databaseUrl) {',
+      '  const client = new pg.Client({ connectionString: databaseUrl });',
+      '  try {',
+      '    await client.connect();',
+      '    const result = await client.query("SELECT version() as version");',
+      '    return { serverVersion: parsePostgresVersion(result.rows[0].version) };',
+      '  } finally {',
+      '    await client.end().catch(() => undefined);',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'cleanup');
+  });
+
+  it('warns inside a function named as teardown even when the callee is not', async () => {
+    // trpc wsClient.ts:165 — `await Promise.all(requestsToAwait).catch(() => null)`
+    // inside `public async close()`: wait for in-flight requests to settle,
+    // then tear down.
+    write(tmp, 'src/wsClient.ts', [
+      'export class WsClient {',
+      '  public async close() {',
+      '    this.allowReconnect = false;',
+      '    const requestsToAwait = this.requestManager.getRequests().map((r) => r.end);',
+      '    await Promise.all(requestsToAwait).catch(() => null);',
+      '    this.connectionState.next({ type: "state", state: "idle", error: null });',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'cleanup');
+    assert.match(hit.message, /teardown \(close\(\)\)/);
+  });
+
+  it('STILL ERRORS on the same noop inside `closeAccount()` — a business operation', async () => {
+    write(tmp, 'src/accounts.ts', [
+      'export async function closeAccount(id) {',
+      '  await db.accounts.update(id, { status: "closed" }).catch(() => {});',
+      '  return { ok: true };',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'error');
+  });
+
+  it('STILL ERRORS on `open().catch(() => null)` in a constructor — a connect that fails silently', async () => {
+    // trpc wsClient.ts:109 — deliberately still blocking: `open()` is not
+    // teardown, nothing awaits it, and the next statement is not a throw.
+    write(tmp, 'src/wsClient.ts', [
+      'export class WsClient {',
+      '  constructor(opts) {',
+      '    this.lazyMode = opts.lazy;',
+      '    if (!this.lazyMode) {',
+      '      this.open().catch(() => null);',
+      '    }',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    const hit = noop(await run(tmp));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'error');
+  });
+
+  it('warns on the finally-cleanup empty catch, and still errors on it outside a finally', async () => {
+    // prisma scripts/lint-casts.mjs:104-113 vs. the same try/catch with no finally.
+    write(tmp, 'scripts/lint-casts.mjs', [
+      'function main() {',
+      '  let baseResult;',
+      '  try {',
+      '    baseResult = countCastsInDir(tmpDir);',
+      '  } finally {',
+      '    try {',
+      '      git("worktree", "remove", "--force", tmpDir);',
+      '    } catch {}',
+      '    rmSync(tmpDir, { recursive: true, force: true });',
+      '  }',
+      '  return baseResult;',
+      '}',
+      '',
+    ].join('\n'));
+    write(tmp, 'scripts/no-finally.mjs', [
+      'function main() {',
+      '  try {',
+      '    git("worktree", "remove", "--force", tmpDir);',
+      '  } catch {}',
+      '  rmSync(tmpDir, { recursive: true, force: true });',
+      '}',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const guarded = r.checks.find((c) => c.name.startsWith('error-swallow:empty-catch:') && c.file.includes('lint-casts'));
+    const plain = r.checks.find((c) => c.name.startsWith('error-swallow:empty-catch:') && c.file.includes('no-finally'));
+    assert.ok(guarded && plain);
+    assert.strictEqual(guarded.severity, 'warning');
+    assert.strictEqual(guarded.guarded, 'cleanup');
+    assert.match(guarded.message, /inside a `finally` block/);
+    assert.strictEqual(plain.severity, 'error');
+  });
+});
+
+describe('ErrorSwallowModule — one stripper (control pair)', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-mask-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('an empty catch inside a string, a template or a comment is not a catch; the real one beside them is (2026-09-05)', async () => {
+    write(tmp, 'src/svc.js', [
+      'const doc = "try { a(); } catch (err) {}";',
+      'const tpl = `try {',
+      '  a();',
+      '} catch (err) {}',
+      '`;',
+      '/*',
+      'try { a(); } catch (err) {}',
+      'p.catch(() => {});',
+      '*/',
+      'function real() {',
+      '  try { a(); } catch (err) {}',
+      '}',
+      'module.exports = { doc, tpl, real };',
+    ].join('\n'));
+    const r = await run(tmp);
+    const flagged = r.checks.filter((c) => !c.passed && /^error-swallow:/.test(c.name));
+    assert.deepStrictEqual(
+      flagged.map((c) => c.name),
+      ['error-swallow:empty-catch:src/svc.js:11'],
+      'only the real catch on line 11 erases an error',
+    );
+    assert.strictEqual(flagged[0].severity, 'error');
+  });
+
+  it('a comment-only `.catch(() => { /* … */ })` is reported at warning — a comment documents intent, it does not handle the error; the bare one beside it stays an error (2026-09-05)', async () => {
+    write(tmp, 'src/noop.js', [
+      'p.catch(() => { /* best-effort */ });',
+      'q.catch(() => {});',
+      'const example = "r.catch(() => {})";',
+      'export const ok = example;',
+    ].join('\n') + '\n');
+    const r = await run(tmp);
+    const byLine = (n) => r.checks.find((c) => !c.passed && c.name === `error-swallow:catch-noop:src/noop.js:${n}`);
+    assert.ok(byLine(1), 'the comment-only noop handler must be reported');
+    assert.strictEqual(byLine(1).severity, 'warning');
+    assert.match(byLine(1).message, /comment documents intent/);
+    assert.ok(byLine(2), 'the bare noop handler must be reported');
+    assert.strictEqual(byLine(2).severity, 'error');
+    assert.ok(!byLine(3), 'a quoted example is not a handler');
+  });
+
+  it('still reads the event name from inside the quotes — a silent uncaughtException handler is reported (2026-09-05)', async () => {
+    write(tmp, 'src/boot.js', [
+      "process.on('uncaughtException', (err) => { logger.warn(err); });",
+    ].join('\n'));
+    const r = await run(tmp);
+    const f = r.checks.find((c) => c.name === 'error-swallow:global-silent-handler:src/boot.js:1');
+    assert.ok(f, 'the handler on line 1 must be reported');
+    assert.strictEqual(f.event, 'uncaughtException');
+  });
+
+  it('an empty catch below a backslash-continued string is still on its own line (2026-09-05)', async () => {
+    // The stripper this module used before 2026-09-05 masked the newline
+    // inside the continued string to a space, so every later masked line was
+    // compared against the wrong raw line and this catch was dropped — the
+    // same shift moved src/modules/env-vars.js:332 to a JSON.parse line.
+    write(tmp, 'src/svc.js', [
+      'const banner = "first line \\',
+      'second line";',
+      'function real() {',
+      '  try { a(); } catch (err) {}',
+      '}',
+      'module.exports = { banner, real };',
+    ].join('\n'));
+    const r = await run(tmp);
+    const flagged = r.checks.filter((c) => !c.passed && /^error-swallow:/.test(c.name));
+    assert.deepStrictEqual(flagged.map((c) => c.name), ['error-swallow:empty-catch:src/svc.js:4']);
+    assert.strictEqual(flagged[0].severity, 'error');
+  });
+});
+
+// Issue #633 (2026-09-22): Tallrig sampled 20 of 134 error-swallow findings
+// against their code. 6/20 were real (an empty/undefined `.catch()` on a
+// write that matters); 12/20 were the log-and-eat idiom used on purpose
+// (now WARNING, see above); 2/20 were a caught value that IS the signal,
+// validated downstream — a false positive this module never actually
+// produces (assignment isn't a log call and isn't empty, so neither
+// `empty-catch` nor `log-and-eat` matches it — pinned here as a control).
+describe('ErrorSwallowModule — CONTROL PAIR (issue #633): empty stays blocking, logged is a warning, checked-downstream is quiet', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-633-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('`.catch(() => {})` — no trace at all — still blocks', async () => {
+    write(tmp, 'src/billing.js', 'meterUsage(id).catch(() => {});\nmodule.exports = {};\n');
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('error-swallow:catch-noop:'));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'error');
+  });
+
+  it('`.catch((e) => { logger.warn(e); })` — logged, not lost — is a WARNING, not blocking', async () => {
+    write(tmp, 'src/billing.js', 'meterUsage(id).catch((e) => { logger.warn(e); });\nmodule.exports = {};\n');
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('error-swallow:log-and-eat:'));
+    assert.ok(hit, 'a logged .catch() handler is now recognised as log-and-eat');
+    assert.strictEqual(hit.severity, 'warning');
+    const noop = r.checks.find((c) => c.name.startsWith('error-swallow:catch-noop:'));
+    assert.strictEqual(noop, undefined, 'not double-reported as catch-noop');
+  });
+
+  it('`catch (e) { result = null } … if (result === null) …` — the caught value IS the signal, checked downstream — quiet', async () => {
+    write(tmp, 'src/deploy-supervisor.js', [
+      'function run() {',
+      '  let result;',
+      '  try {',
+      '    result = attempt();',
+      '  } catch (e) {',
+      '    result = null;',
+      '  }',
+      '  if (result === null) {',
+      '    return fallback();',
+      '  }',
+      '  return result;',
+      '}',
+      'module.exports = { run };',
+    ].join('\n'));
+    const r = await run(tmp);
+    const flagged = r.checks.filter((c) => !c.passed && /^error-swallow:/.test(c.name));
+    assert.deepStrictEqual(flagged, [], 'an assignment the caller checks is not a swallow at all');
   });
 });

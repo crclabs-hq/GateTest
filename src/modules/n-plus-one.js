@@ -60,15 +60,14 @@
  */
 
 const fs = require('fs');
-const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { HARNESS_DIR_RE } = require('../core/scan-scope');
 
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor', '.terraform', 'out',
-];
+// Excludes beyond BaseModule._collectFiles' defaults (KI #104).
+const EXTRA_EXCLUDES = ['.terraform'];
 
-const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
+const SOURCE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 
 // Regexes that, when they match a line INSIDE a loop, signal a
 // potential N+1. Any of these matching is sufficient.
@@ -87,12 +86,29 @@ const QUERY_METHOD_RES = [
   /\b(?:client|pool|db|connection|conn)\.(?:query|execute|prepare|run|get|all|each)\s*[`(]/,
   // Knex — typical `knex('table').where(...).first()` or `db('table').select()`
   /\bknex\s*\(/,
-  /\bdb\s*\(\s*['"`][\w]+['"`]\s*\)\s*\.(?:where|select|first|insert|update|del|count|returning)/,
+  knexTableCall, // `db('table').where(...)` — table name read from the raw line, see below
   // Drizzle — `db.select().from(users)`, `db.insert(users)`, etc.
   /\bdb\.(?:select|insert|update|delete)\s*\(/,
   // Generic ORM-ish
   /\borm\.[A-Za-z_$][\w$]*\s*\(/,
 ];
+
+// The raw-driver shape above (`client.query(`, `connection.execute(`…) is
+// the only one whose ARGUMENT decides whether the loop is an N+1. Measured
+// on prisma/prisma @ HEAD (2026-09-05): 25 `query-in-loop` findings, 6 of
+// them blocking, and not one a per-row lookup —
+//   for (let i = 0; i < count; i++) await client.query(`CREATE DATABASE prisma_rec_${i}`)
+//   while (…) { try { await client.query('SELECT 1'); break; } catch … }   (wait-for-db)
+//   for (const statement of setupSql) await connection.query(statement)
+// DDL, session control and `SELECT 1` cannot be batched into one query —
+// there is no "collect the ids first" for CREATE DATABASE — so those are
+// not reported. An OPAQUE statement (`query(statement)`, `query(step.sql,
+// params)`) is a statement LIST being replayed far more often than a
+// per-row lookup, but the line cannot tell, so it is reported as a warning
+// that says so (Doctrine §1: three states, and the third is printed).
+const RAW_DRIVER_RE = /\b(?:client|pool|db|connection|conn)\.(?:query|execute|prepare|run|get|all|each)\s*[`(]/;
+const NOT_N_PLUS_ONE_SQL_RE = /^\s*(?:CREATE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|SET|RESET|BEGIN|START|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|VACUUM|ANALYZE|ANALYSE|USE|PRAGMA|LOCK|UNLOCK|COMMENT|SELECT\s+1\b)/i;
+const OPAQUE_STATEMENT_RE = /^\s*[A-Za-z_$][\w$]*(?:\s*[.?]\s*[A-Za-z_$][\w$]*|\s*!)*\s*[,)]/;
 
 // Loop-opening patterns. Each entry: regex + hint about whether it's
 // a "block-form" loop (needs brace matching) or a "callback-form"
@@ -107,17 +123,19 @@ const LOOP_OPENERS = [
   { re: /\.(?:map|forEach|filter|reduce|some|every|flatMap)\s*\(/, kind: 'callback' },
 ];
 
-// String-aware `inString(line, idx)` — consistent with other modules.
-function isInString(line, idx) {
-  let inS = false; let inD = false; let inT = false;
-  for (let i = 0; i < idx && i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '\\') { i += 1; continue; }
-    if (!inD && !inT && ch === '\'') inS = !inS;
-    else if (!inS && !inT && ch === '"') inD = !inD;
-    else if (!inS && !inD && ch === '`') inT = !inT;
-  }
-  return inS || inD || inT;
+// Every deciding regex runs on the MASKED line (BaseModule._maskedLines:
+// string, regex and comment content blanked, offsets preserved). The raw
+// line is read only for text that lives inside quotes: a knex table name,
+// and the SQL literal handed to a raw driver.
+const KNEX_TABLE_RE = /\bdb\s*\(\s*(['"`]) *\1\s*\)\s*\.(?:where|select|first|insert|update|del|count|returning)/;
+
+// `db('users').where(...)`: the call shape on the masked line, the table
+// name — one word between the quotes — on the raw one at the same offset.
+function knexTableCall(code, line) {
+  const m = KNEX_TABLE_RE.exec(code);
+  if (!m) return null;
+  const open = m.index + m[0].search(/['"`]/) + 1;
+  return /^[\w]+['"`]/.test(line.slice(open)) ? m : null;
 }
 
 class NPlusOneModule extends BaseModule {
@@ -130,7 +148,8 @@ class NPlusOneModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
-    const files = this._findFiles(projectRoot);
+    // Shared walk replaced a private readdir sweep so --diff scans shrink the file set (KI #104).
+    const files = this._collectFiles(projectRoot, SOURCE_EXTS, EXTRA_EXCLUDES);
 
     if (files.length === 0) {
       result.addCheck('n-plus-one:no-files', true, {
@@ -156,60 +175,46 @@ class NPlusOneModule extends BaseModule {
     });
   }
 
-  _findFiles(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 12) return;
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full, depth + 1);
-        else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (SOURCE_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(projectRoot);
-    return out;
-  }
-
   _scanFile(file, projectRoot, result) {
     let content;
     try { content = fs.readFileSync(file, 'utf-8'); } catch { return 0; }
 
-    const rel = path.relative(projectRoot, file);
-    const lines = content.split('\n');
+    const rel = repoRelative(projectRoot, file);
+    const lines = content.split(/\r?\n/);
+    const masked = this._maskedLines(content);
     let issues = 0;
 
     // Build a depth-map: for each character index, how many braces
     // deep inside a loop we are. This lets us ask "is line N inside a
     // loop?" without parsing.
-    const loopRanges = this._findLoopRanges(content, lines);
+    const loopRanges = this._findLoopRanges(masked);
 
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('//')) continue;
+      const line = lines[i];      // raw: the SQL literal, the knex table name
+      const code = masked[i] || ''; // masked: every pattern match
+      if (!code.trim()) continue;
 
       const loopStart = this._enclosingLoopStart(loopRanges, i);
       if (loopStart == null) continue;
 
       // Must be an awaited/chained call (to keep false-positive rate
       // low — synchronous reads of in-memory data aren't N+1).
-      const hasAwait = /\bawait\b/.test(line);
-      const hasThen = /\.(?:then|catch|finally)\s*\(/.test(line);
+      const hasAwait = /\bawait\b/.test(code);
+      const hasThen = /\.(?:then|catch|finally)\s*\(/.test(code);
       if (!hasAwait && !hasThen) continue;
 
       // Check against every query method regex.
       let matched = null;
+      let argStart = -1;
       for (const re of QUERY_METHOD_RES) {
-        const m = line.match(re);
-        if (m && !isInString(line, m.index)) { matched = m[0]; break; }
+        const m = typeof re === 'function' ? re(code, line) : code.match(re);
+        if (m) { matched = m[0]; argStart = m.index + m[0].length; break; }
       }
       if (!matched) continue;
+
+      const argKind = this._rawDriverArgKind(line, code, matched, argStart);
+      if (argKind === 'not-n-plus-one') continue;
+      const opaque = argKind === 'opaque';
 
       // Is this a batched fix shape? `await Promise.all(list.map(...))`
       // — the inner `.map()` creates an array of promises; the DB
@@ -218,9 +223,9 @@ class NPlusOneModule extends BaseModule {
       // Heuristic: if the enclosing loop opener is a `.map(` and the
       // enclosing context is `Promise.all(` (look up a few lines),
       // classify as batched-ok.
-      const enclosingLoop = lines[loopStart] || '';
+      const enclosingLoop = masked[loopStart] || '';
       const isMap = /\.map\s*\(/.test(enclosingLoop);
-      const precedingWindow = lines.slice(Math.max(0, loopStart - 2), loopStart + 1).join('\n');
+      const precedingWindow = masked.slice(Math.max(0, loopStart - 2), loopStart + 1).join('\n');
       const isBatched = isMap && /\bPromise\.all\s*\(/.test(precedingWindow);
 
       if (isBatched) {
@@ -234,18 +239,69 @@ class NPlusOneModule extends BaseModule {
         continue;
       }
 
+      // The loop's own header says how many round trips it can make.
+      // Over chunks (`i += CHUNK`, `chunk(rows, N)`) it IS the batching
+      // fix; over a literal bound (`attempt < 5`) it is a retry, a constant
+      // number of queries. Neither grows with the data (Gluecron deps.ts,
+      // symbols.ts, ledger-import.ts, gists.tsx, 2026-10-03).
+      const header = masked.slice(Math.max(0, loopStart - 1), loopStart + 1).join('\n');
+      const chunked = /\+=\s*[\w.]*(?:CHUNK|BATCH|chunk|batch|Chunk|Batch|PAGE_SIZE|pageSize)\w*/.test(header)
+        || /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+(?:await\s+)?(?:[\w$.]+\.)?(?:chunk|chunks|chunked|batches|inChunks|chunkArray)\s*\(/.test(header);
+      const bounded = /\bfor\s*\(\s*let\s+([\w$]+)\s*=\s*\d+\s*;\s*\1\s*<=?\s*(?:\d{1,2}|[\w$.]*(?:RETR|ATTEMPT|TRIES)\w*)\s*;/i.test(header);
+      if (chunked || bounded) {
+        result.addCheck(`n-plus-one:batched-ok:${rel}:${i + 1}`, true, {
+          severity: 'info',
+          file: rel,
+          line: i + 1,
+          loopStart: loopStart + 1,
+          message: `${rel}:${i + 1} query inside a loop over ${chunked ? 'chunks — the batched fix shape' : 'a small literal bound (a retry)'}, not an N+1`,
+        });
+        continue;
+      }
+      // Over a module constant (`for (const l of DEFAULT_LABELS)`) the count
+      // is fixed in source: reported, as a warning.
+      const constantList = /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+[A-Z][A-Z0-9_]{2,}\s*\)/.test(header);
+
+      // A test or benchmark harness seeding rows in a loop is not a
+      // production round-trip. Same split error-swallow makes: `_isTestPath`
+      // plus the engine's one definition of a harness dir. Nineteen of
+      // prisma's 25 were `db.public.X.create(…)` in test setup. SCOPE
+      // changes the severity, never the report — the finding still prints.
+      const isHarness = this._isTestPath(rel) || HARNESS_DIR_RE.test(rel.replace(/\\/g, '/'));
+      const severity = isHarness || opaque || constantList ? 'warning' : 'error';
+      const why = opaque
+        ? `executes a pre-built statement per iteration (loop opens at line ${loopStart + 1}) — a statement list being replayed is not an N+1, a per-row lookup is; the line cannot tell which, so verify`
+        : `database query inside a loop body (loop opens at line ${loopStart + 1}) — every iteration hits the database, producing an N+1 pattern that is fast in staging and slow in prod`;
       issues += this._flag(result, `n-plus-one:query-in-loop:${rel}:${i + 1}`, {
-        severity: 'error',
+        severity,
         file: rel,
         line: i + 1,
         loopStart: loopStart + 1,
         match: matched.slice(0, 60),
-        message: `${rel}:${i + 1} database query inside a loop body (loop opens at line ${loopStart + 1}) — every iteration hits the database, producing an N+1 pattern that is fast in staging and slow in prod`,
+        ...(isHarness ? { harness: true } : {}),
+        ...(opaque ? { opaque: true } : {}),
+        ...(constantList ? { constantList: true } : {}),
+        message: `${rel}:${i + 1} ${why}${isHarness ? ' (test/benchmark harness — warning, not a verdict)' : ''}${constantList ? ' (the loop is over a constant list fixed in source, so the count does not grow with data — warning)' : ''}`,
         suggestion: 'Batch: collect the IDs first and issue one query (e.g. `prisma.user.findMany({ where: { id: { in: ids } } })`), or wrap with `await Promise.all(list.map(async (x) => ...))` to run queries in parallel. For write-heavy loops, use a bulk insert / `createMany`.',
       });
     }
 
     return issues;
+  }
+
+  /**
+   * For a raw-driver call (`client.query(…)`), what the FIRST ARGUMENT says
+   * about the loop: 'not-n-plus-one' for a DDL / session-control / `SELECT 1`
+   * literal, 'opaque' for a pre-built statement passed by name, 'lookup'
+   * otherwise (and for every ORM shape, whose argument is irrelevant).
+   */
+  _rawDriverArgKind(line, code, matched, argStart) {
+    if (!RAW_DRIVER_RE.test(matched)) return 'lookup';
+    const arg = line.slice(argStart - 1); // raw, including the `(` or backtick: the SQL text is inside the quotes
+    const literal = /^[`(]\s*(['"`])([\s\S]*?)(?:\1|$)/.exec(arg) || /^`([\s\S]*?)(?:`|$)/.exec(arg);
+    const sqlText = literal ? (literal[2] !== undefined ? literal[2] : literal[1]) : null;
+    if (sqlText != null) return NOT_N_PLUS_ONE_SQL_RE.test(sqlText) ? 'not-n-plus-one' : 'lookup';
+    return OPAQUE_STATEMENT_RE.test(code.slice(argStart)) ? 'opaque' : 'lookup';
   }
 
   // Find all loop ranges in the file. Returns an array of
@@ -254,24 +310,23 @@ class NPlusOneModule extends BaseModule {
   //   - block-form `for (...) {`: body = brace-matched block
   //   - callback-form `.map(async (x) => { ... })`: body = the
   //     arrow-function's block body (or a single-expression arrow)
-  _findLoopRanges(content, lines) {
+  _findLoopRanges(masked) {
     const ranges = [];
 
     // Walk line-by-line looking for loop openers.
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
+    for (let i = 0; i < masked.length; i += 1) {
+      const line = masked[i];
       for (const { re, kind } of LOOP_OPENERS) {
         const m = line.match(re);
         if (!m) continue;
-        if (isInString(line, m.index)) continue;
 
         if (kind === 'block') {
           // Find the `{` that opens the body. For `for`/`while` this
           // is the first `{` at depth 0 after the matching `)`. For
           // `do`, it's the `{` on this line.
-          const braceLine = this._findOpenBraceLine(lines, i);
+          const braceLine = this._findOpenBraceLine(masked, i);
           if (braceLine < 0) continue;
-          const end = this._findMatchingBrace(lines, braceLine);
+          const end = this._findMatchingBrace(masked, braceLine);
           if (end < 0) continue;
           ranges.push({ start: braceLine, end });
         } else {
@@ -279,7 +334,7 @@ class NPlusOneModule extends BaseModule {
           // We use the paren-matching approach: from the `(` after the
           // method name, walk forward, balancing parens, and accept
           // either a `{...}` block body or a single-line arrow.
-          const end = this._findCallbackEnd(lines, i, m.index + m[0].length - 1);
+          const end = this._findCallbackEnd(masked, i, m.index + m[0].length - 1);
           if (end < 0) continue;
           ranges.push({ start: i, end });
         }
@@ -288,14 +343,13 @@ class NPlusOneModule extends BaseModule {
     return ranges;
   }
 
-  _findOpenBraceLine(lines, startLine) {
+  _findOpenBraceLine(masked, startLine) {
     let depthParen = 0;
     let seenOpenParen = false;
-    for (let i = startLine; i < lines.length && i < startLine + 30; i += 1) {
-      const line = lines[i];
+    for (let i = startLine; i < masked.length && i < startLine + 30; i += 1) {
+      const line = masked[i];
       for (let j = 0; j < line.length; j += 1) {
         const ch = line[j];
-        if (isInString(line, j)) continue;
         if (ch === '(') { depthParen += 1; seenOpenParen = true; }
         else if (ch === ')') { depthParen -= 1; }
         else if (ch === '{' && (depthParen === 0 || !seenOpenParen)) {
@@ -306,13 +360,12 @@ class NPlusOneModule extends BaseModule {
     return -1;
   }
 
-  _findMatchingBrace(lines, braceLine) {
+  _findMatchingBrace(masked, braceLine) {
     let depth = 0;
     let started = false;
-    for (let i = braceLine; i < lines.length && i < braceLine + 200; i += 1) {
-      const line = lines[i];
+    for (let i = braceLine; i < masked.length && i < braceLine + 200; i += 1) {
+      const line = masked[i];
       for (let j = 0; j < line.length; j += 1) {
-        if (isInString(line, j)) continue;
         const ch = line[j];
         if (ch === '{') { depth += 1; started = true; }
         else if (ch === '}') {
@@ -324,14 +377,13 @@ class NPlusOneModule extends BaseModule {
     return -1;
   }
 
-  _findCallbackEnd(lines, startLine, openParenIdx) {
+  _findCallbackEnd(masked, startLine, openParenIdx) {
     let depth = 0;
     let started = false;
-    for (let i = startLine; i < lines.length && i < startLine + 200; i += 1) {
-      const line = lines[i];
+    for (let i = startLine; i < masked.length && i < startLine + 200; i += 1) {
+      const line = masked[i];
       const startCol = i === startLine ? openParenIdx : 0;
       for (let j = startCol; j < line.length; j += 1) {
-        if (isInString(line, j)) continue;
         const ch = line[j];
         if (ch === '(') { depth += 1; started = true; }
         else if (ch === ')') {

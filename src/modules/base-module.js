@@ -2,10 +2,178 @@
  * Base Module - Abstract base class for all GateTest test modules.
  */
 
+// "Is this a test path" has ONE definition, src/core/test-paths.js; this
+// class exposes it to every module as `_isTestPath` and `TEST_PATH_RE`.
+const { TEST_PATH_RE, isTestPath } = require('../core/test-paths');
+const { maskSource } = require('../core/source-strip');
+const { repoRelative } = require('../core/repo-path');
+
 class BaseModule {
   constructor(name, description) {
     this.name = name;
     this.description = description;
+  }
+
+  /**
+   * Record `<module>:not-checked` — three-state reporting (Doctrine #1:
+   * clean / found / NOT CHECKED, and the third must be printed). Use this
+   * when the module has NO way to look at all on this scan — e.g. a
+   * file-walking module (webHeaders, tlsSecurity, cookieSecurity,
+   * accessibility, seo, links) invoked on a URL-only hosted scan with no
+   * `config.projectRoot` and no usable `config.livePage` — as opposed to a
+   * module that legitimately walked the project and found nothing
+   * applicable (that stays a `passed: true` info check; see each module's
+   * own `:no-files`/`:files` check for that path).
+   *
+   * `passed: false` (not `true`) is deliberate here: a silent `true` risks
+   * being read as "checked, nothing found" by anything that just counts
+   * passes. `notChecked: true` is the flag every caller (Health Score,
+   * result cards, JSON/markdown exports) keys on to pull this out of the
+   * pass/fail denominator and surface it as its own bucket instead.
+   *
+   * @param {TestResult} result
+   * @param {string} reason — plain-English, e.g. "this module reads source
+   *   files, not a live URL"
+   */
+  _notChecked(result, reason) {
+    result.addCheck(`${this.name}:not-checked`, false, {
+      severity: 'info',
+      notChecked: true,
+      message: reason,
+    });
+  }
+
+  /**
+   * One definition (Doctrine §4) of "is this a URL-only / hosted-web scan,
+   * as opposed to a repo checkout with a real (if momentarily empty)
+   * `projectRoot`?" `GateTestConfig` always defaults `projectRoot` to
+   * something truthy (the given root, or `process.cwd()` — src/core/config.js),
+   * so a file-walking module cannot tell "URL-only scan" from "empty repo"
+   * by `projectRoot` alone. The web-scan route sets `targetUrl`/`webUrl` on
+   * the config for exactly this reason (see stream/route.ts); a caller
+   * that built a bare config object for a live scan without going through
+   * `GateTestConfig` (unit tests, the non-streaming route) may also simply
+   * leave `projectRoot` unset — both count.
+   *
+   * @param {GateTestConfig|object} config
+   * @returns {boolean}
+   */
+  _isUrlOnlyScan(config) {
+    if (!config) return false;
+    if (!config.projectRoot) return true;
+    // `targetUrl`/`webUrl` are written through `GateTestConfig#set()`,
+    // which nests them under `config.config.targetUrl` — `config.get()` is
+    // the only reader that sees them on a real config instance (KI: this
+    // is why `website/app/api/web/scan/route.ts` guards `config.set` at
+    // all — src/core/config.js's own comment on `set()`). A bare test
+    // object with no `.get()` gets the direct property instead, matching
+    // the fallback several wp-* modules already use for the same field.
+    const read = (key) => (typeof config.get === 'function' ? config.get(key) : config[key]);
+    return Boolean(read('targetUrl') || read('webUrl'));
+  }
+
+  /**
+   * Issue #768 item 3: is the live page a JSON API response rather than an
+   * HTML document? `seo`, `accessibility`, `links` and the crawl-based
+   * modules (`liveCrawler`, `interactiveElements`) all assume a DOM — a
+   * JSON body has no `<h1>`, no `<title>`, no `<a href>` — and running them
+   * against a JSON API host is not a conservative pass, it's a false
+   * positive (api.alecrae.com was graded F largely on missing SEO/H1/meta
+   * that make no sense off a JSON body). One definition, computed once in
+   * `website/app/lib/live-scan-config.js#fetchLivePage` (`livePage.isJson`)
+   * and read here so every HTML-only module agrees with the others on the
+   * same page — header/TLS/cookie/CORS checks are content-type agnostic
+   * and do NOT use this guard.
+   *
+   * @param {GateTestConfig|object} config
+   * @returns {boolean}
+   */
+  _isJsonApiHost(config) {
+    return Boolean(config && config.livePage && config.livePage.isJson === true);
+  }
+
+  /**
+   * One definition (Doctrine §4) of "did a prior module in this run already
+   * produce a result?" — `config._allResults` is the runner's array of
+   * completed TestResult instances for every module that ran before this
+   * one (GateTestRunner._runModule). Sequential suite order
+   * (src/core/config.js) puts `liveCrawler` before `links` and before the
+   * page-level modules for exactly this reason (#681 item 4, #815).
+   *
+   * @param {GateTestConfig|object} config
+   * @param {string} moduleName
+   * @returns {import('../core/runner').TestResult|null}
+   */
+  _priorResult(config, moduleName) {
+    const all = config && config._allResults;
+    if (!Array.isArray(all)) return null;
+    return all.find((r) => r && r.module === moduleName) || null;
+  }
+
+  /**
+   * The pages the crawl handed to the page-level modules (#815,
+   * `LiveCrawlerModule#_retainPagesForChecks` — the one page store), each
+   * in `config.livePage`'s shape, or null when no crawl result carries any
+   * (the hosted scan, a bare `--crawl`, a parallel run where the crawl has
+   * not finished): the caller then audits `config.livePage` alone.
+   *
+   * @param {GateTestConfig|object} config
+   * @returns {Array<{ url: string, status: number, headers: unknown, html: string, isJson: boolean }>|null}
+   */
+  _crawledPages(config) {
+    const crawl = this._priorResult(config, 'liveCrawler');
+    const pages = crawl && Array.isArray(crawl.crawledPages) ? crawl.crawledPages : null;
+    return pages && pages.length > 0 ? pages : null;
+  }
+
+  /**
+   * Audit every crawled page with the code path the single-page live scan
+   * uses, and record each distinct finding ONCE (#815). `audit(page, sink)`
+   * records checks against `sink` exactly as it would against a
+   * TestResult; failing checks are then folded by rule — the check name
+   * with the page URL stripped, the same `ruleKeyOf` the finding registry
+   * uses — and message. A finding on one page keeps that page's check name
+   * and URL as `file`; the same finding on several pages becomes one check
+   * named by its rule, `file` the first page, `pages` all of them, the
+   * message saying how many. A passing check is one page's pass, not the
+   * site's, and is not recorded. Returns the distinct-finding count for the
+   * caller's summary line.
+   *
+   * @param {Array<{ url: string }>} pages
+   * @param {TestResult} result
+   * @param {(page: object, sink: { addCheck: Function }) => void} audit
+   * @returns {number}
+   */
+  _foldLivePages(pages, result, audit) {
+    const { ruleKeyOf } = require('../core/finding-registry');
+    const groups = new Map();
+    for (const page of pages) {
+      const sink = { checks: [], addCheck(name, passed, details = {}) { this.checks.push({ name, passed, details }); } };
+      audit(page, sink);
+      for (const c of sink.checks) {
+        if (c.passed) continue;
+        const rule = ruleKeyOf(c.name, page.url);
+        const key = `${rule}\u0000${c.details.message || ''}`;
+        let group = groups.get(key);
+        if (!group) {
+          group = { name: c.name, rule, details: c.details, pages: [] };
+          groups.set(key, group);
+        }
+        if (!group.pages.includes(page.url)) group.pages.push(page.url);
+      }
+    }
+    for (const g of groups.values()) {
+      const n = g.pages.length;
+      result.addCheck(n === 1 ? g.name : g.rule, false, {
+        ...g.details,
+        file: g.pages[0],
+        pages: g.pages,
+        message: n === 1
+          ? g.details.message
+          : `${g.details.message} — on ${n} of ${pages.length} crawled pages`,
+      });
+    }
+    return groups.size;
   }
 
   /**
@@ -36,18 +204,17 @@ class BaseModule {
     const path = require('path');
     const files = [];
 
-    const defaultExcludes = [
-      'node_modules', '.git', 'dist', 'build', '.gatetest', 'coverage',
-      '.next', '.nuxt', '.svelte-kit', '.output', '.vercel', '.turbo',
-      '__pycache__', '.pytest_cache', 'target', 'vendor', '.cargo',
-      'out', 'public/build', '.cache', '.parcel-cache',
-      // .claude is the agent-coordination dir (worktrees, scratch state).
-      // Scanning .claude/worktrees/agent-* inflates findings with
-      // duplicate scans of the same code — every gatetest run on a
-      // repo with active agent worktrees would produce N× the noise.
-      '.claude',
-    ];
+    const { WALK_EXCLUDES: defaultExcludes } = require('../core/walk-excludes');
     const allExcludes = [...defaultExcludes, ...excludes];
+
+    // Issue #767: a repo's .gitignore (root + nested) plus a built-in
+    // build-output name set are out of scope for a default scan — 300 of
+    // 600 blocking findings on a real customer monorepo were inside
+    // gitignored `apps/web/.next-build` and `.design`. `--include-ignored`
+    // (src/core/gitignore.js `includeIgnoredFiles()`) opts back in; the
+    // hard excludes above are never affected by it.
+    const { getScanIgnoreMatcher, includeIgnoredFiles } = require('../core/gitignore');
+    const ignoreMatcher = includeIgnoredFiles() ? null : getScanIgnoreMatcher(projectRoot);
 
     const walk = (dir) => {
       let entries;
@@ -60,8 +227,10 @@ class BaseModule {
         if (allExcludes.includes(entry.name)) continue;
         const fullPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
+          if (ignoreMatcher && ignoreMatcher(repoRelative(projectRoot, fullPath), true)) continue;
           walk(fullPath);
         } else if (entry.isFile()) {
+          if (ignoreMatcher && ignoreMatcher(repoRelative(projectRoot, fullPath), false)) continue;
           const ext = path.extname(entry.name).toLowerCase();
           if (patterns.includes(ext) || patterns.includes('*')) {
             files.push(fullPath);
@@ -71,6 +240,15 @@ class BaseModule {
     };
 
     walk(projectRoot);
+
+    // Repository path filter (.gatetest.json `paths`, stamped by the runner
+    // as this._scanPathFilter): the one place "in scope for this gate" is
+    // decided for every module that walks (src/core/scan-paths.js).
+    if (this._scanPathFilter) {
+      const { pathInScope } = require('../core/scan-paths');
+      const inScope = (f) => pathInScope(this._scanPathFilter, repoRelative(projectRoot, f));
+      for (let i = files.length - 1; i >= 0; i--) if (!inScope(files[i])) files.splice(i, 1);
+    }
 
     // Incremental filter — applied AFTER the walk so the exclude rules
     // and extension matching still hold. Cheap set intersection.
@@ -98,6 +276,7 @@ class BaseModule {
         cwd: options.cwd || process.cwd(),
         stdio: ['pipe', 'pipe', 'pipe'],
         maxBuffer: options.maxBuffer || 10 * 1024 * 1024,
+        ...(options.env ? { env: options.env } : {}),
       });
       return { stdout, stderr: '', exitCode: 0, signal: null, timedOut: false };
     } catch (err) {
@@ -114,6 +293,12 @@ class BaseModule {
         exitCode: err.status || 1,
         signal: err.signal || null,
         timedOut: err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM',
+        // The tool itself could not run (ENOENT: binary missing; EACCES…) —
+        // `exitCode` above is a synthetic 1 in that case, indistinguishable
+        // from a real "answered no" exit 1 without this. A caller that
+        // treats exit 1 as a verdict (git ls-files: "not tracked") must
+        // check it, or a missing git turns into a silent false negative.
+        spawnError: err.status == null && !err.signal && typeof err.code === 'string' ? err.code : null,
       };
     }
   }
@@ -134,93 +319,111 @@ class BaseModule {
    * (Found via self-scan 2026-07-15: tls-security/cookie-security flagging
    * their own test fixtures as real findings.)
    */
-  _isInsideStringLiteral(line, index) {
-    let state = null;
-    for (let j = 0; j < index && j < line.length; j += 1) {
-      const ch = line[j];
-      if (state) {
-        if (ch === '\\') { j += 1; continue; }
-        if (ch === state) state = null;
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') state = ch;
-    }
-    return state !== null;
+  /**
+   * Is this repo-relative path test/fixture code?
+   *
+   * Modules use this to downgrade findings (usually error → info) in code
+   * that is not shipped. It replaces 6 DIFFERENT hand-rolled `TEST_PATH_RE`
+   * bodies that had been copy-pasted across 20 modules and then drifted, so
+   * whether `src/foo.test.js` counted as a test depended on which module
+   * found it (KI #77).
+   *
+   * SEPARATOR NORMALISATION IS THE POINT, not a detail. `path.relative()`
+   * returns `tests\helper.js` on Windows, and every one of those regexes
+   * required `/`. Eight modules — async-iteration, env-vars, hardcoded-url,
+   * import-cycle, openapi-drift, race-condition, resource-leak, ssrf —
+   * tested the raw value, so on any Windows checkout a file under `tests/`
+   * was NOT recognised unless its name also carried `.test.`/`.spec.`.
+   * Findings in `tests/helper.js`, `tests/setup.js`, `spec/support/*.js`
+   * were reported at full severity; for `ssrf` that is a gate-BLOCKING
+   * error rather than an info. Proven by direct predicate comparison
+   * 2026-07-28. Normalising here fixes it everywhere at once.
+   *
+   * The pattern is the union of what those 6 variants were each reaching
+   * for — none of them was deliberately narrow, they were just incomplete.
+   *
+   * @param {string} relPath — repo-relative path, either separator
+   * @returns {boolean}
+   */
+  _isTestPath(relPath) {
+    return isTestPath(relPath);
   }
-
-  // A `/` opens a regex literal (not a division operator) when the last
-  // non-space character emitted so far is one of these — covers the
-  // overwhelming majority of real code AND test-assertion style
-  // (`assert.match(x, /foo/)`, `.test(/foo/)`, `const re = /foo/`), without
-  // the false-positive risk of trying to fully disambiguate JS grammar.
-  static _REGEX_PRECEDING_RE = /[([{,:=!&|;]$|^$/;
 
   /**
-   * Blank out the contents of string ('/"/`) and regex (/.../ ) literals on
-   * a line, keeping the delimiters so downstream regexes that only care
-   * about structure (not content) still see them. Regex literals matter
-   * because rules that match on stripped `line` still see straight through
-   * one: `assert.doesNotMatch(result, /rejectUnauthorized: false/)` is a
-   * test assertion, not a live config value, but textually contains the
-   * exact vulnerable pattern the module is designed to flag. Found via
-   * self-scan 2026-07-15 (tls-security + cookie-security self-flagging
-   * their own test files' regex-literal assertions).
+   * Is this whole line a comment? (`//`, `#`, or a `*` continuation line.)
+   *
+   * Modules that scan line-by-line for a code pattern need this: prose
+   * describing the thing you detect looks exactly like the thing you detect.
+   * `retry-hygiene` flagged `no-backoff` and `no-jitter` at
+   * `website/app/lib/pentest/probes.js:145` because the line above reads
+   * `// Time-based: send sleep(5), expect response delay` — the module
+   * matched `sleep(5)` in a sentence about sleep(5) (found 2026-07-28).
+   *
+   * Companion to `_isInsideStringLiteral`, which covers the other half of
+   * "this text is not executable code".
+   *
+   * Deliberately only whole-line: a trailing `// note` after real code
+   * leaves that code executable, and callers wanting position-accurate
+   * handling should match on `_maskedLines` instead.
+   *
+   * @param {string} line
+   * @returns {boolean}
    */
-  _stripJsStrings(line, inTemplate) {
-    let out = '';
-    let state = inTemplate ? '`' : null;
-    let j = 0;
-    while (j < line.length) {
-      const ch = line[j];
-      if (state) {
-        if (state === '/') {
-          if (ch === '\\') { out += '  '; j += 2; continue; }
-          if (ch === '[') { out += ' '; state = '/['; j += 1; continue; }
-          if (ch === '/') { out += ch; state = null; j += 1; continue; }
-          out += ' ';
-          j += 1;
-          continue;
-        }
-        if (state === '/[') {
-          // Inside a regex character class — `/` doesn't close the regex here.
-          if (ch === '\\') { out += '  '; j += 2; continue; }
-          if (ch === ']') { out += ' '; state = '/'; j += 1; continue; }
-          out += ' ';
-          j += 1;
-          continue;
-        }
-        if (ch === '\\') {
-          out += '  ';
-          j += 2;
-          continue;
-        }
-        if (ch === state) {
-          out += ch;
-          state = null;
-          j += 1;
-          continue;
-        }
-        out += ' ';
-        j += 1;
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') {
-        out += ch;
-        state = ch;
-        j += 1;
-        continue;
-      }
-      if (ch === '/' && BaseModule._REGEX_PRECEDING_RE.test(out.trimEnd())) {
-        out += ch;
-        state = '/';
-        j += 1;
-        continue;
-      }
-      out += ch;
-      j += 1;
-    }
-    return { stripped: out, inTemplate: state === '`' };
+  /**
+   * The file's lines with every string literal blanked and every comment
+   * removed, offsets preserved — masked line i is raw line i, and a token
+   * that survives on the masked line sits at the same index on the raw one.
+   * Match a pattern on the masked line; read a captured name, title or URL
+   * from the raw line at the match's own offsets. One definition
+   * (src/core/source-strip.js) of where a string or comment begins and ends:
+   * the per-line quote counters this is replacing (_isInsideStringLiteral,
+   * _stripJsStrings, and nine private isInString copies, 2026-09-05) could
+   * not see a template literal or a block comment spanning lines, and each
+   * disagreed with the others at the edges.
+   *
+   * @param {string} content
+   * @param {string} [rel] file path — a `.py` file is masked by the Python
+   *   stripper (`#` comments, triple-quoted strings); everything else as JS/TS
+   * @returns {string[]}
+   */
+  _maskedLines(content, rel = '') {
+    return maskSource(content, rel).split(/\r?\n/);
   }
+
+  /**
+   * Match `shape` (the code around a string, e.g. `secret\s*:\s*['"]`) on the
+   * masked line, then read `full` (a sticky regex, `/…/y`) from the raw line
+   * at that offset — the way a rule reads a value that lives inside quotes
+   * without ever matching prose or a fixture string.
+   */
+  _matchOnRaw(code, line, shape, full) {
+    const m = shape.exec(code);
+    if (!m) return null;
+    full.lastIndex = m.index;
+    return full.exec(line);
+  }
+
+  /**
+   * Is index `idx` of raw line `i` inside a string, regex or comment? True
+   * when the mask blanked that character. Use it where a rule must read the
+   * raw line (the pattern lives inside quotes) but must not fire on prose.
+   */
+  _insideLiteral(masked, lines, i, idx) {
+    const raw = lines[i] || '';
+    return raw[idx] !== undefined && (masked[i] || '')[idx] !== raw[idx];
+  }
+
+  _isCommentLine(line) {
+    if (typeof line !== 'string') return false;
+    const t = line.trim();
+    if (!t) return false;
+    return t.startsWith('//') || t.startsWith('#') || t.startsWith('*') || t.startsWith('/*');
+  }
+
 }
 
 module.exports = BaseModule;
+// The one test-path definition, for the standalone predicates that have no
+// module instance to call `_isTestPath()` on (auth-bypass's exempt-path
+// check, duplicate-code's skip list). Same regex, same drift guard.
+module.exports.TEST_PATH_RE = TEST_PATH_RE;

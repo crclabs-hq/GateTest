@@ -20,7 +20,7 @@
  * using the identical formula the website's playground uses
  * (website/app/api/playground/scan/route.ts computeHealthScore) so a
  * grade means the same thing whether you saw it in CI or on
- * gatetest.ai — base = passed/total*100, penalty = min(50, errors*3).
+ * gatetest.io — base = passed/total*100, penalty = min(50, errors*3).
  *
  * Failures here are NEVER fatal — same contract as every other
  * post-*.js script in this directory. The gate's own exit code is the
@@ -37,6 +37,12 @@
 
 const fs = require('fs');
 const path = require('path');
+// Move 15 (onboarding mode): "would this finding have blocked under real
+// enforcement" — deliberately re-derived against the REAL default
+// threshold, not `report.summary.confidenceThreshold` (that field reflects
+// whatever the gate actually ran with, which report-only inflates to
+// Infinity so nothing there ever reads as blocking).
+const { wouldBlockFinding } = require('../src/core/confidence');
 
 const GITHUB_API = 'https://api.github.com';
 const USER_AGENT = 'GateTest-Scan-Summary/1.0';
@@ -89,6 +95,10 @@ function topFindings(report, limit = 10) {
         module: mod.module || mod.name,
         severity: c.severity,
         message: (c.details && c.details.message) || c.name,
+        // The Fifty, move 14: a model-judged finding is labelled on the PR
+        // comment so a reviewer doesn't weigh an AI opinion the same as a
+        // deterministic rule firing.
+        verdictSource: c.verdictSource || 'deterministic',
       });
       if (findings.length >= limit) return findings;
     }
@@ -96,25 +106,130 @@ function topFindings(report, limit = 10) {
   return findings;
 }
 
-function renderBody({ grade, runUrl }) {
+/**
+ * "Accepted risks" section — a recorded, expiring override (move 3,
+ * docs/LAUNCH_BOARD.md) is never silent: a reviewer reading the PR must be
+ * able to see every override that applied this run WITHOUT opening the raw
+ * JSON report, with its reason/by/until, and whether it has expired (in
+ * which case the finding is blocking again, not overridden).
+ */
+function renderOverridesSection(overrides) {
+  if (!Array.isArray(overrides) || overrides.length === 0) return [];
+  const lines = [`<details><summary>Accepted risks (${overrides.length})</summary>`, ''];
+  for (const o of overrides) {
+    const bits = [];
+    if (o.by) bits.push(`by ${o.by}`);
+    if (o.until) bits.push(o.expired ? `expired ${o.until} — now blocking` : `until ${o.until}`);
+    const meta = bits.length > 0 ? ` (${bits.join(', ')})` : '';
+    lines.push(`- \`${o.id}\`${meta} — ${o.reason || '_no reason on record_'}`);
+  }
+  lines.push('', '</details>', '');
+  return lines;
+}
+
+/**
+ * "Flaky tests" section (launch move 6) — a quarantined failure stops
+ * blocking, so it must be visible in the PR without opening the raw report:
+ * which test, how often it flipped, when the quarantine ends. A flaky test
+ * that is NOT quarantined (expired, --no-quarantine, or the runner output
+ * could not be fully accounted for) is listed too, marked as still blocking.
+ */
+function renderFlakySection(flaky, flake) {
+  const list = Array.isArray(flaky) ? flaky : [];
+  if (list.length === 0) return [];
+  const quarantined = list.filter((f) => f.state === 'quarantined').length;
+  const rate = flake && flake.measured && typeof flake.rate === 'number' ? ` · flake rate ${flake.rate}%` : '';
+  const lines = [`<details><summary>Flaky tests (${list.length}, ${quarantined} quarantined${rate})</summary>`, ''];
+  for (const f of list) {
+    const flips = `flipped ${f.flips} of last ${f.runs} runs`;
+    let status;
+    if (f.state === 'quarantined') {
+      status = `quarantined, warning only — ends ${f.expiresAt ? String(f.expiresAt).slice(0, 10) : 'soon'}, then it blocks again unless fixed`;
+    } else if (f.state === 'expired') {
+      status = `quarantine expired ${f.expiresAt ? String(f.expiresAt).slice(0, 10) : ''} — blocking`.replace(/\s+—/, ' —');
+    } else if (f.state === 'off') {
+      status = 'quarantine is off — blocking';
+    } else {
+      status = 'blocking (the run could not be fully accounted for)';
+    }
+    const where = f.file ? ` (\`${f.file}${f.line ? `:${f.line}` : ''}\`)` : '';
+    lines.push(`- \`${f.name}\`${where} — ${flips}; ${status}`);
+  }
+  lines.push('', '</details>', '');
+  return lines;
+}
+
+function renderBody({
+  grade, runUrl, overrides, deferred, budgetLimited, rootCause,
+  enforcing, reportOnlyUntil, wouldBlock, flaky, flake,
+}) {
   const gradeEmoji = { A: '🟢', B: '🟢', C: '🟡', D: '🟠', F: '🔴' }[grade.grade] || '⚪';
+  const budgetNote = budgetLimited ? ' ⏱️ budget-limited' : '';
+  // Move 15 (onboarding mode): a report-only(-until) run must never wear
+  // the same green tick as a real pass when a finding would have blocked
+  // under enforcement — this isn't a pass, it's an unused grace period.
+  // `enforcing === false` only when the JSON report says so explicitly
+  // (older reports without the field default to enforcing, unaffected).
+  const reportOnlyActive = enforcing === false;
+  const badge = (reportOnlyActive && wouldBlock) ? '🕓' : gradeEmoji;
+  const modeNote = reportOnlyActive
+    ? (reportOnlyUntil && reportOnlyUntil.active
+        ? ` 🕓 report-only until ${reportOnlyUntil.date} (${reportOnlyUntil.daysLeft} day${reportOnlyUntil.daysLeft === 1 ? '' : 's'} left)`
+        : ' 🕓 report-only')
+    : '';
   const lines = [
     COMMENT_MARKER,
-    `## ${gradeEmoji} GateTest — Grade ${grade.grade} (${grade.score}/100)`,
+    `## ${badge} GateTest — Grade ${grade.grade} (${grade.score}/100)${budgetNote}${modeNote}`,
     '',
     `**${grade.passed}/${grade.total}** modules passed  |  **${grade.errors}** error(s)  |  **${grade.warnings}** warning(s)`,
     '',
   ];
+  if (reportOnlyActive && wouldBlock) {
+    lines.push(
+      '> ⚠️ **This run did not enforce** — at least one finding above would ' +
+      'have blocked the gate under normal enforcement. Nothing here failed the build.',
+      '',
+    );
+  }
 
-  if (grade.findings && grade.findings.length > 0) {
-    lines.push('<details><summary>Top findings</summary>', '');
-    for (const f of grade.findings) {
-      lines.push(`- **[${f.severity}]** \`${f.module}\` — ${f.message}`);
+  // Move 4 (time-to-verdict contract) — every deferred module, whether
+  // SUITE_DEFERRALS or a --budget cut, is named here with why (Forbidden
+  // #16 — a scan that skipped work never gets to look exhaustive).
+  if (Array.isArray(deferred) && deferred.length > 0) {
+    lines.push('<details><summary>Deferred modules</summary>', '');
+    for (const d of deferred) {
+      lines.push(`- \`${d.module}\` — ${d.reason}. Runs in: ${d.runsIn}`);
     }
     lines.push('', '</details>', '');
   }
 
-  lines.push(`[Full run](${runUrl}) · [gatetest.ai](https://gatetest.ai)`);
+  if (grade.findings && grade.findings.length > 0) {
+    lines.push('<details><summary>Top findings</summary>', '');
+    for (const f of grade.findings) {
+      const modelTag = f.verdictSource === 'model' ? ' _(model-judged)_' : '';
+      lines.push(`- **[${f.severity}]** \`${f.module}\`${modelTag} — ${f.message}`);
+    }
+    lines.push('', '</details>', '');
+  }
+
+  lines.push(...renderOverridesSection(overrides));
+  lines.push(...renderFlakySection(flaky, flake));
+
+  // Root cause on every red run (move 12): why this blocked, which commit
+  // git blame resolves it to (or an honest "not checked"/"unknown"), and
+  // the exact command to reproduce it locally. Absent on a green run.
+  if (rootCause && rootCause.why) {
+    const sinceText = rootCause.since && rootCause.since.sha
+      ? `${String(rootCause.since.sha).slice(0, 8)} ${rootCause.since.subject || ''}`.trim()
+      : (rootCause.since && rootCause.since.subject) || 'unknown';
+    lines.push('<details><summary>Root cause</summary>', '');
+    lines.push(`- **why:** ${rootCause.why}`);
+    lines.push(`- **since:** ${sinceText}`);
+    lines.push(`- **replay:** \`${rootCause.replay}\``);
+    lines.push('', '</details>', '');
+  }
+
+  lines.push(`[Full run](${runUrl}) · [gatetest.io](https://gatetest.io)`);
   return lines.join('\n');
 }
 
@@ -169,12 +284,34 @@ async function main() {
 
   const grade = computeGrade(report);
   grade.findings = topFindings(report);
+  const rootCause = (report.summary && report.summary.rootCause) || null;
+
+  // Move 15 (onboarding mode): `enforcing === false` only when the report
+  // says so explicitly — a report from before this field existed still
+  // reads as enforcing, never as report-only by accident.
+  const enforcing = report?.summary?.enforcing !== false;
+  const reportOnlyUntil = report?.summary?.reportOnlyUntil || null;
+  const wouldBlock = !enforcing
+    && Array.isArray(report.findings)
+    && report.findings.some((f) => wouldBlockFinding({ severity: f.severity, confidence: f.confidence, passed: false }));
 
   const runUrl = process.env.GITHUB_SERVER_URL && process.env.GITHUB_RUN_ID
     ? `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`
     : `https://github.com/${owner}/${repo}`;
 
-  const body = renderBody({ grade, runUrl });
+  const body = renderBody({
+    grade,
+    runUrl,
+    overrides: Array.isArray(report.overrides) ? report.overrides : [],
+    flaky: Array.isArray(report.flaky) ? report.flaky : [],
+    flake: report?.summary?.flake || null,
+    deferred: report?.summary?.deferred,
+    budgetLimited: report?.summary?.budgetLimited === true,
+    rootCause,
+    enforcing,
+    reportOnlyUntil,
+    wouldBlock,
+  });
 
   try {
     const list = await githubRequest(
@@ -209,9 +346,14 @@ async function main() {
   return 0;
 }
 
-main().catch((err) => {
-  log('crashed (non-fatal):', err && err.message ? err.message : err);
-  process.exit(0);
-});
+// Run only when invoked directly. action.yml's grade step requires this file
+// for computeGrade; an import must not post a comment or print a log line
+// (the log line became the `grade` output — 2026-09-14 dogfood run).
+if (require.main === module) {
+  main().catch((err) => {
+    log('crashed (non-fatal):', err && err.message ? err.message : err);
+    process.exit(0);
+  });
+}
 
-module.exports = { computeGrade, topFindings, renderBody };
+module.exports = { computeGrade, topFindings, renderBody, renderOverridesSection, renderFlakySection };

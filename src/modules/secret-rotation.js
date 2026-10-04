@@ -31,8 +31,7 @@
  * secretPatterns plus a few that matter for rotation specifically:
  * AWS access keys (AKIA/ASIA), GitHub tokens (ghp_/gho_/ghs_/github_pat_),
  * Stripe live keys (sk_live_*), Slack tokens (xox[bapors]-*), generic
- * `-----BEGIN PRIVATE KEY-----` blocks. gluecron:allow-secret — the marker
- * this module DETECTS, named in its own docstring.
+ * `-----BEGIN PRIVATE KEY-----` blocks.
  *
  * If the project isn't a git repo, or git isn't on PATH, stale/aging
  * checks degrade to the file's mtime — which is still more signal
@@ -45,13 +44,12 @@
 
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const { execFileSync } = require('child_process');
 const BaseModule = require('./base-module');
 
-const DEFAULT_EXCLUDES = [
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', '__pycache__', 'target', 'vendor', '.terraform', 'out',
-];
+// Excludes beyond BaseModule._collectFiles' defaults (KI #104).
+const EXTRA_EXCLUDES = ['.terraform'];
 
 const STALE_DAYS = 90;
 const AGING_DAYS = 30;
@@ -182,36 +180,24 @@ class SecretRotationModule extends BaseModule {
   }
 
   _findCodeFiles(projectRoot) {
-    const out = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 12) return;
-      let entries;
+    // Shared walk replaced a private readdir sweep so --diff scans shrink the file set (KI #104).
+    return this._collectFiles(projectRoot, ['*'], EXTRA_EXCLUDES).filter((full) => {
+      const rel = repoRelative(projectRoot, full);
+      // Test fixtures are never rotated — a credential-shaped string in a
+      // *.test.js (or any other test path per the one canonical definition,
+      // BaseModule._isTestPath / src/core/test-paths.js) is sample data, not
+      // a live secret aging in production. Real secrets under src/ still age
+      // normally; this is scoped to test paths only (Doctrine #4/#5).
+      if (this._isTestPath(rel)) return false;
+      if (SKIP_PATH_PARTS.some((p) => rel.includes(p))) return false;
+      if (SKIP_EXTENSIONS.has(path.extname(full).toLowerCase())) return false;
+      // Skip files > 1 MB — almost certainly generated/minified
       try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
+        return fs.statSync(full).size <= 1024 * 1024;
       } catch {
-        return;
+        return false;
       }
-      for (const entry of entries) {
-        if (DEFAULT_EXCLUDES.includes(entry.name)) continue;
-        const full = path.join(dir, entry.name);
-        const rel = path.relative(projectRoot, full).replace(/\\/g, '/');
-        if (SKIP_PATH_PARTS.some((p) => rel.includes(p))) continue;
-        if (entry.isDirectory()) {
-          walk(full, depth + 1);
-        } else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (SKIP_EXTENSIONS.has(ext)) continue;
-          // Skip files > 1 MB — almost certainly generated/minified
-          try {
-            const st = fs.statSync(full);
-            if (st.size > 1024 * 1024) continue;
-          } catch { continue; }
-          out.push(full);
-        }
-      }
-    };
-    walk(projectRoot);
-    return out;
+    });
   }
 
   _scanForSecrets(file, projectRoot) {
@@ -221,13 +207,13 @@ class SecretRotationModule extends BaseModule {
     } catch {
       return [];
     }
-    const rel = path.relative(projectRoot, file);
+    const rel = repoRelative(projectRoot, file);
     const hits = [];
     for (const { kind, re } of CREDENTIAL_PATTERNS) {
       re.lastIndex = 0;
       let m;
       while ((m = re.exec(content)) !== null) {
-        const lineNo = content.slice(0, m.index).split('\n').length;
+        const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
         // De-duplicate: don't flag the same kind at the same line twice
         if (hits.find((h) => h.kind === kind && h.line === lineNo)) continue;
         hits.push({ kind, rel, line: lineNo });
@@ -256,7 +242,7 @@ class SecretRotationModule extends BaseModule {
           if (!Number.isNaN(secs) && secs > 0) return secs * 1000;
         }
       } catch {
-        // fall through
+        // error-ok — git log unavailable — the next age strategy is tried
       }
     }
     try {
@@ -344,7 +330,7 @@ class SecretRotationModule extends BaseModule {
         continue;
       }
       const vars = {};
-      for (const line of content.split('\n')) {
+      for (const line of content.split(/\r?\n/)) {
         const t = line.trim();
         if (!t || t.startsWith('#')) continue;
         const m = t.match(/^([A-Z_][A-Z0-9_]*)\s*=\s*(.*)$/);

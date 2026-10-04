@@ -20,6 +20,7 @@
 
 const fs   = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
 
@@ -31,8 +32,52 @@ const { makeAutoFix } = require('../core/ai-fix-engine');
 const HEALTH_URL_RE_QUOTED = /(?:curl|wget|fetch|healthcheck|health.?check|ready.?check|liveness|readiness|probe)[^\n'"]{0,80}(['"`])(\/[a-z/_\-0-9]{1,60})\1/gi;
 const HEALTH_URL_RE_BARE   = /(?:curl|wget)\s+https?:\/\/[^\s/'"]{1,80}(\/[a-z/_\-0-9]{1,60})(?:\s|$|['"?])/gi;
 
-// k8s probe path
-const K8S_PROBE_RE  = /(?:path|httpGet\.path)\s*:\s*['"]?(\/[a-z/_\-0-9]{1,60})['"]?/gi;
+// k8s probe path — `path:` ONLY (never `mountPath:` / `subPath:` — a secret
+// volume mount is not a health URL; 2026-08-18 audit on spring-petclinic).
+// The lookbehind refuses ANY identifier character, not just letters:
+// `body_path: /tmp/release-notes-header.md` (softprops/action-gh-release) is a
+// file, not a probe — `_path` slipped through when only [A-Za-z] was refused
+// (self-scan 2026-09-16).
+//
+// GT-09 (#771): `path: /tmp/e2e-api.log` under `actions/upload-artifact`
+// (AlecRae.com .github/workflows/ci.yml:408) was harvested as the probe
+// `/tmp/e2e-api` — the `[a-z/_\-0-9]` class stops at the `.`, so the
+// FILE EXTENSION that would have given it away was thrown out of the match.
+// A probe path is a URL path; a value that carries a file extension
+// (`.log`, `.md`, `.json`, `.tgz`) or lives under a filesystem root
+// (`/tmp/`, `/var/`, `/home/`, `/opt/`, ...) is a file on disk, not a
+// route. The optional second group captures the extension so the harvest
+// loop can refuse the match; `/api/health` and `/nope-probe` carry neither
+// and still fire.
+const K8S_PROBE_RE  = /(?<![A-Za-z0-9_\-.])(?:path|httpGet\.path)\s*:\s*['"]?(\/[a-z/_\-0-9]{1,60})(\.[a-z0-9]{1,8})?['"]?/gi;
+const FILESYSTEM_ROOT_RE = /^\/(?:tmp|var|etc|home|usr|opt|root|srv|mnt|dev|proc|sys|run|bin|sbin|lib|lib64)(?:\/|$)/i;
+
+function looksLikeFilePath(urlPath, extension) {
+  if (extension) return true;
+  return FILESYSTEM_ROOT_RE.test(urlPath);
+}
+
+// A browser/app `fetch('/x')` is an API call, not a probe, unless it reads like
+// one: the keyword `fetch` is a health harvest only when the path says
+// health/ready/live/ping/status AND the call is not a mutating request.
+// Gluecron (2026-10-03): `fetch('/admin/deploys/trigger', { method: 'POST' })`
+// in admin-deploys-page.tsx and `fetch('/api/v2/claude-loops', …)` in
+// claude-deploy.tsx were harvested as health checks only because the FILE NAME
+// contains "deploy"; the routes exist (admin-deploys.tsx:68).
+const PROBE_PATH_WORD_RE = /health|ready|readiness|live|liveness|ping|alive|status/i;
+const MUTATING_METHOD_RE = /method\s*:\s*['"`](?:POST|PUT|PATCH|DELETE)['"`]/i;
+
+function isNonProbeFetch(matched, urlPath, after) {
+  if (!/^fetch\b/i.test(matched)) return false;
+  if (!PROBE_PATH_WORD_RE.test(urlPath)) return true;
+  // Look only at the options object of THIS call, not the rest of the file.
+  const call = after.split(/\)\s*[;.\n]/)[0];
+  return MUTATING_METHOD_RE.test(call);
+}
+
+// Health endpoints a FRAMEWORK registers without any route in the repo:
+// Spring Boot Actuator, ASP.NET health checks, k8s conventions.
+const FRAMEWORK_BUILTIN_HEALTH = /^\/(?:actuator(?:\/.*)?|livez|readyz|healthz|health\/(?:live|ready)|_health|hc|ping)$/i;
 
 // Next.js App Router route file: app/api/health/route.ts → /api/health
 function nextjsRouteFromPath(rel) {
@@ -85,8 +130,23 @@ class DeployScriptValidator extends BaseModule {
     const allFiles = this._collectFiles(projectRoot, ['*']);
 
     for (const file of allFiles) {
-      const rel = path.relative(projectRoot, file);
-      if (rel.includes('node_modules') || rel.includes('.git')) continue;
+      // Forward slashes always — the Next.js route regex below matched
+      // nothing on Windows (backslash paths), leaving the registry blind.
+      const rel = repoRelative(projectRoot, file);
+      // Segment-anchored: `rel.includes('.git')` also matched `.github`,
+      // which excluded every `.github/workflows/*.yml` — the exact files
+      // isDeployFile() names on its last line. That branch was unreachable.
+      const segments = rel.split('/');
+      if (segments.includes('node_modules') || segments.includes('.git')) continue;
+      // Test fixtures are never real deploy config — a *.test.js whose
+      // NAME happens to contain "deploy" (isDeployFile() matches by
+      // substring) still gets its fixture strings harvested as literal
+      // health-check URLs otherwise. tests/deploy-rules-self-scan-*.test.js
+      // writes a sample YAML liveness probe (a made-up route with no match
+      // anywhere in the app) for its own assertions; the self-scan doesn't
+      // know that and reported a mismatch against the real app's routes.
+      // Skip via the canonical test-path definition (src/core/test-paths.js).
+      if (this._isTestPath(rel)) continue;
 
       let content;
       try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
@@ -96,8 +156,9 @@ class DeployScriptValidator extends BaseModule {
         let m;
         HEALTH_URL_RE_QUOTED.lastIndex = 0;
         while ((m = HEALTH_URL_RE_QUOTED.exec(content)) !== null) {
+          if (isNonProbeFetch(m[0], m[2], content.slice(m.index + m[0].length, m.index + m[0].length + 160))) continue;
           const url    = m[2].split('?')[0];
-          const lineNo = content.slice(0, m.index).split('\n').length;
+          const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
           if (!deployHealthUrls.has(url)) {
             deployHealthUrls.set(url, { file: rel, line: lineNo });
           }
@@ -105,7 +166,7 @@ class DeployScriptValidator extends BaseModule {
         HEALTH_URL_RE_BARE.lastIndex = 0;
         while ((m = HEALTH_URL_RE_BARE.exec(content)) !== null) {
           const url    = m[1].split('?')[0];
-          const lineNo = content.slice(0, m.index).split('\n').length;
+          const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
           if (!deployHealthUrls.has(url)) {
             deployHealthUrls.set(url, { file: rel, line: lineNo });
           }
@@ -113,8 +174,10 @@ class DeployScriptValidator extends BaseModule {
 
         K8S_PROBE_RE.lastIndex = 0;
         while ((m = K8S_PROBE_RE.exec(content)) !== null) {
+          // GT-09 (#771): a file on disk is not a probe — see K8S_PROBE_RE.
+          if (looksLikeFilePath(m[1], m[2])) continue;
           const url    = m[1].split('?')[0];
-          const lineNo = content.slice(0, m.index).split('\n').length;
+          const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
           if (!deployHealthUrls.has(url)) {
             deployHealthUrls.set(url, { file: rel, line: lineNo });
           }
@@ -146,10 +209,16 @@ class DeployScriptValidator extends BaseModule {
       return;
     }
 
+    // The route registry only understands Next.js / Express / Fastify. On a
+    // Spring / Django / Rails / Go repo it is EMPTY — not "no routes exist",
+    // but "GateTest cannot see them" — so a mismatch there is our blindness,
+    // reported as a warning; framework built-ins (Actuator, /livez) match.
+    const registryIsBlind = registeredRoutes.size === 0;
     let mismatches = 0;
     for (const [url, { file, line }] of deployHealthUrls) {
       // Check exact match or prefix match (e.g. /health matches /health or /healthz)
       const matched = registeredRoutes.has(url) ||
+        FRAMEWORK_BUILTIN_HEALTH.test(url) ||
         Array.from(registeredRoutes).some(r => r === url || url.startsWith(r) || r.startsWith(url));
 
       if (!matched) {
@@ -163,8 +232,8 @@ class DeployScriptValidator extends BaseModule {
           : ' No health-like routes found in codebase.';
 
         result.addCheck(`deploy-script-validator:mismatch:${url}`, false, {
-          severity: 'error',
-          message: `Health-check URL \`${url}\` (from ${file}:${line}) has no matching registered route.${candidateHint}`,
+          severity: registryIsBlind ? 'warning' : 'error',
+          message: `Health-check URL \`${url}\` (from ${file}:${line}) has no matching registered route${registryIsBlind ? ' that GateTest can see (only Next.js/Express/Fastify routes are indexed)' : ''}.${candidateHint}`,
           file,
           line,
           fix: `Either register a \`${url}\` route in your app, or update ${file} to use an existing route.`,

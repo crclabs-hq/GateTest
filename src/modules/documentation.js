@@ -5,8 +5,11 @@
  */
 
 const BaseModule = require('./base-module');
+const { hasRouteHandler } = require('../core/route-grammar');
+const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extensions');
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 
 class DocumentationModule extends BaseModule {
   constructor() {
@@ -27,10 +30,24 @@ class DocumentationModule extends BaseModule {
   }
 
   _checkReadme(projectRoot, result) {
-    const readmePath = path.join(projectRoot, 'README.md');
-    if (!fs.existsSync(readmePath)) {
+    // Case-sensitively `README.md` only. expressjs/express ships `Readme.md`
+    // and got ships `readme.md` — both were reported as "no README", a
+    // blocking error, on repos that plainly have one. GitHub, npm and every
+    // other consumer of this file match it case-insensitively; so do we.
+    const README_RE = /^readme(?:\.(?:md|markdown|rst|txt))?$/i;
+    let readmeName = null;
+    try {
+      readmeName = fs.readdirSync(projectRoot).find((f) => README_RE.test(f)) || null;
+    } catch { readmeName = null; }
+    const readmePath = path.join(projectRoot, readmeName || 'README.md');
+    if (!readmeName || !fs.existsSync(readmePath)) {
+      // WARNING, not error: a missing README is a real quality signal, but no
+      // build is broken by it, and a gate that blocks on documentation is the
+      // bottleneck (Forbidden #25; lodash blocked on a README section in
+      // #418's corpus run, 2026-09-02). Same for the section checks below.
       result.addCheck('docs:readme', false, {
-        message: 'No README.md found',
+        severity: 'warning',
+        message: 'No README found',
         suggestion: 'Create a README.md with project description, setup, and usage instructions',
       });
       return;
@@ -41,9 +58,12 @@ class DocumentationModule extends BaseModule {
 
     // Check for essential sections
     const requiredSections = [
-      { name: 'setup/install', keywords: ['install', 'setup', 'getting started', 'quick start'], severity: 'error' },
-      { name: 'usage', keywords: ['usage', 'how to use', 'example', 'quick start'], severity: 'error' },
-      { name: 'description', keywords: ['##', '# '], severity: 'error' },
+      // warning, not error: a README that lacks an install section is hygiene,
+      // not a defect. axum, laravel and vapor were all BLOCKED on it
+      // (2026-09-05) — the gate as bottleneck, Forbidden #25.
+      { name: 'setup/install', keywords: ['install', 'setup', 'getting started', 'quick start'], severity: 'warning' },
+      { name: 'usage', keywords: ['usage', 'how to use', 'example', 'quick start'], severity: 'warning' },
+      { name: 'description', keywords: ['##', '# '], severity: 'warning' },
     ];
 
     const recommendedSections = [
@@ -147,7 +167,7 @@ class DocumentationModule extends BaseModule {
     }
 
     // Check for env vars referenced in code but not documented
-    const jsFiles = this._collectFiles(projectRoot, ['.js', '.ts', '.jsx', '.tsx']);
+    const jsFiles = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const envVarsUsed = new Set();
 
     for (const file of jsFiles) {
@@ -186,7 +206,7 @@ class DocumentationModule extends BaseModule {
             });
             return;
           }
-        } catch { /* ignore */ }
+        } catch { /* error-ok — unreadable package.json — the syntax module reports it; the LICENSE file check stands */ }
       }
     }
 
@@ -230,31 +250,28 @@ class DocumentationModule extends BaseModule {
   }
 
   _hasApiRoutes(projectRoot) {
-    const jsFiles = this._collectFiles(projectRoot, ['.js', '.ts', '.jsx', '.tsx']);
+    const jsFiles = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     for (const file of jsFiles) {
       const content = fs.readFileSync(file, 'utf-8');
-      if (content.includes('app.get(') || content.includes('app.post(') ||
-          content.includes('router.get(') || content.includes('router.post(') ||
-          content.includes('export async function GET') ||
-          content.includes('export async function POST')) {
-        return true;
-      }
+      // Shared route grammar (src/core/route-grammar.js): a Fastify, Hono,
+      // Koa or NestJS API with no docs used to pass as "no API here".
+      if (hasRouteHandler(content)) return true;
     }
     return false;
   }
 
   _checkJsDocCoverage(projectRoot, result) {
-    const jsFiles = this._collectFiles(projectRoot, ['.js', '.ts']);
+    const jsFiles = this._collectFiles(projectRoot, JS_SOURCE_EXTS_NO_JSX);
     let totalFunctions = 0;
     let documentedFunctions = 0;
 
     for (const file of jsFiles) {
-      const relPath = path.relative(projectRoot, file);
+      const relPath = repoRelative(projectRoot, file);
       // Skip test files and generated files
-      if (relPath.includes('test') || relPath.includes('.min.')) continue;
+      if (this._isTestPath(relPath) || relPath.includes('.min.')) continue;
 
       const content = fs.readFileSync(file, 'utf-8');
-      const lines = content.split('\n');
+      const lines = content.split(/\r?\n/);
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -287,7 +304,7 @@ class DocumentationModule extends BaseModule {
     let brokenCount = 0;
 
     for (const file of mdFiles) {
-      const relPath = path.relative(projectRoot, file);
+      const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
       const linkRegex = /\[([^\]]+)\]\(([^)]+)\)/g;
       let match;

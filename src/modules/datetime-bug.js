@@ -42,16 +42,38 @@
  *
  * Suppressions:
  *   - `// datetime-ok` / `# datetime-ok` on same or preceding line.
- *   - Test / spec / fixture paths downgrade error → warning.
+ *   - Test / spec / fixture paths downgrade warning → info.
  *   - Block-comment / line-comment / Python docstring stripping.
  *
  * Rules:
  *
- *   error:   Python naive `datetime.now()` — no tz argument.
+ *   warning: Python naive `datetime.now()` — no tz argument.
  *            (rule: `datetime-bug:naive-now:<rel>:<line>`)
  *
- *   error:   Python deprecated `datetime.utcnow()`.
+ *   warning: Python deprecated `datetime.utcnow()`.
  *            (rule: `datetime-bug:utcnow-deprecated:<rel>:<line>`)
+ *
+ *            Both are ADVICE, not a gate. Whether a naive datetime is a
+ *            bug depends on what it is later compared with or stored as,
+ *            which a line scan cannot see; the JS month rules below were
+ *            always calibrated as warnings for the same reason. Until
+ *            2026-09-14 these two were errors, and django/django was
+ *            gate-BLOCKED on seven of them at confidence 1.0 — in the
+ *            library that ships `django/utils/timezone.py`. Three more
+ *            shapes drop one step further, to info, with the reason in
+ *            the message:
+ *              - the same line formats the value (`.strftime(`) — a
+ *                wall-clock label for a filename, log line or banner,
+ *                never a datetime that leaves the line
+ *                (django `runserver.py:182`, `migrations/utils.py:24`);
+ *              - the file imports an aware-time toolkit
+ *                (`django.utils.timezone`, `zoneinfo`, `pytz`,
+ *                `dateutil.tz`, `pendulum`, or `timezone`/`tzinfo` from
+ *                `datetime`) — a naive call beside it is a choice
+ *                (django `db/backends/base/schema.py:491` picks
+ *                `timezone.now()` for DateTimeField on the line above);
+ *              - the project ships its own `timezone.py` / `tz.py` —
+ *                the advice is not news to the library that wrote it.
  *
  *   warning: JS `new Date(year, monthLiteral, day)` with month 1..12.
  *            (rule: `datetime-bug:one-based-month:<rel>:<line>`)
@@ -77,19 +99,13 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
-
-const EXCLUDE_DIRS = new Set([
-  'node_modules', '.git', '.claude', 'dist', 'build', 'coverage', '.gatetest',
-  '.next', 'out', 'target', 'vendor', '.terraform', '__pycache__',
-]);
+const { repoRelative } = require('../core/repo-path');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
 ]);
 const PY_EXTS = new Set(['.py']);
 
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs|e2e|fixtures?|stories|reliability-corpus)\//i;
-const TEST_FILE_RE = /\.(?:test|spec|e2e|stories)\.[a-z0-9]+$/i;
 
 const SUPPRESS_RE = /\bdatetime-ok\b/;
 
@@ -100,6 +116,20 @@ const SUPPRESS_RE = /\bdatetime-ok\b/;
 // on one line and has no `tz` / `tzinfo` / `timezone` substring.
 const PY_NAIVE_NOW_RE = /\b(?:datetime\.)?datetime\.now\s*\(([^)]*)\)/;
 const PY_UTCNOW_RE = /\b(?:datetime\.)?datetime\.utcnow\s*\(\s*\)/;
+
+// The naive value is formatted on the same line — a wall-clock label
+// (filename stamp, log line, server banner). It never leaves the line as a
+// datetime, so there is nothing for a timezone to disagree with.
+const PY_FORMATTED_ON_LINE_RE = /\.(?:strftime|isoformat|ctime)\s*\(/;
+
+// The file has an aware-time toolkit in scope. A naive call written next to
+// `timezone.now()` / `ZoneInfo(...)` is a decision, not an oversight.
+const PY_AWARE_TOOLKIT_IMPORT_RE =
+  /^\s*(?:from\s+(?:django\.utils|zoneinfo|pytz|dateutil(?:\.tz)?|pendulum|datetime)\s+import\s+[^\n]*\b(?:timezone|tz|tzinfo|ZoneInfo|utc|UTC)\b|import\s+(?:pytz|zoneinfo|pendulum|dateutil\.tz)\b|from\s+django\.utils\.timezone\s+import\b)/m;
+
+// The project implements timezone utilities itself (django ships
+// `django/utils/timezone.py`). Matched by basename among the scanned files.
+const PY_TZ_MODULE_RE = /(?:^|[\\/])(?:timezone|tz|tzinfo|tzutil|timezones)\.py$/i;
 
 // JS: `new Date(year, monthLiteral, ...)` with 4-digit year and month 1..12.
 const JS_ONE_BASED_MONTH_RE = /\bnew\s+Date\s*\(\s*(\d{4})\s*,\s*(\d{1,2})\s*(?:,|\))/;
@@ -135,9 +165,14 @@ class DatetimeBugModule extends BaseModule {
       fileCount: files.length,
     });
 
+    // Does this project ship its own timezone module? Decided once from the
+    // file list; every Python finding in the project then reads as info.
+    const projectTzModule = files.find((abs) => PY_TZ_MODULE_RE.test(abs));
+    const py = { tzModule: projectTzModule ? repoRelative(projectRoot, projectTzModule) : null };
+
     let issues = 0;
     for (const abs of files) {
-      const rel = path.relative(projectRoot, abs).replace(/\\/g, '/');
+      const rel = repoRelative(projectRoot, abs);
       let text;
       try {
         text = fs.readFileSync(abs, 'utf-8');
@@ -150,7 +185,7 @@ class DatetimeBugModule extends BaseModule {
       if (JS_EXTS.has(ext)) {
         issues += this._scanJs(rel, text, result);
       } else if (PY_EXTS.has(ext)) {
-        issues += this._scanPy(rel, text, result);
+        issues += this._scanPy(rel, text, result, py);
       }
     }
 
@@ -162,35 +197,19 @@ class DatetimeBugModule extends BaseModule {
     });
   }
 
+  // KI #104: the shared walk replaces a private readdir copy so `--diff` /
+  // `--pr` scans only touch changed files. The old walk also skipped every
+  // dot-name (`.storybook/`, `.eslintrc.js`) — kept as a filter so the file
+  // set is unchanged; `.terraform` is the one exclude not in the defaults.
   _collect(root) {
-    const out = [];
-    const walk = (dir) => {
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (EXCLUDE_DIRS.has(e.name)) continue;
-        if (e.name.startsWith('.') && e.name !== '.') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          walk(full);
-        } else if (e.isFile()) {
-          const ext = path.extname(e.name).toLowerCase();
-          if (JS_EXTS.has(ext) || PY_EXTS.has(ext)) out.push(full);
-        }
-      }
-    };
-    walk(root);
-    return out;
+    return this._collectFiles(root, [...JS_EXTS, ...PY_EXTS], ['.terraform'])
+      .filter((abs) => !repoRelative(root, abs).split('/').some((s) => s.startsWith('.')));
   }
 
   _scanJs(rel, text, result) {
-    const isTest = TEST_PATH_RE.test(rel) || TEST_FILE_RE.test(rel);
+    const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'info' : 'warning'; // JS rules are already warning-level; test downgrades to info
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
     let issues = 0;
     let inBlock = false;
 
@@ -258,8 +277,15 @@ class DatetimeBugModule extends BaseModule {
 
       // Rule 5: moment() without .tz
       if (MOMENT_CALL_RE.test(line) && !MOMENT_TZ_RE.test(line)) {
-        // Skip if it's `import moment from` / `require('moment')`
-        if (/\b(?:import|require)\b/.test(line)) continue;
+        // NO import/require skip here, deliberately. A whole-line skip on any
+        // line containing the words import or require used to sit here, to
+        // avoid firing on `import moment from 'moment'` — but MOMENT_CALL_RE is
+        // /\bmoment\s*\(/ and an import specifier never contains `moment(`,
+        // so it guarded nothing. What it DID do was silence real findings:
+        // measured on a fixture, `const h = require('./h'); const t = moment();`
+        // was skipped purely because the line mentions require.
+        // Verified before removal: import/require statements still produce no
+        // finding, and that line now does. See tests/datetime-bug-import-skip.test.js.
         // Skip comments / type annotations
         if (/^\s*\*/.test(line)) continue;
         result.addCheck(`datetime-bug:moment-no-tz:${rel}:${i + 1}`, false, {
@@ -274,10 +300,28 @@ class DatetimeBugModule extends BaseModule {
     return issues;
   }
 
-  _scanPy(rel, text, result) {
-    const isTest = TEST_PATH_RE.test(rel) || TEST_FILE_RE.test(rel);
-    const errSev = isTest ? 'warning' : 'error';
-    const lines = text.split('\n');
+  _scanPy(rel, text, result, ctx = {}) {
+    const isTest = this._isTestPath(rel);
+    // Advice, not a gate: warning in shipped code, info in a test path.
+    const baseSev = isTest ? 'info' : 'warning';
+    // File- and project-level reasons the advice is already known here.
+    // Each drops the finding to info and is named in the message.
+    const awareToolkit = PY_AWARE_TOOLKIT_IMPORT_RE.test(text);
+    const fileReason = awareToolkit
+      ? 'this file imports an aware-time toolkit, so the naive call beside it reads as a choice'
+      : ctx.tzModule
+        ? `this project ships its own timezone module (${ctx.tzModule})`
+        : null;
+    // Severity and reason for one finding on `codeLine`.
+    const grade = (codeLine) => {
+      if (PY_FORMATTED_ON_LINE_RE.test(codeLine)) {
+        return { severity: 'info', reason: 'the value is formatted on the same line — a wall-clock label, not a datetime that leaves the line' };
+      }
+      if (fileReason) return { severity: 'info', reason: fileReason };
+      return { severity: baseSev, reason: null };
+    };
+    const withReason = (message, reason) => (reason ? `${message} Not blocking: ${reason}.` : message);
+    const lines = text.split(/\r?\n/);
     let issues = 0;
     let inDocstring = false;
     let docQuote = null;
@@ -314,12 +358,18 @@ class DatetimeBugModule extends BaseModule {
       // Rule 1: datetime.now() without tz=
       const m1 = PY_NAIVE_NOW_RE.exec(codeLine);
       if (m1) {
-        const args = m1[1];
-        // Only flag if args is empty OR args contains no tz/tzinfo/timezone
-        if (!/tz(?:info)?\s*=|timezone\b|pytz\b|ZoneInfo\b|zoneinfo\b/.test(args)) {
+        const args = m1[1].trim();
+        // `datetime.now(<anything>)` is AWARE: the sole parameter IS the tz.
+        // The old check looked for the keyword spellings (`tz=`, `timezone`,
+        // `ZoneInfo`) and missed the positional form — `datetime.now(tz)`,
+        // `datetime.now(tzinfo)`, `datetime.now(UTC if aware else None)` —
+        // which is what django/core/mail/message.py:358 and humanize.py:197
+        // write. Only an empty call, or an explicit `None`, is naive.
+        if (args === '' || args === 'None') {
+          const { severity, reason } = grade(codeLine);
           result.addCheck(`datetime-bug:naive-now:${rel}:${i + 1}`, false, {
-            severity: errSev,
-            message: `datetime.now() without tz= argument — returns naive datetime. Use datetime.now(timezone.utc) or datetime.now(ZoneInfo("...")).`,
+            severity,
+            message: withReason('datetime.now() without tz= argument — returns naive datetime. Use datetime.now(timezone.utc) or datetime.now(ZoneInfo("...")).', reason),
             file: rel,
             line: i + 1,
           });
@@ -329,9 +379,10 @@ class DatetimeBugModule extends BaseModule {
 
       // Rule 2: datetime.utcnow() — always deprecated
       if (PY_UTCNOW_RE.test(codeLine)) {
+        const { severity, reason } = grade(codeLine);
         result.addCheck(`datetime-bug:utcnow-deprecated:${rel}:${i + 1}`, false, {
-          severity: errSev,
-          message: `datetime.utcnow() is deprecated (Python 3.12+) and returns a naive datetime. Use datetime.now(timezone.utc).`,
+          severity,
+          message: withReason('datetime.utcnow() is deprecated (Python 3.12+) and returns a naive datetime. Use datetime.now(timezone.utc).', reason),
           file: rel,
           line: i + 1,
         });

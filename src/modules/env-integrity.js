@@ -11,6 +11,8 @@
 const BaseModule = require('./base-module');
 const fs   = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
+const { isExcludedDir } = require('../core/walk-excludes');
 
 const SMART_QUOTE_RE   = /[‘’“”«»‹›`]/;
 const NON_ASCII_LEAD   = /^[^\x00-\x7F]/;
@@ -34,7 +36,7 @@ class EnvIntegrityModule extends BaseModule {
 
     let totalIssues = 0;
     for (const file of envFiles) {
-      const count = this._lintFile(file, path.relative(root, file), result);
+      const count = this._lintFile(file, repoRelative(root, file), result);
       totalIssues += count;
     }
 
@@ -151,7 +153,7 @@ class EnvIntegrityModule extends BaseModule {
     // Also scan one level deep (apps/web/.env, packages/api/.env, etc.)
     for (const e of entries) {
       if (!e.isDirectory()) continue;
-      if (['node_modules', '.git', '.claude', '.next', 'dist', 'build'].includes(e.name)) continue;
+      if (isExcludedDir(e.name)) continue;
       const sub = path.join(root, e.name);
       try {
         for (const se of fs.readdirSync(sub, { withFileTypes: true })) {
@@ -159,7 +161,7 @@ class EnvIntegrityModule extends BaseModule {
             results.push(path.join(sub, se.name));
           }
         }
-      } catch { /* skip */ }
+      } catch { /* error-ok — unreadable subdirectory — its .env files are not scanned */ }
     }
 
     return results;

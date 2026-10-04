@@ -33,6 +33,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 const https = require('https');
 const BaseModule = require('./base-module');
 const { compareScreenshots, buildSideBySideComposite } = require('../core/visual-diff-engine');
@@ -43,6 +44,7 @@ const { resolvePlaywright, slugifyRoute } = require('../core/screenshot-capture'
 // the live DOM (selector + computed styles) so the report says WHAT to
 // edit, not just THAT pixels changed.
 const { extractDiffRegions, collectVisualFacts, renderFactsDigest } = require('../core/visual-facts');
+const { botUserAgent } = require('../core/site-url');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 900 },
@@ -257,7 +259,7 @@ class VisualRegressionModule extends BaseModule {
       try {
         await browser.close();
       } catch {
-        /* swallow close errors */
+        /* error-ok — teardown of a browser we are discarding; the findings are already recorded */
       }
     }
   }
@@ -277,7 +279,7 @@ class VisualRegressionModule extends BaseModule {
   async _captureScreenshot(browser, baseUrl, route, viewport, waitMs, maskSelectors, autoMaskDynamicContent = true) {
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
-      userAgent: 'GateTest/1.0 (+https://gatetest.ai/bot) VisualRegression',
+      userAgent: botUserAgent('VisualRegression'),
     });
     const page = await context.newPage();
     try {
@@ -329,7 +331,7 @@ class VisualRegressionModule extends BaseModule {
     const slug = slugifyRoute(route);
     const viewportDir = path.join(baselineDir, platform, viewport.name);
     const baselinePath = path.join(viewportDir, `${slug}.png`);
-    const relBaselinePath = path.relative(process.cwd(), baselinePath);
+    const relBaselinePath = repoRelative(process.cwd(), baselinePath);
 
     let currentBuffer;
     try {
@@ -395,7 +397,7 @@ class VisualRegressionModule extends BaseModule {
           });
           factsDigest = renderFactsDigest(visualFacts);
         }
-      } catch { /* facts are additive — never block the diff report */ }
+      } catch { /* error-ok — facts are additive — never block the diff report */ }
     }
 
     result.addCheck(checkName, passed, {
@@ -425,7 +427,7 @@ class VisualRegressionModule extends BaseModule {
   async _collectFactsFromLivePage({ browser, baseUrl, route, viewport, regions }) {
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
-      userAgent: 'GateTest/1.0 (+https://gatetest.ai/bot) VisualFacts',
+      userAgent: botUserAgent('VisualFacts'),
     });
     const page = await context.newPage();
     try {

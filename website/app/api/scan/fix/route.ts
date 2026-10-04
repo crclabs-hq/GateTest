@@ -19,9 +19,12 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { TOTAL_MODULES } from "@/app/lib/module-count";
+import { appInstallUrl } from "@/app/lib/github-app-permissions";
 import { cookies } from "next/headers";
 import https from "https";
 import { isAdminRequest } from "@/app/lib/admin-auth";
+import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const {
   createTrackerForTier,
@@ -30,6 +33,8 @@ const {
 } = require("@/app/lib/budget-tracker");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { modelForTier, CHEAP_MODEL, needsRefusalFallback, resolveModelChoice, allowedModelIds } = require("@/app/lib/engine-models");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
 import {
   CUSTOMER_COOKIE_NAME,
   getOAuthConfig,
@@ -55,6 +60,10 @@ const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
 };
 
 const _scanFixLimiter = createLimiter(PRESETS.scanFix);
+import { buildForensicRepoReport, forensicReportPath } from "@/app/lib/forensic-repo-report";
+import { getDb } from "@/app/lib/db";
+import { verifyMcpFixEntitlement } from "@/app/lib/mcp-fix-entitlement";
+import { findByApiKey } from "@/app/lib/mcp-subscription-store";
 // Phase 1 of THE FIX-FIRST BUILD PLAN — N-attempt iterative loop with
 // structured per-attempt logging. The loop carries forward each previous
 // failure into the next prompt so Claude sees its own mistake. Pure JS
@@ -126,8 +135,9 @@ const { runPairReview, renderReviewComment } = require("@/app/lib/pair-review") 
 // CISO report generator — Forensic-tier ($399) deliverable. Wires the
 // existing helper into the Nuclear branch of the fix route so paying
 // customers actually receive the board-ready report the marketing
-// promises (OWASP Top 10, SOC2 TSC, CIS Controls v8, 30/60/90-day
-// remediation roadmap). Report is attached as a markdown file inside
+// promises (OWASP Top 10, CIS Controls v8, 30/60/90-day remediation
+// roadmap; no SOC 2 mapping — a separate future product, Craig 2026-10-01).
+// Report is attached as a markdown file inside
 // the auto-fix PR at gatetest-reports/ciso-board-report-<date>.md.
 // Failure is non-blocking — fixes ship even if the report errors.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -143,7 +153,7 @@ const { generateCisoReport, cisoReportPath } = require("@/app/lib/ciso-report-ge
     markdown: string;
     html: string;
     summary: string;
-    complianceGaps: { owasp: Array<{ control: string; title: string; findingCount: number }>; soc2: Array<{ control: string; title: string; findingCount: number }>; cis: Array<{ control: string; title: string; findingCount: number }> };
+    complianceGaps: { owasp: Array<{ control: string; title: string; findingCount: number }>; cis: Array<{ control: string; title: string; findingCount: number }> };
     sections: string[];
     riskLevel: string;
     counts: { Critical: number; High: number; Medium: number; Low: number };
@@ -194,7 +204,7 @@ const { composePrBody } = require("@/app/lib/pr-composer") as {
     cisoReport?: {
       path?: string;
       riskLevel?: string;
-      complianceGaps?: { owasp: unknown[]; soc2: unknown[]; cis: unknown[] };
+      complianceGaps?: { owasp: unknown[]; cis: unknown[] };
       counts?: { Critical: number; High: number; Medium: number; Low: number };
       failed?: boolean;
     };
@@ -245,8 +255,8 @@ const { hydrateFixWorkspace } = require("@/app/lib/fix-workspace-hydrator") as {
 const { validateFixesAgainstScanner } = require("@/app/lib/cross-fix-scanner-gate") as {
   validateFixesAgainstScanner: (opts: {
     fixes: Array<{ file: string; fixed: string; original: string; issues: string[] }>;
-    originalFileContents: Array<{ path: string; content: string }>;
-    originalFindingsByModule: Record<string, string[]>;
+    originalFileContents?: Array<{ path: string; content: string }>;
+    originalFindingsByModule?: Record<string, string[]>;
     runTier: (tier: string, ctx: { owner: string; repo: string; files: string[]; fileContents: Array<{ path: string; content: string }> }) => Promise<{ modules: Array<{ name: string; details?: string[] }>; totalIssues: number }>;
     owner: string;
     repo: string;
@@ -532,6 +542,14 @@ const { buildBudgetSummary, renderBudgetSummaryMarkdown } = require("@/app/lib/b
   }) => BudgetSummary;
   renderBudgetSummaryMarkdown: (summary: BudgetSummary) => string;
 };
+// Usage ledger — the customer's own meter. recordUsageIfConfigured never
+// throws (a failure is one warning), so a ledger outage cannot fail a fix.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { recordUsageIfConfigured, resolveAccountKey, modelTierFor } = require("@/app/lib/usage-ledger") as {
+  recordUsageIfConfigured: (event: Record<string, unknown>) => Promise<number | null>;
+  resolveAccountKey: (ids: Record<string, unknown>) => string | null;
+  modelTierFor: (modelId: string | null | undefined) => string | null;
+};
 
 // Default attempt ceiling — set higher than the old hardcoded "1+1 retry"
 // so the loop has room to learn from its own mistakes. Configurable via
@@ -595,7 +613,10 @@ function stripeApi(
  */
 async function verifyFixPayment(
   sessionId: string | undefined,
-): Promise<{ ok: true; paidTier: string | undefined } | { ok: false; response: ReturnType<typeof NextResponse.json> }> {
+): Promise<
+  | { ok: true; paidTier: string | undefined; customerEmail: string | null; stripeCustomerId: string | null }
+  | { ok: false; response: ReturnType<typeof NextResponse.json> }
+> {
   if (!sessionId) {
     return {
       ok: false,
@@ -614,6 +635,12 @@ async function verifyFixPayment(
   try {
     const existing = (await stripeApi("GET", `/v1/checkout/sessions/${sessionId}`)) as {
       payment_intent?: string;
+      // Customer identity for the usage ledger (usage-ledger.js) — the
+      // e-mail is hashed before it is stored; nothing else from the
+      // session is kept.
+      customer?: string | null;
+      customer_email?: string | null;
+      customer_details?: { email?: string | null } | null;
     };
     if (!existing.payment_intent) {
       return {
@@ -631,7 +658,12 @@ async function verifyFixPayment(
         response: NextResponse.json({ error: "Payment not completed" }, { status: 402 }),
       };
     }
-    return { ok: true, paidTier: pi.metadata?.tier };
+    return {
+      ok: true,
+      paidTier: pi.metadata?.tier,
+      customerEmail: existing.customer_details?.email || existing.customer_email || null,
+      stripeCustomerId: typeof existing.customer === "string" ? existing.customer : null,
+    };
   } catch (err) { // error-ok — logged below; caller rejects the request rather than allowing it through
     console.error("[GateTest] scan/fix payment verification failed:", err);
     return {
@@ -703,11 +735,11 @@ async function anthropicCall(body: string): Promise<{ status: number; data: Reco
   // function budget and won't let a single stuck request monopolise.
   const timer = setTimeout(() => controller.abort(), 45_000);
   try {
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    const res = await fetch(anthropicApiUrl(), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "anthropic-version": "2023-06-01",
+        "anthropic-version": anthropicVersion(),
         // BYOK: a customer key on the request tracker takes priority over the
         // server key. Read per-call (not per-module) so each request stays
         // isolated on Fluid Compute's shared-instance model.
@@ -772,8 +804,8 @@ async function anthropicCallWithRetry(body: string, maxAttempts = 6): Promise<{ 
 
   if (lastResponse) return lastResponse;
   throw lastError instanceof Error
-    ? new Error(`Anthropic API unreachable after ${maxAttempts} attempts: ${lastError.message}`)
-    : new Error(`Anthropic API unreachable after ${maxAttempts} attempts`);
+    ? new Error(`AI provider unreachable after ${maxAttempts} attempts: ${lastError.message}`)
+    : new Error(`AI provider unreachable after ${maxAttempts} attempts`);
 }
 
 // The AI-layer model for this request. Set on the per-request tracker (ALS) from
@@ -816,12 +848,12 @@ async function askClaude(fileContent: string, filePath: string, issues: string[]
             return `${issue}\n\nCONTEXT: The repo ${owner}/${repo} has NO releases. The download link cannot work. FIX: Either remove the download button, link to the repo page (https://github.com/${owner}/${repo}), or create a release first.`;
           }
         }
-      } catch { /* fall through to original issue */ }
+      } catch { /* error-ok — fall through to original issue */ }
     }
     return issue;
   }));
 
-  const prompt = `${conventionsHeader}You are an expert code fixer for GateTest, an AI-powered QA platform with 120 scanning modules.
+  const prompt = `${conventionsHeader}You are an expert code fixer for GateTest, an AI-powered QA platform with ${TOTAL_MODULES} scanning modules.
 
 Fix ALL of the following issues in this file. Every fix must pass GateTest's re-scan.
 
@@ -868,7 +900,7 @@ CRITICAL RULES — violations will cause re-scan failure:
     return fixedCode;
   }
   const errSnippet = JSON.stringify(res.data).slice(0, 200);
-  throw new Error(`Claude API error ${res.status}: ${errSnippet}`);
+  throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
 }
 
 /**
@@ -901,7 +933,7 @@ async function askClaudeConsensus(
   conventionsHeader: string,
   onReport: (result: ConsensusResult) => void
 ): Promise<string> {
-  const systemPrompt = "You are an expert code fixer for GateTest, an AI-powered QA platform with 120 scanning modules.";
+  const systemPrompt = `You are an expert code fixer for GateTest, an AI-powered QA platform with ${TOTAL_MODULES} scanning modules.`;
   const userPrompt = `${conventionsHeader}Fix ALL of the following issues in this file. Every fix must pass GateTest's re-scan.
 
 FILE: ${filePath}
@@ -930,7 +962,7 @@ CRITICAL RULES — violations will cause re-scan failure:
     });
     const res = await anthropicCallWithRetry(body);
     if (res.status !== 200) {
-      return { ok: false, text: "", tokensIn: 0, tokensOut: 0, error: `Claude API error ${res.status}` };
+      return { ok: false, text: "", tokensIn: 0, tokensOut: 0, error: `AI provider error ${res.status}` };
     }
     const content = res.data.content as Array<{ type: string; text: string }>;
     const usage = res.data.usage as { input_tokens?: number; output_tokens?: number } | undefined;
@@ -971,7 +1003,7 @@ function validateFix(original: string, fixed: string): { ok: boolean; reason?: s
   const refusalMarkers = ["I cannot", "I can't", "I'm unable to", "I won't", "As an AI"];
   const firstLine = fixed.split("\n", 1)[0] || "";
   if (refusalMarkers.some((m) => firstLine.startsWith(m))) {
-    return { ok: false, reason: "Claude refused" };
+    return { ok: false, reason: "model refused" };
   }
   return { ok: true };
 }
@@ -1060,7 +1092,7 @@ async function askClaudeForTest(prompt: string): Promise<string> {
   const res = await anthropicCallWithRetry(body);
   if (res.status !== 200) {
     const errSnippet = JSON.stringify(res.data).slice(0, 200);
-    throw new Error(`Claude API error ${res.status}: ${errSnippet}`);
+    throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
   }
   const content = res.data.content as Array<{ type: string; text: string }>;
   return content?.[0]?.text || "";
@@ -1094,7 +1126,7 @@ Rules:
 
   if (res.status !== 200) {
     const errSnippet = JSON.stringify(res.data).slice(0, 200);
-    throw new Error(`Claude API error ${res.status}: ${errSnippet}`);
+    throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
   }
 
   const content = res.data.content as Array<{ type: string; text: string }>;
@@ -1227,12 +1259,44 @@ export async function POST(req: NextRequest) {
   // Payment verification — no free tier on this route. Admin requests skip
   // Stripe entirely (never touch billing). Runs before any other work so an
   // unpaid request never reaches clustering, budget tracking, or AI calls.
+  // Usage-ledger identity (usage-ledger.js): the checkout e-mail is the
+  // canonical key; the OAuth session e-mail (captured below) refines it;
+  // the checkout session id is the fallback so the row is never lost.
+  let ledgerEmail: string | null = null;
+  let ledgerStripeCustomerId: string | null = null;
   const isAdmin = isAdminRequest(req);
-  if (!isAdmin) {
+  // Hosted-MCP subscribers ($29/mo) pay by key, not by checkout session:
+  // the MCP server forwards `Authorization: Bearer gtmcp_…`. An entitled key
+  // runs the Full-tier fix (never a higher tier than the subscription sells).
+  let mcpSubscriptionId: string | null = null;
+  const mcpEntitlement = isAdmin ? { state: "none" as const } : await verifyMcpFixEntitlement({
+    headers: req.headers,
+    sql: process.env.DATABASE_URL ? getDb() : null,
+    findByApiKey,
+  });
+  if (mcpEntitlement.state === "inactive") {
+    return NextResponse.json(
+      { error: "This GateTest MCP key has no active subscription — renew at https://gatetest.io/mcp" },
+      { status: 402 },
+    );
+  }
+  if (mcpEntitlement.state === "not_checked") {
+    return NextResponse.json(
+      { error: `MCP subscription could not be verified right now (${mcpEntitlement.reason}) — not charged, try again` },
+      { status: 503 },
+    );
+  }
+  if (mcpEntitlement.state === "active") {
+    ledgerEmail = mcpEntitlement.customerEmail;
+    mcpSubscriptionId = mcpEntitlement.subscriptionId;
+    input.tier = "full";
+  } else if (!isAdmin) {
     const paymentCheck = await verifyFixPayment(input.sessionId);
     if (!paymentCheck.ok) {
       return paymentCheck.response;
     }
+    ledgerEmail = paymentCheck.customerEmail;
+    ledgerStripeCustomerId = paymentCheck.stripeCustomerId;
     if (paymentCheck.paidTier && paymentCheck.paidTier !== input.tier) {
       console.warn(
         `[GateTest] scan/fix tier mismatch on session ${(input.sessionId || "").slice(0, 12)}... — requested ${input.tier || "<none>"}, paid ${paymentCheck.paidTier}. Using paid tier.`
@@ -1268,14 +1332,17 @@ export async function POST(req: NextRequest) {
     : null;
   if (byokKey && !/^sk-ant-/.test(byokKey)) {
     return NextResponse.json(
-      { error: "anthropicApiKey must be an Anthropic API key (sk-ant-...)" },
+      { error: "anthropicApiKey must be a valid provider API key (sk-ant-...)" },
       { status: 400 },
     );
   }
 
   if (!ANTHROPIC_API_KEY && !byokKey) {
+    // The variable's name is an operator fact: it goes to the server log,
+    // never into the customer's response (security:error-detail-leak).
+    console.warn("[scan/fix] ANTHROPIC_API_KEY is not configured — AI fixing unavailable without BYOK");
     return NextResponse.json(
-      { error: "AI not configured (ANTHROPIC_API_KEY) — supply anthropicApiKey (BYOK) to run on your own key" },
+      { error: "AI fixing is unavailable right now — supply anthropicApiKey (bring your own key) to run on your own key" },
       { status: 503 },
     );
   }
@@ -1403,7 +1470,7 @@ export async function POST(req: NextRequest) {
   const githubMatch = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
   const repoMatch = gluecronMatch || githubMatch;
   if (!repoMatch) {
-    return NextResponse.json({ error: "Invalid repo URL (expected gluecron.com/<owner>/<repo>)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)" }, { status: 400 });
   }
 
   const owner = repoMatch[1];
@@ -1440,6 +1507,11 @@ export async function POST(req: NextRequest) {
       const sessionCookie = cookieStore.get(CUSTOMER_COOKIE_NAME);
       if (sessionCookie && sessionCookie.value) {
         const payload = verifyCustomerSession(sessionCookie.value, oauthStatus.config.sessionSecret);
+        // A signed-in customer's e-mail is the strongest identity for the
+        // usage ledger — it is the same one their dashboard session carries.
+        if (payload && typeof payload.e === "string" && payload.e && !ledgerEmail) {
+          ledgerEmail = payload.e;
+        }
         if (payload && typeof payload.a === "string" && payload.a) {
           // Probe — does the session's OAuth token actually grant access
           // to THIS repo? OAuth tokens are user-scoped so the user might
@@ -1528,8 +1600,8 @@ export async function POST(req: NextRequest) {
         {
           error:
             auth.error ||
-            "No write access to this repo. Install the GateTestHQ GitHub App OR paste a GitHub PAT (scope 'repo') in the customerPat field to authorise this one fix.",
-          hint: "Install: https://github.com/apps/GateTestHQ — or generate a PAT at https://github.com/settings/tokens (Classic) / https://github.com/settings/personal-access-tokens (Fine-grained).",
+            "No write access to this repo. Install the GateTest GitHub App OR paste a GitHub PAT (scope 'repo') in the customerPat field to authorise this one fix.",
+          hint: `Install: ${appInstallUrl()} — or generate a PAT at https://github.com/settings/tokens (Classic) / https://github.com/settings/personal-access-tokens (Fine-grained).`,
         },
         { status: 503 }
       );
@@ -1773,11 +1845,11 @@ export async function POST(req: NextRequest) {
                   startedAt: Date.now(),
                   durationMs: 0,
                   outcome: "success",
-                  validationReason: "cve-version-bump (no Claude)",
+                  validationReason: "cve-version-bump (no AI call)",
                   qualityIssues: [],
                   claudeError: null,
                 }],
-                summary: `CVE: ${appliedPatches.map((p) => p.cveId).join(", ")} — version bumped without Claude`,
+                summary: `CVE: ${appliedPatches.map((p) => p.cveId).join(", ")} — version bumped without an AI call`,
                 success: true,
               };
               return;
@@ -1792,7 +1864,7 @@ export async function POST(req: NextRequest) {
           }
         }
       } catch {
-        // Non-fatal — fall through to normal Claude path
+        // error-ok — Non-fatal — fall through to normal Claude path
       }
     }
 
@@ -1923,7 +1995,7 @@ export async function POST(req: NextRequest) {
         if (!surgicalOk) {
           const allClaudeErrors = surgicalAttempts.length > 0 && surgicalAttempts.every((a) => a.outcome === "claude-error");
           if (allClaudeErrors) {
-            throw new Error(surgicalAttempts[surgicalAttempts.length - 1].claudeError || "Claude API error");
+            throw new Error(surgicalAttempts[surgicalAttempts.length - 1].claudeError || "AI provider error");
           }
           errors.push(`Skipped ${filePath} (surgical, ${surgicalAttempts.length} attempts): ${surgicalFinalReason}`);
           return;
@@ -1977,7 +2049,7 @@ export async function POST(req: NextRequest) {
       if (!loopResult.success) {
         const allClaudeErrors = loopResult.attempts.length > 0 && loopResult.attempts.every((a) => a.outcome === "claude-error");
         if (allClaudeErrors) {
-          throw new Error(loopResult.attempts[loopResult.attempts.length - 1].claudeError || "Claude API error");
+          throw new Error(loopResult.attempts[loopResult.attempts.length - 1].claudeError || "AI provider error");
         }
         errors.push(`Skipped ${filePath} (${loopResult.attempts.length} attempt${loopResult.attempts.length > 1 ? "s" : ""}): ${loopResult.finalReason}`);
         return;
@@ -2025,7 +2097,7 @@ export async function POST(req: NextRequest) {
         failedFiles.push({ file: filePath, issues: fileIssueTexts, reason: "api-unavailable" });
         const msg = isAbortErr
           ? `${filePath}: request timed out (file may be too large) — queued for retry`
-          : `${filePath}: Anthropic API temporarily unavailable — queued for retry`;
+          : `${filePath}: AI provider temporarily unavailable — queued for retry`;
         errors.push(msg);
       } else {
         errors.push(`Failed to fix ${filePath}: ${raw}`);
@@ -2053,10 +2125,43 @@ export async function POST(req: NextRequest) {
   if (budgetSummary.capReached && budgetSummary.retry.message) {
     errors.push(budgetSummary.retry.message);
   }
+
+  // Usage ledger — this fix run in the customer's own meter (surface
+  // 'hosted-fix'): the tracker's real token counts and price-table USD,
+  // flagged BYOK when their key paid. Recorded here, before the response
+  // branches, so every outcome (no_fixes, fixes_committed, pr_created) is
+  // metered once. Best-effort by contract — never the fix's critical path.
+  try {
+    const trackerSnap = _budgetTracker.snapshot();
+    await recordUsageIfConfigured({
+      accountKey: resolveAccountKey({
+        email: ledgerEmail,
+        stripeCustomerId: ledgerStripeCustomerId,
+        checkoutSessionId: input.sessionId || mcpSubscriptionId,
+        fallback: isAdmin ? "admin" : null,
+      }),
+      surface: "hosted-fix",
+      repo: `${owner}/${repo}`,
+      suite: tierForCap,
+      tier: tierForCap,
+      modulesRun: new Set(rawIssues.map((i) => i.module).filter(Boolean)).size,
+      findingsTotal: clusterResult.totalIssuesIn,
+      findingsBlocking: issues.length,
+      aiCalls: trackerSnap.callCount,
+      tokensIn: trackerSnap.inputTokens,
+      tokensOut: trackerSnap.outputTokens,
+      usdEstimated: trackerSnap.estimatedUsd,
+      keyOwner: trackerSnap.byok ? "byok" : "gatetest",
+      modelTier: modelTierFor((_budgetTracker as Record<string, unknown>).fixModel as string),
+    });
+  } catch (ledgerErr) { // error-ok — the ledger is observability; the fix result is already computed
+    console.warn("[GateTest] usage ledger write failed (scan/fix, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
+  }
+
   if (hitInvocationLimit) {
     errors.push(
       `⚡ This repo maxed out the AI call limit (${MAX_AI_INVOCATIONS} calls) — ${fixes.length} file(s) were fixed before it kicked in. ` +
-      `For repositories this size, a dedicated scanner instance is the right tool: support@gatetest.io.`
+      `For repositories this size, a dedicated scanner instance is the right tool: ${SUPPORT_EMAIL}.`
     );
   }
 
@@ -2065,7 +2170,7 @@ export async function POST(req: NextRequest) {
   // everything else that reached the loop is the 'claude' layer. Records
   // ruleKey/module-free aggregates only (privacy contract in fix-telemetry).
   for (const [filePath, history] of Object.entries(attemptHistoryByFile)) {
-    const deterministic = history.summary.includes("without Claude");
+    const deterministic = history.summary.includes("without an AI call");
     recordFixAttempt({
       layer: deterministic ? "rule" : "claude",
       success: history.success,
@@ -2080,9 +2185,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       status: apiDegraded ? "api_unavailable" : "no_fixes",
       message: apiDegraded
-        ? `Anthropic API is temporarily degraded — every file failed with a network/TLS error. All ${failedFiles.length} files are queued for retry. Click "Retry Failed" in 1-2 minutes; if the problem persists, Anthropic is likely having an incident (check status.anthropic.com).`
+        ? `The AI provider is temporarily degraded — every file failed with a network/TLS error. All ${failedFiles.length} files are queued for retry. Click "Retry Failed" in 1-2 minutes; if the problem persists, the provider is likely having an incident.`
         : skippedForBudget > 0
-        ? `All ${skippedForBudget} files skipped — function time budget exhausted before Claude could finish. Try again — the second run will typically complete since results cache and retries kick in faster.`
+        ? `All ${skippedForBudget} files skipped — function time budget exhausted before the fix engine could finish. Try again — the second run will typically complete since results cache and retries kick in faster.`
         : "No fixes could be generated",
       errors,
       skippedForBudget,
@@ -2114,7 +2219,7 @@ export async function POST(req: NextRequest) {
   if (fixes.length === 0) {
     return NextResponse.json({
       status: "no_fixes",
-      message: `Every fix failed the syntax gate — Claude returned content that doesn't parse. ${syntaxGateSummary}`,
+      message: `Every fix failed the syntax gate — the fix engine returned content that doesn't parse. ${syntaxGateSummary}`,
       errors,
       skippedForBudget,
       failedFiles,
@@ -2122,23 +2227,26 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Phase 1.2b — cross-file scanner re-validation. Only runs when the
-  // caller supplied the original workspace + findings. Without that
-  // baseline we can't tell which findings are NEW vs pre-existing, so
-  // skip silently — per-file iterative loop + syntax gate still ran.
+  // Phase 1.2b — cross-file scanner re-validation. MANDATORY (2026-08-18
+  // audit #7): when the caller supplied the original workspace + findings
+  // the gate diffs against that full baseline; when it didn't, the gate
+  // derives a baseline from each fix's own original content and scans it,
+  // so the gate can never be skipped by simply not passing a baseline.
+  // Scanner failure inside the gate is FAIL-CLOSED — unverified fixes are
+  // withheld from the PR.
   let scannerGateSummary: string | undefined;
   let scannerGateRolledBack: Array<{ file: string; reason: string; newFindings: string[] }> = [];
   let postFixFindingsByModule: Record<string, string[]> | undefined;
-  if (
-    Array.isArray(input.originalFileContents) &&
-    input.originalFileContents.length > 0 &&
-    input.originalFindingsByModule &&
-    typeof input.originalFindingsByModule === "object"
-  ) {
+  {
+    const hasBaseline =
+      Array.isArray(input.originalFileContents) &&
+      input.originalFileContents.length > 0 &&
+      input.originalFindingsByModule &&
+      typeof input.originalFindingsByModule === "object";
     const scannerGate = await validateFixesAgainstScanner({
       fixes,
-      originalFileContents: input.originalFileContents,
-      originalFindingsByModule: input.originalFindingsByModule,
+      originalFileContents: hasBaseline ? input.originalFileContents : undefined,
+      originalFindingsByModule: hasBaseline ? input.originalFindingsByModule : undefined,
       runTier,
       owner,
       repo,
@@ -2200,6 +2308,38 @@ export async function POST(req: NextRequest) {
   }
   const testGenSummary = testGen.summary;
 
+  // Path allow-list on overwrite targets (2026-08-18 audit #7). Runs LAST,
+  // after test generation, so model-invented paths (generated tests) are
+  // covered too. Existing-file fixes get structural checks; new files
+  // additionally may not land under .github/, as root dotfiles, or with
+  // unknown extensions.
+  {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { filterFixesByPath } = require("@/app/lib/fix-path-guard") as {
+      filterFixesByPath: (fixes: Array<{ file: string; original?: string }>) => {
+        allowed: Array<{ file: string; fixed: string; original: string; issues: string[] }>;
+        rejected: Array<{ fix: { file: string }; reason: string }>;
+      };
+    };
+    const pathGate = filterFixesByPath(fixes);
+    if (pathGate.rejected.length > 0) {
+      for (const r of pathGate.rejected) {
+        errors.push(`Rejected write target ${r.fix?.file ?? "(empty)"}: ${r.reason}`);
+      }
+      fixes.length = 0;
+      fixes.push(...pathGate.allowed);
+    }
+    if (fixes.length === 0) {
+      return NextResponse.json({
+        status: "no_fixes",
+        message: "Every fix was rejected by the write-target path guard.",
+        errors,
+        skippedForBudget,
+        failedFiles,
+      });
+    }
+  }
+
   // Create a branch, commit fixes, open PR
   try {
     // Resolve the default branch + its tip SHA. Tries Gluecron first, falls
@@ -2214,7 +2354,7 @@ export async function POST(req: NextRequest) {
     if (!baseSha) {
       return NextResponse.json({
         error: "Could not resolve base branch SHA from Gluecron or GitHub",
-        hint: "Confirm the repo is reachable and GLUECRON_API_TOKEN / GITHUB_TOKEN has read access.",
+        hint: "Confirm the repository is reachable and GateTest has read access to it (GitHub App installed, or a PAT with repo scope).",
         defaultBranch,
       }, { status: 500 });
 
@@ -2256,11 +2396,15 @@ export async function POST(req: NextRequest) {
     let cisoReportDescriptor: {
       path?: string;
       riskLevel?: string;
-      complianceGaps?: { owasp: unknown[]; soc2: unknown[]; cis: unknown[] };
+      complianceGaps?: { owasp: unknown[]; cis: unknown[] };
       counts?: { Critical: number; High: number; Medium: number; Low: number };
       failed?: boolean;
     } | undefined;
     let cisoReportSummary: string | undefined;
+    let forensicSummary: string | undefined;
+    let forensicReportFile: string | undefined;
+    let forensicFindings: Array<{ detail: string; module: string; severity: string }> = [];
+    let forensicChains: Array<{ title: string; severity: string; impact: string }> = [];
     if (input.tier === "nuclear") {
       try {
         // Build the findings list from the original (pre-fix) findings the
@@ -2291,12 +2435,16 @@ export async function POST(req: NextRequest) {
         // chains:[] with a human-readable note. The Forensic deliverable
         // STILL ships either way — chains are an additive lift on top
         // of the per-finding diagnosis the CISO report already covers.
+        // Captured before anything that can throw, so a failed CISO step
+        // never makes the forensic report claim "no findings".
+        forensicFindings = cisoFindings;
         const correlationResult = await correlateForCisoChains({
           tier: "nuclear",
           findings: cisoFindings.map((f) => ({ detail: f.detail, module: f.module, severity: f.severity })),
           hostname: `${owner}/${repo}`,
           askClaude: askClaudeForTest,
         });
+        forensicChains = correlationResult.chains;
         if (correlationResult.note) {
           // Surface the honest reason in the PR body so customers see
           // why their CISO report rendered without chains. Not a hard
@@ -2354,6 +2502,32 @@ export async function POST(req: NextRequest) {
         cisoReportDescriptor = { failed: true };
         cisoReportSummary = `ciso: failed (${msg})`;
       }
+
+      // Per-finding AI diagnosis + CTO executive summary — sold on the
+      // Forensic tier, previously reachable only through the admin-only
+      // /api/scan/server-fix. Committed next to the CISO report; fail-soft.
+      try {
+        const forensic = await buildForensicRepoReport({
+          findings: forensicFindings,
+          chains: forensicChains,
+          hostname: `${owner}/${repo}`,
+          askClaude: askClaudeForTest,
+        });
+        if (!forensic.ok) {
+          errors.push(`Forensic diagnosis failed (report not attached to PR): ${forensic.reason}`);
+          forensicSummary = `forensic: failed (${forensic.reason})`;
+        } else {
+          const path = forensicReportPath();
+          const existingSha = await fetchFileSha(owner, repo, path, branchName, token);
+          await upsertFile(owner, repo, path, forensic.markdown, "docs(gatetest): add forensic diagnosis + executive summary", branchName, existingSha, token);
+          forensicReportFile = path;
+          forensicSummary = `forensic: ${forensic.diagnosed} finding(s) diagnosed, ${forensic.skipped} skipped, executive summary ${forensic.executiveSummary ? "included" : "not generated"} — ${path}`;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "forensic report failed";
+        errors.push(`Forensic diagnosis report failed (report not attached to PR): ${msg}`);
+        forensicSummary = `forensic: failed (${msg})`;
+      }
     }
 
     // Phase 1.4 — Compose the PR body from every artifact we collected.
@@ -2374,7 +2548,6 @@ export async function POST(req: NextRequest) {
       testGen: { summary: testGenSummary },
       originalFindingsByModule: input.originalFindingsByModule,
       postFixFindingsByModule,
-      repoUrl,
       cveSection: cvePrSection || undefined,
       cisoReport: cisoReportDescriptor,
     });
@@ -2401,7 +2574,7 @@ export async function POST(req: NextRequest) {
         };
         liveSection = renderLiveBadgeSection({ findings: liveCorrelation.findings });
       } catch {
-        // Non-blocking — PR ships without the live section.
+        // error-ok — Non-blocking — PR ships without the live section.
       }
     }
 
@@ -2477,8 +2650,8 @@ export async function POST(req: NextRequest) {
         : `## ⚠️ GateTest Verification Warning\n\n${remainingIssues.length} file(s) may still have issues:\n${remainingIssues.map((i) => `- ${i}`).join("\n")}\n\nPlease review these files carefully before merging.`;
 
       await postPrComment(owner, repo, prNumber, verifyBody, token);
-    } catch {
-      // Non-critical — PR was created successfully, comment failed
+    } catch (err) { // error-ok: the PR exists; a missing verification comment is logged, never a failed fix
+      console.error("[scan/fix] verification comment failed (non-blocking):", err instanceof Error ? err.message : String(err));
     }
 
     // Phase 2.2 — architecture annotator. Runs only on the $199 tier.
@@ -2486,8 +2659,12 @@ export async function POST(req: NextRequest) {
     // per-file scanner cannot see (layering, god objects, etc.).
     // Requires `originalFileContents` so it has the codebase shape;
     // skipped silently if the caller didn't pass that.
+    // Forensic is sold as "Everything in Scan + Fix, PLUS …", so the $199
+    // extras (architecture notes, pair review, confidence) run for it too —
+    // until 2026-10-02 a $399 buyer got less than a $199 buyer here.
+    const includesScanFixExtras = input.tier === "scan_fix" || input.tier === "nuclear";
     let architectureSummary: string | undefined;
-    if (input.tier === "scan_fix" && Array.isArray(input.originalFileContents) && input.originalFileContents.length > 0) {
+    if (includesScanFixExtras && Array.isArray(input.originalFileContents) && input.originalFileContents.length > 0) {
       try {
         const arch = await annotateArchitecture({
           fileContents: input.originalFileContents,
@@ -2513,7 +2690,7 @@ export async function POST(req: NextRequest) {
     // a second pair of eyes on every fix.
     let pairReviewSummary: string | undefined;
     let confidenceSummary: string | undefined;
-    if (input.tier === "scan_fix") {
+    if (includesScanFixExtras) {
       try {
         // Build map: source-file → regression-test-content for the
         // pair-review agent to see per-fix tests.
@@ -2624,13 +2801,13 @@ export async function POST(req: NextRequest) {
       testGeneration: { testsWritten: testGen.tests.length, skipped: testGen.skipped, summary: testGenSummary },
       pairReview: pairReviewSummary
         ? { summary: pairReviewSummary }
-        : { skipped: true, reason: "tier is not scan_fix — pair review is a $199-tier value-add" },
+        : { skipped: true, reason: "tier is not scan_fix or nuclear — pair review is a $199-tier value-add" },
       confidence: confidenceSummary
         ? { summary: confidenceSummary }
-        : { skipped: true, reason: "tier is not scan_fix — confidence-aware reporting is a $199-tier value-add" },
+        : { skipped: true, reason: "tier is not scan_fix or nuclear — confidence-aware reporting is a $199-tier value-add" },
       architecture: architectureSummary
         ? { summary: architectureSummary }
-        : { skipped: true, reason: "tier is not scan_fix or originalFileContents not supplied — architecture annotation is a $199-tier value-add" },
+        : { skipped: true, reason: "tier is not scan_fix or nuclear, or originalFileContents not supplied — architecture annotation is a $199-tier value-add" },
       cisoReport: cisoReportSummary
         ? {
             summary: cisoReportSummary,
@@ -2639,6 +2816,9 @@ export async function POST(req: NextRequest) {
             failed: cisoReportDescriptor?.failed === true,
           }
         : { skipped: true, reason: "tier is not nuclear — board-ready CISO report is a $399-tier deliverable" },
+      forensicDiagnosis: forensicSummary
+        ? { summary: forensicSummary, path: forensicReportFile }
+        : { skipped: true, reason: "tier is not nuclear — per-finding diagnosis + executive summary are $399-tier deliverables" },
       consensus: useConsensus
         ? { enabled: true, filesRun: consensusReports.length, reports: consensusReports }
         : { skipped: true, reason: consensusSkipReason },
@@ -2684,6 +2864,31 @@ export async function POST(req: NextRequest) {
         resourceId: typeof snap === "object" && snap && "label" in snap ? String((snap as { label?: string }).label || "scan-fix") : "scan-fix",
         metadata: snap as Record<string, unknown>,
       });
+      // Usage ledger — the spend happened even though nothing shipped; the
+      // customer's meter must say so. Best-effort, never rethrows.
+      try {
+        const s = snap as { callCount?: number; inputTokens?: number; outputTokens?: number; estimatedUsd?: number; byok?: boolean };
+        await recordUsageIfConfigured({
+          accountKey: resolveAccountKey({
+            email: ledgerEmail,
+            stripeCustomerId: ledgerStripeCustomerId,
+            checkoutSessionId: input.sessionId || mcpSubscriptionId,
+            fallback: isAdmin ? "admin" : null,
+          }),
+          surface: "hosted-fix",
+          repo: `${owner}/${repo}`,
+          suite: tierForCap,
+          tier: tierForCap,
+          aiCalls: s.callCount,
+          tokensIn: s.inputTokens,
+          tokensOut: s.outputTokens,
+          usdEstimated: s.estimatedUsd,
+          keyOwner: s.byok ? "byok" : "gatetest",
+          modelTier: modelTierFor((_budgetTracker as Record<string, unknown>).fixModel as string),
+        });
+      } catch (ledgerErr) { // error-ok — observability only; the 402 below is the customer's answer
+        console.warn("[GateTest] usage ledger write failed (scan/fix 402, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
+      }
       // Friendly nothing-shipped copy (Inclusive tone spec) — fixes[] and
       // capResult are out of scope in this outer guard, so the summary is
       // built from the tracker snapshot alone (filesFixed 0 → 402 wording).

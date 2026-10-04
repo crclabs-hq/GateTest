@@ -9,6 +9,7 @@
 const BaseModule = require('./base-module');
 const fs   = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
 
 // Patterns that indicate a rollback branch
 const ROLLBACK_MARKERS  = /rollback|revert|restore|fallback|previous|prev_sha|PREV_SHA|prev_version/i;
@@ -20,6 +21,12 @@ const HEALTH_CHECK_RE   = /curl\s+.*(?:health|ping|ready|status)|wget\s+.*(?:hea
 // Same artifact/SHA patterns — rollback should use PREV_SHA not CURRENT/HEAD
 const SAME_SHA_PATTERN  = /git\s+reset\s+--hard\s+(?:HEAD|CURRENT|LATEST|\$(?:CURRENT_SHA|NEW_SHA|SHA))/i;
 const DIFF_SHA_PATTERN  = /git\s+reset\s+--hard\s+\$(?:PREV|PREVIOUS|OLD|LAST|BEFORE)_?SHA/i;
+
+// Prose runbooks, not executable code — this module's block-extraction is a
+// shell-syntax heuristic (brace/if/fi depth) with no equivalent in English,
+// so a doc is out of scope; only real scripts/workflows have a rollback
+// BRANCH to structurally compare against the main deploy branch.
+const DOC_EXT_RE = /\.(md|mdx|rst|txt|adoc)$/i;
 
 class RollbackHonestyModule extends BaseModule {
   constructor() { super('rollbackHonesty', 'Rollback Honesty Checker'); }
@@ -36,7 +43,7 @@ class RollbackHonestyModule extends BaseModule {
     let foundRollback = false;
 
     for (const file of deployFiles) {
-      const rel = path.relative(root, file);
+      const rel = repoRelative(root, file);
       const found = this._analyzeScript(file, rel, result);
       if (found) foundRollback = true;
     }
@@ -61,8 +68,17 @@ class RollbackHonestyModule extends BaseModule {
     for (const block of rollbackBlocks) {
       const blockChecks = this._findHealthChecks(block.content);
 
+      // A block that only matched ON_FAILURE (`if … fail`) is a rollback only
+      // if something it EXECUTES says so; a failure branch that prints and
+      // exits is not one.
+      // (`echo "Deploy failed — rollback"` opening the branch counts: it is
+      // what the script says it is about to do; a `#` comment does not.)
+      const opener = block.content.split(/\r?\n/)[0];
+      const isRollback = (!/^\s*#/.test(opener) && ROLLBACK_MARKERS.test(opener))
+        || ROLLBACK_MARKERS.test(this._executableText(block.content));
+
       // Check 1: Does rollback run the same health check URLs as the main deploy?
-      for (const check of blockChecks) {
+      for (const check of isRollback ? blockChecks : []) {
         const identical = mainHealthChecks.find(mc => mc.url === check.url && check.url);
         if (identical) {
           result.addCheck(`rollback:same-health-check:${rel}`, false, {
@@ -118,7 +134,7 @@ class RollbackHonestyModule extends BaseModule {
 
   _extractRollbackBlocks(content) {
     const blocks = [];
-    const lines  = content.split('\n');
+    const lines  = content.split(/\r?\n/);
     let inBlock  = false;
     let depth    = 0;
     let start    = 0;
@@ -152,7 +168,26 @@ class RollbackHonestyModule extends BaseModule {
     return blocks;
   }
 
-  _findHealthChecks(content) {
+  /**
+   * Only EXECUTED lines can be a health check. A hint printed to the operator
+   * (`echo "    curl -sI https://host/healthz"`) or a comment is text: Gluecron
+   * scripts/standalone-deploy.sh:236 was compared with itself — it sat in the
+   * "main" text and in the phantom "rollback block" that the word `restores`
+   * in a header comment had opened — and reported as a rollback re-running the
+   * failing deploy's health check (2026-10-03). Printing verbs are matched as
+   * the first word of the line, never as a substring.
+   */
+  _executableText(content) {
+    return content.split(/\r?\n/).map((line) => {
+      const t = line.trim().replace(/^(?:-\s*)?(?:run:\s*\|?\s*)?/, '');
+      if (t.startsWith('#')) return '';
+      if (/^(?:echo|printf|fail|die|warn|log|say|info|error|usage|cat)\b/.test(t)) return '';
+      return line;
+    }).join('\n');
+  }
+
+  _findHealthChecks(rawContent) {
+    const content = this._executableText(rawContent);
     const checks = [];
     const re = /curl\s+(?:-[a-zA-Z0-9]+\s+)*['"]?(https?:\/\/[^\s'"]+|localhost[^\s'"]*|127\.[^\s'"]*|\$\{?[A-Z_]+\}?[^\s'"]*)['"]?/g;
     let m;
@@ -180,26 +215,27 @@ class RollbackHonestyModule extends BaseModule {
   }
 
   _findDeployFiles(root) {
-    const results = [];
-    const walk = (dir) => {
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const e of entries) {
-        if (['node_modules', '.git', '.claude', '.next', 'dist'].includes(e.name)) continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) walk(full);
-        else if (/\.(sh|bash)$/.test(e.name) || /deploy/.test(e.name.toLowerCase())) {
-          results.push(full);
-        }
-      }
-    };
-
-    // Also check GitHub Actions workflows
-    const ghWorkflows = path.join(root, '.github', 'workflows');
-    if (fs.existsSync(ghWorkflows)) walk(ghWorkflows);
-
-    walk(root);
-    return results;
+    // KI #104: shared walk replaces the private one. Deploy scripts are
+    // matched by name, not extension (`deploy.yml`, `Deployfile`, a bare
+    // `deploy`), so the sweep takes '*' and filters on basename. The old
+    // walk visited `.github/workflows` and then the whole tree again, so
+    // every workflow was analysed twice; one pass covers it.
+    //
+    // Scoped to executable scripts/workflows only (self-scan 2026-09-16):
+    // docs/deploy/JARVIS-MCP-DEPLOY.md is a prose runbook, not a script —
+    // `_extractRollbackBlocks`'s brace/if/fi depth counter is a shell-syntax
+    // heuristic that has no equivalent in markdown, so the word "fallback"
+    // in an unrelated commentary sentence ("not a fallback") opened a
+    // "rollback block" that never closed and swallowed the rest of the
+    // document, including its own smoke-test/verify curl commands — which
+    // of course matched themselves as "the same health check". A doc has no
+    // deploy/rollback BRANCHES to compare in the first place; only real
+    // scripts and CI workflows do.
+    return this._collectFiles(root, ['*']).filter((full) => {
+      const name = path.basename(full);
+      if (DOC_EXT_RE.test(name)) return false;
+      return /\.(sh|bash)$/.test(name) || /deploy/.test(name.toLowerCase());
+    });
   }
 }
 

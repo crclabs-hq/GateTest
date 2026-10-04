@@ -224,8 +224,8 @@ describe('buildMarkdownComment', () => {
   });
 
   it('includes a full-report link when targetUrl is provided', () => {
-    const md = buildMarkdownComment('o/r', 'a'.repeat(40), makeScanResult(), 'https://gatetest.ai/scan/status');
-    assert.ok(md.includes('https://gatetest.ai/scan/status'), `expected targetUrl`);
+    const md = buildMarkdownComment('o/r', 'a'.repeat(40), makeScanResult(), 'https://gatetest.io/scan/status');
+    assert.ok(md.includes('https://gatetest.io/scan/status'), `expected targetUrl`);
   });
 
   it('shows error message for crashed scan', () => {
@@ -323,10 +323,12 @@ describe('buildMarkdownComment — advisory mode', () => {
     assert.ok(md.includes('"mode": "strict"'), `expected strict-mode upgrade snippet`);
   });
 
-  it('uses ❌ icon and "Issues found" headline in STRICT mode with errors', () => {
+  it('uses ❌ icon and a blocking-count headline in STRICT mode with errors', () => {
     const md = buildMarkdownComment('o/r', 'a'.repeat(40), makeResultWithIssues(), null, 'strict');
     assert.ok(md.includes('❌'), `expected ❌ icon in strict-with-errors`);
-    assert.ok(md.includes('Issues found'), `expected "Issues found" headline`);
+    // The headline names what made the check red, not a generic "Issues
+    // found" — see tests/gate-verdict.test.js for the full contract.
+    assert.match(md, /\d+ blocking finding/);
   });
 
   it('does NOT render the advisory note in strict mode', () => {
@@ -509,6 +511,43 @@ describe('sendGithubCallback — no token', () => {
     });
     assert.strictEqual(result.statusSent, false);
     assert.strictEqual(result.reason, 'no-token');
+  });
+});
+
+describe('sendGithubCallback — explicit token (App installation token)', () => {
+  it('an explicit opts.token posts statuses even with NO env PAT (the App-install path)', async () => {
+    const doFetch = makeFetch(201);
+    const result = await sendGithubCallback({
+      repository: 'owner/repo',
+      sha: 'a'.repeat(40),
+      pullRequestNumber: null,
+      scanResult: makeScanResult(),
+      token: 'ghs_installation_token', // minted by the App layer per-repo
+      env: {}, // deliberately no PAT — the exact reviewer/customer scenario
+      fetchImpl: doFetch,
+    });
+    assert.strictEqual(result.statusSent, true, 'App installation token must let statuses post with no PAT');
+    for (const call of doFetch.calls) {
+      const auth = call.init && call.init.headers && call.init.headers['Authorization'];
+      assert.strictEqual(auth, 'Bearer ghs_installation_token');
+    }
+  });
+
+  it('opts.token takes precedence over an env PAT', async () => {
+    const doFetch = makeFetch(201);
+    await sendGithubCallback({
+      repository: 'owner/repo',
+      sha: 'a'.repeat(40),
+      pullRequestNumber: null,
+      scanResult: makeScanResult(),
+      token: 'ghs_app_token',
+      env: { GATETEST_GITHUB_TOKEN: 'ghp_pat' },
+      fetchImpl: doFetch,
+    });
+    for (const call of doFetch.calls) {
+      const auth = call.init && call.init.headers && call.init.headers['Authorization'];
+      assert.strictEqual(auth, 'Bearer ghs_app_token', 'explicit App token must win over env PAT');
+    }
   });
 });
 
@@ -756,12 +795,12 @@ describe('sendGithubCallback — commit status payload', () => {
       repository: 'owner/repo',
       sha: 'k'.repeat(40),
       scanResult: makeScanResult(),
-      env: { GATETEST_GITHUB_TOKEN: 'ghp_test', NEXT_PUBLIC_BASE_URL: 'https://gatetest.ai' },
+      env: { GATETEST_GITHUB_TOKEN: 'ghp_test', NEXT_PUBLIC_BASE_URL: 'https://gatetest.io' },
       fetchImpl: doFetch,
     });
     const body = statusBody(doFetch);
     assert.ok(body.target_url, 'expected target_url in payload');
-    assert.ok(body.target_url.startsWith('https://gatetest.ai'), `unexpected target_url: ${body.target_url}`);
+    assert.ok(body.target_url.startsWith('https://gatetest.io'), `unexpected target_url: ${body.target_url}`);
   });
 });
 
@@ -871,5 +910,134 @@ describe('postPrComment — idempotent via signature marker', () => {
     assert.match(calls[0].url, /page=1/);
     assert.match(calls[1].url, /page=2/);
     assert.strictEqual(calls[2].init.method, 'PATCH');
+  });
+});
+
+// ── "What matters": budgeted, ranked, deduped (2026-08-18) ────────────────
+describe('buildMarkdownComment — What matters budget', () => {
+  const mk = (i, over = {}) => ({
+    id: `m:r${i}`, module: 'security', rule: `security:rule${i}`, severity: 'error', confidence: 1, blocking: true,
+    file: `src/f${i}.js`, line: i + 1, message: `finding ${i}`, suggestion: null, class: null, duplicateOf: null, ...over,
+  });
+  const base = { status: 'complete', totalIssues: 12, duration: 1200, modules: [{ name: 'security', status: 'failed', checks: 20, issues: 12, duration: 5, details: Array.from({ length: 12 }, (_, i) => `[error] finding ${i}`) }] };
+
+  it('shows at most 5 ranked findings, says how many more, and reports folded duplicates + held-back errors', () => {
+    const findings = [...Array.from({ length: 9 }, (_, i) => mk(i)), mk(99, { duplicateOf: 'm:r0' }), mk(98, { duplicateOf: 'm:r1' })];
+    const body = buildMarkdownComment('o/r', 'abc1234def', { ...base, findings, findingSummary: { total: 9, blocking: 9, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 2, hiddenLowConfidence: 1 } }, null, 'strict');
+    assert.match(body, /### What matters \(5 of 9, ranked\)/);
+    assert.strictEqual((body.match(/^- 🔴 \*\*security:rule\d\*\*/gm) || []).length, 5, 'exactly five inline items');
+    assert.match(body, /…4 more, by module below/);
+    assert.match(body, /2 duplicate reports folded/);
+    assert.match(body, /1 low-confidence error held back from blocking/);
+    assert.match(body, /<details><summary>All findings by module<\/summary>/, 'the per-module wall is collapsed when a ranked view exists');
+    assert.doesNotMatch(body, /security:rule99/, 'a duplicate never appears in the ranked list');
+  });
+
+  it('falls back to the per-module list when the engine produced no registry (in-memory quick tier)', () => {
+    const body = buildMarkdownComment('o/r', 'abc1234def', base, null, 'strict');
+    assert.doesNotMatch(body, /What matters/);
+    assert.doesNotMatch(body, /<details><summary>All findings by module/);
+    assert.match(body, /### Issues by module/);
+  });
+});
+
+describe('buildMarkdownComment — in-this-change attribution', () => {
+  const mk = (i, over = {}) => ({
+    id: `m:r${i}`, module: 'security', rule: `security:rule${i}`, severity: 'error', confidence: 1, blocking: true,
+    file: `src/f${i}.js`, line: 1, message: `finding ${i}`, suggestion: null, class: null, duplicateOf: null, ...over,
+  });
+  it('lists findings in files this change touched first, tags each, and counts pre-existing ones', () => {
+    const findings = [mk(0, { inDiff: false }), mk(1, { inDiff: false }), mk(2, { inDiff: true }), mk(3, { inDiff: false })];
+    const body = buildMarkdownComment('o/r', 'abc1234def', {
+      status: 'complete', totalIssues: 4, duration: 100, modules: [{ name: 'security', status: 'failed', checks: 4, issues: 4, duration: 1, details: ['[error] x'] }],
+      findings, findingSummary: { total: 4, blocking: 4, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 0, hiddenLowConfidence: 0 },
+      changedFiles: 3, baseRef: 'b'.repeat(40),
+    }, null, 'strict');
+    assert.match(body, /### What matters — 1 in this change, 3 pre-existing/);
+    const items = body.split('\n').filter((l) => /^- 🔴/.test(l));
+    assert.match(items[0], /security:rule2.*`in this change`/);
+    assert.match(items[1], /`pre-existing`/);
+  });
+
+  // Line-level attribution (2026-09-05): a finding on an untouched line of
+  // a touched file is old code. It is ranked between the two, tagged so the
+  // reader knows the file moved, and counted as pre-existing — not as
+  // something this change did.
+  it('ranks an old finding in a changed file after in-change ones, before untouched files', () => {
+    const findings = [
+      mk(0, { inDiff: false, inChangedFile: false }),
+      mk(1, { inDiff: false, inChangedFile: true }),
+      mk(2, { inDiff: true, inChangedFile: true }),
+    ];
+    const body = buildMarkdownComment('o/r', 'abc1234def', {
+      status: 'complete', totalIssues: 3, duration: 100, modules: [{ name: 'security', status: 'failed', checks: 3, issues: 3, duration: 1, details: ['[error] x'] }],
+      findings, findingSummary: { total: 3, blocking: 3, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 0, hiddenLowConfidence: 0 },
+      changedFiles: 2, baseRef: 'b'.repeat(40),
+    }, null, 'strict');
+    assert.match(body, /### What matters — 1 in this change, 2 pre-existing/);
+    const items = body.split('\n').filter((l) => /^- 🔴/.test(l));
+    assert.match(items[0], /security:rule2.*`in this change`/);
+    assert.match(items[1], /security:rule1.*`pre-existing, in a changed file`/);
+    assert.match(items[2], /security:rule0\*\* `pre-existing` \[/);
+  });
+});
+
+// Move 25: each "What matters" item carries the exact `@gatetest ignore` reply
+// the engine computed for it; nothing is offered when the engine gave none.
+describe('buildMarkdownComment — exact suppression reply per finding', () => {
+  const mk = (i, over = {}) => ({
+    id: `m:r${i}`, module: 'hardcodedUrl', rule: `hardcoded-url:localhost`, severity: 'error', confidence: 1, blocking: true,
+    file: `src/f${i}.ts`, line: 1, message: `finding ${i}`, suggestion: null, class: null, duplicateOf: null, ...over,
+  });
+  const summary = { total: 2, blocking: 2, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 0, hiddenLowConfidence: 0 };
+  it('offers the engine-computed line as a reply', () => {
+    const body = buildMarkdownComment('o/r', 'abc1234def', {
+      status: 'complete', totalIssues: 2, duration: 1, modules: [{ name: 'hardcodedUrl', status: 'failed', checks: 2, issues: 2, duration: 1, details: [] }],
+      findings: [mk(0, { ignoreLine: 'hardcodedUrl:localhost@src/f0.ts' }), mk(1)], findingSummary: summary,
+    }, null, 'strict');
+    assert.match(body, /<sub>wrong\? reply `@gatetest ignore hardcodedUrl:localhost@src\/f0\.ts`<\/sub>/);
+    assert.strictEqual((body.match(/@gatetest ignore hardcodedUrl/g) || []).length, 1, 'only the finding with a computed line gets one');
+  });
+});
+
+// Move 17 (2026-09-05): a report that only lists findings implies the rest
+// was verified. The comment now says what it did NOT check.
+describe('buildMarkdownComment — says what it did not check', () => {
+  const { notCheckedLines } = require('../website/app/lib/github-callback');
+  const base = (over = {}) => ({
+    status: 'complete', totalIssues: 0, duration: 100, engine: 'cli',
+    modules: [{ name: 'secrets', status: 'passed', checks: 3, issues: 0, duration: 1, details: [] }],
+    findings: [], findingSummary: { total: 0, blocking: 0, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 0, hiddenLowConfidence: 0 },
+    ...over,
+  });
+
+  it('a full CLI scan with full coverage adds nothing', () => {
+    assert.deepStrictEqual(notCheckedLines(base(), base().modules), []);
+    const body = buildMarkdownComment('o/r', 'abc1234def', base(), null, 'strict');
+    assert.match(body, /## ✅ GateTest — All checks passed/);
+    assert.doesNotMatch(body, /Partial scan|Not checked|Coverage:/);
+  });
+
+  it('an engine fallback cannot wear the green tick', () => {
+    const body = buildMarkdownComment('o/r', 'abc1234def', base({ engine: 'runTier' }), null, 'strict');
+    assert.match(body, /## 🟡 GateTest — Passed — partial scan \(engine fallback\)/);
+    assert.match(body, /> ⚠️ \*\*Partial scan\.\*\* The full engine was unavailable/);
+  });
+
+  it('truncated coverage says how many files were not read', () => {
+    const body = buildMarkdownComment('o/r', 'abc1234def', base({ coverageTruncated: true, filesAnalysed: 400, filesInRepo: 1250 }), null, 'strict');
+    assert.match(body, /> \*\*Coverage:\*\* 400 of 1250 files analysed — .* 850 files were not read\./);
+  });
+
+  it('deferred and skipped modules are named', () => {
+    const r = base({
+      engineMeta: { deferred: [{ module: 'mutation', reason: 'minutes, not seconds', runsIn: 'nightly CI' }] },
+      modules: [
+        { name: 'secrets', status: 'passed', checks: 3, issues: 0, duration: 1, details: [] },
+        { name: 'e2e', status: 'skipped', checks: 0, issues: 0, duration: 0, details: [] },
+      ],
+    });
+    const body = buildMarkdownComment('o/r', 'abc1234def', r, null, 'strict');
+    assert.match(body, /> \*\*Not checked:\*\* `mutation` \(runs in nightly CI\), `e2e`/);
   });
 });

@@ -22,6 +22,19 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
+  resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
+  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
+    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
+  };
+  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
+};
+const _hostScanLimiter = createLimiter(PRESETS.webScan);
+
 import https from "https";
 import http from "http";
 import dns from "dns";
@@ -149,6 +162,13 @@ async function traceRedirects(url: string, maxHops = 5): Promise<string[]> {
   return chain;
 }
 
+// auth-public — same shape as /api/scan/server: DNS/TLS/header/redirect probes of
+// a caller-supplied PUBLIC url. Not the paid Forensic engine (that runs through
+// /api/scan/run behind Stripe). No AI spend and nothing stored — the cost is a
+// handful of DNS lookups, six TCP connects and a few HTTP requests to the
+// target, so it stays public (the admin Forensic tab uses it too). Bounded by
+// resolveAndValidateUrl (public addresses, web ports) and the _hostScanLimiter rate limit
+// (PRESETS.webScan, 3/min per IP). Audited 2026-09-29.
 export async function POST(req: NextRequest) {
   let body: { url?: string };
   try { body = await req.json(); } catch {
@@ -162,6 +182,22 @@ export async function POST(req: NextRequest) {
   let parsed: URL;
   try { parsed = new URL(url); } catch {
     return NextResponse.json({ error: "Invalid URL" }, { status: 400 });
+  }
+  // SSRF: the hostname must resolve to a PUBLIC address before we open a
+  // socket to it — this route accepted any host:port and used tls.connect /
+  // http.request against it, an unauthenticated internal port scanner
+  // (2026-08-18 audit). Web ports only.
+  const validated = await resolveAndValidateUrl(url);
+  if (!validated.ok) {
+    return NextResponse.json({ error: "That host cannot be scanned: it does not resolve to a public internet address" }, { status: 400 });
+  }
+  const explicitPort = parsed.port ? Number(parsed.port) : 0;
+  if (explicitPort && ![80, 443, 8080, 8443].includes(explicitPort)) {
+    return NextResponse.json({ error: "Only web ports (80, 443, 8080, 8443) can be scanned" }, { status: 400 });
+  }
+  const rl = await _hostScanLimiter.guard(req);
+  if (!rl.allowed) {
+    return NextResponse.json(rl.body || { error: "Too many scans — try again in a minute" }, { status: rl.status || 429, headers: rl.headers });
   }
 
   const hostname = parsed.hostname;
@@ -193,7 +229,7 @@ export async function POST(req: NextRequest) {
   try {
     const mx = await resolveMx(hostname);
     findings.push({ category: "DNS", severity: "info", title: "MX records", detail: `${mx.length} mail servers configured` });
-  } catch { /* not an email domain */ }
+  } catch { /* error-ok — not an email domain */ }
 
   try {
     const txt = await resolveTxt(hostname);
@@ -204,7 +240,7 @@ export async function POST(req: NextRequest) {
       title: "SPF record",
       detail: flat.includes("v=spf1") ? "SPF configured" : "No SPF record — email spoofing risk",
     });
-  } catch { /* no txt */ }
+  } catch { /* error-ok — no TXT records — the SPF finding is simply absent */ }
 
   try {
     await resolveTxt(`_dmarc.${hostname}`);

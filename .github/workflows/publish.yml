@@ -3,7 +3,11 @@ name: Publish to npm
 on:
   push:
     tags:
-      - 'v*'
+      # Release tags only. The moving major tag (v1) this workflow advances
+      # matches 'v*' too and would re-run the suite against a tag whose
+      # version never equals package.json.
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -13,7 +17,7 @@ on:
 
 permissions:
   contents: write   # for creating the GitHub Release on tag push
-  id-token: write   # for npm provenance
+  id-token: write   # for npm provenance AND OIDC trusted publishing
 
 jobs:
   publish:
@@ -27,41 +31,29 @@ jobs:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Verify NPM_TOKEN is configured
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::NPM_TOKEN secret is not set."
-            echo ""
-            echo "  HOW TO FIX (one-time setup, ~2 minutes):"
-            echo ""
-            echo "  1. On your laptop (with npm logged in):"
-            echo "       npm token create"
-            echo ""
-            echo "  2. Copy the npm_xxxxxxxx string."
-            echo ""
-            echo "  3. In this repo on GitHub:"
-            echo "       Settings -> Secrets and variables -> Actions"
-            echo "       -> New repository secret"
-            echo "       Name:  NPM_TOKEN"
-            echo "       Value: (paste the npm_xxxxxxxx string)"
-            echo ""
-            echo "  4. Re-run this workflow."
-            echo ""
-            echo "  After that, every 'git push --tags' auto-publishes."
-            exit 1
-          fi
-          echo "NPM_TOKEN is set ✓"
-
       - name: Install deps
         run: npm ci
 
-      - name: Verify all 90 modules load
+      # The suite is the same one ci.yml runs, and it needs the website
+      # workspace: cross-fix-syntax-gate loads `typescript` (a website
+      # devDependency) and reports "unverified" without it — which failed the
+      # v1.61.0 publish on 2026-09-13 (3 checkTsSyntax tests, root-only
+      # install). Mirror ci.yml's Test + Build job exactly.
+      - name: Install all workspaces
+        run: bash scripts/install-workspaces.sh
+
+      - name: Install website dependencies (tests load typescript and @babel/* via website helpers)
+        run: cd website && npm ci
+
+      - name: Verify all modules load
         run: node bin/gatetest.js --list >/dev/null
 
       - name: Run test suite
-        run: node --test tests/*.test.js
+        # scripts/run-tests.js: one plain `node --test` per file, ended after
+        # its summary is read (a leaked handle cannot hang it; a file that
+        # exits before its summary fails it). Replaces --test-force-exit,
+        # which cut children off mid-stream and still exited 0 (2026-09-05).
+        run: node scripts/run-tests.js --timeout 120000 tests/*.test.js
 
       - name: Verify package version matches the git tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -75,68 +67,280 @@ jobs:
           fi
           echo "Tag matches package.json version ✓"
 
-      # Diagnostics: surfaces the npm identity + registry the token resolves
-      # to BEFORE publish. When publish 404s, the log already contains the
-      # info needed to diagnose: wrong account, wrong registry, or token
-      # without publish scope (whoami succeeds for any valid token but
-      # PUT 404s when the token lacks publish rights for the package name).
-      - name: npm whoami (diagnostic)
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # Moved below the test suite (2026-09-16): with npm@latest installed
+      # first, tests/tarball-requires.test.js (`npm pack --dry-run`) hung past
+      # its budget on two release runs while passing in 6 s under Node 22's
+      # bundled npm — the same npm every CI run uses. Tests run on that npm;
+      # the upgrade happens only where OIDC needs it: the publish steps.
+      # Auth model (2026-07-25, Craig + npm's token changes): OIDC trusted
+      # publishing — npmjs.com > @gatetest/cli > Settings > Trusted Publisher
+      # is configured with (GitHub Actions, crclabs-hq / GateTest,
+      # publish.yml, no environment). No NPM_TOKEN secret, no expiry, no
+      # OTP. The 2026-07-24 token attempts died on EOTP because the
+      # account's 2FA mode demands a one-time code from ANY token auth;
+      # OIDC sidesteps tokens entirely.
+      #
+      # Node 22 bundles npm 10.x, which predates trusted publishing —
+      # npm >= 11.5.1 is required for the OIDC exchange.
+      - name: Update npm for OIDC trusted publishing
         run: |
-          echo "Registry: $(npm config get registry)"
-          if ! WHO=$(npm whoami 2>&1); then
-            echo "::error::npm whoami failed — token is invalid or expired."
-            echo "$WHO"
-            exit 1
-          fi
-          echo "npm identity: $WHO"
+          npm install -g npm@latest
+          echo "npm $(npm --version)"
 
       - name: npm publish (dry-run)
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run == true
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --access public --dry-run
 
       - name: npm publish
         if: "!(github.event_name == 'workflow_dispatch' && inputs.dry_run == true)"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          # Idempotent: a re-run (workflow_dispatch after a tag) must not fail
+          # on a version the registry already has.
+          PKG="$(node -p "require('./package.json').name")"
+          VER="$(node -p "require('./package.json').version")"
+          if npm view "$PKG@$VER" version >/dev/null 2>&1; then
+            echo "$PKG@$VER is already on npm — skipping"
+            exit 0
+          fi
           if ! npm publish --access public --provenance 2> /tmp/npm-publish-err; then
             cat /tmp/npm-publish-err
-            if grep -qE "E404|404 Not Found.*PUT" /tmp/npm-publish-err; then
+            if grep -qE "ENEEDAUTH|E401|E404|EOTP" /tmp/npm-publish-err; then
               echo ""
-              echo "::error::npm returned E404 on PUT. Name 'gatetest' is free but the token can't create it."
+              echo "::error::npm auth failed. This workflow publishes via OIDC trusted publishing — no token."
               echo ""
-              echo "  npm masks four different auth/permission failures as 404 on first publish."
-              echo "  Most likely (in order):"
+              echo "  Checklist (npmjs.com, logged in as the package owner):"
               echo ""
-              echo "  1. NPM_TOKEN is a GRANULAR access token without 'gatetest' (or the right org)"
-              echo "     in its package scope. Granular tokens default to no packages."
-              echo "     Fix: regenerate as a CLASSIC Automation token via 'npm token create' on the CLI"
-              echo "          (NOT via npmjs.com -> Settings -> Granular tokens)."
+              echo "  1. Package page -> @gatetest/cli -> Settings -> Trusted Publisher:"
+              echo "       Publisher:          GitHub Actions"
+              echo "       Organization/user:  crclabs-hq"
+              echo "       Repository:         GateTest"
+              echo "       Workflow filename:  publish.yml"
+              echo "       Environment name:   (leave blank)"
+              echo "       Allowed actions:    Publish (at minimum)"
               echo ""
-              echo "  2. NPM_TOKEN is READ-ONLY (Read & List), not Publish."
-              echo "     Fix: regenerate via 'npm token create' which creates a publish-scope token."
+              echo "  2. The org/repo must match GitHub's CANONICAL name for this repo"
+              echo "     (crclabs-hq/GateTest — the ccantynz-alt/gatetest URL is an alias)."
               echo ""
-              echo "  3. The npm account has 2FA mode 'Authorization and Publishing'. That mode blocks"
-              echo "     automation tokens entirely (every publish requires an OTP)."
-              echo "     Fix: npmjs.com -> Profile Settings -> Two-Factor Authentication ->"
-              echo "          set to 'Authorization only'. Then re-run 'npm token create'."
-              echo ""
-              echo "  4. NPM_TOKEN belongs to a different npm account than expected."
-              echo "     Compare 'npm identity' from the diagnostic step above."
-              echo ""
-              echo "  After fixing the token, update the NPM_TOKEN repo secret and re-run this workflow."
+              echo "  3. EOTP specifically means npm fell back to TOKEN auth — if an NPM_TOKEN"
+              echo "     secret still exists and npm is too old for OIDC, delete the secret or"
+              echo "     check the 'Update npm' step above printed npm >= 11.5.1."
             fi
             exit 1
           fi
 
+      # @gatetest/mcp-server ships from the same tag: it is a thin proxy to
+      # @gatetest/cli/bin/gatetest-mcp.mjs and pins the CLI range, so every
+      # CLI release must be followed by the MCP package (Craig, 2026-09-13:
+      # "the mcp should have been included absolutely"). Same OIDC trusted
+      # publishing — the package needs its own Trusted Publisher entry on
+      # npmjs.com (Settings -> Trusted Publisher: crclabs-hq / GateTest /
+      # publish.yml). Idempotent like the CLI step.
+      #
+      # NON-FATAL for exactly one failure class: the auth family
+      # (E404/ENEEDAUTH/E401/EOTP), which on this package means "no Trusted
+      # Publisher entry yet" — an npmjs.com setting only the package owner
+      # can add, not something a re-run fixes. Until 2026-09-15 that class
+      # `exit 1`-ed here after the CLI was already on npm, which skipped the
+      # release, the v1 tag move and the WordPress zip: a tagged version with
+      # no GitHub Release and a Marketplace action pointing at nothing. Now
+      # the step warns loudly, records mcp_published=false, and the release
+      # goes out saying the MCP package is missing. The CLI on npm is still
+      # what `npx -y @gatetest/mcp-server` (1.1.3) resolves and runs, and
+      # the CLI starts itself under that proxy (bin/gatetest-mcp.mjs). Every
+      # other failure (test, network, tarball, EPUBLISHCONFLICT, ...) is
+      # still fatal.
+      - name: npm publish @gatetest/mcp-server
+        id: mcp_publish
+        if: "!(github.event_name == 'workflow_dispatch' && inputs.dry_run == true)"
+        working-directory: packages/mcp-server
+        run: |
+          PKG="$(node -p "require('./package.json').name")"
+          VER="$(node -p "require('./package.json').version")"
+          echo "mcp_version=$VER" >> "$GITHUB_OUTPUT"
+          if npm view "$PKG@$VER" version >/dev/null 2>&1; then
+            echo "$PKG@$VER is already on npm — skipping"
+            echo "mcp_published=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if npm publish --access public --provenance 2> /tmp/npm-publish-mcp-err; then
+            echo "mcp_published=true" >> "$GITHUB_OUTPUT"
+            echo "$PKG@$VER published"
+            exit 0
+          fi
+          cat /tmp/npm-publish-mcp-err
+          echo "mcp_published=false" >> "$GITHUB_OUTPUT"
+          if grep -qE "ENEEDAUTH|E401|E404|EOTP" /tmp/npm-publish-mcp-err; then
+            echo ""
+            echo "::warning title=$PKG@$VER NOT published — no npm Trusted Publisher::$PKG has no Trusted Publisher on npmjs.com, so OIDC publishing was refused. The CLI IS published; the release continues WITHOUT the MCP package. Owner fix on npmjs.com: package $PKG -> Settings -> Trusted Publisher -> GitHub Actions, Organization/user crclabs-hq, Repository GateTest, Workflow filename publish.yml, Environment name blank. Then re-run this workflow (workflow_dispatch on tag $GITHUB_REF_NAME) — the CLI step is idempotent and only the MCP package will publish."
+            echo ""
+            echo "  ==================================================================="
+            echo "  $PKG@$VER was NOT published. Release continues without it."
+            echo "  ==================================================================="
+            echo ""
+            echo "  Fix (npmjs.com, logged in as the package owner — nobody else can):"
+            echo ""
+            echo "    Package page -> $PKG -> Settings -> Trusted Publisher:"
+            echo "      Publisher:          GitHub Actions"
+            echo "      Organization/user:  crclabs-hq"
+            echo "      Repository:         GateTest"
+            echo "      Workflow filename:  publish.yml"
+            echo "      Environment name:   (leave blank)"
+            echo ""
+            echo "    The org/repo must be GitHub's CANONICAL name (crclabs-hq/GateTest —"
+            echo "    ccantynz-alt/gatetest is an alias and will not match)."
+            echo ""
+            echo "  Then: Actions -> Publish to npm -> Run workflow on tag $GITHUB_REF_NAME."
+            echo "  The CLI step sees its version on npm and skips; only $PKG publishes."
+            {
+              echo "## :warning: $PKG@$VER was NOT published"
+              echo ""
+              echo "npm refused the OIDC publish (no Trusted Publisher for \`$PKG\`). The CLI is on npm and the release went out without the MCP package."
+              echo ""
+              echo "**Owner fix (npmjs.com):** \`$PKG\` -> Settings -> Trusted Publisher -> GitHub Actions / \`crclabs-hq\` / \`GateTest\` / \`publish.yml\` / environment blank. Then re-run this workflow on tag \`$GITHUB_REF_NAME\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "::error::npm publish of $PKG@$VER failed for a reason other than missing auth — see the output above. This is fatal."
+          exit 1
+
+      # The Marketplace listing, the README and every customer workflow say
+      # `uses: crclabs-hq/GateTest@v1`, and no v1 tag ever existed — the
+      # action resolved for nobody (2026-09-14 audit). Move the major tag to
+      # every STABLE release once npm has it: v1.61.1 -> v1. A pre-release
+      # (v1.62.0-rc.1) leaves v1 where it is, a dry-run never gets here, and
+      # a push made with the workflow token does not re-trigger this workflow.
+      - name: Advance the moving major tag
+        if: success() && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+        run: |
+          MAJOR="${GITHUB_REF_NAME%%.*}"
+          if ! printf '%s' "$MAJOR" | grep -Eq '^v[0-9]+$'; then
+            echo "::error::cannot derive a major tag from $GITHUB_REF_NAME"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$MAJOR" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$MAJOR"
+          echo "$MAJOR -> $GITHUB_SHA ($GITHUB_REF_NAME)"
+
+      # Only after a successful publish: the 2026-09-13 run failed at the test
+      # step, skipped npm publish, and still created a public v1.61.0 release
+      # for a version the registry did not have.
+      # The release body leads with what actually reached npm. GitHub prepends
+      # `body` to the generated notes, so a release cut while the MCP package
+      # was refused says so at the top instead of looking complete.
+      - name: Compose release notes header
+        id: notes
+        if: success() && startsWith(github.ref, 'refs/tags/v')
+        env:
+          MCP_PUBLISHED: ${{ steps.mcp_publish.outputs.mcp_published }}
+          MCP_VERSION: ${{ steps.mcp_publish.outputs.mcp_version }}
+        run: |
+          CLI_VER="$(node -p "require('./package.json').version")"
+          {
+            echo "**npm:** [\`@gatetest/cli@$CLI_VER\`](https://www.npmjs.com/package/@gatetest/cli/v/$CLI_VER)"
+            if [ "$MCP_PUBLISHED" = "true" ]; then
+              echo "**npm:** [\`@gatetest/mcp-server@$MCP_VERSION\`](https://www.npmjs.com/package/@gatetest/mcp-server/v/$MCP_VERSION)"
+            elif [ "$MCP_PUBLISHED" = "false" ]; then
+              echo ""
+              echo "> :warning: **\`@gatetest/mcp-server@$MCP_VERSION\` was NOT published with this release** — npm refused the OIDC publish because the package has no Trusted Publisher configured. \`npx -y @gatetest/mcp-server\` keeps resolving the previous proxy release, which runs the \`@gatetest/cli\` above. The package owner adds the Trusted Publisher on npmjs.com and re-runs the publish workflow on this tag."
+            fi
+            echo ""
+            echo "**WordPress plugin:** \`gatetest-health-check.zip\` is attached below once the plugin job finishes."
+            echo ""
+            echo "---"
+            echo ""
+            # Hand-written notes live in the repo (docs/releases/<tag>.md), so
+            # they are reviewed like code and this step publishes them instead
+            # of overwriting whatever was typed into the GitHub form. The
+            # file's first `# ` line is the release title.
+            NOTES="docs/releases/${GITHUB_REF_NAME}.md"
+            if [ -f "$NOTES" ]; then
+              tail -n +2 "$NOTES"
+              echo ""
+              echo "---"
+              echo ""
+            fi
+          } > /tmp/release-notes-header.md
+          cat /tmp/release-notes-header.md
+          TITLE="$GITHUB_REF_NAME"
+          if [ -f "docs/releases/${GITHUB_REF_NAME}.md" ]; then
+            TITLE="$(head -n 1 "docs/releases/${GITHUB_REF_NAME}.md" | sed 's/^# *//')"
+          fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
+        if: success() && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: ${{ steps.notes.outputs.title }}
+          body_path: /tmp/release-notes-header.md
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+      # Release notes to installs (board item) — e-mails opted-in customers
+      # that a new CLI version shipped. THIS IS USER COMMUNICATION (Bible
+      # Boss Rule): ships OFF unless the repo VARIABLE
+      # GATETEST_RELEASE_NOTIFY_ENABLED is exactly '1' — Craig sets it after
+      # setting the matching env var on the box. Non-fatal by construction
+      # (no continue-on-error — Forbidden #24 is about the quality gate, but
+      # this step still never uses `exit 1`): a failed or skipped notify
+      # must never fail a release that already published to npm.
+      - name: Notify customers of the new release
+        if: success() && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+        env:
+          NOTIFY_ENABLED: ${{ vars.GATETEST_RELEASE_NOTIFY_ENABLED }}
+          INTERNAL_TOKEN: ${{ secrets.GATETEST_INTERNAL_TOKEN }}
+          BASE_URL: ${{ vars.GATETEST_BASE_URL || 'https://gatetest.io' }}
+        run: |
+          if [ "$NOTIFY_ENABLED" != "1" ]; then
+            echo "release notify: disabled"
+            exit 0
+          fi
+          VER="$(node -p "require('./package.json').version")"
+          echo "Notifying opted-in customers of GateTest $VER at ${BASE_URL}/api/releases/notify"
+          if ! RESPONSE=$(curl -sS -w "\n%{http_code}" \
+            -X POST "${BASE_URL}/api/releases/notify" \
+            -H "Authorization: Bearer ${INTERNAL_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"version\":\"${VER}\"}" \
+            --max-time 60 \
+            2>&1); then
+            echo "::warning::release notify: the request itself failed (curl exit) — the release already published; not failing the workflow."
+            RESPONSE="$(printf '%s\n%s' "curl failed" "000")"
+          fi
+          HTTP_CODE=$(echo "$RESPONSE" | tail -1)
+          BODY=$(echo "$RESPONSE" | head -n -1)
+          echo "HTTP status: ${HTTP_CODE}"
+          echo "Response: ${BODY}"
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::warning::release notify returned HTTP ${HTTP_CODE} — the release itself already published; not failing the workflow."
+          fi
+
+  # The WordPress plugin zip rides on the same tag. scripts/build-wp-plugin-zip.js
+  # writes dist/gatetest-health-check.zip with the plugin folder at the top
+  # level (what WordPress's uploader needs) and this attaches it to the
+  # release the publish job created, so gatetest.io/wp can link one stable
+  # URL: releases/latest/download/gatetest-health-check.zip. A separate job so
+  # it can never fail the npm publish and can be re-run on its own.
+  wp-plugin-zip:
+    name: Attach WordPress plugin zip to the release
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Build gatetest-health-check.zip
+        run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" node scripts/build-wp-plugin-zip.js
+
+      - name: Upload the zip to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/gatetest-health-check.zip --clobber

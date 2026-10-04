@@ -8,9 +8,23 @@
 const BaseModule = require('./base-module');
 const fs   = require('fs');
 const path = require('path');
+const { repoRelative } = require('../core/repo-path');
+
+// File-based API routes: Next.js App Router `app/api/**/route.*`, Pages
+// Router `pages/api/**`, SvelteKit `+server.*`, a root `api/` functions
+// dir (Vercel / Netlify). Until 2026-09-05 only the first form was looked
+// at, so a `pages/api` app reported "API routes have cache headers
+// configured" over routes it never opened (KI #106).
+const APP_ROUTE_RE = /(?:^|\/)(?:app\/api\/.+\/route\.[jt]sx?|(?:src\/)?pages\/api\/.+\.[jt]sx?|(?:src\/)?routes\/.+\/\+server\.[jt]s|api\/.+\.[jt]s)$/;
 
 class CacheHeadersModule extends BaseModule {
-  constructor() { super('cacheHeaders', 'Cache Headers & CDN Configuration'); }
+  constructor() {
+    super('cacheHeaders', 'Cache Headers & CDN Configuration');
+    // Opt out of incremental: `_checkExpressSource` pairs `express.static`
+    // in one file with a Cache-Control header set in another, so a
+    // diff-scoped file list would report a header that exists.
+    this._respectsIncremental = false;
+  }
 
   async run(result, config) {
     const root = config.projectRoot;
@@ -29,7 +43,7 @@ class CacheHeadersModule extends BaseModule {
     if (!file) return;
 
     const content = fs.readFileSync(file, 'utf8');
-    const rel = path.relative(root, file);
+    const rel = repoRelative(root, file);
 
     // Check headers() function exists
     if (!content.includes('headers')) {
@@ -116,7 +130,7 @@ class CacheHeadersModule extends BaseModule {
     if (!file) return;
 
     const content = fs.readFileSync(file, 'utf8');
-    const rel = path.relative(root, file);
+    const rel = repoRelative(root, file);
 
     if (!content.match(/expires|cache-control/i)) {
       result.addCheck('nginx-no-cache', false, {
@@ -139,7 +153,9 @@ class CacheHeadersModule extends BaseModule {
   }
 
   _checkExpressSource(root, result) {
-    const sourceFiles = this._glob(root, /\.(js|ts|mjs)$/, ['node_modules', '.next', 'dist', '.git', 'tests', '__tests__']);
+    // KI #104: shared walk replaces the private `_glob`, whose exclude test
+    // was a substring match on the directory path (`.git` also hid `.github`).
+    const sourceFiles = this._collectFiles(root, ['.js', '.ts', '.mjs'], ['tests', '__tests__']);
     let foundExpressStatic = false;
     let foundCacheHeader = false;
 
@@ -159,7 +175,10 @@ class CacheHeadersModule extends BaseModule {
   }
 
   _checkApiRoutes(root, result) {
-    const routeFiles = this._glob(root, /app\/api\/.+\/route\.[jt]sx?$/, ['node_modules']);
+    const routeFiles = this._collectFiles(root, ['.js', '.ts', '.jsx', '.tsx'])
+      .map((f) => ({ f, rel: repoRelative(root, f) }))
+      .filter(({ rel }) => APP_ROUTE_RE.test(rel) && !this._isTestPath(rel))
+      .map(({ f }) => f);
     let uncachedCount = 0;
 
     for (const file of routeFiles) {
@@ -176,22 +195,6 @@ class CacheHeadersModule extends BaseModule {
     } else if (routeFiles.length > 0) {
       result.addCheck('api-routes-cache', true, { severity: 'info', fix: 'API routes have cache headers configured' });
     }
-  }
-
-  _glob(root, pattern, excludes = []) {
-    const results = [];
-    const walk = (dir) => {
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const e of entries) {
-        if (excludes.some(x => e.name === x || dir.includes(x))) continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) walk(full);
-        else if (pattern.test(full.replace(/\\/g, '/'))) results.push(full);
-      }
-    };
-    walk(root);
-    return results;
   }
 }
 

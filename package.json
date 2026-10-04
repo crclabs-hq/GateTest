@@ -1,12 +1,14 @@
 {
   "name": "@gatetest/cli",
   "mcpName": "ai.gatetest.www/gatetest",
-  "version": "1.59.0",
-  "description": "GateTest — 120-module QA gate with MCP. Eyes (screenshot live pages), ears (production errors), hands (verify fixes worked). Security, supply chain, AI safety, mutation testing. Iterative Claude fix loop. Replaces SonarQube + Snyk + ESLint + 10 others.",
+  "version": "1.62.0",
+  "description": "GateTest — 122-module QA gate with MCP. Eyes (screenshot live pages), ears (production errors), hands (verify fixes worked). Security, supply chain, AI safety, mutation testing. Iterative Claude fix loop. Replaces SonarQube + Snyk + ESLint + 10 others.",
   "main": "src/index.js",
   "bin": {
     "gatetest": "bin/gatetest.js",
-    "gatetest-mcp": "bin/gatetest-mcp.mjs"
+    "cli": "bin/gatetest.js",
+    "gatetest-mcp": "bin/gatetest-mcp.mjs",
+    "gatetest-reliability": "bin/gatetest-reliability.js"
   },
   "files": [
     "bin/",
@@ -15,7 +17,7 @@
     "README.md",
     "LICENSE"
   ],
-  "homepage": "https://gatetest.ai",
+  "homepage": "https://gatetest.io",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/crclabs-hq/gatetest.git"
@@ -25,9 +27,9 @@
   },
   "scripts": {
     "lint": "eslint src bin lib integrations",
-    "test": "node --test --test-force-exit --test-timeout=60000 tests/*.test.js",
-    "test:heavy": "node --test --test-force-exit --test-timeout=120000 tests/heavy/*.test.js",
-    "test:all": "node --test --test-force-exit --test-timeout=120000 tests/*.test.js tests/heavy/*.test.js",
+    "test": "node scripts/run-tests.js --timeout 60000 tests/*.test.js",
+    "test:heavy": "node scripts/run-tests.js --timeout 120000 tests/heavy/*.test.js",
+    "test:all": "node scripts/run-tests.js --timeout 120000 tests/*.test.js tests/heavy/*.test.js",
     "app": "node src/app-server.js",
     "sweep": "node bin/gatetest-sweep.js",
     "gatetest": "node bin/gatetest.js",
@@ -41,8 +43,8 @@
     "gatetest:links": "node bin/gatetest.js --module links",
     "gatetest:scan": "node bin/gatetest.js --mode scan",
     "gatetest:report": "node bin/gatetest.js --report",
-    "sync-lib": "node -e \"const fs=require('fs');['pr-composer','nuclear-diagnoser','prompt-injection-guard'].forEach(f=>{fs.copyFileSync('website/app/lib/'+f+'.js','lib/'+f+'.js');console.log('synced '+f)})\"",
-    "prepublishOnly": "npm run sync-lib",
+    "sync-lib": "node scripts/sync-lib.js",
+    "prepublishOnly": "node scripts/sync-lib.js --check",
     "precommit": "node src/hooks/pre-commit.js",
     "prepush": "node src/hooks/pre-push.js"
   },

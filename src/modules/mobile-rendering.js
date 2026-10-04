@@ -25,6 +25,8 @@
 
 const path = require('path');
 const BaseModule = require('./base-module');
+const { botUserAgent } = require('../core/site-url');
+const { findClippedText } = require('../core/clipped-text');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'iphone', width: 390, height: 844 },
@@ -50,7 +52,7 @@ function resolvePlaywright() {
       try {
         const resolved = require.resolve('playwright', { paths: [fromDir] });
         return require(resolved);
-      } catch { /* try next candidate */ }
+      } catch { /* error-ok — playwright not resolvable from this candidate — the next is tried; null makes the caller report it as missing */ }
     }
   }
   return null;
@@ -116,7 +118,7 @@ class MobileRenderingModule extends BaseModule {
       return;
     }
 
-    const stats = { overflow: [], tinyText: [], exempted: [], pageErrors: [], pagesChecked: 0 };
+    const stats = { overflow: [], clipped: [], tinyText: [], exempted: [], pageErrors: [], pagesChecked: 0 };
 
     try {
       for (const route of routes) {
@@ -132,7 +134,7 @@ class MobileRenderingModule extends BaseModule {
       try {
         await browser.close();
       } catch {
-        /* swallow close errors */
+        /* error-ok — teardown of a browser we are discarding; the findings are already recorded */
       }
     }
 
@@ -142,7 +144,7 @@ class MobileRenderingModule extends BaseModule {
   async _checkOne({ browser, baseUrl, route, viewport, minFontPx, waitMs, timeout, stats }) {
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
-      userAgent: 'GateTest/1.0 (+https://gatetest.ai/bot) MobileRendering',
+      userAgent: botUserAgent('MobileRendering'),
     });
     const page = await context.newPage();
 
@@ -188,6 +190,11 @@ class MobileRenderingModule extends BaseModule {
 
       if (findings.hasOverflow) {
         stats.overflow.push({ route, viewport: viewport.name, width: viewport.width, overflowPx: findings.overflowPx });
+      } else {
+        // No sideways scroll, but a container may be hiding the overflow —
+        // text cut off with nothing to scroll to (core/clipped-text.js).
+        const clipped = await page.evaluate(findClippedText, viewport.width);
+        if (clipped.length > 0) stats.clipped.push({ route, viewport: viewport.name, width: viewport.width, samples: clipped });
       }
       if (findings.tinyTextSamples.length > 0) {
         stats.tinyText.push({ route, viewport: viewport.name, width: viewport.width, samples: findings.tinyTextSamples });
@@ -214,6 +221,16 @@ class MobileRenderingModule extends BaseModule {
       result.addCheck('mobile-rendering:overflow', true, {
         severity: 'info',
         message: `${stats.pagesChecked} page/viewport combination(s) checked — no horizontal overflow`,
+      });
+    }
+
+    if (stats.clipped.length > 0) {
+      const narrowClipped = stats.clipped.filter((c) => NARROW_VIEWPORT_NAMES.has(c.viewport));
+      result.addCheck('mobile-rendering:clipped-text', false, {
+        severity: narrowClipped.length > 0 ? 'error' : 'warning',
+        message: `${stats.clipped.length} page/viewport combination(s) cut text off at the right edge with no way to scroll to it${narrowClipped.length > 0 ? ` (${narrowClipped.length} on phone/tablet widths)` : ''}`,
+        details: stats.clipped.slice(0, 30),
+        suggestion: 'Let the text wrap (max-width: 100%, overflow-wrap: anywhere) or shrink the element that pushes it past the viewport; a container\'s overflow: hidden is hiding the overflow, not fixing it',
       });
     }
 
