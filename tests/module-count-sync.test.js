@@ -57,6 +57,15 @@ const SURFACES = [
   'server.json',
   'package.json',
   'README.md',
+  // Shipped outside the website, and stale until 2026-10-04 because nothing
+  // here read them: the Action's Marketplace description, the MCP server's
+  // tool descriptions (read by every AI client), the VS Code / Open VSX
+  // extension listing, and the published container's label.
+  'action.yml',
+  'bin/',
+  'vscode-extension/package.json',
+  'vscode-extension/README.md',
+  '.github/workflows/docker-publish.yml',
   // Customer-facing documentation, named individually.
   'docs/api/',
   'docs/MCP-SETUP.md',
