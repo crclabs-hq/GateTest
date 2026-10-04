@@ -10,6 +10,7 @@ const { repoRelative } = require('../core/repo-path');
 const { isNonUserFacingPage, isSpaShell, isImageRenderer } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
+const { isApiEndpointPath } = require('../core/api-path');
 
 // Named CSS colors mapped to RGB values
 const NAMED_COLORS = {
@@ -187,6 +188,15 @@ class AccessibilityModule extends BaseModule {
       });
       return false;
     }
+    // An API / GraphQL endpoint is served by a tool, not authored as a content
+    // page — landmark / lang checks do not apply (gluecron.com /api/graphql).
+    if (isApiEndpointPath(label)) {
+      result.addCheck('a11y:live-summary', true, {
+        severity: 'info',
+        message: `${label} is an API / GraphQL endpoint, not a content page — landmark and lang checks not applicable`,
+      });
+      return false;
+    }
     this._checkLanguageAttribute(label, html, result);
     if (isSpaShell(html)) {
       result.addCheck('a11y:live-summary', true, {
@@ -248,6 +258,32 @@ class AccessibilityModule extends BaseModule {
    * emitted as they are found, with no line — a line in served HTML is not
    * a line anyone can annotate.
    */
+  /**
+   * Does `behind` end inside an open uppercase component whose opening tag
+   * carries label= / aria-label= / aria-labelledby=? (`<Field label=…>` with
+   * no `</Field>` since.)
+   */
+  /** Is `id` named by a label for= / htmlFor=, an aria-labelledby, or a lookup? */
+  _idIsReferenced(id, text) {
+    if (!id) return false;
+    const esc = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`\\b(?:for|htmlFor)\\s*=\\s*\\{?\\s*["'\`]${esc}["'\`]|aria-labelledby\\s*=\\s*\\{?\\s*["'\`][^"'\`]*\\b${esc}\\b|getElementById\\(\\s*["'\`]${esc}["'\`]|querySelector(?:All)?\\(\\s*["'\`][^"'\`]*#${esc}\\b`).test(text);
+  }
+
+  _openLabelledComponent(behind) {
+    const opens = [...behind.matchAll(/<([A-Z][\w$.]*)\b/g)];
+    for (let k = opens.length - 1; k >= 0; k--) {
+      const name = opens[k][1];
+      const rest = behind.slice(opens[k].index);
+      if (rest.includes(`</${name}>`)) continue;
+      const tagEnd = rest.search(/[^=]>/);
+      const openTag = tagEnd >= 0 ? rest.slice(0, tagEnd + 2) : rest;
+      if (/\/>\s*$/.test(openTag)) continue;
+      return /(^|[\s{])(?:label|aria-label|aria-labelledby)\s*=/.test(openTag);
+    }
+    return false;
+  }
+
   _checkFormLabels(relPath, content, result, ctx) {
     // Find <input> without associated <label> or aria-label.
     // JSX attributes can contain `>` inside arrow functions (e.g. onChange={() => ...}),
@@ -260,28 +296,50 @@ class AccessibilityModule extends BaseModule {
     if (/(^|\/)(components?\/ui|ui\/primitives?|primitives?)\/(input|textarea|select|checkbox|radio|switch|form)[^/]*$/i.test(relPath.replace(/\\/g, '/'))) return;
     // Strip HTML and JSX comments so a commented-out <input> is not
     // "unlabelled" (offsets preserved: the blank is the comment's length).
-    const contentNoComments = content.replace(/<!--[\s\S]*?-->|\{\s*\/\*[\s\S]*?\*\/\s*\}/g, (m) => ' '.repeat(m.length));
+    // In a script file, a JS comment that OPENS a line too — a JSDoc
+    // `@param {HTMLInputElement} el  the name <input> element` is prose
+    // (Gluecron workflow-secrets.tsx:160, 2026-10-03). Only line-initial
+    // comments: `accept="image/*"` mid-line must not open a "comment".
+    // Newlines are kept so line numbers stay true.
+    const isScript = /\.(?:[cm]?[jt]sx?)$/i.test(relPath);
+    const contentNoComments = content
+      .replace(/<!--[\s\S]*?-->|\{\s*\/\*(?:(?!\*\/)[\s\S])*\*\/\s*\}/g, (m) => m.replace(/[^\n]/g, ' '))
+      .replace(isScript ? /^[ \t]*\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '))
+      // A code SAMPLE held in a top-level `const EXAMPLE = \`…\`;` is a
+      // string a docs page prints, not markup it renders (Tallrig
+      // docs/components/catalog.tsx:73). Only that declaration shape: a
+      // JSX attribute's template (`class={\`…\`}`) must keep scanning.
+      .replace(isScript ? /^(?:export\s+)?const\s+[\w$]+\s*=\s*`(?:\\[\s\S]|\$\{[^}]*\}|[^`\\])*`\s*;/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '));
     const at = ctx && ctx.at;
     const collapse = ctx && ctx.collapse;
     // Uppercase-initial definitions in this file, in order, so a literal
     // <input> can be tied to the component that renders it (DR-c).
     const defs = collapse ? this._componentDefs(contentNoComments) : [];
-    const inputStart = /<input\b/gi;
+    // <select> and <textarea> need a name exactly as <input> does (WCAG
+    // 4.1.2); until 2026-10-04 only <input> was read.
+    const inputStart = /<(?:input|select|textarea)\b/gi;
     let startMatch;
     while ((startMatch = inputStart.exec(contentNoComments)) !== null) {
       const pos = startMatch.index;
+      const tagName = startMatch[0].slice(1).toLowerCase();
       // Grab a generous lookahead window (covers multiline JSX props + arrow fns)
       const window = contentNoComments.slice(pos, pos + 600);
-      // Determine type (default "text")
-      const typeMatch = window.match(/\btype\s*=\s*["'](\w+)["']/i);
-      const type = typeMatch ? typeMatch[1].toLowerCase() : 'text';
-      if (['hidden', 'submit', 'button', 'reset'].includes(type)) continue;
 
-      // Element ends at the first self-closing /> or the first standalone >
-      // that isn't part of an arrow function (=>) or JSX expression.
-      // We look for the closing marker inside the window.
+      // Element ends at the first self-closing /> or, for <select>/<textarea>,
+      // at the end of the opening tag (the first `>` not part of `=>`).
       const closingSlash = window.search(/\/>/);
-      const snippet = closingSlash >= 0 ? window.slice(0, closingSlash + 2) : window;
+      const openEnd = tagName === 'input' ? -1 : window.search(/[^=]>/);
+      const end = [closingSlash >= 0 ? closingSlash + 2 : -1, openEnd >= 0 ? openEnd + 2 : -1].filter((n) => n > 0);
+      const snippet = end.length ? window.slice(0, Math.min(...end)) : window;
+      // Type from THIS element only — the window can run into the next one
+      // (Tallrig groups.tsx:182 was reported as the next input's "password").
+      const typeMatch = tagName === 'input' && snippet.match(/\btype\s*=\s*["'](\w+)["']/i);
+      const type = typeMatch ? typeMatch[1].toLowerCase() : (tagName === 'input' ? 'text' : tagName);
+      if (['hidden', 'submit', 'button', 'reset'].includes(type)) continue;
+      // A template-engine placeholder REPLACED by a fragment at render time
+      // (Thymeleaf `th:replace` / `th:insert`, spring-petclinic's
+      // inputField fragment renders its own <label for>): not this element.
+      if (/\b(?:data-)?th[:-](?:replace|insert|include)\s*=/.test(snippet)) continue;
 
       // Implicit association: `<label>Text <input …/></label>` needs no
       // aria-label/id at all — the wrapping <label> IS the accessible name.
@@ -304,10 +362,29 @@ class AccessibilityModule extends BaseModule {
         (/(^|[\s{])placeholder\s*=/.test(snippet) && /(^|[\s{])title\s*=/.test(snippet))
       );
 
-      const hasLabel = isNestedInLabel || hasLabelProp ||
+      // `<Field label="Domain" id="dd">{(control) => <input {...control} />}</Field>`:
+      // the wrapper renders <label for> and hands the id to the control through
+      // the spread (Tallrig web-v3 forms.tsx, 8 sites). Trust the spread only
+      // inside an open uppercase component whose opening tag names a label.
+      const inLabelledRenderProp = /\{\s*\.\.\.[\w$.]+\s*\}/.test(snippet)
+        && this._openLabelledComponent(contentNoComments.slice(Math.max(0, pos - 800), pos));
+
+      // An id is a label only when something points at it: a <label for> /
+      // htmlFor, an aria-labelledby, or a script that looks it up. A literal
+      // id nothing references is not a name (Gluecron, 2026-10-04: any id=
+      // passed). A computed id (`id={x}`) cannot be resolved here: trusted.
+      const idMatch = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|\{)/.exec(snippet);
+      const literalId = idMatch && (idMatch[1] ?? idMatch[2]);
+      const idNamesLabel = Boolean(idMatch) && (literalId == null || this._idIsReferenced(literalId, contentNoComments));
+      const idUnreferenced = Boolean(idMatch) && !idNamesLabel;
+
+      const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp ||
                        /aria-label\s*[={]/i.test(snippet) ||
                        /aria-labelledby\s*[={]/i.test(snippet) ||
-                       /\bid\s*=\s*["'{]/i.test(snippet);
+                       // A native control's title is its accessible name of last
+                       // resort (accname 1.2 step 2I) — Gluecron's merge-strategy select.
+                       (!isComponent && /(^|[\s{])title\s*=\s*["'{]/.test(snippet)) ||
+                       idNamesLabel;
 
       if (hasLabel) continue;
       const where = at ? at(pos) : {};
@@ -333,12 +410,17 @@ class AccessibilityModule extends BaseModule {
 
       const details = {
         // A component we cannot open is "not verified", not "proven bad".
-        ...(isComponent || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
+        // <select>/<textarea> joined the check 2026-10-04: a warning until
+        // the next minor release, so a customer's gate does not turn red on
+        // unchanged code the day the engine learns to read them.
+        // …and an input whose only "label" is an id nothing points at, which
+        // the check accepted until 2026-10-04.
+        ...(isComponent || tagName !== 'input' || idUnreferenced || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
         file: relPath,
         ...where,
         message: isComponent
           ? `<${startMatch[0].slice(1)} /> has no label, aria-label or aria-labelledby prop — cannot verify that this component labels itself (unknown component)`
-          : `Input (type="${type}") missing accessible label`,
+          : (tagName === 'input' ? `Input (type="${type}") missing accessible label` : `<${tagName}> missing accessible label`),
         suggestion: isComponent
           ? 'Pass label=, aria-label= or aria-labelledby= to the component, or wrap it in a <label>'
           : 'Add aria-label, aria-labelledby, or an associated <label> element',
@@ -376,14 +458,14 @@ class AccessibilityModule extends BaseModule {
    * definition is not in the repo (a package, an alias we cannot follow), in
    * which case the call site is judged as an unknown component, as before.
    * `rendersInput` is whether the definition file contains a literal
-   * `<input` — the element the finding is really about.
+   * `<input`, `<select>` or `<textarea>` — the element the finding is really about.
    */
   _resolveComponent(name, content, ctx) {
     const { file, projectRoot, collapse } = ctx;
     const defRe = new RegExp(`(?:^|\\n)[ \\t]*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\s+${name}\\s*[(<]|(?:const|let|var)\\s+${name}\\s*(?::[^=\\n]+)?=|class\\s+${name}\\b)`);
     const locate = (abs, text) => {
       const m = defRe.exec(text);
-      const first = /<input\b/.exec(text);
+      const first = /<(?:input|select|textarea)\b/.exec(text);
       const idx = m ? m.index + m[0].indexOf(name) : (first ? first.index : 0);
       return { rel: repoRelative(projectRoot, abs), line: lineLocator(text)(idx).line, rendersInput: Boolean(first) };
     };
@@ -443,7 +525,7 @@ class AccessibilityModule extends BaseModule {
         severity: 'warning',
         file: entry.defRel,
         line: entry.defLine,
-        message: `<${entry.name} /> renders an <input> and is used without a label, aria-label or aria-labelledby prop — cannot verify that it labels itself; ${cite(entry)}`,
+        message: `<${entry.name} /> renders a form control and is used without a label, aria-label or aria-labelledby prop — cannot verify that it labels itself; ${cite(entry)}`,
         suggestion: 'Pass label=, aria-label= or aria-labelledby= at each call site, or label the <input> inside the component',
         callSites: entry.callSites.slice(0, 5),
         callSiteCount: entry.callSites.length,
@@ -587,7 +669,9 @@ class AccessibilityModule extends BaseModule {
     // called more than once (suggesting an animation loop) or when the file
     // also calls .animate().
     const rafCount = (content.match(/requestAnimationFrame/g) || []).length;
-    const hasAnimate = content.includes('.animate(') || content.includes('gsap.') || content.includes('tween.');
+    // Tokens, not substrings: `commitsBetween.length` contains "tween."
+    // (Gluecron src/routes/compare.tsx, 2026-10-03).
+    const hasAnimate = /\.animate\s*\(|(?<![\w$])(?:gsap|tween|TWEEN)\s*\./.test(content);
     if ((rafCount > 1 || hasAnimate) && !content.includes('prefers-reduced-motion')) {
       result.addCheck(`a11y:reduced-motion-js:${relPath}`, false, {
         file: relPath,

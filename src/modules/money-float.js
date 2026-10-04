@@ -264,11 +264,53 @@ function isDisplayTargetName(name) {
   return nameWords(name).some((w) => DISPLAY_TARGET_WORDS.has(w));
 }
 
+// Object keys the file fills from SQL `count(...)` or a `::int` cast —
+// `{ total: count() }`, `{ n: sql<number>`count(*)::int` }`. A generic money
+// word (`total`) assigned from `Number(row.total)` where `total` is one of
+// these keys is a row count, not an amount (Gluecron symbols.tsx:536,
+// repair-flywheel.ts:193, health-score.ts:75).
+const SQL_COUNT_KEY_RE =
+  /\b([A-Za-z_$][\w$]*)\s*:\s*(?:sql\s*(?:<[^>]*>)?\s*`[^`]*?(?:\bcount\s*\(|::\s*int\b)[^`]*`|count\s*\(\s*\))/g;
+function sqlCountKeys(text) {
+  const keys = new Set();
+  const re = new RegExp(SQL_COUNT_KEY_RE.source, 'g');
+  let m;
+  while ((m = re.exec(text)) !== null) keys.add(m[1]);
+  return keys;
+}
+function isCountCast(name, rest, countKeys) {
+  if (!countKeys.size || !isGenericMoneyName(name)) return false;
+  const re = /(?:\.|\?\.)([A-Za-z_$][\w$]*)/g;
+  let m;
+  while ((m = re.exec(rest)) !== null) if (countKeys.has(m[1])) return true;
+  return false;
+}
+
+// Names the file itself pins to an integer: `const amount =
+// Math.max(0, Math.floor(x))` / `Math.round(x)`. An integer times an integer
+// constant (`amount * BPS`, `dollars * 100`) is exact — no IEEE-754 drift.
+const INT_DECL_RE =
+  /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:Math\.max\(\s*\d+\s*,\s*)?Math\.(?:floor|round|trunc|ceil)\s*\(/g;
+function integerNames(text) {
+  const names = new Set();
+  const re = new RegExp(INT_DECL_RE.source, 'g');
+  let m;
+  while ((m = re.exec(text)) !== null) names.add(m[1]);
+  return names;
+}
+const INT_CONSTANT_RE = /^\s*(?:\d[\d_]*|[A-Z][A-Z0-9_]*)\b(?!\s*[.(\w])/;
+function isIntegerTimesConstant(line, mArith, opIdx, intNames) {
+  if (mArith[2] !== '*' || !intNames.has(mArith[1])) return false;
+  return INT_CONSTANT_RE.test(line.slice(opIdx + 1));
+}
+
 function isMinorUnitsDisplay(line, mArith, opIdx) {
   if (mArith[2] !== '/') return false;
   if (!MINOR_UNITS_NAME_RE.test(mArith[1])) return false;
   const rhs = line.slice(opIdx + 1).trimStart();
   if (!/^(?:100|1000|10000|1e2|1e3|1e4)\b/.test(rhs)) return false;
+  // `(cents / 100).toFixed(2)` — the formatter FOLLOWS the division.
+  if (/^(?:100|1000|10000|1e2|1e3|1e4)\s*\)+\s*\.(?:toFixed|toLocaleString)\s*\(/.test(rhs)) return true;
   const before = line.slice(0, mArith.index);
   const inTemplate = /\$\{[^}]*$/.test(before);
   if (DISPLAY_FORMATTER_RE.test(before) || inTemplate) return true;
@@ -439,6 +481,8 @@ class MoneyFloatModule extends BaseModule {
     // strong/weak signal tiers this corroborates the bare mul/div
     // arithmetic rule below with.
     const fileHasMoneyContext = hasMoneyContext(text);
+    const countKeys = sqlCountKeys(text);
+    const intNames = integerNames(text);
     // issue #771 (GT-06): lines inside a toCents/fromMicros-shaped
     // conversion helper are the fix, not the bug — see computeConversionExemptLines.
     const conversionExempt = computeConversionExemptLines(masked);
@@ -447,7 +491,7 @@ class MoneyFloatModule extends BaseModule {
     for (let i = 0; i < lines.length; i += 1) {
       const code = masked[i] || '';
       if (!code.trim() || this._suppressed(lines, i) || conversionExempt[i]) continue;
-      const at = { rel, line: i + 1, sev, fileHasMoneyContext };
+      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames };
       if (!hasLibrary) {
         issues += this._castRule(code, at, result);
         issues += this._arithmeticRule(code, at, result);
@@ -461,7 +505,7 @@ class MoneyFloatModule extends BaseModule {
   _castRule(code, at, result) {
     let issues = 0;
     const m1 = JS_ASSIGN_FLOAT_RE.exec(code);
-    if (m1 && MONEY_NAME_RE.test(m1[1])) {
+    if (m1 && MONEY_NAME_RE.test(m1[1]) && !isCountCast(m1[1], code.slice(m1.index + m1[0].length), at.countKeys)) {
       result.addCheck(`money-float:js-parse-float:${at.rel}:${at.line}`, false, {
         severity: at.sev.err,
         message: `Money-named variable "${m1[1]}" assigned from ${m1[2]}(...) — IEEE-754 precision loss. Use Decimal.js / big.js / dinero.js.`,
@@ -538,7 +582,8 @@ class MoneyFloatModule extends BaseModule {
     // that is assigned, returned bare, or passed to anything else
     // still fires.
     const isDisplayOfMinorUnits = isMinorUnitsDisplay(code, mArith, opIdx);
-    const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
+    const isExactIntegerScale = isIntegerTimesConstant(code, mArith, opIdx, at.intNames);
+    const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
     if (!fires) return 0;
     result.addCheck(`money-float:arithmetic:${at.rel}:${at.line}`, false, {
       severity: at.sev.err,

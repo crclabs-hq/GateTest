@@ -62,7 +62,9 @@ test('without DEPLOY_RECOVER the script still refuses a non-main box and changes
   const { tmp, box } = makeBox();
   try {
     const r = runSyncPhase(box, { DEPLOY_RECOVER: '0' });
-    assert.notEqual(r.status, 0);
+    // 10, not 1: the box reports only "exited N", so each refusal has its own
+    // code (2026-10-03: 464 identical "exited 1" failures, cause unknowable).
+    assert.equal(r.status, 10, r.stderr);
     assert.match(r.stderr, /not main/);
     assert.equal(git(box, 'rev-parse', '--abbrev-ref', 'HEAD'), 'jarvis/fix-874');
     assert.equal(fs.readFileSync(path.join(box, 'app.txt'), 'utf8'), 'v1 + hand fix\n');
@@ -104,4 +106,60 @@ test('only a manual dispatch can set the flag, and it never reaches the script a
   const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'deploy-box.yml'), 'utf8');
   assert.match(wf, /DEPLOY_RECOVER: \$\{\{ \(github\.event_name == 'workflow_dispatch' && inputs\.recover\) && '1' \|\| '0' \}\}/);
   assert.ok(!/run:[\s\S]*\$\{\{\s*inputs\.recover/.test(wf.split('Deploy over SSH')[1].split('- name:')[0]), 'the input must not be interpolated into the run script');
+});
+
+test('a hand edit on main refuses with its own exit code (11), changes nothing', { skip: !HAVE_BASH && 'bash not available' }, () => {
+  const { tmp, box } = makeBox();
+  try {
+    git(box, 'checkout', '-q', '-f', 'main');
+    fs.writeFileSync(path.join(box, 'app.txt'), 'v1 + edit on main\n');
+    const r = runSyncPhase(box, { DEPLOY_RECOVER: '0' });
+    assert.equal(r.status, 11, r.stderr);
+    assert.match(r.stderr, /unexpected uncommitted changes/);
+    assert.match(r.stderr, /app\.txt/);
+    assert.equal(fs.readFileSync(path.join(box, 'app.txt'), 'utf8'), 'v1 + edit on main\n');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+// A recovery request committed to main (scripts/deploy/RECOVER_REQUEST,
+// `from=<sha>`) is the pull timer's only deliberate channel to the box — it
+// applies only while the box HEAD is exactly that commit (2026-10-03:
+// production refused 467 ticks with exit 11, SSH closed by design).
+function requestOnMain(tmp, body) {
+  const up = path.join(tmp, 'up');
+  fs.mkdirSync(path.join(up, 'scripts', 'deploy'), { recursive: true });
+  fs.writeFileSync(path.join(up, 'scripts', 'deploy', 'RECOVER_REQUEST'), body);
+  git(up, 'add', '-A'); git(up, 'commit', '-q', '-m', 'recover request'); git(up, 'push', '-q', 'origin', 'main');
+  return git(up, 'rev-parse', 'HEAD');
+}
+
+test('a RECOVER_REQUEST on main naming this box HEAD recovers a hand-edited main, keeping the edit', { skip: !HAVE_BASH && 'bash not available' }, () => {
+  const { tmp, box } = makeBox();
+  try {
+    git(box, 'checkout', '-q', '-f', 'main');
+    const boxHead = git(box, 'rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(box, 'app.txt'), 'v1 + edit on main\n');
+    const newHead = requestOnMain(tmp, `from=${boxHead.slice(0, 12)}\n`);
+    git(box, 'fetch', '-q', 'origin', 'main'); // pull-deploy.sh fetches before it runs the script
+    const r = runSyncPhase(box, {});
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /RECOVER: requested by scripts\/deploy\/RECOVER_REQUEST/);
+    assert.equal(git(box, 'rev-parse', 'HEAD'), newHead);
+    assert.match(git(box, 'stash', 'list'), /deploy-recover-/);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('a RECOVER_REQUEST naming any other commit is ignored — the dirty box still refuses (11)', { skip: !HAVE_BASH && 'bash not available' }, () => {
+  const { tmp, box } = makeBox();
+  try {
+    git(box, 'checkout', '-q', '-f', 'main');
+    fs.writeFileSync(path.join(box, 'app.txt'), 'v1 + edit on main\n');
+    requestOnMain(tmp, 'from=0123456789ab\n');
+    git(box, 'fetch', '-q', 'origin', 'main');
+    const r = runSyncPhase(box, {});
+    assert.equal(r.status, 11, r.stderr);
+    assert.match(r.stdout, /not this box's HEAD — ignored/);
+    assert.equal(fs.readFileSync(path.join(box, 'app.txt'), 'utf8'), 'v1 + edit on main\n');
+    assert.equal(git(box, 'stash', 'list'), '');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

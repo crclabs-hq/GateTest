@@ -50,6 +50,29 @@ const BASHISMS = [
   { name: 'process-sub',    pattern: /<\(/ },
 ];
 
+/** True when `index` sits inside a quoted argument of `echo` / `printf` /
+ *  `fail`: a hint or usage message printed to the operator, nothing fetched
+ *  or run (Gluecron install.sh `fail "... curl | sh ..."`). The quote must
+ *  open right after the printing command (flags allowed), so `bash -c "curl |
+ *  sh"` and a bare `curl | bash` are untouched. */
+function insidePrintedStringArg(line, index) {
+  const re = /\b(?:echo|printf|fail)\b(?:\s+-[A-Za-z]+)*\s+(["'])/g;
+  let m;
+  while ((m = re.exec(line)) !== null) {
+    const open = m.index + m[0].length - 1;
+    if (open >= index) return false;
+    let close = -1;
+    for (let j = open + 1; j < line.length; j += 1) {
+      if (m[1] === '"' && line[j] === '\\') { j += 1; continue; }
+      if (line[j] === m[1]) { close = j; break; }
+    }
+    // An unterminated string runs past the line: the match is inside it.
+    if (close === -1 || close > index) return true;
+    re.lastIndex = close + 1;
+  }
+  return false;
+}
+
 class ShellModule extends BaseModule {
   constructor() {
     super('shell', 'Shell Script Security — curl|sh, unsafe rm, eval injection, hardcoded secrets, set -e, POSIX compliance');
@@ -148,7 +171,8 @@ class ShellModule extends BaseModule {
       if (!trimmed || trimmed.startsWith('#')) continue;
 
       // 1. curl | sh / wget | bash
-      if (/\b(?:curl|wget)\b[^|]*\|\s*(?:sh|bash|zsh)\b/.test(trimmed)) {
+      const curlPipe = /\b(?:curl|wget)\b[^|]*\|\s*(?:sh|bash|zsh)\b/.exec(trimmed);
+      if (curlPipe && !insidePrintedStringArg(trimmed, curlPipe.index)) {
         issues += flag(`shell:curl-pipe-sh:${rel}:${i + 1}`, {
           severity: 'error',
           file: rel,

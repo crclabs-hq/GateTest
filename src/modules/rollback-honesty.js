@@ -68,8 +68,17 @@ class RollbackHonestyModule extends BaseModule {
     for (const block of rollbackBlocks) {
       const blockChecks = this._findHealthChecks(block.content);
 
+      // A block that only matched ON_FAILURE (`if … fail`) is a rollback only
+      // if something it EXECUTES says so; a failure branch that prints and
+      // exits is not one.
+      // (`echo "Deploy failed — rollback"` opening the branch counts: it is
+      // what the script says it is about to do; a `#` comment does not.)
+      const opener = block.content.split(/\r?\n/)[0];
+      const isRollback = (!/^\s*#/.test(opener) && ROLLBACK_MARKERS.test(opener))
+        || ROLLBACK_MARKERS.test(this._executableText(block.content));
+
       // Check 1: Does rollback run the same health check URLs as the main deploy?
-      for (const check of blockChecks) {
+      for (const check of isRollback ? blockChecks : []) {
         const identical = mainHealthChecks.find(mc => mc.url === check.url && check.url);
         if (identical) {
           result.addCheck(`rollback:same-health-check:${rel}`, false, {
@@ -159,7 +168,26 @@ class RollbackHonestyModule extends BaseModule {
     return blocks;
   }
 
-  _findHealthChecks(content) {
+  /**
+   * Only EXECUTED lines can be a health check. A hint printed to the operator
+   * (`echo "    curl -sI https://host/healthz"`) or a comment is text: Gluecron
+   * scripts/standalone-deploy.sh:236 was compared with itself — it sat in the
+   * "main" text and in the phantom "rollback block" that the word `restores`
+   * in a header comment had opened — and reported as a rollback re-running the
+   * failing deploy's health check (2026-10-03). Printing verbs are matched as
+   * the first word of the line, never as a substring.
+   */
+  _executableText(content) {
+    return content.split(/\r?\n/).map((line) => {
+      const t = line.trim().replace(/^(?:-\s*)?(?:run:\s*\|?\s*)?/, '');
+      if (t.startsWith('#')) return '';
+      if (/^(?:echo|printf|fail|die|warn|log|say|info|error|usage|cat)\b/.test(t)) return '';
+      return line;
+    }).join('\n');
+  }
+
+  _findHealthChecks(rawContent) {
+    const content = this._executableText(rawContent);
     const checks = [];
     const re = /curl\s+(?:-[a-zA-Z0-9]+\s+)*['"]?(https?:\/\/[^\s'"]+|localhost[^\s'"]*|127\.[^\s'"]*|\$\{?[A-Z_]+\}?[^\s'"]*)['"]?/g;
     let m;
