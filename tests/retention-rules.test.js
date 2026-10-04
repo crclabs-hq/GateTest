@@ -117,3 +117,56 @@ describe('internal-pricing-exposure', () => {
     assert.equal(internalPricingExposure('src/pricing/model.ts', 'export function quote() {\n  return {\n    wholesaleUsdCents: 1,\n  };\n}').length, 0);
   });
 });
+
+describe('internal-pricing-exposure — view helpers and shorthand (Tallrig esim listPackages, 2026-10-04)', () => {
+  const helper = [
+    'function toPackageView(summary, markupPercent) {',
+    '  const wholesaleMicrodollars = toMicro(summary.priceUsd);',
+    '  const { retailMicrodollars, markupMicrodollars } = applyMarkup(wholesaleMicrodollars, markupPercent);',
+    '  return {',
+    '    id: summary.id,',
+    '    wholesaleMicrodollars,',
+    '    retailMicrodollars,',
+    '    markupMicrodollars,',
+    '  };',
+    '}',
+  ];
+  it('fires: a public procedure maps rows through a view helper that returns shorthand economics', () => {
+    const src = [...helper,
+      'export const esim = router({',
+      '  listPackages: publicProcedure.query(async () => {',
+      '    const rows = await client.list();',
+      '    return { packages: rows.map((s) => toPackageView(s, pct)) };',
+      '  }),',
+      '});'].join('\n');
+    const hits = internalPricingExposure('src/procedures/esim.ts', src);
+    assert.deepEqual(hits.map((h) => h.line), [6, 8]);
+  });
+  it('quiet: the same helper called only from an admin procedure', () => {
+    const src = [...helper,
+      'export const esim = router({',
+      '  adminList: adminProcedure.query(async () => {',
+      '    return rows.map((s) => toPackageView(s, pct));',
+      '  }),',
+      '});'].join('\n');
+    assert.equal(internalPricingExposure('a.ts', src).length, 0);
+  });
+  it('quiet: a row builder used as the `set:` of an upsert inside a customer procedure', () => {
+    const src = [
+      'function claimRow(row) {',
+      '  return {',
+      '    markupMicrodollars: row.markupMicrodollars ?? 0,',
+      '  };',
+      '}',
+      'export const domains = router({',
+      '  claim: protectedProcedure.mutation(async ({ ctx }) => {',
+      '    await ctx.db.insert(t).values(row).onConflictDoUpdate({',
+      '      target: t.domain,',
+      '      set: claimRow(row),',
+      '    });',
+      '    return { ok: true };',
+      '  }),',
+      '});'].join('\n');
+    assert.equal(internalPricingExposure('a.ts', src).length, 0);
+  });
+});
