@@ -164,7 +164,7 @@ async function crawlWithBrowser(playwright, ctx) {
             if (linkResult.error) {
               recordBrokenLink(brokenLinks, { page: url, link: extLink, status: 'timeout/error', type: 'external' });
             } else if (linkResult.rateLimited) {
-              if (!rateLimited.some((r) => r.url === extLink)) rateLimited.push({ url: extLink, status: linkResult.status, kind: 'external-link' });
+              if (!rateLimited.some((r) => r.url === extLink)) rateLimited.push({ url: extLink, status: linkResult.status, kind: 'external-link', ...(linkResult.reason ? { reason: linkResult.reason } : {}) });
             } else if (linkResult.status >= 400) {
               recordBrokenLink(brokenLinks, { page: url, link: extLink, status: linkResult.status, type: 'external' });
             }
