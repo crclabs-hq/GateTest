@@ -8,6 +8,23 @@ const {
 } = require('./live-crawler-http-helpers');
 const { authHeadersFor } = require('./live-crawler-auth');
 const { extractVisibleText, extractTopHeadings } = require('../core/html-extract');
+const { isApiEndpointPath } = require('../core/api-path');
+
+// Does the HTML carry <tag> with these attribute values and a non-empty
+// `need` attribute — in ANY attribute order? `<meta content="…"
+// name="description">` and `<link href="…" rel="canonical">` are as valid as
+// the usual order, and the previous fixed-order regexes reported them missing.
+function hasHeadTag(html, tag, match, need) {
+  for (const m of html.matchAll(new RegExp(`<${tag}\\b([^>]*)>`, 'gi'))) {
+    const attrs = {};
+    for (const a of m[1].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
+      attrs[a[1].toLowerCase()] = a[2] ?? a[3] ?? a[4] ?? '';
+    }
+    const ok = Object.entries(match).every(([k, v]) => (attrs[k] || '').toLowerCase().split(/\s+/).includes(v));
+    if (ok && (attrs[need] || '').trim()) return true;
+  }
+  return false;
+}
 
 
 
@@ -122,14 +139,17 @@ async function crawlWithHttp(ctx) {
         titlesByUrl.set(url, title);
       }
 
-      const metaDescMatch = body.match(/<meta\s+[^>]*name\s*=\s*["']description["'][^>]*content\s*=\s*["']([^"']*)["']/i);
-      if (!metaDescMatch || metaDescMatch[1].trim().length === 0) {
-        missingMetaDescription.push({ url, message: 'No meta description tag' });
-      }
-
-      const canonicalMatch = body.match(/<link\s+[^>]*rel\s*=\s*["']canonical["'][^>]*href\s*=\s*["']([^"']+)["']/i);
-      if (!canonicalMatch) {
-        missingCanonical.push({ url, message: 'No <link rel="canonical"> tag' });
+      // An API endpoint that happens to answer HTML (a GraphQL explorer at
+      // /api/graphql — gluecron.com, 2026-10-04) is not a page search
+      // engines index: no description or canonical is owed. One definition
+      // of "API path", shared with the a11y and SEO live checks.
+      if (!isApiEndpointPath(url)) {
+        if (!hasHeadTag(body, 'meta', { name: 'description' }, 'content')) {
+          missingMetaDescription.push({ url, message: 'No meta description tag' });
+        }
+        if (!hasHeadTag(body, 'link', { rel: 'canonical' }, 'href')) {
+          missingCanonical.push({ url, message: 'No <link rel="canonical"> tag' });
+        }
       }
 
       if (pageResult.responseMs && pageResult.responseMs > slowThresholdMs) {
@@ -261,4 +281,5 @@ async function collectAssetStatuses(body, url, timeout, brokenScripts, brokenSty
   }
 }
 
-module.exports = { crawlWithHttp };
+module.exports = {
+  hasHeadTag, crawlWithHttp };
