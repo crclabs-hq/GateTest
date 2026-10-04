@@ -27,6 +27,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { literalKindAt } = require('../core/source-strip');
 const { scanDisclosure, buildDisclosureContext } = require('../core/disclosure-rules');
+const { retentionNeverScheduled, internalPricingExposure } = require('../core/retention-rules');
 const { scanAccessScope } = require('../core/access-scope-rules');
 const { scanAccountState } = require('../core/account-state-rules');
 const { scanHardcodedHosts } = require('../core/hardcoded-host-rules');
@@ -917,6 +918,17 @@ class SecurityModule extends BaseModule {
           suggestion: f.suggestion,
         });
       }
+    }
+    // Per-file economics in responses, and repo-wide retention routines
+    // nobody schedules (src/core/retention-rules.js).
+    const retention = [
+      ...configTexts.flatMap(({ relPath, content }) => internalPricingExposure(relPath, content)),
+      ...retentionNeverScheduled(configTexts),
+    ];
+    for (const f of retention) {
+      result.addCheck(`security:${f.rule}:${f.relPath}:${f.line}`, false, {
+        file: f.relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion,
+      });
     }
     // Cross-file contradictions (src/core/project-config-rules.js).
     for (const f of cspEvalConflict(configTexts)) {
