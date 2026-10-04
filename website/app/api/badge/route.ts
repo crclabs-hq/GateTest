@@ -1,11 +1,19 @@
 ﻿/**
  * Badge API — Generates SVG shield badges for README files.
  *
- * GET /api/badge?status=passing       → green "GateTest | passing" badge
- * GET /api/badge?status=failing       → red "GateTest | failing" badge
- * GET /api/badge?status=scanning      → yellow "GateTest | scanning" badge
- * GET /api/badge?modules=120          → "GateTest | 122 modules" badge
- * GET /api/badge                      → default "GateTest | quality gate" badge
+ * DECORATIVE ONLY. This route has no access to scan results and must never
+ * render a verdict — see the `status` branch below for why.
+ *
+ * The real, graded badge reads the latest completed scan for the repo:
+ *
+ *   /badge/{owner}/{repo}.svg   → actual grade, or a grey "not scanned"
+ *
+ * This route:
+ *   GET /api/badge?repo=owner/name      → 307 to the graded badge above
+ *   GET /api/badge?modules=42           → "GateTest | 42 modules" badge
+ *   GET /api/badge                      → default "GateTest | quality gate"
+ *   GET /api/badge?status=anything      → grey "unverified" — never the
+ *                                         caller's string, never green
  *
  * Returns SVG with Cache-Control headers for CDN caching.
  */
@@ -13,13 +21,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { escapeXml } from "../../lib/badge-svg";
 
-const COLORS: Record<string, string> = {
-  passing: "#22c55e",
-  failing: "#ef4444",
-  scanning: "#eab308",
-  blocked: "#ef4444",
-  default: "#10b981",
-};
+// The verdict colours (passing green, failing red, …) lived here too; with no
+// scan behind this route there is no verdict to colour, so they are gone.
+const DEFAULT_COLOR = "#10b981";
+
+// Grey — never the green of a real pass. See the `status` branch in GET.
+const UNVERIFIED_COLOR = "#6b7280";
 
 function generateBadge(rawLabel: string, rawMessage: string, color: string): string {
   const label = escapeXml(rawLabel.slice(0, 100));
@@ -73,14 +80,27 @@ export async function GET(req: NextRequest) {
   let color: string;
 
   if (status) {
-    message = status;
-    color = COLORS[status] || COLORS.default;
-  } else if (modules) {
+    // A caller-supplied status is NOT a scan result. This branch used to do
+    // `message = status; color = COLORS[status]`, so /api/badge?status=passing
+    // rendered a green "GateTest | passing" shield from a query string alone —
+    // no repo, no lookup, no scan. Anyone could paste it into any README and
+    // show GateTest's certification of code GateTest had never seen, served
+    // from our own domain. The badge is the product's trust signal; a
+    // forgeable one launders an unverified claim through our brand.
+    //
+    // Still an SVG rather than a 4xx so existing READMEs don't show a broken
+    // image — but it now says exactly what it knows, which is nothing. A real
+    // verdict lives at /badge/{owner}/{repo}.svg.
+    message = "unverified";
+    color = UNVERIFIED_COLOR;
+  } else if (modules && /^\d{1,4}$/.test(modules)) {
+    // Digits only: `?modules=` must not become a second way to put arbitrary
+    // words ("A+ grade", "passing") on a GateTest-branded badge.
     message = `${modules} modules`;
-    color = COLORS.default;
+    color = DEFAULT_COLOR;
   } else {
     message = "quality gate";
-    color = COLORS.default;
+    color = DEFAULT_COLOR;
   }
 
   const svg = generateBadge(label, message, color);

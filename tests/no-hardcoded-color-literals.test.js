@@ -93,7 +93,7 @@ const SHRINKING_ALLOWLIST = {
   'how-it-works/opengraph-image.tsx': 15, // OG image PNG generation (Next ImageResponse) — its own fixed canvas, not a themed page
   'opengraph-image.tsx': 8, // same — the site-wide OG image generator
   'api/score/route.ts': 12, // badge/score SVG bytes served to third parties
-  'api/badge/route.ts': 11,
+  'api/badge/route.ts': 8, // SVG badge bytes served to READMEs; was 11 until the verdict colours went (badge-cannot-be-forged)
   'api/badge/[repo]/route.ts': 11,
   'badge/[owner]/[repo]/route.ts': 4,
   'badge/page.tsx': 8, // the badge-preview grid's own fixed per-grade SVG palette (A green … F red), same category as lib/badge-svg.ts
