@@ -253,6 +253,13 @@ describe('health-composite: wiring', () => {
     }
   });
 
+  it('an invalid mail key reads as down "rejected the key", not "answered unexpectedly" (Resend: 400 validation_error)', () => {
+    // Measured 2026-10-04: GET https://api.resend.com/domains with a bad key
+    // answers 400 {"name":"validation_error","message":"API key is invalid"}.
+    assert.match(route, /r\.status === 400 && r\.json && r\.json\.name === "validation_error" && \/api key\/i\.test/);
+    assert.match(route, /mail provider rejected the key \(invalid API key\)/);
+  });
+
   it('a probe that answers unexpectedly reports the HTTP status it got', () => {
     assert.match(route, /mail provider answered unexpectedly \(HTTP \$\{r\.status\}\)/);
     assert.match(route, /runtime worker platform status not answering \(HTTP \$\{r\.status\}\)/);
