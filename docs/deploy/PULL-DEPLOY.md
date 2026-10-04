@@ -247,6 +247,37 @@ add one line to `gatetest-pull-deploy.service`'s `[Service]` block —
 unit in place exactly as it always has (brief 502s, no health check, no
 switch step) until the box is ready to migrate.
 
+## Build in staging, then swap — no more 500s during the build (2026-10-04)
+
+Blue/green closes the *restart* window. It does not close the *build*
+window: both instances serve the same checkout's `website/.next`, and
+`deploy-on-box.sh` used to run `npm run build` straight into it. For the
+whole build the live process answered **HTTP 500 for every
+`/_next/static` chunk** — the HTML loaded, its JavaScript and CSS did not.
+A live crawl of gatetest.io hit 31 of them during the 00:40Z deploy on
+2026-10-04; locally, an in-place build returned 500 for a chunk on 58 of
+60 seconds.
+
+`deploy-on-box.sh` now builds with `NEXT_DIST_DIR=.next-staging`
+(`website/next.config.ts` reads it; unset everywhere else, so it is `.next`),
+refuses to swap if the build wrote no `BUILD_ID`, then:
+
+1. copies the serving build's hashed `static/` files into the new build
+   (never overwriting; files older than seven days are pruned so `static/`
+   does not grow for ever) — a page the old process rendered, a tab left
+   open across the deploy, or the old instance during the blue/green
+   handover still finds its own chunk names;
+2. renames `.next` → `.next-prev` and `.next-staging` → `.next`;
+3. restarts as before.
+
+Verified locally against a running `next start`: 0 non-200 responses on a
+page and its chunk across the whole staged build and swap (35 probes), and
+routes the old process had not yet loaded still answered 200 before the
+restart. `website/tsconfig.json` already lists the `.next-staging` type
+paths, so a staging build does not rewrite a tracked file (the dirty-tree
+check, exit 11); `.next-staging/` and `.next-prev/` are gitignored.
+`tests/deploy-build-swap.test.js` runs the script's own swap block.
+
 ## Recommended hardening: run as non-root
 
 **Today's default is `User=root`**, because `/opt/gatetest` is root-owned and

@@ -194,8 +194,38 @@ npm install --no-audit --no-fund
 # `next build` type-checks it. Every build failed the same way for a day
 # while the running process served without its files. Clear the dev and
 # typegen output before building; the production build recreates .next/types.
-rm -rf website/.next/dev website/.next/types
-(cd website && npm install --no-audit --no-fund && npm run build)
+#
+# Build into a STAGING directory, never into the .next the running server is
+# serving from. Building in place replaced .next/static under the live
+# process: every /_next/static chunk answered HTTP 500 for the length of the
+# build, on every deploy (2026-10-04: a live crawl hit 31 of them mid-deploy;
+# reproduced locally, 58 of 60 seconds of an in-place build). The swap below
+# is two renames; the restart follows immediately.
+rm -rf website/.next/dev website/.next/types website/.next-staging
+(cd website && npm install --no-audit --no-fund && NEXT_DIST_DIR=.next-staging npm run build)
+if [ ! -f website/.next-staging/BUILD_ID ]; then
+  echo "[deploy] ERROR: the build reported success but wrote no website/.next-staging/BUILD_ID — not swapping" >&2
+  exit 1
+fi
+# Keep the previous build's hashed static files in the new one: a page the
+# old process rendered (or a tab left open across the deploy) still asks for
+# its own chunk names, and hashed names never collide. -n never overwrites.
+# -p keeps each file's age, so carried-over chunks a week old are dropped
+# rather than copied forward by every deploy for ever.
+# (A loop, not `cp -n`: its no-clobber behaviour is changing across
+# coreutils releases and it warns about it on stderr.)
+if [ -d website/.next/static ]; then
+  (cd website/.next/static && find . -type f) | while IFS= read -r f; do
+    dest="website/.next-staging/static/$f"
+    [ -e "$dest" ] && continue
+    mkdir -p "$(dirname "$dest")"
+    cp -p "website/.next/static/$f" "$dest"
+  done
+  find website/.next-staging/static -type f -mtime +7 -delete
+fi
+rm -rf website/.next-prev
+if [ -d website/.next ]; then mv website/.next website/.next-prev; fi
+mv website/.next-staging website/.next
 
 # Restart the service.
 if [ -n "${GATETEST_RESTART_CMD:-}" ]; then
