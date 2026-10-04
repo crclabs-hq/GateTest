@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-10-03T09:26:17.401Z",
+  "generatedAt": "2026-10-04T10:03:38.058Z",
   "source": "scripts/real-world-precision.js",
   "note": "Measured on every run against pinned commits of repositories we do not control. Ceilings only ratchet down. Do not hand-edit — run the script.",
-  "engineVersion": "1.61.1",
-  "engineCommit": "82cd03e3",
+  "engineVersion": "1.62.0",
+  "engineCommit": "d243f232",
   "repos": [
     {
       "name": "express",
@@ -41,7 +41,7 @@
       "sha": "687eb7dcc100ea3e548ebba227173b886789e670",
       "why": "TypeScript HTTP client with a benchmark/ tree — a known scope trap",
       "blocking": 0,
-      "liveAdvisories": 3,
+      "liveAdvisories": 0,
       "ceiling": 0,
       "softened": 3
     },
@@ -53,7 +53,7 @@
       "blocking": 14,
       "liveAdvisories": 0,
       "ceiling": 14,
-      "softened": 57
+      "softened": 56
     },
     {
       "name": "zod",
@@ -80,9 +80,9 @@
       "url": "https://github.com/rails/rails.git",
       "sha": "1ec64ce82451c52d7407fa665ea5f95291430c23",
       "why": "Ruby at scale — instance_eval in the routes loader, backtick-quoted words in error messages that a naive shell-interp rule read as commands",
-      "blocking": 34,
+      "blocking": 33,
       "liveAdvisories": 0,
-      "ceiling": 34,
+      "ceiling": 33,
       "softened": 17
     },
     {
@@ -173,7 +173,7 @@
       "blocking": 7,
       "liveAdvisories": 0,
       "ceiling": 7,
-      "softened": 29
+      "softened": 28
     },
     {
       "name": "apollo-server",
@@ -193,7 +193,7 @@
       "blocking": 12,
       "liveAdvisories": 0,
       "ceiling": 12,
-      "softened": 18
+      "softened": 16
     },
     {
       "name": "NodeGoat",
@@ -534,27 +534,6 @@
       "controlPairs": 0
     },
     {
-      "rule": "secrets",
-      "module": "secrets",
-      "findings": 7,
-      "onZeroCeilingRepos": 0,
-      "repos": [
-        {
-          "name": "rails",
-          "sha": "1ec64ce82451c52d7407fa665ea5f95291430c23"
-        },
-        {
-          "name": "nest",
-          "sha": "39fbddae51281ca56bf2fed9123d98e61509066c"
-        },
-        {
-          "name": "NodeGoat",
-          "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
-        }
-      ],
-      "controlPairs": 1
-    },
-    {
       "rule": "money-float:arithmetic",
       "module": "moneyFloat",
       "findings": 7,
@@ -659,6 +638,23 @@
         }
       ],
       "controlPairs": 0
+    },
+    {
+      "rule": "secrets",
+      "module": "secrets",
+      "findings": 6,
+      "onZeroCeilingRepos": 0,
+      "repos": [
+        {
+          "name": "nest",
+          "sha": "39fbddae51281ca56bf2fed9123d98e61509066c"
+        },
+        {
+          "name": "NodeGoat",
+          "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
+        }
+      ],
+      "controlPairs": 1
     },
     {
       "rule": "async-iteration:async-reduce",
@@ -818,27 +814,6 @@
       "controlPairs": 0
     },
     {
-      "rule": "security:npm-audit",
-      "module": "security",
-      "findings": 3,
-      "onZeroCeilingRepos": 1,
-      "repos": [
-        {
-          "name": "got",
-          "sha": "687eb7dcc100ea3e548ebba227173b886789e670"
-        },
-        {
-          "name": "nest",
-          "sha": "39fbddae51281ca56bf2fed9123d98e61509066c"
-        },
-        {
-          "name": "NodeGoat",
-          "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
-        }
-      ],
-      "controlPairs": 1
-    },
-    {
       "rule": "perf:lazy-loading",
       "module": "performance",
       "findings": 3,
@@ -864,27 +839,6 @@
         {
           "name": "hono",
           "sha": "eebdf7be39abf0a872671835ccce0c4f03ea497a"
-        },
-        {
-          "name": "trpc",
-          "sha": "66d054454a3339dd8421da9dcf0648f92816f704"
-        }
-      ],
-      "controlPairs": 0
-    },
-    {
-      "rule": "bash-safety:pipe-true",
-      "module": "bashSafety",
-      "findings": 3,
-      "onZeroCeilingRepos": 0,
-      "repos": [
-        {
-          "name": "hono",
-          "sha": "eebdf7be39abf0a872671835ccce0c4f03ea497a"
-        },
-        {
-          "name": "laravel",
-          "sha": "cdbd17f7e3257e8ae4207d3c3bef6058452d5f72"
         },
         {
           "name": "trpc",
@@ -1053,6 +1007,40 @@
       "controlPairs": 0
     },
     {
+      "rule": "bash-safety:pipe-true",
+      "module": "bashSafety",
+      "findings": 2,
+      "onZeroCeilingRepos": 0,
+      "repos": [
+        {
+          "name": "laravel",
+          "sha": "cdbd17f7e3257e8ae4207d3c3bef6058452d5f72"
+        },
+        {
+          "name": "trpc",
+          "sha": "66d054454a3339dd8421da9dcf0648f92816f704"
+        }
+      ],
+      "controlPairs": 0
+    },
+    {
+      "rule": "security:npm-audit",
+      "module": "security",
+      "findings": 2,
+      "onZeroCeilingRepos": 0,
+      "repos": [
+        {
+          "name": "nest",
+          "sha": "39fbddae51281ca56bf2fed9123d98e61509066c"
+        },
+        {
+          "name": "NodeGoat",
+          "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
+        }
+      ],
+      "controlPairs": 1
+    },
+    {
       "rule": "html:unclosed:html",
       "module": "syntax",
       "findings": 1,
@@ -1113,32 +1101,6 @@
         {
           "name": "fastify",
           "sha": "15ebc8e2fe6932d3e91afa84709523804f8a2537"
-        }
-      ],
-      "controlPairs": 0
-    },
-    {
-      "rule": "security:npm-audit:cacheable-request",
-      "module": "security",
-      "findings": 1,
-      "onZeroCeilingRepos": 1,
-      "repos": [
-        {
-          "name": "got",
-          "sha": "687eb7dcc100ea3e548ebba227173b886789e670"
-        }
-      ],
-      "controlPairs": 0
-    },
-    {
-      "rule": "security:npm-audit:http-cache-semantics",
-      "module": "security",
-      "findings": 1,
-      "onZeroCeilingRepos": 1,
-      "repos": [
-        {
-          "name": "got",
-          "sha": "687eb7dcc100ea3e548ebba227173b886789e670"
         }
       ],
       "controlPairs": 0
@@ -1256,19 +1218,6 @@
         {
           "name": "nest",
           "sha": "39fbddae51281ca56bf2fed9123d98e61509066c"
-        }
-      ],
-      "controlPairs": 0
-    },
-    {
-      "rule": "perf:interval-cleanup",
-      "module": "performance",
-      "findings": 1,
-      "onZeroCeilingRepos": 0,
-      "repos": [
-        {
-          "name": "trpc",
-          "sha": "66d054454a3339dd8421da9dcf0648f92816f704"
         }
       ],
       "controlPairs": 0
@@ -1406,32 +1355,6 @@
     {
       "rule": "seo:h1-missing",
       "module": "seo",
-      "findings": 1,
-      "onZeroCeilingRepos": 0,
-      "repos": [
-        {
-          "name": "prisma",
-          "sha": "dd846dcc8f0653099d1a10c457b1603d96bfafc7"
-        }
-      ],
-      "controlPairs": 0
-    },
-    {
-      "rule": "env-vars:missing-from-example:REACT_ROUTER_DEMO_PG_POOL_MAX",
-      "module": "envVars",
-      "findings": 1,
-      "onZeroCeilingRepos": 0,
-      "repos": [
-        {
-          "name": "prisma",
-          "sha": "dd846dcc8f0653099d1a10c457b1603d96bfafc7"
-        }
-      ],
-      "controlPairs": 0
-    },
-    {
-      "rule": "env-vars:missing-from-example:PRISMA_NEXT_CONTRACT_SOURCE",
-      "module": "envVars",
       "findings": 1,
       "onZeroCeilingRepos": 0,
       "repos": [
@@ -1696,7 +1619,7 @@
     "bands": [
       {
         "confidence": 1,
-        "precision": 160,
+        "precision": 156,
         "recall": 53,
         "rules": {
           "precision": {
@@ -1704,9 +1627,6 @@
             "python:exec": 4,
             "error-swallow:catch-noop": 4,
             "auth-bypass": 1,
-            "security:npm-audit:cacheable-request": 1,
-            "security:npm-audit:http-cache-semantics": 1,
-            "security:npm-audit": 2,
             "quality:console.log/debug/info found": 7,
             "quality:innerHTML assignment detected — use textContent or sanitize": 4,
             "perf:event-cleanup": 12,
@@ -1727,7 +1647,6 @@
             "links:javascript-href": 2,
             "ci-security:branch-pin": 6,
             "python:sql-concat": 11,
-            "secrets": 2,
             "quality:eval() usage detected": 4,
             "security:eval()": 4,
             "dockerfile:curl-pipe-sh": 1,
@@ -1742,7 +1661,9 @@
             "bash-safety:pipe-true": 2,
             "secrets:gitignore-.env": 1,
             "kotlin:todo-call": 6,
+            "secrets": 1,
             "security:npm-audit:ws": 1,
+            "security:npm-audit": 1,
             "async-iteration:async-reduce": 6,
             "ci-security:shell-injection": 1,
             "security:sql-injection": 4,
@@ -1789,7 +1710,7 @@
       },
       {
         "confidence": 0.6,
-        "precision": 64,
+        "precision": 63,
         "recall": 0,
         "rules": {
           "precision": {
@@ -1799,7 +1720,6 @@
             "a11y:input-label": 19,
             "perf:lazy-loading": 2,
             "security:eval()": 4,
-            "bash-safety:pipe-true": 1,
             "bash-safety:devnull-swallow": 1,
             "syntax": 1,
             "quality:innerHTML assignment detected — use textContent or sanitize": 2,
@@ -1815,7 +1735,7 @@
       },
       {
         "confidence": 0.4,
-        "precision": 42,
+        "precision": 39,
         "recall": 0,
         "rules": {
           "precision": {
@@ -1829,7 +1749,6 @@
             "data:migration-drop": 2,
             "sql:drop-table": 2,
             "perf:render-blocking": 1,
-            "perf:interval-cleanup": 1,
             "sql:drop-column": 1,
             "sql:add-notnull-no-default": 1,
             "sql:set-notnull": 3,
@@ -1840,8 +1759,6 @@
             "env-vars:missing-from-example:AUTH_GITHUB_SECRET": 1,
             "openapi-drift:undocumented-route:GET:/": 1,
             "error-swallow:catch-noop": 2,
-            "env-vars:missing-from-example:REACT_ROUTER_DEMO_PG_POOL_MAX": 1,
-            "env-vars:missing-from-example:PRISMA_NEXT_CONTRACT_SOURCE": 1,
             "redos:user-controlled-regex": 1,
             "money-float:arithmetic": 7
           },
@@ -1889,61 +1806,61 @@
     "sweep": [
       {
         "threshold": 0.5,
-        "precisionBlocking": 224,
+        "precisionBlocking": 219,
         "recallBlocking": 53,
         "shipped": false
       },
       {
         "threshold": 0.6,
-        "precisionBlocking": 224,
+        "precisionBlocking": 219,
         "recallBlocking": 53,
         "shipped": false
       },
       {
         "threshold": 0.65,
-        "precisionBlocking": 160,
+        "precisionBlocking": 156,
         "recallBlocking": 53,
         "shipped": false
       },
       {
         "threshold": 0.7,
-        "precisionBlocking": 160,
+        "precisionBlocking": 156,
         "recallBlocking": 53,
         "shipped": true
       },
       {
         "threshold": 0.75,
-        "precisionBlocking": 160,
+        "precisionBlocking": 156,
         "recallBlocking": 53,
         "shipped": false
       },
       {
         "threshold": 0.8,
-        "precisionBlocking": 160,
+        "precisionBlocking": 156,
         "recallBlocking": 53,
         "shipped": false
       },
       {
         "threshold": 0.85,
-        "precisionBlocking": 160,
+        "precisionBlocking": 156,
         "recallBlocking": 53,
         "shipped": false
       },
       {
         "threshold": 0.9,
-        "precisionBlocking": 160,
+        "precisionBlocking": 156,
         "recallBlocking": 53,
         "shipped": false
       },
       {
         "threshold": 0.95,
-        "precisionBlocking": 160,
+        "precisionBlocking": 156,
         "recallBlocking": 53,
         "shipped": false
       },
       {
         "threshold": 1,
-        "precisionBlocking": 160,
+        "precisionBlocking": 156,
         "recallBlocking": 53,
         "shipped": false
       }
@@ -1953,9 +1870,9 @@
       "above": 1
     },
     "softened": {
-      "precisionTotal": 323,
-      "precisionBlocking": 160,
-      "precisionSoftened": 163,
+      "precisionTotal": 315,
+      "precisionBlocking": 156,
+      "precisionSoftened": 159,
       "recallTotal": 53,
       "recallBlocking": 53,
       "recallLost": 0
