@@ -194,6 +194,12 @@ async function probeMail(): Promise<Reading> {
   if (r.status === 0) return { status: "down", reason: "mail provider unreachable" };
   if (r.status === 200) return { status: "ok", reason: "mail provider accepted the key" };
   if (r.status === 401 || r.status === 403) return { status: "down", reason: "mail provider rejected the key" };
+  // Resend answers an INVALID key with 400 validation_error "API key is
+  // invalid", not 401 (measured 2026-10-04). Until then this read as
+  // "answered unexpectedly (HTTP 400)" while no mail could be sent at all.
+  if (r.status === 400 && r.json && r.json.name === "validation_error" && /api key/i.test(String(r.json.message || ""))) {
+    return { status: "down", reason: "mail provider rejected the key (invalid API key)" };
+  }
   if (r.status === 429) return { status: "degraded", reason: "mail provider rate-limited the check" };
   if (r.status >= 500) return { status: "down", reason: "mail provider not answering" };
   return { status: "degraded", reason: `mail provider answered unexpectedly (HTTP ${r.status})` };
