@@ -84,7 +84,9 @@ function retentionNeverScheduled(files) {
 }
 
 // Fields that are the platform's own economics, not the customer's price.
-const PRICING_KEY_RE = /^\s*(?:wholesale\w*|(?:margin|markup)(?:Cents|Usd|Micro\w*|Percent|Pct|Bps|Amount|Rate|Price)\w*|(?:unit|supplier|vendor|upstream|our|platform)Cost\w*|cost(?:Price|Basis)\w*)\s*:/i;
+const PRICING_NAME = String.raw`(?:wholesale\w*|(?:margin|markup)(?:Cents|Usd|Micro\w*|Percent|Pct|Bps|Amount|Rate|Price)\w*|(?:unit|supplier|vendor|upstream|our|platform)Cost\w*|cost(?:Price|Basis)\w*)`;
+// `key: value` — or the shorthand `key,` (Tallrig esim.ts toPackageView).
+const PRICING_KEY_RE = new RegExp(String.raw`^\s*${PRICING_NAME}\s*(?::|,\s*$|$)`, 'i');
 // A response leaving the handler.
 const HANDLER_FILE_RE = /\b[a-z]\w*Procedure\b|\.(?:query|mutation)\s*\(|\b(?:c|res|ctx)\.json\s*\(|\bResponse\.json\s*\(/;
 // A nested object that exists to hold operator-only detail.
@@ -102,6 +104,27 @@ function enclosingHandler(lines, i) {
     return lines.slice(Math.max(0, j - 3), j + 3).join(' ');
   }
   return null;
+}
+
+const TOP_FN_RE = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([\w$]+)\s*[(<]|^(?:export\s+)?const\s+([\w$]+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>/;
+function helperFeedsCustomerHandler(lines, i) {
+  let name = null;
+  for (let j = i; j >= Math.max(0, i - 200); j--) {
+    const m = TOP_FN_RE.exec(lines[j]);
+    if (m) { name = m[1] || m[2]; break; }
+  }
+  if (!name) return false;
+  for (let j = 0; j < lines.length; j++) {
+    if (!lines[j].includes(`${name}(`) || TOP_FN_RE.test(lines[j])) continue;
+    // What it builds must head for the caller: returned, mapped or yielded —
+    // not a write (`set: row(…)` in an upsert, `.values(row(…))`).
+    const call = lines[j];
+    if (/\b(?:set|values|where)\s*[:(]\s*[\w$.]*\(|\.(?:values|set|insert|update|upsert)\s*\(/.test(call)) continue;
+    if (!/\breturn\b|\.map\s*\(|=>|\byield\b|\.json\s*\(/.test(call)) continue;
+    const handler = enclosingHandler(lines, j);
+    if (handler && !ADMIN_GATE_RE.test(handler)) return true;
+  }
+  return false;
 }
 
 function internalPricingExposure(relPath, content) {
@@ -140,7 +163,12 @@ function internalPricingExposure(relPath, content) {
     // Only a handler's answer is a response: a plain helper that returns a
     // row for an insert is not (Tallrig domains.ts claimRegistrationRow).
     const handler = enclosingHandler(lines, headIdx);
-    if (!handler || ADMIN_GATE_RE.test(handler)) continue;
+    if (handler && ADMIN_GATE_RE.test(handler)) continue;
+    // A view helper (`function toPackageView(…) { return { … } }`) is a
+    // response when a customer handler in this file returns what it builds
+    // (Tallrig esim listPackages, a publicProcedure, mapped every package
+    // through one). A helper only admin handlers call, or none, is not.
+    if (!handler && !helperFeedsCustomerHandler(lines, headIdx)) continue;
     const key = lines[i].trim().split(':')[0];
     out.push({
       rule: 'internal-pricing-exposure',

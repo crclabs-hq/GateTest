@@ -175,7 +175,9 @@ function buildCrawlFindings(data) {
     findings.push({
       type: 'rate-limited',
       severity: r.kind === 'page' ? 'warning' : 'info',
-      message: `not checked: the site answered HTTP ${r.status} (rate limited) to this ${r.kind || 'URL'} even after backing off — not counted as broken`,
+      message: r.reason === 'bot-challenge'
+        ? `not checked: the site answered HTTP ${r.status} with a bot challenge to this ${r.kind || 'URL'} — a scanner cannot pass it, so it is not counted as broken`
+        : `not checked: the site answered HTTP ${r.status} (rate limited) to this ${r.kind || 'URL'} even after backing off — not counted as broken`,
       url: r.url || null,
     });
   }
