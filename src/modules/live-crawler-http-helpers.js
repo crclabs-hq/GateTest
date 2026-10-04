@@ -133,18 +133,19 @@ function fetchPageOnce(url, timeout, extraHeaders, _originHost) {
   });
 }
 
-function checkUrlOnce(url, timeout, extraHeaders) {
+function checkUrlOnce(url, timeout, extraHeaders, method = 'HEAD') {
   return new Promise((resolve, reject) => {
     const parsedUrl = new URL(url);
     const client = parsedUrl.protocol === 'https:' ? https : http;
 
     const req = client.request(url, {
-      method: 'HEAD',
+      method,
       timeout,
       headers: { 'User-Agent': UA, ...(extraHeaders || {}) },
     }, (res) => {
       resolve({ url, status: res.statusCode, statusText: res.statusMessage, headers: res.headers });
-      res.resume();
+      // A GET is only here for its status line: stop the body.
+      if (method === 'GET') res.destroy(); else res.resume();
     });
 
     req.on('error', reject);
@@ -453,11 +454,33 @@ function fetchPage(url, timeout, extraHeaders) {
   return withRateLimitRetry(url, () => fetchPageOnce(url, timeout, extraHeaders));
 }
 
-function checkUrl(url, timeout, extraHeaders) {
-  return withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders));
+// A bot challenge is the site refusing a scanner, not the page being gone:
+// Cloudflare answers 403 with `cf-mitigated: challenge` (claude.ai,
+// npmjs.com, vultr.com on 2026-10-04), other WAFs a 403 from the edge.
+function isBotChallenge(res) {
+  if (!res || (res.status !== 403 && res.status !== 503)) return false;
+  const h = res.headers || {};
+  const mitigated = String(h['cf-mitigated'] || '').toLowerCase();
+  if (mitigated === 'challenge') return true;
+  const server = String(h.server || '').toLowerCase();
+  return res.status === 403 && (/^cloudflare$|akamaighost|^ddos-guard/.test(server) || h['x-amzn-waf-action'] !== undefined);
+}
+
+async function checkUrl(url, timeout, extraHeaders) {
+  let res = await withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders));
+  // Some servers answer HEAD with 404/405/403 for a page a browser's GET
+  // gets fine (marketplace.visualstudio.com/items: HEAD 404, GET 200). A
+  // link is broken only if a GET fails too.
+  if (res && !res.rateLimited && res.status >= 400) {
+    const viaGet = await withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders, 'GET'));
+    if (viaGet) res = viaGet;
+  }
+  if (res && !res.rateLimited && isBotChallenge(res)) return { ...res, rateLimited: true, reason: 'bot-challenge' };
+  return res;
 }
 
 module.exports = {
+  isBotChallenge,
   fetchPage, checkUrl, extractLinks, extractImages, getSuggestion,
   extractTitle, extractDeclaredIconHref,
   normaliseCrawlUrl, extractCanonicalHref, aliasTarget,
