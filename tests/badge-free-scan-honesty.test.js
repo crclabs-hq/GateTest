@@ -43,10 +43,12 @@ describe('premise: playground/free scans have no server-side store', () => {
     }
   });
 
-  it('the share/permalink mechanism encodes the result client-side, not server-side', () => {
+  it('the share/permalink carries the result in the URL (signed since 2026-10-04), not in a store', () => {
+    // Still no server-side store: the link IS the result, now signed by the
+    // server that ran the scan (lib/share-token.js) so it cannot be forged.
     const src = read('website/app/playground/page.tsx');
-    assert.match(src, /function encodeShareData/, 'expected the client-side share encoder to still exist');
-    assert.match(src, /btoa\(encodeURIComponent\(JSON\.stringify\(payload\)\)\)/, 'share data must be encoded into the URL, not posted to a store');
+    assert.match(src, /\/playground\?s=\$\{result\.shareToken\}/, 'the permalink carries the signed token');
+    assert.doesNotMatch(read(PLAYGROUND_STREAM_ROUTE), /getDb\(/);
   });
 });
 

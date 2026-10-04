@@ -92,6 +92,7 @@ function loadStreamPost(mocks) {
     ['require("@/app/lib/free-scan-viewer")', 'global.__PG_MOCK_FREE_SCAN_VIEWER__'],
     ['require("@/app/lib/customer-session")', 'global.__PG_MOCK_CUSTOMER_SESSION__'],
     ['require("@/app/lib/scan-grade")', 'global.__PG_MOCK_SCAN_GRADE__'],
+    ['require("@/app/lib/share-token")', 'global.__PG_MOCK_SHARE_TOKEN__'],
   ];
   let patched = outputText;
   for (const [from, to] of replacements) {
@@ -105,6 +106,7 @@ function loadStreamPost(mocks) {
   global.__PG_MOCK_FREE_SCAN_VIEWER__ = mocks.freeScanViewer;
   global.__PG_MOCK_CUSTOMER_SESSION__ = mocks.customerSession;
   global.__PG_MOCK_SCAN_GRADE__ = mocks.scanGrade;
+  global.__PG_MOCK_SHARE_TOKEN__ = mocks.shareToken || require('../website/app/lib/share-token');
 
   const Module = require('node:module');
   const modPath = path.join(ROOT, STREAM_ROUTE);

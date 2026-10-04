@@ -101,14 +101,17 @@ interface ScanResult {
   topFindings: Finding[];
   upgradeNote: string;
   error?: string;
-  sharedAt?: number;
+  /** The result signed by the server that ran the scan (lib/share-token.js).
+   *  The share link carries this, never the raw result. Null when the
+   *  server has no signing key: no share link is offered then. */
+  shareToken?: string | null;
   /** Issue #662 — browser-measured wall time, click to render, added
    *  client-side (never by the server, which cannot see TLS/proxy time
    *  before the request arrives or transfer/render time after it leaves).
    *  Absent on share links minted before this fix; the header then shows
    *  only the "server time" (`coverage.wallMs`) number. Carried through
-   *  encodeShareData/decodeShareData like every other field so a restored
-   *  share link shows the original browser time rather than recomputing it. */
+   *  A restored share link shows the server-signed result only, so it has
+   *  no browser time of its own and shows the server time. */
   clientMs?: number | null;
 }
 
@@ -150,47 +153,28 @@ function severityOf(raw: string | undefined): Severity {
   return raw === "error" || raw === "critical" || raw === "warning" || raw === "info" ? raw : "warning";
 }
 
-// Share links encode the whole result client-side (no backend store — see
-// SHARE_EXPIRY_MS note below) so "shareable URL" works without a new
-// dependency (Vercel KV/Redis aren't in the approved stack). The embedded
-// `sharedAt` timestamp is what "expires after 48 hours" actually checks —
-// the underlying URL data doesn't vanish, but the page treats it as
-// expired and refuses to render it past the window, same practical effect
-// for the intended use case (a link shared once, checked within a couple
-// days) without needing new infra.
-const SHARE_EXPIRY_MS = 48 * 60 * 60 * 1000;
-
-function encodeShareData(result: ScanResult): string {
-  const payload = { ...result, sharedAt: Date.now() };
-  return btoa(encodeURIComponent(JSON.stringify(payload))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function decodeShareData(encoded: string): ScanResult | null {
-  try {
-    const base64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
-    const json = decodeURIComponent(atob(base64));
-    const data = JSON.parse(json) as ScanResult;
-    if (!data.sharedAt || Date.now() - data.sharedAt > SHARE_EXPIRY_MS) return null;
-    return data;
-  } catch {
-    return null;
-  }
-}
+// Share links carry the result as the server signed it (`shareToken`, from
+// lib/share-token.js). Until 2026-10-04 the page base64'd its own copy of the
+// result into `?s=` and rendered whatever came back, so anyone could hand a
+// visitor a gatetest.io page with a made-up grade. A shared link is now only
+// rendered after /api/playground/share has verified the signature and the
+// 48-hour window.
 
 /**
  * F5 — a completed free scan gets a URL. Until 2026-09-22 the result replaced
  * the hero in place at `/playground`, so back or reload threw it away and the
  * only way to keep it was to press "Share results" first. The permalink is the
- * SAME 48h encoding the share button already produced — one mechanism, not a
- * second store — pushed to the address bar with replaceState as the result
- * renders. Reload re-reads `?s=` and the result comes back.
+ * signed share token — one mechanism, not a second store — pushed to the
+ * address bar with replaceState as the result renders. Reload re-verifies
+ * `?s=` with the server and the result comes back.
  *
  * Returns the URL, or null when the browser refuses the history write (the
  * encoded result is long; a refusal must not take the result down with it).
  */
 function pushPermalink(result: ScanResult): string | null {
+  if (!result.shareToken) return null; // no signing key on the server: no link
   try {
-    const url = `${window.location.origin}/playground?s=${encodeShareData(result)}`;
+    const url = `${window.location.origin}/playground?s=${result.shareToken}`;
     window.history.replaceState({}, "", url);
     return url;
   } catch {
@@ -421,15 +405,26 @@ export default function PlaygroundPage() {
     const params = new URLSearchParams(window.location.search);
     const shared = params.get("s");
     if (!shared) return;
-    const decoded = decodeShareData(shared);
-    if (decoded) {
-      setResult(decoded);
-      setIsSharedView(true);
-      setPermalink(window.location.href);
-      setGradeAnimating(false);
-    } else {
-      setError("This shared link has expired or is invalid — run a new scan below.");
-    }
+    let cancelled = false;
+    fetch("/api/playground/share", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ t: shared }),
+    })
+      .then(async (r) => {
+        const body = (await r.json().catch(() => ({}))) as { result?: ScanResult; error?: string };
+        if (cancelled) return;
+        if (r.ok && body.result) {
+          setResult({ ...body.result, shareToken: shared });
+          setIsSharedView(true);
+          setPermalink(window.location.href);
+          setGradeAnimating(false);
+        } else {
+          setError(body.error || "This shared link has expired or is invalid — run a new scan below.");
+        }
+      })
+      .catch(() => { if (!cancelled) setError("Could not verify this shared link — run a new scan below."); });
+    return () => { cancelled = true; };
   }, []);
 
   const runScan = useCallback(async (repoUrl: string) => {
@@ -555,7 +550,8 @@ export default function PlaygroundPage() {
   // the second half of the "reload loses it" complaint.
   const handleShare = useCallback(() => {
     if (!result) return;
-    const shareUrl = permalink || `${window.location.origin}/playground?s=${encodeShareData(result)}`;
+    const shareUrl = permalink || (result.shareToken ? `${window.location.origin}/playground?s=${result.shareToken}` : null);
+    if (!shareUrl) return;
     navigator.clipboard?.writeText(shareUrl).then(() => {
       setShareCopied(true);
       setTimeout(() => setShareCopied(false), 2000);
@@ -649,7 +645,8 @@ export default function PlaygroundPage() {
           <div className="rounded-xl border border-accent/25 bg-accent/5 px-4 py-3 flex items-center justify-between gap-3">
             <p className="text-sm text-accent">
               Viewing a saved result for <span className="font-mono">{result.repo_url.replace("https://github.com/", "")}</span>
-              {result.sharedAt && ` · shared ${Math.max(0, Math.round((Date.now() - result.sharedAt) / 3_600_000))}h ago`}
+              {result.scannedAt && ` · scanned ${Math.max(0, Math.round((Date.now() - Date.parse(result.scannedAt)) / 3_600_000))}h ago`}
+              {" · verified by GateTest"}
             </p>
             <button
               onClick={() => { setIsSharedView(false); setResult(null); setPermalink(null); window.history.replaceState({}, "", "/playground"); }}
@@ -756,6 +753,7 @@ export default function PlaygroundPage() {
                       <h3 className="text-sm font-bold text-muted uppercase tracking-widest font-mono">
                         Top Findings
                       </h3>
+                      {result.shareToken && (
                       <button
                         onClick={handleShare}
                         className="text-xs font-mono text-muted hover:text-foreground transition-colors flex items-center gap-1.5"
@@ -772,6 +770,7 @@ export default function PlaygroundPage() {
                           </>
                         )}
                       </button>
+                      )}
                     </div>
                     {/* issue #651 — the badge's own "needs account scan" copy says this
                         same thing; a customer reading a shared free-scan link should not
