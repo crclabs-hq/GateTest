@@ -322,7 +322,7 @@ class LiveCrawlerModule extends BaseModule {
       // after we backed off. Said, never silently passed (doctrine §6).
       result.addCheck('crawl:rate-limited', true, {
         severity: 'info',
-        message: `${rateLimited.length} URL(s) NOT checked — the site rate-limited the crawl (HTTP 429) even after backing off; they are not reported as broken`,
+        message: `${rateLimited.length} URL(s) NOT checked — the site rate-limited the crawl (HTTP 429) even after backing off, or answered a scanner with a bot challenge; they are not reported as broken`,
         details: rateLimited.slice(0, 30),
         suggestion: 'Re-run with a smaller --max-pages, or allow-list the scanner\'s user agent in the site\'s rate limiter.',
       });

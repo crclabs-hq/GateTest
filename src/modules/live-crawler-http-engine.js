@@ -193,7 +193,7 @@ async function crawlWithHttp(ctx) {
           if (linkResult.error) {
             recordBrokenLink(brokenLinks, { page: url, link: link.href, status: 'timeout/error', type: 'external' });
           } else if (linkResult.rateLimited) {
-            if (!rateLimited.some((r) => r.url === link.href)) rateLimited.push({ url: link.href, status: linkResult.status, kind: 'external-link' });
+            if (!rateLimited.some((r) => r.url === link.href)) rateLimited.push({ url: link.href, status: linkResult.status, kind: 'external-link', ...(linkResult.reason ? { reason: linkResult.reason } : {}) });
           } else if (linkResult.status >= 400) {
             recordBrokenLink(brokenLinks, { page: url, link: link.href, status: linkResult.status, type: 'external' });
           }
