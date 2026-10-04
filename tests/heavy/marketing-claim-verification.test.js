@@ -81,6 +81,9 @@ describe('marketing claim — hybrid engine models', () => {
           // not the engine running a stale model. Its own test file mirrors them.
           if (full.endsWith(path.join('src', 'modules', 'prompt-safety.js'))) continue;
           if (full.endsWith(path.join('tests', 'prompt-safety.test.js'))) continue;
+          // Same reason: this test feeds the deprecated-model detector a retired
+          // id as DATA (a pricing-table key) to prove it is not flagged as a call.
+          if (full.endsWith(path.join('tests', 'prompt-safety-data-and-typed-spread.test.js'))) continue;
           // Banned: older Opus (4-5/4-6/4-7 + dated), older Sonnets (4-5/4-7 + dated),
           // dated Haikus. Opus 4.8 is ALLOWED (the Fable refusal fallback); Fable 5,
           // Sonnet 4.6, and non-dated Haiku 4.5 are the current engine models.
