@@ -4,6 +4,12 @@
  * true when this same request would be let into /admin
  * (getAdminLoginFromCookies — e.g. a provider-verified email on the admin
  * allowlist), so the dashboard can link there; it grants nothing itself.
+ *
+ * `?optional=1` is for public pages that only want to know whether someone
+ * is signed in: an anonymous visitor gets 200 { authenticated: false }
+ * instead of a 401. Every anonymous visitor to /scan/status logged a red
+ * "401 (Unauthorized)" console error (2026-10-04 browser walk). Gated pages
+ * keep the 401 they redirect on.
  */
 
 import { NextResponse } from "next/server";
@@ -17,9 +23,12 @@ import { getAdminLoginFromCookies } from "../../../lib/admin-session";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const optional = new URL(request.url).searchParams.get("optional") === "1";
   const status = getOAuthConfig();
   if (!status.ok || !status.config) {
+    // Sign-in is not set up on this box: nobody is signed in.
+    if (optional) return NextResponse.json({ authenticated: false });
     return NextResponse.json({ error: "Not configured" }, { status: 503 });
   }
 
@@ -28,6 +37,7 @@ export async function GET() {
   const session = verifyCustomerSession(token, status.config.sessionSecret);
 
   if (!session) {
+    if (optional) return NextResponse.json({ authenticated: false });
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   }
 
