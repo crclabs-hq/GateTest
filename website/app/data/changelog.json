@@ -1,8 +1,8 @@
 {
   "source": "scripts/generate-changelog.js",
-  "generatedAt": "2026-10-04T07:09:36.637Z",
-  "ref": "HEAD",
-  "head": "13ef0811e33835bd1b63feb6a4143d93dea103a8",
+  "generatedAt": "2026-10-04T10:03:39.461Z",
+  "ref": "origin/main",
+  "head": "d243f2328edc339458a04d902f292aa5556af504",
   "currentVersion": "1.62.0",
   "limit": 150,
   "areas": [
@@ -17,6 +17,9 @@
     "other"
   ],
   "entries": [
+    {"sha":"d243f2328edc339458a04d902f292aa5556af504","short":"d243f23","date":"2026-10-04","pr":952,"title":"fix(playground): share links carry a server-signed result; a forged grade no longer renders","area":"website","areas":{"website":6,"tests":4},"files":10,"modules":[],"version":null},
+    {"sha":"1fbaccc2952b285e6ebe3e0a59f1793fcc3f0ead","short":"1fbaccc","date":"2026-10-04","pr":950,"title":"fix(web): /scan/status asks \"signed in?\" without a 401 for every anonymous visitor","area":"website","areas":{"website":2,"tests":1},"files":3,"modules":[],"version":null},
+    {"sha":"9228d084905b4151461406dc1e9bfab3bef00fe8","short":"9228d08","date":"2026-10-04","pr":951,"title":"fix(main-red): regenerate changelog.json at 1.62.0","area":"website","areas":{"website":1},"files":1,"modules":[],"version":null},
     {"sha":"13ef0811e33835bd1b63feb6a4143d93dea103a8","short":"13ef081","date":"2026-10-04","pr":909,"title":"Flywheel trainer report — 2026-10-03","area":"docs","areas":{"docs":16,"tests":1},"files":17,"modules":[],"version":null},
     {"sha":"2bd04bebc6fae1d8c376a8ee49fb40985b415654","short":"2bd04be","date":"2026-10-04","pr":910,"title":"Refresh website testing statistics — 2026-10-03","area":"website","areas":{"website":3,"corpus":1},"files":4,"modules":[],"version":null},
     {"sha":"04326e2f33a9ba79d773e3225e8d7e1bffeda43f","short":"04326e2","date":"2026-10-04","pr":947,"title":"release: v1.62.0 notes in the repo, published by the workflow under their own title","area":"ci","areas":{"ci":1,"docs":1},"files":2,"modules":[],"version":null},
@@ -144,9 +147,6 @@
     {"sha":"0ee079b69816623aa273b0a3f7f67bdbbd70e77f","short":"0ee079b","date":"2026-09-26","pr":764,"title":"docs(marketplace): listing copy says what the free App scan really runs","area":"docs","areas":{"docs":2,"website":1,"integrations":1},"files":4,"modules":[],"version":null},
     {"sha":"26d4d2b10198dcc5133daab744d399cacc3c8b29","short":"26d4d2b","date":"2026-09-26","pr":765,"title":"Precision scoreboard: per-rule table alongside the per-repo one (move 2)","area":"website","areas":{"website":4,"tests":3,"engine":2,"tooling":1},"files":10,"modules":[],"version":null},
     {"sha":"6984a0162dec4f4d64e602813f5ff34c51dff3b9","short":"6984a01","date":"2026-09-26","pr":756,"title":"Refresh website testing statistics — 2026-09-26","area":"website","areas":{"website":3},"files":3,"modules":[],"version":null},
-    {"sha":"475ef9fad6902e04a96fcdd4890706ee2b87bc3e","short":"475ef9f","date":"2026-09-26","pr":755,"title":"Flywheel trainer report — 2026-09-26","area":"docs","areas":{"docs":16,"tests":1},"files":17,"modules":[],"version":null},
-    {"sha":"fb47ce3f112a04ea6a78bb717430a34070f99ac8","short":"fb47ce3","date":"2026-09-26","pr":754,"title":"fix(fix-engine): failing unit tests become actionable fix targets (move 8)","area":"engine","areas":{"engine":5,"tests":1,"docs":1},"files":7,"modules":["unitTests"],"version":null},
-    {"sha":"8ae43c23caa50d4eda223746f13822f478c7d8a9","short":"8ae43c2","date":"2026-09-26","pr":749,"title":"security joins the standard suite inside a time budget (move 1)","area":"tests","areas":{"tests":3,"engine":2,"docs":2,"website":1,"integrations":1},"files":9,"modules":["security"],"version":null},
-    {"sha":"7ef96346d741d568df22d380c39a4d795e2dfebf","short":"7ef9634","date":"2026-09-26","pr":757,"title":"Integration: moves 3, 14, 17 — accepted risks, verdict source, report-dir/no-artifacts (#747, #748, #751)","area":"engine","areas":{"engine":20,"website":8,"tests":7,"docs":2,"tooling":1,"other":1},"files":39,"modules":["fakeFixDetector"],"version":null}
+    {"sha":"475ef9fad6902e04a96fcdd4890706ee2b87bc3e","short":"475ef9f","date":"2026-09-26","pr":755,"title":"Flywheel trainer report — 2026-09-26","area":"docs","areas":{"docs":16,"tests":1},"files":17,"modules":[],"version":null}
   ]
 }
