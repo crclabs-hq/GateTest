@@ -260,6 +260,18 @@ describe('health-composite: wiring', () => {
     assert.match(route, /mail provider rejected the key \(invalid API key\)/);
   });
 
+  it('a sending-only mail key reads as ok with its scope named, not down (Resend: 401 restricted_api_key)', () => {
+    // Resend error catalog: a key scoped to Sending access answers every
+    // non-send endpoint with 401 {"name":"restricted_api_key","message":
+    // "This API key is restricted to only send emails"}. Resend resolving
+    // the key and naming its scope IS the verification — a dead key answers
+    // "API key is invalid" instead (KI #113).
+    assert.match(route, /r\.status === 401 && r\.json && r\.json\.name === "restricted_api_key"/);
+    assert.match(route, /mail provider accepted the key \(sending-only scope; send endpoint not exercised\)/);
+    // The negative control stays: a bare 401/403 without that name is still a rejected key.
+    assert.match(route, /if \(r\.status === 401 \|\| r\.status === 403\) return \{ status: "down", reason: "mail provider rejected the key" \};/);
+  });
+
   it('a probe that answers unexpectedly reports the HTTP status it got', () => {
     assert.match(route, /mail provider answered unexpectedly \(HTTP \$\{r\.status\}\)/);
     assert.match(route, /runtime worker platform status not answering \(HTTP \$\{r\.status\}\)/);

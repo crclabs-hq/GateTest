@@ -193,6 +193,14 @@ async function probeMail(): Promise<Reading> {
   const r = await probeHttp("https://api.resend.com/domains", { authorization: `Bearer ${process.env.RESEND_API_KEY}` });
   if (r.status === 0) return { status: "down", reason: "mail provider unreachable" };
   if (r.status === 200) return { status: "ok", reason: "mail provider accepted the key" };
+  // A sending-only key answers 401 restricted_api_key "This API key is
+  // restricted to only send emails" on every non-send endpoint. That response
+  // is itself a successful verification — Resend resolved the key and named
+  // its scope; a dead key answers "API key is invalid" instead. Reading it as
+  // down was KI #113's false alarm for a key that sends mail fine.
+  if (r.status === 401 && r.json && r.json.name === "restricted_api_key") {
+    return { status: "ok", reason: "mail provider accepted the key (sending-only scope; send endpoint not exercised)" };
+  }
   if (r.status === 401 || r.status === 403) return { status: "down", reason: "mail provider rejected the key" };
   // Resend answers an INVALID key with 400 validation_error "API key is
   // invalid", not 401 (measured 2026-10-04). Until then this read as
