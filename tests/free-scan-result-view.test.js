@@ -123,14 +123,14 @@ describe('free-scan result view — server time is honestly labelled, the browse
     assert.ok(stampIdx < pushPermalinkIdx, 'clientMs is stamped on after the permalink is pushed, so a fresh reload would lose it');
   });
 
-  it('a restored share link never fabricates a clientMs for a pre-#662 result', () => {
-    // decodeShareData parses whatever JSON was encoded and returns it as-is —
-    // no field is synthesized on restore, so an old link (encoded before this
-    // fix) comes back with clientMs simply absent, not a guessed value.
-    const idx = src.indexOf('function decodeShareData');
-    assert.ok(idx > 0, 'decodeShareData is gone');
-    const body = src.slice(idx, idx + 500);
-    assert.ok(!/clientMs\s*[:=]/.test(body), 'decodeShareData synthesizes a clientMs instead of reading whatever was encoded');
+  it('a restored share link never fabricates a clientMs', () => {
+    // A restored link renders the server-verified result as-is (plus its own
+    // token); no browser time is synthesized for it.
+    const idx = src.indexOf('fetch("/api/playground/share"');
+    assert.ok(idx > 0, 'restore does not verify with the server');
+    const body = src.slice(idx, idx + 900);
+    assert.ok(/setResult\(\{ \.\.\.body\.result, shareToken: shared \}\)/.test(body), 'restore renders something other than the verified result');
+    assert.ok(!/clientMs\s*[:=]/.test(body), 'restore synthesizes a clientMs');
   });
 });
 
@@ -170,9 +170,9 @@ describe('free-scan result view — the result has a URL (F5)', () => {
     assert.ok(/setPermalink\(pushPermalink\(/.test(src), 'a completed scan does not get a permalink');
   });
 
-  it('reuses the existing 48h share encoding — no second store', () => {
-    assert.ok(/encodeShareData\(result\)/.test(src), 'the permalink does not use the share encoding');
-    assert.ok(/SHARE_EXPIRY_MS = 48 \* 60 \* 60 \* 1000/.test(src), 'the 48h window moved');
+  it('reuses the signed 48h share token — no second store', () => {
+    assert.ok(/\?s=\$\{result\.shareToken\}/.test(src), 'the permalink does not use the signed share token');
+    assert.ok(/SHARE_MAX_AGE_MS = 48 \* 60 \* 60 \* 1000/.test(fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'share-token.js'), 'utf8')), 'the 48h window moved');
     assert.strictEqual(
       (src.match(/\/playground\?s=/g) || []).length >= 1,
       true,

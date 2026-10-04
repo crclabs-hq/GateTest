@@ -52,6 +52,8 @@ import { resolveRepoAuth, loadRepoFiles, resolveBaseBranchSha } from "@/app/lib/
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-viewer";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const shareToken = require("@/app/lib/share-token") as { signShare: (r: unknown) => string | null };
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -246,7 +248,7 @@ export async function POST(req: NextRequest) {
         const coverage = scanGrade.computeCoverage(fileContents.length, files.length);
         const gradeSummary = verdict.summary + scanGrade.coverageQualifier(coverage);
 
-        send("complete", {
+        const completePayload = {
           status: "complete",
           repo_url: repoUrl,
           tier: "quick",
@@ -314,7 +316,13 @@ export async function POST(req: NextRequest) {
           viewer: { signedIn: viewer.signedIn, canSignIn: viewer.canSignIn, canFix: viewer.canFix },
           topFindings,
           upgradeNote: `This is ${QUICK_MODULES.length} of ${totalModules} modules. A full scan would check ${totalModules - QUICK_MODULES.length} more.`,
-        });
+        };
+        // A share link carries this result signed by the server that ran it
+        // (lib/share-token.js); /playground renders a shared link only after
+        // /api/playground/share has verified it. `viewer` is about whoever is
+        // looking, so it is never part of the signed copy.
+        const { viewer: _viewer, ...shareable } = completePayload;
+        send("complete", { ...completePayload, shareToken: shareToken.signShare(shareable) });
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Scan failed" });
       } finally {
