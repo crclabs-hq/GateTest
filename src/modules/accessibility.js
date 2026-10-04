@@ -263,6 +263,13 @@ class AccessibilityModule extends BaseModule {
    * carries label= / aria-label= / aria-labelledby=? (`<Field label=…>` with
    * no `</Field>` since.)
    */
+  /** Is `id` named by a label for= / htmlFor=, an aria-labelledby, or a lookup? */
+  _idIsReferenced(id, text) {
+    if (!id) return false;
+    const esc = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`\\b(?:for|htmlFor)\\s*=\\s*\\{?\\s*["'\`]${esc}["'\`]|aria-labelledby\\s*=\\s*\\{?\\s*["'\`][^"'\`]*\\b${esc}\\b|getElementById\\(\\s*["'\`]${esc}["'\`]|querySelector(?:All)?\\(\\s*["'\`][^"'\`]*#${esc}\\b`).test(text);
+  }
+
   _openLabelledComponent(behind) {
     const opens = [...behind.matchAll(/<([A-Z][\w$.]*)\b/g)];
     for (let k = opens.length - 1; k >= 0; k--) {
@@ -296,7 +303,7 @@ class AccessibilityModule extends BaseModule {
     // Newlines are kept so line numbers stay true.
     const isScript = /\.(?:[cm]?[jt]sx?)$/i.test(relPath);
     const contentNoComments = content
-      .replace(/<!--[\s\S]*?-->|\{\s*\/\*[\s\S]*?\*\/\s*\}/g, (m) => m.replace(/[^\n]/g, ' '))
+      .replace(/<!--[\s\S]*?-->|\{\s*\/\*(?:(?!\*\/)[\s\S])*\*\/\s*\}/g, (m) => m.replace(/[^\n]/g, ' '))
       .replace(isScript ? /^[ \t]*\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '))
       // A code SAMPLE held in a top-level `const EXAMPLE = \`…\`;` is a
       // string a docs page prints, not markup it renders (Tallrig
@@ -362,13 +369,22 @@ class AccessibilityModule extends BaseModule {
       const inLabelledRenderProp = /\{\s*\.\.\.[\w$.]+\s*\}/.test(snippet)
         && this._openLabelledComponent(contentNoComments.slice(Math.max(0, pos - 800), pos));
 
+      // An id is a label only when something points at it: a <label for> /
+      // htmlFor, an aria-labelledby, or a script that looks it up. A literal
+      // id nothing references is not a name (Gluecron, 2026-10-04: any id=
+      // passed). A computed id (`id={x}`) cannot be resolved here: trusted.
+      const idMatch = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|\{)/.exec(snippet);
+      const literalId = idMatch && (idMatch[1] ?? idMatch[2]);
+      const idNamesLabel = Boolean(idMatch) && (literalId == null || this._idIsReferenced(literalId, contentNoComments));
+      const idUnreferenced = Boolean(idMatch) && !idNamesLabel;
+
       const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp ||
                        /aria-label\s*[={]/i.test(snippet) ||
                        /aria-labelledby\s*[={]/i.test(snippet) ||
                        // A native control's title is its accessible name of last
                        // resort (accname 1.2 step 2I) — Gluecron's merge-strategy select.
                        (!isComponent && /(^|[\s{])title\s*=\s*["'{]/.test(snippet)) ||
-                       /\bid\s*=\s*["'{]/i.test(snippet);
+                       idNamesLabel;
 
       if (hasLabel) continue;
       const where = at ? at(pos) : {};
@@ -397,7 +413,9 @@ class AccessibilityModule extends BaseModule {
         // <select>/<textarea> joined the check 2026-10-04: a warning until
         // the next minor release, so a customer's gate does not turn red on
         // unchanged code the day the engine learns to read them.
-        ...(isComponent || tagName !== 'input' || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
+        // …and an input whose only "label" is an id nothing points at, which
+        // the check accepted until 2026-10-04.
+        ...(isComponent || tagName !== 'input' || idUnreferenced || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
         file: relPath,
         ...where,
         message: isComponent

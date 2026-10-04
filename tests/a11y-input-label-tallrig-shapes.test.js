@@ -93,3 +93,35 @@ describe('a11y:input-label — template-engine placeholders', () => {
     assert.strictEqual(fired('templates/owners/find.html', '<form>\n  <input th:field="*{lastName}" size="30" />\n  <button type="submit">Find</button>\n</form>').length, 1);
   });
 });
+
+describe('a11y:input-label — an id is a label only when something names it (Gluecron, 2026-10-04)', () => {
+  it('fires (warning): a literal id nothing points at', () => {
+    const hits = fired('src/routes/x.tsx', 'export const F = () => (<form><input id="q" placeholder="Search" /></form>);');
+    assert.strictEqual(hits.length, 1);
+    assert.strictEqual(hits[0].severity, 'warning');
+  });
+  it('quiet: <label for>, htmlFor, aria-labelledby, or a computed id', () => {
+    for (const src of [
+      'export const F = () => (<form><label for="q">Search</label><input id="q" /></form>);',
+      'export const F = () => (<form><label htmlFor="q">Search</label><input id="q" /></form>);',
+      'export const F = () => (<form><h2 id="h">Search</h2><input id="q" aria-labelledby="h" /></form>);',
+      'export const F = (p) => (<form><label for={p.id}>Search</label><input id={p.id} /></form>);',
+    ]) assert.strictEqual(fired('src/routes/x.tsx', src).length, 0, src);
+  });
+});
+
+describe('a11y:input-label — a JSX comment does not swallow the rest of the file', () => {
+  it('an interface with a JSDoc block before an unlabelled input still fires', () => {
+    const src = [
+      'interface Props {',
+      '  /** the user id */',
+      '  id: string;',
+      '}',
+      'export const F = (p: Props) => (<form><input name="q" />{/* search */}</form>);',
+    ].join('\n');
+    assert.strictEqual(fired('src/routes/x.tsx', src).length, 1);
+  });
+  it('control: a real JSX comment around an input still hides it', () => {
+    assert.strictEqual(fired('src/routes/x.tsx', 'export const F = () => (<form>{/* <input name="q" /> */}</form>);').length, 0);
+  });
+});
