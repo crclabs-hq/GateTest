@@ -24,6 +24,15 @@ const RULE_ID_RE = /^[A-Za-z0-9_.:@*-]{1,120}$/;
 // SURFACES; ledger: usage-ledger.js SURFACES). Anything else is not trusted.
 const LOCAL_SURFACES = Object.freeze(['cli', 'mcp', 'action', 'vscode']);
 
+// The client-minted per-scan id (engine: scan-telemetry.js eventId). Accepted only
+// as a UUID, so it cannot be used to smuggle text; anything else is dropped and
+// the record is simply not de-duplicable (an older client).
+const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function eventIdOf(v) {
+  return typeof v === 'string' && EVENT_ID_RE.test(v.trim()) ? v.trim().toLowerCase() : null;
+}
+
 function surfaceOf(v) {
   const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
   return LOCAL_SURFACES.includes(t) ? t : null;
@@ -95,10 +104,12 @@ function sanitizeRecord(raw) {
   const usage = {};
   if (typeof raw.tokensIn === 'number' && Number.isFinite(raw.tokensIn)) usage.tokensIn = nonNegInt(raw.tokensIn);
   if (typeof raw.tokensOut === 'number' && Number.isFinite(raw.tokensOut)) usage.tokensOut = nonNegInt(raw.tokensOut);
+  const eventId = eventIdOf(raw.eventId);
   return {
     ok: true,
     record: {
       ...usage,
+      ...(eventId ? { eventId } : {}),
       source: clampStr(raw.source, MAX_SOURCE_LEN) || 'unknown',
       // Older clients send no surface; their `source` ('cli' | 'mcp' | ...) is the best answer.
       surface: surfaceOf(raw.surface) || surfaceOf(raw.source) || 'cli',

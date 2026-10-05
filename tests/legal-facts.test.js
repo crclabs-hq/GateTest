@@ -68,6 +68,11 @@ describe('legal facts match the code that enforces them', () => {
     assert.ok(read('src/core/scan-telemetry.js').includes(facts.TELEMETRY_OPT_OUT_ENV));
   });
 
+  it('the account key the privacy page names is the one the uploader attaches', () => {
+    assert.ok(read('src/core/telemetry-uploader.js').includes(facts.TELEMETRY_ACCOUNT_KEY_ENV));
+    assert.ok(read('src/core/telemetry-notice.js').includes(facts.TELEMETRY_ACCOUNT_KEY_ENV));
+  });
+
   it('AI provider retention is stated as standard retention, never zero-data-retention', () => {
     const src = read('website/app/lib/engine-models.js');
     assert.match(src, /standard 30-day retention/);

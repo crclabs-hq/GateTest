@@ -20,7 +20,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
-import { authenticateApiKey } from "@/app/lib/api-key";
+import { authenticateTelemetryKey } from "@/app/lib/api-key";
 import { sanitizeRecord } from "@/app/lib/scan-telemetry-sanitize";
 import { recordLocalSurfaceUsage } from "@/app/lib/usage-ledger";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -38,7 +38,8 @@ export const runtime = "nodejs";
 // auth-public — anonymous flywheel ingest from CLI/MCP machines, which hold no
 // credential by design. Body is module names + integer counts only (sanitizeRecord
 // REJECTS path/content/message-shaped keys); rate limited above. A machine that
-// ALSO sends a valid API key (GATETEST_API_KEY) gets its scans counted in the
+// ALSO sends a valid API key (GATETEST_API_KEY: a gt_live_ REST key or a gtmcp_
+// MCP subscription key) gets its scans counted in the
 // usage view — the key only chooses whose usage row it is; it never gates,
 // narrows or rejects the telemetry, which is accepted exactly as for anonymous.
 export async function POST(req: NextRequest) {
@@ -96,11 +97,11 @@ export async function POST(req: NextRequest) {
 async function _recordLocalUsage(
   req: NextRequest,
   records: unknown[],
-): Promise<{ state: string; written: number } | null> {
+): Promise<{ state: string; written: number; duplicates?: number } | null> {
   const presented = req.headers.get("authorization") || req.headers.get("x-api-key");
   if (!presented) return null;
   try {
-    const auth = await authenticateApiKey(req);
+    const auth = await authenticateTelemetryKey(req);
     if (!auth.ok) return { state: "not_checked", written: 0 };
     const clean: object[] = [];
     for (const raw of records) {
@@ -108,7 +109,12 @@ async function _recordLocalUsage(
       if (r.ok && r.record) clean.push(r.record);
     }
     const out = await recordLocalSurfaceUsage({ key: auth.key, records: clean });
-    return { state: out.state, written: out.written };
+    return {
+      state: out.state,
+      written: out.written,
+      // Present only on a re-sent batch, so the common response shape is unchanged.
+      ...(out.duplicates ? { duplicates: out.duplicates } : {}),
+    };
   } catch (err) { // error-ok — usage is observability; the telemetry is already accepted
     console.warn("[telemetry/scan] usage write skipped:", (err as Error)?.message);
     return { state: "failed", written: 0 };

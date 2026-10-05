@@ -40,6 +40,8 @@ interface EngineSummary {
   checks: { blockingErrors?: number; warnings?: number; errors?: number };
   duration: number;
   results: { module: string; status: string; duration?: number; checks: number }[];
+  /** What the engine's telemetry recorder did with this scan (engine-bridge recordEditorScan). */
+  telemetry?: { state: 'recorded' | 'opted-out' | 'not_checked'; reason: string | null };
 }
 
 interface FixCost {
@@ -94,6 +96,8 @@ interface EstimateMessage {
 
 interface EngineBridge {
   EDITOR_SKIP_MODULES: string[];
+  /** The environment the scan worker is started with, so the engine labels a recorded scan 'vscode'. */
+  editorScanEnv(): NodeJS.ProcessEnv;
   PROVIDER_KEY_STORAGE_ID: string;
   resolveEngineEntry(input: { configuredPath?: string; workspaceRoot?: string; extensionDir?: string }): {
     entry: string | null;
@@ -408,6 +412,10 @@ async function runScan(suite: string, targetFile?: string): Promise<{ summary: E
     const verdict = bridge.summarize(summary, { onlyFile: targetFile, inFilesCount: inFiles.length });
 
     outputChannel.appendLine(`[GateTest] ${verdict.text} · ${Math.round(summary.duration / 1000)}s`);
+    // Say what was not checked: an engine that cannot record leaves the scan intact but unrecorded.
+    if (summary.telemetry && summary.telemetry.state === 'not_checked') {
+      outputChannel.appendLine(`[GateTest] scan not recorded to telemetry: ${summary.telemetry.reason ?? 'unknown reason'}`);
+    }
     for (const r of repoLevel) {
       outputChannel.appendLine(`  [${r.severity}] ${r.module}: ${r.message}`);
     }
@@ -446,7 +454,7 @@ function runEngineInWorker(
   token: vscode.CancellationToken,
 ): Promise<EngineSummary> {
   return new Promise<EngineSummary>((resolve, reject) => {
-    const worker = new Worker(path.join(extensionDir, 'engine', 'engine-worker.js'), { workerData: data });
+    const worker = new Worker(path.join(extensionDir, 'engine', 'engine-worker.js'), { workerData: data, env: bridge.editorScanEnv() });
     activeWorker = worker;
     let settled = false;
     let total = 0;

@@ -21,6 +21,12 @@ const { isOffline } = require('./offline');
 
 const NOTICE_MARKER = path.join(os.homedir(), '.gatetest', '.telemetry-notice-shown');
 
+// The one fact about an account key, in the words both the notice and the status
+// output use. The privacy page says the same thing (legal/_facts.js
+// TELEMETRY_ACCOUNT_KEY_ENV; tests/legal-facts.test.js pins that it is the
+// variable the uploader reads).
+const ACCOUNT_METER_SENTENCE = "When GATETEST_API_KEY is set, scan counts are also recorded to your account's usage meter.";
+
 const HOW_TO_OFF = [
   'Turn it off any time:',
   '  - set GATETEST_TELEMETRY=0 in your environment, or',
@@ -39,6 +45,7 @@ function noticeLines(target = resolveTelemetryTarget()) {
     `        per rule:   ${f.rule.join(', ')}`,
     '        (module and rule names plus integer counts — never your code, file paths,',
     '        finding text or repository names)',
+    ACCOUNT_METER_SENTENCE,
     ...HOW_TO_OFF,
   ];
 }
@@ -74,8 +81,9 @@ function telemetryStatusLines(projectRoot, env = process.env) {
     `Default:   ${TELEMETRY_DEFAULT} when nothing is set`,
     `Host:      ${target.host || 'invalid endpoint'}${target.allowed ? '' : ' — REFUSED, uploads will not be sent (see GATETEST_TELEMETRY_ALLOW_HOST)'}`,
   ];
+  lines.push(`Account:   ${ACCOUNT_METER_SENTENCE}`);
   if (t.enabled) lines.push('', ...HOW_TO_OFF);
   return lines;
 }
 
-module.exports = { noticeLines, maybeNoticeTelemetry, telemetryStatusLines, NOTICE_MARKER };
+module.exports = { ACCOUNT_METER_SENTENCE, noticeLines, maybeNoticeTelemetry, telemetryStatusLines, NOTICE_MARKER };

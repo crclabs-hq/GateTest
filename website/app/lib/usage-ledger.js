@@ -270,6 +270,9 @@ function normalizeUsageEvent(event) {
     model_tier: textOrNull(event.modelTier, 40),
     scan_id: textOrNull(event.scanId, 80),
     tier: textOrNull(event.tier, 40),
+    // Client-minted id of the scan this row books (local surfaces only);
+    // null for every server-side writer, which cannot be re-sent.
+    source_event_id: textOrNull(event.sourceEventId, 64),
   };
 }
 
@@ -303,6 +306,14 @@ async function ensureSchema(sql) {
   // (idempotent) when the row shape grows — never edit the CREATE above.
   await sql`ALTER TABLE usage_events
     ADD COLUMN IF NOT EXISTS model_tier TEXT`;
+  // Idempotency for local-surface uploads: a re-sent batch carries the same
+  // eventId, so the second insert hits this index and books nothing. Scoped
+  // per account so one customer's ids can never suppress another's rows.
+  await sql`ALTER TABLE usage_events
+    ADD COLUMN IF NOT EXISTS source_event_id TEXT`;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_source_event
+    ON usage_events (account_key, source_event_id)
+    WHERE source_event_id IS NOT NULL`;
 }
 
 // ---------------------------------------------------------------------------
@@ -310,8 +321,9 @@ async function ensureSchema(sql) {
 // ---------------------------------------------------------------------------
 
 /**
- * Append one usage event.
- * @returns {Promise<{ id: number|null }>}
+ * Append one usage event. An event carrying `sourceEventId` is idempotent per
+ * account: re-sending it inserts nothing and reports `duplicate: true`.
+ * @returns {Promise<{ id: number|null, duplicate: boolean }>}
  */
 async function recordUsage(sql, event) {
   if (!sql || typeof sql !== 'function') throw new Error('sql is required');
@@ -319,14 +331,18 @@ async function recordUsage(sql, event) {
   await ensureSchema(sql);
   const rows = await sql`INSERT INTO usage_events
       (occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
-       ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier)
+       ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier, source_event_id)
     VALUES
       (COALESCE(${row.occurred_at}::timestamptz, NOW()), ${row.account_key}, ${row.surface}, ${row.repo}, ${row.suite},
        ${row.modules_run}, ${row.findings_total}, ${row.findings_blocking},
        ${row.ai_calls}, ${row.tokens_in}, ${row.tokens_out}, ${row.usd_estimated},
-       ${row.key_owner}, ${row.model_tier}, ${row.scan_id}, ${row.tier})
+       ${row.key_owner}, ${row.model_tier}, ${row.scan_id}, ${row.tier}, ${row.source_event_id})
+    ON CONFLICT DO NOTHING
     RETURNING id`;
-  return { id: rows && rows[0] ? rows[0].id : null };
+  const id = rows && rows[0] ? rows[0].id : null;
+  // Only an event with a source id can conflict; for any other the insert has
+  // no way to come back empty, so an empty result is not claimed as a duplicate.
+  return { id, duplicate: id === null && row.source_event_id !== null };
 }
 
 /**
@@ -338,19 +354,31 @@ async function recordUsage(sql, event) {
  * @param {{ sql?: Function }} [opts]  test hook — inject a tagged-template
  */
 async function recordUsageIfConfigured(event, opts = {}) {
+  const out = await recordUsageDetailed(event, opts);
+  return out.id;
+}
+
+/**
+ * recordUsageIfConfigured with the outcome spelled out, for a caller that must
+ * tell "the ledger failed" from "this event was already booked":
+ *   { ok: true,  id, duplicate: false }  inserted
+ *   { ok: true,  id: null, duplicate: true }  same sourceEventId already booked
+ *   { ok: false, id: null, duplicate: false } no database, or the write failed
+ */
+async function recordUsageDetailed(event, opts = {}) {
   let sql = opts.sql;
   try {
     if (!sql) {
-      if (!process.env.DATABASE_URL) return null;
+      if (!process.env.DATABASE_URL) return { ok: false, id: null, duplicate: false };
       // eslint-disable-next-line global-require
       const { neon } = require('@neondatabase/serverless');
       sql = neon(process.env.DATABASE_URL);
     }
     const out = await recordUsage(sql, event);
-    return out.id;
+    return { ok: true, id: out.id, duplicate: out.duplicate };
   } catch (err) { // error-ok — the ledger is observability, never the customer's critical path
     console.warn('[usage-ledger] recordUsage failed (continuing):', err && err.message ? err.message : err);
-    return null;
+    return { ok: false, id: null, duplicate: false };
   }
 }
 
@@ -392,34 +420,37 @@ function usageEventForLocalRecord(record, key) {
     tokensIn: record.tokensIn,
     tokensOut: record.tokensOut,
     keyOwner: 'gatetest',
+    sourceEventId: record.eventId,
   };
 }
 
 /**
  * Write one usage row per accepted record of a telemetry upload. Best-effort
  * and three-state — the upload response never depends on it:
- *   written     every row landed
+ *   written     every row landed, or was already booked (`duplicates` says how
+ *               many: a re-sent batch is `written: 0, duplicates: N`, never a double)
  *   failed      a write failed (or no database): stops at the first failure,
  *               so a broken ledger costs ONE warning per request, not one per record
  *   not_checked no valid key, or no record named a local surface
  *
  * @param {{ key: object|null, records: object[] }} input  sanitized records
  * @param {{ sql?: Function }} [opts]  test hook, passed to recordUsageIfConfigured
- * @returns {Promise<{ state: 'written'|'failed'|'not_checked', written: number, attempted: number }>}
+ * @returns {Promise<{ state: 'written'|'failed'|'not_checked', written: number, duplicates: number, attempted: number }>}
  */
 async function recordLocalSurfaceUsage(input, opts = {}) {
   const key = input && input.key;
   const records = Array.isArray(input && input.records) ? input.records : [];
-  if (!key) return { state: 'not_checked', written: 0, attempted: 0 };
+  if (!key) return { state: 'not_checked', written: 0, duplicates: 0, attempted: 0 };
   const events = records.map((r) => usageEventForLocalRecord(r, key)).filter(Boolean);
-  if (events.length === 0) return { state: 'not_checked', written: 0, attempted: 0 };
+  if (events.length === 0) return { state: 'not_checked', written: 0, duplicates: 0, attempted: 0 };
   let written = 0;
+  let duplicates = 0;
   for (const event of events) {
-    const id = await recordUsageIfConfigured(event, opts);
-    if (id === null) return { state: 'failed', written, attempted: events.length };
-    written++;
+    const out = await recordUsageDetailed(event, opts);
+    if (!out.ok) return { state: 'failed', written, duplicates, attempted: events.length };
+    if (out.duplicate) duplicates++; else written++;
   }
-  return { state: 'written', written, attempted: events.length };
+  return { state: 'written', written, duplicates, attempted: events.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -910,6 +941,7 @@ module.exports = {
   ensureSchema,
   recordUsage,
   recordUsageIfConfigured,
+  recordUsageDetailed,
   LOCAL_SURFACES,
   usageEventForLocalRecord,
   recordLocalSurfaceUsage,

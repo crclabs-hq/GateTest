@@ -24,6 +24,7 @@
 const fs   = require('fs');
 const path = require('path');
 const os   = require('os');
+const crypto = require('crypto');
 
 const SCAN_FINDINGS_FILE = path.join(os.homedir(), '.gatetest', 'telemetry', 'scan-findings.jsonl');
 const MAX_MODULE_LEN = 100;
@@ -207,6 +208,11 @@ function _buildRecord(summary, { source, suite, surface }, env = process.env) {
     });
   }
   return {
+    // A random UUID minted per scan. It carries nothing about the scan or the
+    // machine; it exists so the server can recognise a batch that was re-sent
+    // after a lost response and book the usage row once (usage-ledger.js
+    // source_event_id). Stays on the record, not in the usage view.
+    eventId:    crypto.randomUUID(),
     ts:         new Date().toISOString(),
     source:     _sanitiseModuleName(source) || 'unknown', // cli | website | mcp | action
     surface:    detectSurface({ surface, source }, env),  // cli | mcp | action | vscode
