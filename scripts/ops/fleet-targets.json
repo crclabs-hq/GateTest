@@ -1,0 +1,22 @@
+{
+  "_comment": "The one definition of the fleet crawl (Doctrine #4). .github/workflows/fleet-crawl.yml names no platform; scripts/ops/fleet-crawl-*.js read this file. Add a platform here and nowhere else.",
+  "platforms": [
+    { "name": "gatetest.io", "url": "https://gatetest.io" },
+    { "name": "gluecron.com", "url": "https://gluecron.com" },
+    { "name": "tallrig.com", "url": "https://tallrig.com" }
+  ],
+  "crawlMaxPages": 60,
+  "crawlPageTimeoutMs": 15000,
+  "probeTimeoutSeconds": 120,
+  "crawlTimeoutSeconds": 600,
+  "notChecked": [
+    {
+      "check": "authenticated journey",
+      "reason": "needs a Playwright storage-state file from a throwaway account; that file lives on box 161 and is never put in a repo secret or chat (docs/HANDOFF.md section 4)"
+    },
+    {
+      "check": "head-to-head number",
+      "reason": "measured weekly by head-to-head.yml on the pinned corpus; this workflow does not re-measure it"
+    }
+  ]
+}

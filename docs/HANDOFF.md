@@ -97,7 +97,11 @@ Fleet crawl schedule proposed for Marco (until Marco sets one): daily 06:00Z
 at a time, never concurrent; weekly authenticated journey with
 `--crawl-storage-state` from a throwaway account (file on the box, never in
 chat); weekly head-to-head number on the CRO scoreboard; two misses in a row
-escalates.
+escalates. Landed as `.github/workflows/fleet-crawl.yml` on 2026-10-05: daily
+server probe + 60-page crawl per platform, sequential, platform list in
+`scripts/ops/fleet-targets.json`; the weekly authenticated journey and the
+head-to-head number are reported there as "not checked" (storage-state file on
+the box; `head-to-head.yml`).
 
 ## 5. Findings ledger (2026-09-22)
 
