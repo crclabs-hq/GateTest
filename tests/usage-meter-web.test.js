@@ -38,7 +38,7 @@ function fakeSql(results = []) {
   const sql = (strings, ...values) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
     queries.push({ text, values });
-    if (/^(CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(text)) return Promise.resolve([]);
+    if (/^(CREATE TABLE|CREATE (UNIQUE )?INDEX|ALTER TABLE)/i.test(text)) return Promise.resolve([]);
     const result = i < results.length ? results[i] : [];
     i += 1;
     return Promise.resolve(result);

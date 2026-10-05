@@ -113,6 +113,60 @@ export async function authenticateApiKey(
   return { ok: true, key };
 }
 
+/** Prefix of the MCP subscription key (mcp-subscription-store.js generateApiKey). */
+const MCP_KEY_PREFIX = "gtmcp_";
+
+/**
+ * Resolve a `gtmcp_` MCP subscription key to the same customer identity a
+ * `gt_live_` REST key carries (the `{ id, customer_email }` shape the usage
+ * ledger reads), or fail exactly as an unknown / revoked REST key does.
+ *
+ * This is deliberately NOT part of authenticateApiKey: the REST surface keeps
+ * accepting only `gt_live_` keys. It is used by /api/telemetry/scan alone, to
+ * book a customer's local-surface scans against their account; it grants
+ * nothing and reads nothing back. Validity is the one definition the MCP
+ * validate endpoint uses: the subscription row exists and its status is active.
+ * `id` is the Stripe subscription id (never the key itself), used as the
+ * ledger's fallback identity only when the subscription has no e-mail.
+ */
+async function authenticateMcpKey(
+  req: NextRequest
+): Promise<AuthSuccess | AuthFailure> {
+  const plaintext = extractBearer(req);
+  if (!plaintext) {
+    return { ok: false, status: 401, error: "Missing API key" };
+  }
+  if (!plaintext.startsWith(MCP_KEY_PREFIX)) {
+    return { ok: false, status: 401, error: "Malformed API key" };
+  }
+  const { findByApiKey } = await import("./mcp-subscription-store");
+  const row = await findByApiKey(getDb(), plaintext);
+  if (!row) return { ok: false, status: 401, error: "Invalid API key" };
+  if (row.status !== "active") {
+    return { ok: false, status: 403, error: "API key is revoked" };
+  }
+  return {
+    ok: true,
+    key: {
+      id: `mcp-${row.stripeSubscriptionId}`,
+      customer_email: row.customerEmail ?? null,
+    } as ApiKeyRecord,
+  };
+}
+
+/**
+ * The credential check for /api/telemetry/scan: a `gtmcp_` key goes to the MCP
+ * subscription lookup, anything else to authenticateApiKey unchanged.
+ */
+export async function authenticateTelemetryKey(
+  req: NextRequest
+): Promise<AuthSuccess | AuthFailure> {
+  const presented = extractBearer(req);
+  return presented && presented.startsWith(MCP_KEY_PREFIX)
+    ? authenticateMcpKey(req)
+    : authenticateApiKey(req);
+}
+
 /**
  * Enforce rate limit: count api_calls for this key in the last hour. Returns
  * null if under limit, else a failure with 429 + Retry-After guidance.

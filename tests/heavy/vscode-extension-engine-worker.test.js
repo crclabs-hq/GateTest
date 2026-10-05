@@ -21,11 +21,21 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const EXT_DIR = path.join(ROOT, 'vscode-extension');
 const bridge = require(path.join(EXT_DIR, 'engine', 'engine-bridge.js'));
 
-function runWorker(workerData) {
+// The worker records each scan through the engine's telemetry path. Every run
+// here points that at a throwaway buffer (telemetryFilePath: no write to the
+// developer's ~/.gatetest, no upload); the telemetry tests read the buffer.
+function scratchBuffer() {
+  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ext-tel-')), 'scan-findings.jsonl');
+}
+
+function runWorker(workerData, env = bridge.editorScanEnv()) {
   return new Promise((resolve, reject) => {
     const events = [];
     const logs = [];
-    const w = new Worker(path.join(EXT_DIR, 'engine', 'engine-worker.js'), { workerData });
+    const w = new Worker(path.join(EXT_DIR, 'engine', 'engine-worker.js'), {
+      workerData: { telemetryFilePath: scratchBuffer(), ...workerData },
+      env,
+    });
     const timer = setTimeout(() => { w.terminate(); reject(new Error('worker timed out')); }, 240_000);
     w.on('message', (m) => {
       if (m.type === 'progress') events.push(m.event);
@@ -90,6 +100,47 @@ describe('vscode-extension worker: end-to-end with the checked-out engine', () =
     } finally {
       fs.rmSync(project, { recursive: true, force: true });
     }
+  });
+
+  describe('telemetry (KI #116): an editor scan is recorded exactly like a CLI scan, surface vscode', () => {
+    const lines = (fp) => (fs.existsSync(fp) ? fs.readFileSync(fp, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const envWith = (extra) => {
+      const env = bridge.editorScanEnv();
+      delete env.GATETEST_NO_TELEMETRY;
+      delete env.GATETEST_TELEMETRY;
+      return Object.assign(env, extra);
+    };
+
+    it('telemetry on -> one record with surface vscode (and the summary says recorded)', async () => {
+      const project = fixtureProject();
+      const entry = bridge.resolveEngineEntry({ configuredPath: ROOT }).entry;
+      const telemetryFilePath = scratchBuffer();
+      try {
+        const { summary } = await runWorker({ entry, root: project, suite: 'quick', skipModules: bridge.EDITOR_SKIP_MODULES, telemetryFilePath }, envWith({}));
+        const rows = lines(telemetryFilePath);
+        assert.strictEqual(rows.length, 1);
+        assert.strictEqual(rows[0].surface, 'vscode');
+        assert.strictEqual(rows[0].suite, 'quick');
+        assert.match(rows[0].eventId, /^[0-9a-f-]{36}$/);
+        assert.ok(!JSON.stringify(rows[0]).includes('leaky.js') && !JSON.stringify(rows[0]).includes(project), 'no path in the record');
+        assert.strictEqual(summary.telemetry.state, 'recorded');
+      } finally {
+        fs.rmSync(project, { recursive: true, force: true });
+      }
+    });
+
+    it('GATETEST_NO_TELEMETRY=1 -> no record at all (control), and the summary says opted-out', async () => {
+      const project = fixtureProject();
+      const entry = bridge.resolveEngineEntry({ configuredPath: ROOT }).entry;
+      const telemetryFilePath = scratchBuffer();
+      try {
+        const { summary } = await runWorker({ entry, root: project, suite: 'quick', skipModules: bridge.EDITOR_SKIP_MODULES, telemetryFilePath }, envWith({ GATETEST_NO_TELEMETRY: '1' }));
+        assert.deepStrictEqual(lines(telemetryFilePath), []);
+        assert.strictEqual(summary.telemetry.state, 'opted-out');
+      } finally {
+        fs.rmSync(project, { recursive: true, force: true });
+      }
+    });
   });
 
   it('reports a clean error when the entry does not exist instead of crashing the host', async () => {

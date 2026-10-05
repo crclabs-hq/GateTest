@@ -305,8 +305,57 @@ function findingStillPresent(records, target) {
   });
 }
 
+/**
+ * Record one editor scan through the ENGINE's own telemetry path — the same
+ * recordScanFindings, notice and uploader the CLI and the MCP server call, so
+ * consent, the anonymized record shape and the account-key upload are decided
+ * in one place and this file adds no writer of its own. Called by the scan
+ * worker after runSuite, with the raw runner summary.
+ *
+ * Three-state, never throws, never blocks the scan:
+ *   recorded    the engine wrote the record (and a best-effort flush was started)
+ *   opted-out   telemetry is off (GATETEST_NO_TELEMETRY, GATETEST_TELEMETRY=0 or
+ *               .gatetest.json "telemetry": false): nothing written, nothing sent
+ *   not_checked this engine cannot record (older @gatetest/cli, or no package
+ *               found): the reason says so, the scan result is unaffected
+ *
+ * @param {{ entry: string, root: string, suite?: string, summary: object,
+ *           write?: (text: string) => void, filePath?: string, flush?: boolean }} o
+ *   `filePath` and `flush: false` are test hooks (a temp buffer, no network).
+ */
+function recordEditorScan(o) {
+  try {
+    const { entry, root, suite, summary, write, filePath, flush = true } = o || {};
+    const resolved = entryFromPath(entry);
+    if (!resolved) return { state: 'not_checked', reason: 'entry is not inside an @gatetest/cli package' };
+    const scanTelemetry = loadEngineModule(resolved.packageDir, 'scan-telemetry.js');
+    if (!scanTelemetry || typeof scanTelemetry.recordScanFindings !== 'function') {
+      return { state: 'not_checked', reason: `engine ${resolved.version} has no scan telemetry — upgrade @gatetest/cli` };
+    }
+    if (!scanTelemetry.telemetryEnabled(root)) return { state: 'opted-out', reason: 'telemetry is off' };
+    const out = scanTelemetry.recordScanFindings(summary, {
+      source: EDITOR_SURFACE,
+      surface: EDITOR_SURFACE,
+      projectRoot: root,
+      suite,
+      ...(filePath ? { filePath } : {}),
+    });
+    if (!out || !out.recorded) return { state: 'not_checked', reason: (out && out.reason) || 'the engine recorded nothing' };
+    if (flush) {
+      const notice = loadEngineModule(resolved.packageDir, 'telemetry-notice.js');
+      if (notice && typeof write === 'function') notice.maybeNoticeTelemetry({ write });
+      const uploader = loadEngineModule(resolved.packageDir, 'telemetry-uploader.js');
+      if (uploader) uploader.flushInBackground({ projectRoot: root });
+    }
+    return { state: 'recorded', reason: null };
+  } catch (err) { // error-ok — telemetry is best-effort; a failure here must never reach the scan result
+    return { state: 'not_checked', reason: (err && err.message) || String(err) };
+  }
+}
+
 module.exports = {
   EDITOR_SKIP_MODULES,
+  recordEditorScan,
   EDITOR_SURFACE,
   editorScanEnv,
   PROVIDER_KEY_STORAGE_ID,

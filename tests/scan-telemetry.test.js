@@ -388,9 +388,9 @@ describe('local surfaces — surface detection (control pair for each signal)', 
 
 describe('local surfaces — privacy invariant', () => {
   const FORBIDDEN = ['file', 'path', 'filepath', 'filePath', 'content', 'code', 'snippet', 'repo', 'repoUrl', 'repository', 'url', 'message', 'detail', 'line'];
-  const RECORD_KEYS = ['durationMs', 'gateStatus', 'modules', 'rules', 'source', 'suite', 'surface', 'totalErrors', 'totalWarnings', 'ts'];
+  const RECORD_KEYS = ['durationMs', 'eventId', 'gateStatus', 'modules', 'rules', 'source', 'suite', 'surface', 'totalErrors', 'totalWarnings', 'ts'];
 
-  it('PRIVACY INVARIANT: the upload record never gains a code, path, finding or repo key — surface is the only addition', () => {
+  it('PRIVACY INVARIANT: the upload record never gains a code, path, finding or repo key — surface and the random eventId are the only additions', () => {
     const summary = makeSummary();
     summary.results[0].checks = [{ name: 'secrets:aws-key', passed: false, severity: 'error', message: 'key at src/db.js:14', file: 'src/db.js', line: 14, repo: 'o/r' }];
     const rec = scanTelemetry._buildRecord(summary, { source: 'cli', suite: 'full', surface: 'action' }, {});
@@ -483,27 +483,34 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
   const APP = path.join(WEB, 'app');
   const ROUTE_FILE = path.join(APP, 'api', 'telemetry', 'scan', 'route.ts');
 
-  function loadRoute(mocks) {
+  function loadRoute(mocks, file = ROUTE_FILE) {
     const ts = require(path.join(WEB, 'node_modules', 'typescript', 'lib', 'typescript.js'));
-    const { outputText } = ts.transpileModule(fs.readFileSync(ROUTE_FILE, 'utf8'), {
+    const { outputText } = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
-      fileName: ROUTE_FILE,
+      fileName: file,
     });
-    const m = new Module(ROUTE_FILE, module);
-    m.filename = ROUTE_FILE;
-    m.paths = Module._nodeModulePaths(path.dirname(ROUTE_FILE));
+    const m = new Module(file, module);
+    m.filename = file;
+    m.paths = Module._nodeModulePaths(path.dirname(file));
     const realRequire = m.require.bind(m);
     m.require = (id) => (Object.prototype.hasOwnProperty.call(mocks, id) ? mocks[id] : realRequire(id));
-    m._compile(outputText, ROUTE_FILE);
+    m._compile(outputText, file);
     return m.exports;
   }
 
   /** A tagged-template Neon stand-in that records each usage_events INSERT. */
   function ledgerSql({ failInsert = false } = {}) {
     const inserts = [];
+    const booked = new Set(); // the unique partial index (account_key, source_event_id) WHERE source_event_id IS NOT NULL
     const sql = async (strings, ...vals) => {
       if (/INSERT INTO usage_events/.test(strings.join('?'))) {
         if (failInsert) throw new Error('ledger down');
+        const sourceEventId = vals[vals.length - 1];
+        if (sourceEventId !== null) {
+          const k = `${vals[1]}|${sourceEventId}`;
+          if (booked.has(k)) return []; // ON CONFLICT DO NOTHING -> no RETURNING row
+          booked.add(k);
+        }
         inserts.push(vals);
         return [{ id: inserts.length }];
       }
@@ -525,7 +532,7 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
     const route = loadRoute({
       'next/server': { NextResponse: { json: (body, init = {}) => ({ body, status: init.status ?? 200, headers: init.headers || {} }) } },
       '@/app/lib/scan-telemetry-store': { recordScanBatch: async () => store },
-      '@/app/lib/api-key': { authenticateApiKey: async () => { calls.auth++; return auth; } },
+      '@/app/lib/api-key': { authenticateTelemetryKey: async () => { calls.auth++; return auth; } },
       '@/app/lib/scan-telemetry-sanitize': require(path.join(APP, 'lib', 'scan-telemetry-sanitize.js')),
       '@/app/lib/usage-ledger': {
         recordLocalSurfaceUsage: (input) => { calls.usage++; return ledger.recordLocalSurfaceUsage(input, { sql }); },
@@ -625,5 +632,216 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
     delete old.surface;
     await POST(request({ records: [old] }, { authorization: 'Bearer gt_live_x' }));
     assert.equal(sql.inserts[0][2], 'mcp');
+  });
+
+  // ── KI #116 gap 4: a re-sent batch must not double-book ────────────────────
+  const EVENT_A = '3f2b8c1e-5a47-4d9e-9b0a-1c2d3e4f5a6b';
+  const EVENT_B = '9d8c7b6a-1f2e-4a3b-8c4d-5e6f7a8b9c0d';
+
+  it('IDEMPOTENT: the same record uploaded twice books ONE row (control: a different eventId books a second)', async () => {
+    const sql = ledgerSql();
+    const { POST } = build({ auth: { ok: true, key: KEY_ROW }, store: STORE_OK, sql });
+    const send = (id) => POST(request({ records: [record({ eventId: id })] }, { authorization: 'Bearer gt_live_x' }));
+    const first = await send(EVENT_A);
+    assert.deepEqual(first.body.usage, { state: 'written', written: 1 });
+    const again = await send(EVENT_A);
+    assert.equal(sql.inserts.length, 1, 'the re-send inserted nothing');
+    assert.deepEqual(again.body.usage, { state: 'written', written: 0, duplicates: 1 });
+    await send(EVENT_B);
+    assert.equal(sql.inserts.length, 2, 'a different scan is a different row');
+    assert.equal(sql.inserts[0][sql.inserts[0].length - 1], EVENT_A, 'the id is what the row is keyed on');
+  });
+
+  it('IDEMPOTENT: a record with no eventId (older client) is still booked every time — never silently dropped', async () => {
+    const sql = ledgerSql();
+    const { POST } = build({ auth: { ok: true, key: KEY_ROW }, store: STORE_OK, sql });
+    await POST(request({ records: [record()] }, { authorization: 'Bearer gt_live_x' }));
+    await POST(request({ records: [record()] }, { authorization: 'Bearer gt_live_x' }));
+    assert.equal(sql.inserts.length, 2);
+    assert.equal(sql.inserts[0][sql.inserts[0].length - 1], null);
+  });
+
+  it('IDEMPOTENT: the same id under another account is that account\'s own row (the index is per account)', async () => {
+    const sql = ledgerSql();
+    const a = build({ auth: { ok: true, key: KEY_ROW }, store: STORE_OK, sql });
+    const b = build({ auth: { ok: true, key: { id: 'key-2', customer_email: 'other@example.test' } }, store: STORE_OK, sql });
+    await a.POST(request({ records: [record({ eventId: EVENT_A })] }, { authorization: 'Bearer gt_live_x' }));
+    await b.POST(request({ records: [record({ eventId: EVENT_A })] }, { authorization: 'Bearer gt_live_y' }));
+    assert.equal(sql.inserts.length, 2);
+  });
+
+  it('the schema migration is idempotent SQL: ADD COLUMN IF NOT EXISTS + a unique partial index + ON CONFLICT DO NOTHING', () => {
+    const src = fs.readFileSync(path.join(APP, 'lib', 'usage-ledger.js'), 'utf8');
+    assert.match(src, /ADD COLUMN IF NOT EXISTS source_event_id TEXT/);
+    assert.match(src, /CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_source_event\s+ON usage_events \(account_key, source_event_id\)\s+WHERE source_event_id IS NOT NULL/);
+    assert.match(src, /ON CONFLICT DO NOTHING\s+RETURNING id/);
+  });
+
+  // ── KI #116 gap 2: gtmcp_ keys book rows ───────────────────────────────────
+  const MCP_KEY = 'gtmcp_' + 'ab'.repeat(32);
+
+  /** api-key.ts for real, with the DB stand-in behind mcp_subscriptions. */
+  function mcpAuth(rows) {
+    const queries = [];
+    const sql = async (strings, ...vals) => {
+      const text = strings.join('?');
+      queries.push(text);
+      return /FROM mcp_subscriptions/.test(text) ? rows.filter((r) => r.api_key === vals[0]) : [];
+    };
+    const mod = loadRoute({ './db': { getDb: () => sql } }, path.join(APP, 'lib', 'api-key.ts'));
+    return { ...mod, queries };
+  }
+  const SUB = (over = {}) => ({ api_key: MCP_KEY, stripe_subscription_id: 'sub_1', status: 'active', customer_email: 'Owner@Example.test', ...over });
+  const asReq = (headers) => ({ headers: new Headers(headers) });
+
+  it('gtmcp_: a valid active subscription key resolves to the customer e-mail identity', async () => {
+    const auth = mcpAuth([SUB()]);
+    const res = await auth.authenticateTelemetryKey(asReq({ authorization: `Bearer ${MCP_KEY}` }));
+    assert.equal(res.ok, true);
+    assert.equal(res.key.customer_email, 'Owner@Example.test');
+    // ...and that is the SAME ledger identity a gt_live_ key for the same e-mail books under.
+    const ledger = require(path.join(APP, 'lib', 'usage-ledger.js'));
+    const mcpEvent = ledger.usageEventForLocalRecord({ surface: 'mcp', suite: 'quick', moduleCount: 1 }, res.key);
+    const restEvent = ledger.usageEventForLocalRecord({ surface: 'mcp', suite: 'quick', moduleCount: 1 }, KEY_ROW_FOR('owner@example.test'));
+    assert.match(mcpEvent.accountKey, /^em:[0-9a-f]{64}$/);
+    assert.equal(mcpEvent.accountKey, restEvent.accountKey);
+    assert.ok(!JSON.stringify(res).includes(MCP_KEY), 'the key never comes back out');
+  });
+  function KEY_ROW_FOR(email) { return { id: 'k', customer_email: email }; }
+
+  it('gtmcp_: unknown, canceled and past_due keys fail like an invalid gt_live_ key', async () => {
+    for (const rows of [[], [SUB({ status: 'canceled' })], [SUB({ status: 'past_due' })]]) {
+      const res = await mcpAuth(rows).authenticateTelemetryKey(asReq({ authorization: `Bearer ${MCP_KEY}` }));
+      assert.equal(res.ok, false, JSON.stringify(rows));
+    }
+  });
+
+  it('gtmcp_: the REST authenticateApiKey is NOT widened — it still rejects a gtmcp_ key without any lookup', async () => {
+    const auth = mcpAuth([SUB()]);
+    const res = await auth.authenticateApiKey(asReq({ authorization: `Bearer ${MCP_KEY}` }));
+    assert.deepEqual([res.ok, res.status], [false, 401]);
+    assert.equal(auth.queries.length, 0, 'no database was consulted');
+  });
+
+  it('gtmcp_: a gt_live_ key still goes to the REST lookup, not the subscription table', async () => {
+    const auth = mcpAuth([SUB()]);
+    const res = await auth.authenticateTelemetryKey(asReq({ authorization: 'Bearer gt_live_' + 'x'.repeat(32) }));
+    assert.equal(res.ok, false);
+    assert.ok(auth.queries.every((q) => !/mcp_subscriptions/.test(q)), 'only the api_keys table was read');
+  });
+
+  it('gtmcp_ end to end: a valid MCP key books one em: row; an invalid one is accepted as telemetry with no row', async () => {
+    const real = mcpAuth([SUB()]);
+    const sql = ledgerSql();
+    const run = (key) => {
+      const ledger = require(path.join(APP, 'lib', 'usage-ledger.js'));
+      const route = loadRoute({
+        'next/server': { NextResponse: { json: (body, init = {}) => ({ body, status: init.status ?? 200 }) } },
+        '@/app/lib/scan-telemetry-store': { recordScanBatch: async () => STORE_OK },
+        '@/app/lib/api-key': real,
+        '@/app/lib/scan-telemetry-sanitize': require(path.join(APP, 'lib', 'scan-telemetry-sanitize.js')),
+        '@/app/lib/usage-ledger': { recordLocalSurfaceUsage: (input) => ledger.recordLocalSurfaceUsage(input, { sql }) },
+        '@lib/rate-limit': { createLimiter: () => ({ guard: async () => ({ allowed: true }) }), PRESETS: { telemetry: { windowMs: 1, maxRequests: 1 } } },
+      });
+      return route.POST(request({ records: [record({ eventId: EVENT_A })] }, { authorization: `Bearer ${key}` }));
+    };
+    const bad = await run('gtmcp_' + '00'.repeat(32));
+    assert.equal(bad.status, 200);
+    assert.equal(bad.body.accepted, 1);
+    assert.equal(bad.body.usage.state, 'not_checked');
+    assert.equal(sql.inserts.length, 0);
+    const good = await run(MCP_KEY);
+    assert.deepEqual(good.body.usage, { state: 'written', written: 1 });
+    assert.equal(sql.inserts.length, 1);
+    assert.match(sql.inserts[0][1], /^em:[0-9a-f]{64}$/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// KI #116 gap 4 (engine + sanitizer half): the per-scan eventId
+// ---------------------------------------------------------------------------
+describe('local surfaces — eventId (idempotency key)', () => {
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+  it('every record carries a fresh random UUID, and nothing else about it is derived from the scan', () => {
+    const a = scanTelemetry._buildRecord(makeSummary(), { source: 'cli' }, {});
+    const b = scanTelemetry._buildRecord(makeSummary(), { source: 'cli' }, {});
+    assert.match(a.eventId, UUID);
+    assert.notEqual(a.eventId, b.eventId, 'same scan content, different id: it is random, not a hash of anything');
+  });
+
+  it('the sanitizer keeps a UUID and drops anything else (it cannot carry text)', () => {
+    const { sanitizeRecord } = require('../website/app/lib/scan-telemetry-sanitize');
+    const ok = sanitizeRecord({ source: 'cli', eventId: '3F2B8C1E-5A47-4D9E-9B0A-1C2D3E4F5A6B', modules: [] });
+    assert.equal(ok.record.eventId, '3f2b8c1e-5a47-4d9e-9b0a-1c2d3e4f5a6b');
+    for (const bad of ['not-a-uuid', '/etc/passwd', 'src/db.js', 42, null, '3f2b8c1e-5a47-4d9e-9b0a-1c2d3e4f5a6b; DROP']) {
+      const r = sanitizeRecord({ source: 'cli', eventId: bad, modules: [] });
+      assert.equal(r.ok, true);
+      assert.ok(!('eventId' in r.record), `dropped: ${String(bad)}`);
+    }
+  });
+
+  it('a buffered line keeps its id across the re-send (the id is written once, at record time)', () => {
+    const fp = tmpFile();
+    try {
+      scanTelemetry.recordScanFindings(makeSummary(), { source: 'cli', filePath: fp });
+      const [line] = fs.readFileSync(fp, 'utf8').trim().split('\n');
+      assert.match(JSON.parse(line).eventId, UUID);
+    } finally { fs.rmSync(fp, { force: true }); }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// KI #116 gap 1: the editor extension records through the engine's own path
+// ---------------------------------------------------------------------------
+describe('local surfaces — vscode call site (control pair: on records one vscode row, off records none)', () => {
+  const bridge = require('../vscode-extension/engine/engine-bridge');
+  const ROOT = path.resolve(__dirname, '..');
+  const entry = bridge.resolveEngineEntry({ configuredPath: ROOT }).entry;
+  let saved;
+  beforeEach(() => { saved = { off: process.env.GATETEST_NO_TELEMETRY, on: process.env.GATETEST_TELEMETRY }; delete process.env.GATETEST_NO_TELEMETRY; delete process.env.GATETEST_TELEMETRY; });
+  afterEach(() => {
+    for (const [k, v] of [['GATETEST_NO_TELEMETRY', saved.off], ['GATETEST_TELEMETRY', saved.on]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  });
+
+  const lines = (fp) => (fs.existsSync(fp) ? fs.readFileSync(fp, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+  it('telemetry on -> exactly one record, surface vscode, through the engine recorder', () => {
+    const fp = tmpFile();
+    try {
+      const out = bridge.recordEditorScan({ entry, root: os.tmpdir(), suite: 'quick', summary: makeSummary(), filePath: fp, flush: false });
+      assert.equal(out.state, 'recorded');
+      const rows = lines(fp);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].surface, 'vscode');
+      assert.equal(rows[0].suite, 'quick');
+      assert.deepEqual(Object.keys(rows[0]).sort(), ['durationMs', 'eventId', 'gateStatus', 'modules', 'rules', 'source', 'suite', 'surface', 'totalErrors', 'totalWarnings', 'ts'],
+        'the editor adds no key the CLI record lacks');
+    } finally { fs.rmSync(fp, { force: true }); }
+  });
+
+  it('GATETEST_NO_TELEMETRY=1 -> no record, and the result says opted-out (not a fake success)', () => {
+    const fp = tmpFile();
+    process.env.GATETEST_NO_TELEMETRY = '1';
+    try {
+      const out = bridge.recordEditorScan({ entry, root: os.tmpdir(), suite: 'quick', summary: makeSummary(), filePath: fp, flush: false });
+      assert.equal(out.state, 'opted-out');
+      assert.deepEqual(lines(fp), []);
+    } finally { fs.rmSync(fp, { force: true }); }
+  });
+
+  it('an engine that cannot record says not_checked instead of reporting success', () => {
+    const out = bridge.recordEditorScan({ entry: path.join(os.tmpdir(), 'nowhere', 'index.js'), root: os.tmpdir(), summary: makeSummary(), flush: false });
+    assert.equal(out.state, 'not_checked');
+    assert.match(out.reason, /@gatetest\/cli/);
+  });
+
+  it('the call sites exist: the worker records after runSuite, the extension starts it with editorScanEnv()', () => {
+    const worker = fs.readFileSync(path.join(ROOT, 'vscode-extension', 'engine', 'engine-worker.js'), 'utf8');
+    assert.match(worker, /\.runSuite\([\s\S]*?recordEditorScan\(/, 'recorded after the suite ran');
+    const ext = fs.readFileSync(path.join(ROOT, 'vscode-extension', 'src', 'extension.ts'), 'utf8');
+    assert.match(ext, /engine-worker\.js'\), \{ workerData: data, env: bridge\.editorScanEnv\(\) \}/, 'the SCAN worker gets the vscode surface env');
   });
 });
