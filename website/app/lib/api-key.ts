@@ -55,7 +55,7 @@ function hashKey(plaintext: string): string {
   return crypto.createHash("sha256").update(plaintext).digest("hex");
 }
 
-export function extractBearer(req: NextRequest): string | null {
+function extractBearer(req: NextRequest): string | null {
   const auth = req.headers.get("authorization") || "";
   if (auth.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
   const xkey = req.headers.get("x-api-key");
@@ -114,7 +114,7 @@ export async function authenticateApiKey(
 }
 
 /** Prefix of the MCP subscription key (mcp-subscription-store.js generateApiKey). */
-export const MCP_KEY_PREFIX = "gtmcp_";
+const MCP_KEY_PREFIX = "gtmcp_";
 
 /**
  * Resolve a `gtmcp_` MCP subscription key to the same customer identity a
@@ -129,7 +129,7 @@ export const MCP_KEY_PREFIX = "gtmcp_";
  * `id` is the Stripe subscription id (never the key itself), used as the
  * ledger's fallback identity only when the subscription has no e-mail.
  */
-export async function authenticateMcpKey(
+async function authenticateMcpKey(
   req: NextRequest
 ): Promise<AuthSuccess | AuthFailure> {
   const plaintext = extractBearer(req);
@@ -139,8 +139,7 @@ export async function authenticateMcpKey(
   if (!plaintext.startsWith(MCP_KEY_PREFIX)) {
     return { ok: false, status: 401, error: "Malformed API key" };
   }
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { findByApiKey } = require("./mcp-subscription-store");
+  const { findByApiKey } = await import("./mcp-subscription-store");
   const row = await findByApiKey(getDb(), plaintext);
   if (!row) return { ok: false, status: 401, error: "Invalid API key" };
   if (row.status !== "active") {
