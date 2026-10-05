@@ -337,9 +337,11 @@ function tsEquivalents(base) {
  * is knowable without running the code. Each such call is rewritten to the
  * literal `require('./relative')` every reader already understands, padded
  * with the newlines the original spanned so line numbers survive. Anything
- * else (a variable segment, a base the file does not define) is left exactly
- * as written: a path we cannot resolve is not an edge, and guessing one
- * would invent a dependency.
+ * else (a variable segment) is left exactly as written: a path we cannot
+ * resolve is not an edge, and guessing one would invent a dependency. A base
+ * the file does NOT define (`path.join(extensionDir, 'engine', 'x.js')`) is
+ * resolved by its literal tail alone against the importer's ancestors, and only
+ * when the file exists (`ancestorHit`).
  *
  * Both readers of "what does this file import" run their text through here
  * first — src/core/import-graph.js (edges, orphan files) and the dead-code
@@ -362,6 +364,36 @@ function literalSegments(list) {
 }
 
 /**
+ * `require(path.join(extensionDir, 'engine', 'usage-meter.js'))` — the base is
+ * an identifier this file does not derive from `__dirname` (here the editor's
+ * `context.extensionPath`, handed in at runtime), so the base itself is
+ * unknowable. The literal tail is not: it is a path below SOME directory above
+ * the importer. Resolve it against the importer's directory and each ancestor
+ * up to the project root, nearest first, and accept only a candidate that is a
+ * file on disk — a path that names nothing is not an edge, so a wrong base
+ * cannot invent a dependency. Two literals at least: a lone `path.join(dir,
+ * 'index.js')` would otherwise match the first `index.js` above every file
+ * that ever joined one.
+ *
+ * @returns {string|null} absolute path of the target, or null
+ */
+function ancestorHit(dir, projectRoot, segments) {
+  if (!projectRoot || segments.length < 2) return null;
+  const top = path.resolve(projectRoot);
+  let cur = path.resolve(dir);
+  for (;;) {
+    const rel = path.relative(top, cur);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return null; // left the project
+    const cand = path.resolve(cur, ...segments);
+    try { if (fs.statSync(cand).isFile()) return cand; } catch { /* not here — try the parent */ }
+    if (cur === top) return null;
+    const up = path.dirname(cur);
+    if (up === cur) return null;
+    cur = up;
+  }
+}
+
+/**
  * @param {string} text source of `fromFile`
  * @param {string} fromFile absolute path
  * @param {string} [projectRoot] what `process.cwd()` denotes under a scan
@@ -377,8 +409,11 @@ function inlineComputedRequires(text, fromFile, projectRoot) {
   while (b !== null) { bases.set(b[1], path.resolve(dir, ...literalSegments(b[2]))); b = DIRNAME_CONST_RE.exec(text); }
   return text.replace(COMPUTED_SPEC_RE, (whole, kw, base, segs) => {
     const root = bases.get(base);
-    if (!root) return whole;
-    let rel = path.relative(dir, path.resolve(root, ...literalSegments(segs))).split(path.sep).join('/');
+    const target = root
+      ? path.resolve(root, ...literalSegments(segs))
+      : ancestorHit(dir, projectRoot, literalSegments(segs));
+    if (!target) return whole;
+    let rel = path.relative(dir, target).split(path.sep).join('/');
     if (!/^\.\.?(?:\/|$)/.test(rel)) rel = `./${rel}`;
     const newlines = whole.match(/\n/g);
     return `${kw}('${rel}')${newlines ? newlines.join('') : ''}`;

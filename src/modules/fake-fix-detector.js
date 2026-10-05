@@ -167,6 +167,64 @@ function isFirstStatementOfBlock(lines, idx) {
   return true;
 }
 
+/**
+ * The contiguous run of changed lines (`-`/`+`, no context line between)
+ * around `idx` — one edit as a human sees it. A removed line and its
+ * replacement sit in the same run; two edits separated by unchanged code do
+ * not, so "replaced" never spans unrelated parts of a hunk.
+ */
+function changeRunAround(lines, idx) {
+  let start = idx;
+  let end = idx;
+  while (start > 0 && /^[-+]/.test(lines[start - 1])) start -= 1;
+  while (end + 1 < lines.length && /^[-+]/.test(lines[end + 1])) end += 1;
+  return lines.slice(start, end + 1);
+}
+
+// Identifiers, numbers and whole string literals: the tokens an assertion is
+// made of. Strings are single tokens so `'key'` is compared as a value.
+const ASSERT_TOKEN_RE = /[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
+const assertTokens = (src) => src.match(ASSERT_TOKEN_RE) || [];
+const ASSERTION_LINE_RE = /\b(?:assert|expect|should)\b.*[()]/;
+// A trailing `// …` is prose, not assertion: an assertion commented out
+// (`// expect(x).toBe(1)`) carries every token of the old line and is the
+// very removal the rule exists to report.
+const withoutTrailingComment = (src) => src.replace(/(^|\s)\/\/.*$/, '');
+
+/**
+ * Is the removed assertion at `idx` rewritten, in the same edit, into an
+ * added line that keeps everything it asserted and adds to it? True when some
+ * `+` line in the change run holds every token of the removed line (callee,
+ * matcher, expected values — so `assert.equal(a, 5)` -> `assert.equal(a, 6)`
+ * or `assert.deepStrictEqual(x, y)` -> `assert.ok(x)` is NOT one) and is not
+ * weakened by a trailing `|| true`. #965: five expected keys became seven.
+ */
+function isAssertionStrengthened(lines, idx) {
+  const removed = new Set(assertTokens(lines[idx].slice(1)));
+  if (removed.size === 0) return false;
+  return changeRunAround(lines, idx).some((l) => {
+    if (!l.startsWith('+') || /\|\|\s*true\b/.test(l) || isWholeLineComment(l.slice(1))) return false;
+    const code = withoutTrailingComment(l.slice(1));
+    const added = new Set(assertTokens(code));
+    for (const t of removed) if (!added.has(t)) return false;
+    return ASSERTION_LINE_RE.test(code);
+  });
+}
+
+const TEST_OPENER_RE = /^[-+]\s*(?:it|test)\s*\(\s*['"`]/;
+
+/**
+ * Is a removed `it(` / `test(` opener matched by an added one in the same
+ * edit? Then the test case was retitled, not removed (#971: one `it('...')`
+ * title reworded and nothing else). One-for-one: three removed openers need
+ * three added ones.
+ */
+function isTestCaseRetitled(lines, idx) {
+  const run = changeRunAround(lines, idx);
+  const count = (sign) => run.filter((l) => l.startsWith(sign) && TEST_OPENER_RE.test(l)).length;
+  return count('+') >= count('-');
+}
+
 function isWholeLineComment(sourceLine) {
   const t = String(sourceLine || '').trim();
   return t.startsWith('//') || t.startsWith('*') || t.startsWith('#')
@@ -231,6 +289,9 @@ const PATTERN_RULES = [
     id: 'assertion-deleted',
     direction: 'removed',
     pattern: /^-.*\b(assert|expect|should)\b.*[()]/,
+    // Quiet when the same edit re-adds a line that carries every token of
+    // the old assertion (a superset: more keys, a stricter matcher).
+    unlessReplacedBy: isAssertionStrengthened,
     severity: 'warning',
     title: 'Assertion was removed from a test',
     explanation: 'A test assertion was deleted. Verify the assertion is obsolete, not inconvenient.',
@@ -239,6 +300,8 @@ const PATTERN_RULES = [
     id: 'test-block-deleted',
     direction: 'removed',
     pattern: /^-\s*(it|test)\s*\(\s*['"`]/,
+    // Quiet when the same edit adds an opener back: a retitled test.
+    unlessReplacedBy: isTestCaseRetitled,
     severity: 'warning',
     title: 'Test case was removed',
     explanation: 'An entire test case was deleted. Confirm the behaviour is still covered.',
@@ -708,6 +771,7 @@ class FakeFixDetectorModule extends BaseModule {
           if (rule.firstStatementOnly && !isFirstStatementOfBlock(hunk.lines, idx)) continue;
 
           if (rule.pattern.test(line)) {
+            if (rule.unlessReplacedBy && rule.unlessReplacedBy(hunk.lines, idx)) continue;
             let severity = rule.severity;
             // #673: inside a test file, `@ts-expect-error` is a compile-time
             // assertion by definition — info unconditionally, regardless of

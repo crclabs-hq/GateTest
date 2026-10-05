@@ -608,3 +608,56 @@ describe('import-graph — a specifier built from __dirname / process.cwd() / a 
     assert.ok(!g.edges.some((e) => g.rel(e.to) === 'lib/dyn.js'), 'lib/dyn.js must stay unreferenced');
   });
 });
+
+describe('import-graph — require(path.join(<unknown base>, "literal", ...)) (2026-10-05)', () => {
+  // The editor extension loads its engine files through
+  // `require(path.join(extensionDir, 'engine', 'usage-meter.js'))`, where
+  // `extensionDir` is `context.extensionPath` — a value the file cannot derive.
+  // The literal tail names a file below some directory ABOVE the importer.
+  let D, g;
+  before(() => {
+    D = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-import-graph-ancestor-'));
+    writeTree(D, {
+      'ext/engine/usage-meter.js': 'module.exports = { a: 1, b: 2 };\n',
+      'ext/engine/unused.js': 'module.exports = { a: 1, b: 2 };\n',
+      'ext/util.js': 'module.exports = 1;\n',
+      'ext/src/extension.js': [
+        "const path = require('path');",
+        'let extensionDir = "";',
+        'function f() {',
+        "  const meter = require(path.join(extensionDir, 'engine', 'usage-meter.js'));",
+        // NEGATIVE CONTROL — the tail names no file anywhere above: no edge, no guess.
+        "  const ghost = require(path.join(extensionDir, 'engine', 'ghost.js'));",
+        // NEGATIVE CONTROL — a lone literal would match the first util.js above every file.
+        "  const util = require(path.join(extensionDir, 'util.js'));",
+        // NEGATIVE CONTROL — a variable segment cannot be resolved.
+        "  const name = 'unused.js';",
+        "  const dyn = require(path.join(extensionDir, 'engine', name));",
+        '  return [meter, ghost, util, dyn];',
+        '}',
+        'module.exports = f;',
+        '',
+      ].join('\n'),
+    });
+    g = buildImportGraph({ projectRoot: D });
+  });
+  after(() => fs.rmSync(D, { recursive: true, force: true }));
+
+  it('POSITIVE CONTROL — the literal tail resolves against an ancestor of the importer, as a lazy edge on its own line', () => {
+    const edges = g.edges.filter((e) => g.rel(e.from) === 'ext/src/extension.js').map((e) => `${g.rel(e.to)}:${e.kind}:${e.line}`);
+    assert.deepStrictEqual(edges, ['ext/engine/usage-meter.js:lazy:4']);
+  });
+  it('NEGATIVE CONTROL — a missing file, a lone literal and a variable segment add no edge', () => {
+    for (const unreached of ['ext/engine/unused.js', 'ext/util.js']) {
+      assert.ok(!g.edges.some((e) => g.rel(e.to) === unreached), `${unreached} must stay unreferenced`);
+    }
+  });
+  it('end to end — deadCode no longer calls the loaded file shipped-but-unreachable; a genuinely unimported one still is', async () => {
+    const DeadCode = require('../src/modules/dead-code');
+    const result = { checks: [], addCheck(name, passed, d = {}) { this.checks.push({ name, passed, ...d }); } };
+    await new DeadCode().run(result, { projectRoot: D });
+    const orphans = result.checks.filter((c) => !c.passed && c.name.startsWith('dead-code:orphan-file:')).map((c) => c.name);
+    assert.ok(!orphans.some((n) => n.endsWith('usage-meter.js')), `usage-meter.js is loaded: ${orphans.join(', ')}`);
+    assert.ok(orphans.some((n) => n.endsWith('ext/engine/unused.js')), `unused.js is not: ${orphans.join(', ')}`);
+  });
+});

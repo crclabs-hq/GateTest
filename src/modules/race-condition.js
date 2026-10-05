@@ -237,6 +237,15 @@ class RaceConditionModule extends BaseModule {
         const pathExpr = balancedFirstArg(line.slice(m.index + m[0].length), code.slice(m.index + m[0].length));
         if (!pathExpr) continue;
 
+        // A test's own cleanup is not a race: `assert.ok(!fs.existsSync(fp))`
+        // then `fs.rmSync(fp, { force: true })` in a `finally`, or `existsSync(fp)
+        // ? readFileSync(fp) : []`, acts on a temp path the test created, with no
+        // other process to swap it (our own scanner on #969/#971, 2026-10-05).
+        // Scoped to what the idiom is: an exists-check on a bare local variable,
+        // in a file the engine already classifies as test code. A computed path,
+        // a `stat` check, and every non-test file keep their findings.
+        if (isTestFile && /\bexists(?:Sync)?\s*\(/.test(m[0]) && /^[A-Za-z_$][\w$]*$/.test(pathExpr)) break;
+
         // `stat`/`lstat` broadens the mutation set (symlink-race
         // vector); other checks use the narrow destructive set.
         const isStatCheck = /\b(?:stat|statSync|lstat|lstatSync)\b/.test(m[0]);
