@@ -355,6 +355,74 @@ async function recordUsageIfConfigured(event, opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Local-surface writes (the Fifty, move 51 WP5)
+// ---------------------------------------------------------------------------
+
+// The surfaces a local scan can report (engine: src/core/scan-telemetry.js).
+const LOCAL_SURFACES = Object.freeze(['action', 'mcp', 'cli', 'vscode']);
+
+/**
+ * The usage event for one sanitized telemetry record uploaded under a valid
+ * API key, or null when the record names no local surface. `repo` is ALWAYS
+ * null: the telemetry payload carries no repo identity and this row must not
+ * gain one. Local scans are deterministic, so ai_calls is 0 and tokens come
+ * only from counts the record itself carries.
+ *
+ * @param {object} record  output of scan-telemetry-sanitize.sanitizeRecord
+ * @param {{ id?: string, customer_email?: string|null }} key  api_keys row
+ */
+function usageEventForLocalRecord(record, key) {
+  if (!record || typeof record !== 'object') return null;
+  const surface = typeof record.surface === 'string' ? record.surface : '';
+  if (!LOCAL_SURFACES.includes(surface)) return null;
+  const accountKey = resolveAccountKey({
+    email: key && key.customer_email,
+    apiKeyId: key && key.id != null ? String(key.id) : null,
+  });
+  if (!accountKey) return null;
+  return {
+    accountKey,
+    surface,
+    repo: null,
+    suite: record.suite,
+    modulesRun: record.moduleCount,
+    findingsTotal: nonNegInt(record.totalErrors) + nonNegInt(record.totalWarnings),
+    findingsBlocking: record.gateStatus === 'BLOCKED' ? nonNegInt(record.totalErrors) : 0,
+    aiCalls: 0,
+    tokensIn: record.tokensIn,
+    tokensOut: record.tokensOut,
+    keyOwner: 'gatetest',
+  };
+}
+
+/**
+ * Write one usage row per accepted record of a telemetry upload. Best-effort
+ * and three-state — the upload response never depends on it:
+ *   written     every row landed
+ *   failed      a write failed (or no database): stops at the first failure,
+ *               so a broken ledger costs ONE warning per request, not one per record
+ *   not_checked no valid key, or no record named a local surface
+ *
+ * @param {{ key: object|null, records: object[] }} input  sanitized records
+ * @param {{ sql?: Function }} [opts]  test hook, passed to recordUsageIfConfigured
+ * @returns {Promise<{ state: 'written'|'failed'|'not_checked', written: number, attempted: number }>}
+ */
+async function recordLocalSurfaceUsage(input, opts = {}) {
+  const key = input && input.key;
+  const records = Array.isArray(input && input.records) ? input.records : [];
+  if (!key) return { state: 'not_checked', written: 0, attempted: 0 };
+  const events = records.map((r) => usageEventForLocalRecord(r, key)).filter(Boolean);
+  if (events.length === 0) return { state: 'not_checked', written: 0, attempted: 0 };
+  let written = 0;
+  for (const event of events) {
+    const id = await recordUsageIfConfigured(event, opts);
+    if (id === null) return { state: 'failed', written, attempted: events.length };
+    written++;
+  }
+  return { state: 'written', written, attempted: events.length };
+}
+
+// ---------------------------------------------------------------------------
 // Reads
 // ---------------------------------------------------------------------------
 
@@ -842,6 +910,9 @@ module.exports = {
   ensureSchema,
   recordUsage,
   recordUsageIfConfigured,
+  LOCAL_SURFACES,
+  usageEventForLocalRecord,
+  recordLocalSurfaceUsage,
   parseUsageWindow,
   aggregateUsageRows,
   summarizeUsage,

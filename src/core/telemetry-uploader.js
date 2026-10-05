@@ -13,6 +13,10 @@
  *   - Bounded buffer: the local file is trimmed to MAX_BUFFER_LINES so an
  *     offline machine can never grow it without limit.
  *   - Zero new npm dependencies — global fetch (Node 18+) only.
+ *   - When GATETEST_API_KEY is set, the SAME upload carries it as a Bearer
+ *     header so the server can show the scan in the customer's usage view.
+ *     That is not a second call and not a second consent: it rides the
+ *     telemetryEnabled gate below, so telemetry off means no upload at all.
  *
  * The website records server-side directly into the central store, so it does
  * NOT use this uploader — this is purely the client → central path.
@@ -51,6 +55,24 @@ function resolveTelemetryTarget(env = process.env, override) {
   const allow = env.GATETEST_TELEMETRY_ALLOW_HOST;
   const allowAny = Boolean(allow) && allow !== '0' && String(allow).toLowerCase() !== 'false';
   return { url, host, allowed: host !== null && (host === TELEMETRY_HOST || allowAny) };
+}
+
+/**
+ * The account key to attach to an upload, or null. It identifies WHOSE usage
+ * the anonymized record is (the Fifty, move 51) and nothing else; the record
+ * itself is unchanged. Attached only when the upload is going to the one
+ * TELEMETRY_HOST — a self-hoster's GATETEST_TELEMETRY_ALLOW_HOST target never
+ * receives a gatetest.io credential — and only when it is a single printable
+ * token, so a stray newline cannot split the header.
+ *
+ * @param {Record<string,string|undefined>} env
+ * @param {{ host: string|null }} target
+ * @returns {string|null}
+ */
+function resolveUploadKey(env, target) {
+  const raw = typeof env.GATETEST_API_KEY === 'string' ? env.GATETEST_API_KEY.trim() : '';
+  if (!raw || !/^[\x21-\x7e]{8,200}$/.test(raw)) return null;
+  return target && target.host === TELEMETRY_HOST ? raw : null;
 }
 
 const DEFAULT_URL = resolveTelemetryTarget().url;
@@ -129,9 +151,12 @@ async function flush(opts = {}) {
     const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
     let ok = false;
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      const apiKey = resolveUploadKey(process.env, target);
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
       const res = await _fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ records }),
         signal: controller.signal,
       });
@@ -164,4 +189,4 @@ function flushInBackground(opts = {}) {
   } catch { /* never throw */ } // error-ok
 }
 
-module.exports = { flush, flushInBackground, resolveTelemetryTarget, TELEMETRY_HOST, DEFAULT_URL, MAX_BUFFER_LINES };
+module.exports = { flush, flushInBackground, resolveTelemetryTarget, resolveUploadKey, TELEMETRY_HOST, DEFAULT_URL, MAX_BUFFER_LINES };

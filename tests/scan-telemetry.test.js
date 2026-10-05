@@ -328,3 +328,302 @@ describe('scan-telemetry-sanitize — per-rule counts', () => {
     assert.deepEqual(r.record.rules, []);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Local-surface usage (the Fifty, move 51 WP5): a customer's CLI / MCP /
+// Action / editor scans reach the same usage view as hosted ones, through the
+// SAME consent-gated telemetry upload. The key only says whose row it is.
+// ---------------------------------------------------------------------------
+describe('local surfaces — surface detection (control pair for each signal)', () => {
+  it('defaults to cli', () => {
+    assert.equal(scanTelemetry.detectSurface({}, {}), 'cli');
+    assert.equal(scanTelemetry.detectSurface({ source: 'cli' }, {}), 'cli');
+    assert.equal(scanTelemetry.detectSurface(undefined, {}), 'cli');
+  });
+
+  it('mcp: an explicit surface, or the recorder source, says mcp', () => {
+    assert.equal(scanTelemetry.detectSurface({ surface: 'mcp' }, {}), 'mcp');
+    assert.equal(scanTelemetry.detectSurface({ source: 'mcp' }, {}), 'mcp');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'bin', 'gatetest-mcp.mjs'), 'utf8');
+    assert.match(src, /source: 'mcp',\s*surface: 'mcp',/, 'the MCP server must pass the surface flag');
+  });
+
+  it('action: only the explicit env the Action sets — bare GITHUB_ACTIONS is plain CI, i.e. cli', () => {
+    assert.equal(scanTelemetry.detectSurface({ source: 'cli' }, { GATETEST_SURFACE: 'action' }), 'action');
+    const ciOnly = { GITHUB_ACTIONS: 'true', CI: 'true', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '1' };
+    assert.equal(scanTelemetry.detectSurface({ source: 'cli' }, ciOnly), 'cli');
+    const yml = fs.readFileSync(path.join(__dirname, '..', 'action.yml'), 'utf8');
+    assert.match(yml, /echo "GATETEST_SURFACE=action" >> "\$GITHUB_ENV"/, 'action.yml must set the signal the engine reads');
+  });
+
+  it('vscode: the editor bridge env says vscode', () => {
+    const bridge = require('../vscode-extension/engine/engine-bridge');
+    assert.equal(bridge.EDITOR_SURFACE, 'vscode');
+    const env = bridge.editorScanEnv({ PATH: '/bin' });
+    assert.equal(env.PATH, '/bin', 'the rest of the environment is kept');
+    assert.equal(scanTelemetry.detectSurface({ source: 'cli' }, env), 'vscode');
+    assert.equal(bridge.editorScanEnv({}).GATETEST_SURFACE, 'vscode');
+  });
+
+  it('an unknown value is never trusted: it falls through to cli', () => {
+    assert.equal(scanTelemetry.detectSurface({ surface: 'bogus' }, { GATETEST_SURFACE: 'evil/../x' }), 'cli');
+    assert.equal(scanTelemetry.detectSurface({ source: 'website' }, {}), 'cli');
+  });
+
+  it('every record carries its surface', () => {
+    const rec = scanTelemetry._buildRecord(makeSummary(), { source: 'cli', suite: 'quick', surface: 'mcp' }, {});
+    assert.equal(rec.surface, 'mcp');
+    assert.equal(scanTelemetry._buildRecord(makeSummary(), { source: 'cli' }, {}).surface, 'cli');
+    assert.equal(scanTelemetry._buildRecord(makeSummary(), { source: 'cli' }, { GATETEST_SURFACE: 'action' }).surface, 'action');
+  });
+
+  it('the engine, the sanitizer and the ledger agree on the surface names', () => {
+    const { LOCAL_SURFACES: sanitizerSet } = require('../website/app/lib/scan-telemetry-sanitize');
+    const ledger = require('../website/app/lib/usage-ledger');
+    assert.deepEqual([...scanTelemetry.SURFACES].sort(), [...sanitizerSet].sort());
+    assert.deepEqual([...scanTelemetry.SURFACES].sort(), [...ledger.LOCAL_SURFACES].sort());
+    for (const s of scanTelemetry.SURFACES) assert.ok(ledger.SURFACES.includes(s), `${s} must be a ledger surface`);
+  });
+});
+
+describe('local surfaces — privacy invariant', () => {
+  const FORBIDDEN = ['file', 'path', 'filepath', 'filePath', 'content', 'code', 'snippet', 'repo', 'repoUrl', 'repository', 'url', 'message', 'detail', 'line'];
+  const RECORD_KEYS = ['durationMs', 'gateStatus', 'modules', 'rules', 'source', 'suite', 'surface', 'totalErrors', 'totalWarnings', 'ts'];
+
+  it('PRIVACY INVARIANT: the upload record never gains a code, path, finding or repo key — surface is the only addition', () => {
+    const summary = makeSummary();
+    summary.results[0].checks = [{ name: 'secrets:aws-key', passed: false, severity: 'error', message: 'key at src/db.js:14', file: 'src/db.js', line: 14, repo: 'o/r' }];
+    const rec = scanTelemetry._buildRecord(summary, { source: 'cli', suite: 'full', surface: 'action' }, {});
+    assert.deepEqual(Object.keys(rec).sort(), RECORD_KEYS, 'adding a field to the record is a privacy decision: update this list on purpose');
+    for (const k of FORBIDDEN) assert.ok(!(k in rec), `record must not carry ${k}`);
+    const serialized = JSON.stringify(rec);
+    assert.ok(!serialized.includes('src/db.js') && !serialized.includes('o/r'), serialized);
+    // The first-run notice prints this list, so it follows automatically.
+    assert.deepEqual(scanTelemetry.recordFieldNames().record.sort(), RECORD_KEYS);
+  });
+
+  it('PRIVACY INVARIANT: a usage row from a local surface leaves repo null, whatever the record says', () => {
+    const { usageEventForLocalRecord, normalizeUsageEvent } = require('../website/app/lib/usage-ledger');
+    const key = { id: 'k1', customer_email: 'a@b.co' };
+    const clean = sanitizeRecord({ source: 'cli', surface: 'vscode', suite: 'quick', gateStatus: 'PASSED', durationMs: 5, totalErrors: 0, totalWarnings: 2, modules: [{ name: 'secrets', errors: 0, warnings: 2, soft: 0, status: 'ok' }] });
+    const ev = usageEventForLocalRecord(clean.record, key);
+    assert.equal(ev.repo, null);
+    assert.equal(normalizeUsageEvent(ev).repo, null);
+    assert.equal(ev.aiCalls, 0);
+    // A record that tries to name a repo is rejected before it can reach the ledger.
+    assert.equal(sanitizeRecord({ source: 'cli', repo: 'o/r', modules: [] }).ok, false);
+  });
+});
+
+describe('local surfaces — uploader sends the key iff it is set, on the same gated upload', () => {
+  const KEY = 'gt_live_' + 'a'.repeat(32);
+  let saved;
+  beforeEach(() => { saved = process.env.GATETEST_API_KEY; delete process.env.GATETEST_API_KEY; });
+  afterEach(() => { if (saved === undefined) delete process.env.GATETEST_API_KEY; else process.env.GATETEST_API_KEY = saved; });
+
+  function seedOne(fp) { fs.writeFileSync(fp, JSON.stringify({ source: 'cli', surface: 'cli', modules: [] }) + '\n', 'utf-8'); }
+
+  async function upload(env, opts = {}) {
+    const fp = tmpFile();
+    seedOne(fp);
+    const calls = [];
+    const _fetch = async (url, init) => { calls.push({ url, headers: init.headers }); return { status: 200 }; };
+    Object.assign(process.env, env);
+    try {
+      const res = await uploader.flush({ filePath: fp, _fetch, ...opts });
+      return { res, calls };
+    } finally { fs.rmSync(fp, { force: true }); }
+  }
+
+  it('key set -> one upload with Authorization: Bearer <key>', async () => {
+    const { res, calls } = await upload({ GATETEST_API_KEY: KEY });
+    assert.equal(res.uploaded, 1);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].headers.Authorization, `Bearer ${KEY}`);
+  });
+
+  it('key unset -> the same upload, no Authorization header', async () => {
+    const { res, calls } = await upload({});
+    assert.equal(res.uploaded, 1);
+    assert.equal(calls.length, 1);
+    assert.equal('Authorization' in calls[0].headers, false);
+  });
+
+  it('telemetry off + key set -> NO upload at all (the consent gate is the only decision)', async () => {
+    const { res, calls } = await upload({ GATETEST_API_KEY: KEY, GATETEST_NO_TELEMETRY: '1' });
+    assert.equal(res.reason, 'opted-out');
+    assert.equal(calls.length, 0);
+  });
+
+  it('the key is never sent to a host other than gatetest.io (self-hosted ingest)', async () => {
+    const { calls } = await upload(
+      { GATETEST_API_KEY: KEY, GATETEST_TELEMETRY_ALLOW_HOST: '1' },
+      { url: 'https://ingest.example.com/api/telemetry/scan' },
+    );
+    delete process.env.GATETEST_TELEMETRY_ALLOW_HOST;
+    assert.equal(calls.length, 1, 'the upload itself still goes to the self-hoster');
+    assert.equal('Authorization' in calls[0].headers, false);
+  });
+
+  it('a key that is not one printable token is dropped, not sent', () => {
+    const target = { host: uploader.TELEMETRY_HOST };
+    assert.equal(uploader.resolveUploadKey({ GATETEST_API_KEY: KEY }, target), KEY);
+    assert.equal(uploader.resolveUploadKey({ GATETEST_API_KEY: `${KEY}\nX-Evil: 1` }, target), null);
+    assert.equal(uploader.resolveUploadKey({ GATETEST_API_KEY: '   ' }, target), null);
+    assert.equal(uploader.resolveUploadKey({}, target), null);
+  });
+});
+
+// The route is transpiled with the vendored typescript (the harness of
+// tests/admin-honest-states.test.js) and run for real; the ledger is the real
+// module with a recording stand-in for the database.
+describe('local surfaces — POST /api/telemetry/scan writes a usage row only for a valid key', () => {
+  const Module = require('node:module');
+  const WEB = path.join(__dirname, '..', 'website');
+  const APP = path.join(WEB, 'app');
+  const ROUTE_FILE = path.join(APP, 'api', 'telemetry', 'scan', 'route.ts');
+
+  function loadRoute(mocks) {
+    const ts = require(path.join(WEB, 'node_modules', 'typescript', 'lib', 'typescript.js'));
+    const { outputText } = ts.transpileModule(fs.readFileSync(ROUTE_FILE, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+      fileName: ROUTE_FILE,
+    });
+    const m = new Module(ROUTE_FILE, module);
+    m.filename = ROUTE_FILE;
+    m.paths = Module._nodeModulePaths(path.dirname(ROUTE_FILE));
+    const realRequire = m.require.bind(m);
+    m.require = (id) => (Object.prototype.hasOwnProperty.call(mocks, id) ? mocks[id] : realRequire(id));
+    m._compile(outputText, ROUTE_FILE);
+    return m.exports;
+  }
+
+  /** A tagged-template Neon stand-in that records each usage_events INSERT. */
+  function ledgerSql({ failInsert = false } = {}) {
+    const inserts = [];
+    const sql = async (strings, ...vals) => {
+      if (/INSERT INTO usage_events/.test(strings.join('?'))) {
+        if (failInsert) throw new Error('ledger down');
+        inserts.push(vals);
+        return [{ id: inserts.length }];
+      }
+      return [];
+    };
+    sql.inserts = inserts;
+    return sql;
+  }
+
+  const KEY_ROW = { id: 'key-1', customer_email: 'owner@example.test' };
+  const record = (over = {}) => ({
+    source: 'cli', surface: 'mcp', suite: 'quick', gateStatus: 'BLOCKED', durationMs: 90,
+    totalErrors: 2, totalWarnings: 3, modules: [{ name: 'secrets', errors: 2, warnings: 3, soft: 0, status: 'failed' }], rules: [], ...over,
+  });
+
+  function build({ auth, store, sql }) {
+    const ledger = require(path.join(APP, 'lib', 'usage-ledger.js'));
+    const calls = { auth: 0, usage: 0 };
+    const route = loadRoute({
+      'next/server': { NextResponse: { json: (body, init = {}) => ({ body, status: init.status ?? 200, headers: init.headers || {} }) } },
+      '@/app/lib/scan-telemetry-store': { recordScanBatch: async () => store },
+      '@/app/lib/api-key': { authenticateApiKey: async () => { calls.auth++; return auth; } },
+      '@/app/lib/scan-telemetry-sanitize': require(path.join(APP, 'lib', 'scan-telemetry-sanitize.js')),
+      '@/app/lib/usage-ledger': {
+        recordLocalSurfaceUsage: (input) => { calls.usage++; return ledger.recordLocalSurfaceUsage(input, { sql }); },
+      },
+      '@lib/rate-limit': {
+        createLimiter: () => ({ guard: async () => ({ allowed: true }) }),
+        PRESETS: { telemetry: { windowMs: 1, maxRequests: 1 } },
+      },
+    });
+    return { POST: route.POST, calls };
+  }
+
+  const request = (body, headers = {}) => ({
+    headers: new Headers(headers),
+    json: async () => body,
+  });
+  const STORE_OK = { ok: true, accepted: 1, rejected: 0 };
+
+  it('valid key -> exactly one usage row: right surface, repo null, ai_calls 0, identity from the key', async () => {
+    const sql = ledgerSql();
+    const { POST, calls } = build({ auth: { ok: true, key: KEY_ROW }, store: STORE_OK, sql });
+    const res = await POST(request({ records: [record()] }, { authorization: 'Bearer gt_live_x' }));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(sql.inserts.length, 1);
+    const v = sql.inserts[0]; // occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking, ai_calls, ...
+    assert.match(v[1], /^em:[0-9a-f]{64}$/);
+    assert.equal(v[2], 'mcp');
+    assert.equal(v[3], null, 'repo must be null');
+    assert.equal(v[4], 'quick');
+    assert.equal(v[5], 1);
+    assert.equal(v[6], 5);
+    assert.equal(v[7], 2);
+    assert.equal(v[8], 0);
+    assert.deepEqual(res.body.usage, { state: 'written', written: 1 });
+  });
+
+  it('invalid key -> telemetry accepted exactly as today, zero usage rows', async () => {
+    const sql = ledgerSql();
+    const { POST, calls } = build({ auth: { ok: false, status: 401, error: 'Invalid API key' }, store: STORE_OK, sql });
+    const res = await POST(request({ records: [record()] }, { authorization: 'Bearer gt_live_bad' }));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.accepted, 1);
+    assert.equal(calls.auth, 1);
+    assert.equal(calls.usage, 0, 'no usage write is even attempted');
+    assert.equal(sql.inserts.length, 0);
+    assert.equal(res.body.usage.state, 'not_checked');
+  });
+
+  it('no key at all -> anonymous path unchanged: no auth lookup, no usage, no usage field', async () => {
+    const sql = ledgerSql();
+    const { POST, calls } = build({ auth: { ok: true, key: KEY_ROW }, store: STORE_OK, sql });
+    const res = await POST(request({ records: [record()] }));
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { ok: true, accepted: 1, rejected: 0 });
+    assert.equal(calls.auth, 0);
+    assert.equal(sql.inserts.length, 0);
+  });
+
+  it('valid key but the ledger write fails -> response still succeeds, one warning, three-state says failed', async () => {
+    const sql = ledgerSql({ failInsert: true });
+    const warns = [];
+    const realWarn = console.warn;
+    console.warn = (...a) => warns.push(a.join(' '));
+    let res;
+    try {
+      const { POST } = build({ auth: { ok: true, key: KEY_ROW }, store: STORE_OK, sql });
+      res = await POST(request({ records: [record(), record({ surface: 'cli' })] }, { 'x-api-key': 'gt_live_x' }));
+    } finally { console.warn = realWarn; }
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.accepted, 1);
+    assert.deepEqual(res.body.usage, { state: 'failed', written: 0 });
+    assert.equal(warns.filter((w) => w.includes('[usage-ledger]')).length, 1, `two records, one warning: ${warns.join(' | ')}`);
+  });
+
+  it('a store that did not persist (503) writes no usage row, so the client re-send cannot double-count', async () => {
+    const sql = ledgerSql();
+    const { POST, calls } = build({ auth: { ok: true, key: KEY_ROW }, store: { ok: false, accepted: 0, rejected: 0, reason: 'persistence-unavailable' }, sql });
+    const res = await POST(request({ records: [record()] }, { authorization: 'Bearer gt_live_x' }));
+    assert.equal(res.status, 503);
+    assert.equal(calls.usage, 0);
+    assert.equal(sql.inserts.length, 0);
+  });
+
+  it('a record the sanitizer rejects (carries a repo) never becomes a usage row', async () => {
+    const sql = ledgerSql();
+    const { POST } = build({ auth: { ok: true, key: KEY_ROW }, store: STORE_OK, sql });
+    await POST(request({ records: [record({ repo: 'o/r' })] }, { authorization: 'Bearer gt_live_x' }));
+    assert.equal(sql.inserts.length, 0);
+  });
+
+  it('a record from an older client with no surface is booked under its source', async () => {
+    const sql = ledgerSql();
+    const { POST } = build({ auth: { ok: true, key: KEY_ROW }, store: STORE_OK, sql });
+    const old = record({ source: 'mcp' });
+    delete old.surface;
+    await POST(request({ records: [old] }, { authorization: 'Bearer gt_live_x' }));
+    assert.equal(sql.inserts[0][2], 'mcp');
+  });
+});

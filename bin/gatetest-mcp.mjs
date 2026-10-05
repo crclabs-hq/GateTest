@@ -974,6 +974,7 @@ async function handleScanLocal(args) {
       if (scanTelemetry.telemetryEnabled(scanPath)) {
         scanTelemetry.recordScanFindings(result, {
           source: 'mcp',
+          surface: 'mcp',
           projectRoot: scanPath,
           suite: (modules && modules.length) ? 'module' : (suite || 'standard'),
         });

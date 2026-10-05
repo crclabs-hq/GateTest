@@ -162,6 +162,10 @@ runs:
         (cd "$GATETEST_HOME" && (npm ci --omit=dev --ignore-scripts 2>/dev/null || npm install --production --ignore-scripts 2>/dev/null || { echo "::error::GateTest dependency install failed — npm ci and npm install both exited non-zero in $GATETEST_HOME; the gate cannot run without its dependencies"; exit 1; }))
         echo "GATETEST_BIN=node $GATETEST_HOME/bin/gatetest.js" >> "$GITHUB_ENV"
         echo "GATETEST_HOME=$GATETEST_HOME" >> "$GITHUB_ENV"
+        # Tells the engine's telemetry this run is the Action, not a plain CI
+        # `gatetest` call (bare GITHUB_ACTIONS is set by every CI). Read by
+        # src/core/scan-telemetry.js detectSurface; labels the usage row only.
+        echo "GATETEST_SURFACE=action" >> "$GITHUB_ENV"
         echo "GateTest engine + scripts loaded from the pinned action checkout."
 
     # ----------------------------------------------------------------------
