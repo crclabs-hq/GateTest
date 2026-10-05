@@ -878,3 +878,72 @@ describe('FakeFixDetectorModule — AI call failures are visible on the console 
     assert.ok(err.title.endsWith('...'));
   });
 });
+
+// Control pairs for assertion-deleted / test-block-deleted (2026-10-05). Our own
+// scanner reported both on PRs that deleted nothing: #965 widened an expected
+// key list from five to seven, #971 reworded one `it('…')` title.
+describe('FakeFixDetectorModule — a replaced assertion or test title is not a removal', () => {
+  async function scan(bodyLines, file = 'tests/usage-ledger.test.js') {
+    const diff = [
+      `diff --git a/${file} b/${file}`,
+      `--- a/${file}`,
+      `+++ b/${file}`,
+      '@@ -10,4 +10,4 @@',
+      ' it("x", () => {',
+      ...bodyLines,
+      ' });',
+    ].join('\n');
+    const mod = new FakeFixDetector();
+    const result = new TestResult('fakeFixDetector');
+    result.start();
+    await mod.run(result, makeConfig(diff));
+    return result;
+  }
+  const FIVE = "    assert.deepStrictEqual(Object.keys(out.body).sort(), ['bySurface', 'nextCursor', 'recent', 'series', 'summary']);";
+  const SEVEN = "    assert.deepStrictEqual(Object.keys(out.body).sort(), ['bySurface', 'ceilings', 'ceilingsChecked', 'nextCursor', 'recent', 'series', 'summary']);";
+
+  it('NEGATIVE CONTROL (#965) — the same assertion with a superset of expected keys stays quiet', async () => {
+    const r = await scan([`-${FIVE}`, `+${SEVEN}`]);
+    assert.strictEqual(findFailure(r, 'assertion-deleted'), undefined);
+  });
+
+  it('POSITIVE CONTROL — a deleted assertion with no replacement still fires', async () => {
+    const r = await scan([`-${FIVE}`, '+    const keys = Object.keys(out.body);']);
+    assert.ok(findFailure(r, 'assertion-deleted'));
+  });
+
+  it('POSITIVE CONTROL — an assertion that lost an expected value is not a superset', async () => {
+    const r = await scan(["-    assert.deepStrictEqual(a, ['x', 'y']);", "+    assert.deepStrictEqual(a, ['x']);"]);
+    assert.ok(findFailure(r, 'assertion-deleted'));
+  });
+
+  it('POSITIVE CONTROL — a weaker matcher, a commented-out assertion and `|| true` are removals', async () => {
+    for (const added of ['    assert.ok(out.body);', `    // ${FIVE.trim()}`, `    ${FIVE.trim()} || true;`]) {
+      const r = await scan([`-${FIVE}`, `+${added}`]);
+      assert.ok(findFailure(r, 'assertion-deleted'), `must fire for: ${added.trim().slice(0, 40)}`);
+    }
+  });
+
+  it('POSITIVE CONTROL — an unrelated edit elsewhere in the hunk is not a replacement', async () => {
+    const r = await scan([`-${FIVE}`, ' const keep = 1;', `+${SEVEN}`]);
+    assert.ok(findFailure(r, 'assertion-deleted'));
+  });
+
+  it('NEGATIVE CONTROL (#971) — a reworded it() title stays quiet', async () => {
+    const r = await scan([
+      "-  it('PRIVACY INVARIANT: the upload record never gains a code key — surface is the only addition', () => {",
+      "+  it('PRIVACY INVARIANT: the upload record never gains a code key — surface and the random eventId are the only additions', () => {",
+    ]);
+    assert.strictEqual(findFailure(r, 'test-block-deleted'), undefined);
+  });
+
+  it('POSITIVE CONTROL — a deleted it() block with no opener added still fires', async () => {
+    const r = await scan(["-  it('rejects bad tokens', () => {", "-    expect(verify(BAD)).toBe(false);", "-  });"]);
+    assert.ok(findFailure(r, 'test-block-deleted'));
+  });
+
+  it('POSITIVE CONTROL — two openers removed, one added: one removal is still reported', async () => {
+    const r = await scan(["-  it('a', () => {});", "-  it('b', () => {});", "+  it('a2', () => {});"]);
+    assert.ok(findFailure(r, 'test-block-deleted'));
+  });
+});

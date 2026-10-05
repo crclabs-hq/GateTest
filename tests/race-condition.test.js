@@ -96,9 +96,54 @@ describe('RaceConditionModule — fs TOCTOU', () => {
   });
 
   it('downgrades to warning in test files', async () => {
+    // A computed path (not a bare local variable): the cleanup idiom below
+    // is quiet in a test, this shape still reports — as a warning.
     write(tmp, 'tests/a.test.ts', [
       'it("cleans up", () => {',
-      '  if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);',
+      '  if (fs.existsSync(path.join(dir, "out.json"))) fs.unlinkSync(path.join(dir, "out.json"));',
+      '});',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    const hit = r.checks.find((c) => c.name.startsWith('race-condition:fs-toctou:'));
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'warning');
+  });
+
+  // Control pair (2026-10-05, #969/#971): tests/scan-telemetry.test.js:100 and
+  // :809 — an exists-check on the test's own temp variable, then cleanup.
+  const CLEANUP_IDIOMS = [
+    'it("opted out", () => {',
+    '  const fp = tmpFile();',
+    '  try {',
+    '    run(fp);',
+    '    assert.ok(!fs.existsSync(fp), "file should not be created");',
+    '  } finally { fs.rmSync(fp, { force: true }); }',
+    '});',
+    'const lines = (fp) => (fs.existsSync(fp) ? fs.readFileSync(fp, "utf8").split("\\n") : []);',
+    'if (fs.existsSync(out)) fs.unlinkSync(out);',
+    '',
+  ].join('\n');
+
+  it('NEGATIVE CONTROL — existsSync then read/rm on a local variable is quiet in a test file', async () => {
+    write(tmp, 'tests/scan-telemetry.test.js', CLEANUP_IDIOMS);
+    const r = await run(tmp);
+    assert.deepStrictEqual(r.checks.filter((c) => c.name.startsWith('race-condition:fs-toctou:')).map((c) => c.name), []);
+  });
+
+  it('POSITIVE CONTROL — the same lines in a non-test file still error', async () => {
+    write(tmp, 'src/cleanup.js', CLEANUP_IDIOMS);
+    const r = await run(tmp);
+    const hits = r.checks.filter((c) => c.name.startsWith('race-condition:fs-toctou:'));
+    assert.ok(hits.length >= 2, `expected the cleanup idioms to fire outside tests, got ${hits.length}`);
+    assert.ok(hits.every((h) => h.severity === 'error'));
+  });
+
+  it('POSITIVE CONTROL — a stat check on a local variable in a test file still warns', async () => {
+    write(tmp, 'tests/a.test.js', [
+      'it("x", () => {',
+      '  const st = fs.statSync(target);',
+      '  fs.writeFileSync(target, "x");',
       '});',
       '',
     ].join('\n'));
