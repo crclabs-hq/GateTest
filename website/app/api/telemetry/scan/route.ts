@@ -20,6 +20,9 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
+import { authenticateApiKey } from "@/app/lib/api-key";
+import { sanitizeRecord } from "@/app/lib/scan-telemetry-sanitize";
+import { recordLocalSurfaceUsage } from "@/app/lib/usage-ledger";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
   createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
@@ -34,7 +37,10 @@ export const runtime = "nodejs";
 
 // auth-public — anonymous flywheel ingest from CLI/MCP machines, which hold no
 // credential by design. Body is module names + integer counts only (sanitizeRecord
-// REJECTS path/content/message-shaped keys); rate limited above.
+// REJECTS path/content/message-shaped keys); rate limited above. A machine that
+// ALSO sends a valid API key (GATETEST_API_KEY) gets its scans counted in the
+// usage view — the key only chooses whose usage row it is; it never gates,
+// narrows or rejects the telemetry, which is accepted exactly as for anonymous.
 export async function POST(req: NextRequest) {
   const _rl = await _telemetryLimiter.guard(req);
   if (!_rl.allowed) {
@@ -59,7 +65,15 @@ export async function POST(req: NextRequest) {
   const result = await recordScanBatch(records);
 
   if (result.ok) {
-    return NextResponse.json({ ok: true, accepted: result.accepted, rejected: result.rejected });
+    // Written only after the telemetry itself persisted: a 503 makes the client
+    // keep and re-send the batch, and a row written before that would double.
+    const usage = await _recordLocalUsage(req, records);
+    return NextResponse.json({
+      ok: true,
+      accepted: result.accepted,
+      rejected: result.rejected,
+      ...(usage ? { usage } : {}),
+    });
   }
 
   // Persistence not wired yet (pre-Vapron) → 503 so the client keeps buffering.
@@ -70,4 +84,33 @@ export async function POST(req: NextRequest) {
   // Everything else (empty / all-rejected / batch-too-large / forbidden shape)
   // is the client's fault — 400 so it doesn't retry the same bad payload.
   return NextResponse.json({ ok: false, error: result.reason || "rejected" }, { status: 400 });
+}
+
+/**
+ * Best-effort usage rows for an upload that carries a valid API key. Returns
+ * null when no key was presented (anonymous, the common case); otherwise the
+ * three-state outcome. Never throws: an invalid, revoked or unverifiable key
+ * is simply not used, and a failing ledger costs one warning (inside
+ * recordLocalSurfaceUsage), never the response.
+ */
+async function _recordLocalUsage(
+  req: NextRequest,
+  records: unknown[],
+): Promise<{ state: string; written: number } | null> {
+  const presented = req.headers.get("authorization") || req.headers.get("x-api-key");
+  if (!presented) return null;
+  try {
+    const auth = await authenticateApiKey(req);
+    if (!auth.ok) return { state: "not_checked", written: 0 };
+    const clean: object[] = [];
+    for (const raw of records) {
+      const r = sanitizeRecord(raw);
+      if (r.ok && r.record) clean.push(r.record);
+    }
+    const out = await recordLocalSurfaceUsage({ key: auth.key, records: clean });
+    return { state: out.state, written: out.written };
+  } catch (err) { // error-ok — usage is observability; the telemetry is already accepted
+    console.warn("[telemetry/scan] usage write skipped:", (err as Error)?.message);
+    return { state: "failed", written: 0 };
+  }
 }

@@ -22,6 +22,18 @@ const path = require('path');
  *  and belong to CI. Reported back as "deferred" so the user knows. */
 const EDITOR_SKIP_MODULES = ['mutation', 'chaos'];
 
+/** The usage surface this extension reports as (src/core/scan-telemetry.js SURFACES). */
+const EDITOR_SURFACE = 'vscode';
+
+/**
+ * The environment the scan worker must be started with (`new Worker(file,
+ * { env: editorScanEnv() })`) so the engine labels a recorded scan 'vscode'
+ * rather than 'cli'. Pure: returns a copy, mutates nothing.
+ */
+function editorScanEnv(base = process.env) {
+  return { ...base, GATETEST_SURFACE: EDITOR_SURFACE };
+}
+
 const SEVERITY_ORDER = { error: 0, warning: 1, info: 2 };
 
 function readPkg(dir) {
@@ -295,6 +307,8 @@ function findingStillPresent(records, target) {
 
 module.exports = {
   EDITOR_SKIP_MODULES,
+  EDITOR_SURFACE,
+  editorScanEnv,
   PROVIDER_KEY_STORAGE_ID,
   resolveEngineEntry,
   entryFromPath,
