@@ -77,6 +77,11 @@
         "icon": "$(key)"
       },
       {
+        "command": "gatetest.setApiKey",
+        "title": "GateTest: Set API Key (shows your usage in the status bar)",
+        "icon": "$(key)"
+      },
+      {
         "command": "gatetest.showPanel",
         "title": "GateTest: Show Issues Panel",
         "icon": "$(list-unordered)"
@@ -129,6 +134,9 @@
         },
         {
           "command": "gatetest.setProviderKey"
+        },
+        {
+          "command": "gatetest.setApiKey"
         },
         {
           "command": "gatetest.showPanel"
