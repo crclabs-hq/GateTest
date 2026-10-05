@@ -20,6 +20,15 @@ const MAX_RULE_LEN = 120;
 // a backslash or whitespace means a path or text leaked past the recorder.
 const RULE_ID_RE = /^[A-Za-z0-9_.:@*-]{1,120}$/;
 
+// The local surfaces a record may name (engine: src/core/scan-telemetry.js
+// SURFACES; ledger: usage-ledger.js SURFACES). Anything else is not trusted.
+const LOCAL_SURFACES = Object.freeze(['cli', 'mcp', 'action', 'vscode']);
+
+function surfaceOf(v) {
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return LOCAL_SURFACES.includes(t) ? t : null;
+}
+
 // Keys that must NEVER appear on an anonymized record. Their presence means a
 // malformed or hostile client, so the whole record is rejected.
 const FORBIDDEN_KEYS = new Set([
@@ -81,10 +90,18 @@ function sanitizeRecord(raw) {
     if (!id) return { ok: false, reason: 'rule-id-not-an-identifier' };
     rules.push({ id, fired: nonNegInt(r.fired), silenced: nonNegInt(r.silenced) });
   }
+  // Optional usage counts: carried only when the client sent a real number, so
+  // a deterministic local scan (which sends none) books zero tokens, not a guess.
+  const usage = {};
+  if (typeof raw.tokensIn === 'number' && Number.isFinite(raw.tokensIn)) usage.tokensIn = nonNegInt(raw.tokensIn);
+  if (typeof raw.tokensOut === 'number' && Number.isFinite(raw.tokensOut)) usage.tokensOut = nonNegInt(raw.tokensOut);
   return {
     ok: true,
     record: {
+      ...usage,
       source: clampStr(raw.source, MAX_SOURCE_LEN) || 'unknown',
+      // Older clients send no surface; their `source` ('cli' | 'mcp' | ...) is the best answer.
+      surface: surfaceOf(raw.surface) || surfaceOf(raw.source) || 'cli',
       suite: clampStr(raw.suite, MAX_SUITE_LEN) || 'unknown',
       // PASSED / BLOCKED / REPORT_ONLY (engine src/core/report-schema.js); anything else is BLOCKED.
       gateStatus: raw.gateStatus === 'PASSED' || raw.gateStatus === 'REPORT_ONLY' ? raw.gateStatus : 'BLOCKED',
@@ -98,4 +115,4 @@ function sanitizeRecord(raw) {
   };
 }
 
-module.exports = { sanitizeRecord };
+module.exports = { sanitizeRecord, LOCAL_SURFACES };
