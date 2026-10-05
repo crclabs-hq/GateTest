@@ -500,7 +500,7 @@ describe('handleUsageRequest', () => {
       getSql: () => sql,
     });
     assert.strictEqual(out.status, 200);
-    assert.deepStrictEqual(Object.keys(out.body).sort(), ['bySurface', 'nextCursor', 'recent', 'series', 'summary']);
+    assert.deepStrictEqual(Object.keys(out.body).sort(), ['bySurface', 'ceilings', 'ceilingsChecked', 'nextCursor', 'recent', 'series', 'summary']);
     assert.strictEqual(out.body.summary.events, 1);
     assert.strictEqual(out.body.summary.byokEvents, 1);
     assert.strictEqual(out.body.summary.tokensTotal, 600);
@@ -508,7 +508,7 @@ describe('handleUsageRequest', () => {
     assert.strictEqual(out.body.recent.length, 1);
     assert.strictEqual(out.body.recent[0].keyOwner, 'byok');
     // Every data query is scoped to exactly this caller's keys.
-    const selects = sql.queries.filter((q) => q.text.startsWith('SELECT'));
+    const selects = sql.queries.filter((q) => q.text.startsWith('SELECT') && q.text.includes('FROM usage_events'));
     assert.strictEqual(selects.length, 2);
     for (const q of selects) {
       assert.deepStrictEqual(q.values[0], [EMAIL_KEY, 'apikey:k1']);
@@ -536,6 +536,113 @@ describe('handleUsageRequest', () => {
     });
     assert.strictEqual(out.status, 503);
     assert.strictEqual(out.body.code, 'DB_UNAVAILABLE');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Ceilings — alerts at 50 / 80 / 100% of the Continuous AI allowance
+// ---------------------------------------------------------------------------
+
+describe('ceilingLevel boundaries', () => {
+  test('exact boundaries: 49.9 ok, 50 notice, 79.9 notice, 80 warn, 99.9 warn, 100 exceeded', () => {
+    const cases = [[0, 'ok'], [49.9, 'ok'], [50, 'notice'], [79.9, 'notice'], [80, 'warn'], [99.9, 'warn'], [100, 'exceeded'], [250, 'exceeded']];
+    for (const [pct, level] of cases) assert.strictEqual(Ledger.ceilingLevel(pct), level, `${pct}% -> ${level}`);
+  });
+
+  test('buildCeiling floors the percentage so a spend just under a line never reads as over it', () => {
+    const mk = (spentUsd) => Ledger.buildCeiling({ name: 'x', limitUsd: 10, spentUsd, period: '2026-10', resetsAt: 'r' });
+    assert.strictEqual(mk(4.999999).pct, 49.9);
+    assert.strictEqual(mk(4.999999).level, 'ok');
+    assert.strictEqual(mk(5).pct, 50);
+    assert.strictEqual(mk(5).level, 'notice');
+    assert.strictEqual(mk(7.99).level, 'notice');
+    assert.strictEqual(mk(8).level, 'warn');
+    assert.strictEqual(mk(9.99).level, 'warn');
+    assert.strictEqual(mk(10).level, 'exceeded');
+    assert.strictEqual(mk(12.5).pct, 125);
+    // Float trap: 2.9 / 10 must be 29, not 28.9.
+    assert.strictEqual(mk(2.9).pct, 29);
+  });
+});
+
+describe('buildUsageReport ceilings', () => {
+  const NOW = new Date('2026-10-12T10:00:00Z');
+  const usageRows = [
+    [{ day: '2026-10-11', surface: 'push', key_owner: 'gatetest', events: 1, modules_run: 2, findings_total: 0, findings_blocking: 0, ai_calls: 1, tokens_in: 10, tokens_out: 5, usd_estimated: 0.01 }],
+    [eventRow(9, { surface: 'push' })],
+  ];
+
+  test('control: an active Continuous subscription emits the allowance ceiling with the right pct and level', async () => {
+    const sql = fakeSql([...usageRows, [{ stripe_subscription_id: 'sub_1', spent_usd: 8.5 }]]);
+    const report = await Ledger.buildUsageReport(sql, ['k'], { email: 'Ada@Example.com', now: NOW });
+    assert.strictEqual(report.ceilingsChecked, true);
+    assert.strictEqual(report.ceilings.length, 1);
+    const c = report.ceilings[0];
+    assert.strictEqual(c.name, 'continuous-ai-allowance');
+    assert.strictEqual(c.limitUsd, 10);
+    assert.strictEqual(c.spentUsd, 8.5);
+    assert.strictEqual(c.pct, 85);
+    assert.strictEqual(c.level, 'warn');
+    assert.strictEqual(c.period, '2026-10');
+    assert.strictEqual(c.resetsAt, '2026-11-01T00:00:00.000Z');
+    const q = sql.queries.find((x) => x.text.includes('FROM continuous_subscriptions'));
+    assert.ok(q.values.includes('ada@example.com'), 'e-mail is matched lowercased');
+    assert.ok(q.values.includes('2026-10'), 'this month\'s ledger row only');
+  });
+
+  test('control: no active subscription -> ceilings [] and it WAS checked', async () => {
+    const sql = fakeSql([...usageRows, []]);
+    const report = await Ledger.buildUsageReport(sql, ['k'], { email: 'bob@example.com', now: NOW });
+    assert.deepStrictEqual(report.ceilings, []);
+    assert.strictEqual(report.ceilingsChecked, true);
+  });
+
+  test('a subscription with no spend this month reports 0% ok, not nothing', async () => {
+    const sql = fakeSql([...usageRows, [{ stripe_subscription_id: 'sub_2', spent_usd: 0 }]]);
+    const report = await Ledger.buildUsageReport(sql, ['k'], { email: 'ada@example.com', now: NOW });
+    assert.strictEqual(report.ceilings[0].pct, 0);
+    assert.strictEqual(report.ceilings[0].level, 'ok');
+  });
+
+  test('the owner server-key ceiling never appears in a customer report', async () => {
+    const sql = fakeSql([...usageRows, [{ stripe_subscription_id: 'sub_1', spent_usd: 11 }]]);
+    const report = await Ledger.buildUsageReport(sql, ['k'], { email: 'ada@example.com', now: NOW });
+    assert.deepStrictEqual(report.ceilings.map((c) => c.name), ['continuous-ai-allowance']);
+    assert.ok(!JSON.stringify(report).includes('server:gatetest'));
+    assert.strictEqual(report.ceilings[0].level, 'exceeded');
+  });
+
+  test('a failing subscription lookup yields ceilings [] + ceilingsChecked:false, never a failed report', async () => {
+    const base = fakeSql(usageRows);
+    const sql = (strings, ...values) => (strings.join('?').includes('continuous_subscriptions s')
+      ? Promise.reject(new Error('relation does not exist'))
+      : base(strings, ...values));
+    let report;
+    const warnings = await withWarnCapture(async () => {
+      report = await Ledger.buildUsageReport(sql, ['k'], { email: 'ada@example.com', now: NOW });
+    });
+    assert.deepStrictEqual(report.ceilings, []);
+    assert.strictEqual(report.ceilingsChecked, false);
+    assert.strictEqual(report.summary.events, 1, 'the rest of the report still arrives');
+    assert.ok(warnings.some((w) => w.includes('ceilings lookup failed')));
+  });
+
+  test('no e-mail to find a subscription by -> not checked (not "no ceiling")', async () => {
+    const report = await Ledger.buildUsageReport(fakeSql(usageRows), ['apikey:k1'], { now: NOW });
+    assert.deepStrictEqual(report.ceilings, []);
+    assert.strictEqual(report.ceilingsChecked, false);
+  });
+
+  test('handleUsageRequest passes the caller e-mail through, so both routes get ceilings', async () => {
+    const sql = fakeSql([...usageRows, [{ stripe_subscription_id: 'sub_1', spent_usd: 5 }]]);
+    const out = await Ledger.handleUsageRequest({
+      auth: { ok: true, key: { id: '', customer_email: 'ada@example.com' } },
+      searchParams: new URLSearchParams('from=2026-10-10&to=2026-10-12'),
+      getSql: () => sql,
+      now: NOW,
+    });
+    assert.strictEqual(out.status, 200);
+    assert.strictEqual(out.body.ceilings[0].level, 'notice');
   });
 });
 

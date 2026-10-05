@@ -665,8 +665,104 @@ async function listUsage(sql, accountKey, opts = {}) {
   return { events: page.map(publicRow), nextCursor };
 }
 
+// ---------------------------------------------------------------------------
+// Ceilings — the customer's own cumulative limits, with alert levels
+// (THE-FIFTY Move 51: alerts at 50 / 80 / 100%).
+//
+// Today the only customer-facing cumulative ceiling is the Continuous tier's
+// monthly AI allowance (continuous-subscription-store.js: monthlyAiBudgetUsd,
+// the continuous_ai_ledger table). Per-request caps in budget-tracker.js are
+// NOT cumulative and are not ceilings. The owner's server-key ceiling
+// (GATETEST_DAILY_API_BUDGET_USD, account server:gatetest) is never shown to
+// customers. At 100% the scan worker drops the repo's scans to the
+// deterministic tier: AI reviews pause, deterministic scans continue.
+// ---------------------------------------------------------------------------
+
+const CEILING_NOTICE_PCT = 50;
+const CEILING_WARN_PCT = 80;
+const CEILING_EXCEEDED_PCT = 100;
+const CONTINUOUS_CEILING_NAME = 'continuous-ai-allowance';
+
 /**
- * The GET /api/v1/usage payload: `{ summary, series, bySurface, recent }`.
+ * Level for a percentage of a ceiling used: `ok` (<50), `notice` (>=50),
+ * `warn` (>=80), `exceeded` (>=100). Callers pass computed percentages.
+ *
+ * @param {number} pct
+ * @returns {'ok'|'notice'|'warn'|'exceeded'}
+ */
+function ceilingLevel(pct) {
+  const n = Number(pct);
+  if (n >= CEILING_EXCEEDED_PCT) return 'exceeded';
+  if (n >= CEILING_WARN_PCT) return 'warn';
+  if (n >= CEILING_NOTICE_PCT) return 'notice';
+  return 'ok';
+}
+
+/**
+ * Pure derivation of one ceiling entry. The percentage is computed from
+ * integer micro-dollars and FLOORED to one decimal, so it can never read
+ * as having crossed a threshold the spend has not (49.99% is 49.9, `ok`).
+ */
+function buildCeiling({ name, limitUsd, spentUsd, period, resetsAt }) {
+  const limitMicros = Math.round(Number(limitUsd) * 1e6);
+  const spentMicros = Math.max(0, Math.round(Number(spentUsd) * 1e6) || 0);
+  const pct = limitMicros > 0 ? Math.floor((spentMicros * 1000) / limitMicros) / 10 : 0;
+  return {
+    name,
+    limitUsd: limitMicros / 1e6,
+    spentUsd: spentMicros / 1e6,
+    pct,
+    level: ceilingLevel(pct),
+    period,
+    resetsAt,
+  };
+}
+
+/**
+ * Best-effort ceilings lookup. Never throws: a failure (or an identity with
+ * no e-mail to find a subscription by) yields `ceilingsChecked: false` so
+ * the reader can say "not checked" instead of showing no ceiling.
+ *
+ * @returns {Promise<{ ceilings: object[], ceilingsChecked: boolean }>}
+ */
+async function lookupCeilings(sql, email, now = new Date()) {
+  const addr = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!addr || !addr.includes('@')) return { ceilings: [], ceilingsChecked: false };
+  try {
+    const store = require('./continuous-subscription-store');
+    await store.ensureSchema(sql);
+    const month = store.monthKey(now);
+    const rows = await sql`SELECT s.stripe_subscription_id, COALESCE(l.spent_usd, 0) AS spent_usd
+      FROM continuous_subscriptions s
+      LEFT JOIN continuous_ai_ledger l
+        ON l.subscription_id = s.stripe_subscription_id AND l.month = ${month}
+      WHERE lower(s.customer_email) = ${addr} AND s.status = 'active'
+      ORDER BY s.updated_at DESC
+      LIMIT 1`;
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row) return { ceilings: [], ceilingsChecked: true };
+    const resetsAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+    return {
+      ceilings: [buildCeiling({
+        name: CONTINUOUS_CEILING_NAME,
+        limitUsd: store.monthlyAiBudgetUsd(),
+        spentUsd: Number(row.spent_usd) || 0,
+        period: month,
+        resetsAt,
+      })],
+      ceilingsChecked: true,
+    };
+  } catch (err) {
+    console.warn(`[usage-ledger] ceilings lookup failed: ${err && err.message ? err.message : err}`);
+    return { ceilings: [], ceilingsChecked: false };
+  }
+}
+
+/**
+ * The GET /api/v1/usage payload:
+ * `{ summary, series, bySurface, recent, nextCursor, ceilings, ceilingsChecked }`.
+ * `opts.email` is the caller's e-mail (a Continuous subscription is found by
+ * it); without one, ceilings are reported as not checked.
  */
 async function buildUsageReport(sql, accountKey, opts = {}) {
   const summary = await summarizeUsage(sql, accountKey, opts);
@@ -675,12 +771,15 @@ async function buildUsageReport(sql, accountKey, opts = {}) {
     : DEFAULT_RECENT_LIMIT;
   const window = resolveWindow(opts);
   const recent = await listUsage(sql, accountKey, { limit: recentLimit, from: window.from, to: window.to });
+  const { ceilings, ceilingsChecked } = await lookupCeilings(sql, opts.email, opts.now instanceof Date ? opts.now : new Date());
   return {
     summary: { window: summary.window, ...summary.totals },
     series: summary.series,
     bySurface: summary.bySurface,
     recent: recent.events,
     nextCursor: recent.nextCursor,
+    ceilings,
+    ceilingsChecked,
   };
 }
 
@@ -716,7 +815,12 @@ async function handleUsageRequest({ auth, searchParams, getSql, now = new Date()
   } catch (err) {
     return { status: 503, body: { error: err && err.message ? err.message : 'database not configured', code: 'DB_UNAVAILABLE' } };
   }
-  const report = await buildUsageReport(sql, keys, { from: window.from, to: window.to });
+  const report = await buildUsageReport(sql, keys, {
+    from: window.from,
+    to: window.to,
+    email: auth.key.customer_email,
+    now,
+  });
   return { status: 200, body: report };
 }
 
@@ -742,6 +846,13 @@ module.exports = {
   aggregateUsageRows,
   summarizeUsage,
   listUsage,
+  CEILING_NOTICE_PCT,
+  CEILING_WARN_PCT,
+  CEILING_EXCEEDED_PCT,
+  CONTINUOUS_CEILING_NAME,
+  ceilingLevel,
+  buildCeiling,
+  lookupCeilings,
   buildUsageReport,
   handleUsageRequest,
 };

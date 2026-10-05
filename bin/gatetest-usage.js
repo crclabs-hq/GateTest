@@ -23,6 +23,10 @@
  * it for one run. Origin: apiBaseUrl() from src/core/site-url.js, the one
  * definition of where the API lives (GATETEST_API_BASE_URL overrides).
  *
+ * Ceilings: when the account has a cumulative limit (the Continuous AI
+ * allowance) the report carries it with a level; a Ceiling line is printed,
+ * and at warn (>=80%) / exceeded (>=100%) one line also goes to stderr.
+ *
  * Exit codes: 0 report printed (including "no usage recorded yet" — a real
  * answer) · 1 the API refused or could not be reached · 2 usage error
  * (no key, wrong key type, offline, bad flag).
@@ -176,6 +180,46 @@ function keyOwnerLabel(owner) {
   return owner === 'byok' ? 'BYOK' : 'metered';
 }
 
+// ---------------------------------------------------------------------------
+// Ceilings — the levels (ok / notice >=50% / warn >=80% / exceeded >=100%)
+// are computed by the ledger (ceilingLevel in usage-ledger.js); this only
+// prints them. warn and exceeded are ALSO written to stderr so a CI log
+// shows them even when stdout is captured; usage display is never a gate,
+// so the exit code stays 0.
+// ---------------------------------------------------------------------------
+
+const ALERT_LEVELS = new Set(['warn', 'exceeded']);
+
+function ceilingList(report) {
+  return Array.isArray(report && report.ceilings) ? report.ceilings.filter((c) => c && typeof c === 'object') : [];
+}
+
+function ceilingAmounts(c) {
+  return `${formatUsd(c.spentUsd)} of ${formatUsd(c.limitUsd)}`;
+}
+
+/** The ceiling block of the table (stdout). Says "not checked" when the API did. */
+function formatCeilingLines(report) {
+  const ceilings = ceilingList(report);
+  if (report && report.ceilingsChecked === false) {
+    return ['  Ceilings   not checked — the allowance lookup could not run for this account right now'];
+  }
+  return ceilings.map((c) => {
+    const resets = typeof c.resetsAt === 'string' ? ` · resets ${dayOf(c.resetsAt)} (UTC)` : '';
+    return `  Ceiling    ${c.name}  ${Number(c.pct)}% [${c.level}]  ${ceilingAmounts(c)}${resets}`;
+  });
+}
+
+/** One stderr line per ceiling at warn or exceeded; nothing for ok / notice. */
+function formatCeilingAlerts(report) {
+  return ceilingList(report).filter((c) => ALERT_LEVELS.has(c.level)).map((c) => {
+    if (c.level === 'exceeded') {
+      return `gatetest usage: ceiling EXCEEDED — ${c.name} is at ${Number(c.pct)}% (${ceilingAmounts(c)}). AI reviews are paused until it resets; deterministic scans continue.`;
+    }
+    return `gatetest usage: ceiling WARNING — ${c.name} is at ${Number(c.pct)}% (${ceilingAmounts(c)}). At 100% AI reviews pause; deterministic scans continue.`;
+  });
+}
+
 /**
  * The human report. `report` is the GET /api/v1/usage body. Returns lines.
  * An account with no events in the window gets a sentence, not a table of
@@ -188,6 +232,12 @@ function formatUsageTable(report, opts = {}) {
   const lines = [];
   const windowLabel = `${dayOf(win.from)} → ${dayOf(win.to)} (UTC)`;
   lines.push(`GateTest usage · ${host} · ${windowLabel}`);
+
+  const ceilingLines = formatCeilingLines(report);
+  if (ceilingLines.length > 0) {
+    lines.push('');
+    lines.push(...ceilingLines);
+  }
 
   const events = Number(s.events) || 0;
   if (events === 0) {
@@ -340,9 +390,11 @@ async function main(argv, deps = {}) {
 
   if (args.json) {
     console.log(JSON.stringify(res.body, null, 2));
-    return EXIT_OK;
+  } else {
+    for (const line of formatUsageTable(res.body, { host })) console.log(line);
   }
-  for (const line of formatUsageTable(res.body, { host })) console.log(line);
+  // Alerts go to stderr in both modes (stdout stays pure JSON under --json).
+  for (const line of formatCeilingAlerts(res.body)) console.error(line);
   return EXIT_OK;
 }
 
@@ -351,6 +403,8 @@ module.exports = {
   parseUsageArgs,
   resolveApiKey,
   formatUsageTable,
+  formatCeilingLines,
+  formatCeilingAlerts,
   formatUsd,
   fetchUsage,
   usageUrl,

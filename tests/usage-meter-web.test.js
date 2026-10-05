@@ -92,7 +92,7 @@ describe('/api/dashboard/usage — identity is the verified session, the logic i
     assert.equal(out.body.summary.scans, 2);
     assert.equal(out.body.recent.length, 1);
     assert.equal(out.body.recent[0].keyOwner, 'gatetest');
-    const selects = sql.queries.filter((q) => q.text.startsWith('SELECT'));
+    const selects = sql.queries.filter((q) => q.text.startsWith('SELECT') && q.text.includes('FROM usage_events'));
     assert.equal(selects.length, 2);
     for (const q of selects) {
       assert.deepEqual(q.values[0], [emKey], 'exactly the customer\'s e-mail key');
@@ -188,5 +188,63 @@ describe('/dashboard/usage page + <UsageMeter>', () => {
       const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').split('"$0.00"').join('');
       assert.doesNotMatch(code, /\$\d/, `${name} types no price (Boss Rule #3)`);
     }
+  });
+});
+
+describe('ceiling alerts (50 / 80 / 100%) — Move 51', () => {
+  it('both routes get ceilings from handleUsageRequest and neither re-derives them', () => {
+    for (const [name, src] of [['dashboard route', route], ['v1 route', v1Route]]) {
+      assert.ok(src.includes('handleUsageRequest({'), `${name} delegates`);
+      assert.doesNotMatch(src, /ceiling/i, `${name} holds no ceiling logic of its own`);
+    }
+    assert.ok(route.includes('customer_email: session.e'), 'the session e-mail is what finds the subscription');
+  });
+
+  it('<UsageMeter> renders every ceiling as a labelled progress bar with a level badge', () => {
+    assert.ok(component.includes('report.ceilings'));
+    assert.ok(component.includes('role="progressbar"'));
+    assert.ok(component.includes('aria-valuenow'));
+    assert.ok(component.includes('data-ceiling-level={c.level}'));
+    for (const level of ['ok', 'notice', 'warn', 'exceeded']) {
+      assert.match(component, new RegExp(`\\b${level}: \\{ badge:`), `a style for ${level}`);
+    }
+    assert.ok(component.includes('<Ceilings report={report} />'));
+  });
+
+  it('exceeded says what stops and what continues, copied from the worker truth', () => {
+    assert.ok(component.includes('AI reviews are paused until the allowance resets. Deterministic scans continue as normal.'));
+    const worker = read('website/app/lib/scan-worker.js');
+    assert.ok(worker.includes("scanTier = allowance.allowed ? 'full' : tier;"), 'control: the worker really drops to the deterministic tier');
+  });
+
+  it('ceilings render even with no runs in the window (an empty window is not an empty allowance)', () => {
+    const emptyBranch = component.slice(component.indexOf('if (events === 0) {'), component.indexOf('const byok ='));
+    assert.ok(emptyBranch.includes('<Ceilings report={report} />'));
+  });
+
+  it('ceilingsChecked:false is shown as "not checked", never as "no ceiling"', () => {
+    assert.ok(component.includes('report.ceilingsChecked === false'));
+    assert.ok(component.includes('Usage ceilings: not checked'));
+  });
+
+  it('introduces no price: the limit shown is the ledger\'s limitUsd, not a typed amount', () => {
+    assert.ok(component.includes('formatUsd(c.limitUsd)'));
+  });
+
+  it('control: a session-shaped call returns a warn ceiling from the same helper the CLI reads', async () => {
+    const sql = fakeSql([
+      [{ day: '2026-10-11', surface: 'push', key_owner: 'gatetest', events: 1, modules_run: 3, findings_total: 0, findings_blocking: 0, ai_calls: 1, tokens_in: 1, tokens_out: 1, usd_estimated: 0 }],
+      [],
+      [{ stripe_subscription_id: 'sub_9', spent_usd: 9 }],
+    ]);
+    const out = await Ledger.handleUsageRequest({
+      auth: { ok: true, key: { id: '', customer_email: 'ada@example.com' } },
+      searchParams: new URLSearchParams('from=2026-10-10&to=2026-10-12'),
+      getSql: () => sql,
+      now: new Date('2026-10-12T10:00:00Z'),
+    });
+    assert.equal(out.status, 200);
+    assert.equal(out.body.ceilings[0].level, 'warn');
+    assert.equal(out.body.ceilings[0].pct, 90);
   });
 });
