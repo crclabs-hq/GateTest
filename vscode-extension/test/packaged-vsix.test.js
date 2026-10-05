@@ -148,7 +148,7 @@ describe('the packaged .vsix', () => {
   });
 
   it('ships the manifest, the LICENSE, the compiled host and the engine bridge + worker', { skip }, () => {
-    for (const f of ['package.json', 'LICENSE.txt', 'out/extension.js', 'engine/engine-bridge.js', 'engine/engine-worker.js']) {
+    for (const f of ['package.json', 'LICENSE.txt', 'out/extension.js', 'engine/engine-bridge.js', 'engine/engine-worker.js', 'engine/usage-meter.js']) {
       assert.ok(names.includes(`extension/${f}`), `extension/${f} is in the package`);
     }
     assert.ok(names.includes('extension.vsixmanifest'), 'vsixmanifest present');
