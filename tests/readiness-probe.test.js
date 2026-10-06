@@ -16,7 +16,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 
-const { runReadinessProbe, DEFAULT_SURFACES } = require('../src/core/readiness-probe');
+const { runReadinessProbe, DEFAULT_SURFACES, DEFAULT_CANARY_REPO } = require('../src/core/readiness-probe');
 
 /** Build a fetch stub from a map of path -> {status, body}. */
 function stubFetch(routes, opts = {}) {
@@ -395,6 +395,14 @@ describe('readiness probe — deploy/fresh compares against origin/main (issue #
 });
 
 describe('readiness probe — does the product actually work?', () => {
+  it('canaries a PUBLIC repo of ours, never the private GateTest source repo', () => {
+    // The free scan reads the canary anonymously. Pointed at the private
+    // source repo it failed "could not read repo file tree" on every run —
+    // a probe defect that read as a product outage (2026-10-06).
+    assert.strictEqual(DEFAULT_CANARY_REPO, 'https://github.com/crclabs-hq/gatetest-arena');
+    assert.doesNotMatch(DEFAULT_CANARY_REPO, /\/GateTest$/i);
+  });
+
   it('fails when the free scan calls a known-good repo empty (the exact 2026-08-16 symptom)', async () => {
     const report = await run({
       ...HEALTHY,
