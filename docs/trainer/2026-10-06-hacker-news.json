@@ -1,0 +1,339 @@
+{
+  "generatedAt": "2026-10-06T09:50:37.278Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 20,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 10,
+      "SonarQube": 2,
+      "Semgrep": 0,
+      "CodeQL": 6,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 2
+    },
+    "painPointsFound": 2
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "49976145",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "> Or should things be taken one step further to always use a vpn or similarYes. The vast majority of software is not hardened enough to be exposed to malicious actors. Any kind of control panel, device management interface, NAS&#x2F;file sharing protocol, remote desktop protocols, and anything else that isn't explicitly designed to be a public service should be protected with a hardened outer layer like a VPN, SSH tunnel, or mutual TLS&#x2F;client certificate authentication.",
+        "url": "https://news.ycombinator.com/item?id=49976145",
+        "points": null,
+        "numComments": null,
+        "storyId": 49962857,
+        "createdAt": "2026-10-06T09:25:10Z",
+        "createdAtUnix": 1791278710,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49975997",
+        "author": "snikolaev",
+        "type": "story",
+        "title": "Seagate and Toshiba bid for TDK's HDD head unit amid AI storage boom",
+        "text": "Seagate and Toshiba bid for TDK's HDD head unit amid AI storage boom",
+        "url": "https://www.bloomberg.com/news/articles/2026-10-06/seagate-is-said-to-battle-toshiba-for-tdk-s-hard-drive-head-unit",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 49975997,
+        "createdAt": "2026-10-06T09:00:59Z",
+        "createdAtUnix": 1791277259,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49975745",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "Not just noted, they're well established across southern and central Europe and they're spreading quickly. They're extremely aggressive and bite all day long, unlike native mosquito species. Disease outbreaks seem like just a matter of time at this point.https:&#x2F;&#x2F;www.ecdc.europa.eu&#x2F;en&#x2F;publications-data&#x2F;aedes-albopi...",
+        "url": "https://news.ycombinator.com/item?id=49975745",
+        "points": null,
+        "numComments": null,
+        "storyId": 49956290,
+        "createdAt": "2026-10-06T08:27:44Z",
+        "createdAtUnix": 1791275264,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49975643",
+        "author": "dude250711",
+        "type": "comment",
+        "title": null,
+        "text": "The snake of political correctness is eating itself.",
+        "url": "https://news.ycombinator.com/item?id=49975643",
+        "points": null,
+        "numComments": null,
+        "storyId": 49975083,
+        "createdAt": "2026-10-06T08:13:28Z",
+        "createdAtUnix": 1791274408,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49973204",
+        "author": "snypher",
+        "type": "comment",
+        "title": null,
+        "text": "My grandmother said it had to do with throwing a pinch of salt over your shoulder to ward off evil spirits and lies.",
+        "url": "https://news.ycombinator.com/item?id=49973204",
+        "points": null,
+        "numComments": null,
+        "storyId": 49970667,
+        "createdAt": "2026-10-06T01:50:41Z",
+        "createdAtUnix": 1791251441,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49972121",
+        "author": "toast0",
+        "type": "comment",
+        "title": null,
+        "text": "It's just a gratiuty, not a bribe if payment comes after the act:https:&#x2F;&#x2F;en.wikipedia.org&#x2F;wiki&#x2F;Snyder_v._United_States",
+        "url": "https://news.ycombinator.com/item?id=49972121",
+        "points": null,
+        "numComments": null,
+        "storyId": 49969070,
+        "createdAt": "2026-10-05T23:24:13Z",
+        "createdAtUnix": 1791242653,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49968841",
+        "author": "Forgeties79",
+        "type": "comment",
+        "title": null,
+        "text": "30 in a population of 350mill is a ~1:10000000 chance of getting it. 900 or so cases in 3 decades. A cursory google search shows it's killed about 300 people since 1990, so roughly 10 a year, the equivalent of venomous snake-related deaths more or less, and that's because we have quick access to anti-venoms for most of the population otherwise the casualties would be far higher.Treating that low number like a low number is not \"discounting\" rural US citizens. The US - all populations included - does not really live with the hantavirus in any real sense. It's incredibly rare. 10x as many people are struck by lightening annually in the US.",
+        "url": "https://news.ycombinator.com/item?id=49968841",
+        "points": null,
+        "numComments": null,
+        "storyId": 49967444,
+        "createdAt": "2026-10-05T18:49:44Z",
+        "createdAtUnix": 1791226184,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49967811",
+        "author": "kaydub",
+        "type": "comment",
+        "title": null,
+        "text": "Yeah, I'm sure there are some exceptions. And I'm not saying zero documentation, I'm just going far that way because of the sheer amount of bullshit I'm seeing get produced, both in my professional life and then online like this post was about.So many people producing documents, comments, prose and it's just unnecessary. The LLMs don't do well keeping it up to date too. It's the snake eating its tail.",
+        "url": "https://news.ycombinator.com/item?id=49967811",
+        "points": null,
+        "numComments": null,
+        "storyId": 49945933,
+        "createdAt": "2026-10-05T17:30:18Z",
+        "createdAtUnix": 1791221418,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49964709",
+        "author": "thenthenthen",
+        "type": "comment",
+        "title": null,
+        "text": "On top of that, all the startup pitches i see here is just AI marketing tool. Literally the snake that eats itself, Ouroboros",
+        "url": "https://news.ycombinator.com/item?id=49964709",
+        "points": null,
+        "numComments": null,
+        "storyId": 49957116,
+        "createdAt": "2026-10-05T13:36:42Z",
+        "createdAtUnix": 1791207402,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49963113",
+        "author": "noelwelsh",
+        "type": "comment",
+        "title": null,
+        "text": "> I recommend not starting with the old classics because they were in part made to be frustrating and difficult and played over a long time. Instead, look at modern text adventures that follow more recent advances in game design.A timely comment for me. I tried the linked Planetfall game, and gave up after a little bit of wandering around and nothing happening. Apparently I was supposed to just putter about for longer until the game really started with the emergency event, which got me thinking about game design in these early games.Some of these games really liked to give you a combinatorial search problem dressed up as a game. In Colossal Cave Adventure, one of the first puzzles is to get a bird into a cage, so you can use the bird to scare away a snake. The bird is scared of a rod you find earlier, so you have to drop the rod in a different room before you get the bird (and then go back and get the rod). Now none of this makes any sense. The expectation is that you have nothing better to do then just try different combinations until you find what works. In a way it's asking you to play a meta-game, rather than the game.This reminds me of Sword of the Samurai [1], a Fighting Fantasy book I had the misfortune to read when I was a lot younger. It was fiendishly difficult if you actually played by the rules. Partly this is because the combat was really hard (see the linked review) but also because there were just so many choices where the book gives no hints what is a good choice to make. For example, right at the end there is fight between you and your buddies versus four baddies. Each one of your buddies can take out a specific baddy, but there is no indication which is which. So the book is really designed with the expectation that you're constantly going to cheat. This meta-game of bookmarking each decision point and exploring the decision tree before committing is the actual game that the book is written for, and it has a lot of content to explore if you realise this is the game you should play.So yeah, game design has come a long way :-)[1]: https:&#x2F;&#x2F;fightingfantasy.net&#x2F;articles&#x2F;the-parallax-walkthroug...",
+        "url": "https://news.ycombinator.com/item?id=49963113",
+        "points": null,
+        "numComments": null,
+        "storyId": 49943637,
+        "createdAt": "2026-10-05T10:39:18Z",
+        "createdAtUnix": 1791196758,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [
+      {
+        "objectId": "49975319",
+        "author": "perend",
+        "type": "comment",
+        "title": null,
+        "text": "Senior DevOps &#x2F; DevSecOps Engineer (8 YoE, full-stack background) - AWS, Terraform, CI&#x2F;CD, Python, PostgresLocation: France (CET)Remote: Yes (worked async with a US scale-up for 5 years)Willing to relocate: NoTechnologies: AWS (ECS Fargate, RDS), Terraform, Docker, Kubernetes&#x2F;Helm, CI&#x2F;CD (GitHub Actions, GitLab CI), Python (FastAPI, Flask, aiohttp), PostgreSQL&#x2F;PostGIS, Redis, React, security tooling (SAST&#x2F;DAST, Wiz, Nuclei, SonarQube), Grafana&#x2F;Prometheus&#x2F;LokiRésumé&#x2F;CV: https:&#x2F;&#x2F;cldn.fr&#x2F; - https:&#x2F;&#x2F;linkedin.com&#x2F;in&#x2F;clement-de-naillyEmail: contact@cldn.frI started as a full-stack developer (Python, React, Postgres) and moved to infrastructure, security and developer experience, so I'm comfortable on both sides of the pipeline. 8 years of experience, 5 as a freelancer.Recent work:- Cut a 2-week release process down to a 40-minute CI&#x2F;CD pipeline- Ran AWS infrastructure (ECS Fargate, Terraform) and built critical integrations, including LLM-based features, for a US scale-up- Secured delivery pipelines: SAST&#x2F;DAST in CI, vulnerability remediation with Wiz, OWASP-based risk analysisAvailable now for freelance&#x2F;contract work with EU or US companies. Best fit: Lead fullstack, DevOps, DevSecOps or platform engineering. Also open to backend-heavy roles.",
+        "url": "https://news.ycombinator.com/item?id=49975319",
+        "points": null,
+        "numComments": null,
+        "storyId": 49922568,
+        "createdAt": "2026-10-06T07:25:45Z",
+        "createdAtUnix": 1791271545,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49972473",
+        "author": "bunderbunder",
+        "type": "comment",
+        "title": null,
+        "text": "To the point about LLMs being the only method to harden software - that's why I'm not sure I'm convinced by the argument. The article says the bulk of the defects were integer overflow bugs. This is out of my league a bit, but that feels like the kind of thing that should be detectable with static analysis, possibly both less expensively and more reliably than with LLMs.For example: https:&#x2F;&#x2F;link.springer.com&#x2F;article&#x2F;10.1186&#x2F;s42400-020-00058-2Perhaps using static analysis generates false positives in cases where the code can't be proven safe? But when I was working on a project where we used Sonarqube, we ended up deciding as a team that we'd prefer changing the code to eliminate false positives over \"wontfix\"ing them, and I was happy with that decision. It led to more regular coding practices that ultimately made the codebase easier to read and understand. For largely the same reasons as Dijkstra was getting at in \"Go To Statement Considered Harmful.\"",
+        "url": "https://news.ycombinator.com/item?id=49972473",
+        "points": null,
+        "numComments": null,
+        "storyId": 49944392,
+        "createdAt": "2026-10-06T00:08:02Z",
+        "createdAtUnix": 1791245282,
+        "intent": "bug"
+      }
+    ],
+    "Semgrep": [],
+    "CodeQL": [
+      {
+        "objectId": "49976149",
+        "author": "codeulike",
+        "type": "comment",
+        "title": null,
+        "text": "I am going to reward you with an upvote point",
+        "url": "https://news.ycombinator.com/item?id=49976149",
+        "points": null,
+        "numComments": null,
+        "storyId": 49951155,
+        "createdAt": "2026-10-06T09:26:05Z",
+        "createdAtUnix": 1791278765,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49975836",
+        "author": "codelion",
+        "type": "story",
+        "title": "Rill: A browser for using Claude Code and Codex from any page",
+        "text": "Rill: A browser for using Claude Code and Codex from any page",
+        "url": "https://rill.love/",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 49975836,
+        "createdAt": "2026-10-06T08:37:36Z",
+        "createdAtUnix": 1791275856,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49963446",
+        "author": "codeulike",
+        "type": "comment",
+        "title": null,
+        "text": "Are you an Idiran? You lost guys, put your (three) feet up and get over it.",
+        "url": "https://news.ycombinator.com/item?id=49963446",
+        "points": null,
+        "numComments": null,
+        "storyId": 49955297,
+        "createdAt": "2026-10-05T11:24:36Z",
+        "createdAtUnix": 1791199476,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49963441",
+        "author": "codeulike",
+        "type": "comment",
+        "title": null,
+        "text": "Right, there's dark elements and the Culture does its best to fix them or counter them, with all the complications and tricky ethical considerations you might expect. Thats kindof the point of the series? Commenter above asked for optimism, not \"books where nothing bad happens\".",
+        "url": "https://news.ycombinator.com/item?id=49963441",
+        "points": null,
+        "numComments": null,
+        "storyId": 49955297,
+        "createdAt": "2026-10-05T11:23:43Z",
+        "createdAtUnix": 1791199423,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49962903",
+        "author": "codelion",
+        "type": "story",
+        "title": "Automating eval design and hillclimbing with Claude",
+        "text": "Automating eval design and hillclimbing with Claude",
+        "url": "https://claude.dev/blog/automating-eval-design-and-hillclimbing/",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 49962903,
+        "createdAt": "2026-10-05T10:12:01Z",
+        "createdAtUnix": 1791195121,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49962813",
+        "author": "codeulike",
+        "type": "comment",
+        "title": null,
+        "text": "Iain M Banks Culture series would be the obvious one.Also Children Of Time which I see another commenter got downvoted into oblivion for. Its optimisitic and it definitely involves AI. Also one of the most lauded sci fi novels of the last decade.Edit: also Slow Gods by Catherine Webb fits your criteria and is very good",
+        "url": "https://news.ycombinator.com/item?id=49962813",
+        "points": null,
+        "numComments": null,
+        "storyId": 49955297,
+        "createdAt": "2026-10-05T10:00:14Z",
+        "createdAtUnix": 1791194414,
+        "intent": "neutral"
+      }
+    ],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": [
+      {
+        "objectId": "49975760",
+        "author": "LawrenceKerr",
+        "type": "comment",
+        "title": null,
+        "text": "The problem is most people (who may say they want censorship-free social media) do not really want it to be censorship-free. They want it to be censorship-free for the opinions and views they hold, not for those they oppose.I think X arguably comes closest, and at least it costs bots money to post with a checkmark (unlike Reddit, which is a bot free-for-all - since its very origins actually). Plus, the feed & community notes algorithms are actually open source (whether or not that's also the deployed version, I can only speculate).",
+        "url": "https://news.ycombinator.com/item?id=49975760",
+        "points": null,
+        "numComments": null,
+        "storyId": 49975083,
+        "createdAt": "2026-10-06T08:29:08Z",
+        "createdAtUnix": 1791275348,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49974768",
+        "author": "cookiengineer",
+        "type": "comment",
+        "title": null,
+        "text": "This is written by a person who never used LLMs.LLMs need a language that:- has opinions about how to write standard code- has opinions about one way of formatting and codestyle- has opinions about linting and integrated debugging- has predictable strong types- has opinions about integrated unit testing and a standard way to write them- has an integrated toolchain- has a strong stdlib and an upstreamed way to unify libraries- (recommended) has a standard project layout _where_ to put its code (types, structs, helpers, utils, etc)Go and Rust fit all these checkmarks except the last one. That's why those languages don't need kilometer long prompts to tell the LLM how to write code. Most of the prompting in those languages focuses around architecture and design, and not about style, tooling, or other artificially vague decisions.Lisp is the most unopinionated language there is, therefore it is the worst in terms of lack of decisions encoded in its tooling.And I'm not writing that as an opponent of the language, I've written scheme bindings for a couple of years in (academic) robotics.The point that I am making here is that you _need_ an opinionated language for an LLM to make sense. Write linters and tools before code [1].[1] https:&#x2F;&#x2F;cookie.engineer&#x2F;weblog&#x2F;articles&#x2F;write-linters-and-to...",
+        "url": "https://news.ycombinator.com/item?id=49974768",
+        "points": null,
+        "numComments": null,
+        "storyId": 49973598,
+        "createdAt": "2026-10-06T06:00:33Z",
+        "createdAtUnix": 1791266433,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [
+    {
+      "phrase": "false positive",
+      "count": 1,
+      "examples": [
+        {
+          "objectId": "49972473",
+          "url": "https://news.ycombinator.com/item?id=49972473",
+          "snippet": "To the point about LLMs being the only method to harden software - that's why I'm not sure I'm convinced by the argument. The article says the bulk of the defects were integer overflow bugs. This is o"
+        }
+      ]
+    },
+    {
+      "phrase": "false positives",
+      "count": 1,
+      "examples": [
+        {
+          "objectId": "49972473",
+          "url": "https://news.ycombinator.com/item?id=49972473",
+          "snippet": "To the point about LLMs being the only method to harden software - that's why I'm not sure I'm convinced by the argument. The article says the bulk of the defects were integer overflow bugs. This is o"
+        }
+      ]
+    }
+  ],
+  "actionItems": []
+}

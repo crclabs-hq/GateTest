@@ -1,0 +1,190 @@
+{
+  "generatedAt": "2026-10-05T10:06:01.301Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 11,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 5,
+      "SonarQube": 0,
+      "Semgrep": 3,
+      "CodeQL": 2,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 1
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "49962594",
+        "author": "bonnaf",
+        "type": "story",
+        "title": "Show HN: Word Legion: Clash Royale-like where any spellable word becomes a troop",
+        "text": "What if Clash Royale had an infinite deck?That was the idea, inspired by some other NLP-based games. Instead of picking troops, you spell them from a rack of letters. The meaning of the word sets what the unit does: SNAKE poisons, GHOST goes invisible, DRAGON flies and burns.Power comes only from length, rare letters and how rare the word is, so long weird words hit hard. Every word you play goes into your collection, which lives on a little farm, in a Stardew Vally fashion, bc why not ahahA little note about how it's made: each word's card was written by a language model from its dictionary definition, after a first pass with word embeddings. I couldn't review all the 49k cards, so some are pretty funny to discover, but you can always find some sense to it, like as JAZZ does splash damage (?)It's free in the browser, no signup. Any feedback very welcome! If there are not enough player, you'll play against a bot that will be stronger as you win trophies.",
+        "url": "https://wordlegion.bonnaf.com/?lang=en&src=hn",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 49962594,
+        "createdAt": "2026-10-05T09:35:41Z",
+        "createdAtUnix": 1791192941,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49962243",
+        "author": "dns_snek",
+        "type": "comment",
+        "title": null,
+        "text": "> Who's that \"we\"?The Western world which I was talking about.> some will have spent more effort, in the tools (general Intelligence) and in the work (applied Intelligence), some less.The problem with your belief system is that it's not falsifiable. If someone commits atrocities (according to your own ethical standard) then that's just proof that they're not intelligent or they haven't applied their intelligence.> There exist reasons supporting one side or the other.Those reasons are subjective, i.e. arbitrary. Morality is inherently subjective, by definition.Your claims that morality is somehow objective are as silly as claiming that some music is objectively better than another, or that some food tastes objectively better than another.> Whoever went for suboptimal choices was at fault with respect to optimal reasoningBack to circular reasoning which I specifically asked you to avoid. For the sake of the argument, who are you to say that those choices were suboptimal?",
+        "url": "https://news.ycombinator.com/item?id=49962243",
+        "points": null,
+        "numComments": null,
+        "storyId": 49917378,
+        "createdAt": "2026-10-05T08:44:27Z",
+        "createdAtUnix": 1791189867,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49959387",
+        "author": "snaking0776",
+        "type": "comment",
+        "title": null,
+        "text": "I don’t find this wholly convincing since it’s a smaller scale search but there does seem to be some truth to noise issues: https:&#x2F;&#x2F;m.youtube.com&#x2F;watch?v=_bP80DEAbuo also some data here which seems to support OP during generator tests: https:&#x2F;&#x2F;www.lsars.com&#x2F;data-center-noise",
+        "url": "https://news.ycombinator.com/item?id=49959387",
+        "points": null,
+        "numComments": null,
+        "storyId": 49957068,
+        "createdAt": "2026-10-05T00:20:49Z",
+        "createdAtUnix": 1791159649,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49959139",
+        "author": "jen729w",
+        "type": "comment",
+        "title": null,
+        "text": "It's almost like sitting at a keyboard and typing is different to driving to a site, lugging a drain snake off the back of a flatbed, asking the owner where their outside tap is, cutting the dead bush away so you can reach that tap, finding the drain, snaking the thing down the drain, monitoring it all, not making a mess in the customer's back yard, packing it all up, and driving away.I mean they're basically the same job.",
+        "url": "https://news.ycombinator.com/item?id=49959139",
+        "points": null,
+        "numComments": null,
+        "storyId": 49910462,
+        "createdAt": "2026-10-04T23:46:28Z",
+        "createdAtUnix": 1791157588,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49955242",
+        "author": "kevhito",
+        "type": "comment",
+        "title": null,
+        "text": "How many 'r's are there in the next 30 seconds of this [1] song?[1]: https:&#x2F;&#x2F;youtu.be&#x2F;l7vRSu_wsNc?si=SndkB6GBaRyhvNNA&t=61",
+        "url": "https://news.ycombinator.com/item?id=49955242",
+        "points": null,
+        "numComments": null,
+        "storyId": 49946228,
+        "createdAt": "2026-10-04T16:19:10Z",
+        "createdAtUnix": 1791130750,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [],
+    "Semgrep": [
+      {
+        "objectId": "49961655",
+        "author": "lifestyleguru",
+        "type": "comment",
+        "title": null,
+        "text": "A good Swiss citizen starts their day with going through neighbors' trash and reporting any segregation mistakes.",
+        "url": "https://news.ycombinator.com/item?id=49961655",
+        "points": null,
+        "numComments": null,
+        "storyId": 49947472,
+        "createdAt": "2026-10-05T07:16:10Z",
+        "createdAtUnix": 1791184570,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49959757",
+        "author": "semireg",
+        "type": "comment",
+        "title": null,
+        "text": "Just like IRL: Slower and “smart enough” is better than fast and mistaken.",
+        "url": "https://news.ycombinator.com/item?id=49959757",
+        "points": null,
+        "numComments": null,
+        "storyId": 49953495,
+        "createdAt": "2026-10-05T01:33:55Z",
+        "createdAtUnix": 1791164035,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49957682",
+        "author": "dahart",
+        "type": "comment",
+        "title": null,
+        "text": "> I don’t know what this meansA hypothesis or model that’s unfalsifiable broadly means it’s unscientific. You can read the Wikipedia section I liked to, and follow the citation if you want.“John Horn and John McArdle have argued that the modern g theory, as espoused by, for example, Arthur Jensen, is unfalsifiable, because the existence of a common factor like g follows tautologically from positive correlations among tests. They contrasted the modern hierarchical theory of g with Spearman's original two-factor theory which was readily falsifiable (and indeed was falsified).”Horn, John; McArdle, John (2007). \"Understanding Human Intelligence\". In Cudeck, Robert; MacCallum, Robert C. (eds.). Factor analysis at 100: historical developments and future directions. Mahwah, N.J: Lawrence Erlbaum Associates. ISBN 978-0-8058-6212-6.Musical and artistic ability both have in fact been associated with intelligence by many people for thousands of years; many musicians and artists have been called “geniuses”. I don’t know what intuitive sense you’re referring to wrt music, but you’re certainly not speaking for us all.> I get riled up when I hear opinions that many lead to support for abolishing gifted programs.Ah I see! Thanks for explaining; this is a critically important piece for me to understand why you’re reacting so strongly. I don’t support abolishing accelerated programs, so relax; I think you’re making some assumptions and jumping to conclusions. I have heard here on HN from parents reporting there are public schools in California and elsewhere that have been doing away with accelerated academic programs, and many parents and kids are extremely frustrated.Note the paper I linked to at the top supports you:“Ability grouping, which is perhaps the next best-supported practice in gifted education, is likewise implemented relatively rarely. This failure of schools to use practices that are known to be effective is not the case in other areas of special education, where the use of evidence- or research-based best practices is often mandated in policy”FWIW, I was segregated into a small accelerated program in the 5th grade, and dropped into a high school, which came with its own set of problems. They didn’t use the word “gifted”, though, and I’m glad.My feeling on the why the word ‘gifted’ is bad is two parts: it incorrectly assigns ability only to nature, when we have plenty of evidence that intelligence has many environmental factors, and calling it ‘gifted’ might be dramatically overstating how much smarter the top 5% of kids are compared to the mean or the bottom 95%. I agree there’s some utility in classifying kids, or at least understanding their individual educational needs and letting them go at their own pace. Calling them “gifted” (like the article we’re commenting on explains) sends the wrong message, both in terms of accuracy and in terms of what parents and educators should do about it.Kids who are classified as ‘gifted’ don’t necessarily perform well in school, the Wikipedia article on g points out. And intelligence factors change somewhat over time. It would obviously be bad to measure all 5 year olds only once and then put them on educational tracks that can’t ever change, to decide who’s “gifted” and who’s not and assume there is zero fluidity, right? But that’s the history of the word “gifted” - it was chosen by someone over a hundred years ago, and it was specifically chosen to underscore the idea that there is an innate and unchanging raw intellectual ability. We know better now, and we should pick terminology to match, right?BTW might be worth discussing that kids who aren’t “gifted” benefit developmentally from social interaction with kids who are “gifted”. This does make education policy legitimately more difficult.",
+        "url": "https://news.ycombinator.com/item?id=49957682",
+        "points": null,
+        "numComments": null,
+        "storyId": 49953116,
+        "createdAt": "2026-10-04T20:49:37Z",
+        "createdAtUnix": 1791146977,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [
+      {
+        "objectId": "49962813",
+        "author": "codeulike",
+        "type": "comment",
+        "title": null,
+        "text": "Iain M Banks Culture series would be the obvious one.Also Children Of Time which I see another commenter got downvoted into oblivion for. Its optimisitic and it definitely involves AI. Also one of the most lauded sci fi novels of the last decade.Edit: also Slow Gods by Catherine Webb fits your criteria and is very good",
+        "url": "https://news.ycombinator.com/item?id=49962813",
+        "points": null,
+        "numComments": null,
+        "storyId": 49955297,
+        "createdAt": "2026-10-05T10:00:14Z",
+        "createdAtUnix": 1791194414,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49960090",
+        "author": "codeplay",
+        "type": "story",
+        "title": "Building a new path to make medicines with AI",
+        "text": "Building a new path to make medicines with AI",
+        "url": "https://www.isomorphiclabs.com/articles/building-a-new-path-to-make-medicines-with-ai",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 49960090,
+        "createdAt": "2026-10-05T02:32:27Z",
+        "createdAtUnix": 1791167547,
+        "intent": "neutral"
+      }
+    ],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": [
+      {
+        "objectId": "49953482",
+        "author": "derektank",
+        "type": "comment",
+        "title": null,
+        "text": "I’m not sure how you came to believe there aren’t rules in life, but there absolutely are. As you point out, there are physical constraints on everything and if you find yourself in a concrete box with nothing but a DGX H100 or at the bottom of the wrong gravity well, there’s nothing you can do. Checkmate.This goes both ways. You absolutely can constrain an AI system by “putting it in a box”. The point parent comment was making is that, such a device is borderline useless for its creators. Why invest trillions in capital on a system that can’t even accept input from the internet. So you set it up with an ethernet connection. And this is good, but you have a hardware failure at the concrete room data center. That’s pretty annoying for your customers, so you install some doors (with electronic key codes of course) and give a bunch of (trusted, vetted) people access to deal with those. And this is fine, but it turns out some of your customers are having latency issues so you build more data centers with more humans granted access to copies of the intelligent system. And this makes people happy but to get a faster feedback loop your customers ask to let the AI system have more permissions to the system they’re operating on. And they come with billion dollar checks, and the system hasn’t harmed anyone yet, so you say, “Okay.” And now you find yourself where we are today where AI systems can remotely run arbitrary commands on thousands if not millions of systems, where many individual humans with all of their frailties and idiosyncrasies can physically interact with the hardware running these systems, and where there’s an economic demand to tighten the loop between action in the real world and a response by an AI system. It’s very obvious that the story doesn’t end here, so where does it stop?",
+        "url": "https://news.ycombinator.com/item?id=49953482",
+        "points": null,
+        "numComments": null,
+        "storyId": 49946228,
+        "createdAt": "2026-10-04T12:50:01Z",
+        "createdAtUnix": 1791118201,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [],
+  "actionItems": []
+}
