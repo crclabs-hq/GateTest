@@ -1,33 +1,33 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-09-28T12:27:27.058Z",
+  "generatedAt": "2026-10-05T13:19:30.429Z",
   "source": "scripts/head-to-head.js",
   "note": "Measured on pinned commits of repositories we do not control, every tool on the same clone. Counts are not comparable one-to-one across tools; each column is what that tool reports and how long it took. A tool that was not run says so. Do not hand-edit — run the script.",
-  "engineVersion": "1.61.1",
-  "engineCommit": "54190186",
+  "engineVersion": "1.62.0",
+  "engineCommit": "8f2240d8",
   "suite": "full",
   "corpusSize": 20,
   "toolTimeoutSeconds": 600,
   "runner": {
     "platform": "linux",
     "arch": "x64",
-    "node": "v22.23.2"
+    "node": "v22.23.3"
   },
   "tools": {
     "gatetest": {
-      "version": "1.61.1",
+      "version": "1.62.0",
       "command": "gatetest scan --suite full --project <clone>"
     },
     "semgrep": {
-      "version": "1.178.0",
+      "version": "1.179.0",
       "config": "auto",
       "command": "semgrep --config auto --json --quiet --output <file> ."
     },
     "eslintSecurity": {
       "version": "9.39.5",
-      "pluginVersion": "4.1.0",
-      "parserVersion": "8.70.1",
-      "installSeconds": 4.1,
+      "pluginVersion": "4.2.0",
+      "parserVersion": "8.71.0",
+      "installSeconds": 7.5,
       "command": "eslint --config <security-only flat config> --format json ."
     },
     "sonarqube": {
@@ -49,18 +49,18 @@
         "JavaScript": 141
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:24:19.552Z",
+      "measuredAt": "2026-10-05T12:00:53.498Z",
       "gatetest": {
         "status": "ok",
         "blocking": 0,
         "total": 132,
-        "errors": 13,
-        "softErrors": 13,
-        "warnings": 74,
-        "info": 45,
-        "modules": 88,
+        "errors": 10,
+        "softErrors": 10,
+        "warnings": 76,
+        "info": 46,
+        "modules": 89,
         "exit": 0,
-        "seconds": 16.4
+        "seconds": 20.9
       },
       "semgrep": {
         "status": "ok",
@@ -74,7 +74,7 @@
         "scanErrors": 1,
         "filesScanned": 101,
         "exit": 0,
-        "seconds": 4.9
+        "seconds": 5.5
       },
       "eslintSecurity": {
         "status": "ok",
@@ -83,14 +83,14 @@
         "fatal": 0,
         "files": 142,
         "exit": 0,
-        "seconds": 1.9
+        "seconds": 2.3
       },
       "codeql": {
         "status": "ok",
         "blocking": 1,
         "total": 5,
         "language": "JavaScript",
-        "seconds": 49
+        "seconds": 85.3
       }
     },
     {
@@ -103,18 +103,18 @@
         "Python": 2930
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:25:34.525Z",
+      "measuredAt": "2026-10-05T12:02:50.410Z",
       "gatetest": {
         "status": "ok",
         "blocking": 46,
-        "total": 989,
+        "total": 996,
         "errors": 55,
         "softErrors": 9,
-        "warnings": 686,
-        "info": 248,
-        "modules": 88,
+        "warnings": 691,
+        "info": 250,
+        "modules": 89,
         "exit": 1,
-        "seconds": 27.2
+        "seconds": 27.3
       },
       "semgrep": {
         "status": "ok",
@@ -126,15 +126,14 @@
         "scanErrors": 62,
         "filesScanned": 4387,
         "exit": 0,
-        "seconds": 73.5
+        "seconds": 96
       },
       "eslintSecurity": null,
       "codeql": {
-        "status": "ok",
-        "blocking": 53,
-        "total": 55,
+        "status": "not measured",
+        "seconds": 650.7,
         "language": "Python",
-        "seconds": 350.4
+        "reason": "codeql database analyze timed out after 650.7 s"
       }
     },
     {
@@ -147,18 +146,18 @@
         "JavaScript": 61
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:33:08.549Z",
+      "measuredAt": "2026-10-05T12:15:47.880Z",
       "gatetest": {
         "status": "ok",
-        "blocking": 36,
-        "total": 454,
-        "errors": 55,
-        "softErrors": 19,
+        "blocking": 33,
+        "total": 446,
+        "errors": 50,
+        "softErrors": 17,
         "warnings": 319,
-        "info": 80,
-        "modules": 88,
+        "info": 77,
+        "modules": 89,
         "exit": 1,
-        "seconds": 16.6
+        "seconds": 15.9
       },
       "semgrep": {
         "status": "ok",
@@ -170,15 +169,14 @@
         "scanErrors": 0,
         "filesScanned": 2151,
         "exit": 0,
-        "seconds": 46.7
+        "seconds": 72.6
       },
       "eslintSecurity": null,
       "codeql": {
-        "status": "ok",
-        "blocking": 420,
-        "total": 501,
+        "status": "not measured",
+        "seconds": 1213.4,
         "language": "Ruby",
-        "seconds": 459.4
+        "reason": "codeql database analyze timed out after 1213.4 s"
       }
     },
     {
@@ -190,16 +188,16 @@
         "Python": 83
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:41:52.237Z",
+      "measuredAt": "2026-10-05T12:37:31.142Z",
       "gatetest": {
         "status": "ok",
         "blocking": 2,
-        "total": 50,
+        "total": 53,
         "errors": 2,
         "softErrors": 0,
         "warnings": 46,
-        "info": 2,
-        "modules": 88,
+        "info": 5,
+        "modules": 89,
         "exit": 1,
         "seconds": 2.6
       },
@@ -215,7 +213,7 @@
         "scanErrors": 5,
         "filesScanned": 162,
         "exit": 0,
-        "seconds": 8
+        "seconds": 9.3
       },
       "eslintSecurity": null,
       "codeql": {
@@ -223,7 +221,7 @@
         "blocking": 8,
         "total": 8,
         "language": "Python",
-        "seconds": 27.7
+        "seconds": 41.3
       }
     },
     {
@@ -236,18 +234,18 @@
         "TypeScript": 34
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:42:31.023Z",
+      "measuredAt": "2026-10-05T12:38:24.879Z",
       "gatetest": {
         "status": "ok",
         "blocking": 3,
-        "total": 311,
+        "total": 318,
         "errors": 3,
         "softErrors": 0,
         "warnings": 144,
-        "info": 164,
-        "modules": 88,
+        "info": 171,
+        "modules": 89,
         "exit": 1,
-        "seconds": 19.9
+        "seconds": 28.7
       },
       "semgrep": {
         "status": "ok",
@@ -259,7 +257,7 @@
         "scanErrors": 4,
         "filesScanned": 158,
         "exit": 0,
-        "seconds": 6.8
+        "seconds": 9.2
       },
       "eslintSecurity": {
         "status": "ok",
@@ -268,14 +266,14 @@
         "fatal": 0,
         "files": 297,
         "exit": 0,
-        "seconds": 4.6
+        "seconds": 6.3
       },
       "codeql": {
         "status": "ok",
         "blocking": 0,
         "total": 0,
         "language": "JavaScript",
-        "seconds": 75
+        "seconds": 193.7
       }
     },
     {
@@ -288,18 +286,18 @@
         "TypeScript": 505
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:44:17.990Z",
+      "measuredAt": "2026-10-05T12:42:23.835Z",
       "gatetest": {
         "status": "ok",
         "blocking": 2,
-        "total": 1402,
+        "total": 1403,
         "errors": 14,
         "softErrors": 12,
         "warnings": 907,
-        "info": 481,
-        "modules": 88,
+        "info": 482,
+        "modules": 89,
         "exit": 1,
-        "seconds": 12.9
+        "seconds": 14.1
       },
       "semgrep": {
         "status": "ok",
@@ -313,7 +311,7 @@
         "scanErrors": 10,
         "filesScanned": 467,
         "exit": 0,
-        "seconds": 19.4
+        "seconds": 26.1
       },
       "eslintSecurity": {
         "status": "ok",
@@ -322,14 +320,13 @@
         "fatal": 0,
         "files": 513,
         "exit": 1,
-        "seconds": 6.2
+        "seconds": 8.2
       },
       "codeql": {
-        "status": "ok",
-        "blocking": 3,
-        "total": 8,
+        "status": "not measured",
+        "seconds": 84.7,
         "language": "TypeScript",
-        "seconds": 120.7
+        "reason": "codeql database analyze failed (exit 99): [98/105] Loaded /home/runner/work/_temp/codeql-home/codeql/qlpacks/codeql/javascript-queries/2.4.5/Security/CWE-912/HttpToFileAccess.qlx.\n[99/105] Loaded /home/runner/work/_temp/codeql-home/codeql/qlpacks/codeql/javascript-queries/2.4.5/Security/CWE-020/MissingRegExpAnchor.qlx.\n[100/105] Loaded /home/runner/work/_temp/codeql-home/codeql/qlpacks/codeql/javascript-queries/2.4.5/Security/CWE-020/MissingOriginCheck.qlx.\n[101/105] Loaded /home/runner/work/_temp/codeql-home/codeql/qlpacks/codeql/javascript-queries/2.4.5/Security/CWE-506/HardcodedDataInterpretedAsCode.qlx.\n[102/105] Loaded /home/runner/work/_temp/codeql-home/codeql/qlpacks/codeql/javascript-queries/2.4.5/Diagnostics/ExtractedFiles.qlx.\n[103/105] Loaded /home/runner/work/_temp/codeql-home/codeql/qlpacks/codeql/javascript-queries/2.4.5/Diagnostics/ExtractionErrors.qlx.\n[104/105] Loaded /home/runner/work/_temp/codeql-home/codeql/qlpacks/codeql/javascript-queries/2.4.5/Summary/LinesOfUserCode.qlx.\n[105/105] Loaded /home/runner/work/_temp/codeql-home/codeql/qlpacks/codeql/javascript-queries/2.4.5/Summary/LinesOfCode.qlx.\nStarting evaluation of codeql/javascript-queries/AngularJS/DisablingSce.ql.\n[1/105 eval 23.3s] Query failed: codeql/javascript-queries/AngularJS/DisablingSce.ql (Query evaluation ran out of Java heap (Java heap (and arrays) maximum: 772 MiB).\n(eventual cause: OutOfMemoryError \"Java heap space\")).\nCodeQL is out of memory. Try running CodeQL on a larger runner (hosted or self-hosted). If you continue to encounter this issue, contact GitHub Support."
       }
     },
     {
@@ -341,18 +338,18 @@
         "Go": 99
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:46:57.571Z",
+      "measuredAt": "2026-10-05T12:44:37.502Z",
       "gatetest": {
         "status": "ok",
         "blocking": 0,
-        "total": 81,
+        "total": 82,
         "errors": 0,
         "softErrors": 0,
         "warnings": 62,
-        "info": 19,
-        "modules": 88,
+        "info": 20,
+        "modules": 89,
         "exit": 0,
-        "seconds": 43.6
+        "seconds": 71.7
       },
       "semgrep": {
         "status": "ok",
@@ -366,14 +363,14 @@
         "scanErrors": 0,
         "filesScanned": 90,
         "exit": 0,
-        "seconds": 4.6
+        "seconds": 5.4
       },
       "eslintSecurity": null,
       "codeql": {
         "status": "not measured",
-        "seconds": 1.4,
+        "seconds": 1.8,
         "language": "Go",
-        "reason": "codeql database create failed (exit 2): Initializing database at /tmp/gt-h2h-7PppRr/gin.codeql-db.\nA fatal error occurred: Go does not support the none build mode. Please try using one of the following build modes instead: autobuild, manual."
+        "reason": "codeql database create failed (exit 2): Initializing database at /tmp/gt-h2h-2ce061/gin.codeql-db.\nA fatal error occurred: Go does not support the none build mode. Please try using one of the following build modes instead: autobuild, manual."
       }
     },
     {
@@ -386,18 +383,18 @@
         "JavaScript": 3
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:47:48.560Z",
+      "measuredAt": "2026-10-05T12:45:57.875Z",
       "gatetest": {
         "status": "ok",
         "blocking": 4,
-        "total": 72,
+        "total": 73,
         "errors": 4,
         "softErrors": 0,
         "warnings": 48,
-        "info": 20,
-        "modules": 88,
+        "info": 21,
+        "modules": 89,
         "exit": 1,
-        "seconds": 7.1
+        "seconds": 6.8
       },
       "semgrep": {
         "status": "ok",
@@ -411,7 +408,7 @@
         "scanErrors": 4,
         "filesScanned": 2057,
         "exit": 0,
-        "seconds": 18.7
+        "seconds": 25.6
       },
       "eslintSecurity": null,
       "codeql": {
@@ -431,18 +428,18 @@
         "JavaScript": 6
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:48:14.918Z",
+      "measuredAt": "2026-10-05T12:46:31.268Z",
       "gatetest": {
         "status": "ok",
         "blocking": 0,
-        "total": 338,
+        "total": 348,
         "errors": 3,
         "softErrors": 3,
         "warnings": 234,
-        "info": 101,
-        "modules": 88,
+        "info": 111,
+        "modules": 89,
         "exit": 0,
-        "seconds": 20.6
+        "seconds": 35.7
       },
       "semgrep": {
         "status": "ok",
@@ -456,7 +453,7 @@
         "scanErrors": 1,
         "filesScanned": 70,
         "exit": 0,
-        "seconds": 7.3
+        "seconds": 10
       },
       "eslintSecurity": {
         "status": "ok",
@@ -465,14 +462,14 @@
         "fatal": 0,
         "files": 86,
         "exit": 1,
-        "seconds": 2.9
+        "seconds": 4
       },
       "codeql": {
         "status": "ok",
         "blocking": 18,
         "total": 18,
         "language": "TypeScript",
-        "seconds": 64.5
+        "seconds": 130.2
       }
     },
     {
@@ -485,18 +482,18 @@
         "JavaScript": 3
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:49:50.780Z",
+      "measuredAt": "2026-10-05T12:49:31.763Z",
       "gatetest": {
         "status": "ok",
         "blocking": 14,
-        "total": 1690,
-        "errors": 71,
-        "softErrors": 57,
-        "warnings": 535,
-        "info": 1084,
-        "modules": 88,
+        "total": 1684,
+        "errors": 70,
+        "softErrors": 56,
+        "warnings": 540,
+        "info": 1074,
+        "modules": 89,
         "exit": 1,
-        "seconds": 10.2
+        "seconds": 11.1
       },
       "semgrep": {
         "status": "ok",
@@ -508,7 +505,7 @@
         "scanErrors": 9,
         "filesScanned": 477,
         "exit": 0,
-        "seconds": 26.5
+        "seconds": 41.4
       },
       "eslintSecurity": {
         "status": "ok",
@@ -517,14 +514,14 @@
         "fatal": 0,
         "files": 386,
         "exit": 1,
-        "seconds": 5.4
+        "seconds": 7.5
       },
       "codeql": {
         "status": "ok",
         "blocking": 19,
         "total": 25,
         "language": "TypeScript",
-        "seconds": 88.4
+        "seconds": 214.2
       }
     },
     {
@@ -536,18 +533,18 @@
         "Java": 50
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:52:01.657Z",
+      "measuredAt": "2026-10-05T12:54:06.470Z",
       "gatetest": {
         "status": "ok",
         "blocking": 8,
-        "total": 62,
+        "total": 64,
         "errors": 8,
         "softErrors": 0,
-        "warnings": 38,
-        "info": 16,
-        "modules": 88,
+        "warnings": 39,
+        "info": 17,
+        "modules": 89,
         "exit": 1,
-        "seconds": 110
+        "seconds": 141
       },
       "semgrep": {
         "status": "ok",
@@ -559,15 +556,14 @@
         "scanErrors": 2,
         "filesScanned": 102,
         "exit": 0,
-        "seconds": 4.4
+        "seconds": 4.7
       },
       "eslintSecurity": null,
       "codeql": {
-        "status": "ok",
-        "blocking": 2,
-        "total": 2,
+        "status": "not measured",
+        "seconds": 217.3,
         "language": "Java",
-        "seconds": 173.8
+        "reason": "codeql database analyze failed (exit 99): Starting evaluation of codeql/java-queries/Diagnostics/ExtractionErrors.ql.\n[1/124 eval 286ms] Evaluation done; writing results to codeql/java-queries/Diagnostics/ExtractionErrors.bqrs.\nStarting evaluation of codeql/java-queries/Diagnostics/ExtractionWarnings.ql.\nStarting evaluation of codeql/java-queries/Diagnostics/SuccessfullyExtractedFiles.ql.\n[2/124 eval 11ms] Evaluation done; writing results to codeql/java-queries/Diagnostics/ExtractionWarnings.bqrs.\nStarting evaluation of codeql/java-queries/Likely Bugs/Arithmetic/InformationLoss.ql.\n[3/124 eval 4s] Evaluation done; writing results to codeql/java-queries/Diagnostics/SuccessfullyExtractedFiles.bqrs.\nStarting evaluation of codeql/java-queries/Likely Bugs/Concurrency/UnreleasedLock.ql.\n[4/124 eval 8ms] Evaluation done; writing results to codeql/java-queries/Likely Bugs/Arithmetic/InformationLoss.bqrs.\n[5/124 eval 18.1s] Query failed: codeql/java-queries/Likely Bugs/Concurrency/UnreleasedLock.ql (Query evaluation ran out of Java heap (Java heap (and arrays) maximum: 772 MiB).\n(eventual cause: OutOfMemoryError \"Java heap space\")).\nCodeQL is out of memory. Try running CodeQL on a larger runner (hosted or self-hosted). If you continue to encounter this issue, contact GitHub Support."
       }
     },
     {
@@ -580,18 +576,18 @@
         "JavaScript": 5
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:56:50.424Z",
+      "measuredAt": "2026-10-05T13:00:10.164Z",
       "gatetest": {
         "status": "ok",
         "blocking": 5,
-        "total": 430,
+        "total": 431,
         "errors": 9,
         "softErrors": 4,
         "warnings": 387,
-        "info": 34,
-        "modules": 88,
+        "info": 35,
+        "modules": 89,
         "exit": 1,
-        "seconds": 90.2
+        "seconds": 157.8
       },
       "semgrep": {
         "status": "ok",
@@ -605,7 +601,7 @@
         "scanErrors": 2,
         "filesScanned": 320,
         "exit": 0,
-        "seconds": 4.8
+        "seconds": 5.1
       },
       "eslintSecurity": null,
       "codeql": {
@@ -626,18 +622,18 @@
         "TypeScript": 25
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T11:58:26.793Z",
+      "measuredAt": "2026-10-05T13:02:54.266Z",
       "gatetest": {
         "status": "ok",
         "blocking": 4,
-        "total": 84,
+        "total": 87,
         "errors": 4,
         "softErrors": 0,
-        "warnings": 62,
-        "info": 18,
-        "modules": 88,
+        "warnings": 64,
+        "info": 19,
+        "modules": 89,
         "exit": 1,
-        "seconds": 5.8
+        "seconds": 5.1
       },
       "semgrep": {
         "status": "ok",
@@ -651,15 +647,14 @@
         "scanErrors": 2,
         "filesScanned": 207,
         "exit": 0,
-        "seconds": 4.9
+        "seconds": 5.5
       },
       "eslintSecurity": null,
       "codeql": {
-        "status": "ok",
-        "blocking": 0,
-        "total": 0,
+        "status": "not measured",
+        "seconds": 697.9,
         "language": "C#",
-        "seconds": 187.3
+        "reason": "codeql database create timed out after 697.9 s"
       }
     },
     {
@@ -674,32 +669,18 @@
         "Java": 1
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T12:01:50.752Z",
+      "measuredAt": "2026-10-05T13:14:49.890Z",
       "gatetest": {
-        "status": "ok",
-        "blocking": 7,
-        "total": 429,
-        "errors": 7,
-        "softErrors": 0,
-        "warnings": 402,
-        "info": 20,
-        "modules": 88,
+        "status": "failed — no JSON report; blocking read from the summary line",
+        "blocking": 8,
         "exit": 1,
-        "seconds": 317.7
+        "seconds": 89.7
       },
       "semgrep": {
-        "status": "ok",
-        "error": 0,
-        "warning": 19,
-        "info": 3,
-        "other": 4,
-        "otherSeverities": [
-          "MEDIUM"
-        ],
-        "scanErrors": 9,
-        "filesScanned": 2346,
-        "exit": 0,
-        "seconds": 31.2
+        "status": "failed (exit 2) — no JSON output",
+        "exit": 2,
+        "seconds": 2.1,
+        "stderr": ""
       },
       "eslintSecurity": null,
       "codeql": {
@@ -718,18 +699,18 @@
         "Swift": 250
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T12:07:42.680Z",
+      "measuredAt": "2026-10-05T13:16:22.903Z",
       "gatetest": {
         "status": "ok",
         "blocking": 0,
-        "total": 45,
+        "total": 47,
         "errors": 0,
         "softErrors": 0,
-        "warnings": 31,
-        "info": 14,
-        "modules": 88,
+        "warnings": 32,
+        "info": 15,
+        "modules": 89,
         "exit": 0,
-        "seconds": 4.4
+        "seconds": 2.1
       },
       "semgrep": {
         "status": "ok",
@@ -743,14 +724,14 @@
         "scanErrors": 0,
         "filesScanned": 283,
         "exit": 0,
-        "seconds": 5.7
+        "seconds": 5
       },
       "eslintSecurity": null,
       "codeql": {
         "status": "not measured",
-        "seconds": 1.5,
+        "seconds": 1.9,
         "language": "Swift",
-        "reason": "codeql database create failed (exit 2): Initializing database at /tmp/gt-h2h-7PppRr/vapor.codeql-db.\nRunning build command: [/home/runner/work/_temp/codeql-home/codeql/swift/tools/autobuild.sh]\nRunning command in /tmp/gt-h2h-7PppRr/vapor: [/home/runner/work/_temp/codeql-home/codeql/swift/tools/autobuild.sh]\nA fatal error occurred: Exit status 1 from command: [/home/runner/work/_temp/codeql-home/codeql/swift/tools/autobuild.sh]"
+        "reason": "codeql database create failed (exit 2): Initializing database at /tmp/gt-h2h-2ce061/vapor.codeql-db.\nRunning build command: [/home/runner/work/_temp/codeql-home/codeql/swift/tools/autobuild.sh]\nRunning command in /tmp/gt-h2h-2ce061/vapor: [/home/runner/work/_temp/codeql-home/codeql/swift/tools/autobuild.sh]\nA fatal error occurred: Exit status 1 from command: [/home/runner/work/_temp/codeql-home/codeql/swift/tools/autobuild.sh]"
       }
     },
     {
@@ -763,18 +744,18 @@
         "TypeScript": 1904
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T12:07:55.024Z",
+      "measuredAt": "2026-10-05T13:16:32.700Z",
       "gatetest": {
         "status": "ok",
         "blocking": 9,
-        "total": 925,
+        "total": 944,
         "errors": 10,
         "softErrors": 1,
-        "warnings": 727,
-        "info": 188,
-        "modules": 88,
+        "warnings": 740,
+        "info": 194,
+        "modules": 89,
         "exit": 1,
-        "seconds": 38.7
+        "seconds": 30.6
       },
       "semgrep": {
         "status": "ok",
@@ -788,7 +769,7 @@
         "scanErrors": 0,
         "filesScanned": 2005,
         "exit": 0,
-        "seconds": 19.7
+        "seconds": 25.5
       },
       "eslintSecurity": {
         "status": "ok",
@@ -797,14 +778,13 @@
         "fatal": 0,
         "files": 1915,
         "exit": 1,
-        "seconds": 7.1
+        "seconds": 11.1
       },
       "codeql": {
-        "status": "ok",
-        "blocking": 4,
-        "total": 4,
+        "status": "not measured",
+        "seconds": 22.2,
         "language": "TypeScript",
-        "seconds": 62.1
+        "reason": "codeql database create failed (exit 2): Initializing database at /tmp/gt-h2h-2ce061/nest.codeql-db.\nRunning build command: []\nRunning command in /tmp/gt-h2h-2ce061/nest: [/home/runner/work/_temp/codeql-home/codeql/javascript/tools/autobuild.sh]\nFinalizing database at /tmp/gt-h2h-2ce061/nest.codeql-db.\nRunning TRAP import for CodeQL database at /tmp/gt-h2h-2ce061/nest.codeql-db...\nImporting TRAP files\nA fatal error occurred: Could not write relation to /tmp/gt-h2h-2ce061/nest.codeql-db/db-javascript/default/cache/working/hasLocation11350304425550759253.relfrag\n(eventual cause: IOException \"No space left on device\")\nFailed to write diagnostic information."
       }
     },
     {
@@ -817,16 +797,10 @@
         "TypeScript": 958
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T12:10:03.720Z",
+      "measuredAt": "2026-10-05T13:18:03.252Z",
       "gatetest": {
-        "status": "ok",
+        "status": "failed — no JSON report; blocking read from the summary line",
         "blocking": 7,
-        "total": 1006,
-        "errors": 37,
-        "softErrors": 30,
-        "warnings": 719,
-        "info": 250,
-        "modules": 88,
         "exit": 1,
         "seconds": 28.8
       },
@@ -842,7 +816,7 @@
         "scanErrors": 39,
         "filesScanned": 1178,
         "exit": 0,
-        "seconds": 14.5
+        "seconds": 19.6
       },
       "eslintSecurity": {
         "status": "ok",
@@ -851,14 +825,13 @@
         "fatal": 0,
         "files": 986,
         "exit": 1,
-        "seconds": 5.9
+        "seconds": 8
       },
       "codeql": {
-        "status": "ok",
-        "blocking": 6,
-        "total": 6,
+        "status": "not measured",
+        "seconds": 4.7,
         "language": "TypeScript",
-        "seconds": 101.1
+        "reason": "codeql database create failed (exit 2): Initializing database at /tmp/gt-h2h-2ce061/trpc.codeql-db.\nRunning build command: []\nRunning command in /tmp/gt-h2h-2ce061/trpc: [/home/runner/work/_temp/codeql-home/codeql/javascript/tools/autobuild.sh]\nA fatal error occurred: Exit status 1 from command: [/home/runner/work/_temp/codeql-home/codeql/javascript/tools/autobuild.sh]"
       }
     },
     {
@@ -871,153 +844,30 @@
         "TypeScript": 113
       },
       "role": "precision",
-      "measuredAt": "2026-09-28T12:12:34.816Z",
+      "measuredAt": "2026-10-05T13:19:05.342Z",
       "gatetest": {
-        "status": "ok",
+        "status": "failed — no JSON report; blocking read from the summary line",
         "blocking": 0,
-        "total": 1988,
-        "errors": 2,
-        "softErrors": 2,
-        "warnings": 1961,
-        "info": 25,
-        "modules": 88,
-        "exit": 0,
-        "seconds": 16.7
+        "exit": 1,
+        "seconds": 17.4
       },
       "semgrep": {
-        "status": "ok",
-        "error": 1,
-        "warning": 5,
-        "info": 0,
-        "other": 1,
-        "otherSeverities": [
-          "MEDIUM"
-        ],
-        "scanErrors": 2,
-        "filesScanned": 295,
-        "exit": 0,
-        "seconds": 23.4
+        "status": "failed (exit 2) — no JSON output",
+        "exit": 2,
+        "seconds": 2.1,
+        "stderr": ""
       },
       "eslintSecurity": {
-        "status": "ok",
-        "error": 0,
-        "warning": 626,
-        "fatal": 0,
-        "files": 127,
-        "exit": 0,
-        "seconds": 3.7
+        "status": "failed (exit 2) — no JSON output",
+        "exit": 2,
+        "seconds": 5,
+        "stderr": "There was a problem writing the output file:\nError: ENOSPC: no space left on device, write\n    at async write (node:internal/fs/promises:744:8)\n    at async writeFileHandle (node:internal/fs/promises:501:7)\n    at async printResults (/tmp/gt-h2h-2ce061/eslint-security/node_modules/eslint/lib/cli.js:138:4)\n    at async Object.execute (/tmp/gt-h2h-2ce061/eslint-security/node_modules/eslint/lib/cli.js:509:4)\n    at async main (/tmp/gt-h2h-2ce061/eslint-security/node_modules/eslint/bin/eslint.js:175:19) {\n  errno: -28,\n  code: 'ENOSPC',\n  syscall: 'write'\n}"
       },
       "codeql": {
-        "status": "ok",
-        "blocking": 10,
-        "total": 10,
+        "status": "not measured",
+        "seconds": 0.7,
         "language": "TypeScript",
-        "seconds": 63.6
-      }
-    },
-    {
-      "name": "prisma",
-      "url": "https://github.com/prisma/prisma.git",
-      "sha": "dd846dcc8f0653099d1a10c457b1603d96bfafc7",
-      "language": "TypeScript",
-      "fileCounts": {
-        "JavaScript": 94,
-        "TypeScript": 4460
-      },
-      "role": "precision",
-      "measuredAt": "2026-09-28T12:14:25.828Z",
-      "gatetest": {
-        "status": "ok",
-        "blocking": 12,
-        "total": 1151,
-        "errors": 32,
-        "softErrors": 20,
-        "warnings": 667,
-        "info": 452,
-        "modules": 88,
-        "exit": 1,
-        "seconds": 84.9
-      },
-      "semgrep": {
-        "status": "ok",
-        "error": 1,
-        "warning": 13,
-        "info": 0,
-        "other": 1,
-        "otherSeverities": [
-          "MEDIUM"
-        ],
-        "scanErrors": 17,
-        "filesScanned": 3934,
-        "exit": 0,
-        "seconds": 61.3
-      },
-      "eslintSecurity": {
-        "status": "ok",
-        "error": 1,
-        "warning": 3389,
-        "fatal": 0,
-        "files": 4557,
-        "exit": 1,
-        "seconds": 29.5
-      },
-      "codeql": {
-        "status": "ok",
-        "blocking": 34,
-        "total": 35,
-        "language": "TypeScript",
-        "seconds": 543.3
-      }
-    },
-    {
-      "name": "NodeGoat",
-      "url": "https://github.com/OWASP/NodeGoat.git",
-      "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
-      "language": "JavaScript",
-      "fileCounts": {
-        "JavaScript": 44
-      },
-      "role": "recall",
-      "measuredAt": "2026-09-28T12:26:26.788Z",
-      "gatetest": {
-        "status": "ok",
-        "blocking": 53,
-        "total": 297,
-        "errors": 53,
-        "softErrors": 0,
-        "warnings": 191,
-        "info": 53,
-        "modules": 88,
-        "exit": 1,
-        "seconds": 7.3
-      },
-      "semgrep": {
-        "status": "ok",
-        "error": 7,
-        "warning": 27,
-        "info": 1,
-        "other": 0,
-        "otherSeverities": [],
-        "scanErrors": 10,
-        "filesScanned": 72,
-        "exit": 0,
-        "seconds": 5
-      },
-      "eslintSecurity": {
-        "status": "ok",
-        "error": 0,
-        "warning": 9,
-        "fatal": 0,
-        "files": 45,
-        "exit": 0,
-        "seconds": 0.7
-      },
-      "codeql": {
-        "status": "ok",
-        "blocking": 13,
-        "total": 17,
-        "language": "JavaScript",
-        "seconds": 43.3
+        "reason": "codeql database create failed (exit 2): OpenJDK 64-Bit Server VM warning: Insufficient space for shared memory file:\n   23644\nTry using the -Djava.io.tmpdir= option to select an alternate temp location.\n\nA fatal error occurred: Cannot create logs directory at '/tmp/gt-h2h-2ce061/apollo-server.codeql-db/log'.\n(eventual cause: FileSystemException \"/tmp/gt-h2h-2ce061/apollo-server.codeql-db: No space left on device\")"
       }
     }
   ]
