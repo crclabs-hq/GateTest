@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-10-04T10:03:38.058Z",
+  "generatedAt": "2026-10-05T10:44:26.281Z",
   "source": "scripts/real-world-precision.js",
   "note": "Measured on every run against pinned commits of repositories we do not control. Ceilings only ratchet down. Do not hand-edit — run the script.",
   "engineVersion": "1.62.0",
-  "engineCommit": "d243f232",
+  "engineCommit": "8f2240d8",
   "repos": [
     {
       "name": "express",

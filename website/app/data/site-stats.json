@@ -1,14 +1,14 @@
 {
-  "generatedAt": "2026-10-04T09:45:13.898Z",
+  "generatedAt": "2026-10-05T10:23:04.470Z",
   "source": "scripts/generate-site-stats.js",
   "note": "Measured on every run. Displayed counts are rounded DOWN so the public \"N+\" claim is always an under-statement. Do not hand-edit — run the script.",
   "version": "1.62.0",
   "tests": {
-    "total": 12657,
-    "passing": 12652,
+    "total": 12793,
+    "passing": 12788,
     "failing": 0,
     "skipped": 5,
-    "displayPassing": "12,600+"
+    "displayPassing": "12,700+"
   },
   "modules": {
     "total": 122,
@@ -16,7 +16,7 @@
     "scanned": 86,
     "displayGreen": "85/86",
     "greenSource": "measured",
-    "greenMeasuredAt": "2026-10-04T09:45:13.912Z"
+    "greenMeasuredAt": "2026-10-05T10:23:04.482Z"
   },
   "suites": {
     "quick": 42,
