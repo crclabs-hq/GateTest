@@ -50,7 +50,7 @@ curl -s -o /dev/null -w '%{http_code}' https://gatetest.io/   # expect 200
 
 ## Tallrig backend wiring (strict — old providers being cancelled)
 
-- `TALLRIG_BASE_URL=https://api.tallrig.com/api/platform` (set in `.env.local`; the pre-rename `VAPRON_BASE_URL` name is still read as an alias, but its value must be the Tallrig URL — the Vapron domain is retired — see `docs/ops/tallrig-cutover.md`).
+- `TALLRIG_BASE_URL=https://api.tallrig.com/api/platform` (set in `.env.local`; the pre-rename `VAPRON_BASE_URL` name is still read as an alias, and new values use the Tallrig URL (api.vapron.ai is a legacy alias, still served from box B) — see `docs/ops/tallrig-cutover.md`).
 - `TALLRIG_API_KEY` / `TALLRIG_API_TOKEN` (aliases `VAPRON_*`): the issued vpk_ key was never saved on this box.
   **Craig: Tallrig dashboard → Connected Apps → gatetest → Rotate key**, then set BOTH vars to the
   new value (the website's client, `app/lib/vapron-dispatch.js`, sends the token (`TALLRIG_API_TOKEN`, or `VAPRON_API_TOKEN`) as

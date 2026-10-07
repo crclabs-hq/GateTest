@@ -67,7 +67,8 @@ const SIBLING_REGISTRY = [
     //                                                  (2026-09-15, again 2026-10-07)
     //   api.tallrig.com/api/health/status            → 200 (same document)
     //   tallrig.com/api/platform-status              → 404 (2026-10-07)
-    // The pre-rename domains are retired (Craig, 2026-10-07).
+    // Crontech's domain is retired (Craig, 2026-10-07); the Vapron hosts are
+    // a legacy alias, still served from box B — new references use Tallrig's.
     //
     // `/api/platform-status` has NEVER existed in Vapron — zero grep hits
     // across their apps/packages/services. Both of our old URLs were built on
@@ -98,11 +99,10 @@ const SIBLING_REGISTRY = [
     name: 'Gluecron',
     envVar: 'GLUECRON_STATUS_URL',
     // Resolves to <box-ip> — the same host GateTest production runs on.
-    // NOTE: there was a second Gluecron instance on the old Vapron box (under
-    // the now-retired vapron domain) that the platform treated as canonical.
-    // It was never publicly resolvable (NXDOMAIN from off-tailnet, 2026-09-01)
-    // and that box is retired, so gluecron.com is the only instance to poll.
-    // Do not repoint this without re-measuring DNS.
+    // NOTE: there is a second Gluecron instance (gluecron.vapron.ai) that the
+    // Vapron box treats as canonical. It is NOT publicly resolvable (NXDOMAIN
+    // from off-tailnet, 2026-09-01), so it cannot be used here until it has a
+    // public API hostname. Do not repoint this without re-measuring DNS.
     defaultUrl: 'https://gluecron.com/api/platform-status',
     requiresAuth: false,
   },

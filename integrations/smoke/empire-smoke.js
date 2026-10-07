@@ -11,8 +11,9 @@
  *   - tallrig.com:443 TLS expiry    (warn <14d)
  *
  * The platform has been renamed twice (Crontech -> Vapron 2026-06-12,
- * Vapron -> Tallrig 2026-09-14). Both pre-rename domains are now retired
- * (Craig, 2026-10-07), so nothing here probes them any more.
+ * Vapron -> Tallrig 2026-09-14). crontech.ai is retired (Craig, 2026-10-07);
+ * the Vapron names are a legacy alias, still served from box B so existing
+ * links and integrations keep working. The probes use the current names.
  *
  * REMOVED 2026-10-07: the `crontech-redirect` probe. It asserted the
  * pre-rename domain still 301'd to the platform's canonical host. Reason:

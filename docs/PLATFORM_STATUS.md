@@ -1,7 +1,8 @@
 # Platform Status — cross-repo contract
 
 > **Updated 2026-10-07.** The platform is **Tallrig** (tallrig.com — formerly Crontech, then Vapron;
-> both pre-rename domains are retired). The sibling URLs GateTest publishes come from
+> crontech.ai is retired (Craig, 2026-10-07); vapron.ai / api.vapron.ai are a legacy alias, still served from box B).
+> The sibling URLs GateTest publishes come from
 > `website/app/lib/platform-siblings.js`, which reads the platform's from
 > `website/app/lib/platform-config.js` — that registry, not this page, is the source of truth.
 

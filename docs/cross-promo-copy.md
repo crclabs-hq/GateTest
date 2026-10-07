@@ -6,7 +6,7 @@
 > strings in this doc + the matching component file and rebuild.
 >
 > **Updated 2026-10-07:** the third product is **Tallrig** (tallrig.com). It was Crontech when this
-> doc was drafted, then Vapron; both old domains are retired. The site reads the platform's name and
+> doc was drafted, then Vapron; crontech.ai is retired (Craig, 2026-10-07) and vapron.ai / api.vapron.ai are a legacy alias, still served from box B. The site reads the platform's name and
 > URL from `website/app/lib/platform-config.js` (`PLATFORM_NAME`, `PLATFORM_SITE_URL`), so a rename
 > is an env change, not a copy edit. Copy that names Tallrig is agreed with the Tallrig side first.
 

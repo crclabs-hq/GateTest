@@ -13,9 +13,10 @@
  *   https://tallrig.net                        → TLS not served yet
  * Re-measured 2026-10-07: tallrig.com, api.tallrig.com/api/health and
  * tallrig.com/api/health/status → 200, served from 64.177.13.38.
- * So the defaults below are Tallrig's. Both pre-rename domains are retired
- * (Craig, 2026-10-07: Crontech's and Vapron's) and nothing here may point
- * at either. The env precedence keeps
+ * So the defaults below are Tallrig's. Crontech's domain is retired (Craig,
+ * 2026-10-07); the Vapron names are a legacy alias, still served from box B
+ * so existing links and integrations keep working — new references use the
+ * Tallrig values below. The env precedence keeps
  * VAPRON_* and CRONTECH_* readable so a box that has not renamed its variables
  * keeps working (see docs/ops/tallrig-cutover.md for the flip).
  *

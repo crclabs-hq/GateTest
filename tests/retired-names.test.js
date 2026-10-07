@@ -3,10 +3,15 @@
 /**
  * Retired platform names must not creep back into living docs or runtime code.
  *
- * Owner ruling (Craig, 2026-10-07): crontech.ai is RETIRED. The platform went
- * Crontech → Vapron (2026-06-12) → Tallrig (2026-09-14); vapron.ai and the old
- * Vapron box 149.28.119.158 are retired too. Current facts live in ONE place,
+ * Owner ruling (Craig, 2026-10-07): crontech.ai is RETIRED, and so is the old
+ * Vapron box 149.28.119.158. The platform went Crontech → Vapron (2026-06-12)
+ * → Tallrig (2026-09-14). Current facts live in ONE place,
  * website/app/lib/platform-config.js (tallrig.com / api.tallrig.com).
+ *
+ * vapron.ai is NOT retired: vapron.ai / api.vapron.ai are a live legacy alias,
+ * deliberately still served from box B so existing links and the
+ * api.vapron.ai / vapron_* MCP integrations keep working. It is not asserted
+ * here — just prefer tallrig.com in new text.
  *
  * What this checks — kept deliberately simple so it can later be swapped for
  * (or fed from) Tallrig's docs/CURRENT.md check:
@@ -39,8 +44,11 @@ const path = require('path');
 
 const REPO = path.resolve(__dirname, '..');
 
-/** The retired names. Case-insensitive. */
-const RETIRED = /crontech\.ai|vapron\.ai|149\.28\.119\.158/i;
+/**
+ * The retired names. Case-insensitive. (vapron.ai is a live legacy alias —
+ * prefer tallrig.com in new text, but it is deliberately not listed here.)
+ */
+const RETIRED = /crontech\.ai|149\.28\.119\.158/i;
 
 /** Lines allowed to name a retired host (see header). */
 const ALLOWED_LINE = /retired \(Craig, 2026-10-07\)|retired-name-ok/;
@@ -116,7 +124,7 @@ describe('retired platform names (Craig, 2026-10-07)', () => {
     }
   });
 
-  it('no living doc or runtime file names crontech.ai, vapron.ai or 149.28.119.158', () => {
+  it('no living doc or runtime file names crontech.ai or 149.28.119.158', () => {
     const offenders = [];
     for (const rel of files) {
       const text = fs.readFileSync(path.join(REPO, rel), 'utf8');

@@ -245,11 +245,12 @@ test('the hard timeout is well above the slow budget', () => {
 // THE RENAME — the reason this file was wrong for two months.
 // ---------------------------------------------------------------------------
 
-test('no probe targets a retired platform domain (crontech.ai / vapron.ai)', () => {
-  // crontech.ai retired (Craig, 2026-10-07); vapron.ai is retired too. The
-  // redirect probe that used to be the one legitimate crontech reference is gone.
+test('no probe targets the retired crontech.ai domain', () => {
+  // crontech.ai retired (Craig, 2026-10-07). The redirect probe that used to
+  // be the one legitimate crontech reference is gone. (vapron.ai is a live
+  // legacy alias, not retired; the probes simply use the current names.)
   const targets = Object.entries(DEFAULT_URLS)
-    .filter(([, v]) => typeof v === 'string' && /crontech|vapron/i.test(v));
+    .filter(([, v]) => typeof v === 'string' && /crontech/i.test(v));
   assert.deepEqual(targets.map(([k]) => k), []);
 });
 
