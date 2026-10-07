@@ -1,0 +1,246 @@
+/**
+ * Admin design tokens — the #690 theme contract, re-valued
+ * for the owner console (docs/admin-audit/05-synthesis.md §2, PR #1).
+ *
+ * THE LAW (Craig, 2026-09-30): one clean WHITE and one clean BLACK theme with
+ * identical structure — only token values differ between them. No red,
+ * orange, amber or yellow anywhere: severity is carried by shape, fill,
+ * weight and label. The accent appears only on pass marks, focus rings and
+ * the current-nav / focused-row bars. Primary buttons are ink.
+ * `tests/admin-hue-ratchet.test.js` and `website/e2e/admin-tokens.spec.ts`
+ * enforce it — the measured definition of "warm" lives in
+ * `website/app/lib/admin-hue.js`.
+ *
+ * Structure (unchanged from #690):
+ *   1. White values in the bare `:root` scope
+ *   2. Black values under `@media (prefers-color-scheme: dark)`, guarded by
+ *      `:root:not([data-theme="light"])` so an explicit White choice wins
+ *   3. Black values again under `:root[data-theme="dark"]`
+ * Everything after the three theme blocks is theme-independent.
+ *
+ * There is no success / warning / danger token. A state is a mark plus a
+ * word, never a hue.
+ */
+
+:root {
+  --gt-admin-bg: #ffffff;
+  --gt-admin-surface: #ffffff;
+  --gt-admin-surface-2: #f6f7f8;
+  --gt-admin-line: #e4e7eb;
+  --gt-admin-line-strong: #c5cbd2;
+  --gt-admin-ink-1: #0b0f14;
+  --gt-admin-ink-2: #3f4752;
+  --gt-admin-ink-3: #687280;
+  --gt-admin-ink-off: #a3aab3;
+  --gt-admin-accent: #0f766e;
+  --gt-admin-accent-soft: rgba(15, 118, 110, 0.1);
+  --gt-admin-accent-fg: #ffffff;
+  --gt-admin-overlay: rgba(11, 15, 20, 0.32);
+  --gt-admin-shadow-sm: 0 1px 2px rgba(11, 15, 20, 0.06);
+  --gt-admin-shadow: 0 12px 32px rgba(11, 15, 20, 0.14);
+  --gt-admin-color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --gt-admin-bg: #000000;
+    --gt-admin-surface: #0b0b0c;
+    --gt-admin-surface-2: #141518;
+    --gt-admin-line: #26282d;
+    --gt-admin-line-strong: #3b3f46;
+    --gt-admin-ink-1: #f2f3f5;
+    --gt-admin-ink-2: #aab0b9;
+    --gt-admin-ink-3: #7a818b;
+    --gt-admin-ink-off: #50555d;
+    --gt-admin-accent: #2dd4bf;
+    --gt-admin-accent-soft: rgba(45, 212, 191, 0.12);
+    --gt-admin-accent-fg: #00201c;
+    --gt-admin-overlay: rgba(0, 0, 0, 0.64);
+    --gt-admin-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --gt-admin-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+    --gt-admin-color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --gt-admin-bg: #000000;
+  --gt-admin-surface: #0b0b0c;
+  --gt-admin-surface-2: #141518;
+  --gt-admin-line: #26282d;
+  --gt-admin-line-strong: #3b3f46;
+  --gt-admin-ink-1: #f2f3f5;
+  --gt-admin-ink-2: #aab0b9;
+  --gt-admin-ink-3: #7a818b;
+  --gt-admin-ink-off: #50555d;
+  --gt-admin-accent: #2dd4bf;
+  --gt-admin-accent-soft: rgba(45, 212, 191, 0.12);
+  --gt-admin-accent-fg: #00201c;
+  --gt-admin-overlay: rgba(0, 0, 0, 0.64);
+  --gt-admin-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --gt-admin-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+  --gt-admin-color-scheme: dark;
+}
+
+/* === Theme-independent: type, radii, legacy aliases ======================
+ * Legacy names are ALIASES, never values — each resolves to one canonical
+ * token above, so a file still on an old name cannot drift from the theme.
+ * tests/admin-hue-ratchet.test.js fails if an alias gains a literal. */
+:root {
+  --gt-admin-radius-sm: 4px;
+  --gt-admin-radius-md: 6px;
+  --gt-admin-radius-lg: 8px;
+
+  --gt-admin-bg-alt: var(--gt-admin-surface-2);
+  --gt-admin-fg: var(--gt-admin-ink-1);
+  --gt-admin-fg-secondary: var(--gt-admin-ink-2);
+  --gt-admin-muted: var(--gt-admin-ink-3);
+  --gt-admin-border: var(--gt-admin-line);
+  --gt-admin-border-strong: var(--gt-admin-line-strong);
+  --gt-admin-accent-hover: var(--gt-admin-accent);
+  --gt-admin-shadow-md: var(--gt-admin-shadow);
+
+  /* Legacy light-only Tailwind utilities (see "Readable in both themes"). */
+  --gt-admin-l-card: var(--gt-admin-surface);
+  --gt-admin-l-sunken: var(--gt-admin-surface-2);
+  --gt-admin-l-sunken-2: var(--gt-admin-surface-2);
+  --gt-admin-l-text-strong: var(--gt-admin-ink-1);
+  --gt-admin-l-text: var(--gt-admin-ink-2);
+  --gt-admin-l-text-2: var(--gt-admin-ink-2);
+  --gt-admin-l-text-3: var(--gt-admin-ink-3);
+  --gt-admin-l-text-4: var(--gt-admin-ink-3);
+  --gt-admin-l-line-soft: var(--gt-admin-line);
+  --gt-admin-l-line: var(--gt-admin-line);
+  --gt-admin-l-line-strong: var(--gt-admin-line-strong);
+}
+
+/* The admin scope wraps the shell AND the signed-out login screen
+   (layout.tsx). `display: contents` adds no box; inherited properties
+   (font, colour) still reach every child. Site-wide semantic tokens from
+   globals.css are re-pointed here so `text-danger`, `bg-[var(--danger)]`
+   and `.btn-primary` carry no hue inside the admin. */
+.gt-admin-scope {
+  display: contents;
+  /* Declared here, not on :root: layout.tsx puts the next/font variables
+     (--gt-admin-font-geist*) on this same element, and a custom property
+     resolves var() where it is declared. */
+  --gt-admin-sans: var(--gt-admin-font-geist, ui-sans-serif), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --gt-admin-mono: var(--gt-admin-font-geist-mono, ui-monospace), ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--gt-admin-sans);
+  --danger: var(--gt-admin-ink-1);
+  --color-danger: var(--gt-admin-ink-1);
+  --warning: var(--gt-admin-ink-2);
+  --color-warning: var(--gt-admin-ink-2);
+  --success: var(--gt-admin-accent);
+  --color-success: var(--gt-admin-accent);
+}
+
+.gt-admin-scope :is(code, kbd, samp, pre, .font-mono) {
+  font-family: var(--gt-admin-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.gt-admin-scope .btn-primary {
+  background: var(--gt-admin-ink-1);
+  color: var(--gt-admin-bg);
+}
+.gt-admin-scope .btn-primary:is(:hover, :active) { background: var(--gt-admin-ink-2); }
+
+.gt-admin-scope :focus-visible {
+  outline: 2px solid var(--gt-admin-accent);
+  outline-offset: 2px;
+}
+
+/* === Warm utilities, neutralised ==========================================
+ * The hue law, applied to the older tabs before each is rewritten. Every
+ * red/orange/amber/yellow/rose/pink utility an admin file still uses is
+ * mapped to ink here, so no admin route RENDERS a warm hue today; the
+ * source ratchet (tests/admin-hue-ratchet.test.js) then drives each file's
+ * count to zero, and a mapping is deleted once nothing uses its utility.
+ * Danger shades keep their emphasis as weight (600), not colour. Light
+ * shades (200–400) only ever sit inside the legacy dark widgets
+ * (LiveScanFeed, PlatformSiblings), so they map to that widget's own ink.
+ */
+.gt-admin-scope {
+  --gt-admin-legacy-on-dark: #e4e7eb;
+  --gt-admin-legacy-dark-tint: rgba(255, 255, 255, 0.06);
+}
+
+.gt-admin-scope :is(.text-red-500, .text-red-600, .text-red-700, .text-red-800, .text-red-700\/70, .text-rose-700, .text-rose-800, .hover\:text-red-600:hover, .hover\:text-red-700:hover) {
+  color: var(--gt-admin-ink-1);
+  font-weight: 600;
+}
+.gt-admin-scope :is(.text-amber-600, .text-amber-700, .text-amber-800, .text-amber-900, .text-orange-700, .text-orange-800, .text-pink-800) {
+  color: var(--gt-admin-ink-2);
+}
+.gt-admin-scope :is(.text-red-300, .text-red-400, .text-amber-300, .text-yellow-300) {
+  color: var(--gt-admin-legacy-on-dark);
+}
+
+.gt-admin-scope :is(.bg-red-50, .bg-red-100, .bg-red-50\/50, .bg-rose-50, .bg-amber-50, .bg-amber-100, .bg-amber-500\/12, .bg-orange-50, .bg-orange-100, .bg-pink-100) {
+  background-color: var(--gt-admin-surface-2);
+}
+.gt-admin-scope .bg-red-950\/60 { background-color: var(--gt-admin-legacy-dark-tint); }
+.gt-admin-scope :is(.bg-red-400, .bg-red-500) {
+  background-color: var(--gt-admin-ink-1);
+  color: var(--gt-admin-bg);
+}
+.gt-admin-scope :is(.bg-amber-400, .bg-amber-500) {
+  background-color: var(--gt-admin-ink-2);
+  color: var(--gt-admin-bg);
+}
+.gt-admin-scope :is(.bg-red-400\/40, .bg-amber-400\/40) { background-color: var(--gt-admin-ink-off); }
+
+.gt-admin-scope :is(.border-red-200, .border-red-900, .border-red-500\/20, .border-rose-200, .border-amber-200, .border-amber-300, .border-amber-500\/20, .border-orange-200) {
+  border-color: var(--gt-admin-line-strong);
+}
+.gt-admin-scope .border-l-red-500 { border-left-color: var(--gt-admin-ink-1); }
+.gt-admin-scope .border-l-amber-500 { border-left-color: var(--gt-admin-ink-2); }
+
+.gt-admin-scope :is(.from-amber-500, .to-red-500) {
+  --tw-gradient-from: var(--gt-admin-ink-1);
+  --tw-gradient-to: var(--gt-admin-ink-1);
+  color: var(--gt-admin-bg);
+}
+.gt-admin-scope .shadow-amber-500\/25 { --tw-shadow-color: var(--gt-admin-overlay); }
+.gt-admin-scope .ring-amber-500\/30 { --tw-ring-color: var(--gt-admin-line-strong); }
+
+/* === Buttons and callouts for token-native pages (hn-launch first) ====== */
+.gt-admin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: 30px;
+  padding: 0 0.75rem;
+  border-radius: var(--gt-admin-radius-md);
+  border: 1px solid var(--gt-admin-line-strong);
+  background: var(--gt-admin-surface);
+  color: var(--gt-admin-ink-1);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+.gt-admin-btn:hover:not(:disabled) { border-color: var(--gt-admin-ink-3); }
+.gt-admin-btn:disabled { color: var(--gt-admin-ink-3); cursor: not-allowed; }
+.gt-admin-btn-primary {
+  background: var(--gt-admin-ink-1);
+  border-color: var(--gt-admin-ink-1);
+  color: var(--gt-admin-bg);
+}
+.gt-admin-btn-primary:hover:not(:disabled) { background: var(--gt-admin-ink-2); border-color: var(--gt-admin-ink-2); }
+
+/* Failed: a 2px ink rule. Cannot tell: a dashed border. Never a colour. */
+.gt-admin-callout {
+  border: 1px solid var(--gt-admin-line);
+  border-left: 2px solid var(--gt-admin-ink-1);
+  border-radius: var(--gt-admin-radius-md);
+  background: var(--gt-admin-surface-2);
+  color: var(--gt-admin-ink-1);
+  padding: 0.75rem 1rem;
+  font-size: 13px;
+}
+.gt-admin-callout[data-state="cannot-tell"] {
+  border: 1px dashed var(--gt-admin-ink-3);
+}
