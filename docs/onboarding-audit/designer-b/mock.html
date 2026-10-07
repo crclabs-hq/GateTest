@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GateTest onboarding mock</title>
+<meta name="description" content="Designer B onboarding mock: landing path chooser, sign-in, connect, first results with what was not checked, dashboard activation checklist. Sample data only.">
+<style>
+/* ---------- tokens: one structure, two themes ---------- */
+:root{
+  --paper:#ffffff; --ink:#0a0a0a;
+  --g1:#f4f4f5; --g2:#e4e4e7; --g3:#a1a1aa; --g4:#52525b;
+  --accent:#2563eb; --accent-ink:#ffffff;
+  --radius:10px; --mono:"Geist Mono","GeistMono","SF Mono",Menlo,Consolas,monospace;
+  --sans:"Geist","Geist Variable","GeistSans",system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+:root[data-theme="dark"]{
+  --paper:#0a0a0a; --ink:#fafafa;
+  --g1:#161618; --g2:#27272a; --g3:#71717a; --g4:#a1a1aa;
+  --accent:#60a5fa; --accent-ink:#0a0a0a;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+code,.mono{font-family:var(--mono);font-size:.92em}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.01em}
+p{margin:0}
+.muted{color:var(--g4)}
+.small{font-size:13px}
+.xs{font-size:12px}
+
+/* ---------- mock chrome (not part of the product) ---------- */
+.chrome{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--g2);background:var(--paper)}
+.chrome .brand{font-weight:600;margin-right:auto}
+.seg{display:inline-flex;border:1px solid var(--g2);border-radius:999px;overflow:hidden}
+.seg button{padding:6px 12px;min-height:32px;font-size:13px;color:var(--g4)}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--paper)}
+.stage-wrap{padding:24px 16px 80px;display:flex;justify-content:center}
+.stage{width:100%;max-width:1440px;border:1px solid var(--g2);border-radius:14px;background:var(--paper);overflow:hidden;container-type:inline-size;transition:max-width .2s}
+.stage[data-width="390"]{max-width:390px}
+.screen{display:none}
+.screen[data-active="true"]{display:block}
+
+/* ---------- product chrome ---------- */
+.site-nav{display:flex;align-items:center;gap:20px;padding:14px 24px;border-bottom:1px solid var(--g2)}
+.site-nav .logo{font-weight:700;letter-spacing:-.02em}
+.site-nav .links{display:flex;gap:16px;margin-left:auto;align-items:center}
+.wrap{padding:32px 24px;max-width:1120px;margin:0 auto}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 18px;border-radius:var(--radius);border:1px solid var(--ink);background:var(--ink);color:var(--paper);font-weight:500;white-space:nowrap}
+.btn.secondary{background:transparent;color:var(--ink)}
+.btn.quiet{border-color:var(--g2);background:transparent;color:var(--ink)}
+.btn[aria-disabled="true"]{opacity:.5;cursor:not-allowed}
+.card{border:1px solid var(--g2);border-radius:var(--radius);padding:18px 20px;background:var(--paper)}
+.card + .card{margin-top:12px}
+.grid{display:grid;gap:12px}
+.grid.cols-5{grid-template-columns:repeat(5,1fr)}
+.grid.cols-3{grid-template-columns:repeat(3,1fr)}
+.grid.cols-2{grid-template-columns:repeat(2,1fr)}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.between{justify-content:space-between}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border:1px solid var(--g2);border-radius:999px;font-size:12px;color:var(--g4)}
+.pill.ink{border-color:var(--ink);color:var(--ink)}
+.rule{height:1px;background:var(--g2);margin:20px 0}
+label{display:block;font-size:13px;color:var(--g4);margin-bottom:6px}
+.input{display:flex;gap:8px}
+.input input{flex:1;min-height:48px;padding:0 14px;border:1px solid var(--g2);border-radius:var(--radius);background:var(--paper);color:var(--ink);font:inherit}
+.input input::placeholder{color:var(--g3)}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.chips button{min-height:32px;padding:0 12px;border:1px solid var(--g2);border-radius:999px;font-size:13px;color:var(--g4)}
+.chips button:hover{border-color:var(--ink);color:var(--ink)}
+.state-bar{display:flex;gap:8px;align-items:center;padding:8px 24px;border-bottom:1px dashed var(--g2);font-size:12px;color:var(--g4)}
+.state-bar .seg button{min-height:26px;padding:3px 10px;font-size:12px}
+[data-state]{display:none}[data-state][data-on="true"]{display:block}
+.alert{border:1px solid var(--ink);border-left-width:4px;border-radius:var(--radius);padding:12px 14px}
+.alert .t{font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-weight:500;color:var(--g4);font-size:12px;padding:8px 10px;border-bottom:1px solid var(--g2)}
+td{padding:10px;border-bottom:1px solid var(--g2);vertical-align:top}
+tr:last-child td{border-bottom:0}
+
+/* ---------- severity by shape, never by hue ---------- */
+.sh{display:inline-block;width:12px;height:12px;flex:none;margin-right:8px;vertical-align:-1px;position:relative}
+.sh.block{background:var(--ink)}                                              /* filled square: blocking */
+.sh.warn{width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:12px solid var(--ink);background:none} /* triangle: warning */
+.sh.info{border-radius:50%;background:var(--ink)}                             /* filled circle: info */
+.sh.pass{border-radius:50%;border:1.5px solid var(--ink)}                     /* ring: passed */
+.sh.pass::after{content:"";position:absolute;left:3px;top:1px;width:3px;height:6px;border:solid var(--ink);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.sh.na{border-radius:50%;border:1.5px dashed var(--g3)}                        /* dashed ring: not checked */
+.sh.run{border-radius:50%;border:1.5px solid var(--ink);border-top-color:transparent;animation:spin 1s linear infinite}
+.sh.queue{border-radius:50%;border:1.5px solid var(--g3)}
+@keyframes spin{to{transform:rotate(360deg)}}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--g4)}
+
+/* progress: named steps, real role */
+.progress{height:6px;background:var(--g1);border-radius:3px;overflow:hidden}
+.progress > div{height:100%;background:var(--ink);width:0}
+
+/* checklist */
+.check{display:grid;grid-template-columns:28px 1fr auto;gap:12px;align-items:start;padding:14px 0;border-bottom:1px solid var(--g2)}
+.check:last-child{border-bottom:0}
+.check .n{width:24px;height:24px;border-radius:50%;border:1.5px solid var(--ink);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600}
+.check .n.done{background:var(--ink);color:var(--paper)}
+.check .n.todo{border-style:dashed;border-color:var(--g3);color:var(--g3)}
+
+/* terminal sample */
+.term{background:var(--g1);border:1px solid var(--g2);border-radius:var(--radius);padding:14px 16px;font-family:var(--mono);font-size:13px;line-height:1.6;overflow-x:auto;white-space:pre}
+
+/* footer */
+.site-foot{padding:18px 24px;border-top:1px solid var(--g2);font-size:12px;color:var(--g4);display:flex;gap:16px;flex-wrap:wrap}
+
+/* ---------- 390 layout (container query for the frame, media query for real phones) ---------- */
+@container (max-width: 480px){
+  .wrap{padding:20px 16px}
+  .site-nav{padding:12px 16px}
+  .site-nav .links a:not(.btn){display:none}
+  .grid.cols-5,.grid.cols-3,.grid.cols-2{grid-template-columns:1fr}
+  .input{flex-direction:column}
+  .input .btn{width:100%}
+  .hide-m{display:none}
+  .check{grid-template-columns:28px 1fr}
+  .check .act{grid-column:2}
+  h1{font-size:26px}
+  .state-bar{padding:8px 16px;flex-wrap:wrap}
+}
+@media (max-width: 480px){
+  .wrap{padding:20px 16px}
+  .site-nav{padding:12px 16px}
+  .site-nav .links a:not(.btn){display:none}
+  .grid.cols-5,.grid.cols-3,.grid.cols-2{grid-template-columns:1fr}
+  .input{flex-direction:column}
+  .input .btn{width:100%}
+  .hide-m{display:none}
+  .check{grid-template-columns:28px 1fr}
+  .check .act{grid-column:2}
+  h1{font-size:26px}
+  .chrome .brand{width:100%}
+  .chrome .seg button{padding:6px 9px;font-size:12px}
+}
+h1{font-size:40px;line-height:1.1}
+</style>
+</head>
+<body>
+
+<!-- ===== mock chrome ===== -->
+<div class="chrome" role="toolbar" aria-label="Mock controls">
+  <span class="brand">GateTest onboarding mock <span class="muted small">· Designer B · sample data only</span></span>
+  <div class="seg" role="group" aria-label="Screen">
+    <button data-screen="landing" aria-pressed="true">Landing</button>
+    <button data-screen="signin" aria-pressed="false">Sign in</button>
+    <button data-screen="connect" aria-pressed="false">Connect</button>
+    <button data-screen="results" aria-pressed="false">Results</button>
+    <button data-screen="dashboard" aria-pressed="false">Dashboard</button>
+  </div>
+  <div class="seg" role="group" aria-label="Width">
+    <button data-width="1440" aria-pressed="true">1440</button>
+    <button data-width="390" aria-pressed="false">390</button>
+  </div>
+  <div class="seg" role="group" aria-label="Theme">
+    <button data-theme-set="light" aria-pressed="true">White</button>
+    <button data-theme-set="dark" aria-pressed="false">Black</button>
+  </div>
+</div>
+
+<div class="stage-wrap">
+<div class="stage" id="stage" data-width="1440">
+
+<!-- ================= LANDING ================= -->
+<section class="screen" data-screen="landing" data-active="true" aria-label="Landing">
+  <nav class="site-nav">
+    <span class="logo">GateTest</span>
+    <a href="#" class="muted">Docs</a>
+    <a href="#" class="muted">Precision</a>
+    <a href="#" class="muted">Pricing</a>
+    <div class="links">
+      <a href="#" class="muted">Sign in</a>
+      <a href="#" class="btn quiet" style="min-height:36px">Scan free</a>
+    </div>
+  </nav>
+  <div class="state-bar">
+    <span>State</span>
+    <div class="seg" role="group" aria-label="Landing state">
+      <button data-set="landing" data-val="idle" aria-pressed="true">Idle</button>
+      <button data-set="landing" data-val="streaming" aria-pressed="false">Streaming</button>
+      <button data-set="landing" data-val="invalid" aria-pressed="false">Invalid input</button>
+      <button data-set="landing" data-val="error" aria-pressed="false">Scan failed</button>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <p class="pill mono" style="margin-bottom:14px">v1.62.0 · 122 modules · beta</p>
+    <h1>One CI gate. Fails on the diff, not the backlog.</h1>
+    <p class="muted" style="font-size:17px;max-width:640px;margin-top:12px">Paste a repository or a URL. No account. You get the findings, the passes, and the list of what we did not check.</p>
+
+    <div class="card" style="margin-top:24px;max-width:760px">
+      <label for="scan-url">Repository or website URL</label>
+      <div class="input">
+        <input id="scan-url" type="url" placeholder="https://github.com/org/repo or https://example.com" value="https://github.com/expressjs/express" aria-describedby="scan-help">
+        <button class="btn">Scan now</button>
+      </div>
+      <p id="scan-help" class="xs muted" style="margin-top:8px">Public GitHub repositories and live websites. Private code: install the App or run the CLI locally.</p>
+      <div class="chips" aria-label="Examples">
+        <button>expressjs/express</button><button>pallets/flask</button><button>fastify/fastify</button><button>https://example.com</button>
+      </div>
+
+      <div data-set="landing" data-state="streaming" style="margin-top:16px">
+        <div class="row between small"><span><span class="sh run" aria-hidden="true"></span>Running <code>secrets</code> · 3 of 4 modules</span><span class="muted mono">1.9 s</span></div>
+        <div class="progress" style="margin-top:8px" role="progressbar" aria-valuemin="0" aria-valuemax="4" aria-valuenow="3" aria-label="Modules completed"><div style="width:75%"></div></div>
+        <p class="xs muted" style="margin-top:6px">Steps are named and come from the server. There is no timer.</p>
+      </div>
+
+      <div data-set="landing" data-state="invalid" style="margin-top:16px">
+        <div class="alert" role="alert">
+          <p class="t">That host is not accepted here.</p>
+          <p class="small muted">Free scans read public <code>github.com</code> repositories and <code>https://</code> websites. For GitLab or private code, <a href="#">connect a host</a> or run <code>npx @gatetest/cli</code> locally.</p>
+        </div>
+      </div>
+
+      <div data-set="landing" data-state="error" style="margin-top:16px">
+        <div class="alert" role="alert">
+          <p class="t">We could not read this repository.</p>
+          <p class="small muted">GateTest's own git-host access is degraded and the public archive fallback failed. Your code was not at fault. Incident <code>inc_7f3a</code> is open. <a href="#">Try again</a> or <a href="#">run it locally</a>.</p>
+          <p class="xs muted" style="margin-top:6px">Not checked: everything. No result was produced, so no grade is shown.</p>
+        </div>
+      </div>
+    </div>
+
+    <p class="small muted" style="margin-top:12px">Measured false-block rate: <strong class="mono" style="color:var(--ink)">0</strong> on 5 pinned public repositories (v1.62.0, 2026-10-05). The ceiling only ratchets down. <a href="#">How it is measured</a></p>
+
+    <div class="rule"></div>
+    <h2 style="font-size:18px">Connect it to where your code lives</h2>
+    <p class="muted small" style="margin-top:4px">Every path is a complete product on its own. Each one says what it cannot see.</p>
+
+    <div class="grid cols-5" style="margin-top:16px">
+      <div class="card">
+        <p style="font-weight:600">GitHub App</p>
+        <p class="xs muted" style="margin-top:4px">First result in about 3 minutes. Gates every PR.</p>
+        <p class="xs" style="margin-top:8px"><span class="sh na" aria-hidden="true"></span>Cannot see: local uncommitted work</p>
+        <a href="#" class="btn secondary" style="margin-top:12px;min-height:40px;width:100%">Install</a>
+      </div>
+      <div class="card">
+        <p style="font-weight:600">Gluecron <span class="pill" style="margin-left:4px">better together</span></p>
+        <p class="xs muted" style="margin-top:4px">On Gluecron the gate is a native merge check. Sign-in not yet available; GitHub path works today.</p>
+        <p class="xs" style="margin-top:8px"><span class="sh na" aria-hidden="true"></span>Not yet available on this deployment</p>
+        <a href="#" class="btn secondary" style="margin-top:12px;min-height:40px;width:100%" aria-disabled="true">Not yet available</a>
+      </div>
+      <div class="card">
+        <p style="font-weight:600">CLI</p>
+        <p class="xs muted" style="margin-top:4px">About 60 s, no account. <code>npx @gatetest/cli</code></p>
+        <p class="xs" style="margin-top:8px"><span class="sh na" aria-hidden="true"></span>Cannot see: pull requests</p>
+        <button class="btn secondary" style="margin-top:12px;min-height:40px;width:100%">Copy command</button>
+      </div>
+      <div class="card">
+        <p style="font-weight:600">GitHub Action</p>
+        <p class="xs muted" style="margin-top:4px">Runs in your CI with mutation and chaos passes.</p>
+        <p class="xs" style="margin-top:8px"><span class="sh na" aria-hidden="true"></span>Not yet public. Use the CLI step in CI meanwhile.</p>
+        <a href="#" class="btn secondary" style="margin-top:12px;min-height:40px;width:100%" aria-disabled="true">Not yet public</a>
+      </div>
+      <div class="card">
+        <p style="font-weight:600">VS Code / MCP</p>
+        <p class="xs muted" style="margin-top:4px">Findings in the editor and in your agent.</p>
+        <p class="xs" style="margin-top:8px"><span class="sh na" aria-hidden="true"></span>Cannot see: CI or PRs</p>
+        <a href="#" class="btn secondary" style="margin-top:12px;min-height:40px;width:100%">Get extension</a>
+      </div>
+    </div>
+  </div>
+  <div class="site-foot"><span>Paid plans are not on sale yet. Free scans, the App and the CLI are complete on their own.</span><span>Report-only by default for 14 days after install.</span></div>
+</section>
+
+<!-- ================= SIGN IN ================= -->
+<section class="screen" data-screen="signin" aria-label="Sign in">
+  <nav class="site-nav"><span class="logo">GateTest</span><div class="links"><a href="#" class="muted">Back to your scan</a></div></nav>
+  <div class="state-bar">
+    <span>State</span>
+    <div class="seg" role="group" aria-label="Sign-in state">
+      <button data-set="signin" data-val="idle" aria-pressed="true">Idle</button>
+      <button data-set="signin" data-val="error" aria-pressed="false">Provider error</button>
+      <button data-set="signin" data-val="mail" aria-pressed="false">Mail unavailable</button>
+    </div>
+  </div>
+  <div class="wrap" style="max-width:520px">
+    <p class="pill ink" style="margin-bottom:14px"><span class="sh pass" aria-hidden="true"></span>Your scan is kept</p>
+    <h1 style="font-size:28px">Sign in to attach it</h1>
+    <p class="muted" style="margin-top:8px">Report <code>scn_9k2f</code> for <code>expressjs/express</code> will be saved to your account. Nothing else is read until you connect a repository.</p>
+
+    <div data-set="signin" data-state="error" style="margin-top:16px">
+      <div class="alert" role="alert"><p class="t">GitHub did not complete sign-in.</p><p class="small muted">The provider returned <code>access_denied</code>. Your scan is still kept at its link. Try again or use another provider.</p></div>
+    </div>
+    <div data-set="signin" data-state="mail" style="margin-top:16px">
+      <div class="alert" role="alert"><p class="t">Email sign-in is not available on this deployment.</p><p class="small muted">Mail is not configured, so confirmation links cannot be sent. Use GitHub or Google.</p></div>
+    </div>
+
+    <div style="display:grid;gap:10px;margin-top:20px">
+      <a href="#" class="btn" style="min-height:48px">Continue with GitHub</a>
+      <a href="#" class="btn secondary" style="min-height:48px">Continue with Google</a>
+      <a href="#" class="btn secondary" style="min-height:48px" aria-disabled="true">Gluecron sign-in: not yet available</a>
+      <a href="#" class="btn quiet" style="min-height:48px">Email and password</a>
+    </div>
+    <p class="xs muted" style="margin-top:14px">The first sign-in with any provider creates your account. Email and password needs a confirmation link first.</p>
+    <p class="xs muted" style="margin-top:6px">Sign-in reads your name and email address only. It does not read repositories; that is a separate step you choose.</p>
+  </div>
+</section>
+
+<!-- ================= CONNECT / INSTALLED ================= -->
+<section class="screen" data-screen="connect" aria-label="Connect">
+  <nav class="site-nav"><span class="logo">GateTest</span><div class="links"><a href="#" class="muted">Dashboard</a><span class="pill">signed in as dev@example.com</span></div></nav>
+  <div class="state-bar">
+    <span>State</span>
+    <div class="seg" role="group" aria-label="Install state">
+      <button data-set="connect" data-val="before" aria-pressed="true">Before install</button>
+      <button data-set="connect" data-val="live" aria-pressed="false">Installed, scans queued</button>
+      <button data-set="connect" data-val="failed" aria-pressed="false">Installed, nothing queued</button>
+      <button data-set="connect" data-val="unknown" aria-pressed="false">Cannot tell</button>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div data-set="connect" data-state="before" data-on="true">
+      <h1 style="font-size:28px">Connect GitHub</h1>
+      <p class="muted" style="margin-top:8px;max-width:640px">You pick the repositories on GitHub. We queue the three most recently pushed ones straight away and scan the rest on demand.</p>
+      <div class="card" style="margin-top:20px;max-width:760px">
+        <p style="font-weight:600">What the App reads and writes</p>
+        <table style="margin-top:10px">
+          <tr><td style="width:110px" class="muted">Reads</td><td>Repository contents, pull requests, checks</td></tr>
+          <tr><td class="muted">Writes</td><td>Commit statuses and one PR comment per scan</td></tr>
+          <tr><td class="muted">Never stored</td><td>Your source. Findings keep file paths and line numbers only.</td></tr>
+        </table>
+      </div>
+      <div class="row" style="margin-top:16px"><a href="#" class="btn">Install the GitHub App</a><a href="#" class="btn quiet">Use the CLI instead</a></div>
+      <p class="xs muted" style="margin-top:10px">Gluecron: the gate is a native merge check there. Better together, not required. Sign-in with Gluecron is not yet available.</p>
+    </div>
+
+    <div data-set="connect" data-state="live">
+      <div class="row between">
+        <h1 style="font-size:28px">Installation 8123</h1>
+        <span class="pill ink mono">3 of 27 repositories queued · 24 on demand</span>
+      </div>
+      <p class="muted" style="margin-top:8px">Results appear here as they finish. This page refreshes itself; you can leave and come back from the dashboard.</p>
+      <div class="card" style="margin-top:20px">
+        <table>
+          <thead><tr><th>Repository</th><th>State</th><th class="hide-m">Detail</th></tr></thead>
+          <tbody>
+            <tr><td><code>acme/api</code></td><td><span class="sh pass" aria-hidden="true"></span>Result</td><td class="hide-m small">0 blocking · 3 warnings · 2 modules not checked · <a href="#">open</a></td></tr>
+            <tr><td><code>acme/web</code></td><td><span class="sh run" aria-hidden="true"></span>Running</td><td class="hide-m small"><code>codeQuality</code>, 41 s</td></tr>
+            <tr><td><code>acme/infra</code></td><td><span class="sh queue" aria-hidden="true"></span>Queued</td><td class="hide-m small">position 1</td></tr>
+            <tr><td><code>acme/legacy-site</code></td><td><span class="sh na" aria-hidden="true"></span>Not scanned</td><td class="hide-m small">empty repository, nothing to read</td></tr>
+            <tr><td class="muted">23 more</td><td><span class="sh na" aria-hidden="true"></span>Not scanned</td><td class="hide-m small">on demand: <a href="#">pick repositories</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <div class="row between"><p style="font-weight:600">Baseline: day-one CI is green</p><span class="pill">next step</span></div>
+        <p class="small muted" style="margin-top:6px">The first scan of each repository is captured as its baseline. CI fails only on new findings. Report-only until <strong class="mono" style="color:var(--ink)">2026-10-21</strong>; after that, blocking is on for new findings only.</p>
+        <div class="term" style="margin-top:12px">$ npx @gatetest/cli baseline --init
+[GateTest] Baseline captured: 71 finding(s) grandfathered.
+[GateTest] Written to: .gatetest/baseline.json
+  Per module:
+      38  codeQuality
+      22  lint
+      11  secrets
+[GateTest] Commit .gatetest/baseline.json — later runs only fail on NEW findings.
+[GateTest] Optional: a 14-day report-only grace period. Add to .gatetest.json:
+  { "reportOnlyUntil": "2026-10-21" }</div>
+      </div>
+    </div>
+
+    <div data-set="connect" data-state="failed">
+      <h1 style="font-size:28px">Installation 8123</h1>
+      <div class="alert" role="alert" style="margin-top:16px">
+        <p class="t">The App is installed, but no scans were queued.</p>
+        <p class="small muted">GitHub did not issue an installation token (<code>token</code>). This is on our side. We retry every two minutes; you can also <a href="#">queue a repository by hand</a>. Nothing about your repositories was read.</p>
+      </div>
+      <p class="xs muted" style="margin-top:10px">Not checked: all 27 repositories.</p>
+    </div>
+
+    <div data-set="connect" data-state="unknown">
+      <h1 style="font-size:28px">We cannot tell which installation this is</h1>
+      <p class="muted" style="margin-top:8px;max-width:620px">This page needs an installation id from GitHub and a signed-in account. Neither is present, so nothing is shown as live. <a href="#">Sign in</a> or <a href="#">start the install again</a>.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ================= RESULTS ================= -->
+<section class="screen" data-screen="results" aria-label="First results">
+  <nav class="site-nav"><span class="logo">GateTest</span><div class="links"><a href="#" class="muted">Share link</a><a href="#" class="btn quiet" style="min-height:36px">Save this scan</a></div></nav>
+  <div class="state-bar">
+    <span>State</span>
+    <div class="seg" role="group" aria-label="Results state">
+      <button data-set="results" data-val="partial" aria-pressed="true">Partial coverage</button>
+      <button data-set="results" data-val="full" aria-pressed="false">Full coverage</button>
+    </div>
+  </div>
+  <div class="wrap">
+    <p class="xs mono muted">expressjs/express · 023767f · 2026-10-07 09:14 UTC · report scn_9k2f · 0.8 s server, 1.1 s browser</p>
+
+    <div data-set="results" data-state="partial" data-on="true" style="margin-top:10px">
+      <h1 style="font-size:28px">Partial: 50 of 214 files scanned</h1>
+      <p class="muted" style="margin-top:6px">Free scans stop at 50 files. Findings in the other 164 files are not reported. Grade on the scanned files: <strong style="color:var(--ink)">B (85/100)</strong>. No grade is given for the whole repository.</p>
+    </div>
+    <div data-set="results" data-state="full" style="margin-top:10px">
+      <h1 style="font-size:28px">B · 85/100 · 214 of 214 files</h1>
+      <p class="muted" style="margin-top:6px">Every file in the repository was read by the 4 free modules.</p>
+    </div>
+
+    <div class="legend" style="margin-top:14px" aria-label="Legend">
+      <span><span class="sh block" aria-hidden="true"></span>blocking</span>
+      <span><span class="sh warn" aria-hidden="true"></span>warning</span>
+      <span><span class="sh info" aria-hidden="true"></span>info</span>
+      <span><span class="sh pass" aria-hidden="true"></span>passed</span>
+      <span><span class="sh na" aria-hidden="true"></span>not checked</span>
+    </div>
+
+    <div class="grid cols-3" style="margin-top:16px">
+      <div class="card">
+        <div class="row between"><p style="font-weight:600">Failed</p><span class="pill mono">0 blocking · 71 warnings</span></div>
+        <table style="margin-top:8px">
+          <tr><td><span class="sh warn" aria-hidden="true"></span><code>codeQuality</code> console-log<br><span class="xs muted">lib/router/index.js:44 and 30 more</span></td></tr>
+          <tr><td><span class="sh warn" aria-hidden="true"></span><code>lint</code> no-unused-vars<br><span class="xs muted">lib/utils.js:12 and 27 more</span></td></tr>
+          <tr><td><span class="sh info" aria-hidden="true"></span><code>codeQuality</code> long-function<br><span class="xs muted">lib/response.js:231 and 11 more</span></td></tr>
+        </table>
+        <p class="xs muted" style="margin-top:10px">Precision for this class: 0 false blocks on the pinned corpus. Warnings do not fail the gate.</p>
+      </div>
+      <div class="card">
+        <div class="row between"><p style="font-weight:600">Passed</p><span class="pill mono">4 modules</span></div>
+        <table style="margin-top:8px">
+          <tr><td><span class="sh pass" aria-hidden="true"></span><code>syntax</code> <span class="muted">184 checks, 50 files</span></td></tr>
+          <tr><td><span class="sh pass" aria-hidden="true"></span><code>secrets</code> <span class="muted">0 findings, 50 files</span></td></tr>
+          <tr><td><span class="sh pass" aria-hidden="true"></span><code>lint</code> <span class="muted">ran on the host, rules bundled</span></td></tr>
+          <tr><td><span class="sh pass" aria-hidden="true"></span><code>codeQuality</code> <span class="muted">warnings only</span></td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <div class="row between"><p style="font-weight:600">Not checked (and why)</p><span class="pill mono">118 modules</span></div>
+        <table style="margin-top:8px">
+          <tr data-set="results" data-state="partial" data-on="true" style="display:table-row"><td><span class="sh na" aria-hidden="true"></span>164 files <span class="muted">free-scan file cap</span></td></tr>
+          <tr><td><span class="sh na" aria-hidden="true"></span>85 modules <span class="muted">full suite, account scan or CLI</span></td></tr>
+          <tr><td><span class="sh na" aria-hidden="true"></span>31 modules <span class="muted">live site or WordPress; need a deployed URL</span></td></tr>
+          <tr><td><span class="sh na" aria-hidden="true"></span>2 modules <span class="muted">mutation, chaos; need your CI runner</span></td></tr>
+          <tr><td><span class="sh na" aria-hidden="true"></span>runtime <span class="muted">no live-browser worker on this deployment</span></td></tr>
+        </table>
+        <p class="xs muted" style="margin-top:10px">Run the same 118 locally, free: <code>npx @gatetest/cli --suite full</code></p>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="row between">
+        <div><p style="font-weight:600">Keep this result and gate the next PR</p><p class="small muted">Saving attaches report <code>scn_9k2f</code> to your account so the dashboard is never empty. Connecting a repository captures a baseline first; day-one CI is green.</p></div>
+        <div class="row"><a href="#" class="btn">Save this scan</a><a href="#" class="btn quiet">Connect repository</a></div>
+      </div>
+    </div>
+    <p class="xs muted" style="margin-top:12px">This report lives at its link for 48 hours. We store nothing else from free scans. A free scan does not update a badge; an account scan does.</p>
+  </div>
+</section>
+
+<!-- ================= DASHBOARD ================= -->
+<section class="screen" data-screen="dashboard" aria-label="Dashboard">
+  <nav class="site-nav"><span class="logo">GateTest</span><a href="#" class="muted">Scans</a><a href="#" class="muted">Repositories</a><a href="#" class="muted">Baseline</a><div class="links"><span class="pill">dev@example.com</span></div></nav>
+  <div class="state-bar">
+    <span>State</span>
+    <div class="seg" role="group" aria-label="Dashboard state">
+      <button data-set="dash" data-val="active" aria-pressed="true">Activating</button>
+      <button data-set="dash" data-val="empty" aria-pressed="false">Nothing yet</button>
+      <button data-set="dash" data-val="error" aria-pressed="false">Load failed</button>
+    </div>
+  </div>
+  <div class="wrap">
+    <div data-set="dash" data-state="error">
+      <div class="alert" role="alert"><p class="t">Could not load your scans.</p><p class="small muted">The dashboard API answered HTTP 500 at 09:21 UTC. This is not "no scans"; we do not know. <a href="#">Retry</a> or <a href="#">see status</a>.</p></div>
+    </div>
+
+    <div data-set="dash" data-state="empty">
+      <h1 style="font-size:28px">Nothing scanned yet</h1>
+      <p class="muted" style="margin-top:6px">Paste a repository to get a first honest result in a few seconds, or connect a host to gate pull requests.</p>
+      <div class="card" style="margin-top:16px;max-width:720px">
+        <label for="dash-url">Repository or website URL</label>
+        <div class="input"><input id="dash-url" type="url" placeholder="https://github.com/org/repo"><button class="btn">Scan now</button></div>
+      </div>
+    </div>
+
+    <div data-set="dash" data-state="active" data-on="true">
+      <div class="row between">
+        <h1 style="font-size:28px">First hour</h1>
+        <button class="btn quiet" style="min-height:36px">Dismiss checklist</button>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <div class="check">
+          <span class="n done" aria-label="done">1</span>
+          <div><p style="font-weight:600">First honest result seen</p><p class="small muted">09:14 UTC · report <code>scn_9k2f</code> · 118 modules not checked, with reasons. Unlocked: saved history.</p></div>
+          <a href="#" class="act small">Open</a>
+        </div>
+        <div class="check">
+          <span class="n done" aria-label="done">2</span>
+          <div><p style="font-weight:600">Repository connected</p><p class="small muted">09:19 UTC · installation 8123 · 3 of 27 queued. Unlocked: PR gating.</p></div>
+          <a href="#" class="act small">Pick more</a>
+        </div>
+        <div class="check">
+          <span class="n" aria-label="in progress">3</span>
+          <div><p style="font-weight:600">Baseline captured</p><p class="small muted"><code>acme/api</code>: 71 findings parked, report-only until 2026-10-21. <code>acme/web</code>: waiting for first scan. Unlocks: day-one green CI.</p></div>
+          <a href="#" class="act small">Baseline guide</a>
+        </div>
+        <div class="check">
+          <span class="n todo" aria-label="not started">4</span>
+          <div><p style="font-weight:600">First PR gated</p><p class="small muted">No pull request has been scanned yet. Prove the gate: we open a branch with one known blocking finding and you watch the check fail, then pass once it is fixed.</p></div>
+          <a href="#" class="act small">Open demo PR</a>
+        </div>
+        <div class="check">
+          <span class="n todo" aria-label="not started">5</span>
+          <div><p style="font-weight:600">Teammate invited</p><p class="small muted">Unlocks: shared history and the burn-down of parked findings.</p></div>
+          <a href="#" class="act small">Invite</a>
+        </div>
+      </div>
+
+      <div class="grid cols-2" style="margin-top:12px">
+        <div class="card">
+          <div class="row between"><p style="font-weight:600">Scans</p><span class="pill">all sources</span></div>
+          <table style="margin-top:8px">
+            <thead><tr><th>Repository</th><th>Source</th><th>Result</th></tr></thead>
+            <tbody>
+              <tr><td><code>acme/api</code></td><td class="muted">App, first scan</td><td><span class="sh pass" aria-hidden="true"></span>0 blocking · 2 not checked</td></tr>
+              <tr><td><code>acme/web</code></td><td class="muted">App, first scan</td><td><span class="sh run" aria-hidden="true"></span>running</td></tr>
+              <tr><td><code>expressjs/express</code></td><td class="muted">free scan, saved</td><td><span class="sh warn" aria-hidden="true"></span>71 warnings · 50/214 files</td></tr>
+              <tr><td><code>acme/api</code></td><td class="muted">CLI, local</td><td><span class="sh block" aria-hidden="true"></span>1 blocking · baseline 71</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <div class="row between"><p style="font-weight:600">Parked findings</p><span class="pill mono">71 → 0 by 2026-10-21</span></div>
+          <p class="small muted" style="margin-top:6px">Report-only ends in 14 days. Blocking then applies to new findings only; parked ones stay parked until fixed.</p>
+          <div class="progress" style="margin-top:12px" role="progressbar" aria-valuemin="0" aria-valuemax="71" aria-valuenow="9" aria-label="Parked findings fixed"><div style="width:13%"></div></div>
+          <p class="xs muted" style="margin-top:6px">9 of 71 fixed. <a href="#">Burn-down by module</a></p>
+          <div class="rule"></div>
+          <p style="font-weight:600">Connected</p>
+          <p class="small muted" style="margin-top:4px">GitHub installation 8123 · 3 repositories active · 24 on demand. Gluecron: not yet available.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="site-foot"><span>Paid plans are not on sale yet. Everything above is included.</span><span>Admin sees this funnel under Admin → Onboarding.</span></div>
+</section>
+
+</div>
+</div>
+
+<script>
+(function(){
+  var root=document.documentElement, stage=document.getElementById('stage');
+  function press(group,attr,val){
+    group.forEach(function(b){ b.setAttribute('aria-pressed', b.getAttribute(attr)===val ? 'true':'false'); });
+  }
+  // screen tabs
+  var screenBtns=[].slice.call(document.querySelectorAll('[data-screen][aria-pressed]'));
+  screenBtns.forEach(function(b){ b.addEventListener('click',function(){
+    var v=b.getAttribute('data-screen'); press(screenBtns,'data-screen',v);
+    [].forEach.call(document.querySelectorAll('section.screen'),function(s){ s.setAttribute('data-active', s.getAttribute('data-screen')===v ? 'true':'false'); });
+  });});
+  // width
+  var widthBtns=[].slice.call(document.querySelectorAll('[data-width][aria-pressed]'));
+  widthBtns.forEach(function(b){ b.addEventListener('click',function(){
+    var v=b.getAttribute('data-width'); press(widthBtns,'data-width',v); stage.setAttribute('data-width',v);
+  });});
+  // theme: identical DOM, token swap only
+  var themeBtns=[].slice.call(document.querySelectorAll('[data-theme-set]'));
+  themeBtns.forEach(function(b){ b.addEventListener('click',function(){
+    var v=b.getAttribute('data-theme-set'); press(themeBtns,'data-theme-set',v); root.setAttribute('data-theme',v);
+    try{ localStorage.setItem('gt-mock-theme',v); }catch(e){}
+  });});
+  try{ var saved=localStorage.getItem('gt-mock-theme'); if(saved){ root.setAttribute('data-theme',saved); press(themeBtns,'data-theme-set',saved);} }catch(e){}
+  // per-screen states
+  var stateBtns=[].slice.call(document.querySelectorAll('.state-bar [data-set]'));
+  stateBtns.forEach(function(b){ b.addEventListener('click',function(){
+    var set=b.getAttribute('data-set'), v=b.getAttribute('data-val');
+    stateBtns.filter(function(x){return x.getAttribute('data-set')===set;}).forEach(function(x){ x.setAttribute('aria-pressed', x.getAttribute('data-val')===v?'true':'false'); });
+    [].forEach.call(document.querySelectorAll('[data-state][data-set="'+set+'"]'),function(el){
+      var on=el.getAttribute('data-state')===v; el.setAttribute('data-on', on?'true':'false');
+      if(el.tagName==='TR') el.style.display = on ? 'table-row' : 'none';
+    });
+  });});
+})();
+</script>
+</body>
+</html>

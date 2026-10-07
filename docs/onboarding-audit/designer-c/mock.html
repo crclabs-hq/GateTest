@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Onboarding mock C</title>
+<meta name="description" content="GateTest onboarding mock, Designer C: many doors, one journey. Sample data only.">
+<style>
+  /* ---- tokens: one structure, two themes ---- */
+  :root {
+    --bg: #ffffff; --fg: #0a0a0a; --muted: #6a6a6a; --faint: #9a9a9a;
+    --line: #e6e6e6; --panel: #f7f7f7; --panel-2: #efefef;
+    --btn-bg: #0a0a0a; --btn-fg: #ffffff; --accent: #2a5bd7; --focus: #2a5bd7;
+    --shadow: 0 1px 2px rgba(0,0,0,.06);
+  }
+  :root[data-theme="dark"] {
+    --bg: #000000; --fg: #f5f5f5; --muted: #a0a0a0; --faint: #6e6e6e;
+    --line: #262626; --panel: #0d0d0d; --panel-2: #161616;
+    --btn-bg: #f5f5f5; --btn-fg: #000000; --accent: #7fa6ff; --focus: #7fa6ff;
+    --shadow: none;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body {
+    font-family: Geist, "Geist Variable", "Geist Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 15px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+  code, .mono { font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; }
+  a { color: inherit; }
+  button { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
+  p { margin: 0; }
+  .muted { color: var(--muted); }
+  .faint { color: var(--faint); }
+  .small { font-size: 13px; }
+  .tiny { font-size: 12px; }
+
+  /* ---- reviewer toolbar (not part of the product) ---- */
+  .bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--bg); }
+  .bar .grp { display: flex; gap: 4px; flex-wrap: wrap; }
+  .bar button { height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); cursor: pointer; }
+  .bar button[aria-pressed="true"] { background: var(--btn-bg); color: var(--btn-fg); border-color: var(--btn-bg); }
+  .bar .label { font-size: 12px; color: var(--muted); margin-right: 4px; }
+  .stage { padding: 24px 16px 64px; display: flex; justify-content: center; background: var(--panel); min-height: 100vh; }
+  .frame { width: 1440px; max-width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+    container-type: inline-size; container-name: frame; box-shadow: var(--shadow); }
+  .stage[data-width="390"] .frame { width: 390px; }
+  .screen { display: none; }
+  .screen[data-active="true"] { display: block; }
+
+  /* ---- product chrome ---- */
+  .nav { display: flex; align-items: center; gap: 20px; padding: 14px 24px; border-bottom: 1px solid var(--line); }
+  .logo { font-weight: 700; letter-spacing: -.02em; display: flex; align-items: center; gap: 8px; }
+  .logo i { width: 18px; height: 18px; border: 2px solid currentColor; border-radius: 4px; display: inline-block; }
+  .nav .links { display: flex; gap: 18px; margin-left: 8px; }
+  .nav .links a { text-decoration: none; color: var(--muted); font-size: 14px; }
+  .nav .spacer { flex: 1; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--bg); text-decoration: none; cursor: pointer; font-weight: 500; white-space: nowrap; }
+  .btn.primary { background: var(--btn-bg); color: var(--btn-fg); border-color: var(--btn-bg); }
+  .btn.sm { height: 32px; padding: 0 12px; font-size: 13px; }
+  .btn[aria-disabled="true"] { opacity: .55; cursor: default; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+  .section { padding: 40px 0; }
+  .grid { display: grid; gap: 16px; }
+  .grid > * { min-width: 0; }
+  .cols-3 { grid-template-columns: repeat(3, 1fr); }
+  .cols-2 { grid-template-columns: repeat(2, 1fr); }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 18px; background: var(--bg); }
+  .card.flat { background: var(--panel); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .stack { display: flex; flex-direction: column; gap: 8px; }
+  hr.sep { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 13px; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 500; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .alert { border: 1px solid var(--fg); border-radius: 10px; padding: 12px 14px; display: flex; gap: 10px; align-items: flex-start; }
+  input.field { width: 100%; height: 48px; border: 1px solid var(--line); border-radius: 10px; padding: 0 14px; background: var(--bg); color: var(--fg); font: inherit; }
+  input.field::placeholder { color: var(--faint); }
+  .copy { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel); }
+  .copy code { flex: 1; overflow-x: auto; white-space: nowrap; }
+  .copy button { height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; font-size: 12px; }
+
+  /* ---- shapes: state and severity are read by shape, never by colour ---- */
+  .sh { width: 16px; height: 16px; flex: none; display: inline-block; vertical-align: -3px; }
+  .sh.lg { width: 22px; height: 22px; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+
+  /* ---- checklist (PostHog-style progress) ---- */
+  .progress { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+  .progress > i { display: block; height: 100%; background: var(--fg); }
+  .check { display: grid; grid-template-columns: 24px 1fr auto; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); align-items: start; }
+  .check:last-child { border-bottom: 0; }
+  .check .t { font-weight: 500; }
+  .check .d { font-size: 13px; color: var(--muted); }
+  .check .when { font-size: 12px; color: var(--muted); text-align: right; white-space: nowrap; }
+
+  /* ---- grade ring ---- */
+  .ring { width: 120px; height: 120px; }
+  .ring .track { stroke: var(--line); fill: none; stroke-width: 8; }
+  .ring .arc { stroke: var(--fg); fill: none; stroke-width: 8; stroke-linecap: butt; }
+  .ring .cov { stroke: var(--muted); fill: none; stroke-width: 4; }
+  .ring text { fill: var(--fg); font-family: inherit; }
+
+  /* ---- door cards ---- */
+  .door { display: flex; flex-direction: column; gap: 10px; min-height: 170px; }
+  .door h3 { font-size: 15px; }
+  .door .meta { font-size: 13px; color: var(--muted); }
+  .door .cant { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: flex-start; }
+  .door .act { margin-top: auto; }
+
+  /* ---- steps (named, three states) ---- */
+  .steps { display: flex; flex-direction: column; gap: 8px; }
+  .step { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+  .step .why { color: var(--muted); font-size: 12px; margin-left: auto; }
+
+  /* ---- 390 ---- */
+  @container frame (max-width: 600px) {
+    .nav { padding: 12px 16px; gap: 12px; }
+    .nav .links, .nav .hide-sm { display: none; }
+    .wrap { padding: 0 16px; }
+    .section { padding: 28px 0; }
+    .cols-3, .cols-2 { grid-template-columns: 1fr; }
+    .hero h1 { font-size: 28px; }
+    .hero .input-row { flex-direction: column; }
+    .hero .input-row .btn { width: 100%; }
+    .check { grid-template-columns: 24px 1fr; }
+    .check .when { grid-column: 2; text-align: left; }
+    table { font-size: 13px; }
+    .result-head { flex-direction: column; align-items: flex-start !important; }
+    .two { grid-template-columns: 1fr !important; }
+    .sidebar { display: none; }
+    .card { overflow-x: auto; }
+    .copy code { max-width: 100%; }
+    .alert .copy { max-width: 100% !important; }
+  }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <!-- result states -->
+    <symbol id="s-pass" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M4.5 8.2l2.3 2.3 4.7-4.9" stroke="var(--bg)" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="s-fail" viewBox="0 0 16 16"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="currentColor"/><path d="M5.2 5.2l5.6 5.6M10.8 5.2l-5.6 5.6" stroke="var(--bg)" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="s-nc" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.6 2.4"/></symbol>
+    <symbol id="s-wait" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.5V8l2.5 1.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></symbol>
+    <!-- severity -->
+    <symbol id="v-block" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="1.5" fill="currentColor"/></symbol>
+    <symbol id="v-warn" viewBox="0 0 16 16"><path d="M8 2.5L14.5 13.5H1.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="v-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+    <!-- doors -->
+    <symbol id="d-git" viewBox="0 0 16 16"><circle cx="4" cy="4" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4 6v3a3 3 0 0 0 3 3h3" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+    <symbol id="d-cli" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 6l2.5 2-2.5 2M8.5 10h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="d-link" viewBox="0 0 16 16"><path d="M6.5 9.5l3-3M5 11l-1 1a2.5 2.5 0 0 1-3.5-3.5l2-2A2.5 2.5 0 0 1 6 6.5M11 5l1-1a2.5 2.5 0 0 1 3.5 3.5l-2 2A2.5 2.5 0 0 1 10 9.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="d-globe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M1.5 8h13M8 1.5c2.5 2.5 2.5 10.5 0 13M8 1.5c-2.5 2.5-2.5 10.5 0 13" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+  </defs>
+</svg>
+
+<!-- ===== reviewer toolbar ===== -->
+<div class="bar" role="toolbar" aria-label="Mock controls">
+  <span class="label">Screen</span>
+  <div class="grp" id="tabs">
+    <button data-screen="landing" aria-pressed="true">1 Landing</button>
+    <button data-screen="signin" aria-pressed="false">2 Sign in</button>
+    <button data-screen="connect" aria-pressed="false">3 Connect</button>
+    <button data-screen="result" aria-pressed="false">4 First result</button>
+    <button data-screen="dashboard" aria-pressed="false">5 Dashboard</button>
+    <button data-screen="admin" aria-pressed="false">6 Owner admin</button>
+  </div>
+  <span class="label" style="margin-left:12px">Theme</span>
+  <div class="grp" id="themes">
+    <button data-theme="light" aria-pressed="true">White</button>
+    <button data-theme="dark" aria-pressed="false">Black</button>
+  </div>
+  <span class="label" style="margin-left:12px">Width</span>
+  <div class="grp" id="widths">
+    <button data-width="1440" aria-pressed="true">1440</button>
+    <button data-width="390" aria-pressed="false">390</button>
+  </div>
+  <span class="label" style="margin-left:auto">Sample data. Nothing here is live.</span>
+</div>
+
+<div class="stage" id="stage" data-width="1440">
+<div class="frame">
+
+<!-- shared nav -->
+<template id="nav-tpl">
+  <nav class="nav" aria-label="Site">
+    <span class="logo"><i></i>GateTest</span>
+    <span class="links"><a href="#">Scan</a><a href="#">Connect</a><a href="#">Docs</a><a href="#">Precision</a><a href="#">Pricing</a></span>
+    <span class="spacer"></span>
+    <a class="btn sm hide-sm" href="#">Sign in</a>
+    <a class="btn sm primary" href="#">Scan</a>
+  </nav>
+</template>
+
+<!-- ============ 1 LANDING ============ -->
+<section class="screen" data-screen="landing" data-active="true" aria-label="Landing">
+  <div data-nav></div>
+  <div class="wrap section hero">
+    <div class="row" style="margin-bottom:14px">
+      <span class="pill mono">v1.62.0 · 122 modules</span>
+      <span class="pill">GitHub · GitLab · Gluecron · CI</span>
+    </div>
+    <h1 style="font-size:40px;line-height:1.15;max-width:760px">One gate for the code you ship. It tells you what it checked, and what it did not.</h1>
+    <p class="muted" style="margin:12px 0 22px;max-width:640px">Paste a public repository or a website. You get a result in seconds, with the coverage stated before the grade. No account.</p>
+
+    <form class="input-row row" style="gap:10px;align-items:stretch;max-width:760px" onsubmit="return false">
+      <label for="scan-in" class="visually-hidden" style="position:absolute;left:-9999px">Repository or website to scan</label>
+      <input id="scan-in" class="field" placeholder="github.com/owner/repo  or  https://your-site.example" style="flex:1">
+      <button class="btn primary" type="submit" style="height:48px;padding:0 22px">Scan</button>
+    </form>
+    <p class="small muted" style="margin-top:10px">Repository scans cover the first 50 files on the free path. Website scans cover 20 modules; runtime checks need a connected site. Published precision: 94.1 percent on 2,140 labelled findings. <a href="#">See /precision</a>.</p>
+
+    <div class="row" style="margin-top:18px;gap:8px">
+      <span class="tiny muted">Try:</span>
+      <button class="btn sm" type="button">expressjs/express</button>
+      <button class="btn sm" type="button">hono/hono</button>
+      <button class="btn sm" type="button">https://example.com</button>
+    </div>
+  </div>
+
+  <div class="wrap section" style="padding-top:8px">
+    <div class="row" style="justify-content:space-between;margin-bottom:14px">
+      <h2 style="font-size:18px">Or connect, and gate every pull request</h2>
+      <span class="small muted">Every door ends on the same checklist.</span>
+    </div>
+    <div class="grid cols-3">
+      <div class="card door">
+        <div class="row"><svg class="sh"><use href="#d-git"/></svg><h3>GitHub App</h3></div>
+        <p class="meta">First result in about 3 minutes. Your 3 most recent repos are scanned on install.</p>
+        <p class="cant"><svg class="sh"><use href="#s-nc"/></svg>Cannot see: other repos until you pick them.</p>
+        <a class="btn act" href="#">Install the GitHub App</a>
+      </div>
+      <div class="card door">
+        <div class="row"><svg class="sh"><use href="#d-link"/></svg><h3>Gluecron</h3></div>
+        <p class="meta">Better together: one install, native merge check, no CI file.</p>
+        <p class="cant"><svg class="sh"><use href="#s-nc"/></svg>Not available yet: Gluecron is pre-launch. We will not send you off-site to a dead end.</p>
+        <a class="btn act" href="#" aria-disabled="true">Notify me when it opens</a>
+      </div>
+      <div class="card door">
+        <div class="row"><svg class="sh"><use href="#d-cli"/></svg><h3>CLI</h3></div>
+        <p class="meta">About 60 seconds, no account, runs on your machine.</p>
+        <div class="copy"><code>npx -p @gatetest/cli gatetest --suite quick</code><button type="button">Copy</button></div>
+        <p class="cant"><svg class="sh"><use href="#s-nc"/></svg>Cannot see: pull requests, history.</p>
+      </div>
+      <div class="card door">
+        <div class="row"><svg class="sh"><use href="#d-git"/></svg><h3>GitHub Action</h3></div>
+        <p class="meta">First CI run. Gates the diff, not the backlog.</p>
+        <div class="copy"><code>uses: crclabs-hq/gatetest-action@v1</code><button type="button">Copy</button></div>
+        <p class="cant"><svg class="sh"><use href="#s-nc"/></svg>Cannot see: anything until a PR runs.</p>
+      </div>
+      <div class="card door">
+        <div class="row"><svg class="sh"><use href="#d-cli"/></svg><h3>VS Code</h3></div>
+        <p class="meta">Findings on save. Editor only, no gate.</p>
+        <p class="cant"><svg class="sh"><use href="#s-nc"/></svg>Cannot see: repo-wide state, CI.</p>
+        <a class="btn act" href="#">Open in Marketplace</a>
+      </div>
+      <div class="card door">
+        <div class="row"><svg class="sh"><use href="#d-cli"/></svg><h3>MCP server</h3></div>
+        <p class="meta">For agent clients. Free on your machine.</p>
+        <div class="copy"><code>npx @gatetest/mcp-server</code><button type="button">Copy</button></div>
+        <p class="cant"><svg class="sh"><use href="#s-nc"/></svg>Cannot see: PRs, badge until hosted.</p>
+      </div>
+    </div>
+    <p class="small muted" style="margin-top:14px">Each door reads: code and diffs. Each door writes: one commit status, one PR comment. None stores your source.</p>
+  </div>
+
+  <div class="wrap section" style="padding-top:0">
+    <div class="card flat">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <h3 style="font-size:15px">Failed state, shown inline, never a dead page</h3>
+          <p class="small muted">Private repository pasted into the free box.</p>
+        </div>
+      </div>
+      <hr class="sep">
+      <div class="alert" role="alert">
+        <svg class="sh lg"><use href="#s-fail"/></svg>
+        <div class="stack" style="gap:6px">
+          <strong>We could not read github.com/acme/billing (private).</strong>
+          <span class="small muted">Not checked: everything. Scan it where the code is, or connect the repo.</span>
+          <div class="copy" style="max-width:520px"><code>npx -p @gatetest/cli gatetest --suite quick</code><button type="button">Copy</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 2 SIGN IN ============ -->
+<section class="screen" data-screen="signin" aria-label="Sign in">
+  <div data-nav></div>
+  <div class="wrap section" style="max-width:520px">
+    <span class="pill mono">Saving scan scn_7f3a19 · express@a81c2f0</span>
+    <h1 style="font-size:28px;margin-top:14px">Sign in to save this result</h1>
+    <p class="muted" style="margin:8px 0 20px">Sign-in saves what you already have. Nothing is created until you connect a repository.</p>
+    <div class="stack" style="gap:10px">
+      <a class="btn" href="#" style="height:48px;justify-content:flex-start"><svg class="sh"><use href="#d-git"/></svg>Continue with GitHub <span class="tiny muted" style="margin-left:auto">reads: your email</span></a>
+      <a class="btn" href="#" style="height:48px;justify-content:flex-start"><svg class="sh"><use href="#d-globe"/></svg>Continue with Google <span class="tiny muted" style="margin-left:auto">reads: your email</span></a>
+      <a class="btn" href="#" style="height:48px;justify-content:flex-start" aria-disabled="true"><svg class="sh"><use href="#s-nc"/></svg>Continue with Gluecron <span class="tiny muted" style="margin-left:auto">not switched on yet</span></a>
+      <a class="small" href="#" style="text-align:center;margin-top:6px">Email and password instead</a>
+    </div>
+    <hr class="sep">
+    <div class="alert" role="alert">
+      <svg class="sh lg"><use href="#s-fail"/></svg>
+      <div><strong>GitHub did not return an email.</strong><div class="small muted">Nothing was saved. Your scan link still works for 47 hours. Try Google, or email.</div></div>
+    </div>
+    <p class="tiny muted" style="margin-top:16px">What never happens here: no repository access is requested at sign-in. Connecting a repo is a separate consent, later, on the door you choose.</p>
+  </div>
+</section>
+
+<!-- ============ 3 CONNECT ============ -->
+<section class="screen" data-screen="connect" aria-label="Connect">
+  <div data-nav></div>
+  <div class="wrap section">
+    <div class="row" style="justify-content:space-between;align-items:flex-end">
+      <div>
+        <h1 style="font-size:28px">Connect a repository</h1>
+        <p class="muted" style="margin-top:6px">Sorted by what we already know: you signed in with GitHub.</p>
+      </div>
+      <span class="pill">Step 2 of 5 · Repo connected</span>
+    </div>
+
+    <div class="grid cols-2 two" style="margin-top:22px">
+      <div class="card">
+        <div class="row" style="justify-content:space-between"><h3>GitHub App</h3><span class="pill">recommended for you</span></div>
+        <p class="small muted" style="margin:8px 0 12px">Reads: code, PR diffs, checks. Writes: one commit status, one PR comment. Never stored: your source.</p>
+        <div class="kv"><dt>First result</dt><dd>about 3 min, 3 most recent repos queued on install</dd><dt>Cannot see</dt><dd>other repos until you add them</dd></div>
+        <a class="btn primary" href="#" style="margin-top:14px">Install on GitHub</a>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between"><h3>Gluecron</h3><span class="pill"><svg class="sh"><use href="#s-nc"/></svg>not available yet</span></div>
+        <p class="small muted" style="margin:8px 0 12px">Better together: native merge check, one install, no CI file. Opens when Gluecron leaves pre-launch.</p>
+        <div class="kv"><dt>First result</dt><dd>same as the App</dd><dt>Cannot see</dt><dd>nothing extra; the gate is native</dd></div>
+        <a class="btn" href="#" aria-disabled="true" style="margin-top:14px">Notify me</a>
+      </div>
+    </div>
+
+    <h2 style="font-size:16px;margin:28px 0 12px">After install: what the done page shows, from the activation record</h2>
+    <div class="grid cols-3">
+      <div class="card">
+        <div class="row" style="justify-content:space-between"><strong>Partial</strong><span class="tiny muted">install 7 s ago</span></div>
+        <div class="steps" style="margin-top:12px">
+          <div class="step"><svg class="sh"><use href="#s-pass"/></svg>Install recorded</div>
+          <div class="step"><svg class="sh"><use href="#s-pass"/></svg>Listed 27 repositories</div>
+          <div class="step"><svg class="sh"><use href="#s-pass"/></svg>Queued acme/api <span class="why">pushed 2 h ago</span></div>
+          <div class="step"><svg class="sh"><use href="#s-pass"/></svg>Queued acme/web <span class="why">pushed 1 d ago</span></div>
+          <div class="step"><svg class="sh"><use href="#s-nc"/></svg>Skipped acme/scratch <span class="why">empty-repo</span></div>
+          <div class="step"><svg class="sh"><use href="#s-nc"/></svg>24 repos not queued <span class="why">cap of 3; add on demand</span></div>
+        </div>
+        <a class="btn sm primary" href="#" style="margin-top:12px">Open dashboard</a>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between"><strong>Failed</strong><span class="tiny muted">install 7 s ago</span></div>
+        <div class="steps" style="margin-top:12px">
+          <div class="step"><svg class="sh"><use href="#s-pass"/></svg>Install recorded</div>
+          <div class="step"><svg class="sh"><use href="#s-fail"/></svg>Could not list repositories <span class="why">token</span></div>
+          <div class="step"><svg class="sh"><use href="#s-nc"/></svg>Scans not queued</div>
+        </div>
+        <p class="small muted" style="margin-top:10px">Nothing is running. The install is kept; the first scan is not.</p>
+        <div class="row" style="margin-top:12px"><a class="btn sm primary" href="#">Retry first scans</a><a class="btn sm" href="#">Scan with the CLI instead</a></div>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between"><strong>Unbound</strong><span class="tiny muted">install 7 s ago</span></div>
+        <div class="steps" style="margin-top:12px">
+          <div class="step"><svg class="sh"><use href="#s-pass"/></svg>Install recorded on GitHub</div>
+          <div class="step"><svg class="sh"><use href="#s-wait"/></svg>Waiting: no account to attach it to</div>
+          <div class="step"><svg class="sh"><use href="#s-nc"/></svg>First scans not queued until claimed</div>
+        </div>
+        <p class="small muted" style="margin-top:10px">Sign in with the GitHub account that installed it. We verify the installation with GitHub before binding.</p>
+        <a class="btn sm primary" href="#" style="margin-top:12px">Sign in to claim</a>
+      </div>
+    </div>
+    <p class="small muted" style="margin-top:14px">The word "live" never appears on this page. A result id does, as soon as one exists.</p>
+  </div>
+</section>
+
+<!-- ============ 4 FIRST RESULT ============ -->
+<section class="screen" data-screen="result" aria-label="First result">
+  <div data-nav></div>
+  <div class="wrap section">
+    <div class="row result-head" style="justify-content:space-between;align-items:flex-start">
+      <div class="stack" style="gap:4px">
+        <div class="row tiny mono muted"><span>github.com/expressjs/express</span><span>a81c2f0</span><span>scn_7f3a19</span><span>2026-10-07 09:14 UTC</span></div>
+        <h1 style="font-size:24px">4 warnings in 50 files. 0 blocking.</h1>
+        <p class="small muted">Scan took 0.8 s on the server, 1.1 s in your browser. The share link keeps this result for 48 hours.</p>
+      </div>
+      <div class="row">
+        <a class="btn sm" href="#">Copy share link</a>
+        <a class="btn sm primary" href="#">Save this scan</a>
+      </div>
+    </div>
+
+    <div class="grid two" style="grid-template-columns: 180px 1fr; margin-top:22px; align-items:start">
+      <div class="card" style="display:flex;flex-direction:column;align-items:center;gap:8px">
+        <svg class="ring" viewBox="0 0 120 120" role="img" aria-label="Grade B, 85 of 100, on 23 percent of files">
+          <circle class="track" cx="60" cy="60" r="50"/>
+          <path class="arc" d="M60 10 A50 50 0 1 1 19.55 30.61" stroke-dasharray="4 3"/>
+          <circle class="cov" cx="60" cy="60" r="38" stroke-dasharray="55 239" transform="rotate(-90 60 60)"/>
+          <text x="60" y="56" text-anchor="middle" font-size="30" font-weight="600">B</text>
+          <text x="60" y="76" text-anchor="middle" font-size="12">85 / 100</text>
+        </svg>
+        <p class="tiny muted" style="text-align:center">Grade is for the 50 files checked. Outer ring dashed: partial coverage. Inner arc: 23 percent of files.</p>
+      </div>
+      <div class="card flat">
+        <strong>Coverage first</strong>
+        <p class="small" style="margin-top:6px">50 of 214 files checked (free file cap). 4 of 122 modules ran. 118 did not: 112 need an account, 6 do not apply to this language.</p>
+        <div class="legend" style="margin-top:10px">
+          <span><svg class="sh"><use href="#s-pass"/></svg>checked, passed</span>
+          <span><svg class="sh"><use href="#s-fail"/></svg>checked, failed</span>
+          <span><svg class="sh"><use href="#s-nc"/></svg>not checked, with reason</span>
+          <span><svg class="sh"><use href="#v-block"/></svg>blocking</span>
+          <span><svg class="sh"><use href="#v-warn"/></svg>warning</span>
+          <span><svg class="sh"><use href="#v-info"/></svg>info</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid cols-3" style="margin-top:16px">
+      <div class="card">
+        <div class="row"><svg class="sh"><use href="#s-fail"/></svg><h3 style="font-size:15px">Failed (4)</h3></div>
+        <table style="margin-top:8px">
+          <tr><td style="width:22px"><svg class="sh"><use href="#v-warn"/></svg></td><td><span class="mono">lib/router/index.js:412</span><br><span class="muted small">console.log left in library code</span></td></tr>
+          <tr><td><svg class="sh"><use href="#v-warn"/></svg></td><td><span class="mono">lib/response.js:88</span><br><span class="muted small">unhandled promise in handler</span></td></tr>
+          <tr><td><svg class="sh"><use href="#v-warn"/></svg></td><td><span class="mono">lib/utils.js:30</span><br><span class="muted small">regex without anchor</span></td></tr>
+          <tr><td><svg class="sh"><use href="#v-info"/></svg></td><td><span class="mono">index.js:1</span><br><span class="muted small">strict mode missing</span></td></tr>
+        </table>
+        <p class="tiny muted" style="margin-top:8px">Precision for this rule set: 96 percent on the public corpus.</p>
+      </div>
+      <div class="card">
+        <div class="row"><svg class="sh"><use href="#s-pass"/></svg><h3 style="font-size:15px">Passed (3 modules, 184 checks)</h3></div>
+        <div class="stack small" style="margin-top:8px">
+          <span><svg class="sh"><use href="#s-pass"/></svg> syntax · 50 files</span>
+          <span><svg class="sh"><use href="#s-pass"/></svg> secrets · 50 files</span>
+          <span><svg class="sh"><use href="#s-pass"/></svg> codeQuality · 50 files, 4 findings above</span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row"><svg class="sh"><use href="#s-nc"/></svg><h3 style="font-size:15px">Not checked (118 modules, 164 files)</h3></div>
+        <div class="stack small" style="margin-top:8px">
+          <span><svg class="sh"><use href="#s-nc"/></svg> 164 files past the free cap</span>
+          <span><svg class="sh"><use href="#s-nc"/></svg> 112 modules need a connected repo <a href="#">(list)</a></span>
+          <span><svg class="sh"><use href="#s-nc"/></svg> 6 modules do not apply: not a Python, Go or WordPress tree</span>
+          <span><svg class="sh"><use href="#s-nc"/></svg> runtime checks: no deployed site given</span>
+        </div>
+        <p class="tiny muted" style="margin-top:8px">A result with nothing in this column is one we would not trust either.</p>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="row" style="justify-content:space-between">
+        <div><strong>Your next step</strong><div class="small muted">This is the same checklist you will see on the dashboard, from any door.</div></div>
+        <span class="tiny muted">1 of 5</span>
+      </div>
+      <div class="progress" style="margin:10px 0"><i style="width:20%"></i></div>
+      <div class="check"><svg class="sh lg"><use href="#s-pass"/></svg><div><div class="t">First result seen</div><div class="d">Free scan · just now</div></div><div class="when">unlocked: share link</div></div>
+      <div class="check"><svg class="sh lg"><use href="#s-wait"/></svg><div><div class="t">Save it, then connect a repository</div><div class="d">Sign in keeps scn_7f3a19 on your account. Connect scans all 214 files and every PR.</div></div><a class="btn sm primary" href="#">Save this scan</a></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 5 DASHBOARD ============ -->
+<section class="screen" data-screen="dashboard" aria-label="Dashboard">
+  <div data-nav></div>
+  <div class="wrap section">
+    <div class="grid two" style="grid-template-columns: 1fr 300px; gap:24px; align-items:start">
+      <div class="stack" style="gap:16px">
+        <div class="row" style="justify-content:space-between">
+          <div><h1 style="font-size:24px">Getting to your first gated PR</h1><p class="small muted">3 of 5 done. Doors used: free scan, GitHub App, CLI.</p></div>
+          <button class="btn sm" type="button">Hide checklist</button>
+        </div>
+        <div class="card">
+          <div class="progress"><i style="width:60%"></i></div>
+          <div class="check"><svg class="sh lg"><use href="#s-pass"/></svg><div><div class="t">First result seen</div><div class="d">Free scan of expressjs/express · 4 warnings in 50 files</div></div><div class="when">07 Oct 09:14<br>unlocked share link</div></div>
+          <div class="check"><svg class="sh lg"><use href="#s-pass"/></svg><div><div class="t">Repository connected</div><div class="d">GitHub App · acme/api, acme/web · 24 more on demand</div></div><div class="when">07 Oct 09:21<br>unlocked PR scans</div></div>
+          <div class="check"><svg class="sh lg"><use href="#s-pass"/></svg><div><div class="t">Baseline captured</div><div class="d">CLI <code>gatetest baseline --init</code> on acme/api · 42 findings parked · report-only until 21 Oct</div></div><div class="when">07 Oct 09:40<br>unlocked green day-one CI</div></div>
+          <div class="check"><svg class="sh lg"><use href="#s-wait"/></svg><div><div class="t">First PR gated</div><div class="d">Open any PR on acme/api. The gate posts one status and one comment, report-only until 21 Oct.</div><a class="small" href="#">Open a demo PR with a known finding</a></div><div class="when">waiting</div></div>
+          <div class="check"><svg class="sh lg"><use href="#s-nc"/></svg><div><div class="t">Teammate invited</div><div class="d">Optional. Unlocks nothing; it just means someone else sees the same checklist.</div></div><a class="btn sm" href="#">Invite</a></div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between"><strong>Baseline on acme/api</strong><span class="pill">report-only until 21 Oct</span></div>
+          <p class="small muted" style="margin:6px 0 10px">42 findings parked on 07 Oct. 11 cleared since. Strict mode is offered when the window ends, or earlier if you ask.</p>
+          <div class="progress"><i style="width:26%"></i></div>
+          <div class="row tiny muted" style="justify-content:space-between;margin-top:6px"><span>11 of 42 cleared</span><span>14 days left</span></div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between"><strong>Scans, every source</strong><a class="btn sm" href="#">New scan</a></div>
+          <table style="margin-top:8px">
+            <thead><tr><th>Target</th><th>Door</th><th>Result</th><th>Not checked</th><th>When</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">acme/api@c91e</td><td>App</td><td><svg class="sh"><use href="#s-fail"/></svg> 2 blocking, 9 warnings</td><td class="small muted">tlsSecurity (no deploy)</td><td class="small muted">09:24</td></tr>
+              <tr><td class="mono">acme/web@0f2a</td><td>App</td><td><svg class="sh"><use href="#s-wait"/></svg> queued · listing files</td><td class="small muted">—</td><td class="small muted">09:21</td></tr>
+              <tr><td class="mono">acme/api local</td><td>CLI</td><td><svg class="sh"><use href="#s-pass"/></svg> 0 blocking, 42 parked</td><td class="small muted">mutation, chaos (no CI runner)</td><td class="small muted">09:40</td></tr>
+              <tr><td class="mono">expressjs/express</td><td>Free</td><td><svg class="sh"><use href="#s-fail"/></svg> 0 blocking, 4 warnings</td><td class="small muted">164 files, 118 modules</td><td class="small muted">09:14</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card flat">
+          <strong class="small">Two states this page must never confuse</strong>
+          <div class="grid cols-2" style="margin-top:10px">
+            <div class="alert" role="status"><svg class="sh lg"><use href="#s-nc"/></svg><div><strong>No scans yet.</strong><div class="small muted">Scans from any door land here. Paste a repo above, or run the CLI.</div></div></div>
+            <div class="alert" role="alert"><svg class="sh lg"><use href="#s-fail"/></svg><div><strong>Could not load scans (500).</strong><div class="small muted">Your scans still exist. <a href="#">Retry</a> or check <a href="#">status</a>.</div></div></div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="stack sidebar" style="gap:16px">
+        <div class="card">
+          <strong class="small">Connected</strong>
+          <div class="stack small" style="margin-top:8px">
+            <span><svg class="sh"><use href="#d-git"/></svg> GitHub App · acme (install 48112)</span>
+            <span><svg class="sh"><use href="#s-nc"/></svg> Gluecron · not available yet</span>
+            <span><svg class="sh"><use href="#d-cli"/></svg> CLI · token gt_…c3 · last run 09:40</span>
+          </div>
+          <a class="btn sm" href="#" style="margin-top:10px">Add repositories (24)</a>
+        </div>
+        <div class="card">
+          <strong class="small">Plan</strong>
+          <p class="small muted" style="margin-top:6px">Free. Paid plans are not on sale yet; nothing here is gated by payment today.</p>
+        </div>
+        <div class="card">
+          <strong class="small">Better together</strong>
+          <p class="small muted" style="margin-top:6px">On Gluecron the gate is a native merge check. GateTest works fully on GitHub on its own.</p>
+        </div>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 6 OWNER ADMIN ============ -->
+<section class="screen" data-screen="admin" aria-label="Owner admin">
+  <nav class="nav" aria-label="Admin">
+    <span class="logo"><i></i>GateTest <span class="muted" style="font-weight:400">/ admin</span></span>
+    <span class="links"><a href="#">Health</a><a href="#" style="color:var(--fg)">Onboarding</a><a href="#">Queue</a><a href="#">Precision</a></span>
+    <span class="spacer"></span>
+    <span class="pill mono">last 7 days</span>
+  </nav>
+  <div class="wrap section">
+    <h1 style="font-size:24px">Onboarding funnel, by door</h1>
+    <p class="small muted" style="margin-top:4px">Same five facts the customer sees. Row click opens that account's checklist, read-only.</p>
+
+    <div class="grid cols-3" style="margin-top:18px">
+      <div class="card"><div class="tiny muted">Landing → first result, p50 / p90</div><div style="font-size:26px;font-weight:600">3.1 s / 48 s</div><div class="tiny muted">target under 90 s anonymous</div></div>
+      <div class="card"><div class="tiny muted">Install → first result, p50</div><div style="font-size:26px;font-weight:600">2 m 40 s</div><div class="tiny muted">target under 3 min</div></div>
+      <div class="card"><div class="tiny muted">First results with a non-empty "not checked"</div><div style="font-size:26px;font-weight:600">100 %</div><div class="tiny muted">a result with nothing unchecked is a bug</div></div>
+    </div>
+
+    <div class="card" style="margin-top:16px;overflow-x:auto">
+      <table>
+        <thead><tr><th>Door</th><th>Started</th><th>First result</th><th>Connected</th><th>Baseline</th><th>Gated</th><th>Median TTFHR</th></tr></thead>
+        <tbody>
+          <tr><td>Free scan</td><td>412</td><td>388</td><td>41</td><td>12</td><td>6</td><td>3.1 s</td></tr>
+          <tr><td>GitHub App</td><td>57</td><td>49</td><td>57</td><td>18</td><td>9</td><td>2 m 40 s</td></tr>
+          <tr><td>CLI</td><td>96</td><td>71</td><td>22</td><td>22</td><td>4</td><td>44 s</td></tr>
+          <tr><td>Action</td><td>14</td><td>11</td><td>14</td><td>5</td><td>11</td><td>first CI run</td></tr>
+          <tr><td>VS Code / MCP</td><td>33</td><td>29</td><td>3</td><td>1</td><td>0</td><td>—</td></tr>
+          <tr><td>Gluecron</td><td><svg class="sh"><use href="#s-nc"/></svg> 0</td><td>—</td><td>—</td><td>—</td><td>—</td><td>door not open</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid cols-2" style="margin-top:16px">
+      <div class="card">
+        <strong>Stuck after connect (no result in 15 min)</strong>
+        <table style="margin-top:8px">
+          <thead><tr><th>Account</th><th>Door</th><th>Failing step</th><th>Age</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">cust_0a3f</td><td>App</td><td><svg class="sh"><use href="#s-fail"/></svg> list-repos · token</td><td>22 m</td></tr>
+            <tr><td class="mono">cust_1b77</td><td>App</td><td><svg class="sh"><use href="#s-wait"/></svg> unbound install 48190</td><td>1 h</td></tr>
+            <tr><td class="mono">cust_22c0</td><td>CLI</td><td><svg class="sh"><use href="#s-nc"/></svg> no-eligible-repos</td><td>3 h</td></tr>
+          </tbody>
+        </table>
+        <p class="tiny muted" style="margin-top:8px">The step name is the word the customer saw. Support reads the same record.</p>
+      </div>
+      <div class="card">
+        <strong>Errors shown to customers, by name</strong>
+        <table style="margin-top:8px">
+          <tbody>
+            <tr><td>git-host-401</td><td class="small muted">production credential rejected; archive fallback used</td><td><svg class="sh"><use href="#s-fail"/></svg> 19</td></tr>
+            <tr><td>empty-repo</td><td class="small muted">skipped, no commits</td><td><svg class="sh"><use href="#s-nc"/></svg> 7</td></tr>
+            <tr><td>enqueue</td><td class="small muted">queue write failed</td><td><svg class="sh"><use href="#s-fail"/></svg> 2</td></tr>
+            <tr><td>paywall-while-paused</td><td class="small muted">must be 0 while sales are paused</td><td><svg class="sh"><use href="#s-pass"/></svg> 0</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+</div>
+</div>
+
+<script>
+  (function () {
+    var tpl = document.getElementById('nav-tpl');
+    document.querySelectorAll('[data-nav]').forEach(function (el) { el.replaceWith(tpl.content.cloneNode(true)); });
+
+    function press(group, attr, value) {
+      group.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset[attr] === value)); });
+    }
+    document.getElementById('tabs').addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      document.querySelectorAll('.screen').forEach(function (s) { s.dataset.active = String(s.dataset.screen === b.dataset.screen); });
+      press(this, 'screen', b.dataset.screen);
+      window.scrollTo(0, 0);
+    });
+    document.getElementById('themes').addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      document.documentElement.setAttribute('data-theme', b.dataset.theme);
+      press(this, 'theme', b.dataset.theme);
+    });
+    document.getElementById('widths').addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      document.getElementById('stage').dataset.width = b.dataset.width;
+      press(this, 'width', b.dataset.width);
+    });
+    // Structure check: the DOM is identical in both themes; only tokens change.
+    try {
+      var html = document.documentElement, before = document.body.innerHTML.length;
+      html.setAttribute('data-theme', 'dark'); var after = document.body.innerHTML.length; html.setAttribute('data-theme', 'light');
+      if (before !== after) console.warn('theme changed structure');
+    } catch (e) {}
+  })();
+</script>
+</body>
+</html>
