@@ -14,7 +14,7 @@
  * at least 24 px (WCAG 2.5.8), and every page tested while paid plans are
  * paused, because that is what a visitor sees today.
  */
-import { expect, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import { THEME_STORAGE_KEY } from "../../app/components/ThemeToggle";
@@ -83,10 +83,31 @@ export async function gotoInTheme(page: Page, pathname: string, theme: Theme): P
   await expect(page.locator("html")).toHaveAttribute("data-theme", dataTheme);
 }
 
-/** Wait for the network to go quiet and webfonts to load, so layout is final. */
+/**
+ * Let layout reach its resting state: the load event, then up to 10 s for
+ * the network to go quiet (a page that keeps a request open, such as the
+ * dev server on a cold compile, must not hang the journey; it is recorded
+ * as an annotation instead), then webfonts.
+ */
 export async function settle(page: Page): Promise<void> {
-  await page.waitForLoadState("networkidle");
+  await page.waitForLoadState("load");
+  const idle = await page.waitForLoadState("networkidle", { timeout: 10_000 }).then(() => true, () => false);
+  if (!idle) test.info().annotations.push({ type: "network-not-idle", description: `${page.url()} still had requests in flight after 10 s` });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
+/**
+ * Open the phone drawer and return its nav. Retries the click: a tap that
+ * lands before hydration has no handler yet and opens nothing.
+ */
+export async function openMobileMenu(page: Page): Promise<Locator> {
+  const nav = page.getByRole("navigation", { name: "Primary (mobile)" });
+  await expect(async () => {
+    if (await nav.isVisible()) return;
+    await page.getByRole("button", { name: "Open menu" }).click();
+    await expect(nav).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
+  return nav;
 }
 
 /**

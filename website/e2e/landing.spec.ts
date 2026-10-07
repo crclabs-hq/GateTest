@@ -3,6 +3,7 @@ import { TIERS } from "../app/lib/checkout-tiers";
 import { TOTAL_MODULES } from "../app/lib/module-count";
 import { SITE_URL, SUPPORT_EMAIL } from "../app/lib/site-url";
 import { appInstallUrl } from "../app/lib/github-app-permissions";
+import { openMobileMenu } from "./helpers/onboarding";
 
 // Rewritten 2026-10-07 for the onboarding matrix (website/playwright.config.ts,
 // four projects): the old spec asserted a hero, an in-page #repo-url box and
@@ -26,7 +27,7 @@ test.describe("Landing Page", () => {
   test("navbar renders with logo and a visible way to the scanner", async ({ page }) => {
     await expect(page.locator('header a[href="/"]').first()).toBeVisible();
     // Desktop: the header's own "scan free" action. Phone: inside the drawer.
-    if (isPhone(page)) await page.getByRole("button", { name: "Open menu" }).click();
+    if (isPhone(page)) await openMobileMenu(page);
     await expect(page.locator('header a[href="/playground"]').filter({ visible: true }).first()).toBeVisible();
   });
 
