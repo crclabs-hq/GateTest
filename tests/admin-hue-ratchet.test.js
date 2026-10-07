@@ -5,8 +5,8 @@
 //
 // Craig, 2026-09-30: one clean White and one clean Black theme with identical
 // structure; NO red, orange, amber or yellow anywhere in the owner console.
-// Measured on main before this change: 187 warm utilities and literals across
-// 21 admin files, success/warning/danger tokens valued #059669 / #b45309 /
+// Measured on main before this change: 210 warm utilities and literals across
+// 22 admin files (187 left after it, in 20), success/warning/danger tokens valued #059669 / #b45309 /
 // #dc2626, a #0f172a sidebar in the White theme, and a theme control that
 // carried role=radio AND aria-pressed at once.
 //
