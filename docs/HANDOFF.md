@@ -1093,3 +1093,15 @@ mail check ok. All five pinned sessions starred ⭐ and told to read their lates
 tests/integrations.test.js asserts CLAUDE.md contains "Crontech"); (4) still open from 10-05: delete
 the dead scan_queue row, TALLRIG_API_TOKEN + dispatch secret, GLUECRON_API_TOKEN, distribution hour
 (Marketplace webhook secret, MCP registry, wordpress.org), next secrets unit (box applier).
+
+**RUNNING (started 2026-10-07, ccantyusa): Craig — "every admin tab, measured and redesigned, and
+onboarding; spawn all agents needed".** Workflow `wf_42e2eb9b-816`, script committed as
+docs/handoff/briefs/admin-wave1-and-onboarding-workflow.js. Admin track builds the 12 first-wave PRs
+of docs/admin-audit/05-synthesis.md §6 in dependency order (1 → 2 → {3,5,6} → 4 → {7,8,10,11} →
+9 → 12), each: build in GateTest-wt-adm-<n> on feat/admin-w1-<n>-<slug> → adversarial review with
+Playwright at 1440/390 in White and Black → fix → land (auto-merge, never --admin). Onboarding
+track: measure + benchmark → three designers (fable) → three judges → synthesis + critic in
+GateTest-wt-onb-docs on docs/onboarding-audit → its ranked PRs built the same way
+(GateTest-wt-onb-<n>). To resume on another account: `gh pr list --search "feat(admin): #" ` /
+"feat(onboarding): #", drop merged PR numbers from ADMIN_PRS (and onboarding PRs from the synthesis
+list), and re-run the script with Workflow({scriptPath}).
