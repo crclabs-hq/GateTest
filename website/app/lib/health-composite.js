@@ -25,6 +25,13 @@
  * is down; `ok` (200) otherwise. An optional check that is not configured is
  * neutral — reported, never counted.
  *
+ * The boolean `ok` is true ONLY when the overall status is `ok`. A degraded
+ * verdict answers HTTP 200 (the site serves) but `ok: false` — a monitor that
+ * reads `.ok` must not see green while a required check is unverified. That
+ * is exactly what production answered on 2026-10-07:
+ * `{"ok":true,"status":"degraded","failing":["queue","ai"]}`. HTTP status
+ * follows `status` (503 only for `down`), never `ok`.
+ *
  * Rules shared with public-status.js: nothing typed by hand becomes a
  * state; no internal name leaves (every reason passes redactIfLeaky, so an
  * env var name, hostname, IP, URL or error text is replaced wholesale); and
@@ -172,7 +179,8 @@ function composeHealth(results, opts = {}) {
     : checks[n].status !== 'ok' && checks[n].status !== 'not-configured');
 
   return {
-    ok: status !== 'down',
+    // ok ⇔ every counted check is ok. Degraded is NOT ok (it still answers 200).
+    ok: status === 'ok',
     status,
     failing,
     checks,
@@ -181,9 +189,14 @@ function composeHealth(results, opts = {}) {
   };
 }
 
-/** The HTTP status a verdict answers with: 503 only when a required check is down. */
+/**
+ * The HTTP status a verdict answers with: 503 only when a required check is
+ * down; 200 for ok AND degraded. Read from `status`, not `ok` — `ok` is false
+ * on a degraded verdict that still answers 200. No verdict at all is a 503.
+ */
 function httpStatusOf(verdict) {
-  return isObject(verdict) && verdict.ok === true ? 200 : 503;
+  if (!isObject(verdict) || !OVERALLS.includes(verdict.status)) return 503;
+  return verdict.status === 'down' ? 503 : 200;
 }
 
 module.exports = {
