@@ -16,7 +16,7 @@ Today's protected platforms:
 
 | Platform     | Repository                                         |
 | ------------ | -------------------------------------------------- |
-| Crontech.ai  | https://github.com/Gate-Test/Crontech              |
+| Tallrig (tallrig.com — formerly Crontech, then Vapron) | https://github.com/ccantynz-alt/tallrig |
 | Gluecron.com | https://github.com/ccantynz-alt/Gluecron.com       |
 
 Every push and PR on those repos runs the full GateTest quality gate.
@@ -131,7 +131,7 @@ the end of every failed run so a new dev can self-serve the activation.
 
 ```
 ┌────────────────────────────────┐        ┌──────────────────────────┐
-│  gatetest (this repo)          │        │  Crontech / Gluecron     │
+│  gatetest (this repo)          │        │  Tallrig / Gluecron      │
 │  - sold as subscription        │        │  - consumes GateTest     │
 │  - product on gatetest.io      │        │  - no code copied in     │
 │  - zero deps, clones in CI     │◄───────┤  - updates automatically │

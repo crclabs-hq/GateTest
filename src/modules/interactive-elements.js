@@ -72,7 +72,7 @@ const DESTRUCTIVE_PATTERNS = [
 // category button that opens a hover/click dropdown is "doing something"
 // even though nothing navigates — narrower selector lists misclassify
 // those as dead buttons (confirmed against a real mega-nav during the
-// vapron.ai proof run for this module).
+// platform-homepage proof run for this module — then Vapron, now Tallrig).
 const MODAL_SELECTORS = [
   '[role="dialog"]',
   '[role="alertdialog"]',
@@ -365,7 +365,7 @@ class InteractiveElementsModule extends BaseModule {
    * A HEAD result that looks broken is verified with a real GET before
    * being trusted, so a HEAD-handling quirk never produces a false
    * "broken link" report (confirmed against real Next.js routes during
-   * the vapron.ai proof run for this module).
+   * the platform-homepage proof run for this module).
    */
   async _checkLinkLive(url, timeout) {
     try {
@@ -525,7 +525,8 @@ class InteractiveElementsModule extends BaseModule {
    * content — they flip a class or data attribute on `<html>` (the
    * standard Tailwind/next-themes convention: `document.documentElement
    * .classList.toggle('dark')`). Confirmed as a real false-positive
-   * ("Toggle colour theme" on vapron.ai) during this module's proof run.
+   * ("Toggle colour theme" on the platform homepage, then Vapron) during
+   * this module's proof run.
    */
   async _readRootState(page) {
     return page

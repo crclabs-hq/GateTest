@@ -15,18 +15,25 @@ side. It is the env file, one restart, and three curls.
 
 ## What is live today (measured 2026-09-15, curl from the dev box)
 
+> **Update 2026-10-07:** both pre-rename domains are retired — crontech.ai retired (Craig, 2026-10-07),
+> vapron.ai retired (Craig, 2026-10-07) — and so is the old Vapron box. Nothing may point at them,
+> even though the Vapron domain still answered 200 from box B on 2026-10-07. Tallrig serves from box B (64.177.13.38):
+> re-measured 2026-10-07, `tallrig.com/`, `api.tallrig.com/api/health` and
+> `tallrig.com/api/health/status` → 200, `tallrig.com/api/platform/email/send` → 401 (key-gated).
+> The rows below that name the old domains are the dated 2026-09-15 measurement, kept as evidence.
+
 | URL | Result | Meaning |
 |---|---|---|
 | `https://tallrig.com/` | 200, body "Tallrig", footer "Tallrig Labs LLC" | the new product host |
 | `https://www.tallrig.com/` | 200 | |
-| `https://api.tallrig.com/` | 404 at root; `/api/health` → 200 `{"status":"ok"}` | the new API host (root 404 is normal — api.vapron.ai was the same) |
+| `https://api.tallrig.com/` | 404 at root; `/api/health` → 200 `{"status":"ok"}` | the new API host (root 404 is normal — api.vapron.ai was the same) <!-- retired-name-ok: dated 2026-09-15 measurement --> |
 | `https://tallrig.com/api/health/status` | 200, public, `overall: "ok"` + services | the inter-platform status document (`TALLRIG_STATUS_URL` default) |
 | `https://api.tallrig.com/api/health/status` | 200, same document | |
 | `https://tallrig.com/api/platform/email/send` | 401 | the mail endpoint exists and is key-gated (`TALLRIG_MAIL_URL` default) |
-| `https://api.tallrig.com/api/platform/<anything>` | 401 on every path | the dispatch base is key-gated before routing — a 401 is not proof a route exists (same trap as api.vapron.ai, see `platform-siblings.js`) |
-| `https://crontech.ai/` | 301 → `https://tallrig.com/` | the legacy redirect already lands on the new host |
-| `https://vapron.ai/`, `https://www.vapron.ai/` | 200, same IP (149.28.119.158), same Tallrig-branded page | old name still serving during the transition window — it is NOT a redirect |
-| `https://api.vapron.ai/api/health` | 200 | old API name still up |
+| `https://api.tallrig.com/api/platform/<anything>` | 401 on every path | the dispatch base is key-gated before routing — a 401 is not proof a route exists (same trap as api.vapron.ai, see `platform-siblings.js`) <!-- retired-name-ok: dated 2026-09-15 measurement --> |
+| `https://crontech.ai/` | 301 → `https://tallrig.com/` | the legacy redirect already lands on the new host <!-- retired-name-ok: dated 2026-09-15 measurement --> |
+| `https://vapron.ai/`, `https://www.vapron.ai/` | 200, same IP (149.28.119.158), same Tallrig-branded page | old name still serving during the transition window — it is NOT a redirect <!-- retired-name-ok: dated 2026-09-15 measurement --> |
+| `https://api.vapron.ai/api/health` | 200 | old API name still up <!-- retired-name-ok: dated 2026-09-15 measurement --> |
 | `https://tallrig.io/` | 404 | ops host, nothing there yet |
 | `https://tallrig.net` | no TLS (http 308) | mail/infra host, not serving yet |
 | `https://gatetest.io/api/status` → `platform` | `name: "Vapron", pointed_at: "mixed", dispatch: {BASE_URL: "vapron", API_TOKEN: null, DISPATCH_SECRET: null}, mail_url: "default", status_url: "default"` | the box has VAPRON_BASE_URL only; the token and secret were never set (KI #80) |
@@ -107,8 +114,9 @@ curl -s https://gatetest.io/api/platform-status | jq .siblings
 #   (the key was "vapron" — anything on the Gluecron/Tallrig side that read siblings.vapron must read siblings.tallrig)
 
 node integrations/smoke/empire-smoke.js
-#   expect: platform-home PASS/WARN(slow), platform-api-health PASS, crontech-redirect PASS,
-#           cert-platform PASS/WARN — the crontech-redirect probe is what was red before the rename.
+#   expect: platform-home PASS/WARN(slow), platform-api-health PASS, gluecron-*, gatetest-status,
+#           cert-platform PASS/WARN. (The crontech-redirect probe was dropped 2026-10-07 — the
+#           legacy domain is retired, so there is no redirect left to assert.)
 ```
 
 ## 5. After the flip

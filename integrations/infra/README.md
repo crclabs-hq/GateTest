@@ -75,13 +75,13 @@ Then add the target's host key to the control host's `known_hosts` (or let
 the scanner's `StrictHostKeyChecking=accept-new` pick it up on first run):
 
 ```bash
-ssh-keyscan -H 45.76.171.37 >> ~/.ssh/known_hosts
+ssh-keyscan -H 203.0.113.10 >> ~/.ssh/known_hosts
 ```
 
 Test it:
 
 ```bash
-ssh -i ~/.ssh/gatetest_scanner gatetest@45.76.171.37 'systemctl is-active caddy'
+ssh -i ~/.ssh/gatetest_scanner gatetest@203.0.113.10 'systemctl is-active caddy'
 ```
 
 ---
@@ -89,7 +89,7 @@ ssh -i ~/.ssh/gatetest_scanner gatetest@45.76.171.37 'systemctl is-active caddy'
 ## Running the scanner
 
 ```bash
-node integrations/infra/scanner.js integrations/infra/example-crontech.spec.yaml
+node integrations/infra/scanner.js integrations/infra/example-platform.spec.yaml
 ```
 
 The output is JSON — pipe it to `jq` for humans:
@@ -113,8 +113,9 @@ logging goes to stderr, with automatic redaction of auth-shaped strings
 ## Spec format
 
 See [`spec.schema.json`](./spec.schema.json) for the full JSON Schema.
-See [`example-crontech.spec.yaml`](./example-crontech.spec.yaml) for a
-working example targeting Crontech's Vultr box.
+See [`example-platform.spec.yaml`](./example-platform.spec.yaml) for a
+working example (neutral placeholder host and domains — copy it and fill in
+your own box).
 
 Both YAML and JSON are accepted — the loader detects by file extension.
 
@@ -126,7 +127,7 @@ The infra scanner is a standalone executable today. It exports a class:
 
 ```js
 const { InfraScanner, loadSpec } = require('./integrations/infra/scanner.js');
-const spec = loadSpec('integrations/infra/example-crontech.spec.yaml');
+const spec = loadSpec('integrations/infra/example-platform.spec.yaml');
 const report = await new InfraScanner().scan(spec);
 // report.summary.passed === true/false
 // report.sections.services[...] / .ports / .paths / .certs / .endpoints / .disk / .crash_loop

@@ -21,7 +21,7 @@
  *     pullRequestNumber, baseSha?, emittedAt }
  * — or the shape Gluecron's src/lib/gate.ts notifyGateTestOfPush has emitted
  *   since before the Signal Bus existed (verified by vapron-4f 2026-09-02 on
- *   gluecron.com main @167ecb8 and gluecron.vapron.ai @07773a0):
+ *   gluecron.com main @167ecb8 and the old platform box's Gluecron @07773a0):
  *   { repository, ref, sha, baseSha?, source:'gluecron', mode:'async'|... }
  *   It is normalised into the Signal Bus shape (see normaliseLegacyPayload)
  *   with a DETERMINISTIC eventId, so a retry still hits the duplicate path.

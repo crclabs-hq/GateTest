@@ -164,7 +164,7 @@ The math is the pitch. Try it for the cost of a coffee:
 
 ### "Does it work on monorepos / Next.js / Python / Go / [framework]?"
 
-> Yes. Universal-checker engine handles Python, Go, Rust, Java, Ruby, PHP, C#, Kotlin, Swift. JS/TS coverage is deepest. Monorepos: scanned at the repo root by default; module-by-module with a config override. Real proofs in /docs/proofs — Crontech (Next.js + Vercel), Gluecron (Node monorepo), MarcoReid (Next.js + Stripe + Postgres).
+> Yes. Universal-checker engine handles Python, Go, Rust, Java, Ruby, PHP, C#, Kotlin, Swift. JS/TS coverage is deepest. Monorepos: scanned at the repo root by default; module-by-module with a config override. Real proofs in /docs/proofs — Crontech (our sibling platform, since renamed; Next.js + Vercel), Gluecron (Node monorepo), MarcoReid (Next.js + Stripe + Postgres).
 
 ### "What about Claude pricing changes?"
 

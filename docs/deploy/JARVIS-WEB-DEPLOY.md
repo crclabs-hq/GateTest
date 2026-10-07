@@ -2,8 +2,9 @@
 
 Deployed by Jarvis session 50, 2026-07-08. Companion to `JARVIS-MCP-DEPLOY.md` (mcp.gatetest.io).
 Implements the two-box-estate-model (Craig, 2026-07-08): box 161 hosts and serves the web pages;
-box 158 (Tallrig — named Vapron until 2026-09-14; 149.28.119.158) provides backend services (email/SMS/storage/AI) over HTTPS only.
-Never SSH between boxes. DNS follows hosting: `gatetest.io` A → <box-ip>, never → 158.
+Tallrig (named Vapron until 2026-09-14) provides backend services (email/SMS/storage/AI) over HTTPS only,
+from its own box B (64.177.13.38, measured 2026-10-07). The old Vapron box 158 is retired (Craig, 2026-10-07).
+Never SSH between boxes. DNS follows hosting: `gatetest.io` A → <box-ip> (box 161), never → a Tallrig box.
 
 ## Topology
 
@@ -49,7 +50,7 @@ curl -s -o /dev/null -w '%{http_code}' https://gatetest.io/   # expect 200
 
 ## Tallrig backend wiring (strict — old providers being cancelled)
 
-- `TALLRIG_BASE_URL=https://api.tallrig.com/api/platform` (set in `.env.local`; the pre-rename `VAPRON_BASE_URL=https://api.vapron.ai/api/platform` is still read as an alias — see `docs/ops/tallrig-cutover.md`).
+- `TALLRIG_BASE_URL=https://api.tallrig.com/api/platform` (set in `.env.local`; the pre-rename `VAPRON_BASE_URL` name is still read as an alias, but its value must be the Tallrig URL — the Vapron domain is retired — see `docs/ops/tallrig-cutover.md`).
 - `TALLRIG_API_KEY` / `TALLRIG_API_TOKEN` (aliases `VAPRON_*`): the issued vpk_ key was never saved on this box.
   **Craig: Tallrig dashboard → Connected Apps → gatetest → Rotate key**, then set BOTH vars to the
   new value (the website's client, `app/lib/vapron-dispatch.js`, sends the token (`TALLRIG_API_TOKEN`, or `VAPRON_API_TOKEN`) as
@@ -84,7 +85,7 @@ commits — nobody had run the deploy procedure above since the initial 2026-07-
 `gatetest.io/` served a cached "Page Not Found" page (200 status, `s-maxage=31536000` — a stale
 Next.js response cached for a year), `/api/status`, `/api/mcp`, `/icon.png` all 404.
 
-Also found: the live DNS zone had a **second** `A gatetest.io → 149.28.119.158` record (and one
+Also found: the live DNS zone had a **second** `A gatetest.io → 149.28.119.158` record (and one <!-- retired-name-ok: dated 2026-07-16 incident -->
 for `www`) alongside the correct `<box-ip>` one — direct violation of this doc's own "DNS
 follows hosting... never → 158" rule above. Port 443 on 158 isn't listening at all (it's a
 backend-only box per the two-box model), so any client whose DNS resolver picked that IP in the

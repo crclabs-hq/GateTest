@@ -10,13 +10,12 @@
  *   https://api.tallrig.com/api/health         → 200 {"status":"ok"}
  *   https://tallrig.com/api/health/status      → 200, public, `overall`
  *   https://tallrig.com/api/platform/email/send → 401 (key-gated, exists)
- *   https://crontech.ai/                       → 301 https://tallrig.com/
- *   https://vapron.ai/                         → 200, same box, same
- *                                                 Tallrig-branded page
- *                                                 (transition window)
  *   https://tallrig.net                        → TLS not served yet
- * So the defaults below are Tallrig's; vapron.* still answers but is the
- * OLD name and nothing here should point at it. The env precedence keeps
+ * Re-measured 2026-10-07: tallrig.com, api.tallrig.com/api/health and
+ * tallrig.com/api/health/status → 200, served from 64.177.13.38.
+ * So the defaults below are Tallrig's. Both pre-rename domains are retired
+ * (Craig, 2026-10-07: Crontech's and Vapron's) and nothing here may point
+ * at either. The env precedence keeps
  * VAPRON_* and CRONTECH_* readable so a box that has not renamed its variables
  * keeps working (see docs/ops/tallrig-cutover.md for the flip).
  *
@@ -54,7 +53,7 @@ const PLATFORM_DEFAULTS = Object.freeze({
    * not renamed them yet.
    */
   servicePrefix: 'tallrig',
-  /** Where the legacy crontech.ai redirect must finally land (301 → tallrig.com, measured). */
+  /** The platform's canonical bare host (PLATFORM_CANONICAL_HOST overrides). */
   canonicalHost: 'tallrig.com',
 });
 
@@ -122,7 +121,12 @@ function platformServicePrefix(env = process.env) {
   return typeof v === 'string' && /^[a-z][a-z0-9-]*$/.test(v.trim()) ? v.trim() : PLATFORM_DEFAULTS.servicePrefix;
 }
 
-/** Host the legacy crontech.ai redirect must finally reach. */
+/**
+ * The platform's canonical bare host. Until 2026-10-07 this was the target
+ * the legacy-domain redirect probe asserted; that probe was dropped when the
+ * pre-rename domain was retired, and the value stays as the env-driven
+ * canonical host.
+ */
 function platformCanonicalHost(env = process.env) {
   const v = env.PLATFORM_CANONICAL_HOST;
   if (typeof v === 'string' && v.trim()) return v.trim().toLowerCase();

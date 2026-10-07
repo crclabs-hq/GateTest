@@ -29,16 +29,16 @@ function makeSpec(overrides = {}) {
     ssh_user: 'gatetest',
     ssh_key_path: '~/.ssh/gatetest_scanner',
     services: [
-      { name: 'crontech-web', state: 'active' },
-      { name: 'crontech-api', state: 'active' },
+      { name: 'example-web', state: 'active' },
+      { name: 'example-api', state: 'active' },
       { name: 'caddy', state: 'active' },
     ],
     ports: [80, 443, 3000],
     paths: [
       { path: '/var/log/caddy', owner: 'caddy', group: 'caddy', mode: '755' },
     ],
-    certs: [{ domain: 'crontech.ai', min_days: 14 }],
-    endpoints: [{ url: 'https://crontech.ai/', expect_status: 200 }],
+    certs: [{ domain: 'example.com', min_days: 14 }],
+    endpoints: [{ url: 'https://example.com/', expect_status: 200 }],
     disk: { path: '/', min_free_pct: 20 },
     crash_loop: { max_restarts_per_hour: 10 },
     ...overrides,
@@ -156,9 +156,9 @@ describe('infra-scanner: helpers', () => {
   });
 
   it('loadSpec reads the shipped example spec file', () => {
-    const specPath = path.resolve(__dirname, '..', 'integrations', 'infra', 'example-crontech.spec.yaml');
+    const specPath = path.resolve(__dirname, '..', 'integrations', 'infra', 'example-platform.spec.yaml');
     const spec = loadSpec(specPath);
-    assert.strictEqual(spec.host, '45.76.171.37');
+    assert.strictEqual(spec.host, '203.0.113.10');
     assert.strictEqual(spec.ssh_user, 'deploy');
     assert.ok(Array.isArray(spec.services));
     assert.ok(spec.services.length >= 4);
@@ -209,7 +209,7 @@ describe('infra-scanner: all checks pass', () => {
 describe('infra-scanner: one service fail', () => {
   it('reports a failing service as the only issue', async () => {
     let callIdx = 0;
-    const services = ['active', 'failed', 'active']; // crontech-api is down
+    const services = ['active', 'failed', 'active']; // example-api is down
     const scanner = new InfraScanner({
       sshExecutor: () => async (cmd) => {
         if (cmd.includes('systemctl is-active')) {
@@ -231,7 +231,7 @@ describe('infra-scanner: one service fail', () => {
     assert.strictEqual(report.sections.services.status, 'failed');
     assert.strictEqual(report.sections.services.issues, 1);
     const failing = report.sections.services.checks.find((c) => !c.ok);
-    assert.strictEqual(failing.service, 'crontech-api');
+    assert.strictEqual(failing.service, 'example-api');
     assert.match(failing.detail, /failed/);
     // Everything else still passes
     assert.strictEqual(report.sections.ports.status, 'passed');
@@ -318,7 +318,7 @@ describe('infra-scanner: crash-loop detection', () => {
         if (cmd.startsWith('curl -k')) return { stdout: '200', stderr: '', code: 0 };
         if (cmd.includes('df -P')) return { stdout: DF_20PCT_FREE, stderr: '', code: 0 };
         if (cmd.includes('journalctl')) {
-          // 2nd service (crontech-api) is crash-looping: 42 restarts
+          // 2nd service (example-api) is crash-looping: 42 restarts
           const count = svcCount === 1 ? '42\n' : '1\n';
           svcCount++;
           return { stdout: count, stderr: '', code: 0 };

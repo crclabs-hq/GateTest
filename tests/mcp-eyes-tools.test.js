@@ -44,15 +44,15 @@ describe('get_visual_diff — synthetic baseline tree', () => {
   before(() => {
     projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-eyes-'));
     baselineDir = path.join(projectRoot, '.gatetest', 'visual-baselines');
-    // vapron.ai/desktop: baseline + current + diff for route "/" (slug index)
-    const vpDesktop = path.join(baselineDir, 'vapron.ai', 'desktop');
+    // example.com/desktop: baseline + current + diff for route "/" (slug index)
+    const vpDesktop = path.join(baselineDir, 'example.com', 'desktop');
     fs.mkdirSync(path.join(vpDesktop, 'current'), { recursive: true });
     fs.mkdirSync(path.join(vpDesktop, 'diff'), { recursive: true });
     fs.writeFileSync(path.join(vpDesktop, 'index.png'), solidPng(40, 30, [0, 128, 0]));
     fs.writeFileSync(path.join(vpDesktop, 'current', 'index.png'), solidPng(40, 30, [128, 0, 0]));
     fs.writeFileSync(path.join(vpDesktop, 'diff', 'index.png'), solidPng(40, 30, [255, 0, 0]));
-    // vapron.ai/mobile: baseline ONLY for route /pricing
-    const vpMobile = path.join(baselineDir, 'vapron.ai', 'mobile');
+    // example.com/mobile: baseline ONLY for route /pricing
+    const vpMobile = path.join(baselineDir, 'example.com', 'mobile');
     fs.mkdirSync(vpMobile, { recursive: true });
     fs.writeFileSync(path.join(vpMobile, 'pricing.png'), solidPng(20, 40, [0, 0, 128]));
   });
@@ -100,7 +100,7 @@ describe('get_visual_diff — synthetic baseline tree', () => {
     assert.ok(!imageOf(res), 'should not return an image');
     const text = textOf(res);
     assert.match(text, /Available baselines/);
-    assert.match(text, /vapron\.ai/);
+    assert.match(text, /example\.com/);
     assert.match(text, /route-slug: `index`/);
   });
 

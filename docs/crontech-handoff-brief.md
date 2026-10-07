@@ -1,3 +1,5 @@
+> **ARCHIVED — Crontech is retired (now Tallrig, 2026-10-07); kept as a dated record.**
+
 # Crontech-side implementation brief — copy/paste this into the Crontech Claude session
 
 > **Instructions for Craig:** Open a Claude Code session in the Crontech repo, paste everything below (from `## Task` to the end of this file). The Crontech Claude has all the context it needs.

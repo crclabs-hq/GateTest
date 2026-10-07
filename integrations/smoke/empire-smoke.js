@@ -5,53 +5,40 @@
  * (platform hosts from website/app/lib/platform-config.js — Tallrig today):
  *   - tallrig.com homepage          (200 + body says the platform's name)
  *   - api.tallrig.com /api/health   (status:"ok")
- *   - crontech.ai -> tallrig.com    (the rename redirect still stands)
  *   - gluecron.com apex             (soft-skip on NXDOMAIN)
  *   - gluecron.com platform-status  (healthy:true)
  *   - gatetest platform-status      (healthy:true AND a real commit)
  *   - tallrig.com:443 TLS expiry    (warn <14d)
  *
- * RENAMED AGAIN 2026-09-14: Vapron became Tallrig ("vapron is no longer" —
- * Craig). Measured 2026-09-15 before flipping the config defaults:
+ * The platform has been renamed twice (Crontech -> Vapron 2026-06-12,
+ * Vapron -> Tallrig 2026-09-14). Both pre-rename domains are now retired
+ * (Craig, 2026-10-07), so nothing here probes them any more.
  *
- *     https://tallrig.com/               -> 200, body says "Tallrig" (and
- *                                           NOT "vapron" — the old keyword
- *                                           would have failed a healthy site)
- *     https://api.tallrig.com/api/health -> 200 {"status":"ok"}
- *     https://crontech.ai/               -> 301 to https://tallrig.com/
- *     https://vapron.ai/                 -> 200, same box, Tallrig-branded
+ * REMOVED 2026-10-07: the `crontech-redirect` probe. It asserted the
+ * pre-rename domain still 301'd to the platform's canonical host. Reason:
+ * crontech.ai retired (Craig, 2026-10-07) — it no longer answers at all
+ * (measured 000 the same day), so the probe could only ever be red.
+ * The dated measurements behind every earlier change are in git history
+ * and docs/HISTORY.md.
  *
- * TARGETS CORRECTED 2026-08-29. Crontech was renamed Vapron on 2026-06-12 and
- * this file was never updated, so three of its five probes could not have
- * passed. Measured before rewriting, not assumed:
- *
- *     https://crontech.ai/              -> 301 to https://vapron.ai/
- *     https://api.crontech.ai/api/health -> 000 (host does not resolve)
- *     https://gluecron.crontech.ai/      -> 000 (host does not resolve)
- *     https://vapron.ai/                 -> 200, body says "Vapron"
- *     https://api.vapron.ai/api/health   -> 200
- *
- * Two failures were baked in beyond the hostnames:
- *   1. The homepage probe required the body to contain "Crontech". vapron.ai
- *      serves "Vapron", so it would have failed on a perfectly healthy site.
- *   2. The health probe required `ok: true`, but Vapron answers
- *      `{"status":"ok","checks":[...]}`. Correct host, still red.
- * Both are why a probe nobody runs is worse than no probe: it rots silently
- * and you only discover it the day you need it.
- *
- * The `crontech-redirect` probe exists because the redirect is load-bearing —
- * every link, bookmark and doc written before the rename depends on it, and
- * nothing else in the estate would notice if it broke.
+ * Why the keyword and health-shape rules below look the way they do: on
+ * 2026-08-29 this file was found never to have run since it was written,
+ * and three of its five probes could not have passed — hosts that no longer
+ * resolved, a homepage keyword naming the previous brand, and a health probe
+ * demanding `ok:true` from a platform that answers `{"status":"ok"}`. A probe
+ * nobody runs is worse than no probe: it rots silently and you only discover
+ * it the day you need it.
  *
  * `gatetest-status` additionally asserts the reported commit is not
  * "unknown"/empty: a deployment serving an unidentifiable build is the
  * KI #79 class (production silently stale) and a green homepage hides it.
  *
- * KNOWN GAP, deliberately not faked: vapron.ai has no /api/platform-status
- * (404 as of 2026-08-29), so it is probed via its homepage + api health
- * instead. Gluecron answers the contract but reports version "dev" /
- * commit "unknown" — that is KI #81, tracked there, and NOT asserted here
- * because a probe that fails on a known-open issue is just noise.
+ * KNOWN GAP, deliberately not faked: the platform has never served
+ * /api/platform-status (404, re-measured on tallrig.com 2026-10-07), so it
+ * is probed via its homepage + api health instead. Gluecron answers the
+ * contract but reports version "dev" / commit "unknown" — that is KI #81,
+ * tracked there, and NOT asserted here because a probe that fails on a
+ * known-open issue is just noise.
  *
  * All probes run in parallel. A probe answering in over SLOW_MS (5s) is
  * downgraded to a warning; one that has not answered by DEFAULT_TIMEOUT_MS
@@ -75,8 +62,8 @@ const DEFAULT_TIMEOUT_MS = 20000;
 // slow" and "down" are different operational facts and must not share a
 // colour.
 //
-// Measured 2026-08-29, and the spread is the whole argument: vapron.ai's
-// 365KB homepage took 1.5s / 9.2s / 19.8s from a New Zealand dev box, and
+// Measured 2026-08-29, and the spread is the whole argument: the platform's
+// 365KB homepage (then under its pre-rename name) took 1.5s / 9.2s / 19.8s from a New Zealand dev box, and
 // ~300ms from a GitHub runner — the SAME page, the same minute. TTFB was
 // 0.5-3.7s in both cases, so the server answers promptly and it is bulk
 // transfer over one network path that drags.
@@ -100,11 +87,7 @@ const DEFAULT_URLS = {
   platformApiHealth: `${platform.PLATFORM_API_URL}/api/health`,
   /** The word a healthy platform homepage must contain (its product name). */
   platformKeyword: platform.PLATFORM_NAME,
-  // The rename redirect. Must keep answering 3xx and FINALLY land on the
-  // platform's canonical host (one intermediate hop is tolerated during a
-  // rename window, e.g. crontech.ai -> vapron.ai -> tallrig.com).
-  crontechRedirect: 'https://crontech.ai/',
-  redirectHost: platform.platformCanonicalHost(),
+  // No legacy-domain redirect probe: crontech.ai retired (Craig, 2026-10-07).
   gluecronApex: 'https://gluecron.com/',
   gluecronStatus: 'https://gluecron.com/api/platform-status',
   // Never a literal — the domain lives in exactly one place (Bible: THE DOMAIN).
@@ -187,7 +170,7 @@ async function runProbe(name, fn, timeoutMs, slowMs = SLOW_MS) {
  * or a misrouted vhost all look identical to a status-code-only check. And
  * the keyword must be the CURRENT name: tallrig.com's body has zero
  * occurrences of "vapron" (measured 2026-09-15), so the old literal would
- * have failed a healthy site exactly as "Crontech" did in 2026-08.
+ * have failed a healthy site exactly as the first brand name did in 2026-08.
  */
 async function probePlatformHome(fetchFn, url, keyword = platform.PLATFORM_NAME) {
   const res = await fetchFn(url, { method: 'GET', redirect: 'follow' });
@@ -219,10 +202,10 @@ async function probePlatformHome(fetchFn, url, keyword = platform.PLATFORM_NAME)
 /**
  * Probe: an API health endpoint.
  *
- * Accepts BOTH shapes in use across the estate — Vapron answers
- * `{"status":"ok","checks":[...]}` while others answer `{"ok":true}`. The
- * previous version demanded `ok:true` only, which would have failed Vapron
- * even once pointed at the right host.
+ * Accepts BOTH shapes in use across the estate — the platform (Tallrig)
+ * answers `{"status":"ok","checks":[...]}` while others answer `{"ok":true}`.
+ * An earlier version demanded `ok:true` only, which failed the platform even
+ * once pointed at the right host.
  *
  * When a `checks` array is present, a single failing check degrades to warn:
  * the service is answering, but something behind it is not.
@@ -254,62 +237,6 @@ async function probeApiHealth(fetchFn, url) {
     }
   }
   return { status: 'pass', detail: 'health ok' };
-}
-
-/**
- * Probe: a permanent redirect still points where it should.
- *
- * Guards the crontech.ai -> platform rename (crontech.ai -> tallrig.com today). Every pre-rename link, bookmark and
- * doc depends on this hop, and nothing else in the estate would notice if it
- * quietly stopped resolving.
- */
-/** Hops followed before the chain is declared not to reach expectedHost. */
-const MAX_REDIRECT_HOPS = 3;
-
-async function probeRedirect(fetchFn, url, expectedHost) {
-  // Follow the chain by hand, one hop at a time, and pass as soon as a hop
-  // lands on expectedHost. During a rename window the legacy host may 301
-  // to the previous name, which then 301s to the new one — the FINAL
-  // destination is what matters, not the first Location header.
-  let current = url;
-  const hops = [];
-  let lastHost = null;
-  for (let i = 0; i < MAX_REDIRECT_HOPS; i += 1) {
-    let res;
-    try {
-      res = await fetchFn(current, { method: 'GET', redirect: 'manual' });
-    } catch (err) { // error-ok — the FIRST hop's failure is the probe's failure (rethrown); a later hop that cannot be reached is reported as "redirects to X, expected Y" with the reason, which is the verdict a rename-window monitor needs
-      if (!lastHost) throw err;
-      return { status: 'fail', detail: `redirects to ${lastHost}, expected ${expectedHost} (${lastHost} unreachable: ${err && err.message ? err.message : err})` };
-    }
-    if (!res) {
-      return { status: 'fail', detail: hops.length ? `no response from ${current} after ${hops.join(', ')}` : 'no response' };
-    }
-    if (res.status < 300 || res.status > 399) {
-      return lastHost
-        ? { status: 'fail', detail: `redirects to ${lastHost}, expected ${expectedHost}` }
-        : { status: 'fail', detail: `expected a 3xx redirect, got ${res.status}` };
-    }
-    const location = res.headers && typeof res.headers.get === 'function'
-      ? res.headers.get('location')
-      : null;
-    if (!location) {
-      return { status: 'fail', detail: `${res.status} with no Location header` };
-    }
-    let next;
-    try {
-      next = new URL(location, current);
-    } catch {
-      return { status: 'fail', detail: `unparseable Location: ${location}` };
-    }
-    hops.push(`${res.status} -> ${next.hostname}`);
-    lastHost = next.hostname;
-    if (next.hostname === expectedHost) {
-      return { status: 'pass', detail: hops.join(', ') };
-    }
-    current = next.href;
-  }
-  return { status: 'fail', detail: `redirect chain (${hops.join(', ')}) did not reach ${expectedHost} within ${MAX_REDIRECT_HOPS} hops` };
 }
 
 /**
@@ -474,7 +401,6 @@ async function runEmpireSmoke(opts = {}) {
   const probes = await Promise.all([
     runProbe('platform-home', () => probePlatformHome(fetchFn, urls.platformHome, urls.platformKeyword), timeoutMs, slowMs),
     runProbe('platform-api-health', () => probeApiHealth(fetchFn, urls.platformApiHealth), timeoutMs, slowMs),
-    runProbe('crontech-redirect', () => probeRedirect(fetchFn, urls.crontechRedirect, urls.redirectHost), timeoutMs, slowMs),
     runProbe('gluecron-apex', () => probeGluecronApex(fetchFn, resolveFn, urls.gluecronApex), timeoutMs, slowMs),
     runProbe('gluecron-status', () => probePlatformStatus(fetchFn, urls.gluecronStatus), timeoutMs, slowMs),
     runProbe('gatetest-status', () => probePlatformStatus(fetchFn, urls.gatetestStatus, { requireCommit: true }), timeoutMs, slowMs),
@@ -532,7 +458,6 @@ module.exports = {
   renderMarkdown,
   probePlatformHome,
   probeApiHealth,
-  probeRedirect,
   probeGluecronApex,
   probePlatformStatus,
   probeCert,

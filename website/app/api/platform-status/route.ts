@@ -19,10 +19,10 @@ const BUILT_AT = buildInfo.builtAt ?? null;
 
 // Sibling URLs come from ONE registry shared with the admin health
 // aggregator (app/lib/platform-siblings.js). They used to be written out
-// here as literals; the Vapron entry said `https://vapron.ai/api/platform-status`
-// long after that path was measured at 404 and corrected in the admin copy —
-// this map is how other products discover Vapron, so it was handing them a
-// dead URL. Resolved per-request, not at module load, so a deployment can
+// here as literals; the platform entry (then Vapron) advertised a site-host
+// `/api/platform-status` URL long after that path was measured at 404 and
+// corrected in the admin copy — this map is how other products discover the
+// platform, so it was handing them a dead URL. Resolved per-request, not at module load, so a deployment can
 // repoint a sibling with an env var without a rebuild.
 
 export const dynamic = "force-dynamic";
