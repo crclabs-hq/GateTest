@@ -136,15 +136,27 @@ function breaksHueLaw(color) {
 }
 
 /**
- * Every hue-law breach a source file carries: banned-family utility classes
- * and warm colour literals.
+ * Pictographic glyphs (Unicode Extended_Pictographic, with any variation
+ * selector). Their colour comes from the FONT, not from CSS: ❌ and 🧠 paint
+ * red and pink in both themes whatever `color` says, and a ⚠ or ☢ with no
+ * VS16 still falls back to a colour-emoji face wherever the text font lacks
+ * it. So the source ratchet counts every one, and the browser walk draws each
+ * one and measures its pixels. The admin's severity marks — ■ ◆ ◐ ○ ● ◌ ✓ ✗ —
+ * are geometric shapes outside this class and paint in the text colour.
+ */
+const PICTOGRAPHIC_RE = /\p{Extended_Pictographic}[︎️]?/gu;
+
+/**
+ * Every hue-law breach a source file carries: banned-family utility classes,
+ * warm colour literals, and pictographic (colour-font) glyphs.
  * @param {string} source
- * @returns {{utilities:string[], literals:string[]}}
+ * @returns {{utilities:string[], literals:string[], glyphs:string[]}}
  */
 function findHueBreaches(source) {
   const utilities = source.match(BANNED_UTILITY_RE) || [];
   const literals = (source.match(COLOR_LITERAL_RE) || []).filter((lit) => breaksHueLaw(lit) === true);
-  return { utilities, literals };
+  const glyphs = source.match(PICTOGRAPHIC_RE) || [];
+  return { utilities, literals, glyphs };
 }
 
 /**
@@ -195,6 +207,7 @@ module.exports = {
   hueOf,
   isBannedHue,
   breaksHueLaw,
+  PICTOGRAPHIC_RE,
   findHueBreaches,
   relativeLuminance,
   contrastRatio,

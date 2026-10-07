@@ -156,7 +156,7 @@ export function WatchdogTab() {
         {/* Add watch form */}
         <div className="rounded-xl bg-white border border-gray-200 shadow-sm p-6">
           <h3 className="font-bold text-gray-900 mb-1 flex items-center gap-2">
-            <span className="text-xl">🔄</span> Scheduled Flywheel
+            Scheduled Flywheel
           </h3>
           <p className="text-xs text-gray-500 mb-4">
             GateTest scans a repo or server every N minutes and auto-fixes issues. Uses quick-tier scans for health checks.

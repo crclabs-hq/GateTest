@@ -8,7 +8,7 @@ const STATUS_GLYPH: Record<FileFixStatus, string> = {
   fixing: "…",
   done: "✓",
   not_fixed: "–",
-  timeout: "⏱",
+  timeout: "◌",
   failed: "✗",
 };
 

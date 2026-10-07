@@ -16,7 +16,8 @@
 //   2. the token contract in website/app/admin/tokens.css — the §2 values,
 //      identical structure in all three theme blocks, no warm token, no
 //      dark rail, legacy names as pure aliases, WCAG contrast;
-//   3. a per-file SOURCE ratchet: a new warm utility or literal anywhere under
+//   3. a per-file SOURCE ratchet: a new warm utility, literal or pictographic
+//      glyph (emoji paint their own colour; zero allowed) anywhere under
 //      website/app/admin fails here, and a file that drops below its pinned
 //      count fails until the pin is lowered — the allowlist only shrinks;
 //   4. the neutraliser: every warm utility still in use renders as ink (a
@@ -132,6 +133,17 @@ describe('the hue law (website/app/lib/admin-hue.js)', () => {
     assert.deepEqual(literals, ['#dc2626']);
   });
 
+  it('glyphs: colour-font pictographs count (with or without a variation selector); the severity marks do not', () => {
+    // POSITIVE CONTROL — the glyphs the reviewer measured painting red/pink on
+    // /admin (❌ 522/522 warm pixels, 🧠 258/631), plus a text-default ⚠ and ☢
+    // that fall back to a colour-emoji face when the text font lacks them.
+    const warm = '❌ 🧠 ⚡ 🎉 💡 📋 🔄 ✅ ⚠️ ⚠ ☢ ⏱ ▶';
+    assert.deepEqual(hue.findHueBreaches(warm).glyphs, ['❌', '🧠', '⚡', '🎉', '💡', '📋', '🔄', '✅', '⚠️', '⚠', '☢', '⏱', '▶']);
+    // NEGATIVE CONTROL — the design-law marks and plain typography paint in
+    // the CSS text colour, which the browser walk already measures.
+    assert.deepEqual(hue.findHueBreaches('■ ◆ ◐ ○ ● ◌ ✓ ✗ · … – — → ←').glyphs, []);
+  });
+
   it('contrast is WCAG 2.x and refuses unreadable input', () => {
     assert.equal(hue.contrastRatio('#000000', '#ffffff').toFixed(1), '21.0');
     assert.equal(hue.contrastRatio('#ffffff', '#ffffff'), 1);
@@ -212,8 +224,8 @@ describe('source ratchet over website/app/admin', () => {
   const counts = Object.fromEntries(
     scanned()
       .map((f) => {
-        const { utilities, literals } = hue.findHueBreaches(read(f));
-        return [rel(f), utilities.length + literals.length];
+        const { utilities, literals, glyphs } = hue.findHueBreaches(read(f));
+        return [rel(f), utilities.length + literals.length + glyphs.length];
       })
       .filter(([, n]) => n > 0),
   );
@@ -234,6 +246,14 @@ describe('source ratchet over website/app/admin', () => {
       .filter(([file, pinned]) => (counts[file] || 0) < pinned)
       .map(([file, pinned]) => `${file}: now ${counts[file] || 0}, pinned ${pinned}`);
     assert.deepEqual(stale, []);
+  });
+
+  it('no pictographic glyph anywhere in the admin — zero, not pinned (their colour is the font, not CSS)', () => {
+    // Measured on this branch before the fix: 25 across 10 files (❌ ✅ ⚠️ 🧠 ⚡
+    // 🎉 💡 📋 🔄 ☢ ⏱ ▶). A per-file pin alone would let a glyph in where a
+    // utility left, so glyphs carry their own zero.
+    const found = scanned().flatMap((f) => hue.findHueBreaches(read(f)).glyphs.map((g) => `${rel(f)}: ${g}`));
+    assert.deepEqual(found, [], 'use a design-law mark (■ ◆ ◐ ○ ● ◌) or a word, never an emoji');
   });
 
   it('hn-launch (the orange page) is token-native and stays at zero', () => {

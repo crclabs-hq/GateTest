@@ -171,7 +171,7 @@ export function PlatformsTab() {
       <div className="rounded-xl bg-blue-50 border border-blue-200 p-4">
         <p className="text-xs text-blue-700">
           <strong>How it works:</strong> When GateTest&apos;s GitHub App processes a push or PR from a
-          registered org, it automatically uses strict mode — findings show as ✅ or ❌ in the
+          registered org, it automatically uses strict mode — findings show as pass or fail in the
           PR checks tab, with no &ldquo;advisory mode&rdquo; label. Works for all repos under that org.
           You can also set <code className="bg-blue-100 px-1 rounded">GATETEST_ADMIN_ORGS</code> in
           Tallrig → Platform secrets (then <em>Apply to live app</em>) for a code-level fallback.

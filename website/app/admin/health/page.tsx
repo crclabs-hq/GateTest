@@ -75,8 +75,6 @@ function getSuggestion(check: Check): string | null {
 }
 
 function formatCheckForCopy(check: Check): string {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const _icon = check.status === "ok" ? "✅" : check.status === "warn" ? "⚠️" : check.status === "fail" ? "❌" : "⏳";
   const suggestion = getSuggestion(check);
   let text = `[${check.status.toUpperCase()}] ${check.label}`;
   if (check.detail) text += `\nDetail: ${check.detail}`;
@@ -99,27 +97,27 @@ function formatFullReport(report: HealthReport): string {
   const failures = report.checks.filter((c) => c.status === "fail");
 
   if (failures.length > 0) {
-    lines.push("## ❌ Failures");
+    lines.push("## Failures");
     for (const c of failures) {
       lines.push(`- **${c.label}**: ${c.detail || "No detail"}`);
       const s = getSuggestion(c);
-      if (s) lines.push(`  - 💡 Fix: ${s}`);
+      if (s) lines.push(`  - Fix: ${s}`);
     }
     lines.push("");
   }
 
   if (warnings.length > 0) {
-    lines.push("## ⚠️ Warnings");
+    lines.push("## Warnings");
     for (const c of warnings) {
       lines.push(`- **${c.label}**: ${c.detail || "No detail"}`);
       const s = getSuggestion(c);
-      if (s) lines.push(`  - 💡 Fix: ${s}`);
+      if (s) lines.push(`  - Fix: ${s}`);
     }
     lines.push("");
   }
 
   if (passed.length > 0) {
-    lines.push("## ✅ Passed");
+    lines.push("## Passed");
     for (const c of passed) {
       lines.push(`- ${c.label}: ${c.detail || "OK"}${typeof c.duration === "number" ? ` (${c.duration}ms)` : ""}`);
     }
@@ -170,7 +168,7 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
       title={label || "Copy to clipboard"}
       className="px-2 py-1 text-xs rounded-md border border-border hover:bg-slate-100 transition-colors shrink-0"
     >
-      {copied ? "Copied!" : "📋 Copy"}
+      {copied ? "Copied!" : "Copy"}
     </button>
   );
 }
@@ -282,7 +280,6 @@ export default function HealthPage() {
                 </>
               ) : (
                 <>
-                  <span className="text-2xl">▶</span>
                   <span>Run Full Self-Test</span>
                 </>
               )}
@@ -421,7 +418,7 @@ export default function HealthPage() {
 
                     {suggestion && (
                       <div className="mt-3">
-                        <p className="text-xs font-semibold text-muted uppercase tracking-wider mb-1">💡 How to fix</p>
+                        <p className="text-xs font-semibold text-muted uppercase tracking-wider mb-1">How to fix</p>
                         <p className="text-sm text-foreground">
                           {suggestion}
                         </p>

@@ -133,7 +133,6 @@ export function ServerScanTab() {
           {fixes && Object.keys(fixes).length > 0 && (
             <div className="rounded-xl bg-white border border-gray-200 shadow-sm p-5 border-l-4 border-l-accent">
               <div className="flex items-center gap-2 mb-4">
-                <span className="text-accent text-lg">⚡</span>
                 <h3 className="font-bold">Ready-to-paste fixes</h3>
               </div>
               <div className="space-y-5">
