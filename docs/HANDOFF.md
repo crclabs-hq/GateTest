@@ -1082,7 +1082,10 @@ mail check ok. All five pinned sessions starred ⭐ and told to read their lates
   gatetest.io mail. Tallrig's fix (branch fix/inbound-alecrae-hmac-route: HMAC delivery to the owner
   or 451, never a sink 250) waits on Craig setting ONE shared secret; then Tallrig re-posts the
   stranded mail and Gate sends one test to each of the three mailboxes.
-- **crontech.ai:** retired (Craig). vapron.ai still answers 200 from box B — Tallrig's to shut off.
+- **crontech.ai:** retired (Craig). vapron.ai / api.vapron.ai are NOT retired: legacy names Tallrig
+  keeps serving from box B on purpose (old links, api.vapron.ai and vapron_* MCP integrations); new
+  text uses tallrig.com. Tallrig's GET /api/platform-status is documented but not implemented yet —
+  keep using /api/health/status until Tallrig says it is live.
 
 **Waits on Craig:** (1) the Action/repo decision above; (2) the Tallrig↔AlecRae mail shared secret;
 (3) stale CLAUDE.md lines (L242–262, L311, L314, L335, L459, L499: Crontech/Vapron naming, and
