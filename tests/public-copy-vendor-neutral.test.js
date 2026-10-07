@@ -126,27 +126,12 @@ const SCAN_EXT = /\.(tsx?|jsx?|mjs|cjs|md|txt|json|yml|yaml|sh|php|html|xml)$/;
 // The website is the strict surface: no client names, no chat-product names.
 const WEBSITE = /^website\//;
 
-// ---------------------------------------------------------------------------
-// Forbidden — vendor and model names. `gpt-4`-style ids and OpenAI included so
-// a future "second opinion" mention doesn't leak either.
-// ---------------------------------------------------------------------------
-const FORBIDDEN = /\b(claude|anthropic|fable|sonnet|opus|haiku|openai|gpt-?\d)\b/i;
+// Forbidden vendor/model names, the global allowlist and the identifier
+// stripper live in tests/helpers/vendor-names.js (shared with
+// tests/onboarding-copy-guard.test.js). Client-name and per-file entries
+// below apply only to this guarded scope.
+const { FORBIDDEN, GLOBAL_ALLOW, stripIdentifiers } = require('./helpers/vendor-names');
 
-// ---------------------------------------------------------------------------
-// Allowlist — exact substrings removed before the forbidden regex runs.
-// Global entries apply everywhere; client-name entries only OFF the website;
-// per-file entries only in that file.
-// ---------------------------------------------------------------------------
-const GLOBAL_ALLOW = [
-  // env var names / key acquisition on BYOK paths
-  'ANTHROPIC_API_KEY', 'NEXT_PUBLIC_ANTHROPIC_API_KEY', 'NEXT_PUBLIC_ANTHROPIC_KEY',
-  'ANTHROPIC_KEY_PRESENT', 'CLAUDE_MODEL', 'console.anthropic.com', 'api.anthropic.com', 'sk-ant-',
-  // crawler user-agents (robots.ts)
-  'ClaudeBot', 'Claude-Web', 'anthropic-ai',
-  // file names / module ids / code paths
-  'CLAUDE.md', 'claude-md', 'claudeCompliance', 'claude-compliance', 'anthropic-config', 'anthropic-version', 'claude-code',
-  'ai-ci-fixer-claude', // lib/ai-ci-fixer-claude.js — the transport module's file name
-];
 // MCP clients the user installs the server into — admitted on the npm /
 // Marketplace / CLI surfaces only. The website never names them (2026-09-15);
 // it shows the generic `mcpServers` config block and says "your AI client".
@@ -201,12 +186,6 @@ function stripComments(rel, src) {
       .replace(/([;{}(,])[ \t]*\/\*[\s\S]*?\*\//g, (_, pre) => pre);
   }
   return src;
-}
-
-// Code identifiers glued to other word characters (askClaude, anthropicApiUrl,
-// ANTHROPIC_API_URL, claudeError) are not prose. A bare word is.
-function stripIdentifiers(src) {
-  return src.replace(/\w*(?:claude|anthropic)\w*/gi, (m) => (/^(?:claude|anthropic)$/i.test(m) ? m : ' '));
 }
 
 function walk(dir, out) {

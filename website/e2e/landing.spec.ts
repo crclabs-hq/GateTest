@@ -1,72 +1,69 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+import { TIERS } from "../app/lib/checkout-tiers";
+import { TOTAL_MODULES } from "../app/lib/module-count";
+import { SITE_URL, SUPPORT_EMAIL } from "../app/lib/site-url";
+import { appInstallUrl } from "../app/lib/github-app-permissions";
+
+// Rewritten 2026-10-07 for the onboarding matrix (website/playwright.config.ts,
+// four projects): the old spec asserted a hero, an in-page #repo-url box and
+// #features/#modules anchors the landing no longer has, so it failed on main
+// before any project change. Copy and figures are imported from the data the
+// page renders (tier table, module count, site URL), never typed here.
+
+const isPhone = (page: Page) => (page.viewportSize()?.width ?? 1440) < 1024;
 
 test.describe("Landing Page", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/");
   });
 
-  test("loads and shows hero section", async ({ page }) => {
+  test("loads with one top-level heading", async ({ page }) => {
     await expect(page).toHaveTitle(/GateTest/);
-    await expect(
-      page.getByRole("heading", { name: /Your code has problems/ })
-    ).toBeVisible();
+    await expect(page.locator("h1")).toHaveCount(1);
+    await expect(page.locator("h1")).toBeVisible();
   });
 
-  test("navbar renders with logo and links", async ({ page }) => {
-    await expect(page.locator('a[href="/"]').first()).toBeVisible();
-    await expect(page.locator('a[href="#features"]').first()).toBeVisible();
-    await expect(page.locator('a[href="#modules"]').first()).toBeVisible();
-    await expect(page.locator('a[href="#pricing"]').first()).toBeVisible();
+  test("navbar renders with logo and a visible way to the scanner", async ({ page }) => {
+    await expect(page.locator('header a[href="/"]').first()).toBeVisible();
+    // Desktop: the header's own "scan free" action. Phone: inside the drawer.
+    if (isPhone(page)) await page.getByRole("button", { name: "Open menu" }).click();
+    await expect(page.locator('header a[href="/playground"]').filter({ visible: true }).first()).toBeVisible();
   });
 
-  test("pricing section renders with tiers", async ({ page }) => {
+  test("pricing section renders the one-time tiers from the tier table", async ({ page }) => {
     const pricing = page.locator("#pricing");
     await pricing.scrollIntoViewIfNeeded();
     await expect(pricing).toBeVisible();
-    await expect(page.getByText("$29", { exact: true })).toBeVisible();
-    await expect(page.getByText("$99", { exact: true })).toBeVisible();
-    await expect(page.getByText("Quick Scan").first()).toBeVisible();
-    await expect(page.getByText("Full Scan").first()).toBeVisible();
+    for (const tier of [TIERS.quick, TIERS.full]) {
+      await expect(pricing.getByText(tier.name, { exact: true }).first()).toBeVisible();
+      await expect(pricing.getByText(`$${tier.priceInCents / 100}`, { exact: true }).first()).toBeVisible();
+    }
   });
 
-  test("repo URL input exists in pricing section", async ({ page }) => {
-    const input = page.locator("#repo-url");
-    await input.scrollIntoViewIfNeeded();
-    await expect(input).toBeVisible();
-    await expect(input).toHaveAttribute("placeholder", /github\.com/);
+  test("the hero offers the GitHub App install", async ({ page }) => {
+    await expect(page.locator(`main a[href="${appInstallUrl()}"]`).first()).toBeVisible();
   });
 
-  test("repo URL validation rejects non-GitHub URLs", async ({ page }) => {
-    const input = page.locator("#repo-url");
-    await input.scrollIntoViewIfNeeded();
-    await input.fill("https://example.com/repo");
-    // Click the Quick Scan button
-    await page.locator("text=Run Quick Scan").click();
-    await expect(page.locator("text=Enter a valid GitHub")).toBeVisible();
+  test("GitHub App setup link exists", async ({ page }) => {
+    await expect(page.locator('a[href="/github/setup"]').first()).toBeAttached();
   });
 
-  test("CTA buttons point to pricing", async ({ page }) => {
-    const primaryCta = page.locator('a[href="#pricing"]').first();
-    await expect(primaryCta).toBeVisible();
-  });
-
-  test("GitHub App install link exists", async ({ page }) => {
-    const link = page.locator('a[href="/github/setup"]').first();
-    await expect(link).toBeVisible();
-  });
-
-  test("footer renders with legal links", async ({ page }) => {
-    const footer = page.locator("footer");
+  test("footer renders with legal links and the contact address", async ({ page }) => {
+    const footer = page.getByRole("contentinfo");
     await footer.scrollIntoViewIfNeeded();
     await expect(footer).toBeVisible();
-    await expect(page.locator('a[href="/legal/privacy"]')).toBeVisible();
-    await expect(page.locator('a[href="/legal/terms"]')).toBeVisible();
+    await expect(footer.locator('a[href="/legal/privacy"]')).toBeVisible();
+    await expect(footer.locator('a[href="/legal/terms"]')).toBeVisible();
+    await expect(footer.locator(`a[href="mailto:${SUPPORT_EMAIL}"]`).first()).toBeVisible();
   });
+});
 
-  test("footer has contact email", async ({ page }) => {
-    await expect(
-      page.locator('a[href="mailto:support@gatetest.io"]')
-    ).toBeVisible();
+test.describe("Scanner (/playground)", () => {
+  test("rejects a URL that is not a GitHub repository", async ({ page }) => {
+    await page.goto("/playground");
+    await page.locator("#playground-repo-url").fill("https://example.com/repo");
+    await page.locator("#playground-repo-url").press("Enter");
+    await expect(page.getByText(/Must be a github\.com URL/)).toBeVisible();
   });
 });
 
@@ -82,38 +79,25 @@ test.describe("Legal Pages", () => {
     await expect(page).toHaveTitle(/Privacy Policy/);
     await expect(page.getByRole("heading", { name: /Who We Are/ })).toBeVisible();
   });
-
 });
 
 test.describe("SEO & Meta Tags", () => {
-  test("has correct meta description", async ({ page }) => {
+  test("meta description carries the generated module count", async ({ page }) => {
     await page.goto("/");
     const description = page.locator('meta[name="description"]');
-    await expect(description).toHaveAttribute("content", /scan your entire codebase/);
+    await expect(description).toHaveAttribute("content", new RegExp(`\\b${TOTAL_MODULES}\\b`));
   });
 
   test("has Open Graph tags", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator('meta[property="og:title"]')).toHaveAttribute(
-      "content",
-      /GateTest/
-    );
-    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute(
-      "content",
-      "https://gatetest.io"
-    );
-    await expect(page.locator('meta[property="og:type"]')).toHaveAttribute(
-      "content",
-      "website"
-    );
+    await expect(page.locator('meta[property="og:title"]')).toHaveAttribute("content", /GateTest/);
+    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute("content", SITE_URL);
+    await expect(page.locator('meta[property="og:type"]')).toHaveAttribute("content", "website");
   });
 
   test("has Twitter card tags", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator('meta[name="twitter:card"]')).toHaveAttribute(
-      "content",
-      "summary_large_image"
-    );
+    await expect(page.locator('meta[name="twitter:card"]')).toHaveAttribute("content", "summary_large_image");
   });
 });
 
@@ -127,9 +111,7 @@ test.describe("GitHub Setup Page", () => {
 test.describe("Admin Page", () => {
   test("shows login form when not authenticated", async ({ page }) => {
     await page.goto("/admin");
-    await expect(
-      page.getByRole("heading", { name: "Admin Access" })
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Admin Access" })).toBeVisible();
   });
 });
 
