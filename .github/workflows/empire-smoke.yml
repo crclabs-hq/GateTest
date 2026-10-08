@@ -11,20 +11,22 @@ name: Empire Smoke (cross-product)
 # key was decorative — so the probe had NEVER RUN, from the day it was
 # written until 2026-08-29. That was Known Issue #102.
 #
-# It had rotted accordingly. Crontech was renamed Vapron on 2026-06-12 and
-# three of its five probes could not have passed: api.crontech.ai and
-# gluecron.crontech.ai no longer resolve, the homepage probe demanded the
-# body say "Crontech" when vapron.ai serves "Vapron", and the health probe
-# demanded `ok:true` when Vapron answers `{"status":"ok"}`. All fixed and
-# verified green against the live estate before this workflow was added — a
-# monitor whose first run is red teaches everyone to ignore it.
+# It had rotted accordingly: the platform had been renamed (Crontech ->
+# Vapron, 2026-06-12) and three of its five probes could not have passed —
+# hosts that no longer resolved, a homepage keyword naming the old brand,
+# and a health probe demanding `ok:true` from a platform that answers
+# `{"status":"ok"}`. All fixed and verified green against the live estate
+# before this workflow was added — a monitor whose first run is red teaches
+# everyone to ignore it.
 #
 # WHAT IT COVERS THAT readiness-probe.yml DOES NOT
 # ------------------------------------------------
 # readiness-probe.yml asks "is GateTest production ready?" every 30 minutes.
 # This asks "is the estate up?" — Tallrig and Gluecron are not covered by
-# anything else, and the crontech.ai -> tallrig.com redirect is load-bearing
-# for every pre-rename link while being invisible to every other check.
+# anything else.
+#
+# The `crontech-redirect` probe was dropped 2026-10-07. Reason:
+# crontech.ai retired (Craig, 2026-10-07) — no redirect left to guard.
 #
 # Needs no secrets: every probe is a GET, a DNS lookup or a TLS handshake
 # against a public endpoint. A monitor that needs credentials tends not to

@@ -188,7 +188,7 @@ test('dispatchRuntimeScan — non-200 returns failure with status', async () => 
   const fakeFetch = async () => ({
     ok: false,
     status: 503,
-    text: async () => 'Crontech temporarily unavailable',
+    text: async () => 'Platform temporarily unavailable',
   });
   const r = await dispatchRuntimeScan({
     scanId: 'a',

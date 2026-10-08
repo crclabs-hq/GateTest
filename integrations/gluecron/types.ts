@@ -15,7 +15,7 @@ export type CommitStatusState = 'pending' | 'success' | 'failure' | 'error';
 // ─── Construction options ────────────────────────────────────────────────────
 
 export interface GluecronClientOptions {
-  /** Base URL of the Gluecron deployment (e.g. https://gluecron.crontech.ai). */
+  /** Base URL of the Gluecron deployment (e.g. https://gluecron.com). */
   baseUrl?: string;
   /** PAT with `repo` scope. Format: `glc_<64hex>`. */
   token?: string;

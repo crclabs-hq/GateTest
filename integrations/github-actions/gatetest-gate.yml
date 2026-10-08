@@ -2,7 +2,7 @@
 # GATETEST QUALITY GATE — PROTECTED INTEGRATION FILE
 # ============================================================================
 # This workflow is a permanent integration between GateTest and a protected
-# platform (Crontech / Gluecron). It MUST NOT be removed, weakened, or
+# platform (Tallrig / Gluecron). It MUST NOT be removed, weakened, or
 # disabled without explicit authorization from Craig.
 #
 # See the GateTest Bible (CLAUDE.md) → "PROTECTED PLATFORMS" section.
