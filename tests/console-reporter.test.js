@@ -205,3 +205,41 @@ describe('ConsoleReporter — --timings prints every module\'s elapsed and a run
     assert.match(output, /ciSecurity\s+3\.0s\s+total\s+6\.0s/);
   });
 });
+
+// PR 5 of the onboarding audit: the CLI cannot read /api/sales-status (it
+// runs offline, and an installed npm version would keep selling for as long
+// as it is installed), so the paid "Scan + Fix" pitch is dropped. Snapshot of
+// the lines after the summary when the scan found something.
+describe('ConsoleReporter — no paid upsell (sales-pause single gate)', () => {
+  const found = {
+    gateStatus: 'BLOCKED',
+    modules: { passed: 4, total: 5 },
+    checks: { total: 10, passed: 7, failed: 3, errors: 2, blockingErrors: 2, softErrors: 0, warnings: 1, infoFindings: 0 },
+    fixes: { total: 0 },
+    duration: 900,
+    failedModules: [],
+  };
+
+  function run(env) {
+    const saved = process.env.GATETEST_NO_UPSELL;
+    if (env === undefined) delete process.env.GATETEST_NO_UPSELL; else process.env.GATETEST_NO_UPSELL = env;
+    try {
+      const runner = new EventEmitter();
+      new ConsoleReporter(runner);
+      return captureLog(() => runner.emit('suite:end', found));
+    } finally {
+      if (saved === undefined) delete process.env.GATETEST_NO_UPSELL; else process.env.GATETEST_NO_UPSELL = saved;
+    }
+  }
+
+  it('prints only the free next step: no price, no plan name, no link to buy', () => {
+    const out = run(undefined);
+    const tail = out.slice(out.indexOf('Fix locally'), out.indexOf('Report generated at')).trim();
+    assert.equal(tail, 'Fix locally with your own model provider key: gatetest fix');
+    assert.doesNotMatch(out, /Scan \+ Fix|\$\d|fixable issue|Unlock|pricing/);
+  });
+
+  it('GATETEST_NO_UPSELL=1 silences the next-step line too', () => {
+    assert.doesNotMatch(run('1'), /Fix locally/);
+  });
+});

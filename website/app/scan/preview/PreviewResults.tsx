@@ -7,6 +7,7 @@ import { siteUrl, badgeUrl as badgeUrlFor } from "@/app/lib/site-url";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import { FindingWrong } from "@/app/components/FindingWrong";
+import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 
 interface ModuleSummary {
   module: string;
@@ -30,7 +31,7 @@ interface PreviewResult {
   findings?: PreviewFinding[];
   total?: number;
   truncated?: boolean;
-  nextStep?: { price: string; message: string };
+  nextStep?: { message: string; command?: string; url?: string };
   error?: string;
   hint?: string;
 }
@@ -183,7 +184,10 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
         <div className="rounded-xl bg-success/5 border border-success/20 p-6 text-center">
           <p className="font-mono text-success font-semibold mb-1">[PASS] all 4 modules — no issues found</p>
           <p className="text-sm text-muted mt-2">
-            The Quick tier covers 4 modules. Full scan ($99) runs the {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
+            The Quick tier covers 4 modules.
+            <SalesGate closed={null}>
+              {" "}Full scan ($99) runs the {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
+            </SalesGate>
           </p>
         </div>
       )}
@@ -198,10 +202,14 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
             {result.total! - result.findings!.length} more issue{result.total! - result.findings!.length !== 1 ? "s" : ""} not shown
           </p>
           <p className="text-sm text-muted mb-4">{result.nextStep?.message}</p>
+          <SalesGate closed={<SalesClosedNote className="mb-4" />}>
+            <div className="mb-3">
+              <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
+                See full results — from $29 →
+              </Link>
+            </div>
+          </SalesGate>
           <div className="flex flex-wrap gap-3">
-            <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
-              See full results — from $29 →
-            </Link>
             <Link href="/playground" className="btn-secondary inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
               Scan another repo →
             </Link>
@@ -209,8 +217,9 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
         </div>
       )}
 
-      {/* Upsell: all clear */}
+      {/* Upsell: all clear — a paid prompt, so only while sales are open. */}
       {!result.truncated && issueCount === 0 && (
+        <SalesGate closed={null}>
         <div className="card p-6">
           <p className="font-semibold text-foreground mb-1">Quick scan: all clear.</p>
           <p className="text-sm text-muted mb-4">
@@ -220,10 +229,12 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
             Run full scan — $99 →
           </Link>
         </div>
+        </SalesGate>
       )}
 
-      {/* Upsell: errors found */}
+      {/* Upsell: errors found — a paid prompt, so only while sales are open. */}
       {hasErrors && !result.truncated && (
+        <SalesGate closed={null}>
         <div className="rounded-xl bg-danger/5 border border-danger/20 p-6">
           <p className="font-semibold text-danger mb-1">Real issues found — these need fixing.</p>
           <p className="text-sm text-muted mb-4">
@@ -233,6 +244,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
             Fix these issues — Scan + Fix $199 →
           </Link>
         </div>
+        </SalesGate>
       )}
 
       {/* Add to CI */}

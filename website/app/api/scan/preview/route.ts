@@ -3,11 +3,13 @@
  *
  * Free, no-auth, deliberately limited preview scan. Runs the quick tier
  * (syntax / lint / secrets / codeQuality) against a public repo and returns
- * the top 5 findings. Designed to be invoked by Claude (or any MCP client) on
- * behalf of a user inside a chat — the result feeds the upgrade pitch:
+ * the top 5 findings. Designed to be invoked by an MCP client on behalf of a
+ * user inside a chat.
  *
- *   "Found 47 errors. Here's a sample of 5. Want me to fix all 47?
- *    That's $199. Tap to confirm with Apple/Google Pay."
+ * RETIRED AS A SALES SURFACE (docs/onboarding-audit/05-synthesis.md, PR 5):
+ * this route never names a price or an upgrade. Its next step is the free
+ * path — the hosted free suite or the CLI — whatever the sales switch says,
+ * because an API answer cannot read GET /api/sales-status for its caller.
  *
  * RELIABILITY CONTRACT:
  *   - Hard 12s deadline (Vercel-safe even on cold start).
@@ -37,6 +39,20 @@ export const maxDuration = 15;
 const HARD_DEADLINE_MS = 12_000;
 const MAX_FILES_TO_READ = 60;
 const TOP_FINDINGS = 5;
+
+/** The free local run every next step points at (synthesis §1, CLI door). */
+const LOCAL_CLI = "npx -p @gatetest/cli gatetest --suite quick";
+
+/**
+ * The next step after a preview: always free. `command` is the CLI line;
+ * `url` is the hosted free suite. No tier, no price, no checkout hint.
+ */
+function freeNextStep(total: number): { message: string; command: string; url: string } {
+  const message = total > TOP_FINDINGS
+    ? `Showing the top ${TOP_FINDINGS} of ${total}. Run the CLI locally to see every finding, or scan again on /playground.`
+    : "Run the CLI locally for the full report, or scan again on /playground.";
+  return { message, command: LOCAL_CLI, url: "/playground" };
+}
 
 // Best-effort per-IP throttle. Map is reset on every cold start so this is
 // not a hard limit — it's a "don't accidentally hammer Anthropic / Gluecron
@@ -69,7 +85,7 @@ export async function POST(req: NextRequest) {
       {
         ok: false,
         error: "rate limit — wait 10 seconds between previews",
-        hint: "Free preview is throttled to 1 request per 10s per IP. Upgrade to Quick ($29) to remove the limit.",
+        hint: `Free preview is throttled to 1 request per 10s per IP. Wait 10 seconds, or run it locally: ${LOCAL_CLI}`,
       },
       { status: 429 }
     );
@@ -175,7 +191,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: false,
       error: "preview timed out reading files",
-      hint: "Try again with a smaller repo, or upgrade to Quick ($29) for the full scan.",
+      hint: `Try again with a smaller repo, or run it locally with no time limit: ${LOCAL_CLI}`,
     });
   }
 
@@ -252,15 +268,7 @@ export async function POST(req: NextRequest) {
     total: findings.length,
     blocking,
     truncated: findings.length > TOP_FINDINGS,
-    nextStep: {
-      tier: "quick",
-      price: "$29",
-      message:
-        findings.length > TOP_FINDINGS
-          ? `Showing top ${TOP_FINDINGS} of ${findings.length}. Upgrade to Quick ($29) to see them all + tighter scan limits.`
-          : "Upgrade to Full ($99) for the full suite + auto-fix.",
-      checkoutHint: `POST /api/checkout { tier, repoUrl } to start checkout`,
-    },
+    nextStep: freeNextStep(findings.length),
     // Launch feedback channel: the first strangers hit exactly this
     // endpoint. Wrong or missing finding → we want the report, not the churn.
     feedback: {
@@ -284,6 +292,6 @@ export async function GET() {
     modulesRun: modulesRun || [],
     notRun: "lint (loads your ESLint config, which is code — runs in the CLI and the GitHub Action, not on our host)",
     tier: "free",
-    upgradePath: ["quick ($29)", "full ($99)", "scan_fix ($199)", "forensic ($399)"],
+    nextStep: freeNextStep(0),
   });
 }

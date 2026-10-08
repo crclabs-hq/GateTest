@@ -14,7 +14,7 @@ import { useEffect, useState } from "react";
  * it just falls back to "system" for that visit.
  */
 
-const THEME_STORAGE_KEY = "gatetest-theme";
+export const THEME_STORAGE_KEY = "gatetest-theme";
 type ThemeChoice = "system" | "light" | "dark";
 
 function readStored(): ThemeChoice {
