@@ -55,6 +55,7 @@ const PAGES = [
   '/admin/learning',
   '/admin/pipeline-trace',
   '/admin/integrations/tallrig',
+  '/admin/secrets',
   '/admin/hn-launch',
 ];
 

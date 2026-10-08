@@ -21,6 +21,8 @@ const path = require('node:path');
 
 const ADMIN = path.join(__dirname, '..', 'website', 'app', 'admin');
 const css = fs.readFileSync(path.join(ADMIN, 'admin.css'), 'utf8');
+// The theme values live in tokens.css since admin PR #1; admin.css is structure.
+const tokensCss = fs.readFileSync(path.join(ADMIN, 'tokens.css'), 'utf8');
 
 function adminSources(dir = ADMIN, out = []) {
   for (const name of fs.readdirSync(dir)) {
@@ -40,9 +42,9 @@ describe('admin input contrast', () => {
   it('every admin text input, textarea and select takes theme colours from --gt-admin-* tokens', () => {
     const rule = css.match(/\.gt-admin-root :is\(input:not\([^{]*\{([^}]*)\}/);
     assert.ok(rule, 'the admin input rule is missing from admin.css');
-    assert.match(rule[1], /background-color:\s*var\(--gt-admin-bg-alt\)/);
-    assert.match(rule[1], /color:\s*var\(--gt-admin-fg\)/);
-    assert.match(css, /\.gt-admin-root :is\(input, textarea\)::placeholder\s*\{[^}]*color:\s*var\(--gt-admin-muted\)/);
+    assert.match(rule[1], /background-color:\s*var\(--gt-admin-surface\)/);
+    assert.match(rule[1], /color:\s*var\(--gt-admin-ink-1\)/);
+    assert.match(css, /\.gt-admin-root :is\(input, textarea\)::placeholder\s*\{[^}]*color:\s*var\(--gt-admin-ink-3\)/);
   });
 
   it('admin.css is not inside a Tailwind @layer, so its rules beat utility classes', () => {
@@ -62,10 +64,13 @@ describe('admin input contrast', () => {
     assert.deepEqual(unmapped, [], `admin.css has no dark-mode mapping for: ${unmapped.join(', ')}`);
   });
 
-  it('the mapped values are theme tokens defined for light, system-dark and explicit dark', () => {
+  it('the mapped values alias a canonical token that is defined for White, system-Black and explicit Black', () => {
     for (const token of ['--gt-admin-l-card', '--gt-admin-l-text-strong', '--gt-admin-l-text-4', '--gt-admin-l-line']) {
-      const defs = css.split(`${token}:`).length - 1;
-      assert.equal(defs, 3, `${token} must be defined in all three theme blocks (found ${defs})`);
+      const alias = tokensCss.match(new RegExp(`${token}:\\s*var\\((--gt-admin-[a-z0-9-]+)\\);`));
+      assert.ok(alias, `${token} must be a single var() alias of a canonical token in tokens.css`);
+      assert.equal(tokensCss.split(`${token}:`).length - 1, 1, `${token} must be defined exactly once`);
+      const defs = tokensCss.split(`${alias[1]}:`).length - 1;
+      assert.equal(defs, 3, `${alias[1]} (behind ${token}) must be defined in all three theme blocks (found ${defs})`);
     }
   });
 });

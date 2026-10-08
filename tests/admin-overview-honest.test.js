@@ -44,9 +44,8 @@ function overviewWith(sqlImpl) {
     'next/server': { NextRequest: class { constructor(url) { this.url = url; } } },
     '@/app/api/status/route': {
       GET: async () => ({ status: 200, json: async () => ({ ready: true, queue: { depth: 0 }, missing_required: [] }) }),
-      REQUIRED: [],
-      IMPORTANT: [],
     },
+    '@/app/lib/env-catalogue': { REQUIRED: [], IMPORTANT: [] },
     '@/app/lib/site-url': { siteUrl: (p) => `http://localhost${p}` },
     '@/app/lib/db': { getDb: () => sqlImpl },
     '@/app/lib/tallrig-push-event-store': { listRecent: () => [] },
@@ -107,9 +106,8 @@ describe('Overview worker card — no data is not "Healthy"', () => {
       'next/server': { NextRequest: class { constructor(url, init) { this.url = url; this.init = init; } } },
       '@/app/api/status/route': {
         GET: async () => ({ status: 200, json: async () => ({ ok: true, healthy: false, version: 'x', commit: 'y' }) }),
-        REQUIRED: [{ name: 'DATABASE_URL', why: 'db' }],
-        IMPORTANT: [],
       },
+      '@/app/lib/env-catalogue': { REQUIRED: [{ name: 'DATABASE_URL', why: 'db' }], IMPORTANT: [] },
       '@/app/lib/site-url': { siteUrl: (p) => `http://localhost${p}` },
       '@/app/lib/db': { getDb: () => { throw new Error('DATABASE_URL is not set.'); } },
       '@/app/lib/tallrig-push-event-store': { listRecent: () => [] },
@@ -128,9 +126,8 @@ describe('Overview worker card — no data is not "Healthy"', () => {
       'next/server': { NextRequest: class { constructor(url, init) { this.url = url; this.init = init; } } },
       '@/app/api/status/route': {
         GET: async (req) => { seen = req; return { status: 200, json: async () => ({ ready: true, missing_required: [] }) }; },
-        REQUIRED: [],
-        IMPORTANT: [],
       },
+      '@/app/lib/env-catalogue': { REQUIRED: [], IMPORTANT: [] },
       '@/app/lib/site-url': { siteUrl: (p) => `http://localhost${p}` },
       '@/app/lib/db': { getDb: () => { throw new Error('DATABASE_URL is not set.'); } },
       '@/app/lib/tallrig-push-event-store': { listRecent: () => [] },

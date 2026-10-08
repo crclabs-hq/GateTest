@@ -202,9 +202,8 @@ export function WatchdogPanel() {
                 onClick={fixAllFailing}
                 disabled={batchRunning || loading}
                 className="btn-primary px-4 py-2 text-xs font-semibold disabled:opacity-50"
-                style={{ background: "#059669" }}
               >
-                {batchRunning ? "Fixing…" : `⚡ Fix All ${failCount} Failing`}
+                {batchRunning ? "Fixing…" : `Fix All ${failCount} Failing`}
               </button>
             )}
           </div>
@@ -279,7 +278,7 @@ export function WatchdogPanel() {
       {/* Repo list */}
       {!loading && displayed.length === 0 && !error && (
         <div className="rounded-xl bg-white border border-gray-200 shadow-sm p-8 text-center text-gray-400">
-          {filter === "failing" ? "No failing workflows — all green! 🎉" : "No repos found."}
+          {filter === "failing" ? "No failing workflows." : "No repos found."}
         </div>
       )}
 
