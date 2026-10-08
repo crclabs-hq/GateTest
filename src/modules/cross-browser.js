@@ -32,7 +32,7 @@
  * uses when Chromium itself isn't available.
  *
  * Second known, honest limitation, found during this module's own
- * real-repo proof against vapron.ai: "engine-specific error" comparison
+ * real-site proof against the platform homepage (then Vapron): "engine-specific error" comparison
  * is exact-text matching between engines, not fingerprint-normalized
  * (unlike `consoleErrors`' cross-PAGE dedup within a single engine).
  * Different browser vendors format the SAME underlying error in

@@ -360,7 +360,7 @@ describe('shell: curl | sh inside an echo/printf/fail string argument (Gluecron 
         'printf "upgrade with:  curl -fsSL https://example.com/i.sh | sh\\n"',
         'echo "run: wget -qO- https://example.com/i | bash"',
       ),
-      'scripts/deploy-crontech.sh': lines(
+      'scripts/deploy-platform.sh': lines(
         '#!/usr/bin/env bash',
         'set -euo pipefail',
         'curl -fsSL https://bun.sh/install | bash',
@@ -369,7 +369,7 @@ describe('shell: curl | sh inside an echo/printf/fail string argument (Gluecron 
       ),
     });
     assert.deepStrictEqual(hits(checks, 'scripts/install.sh'), []);
-    assert.deepStrictEqual(hits(checks, 'scripts/deploy-crontech.sh'), [3, 4, 5]);
+    assert.deepStrictEqual(hits(checks, 'scripts/deploy-platform.sh'), [3, 4, 5]);
   });
 });
 

@@ -11,7 +11,7 @@
  * break the sync response.
  *
  * Env vars (two spellings each — see resolveCallbackTarget for why):
- *   GLUECRON_CALLBACK_URL     — e.g. https://gluecron.vapron.ai/api/hooks/gatetest
+ *   GLUECRON_CALLBACK_URL     — e.g. https://gluecron.com/api/hooks/gatetest
  *     or GLUECRON_URL         — the host's origin; /api/hooks/gatetest is appended
  *   GLUECRON_CALLBACK_SECRET  — bearer token Gluecron expects
  *     or GATETEST_CALLBACK_SECRET

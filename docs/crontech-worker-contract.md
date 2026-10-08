@@ -1,3 +1,5 @@
+> **ARCHIVED — Crontech is retired (now Tallrig, 2026-10-07); kept as a dated record.**
+
 # Crontech ↔ GateTest worker contract
 
 > The contract Crontech needs to implement so GateTest's `/api/web/scan`

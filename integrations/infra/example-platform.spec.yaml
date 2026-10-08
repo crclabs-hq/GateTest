@@ -1,21 +1,24 @@
-# GateTest Infra Scanner — Crontech Vultr production box
+# GateTest Infra Scanner — example production box
 #
-# This spec describes the expected steady-state of Crontech's live server.
+# This spec describes the expected steady-state of an example live server
+# (documentation IP 203.0.113.10, example.com hostnames). Copy it and fill in
+# your own box. Until 2026-10-07 it described the Crontech box; that platform
+# is retired (now Tallrig), so the example is neutral.
 # Run from a trusted control host:
 #
-#   node integrations/infra/scanner.js integrations/infra/example-crontech.spec.yaml
+#   node integrations/infra/scanner.js integrations/infra/example-platform.spec.yaml
 #
 # Exit 0 = everything is healthy.
 # Exit 1 = at least one check failed — report is emitted to stdout.
 
-host: 45.76.171.37
+host: 203.0.113.10
 ssh_user: deploy
 ssh_key_path: ~/.ssh/gatetest_scanner
 
 services:
-  - name: crontech-web
+  - name: example-web
     state: active
-  - name: crontech-api
+  - name: example-api
     state: active
   - name: caddy
     state: active
@@ -38,15 +41,15 @@ paths:
     group: postgres
 
 certs:
-  - domain: crontech.ai
+  - domain: example.com
     min_days: 14
-  - domain: api.crontech.ai
+  - domain: api.example.com
     min_days: 14
 
 endpoints:
-  - url: https://crontech.ai/
+  - url: https://example.com/
     expect_status: 200
-  - url: https://api.crontech.ai/api/health
+  - url: https://api.example.com/api/health
     expect_status: 200
 
 disk:
