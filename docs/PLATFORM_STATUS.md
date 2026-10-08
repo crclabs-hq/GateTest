@@ -1,12 +1,13 @@
 # Platform Status — cross-repo contract
 
-> **Updated 2026-10-07.** The platform is **Tallrig** (tallrig.com — formerly Crontech, then Vapron;
-> crontech.ai is retired (Craig, 2026-10-07); vapron.ai / api.vapron.ai are a legacy alias, still served from box B).
+> **Updated 2026-10-08.** The platform is **Tallrig** (tallrig.com — formerly Vapron; vapron.ai /
+> api.vapron.ai are a legacy alias, still served from box B). Its retired names are listed in Tallrig's
+> `docs/CURRENT.md` and vendored here as `config/retired-names.json`.
 > The sibling URLs GateTest publishes come from
 > `website/app/lib/platform-siblings.js`, which reads the platform's from
 > `website/app/lib/platform-config.js` — that registry, not this page, is the source of truth.
 
-Gluecron and GateTest each expose a small public endpoint:
+All three products (Tallrig, Gluecron, GateTest) expose a small public endpoint:
 
 ```
 GET /api/platform-status
@@ -16,13 +17,13 @@ Returns JSON:
 
 ```json
 {
-  "product": "gluecron" | "gatetest",
+  "product": "tallrig" | "gluecron" | "gatetest",
   "version": "1.0.0",
   "commit": "e829ed3",
   "healthy": true,
   "timestamp": "2026-04-20T12:34:56Z",
   "siblings": {
-    "tallrig": "https://tallrig.com/api/health/status",
+    "tallrig": "https://tallrig.com/api/platform-status",
     "gluecron": "https://gluecron.com/api/platform-status",
     "gatetest": "https://gatetest.io/api/platform-status"
   }
@@ -37,7 +38,7 @@ This is the first step of the three-repo platform wiring. It is intentionally sm
 
 ## Wire-up status
 
-- **Tallrig** — does **not** serve `/api/platform-status` (404, re-measured on tallrig.com 2026-10-07) and never has. Its inter-platform contract is the public, unauthenticated `GET /api/health/status` (200, carries `overall` + a `checks` list), so GateTest's `siblings` map points there (`TALLRIG_STATUS_URL` overrides).
+- **Tallrig** (`apps/api/src/routes/platform-status.ts` in Tallrig) — **live since 2026-10-08**: `GET https://tallrig.com/api/platform-status` → 200 `{product:"tallrig", version:"dev", commit:"7f3ec48", healthy:true, timestamp, siblings}` (measured 2026-10-08; it was 404 through 2026-10-07). `healthy` is Tallrig's public verdict, `overall === "ok"` on its richer `GET /api/health/status` (degraded or unknown → `false`). GateTest's `siblings` map, the admin sibling grid, `/api/health/deep`'s runtime probe and the empire smoke all point at `/api/platform-status` now; `TALLRIG_STATUS_URL` still overrides, and every reader also accepts the `overall` dialect, so an override at `/api/health/status` keeps working.
 - **Gluecron** (`src/routes/platform-status.ts`) — exported Hono handler. Needs one line in `src/app.tsx`:
   ```ts
   import { platformStatus } from "./routes/platform-status";

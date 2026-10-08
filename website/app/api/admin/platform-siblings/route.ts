@@ -126,10 +126,12 @@ async function fetchSibling(
       timestamp?: string;
     };
 
-    // Siblings do not all speak the same dialect. GateTest and Gluecron emit
-    // `healthy: boolean`; Vapron's /api/health/status emits `overall: "ok" |
-    // "degraded" | …` and no `healthy` field at all. Reading only `healthy`
-    // meant `undefined !== false` → true, so a Vapron reporting *degraded*
+    // Siblings do not all speak the same dialect. Every /api/platform-status
+    // (GateTest, Gluecron, and Tallrig's since 2026-10-08) emits
+    // `healthy: boolean`; the platform's /api/health/status — still a valid
+    // TALLRIG_STATUS_URL override — emits `overall: "ok" | "degraded" | …`
+    // and no `healthy` field at all. Reading only `healthy` meant
+    // `undefined !== false` → true, so a platform reporting *degraded*
     // rendered as a green UP pill. Prefer the explicit boolean, fall back to
     // `overall`, and only assume health when the body offers neither.
     const healthy =

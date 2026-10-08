@@ -5,22 +5,24 @@
  * (platform hosts from website/app/lib/platform-config.js — Tallrig today):
  *   - tallrig.com homepage          (200 + body says the platform's name)
  *   - api.tallrig.com /api/health   (status:"ok")
+ *   - tallrig platform-status       (healthy:true AND a real commit)
  *   - gluecron.com apex             (soft-skip on NXDOMAIN)
  *   - gluecron.com platform-status  (healthy:true)
  *   - gatetest platform-status      (healthy:true AND a real commit)
  *   - tallrig.com:443 TLS expiry    (warn <14d)
  *
- * The platform has been renamed twice (Crontech -> Vapron 2026-06-12,
- * Vapron -> Tallrig 2026-09-14). crontech.ai is retired (Craig, 2026-10-07);
- * the Vapron names are a legacy alias, still served from box B so existing
- * links and integrations keep working. The probes use the current names.
+ * The platform has been renamed twice (-> Vapron 2026-06-12, Vapron ->
+ * Tallrig 2026-09-14). Its first domain is retired (Craig, 2026-10-07;
+ * Tallrig's docs/CURRENT.md lists every retired name, vendored here as
+ * config/retired-names.json); the Vapron names are a legacy alias, still
+ * served from box B so existing links and integrations keep working. The
+ * probes use the current names.
  *
- * REMOVED 2026-10-07: the `crontech-redirect` probe. It asserted the
- * pre-rename domain still 301'd to the platform's canonical host. Reason:
- * crontech.ai retired (Craig, 2026-10-07) — it no longer answers at all
- * (measured 000 the same day), so the probe could only ever be red.
- * The dated measurements behind every earlier change are in git history
- * and docs/HISTORY.md.
+ * REMOVED 2026-10-07: the legacy-domain redirect probe. It asserted the
+ * first domain still 301'd to the platform's canonical host; that domain is
+ * retired and no longer answers at all (measured 000 the same day), so the
+ * probe could only ever be red. The dated measurements behind every earlier
+ * change are in git history and docs/HISTORY.md.
  *
  * Why the keyword and health-shape rules below look the way they do: on
  * 2026-08-29 this file was found never to have run since it was written,
@@ -30,16 +32,18 @@
  * nobody runs is worse than no probe: it rots silently and you only discover
  * it the day you need it.
  *
- * `gatetest-status` additionally asserts the reported commit is not
- * "unknown"/empty: a deployment serving an unidentifiable build is the
- * KI #79 class (production silently stale) and a green homepage hides it.
+ * `gatetest-status` and `platform-status` additionally assert the reported
+ * commit is not "unknown"/empty: a deployment serving an unidentifiable
+ * build is the KI #79 class (production silently stale) and a green
+ * homepage hides it.
  *
- * KNOWN GAP, deliberately not faked: the platform has never served
- * /api/platform-status (404, re-measured on tallrig.com 2026-10-07), so it
- * is probed via its homepage + api health instead. Gluecron answers the
- * contract but reports version "dev" / commit "unknown" — that is KI #81,
- * tracked there, and NOT asserted here because a probe that fails on a
- * known-open issue is just noise.
+ * GAP CLOSED 2026-10-08: the platform now serves /api/platform-status
+ * (tallrig.com → 200, healthy:true, commit 7f3ec48; it was 404 through
+ * 2026-10-07), so it is probed through the same contract as the other two,
+ * at platform-config's platformStatusUrl(). Gluecron answers the contract
+ * but reports version "dev" / commit "unknown" — that is KI #81, tracked
+ * there, and NOT asserted here because a probe that fails on a known-open
+ * issue is just noise.
  *
  * All probes run in parallel. A probe answering in over SLOW_MS (5s) is
  * downgraded to a warning; one that has not answered by DEFAULT_TIMEOUT_MS
@@ -79,8 +83,7 @@ const CERT_WARN_DAYS = 14;
 
 // Platform hostnames and the brand keyword come from
 // website/app/lib/platform-config.js — the platform has been renamed twice
-// (Crontech → Vapron → Tallrig); the probes follow an env change, not an
-// edit here.
+// (now Tallrig); the probes follow an env change, not an edit here.
 const platform = require('../../website/app/lib/platform-config');
 
 const DEFAULT_URLS = {
@@ -88,7 +91,9 @@ const DEFAULT_URLS = {
   platformApiHealth: `${platform.PLATFORM_API_URL}/api/health`,
   /** The word a healthy platform homepage must contain (its product name). */
   platformKeyword: platform.PLATFORM_NAME,
-  // No legacy-domain redirect probe: crontech.ai retired (Craig, 2026-10-07).
+  /** The platform's /api/platform-status (TALLRIG_STATUS_URL overrides). */
+  platformStatus: platform.platformStatusUrl(),
+  // No legacy-domain redirect probe: the first domain is retired (Craig, 2026-10-07).
   gluecronApex: 'https://gluecron.com/',
   gluecronStatus: 'https://gluecron.com/api/platform-status',
   // Never a literal — the domain lives in exactly one place (Bible: THE DOMAIN).
@@ -290,8 +295,13 @@ async function probePlatformStatus(fetchFn, url, { requireCommit = false } = {})
   if (!payload) {
     return { status: 'fail', detail: 'empty status payload' };
   }
-  if (payload.healthy !== true) {
-    return { status: 'fail', detail: `healthy=${payload.healthy}` };
+  // The contract says `healthy`. A TALLRIG_STATUS_URL override pointing at
+  // the platform's /api/health/status says `overall` instead — read it, so
+  // an override does not turn a healthy platform red.
+  const usesOverall = typeof payload.healthy !== 'boolean' && typeof payload.overall === 'string';
+  const healthy = usesOverall ? payload.overall === 'ok' : payload.healthy;
+  if (healthy !== true) {
+    return { status: 'fail', detail: usesOverall ? `overall=${payload.overall}` : `healthy=${payload.healthy}` };
   }
   if (requireCommit) {
     const commit = String(payload.commit || '').trim();
@@ -402,6 +412,7 @@ async function runEmpireSmoke(opts = {}) {
   const probes = await Promise.all([
     runProbe('platform-home', () => probePlatformHome(fetchFn, urls.platformHome, urls.platformKeyword), timeoutMs, slowMs),
     runProbe('platform-api-health', () => probeApiHealth(fetchFn, urls.platformApiHealth), timeoutMs, slowMs),
+    runProbe('platform-status', () => probePlatformStatus(fetchFn, urls.platformStatus, { requireCommit: true }), timeoutMs, slowMs),
     runProbe('gluecron-apex', () => probeGluecronApex(fetchFn, resolveFn, urls.gluecronApex), timeoutMs, slowMs),
     runProbe('gluecron-status', () => probePlatformStatus(fetchFn, urls.gluecronStatus), timeoutMs, slowMs),
     runProbe('gatetest-status', () => probePlatformStatus(fetchFn, urls.gatetestStatus, { requireCommit: true }), timeoutMs, slowMs),

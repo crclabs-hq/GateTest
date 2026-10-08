@@ -43,10 +43,11 @@ describe('platform-config — env precedence (TALLRIG_ → VAPRON_ → CRONTECH_
   });
 });
 
-describe('platform-config — defaults are exactly today\'s Vapron values (this PR changes nothing visible)', () => {
+describe('platform-config — defaults are today\'s Tallrig values', () => {
   it('server-side URLs', () => {
     assert.equal(cfg.platformMailUrl({}), 'https://tallrig.com/api/platform/email/send');
-    assert.equal(cfg.platformStatusUrl({}), 'https://tallrig.com/api/health/status');
+    // Measured 2026-10-08: tallrig.com/api/platform-status → 200, healthy:true, commit 7f3ec48.
+    assert.equal(cfg.platformStatusUrl({}), 'https://tallrig.com/api/platform-status');
     assert.equal(cfg.platformServicePrefix({}), 'tallrig');
     assert.equal(cfg.platformCanonicalHost({}), 'tallrig.com');
   });
@@ -181,6 +182,6 @@ describe('platform siblings honour the TALLRIG_STATUS_URL override ahead of VAPR
   it('precedence', () => {
     assert.equal(resolveSiblingUrl(platform, { TALLRIG_STATUS_URL: 'https://api.tallrig.com/api/health/status', VAPRON_STATUS_URL: 'https://vapron.ai/api/health/status' }), 'https://api.tallrig.com/api/health/status');
     assert.equal(resolveSiblingUrl(platform, { VAPRON_STATUS_URL: 'https://staging.example/s' }), 'https://staging.example/s');
-    assert.equal(resolveSiblingUrl(platform, {}), 'https://tallrig.com/api/health/status');
+    assert.equal(resolveSiblingUrl(platform, {}), 'https://tallrig.com/api/platform-status');
   });
 });

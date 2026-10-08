@@ -28,7 +28,7 @@ side. It is the env file, one restart, and three curls.
 | `https://tallrig.com/` | 200, body "Tallrig", footer "Tallrig Labs LLC" | the new product host |
 | `https://www.tallrig.com/` | 200 | |
 | `https://api.tallrig.com/` | 404 at root; `/api/health` → 200 `{"status":"ok"}` | the new API host (root 404 is normal — api.vapron.ai was the same) |
-| `https://tallrig.com/api/health/status` | 200, public, `overall: "ok"` + services | the inter-platform status document (`TALLRIG_STATUS_URL` default) |
+| `https://tallrig.com/api/health/status` | 200, public, `overall: "ok"` + services | the inter-platform status document (was the `TALLRIG_STATUS_URL` default until 2026-10-08; now `/api/platform-status`, see `docs/PLATFORM_STATUS.md`) |
 | `https://api.tallrig.com/api/health/status` | 200, same document | |
 | `https://tallrig.com/api/platform/email/send` | 401 | the mail endpoint exists and is key-gated (`TALLRIG_MAIL_URL` default) |
 | `https://api.tallrig.com/api/platform/<anything>` | 401 on every path | the dispatch base is key-gated before routing — a 401 is not proof a route exists (same trap as api.vapron.ai, see `platform-siblings.js`) |
@@ -63,7 +63,7 @@ TALLRIG_DISPATCH_SECRET=<openssl rand -hex 32 — the SAME value must be held on
 
 # Optional — the defaults are already the Tallrig values below; set only to override.
 # TALLRIG_MAIL_URL=https://tallrig.com/api/platform/email/send
-# TALLRIG_STATUS_URL=https://tallrig.com/api/health/status
+# TALLRIG_STATUS_URL=https://tallrig.com/api/platform-status
 # PLATFORM_CANONICAL_HOST=tallrig.com
 
 # Only if the box's systemd units are still named vapron-* (check: systemctl list-units | grep -E 'vapron|tallrig').
@@ -111,7 +111,7 @@ curl -s https://gatetest.io/api/status | jq .platform
 #   "unset"  → none of the three resolve; the env file was not reloaded (restart) or the lines did not save.
 
 curl -s https://gatetest.io/api/platform-status | jq .siblings
-#   expect the platform entry under the key "tallrig" → "https://tallrig.com/api/health/status"
+#   expect the platform entry under the key "tallrig" → "https://tallrig.com/api/platform-status"
 #   (the key was "vapron" — anything on the Gluecron/Tallrig side that read siblings.vapron must read siblings.tallrig)
 
 node integrations/smoke/empire-smoke.js

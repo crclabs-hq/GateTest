@@ -51,45 +51,33 @@ const {
 const SIBLING_REGISTRY = [
   {
     // Id, name and default URL come from platform-config.js — the platform
-    // was renamed (Vapron → Tallrig, 2026-09-14; defaults flipped 2026-09-15
-    // after measuring tallrig.com/api/health/status → 200) and any further
-    // move is an env change.
+    // was renamed (Vapron → Tallrig, 2026-09-14; defaults flipped 2026-09-15)
+    // and any further move is an env change.
     id: PLATFORM_ID,
     name: PLATFORM_NAME,
     envVar: 'TALLRIG_STATUS_URL',
     /** Every env name honoured for the override, most-preferred first. */
     envVars: platformEnvNames('STATUS_URL'),
-    // Measured 2026-09-01 on the pre-rename hosts (in conversation with the
-    // Vapron session): site /api/platform-status → 404, API-host
-    // /api/platform-status → 404, site /api/health/status → 200, public,
-    // real body. Re-measured on the renamed host:
-    //   tallrig.com/api/health/status                → 200, public, `overall`
-    //                                                  (2026-09-15, again 2026-10-07)
-    //   api.tallrig.com/api/health/status            → 200 (same document)
-    //   tallrig.com/api/platform-status              → 404 (2026-10-07)
-    // Crontech's domain is retired (Craig, 2026-10-07); the Vapron hosts are
-    // a legacy alias, still served from box B — new references use Tallrig's.
+    // History, because this URL has been wrong before:
+    //   2026-09-01 (pre-rename hosts): site and API-host /api/platform-status
+    //     → 404; site /api/health/status → 200, public, `overall`.
+    //   2026-09-15 and 2026-10-07: tallrig.com/api/health/status → 200;
+    //     tallrig.com/api/platform-status → 404 (not yet shipped).
+    //   2026-10-08: tallrig.com/api/platform-status → 200, public,
+    //     {product:"tallrig", version, commit:"7f3ec48", healthy:true,
+    //     timestamp, siblings} — Tallrig shipped the contract
+    //     (apps/api/src/routes/platform-status.ts; `healthy` is its public
+    //     verdict, overall === "ok"). So the default now follows the same
+    //     contract as the other two siblings.
     //
-    // `/api/platform-status` has NEVER existed in Vapron — zero grep hits
-    // across their apps/packages/services. Both of our old URLs were built on
-    // a path nobody ever shipped.
+    // The trap that cost us before: <api-host>/api/platform/... answers 401
+    // for EVERY path (the auth gate fires before routing — an invented
+    // /api/platform/DEFINITELY-NOT-A-ROUTE-zzz999 → 401 too). A 401 from that
+    // tree is evidence of nothing; never point this entry there.
     //
-    // The trap, and the reason this comment is long: the previous "fix" pointed
-    // at <api-host>/api/platform/api/platform-status because it answered 401
-    // rather than 404, which was read as "alive, just needs a key". It is not.
-    // EVERY path under /api/platform/ answers an identical 401 — the auth gate
-    // fires before routing. Verified here by requesting an invented path:
-    //   /api/platform/status                       → 401
-    //   /api/platform/api/platform-status          → 401
-    //   /api/platform/DEFINITELY-NOT-A-ROUTE-zzz999 → 401
-    // A 401 from that host is therefore evidence of nothing. Do not treat a
-    // non-404 as proof a URL exists.
-    //
-    // /api/health/status is the real inter-platform contract: public,
-    // unauthenticated, deliberately projected (allowlisted customer-facing
-    // services with status + latency only, no internal detail), and it carries
-    // `overall` so a degraded platform reports degraded instead of hiding
-    // behind a 200. Source: apps/api/src/routes/health-status.ts.
+    // /api/health/status still works as an override (TALLRIG_STATUS_URL): it
+    // carries `overall` + `checks` instead of `healthy`, and every reader
+    // (admin/platform-siblings, health/deep) accepts both dialects.
     // NOT `/api/health` — that is a bare liveness ping with nothing in it.
     defaultUrl: PLATFORM_DEFAULTS.statusUrl,
     requiresAuth: false,
@@ -99,10 +87,9 @@ const SIBLING_REGISTRY = [
     name: 'Gluecron',
     envVar: 'GLUECRON_STATUS_URL',
     // Resolves to <box-ip> — the same host GateTest production runs on.
-    // NOTE: there is a second Gluecron instance (gluecron.vapron.ai) that the
-    // Vapron box treats as canonical. It is NOT publicly resolvable (NXDOMAIN
-    // from off-tailnet, 2026-09-01), so it cannot be used here until it has a
-    // public API hostname. Do not repoint this without re-measuring DNS.
+    // gluecron.com is the one Gluecron host; the old second instance under
+    // the legacy platform domain is retired (Tallrig docs/CURRENT.md). Do not
+    // repoint this without re-measuring DNS.
     defaultUrl: 'https://gluecron.com/api/platform-status',
     requiresAuth: false,
   },
