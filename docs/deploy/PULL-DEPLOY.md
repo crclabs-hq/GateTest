@@ -62,7 +62,10 @@ Before running anything piped from git, `pull-deploy.sh` refuses unless:
 
 1. **`origin` is the expected repository.** `git remote get-url origin` must
    normalize to `https://github.com/crclabs-hq/GateTest` (the `https://` and
-   `git@github.com:` forms both match, `.git` suffix optional). A remote
+   `git@github.com:` forms both match, `.git` suffix optional) or, since
+   2026-10-08, to `https://gluecron.com/ccantynz/gatetest` (see "Deploying
+   from Gluecron" — that origin adds a CI check the GitHub one does not
+   need). A remote
    pointed anywhere else — deliberately or by mistake — is refused with
    `origin remote is not the expected GateTest repository`, before any
    network call. (Overridable only by `PULL_DEPLOY_EXPECTED_ORIGIN`, which
@@ -82,6 +85,108 @@ verification (`required_signatures` on the branch protection rule, or
 `pull-deploy.sh` calling `git verify-commit` on `origin/main` before
 deploying). Not implemented here — flagged for Craig, since it changes what a
 contributor's local git setup must do to land a change at all.
+
+## Deploying from Gluecron (2026-10-08)
+
+GitHub Actions stopped allocating runners for this repository at about
+05:20Z on 2026-10-08, so the merge gate now runs on Gluecron
+(`.gluecron/workflows/ci.yml`, check name "CI — merge gate") and the box can
+pull from `https://gluecron.com/ccantynz/gatetest` instead of GitHub. The full
+inventory of what still depends on GitHub is `docs/ops/off-github.md`.
+
+**What changes in `pull-deploy.sh` on a Gluecron origin.** The allowlist holds
+exactly two repositories: GitHub's `crclabs-hq/GateTest` (https or ssh form)
+and Gluecron's `ccantynz/gatetest`. A credential inside the URL
+(`https://deploy:<token>@gluecron.com/...`) is ignored when comparing and is
+masked in the journal and the status file. When the origin is Gluecron:
+
+1. After the fast-forward check, the box asks Gluecron's runs API
+   (`GET /api/v2/repos/ccantynz/gatetest/actions/workflows/ci.yml/runs?head_sha=<new main>`)
+   whether the merge gate succeeded on **exactly** the new commit
+   (`scripts/deploy/gluecron-ci-verdict.js`: status and conclusion both
+   `success`; a "not needed" skip, a cancelled run or another commit's run do
+   not count).
+2. Green: it deploys that commit, pinned. `deploy-on-box.sh` gets
+   `PULL_DEPLOY_TARGET_COMMIT=<sha>` and resets to it rather than to whatever
+   `origin/main` is by then, so main moving during the check cannot deploy an
+   unchecked commit. The pin must be on `origin/main` (exit 14 otherwise).
+3. Red: `result: "failed"`, reason names the run; production stays where it
+   is until main is green.
+4. Queued, running or no run yet: `result: "waiting-for-ci"`, exit 0, checked
+   again next tick. After `PULL_DEPLOY_CI_MAX_WAIT_MIN` (default 180) minutes
+   without a verdict it becomes `failed`, so a stalled Gluecron runner cannot
+   look like a quiet box.
+5. No read token, an API that cannot be reached, or an answer that is not a
+   runs list: `failed` with the reason — never "deploy anyway".
+
+The GitHub origin is unchanged: no API call, no pin, because branch
+protection already guarantees every commit on GitHub's main passed its
+required checks (see "Security model").
+
+**Why the box needs two Gluecron credentials, not one.** A Gluecron deploy
+token (`gcdt_…`, Settings → Deploy keys) is the right credential for
+`git fetch`: one repository, read-only. But Gluecron accepts a deploy token
+only on its git routes (`src/lib/git-push-auth.ts` is its one consumer);
+the runs API authenticates personal access tokens and sessions only
+(`src/middleware/api-auth.ts`), and Gluecron has no repository-scoped PAT
+(scopes are `repo`, `user`, `admin` — `src/routes/tokens.tsx`). So the CI check
+needs a PAT. To keep that PAT from reaching Craig's other 50 repositories,
+mint it as a separate Gluecron user that is only a **read collaborator** on
+`ccantynz/gatetest`. (A repo-scoped read token for the API is a Gluecron
+feature request — `docs/ops/off-github.md`.)
+
+### The box-side switch (Craig runs these; an agent never does)
+
+Run them in order; each one says what it proves. Secret values are pasted
+into a `cat` on the box (they travel inside the SSH session, never as a
+command argument and never through chat).
+
+```bash
+# 0. The box must already run the pull-deploy.sh that knows Gluecron — i.e.
+#    the PR that added this section is merged on GitHub and deployed. Expect a
+#    number above 0 and the helper to exist:
+ssh jarvis "grep -c gluecron_ci_gate /opt/gatetest/scripts/deploy/pull-deploy.sh && test -f /opt/gatetest/scripts/deploy/gluecron-ci-verdict.js && echo helper-present"
+
+# 1. In Gluecron (browser), as ccantynz:
+#    a. ccantynz/gatetest → Settings → Deploy keys → create a deploy TOKEN,
+#       read-only ("write" unchecked), no expiry. Copy the gcdt_ value.
+#    b. Create a second Gluecron user (e.g. gatetest-deploy), add it to
+#       ccantynz/gatetest as a READ collaborator, sign in as it, and mint a
+#       personal access token at /settings/tokens, scope "repo", never
+#       expires. Copy the glc_ value.
+
+# 2. Put the two credentials on the box, root-only. Paste, Enter, Ctrl-D.
+ssh -t jarvis "sudo install -d -m 700 /etc/gatetest && sudo sh -c 'umask 077; cat > /etc/gatetest/gluecron-ci-read.token'"
+#    (paste the glc_ PAT from 1b)
+ssh -t jarvis "sudo sh -c 'umask 077; cat > /etc/gatetest/gluecron-git-credentials'"
+#    (paste ONE line:  https://deploy:<the gcdt_ token from 1a>@gluecron.com )
+
+# 3. Point the checkout at Gluecron, fetching through the credential file (the
+#    token stays out of .git/config and out of the remote URL), and prove the
+#    switch is a fast-forward of what is deployed. FAST-FORWARD-OK or stop.
+ssh jarvis "cd /opt/gatetest && sudo git config credential.https://gluecron.com.helper 'store --file=/etc/gatetest/gluecron-git-credentials' && sudo git remote set-url origin https://gluecron.com/ccantynz/gatetest.git && sudo env GIT_TERMINAL_PROMPT=0 git fetch origin main && sudo git merge-base --is-ancestor HEAD origin/main && echo FAST-FORWARD-OK"
+
+# 4. One tick by hand, then read what it decided. Expect up-to-date,
+#    waiting-for-ci (the gate is still running on the newest commit) or
+#    deployed — and the reason when it is not.
+ssh jarvis "sudo systemctl start gatetest-pull-deploy.service; tail -n1 /var/lib/gatetest/pull-deploy-status.json"
+
+# Back to GitHub at any time (the credential files can stay; nothing reads
+# them on a GitHub origin):
+ssh jarvis "cd /opt/gatetest && sudo git remote set-url origin https://github.com/crclabs-hq/GateTest.git && sudo git fetch origin main"
+```
+
+If step 3 does not print `FAST-FORWARD-OK`, Gluecron's main does not contain
+the deployed commit: run the "back to GitHub" line and make Gluecron's main
+current first. If step 4 says `HTTP 404`, the PAT's user cannot read the
+repository (step 1b's collaborator grant); `HTTP 401`, the PAT was revoked or
+mistyped.
+
+**Before relying on it:** once the box deploys from Gluecron, a change reaches
+production only by landing on **Gluecron's** main. If PRs are still merged on
+GitHub, something must carry GitHub's main to Gluecron's main (today it is a
+mirror) — decide which host is the source of truth before switching; see
+`docs/ops/off-github.md`.
 
 ## One-time install (someone with mesh access to the box, as root)
 
@@ -315,7 +420,8 @@ a script that runs unattended every 5 minutes.
 ## Seeing the last result
 
 **Status file** — one line of JSON, `at` / `before` / `after` / `result`
-(`up-to-date` | `deployed` | `failed`) / `reason`:
+(`up-to-date` | `deployed` | `failed` | `waiting-for-ci`, the last only on a
+Gluecron origin) / `reason`:
 
 ```bash
 cat /var/lib/gatetest/pull-deploy-status.json
@@ -332,6 +438,7 @@ exit code, so each refusal has its own:
 | 11 | tracked files changed that the deploy did not change | `git status` / `git diff` in the app dir; keep what matters in a PR, then `DEPLOY_RECOVER=1` |
 | 12 | a `next build` is still running after the wait | `pgrep -af "next build"` |
 | 13 | `systemctl list-unit-files` failed | systemd health |
+| 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Gluecron origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
 | 128 | a git command failed | the journal names it |
 | 1 | the install or build failed (npm / next) | the journal |
 

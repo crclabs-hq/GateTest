@@ -17,9 +17,29 @@
 #   PULL_DEPLOY_STATUS_FILE      one-line JSON status path (default: /var/lib/gatetest/pull-deploy-status.json)
 #   PULL_DEPLOY_EXPECTED_ORIGIN  newline-separated list of origin URLs this box
 #                                is allowed to deploy from — overrides the
-#                                built-in GateTest github.com URLs. Tests use
-#                                this to point at a throwaway repo; there is no
-#                                other reason to set it.
+#                                built-in allowlist (the GitHub repo and the
+#                                Gluecron repo). Tests use this to point at a
+#                                throwaway repo; there is no other reason to
+#                                set it.
+#
+# Deploying from Gluecron (docs/deploy/PULL-DEPLOY.md "Deploying from
+# Gluecron"). When origin is https://gluecron.com/ccantynz/gatetest, a commit
+# deploys only after Gluecron's own CI ("CI — merge gate", .gluecron/workflows/
+# ci.yml) has a successful run on it. That check is read from Gluecron's runs
+# API with a read token; GitHub's origin needs none because branch protection
+# already guarantees it (see "Security model").
+#   PULL_DEPLOY_GLUECRON_TOKEN_FILE  file holding a Gluecron personal access
+#                                token that can READ the repo's runs
+#                                (default: /etc/gatetest/gluecron-ci-read.token)
+#   PULL_DEPLOY_GLUECRON_API     API origin (default: https://gluecron.com)
+#   PULL_DEPLOY_GLUECRON_REPO    owner/repo (default: ccantynz/gatetest)
+#   PULL_DEPLOY_GLUECRON_WORKFLOW  workflow file name (default: ci.yml)
+#   PULL_DEPLOY_CI_MAX_WAIT_MIN  minutes a commit may sit without a green run
+#                                before the wait is reported as a failure
+#                                (default: 180)
+#   PULL_DEPLOY_CI_SOURCE        github | gluecron — normally derived from the
+#                                origin URL; tests set it to exercise the
+#                                Gluecron path against a throwaway repo.
 #   PULL_DEPLOY_INPLACE          1 = restart the single existing unit in place
 #                                instead of blue/green (a box with only one
 #                                port free). Default is blue/green via
@@ -81,8 +101,13 @@ fi
 # model". These two checks are the box-side backstop for that trust chain:
 # never execute anything piped from git without first confirming (a) it came
 # from the real repo and (b) it is a fast-forward of what is already deployed.
+#
+# Exactly two repositories are allowed: GitHub's crclabs-hq/GateTest (either
+# remote form) and Gluecron's ccantynz/gatetest (2026-10-08, GitHub Actions
+# stopped running; docs/ops/off-github.md).
 DEFAULT_EXPECTED_ORIGINS='https://github.com/crclabs-hq/GateTest
-git@github.com:crclabs-hq/GateTest.git'
+git@github.com:crclabs-hq/GateTest.git
+https://gluecron.com/ccantynz/gatetest'
 EXPECTED_ORIGINS="${PULL_DEPLOY_EXPECTED_ORIGIN:-$DEFAULT_EXPECTED_ORIGINS}"
 
 BEFORE=""
@@ -101,12 +126,37 @@ RUN_ID="${RUN_ID//[^A-Za-z0-9-]/}"
 # https://github.com/org/repo(.git) and git@github.com:org/repo(.git) both
 # normalise to the same string, so a box configured with either remote form
 # still matches.
+#
+# Credentials in an https URL (https://deploy:<token>@gluecron.com/..., the
+# form a Gluecron deploy token is documented with) are not part of WHICH
+# repository it is, so they are dropped before comparing.
 normalize_origin() {
   local raw="${1%.git}"
   case "$raw" in
     git@github.com:*) raw="https://github.com/${raw#git@github.com:}" ;;
+    https://*)
+      local rest="${raw#https://}"
+      local authority="${rest%%/*}"
+      local path="${rest#"$authority"}"
+      raw="https://${authority##*@}${path}"
+      ;;
   esac
   printf '%s\n' "$raw"
+}
+
+# Never write a credential into the status file or the journal: the status
+# file is served by /api/platform-status. Masks the userinfo of any URL.
+redact_urls() {
+  printf '%s' "$1" | sed -E 's#(://)[^/@[:space:]]+@#\1***@#g'
+}
+
+# Which CI answers "may this commit deploy": GitHub (branch protection, no
+# call needed) or Gluecron (the runs API, below).
+ci_source_for() {
+  case "$1" in
+    https://gluecron.com/*) printf 'gluecron\n' ;;
+    *) printf 'github\n' ;;
+  esac
 }
 
 # Best-effort: a status file that cannot be written is a warning, never a
@@ -120,7 +170,7 @@ write_status() {
   fi
   tmp="$STATUS_FILE.tmp.$$"
   local escaped_reason
-  escaped_reason="$(printf '%s' "$REASON" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  escaped_reason="$(redact_urls "$REASON" | sed 's/\\/\\\\/g; s/"/\\"/g')"
 
   # issue #706 part 3: consecutiveFailures / firstFailedAt. A failure extends
   # the streak the PREVIOUS status file recorded (only when that run was ALSO
@@ -156,9 +206,84 @@ write_status() {
 fail() {
   REASON="$1"
   RESULT="failed"
-  echo "[pull-deploy] ERROR: $REASON" >&2
+  echo "[pull-deploy] ERROR: $(redact_urls "$REASON")" >&2
   write_status
   exit "${2:-1}"
+}
+
+# Gluecron's verdict on $AFTER. Returns only when a successful run of the
+# merge gate exists on that exact commit; otherwise records why and exits:
+#   - no token / API unreachable / unreadable answer  -> failed (exit 1)
+#   - the merge gate failed on $AFTER                  -> failed (exit 1)
+#   - no verdict yet (queued, running, not started)    -> waiting-for-ci (exit 0)
+#     ...unless $AFTER has waited longer than PULL_DEPLOY_CI_MAX_WAIT_MIN,
+#     which is reported as failed so a stalled CI cannot look like "fine".
+# The token goes to curl on stdin (-K -), never on the command line, so it is
+# not visible in the process list.
+gluecron_ci_gate() {
+  local api="${PULL_DEPLOY_GLUECRON_API:-https://gluecron.com}"
+  local repo="${PULL_DEPLOY_GLUECRON_REPO:-ccantynz/gatetest}"
+  local workflow="${PULL_DEPLOY_GLUECRON_WORKFLOW:-ci.yml}"
+  local token_file="${PULL_DEPLOY_GLUECRON_TOKEN_FILE:-/etc/gatetest/gluecron-ci-read.token}"
+  local max_wait_min="${PULL_DEPLOY_CI_MAX_WAIT_MIN:-180}"
+  local short="${AFTER:0:12}"
+  local url="$api/api/v2/repos/$repo/actions/workflows/$workflow/runs?head_sha=$AFTER&per_page=100"
+
+  if [ ! -r "$token_file" ] || [ ! -s "$token_file" ]; then
+    fail "Gluecron CI check needs a read token in $token_file (docs/deploy/PULL-DEPLOY.md, 'Deploying from Gluecron'); refusing to deploy $short without knowing its CI result"
+  fi
+  local token=""
+  if ! token="$(tr -d '[:space:]' < "$token_file")"; then
+    fail "could not read the Gluecron read token at $token_file"
+  fi
+
+  local body_file="$STATUS_FILE.ci-body.$$"
+  local http_code="000"
+  if ! http_code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" | \
+      curl -sS -K - -o "$body_file" -w '%{http_code}' --max-time 30 "$url")"; then
+    rm -f "$body_file" 2>/dev/null
+    fail "Gluecron runs API unreachable at $api (curl exit, HTTP ${http_code:-000}); not deploying $short"
+  fi
+  if [ "$http_code" != "200" ]; then
+    rm -f "$body_file" 2>/dev/null
+    fail "Gluecron runs API answered HTTP $http_code for $repo/$workflow (404 = the token cannot read the repository, 401 = token revoked or expired); not deploying $short"
+  fi
+
+  local verdict_line=""
+  if ! verdict_line="$(node "$APP_DIR/scripts/deploy/gluecron-ci-verdict.js" "$AFTER" < "$body_file")"; then
+    rm -f "$body_file" 2>/dev/null
+    fail "could not read the Gluecron runs API answer for $short (scripts/deploy/gluecron-ci-verdict.js failed)"
+  fi
+  rm -f "$body_file" 2>/dev/null
+
+  local verdict="${verdict_line%% *}"
+  local detail="${verdict_line#* }"
+  case "$verdict" in
+    green)
+      echo "[pull-deploy] Gluecron CI passed on $short: $detail"
+      return 0
+      ;;
+    red)
+      fail "Gluecron CI ($workflow) failed on $short: $detail; production stays on ${BEFORE:0:12} until main is green"
+      ;;
+    pending|none)
+      local committed_at=0 now age_min
+      if ! committed_at="$(git show -s --format=%ct "$AFTER")"; then committed_at=0; fi
+      now="$(date +%s)"
+      age_min=$(( (now - committed_at) / 60 ))
+      if [ "$committed_at" -gt 0 ] && [ "$age_min" -gt "$max_wait_min" ]; then
+        fail "no successful Gluecron CI run on $short after ${age_min} minutes ($detail); is the Gluecron runner working? Not deploying"
+      fi
+      RESULT="waiting-for-ci"
+      REASON="Gluecron CI ($workflow) has no verdict on $short yet: $detail"
+      echo "[pull-deploy] $REASON — will check again next tick"
+      write_status
+      exit 0
+      ;;
+    *)
+      fail "unexpected Gluecron CI verdict '$verdict_line' for $short"
+      ;;
+  esac
 }
 
 cd "$APP_DIR"
@@ -182,6 +307,12 @@ EOF_ORIGINS
 if [ "$ORIGIN_OK" -ne 1 ]; then
   fail "origin remote is not the expected GateTest repository (got '$ACTUAL_ORIGIN')"
 fi
+
+CI_SOURCE="${PULL_DEPLOY_CI_SOURCE:-$(ci_source_for "$ACTUAL_NORM")}"
+case "$CI_SOURCE" in
+  github|gluecron) ;;
+  *) fail "PULL_DEPLOY_CI_SOURCE must be github or gluecron (got '$CI_SOURCE')" ;;
+esac
 
 # --- Serialize: two ticks must never overlap. A held lock is not a failure —
 # --- the other tick owns this run and will report its own status.
@@ -254,6 +385,21 @@ if ! git merge-base --is-ancestor "$BEFORE" "$AFTER"; then
 fi
 
 echo "[pull-deploy] $BEFORE -> $AFTER"
+
+# --- Gluecron origin: the commit must have passed Gluecron's merge gate. ---
+# GitHub's main can only hold commits whose four required checks passed
+# (branch protection), so the GitHub path needs no call. Gluecron's main has
+# no such guarantee the box can rely on, so the box asks Gluecron's runs API
+# whether "CI — merge gate" succeeded on exactly $AFTER, and then deploys
+# exactly $AFTER (PULL_DEPLOY_TARGET_COMMIT), never whatever main has moved to
+# since. A rebuild of the commit already deployed ($REBUILT) is not a new
+# commit and is not re-checked.
+DEPLOY_PIN_ENV=()
+if [ "$CI_SOURCE" = "gluecron" ] && [ "$REBUILT" = "0" ]; then
+  gluecron_ci_gate
+  DEPLOY_PIN_ENV=(PULL_DEPLOY_TARGET_COMMIT="$AFTER")
+fi
+
 echo "[pull-deploy] deploying from origin/main (never this box's stale copy — same reason deploy-box.yml streams the script instead of exec'ing the box's own)"
 
 # Run the deploy script AS PUBLISHED ON origin/main, not the box's own copy —
@@ -292,9 +438,10 @@ fi
 
 set +e
 if [ "$RESTART_MODE" = "in-place" ]; then
-  git show origin/main:scripts/deploy/deploy-on-box.sh | GATETEST_APP_DIR="$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"}
+  git show origin/main:scripts/deploy/deploy-on-box.sh | env ${DEPLOY_PIN_ENV[@]+"${DEPLOY_PIN_ENV[@]}"} GATETEST_APP_DIR="$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"}
 else
   git show origin/main:scripts/deploy/deploy-on-box.sh | \
+    env ${DEPLOY_PIN_ENV[@]+"${DEPLOY_PIN_ENV[@]}"} \
     GATETEST_APP_DIR="$APP_DIR" \
     GATETEST_RESTART_CMD="$APP_DIR/scripts/deploy/blue-green-restart.sh" \
     PULL_DEPLOY_EXPECTED_COMMIT="$AFTER" \
