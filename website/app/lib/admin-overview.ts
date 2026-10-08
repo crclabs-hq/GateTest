@@ -23,10 +23,18 @@
  */
 
 import { NextRequest } from "next/server";
-import { GET as readinessGet, REQUIRED as REQUIRED_SECRETS, IMPORTANT as IMPORTANT_SECRETS } from "@/app/api/status/route";
+import { GET as readinessGet } from "@/app/api/status/route";
 import { siteUrl } from "@/app/lib/site-url";
 import { getDb } from "@/app/lib/db";
 
+// The secrets checklist reads the catalogue itself, not the route module: a
+// Next route file may export only route fields (GET, runtime, dynamic …) —
+// the webpack build's route type check rejected the extra REQUIRED export.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { REQUIRED: REQUIRED_SECRETS, IMPORTANT: IMPORTANT_SECRETS } = require("@/app/lib/env-catalogue") as {
+  REQUIRED: Array<{ name: string; why: string }>;
+  IMPORTANT: Array<{ name: string; why: string }>;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const tallrigPushEventStore = require("@/app/lib/tallrig-push-event-store");
 // eslint-disable-next-line @typescript-eslint/no-require-imports

@@ -14,7 +14,7 @@ website/.next/
 website/node_modules/
 website/test-results/
 website/playwright-report/
-# Onboarding matrix screenshots (website/e2e/helpers/onboarding.ts saveScreen): full-page PNGs, regenerated per run
+# Playwright journey screenshots (admin PRs) — evidence for the PR body, not source.
 website/e2e/__screens__/
 vscode-extension/out/
 vscode-extension/*.vsix

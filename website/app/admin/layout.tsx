@@ -15,11 +15,37 @@
  * page underneath is actually signed in.
  */
 
+import localFont from "next/font/local";
 import { cookies, headers } from "next/headers";
 import { getAdminLoginFromCookies } from "@/app/lib/admin-session";
 import { AdminShell } from "./AdminShell";
 import { getAdminThemeScript } from "./theme-script";
+import "./tokens.css";
 import "./admin.css";
+
+// Geist and Geist Mono, self-hosted (website/public/fonts, SIL OFL 1.1) —
+// never fetched from a font CDN: a Google Fonts fetch failure at build time froze
+// production deploys once (#684, tests/website-no-network-fonts.test.js).
+// One variable file per family covers every weight the console uses
+// (400/500/600). The variables land on the admin scope element, where
+// tokens.css builds --gt-admin-sans / --gt-admin-mono from them.
+const geist = localFont({
+  src: "../../public/fonts/geist-latin.woff2",
+  weight: "100 900",
+  style: "normal",
+  variable: "--gt-admin-font-geist",
+  display: "swap",
+});
+
+const geistMono = localFont({
+  src: "../../public/fonts/geist-mono-latin.woff2",
+  weight: "100 900",
+  style: "normal",
+  variable: "--gt-admin-font-geist-mono",
+  display: "swap",
+});
+
+const SCOPE_CLASS = `gt-admin-scope ${geist.variable} ${geistMono.variable}`;
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const cookieStore = await cookies();
@@ -35,19 +61,14 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   // login screen itself respects the stored choice.
   const themeScript = <script nonce={nonce} dangerouslySetInnerHTML={{ __html: getAdminThemeScript() }} />;
 
-  if (!adminLogin) {
-    return (
-      <>
-        {themeScript}
-        {children}
-      </>
-    );
-  }
-
+  // The scope wraps both branches so the signed-out login screen gets the
+  // same type and the same hue-free semantic tokens as the console.
   return (
     <>
       {themeScript}
-      <AdminShell adminLogin={adminLogin}>{children}</AdminShell>
+      <div className={SCOPE_CLASS}>
+        {adminLogin ? <AdminShell adminLogin={adminLogin}>{children}</AdminShell> : children}
+      </div>
     </>
   );
 }

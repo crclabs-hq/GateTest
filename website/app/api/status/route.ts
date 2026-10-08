@@ -48,9 +48,9 @@ export const runtime = "nodejs";
 // The catalogue — REQUIRED / IMPORTANT / OPTIONAL / ALIASES and isSet() —
 // lives in app/lib/env-catalogue.js since 2026-09-30, so plain CommonJS (the
 // admin secrets panel, the test suite, the catalogue drift test) can read the
-// same definition this route answers from (Doctrine #4). REQUIRED and
-// IMPORTANT stay exported here because the admin Overview dashboard's
-// secrets checklist (#691) imports them from this module.
+// same definition this route answers from (Doctrine #4). Nothing is exported
+// from here but route fields: the admin Overview reads the catalogue directly
+// (a route module's extra exports fail the webpack build's route type check).
 const catalogue = require("@/app/lib/env-catalogue") as {
   REQUIRED: Array<{ name: string; why: string }>;
   IMPORTANT: Array<{ name: string; why: string }>;
@@ -59,9 +59,9 @@ const catalogue = require("@/app/lib/env-catalogue") as {
 };
 
 // Vars whose absence BREAKS a core user flow (scan / auth / payment).
-export const REQUIRED: Array<{ name: string; why: string }> = catalogue.REQUIRED;
+const REQUIRED: Array<{ name: string; why: string }> = catalogue.REQUIRED;
 // Vars whose absence DEGRADES a feature but doesn't break the core flow.
-export const IMPORTANT: Array<{ name: string; why: string }> = catalogue.IMPORTANT;
+const IMPORTANT: Array<{ name: string; why: string }> = catalogue.IMPORTANT;
 // Purely optional integrations.
 const OPTIONAL: string[] = catalogue.OPTIONAL;
 
