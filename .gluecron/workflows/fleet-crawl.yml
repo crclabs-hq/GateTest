@@ -1,0 +1,54 @@
+name: Fleet crawl
+
+# Daily outside-in probe and crawl of each platform in the fleet, run from
+# Gluecron instead of GitHub Actions (stalled since 2026-10-08;
+# docs/ops/off-github.md). Same scripts as .github/workflows/fleet-crawl.yml:
+# scripts/ops/fleet-crawl-run.js, then scripts/ops/fleet-crawl-summary.js.
+#
+# As on GitHub, the verdicts are data, not this job's conclusion: the crawl's
+# own exit is recorded and handed to the summary (GitHub used
+# `continue-on-error`, which Gluecron parses but does not honour, so the step
+# captures the exit code itself), and the summary always exits 0. The run goes
+# red only if the crawl could not be started at all.
+#
+# Differences, and why:
+#   - NOT PORTED: "Escalate two misses in a row" (scripts/ops/fleet-crawl-escalate.js).
+#     It reads the previous run's artifact and opens a GitHub issue through
+#     `gh api`. Gluecron's shared runner keeps no artifacts and this run holds
+#     no GitHub token. The summary below is printed to the log instead.
+#   - No artifact upload (skipped on the shared runner); the result JSON is
+#     printed to the log.
+#   - Gluecron caps a single step at 30 minutes and a run at 60
+#     (lib/workflow-runner.ts STEP_BUDGET_HARD_CAP_MS, STUCK_RUN_MS). The
+#     GitHub crawl step allowed 45; a crawl cut off at 30 is resolved to
+#     "not checked" by the summary, never to clean.
+#   - GATETEST_NO_TELEMETRY is exported inside each step: Gluecron drops
+#     workflow-level `env:`.
+
+on:
+  schedule:
+    - cron: '53 5 * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: fleet-crawl
+  cancel-in-progress: false
+
+jobs:
+  crawl:
+    runs-on: self
+    timeout-minutes: 55
+    steps:
+      - name: Install runtime dependencies
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+      - name: Probe and crawl each platform, then write verdicts
+        run: |
+          export GATETEST_NO_TELEMETRY=1
+          rc=0
+          node scripts/ops/fleet-crawl-run.js --out fleet-crawl-result.json || rc=$?
+          outcome=success
+          if [ "$rc" -ne 0 ]; then outcome=failure; echo "crawl driver exited $rc — unreached platforms are reported as not checked"; fi
+          node scripts/ops/fleet-crawl-summary.js --result fleet-crawl-result.json --step-outcome "$outcome"
+          echo "----- fleet-crawl-result.json"
+          cat fleet-crawl-result.json

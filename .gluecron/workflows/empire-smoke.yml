@@ -1,0 +1,69 @@
+name: Empire Smoke
+
+# Cross-product uptime probe over Tallrig, Gluecron and GateTest, run from
+# Gluecron instead of GitHub Actions (stalled since 2026-10-08;
+# docs/ops/off-github.md). Same probe as .github/workflows/empire-smoke.yml:
+# integrations/smoke/empire-smoke.js, retried once before going red.
+#
+# Needs no secrets: every probe is a GET, a DNS lookup or a TLS handshake
+# against a public endpoint.
+#
+# What is different from the GitHub file, and why:
+#   - No `uses:` steps. Gluecron's shared runner already has the checkout and
+#     Node 22; `actions/checkout` / `actions/setup-node` would be skipped.
+#   - No artifact upload. `actions/upload-artifact` is skipped on Gluecron's
+#     shared runner (Gluecron lib/runner-placement.ts remoteUsesOutcome), so
+#     the markdown and JSON reports are printed into the run log instead.
+#   - No job summary: Gluecron sets no $GITHUB_STEP_SUMMARY.
+#   - The JSON check uses node, not jq (jq is not promised on the runner).
+#   - It now runs on Gluecron's own infrastructure, so it no longer sees the
+#     estate "from outside our own network" for the Gluecron probes. The box
+#     timer (scripts/deploy/systemd/gatetest-empire-smoke.timer) is unchanged.
+#
+# Cadence: */5 is Gluecron's floor (about a 5-minute scheduler tick). A
+# delayed run can start while the previous one is still finishing; the probe
+# only reads, so an overlap is harmless.
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: empire-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: self
+    timeout-minutes: 5
+    steps:
+      # Exit codes from empire-smoke.js: 0 = green or yellow, 1 = red. Two
+      # failures 30s apart is a real signal; one dropped packet is not.
+      - name: Probe the estate
+        run: |
+          set +e
+          node integrations/smoke/empire-smoke.js > smoke.md
+          code=$?
+          if [ "$code" -ne 0 ]; then
+            echo "First attempt failed; retrying once in 30s before alerting."
+            sleep 30
+            node integrations/smoke/empire-smoke.js > smoke.md
+            code=$?
+          fi
+          cat smoke.md
+          exit $code
+
+      # Always leave the machine-readable report in the log, including on a
+      # red run. A red estate (exit 1) is expected here — the step above owns
+      # the verdict. A probe that produced no usable report is not.
+      - name: JSON report
+        if: always()
+        run: |
+          rc=0
+          node integrations/smoke/empire-smoke.js --json > smoke.json || rc=$?
+          if ! node -e 'const r = JSON.parse(require("fs").readFileSync("smoke.json", "utf8")); if (!r || !("status" in r)) process.exit(1);'; then
+            echo "empire-smoke --json produced no usable report (exit $rc)" >&2
+            exit 1
+          fi
+          cat smoke.json
