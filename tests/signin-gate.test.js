@@ -367,12 +367,19 @@ describe('header: Install Gluecron replaces Install GitHub App', () => {
     }
   });
 
-  // Owner 30 Sep: Gluecron is promoted first. It is the primary (filled) hero
-  // button and comes before the GitHub App, which stays one click away.
-  it('the home hero leads with Install Gluecron as the primary button, GitHub App second', () => {
+  // Onboarding audit 2026-10-08 (PR 1b) supersedes the 30 Sep hero order:
+  // the hero has ONE primary action, the scan box. Gluecron is still promoted
+  // in the header on every page (NAV_ACTIONS.install, pinned above); the
+  // GitHub App is the hero's second, outlined button.
+  it('the home hero has one primary button, the scan box; the GitHub App is second', () => {
     const home = read('app/page.tsx');
-    assert.match(home, /<a href="https:\/\/gluecron\.com" className="v2-btn v2-btn-primary" target="_blank" rel="noopener noreferrer">Install Gluecron<\/a>\s*<a href=\{appInstallUrl\(\)\} className="v2-btn">Install the GitHub App<\/a>/);
-    assert.ok(home.indexOf('>Install Gluecron</a>') < home.indexOf('>Install the GitHub App</a>'), 'Gluecron comes first');
+    const hero = read('app/components/HeroScan.tsx');
+    assert.match(home, /<HeroScan \/>/);
+    assert.doesNotMatch(home, /v2-btn-primary|btn-cta/, 'the page itself adds no second primary button');
+    assert.equal((hero.match(/v2-btn-primary/g) || []).length, 1, 'exactly one primary button in the hero');
+    assert.match(hero, /<button type="submit" className="v2-btn v2-btn-primary[^"]*"[^>]*>\s*Scan\s*<\/button>/, 'the primary is the Scan submit');
+    assert.match(hero, /<a href=\{appInstallUrl\(\)\} className="v2-btn[^"]*">Install the GitHub App<\/a>/);
+    assert.ok(hero.indexOf('v2-btn-primary') < hero.indexOf('>Install the GitHub App</a>'), 'scan box comes first');
   });
 });
 

@@ -52,11 +52,14 @@ describe('homepage precision + honesty sections', () => {
 
 // Craig, 2026-09-05: "Yes let's do it" — the hero leads with the precision
 // claim. The repository count in it must be read from precision.json.
+// The old components/Hero.tsx carried this until the v2 homepage replaced it;
+// it was deleted as dead code in the onboarding PR 1b (2026-10-08), so the
+// claim is now checked where it renders: app/page.tsx.
 describe('homepage hero — the precision thesis', () => {
   it('leads with the claim and reads the corpus size from precision.json', () => {
-    const hero = read('website/app/components/Hero.tsx');
+    const hero = read('website/app/page.tsx');
     assert.match(hero, /Fails on the diff, not the backlog\./);
-    assert.match(hero, /import precision from "\.\.\/data\/precision\.json"/);
-    assert.match(hero, /measured nightly on \{CORPUS_SIZE\} pinned third-party/);
+    assert.match(hero, /import precision from "\.\/data\/precision\.json"/);
+    assert.match(hero, /measured nightly on\{" "\}\s*\{corpusSize\} pinned third-party/);
   });
 });

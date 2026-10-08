@@ -81,7 +81,9 @@ describe('Navbar.tsx — shared chrome', () => {
 
   it('desktop Install (Gluecron) / Scan free buttons are sized', () => {
     assert.match(src, /className="inline-flex items-center min-h-6 px-3\.5 py-2[^"]*"/);
-    assert.match(src, /className="btn-cta inline-flex items-center min-h-6 px-4 py-2[^"]*"/);
+    // Scan free is filled everywhere but "/", where it steps down to an
+    // outline (scanAction) — the sizing classes follow either branch.
+    assert.match(src, /"btn-cta" : "[^"]*"\} inline-flex items-center min-h-6 px-4 py-2/);
   });
 
   it('the phone hamburger button is a fixed 44x44 box', () => {

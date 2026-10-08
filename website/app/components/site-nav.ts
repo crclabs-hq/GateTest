@@ -1,5 +1,5 @@
 import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../lib/platform-config";
-import { VSCODE_MARKETPLACE_URL } from "../lib/distribution";
+import { VSCODE_MARKETPLACE_URL, distribution } from "../lib/distribution";
 /**
  * The site's navigation — ONE definition, consumed by the header, the mobile
  * drawer and the footer. Copy here is customer-facing; keep it short and
@@ -7,7 +7,14 @@ import { VSCODE_MARKETPLACE_URL } from "../lib/distribution";
  */
 import siteStats from "../data/site-stats.json";
 
-export type NavItem = { label: string; href: string; desc?: string; external?: boolean };
+export type NavItem = {
+  label: string;
+  href: string;
+  desc?: string;
+  external?: boolean;
+  /** Shown only while GET /api/sales-status says paid plans are on sale. */
+  salesOnly?: boolean;
+};
 type NavGroup ={ label: string; items: NavItem[] };
 
 const modules = siteStats.modules.total;
@@ -27,12 +34,20 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Solutions",
     items: [
-      { label: "GitHub", href: "/github/setup", desc: "GitHub App (private beta) or the Marketplace Action. Every push and PR gets a gate." },
+      {
+        label: "GitHub",
+        href: "/github/setup",
+        desc: distribution.actionPublic
+          ? "The GitHub App or the Marketplace Action. Every push and PR gets a gate."
+          : "The GitHub App. Every push and PR gets a gate.",
+      },
       { label: "Gluecron", href: "https://gluecron.com", desc: "A git host, with its own CI gate.", external: true },
       { label: "WordPress", href: "/wp", desc: "Scan a WordPress site. No code, no plugin." },
       { label: "Websites", href: "/web", desc: "Scan any URL for security, a11y and performance." },
       { label: "VS Code extension", href: VSCODE_MARKETPLACE_URL, desc: "The whole engine in your Problems panel. Free.", external: true },
-      { label: "CLI & GitHub Action", href: "/developers", desc: "Open source. Runs in your own CI." },
+      distribution.actionPublic
+        ? { label: "CLI & GitHub Action", href: "/developers", desc: "Open source. Runs in your own CI." }
+        : { label: "CLI", href: "/developers", desc: "One npx command. Runs in your own terminal or CI." },
     ],
   },
   {
@@ -47,11 +62,14 @@ export const NAV_GROUPS: NavGroup[] = [
 
 export const NAV_LINKS: NavItem[] = [
   { label: "Docs", href: "/developers" },
-  { label: "Pricing", href: "/pricing" },
+  // Onboarding audit 2026-10-08 §2: Pricing shows only when sales are open.
+  { label: "Pricing", href: "/pricing", salesOnly: true },
 ];
 
 export const NAV_ACTIONS = {
-  signIn: { label: "Sign in", href: "/dashboard" },
+  // /login is the one sign-in screen (onboarding audit §2); /dashboard
+  // bounced a signed-out visitor through it anyway.
+  signIn: { label: "Sign in", href: "/login" },
   // Owner directive 2026-09-29: the header sells our own git host. The
   // GitHub App stays one click away on the home hero, /github/setup and the
   // footer (the Marketplace listing depends on it).

@@ -36,8 +36,27 @@ export const VSCODE_MARKETPLACE_URL = `https://marketplace.visualstudio.com/item
 const [VSCODE_PUBLISHER, VSCODE_EXTENSION_NAME] = VSCODE_EXTENSION_ID.split(".");
 const OPEN_VSX_URL = `https://open-vsx.org/extension/${VSCODE_PUBLISHER}/${VSCODE_EXTENSION_NAME}`;
 
-const GITHUB_ACTION_MARKETPLACE_URL = "https://github.com/marketplace/actions/gatetest-quality-gate";
-const NPM_CLI_URL = "https://www.npmjs.com/package/@gatetest/cli";
+/**
+ * Is the repository that holds the GitHub Action public? While it is not,
+ * every link into it is a 404 for a visitor: the Action's Marketplace page,
+ * `uses: crclabs-hq/GateTest@v1`, the curl installer (raw.githubusercontent
+ * reads the same repository) and the footer's source links. Onboarding audit
+ * 2026-10-08 (docs/onboarding-audit/05-synthesis.md §7, PR 1a/1b): those
+ * surfaces read this flag and hide while it is false.
+ *
+ * Craig flips it to true when the repository and its Marketplace listing are
+ * public (Craig-only list, §8). Typed `boolean`, not the literal, so callers
+ * keep both branches.
+ */
+export const distribution: { readonly actionPublic: boolean } = { actionPublic: false };
+
+/** The one CLI command the site prints for a first local run. */
+export const CLI_QUICK_COMMAND = "npx -p @gatetest/cli gatetest --suite quick";
+/** The Action's `uses:` line. Printed only while `distribution.actionPublic`. */
+export const ACTION_USES = "uses: crclabs-hq/GateTest@v1";
+
+export const GITHUB_ACTION_MARKETPLACE_URL = "https://github.com/marketplace/actions/gatetest-quality-gate";
+export const NPM_CLI_URL = "https://www.npmjs.com/package/@gatetest/cli";
 const NPM_MCP_URL = "https://www.npmjs.com/package/@gatetest/mcp-server";
 
 type Surface = {
@@ -87,7 +106,7 @@ export const SURFACES: Surface[] = [
     where: "In your CI",
     title: "GitHub Action",
     pitch: "A gate on every pull request that blocks on what matters and stays quiet on what does not. Baselines, diff scope, SARIF built in.",
-    snippet: "uses: crclabs-hq/GateTest@v1",
+    snippet: ACTION_USES,
     cta: { label: "On the GitHub Marketplace", href: GITHUB_ACTION_MARKETPLACE_URL, external: true },
     free: "Free for public and private repos.",
   },

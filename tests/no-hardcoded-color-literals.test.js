@@ -119,8 +119,6 @@ const SHRINKING_ALLOWLIST = {
   'components/LiveScanTerminal.tsx': 1, // the terminal's own near-black panel; the three traffic-light dots are neutral now
   'components/HomeSelfScan.tsx': 3,
   'preview/_components/LiveRun.tsx': 2,
-  'components/Hero.tsx': 1,
-  'components/HeroScanTabs.tsx': 1,
   'for/typescript/page.tsx': 1,
   'layout.tsx': 1,
 };

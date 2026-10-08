@@ -43,7 +43,9 @@ export function PrecisionChart() {
           const y = i * ROW + 4;
           const bar = scale(r.blocking);
           const cap = scale(r.ceiling ?? 0);
-          const colour = r.blocking === 0 ? "var(--v2-ok)" : r.blocking <= (r.ceiling ?? 0) ? "var(--v2-accent)" : "var(--v2-bad)";
+          // Fill and weight, never hue (owner design law): at or under the
+          // ceiling is muted, over it is solid ink. The accent is for passes.
+          const colour = r.blocking <= (r.ceiling ?? 0) ? "var(--v2-muted)" : "var(--v2-fg)";
           return (
             <g key={r.name} transform={`translate(0 ${y})`}>
               <title>{`${r.name}: ${r.blocking} blocking, ceiling ${r.ceiling} — ${r.why}`}</title>
@@ -61,8 +63,8 @@ export function PrecisionChart() {
         })}
       </svg>
       <figcaption className="mt-4 flex flex-wrap gap-x-6 gap-y-2 v2-kicker">
-        <span><span className="inline-block w-3 h-2 align-middle rounded-sm mr-2" style={{ background: "var(--v2-ok)" }} />0 blocking</span>
-        <span><span className="inline-block w-3 h-2 align-middle rounded-sm mr-2" style={{ background: "var(--v2-accent)" }} />blocking at or under the ceiling</span>
+        <span><span className="inline-block w-3 h-2 align-middle rounded-sm mr-2" style={{ background: "var(--v2-muted)" }} />blocking at or under the ceiling</span>
+        <span><span className="inline-block w-3 h-2 align-middle rounded-sm mr-2" style={{ background: "var(--v2-fg)" }} />over the ceiling</span>
         <span><span className="inline-block w-px h-3 align-middle mr-2" style={{ background: "var(--v2-fg)" }} />ceiling</span>
         <span className="ml-auto">
           {clean} of {sorted.length} clean · measured {measured} · engine {precision.engineVersion}
