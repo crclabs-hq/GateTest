@@ -48,10 +48,13 @@ describe('GET /api/health/deep against a running site', { skip }, () => {
     assert.ok(elapsedMs < 6000, `took ${elapsedMs} ms`);
   });
 
-  it('reports every sub-check with a status, latency and reason, and `ok` matches the HTTP status', async () => {
+  it('reports every sub-check with a status, latency and reason; `ok` ⇔ status "ok"; HTTP follows status', async () => {
     await load();
     assert.equal(typeof body.ok, 'boolean');
-    assert.equal(body.ok, res.status === 200);
+    // ok is true ONLY when every counted check is ok. Production answered
+    // {"ok":true,"status":"degraded"} on 2026-10-07 — degraded is 200, not ok.
+    assert.equal(body.ok, body.status === 'ok', `ok=${body.ok} with status=${body.status}`);
+    assert.equal(res.status, body.status === 'down' ? 503 : 200, `HTTP ${res.status} with status=${body.status}`);
     assert.ok(['ok', 'degraded', 'down'].includes(body.status), `status ${body.status}`);
     assert.ok(Array.isArray(body.failing));
     for (const name of CHECK_NAMES) {
