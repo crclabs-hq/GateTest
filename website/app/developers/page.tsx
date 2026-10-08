@@ -2,8 +2,8 @@
 // crawler or `curl` following that redirect must find the install snippets
 // — the CLI command, the Action YAML, the MCP config — in the FIRST HTML
 // response, not only after client-side JS runs. Only the copy-to-clipboard
-// button (CopyButton.tsx) needs the browser, so it is the one piece split
-// into its own "use client" file.
+// button (components/CopyButton.tsx, the one shared copy control) needs the
+// browser.
 
 import Link from "next/link";
 import { ACTION_USES, distribution } from "@/app/lib/distribution";
@@ -12,14 +12,17 @@ import { ACTION_USES, distribution } from "@/app/lib/distribution";
 import siteStats from "../data/site-stats.json";
 import { defaultStats } from "../components/site/StatTiles";
 import { Hero, Section, Card, Terminal } from "../components/v2";
-import CopyButton from "./CopyButton";
+import CopyButton from "../components/CopyButton";
+import { BASELINE_INIT, CLI_PACKAGE, ciScanLine, npxCommand } from "@/app/lib/cli-invocation";
 
-const INSTALL_CMD = "curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integrations/scripts/install.sh | bash";
-// install.sh drops the CI workflow, hook and marker — it does NOT put a
-// `gatetest` binary on PATH. The local-scan card therefore installs the CLI
-// from npm first.
-const CLI_INSTALL_CMD = "npm install -g @gatetest/cli";
+// The CI card used to pipe a curl installer from this product's own
+// repository, which is private: every visitor got a 404 (onboarding audit,
+// 2026-10-08). CI needs nothing but npm, so the card prints the baseline
+// wizard and the CI line, the same strings the CLI prints.
+const CLI_INSTALL_CMD = `npm install -g ${CLI_PACKAGE}`;
 const SCAN_CMD = "gatetest scan --suite quick --diff";
+const BASELINE_CMD = npxCommand(BASELINE_INIT);
+const CI_CMD = ciScanLine({ suite: "standard" });
 
 // The same recommended workflow as README.md's "GitHub Action — recommended
 // for most users" section, comments included (#679 item 2): both optional
@@ -84,20 +87,20 @@ const TERMINAL_LINES = [
   { t: "sum",  text: "  3 issues · 2 errors · 1 warning · 8.3s" },
 ];
 
-// Colour by v2 status token, not a Tailwind palette shade, so the terminal
-// reads correctly in both themes without its own overrides.
+// Severity is carried by the word ([PASS], [FAIL], ERR, WARN) and by weight,
+// never by a warm or green hue (design law). The accent marks a pass only.
 const T_STYLE: Record<string, { color?: string; fontWeight?: number }> = {
   cmd:  { color: "var(--v2-fg)", fontWeight: 600 },
   info: { color: "var(--v2-muted)" },
-  pass: { color: "var(--v2-ok)" },
-  fail: { color: "var(--v2-bad)" },
-  err:  { color: "var(--v2-bad)" },
-  warn: { color: "var(--v2-warn)" },
+  pass: { color: "var(--v2-accent)" },
+  fail: { color: "var(--v2-fg)", fontWeight: 600 },
+  err:  { color: "var(--v2-fg)", fontWeight: 600 },
+  warn: { color: "var(--v2-fg)" },
   dim:  {}, // .term-body's own dimmed default colour
   sum:  { color: "var(--v2-fg)", fontWeight: 600 },
 };
 
-const CMD_ROW = "rounded-[var(--v2-radius-sm)] bg-[var(--v2-bg-alt)] border border-[var(--v2-line-strong)] px-4 py-3 font-mono text-xs flex items-center justify-between gap-3";
+const CMD_ROW = "rounded-[var(--v2-radius-sm)] bg-[var(--v2-bg-alt)] text-[var(--v2-fg)] border border-[var(--v2-line-strong)] px-4 py-3 font-mono text-xs flex items-center justify-between gap-3";
 
 export default function DevelopersPage() {
   const modules = siteStats.modules.total;
@@ -118,7 +121,7 @@ export default function DevelopersPage() {
             }
           >
             <div className="mt-10 max-w-2xl">
-              <Terminal label="gatetest scan --suite quick --diff" status={<span style={{ color: "var(--v2-bad)" }}>2 issues</span>}>
+              <Terminal label="gatetest scan --suite quick --diff" status={<span style={{ color: "var(--v2-fg)", fontWeight: 600 }}>2 issues</span>}>
                 {TERMINAL_LINES.map((l, i) =>
                   l.t === "sep" ? <div key={i} className="h-2" /> : (
                     <div key={i} style={T_STYLE[l.t]}>{l.text}</div>
@@ -177,45 +180,41 @@ export default function DevelopersPage() {
                 Any repo (public or private): install the CLI once, then scan locally.
               </p>
               <div className="space-y-2">
-                <div className={CMD_ROW} style={{ color: "var(--v2-ok)" }}>
+                <div className={CMD_ROW}>
                   <span className="break-all"><span className="text-[var(--v2-muted)]">$ </span>{CLI_INSTALL_CMD}</span>
-                  <CopyButton text={CLI_INSTALL_CMD} label="Copy" />
+                  <CopyButton text={CLI_INSTALL_CMD} label="install command" variant="label" />
                 </div>
-                <div className={CMD_ROW} style={{ color: "var(--v2-accent)" }}>
-                  <span><span className="text-[var(--v2-muted)]">$ </span>{SCAN_CMD}</span>
-                  <CopyButton text={SCAN_CMD} label="Copy" />
+                <div className={CMD_ROW}>
+                  <span className="break-all"><span className="text-[var(--v2-muted)]">$ </span>{SCAN_CMD}</span>
+                  <CopyButton text={SCAN_CMD} label="scan command" variant="label" />
                 </div>
               </div>
               <p className="mt-2 v2-kicker">
-                Requires Node 20+. Scans in memory — code never leaves your machine.
+                Requires Node 20+. Your code stays on your machine. Anonymous module counts are sent unless GATETEST_NO_TELEMETRY=1.
               </p>
             </div>
           </Card>
 
           <Card className="space-y-5">
-            <div className="flex items-center justify-between gap-3">
-              <span className="v2-kicker">add to CI — 30 seconds</span>
-              <span className="v2-mono text-xs text-[var(--v2-accent)]">drops workflow + pre-push hook</span>
-            </div>
+            <span className="v2-kicker">add to CI: baseline first, then the gate</span>
             <p className="text-sm text-[var(--v2-muted)]">
-              One command adds a GitHub Actions workflow, pre-push hook, and protection marker. Works on any public or private repo.
+              Capture today&apos;s findings so the gate only fails on new ones, commit{" "}
+              <code className="v2-mono text-xs">.gatetest/baseline.json</code>, then run the CI line in any pipeline. No install step: npm is enough.
             </p>
-            <div className={CMD_ROW} style={{ color: "var(--v2-ok)", alignItems: "flex-start" }}>
-              <span className="break-all">{INSTALL_CMD}</span>
-              <CopyButton text={INSTALL_CMD} />
+            <div className="space-y-2">
+              <div className={CMD_ROW} style={{ alignItems: "flex-start" }}>
+                <span className="break-all"><span className="text-[var(--v2-muted)]">$ </span>{BASELINE_CMD}</span>
+                <CopyButton text={BASELINE_CMD} label="baseline command" variant="label" />
+              </div>
+              <div className={CMD_ROW} style={{ alignItems: "flex-start" }}>
+                <span className="break-all"><span className="text-[var(--v2-muted)]">$ </span>{CI_CMD}</span>
+                <CopyButton text={CI_CMD} label="CI command" variant="label" />
+              </div>
             </div>
-            <div className="grid sm:grid-cols-3 gap-3 v2-kicker">
-              {[
-                { label: "Workflow added", desc: ".github/workflows/gatetest-gate.yml — runs quick scan on every PR" },
-                { label: "Pre-push hook", desc: ".husky/pre-push — advisory output before you push, CI is the gate" },
-                { label: "Protection marker", desc: ".gatetest.json — tells AI coding agents this repo is protected" },
-              ].map((item) => (
-                <div key={item.label} className="rounded-[var(--v2-radius-sm)] border border-[var(--v2-line)] p-3">
-                  <div className="font-semibold text-[var(--v2-fg)] mb-1 normal-case">{item.label}</div>
-                  <div>{item.desc}</div>
-                </div>
-              ))}
-            </div>
+            <p className="v2-kicker">
+              Report-only until a date, then strict:{" "}
+              <Link href="/docs/baseline" className="text-[var(--v2-accent)] hover:underline">baseline docs</Link>.
+            </p>
           </Card>
         </div>
       </Section>
@@ -234,7 +233,7 @@ export default function DevelopersPage() {
             </p>
             <Terminal
               label=".github/workflows/gatetest.yml"
-              status={<CopyButton text={ACTION_YAML} label="Copy YAML" />}
+              status={<CopyButton text={ACTION_YAML} label="workflow YAML" variant="label" />}
             >
               <code>{ACTION_YAML}</code>
             </Terminal>
@@ -246,9 +245,9 @@ export default function DevelopersPage() {
               Give your AI client the scanner, test runner and fix verifier as
               tools — free, runs on your machine and your own keys.
             </p>
-            <div className={CMD_ROW} style={{ color: "var(--v2-accent)", alignItems: "flex-start" }}>
+            <div className={CMD_ROW} style={{ alignItems: "flex-start" }}>
               <span className="break-all">{MCP_CONFIG}</span>
-              <CopyButton text={MCP_CONFIG} />
+              <CopyButton text={MCP_CONFIG} label="MCP config" variant="label" />
             </div>
             <p className="v2-kicker">
               Full tool list and the exact config line for your specific
@@ -263,14 +262,13 @@ export default function DevelopersPage() {
           <div className="flex-1">
             <h3 className="font-semibold text-[var(--v2-fg)] mb-1">Private repos — install the GitHub App</h3>
             <p className="text-sm text-[var(--v2-muted)]">
-              One click. Auto-scans every push and PR. Results posted as commit statuses and PR comments.
-              The App is in private beta today — the curl | bash workflow above and the GitHub Action on the Marketplace run the same gate in your own CI now.
+              Checks every push and pull request, with results as commit statuses and PR comments. It starts in advisory mode: nothing blocks until you set mode: strict.
             </p>
           </div>
           <Link href="/github/setup" className="v2-btn shrink-0 whitespace-nowrap">Install GitHub App</Link>
         </Card>
         <p className="text-center mt-12">
-          <Link href="/precision" className="text-sm text-[var(--v2-accent)] hover:underline">
+          <Link href="/precision" className="inline-flex min-h-6 items-center text-sm text-[var(--v2-accent)] hover:underline">
             Measured on real repositories — see the precision numbers →
           </Link>
         </p>

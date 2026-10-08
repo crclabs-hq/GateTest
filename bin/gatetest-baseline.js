@@ -26,20 +26,25 @@
 
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
+const { ciScanLine, REPORT_ONLY_GRACE_DAYS } = require('../src/core/cli-invocation');
 
-const GRACE_PERIOD_DAYS = 14;
+// Kept under its old name for callers and tests that import it from here;
+// the value lives with the other customer-facing invocation strings.
+const GRACE_PERIOD_DAYS = REPORT_ONLY_GRACE_DAYS;
 
 const HELP = `
   gatetest baseline --init [options]
 
   Onboarding wizard: scans the project, captures every current finding into
-  .gatetest/baseline.json ("clean as you code" — see \`gatetest --help\` for
-  the plain --baseline flag this wraps), and prints:
+  .gatetest/baseline.json ("clean as you code"), and prints:
     - how many findings were grandfathered, per module
     - the exact .gatetest.json snippet for a time-boxed report-only grace
-      period (--report-only-until, move 15), set ${GRACE_PERIOD_DAYS} days out
-    - the CI command line that enforces on NEW findings only
+      period (reportOnlyUntil), set ${GRACE_PERIOD_DAYS} days out
+    - the npx line for CI that enforces on NEW findings only
+
+  Run it again after paying down debt to refresh the snapshot.
 
   USAGE
     gatetest baseline --init
@@ -60,45 +65,70 @@ function isoDatePlusDays(days, now = new Date()) {
   return d.toISOString().slice(0, 10);
 }
 
-function buildRecap({ baseline, suite, projectRoot, untilDate }) {
-  const ciLine = `node bin/gatetest.js --suite ${suite} --sarif --junit --parallel --project ${projectRoot === process.cwd() ? '.' : projectRoot}`;
+/**
+ * The project's path relative to its git repository root, forward-slashed,
+ * or '' when it IS the root or no repository encloses it. A CI job starts at
+ * the repository root, so this is the only `--project` value that means
+ * anything there: the absolute path on the operator's machine does not
+ * exist on the runner.
+ */
+function projectArgForCi(projectRoot, exists = fs.existsSync) {
+  let dir = path.resolve(projectRoot);
+  for (;;) {
+    if (exists(path.join(dir, '.git'))) {
+      return path.relative(dir, path.resolve(projectRoot)).split(path.sep).join('/');
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return '';
+    dir = parent;
+  }
+}
+
+function buildRecap({ baseline, suite, projectRoot, untilDate, exists }) {
   return {
     captured: baseline.captured || 0,
     byModule: baseline.byModule || {},
     path: baseline.path,
     reportOnlyUntil: untilDate,
     configSnippet: { reportOnlyUntil: untilDate },
-    ciLine,
+    ciLine: ciScanLine({ suite, projectArg: projectArgForCi(projectRoot, exists) }),
   };
 }
 
-function printRecap(recap) {
-  console.log('');
-  console.log(`[GateTest] Baseline captured: ${recap.captured} finding(s) grandfathered.`);
-  console.log(`[GateTest] Written to: ${recap.path}`);
+/** The text recap as lines: pure, so a test can hold it to a snapshot. */
+function recapLines(recap) {
+  const lines = [
+    '',
+    `[GateTest] Baseline captured: ${recap.captured} finding(s) grandfathered.`,
+    `[GateTest] Written to: ${recap.path}`,
+  ];
 
   const modules = Object.keys(recap.byModule).sort((a, b) => recap.byModule[b] - recap.byModule[a]);
   if (modules.length > 0) {
-    console.log('');
-    console.log('  Per module:');
-    for (const m of modules) {
-      console.log(`    ${String(recap.byModule[m]).padStart(4)}  ${m}`);
-    }
+    lines.push('', '  Per module:');
+    for (const m of modules) lines.push(`    ${String(recap.byModule[m]).padStart(4)}  ${m}`);
   }
 
-  console.log('');
-  console.log('[GateTest] Commit .gatetest/baseline.json — later runs only fail on NEW findings.');
-  console.log('');
-  console.log(`[GateTest] Optional: a ${GRACE_PERIOD_DAYS}-day report-only grace period while your team triages the rest.`);
-  console.log('[GateTest] Add to .gatetest.json:');
-  console.log('');
-  console.log(JSON.stringify(recap.configSnippet, null, 2).split('\n').map((l) => `  ${l}`).join('\n'));
-  console.log('');
-  console.log(`[GateTest] Or pass it directly on the CLI: --report-only-until ${recap.reportOnlyUntil}`);
-  console.log('');
-  console.log('[GateTest] CI enforces on NEW findings only once the baseline file is committed — no flag needed:');
-  console.log(`  ${recap.ciLine}`);
-  console.log('');
+  lines.push(
+    '',
+    '[GateTest] Commit .gatetest/baseline.json — later runs only fail on NEW findings.',
+    '',
+    `[GateTest] Optional: a ${GRACE_PERIOD_DAYS}-day report-only grace period while your team triages the rest.`,
+    '[GateTest] Add to .gatetest.json:',
+    '',
+    ...JSON.stringify(recap.configSnippet, null, 2).split('\n').map((l) => `  ${l}`),
+    '',
+    `[GateTest] Or pass it directly on the CLI: --report-only-until ${recap.reportOnlyUntil}`,
+    '',
+    '[GateTest] CI enforces on NEW findings only once the baseline file is committed — no flag needed:',
+    `  ${recap.ciLine}`,
+    '',
+  );
+  return lines;
+}
+
+function printRecap(recap) {
+  console.log(recapLines(recap).join('\n'));
 }
 
 async function main(argv) {
@@ -154,4 +184,4 @@ async function main(argv) {
   return 0;
 }
 
-module.exports = { main, isoDatePlusDays, buildRecap, GRACE_PERIOD_DAYS };
+module.exports = { main, isoDatePlusDays, buildRecap, recapLines, projectArgForCi, GRACE_PERIOD_DAYS };

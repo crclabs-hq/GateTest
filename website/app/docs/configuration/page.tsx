@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Hero, Section, Callout } from "../../components/v2";
+import { BASELINE_INIT, ciScanLine, npxCommand } from "@/app/lib/cli-invocation";
 
 export const metadata: Metadata = {
   title: "Configuration & suppression — GateTest",
@@ -36,11 +37,11 @@ const noiseExample = `$ gatetest --noise
   lint                  100% (63/63)   0          high-fire`;
 
 const baselineExample = `# Snapshot every current finding, then commit the file
-gatetest --baseline
+${npxCommand(BASELINE_INIT)}
 git add .gatetest/baseline.json && git commit -m "chore: baseline GateTest"
 
 # From now on the gate blocks only on findings that aren't in it
-gatetest --suite full`;
+${ciScanLine({ suite: "full" })}`;
 
 // Config files and terminal output stay dark panels (globals.css .term) —
 // that is what the user sees in their own terminal.
@@ -187,20 +188,21 @@ export default function ConfigurationDocs() {
           <p className="text-muted text-sm leading-relaxed">
             The count is tracked per file, so you can&apos;t sneak a new problem
             in behind an old one &mdash; add a second empty catch to a file that
-            already had one baselined and the gate blocks again. Refresh with{" "}
-            <code className="font-mono text-xs">gatetest --baseline</code> after
+            already had one baselined and the gate blocks again. Refresh by running{" "}
+            <code className="font-mono text-xs">gatetest {BASELINE_INIT}</code> again after
             paying down debt, or delete{" "}
             <code className="font-mono text-xs">.gatetest/baseline.json</code> to
             see everything again. More in the{" "}
             <Link href="/quickstart" className="text-accent hover:underline">
               quickstart
             </Link>
-            . For a guided first run &mdash; the snapshot plus a printed
-            per-module count, a{" "}
-            <code className="font-mono text-xs">.gatetest.json</code> snippet,
-            and the CI line to enforce on new findings only &mdash; run{" "}
-            <code className="font-mono text-xs">gatetest baseline --init</code>{" "}
-            instead of the plain flag.
+            . The wizard also prints a per-module count, a{" "}
+            <code className="font-mono text-xs">.gatetest.json</code> snippet
+            and the CI line; the whole path, from report-only to strict, is on{" "}
+            <Link href="/docs/baseline" className="text-accent hover:underline">
+              baseline and strict mode
+            </Link>
+            .
           </p>
         </section>
 
@@ -298,7 +300,7 @@ export default function ConfigurationDocs() {
                 </tr>
                 <tr>
                   <td>Turning it on over years of existing code</td>
-                  <td className="v2-mono text-xs">gatetest --baseline</td>
+                  <td className="v2-mono text-xs">gatetest {BASELINE_INIT}</td>
                 </tr>
                 <tr>
                   <td>A whole module is wrong for our stack</td>

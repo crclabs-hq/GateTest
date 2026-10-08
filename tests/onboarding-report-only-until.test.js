@@ -108,14 +108,15 @@ describe('gatetest baseline --init — buildRecap', () => {
       suite: 'standard',
       projectRoot: '/repo',
       untilDate: '2026-10-10',
+      exists: () => false,
     });
     assert.equal(recap.captured, 3);
     assert.deepEqual(recap.byModule, { secrets: 2, lint: 1 });
     assert.equal(recap.path, '/repo/.gatetest/baseline.json');
     assert.equal(recap.reportOnlyUntil, '2026-10-10');
     assert.deepEqual(recap.configSnippet, { reportOnlyUntil: '2026-10-10' });
-    assert.match(recap.ciLine, /--suite standard/);
-    assert.match(recap.ciLine, /--project \/repo/);
+    assert.match(recap.ciLine, /^npx -p @gatetest\/cli gatetest --suite standard /);
+    assert.doesNotMatch(recap.ciLine, /--project/, 'no repository encloses /repo here, so CI runs from its own root');
   });
 
   it('defaults captured/byModule to zero/empty when the capture reports neither', () => {
@@ -127,7 +128,7 @@ describe('gatetest baseline --init — buildRecap', () => {
     });
     assert.equal(recap.captured, 0);
     assert.deepEqual(recap.byModule, {});
-    assert.match(recap.ciLine, /--project \./, 'the cwd project root renders as . in the CI line');
+    assert.doesNotMatch(recap.ciLine, /--project/, 'the repository root itself needs no --project in CI');
   });
 });
 
@@ -227,7 +228,8 @@ describe('gatetest baseline --init — end to end', () => {
     assert.ok(fs.existsSync(path.join(root, '.gatetest', 'baseline.json')));
     assert.match(recap.reportOnlyUntil, /^\d{4}-\d{2}-\d{2}$/);
     assert.equal(recap.configSnippet.reportOnlyUntil, recap.reportOnlyUntil);
-    assert.match(recap.ciLine, /gatetest\.js/);
+    assert.match(recap.ciLine, /^npx -p @gatetest\/cli gatetest --suite quick /);
+    assert.doesNotMatch(recap.ciLine, /gatetest\.js|gt-onboard-/, 'never a path from this machine');
 
     // A second scan now enforces on NEW findings only — the pre-existing
     // secret is baselined and does not block ("clean as you code").

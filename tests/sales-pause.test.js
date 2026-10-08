@@ -157,7 +157,6 @@ describe('one sales gate for every paid prompt', () => {
       'scan/preview/PreviewResults.tsx',     // /scan/preview upsells
       'github/setup/page.tsx',
       'github/installed/page.tsx',
-      'quickstart/page.tsx',
       'dashboard/page.tsx',
       'checkout/page.tsx',
       'pricing/page.tsx',                    // the "charged upfront" lede
@@ -165,6 +164,16 @@ describe('one sales gate for every paid prompt', () => {
     for (const rel of surfaces) {
       assert.match(read(rel), /<SalesGate\b|useSalesGate\(/, `${rel} must read the one sales gate`);
     }
+  });
+
+  it('the quickstart sells nothing at all, so it needs no gate (onboarding PR 8)', () => {
+    // PR 8 (#997) removed the quickstart's last paid prompts (the "See
+    // pricing" CTA and the upgrade-tiers sentence), so it left the gated
+    // list above. This control keeps it honest: if a paid prompt returns,
+    // either gate it (move the file back up) or this fails.
+    const src = read('quickstart/page.tsx');
+    assert.doesNotMatch(src, /See pricing|Unlock|charged upfront|#pricing|Upgrade tiers/i);
+    assert.doesNotMatch(src, /<SalesGate\b|useSalesGate\(/, 'a gate with nothing to gate is dead code');
   });
 
   it('the dashboard never links a CTA to the price table except through the gate', () => {
