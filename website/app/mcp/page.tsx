@@ -5,6 +5,7 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
+import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 
 export const metadata: Metadata = {
   alternates: { canonical: siteUrl("/mcp") },
@@ -181,16 +182,19 @@ ${LOCAL_SERVER_CONFIG}`}
             <pre className={CODE}>{INSTALL_PATHS[0].code}</pre>
           </div>
           <div className="card p-5">
-            <h3 className="font-semibold text-foreground mb-1">Desktop AI apps <span className={`${EARS} text-xs font-normal ml-1`}>one-click</span></h3>
+            <h3 className="font-semibold text-foreground mb-1">Desktop AI apps {distribution.actionPublic && <span className={`${EARS} text-xs font-normal ml-1`}>one-click</span>}</h3>
+            {/* The bundle is a release asset of the Action's repository: offered only once it is public. */}
+            {distribution.actionPublic && (<>
             <p className="text-muted text-xs mb-3">Desktop apps that take .mcpb bundles: download it, double-click it — done</p>
             <a
-              href="https://github.com/crclabs-hq/GateTest/releases/download/v1.1.3/gatetest.mcpb"
+              href={`${SOURCE_REPO_URL}/releases/download/v1.1.3/gatetest.mcpb`}
               className="btn-secondary inline-block text-sm font-semibold rounded-lg px-4 py-2 mb-3"
             >
               ⬇ Download gatetest.mcpb
             </a>
+            </>)}
             <p className="text-muted text-xs">
-              Or paste into the app&apos;s MCP config:{" "}
+              {distribution.actionPublic ? "Or paste" : "Paste"} into the app&apos;s MCP config:{" "}
               <span className="font-mono text-foreground-secondary break-all">{`{ "mcpServers": { "gatetest": { "url": "${SITE_URL}/api/mcp" } } }`}</span>
             </p>
           </div>

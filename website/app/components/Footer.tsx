@@ -1,6 +1,7 @@
 import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../lib/platform-config";
 import Link from "next/link";
 import StackBar from "./StackBar";
+import { distribution } from "../lib/distribution";
 
 export default function Footer() {
   return (
@@ -8,7 +9,7 @@ export default function Footer() {
       <div className="footer-accent-bar absolute top-0 left-0 right-0" aria-hidden="true" />
       <div className="mx-auto max-w-6xl">
         <StackBar currentProduct="GateTest" />
-        <div className="mt-12 grid sm:grid-cols-2 lg:grid-cols-5 gap-10 mb-12">
+        <div className={`mt-12 grid sm:grid-cols-2 ${distribution.actionPublic ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-10 mb-12`}>
           <div>
             <div className="flex items-center gap-2 mb-4">
               <div className="w-6 h-6 rounded bg-accent flex items-center justify-center">
@@ -55,7 +56,9 @@ export default function Footer() {
             </ul>
           </div>
 
-          <div>
+          {/* The source repository is private until distribution.actionPublic:
+              every link into it is a 404 for a visitor, so the column hides. */}
+          {distribution.actionPublic && (<div>
             <h4 className="font-semibold text-sm mb-4">Resources</h4>
             <ul className="space-y-2">
               <li><a href="https://github.com/crclabs-hq/GateTest#readme" target="_blank" rel="noopener noreferrer" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">Documentation</a></li>
@@ -63,7 +66,7 @@ export default function Footer() {
               <li><a href="https://github.com/crclabs-hq/GateTest/releases" target="_blank" rel="noopener noreferrer" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">Changelog</a></li>
               <li><a href="https://github.com/crclabs-hq/GateTest/issues" target="_blank" rel="noopener noreferrer" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors">Report Issue</a></li>
             </ul>
-          </div>
+          </div>)}
 
           <div>
             <h4 className="font-semibold text-sm mb-4">Ecosystem</h4>

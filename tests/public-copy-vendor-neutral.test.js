@@ -256,7 +256,7 @@ describe('public copy is vendor-neutral', () => {
 
   it('the scope is populated (anti-vacuity)', () => {
     assert.ok(files.length > 100, `expected >100 scoped files, got ${files.length}`);
-    for (const must of ['website/app/page.tsx', 'website/app/layout.tsx', 'website/app/components/Hero.tsx',
+    for (const must of ['website/app/page.tsx', 'website/app/layout.tsx', 'website/app/components/HeroScan.tsx',
       'website/app/mcp/page.tsx', 'website/app/how-it-works/page.tsx', 'website/app/llms.txt/route.ts',
       'website/app/robots.ts', 'README.md', 'action.yml', 'packages/mcp-server/README.md',
       'integrations/github-actions/gatetest-gate.yml', 'wp-plugin/readme.txt', 'vscode-extension/package.json',

@@ -17,7 +17,7 @@ const STACK_PRODUCTS = [
     name: "GateTest",
     tagline: "QA + security audit for any codebase or website.",
     href: "/",
-    accent: "from-teal-500/20 to-emerald-500/10",
+    accent: "from-teal-500/20 to-transparent",
     badge: "G",
     badgeColor: "bg-accent",
     isHome: true,
@@ -36,9 +36,10 @@ const STACK_PRODUCTS = [
     tagline: "Scheduled jobs with a record per run.",
     href: PLATFORM_SITE_URL,
     external: true,
-    accent: "from-amber-500/20 to-orange-500/10",
+    // No warm hues anywhere (owner design law): the badge is neutral slate.
+    accent: "from-slate-500/20 to-transparent",
     badge: "Ct",
-    badgeColor: "bg-amber-500",
+    badgeColor: "bg-slate-600",
   },
 ];
 

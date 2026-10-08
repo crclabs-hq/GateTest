@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { NAV_GROUPS, NAV_LINKS, NAV_ACTIONS, type NavItem } from "./site-nav";
 import { ThemeToggle } from "./ThemeToggle";
+import { useSalesStatus } from "./useSalesStatus";
 
 /**
  * The site header. Rendered ONCE from the root layout via SiteChrome — pages
@@ -22,6 +23,17 @@ import { ThemeToggle } from "./ThemeToggle";
 // where the desktop-only bar already has room); min-h-11 = 44px (the AAA
 // target, used anywhere the phone drawer renders the same element).
 const LINK = "text-sm text-muted hover:text-foreground transition-colors inline-flex items-center min-h-6";
+
+/**
+ * The header's "Scan free" action. Everywhere but the home page it is the
+ * filled primary button to /playground. On "/" the hero's scan box is the
+ * page's one primary action (onboarding audit 2026-10-08, §3), so the header
+ * points at that box and steps down to an outline: two filled buttons would
+ * leave the visitor choosing between identical promises.
+ */
+export function scanAction(pathname: string | null): { href: string; filled: boolean } {
+  return pathname === "/" ? { href: "#scan", filled: false } : { href: NAV_ACTIONS.primary.href, filled: true };
+}
 
 function ItemLink({
   item,
@@ -81,6 +93,11 @@ export default function Navbar() {
   const [drawer, setDrawer] = useState(false);
   const pathname = usePathname();
   const rootRef = useRef<HTMLElement>(null);
+  // Pricing (salesOnly) appears only once the status says paid plans are on
+  // sale; unknown (null) keeps it hidden rather than advertising a refusal.
+  const sales = useSalesStatus();
+  const links = NAV_LINKS.filter((l) => !l.salesOnly || sales?.paused === false);
+  const scan = scanAction(pathname);
 
   // Route change closes everything.
   useEffect(() => { setOpen(null); setDrawer(false); }, [pathname]);
@@ -140,7 +157,7 @@ export default function Navbar() {
               </div>
             );
           })}
-          {NAV_LINKS.map((l) => (
+          {links.map((l) => (
             <Link key={l.href} href={l.href} className={`${LINK} px-3 py-2 rounded-md ${pathname === l.href ? "text-foreground font-medium" : ""}`} aria-current={pathname === l.href ? "page" : undefined}>{l.label}</Link>
           ))}
         </nav>
@@ -151,7 +168,7 @@ export default function Navbar() {
           <ActionLink action={NAV_ACTIONS.install} className="inline-flex items-center min-h-6 px-3.5 py-2 text-sm font-medium rounded-lg border border-border text-foreground hover:border-accent/50 transition-colors whitespace-nowrap">
             {NAV_ACTIONS.install.label}
           </ActionLink>
-          <Link href={NAV_ACTIONS.primary.href} className="btn-cta inline-flex items-center min-h-6 px-4 py-2 text-sm font-semibold rounded-lg whitespace-nowrap">
+          <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "border border-border text-foreground hover:border-[var(--v2-fg)]"} inline-flex items-center min-h-6 px-4 py-2 text-sm font-semibold rounded-lg whitespace-nowrap`}>
             {NAV_ACTIONS.primary.label} →
           </Link>
         </div>
@@ -188,7 +205,7 @@ export default function Navbar() {
             </div>
           ))}
           <div className="py-2 border-t border-border">
-            {NAV_LINKS.map((l) => (
+            {links.map((l) => (
               <Link
                 key={l.href}
                 href={l.href}
@@ -203,7 +220,7 @@ export default function Navbar() {
           </div>
           <div className="grid gap-2 p-3">
             <ActionLink action={NAV_ACTIONS.install} className="flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-lg border border-border font-medium text-foreground" onClick={() => setDrawer(false)}>{NAV_ACTIONS.install.label}</ActionLink>
-            <Link href={NAV_ACTIONS.primary.href} className="btn-cta flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-lg font-semibold" onClick={() => setDrawer(false)}>{NAV_ACTIONS.primary.label} →</Link>
+            <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "border border-border text-foreground"} flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-lg font-semibold`} onClick={() => setDrawer(false)}>{NAV_ACTIONS.primary.label} →</Link>
           </div>
           <div className="flex items-center justify-between px-3 py-3 border-t border-border">
             <span className="text-xs font-semibold uppercase tracking-wider text-muted">Theme</span>

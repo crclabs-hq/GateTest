@@ -8,7 +8,8 @@ import { totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { SITE_URL, badgeUrl } from "@/app/lib/site-url";
 import { Hero, Section } from "../components/v2";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
-import { SAMPLE_REPORT_URL } from "@/app/lib/sample-report";
+import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
+import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
 
 // One definition of the honesty formatting shared with the two API routes
@@ -127,7 +128,9 @@ const EXAMPLE_REPOS = [
   { label: "facebook/react", url: "https://github.com/facebook/react" },
   { label: "vercel/next.js", url: "https://github.com/vercel/next.js" },
   { label: "expressjs/express", url: "https://github.com/expressjs/express" },
-  { label: "crclabs-hq/gatetest", url: "https://github.com/crclabs-hq/GateTest" },
+  // Our own repository is a chip only once it is public: before that a visitor
+  // would be offered a scan of a repository they cannot open.
+  ...(distribution.actionPublic ? [{ label: "crclabs-hq/gatetest", url: SOURCE_REPO_URL }] : []),
 ];
 
 const QUICK_MODULES = ["syntax", "lint", "secrets", "codeQuality"];
@@ -814,6 +817,7 @@ export default function PlaygroundPage() {
                               </Link>
                             )}
                             {!isSharedView && !result.viewer?.canFix && !result.viewer?.signedIn && result.viewer?.canSignIn && (
+                              // eslint-disable-next-line @next/next/no-html-link-for-pages -- an API route that redirects to GitHub: a full navigation, never a client-side page change
                               <a
                                 href="/api/auth/github"
                                 className="shrink-0 text-xs font-mono text-muted hover:text-foreground underline whitespace-nowrap"
@@ -867,10 +871,11 @@ export default function PlaygroundPage() {
                   </p>
                   </>
                   )}
+                  {SAMPLE_REPORT_LINK && (
                   <p className="text-xs text-muted">
                     Not sure what a full report looks like?{" "}
                     <a
-                      href={SAMPLE_REPORT_URL}
+                      href={SAMPLE_REPORT_LINK}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="underline hover:text-foreground transition-colors"
@@ -879,6 +884,7 @@ export default function PlaygroundPage() {
                     </a>
                     .
                   </p>
+                  )}
                 </div>
 
                 {/* Badge embed section — the snippet is what the README renders, so it stays

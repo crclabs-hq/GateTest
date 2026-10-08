@@ -176,12 +176,14 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
         return;
       }
     }
+    // `?url=` alone is the home hero's hand-off (lib/hero-target.js): the
+    // visitor already pressed Scan there, so the scan starts here too.
     const sid = (sp.get("session_id") || "").trim();
-    const paidUrl = (sp.get("url") || "").trim();
+    const handedUrl = (sp.get("url") || "").trim();
     if (sid) sessionIdRef.current = sid;
-    if (sid && paidUrl) {
-      setUrl(paidUrl);
-      void startScan(paidUrl);
+    if (handedUrl) {
+      setUrl(handedUrl);
+      void startScan(handedUrl);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

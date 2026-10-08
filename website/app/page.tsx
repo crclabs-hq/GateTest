@@ -1,6 +1,6 @@
 ﻿import siteStats from "./data/site-stats.json";
 import precision from "./data/precision.json";
-import { appInstallUrl } from "./lib/github-app-permissions";
+import { HeroScan } from "./components/HeroScan";
 import { Rail } from "./preview/_components/Rail";
 import { LiveRun } from "./preview/_components/LiveRun";
 import { Numbers } from "./preview/_components/Numbers";
@@ -56,12 +56,11 @@ export default function Home() {
             fails only on new findings. Every report lists what was not checked. Precision is measured nightly on{" "}
             {corpusSize} pinned third-party repositories and published, misses included.
           </p>
-          <div className="mt-8 flex flex-wrap gap-3">
-            {/* Gluecron first, as the primary action (Craig 30 Sep: "promote the hell out of Gluecron"). */}
-            <a href="https://gluecron.com" className="v2-btn v2-btn-primary" target="_blank" rel="noopener noreferrer">Install Gluecron</a>
-            <a href={appInstallUrl()} className="v2-btn">Install the GitHub App</a>
-            <a href="/quickstart" className="v2-btn">Quickstart, four steps</a>
-            <code className="v2-mono self-center text-[13px] text-[var(--v2-muted)]">npx -p @gatetest/cli gatetest --suite quick</code>
+          {/* One primary action: the scan box (onboarding audit 2026-10-08,
+              PR 1b). Install Gluecron stays one click away in the header
+              (NAV_ACTIONS.install, owner directive 2026-09-29). */}
+          <div className="mt-8">
+            <HeroScan />
           </div>
           <div className="mt-14">
             <LiveRun />
@@ -87,7 +86,7 @@ export default function Home() {
       <section className="v2-section">
         <div className="v2-wrap">
           <div className="v2-kicker mb-3">what your team receives</div>
-          <h2 className="v2-h2 max-w-2xl">Three artifacts. Nothing to log in to.</h2>
+          <h2 className="v2-h2 max-w-2xl">Three artifacts.</h2>
           <div className="mt-12">
             <Artifacts />
           </div>
@@ -106,7 +105,7 @@ export default function Home() {
           <div className="mt-10">
             <PrecisionChart />
           </div>
-          <a href="/precision" className="mt-4 inline-block text-sm underline decoration-[var(--v2-line-strong)] underline-offset-4 hover:decoration-[var(--v2-fg)]">
+          <a href="/precision" className="mt-4 inline-flex min-h-6 items-center text-sm underline decoration-[var(--v2-line-strong)] underline-offset-4 hover:decoration-[var(--v2-fg)]">
             Every repository, every commit, every ceiling
           </a>
         </div>
