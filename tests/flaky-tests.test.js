@@ -219,6 +219,36 @@ describe('FlakyTestsModule — nondeterminism', () => {
     );
   });
 
+  // The 2026-09-13 note above says this shape is NOT exempt; it was never
+  // pinned. tests/legal-facts.test.js:154 was exactly this line (#971,
+  // 2026-10-05): the rule was right — the assertion starts failing on a
+  // calendar date with no code change — so the TEST was fixed instead.
+  it('POSITIVE CONTROL — data minus the wall clock, as a day-count bound, still warns (a time bomb)', async () => {
+    write(tmp, 'a.test.js', [
+      'it("not about to expire", () => {',
+      '  const exp = /Expires:\\s*(\\S+)/.exec(txt);',
+      '  const daysLeft = (new Date(exp[1]) - Date.now()) / 86400000;',
+      '  assert.ok(daysLeft > 60, `expires in ${daysLeft} days`);',
+      '});',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    assert.ok(r.checks.find((c) => c.name === 'flaky-tests:real-clock:a.test.js:3'), 'the time bomb must fire');
+  });
+
+  it('NEGATIVE CONTROL — the same check against a pinned date reads no clock and is quiet', async () => {
+    write(tmp, 'a.test.js', [
+      'it("not about to expire", () => {',
+      '  const exp = /Expires:\\s*(\\S+)/.exec(txt);',
+      "  const daysLeft = (Date.parse(exp[1]) - Date.parse('2026-10-05T00:00:00Z')) / 86400000;",
+      '  assert.ok(daysLeft > 60, `expires in ${daysLeft} days`);',
+      '});',
+      '',
+    ].join('\n'));
+    const r = await run(tmp);
+    assert.strictEqual(r.checks.find((c) => c.name.startsWith('flaky-tests:real-clock:')), undefined);
+  });
+
   it('DOES warn when a clock value is asserted by value (crosses midnight)', async () => {
     // tests/scan-fix-nuclear-ciso-wire.test.js:217, verbatim shape.
     write(tmp, 'a.test.js', [

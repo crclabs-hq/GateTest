@@ -1,0 +1,190 @@
+{
+  "generatedAt": "2026-10-04T09:25:44.907Z",
+  "windowHours": 24,
+  "summary": {
+    "totalUniqueHits": 11,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 6,
+      "SonarQube": 0,
+      "Semgrep": 2,
+      "CodeQL": 1,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 2
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [
+      {
+        "objectId": "49949135",
+        "author": "defrost",
+        "type": "comment",
+        "title": null,
+        "text": "Compare pictures of Australian Border Force to the US ICE - pretty clear differences - name tags and a lack of durags across the face are obvious differences, death rate directly at the hands of the ABF is another.I restate to be clear, Australia has a law abiding border force subject to Federal and State laws, whereas the US has ICE, an unchecked lawless throwback to the death squads of the totalitarian regimes of the twentieth century, Soviet as well as Nazi, and from attempts to replace the rule of law with personal tyranny.See, for example, the thoughts of a US historian: https:&#x2F;&#x2F;snyder.substack.com&#x2F;p&#x2F;lies-and-lawlessness> The rest of your post is \"everyone I don't like is a Nazi.\"Please don't strawman and make things up, it's a bald fact that Greg Bovino loves his Nazi trenchcoats, at no point did I claim anyone else was a Reichophiliac.My apologies if I touched a nerve, I know little of how you might choose to cosplay in your own private life.",
+        "url": "https://news.ycombinator.com/item?id=49949135",
+        "points": null,
+        "numComments": null,
+        "storyId": 49938477,
+        "createdAt": "2026-10-04T00:07:10Z",
+        "createdAtUnix": 1791072430,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49947469",
+        "author": "johnnyApplePRNG",
+        "type": "story",
+        "title": "A 17yo student spent 40 nights looking for a snake and discovered a new species",
+        "text": "A 17yo student spent 40 nights looking for a snake and discovered a new species",
+        "url": "https://www.eldebate.com/ciencia/20261002/estudiante-17-anos-paso-40-noches-buscando-serpiente-descubrio-nueva-especie-nunca-pense-rendirme_465027.html",
+        "points": 2,
+        "numComments": 0,
+        "storyId": 49947469,
+        "createdAt": "2026-10-03T20:27:18Z",
+        "createdAtUnix": 1791059238,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49946481",
+        "author": "nickandbro",
+        "type": "story",
+        "title": "Spherical Snake",
+        "text": "Spherical Snake",
+        "url": "https://slitherworld.com/",
+        "points": 2,
+        "numComments": 2,
+        "storyId": 49946481,
+        "createdAt": "2026-10-03T18:18:11Z",
+        "createdAtUnix": 1791051491,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49944471",
+        "author": "andai",
+        "type": "comment",
+        "title": null,
+        "text": "The article mentioned Caecilians, which which I was not familiar.It's like a snake worm thing.https:&#x2F;&#x2F;en.wikipedia.org&#x2F;wiki&#x2F;CaecilianAnd apparently they produce something like milk to feed their young. Wild!https:&#x2F;&#x2F;en.wikipedia.org&#x2F;wiki&#x2F;Caecilian#Milk_provisioning",
+        "url": "https://news.ycombinator.com/item?id=49944471",
+        "points": null,
+        "numComments": null,
+        "storyId": 49932509,
+        "createdAt": "2026-10-03T14:15:45Z",
+        "createdAtUnix": 1791036945,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49943251",
+        "author": "snek_case",
+        "type": "comment",
+        "title": null,
+        "text": "The ARM1 was a 32-bit CPU and it only had about 25K transistors so that one might be fair game if you can bring the components a little bit closer together, but you don't need a fancy PCB for that, and I guess the clock speed would need to be very slow if it's several square feet in size.",
+        "url": "https://news.ycombinator.com/item?id=49943251",
+        "points": null,
+        "numComments": null,
+        "storyId": 49921825,
+        "createdAt": "2026-10-03T11:22:10Z",
+        "createdAtUnix": 1791026530,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49943237",
+        "author": "snek_case",
+        "type": "comment",
+        "title": null,
+        "text": "Probably not, because transistors produce some heat, and you can't really sandwich surface mount transistors between PCB layers either. You could vertically stack PCBs with some spacing, however, but then normal PCBs will do the job.",
+        "url": "https://news.ycombinator.com/item?id=49943237",
+        "points": null,
+        "numComments": null,
+        "storyId": 49921825,
+        "createdAt": "2026-10-03T11:20:59Z",
+        "createdAtUnix": 1791026459,
+        "intent": "neutral"
+      }
+    ],
+    "SonarQube": [],
+    "Semgrep": [
+      {
+        "objectId": "49950815",
+        "author": "Garlef",
+        "type": "comment",
+        "title": null,
+        "text": "I think they even more so need deterministic feedback:I tried an approach based on the following idea recently and it's amazing - Lint rules where the error messages contain an explanation on how to deal with the issue.https:&#x2F;&#x2F;habit-hooks.com&#x2F;I'm using it to foster IOSP (integration operation segregation principle) for example.",
+        "url": "https://news.ycombinator.com/item?id=49950815",
+        "points": null,
+        "numComments": null,
+        "storyId": 49945933,
+        "createdAt": "2026-10-04T05:06:04Z",
+        "createdAtUnix": 1791090364,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49945328",
+        "author": "mooreds",
+        "type": "story",
+        "title": "It's Time to Rename Cybersecurity Awareness Month",
+        "text": "It's Time to Rename Cybersecurity Awareness Month",
+        "url": "https://semgrep.dev/blog/2026/rename-cybersecurity-awareness-month/",
+        "points": 1,
+        "numComments": 0,
+        "storyId": 49945328,
+        "createdAt": "2026-10-03T15:52:48Z",
+        "createdAtUnix": 1791042768,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [
+      {
+        "objectId": "49951915",
+        "author": "codeulike",
+        "type": "comment",
+        "title": null,
+        "text": "Things that are harder to do make your website seem more flashy.Its like when rounded borders were hard to do without using clever tricks, people would try and add them to their website so that they looked different to everyone else. Once they became easy to do they weren't so desirable.The equivalent today is wacky scrolling schemes where unusual things happen as you scroll down. Whatever is difficult can be used to distinguish your site.",
+        "url": "https://news.ycombinator.com/item?id=49951915",
+        "points": null,
+        "numComments": null,
+        "storyId": 49950554,
+        "createdAt": "2026-10-04T08:44:30Z",
+        "createdAtUnix": 1791103470,
+        "intent": "neutral"
+      }
+    ],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": [
+      {
+        "objectId": "49948769",
+        "author": "vikingerik",
+        "type": "comment",
+        "title": null,
+        "text": "I beat Chess39 on my second try on the hardest setting, using a wall of all pawns (27 pawns and 4 bishops.) Keep advancing your rear pawns whenever there's space so that no pawn is ever unprotected. Eventually the pawns will advance far enough that the opponent has no room and you'll start getting traps and forks.The key is to make sure you never leave a defensive opening - you have to watch out for two enemy pieces attacking a pawn that's defended only once. The computer&#x2F;opponent will sacrifice the first piece to get the second to break through behind the pawn ranks, and it can often demolish all the pawns from there or checkmate your cramped king.",
+        "url": "https://news.ycombinator.com/item?id=49948769",
+        "points": null,
+        "numComments": null,
+        "storyId": 49933740,
+        "createdAt": "2026-10-03T23:21:26Z",
+        "createdAtUnix": 1791069686,
+        "intent": "neutral"
+      },
+      {
+        "objectId": "49943091",
+        "author": "pluc",
+        "type": "comment",
+        "title": null,
+        "text": "AI can't be categorized as \"someone\" so, checkmate",
+        "url": "https://news.ycombinator.com/item?id=49943091",
+        "points": null,
+        "numComments": null,
+        "storyId": 49942865,
+        "createdAt": "2026-10-03T10:54:49Z",
+        "createdAtUnix": 1791024889,
+        "intent": "neutral"
+      }
+    ]
+  },
+  "painPoints": [],
+  "actionItems": []
+}

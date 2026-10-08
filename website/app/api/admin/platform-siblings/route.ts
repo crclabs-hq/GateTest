@@ -13,8 +13,8 @@
  * URLs are configurable via env vars and come from the shared registry in
  * app/lib/platform-siblings.js — the same one the PUBLIC /api/platform-status
  * map is built from, so the two can no longer disagree about where a sibling
- * lives. (They did: this file was corrected to api.vapron.ai in 2026-07 while
- * the public map kept advertising the 404ing vapron.ai path.) Env var names
+ * lives. (They did: this file was corrected to the platform's API host in
+ * 2026-07 while the public map kept advertising a 404ing site-host path.) Env var names
  * and current defaults are documented in that module, next to the
  * measurements that justify them.
  *

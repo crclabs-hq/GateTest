@@ -69,8 +69,14 @@ const DRIFT_PASS_MAX_MINUTES = 20;
 const DRIFT_CRITICAL_MIN_BEHIND = 5;
 const DRIFT_CRITICAL_MIN_MINUTES = 180;
 
-/** Our own public repo — the canary target. No third party is involved. */
-const DEFAULT_CANARY_REPO = 'https://github.com/ccantynz-alt/GateTest';
+/**
+ * Our own public repo — the canary target. No third party is involved.
+ * It must stay PUBLIC: the free scan reads it anonymously, the way a stranger's
+ * repo is read. Until 2026-10-06 this was the GateTest source repo, which is
+ * private, so product/scan reported "could not read repo file tree" — a probe
+ * defect wearing the shape of an outage.
+ */
+const DEFAULT_CANARY_REPO = 'https://github.com/crclabs-hq/gatetest-arena';
 
 /** Build age in days from an ISO timestamp, or null if unusable. */
 function buildAgeDays(builtAt, now = Date.now()) {

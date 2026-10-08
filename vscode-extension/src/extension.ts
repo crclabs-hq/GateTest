@@ -40,6 +40,8 @@ interface EngineSummary {
   checks: { blockingErrors?: number; warnings?: number; errors?: number };
   duration: number;
   results: { module: string; status: string; duration?: number; checks: number }[];
+  /** What the engine's telemetry recorder did with this scan (engine-bridge recordEditorScan). */
+  telemetry?: { state: 'recorded' | 'opted-out' | 'not_checked'; reason: string | null };
 }
 
 interface FixCost {
@@ -94,6 +96,8 @@ interface EstimateMessage {
 
 interface EngineBridge {
   EDITOR_SKIP_MODULES: string[];
+  /** The environment the scan worker is started with, so the engine labels a recorded scan 'vscode'. */
+  editorScanEnv(): NodeJS.ProcessEnv;
   PROVIDER_KEY_STORAGE_ID: string;
   resolveEngineEntry(input: { configuredPath?: string; workspaceRoot?: string; extensionDir?: string }): {
     entry: string | null;
@@ -130,6 +134,21 @@ type WorkerMessage =
   | { type: 'error'; message: string; stack?: string }
   | EstimateMessage;
 
+/** engine/usage-meter.js — plain CommonJS, shared with the repo's node:test suite. */
+interface UsageState { state: 'none' | 'ok' | 'not_checked'; text: string; tooltip: string; reason: string | null }
+interface UsageMeterModule {
+  REFRESH_MS: number;
+  KEY_STORAGE_ID: string;
+  NONE: UsageState;
+  resolveKey(settingValue: unknown, env: NodeJS.ProcessEnv): string;
+  createUsageMeter(opts: {
+    getKey: () => string;
+    getBaseUrl: () => string;
+    fetchFn: unknown;
+    onChange: (next: UsageState) => void;
+  }): { refresh(force?: boolean): Promise<void>; current(): UsageState };
+}
+
 // ─── Extension state ─────────────────────────────────────────────────────────
 
 let diagnosticCollection: vscode.DiagnosticCollection;
@@ -142,6 +161,11 @@ let extensionContext: vscode.ExtensionContext;
 /** The findings behind the current diagnostics, and the suite that produced them. */
 let lastRecords: DiagnosticRecord[] = [];
 let lastScanSuite = 'quick';
+/** The 30-day usage segment of the status bar; empty unless a key is available and the fetch succeeded. */
+let usageState: UsageState | null = null;
+/** The key from SecretStorage, cached because the meter reads it synchronously. */
+let usageSecret = '';
+let lastStatus: { state: Parameters<typeof setStatus>[0]; count?: number } = { state: 'idle' };
 
 /** Proposed fixes for the diff preview live in memory, never on disk. */
 const FIX_PREVIEW_SCHEME = 'gatetest-fix';
@@ -167,6 +191,7 @@ export function activate(context: vscode.ExtensionContext) {
   statusBarItem.command = 'gatetest.showPanel';
   setStatus('idle');
   statusBarItem.show();
+  startUsageMeter(context);
 
   context.subscriptions.push(
     diagnosticCollection,
@@ -180,6 +205,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('gatetest.fixIssues', openFixDashboard),
     vscode.commands.registerCommand('gatetest.fixFindingLocal', fixFindingLocal),
     vscode.commands.registerCommand('gatetest.setProviderKey', setProviderKey),
+    vscode.commands.registerCommand('gatetest.setApiKey', setApiKey),
     vscode.commands.registerCommand('gatetest.showPanel', showPanel),
     vscode.commands.registerCommand('gatetest.setupMcp', setupMcpServer),
     vscode.commands.registerCommand('gatetest.addWorkspaceMcp', addWorkspaceMcp),
@@ -386,6 +412,10 @@ async function runScan(suite: string, targetFile?: string): Promise<{ summary: E
     const verdict = bridge.summarize(summary, { onlyFile: targetFile, inFilesCount: inFiles.length });
 
     outputChannel.appendLine(`[GateTest] ${verdict.text} · ${Math.round(summary.duration / 1000)}s`);
+    // Say what was not checked: an engine that cannot record leaves the scan intact but unrecorded.
+    if (summary.telemetry && summary.telemetry.state === 'not_checked') {
+      outputChannel.appendLine(`[GateTest] scan not recorded to telemetry: ${summary.telemetry.reason ?? 'unknown reason'}`);
+    }
     for (const r of repoLevel) {
       outputChannel.appendLine(`  [${r.severity}] ${r.module}: ${r.message}`);
     }
@@ -424,7 +454,7 @@ function runEngineInWorker(
   token: vscode.CancellationToken,
 ): Promise<EngineSummary> {
   return new Promise<EngineSummary>((resolve, reject) => {
-    const worker = new Worker(path.join(extensionDir, 'engine', 'engine-worker.js'), { workerData: data });
+    const worker = new Worker(path.join(extensionDir, 'engine', 'engine-worker.js'), { workerData: data, env: bridge.editorScanEnv() });
     activeWorker = worker;
     let settled = false;
     let total = 0;
@@ -834,11 +864,58 @@ function setStatus(state: 'idle' | 'scanning' | 'passed' | 'failed' | 'error', c
     failed: `GateTest: ${count} issues`,
     error: 'GateTest: Error',
   };
-  statusBarItem.text = `${icons[state]} ${labels[state]}`;
+  lastStatus = { state, count };
+  const usage = usageState && usageState.text ? ` · ${usageState.text}` : '';
+  statusBarItem.text = `${icons[state]} ${labels[state]}${usage}`;
+  statusBarItem.tooltip = usageState && usageState.tooltip ? usageState.tooltip : undefined;
   statusBarItem.backgroundColor =
     state === 'failed' ? new vscode.ThemeColor('statusBarItem.errorBackground') :
     state === 'error' ? new vscode.ThemeColor('statusBarItem.warningBackground') :
     undefined;
+}
+
+/**
+ * Usage in the status bar: fetched once now, then at most hourly, and again
+ * when the key or base URL changes. Failure is a tooltip, never a popup.
+ */
+function startUsageMeter(context: vscode.ExtensionContext) {
+  const meter = require(path.join(extensionDir, 'engine', 'usage-meter.js')) as UsageMeterModule;
+  const usageMeter = meter.createUsageMeter({
+    getKey: () => meter.resolveKey(usageSecret, process.env),
+    getBaseUrl: () => vscode.workspace.getConfiguration('gatetest').get<string>('apiBaseUrl', ''),
+    fetchFn: (globalThis as { fetch?: unknown }).fetch,
+    onChange: (next) => {
+      usageState = next.state === 'none' ? null : next;
+      setStatus(lastStatus.state, lastStatus.count);
+    },
+  });
+  const reload = async () => {
+    usageSecret = (await Promise.resolve(context.secrets.get(meter.KEY_STORAGE_ID)).catch(() => '')) || '';
+    await usageMeter.refresh(true);
+  };
+  void reload();
+  const timer = setInterval(() => void usageMeter.refresh(), meter.REFRESH_MS);
+  context.subscriptions.push(
+    { dispose: () => clearInterval(timer) },
+    context.secrets.onDidChange((e) => { if (e.key === meter.KEY_STORAGE_ID) void reload(); }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('gatetest.apiBaseUrl')) void usageMeter.refresh(true);
+    })
+  );
+}
+
+/** Store or clear the GateTest API key behind the usage segment. SecretStorage only. */
+async function setApiKey() {
+  const meter = require(path.join(extensionDir, 'engine', 'usage-meter.js')) as UsageMeterModule;
+  const value = await vscode.window.showInputBox({
+    title: 'GateTest API key',
+    prompt: 'Shows your last-30-day spend and scan count in the status bar. Stored in the editor\'s secret storage, never in settings. Leave empty to clear it (the GATETEST_API_KEY environment variable still applies).',
+    password: true,
+    ignoreFocusOut: true,
+  });
+  if (value === undefined) return;
+  if (value.trim()) await extensionContext.secrets.store(meter.KEY_STORAGE_ID, value.trim());
+  else await extensionContext.secrets.delete(meter.KEY_STORAGE_ID);
 }
 
 function openFixDashboard() {

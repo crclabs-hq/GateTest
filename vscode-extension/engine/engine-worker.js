@@ -12,10 +12,14 @@
  * Same Node, same process, no PATH lookup, no shell quoting, no EINVAL.
  *
  * Protocol (parentPort) — scan, the default mode:
- *   in : workerData = { entry, root, suite, changedFiles?, skipModules? }
+ *   in : workerData = { entry, root, suite, changedFiles?, skipModules?, telemetryFilePath? }
+ *        (the worker is started with env: engine-bridge.editorScanEnv(), so the
+ *        engine labels the scan 'vscode'; telemetryFilePath is a test hook — a
+ *        temp buffer instead of ~/.gatetest, and no upload)
  *   out: { type: 'progress', event, payload }   module:start / module:end …
  *        { type: 'log', level, text }           anything modules console.log
- *        { type: 'done', summary }              pruned runner summary
+ *        { type: 'done', summary }              pruned runner summary; summary.telemetry
+ *                                               = { state: recorded | opted-out | not_checked, reason }
  *        { type: 'error', message, stack }
  *
  * Protocol — fix, `mode: 'fix'` (one finding, the user's own provider key):
@@ -89,7 +93,7 @@ function pruneModuleResult(r) {
 }
 
 async function runScan() {
-  const { entry, root, suite, changedFiles, skipModules } = workerData || {};
+  const { entry, root, suite, changedFiles, skipModules, telemetryFilePath } = workerData || {};
   if (!entry || !root) throw new Error('engine-worker: entry and root are required');
 
   const { GateTest } = require(entry);
@@ -127,6 +131,16 @@ async function runScan() {
     process.exitCode = previousExitCode;
   }
 
+  // Same flywheel signal as the CLI and the MCP server, through the engine's
+  // own recorder (consent-gated there). Best-effort: it can say 'opted-out' or
+  // 'not_checked' and the scan result below is identical either way.
+  const telemetry = require('./engine-bridge.js').recordEditorScan({
+    entry, root, suite: suite || 'quick', summary,
+    write: (text) => post({ type: 'log', level: 'info', text }),
+    filePath: telemetryFilePath || undefined,
+    flush: !telemetryFilePath,
+  });
+
   post({
     type: 'done',
     summary: {
@@ -140,6 +154,7 @@ async function runScan() {
       duration: summary.duration,
       timestamp: summary.timestamp,
       results: Array.isArray(summary.results) ? summary.results.map(pruneModuleResult) : [],
+      telemetry,
     },
   });
 }

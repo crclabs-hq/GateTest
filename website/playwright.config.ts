@@ -17,10 +17,15 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"] },
     },
   ],
-  webServer: {
-    command: "npm run dev",
-    url: "http://localhost:3000",
-    reuseExistingServer: !process.env.CI,
-    timeout: 30000,
-  },
+  // BASE_URL means "a server is already running there" (e.g. a production
+  // build started with a local test admin password) — do not start, or
+  // silently reuse, a different one on :3000.
+  webServer: process.env.BASE_URL
+    ? undefined
+    : {
+        command: "npm run dev",
+        url: "http://localhost:3000",
+        reuseExistingServer: !process.env.CI,
+        timeout: 30000,
+      },
 });

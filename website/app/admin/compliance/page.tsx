@@ -122,7 +122,7 @@ export default function CompliancePage() {
               )}
               <div className="mt-4 text-xs">
                 {data.audit.chainOk === null && data.audit.chainNotCheckedReason && (
-                  <span className="text-amber-800 font-semibold">⚠ Hash chain: Not checked — {data.audit.chainNotCheckedReason}</span>
+                  <span className="text-amber-800 font-semibold">◌ Hash chain: Not checked — {data.audit.chainNotCheckedReason}</span>
                 )}
                 {data.audit.chainOk === null && !data.audit.chainNotCheckedReason && (
                   <span className="text-gray-500">Hash chain: nothing to verify yet (audit_log is empty)</span>

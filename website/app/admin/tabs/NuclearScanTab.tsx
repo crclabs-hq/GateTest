@@ -35,6 +35,9 @@ const HEAL_HEADINGS: Record<string, string> = {
   no_playbook: "No heal playbook matched",
 };
 
+/** Heal outcome as a shape (admin design law): ● ran, ◐ partial, ■ failed, ◌ cannot tell. */
+const HEAL_MARKS: Record<string, string> = { completed: "●", partial: "◐", failed: "■" };
+
 /** Ask /api/heal/ssh (dry run — nothing connects) whether SSH heal is on for this hostname. */
 async function checkHealGate(hostname: string): Promise<HealGate> {
   try {
@@ -170,7 +173,6 @@ export function NuclearScanTab() {
     <>
       <div className="rounded-xl bg-white border border-gray-200 shadow-sm p-6 mb-6 border-l-4 border-l-gray-900">
         <div className="flex items-start gap-3 mb-3">
-          <span className="text-2xl">☢</span>
           <div>
             <h3 className="font-bold text-lg">Forensic Scan</h3>
             <p className="text-sm text-gray-500">Find <strong>anything</strong> and <strong>everything</strong> wrong with a domain. Full stack diagnosis — DNS, ports, SSL, headers, performance, availability, redirects, email auth. Root-cause pinpointed automatically.</p>
@@ -189,9 +191,8 @@ export function NuclearScanTab() {
             onClick={runNuclear}
             disabled={scanning}
             className="btn-primary px-6 py-3 text-sm font-bold disabled:opacity-50"
-            style={{ background: "#111827" }}
           >
-            {scanning ? "Scanning..." : "☢ Forensic Scan"}
+            {scanning ? "Scanning..." : "Forensic Scan"}
           </button>
         </div>
         {error && <p role="alert" className="text-gray-900 font-medium text-sm mt-3">{error}</p>}
@@ -239,9 +240,8 @@ export function NuclearScanTab() {
                   onClick={fixEverything}
                   disabled={fixing || healGate.kind === "checking"}
                   className="btn-primary w-full py-4 text-base font-bold disabled:opacity-50"
-                  style={{ background: "#059669" }}
                 >
-                  {fixing ? "Generating fix plan..." : "⚡ Fix Everything Automatically"}
+                  {fixing ? "Generating fix plan..." : "Fix Everything Automatically"}
                 </button>
                 <p className="text-xs text-gray-400 text-center mt-2">
                   Generates ready-to-apply fixes for every issue found. Code fixes go to a PR; config fixes produce Vercel/Nginx/DNS snippets.
@@ -261,7 +261,7 @@ export function NuclearScanTab() {
               {healActions ? (
                 <>
                   <div className="flex items-center gap-2 mb-3">
-                    <span className="text-xl">{fixResult.status === "completed" ? "✓" : "⚡"}</span>
+                    <span className="text-xl">{HEAL_MARKS[String(fixResult.status)] || "◌"}</span>
                     <h3 className="font-bold text-gray-900">
                       {HEAL_HEADINGS[String(fixResult.status)] || "Heal attempted"}
                     </h3>

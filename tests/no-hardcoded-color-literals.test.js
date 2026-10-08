@@ -21,14 +21,13 @@
 //   - components/v2/      — the v2 primitives read tokens via CSS vars, but
 //                           the token *values* still have to live somewhere;
 //                           excluded for the same reason as globals.css
-//   - admin/admin.css     — issue #691's own token-definition file: the
-//                           #690 contract lets the admin shell define its own
-//                           `--gt-admin-*` tokens until #686 lifts the shared
-//                           v2 tokens into globals.css, at which point this
-//                           file collapses into a `var(--*)` reference and
-//                           drops out of this exclusion in the same commit.
-//                           Same reason as globals.css — a token file has to
-//                           spell out its values exactly once, somewhere.
+//   - admin/tokens.css    — the admin's own token-definition file (the #690
+//                           contract's `--gt-admin-*` White and Black values,
+//                           admin PR #1). Same reason as globals.css — a
+//                           token file has to spell out its values exactly
+//                           once, somewhere. admin/admin.css used to be the
+//                           excluded file; since the tokens moved out it
+//                           carries no literal and is scanned like any other.
 //
 // A NEW literal anywhere else fails the suite. Pre-existing ones are pinned
 // in SHRINKING_ALLOWLIST by their current count — the count for any listed
@@ -53,7 +52,7 @@ const EXCLUDE = [
   /^globals\.css$/,
   /^preview\/preview\.css$/,
   /^components\/v2\//,
-  /^admin\/admin\.css$/,
+  /^admin\/tokens\.css$/,
 ];
 const SCAN_EXT = /\.(tsx?|jsx?|css)$/;
 
@@ -93,7 +92,7 @@ const SHRINKING_ALLOWLIST = {
   'how-it-works/opengraph-image.tsx': 15, // OG image PNG generation (Next ImageResponse) — its own fixed canvas, not a themed page
   'opengraph-image.tsx': 8, // same — the site-wide OG image generator
   'api/score/route.ts': 12, // badge/score SVG bytes served to third parties
-  'api/badge/route.ts': 11,
+  'api/badge/route.ts': 8, // SVG badge bytes served to READMEs; was 11 until the verdict colours went (badge-cannot-be-forged)
   'api/badge/[repo]/route.ts': 11,
   'badge/[owner]/[repo]/route.ts': 4,
   'badge/page.tsx': 8, // the badge-preview grid's own fixed per-grade SVG palette (A green … F red), same category as lib/badge-svg.ts
@@ -101,12 +100,9 @@ const SHRINKING_ALLOWLIST = {
   // --- Admin shell (website/app/admin/**) — issue #691's scope, not #686's.
   //     Left untouched here on purpose; #691 restyles admin onto the same v2
   //     tokens this branch's theme system defines. ---
-  'admin/learning/page.tsx': 8,
-  'admin/hn-launch/page.tsx': 2, // deliberate: inline #000/#fff, not a token gap — see the code comment at its <main> tag for why (admin.css's .gt-admin-page background loses the cascade to a plain utility class here; this page's terminal look is meant to stay black regardless of theme anyway)
-  'admin/tabs/NuclearScanTab.tsx': 2,
+  'admin/learning/page.tsx': 7,
+  'lib/admin-hue.js': 22, // ADMIN_THEME_TOKENS — the §2 palette CONTRACT that admin/tokens.css and the browser walk are tested against (a test oracle, never rendered); admin PR #1
   'admin/tabs/PlatformSiblings.tsx': 1,
-  'admin/tabs/ServerScanTab.tsx': 1,
-  'admin/tabs/WatchdogPanel.tsx': 1,
 
   // --- Public pages/components not in this branch's #686 phase-2 scope yet,
   //     or whose remaining literal is a status-colour dot deliberately kept

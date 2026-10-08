@@ -46,7 +46,7 @@ export function WatchdogBriefing() {
     <div className="rounded-xl bg-white border border-gray-200 shadow-sm p-6 mb-6">
       <div className="flex items-center justify-between mb-1">
         <h3 className="font-bold text-gray-900 flex items-center gap-2">
-          <span className="text-xl">🧠</span> Watchdog Briefing
+          Watchdog Briefing
         </h3>
         <button
           onClick={loadBriefing}

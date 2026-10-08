@@ -24,7 +24,7 @@ Gluecron's v2 REST API added in [Gluecron PR #16](https://github.com/ccantynz-al
 
 | Name | Required | Default | Notes |
 | ---- | -------- | ------- | ----- |
-| `GLUECRON_API_URL`     | No  | `https://gluecron.com` | Base URL of the Gluecron deployment. Use `https://gluecron.crontech.ai` for the Crontech-hosted staging, or your own origin if self-hosted. The legacy name `GLUECRON_BASE_URL` is also honoured for backwards-compat with the JS bridge. |
+| `GLUECRON_API_URL`     | No  | `https://gluecron.com` | Base URL of the Gluecron deployment. Point it at your own origin if self-hosted. The legacy name `GLUECRON_BASE_URL` is also honoured for backwards-compat with the JS bridge. |
 | `GLUECRON_TOKEN`       | Yes | —                      | Personal access token (scope: `repo`). Format: `glc_<64hex>`. Create at `/settings/tokens` on your Gluecron instance. The legacy `GLUECRON_API_TOKEN` is also accepted. |
 | `GIT_HOST`             | No  | unset                  | Set to `gluecron` to force the adapter registry to pick this bridge over the GitHub one. When unset, selection falls back to URL sniffing (see below). |
 

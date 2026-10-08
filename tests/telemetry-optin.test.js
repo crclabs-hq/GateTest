@@ -179,6 +179,15 @@ describe('telemetry opt-in — --telemetry-status', () => {
     assert.match(on, /GATETEST_TELEMETRY/);
   });
 
+  it('says an account key is also recorded to the usage meter (KI #116: the disclosure matches the upload)', () => {
+    const sentence = "When GATETEST_API_KEY is set, scan counts are also recorded to your account's usage meter.";
+    assert.strictEqual(notice.ACCOUNT_METER_SENTENCE, sentence);
+    assert.ok(notice.noticeLines({ host: 'gatetest.io', allowed: true }).includes(sentence), 'first-run notice');
+    for (const env of [{}, { GATETEST_TELEMETRY: '1' }]) {
+      assert.ok(notice.telemetryStatusLines(project(), env).join('\n').includes(sentence), '--telemetry-status');
+    }
+  });
+
   it('flags a refused host', () => {
     const t = notice.telemetryStatusLines(project(), { GATETEST_TELEMETRY_URL: 'https://evil.example' }).join('\n');
     assert.match(t, /evil\.example.*REFUSED/);

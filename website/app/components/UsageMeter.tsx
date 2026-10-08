@@ -76,12 +76,28 @@ export interface UsageEvent {
   modelTier: string | null;
 }
 
+export type CeilingLevel = "ok" | "notice" | "warn" | "exceeded";
+
+export interface UsageCeiling {
+  name: string;
+  limitUsd: number;
+  spentUsd: number;
+  pct: number;
+  level: CeilingLevel;
+  period?: string;
+  resetsAt?: string;
+}
+
 export interface UsageReport {
   summary: UsageSummary;
   series: UsageDay[];
   bySurface: Record<string, UsageSurface>;
   recent: UsageEvent[];
   nextCursor: number | null;
+  /** Cumulative limits with alert levels (50 / 80 / 100%). Absent on older payloads. */
+  ceilings?: UsageCeiling[];
+  /** false = the ceilings lookup could not run; shown as "not checked", never as "no ceiling". */
+  ceilingsChecked?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -158,6 +174,85 @@ function Tile({ value, label, sub }: { value: string; label: string; sub?: strin
   );
 }
 
+// Ceilings — the level is a semantic state, so it is a label AND a colour
+// (never colour alone). Thresholds live in usage-ledger.js (ceilingLevel);
+// this only presents the level the ledger computed.
+const CEILING_LABEL: Record<string, string> = {
+  "continuous-ai-allowance": "Continuous AI allowance (monthly)",
+};
+
+const CEILING_STYLE: Record<CeilingLevel, { badge: string; bar: string; word: string }> = {
+  ok: { badge: "bg-success/10 text-success border-success/30", bar: "bg-success", word: "OK" },
+  notice: { badge: "bg-accent/10 text-accent border-accent/30", bar: "bg-accent", word: "Over half used" },
+  warn: { badge: "bg-warning/10 text-warning border-warning/30", bar: "bg-warning", word: "Over 80% used" },
+  exceeded: { badge: "bg-danger/10 text-danger border-danger/30", bar: "bg-danger", word: "Limit reached" },
+};
+
+function CeilingBar({ c }: { c: UsageCeiling }) {
+  const st = CEILING_STYLE[c.level] || CEILING_STYLE.ok;
+  const pct = Number.isFinite(Number(c.pct)) ? Number(c.pct) : 0;
+  const fill = Math.min(100, Math.max(0, pct));
+  const label = CEILING_LABEL[c.name] || c.name;
+  const resets = typeof c.resetsAt === "string" ? dayOf(c.resetsAt) : null;
+  return (
+    <div className="rounded-xl border border-border bg-[var(--background-alt)] p-4" data-ceiling-level={c.level}>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <span className="text-sm font-semibold">{label}</span>
+        <span className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full border ${st.badge}`}>
+          {st.word}
+        </span>
+      </div>
+      <div
+        className="h-2 rounded-full bg-surface-light overflow-hidden"
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(fill)}
+        aria-valuetext={`${pct}% used — ${st.word}`}
+      >
+        <div className={`h-full rounded-full ${st.bar}`} style={{ width: `${fill}%` }} />
+      </div>
+      <p className="mt-2 text-xs text-muted tabular-nums">
+        {formatUsd(c.spentUsd)} of {formatUsd(c.limitUsd)} used · {pct}%
+        {resets ? ` · resets ${resets} (UTC)` : ""}
+      </p>
+      {c.level === "exceeded" && (
+        <p className="mt-1 text-xs text-danger">
+          AI reviews are paused until the allowance resets. Deterministic scans continue as normal.
+        </p>
+      )}
+      {c.level === "warn" && (
+        <p className="mt-1 text-xs text-warning">
+          Past 80%. At 100% AI reviews pause; deterministic scans keep running.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Ceilings({ report }: { report: UsageReport }) {
+  const ceilings = Array.isArray(report.ceilings) ? report.ceilings : [];
+  if (report.ceilingsChecked === false) {
+    return (
+      <p className="text-xs text-muted" data-ceilings-state="not-checked">
+        Usage ceilings: not checked — the allowance lookup could not run for this account right now.
+      </p>
+    );
+  }
+  if (ceilings.length === 0) return null;
+  return (
+    <section data-ceilings-state="checked">
+      <h2 className="text-base font-bold mb-3">Usage ceilings</h2>
+      <div className="grid grid-cols-1 gap-3">
+        {ceilings.map((c) => (
+          <CeilingBar key={c.name} c={c} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
 const TH = "px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-muted";
 const TD = "px-3 py-2 text-sm";
 const NUM = "text-right tabular-nums";
@@ -169,13 +264,16 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
 
   if (events === 0) {
     return (
-      <div className="card p-12 text-center">
-        <p className="text-lg font-bold mb-2">No usage recorded yet</p>
-        <p className="text-muted text-sm max-w-md mx-auto">
-          Nothing ran under this account between {windowLabel}. Scans and fixes you run on any
-          surface — website, CLI, GitHub Action, MCP, editor — appear here once they finish,
-          whether they used your own model API key (BYOK) or a GateTest key.
-        </p>
+      <div className="space-y-8">
+        <Ceilings report={report} />
+        <div className="card p-12 text-center">
+          <p className="text-lg font-bold mb-2">No usage recorded yet</p>
+          <p className="text-muted text-sm max-w-md mx-auto">
+            Nothing ran under this account between {windowLabel}. Scans and fixes you run on any
+            surface — website, CLI, GitHub Action, MCP, editor — appear here once they finish,
+            whether they used your own model API key (BYOK) or a GateTest key.
+          </p>
+        </div>
       </div>
     );
   }
@@ -194,6 +292,9 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
         Window <span className="font-mono text-foreground">{windowLabel}</span> · {formatInt(events)} run
         {events === 1 ? "" : "s"} recorded
       </p>
+
+      {/* Ceilings — before the totals so a limit about to bite is the first thing read */}
+      <Ceilings report={report} />
 
       {/* Totals */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">

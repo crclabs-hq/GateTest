@@ -30,6 +30,7 @@ It is the same build on both registries, published on the same run. Free, no acc
 | **GateTest: Fix Issues with AI** | Opens the hosted fix engine for the current repository. |
 | **GateTest: Fix This Finding (your own key)** | Runs the engine's fix orchestrator inside the editor on your own AI provider key: cost shown before and after, the change previewed as a diff, applied only when you click Apply, then re-scanned. See [Fix locally with your own key](#fix-locally-with-your-own-key). |
 | **GateTest: Set AI Provider Key (for local fixes)** | Stores or clears that key in VS Code's secret storage. |
+| **GateTest: Set API Key (shows your usage in the status bar)** | Optional. With a GateTest API key (stored in secret storage, or the `GATETEST_API_KEY` environment variable) the status bar adds your last-30-day spend and scan count, for example `$3.42 · 128 scans`, with the AI-call and token breakdown on hover. Fetched on start and at most hourly. With no key nothing is shown or requested; if the lookup fails the hover says "not checked" and why, and no figure is shown. |
 | **GateTest: Add MCP Server to this Workspace** | Writes the `@gatetest/mcp-server` entry into `.vscode/mcp.json`, so your AI agent gets the scanner, the test runner and the fix verifier as tools. |
 | **GateTest: Configure MCP Server for AI Tools** | The same entry for other AI coding tools' config files. On request only; nothing is written at start-up. |
 

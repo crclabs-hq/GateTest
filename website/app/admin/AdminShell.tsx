@@ -63,8 +63,8 @@ export function AdminShell({ adminLogin, children }: { adminLogin: string; child
           ))}
         </nav>
         <div className="gt-admin-sidebar-footer">
-          <span className="gt-admin-note" style={{ color: "var(--gt-admin-sidebar-fg)" }}>
-            Signed in as <strong>{adminLogin}</strong>
+          <span>
+            Signed in as <strong className="font-medium">{adminLogin}</strong>
           </span>
           <button type="button" className="gt-admin-signout" onClick={signOut}>
             Sign out

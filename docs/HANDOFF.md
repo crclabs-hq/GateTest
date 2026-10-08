@@ -97,7 +97,11 @@ Fleet crawl schedule proposed for Marco (until Marco sets one): daily 06:00Z
 at a time, never concurrent; weekly authenticated journey with
 `--crawl-storage-state` from a throwaway account (file on the box, never in
 chat); weekly head-to-head number on the CRO scoreboard; two misses in a row
-escalates.
+escalates. Landed as `.github/workflows/fleet-crawl.yml` on 2026-10-05: daily
+server probe + 60-page crawl per platform, sequential, platform list in
+`scripts/ops/fleet-targets.json`; the weekly authenticated journey and the
+head-to-head number are reported there as "not checked" (storage-state file on
+the box; `head-to-head.yml`).
 
 ## 5. Findings ledger (2026-09-22)
 
@@ -1032,3 +1036,72 @@ Supersedes the 05:10Z block where they differ. Checked against GitHub, the live 
 **Traps learned today:** merging a draft marked "needs owner approval" put placeholder text on a public page (always-merge covers green PRs, not drafts awaiting approval); a relative Location from Next's proxy throws Invalid URL; `NEXT_PUBLIC_BASE_URL` must be the bare origin; one line per env name (a duplicate line wins unpredictably).
 
 **Update 20:05Z — main is red; fix this first.** The corpus gate fails on nest: 11 blocking findings against a ceiling of 9 ("Fix the rule — do not raise the ceiling"), and the nightly snapshot website/app/data/precision.json now records nest 10, so `tests/precision-page-sync.test.js` ("nest: measured 10 respects its bound") fails Test + Build and Pre-Merge Sweep on every PR. That blocks #868 (this handoff), #869 (Install Gluecron as the primary homepage button) and #870 (admin access by verified email + "Sign in with Google" on /admin; 36 new tests; owner signs out and in once after deploy). Suspects: the merges of 30 Sep (#857 import-graph dynamic requires and test selection, #856 unit-tests ledger, #858 CSRF assignment rule, #864). Reproduce with `node scripts/real-world-precision.js --repo nest --keep`, name the new findings, fix the rule with a control pair, rerun the full corpus, then regenerate precision.json from a passing run. Snapshots of interrupted work: `wip/feat/admin-by-verified-email` (superseded by #870) and `wip/fix/onfailure-masks-reason` (c423d8f5, unfinished).
+
+### Addendum 2026-10-05 ~08:45Z — RESUME HERE (written from the GateTest MAIN cloud session, account ccantynz)
+
+Checked against GitHub and CI at write time; main is green at the #976 merge.
+
+**Merged today, all CI-green before merge:** #960/#961/#962 (KI #114-old/#113 code half, docs), #965/#966/#969/#971 (Move 51: ceiling alerts, editor status bar, local-surface writers, KI #116 all four gaps incl. gtmcp_ booking + privacy-page disclosure), #970 (fleet-crawl workflow), #976 (four dogfood rule-precision FPs — KI rows #114/#115/#117/#118; #118's verdict: the flakyTests rule was RIGHT, the legal-facts test was the Date.now() time bomb and was fixed instead).
+
+**Move 51 (usage meter) is COMPLETE** across ledger → /api/v1/usage → dashboard → `gatetest usage` → editor status bar → ceiling alerts (50/80/100% of the Continuous allowance) → consent-gated local-surface writers with per-account eventId dedupe.
+
+**Fleet crawl is LIVE** (`.github/workflows/fleet-crawl.yml`, daily 05:53Z; job always green; two-miss escalation opens one issue). First run 37272760533: gatetest.io FOUND (2: missing canonicals ×2 pages, 1 auth-wall page untested — recurs daily until fixed), gluecron.com FOUND (3, relayed to their session), tallrig.com CLEAN (59 pages).
+
+**Big-5 review:** self-assessment published (artifact "GateTest Self-Assessment", 2026-10-05; scores 4/3/3/4 with evidence + counter-evidence per axis) and sent to the Tallrig session; trackers #972 (Sentinel feed, joint w/ tallrig#10666), #973 (offsite backup + restore drill — CRAIG DECIDES destination/retention/provider first), #974 (public evidence page + green-streak counter), #975 (migration-verification crawls, blocked on Tallrig's first fixture). Quarterly re-score 2027-01-05.
+
+**Known local quirk:** gin's `go test` fails in the cloud container (identical on main-engine control, same clone) so a local corpus run reads 19/20 there; CI's "real repos must not be blocked" is the authority and passed on #976.
+
+**Craig's open line (verified live 2026-10-05):** `/api/health/deep` read mail DOWN "invalid API key" → rotate Resend key (sending-only OK) in /opt/gatetest/website/.env.local, restart gatetest-web; scan_queue dead row id=1 (Aug 5, dead-token archive fetch, KI #112 class) → delete one-liner provided in session; TALLRIG_API_TOKEN: rotate the tenant's vpk_ key in the Tallrig console into the env + self-mint TALLRIG_DISPATCH_SECRET (both sides) — dispatch still 404s until Tallrig ships /api/jobs/web-runtime-scan (#111 their half); GLUECRON_API_TOKEN absent from the cloud env (work-claims read not_checked all day); the distribution hour (Marketplace webhook secret #627/#29, MCP registry #35, wordpress.org). Secrets direction confirmed by Craig: resume `wip/feat/admin-secrets-panel` (+ box applier over pull-deploy) as the smarter add/rotate/push setup — next unit on his word.
+
+### Addendum 2026-10-07 ~08:00Z — RESUME HERE (written from the Gate desktop session, ccantynz)
+
+Verified live at write time: gatetest.io serves main 10bdbc5f (v1.62.0, npm 1.62.0), pull-deploy
+"up-to-date", /api/health/deep degraded only on the dead scan_queue row and "no AI call recorded";
+mail check ok. All five pinned sessions starred ⭐ and told to read their latest ccantynz handoff.
+
+- **Verified from outside by AlecRae and closed:** G1 (/dashboard 307 → /login, /login 200,
+  /register|/signup → 301), G2 (/docs 307, 11-byte body), G3 (/api/health/deep per-check).
+- **Open PRs (auto-merge armed):** #984 — /api/health/deep `ok` is true only when status is "ok"
+  (was true on degraded); #986 — crontech.ai retired (Craig, 2026-10-07): empire-smoke crontech probe
+  dropped (it had failed every run since 10-05), retired names swept from living code/docs, dated
+  records ARCHIVED-bannered, guard tests/retired-names.test.js.
+- **DavenRoe #842 closed:** re-test on 1dea3658 → findings 7,241 → 6,233, errors 1,972 → 1,891,
+  authBypass 77 → 0 after they annotated 14 intentional public routes `# auth-public`; follow-up #985
+  (a11y: follow repo-defined <Select>/<Textarea> label props, 85 "cannot verify").
+- **GateTest source repo is PRIVATE** (since ~10-05/06; no owner decision recorded until today).
+  Effects verified: repo, Marketplace Action listing, raw installer and action.yml all 404 publicly;
+  every `uses: crclabs-hq/GateTest@v1` in other people's repos stops resolving; fleet crawl lists 20
+  dead GitHub links on gatetest.io. Craig's concern is copying. The engine is already public under MIT
+  on npm (bin/ src/ lib/, 361 files); private protects the website/SaaS, ops, tests, docs. Proposed:
+  keep source private + a thin public Action/installer repo that runs `npx @gatetest/cli`. Two shapes
+  — (A) new public `crclabs-hq/gatetest-action`, customers edit `uses:` once; (B) rename the private
+  repo (e.g. gatetest-core) and create the thin public repo under the old name so `@v1` keeps working,
+  at the cost of re-pointing every clone, CI and the box 161 pull-deploy the same day. AWAITING CRAIG.
+- **Mail:** gatetest.io MX is mx1.tallrig.net (box B); since 2026-09-29 mail to admin@/support@/
+  billing@gatetest.io landed in Tallrig's support sink (3,204 lines / 7 days). Craig: AlecRae hosts
+  gatetest.io mail. Tallrig's fix (branch fix/inbound-alecrae-hmac-route: HMAC delivery to the owner
+  or 451, never a sink 250) waits on Craig setting ONE shared secret; then Tallrig re-posts the
+  stranded mail and Gate sends one test to each of the three mailboxes.
+- **crontech.ai:** retired (Craig). vapron.ai / api.vapron.ai are NOT retired: legacy names Tallrig
+  keeps serving from box B on purpose (old links, api.vapron.ai and vapron_* MCP integrations); new
+  text uses tallrig.com. Tallrig's GET /api/platform-status is documented but not implemented yet —
+  keep using /api/health/status until Tallrig says it is live.
+
+**Waits on Craig:** (1) the Action/repo decision above; (2) the Tallrig↔AlecRae mail shared secret;
+(3) stale CLAUDE.md lines (L242–262, L311, L314, L335, L459, L499: Crontech/Vapron naming, and
+"gatetest.io runs on Tallrig behind a bun gateway" — it runs on box 161 behind Traefik; note
+tests/integrations.test.js asserts CLAUDE.md contains "Crontech"); (4) still open from 10-05: delete
+the dead scan_queue row, TALLRIG_API_TOKEN + dispatch secret, GLUECRON_API_TOKEN, distribution hour
+(Marketplace webhook secret, MCP registry, wordpress.org), next secrets unit (box applier).
+
+**RUNNING (started 2026-10-07, ccantyusa): Craig — "every admin tab, measured and redesigned, and
+onboarding; spawn all agents needed".** Workflow `wf_42e2eb9b-816`, script committed as
+docs/handoff/briefs/admin-wave1-and-onboarding-workflow.js. Admin track builds the 12 first-wave PRs
+of docs/admin-audit/05-synthesis.md §6 in dependency order (1 → 2 → {3,5,6} → 4 → {7,8,10,11} →
+9 → 12), each: build in GateTest-wt-adm-<n> on feat/admin-w1-<n>-<slug> → adversarial review with
+Playwright at 1440/390 in White and Black → fix → land (auto-merge, never --admin). Onboarding
+track: measure + benchmark → three designers (fable) → three judges → synthesis + critic in
+GateTest-wt-onb-docs on docs/onboarding-audit → its ranked PRs built the same way
+(GateTest-wt-onb-<n>). To resume on another account: `gh pr list --search "feat(admin): #" ` /
+"feat(onboarding): #", drop merged PR numbers from ADMIN_PRS (and onboarding PRs from the synthesis
+list), and re-run the script with Workflow({scriptPath}).

@@ -6,9 +6,11 @@
 // key (AlecRae, 2026-09-28). website/app/lib/health-composite.js is the pure
 // verdict behind the new composite route. This pins:
 //
-//   1. CONTROL PAIRS — every required sub-check green → 200; one required
-//      sub-check down → 503 naming that check; an optional sub-check that is
-//      not configured → still 200; unknown → degraded but 200.
+//   1. CONTROL PAIRS — every required sub-check green → ok:true / 200; one
+//      required sub-check down → ok:false / 503 naming that check; an
+//      optional sub-check that is not configured → still ok:true / 200;
+//      unknown → degraded, ok:false, but 200. `ok` is true ONLY when status
+//      is "ok" (production answered ok:true while degraded, 2026-10-07).
 //   2. NO LEAK — a reason carrying an env var name, hostname, IP, URL or
 //      error text is replaced before it ships (same guard as /status).
 //   3. NO HANG — a probe that never answers is cut off at its ceiling and
@@ -100,25 +102,59 @@ describe('health-composite: control pairs', () => {
       assert.strictEqual(v.checks[name].status, 'not-configured');
     });
 
-    it(`optional ${name} down → degraded, HTTP 200 (never 503 for an augmentation)`, () => {
+    it(`optional ${name} down → degraded, ok:false, HTTP 200 (never 503 for an augmentation)`, () => {
       const results = green();
       results[name] = { status: 'down', latencyMs: 2500, reason: 'unreachable' };
       const v = composeHealth(results);
-      assert.strictEqual(v.ok, true);
+      assert.strictEqual(v.ok, false);
       assert.strictEqual(v.status, 'degraded');
       assert.strictEqual(httpStatusOf(v), 200);
       assert.deepStrictEqual(v.failing, [name]);
     });
   }
 
-  it('ai unknown (no call recorded) → degraded, HTTP 200 — the issue\'s third control', () => {
+  it('ai unknown (no call recorded) → degraded, ok:false, HTTP 200 — the issue\'s third control', () => {
     const results = green();
     results.ai = { status: 'unknown', latencyMs: 9, reason: 'no AI call recorded yet' };
     const v = composeHealth(results);
-    assert.strictEqual(v.ok, true);
+    assert.strictEqual(v.ok, false);
     assert.strictEqual(v.status, 'degraded');
     assert.strictEqual(httpStatusOf(v), 200);
     assert.deepStrictEqual(v.failing, ['ai']);
+  });
+
+  it('production 2026-10-07: required queue degraded + ai unknown → ok:false, status degraded, HTTP 200', () => {
+    // Live body that day: {"ok":true,"status":"degraded","failing":["queue","ai"]}
+    // — a monitor reading `.ok` saw green while two REQUIRED checks were not ok.
+    const results = green();
+    results.queue = { status: 'degraded', latencyMs: 30, reason: '1 scan could not complete after retries' };
+    results.ai = { status: 'unknown', latencyMs: 9, reason: 'no AI call recorded yet' };
+    const v = composeHealth(results);
+    assert.strictEqual(v.status, 'degraded');
+    assert.strictEqual(v.ok, false, 'degraded is not ok');
+    assert.strictEqual(httpStatusOf(v), 200, 'degraded still answers 200 (docs)');
+    assert.deepStrictEqual(v.failing, ['queue', 'ai']);
+  });
+
+  it('ok ⇔ status === "ok" across every verdict; HTTP follows status, not ok', () => {
+    const cases = [
+      green(),
+      { ...green(), ai: { status: 'unknown', reason: 'no AI call recorded yet' } },
+      { ...green(), mail: { status: 'degraded', reason: 'rate-limited' } },
+      { ...green(), runtime: { status: 'not-configured', reason: 'not configured' } },
+      { ...green(), db: { status: 'down', reason: 'connection failed' } },
+      { ...green(), queue: { status: 'not-configured', reason: 'database not configured' } },
+      null,
+    ];
+    for (const c of cases) {
+      const v = composeHealth(c);
+      assert.strictEqual(v.ok, v.status === 'ok', `ok=${v.ok} with status=${v.status}`);
+      assert.strictEqual(httpStatusOf(v), v.status === 'down' ? 503 : 200);
+    }
+    // A hand-built verdict cannot buy a 200 with a stray ok:true, or a 503 with ok:false.
+    assert.strictEqual(httpStatusOf({ ok: true, status: 'down' }), 503);
+    assert.strictEqual(httpStatusOf({ ok: false, status: 'degraded' }), 200);
+    assert.strictEqual(httpStatusOf({ ok: true, status: 'SHINY' }), 503);
   });
 
   it('a required down outranks everything else: db down + ai unknown is down', () => {
@@ -127,6 +163,8 @@ describe('health-composite: control pairs', () => {
     results.ai = { status: 'unknown', reason: 'no call ledger without a database' };
     const v = composeHealth(results);
     assert.strictEqual(v.status, 'down');
+    assert.strictEqual(v.ok, false);
+    assert.strictEqual(httpStatusOf(v), 503);
     assert.deepStrictEqual(v.failing, ['db', 'ai']);
   });
 
@@ -144,7 +182,8 @@ describe('health-composite: control pairs', () => {
     for (const bad of [null, undefined, 'x', 42, []]) {
       const v = composeHealth(bad);
       assert.strictEqual(v.status, 'degraded');
-      assert.strictEqual(v.ok, true);
+      assert.strictEqual(v.ok, false);
+      assert.strictEqual(httpStatusOf(v), 200);
     }
     const v = composeHealth({ ...green(), db: { status: 'SHINY', reason: 'x' } });
     assert.strictEqual(v.checks.db.status, 'unknown');
@@ -253,6 +292,25 @@ describe('health-composite: wiring', () => {
     }
   });
 
+  it('an invalid mail key reads as down "rejected the key", not "answered unexpectedly" (Resend: 400 validation_error)', () => {
+    // Measured 2026-10-04: GET https://api.resend.com/domains with a bad key
+    // answers 400 {"name":"validation_error","message":"API key is invalid"}.
+    assert.match(route, /r\.status === 400 && r\.json && r\.json\.name === "validation_error" && \/api key\/i\.test/);
+    assert.match(route, /mail provider rejected the key \(invalid API key\)/);
+  });
+
+  it('a sending-only mail key reads as ok with its scope named, not down (Resend: 401 restricted_api_key)', () => {
+    // Resend error catalog: a key scoped to Sending access answers every
+    // non-send endpoint with 401 {"name":"restricted_api_key","message":
+    // "This API key is restricted to only send emails"}. Resend resolving
+    // the key and naming its scope IS the verification — a dead key answers
+    // "API key is invalid" instead (KI #113).
+    assert.match(route, /r\.status === 401 && r\.json && r\.json\.name === "restricted_api_key"/);
+    assert.match(route, /mail provider accepted the key \(sending-only scope; send endpoint not exercised\)/);
+    // The negative control stays: a bare 401/403 without that name is still a rejected key.
+    assert.match(route, /if \(r\.status === 401 \|\| r\.status === 403\) return \{ status: "down", reason: "mail provider rejected the key" \};/);
+  });
+
   it('a probe that answers unexpectedly reports the HTTP status it got', () => {
     assert.match(route, /mail provider answered unexpectedly \(HTTP \$\{r\.status\}\)/);
     assert.match(route, /runtime worker platform status not answering \(HTTP \$\{r\.status\}\)/);
@@ -274,6 +332,11 @@ describe('health-composite: wiring', () => {
     assert.match(route, /unstable_cache\(/);
     assert.match(route, /revalidate: composite\.HEALTH_TTL_SECONDS/);
     assert.match(lib, /const HEALTH_TTL_SECONDS = 30;/);
+  });
+
+  it('the composer derives ok from status === "ok" — never from "not down"', () => {
+    assert.match(lib, /ok: status === 'ok',/);
+    assert.ok(!/ok: status !== 'down'/.test(lib), 'the 2026-10-07 rule (degraded read as ok) must not come back');
   });
 
   it('/api/health stays a bare liveness ping — the container HEALTHCHECK must not restart on a DB blip', () => {
@@ -299,5 +362,7 @@ describe('health-composite: wiring', () => {
     for (const name of CHECK_NAMES) assert.match(docs, new RegExp(`\`${name}\``));
     assert.match(docs, /503/);
     assert.match(docs, /not-configured/);
+    assert.match(docs, /`ok` is `true` only when `status` is `ok`/);
+    assert.match(docs, /\| `degraded` \| `false` \| 200 \|/);
   });
 });

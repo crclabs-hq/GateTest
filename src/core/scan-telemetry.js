@@ -24,6 +24,7 @@
 const fs   = require('fs');
 const path = require('path');
 const os   = require('os');
+const crypto = require('crypto');
 
 const SCAN_FINDINGS_FILE = path.join(os.homedir(), '.gatetest', 'telemetry', 'scan-findings.jsonl');
 const MAX_MODULE_LEN = 100;
@@ -71,6 +72,36 @@ function _buildRules(results) {
     .filter((e) => e.fired + e.silenced > 0)
     .sort((a, b) => (a.id < b.id ? -1 : 1))
     .slice(0, MAX_RULES_PER_RECORD);
+}
+
+// Where a scan ran, for the usage view (the Fifty, move 51). ONE definition:
+// the sanitizer (website/app/lib/scan-telemetry-sanitize.js) and the usage
+// ledger (website/app/lib/usage-ledger.js SURFACES) must each accept all of
+// these; tests/scan-telemetry.test.js pins both.
+const SURFACES = Object.freeze(['cli', 'mcp', 'action', 'vscode']);
+
+function _surface(v) {
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return SURFACES.includes(t) ? t : null;
+}
+
+/**
+ * Which local surface ran this scan. First match wins:
+ *   1. an explicit `surface` (the MCP server passes 'mcp')
+ *   2. GATETEST_SURFACE in the environment — the composite Action writes
+ *      'action' into its job env (action.yml), and the editor extension's
+ *      worker is started with 'vscode' (engine-bridge.js editorScanEnv)
+ *   3. the recorder's `source`, when it is itself a surface name
+ *   4. 'cli'
+ * Bare GITHUB_ACTIONS is deliberately NOT a signal: every CI sets it, and a
+ * plain `gatetest` run in someone's workflow is the CLI, not the Action.
+ *
+ * @param {{ surface?: string, source?: string }} [opts]
+ * @param {Record<string,string|undefined>} [env]
+ * @returns {'cli'|'mcp'|'action'|'vscode'}
+ */
+function detectSurface(opts = {}, env = process.env) {
+  return _surface(opts.surface) || _surface(env.GATETEST_SURFACE) || _surface(opts.source) || 'cli';
 }
 
 let persistentMemory = null;
@@ -160,7 +191,7 @@ function _int(n) {
  * counts + our module names off summary.results — never a check's message,
  * file, or line.
  */
-function _buildRecord(summary, { source, suite }) {
+function _buildRecord(summary, { source, suite, surface }, env = process.env) {
   const results = Array.isArray(summary && summary.results) ? summary.results : [];
   const modules = [];
   for (const r of results.slice(0, MAX_MODULES_PER_RECORD)) {
@@ -177,8 +208,14 @@ function _buildRecord(summary, { source, suite }) {
     });
   }
   return {
+    // A random UUID minted per scan. It carries nothing about the scan or the
+    // machine; it exists so the server can recognise a batch that was re-sent
+    // after a lost response and book the usage row once (usage-ledger.js
+    // source_event_id). Stays on the record, not in the usage view.
+    eventId:    crypto.randomUUID(),
     ts:         new Date().toISOString(),
     source:     _sanitiseModuleName(source) || 'unknown', // cli | website | mcp | action
+    surface:    detectSurface({ surface, source }, env),  // cli | mcp | action | vscode
     suite:      _sanitiseModuleName(suite) || _sanitiseModuleName(summary && summary.suite) || 'unknown',
     // PASSED / BLOCKED / REPORT_ONLY (src/core/report-schema.js); anything else is BLOCKED, never a fake pass.
     gateStatus: summary && GATE_STATUSES.includes(summary.gateStatus) ? summary.gateStatus : 'BLOCKED',
@@ -217,6 +254,7 @@ function recordFieldNames() {
  * @param {object} summary                 — the runner summary (_buildSummary output)
  * @param {object} opts
  * @param {string}  opts.source            — 'cli' | 'website' | 'mcp' | 'action'
+ * @param {string} [opts.surface]          — 'cli' | 'mcp' | 'action' | 'vscode' (default: detectSurface)
  * @param {string} [opts.projectRoot]      — for consent + persistent-memory
  * @param {string} [opts.suite]            — suite name if not on the summary
  * @param {string} [opts.filePath]         — override JSONL path (tests)
@@ -224,11 +262,11 @@ function recordFieldNames() {
  */
 function recordScanFindings(summary, opts = {}) {
   try {
-    const { source = 'unknown', projectRoot, suite, filePath = SCAN_FINDINGS_FILE } = opts;
+    const { source = 'unknown', surface, projectRoot, suite, filePath = SCAN_FINDINGS_FILE } = opts;
     if (!telemetryEnabled(projectRoot)) return { recorded: false, reason: 'opted-out' };
     if (!summary || typeof summary !== 'object') return { recorded: false, reason: 'no-summary' };
 
-    const record = _buildRecord(summary, { source, suite });
+    const record = _buildRecord(summary, { source, suite, surface });
 
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -276,6 +314,8 @@ module.exports = {
   telemetryEnabled,
   resolveTelemetry,
   TELEMETRY_DEFAULT,
+  SURFACES,
+  detectSurface,
   recordFieldNames,
   SCAN_FINDINGS_FILE,
   // Exposed for tests.

@@ -240,11 +240,11 @@ describe('sendGluecronCallback — env spellings', () => {
     const calls = [];
     const r = await sendGluecronCallback({
       repository: 'o/r', sha: 'a'.repeat(40), scanResult: result,
-      env: { GLUECRON_URL: 'https://gluecron.vapron.ai/', GATETEST_CALLBACK_SECRET: 's3' },
+      env: { GLUECRON_URL: 'https://gluecron.example.com/', GATETEST_CALLBACK_SECRET: 's3' },
       fetchImpl: async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200 }; },
     });
     assert.strictEqual(r.sent, true);
-    assert.strictEqual(calls[0].url, 'https://gluecron.vapron.ai/api/hooks/gatetest');
+    assert.strictEqual(calls[0].url, 'https://gluecron.example.com/api/hooks/gatetest');
     assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer s3');
   });
 

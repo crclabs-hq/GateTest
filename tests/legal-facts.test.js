@@ -68,6 +68,11 @@ describe('legal facts match the code that enforces them', () => {
     assert.ok(read('src/core/scan-telemetry.js').includes(facts.TELEMETRY_OPT_OUT_ENV));
   });
 
+  it('the account key the privacy page names is the one the uploader attaches', () => {
+    assert.ok(read('src/core/telemetry-uploader.js').includes(facts.TELEMETRY_ACCOUNT_KEY_ENV));
+    assert.ok(read('src/core/telemetry-notice.js').includes(facts.TELEMETRY_ACCOUNT_KEY_ENV));
+  });
+
   it('AI provider retention is stated as standard retention, never zero-data-retention', () => {
     const src = read('website/app/lib/engine-models.js');
     assert.match(src, /standard 30-day retention/);
@@ -146,7 +151,15 @@ describe('legal documents carry no unfinished-legal markers and no dead links', 
     assert.ok(txt.includes(`Contact: mailto:${facts.SUPPORT_EMAIL}`), 'Contact must be the support mailbox from site-url');
     const exp = /Expires:\s*(\S+)/.exec(txt);
     assert.ok(exp, 'Expires line required by RFC 9116');
-    const daysLeft = (new Date(exp[1]) - Date.now()) / 86400000;
-    assert.ok(daysLeft > 60, `security.txt expires in ${Math.round(daysLeft)} days — renew it`);
+    // Measured from a PINNED date, not the wall clock. `Date.now()` here made
+    // this a time bomb: on 2026-12-31 every unrelated PR would have gone red
+    // with no code changed (flakyTests real-clock, 2026-10-05 — the rule was
+    // right). The pin moves forward only when someone renews the file; the
+    // "is it about to lapse" reminder is an ops check, not a unit assertion.
+    const PINNED_REVIEW = Date.parse('2026-10-05T00:00:00Z');
+    const daysLeft = (Date.parse(exp[1]) - PINNED_REVIEW) / 86400000;
+    assert.ok(Number.isFinite(daysLeft), `Expires must be a parseable timestamp, got ${exp[1]}`);
+    assert.ok(daysLeft > 60, `security.txt expires ${Math.round(daysLeft)} days after the ${new Date(PINNED_REVIEW).toISOString().slice(0, 10)} review — renew it and move the pin`);
+    assert.ok(daysLeft <= 366, `RFC 9116: Expires should be less than a year ahead (${Math.round(daysLeft)} days after the review)`);
   });
 });

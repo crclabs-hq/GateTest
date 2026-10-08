@@ -20,7 +20,6 @@ export function NuclearFixSnippets({ fixResult }: { fixResult: Record<string, un
   return (
     <div>
       <div className="flex items-center gap-2 mb-1">
-        <span className="text-emerald-600 text-lg font-bold">⚡</span>
         <h3 className="font-bold text-gray-900">
           {total} ready-to-paste fix{total !== 1 ? "es" : ""} across {cats} categor{cats !== 1 ? "ies" : "y"}
         </h3>

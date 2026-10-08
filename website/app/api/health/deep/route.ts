@@ -14,6 +14,9 @@
  * through all three). This one can: five sub-checks — db, queue, ai, mail,
  * runtime — each with a status, its latency and a reason; overall
  * `ok` / `status`; HTTP 503 when a REQUIRED check is down, 200 otherwise.
+ * `ok` is true only when `status` is "ok" — a degraded verdict answers 200
+ * with `ok: false` (production read `ok:true` while degraded with queue and
+ * ai failing, 2026-10-07, so a monitor reading `.ok` saw green).
  * The verdict rules live in app/lib/health-composite.js (pure, tested);
  * this file only gathers the readings.
  *
@@ -193,7 +196,21 @@ async function probeMail(): Promise<Reading> {
   const r = await probeHttp("https://api.resend.com/domains", { authorization: `Bearer ${process.env.RESEND_API_KEY}` });
   if (r.status === 0) return { status: "down", reason: "mail provider unreachable" };
   if (r.status === 200) return { status: "ok", reason: "mail provider accepted the key" };
+  // A sending-only key answers 401 restricted_api_key "This API key is
+  // restricted to only send emails" on every non-send endpoint. That response
+  // is itself a successful verification — Resend resolved the key and named
+  // its scope; a dead key answers "API key is invalid" instead. Reading it as
+  // down was KI #113's false alarm for a key that sends mail fine.
+  if (r.status === 401 && r.json && r.json.name === "restricted_api_key") {
+    return { status: "ok", reason: "mail provider accepted the key (sending-only scope; send endpoint not exercised)" };
+  }
   if (r.status === 401 || r.status === 403) return { status: "down", reason: "mail provider rejected the key" };
+  // Resend answers an INVALID key with 400 validation_error "API key is
+  // invalid", not 401 (measured 2026-10-04). Until then this read as
+  // "answered unexpectedly (HTTP 400)" while no mail could be sent at all.
+  if (r.status === 400 && r.json && r.json.name === "validation_error" && /api key/i.test(String(r.json.message || ""))) {
+    return { status: "down", reason: "mail provider rejected the key (invalid API key)" };
+  }
   if (r.status === 429) return { status: "degraded", reason: "mail provider rate-limited the check" };
   if (r.status >= 500) return { status: "down", reason: "mail provider not answering" };
   return { status: "degraded", reason: `mail provider answered unexpectedly (HTTP ${r.status})` };

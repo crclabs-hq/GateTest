@@ -294,3 +294,69 @@ describe('gatetest usage — customer-facing copy is vendor-neutral', () => {
     assert.doesNotMatch(src, /gatetest\.(io|ai)/, 'no domain literal — apiBaseUrl()/siteUrl() own it');
   });
 });
+
+describe('gatetest usage — ceiling alerts (Move 51)', () => {
+  const ceiling = (pct, level, spentUsd) => ({
+    name: 'continuous-ai-allowance', limitUsd: 10, spentUsd, pct, level, period: '2026-10', resetsAt: '2026-11-01T00:00:00.000Z',
+  });
+  const run = (body, extra = []) => captureLogs(() => usage.main(extra, { env: ENV_WITH_KEY, baseUrl: BASE, fetch: stubFetch(200, body) }));
+
+  it('warn: the Ceiling line is on stdout AND a warning is on stderr; exit stays 0', async () => {
+    const out = await run(report({ top: { ceilings: [ceiling(85, 'warn', 8.5)], ceilingsChecked: true } }));
+    assert.equal(out.code, 0, 'usage display is never a gate');
+    assert.match(out.stdout, /Ceiling\s+continuous-ai-allowance\s+85% \[warn\]\s+\$8\.50 of \$10\.00/);
+    assert.match(out.stderr, /ceiling WARNING — continuous-ai-allowance is at 85% \(\$8\.50 of \$10\.00\)/);
+    assert.match(out.stderr, /deterministic scans continue/);
+  });
+
+  it('exceeded: stderr says what stops and what continues; exit 0', async () => {
+    const out = await run(report({ top: { ceilings: [ceiling(100, 'exceeded', 10)], ceilingsChecked: true } }));
+    assert.equal(out.code, 0);
+    assert.match(out.stdout, /100% \[exceeded\]/);
+    assert.match(out.stderr, /ceiling EXCEEDED — continuous-ai-allowance is at 100%/);
+    assert.match(out.stderr, /AI reviews are paused until it resets; deterministic scans continue/);
+  });
+
+  it('control: ok and notice print the stdout line but stay silent on stderr', async () => {
+    for (const [pct, level, spent] of [[10, 'ok', 1], [50, 'notice', 5], [79.9, 'notice', 7.99]]) {
+      const out = await run(report({ top: { ceilings: [ceiling(pct, level, spent)], ceilingsChecked: true } }));
+      assert.equal(out.code, 0);
+      assert.match(out.stdout, new RegExp(`${pct}% \\[${level}\\]`));
+      assert.equal(out.stderr, '', `${level} writes nothing to stderr`);
+    }
+  });
+
+  it('control: no ceilings -> no ceiling output anywhere', async () => {
+    const out = await run(report({ top: { ceilings: [], ceilingsChecked: true } }));
+    assert.equal(out.code, 0);
+    assert.doesNotMatch(out.stdout, /Ceiling/);
+    assert.equal(out.stderr, '');
+    const older = await run(report());
+    assert.doesNotMatch(older.stdout, /Ceiling/, 'an older payload without the field prints nothing extra');
+    assert.equal(older.stderr, '');
+  });
+
+  it('ceilingsChecked:false prints "not checked" on stdout, never a silent nothing', async () => {
+    const out = await run(report({ top: { ceilings: [], ceilingsChecked: false } }));
+    assert.equal(out.code, 0);
+    assert.match(out.stdout, /Ceilings\s+not checked/);
+    assert.equal(out.stderr, '');
+  });
+
+  it('--json keeps stdout pure JSON (ceilings inside it) while the alert still reaches stderr', async () => {
+    const body = report({ top: { ceilings: [ceiling(92, 'warn', 9.2)], ceilingsChecked: true } });
+    const out = await run(body, ['--json']);
+    assert.equal(out.code, 0);
+    assert.equal(JSON.parse(out.stdout).ceilings[0].level, 'warn');
+    assert.match(out.stderr, /ceiling WARNING/);
+  });
+
+  it('an account with no runs in the window still sees its ceiling', async () => {
+    const body = report({ summary: { events: 0 }, top: { ceilings: [ceiling(81, 'warn', 8.1)], ceilingsChecked: true } });
+    const out = await run(body);
+    assert.match(out.stdout, /No usage recorded yet/);
+    assert.match(out.stdout, /81% \[warn\]/);
+    assert.match(out.stderr, /ceiling WARNING/);
+  });
+});
+

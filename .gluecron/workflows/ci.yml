@@ -1,0 +1,144 @@
+name: CI — merge gate
+
+# GateTest's merge gate, run on Gluecron (gluecron.com, our own git host)
+# instead of GitHub Actions.
+#
+# Why: GitHub Actions stopped allocating runners for crclabs-hq/GateTest at
+# about 05:20Z on 2026-10-08, after the repo went private (Actions minutes
+# exhausted). Gluecron is ours, its runners cost us nothing per minute, and
+# the gate should not depend on a vendor's billing page. The Gluecron repo is
+# ccantynz/gatetest.
+#
+# What runs: every BLOCKING step of .github/workflows/ci.yml, in one job.
+# The four GitHub required checks are Test + Build, Pre-Merge Sweep,
+# GateTest Quality Gate and GateTest Full Scan, with TypeScript (website) as
+# their prerequisite. Their steps are folded in here once each:
+#   - `npm test` and the sweep's "All tests pass" are the same command, so
+#     it runs once.
+#   - `npm run build` in website/ is `next build`, so the website builds once.
+#   - The Quality Gate job's scan (`--suite quick`, confidence 0.95, `--diff`)
+#     is the same quick suite as the self-scan below, at a looser threshold
+#     and over fewer files. The strict self-scan (default 0.7, whole repo)
+#     covers it. Its SARIF and JUnit uploads go to GitHub's Security tab and
+#     have no equivalent here.
+# Left out, as on GitHub: the non-blocking Heavy Tests job, the TODO count
+# and the self-scan badge publish (all advisory).
+#
+# How the runner works (Gluecron src/lib/workflow-runner.ts and
+# docs/ops/RUNNER-POOL.md): each `run` is `bash -c` on a shared runner
+# (`runs-on: self`). Steps run in order and the first non-zero exit fails
+# the job. There is no continue-on-error, so nothing advisory belongs here.
+# The runner image (Dockerfile.runner) is Debian with git, curl, bun 1.3 and
+# Node 22 with npm. `uses:` steps do not run on a runner with its own
+# checkout, so every step here is a plain `run:`. Env is exported inside
+# each step because job-level `env:` support is not verified.
+#
+# timeout-minutes: without it each step is capped at 10 minutes. Declaring
+# it gives the job one 60-minute budget, so a slow step (tests, next build)
+# is not killed at 10 minutes.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+# One live run per workflow+ref: a new queued run retires older QUEUED runs
+# for the same ref. A run that has already started is not cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: self
+    timeout-minutes: 60
+    steps:
+      # Record what ran the gate, so a failure can be told apart from an
+      # out-of-memory kill (exit 137) or a missing tool.
+      - name: Runner facts
+        run: |
+          echo "node=$(node --version 2>/dev/null || echo none) npm=$(npm --version 2>/dev/null || echo none) bun=$(bun --version 2>/dev/null || echo none)"
+          echo "git=$(git --version)"
+          grep -E "MemTotal|MemAvailable" /proc/meminfo || true
+          echo "cgroup memory.max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo unreadable)"
+          echo "nproc=$(nproc)"; df -h . | tail -1
+          echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+
+      # Same installer GitHub CI uses: npm ci in every package.json dir that
+      # has a lockfile (root, website/, integrations), with retries.
+      - name: Install all workspaces
+        run: bash scripts/install-workspaces.sh
+
+      - name: TypeScript (website)
+        run: cd website && npx tsc --noEmit -p .
+
+      - name: Lint (src/bin/lib/integrations)
+        run: npm run lint
+
+      - name: All modules load (assert >= 120 list lines)
+        run: |
+          OUTPUT="$(node bin/gatetest.js --list)"
+          echo "$OUTPUT"
+          LINES="$(printf '%s\n' "$OUTPUT" | wc -l)"
+          echo "module list line count: $LINES"
+          if [ "$LINES" -lt 120 ]; then
+            echo "FAIL: expected at least 120 module-list lines, got $LINES" >&2
+            exit 1
+          fi
+
+      - name: No committed secrets in tracked files
+        run: |
+          PATTERN='AKIA[0-9A-Z]{16}|AKIB[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24,}|sk_test_[0-9a-zA-Z]{24,}|ghp_[0-9a-zA-Z]{36,}|github_pat_[0-9a-zA-Z_]{60,}|glpat-[0-9a-zA-Z_-]{20,}|SG\.[0-9a-zA-Z_-]{22,}\.[0-9a-zA-Z_-]{43,}'
+          FILES="$(git ls-files | grep -Ev '^(\.gitignore|\.env\.example|tests/|docs/)' || true)"
+          if [ -z "$FILES" ]; then
+            echo "no tracked files to scan"
+            exit 0
+          fi
+          # AWS's documented ...EXAMPLE keys are allowed; see .github/workflows/ci.yml.
+          ALLOW='AKIA[0-9A-Z]*EXAMPLE'
+          HITS="$(printf '%s\n' "$FILES" | xargs -d '\n' grep -EnH "$PATTERN" 2>/dev/null | grep -Ev "$ALLOW" || true)"
+          if [ -n "$HITS" ]; then
+            echo "FAIL: secret-shape strings found in tracked files:" >&2
+            printf '%s\n' "$HITS" >&2
+            exit 1
+          fi
+          echo "no secret-shape strings found"
+
+      # `npm test` (Test + Build) and "All tests pass" (Pre-Merge Sweep) are
+      # this one command. scripts/run-tests.js runs one `node --test` per file
+      # and fails a file whose stream ends without a summary.
+      - name: All tests pass
+        run: |
+          set -o pipefail
+          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite.tap
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            echo "=========================================================="
+            echo "  TEST FAILURES (extracted for log-tail visibility):"
+            echo "=========================================================="
+            grep -A 14 "^✗ " /tmp/test-suite.tap || echo "(no failing file block found; failure may be a process-level error)"
+            exit "$STATUS"
+          fi
+
+      - name: Published package actually runs (npm pack smoke)
+        run: node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js
+
+      - name: No module flags inert code (false-positive gate)
+        run: node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js
+
+      - name: Self-scan green (quick suite, dogfood gate)
+        run: export GATETEST_NO_TELEMETRY=1 && node bin/gatetest.js --suite quick --parallel
+
+      # GitHub's "GateTest Full Scan" required check, same suite and skips.
+      - name: GateTest full scan
+        run: >-
+          export GATETEST_NO_TELEMETRY=1 &&
+          node bin/gatetest.js --suite full --confidence-threshold 0.95 --parallel
+          --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity
+
+      # Last, because it is the heaviest step and the likeliest to hit the
+      # runner's memory ceiling; everything cheaper has already reported.
+      - name: Website builds clean
+        run: cd website && npx next build

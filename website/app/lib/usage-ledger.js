@@ -270,6 +270,9 @@ function normalizeUsageEvent(event) {
     model_tier: textOrNull(event.modelTier, 40),
     scan_id: textOrNull(event.scanId, 80),
     tier: textOrNull(event.tier, 40),
+    // Client-minted id of the scan this row books (local surfaces only);
+    // null for every server-side writer, which cannot be re-sent.
+    source_event_id: textOrNull(event.sourceEventId, 64),
   };
 }
 
@@ -303,6 +306,14 @@ async function ensureSchema(sql) {
   // (idempotent) when the row shape grows — never edit the CREATE above.
   await sql`ALTER TABLE usage_events
     ADD COLUMN IF NOT EXISTS model_tier TEXT`;
+  // Idempotency for local-surface uploads: a re-sent batch carries the same
+  // eventId, so the second insert hits this index and books nothing. Scoped
+  // per account so one customer's ids can never suppress another's rows.
+  await sql`ALTER TABLE usage_events
+    ADD COLUMN IF NOT EXISTS source_event_id TEXT`;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_source_event
+    ON usage_events (account_key, source_event_id)
+    WHERE source_event_id IS NOT NULL`;
 }
 
 // ---------------------------------------------------------------------------
@@ -310,8 +321,9 @@ async function ensureSchema(sql) {
 // ---------------------------------------------------------------------------
 
 /**
- * Append one usage event.
- * @returns {Promise<{ id: number|null }>}
+ * Append one usage event. An event carrying `sourceEventId` is idempotent per
+ * account: re-sending it inserts nothing and reports `duplicate: true`.
+ * @returns {Promise<{ id: number|null, duplicate: boolean }>}
  */
 async function recordUsage(sql, event) {
   if (!sql || typeof sql !== 'function') throw new Error('sql is required');
@@ -319,14 +331,18 @@ async function recordUsage(sql, event) {
   await ensureSchema(sql);
   const rows = await sql`INSERT INTO usage_events
       (occurred_at, account_key, surface, repo, suite, modules_run, findings_total, findings_blocking,
-       ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier)
+       ai_calls, tokens_in, tokens_out, usd_estimated, key_owner, model_tier, scan_id, tier, source_event_id)
     VALUES
       (COALESCE(${row.occurred_at}::timestamptz, NOW()), ${row.account_key}, ${row.surface}, ${row.repo}, ${row.suite},
        ${row.modules_run}, ${row.findings_total}, ${row.findings_blocking},
        ${row.ai_calls}, ${row.tokens_in}, ${row.tokens_out}, ${row.usd_estimated},
-       ${row.key_owner}, ${row.model_tier}, ${row.scan_id}, ${row.tier})
+       ${row.key_owner}, ${row.model_tier}, ${row.scan_id}, ${row.tier}, ${row.source_event_id})
+    ON CONFLICT DO NOTHING
     RETURNING id`;
-  return { id: rows && rows[0] ? rows[0].id : null };
+  const id = rows && rows[0] ? rows[0].id : null;
+  // Only an event with a source id can conflict; for any other the insert has
+  // no way to come back empty, so an empty result is not claimed as a duplicate.
+  return { id, duplicate: id === null && row.source_event_id !== null };
 }
 
 /**
@@ -338,20 +354,103 @@ async function recordUsage(sql, event) {
  * @param {{ sql?: Function }} [opts]  test hook — inject a tagged-template
  */
 async function recordUsageIfConfigured(event, opts = {}) {
+  const out = await recordUsageDetailed(event, opts);
+  return out.id;
+}
+
+/**
+ * recordUsageIfConfigured with the outcome spelled out, for a caller that must
+ * tell "the ledger failed" from "this event was already booked":
+ *   { ok: true,  id, duplicate: false }  inserted
+ *   { ok: true,  id: null, duplicate: true }  same sourceEventId already booked
+ *   { ok: false, id: null, duplicate: false } no database, or the write failed
+ */
+async function recordUsageDetailed(event, opts = {}) {
   let sql = opts.sql;
   try {
     if (!sql) {
-      if (!process.env.DATABASE_URL) return null;
+      if (!process.env.DATABASE_URL) return { ok: false, id: null, duplicate: false };
       // eslint-disable-next-line global-require
       const { neon } = require('@neondatabase/serverless');
       sql = neon(process.env.DATABASE_URL);
     }
     const out = await recordUsage(sql, event);
-    return out.id;
+    return { ok: true, id: out.id, duplicate: out.duplicate };
   } catch (err) { // error-ok — the ledger is observability, never the customer's critical path
     console.warn('[usage-ledger] recordUsage failed (continuing):', err && err.message ? err.message : err);
-    return null;
+    return { ok: false, id: null, duplicate: false };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Local-surface writes (the Fifty, move 51 WP5)
+// ---------------------------------------------------------------------------
+
+// The surfaces a local scan can report (engine: src/core/scan-telemetry.js).
+const LOCAL_SURFACES = Object.freeze(['action', 'mcp', 'cli', 'vscode']);
+
+/**
+ * The usage event for one sanitized telemetry record uploaded under a valid
+ * API key, or null when the record names no local surface. `repo` is ALWAYS
+ * null: the telemetry payload carries no repo identity and this row must not
+ * gain one. Local scans are deterministic, so ai_calls is 0 and tokens come
+ * only from counts the record itself carries.
+ *
+ * @param {object} record  output of scan-telemetry-sanitize.sanitizeRecord
+ * @param {{ id?: string, customer_email?: string|null }} key  api_keys row
+ */
+function usageEventForLocalRecord(record, key) {
+  if (!record || typeof record !== 'object') return null;
+  const surface = typeof record.surface === 'string' ? record.surface : '';
+  if (!LOCAL_SURFACES.includes(surface)) return null;
+  const accountKey = resolveAccountKey({
+    email: key && key.customer_email,
+    apiKeyId: key && key.id != null ? String(key.id) : null,
+  });
+  if (!accountKey) return null;
+  return {
+    accountKey,
+    surface,
+    repo: null,
+    suite: record.suite,
+    modulesRun: record.moduleCount,
+    findingsTotal: nonNegInt(record.totalErrors) + nonNegInt(record.totalWarnings),
+    findingsBlocking: record.gateStatus === 'BLOCKED' ? nonNegInt(record.totalErrors) : 0,
+    aiCalls: 0,
+    tokensIn: record.tokensIn,
+    tokensOut: record.tokensOut,
+    keyOwner: 'gatetest',
+    sourceEventId: record.eventId,
+  };
+}
+
+/**
+ * Write one usage row per accepted record of a telemetry upload. Best-effort
+ * and three-state — the upload response never depends on it:
+ *   written     every row landed, or was already booked (`duplicates` says how
+ *               many: a re-sent batch is `written: 0, duplicates: N`, never a double)
+ *   failed      a write failed (or no database): stops at the first failure,
+ *               so a broken ledger costs ONE warning per request, not one per record
+ *   not_checked no valid key, or no record named a local surface
+ *
+ * @param {{ key: object|null, records: object[] }} input  sanitized records
+ * @param {{ sql?: Function }} [opts]  test hook, passed to recordUsageIfConfigured
+ * @returns {Promise<{ state: 'written'|'failed'|'not_checked', written: number, duplicates: number, attempted: number }>}
+ */
+async function recordLocalSurfaceUsage(input, opts = {}) {
+  const key = input && input.key;
+  const records = Array.isArray(input && input.records) ? input.records : [];
+  if (!key) return { state: 'not_checked', written: 0, duplicates: 0, attempted: 0 };
+  const events = records.map((r) => usageEventForLocalRecord(r, key)).filter(Boolean);
+  if (events.length === 0) return { state: 'not_checked', written: 0, duplicates: 0, attempted: 0 };
+  let written = 0;
+  let duplicates = 0;
+  for (const event of events) {
+    const out = await recordUsageDetailed(event, opts);
+    if (!out.ok) return { state: 'failed', written, duplicates, attempted: events.length };
+    if (out.duplicate) duplicates++; else written++;
+  }
+  return { state: 'written', written, duplicates, attempted: events.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -665,8 +764,104 @@ async function listUsage(sql, accountKey, opts = {}) {
   return { events: page.map(publicRow), nextCursor };
 }
 
+// ---------------------------------------------------------------------------
+// Ceilings — the customer's own cumulative limits, with alert levels
+// (THE-FIFTY Move 51: alerts at 50 / 80 / 100%).
+//
+// Today the only customer-facing cumulative ceiling is the Continuous tier's
+// monthly AI allowance (continuous-subscription-store.js: monthlyAiBudgetUsd,
+// the continuous_ai_ledger table). Per-request caps in budget-tracker.js are
+// NOT cumulative and are not ceilings. The owner's server-key ceiling
+// (GATETEST_DAILY_API_BUDGET_USD, account server:gatetest) is never shown to
+// customers. At 100% the scan worker drops the repo's scans to the
+// deterministic tier: AI reviews pause, deterministic scans continue.
+// ---------------------------------------------------------------------------
+
+const CEILING_NOTICE_PCT = 50;
+const CEILING_WARN_PCT = 80;
+const CEILING_EXCEEDED_PCT = 100;
+const CONTINUOUS_CEILING_NAME = 'continuous-ai-allowance';
+
 /**
- * The GET /api/v1/usage payload: `{ summary, series, bySurface, recent }`.
+ * Level for a percentage of a ceiling used: `ok` (<50), `notice` (>=50),
+ * `warn` (>=80), `exceeded` (>=100). Callers pass computed percentages.
+ *
+ * @param {number} pct
+ * @returns {'ok'|'notice'|'warn'|'exceeded'}
+ */
+function ceilingLevel(pct) {
+  const n = Number(pct);
+  if (n >= CEILING_EXCEEDED_PCT) return 'exceeded';
+  if (n >= CEILING_WARN_PCT) return 'warn';
+  if (n >= CEILING_NOTICE_PCT) return 'notice';
+  return 'ok';
+}
+
+/**
+ * Pure derivation of one ceiling entry. The percentage is computed from
+ * integer micro-dollars and FLOORED to one decimal, so it can never read
+ * as having crossed a threshold the spend has not (49.99% is 49.9, `ok`).
+ */
+function buildCeiling({ name, limitUsd, spentUsd, period, resetsAt }) {
+  const limitMicros = Math.round(Number(limitUsd) * 1e6);
+  const spentMicros = Math.max(0, Math.round(Number(spentUsd) * 1e6) || 0);
+  const pct = limitMicros > 0 ? Math.floor((spentMicros * 1000) / limitMicros) / 10 : 0;
+  return {
+    name,
+    limitUsd: limitMicros / 1e6,
+    spentUsd: spentMicros / 1e6,
+    pct,
+    level: ceilingLevel(pct),
+    period,
+    resetsAt,
+  };
+}
+
+/**
+ * Best-effort ceilings lookup. Never throws: a failure (or an identity with
+ * no e-mail to find a subscription by) yields `ceilingsChecked: false` so
+ * the reader can say "not checked" instead of showing no ceiling.
+ *
+ * @returns {Promise<{ ceilings: object[], ceilingsChecked: boolean }>}
+ */
+async function lookupCeilings(sql, email, now = new Date()) {
+  const addr = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!addr || !addr.includes('@')) return { ceilings: [], ceilingsChecked: false };
+  try {
+    const store = require('./continuous-subscription-store');
+    await store.ensureSchema(sql);
+    const month = store.monthKey(now);
+    const rows = await sql`SELECT s.stripe_subscription_id, COALESCE(l.spent_usd, 0) AS spent_usd
+      FROM continuous_subscriptions s
+      LEFT JOIN continuous_ai_ledger l
+        ON l.subscription_id = s.stripe_subscription_id AND l.month = ${month}
+      WHERE lower(s.customer_email) = ${addr} AND s.status = 'active'
+      ORDER BY s.updated_at DESC
+      LIMIT 1`;
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row) return { ceilings: [], ceilingsChecked: true };
+    const resetsAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+    return {
+      ceilings: [buildCeiling({
+        name: CONTINUOUS_CEILING_NAME,
+        limitUsd: store.monthlyAiBudgetUsd(),
+        spentUsd: Number(row.spent_usd) || 0,
+        period: month,
+        resetsAt,
+      })],
+      ceilingsChecked: true,
+    };
+  } catch (err) {
+    console.warn(`[usage-ledger] ceilings lookup failed: ${err && err.message ? err.message : err}`);
+    return { ceilings: [], ceilingsChecked: false };
+  }
+}
+
+/**
+ * The GET /api/v1/usage payload:
+ * `{ summary, series, bySurface, recent, nextCursor, ceilings, ceilingsChecked }`.
+ * `opts.email` is the caller's e-mail (a Continuous subscription is found by
+ * it); without one, ceilings are reported as not checked.
  */
 async function buildUsageReport(sql, accountKey, opts = {}) {
   const summary = await summarizeUsage(sql, accountKey, opts);
@@ -675,12 +870,15 @@ async function buildUsageReport(sql, accountKey, opts = {}) {
     : DEFAULT_RECENT_LIMIT;
   const window = resolveWindow(opts);
   const recent = await listUsage(sql, accountKey, { limit: recentLimit, from: window.from, to: window.to });
+  const { ceilings, ceilingsChecked } = await lookupCeilings(sql, opts.email, opts.now instanceof Date ? opts.now : new Date());
   return {
     summary: { window: summary.window, ...summary.totals },
     series: summary.series,
     bySurface: summary.bySurface,
     recent: recent.events,
     nextCursor: recent.nextCursor,
+    ceilings,
+    ceilingsChecked,
   };
 }
 
@@ -716,7 +914,12 @@ async function handleUsageRequest({ auth, searchParams, getSql, now = new Date()
   } catch (err) {
     return { status: 503, body: { error: err && err.message ? err.message : 'database not configured', code: 'DB_UNAVAILABLE' } };
   }
-  const report = await buildUsageReport(sql, keys, { from: window.from, to: window.to });
+  const report = await buildUsageReport(sql, keys, {
+    from: window.from,
+    to: window.to,
+    email: auth.key.customer_email,
+    now,
+  });
   return { status: 200, body: report };
 }
 
@@ -738,10 +941,21 @@ module.exports = {
   ensureSchema,
   recordUsage,
   recordUsageIfConfigured,
+  recordUsageDetailed,
+  LOCAL_SURFACES,
+  usageEventForLocalRecord,
+  recordLocalSurfaceUsage,
   parseUsageWindow,
   aggregateUsageRows,
   summarizeUsage,
   listUsage,
+  CEILING_NOTICE_PCT,
+  CEILING_WARN_PCT,
+  CEILING_EXCEEDED_PCT,
+  CONTINUOUS_CEILING_NAME,
+  ceilingLevel,
+  buildCeiling,
+  lookupCeilings,
   buildUsageReport,
   handleUsageRequest,
 };

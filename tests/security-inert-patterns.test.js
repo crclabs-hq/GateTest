@@ -21,6 +21,17 @@ const os = require('os');
 
 const SecurityModule = require('../src/modules/security');
 
+// Every scan below asserts on source-pattern findings only. run() also starts
+// `npm audit --json` (_checkDependencies) — a network subprocess costing ~400ms
+// per call and nearly all of this file's wall-clock across ~50 scans (KI #114).
+// No assertion here reads security:npm-audit, so the audit is stubbed out; it
+// is out of scope for this file (see tests/dependency-reachability.test.js).
+function newModule() {
+  const mod = new SecurityModule();
+  mod._checkDependencies = () => {};
+  return mod;
+}
+
 function makeResult() {
   return {
     checks: [],
@@ -36,7 +47,7 @@ async function scan(source) {
   fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
   fs.writeFileSync(path.join(tmp, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
   fs.writeFileSync(path.join(tmp, 'src', 'x.js'), source);
-  const mod = new SecurityModule();
+  const mod = newModule();
   const result = makeResult();
   await mod.run(result, { projectRoot: tmp });
   return result.checks
@@ -112,7 +123,7 @@ describe('security — the scan carries a column for the confidence scorer', () 
     fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
     fs.writeFileSync(path.join(tmp, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
     fs.writeFileSync(path.join(tmp, 'src', 'x.js'), 'function r(u) {\n  eval(u);\n}\nmodule.exports = { r };\n');
-    const mod = new SecurityModule();
+    const mod = newModule();
     const result = makeResult();
     await mod.run(result, { projectRoot: tmp });
     const hit = result.checks.find((c) => !c.passed && c.name.includes('security:eval()'));
@@ -148,7 +159,7 @@ describe('security — command injection via an aliased child_process', () => {
     fs.mkdirSync(path.join(tmp2, 'src'), { recursive: true });
     fs.writeFileSync(path.join(tmp2, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
     fs.writeFileSync(path.join(tmp2, 'src', 'x.js'), source);
-    const mod = new SecurityModule();
+    const mod = newModule();
     const result = makeResult();
     await mod.run(result, { projectRoot: tmp2 });
     return result.checks
@@ -239,7 +250,7 @@ describe('security — weak hashing of credentials', () => {
     fs.mkdirSync(path.join(tmp3, 'src'), { recursive: true });
     fs.writeFileSync(path.join(tmp3, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
     fs.writeFileSync(path.join(tmp3, 'src', 'x.js'), source);
-    const mod = new SecurityModule();
+    const mod = newModule();
     const result = makeResult();
     await mod.run(result, { projectRoot: tmp3 });
     return result.checks.filter((c) => !c.passed && /weak-password-hash/.test(c.name));
@@ -363,7 +374,7 @@ describe('security — prototype pollution', () => {
     fs.mkdirSync(path.join(tmp4, 'src'), { recursive: true });
     fs.writeFileSync(path.join(tmp4, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
     fs.writeFileSync(path.join(tmp4, 'src', 'x.js'), source);
-    const mod = new SecurityModule();
+    const mod = newModule();
     const result = makeResult();
     await mod.run(result, { projectRoot: tmp4 });
     return result.checks.filter((c) => !c.passed && /prototype-pollution/.test(c.name));
@@ -474,7 +485,7 @@ describe('security — path traversal', () => {
     fs.mkdirSync(path.join(tmp5, 'src'), { recursive: true });
     fs.writeFileSync(path.join(tmp5, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
     fs.writeFileSync(path.join(tmp5, 'src', 'x.js'), source);
-    const mod = new SecurityModule();
+    const mod = newModule();
     const result = makeResult();
     await mod.run(result, { projectRoot: tmp5 });
     return result.checks.filter((c) => !c.passed && /path-traversal/.test(c.name));
@@ -569,7 +580,7 @@ async function scanSecrets(source, file = 'src/config.rb') {
   fs.mkdirSync(path.join(tmp, path.dirname(file)), { recursive: true });
   fs.writeFileSync(path.join(tmp, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
   fs.writeFileSync(path.join(tmp, file), source);
-  const mod = new SecurityModule();
+  const mod = newModule();
   const result = makeResult();
   await mod.run(result, { projectRoot: tmp });
   return result.checks.filter((c) => !c.passed && /^security:secret:/.test(c.name));
@@ -741,7 +752,7 @@ describe('security — a pattern inside a string, a template or a comment is ine
     fs.mkdirSync(path.join(tmp6, 'src'), { recursive: true });
     fs.writeFileSync(path.join(tmp6, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
     fs.writeFileSync(path.join(tmp6, 'src', 'x.js'), source);
-    const mod = new SecurityModule();
+    const mod = newModule();
     const result = makeResult();
     await mod.run(result, { projectRoot: tmp6 });
     return result.checks.filter((c) => !c.passed && ruleRe.test(c.name)).map((c) => c.line);
@@ -813,7 +824,7 @@ describe('security — CSRF disablement is a code shape, never prose in a JSX st
     fs.mkdirSync(path.join(tmp7, 'src'), { recursive: true });
     fs.writeFileSync(path.join(tmp7, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
     fs.writeFileSync(path.join(tmp7, 'src', 'CookiePolicy.jsx'), source);
-    const mod = new SecurityModule();
+    const mod = newModule();
     const result = makeResult();
     await mod.run(result, { projectRoot: tmp7 });
     return result.checks.filter((c) => !c.passed && /CSRF protection disabled/.test(c.name)).map((c) => c.line);
@@ -877,7 +888,7 @@ describe('security — CSRF rule reads an assignment, not a comparison; a test s
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(path.join(tmp8, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
     fs.writeFileSync(abs, lines.concat('').join('\n'));
-    const mod = new SecurityModule();
+    const mod = newModule();
     const result = makeResult();
     await mod.run(result, { projectRoot: tmp8 });
     return result.checks

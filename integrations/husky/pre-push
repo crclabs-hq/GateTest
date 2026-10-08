@@ -9,7 +9,7 @@
 #
 # Two modes, NEITHER blocks the push:
 #
-#   ADMIN  — our own projects (Crontech, Gluecron, GateTest itself, any
+#   ADMIN  — our own projects (Tallrig, Gluecron, GateTest itself, any
 #            repo whose `.gatetest.json` has `"owner": "crclabs-hq"` or
 #            `"admin": true`, or any env with GATETEST_ADMIN=1).
 #            Behaviour: silent pass. We trust the operator; CI is the
