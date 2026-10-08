@@ -20,6 +20,10 @@
  * the caller's clear function).
  */
 
+// CommonJS on both sides (see the header), so a plain require.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { formatRelative } = require('../../lib/relative-time.js');
+
 /** How long a revealed value stays in state before it is cleared. */
 const REVEAL_MS = 30 * 1000;
 
@@ -144,22 +148,15 @@ function shortFingerprint(fp) {
 }
 
 /**
- * "just now", "3 min ago", "2 h ago", "5 d ago". Relative to `now` (ms).
+ * Relative time for the secrets panel — the console's one definition
+ * (lib/relative-time.js): "just now", "3m ago", "2h ago", "5d ago".
+ * Empty string when `iso` is not a time, so callers can fall back.
  *
  * @param {string | undefined | null} iso
  * @param {number} [now]
  */
 function relativeTime(iso, now) {
-  if (!iso) return '';
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) return '';
-  const diff = Math.max(0, (now === undefined ? Date.now() : now) - t);
-  const min = Math.floor(diff / 60000);
-  if (min < 1) return 'just now';
-  if (min < 60) return `${min} min ago`;
-  const h = Math.floor(min / 60);
-  if (h < 48) return `${h} h ago`;
-  return `${Math.floor(h / 24)} d ago`;
+  return formatRelative(iso, now) ?? '';
 }
 
 /**

@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { StatCard, AdminTabs, type TabDef } from "./ui";
+import { AdminTabs, type TabDef } from "./ui";
+import { Stat, StatStrip } from "./_ui/Stat";
 import { OverviewDashboard } from "./OverviewDashboard";
 import { LiveOps } from "./LiveOps";
 import type { DbData } from "./tabs/types";
@@ -175,11 +176,13 @@ export default function AdminPanel({ adminLogin }: AdminPanelProps) {
             not configured — those zeros are a read that did not happen, so
             the bar is hidden then and the note below says why. */}
         {stats && !dbData?.note && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
-            <StatCard label="Total Scans" value={stats.total_scans} />
-            <StatCard label="Customers" value={stats.total_customers} />
-            <StatCard label="Revenue" value={`$${Number(stats.total_revenue || 0).toFixed(0)}`} tone="accent" />
-            <StatCard label="Avg Score" value={stats.avg_score || 0} />
+          <div className="mb-6">
+            <StatStrip label="Totals">
+              <Stat label="Total Scans" value={stats.total_scans} />
+              <Stat label="Customers" value={stats.total_customers} />
+              <Stat label="Revenue" value={`$${Number(stats.total_revenue || 0).toFixed(0)}`} />
+              <Stat label="Avg Score" value={stats.avg_score || 0} />
+            </StatStrip>
           </div>
         )}
 

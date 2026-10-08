@@ -20,8 +20,10 @@ import { cookies, headers } from "next/headers";
 import { getAdminLoginFromCookies } from "@/app/lib/admin-session";
 import { AdminShell } from "./AdminShell";
 import { getAdminThemeScript } from "./theme-script";
+import { MarkSprite } from "./_ui/Mark";
 import "./tokens.css";
 import "./admin.css";
+import "./_ui/primitives.css";
 
 // Geist and Geist Mono, self-hosted (website/public/fonts, SIL OFL 1.1) —
 // never fetched from a font CDN: a Google Fonts fetch failure at build time froze
@@ -67,6 +69,8 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     <>
       {themeScript}
       <div className={SCOPE_CLASS}>
+        {/* One mark sprite per page; every <Mark> is a <use> of it (_ui/Mark.tsx). */}
+        <MarkSprite />
         {adminLogin ? <AdminShell adminLogin={adminLogin}>{children}</AdminShell> : children}
       </div>
     </>

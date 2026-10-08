@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { adminFetch } from "../lib/admin-fetch";
+import { formatRelative } from "../lib/relative-time";
 
 /**
  * One definition of "live" for the admin console: fetch an admin endpoint,
@@ -41,14 +43,18 @@ export function useLiveRefresh<T>(url: string, intervalMs: number = LIVE_REFRESH
     lastAttemptAt.current = Date.now();
     setLoading(true);
     try {
-      const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json()) as T;
-      setData(body);
-      setError(null);
-      setLastOkAt(Date.now());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "request failed");
+      // adminFetch is the one judge of a read (lib/admin-fetch.ts): anything
+      // but "ok" — cannot tell included — keeps the last data and says why.
+      const read = await adminFetch<T>(url);
+      if (read?.state === "ok") {
+        setData(read.data);
+        setError(null);
+        setLastOkAt(read.meta.at);
+      } else if (read?.state === "cannot-tell") {
+        setError(`cannot tell — ${read.reason}`);
+      } else if (read?.state === "failed") {
+        setError(read.meta.status === null ? read.message : `HTTP ${read.meta.status} — ${read.message}`);
+      }
     } finally {
       inFlight.current = false;
       setLoading(false);
@@ -94,15 +100,6 @@ export function useLiveRefresh<T>(url: string, intervalMs: number = LIVE_REFRESH
   return { data, error, lastOkAt, loading, now, refresh: () => void refresh() };
 }
 
-export function secondsAgo(at: number | null, now: number): string {
-  if (at === null) return "never";
-  const s = Math.max(0, Math.round((now - at) / 1000));
-  if (s < 90) return `${s}s ago`;
-  const m = Math.round(s / 60);
-  if (m < 90) return `${m}m ago`;
-  return `${Math.round(m / 60)}h ago`;
-}
-
 /** "Updated Ns ago · Refresh" — plus a stale marker when the last refresh failed. */
 export function LiveStamp({ state, label }: { state: LiveState<unknown>; label?: string }) {
   const { lastOkAt, error, loading, now, refresh } = state;
@@ -114,7 +111,7 @@ export function LiveStamp({ state, label }: { state: LiveState<unknown>; label?:
         </span>
       )}
       <span className="gt-admin-live-age">
-        {label ? `${label} · ` : ""}Updated {secondsAgo(lastOkAt, now)}
+        {label ? `${label} · ` : ""}Updated {formatRelative(lastOkAt, now) ?? "never"}
       </span>
       <button type="button" className="gt-admin-refresh-btn" onClick={refresh} disabled={loading} aria-label="Refresh now">
         {loading ? "Refreshing…" : "Refresh"}

@@ -1,6 +1,8 @@
 "use client";
 
 import { useLiveRefresh, LiveStamp } from "./useLiveRefresh";
+import { RelativeTime } from "./_ui/RelativeTime";
+import { formatRelative } from "../lib/relative-time";
 
 type Checked<T> = { checked: true; value: T } | { checked: false; reason: string };
 
@@ -43,18 +45,6 @@ function NotChecked({ reason }: { reason: string }) {
   return <p className="gt-admin-note">Not checked — {reason}.</p>;
 }
 
-function relTime(iso: string | null): string {
-  if (!iso) return "never";
-  const ms = Date.now() - Date.parse(iso);
-  if (!Number.isFinite(ms)) return "unknown";
-  const mins = Math.round(ms / 60000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 48) return `${hours}h ago`;
-  return `${Math.round(hours / 24)}d ago`;
-}
-
 const WORKER_BADGE: Record<WorkerHeartbeat["state"], { cls: string; label: string }> = {
   active: { cls: "ok", label: "Active" },
   stale: { cls: "bad", label: "Stale" },
@@ -75,7 +65,7 @@ function TimestampRow({ label, at, note, empty }: { label: string; at: string | 
     <div className="gt-admin-checklist-item">
       <span>{label}</span>
       <span className={`gt-admin-badge ${note ? "warn" : at ? "ok" : "muted"}`} title={note ?? at ?? undefined}>
-        {note ? "not read" : at ? relTime(at) : empty}
+        {note ? "not read" : at ? <RelativeTime value={at} /> : empty}
       </span>
     </div>
   );
@@ -135,7 +125,7 @@ export function OverviewDashboard() {
             </div>
             <p className="gt-admin-note">
               {facts.worker.value.lastActivityAt
-                ? `Last activity ${relTime(facts.worker.value.lastActivityAt)} — ${facts.worker.value.reason}`
+                ? `Last activity ${formatRelative(facts.worker.value.lastActivityAt) ?? "never"} — ${facts.worker.value.reason}`
                 : facts.worker.value.reason}
             </p>
           </>
@@ -194,7 +184,7 @@ export function OverviewDashboard() {
               <span>Tallrig push</span>
               <span className="gt-admin-badge muted">
                 {facts.integrations.value.tallrig.lastEventAt
-                  ? relTime(facts.integrations.value.tallrig.lastEventAt)
+                  ? <RelativeTime value={facts.integrations.value.tallrig.lastEventAt} />
                   : "no events"}
               </span>
             </div>

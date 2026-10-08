@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { RelativeTime } from "../_ui/RelativeTime";
 
 interface FleetSignature {
   module_name: string;
@@ -16,13 +17,6 @@ interface FleetData {
   generatedAt: string;
   note?: string;
   error?: string;
-}
-
-function fmtLastSeen(iso: string): string {
-  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
-  if (days === 0) return "today";
-  if (days === 1) return "yesterday";
-  return `${days}d ago`;
 }
 
 function fmtModule(name: string): string {
@@ -131,7 +125,7 @@ export function FleetIntelligencePanel() {
                 </div>
                 {sig.last_seen && (
                   <div className="text-[10px] text-gray-400 mt-1">
-                    last seen {fmtLastSeen(sig.last_seen)}
+                    last seen <RelativeTime value={sig.last_seen} />
                   </div>
                 )}
               </article>

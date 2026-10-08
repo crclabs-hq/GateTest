@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { PLATFORM_ID, PLATFORM_NAME } from "../../lib/platform-config";
+import { RelativeTime } from "../_ui/RelativeTime";
 
 type SiblingStatus = "up" | "down" | "unreachable" | "needs_key";
 
@@ -32,21 +33,6 @@ interface AggregateReport {
   siblings: SiblingResult[];
   generated_at: string;
   cached: boolean;
-}
-
-function formatRelative(iso: string | null): string {
-  if (!iso) return "—";
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "—";
-  const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
-  if (seconds < 5) return "just now";
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.round(hours / 24);
-  return `${days}d ago`;
 }
 
 function statusPalette(status: SiblingStatus) {
@@ -185,7 +171,7 @@ export default function PlatformSiblings() {
                 <div className="flex items-center justify-between">
                   <dt className="text-white/40">Last seen</dt>
                   <dd className="font-mono text-white/70" title={full?.last_updated ?? undefined}>
-                    {full ? formatRelative(full.last_updated || full.checked_at) : "—"}
+                    {full ? <RelativeTime value={full.last_updated || full.checked_at} unknown="—" /> : "—"}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between">
@@ -215,7 +201,7 @@ export default function PlatformSiblings() {
 
       {report?.generated_at && (
         <p className="text-[10px] text-[var(--gt-admin-ink-3)] mt-3 font-mono">
-          Generated {formatRelative(report.generated_at)}
+          Generated <RelativeTime value={report.generated_at} />
         </p>
       )}
     </div>
