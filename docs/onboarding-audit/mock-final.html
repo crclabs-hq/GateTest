@@ -190,6 +190,7 @@
     <symbol id="g-fail" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
     <symbol id="g-queued" viewBox="0 0 16 16"><path d="M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="g-run" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".3"/><path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="g-unavail" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.2 11.8l7.6-7.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
     <symbol id="g-mark" viewBox="0 0 16 16"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5 8.5l2 2 4-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </defs>
 </svg>
@@ -198,7 +199,7 @@
 
 <div class="toolbar" role="region" aria-label="Mock controls">
   <strong>GateTest onboarding, final</strong>
-  <span class="muted small">05-synthesis, 2026-10-08</span>
+  <span class="muted small">05-synthesis, 2026-10-08, revision 2</span>
   <div class="seg" role="group" aria-label="Theme">
     <button type="button" data-theme-btn="system" aria-pressed="true">System</button>
     <button type="button" data-theme-btn="light" aria-pressed="false">White</button>
@@ -217,7 +218,7 @@
 
 <!-- ============ 1. LANDING ============ -->
 <section class="frame" id="s1" aria-labelledby="s1h">
-  <div class="frame-head"><span>1 · gatetest.io/</span><span>PR 1 · one primary action: the scan box</span></div>
+  <div class="frame-head"><span>1 · gatetest.io/</span><span>PR 1a + 1b + 1c · one primary action: the scan box</span></div>
   <header class="site-head">
     <a class="logo" href="#s1"><svg aria-hidden="true"><use href="#g-mark"/></svg>GateTest</a>
     <nav aria-label="Primary">
@@ -261,6 +262,17 @@
       </div>
     </form>
 
+    <section class="card stack" aria-labelledby="replay-h">
+      <div class="row between"><h2 id="replay-h" style="font-size:15px">Captured run, finished</h2><span class="xs muted">PR 1c · LiveRun.tsx</span></div>
+      <ul class="list small">
+        <li><svg class="g" aria-hidden="true"><use href="#g-pass"/></svg><span class="grow">syntax <span class="muted">passed</span></span></li>
+        <li><svg class="g" aria-hidden="true"><use href="#g-pass"/></svg><span class="grow">secrets <span class="muted">passed</span></span></li>
+        <li><svg class="g" aria-hidden="true"><use href="#g-block"/></svg><span class="grow">codeQuality <span class="muted">1 blocking</span></span></li>
+        <li><svg class="g" aria-hidden="true"><use href="#g-warn"/></svg><span class="grow">lint (pattern rules) <span class="muted">12 warnings</span></span></li>
+      </ul>
+      <p class="xs muted">A recording, not a live scan. Duration: the capture's measured time, or none. No "running" or "queued" labels.</p>
+    </section>
+
     <div class="stack">
       <div class="row between"><h2>Or connect where you work</h2><a class="small" href="#s4">All doors</a></div>
       <div class="grid c3">
@@ -272,7 +284,7 @@
           <a class="btn sm" href="#s5">Install the GitHub App</a>
         </article>
         <article class="card stack">
-          <div class="row between"><h3>Gluecron</h3><span class="pill dash"><svg class="g" aria-hidden="true"><use href="#g-nc"/></svg>Not available yet</span></div>
+          <div class="row between"><h3>Gluecron</h3><span class="pill dash"><svg class="g" aria-hidden="true"><use href="#g-unavail"/></svg>Not available yet</span></div>
           <p class="small fg2">Better together: one install, a native merge check.</p>
           <p class="xs muted">Cannot see: everything, until this door opens. Use the App or the CLI today.</p>
           <a class="btn sm ghost" href="#s4g">What it will do</a>
@@ -281,18 +293,19 @@
           <div class="row between"><h3>CLI</h3><span class="pill">No account</span></div>
           <div class="term">npx -p @gatetest/cli gatetest --suite quick</div>
           <p class="xs muted">Time to first result: not measured yet.</p>
-          <p class="xs muted">Cannot see: PRs, history, badge. Results stay on your machine and are not listed on the dashboard.</p>
+          <p class="xs muted">Cannot see: PRs; git-history modules on a shallow clone. Not listed on the dashboard.</p>
+          <p class="xs muted">Your code stays on your machine. Anonymous module counts are sent unless <code>GATETEST_NO_TELEMETRY=1</code>.</p>
         </article>
         <article class="card stack">
           <div class="row between"><h3>VS Code</h3><span class="pill">No account</span></div>
           <p class="small fg2">Findings inline as you edit.</p>
-          <p class="xs muted">Cannot see: repository-wide state. No gate.</p>
+          <p class="xs muted">Not walked yet. What it cannot see is recorded after the first run.</p>
           <a class="btn sm ghost" href="#s4">Open the listing</a>
         </article>
         <article class="card stack">
           <div class="row between"><h3>MCP server</h3><span class="pill">No account</span></div>
           <div class="term">npx @gatetest/mcp-server</div>
-          <p class="xs muted">Cannot see: PRs. Runs on your machine.</p>
+          <p class="xs muted">Not walked yet. What it cannot see is recorded after the first run.</p>
         </article>
         <article class="card dashed stack">
           <h3>Not shown while closed</h3>
@@ -306,7 +319,7 @@
 
 <!-- ============ 2. RESULT ============ -->
 <section class="frame" id="s2" aria-label="2 Result">
-  <div class="frame-head"><span>2 · gatetest.io/playground?s=…</span><span>PR 3 + PR 4 · coverage first, no grade at partial coverage</span></div>
+  <div class="frame-head"><span>2 · gatetest.io/playground?s=…</span><span>PR 3 + PR 4a/4b · coverage first, no grade at partial coverage</span></div>
   <div class="statebar" role="group" aria-label="Result state" data-states="res">
     <span>State:</span>
     <button type="button" data-state="running" aria-pressed="false">running</button>
@@ -321,8 +334,9 @@
     <div data-set="res" data-show="running" hidden class="stack">
       <p class="kicker">sample-org/web · default branch</p>
       <h1>Scanning. 2 of 4 modules done.</h1>
-      <div role="progressbar" aria-label="Modules completed" aria-valuemin="0" aria-valuemax="4" aria-valuenow="2" aria-valuetext="2 of 4 modules done" class="card">
-        <ul class="list">
+      <div class="card">
+        <div role="progressbar" aria-label="Modules completed" aria-valuemin="0" aria-valuemax="4" aria-valuenow="2" aria-valuetext="2 of 4 modules done" aria-describedby="run-list" class="bar" style="margin-bottom:8px"><i style="width:50%"></i></div>
+        <ul class="list" id="run-list">
           <li><svg class="g" aria-hidden="true"><use href="#g-pass"/></svg><span class="grow">syntax <span class="muted small">done</span></span></li>
           <li><svg class="g" aria-hidden="true"><use href="#g-pass"/></svg><span class="grow">secrets <span class="muted small">done</span></span></li>
           <li><svg class="g spin" aria-hidden="true"><use href="#g-run"/></svg><span class="grow">codeQuality <span class="muted small">running</span></span></li>
@@ -368,6 +382,7 @@
         <span><svg class="g" aria-hidden="true"><use href="#g-nc"/></svg>not checked</span>
         <span><svg class="g" aria-hidden="true"><use href="#g-fail"/></svg>failed to run</span>
         <span><svg class="g" aria-hidden="true"><use href="#g-queued"/></svg>queued</span>
+        <span><svg class="g" aria-hidden="true"><use href="#g-unavail"/></svg>unavailable</span>
       </div>
 
       <div class="grid c3">
@@ -388,7 +403,7 @@
             <li><svg class="g" aria-hidden="true"><use href="#g-warn"/></svg><span class="grow"><span class="sr">Warning: </span>codeQuality: function over 50 lines <code>src/render.js:390</code> <a class="xs" href="#s2">wrong?</a></span></li>
             <li><span class="muted">sample rows</span></li>
           </ul>
-          <p class="xs muted">Warnings never fail the gate. "wrong?" opens the exact <code>.gatetestignore</code> line and records the dispute.</p>
+          <p class="xs muted">Warnings never fail the gate. "wrong?" shows the exact <code>.gatetestignore</code> line to copy. Recording a dispute is not available yet (PR 4c).</p>
         </section>
         <section class="card dashed stack" aria-labelledby="col-nc">
           <h2 id="col-nc">Not checked <span class="muted small" data-only="partial">· 118 modules, 164 files</span><span class="muted small" data-only="full" hidden>· 33 modules</span></h2>
@@ -404,7 +419,7 @@
           </ul>
           <p class="xs muted" data-only="partial">68 + 9 + 6 + 2 + 20 + 8 + 5 = 118. Sample grouping; PR 4 derives each group from module metadata.</p>
           <div class="term" data-only="partial">npx -p @gatetest/cli gatetest --suite full</div>
-          <p class="xs fg2" data-only="partial">Runs the account suite locally, free. Nothing leaves your machine.</p>
+          <p class="xs fg2" data-only="partial">Runs the account suite locally, free. Your code stays on your machine. Anonymous module counts are sent unless <code>GATETEST_NO_TELEMETRY=1</code>.</p>
         </section>
       </div>
 
@@ -485,7 +500,7 @@
         <a class="btn" href="#s6" style="width:100%">Continue with Google</a>
         <a class="btn ghost" href="#s6" style="width:100%">Email and password</a>
         <div class="card dashed" style="padding:10px 14px">
-          <span class="row" style="gap:8px"><svg class="g" aria-hidden="true"><use href="#g-nc"/></svg>Gluecron: not available</span>
+          <span class="row" style="gap:8px"><svg class="g" aria-hidden="true"><use href="#g-unavail"/></svg>Gluecron: not available</span>
           <p class="xs muted" style="margin-top:4px">Gluecron sign-in is not switched on yet.</p>
         </div>
       </div>
@@ -496,7 +511,7 @@
 
 <!-- ============ 4. CONNECT ============ -->
 <section class="frame" id="s4" aria-labelledby="s4h">
-  <div class="frame-head"><span>4 · gatetest.io/connect and /connect/gluecron</span><span>PR 8 + PR 9</span></div>
+  <div class="frame-head"><span>4 · gatetest.io/connect and /connect/gluecron</span><span>PR 8a + PR 9</span></div>
   <div class="wrap stack-lg">
     <div class="stack">
       <h1 id="s4h">Connect a repository</h1>
@@ -505,7 +520,8 @@
 
     <div class="card stack">
       <div class="row between"><h2>GitHub App</h2><span class="pill">Account after result</span></div>
-      <p class="note">Reads code, PR diffs and checks. Writes one commit status and one PR comment per push, and a branch only when you ask for a demo or fix PR. Never stores your source.</p>
+      <p class="note">Reads code, PR diffs and checks. Writes one commit status and one PR comment per push, and a branch only when you ask for a fix PR.</p>
+      <p class="xs muted">Mock note: this sentence is rendered from <code>src/core/github-app-permissions.js</code>, never typed. The storage line waits on a check of the <code>scans.results</code>, PR-comment and fix-recipe payloads.</p>
       <p class="small fg2">Starts in advisory mode. Nothing blocks until you set <code>mode: strict</code>.</p>
       <div class="row"><a class="btn primary" href="#s5">Install on GitHub</a><span class="small muted">You come back to this site after GitHub.</span></div>
     </div>
@@ -518,21 +534,22 @@
           <li><span class="pill">2</span><span class="grow"><code>npx -p @gatetest/cli gatetest baseline --init</code><br><span class="muted">park what exists; report-only until a date you choose</span></span></li>
           <li><span class="pill">3</span><span class="grow"><code>npx -p @gatetest/cli gatetest --suite standard --diff</code><br><span class="muted">the gate line for CI</span></span></li>
         </ol>
-        <p class="xs muted">Cannot see: PRs, history, badge. Results stay on your machine.</p>
+        <p class="xs muted">Cannot see: PRs; git-history modules on a shallow clone. Your code stays on your machine. Anonymous module counts are sent unless <code>GATETEST_NO_TELEMETRY=1</code>.</p>
       </div>
       <div class="card stack" id="s4g">
-        <div class="row between"><h2>Gluecron</h2><span class="pill dash"><svg class="g" aria-hidden="true"><use href="#g-nc"/></svg>Not available yet</span></div>
+        <div class="row between"><h2>Gluecron</h2><span class="pill dash"><svg class="g" aria-hidden="true"><use href="#g-unavail"/></svg>Not available yet</span></div>
         <p class="small fg2">Better together: one install on your Gluecron repository, and a native merge check instead of a status. GateTest works on its own today through the App and the CLI.</p>
         <form class="stack" onsubmit="event.preventDefault(); this.querySelector('[data-ok]').hidden=false;">
           <label class="lbl" for="notify-gluecron">Email me once when this door opens</label>
           <div class="row"><input id="notify-gluecron" type="email" required placeholder="you@company.dev" style="flex:1;min-width:0;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--bg);color:var(--fg);font:inherit"><button class="btn sm" type="submit">Notify me</button></div>
+          <p class="xs muted">Stored only to send this one email; reply to remove.</p>
           <p class="xs fg2" role="status" data-ok hidden>Recorded. We will write once, when it opens.</p>
         </form>
         <p class="xs muted">Copy awaits Gluecron's agreement and Craig's approval.</p>
       </div>
     </div>
 
-    <div class="row small fg2"><svg class="g" aria-hidden="true"><use href="#g-nc"/></svg>GitHub Action: not yet public. Use the App or the CLI.</div>
+    <div class="row small fg2"><svg class="g" aria-hidden="true"><use href="#g-unavail"/></svg>GitHub Action: not yet public. Use the App or the CLI.</div>
 
     <div class="card stack">
       <h2>How we measure</h2>
@@ -544,7 +561,7 @@
 
 <!-- ============ 5. INSTALLED ============ -->
 <section class="frame" id="s5" aria-label="5 Installed">
-  <div class="frame-head"><span>5 · gatetest.io/github/installed?t=…</span><span>PR 2 · reads scan_queue install-&lt;id&gt;-*</span></div>
+  <div class="frame-head"><span>5 · gatetest.io/github/installed</span><span>PR 2 · bound via GET /user/installations; scans queued by the signed installation.created webhook</span></div>
   <div class="statebar" role="group" aria-label="Install state" data-states="inst">
     <span>State:</span>
     <button type="button" data-state="queued" aria-pressed="false">queued</button>
@@ -555,18 +572,14 @@
     <button type="button" data-state="noid" aria-pressed="false">no id</button>
   </div>
   <div class="wrap stack-lg">
-    <div data-set="inst" data-show="queued partial done unbound" class="stack">
-      <p class="kicker">installation 8123 · sample-org</p>
-      <h1><span data-only-inst="queued" hidden>Install recorded. Queuing first scans.</span><span data-only-inst="partial">2 of 3 repositories queued. 1 skipped.</span><span data-only-inst="done" hidden>First results are in for 2 repositories.</span><span data-only-inst="unbound" hidden>Install recorded. Not tied to an account yet.</span></h1>
-      <div class="alert" data-only-inst="unbound" hidden role="status">
-        <svg class="g lg" aria-hidden="true"><use href="#g-nc"/></svg>
-        <div class="stack"><p>Results go to whoever claims this install. Sign in to claim it.</p><a class="btn sm primary" href="#s3">Sign in to claim it</a></div>
-      </div>
+    <div data-set="inst" data-show="queued partial done" class="stack">
+      <p class="kicker">installation 8123 · sample-org · bound to this account</p>
+      <h1><span data-only-inst="queued" hidden>Install recorded. Queuing first scans.</span><span data-only-inst="partial">2 of 3 repositories queued. 1 skipped.</span><span data-only-inst="done" hidden>First results are in for 2 repositories.</span></h1>
       <ul class="list card" aria-live="polite">
-        <li><svg class="g" aria-hidden="true" data-only-inst="queued"><use href="#g-queued"/></svg><svg class="g" aria-hidden="true" data-only-inst="partial" hidden><use href="#g-pass"/></svg><svg class="g" aria-hidden="true" data-only-inst="done" hidden><use href="#g-pass"/></svg><svg class="g" aria-hidden="true" data-only-inst="unbound" hidden><use href="#g-pass"/></svg>
-          <span class="grow">sample-org/api <span class="muted small" data-only-inst="queued">queued</span><span class="muted small" data-only-inst="partial" hidden>done · 42 modules ran, 80 not checked · 1 blocking</span><span class="muted small" data-only-inst="done" hidden>done · 42 modules ran, 80 not checked · 1 blocking</span><span class="muted small" data-only-inst="unbound" hidden>done · result kept for the account that claims it</span></span></li>
-        <li><svg class="g spin" aria-hidden="true" data-only-inst="partial" hidden><use href="#g-run"/></svg><svg class="g" aria-hidden="true" data-only-inst="queued"><use href="#g-queued"/></svg><svg class="g" aria-hidden="true" data-only-inst="done" hidden><use href="#g-pass"/></svg><svg class="g" aria-hidden="true" data-only-inst="unbound" hidden><use href="#g-queued"/></svg>
-          <span class="grow">sample-org/web <span class="muted small" data-only-inst="partial" hidden>running</span><span class="muted small" data-only-inst="queued">queued</span><span class="muted small" data-only-inst="done" hidden>done · 42 modules ran, 80 not checked · 0 blocking</span><span class="muted small" data-only-inst="unbound" hidden>queued</span></span></li>
+        <li><svg class="g" aria-hidden="true" data-only-inst="queued"><use href="#g-queued"/></svg><svg class="g" aria-hidden="true" data-only-inst="partial" hidden><use href="#g-pass"/></svg><svg class="g" aria-hidden="true" data-only-inst="done" hidden><use href="#g-pass"/></svg>
+          <span class="grow">sample-org/api <span class="muted small" data-only-inst="queued">queued</span><span class="muted small" data-only-inst="partial" hidden>done · 42 modules ran, 80 not checked · 1 blocking</span><span class="muted small" data-only-inst="done" hidden>done · 42 modules ran, 80 not checked · 1 blocking</span></span></li>
+        <li><svg class="g spin" aria-hidden="true" data-only-inst="partial" hidden><use href="#g-run"/></svg><svg class="g" aria-hidden="true" data-only-inst="queued"><use href="#g-queued"/></svg><svg class="g" aria-hidden="true" data-only-inst="done" hidden><use href="#g-pass"/></svg>
+          <span class="grow">sample-org/web <span class="muted small" data-only-inst="partial" hidden>running</span><span class="muted small" data-only-inst="queued">queued</span><span class="muted small" data-only-inst="done" hidden>done · 42 modules ran, 80 not checked · 0 blocking</span></span></li>
         <li><svg class="g" aria-hidden="true"><use href="#g-nc"/></svg><span class="grow">sample-org/notes <span class="muted small">skipped: the repository has no commits (empty-repo)</span></span></li>
       </ul>
       <p class="small muted">Commit statuses post to each pushed commit. This page never says "live" before a result id exists.</p>
@@ -574,6 +587,14 @@
         <div class="stack" style="flex:1;min-width:240px"><h3>Next: capture a baseline</h3><p class="small fg2">Park what exists today. CI stays green and reports only, until a date you choose; then it blocks new findings only.</p></div>
         <a class="btn" href="#s6">Capture baseline</a>
       </div>
+    </div>
+    <div data-set="inst" data-show="unbound" hidden class="stack">
+      <h1>Install recorded. Not tied to this account.</h1>
+      <div class="alert" role="status">
+        <svg class="g lg" aria-hidden="true"><use href="#g-nc"/></svg>
+        <div class="stack"><p>This installation covers 3 repositories. Results show only to the GitHub account that installed it. Sign in with that account to see them.</p><a class="btn sm primary" href="#s3">Sign in with GitHub</a></div>
+      </div>
+      <p class="xs muted">Mock note: no repository names, findings or result ids render here. Binding needs the installer's user token to list this installation; a session alone gets 403, and nothing is written or queued.</p>
     </div>
     <div data-set="inst" data-show="failed" hidden class="stack">
       <h1>Install recorded. Scans were not queued.</h1>
@@ -604,7 +625,7 @@
         <div class="check"><svg class="g lg" aria-hidden="true"><use href="#g-pass"/></svg><div><strong>First result seen</strong><p class="small muted">7 Oct · hero scan · scn_sample · 118 modules not checked</p></div><span class="small">done</span></div>
         <div class="check"><svg class="g lg" aria-hidden="true"><use href="#g-pass"/></svg><div><strong>Repository connected</strong><p class="small muted">7 Oct · GitHub App · installation 8123 · 3 repositories</p></div><span class="small">done</span></div>
         <div class="check"><svg class="g lg" aria-hidden="true"><use href="#g-queued"/></svg><div><strong>Baseline captured</strong><p class="small muted">Pending. Park existing findings so CI starts green.</p></div><a class="btn sm" href="#s6">Capture baseline</a></div>
-        <div class="check"><svg class="g lg" aria-hidden="true"><use href="#g-queued"/></svg><div><strong>First PR gated</strong><p class="small muted">Pending. See the gate before real work needs it.</p></div><a class="btn sm" href="#s6">Open a demo PR</a></div>
+        <div class="check"><svg class="g lg" aria-hidden="true"><use href="#g-queued"/></svg><div><strong>First PR gated</strong><p class="small muted">Pending. Open any pull request on a connected repository. A demo PR is not available yet.</p></div><span class="pill dash"><svg class="g" aria-hidden="true"><use href="#g-unavail"/></svg>Demo PR: not available yet</span></div>
         <div class="check"><svg class="g lg" aria-hidden="true"><use href="#g-nc"/></svg><div><strong>Strict mode on</strong><p class="small muted">Cannot tell yet: read from your config on the next push to the default branch.</p></div><span class="small muted">cannot tell</span></div>
         <div class="check"><svg class="g lg" aria-hidden="true"><use href="#g-nc"/></svg><div><strong>Paid plans</strong><p class="small muted">Not on sale yet. Everything above is free.</p></div><span class="small muted">not applicable</span></div>
       </section>
@@ -614,20 +635,20 @@
         <table class="resp">
           <thead><tr><th>Repository</th><th>Source</th><th class="num">Blocking</th><th class="num">Not checked</th><th>When</th></tr></thead>
           <tbody>
-            <tr class="click" tabindex="0" role="button" aria-expanded="false" data-row="r1"><td data-l="Repository">sample-org/api</td><td data-l="Source">App first scan</td><td class="num" data-l="Blocking">1</td><td class="num" data-l="Not checked">80 modules</td><td data-l="When">7 Oct</td></tr>
+            <tr><td data-l="Repository"><button class="btn ghost sm" type="button" aria-expanded="false" aria-controls="r1" data-expand>sample-org/api</button></td><td data-l="Source">install</td><td class="num" data-l="Blocking">1</td><td class="num" data-l="Not checked">80 modules</td><td data-l="When">7 Oct</td></tr>
             <tr id="r1" hidden><td colspan="5"><p class="small fg2"><svg class="g" aria-hidden="true"><use href="#g-block"/></svg> secrets: hard-coded token <code>src/config.ts:14</code></p><p class="xs muted">42 modules ran. 80 not checked, listed by reason on the result.</p></td></tr>
-            <tr class="click" tabindex="0" role="button" aria-expanded="false" data-row="r2"><td data-l="Repository">sample-org/web</td><td data-l="Source">hero scan, claimed</td><td class="num" data-l="Blocking">0</td><td class="num" data-l="Not checked">118 modules</td><td data-l="When">7 Oct</td></tr>
+            <tr><td data-l="Repository"><button class="btn ghost sm" type="button" aria-expanded="false" aria-controls="r2" data-expand>sample-org/web</button></td><td data-l="Source">claim</td><td class="num" data-l="Blocking">0</td><td class="num" data-l="Not checked">118 modules</td><td data-l="When">7 Oct</td></tr>
             <tr id="r2" hidden><td colspan="5"><p class="small fg2">4 modules ran on 50 of 214 files. 71 warnings.</p></td></tr>
           </tbody>
         </table>
-        <p class="xs muted">CLI runs are not listed: they stay on your machine.</p>
+        <p class="xs muted">CLI runs are not listed: their results are not uploaded. Rows with source <code>claim</code> or <code>install</code> never count as paid usage.</p>
       </section>
 
       <section class="card stack" aria-labelledby="base-h">
         <h2 id="base-h">Baseline</h2>
         <p class="small fg2">sample-org/api: 9 parked, 7 remaining. Report-only until 22 Oct 2026, then new findings block.</p>
         <div class="burn" aria-hidden="true"><span style="height:100%"></span><span style="height:90%"></span><span style="height:80%"></span><span class="now" style="height:78%"></span></div>
-        <div class="row"><button class="btn sm" type="button">Switch to strict now</button><span class="xs muted">Sample. Shown once a baseline exists.</span></div>
+        <div class="row"><span class="pill dash"><svg class="g" aria-hidden="true"><use href="#g-unavail"/></svg>Switch to strict now: not available yet</span><span class="xs muted">Today: set <code>mode: strict</code> in your config. Sample; shown once a baseline exists.</span></div>
       </section>
     </div>
 
@@ -669,11 +690,11 @@
 
     <section class="card stack" aria-labelledby="stuck-h">
       <h2 id="stuck-h">Stuck after connect</h2>
-      <p class="small fg2">Connected, no result after 15 minutes. Named by the word the customer saw. Select a row to see that customer's checklist, read-only.</p>
+      <p class="small fg2">Connected, no result after 15 minutes. Named by the word the customer saw. Select an account to see that customer's checklist, read-only.</p>
       <table class="resp">
         <thead><tr><th>Account</th><th>Installation</th><th>Step</th><th>Customer saw</th><th>Since</th></tr></thead>
         <tbody>
-          <tr class="click" tabindex="0" role="button" aria-expanded="false" data-row="ro1"><td data-l="Account">dev@sample.dev</td><td data-l="Installation">8123</td><td data-l="Step">queue</td><td data-l="Customer saw"><code>token</code></td><td data-l="Since">42 min</td></tr>
+          <tr><td data-l="Account"><button class="btn ghost sm" type="button" aria-expanded="false" aria-controls="ro1" data-expand>dev@sample.dev</button></td><td data-l="Installation">8123</td><td data-l="Step">queue</td><td data-l="Customer saw"><code>token</code></td><td data-l="Since">42 min</td></tr>
           <tr id="ro1" hidden><td colspan="5">
             <div class="ro stack">
               <p class="xs muted">Read-only. Exactly what dev@sample.dev sees.</p>
@@ -689,7 +710,7 @@
     <div class="grid c2">
       <section class="card stack" aria-labelledby="probe-h">
         <h2 id="probe-h">Dead-end prober</h2>
-        <p class="small fg2">Every onboarding link, fetched hourly.</p>
+        <p class="small fg2">Every onboarding link, fetched on a schedule. Not a merge proof: PR specs use fixtures.</p>
         <ul class="list small">
           <li><svg class="g" aria-hidden="true"><use href="#g-fail"/></svg><span class="grow">404 · github.com/marketplace/actions/gatetest-quality-gate · <code>preview/_components/Runs.tsx</code></span></li>
           <li><svg class="g" aria-hidden="true"><use href="#g-pass"/></svg><span class="grow">212 other links answered 200</span></li>
@@ -760,11 +781,6 @@
       var open = b.getAttribute('aria-expanded') === 'true';
       b.setAttribute('aria-expanded', String(!open)); d.hidden = open;
     });
-  });
-  document.querySelectorAll('[data-row]').forEach(function (r) {
-    function toggle() { var d = document.getElementById(r.getAttribute('data-row')); d.hidden = !d.hidden; r.setAttribute('aria-expanded', String(!d.hidden)); }
-    r.addEventListener('click', toggle);
-    r.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
   });
   document.querySelectorAll('[data-copy]').forEach(function (b) {
     b.addEventListener('click', function () {
