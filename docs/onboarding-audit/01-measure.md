@@ -1,8 +1,14 @@
-# Onboarding audit 01: measure
+# Onboarding audit 01: measure (re-run)
 
-Date: 2026-10-07. Code: `origin/main` at `10bdbc5f` (worktree `GateTest-wt-onb-docs`, branch `docs/onboarding-audit`, not committed). Live: https://gatetest.io, walked with curl and a headless browser at 1440x900 and 390x844. No sign-ups and no form posts with personal data. The only inputs were public repositories (`expressjs/express`, plus the site's own example `crclabs-hq/gatetest`) and `https://example.com`.
+Date: 2026-10-08. Code: `origin/main` at `3d6650a8`. Live: https://gatetest.io, and `/api/platform-status` reports commit `3d6650a8`, so the code and the live site match. No onboarding file has changed since the 2026-10-07 run at `10bdbc5f`; `git diff --stat 10bdbc5f origin/main` over every onboarding path is empty. This run re-checks the earlier findings against the live site, corrects the ones that were wrong, and fills four gaps the earlier run could not reach: CLI time to first result, the `baseline --init` wizard, a dark-theme walk, and `/github/setup`, `/quickstart` and `/scan/preview` at 390.
 
-**Side effect to clean up.** One probe, `GET /api/github/callback?installation_id=1&setup_action=update`, writes to the database. That route calls `storeInstallation()` (`website/app/api/github/callback/route.ts:147-149`) with no authentication. Production now probably has an `installations` row with `installation_id='1'`, `setup_action='update'` and no customer. Delete it with `DELETE FROM installations WHERE host='github' AND installation_id='1' AND customer_email IS NULL;`. The same open write is problem 5 in the top 10 below.
+**Method.** The code was read from `origin/main`, extracted with `git archive`. The live site was walked with curl, and with headless Chromium (Playwright) at 1440x900 and 390x844 in light, plus 1440 in dark. No sign-ups, no OAuth completions and no form posts with personal data. The only scan inputs were public repositories (`expressjs/express`, plus the site's own example chip `crclabs-hq/gatetest`), `https://example.com`, and a throwaway 3-file local repo for the CLI. `/api/github/callback` was **not** called this run.
+
+**Carry-over side effect.** The 10-07 run called `GET /api/github/callback?installation_id=1&setup_action=update`, which writes to the database without authentication. It was not re-checked here because there is no database access from a read-only audit. If nobody has cleaned it up: `DELETE FROM installations WHERE host='github' AND installation_id='1' AND customer_email IS NULL;`
+
+**Machine caveat.** The measuring PC sat at 100% CPU with about 0.45 GB free RAM throughout (see `craig-pc-unstable`). So:
+- Browser and CLI wall-clock times are **upper bounds**.
+- Server-side numbers (curl TTFB, SSE event timestamps, engine time the page reports) are reliable.
 
 North star: **time to first honest result (TTFHR)**. That means the time from landing on gatetest.io until the visitor sees a result about their own code that also says what was not checked.
 
@@ -10,24 +16,31 @@ North star: **time to first honest result (TTFHR)**. That means the time from la
 
 ## 0. Summary
 
-| Entry path | Clicks to start | TTFHR (measured) | Verdict |
+| Entry path | Clicks from `/` | TTFHR measured | Verdict |
 |---|---|---|---|
-| Free repo scan (`/playground`) | desktop: 1 (header "Scan free") + paste + 1. Mobile: 2 (menu, then "Scan free") + paste + 1 | **3.1 s** from navigation (server 0.8 s, browser 1.1 s from click) | **Works and is honest about coverage** (50 of 214 files, file cap). The best path on the site. |
-| Free repo scan, second implementation (`/scan/preview`) | reached only from `/developers` | 1.6 s API | Different engine and module list, so it returns **different numbers for the same repo**. Progress is fake. |
-| Free website scan (`/web`) | 2 (Solutions > Websites) + paste + 1 | first module at 4.7 s, **full result at 43.7 s** | Honest "not checked" (tlsSecurity, runtime pass off). Shows an "Unlock for $29" paywall while sales are paused. |
-| GitHub App | 1 (hero) then 3-5 on GitHub | **No result on gatetest.io at all.** The confirmation page is static. | First scans are queued, but no customer surface can show them. |
-| Install Gluecron (header and hero **primary**) | 1 | **Not reachable.** Sends the visitor off-site to a pre-launch product that has no GateTest install path. | Dead end |
-| GitHub Action (`uses: crclabs-hq/GateTest@v1`) | copy and paste | **Fails for everyone outside the org.** The repo is private and the Marketplace link returns 404. | Dead end |
-| curl installer (Quickstart step 1, `/developers`) | copy and paste | **404**: raw.githubusercontent.com on a private repo | Dead end |
-| CLI `npx -p @gatetest/cli gatetest --suite quick` | copy and paste | Not measured. The local machine was overloaded and the npx run printed nothing in 300 s, so the result is inconclusive. Package 1.62.0 is live on npm (4.7 MB, 361 files). | Unverified |
-| VS Code / Open VSX | 1 | Listings are live (1.1.4). The extension was not installed. | Not walked |
-| MCP `npx @gatetest/mcp-server` | copy and paste | Package 1.2.1 is live. Not run. | Not walked |
-| Sign in | 1 ("Sign in" goes to /dashboard, which redirects 307 to /login) | GitHub and Google send you to the provider. **Gluecron says "coming soon"** (503). Email + password needs email confirmation first. | Partial |
-| Dashboard after sign-in | n/a | Shows only paid scans from Stripe. **A free user always sees "No scans yet".** | Dead end for free users |
-| Baseline / first gate on a PR | docs only | n/a | Three different vocabularies for one idea |
-| Paid tier | n/a | `/api/sales-status` returns `paused: true` | Only some surfaces say so |
+| Free repo scan `/playground` | Desktop: 2 (header "Scan free", "Scan Now") + paste. Mobile: 3 (menu, "Scan free", "Scan Now") + paste | **1.1 s click to result at 390**. 3.5 s from navigation. The page says "1.0s on the server, 1.7s in your browser" at 1440 | **Works, and states its coverage** ("scanned 50 of 214 files … file cap reached"). Still the only fast honest path. The progress bar is fake (§1.2), and errors now show raw JSON (§1.2). |
+| Second repo scanner `/scan/preview` | Only reachable from `/developers` | 1.6 s click to result (4.1 s from navigation) | **Different numbers for the same repo**, numbers that disagree with each other on one card, timer-driven ticks, a "$29" upsell while sales are paused, and a dead curl installer. |
+| Free website scan `/web` | 3 (Solutions, Websites, "Scan my site") + paste | **41.5 s** for example.com (one page). Ten fast modules finish at 3.8 s on the server, then 13 runtime-class modules take 37 s | Says "1 of 20 not checked", but **counts 13 modules that produced no check records as "checked"** (§1.4). Paywall "Unlock for $29" while sales are paused. |
+| GitHub App | 1 (hero) + 2-5 on github.com | **No result ever appears on gatetest.io.** `/github/installed` is a static page | First scans are queued (`lib/onboarding.js`), but no customer surface reads them. |
+| "Install Gluecron" (header + hero **primary**) | 1 | **Not reachable.** gluecron.com says it "is in pre-launch preview and is not yet operating as a customer service", and has no GateTest install path | Dead end |
+| GitHub Action `uses: crclabs-hq/GateTest@v1` | copy and paste | **Fails outside the org**: the repo is private (`api.github.com/repos/crclabs-hq/GateTest` returns 404) and the Marketplace page returns 404 | Dead end |
+| curl installer (Quickstart step 1, `/developers`, `/scan/preview`, `/github/setup`) | copy and paste | **404** on raw.githubusercontent.com. The script would also curl two more files from the same private repo (`integrations/scripts/install.sh:23-41`) | Dead end |
+| CLI `npx -p @gatetest/cli gatetest --suite quick` | copy (no copy button in the hero) | **Works.** Warm npx cache: 70.7 s wall on the overloaded PC, 17.4 s engine time, for a 3-file repo. The CLI itself estimated "~0.5-1.6 s" | Honest. It names deferred modules (`security`). The next steps it suggests are stale (§1.6). |
+| `gatetest baseline --init` | from docs only | 148 s wall (standard suite, 3 files, overloaded PC) | The wizard works, but **prints a CI line that does not exist in a customer repo** (`node bin/gatetest.js …`) |
+| VS Code / Open VSX | 1 | Listings are live at 1.1.4 (2026-10-04). Not installed | Not walked |
+| MCP `npx @gatetest/mcp-server` | copy and paste | Package is live. Not run | Not walked |
+| Sign in | 1 ("Sign in" goes to `/dashboard`, then a 307 to `/login?next=/dashboard`) | GitHub and Google send a 307 to the provider. Gluecron and GitLab return 503. Email + password needs email confirmation | Partial |
+| Dashboard | n/a | Reads only Stripe-written `scans`. Sales are paused, so **every new account sees "No scans yet"** | Dead end for every new user |
+| Baseline / first gate on a PR | docs only | n/a | Three vocabularies. No surface shows a first gated PR. |
+| Paid tier | n/a | `/api/sales-status` returns `paused: true` | Honoured on 4 surfaces, ignored on 6 (§1.10) |
 
-Out of ten entry points, **one** (`/playground`) gives a fast, honest result with no account. The two primary CTAs on the home page (Install Gluecron, Install the GitHub App) end in nothing a visitor can see on gatetest.io.
+Of eleven entry points, **one** (`/playground`) gives a fast, honest result with no account. The CLI gives an honest result but slowly, and its next steps are wrong. Both primary CTAs on the home page end in nothing a visitor can see on gatetest.io.
+
+**What changed since the 10-07 report (corrections).**
+1. `/pricing` **does** show the sales-pause notice. It is rendered client-side by `SalesPausedNotice` (`components/v2/Pricing.tsx:32`), which curl cannot see. The page lede still says "Everything is charged upfront at checkout" (`pricing/page.tsx:122-123`).
+2. `/checkout?tier=quick` with no `repo` does **not** say "paused" up front. It renders "$29 · Which repository should we scan? · Continue to checkout", and the pause appears only after the POST (`checkout/page.tsx:48-52`). With `?repo=` or `?url=` it auto-starts and shows the pause right away.
+3. The quickstart's "console.log is error-severity" claim is **true in the CLI** (it blocked on `src/index.js:3`). It is false on both free web scanners, which label the same finding in the same file `warning` (playground) and `info` (`/scan/preview`).
+4. New this run: the playground shows errors as **raw JSON**. The footer's four Resources links all return 404. `/web` counts no-op modules as checked. The scan provenance SHA cannot be resolved. The CLI and wizard print wrong next steps. The dark theme is a tinted near-black, not black.
 
 ---
 
@@ -35,256 +48,406 @@ Out of ten entry points, **one** (`/playground`) gives a fast, honest result wit
 
 ### 1.1 Arrival: `/` (`website/app/page.tsx`)
 
-**What the visitor sees at 1440.** A kicker line (`v1.62.0 · 122 modules · beta · github · gitlab · circleci · gluecron`), the H1 "122 checks, one CI gate. Fails on the diff, not the backlog.", and a lede. Then four calls to action: **Install Gluecron** (primary, black), Install the GitHub App, "Quickstart, four steps", and an `npx` string that is not a link. Below them sits the LiveRun replay. The header adds Sign in, Install Gluecron again, and "Scan free →".
-
-**Measured.** TTFB 0.76 s, total 1.32 s, 132 KB HTML. Page height is 8,622 px at 1440 and 11,723 px at 390.
+**What the visitor sees.** Measured TTFB 0.62 s, total 1.26 s, 132 KB HTML. Page height is 8,608 px at 1440 and 11,640 px at 390.
+- At 1440: the kicker `v1.62.0 · 122 modules · beta · github · gitlab · circleci · gluecron`, the H1 "122 checks, one CI gate. Fails on the diff, not the backlog.", and a lede.
+- CTAs: **Install Gluecron** (primary, black), Install the GitHub App, "Quickstart, four steps", and a plain-text `npx` string (`page.tsx:59-65`).
+- Header: Sign in, Install Gluecron again (`site-nav.ts:58`), and **Scan free →**.
+- At 390 the above-fold CTAs are only Install Gluecron, Install the GitHub App and Quickstart. "Scan free" is inside the hamburger menu.
 
 **Problems**
-
-- **The hero has no free-scan field.** "Scan free" exists only in the header (`components/site-nav.ts:59`), and on mobile it is inside the hamburger menu. The fastest honest result on the site is not offered in the hero (`page.tsx:59-65`). The playground comment says "the home hero's 'Repository' tab hands off here" (`playground/page.tsx:537-539`), but `HeroScanTabs` and `components/Hero.tsx` are no longer imported anywhere. The hand-off is dead code.
-- **"Install Gluecron" appears twice above the fold and is the primary action** (`page.tsx:61`, `site-nav.ts:58`). It goes to https://gluecron.com. That site's footer calls itself "in pre-launch preview and is not yet operating as a customer service". It mentions GateTest once, in the footer, and has no path to install GateTest. No GateTest page (quickstart, developers, github/setup, dashboard) explains how to use GateTest with Gluecron. This breaks the "better together" rule in practice: the primary CTA takes a visitor away from the product and does not bring them back.
-- **The hero copy promises "scored against a baseline file you commit"**, but none of the hero CTAs lead to baseline setup.
-- **The `npx` string is plain text** (`page.tsx:64`). It has no copy button and is not a link.
-- **LiveRun is labelled as a replay** ("Terminal output captured 2026-09-22 …", "replay"), which is honest. But its header still says "running", and the PR panel says "GateTest Quality Gate — queued".
-- The **"Where it runs"** table (`preview/_components/Runs.tsx:15-21`) is the real path selector, and every link in it is **18 px tall at 390**, below the 24 px minimum target size in WCAG 2.5.8. Its GitHub Action row says "free, public and private" and links to a Marketplace URL that returns **404** (`Runs.tsx:16`).
-- **Design law.** No Geist anywhere: the computed font on `h1` and `.v2-btn` is `-apple-system … Inter`, and `document.fonts` has no Geist face. The replay uses red (`.bad`, `.gh-dot`, diff `.del`).
-- The page `<title>` is "CI quality gate for AI-written code"; the H1 says "122 checks, one CI gate". Minor mismatch.
-- On mobile the chat bubble covers the top-right of the replay terminal, where the "running" label sits.
+- **The hero offers no free scan.** The one fast honest path is in the header only, and on mobile it is in the menu. `components/Hero.tsx` and `HeroScanTabs` are no longer imported by any page (dead code), and the playground comment about "the home hero's 'Repository' tab" refers to a hand-off that no longer exists.
+- **"Install Gluecron" is the primary CTA twice above the fold**, and goes off-site to a pre-launch product. gluecron.com links back to GateTest once, in the footer ("GateTest — CI quality gate"), and has no install path. `gluecron.com/docs/gatetest`, `/integrations/gatetest` and `/gatetest` all return 404. On gatetest.io, `/stack` says "Add GateTest to Gluecron: a push to a Gluecron repo lands on the same Signal Bus queue…" (`stack/page.tsx:243-245`) but gives no steps. The quickstart, `/developers`, `/github/setup` and the "Where it runs" table (`preview/_components/Runs.tsx:14-22`) have no Gluecron row. In practice this breaks "better together": the primary CTA sends the visitor away and nothing brings them back.
+- **The lede promises "a baseline file you commit"** (`page.tsx:55`). No hero CTA leads to baseline setup.
+- **The `npx` string is plain text** with no copy button (`page.tsx:64`).
+- "Three artifacts. **Nothing to log in to.**" (`page.tsx:90`) sits above a header whose "Sign in" leads to a dashboard that says "Your scan history, results and usage are behind the sign-in" (`/login`).
+- **The replay is honestly labelled** ("Terminal output captured 2026-09-22 …", `LiveRun.tsx:185`). Its header still says "running" (`LiveRun.tsx:119`), the PR panel says "GateTest Quality Gate — queued" (`:105`), and it shows `Time: 1608ms`, where our real quick run took 17 s of engine time. At 390 the teal chat bubble covers the "running" label.
+- **"Where it runs" links to dead ends.** The GitHub Action row says "free, public and private" and links to a Marketplace URL that returns 404 (`Runs.tsx:16`).
+- **Design law.** Computed `h1` font is `-apple-system, … Inter`. `document.fonts` has no Geist; the only `next/font` face is Bricolage Grotesque, opt-in via `.font-display` (`layout.tsx:14-33`). Warm colours on `/`: the replay's `.bad` red `rgb(220,38,38)` and the `.gh-dot` amber `rgb(217,119,6)`.
+- The `<title>` is "CI quality gate for AI-written code"; the H1 says "122 checks, one CI gate".
 
 ### 1.2 Free repo scan: `/playground` (`website/app/playground/page.tsx`)
 
-**Flow.** Paste a URL, then Scan Now. `POST /api/playground/scan/stream` returns SSE events (`start`, `module:end` ×4, `module:locked` ×118, `complete`). The result renders and a signed permalink `?s=` is pushed to the address bar (`:174-183`).
+**Flow.** Paste a URL and press Scan Now. That sends `POST /api/playground/scan/stream` and receives SSE events (`start`, 4× `module:end`, 118× `module:locked`, then `complete`). The result renders, and a signed `?s=` permalink is pushed to the address bar.
 
-**Measured on expressjs/express (via `?repo=`):**
-- 3.06 s from navigation start to rendered result. The page reports "Scan took 0.8s on the server, 1.1s in your browser".
-- Result: Grade B, 85/100, 0 blocking, 71 warnings, "scanned 50 of 214 files … file cap reached — findings in the remaining files are not reported". This is an honest scope line.
+**Measured**
+- **expressjs/express at 390:** loaded at 1.92 s, click at 2.34 s, **result at 3.48 s** (1.14 s from click).
+- **At 1440:** the page reported "Scan took 1.0s on the server, 1.7s in your browser".
+- **Result:** "B 85/100", 0 blocking, 71 warnings. "scanned 50 of 214 files from the public default-branch archive read over HTTPS (no clone) · … file cap reached — findings in the remaining files are not reported". Also `expressjs/express @ 9efc29e (master) · scanned … · report scn_…`.
 
-**What is good.** It streams real events rather than timers. It gives a commit SHA, timestamp and report id (`resultHeader`). It states coverage, separates server time from browser time, and uses signed share links.
+**What is good.** Real streamed events, a commit SHA, a stated scope, separate server and browser time, and signed share links. The badge snippet carries "(partial coverage)" in its own alt text when the file cap is hit (`:884-899`).
 
 **Problems**
+1. **The progress bar is fake.** `ProgressBar completed={liveModules.length + lockedModules.length}` (`:662`) counts the 118 locked modules as completed. Sampled live at 1440:
+   - +0.5 s after click: "118/122 modules".
+   - +1.0 s: "**122/122 modules**" (100%).
+   - Then, when the result lands: "4/122 modules 3%".
 
-1. **The grade is shown big on partial coverage.** "B 85/100" is the visual headline. The "50 of 214 files" caveat is 11 px mono text above it (`:690-692`) and a clause at the end of `gradeSummary`. The grade ring has no coverage state.
-2. **One example repo is dead, and the error leaks internals.** The example chip `crclabs-hq/gatetest` (`:130`) is a private repo. `/scan/preview` lists it too (`scan/preview/page.tsx:27`). Live, the stream first emits all 118 `module:locked` events, so the progress bar fills, and then it errors with: *"GateTest's git-host credential was rejected (401 Bad credentials) — this is our configuration, not your repository; fallback git host returned 404; public archive … not found (404) …"*. Two problems:
-   - The **production git-host credential is returning 401**. Public scans still work through the archive fallback, which hides the breakage. Anonymous tree reads are limited to 60 per hour per IP.
-   - The visitor gets an operator diagnostic, not a next step.
-3. **The locked list is noise, and it contradicts the paid copy.** After the result, 118 locked chips render, including `claudeCompliance` (a vendor name, against the design law), `aiHallucination`, eleven `wp*` modules and nine languages on a Node repo. The upgrade copy says "A full scan would check 118 more", but the card three lines below says paid scans run "the 89-module repository suite (of the 122-module engine)" (`:924`). One of those numbers is wrong.
-4. **The badge copy contradicts itself.** "This free scan doesn't update a badge — an account scan does." (`:778-783`) sits next to "Shows your live GateTest grade — updates after every scan." (`:891`) and a ready-to-paste badge snippet for the repo that was just scanned (`:896-900`).
-5. **"Sign in to fix" loses the result.** It links to `/api/auth/github` with no `next` (`:817-823`), so after GitHub OAuth the visitor lands on `/dashboard` (`api/auth/callback/route.ts:31`) with "No scans yet". The 48 h result is gone unless they copied the link. It is also offered while sales are paused, so there is nothing to fix with after signing in.
-6. **"Nothing stored" vs "report id".** The empty-state card says "We store nothing from playground scans" (`:928-929`). The result shows `report scn_…`, which implies the report can be retrieved. It can only be recovered through the signed URL, and the page does not say that.
-7. **The label promises URLs it rejects.** The accessible name is "GitHub repository or website URL to scan" (`:587-589`), but validation rejects anything that is not github.com (`:434-436`). The error does not point to `/web`.
-8. **Example chips fill the field but do not scan** (`:626`). That is one more click than needed.
-9. **"battle-tested" appears twice** (`:579`, `:838`). That is marketing copy on the one honest surface.
-10. **Design law.** 27 red, amber, yellow, green or emerald colour uses (`:145-150` severity map, `:236-240` module cards, `:314-319` terminal, `:336-338` window dots). Severity is shown by colour plus a text label, not by shape. The cards use emoji icons (⚡🎯🔒) without `aria-hidden`.
-11. **Accessibility.** The progress bar has no `role="progressbar"` or values (`:289-305`). The terminal does not announce lines; there is one live region on the page. The 4 example chips are 26 px tall at 390, and the related links are 14 px.
-12. **Mobile (390).** No horizontal scroll. The input sits at 484 px, so it is above the fold. Page height 3,985 px.
-13. **Dead code.** `lockedDelay` is incremented and never read (`:464`, `:495`).
+   The bar fills to 100% and then drops to 3%. That is failure read as success, in miniature.
+2. **Errors are shown as raw JSON.** Clicking the site's own example chip `crclabs-hq/gatetest` (`:130`) shows `{"error":"Cannot access crclabs-hq/gatetest (Could not read the file tree … GateTest's git-host credential was rejected (401 Bad credentials) — this is our configuration, not your repository; fallback git host returned 404; public archive … not foun…` in both the terminal and the error box.
 
-### 1.3 Second free repo scanner: `/scan/preview` (`website/app/scan/preview/page.tsx`)
+   **Root cause:** `consumeSseStream` wraps the callback in its `JSON.parse` try (`components/url-scan-flow-sse.ts:17-25`). The playground's `error` handler throws on purpose (`playground/page.tsx:513-514`). The catch then re-dispatches the *raw string*, and `sseErrorReason` returns it verbatim, truncated at 300 characters. `/web` shares the same parser, so every SSE error on both scanners reaches the visitor as JSON.
 
-The only links to it are on `/developers` (`developers/page.tsx:114,172`).
+   Two other problems follow:
+   - **The production git-host credential returns 401.** This was confirmed again with curl. Public scans work only through the archive fallback.
+   - **The visitor gets an operator diagnostic, not a next step.** The error does not say "private repos need the GitHub App".
+3. **The grade is the headline on partial coverage.** "B 85/100" in a large ring; the "50 of 214 files" caveat is 11 px mono text and a trailing clause ("… on 50 of 214 files").
+4. **The locked list contradicts the upsell.** 118 locked chips render, including `claudeCompliance` (a vendor name), `aiHallucination` and the `wp*` modules, on a Node repo. The copy says "A full scan would check 118 more", while the paid card says "the 89-module repository suite (of the 122-module engine)".
+5. **The badge copy contradicts itself.** "This free scan doesn't update a badge — an account scan does." (`:776-783`) sits beside "Shows your live GateTest grade — updates after every scan." (`:891`).
+6. **"Sign in to fix" appears on every finding while sales are paused.** Six were seen on this result. "Fix This PR" is correctly gated on `!salesPaused` (`:807`), but the sign-in link next to it is not (`:816-823`). It points at `/api/auth/github` with no `next`, so after OAuth the visitor lands on `/dashboard` (`api/auth/callback/route.ts:31`), sees "No scans yet", and the result is gone.
+7. **"We store nothing from playground scans"** (`:929`) sits next to `report scn_…`. The report can be recovered only through the signed URL, and the page does not say so.
+8. **The label says "GitHub repository or website URL to scan"** (`:587`), but validation rejects anything that is not github.com (`:434-436`), and the error does not point to `/web`.
+9. **Example chips fill the field but do not scan** (`:626`), which costs one extra click.
+10. **"battle-tested" appears twice** (`:579`, `:838`).
+11. **Accessibility.**
+    - The only live region is the sales-pause `role="status"` (`:842`). The terminal, the result and the error box are never announced.
+    - The progress bar has no `role="progressbar"` (`:289-305`).
+    - The emoji card icons ⚡🎯🔒 (`:917-927`) are read aloud.
+    - The three footer links are 14 px tall at both widths.
+12. **Design law.** 28 red, amber, green or semantic-status utility uses in this file.
+13. **Mobile.** No horizontal scroll. Height 4,011 px.
 
-- **Fake progress.** It ticks module names on a timer spread over 10 s, whatever the server is doing (`:84-93`). The `finally` block marks every module "done" even when the scan failed (`:106`). The panel is hidden once `loading` ends (`:197`), so the failure does not show as green afterwards, but during the request the ticks are invented.
-- **Same repo, different answer.** On expressjs/express the API (1.6 s) returned 3 modules (`syntax` **skipped**, secrets, codeQuality), `total: 40`, "Showing top 5 of 40". The playground said 4 modules, syntax "184 checks passed", 71 warnings. The preview API explains that `lint` is not run on the host because it "loads your ESLint config, which is code". The playground does run a module called `lint` on the host. A developer who tries both gets two first impressions that cannot both be right.
-- **Upsells while sales are paused.** The response's `nextStep` reads "Upgrade to Quick ($29) to see them all". `/api/sales-status` says paused.
+### 1.3 Second repo scanner: `/scan/preview` (`scan/preview/page.tsx`, `api/scan/preview/route.ts`)
+
+The only links to it are on `/developers` ("Free preview scan" is that page's *primary* CTA, `developers/page.tsx:114,172`). On expressjs/express the click-to-result time was 1.6 s.
+
+- **Fake progress.** The module list ticks on a timer spread across 10 s (`:84-93`), and `finally` marks every module done (`:103-107`).
+- **The numbers disagree with each other on one card.** The header says "quick tier · 4 modules", but `modulesRun` is `["syntax","secrets","codeQuality"]` (3). The module rows say secrets "3 issues [PASS]" and codeQuality "1 issue", which sums to 4, under a headline of "**40** issues found". The top 5 shown include two codeQuality findings, not one. "[PASS]" sits next to "3 issues". `syntax` shows "[ -- ]" with no reason, although the API says `skipped`. No file-coverage line is shown.
+- **Same repo, different answer from the playground.** Playground: secrets PASS (650 checks, 0 issues), lint 43 warnings, 71 warnings in total. Preview: secrets 3 issues (`.gitignore missing pattern: .env/*.pem/*.key`), 40 issues in total. One finding gets two severities: `examples/auth/index.js` console.log is **WARNING** in the playground and **INFO** here.
+- **Upsells while paused.** "Showing top 5 of 40. Upgrade to Quick ($29) …" and "See full results — from $29 →" (`api/scan/preview/route.ts:257-261`). The throttle hint also says "Upgrade to Quick ($29) to remove the limit" (`:72`).
+- **The "add to your CI" card offers the dead curl installer.** Its badge card repeats "updates after every scan" next to "It reads 'not scanned' until a full scan is on record".
+- The example list includes the private `crclabs-hq/gatetest` (`:27`).
 
 ### 1.4 Free website scan: `/web` (`components/UrlScanFlow.tsx`, `/api/web/scan/stream`)
 
-**Measured on https://example.com at 390.** First module result streamed at about 4.7 s. Full result at **43.7 s** ("Scanned https://example.com in 43.7s"). Health 46/100 D, 4 errors, 15 warnings, 19 root causes.
+**Measured on https://example.com at 390:** click to "Scanned https://example.com in 41.5s". The SSE timeline from curl, timestamps from request start:
+- 1.1 s: `start`.
+- 3.8 s: ten modules start and end together (memory, webHeaders, tlsSecurity, cookieSecurity, accessibility, seo, performance, liveCrawler, links).
+- Then the runtime-class modules run one after another: runtimeErrors 4.9 s, explorer 0 s, visualRegression 3.8 s, interactiveElements 1.4 s, apiHealth 7.6 s, performanceBudget 4.7 s, mobileRendering 5.9 s, formTesting 0.8 s, consoleErrors 1.3 s, designSystemCompliance 0.8 s, crossBrowser 6.0 s.
+- 41.2 s: `complete`.
 
-**What is good.** "1 of 20 modules not checked: tlsSecurity" comes with a reason, and it says "Runtime checks … were not run: the live-browser worker is not switched on for this deployment yet." This is the three-state honesty the design law wants.
+**What is good.** The progress list is driven by real stream events. "1 of 20 modules not checked: tlsSecurity" comes with a precise reason. "Runtime checks (real-browser errors, headers under load) were not run: the live-browser worker is not switched on for this deployment yet."
 
 **Problems**
-
-- **The paywall shows during the sales pause.** "16 more issues hidden behind the full report … **Unlock for $29**" (`components/url-scan-flow-cards.tsx:338`). UrlScanFlow never calls `useSalesStatus`, unlike the playground (`playground/page.tsx:375`). The checkout page does say "paused" after the click, so the visitor finds out one step too late.
-- **The free top issues are generic.** The free rows say only "Accessibility issue" and "SEO issue", even though the free checklist above them names the exact rule (`a11y:html-lang`).
-- **The module counts disagree with each other.** "20-module live-site suite" and "Powered by the GateTest engine — 90+ live checks" appear on the same page. The progress list also shows a `memory` module that is not in the results.
-- **There is a third, orphaned URL scanner.** `/scan/url` (`scan/url/page.tsx`, `POST /api/scan/url`) answers 200, and no page links to it. That makes four free-scan implementations in total: `/playground`, `/scan/preview`, `/web`, `/scan/url`.
-- `/web` is reached through Solutions > Websites. The header's "Scan free" goes to the repo-only playground.
+- **No-op modules count as "checked".** `complete.moduleChecks` holds check records for only 5 modules (webHeaders, cookieSecurity, accessibility, seo, links). Thirteen runtime-class modules report `status:"checked"`, 0 errors and 0 warnings, and no check records, after 37 s of work. `runtime.status` is `"unavailable"`, `reason` is `"not-configured"`. The headline nevertheless says "Score computed over **19 of 20** modules". This is the three-state honesty failure: the page says runtime checks did not run, while counting 13 runtime modules as clean. The visitor also waits about 37 of the 41 seconds for them.
+- **The paywall shows during the sales pause.** "16 more issues hidden behind the full report … **Unlock for $29**" (`components/url-scan-flow-cards.tsx:323-339`). It links to `/checkout?tier=web_scan&url=…`, which auto-starts and only then says "paused". UrlScanFlow never calls `useSalesStatus`.
+- **The free top issues are generic** ("Accessibility issue", "SEO issue"), even though the free checklist above them names the exact rule (`a11y:html-lang`).
+- **The counts disagree:** "20-module live-site suite" vs "Powered by the GateTest engine — 90+ live checks" (`UrlScanFlow.tsx:566`). The `memory` module streams in progress but is not a result row.
+- **The provenance SHA cannot be resolved.** `complete.build` is `14d6696cbc95…`, from `engineBuild()` = `process.env.GIT_COMMIT` (`lib/engine-build.js:19`). That object does not exist in the GitHub repo (`git log` reports "bad object"), while `/api/platform-status` says `3d6650a8`. A report's provenance line should name a commit the reader can find.
+- **Design law.** 16 red/amber elements in the result ("Why it matters:" in `--v2-bad` red), and amber/emerald ticks in the live ticker (`url-scan-flow-progress.tsx`, 12 uses). The ticker is hard-coded `bg-white` (`url-scan-flow-progress.tsx:9,91`), which breaks the dark theme while a scan runs.
+- **There is a fourth, orphaned scanner.** `/scan/url` answers 200 and nothing links to it.
 
 ### 1.5 GitHub App: hero, then github.com/apps/gatetest-hq, then `/api/github/callback`, then `/github/installed`
 
-**Code path.** GitHub redirects to `/api/github/callback?installation_id&setup_action=install`. That calls `storeInstallation()` (an upsert into `installations`, tied to the signed-in customer only if one exists). It then **awaits** `startFirstScans()`, which makes 1 token call, 1 list call and 2 GitHub calls for each of up to 3 repos, plus a DB `CREATE TABLE IF NOT EXISTS`. Only then does it redirect 307 to `/github/installed` (`api/github/callback/route.ts:135-143`). `lib/onboarding.js:18` says "NEVER BLOCK THE REDIRECT", but the redirect waits for up to about 8 sequential GitHub API round trips. From the code, expect a 2-5 s blank wait after the visitor clicks Install on GitHub. Not measured live, because it needs an install.
+**Code path** (`api/github/callback/route.ts:131-150`).
+1. On `setup_action=install`, it **awaits** `storeInstallation()`, an upsert into `installations`. That upsert carries a customer email only if one is already signed in (`:36-46`).
+2. It then **awaits** `startFirstScans()`. That makes one token call and one list call, then two GitHub calls for each of up to 3 repos, plus `ensureScanQueueTable`.
+3. Only after both does it send a 307 to `/github/installed`.
 
-**What the visitor gets: `/github/installed` (`github/installed/page.tsx`).** It is a fully static page: "GateTest is live." with a green check, four "what happens next" steps, and the upsell "Want auto-fixes too? … From $199 per scan." with See Pricing.
-- `lib/onboarding.js:13-14` promises "results are already waiting when they land on the confirmation page." **The page shows no results, no queued scans, no repo names and no link to the dashboard.** It is the same "upsold auto-fixes" page that `onboarding.js:7-11` says it replaced.
-- **"Live" is shown whatever happened.** Persistence failure, `enqueueFirstScans` failure (`reason` is only logged, `route.ts:114-115`), and the webhook not being live all produce the same page. Anyone can open `/github/installed` directly (200) and see "GateTest is live." This is failure read as success.
-- **The upsell ignores the sales pause.** `/api/sales-status` says paused.
-- The first-scan results go to the scan queue and come back as a commit status on the default-branch HEAD. **The customer's dashboard never reads them.** `/api/dashboard` selects only from `scans` (`api/dashboard/route.ts:61-70`), and the only `INSERT INTO scans` is in `api/stripe-webhook/route.ts:369`.
+`lib/onboarding.js:18` says "NEVER BLOCK THE REDIRECT", but the redirect waits for up to about 8 sequential GitHub round trips. Not measured live, because that needs a real install.
 
-**Installation-to-account link.** The installation is tied to a customer only if they were signed in *before* clicking Install (`route.ts:36-46`). The home hero goes straight to GitHub with no sign-in, so the normal path stores `customer_email = NULL`. Nothing in the code ever fills it in later or reads `installations` on a customer surface: the only readers are admin health and db/init. **The install is not tied to any GateTest account.**
+**What the visitor gets: `/github/installed`.**
+- A fully static page: "GateTest is live." (`:24`), four ✓ steps (emerald, `:46`), "Want auto-fixes too? … From $199 per scan." (`:58`), and "See Pricing" (`:64`).
+- **No scans, no repo names, no link to the dashboard.** This contradicts `onboarding.js:13-14` ("results are already waiting when they land on the confirmation page").
+- **Failure reads as success.** The same page appears when persistence fails, when enqueueing fails (the reason is only logged, `:114-115`), and when anyone opens `/github/installed` directly (200).
+- **The upsell ignores the sales pause.**
 
-**Status unclear: is the App still private?** `/github/setup` says the install "currently completes only for our own organisation" (`github/setup/page.tsx:111-120`), and `/developers:262` and the nav description ("GitHub App (private beta)") say the same. But `GET https://api.github.com/apps/gatetest-hq` **unauthenticated returns 200** with the App record, and `github.com/apps/gatetest-hq` is publicly reachable. GitHub returns 404 for a private App, so the App looks public now and the private-beta warning is probably stale. Confirm with a GitHub account outside the org. The home hero shows no warning in either case.
+**Results are invisible to the customer.** First scans go to `scan_queue` and come back as a commit status. `/api/dashboard` selects only from `scans` (`api/dashboard/route.ts:61-69`), and the only `INSERT INTO scans` is in `api/stripe-webhook/route.ts`. Nothing on a customer surface reads `installations` or `scan_queue`; the readers are admin, health, status and launch-metrics only.
 
-**The fallback in that warning is dead too.** "GateTest Quality Gate Action on the GitHub Marketplace" returns **404**, and the "one-line CI installer" is the curl script that also 404s (see 1.6).
+**The install is not tied to an account.**
+- The hero sends visitors straight to GitHub with no sign-in, so the normal path stores `customer_email = NULL` permanently.
+- Ownership is never proven. The upsert does `COALESCE(EXCLUDED.customer_email, installations.customer_email)` (`lib/installation-store.js:84-94`), so a signed-in visitor who sends an arbitrary `installation_id` attaches it to their own email.
+- `setup_action=install` with someone else's id also makes GateTest enqueue first scans using that installation's token. These are idempotent per SHA (`onboarding.js:25-28`), but unauthenticated.
 
-Design: `/github/setup` uses `bg-danger/80`, `bg-warning/80` and `bg-success/80` window dots (`:96-98`) and a `border-warning` beta box (`:111`). `/github/installed` uses emerald checks and window dots (`:38-46`). There is a 🔒 emoji at `:162`.
+**The App is public, but the site says "private beta".**
+- `api.github.com/apps/gatetest-hq` returns 200 unauthenticated, created 2026-05-19. Permissions: contents, issues, pull_requests and statuses write, metadata read.
+- `github.com/apps/gatetest-hq/installations/new` redirects to GitHub login, which is the normal public-App behaviour. A private App would return 404.
+- Yet the site still says private beta in three places:
+  - `/github/setup`: "**Private beta.** … install button currently completes only for our own organisation" (`github/setup/page.tsx:111-120`).
+  - `/developers:262`.
+  - The nav description: "GitHub App (private beta)" (`site-nav.ts:30`).
+- The fallback that warning recommends is dead: the Marketplace Action returns 404, and the "one-line CI installer" returns 404.
+- The App's public description says "**121**-module" (the site says 122).
 
-### 1.6 Quickstart: `/quickstart` (`website/app/quickstart/page.tsx`), reached from the hero's "Quickstart, four steps"
+**Two GitHub consents.** Sign-in uses an OAuth App (`client_id=Ov23…`, scope `read:user user:email`) and the install uses the GitHub App (`Iv23…`).
 
-- **Step 1 is dead.** `curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integrations/scripts/install.sh | bash` (`:52`, also `developers/page.tsx:16`) returns **404**. `crclabs-hq/GateTest` is **private** (`gh api` reports `visibility: private`). Every visitor fails at step 1.
-- **Step 2 names the vendor and makes a key the critical path.** The title is "Add the ANTHROPIC_API_KEY secret", with a link to console.anthropic.com (`:62-110`). The trouble-shooting section repeats it (`:178`), and so do `developers/page.tsx:46` and `mcp/page.tsx:51`. These strings are deliberately allowlisted in `tests/public-copy-vendor-neutral.test.js:26,143` as bring-your-own-key names, so no test is broken. They still conflict with the onboarding design law ("no vendor/model names"), and changing that is a product decision for Craig. The bigger problem is structural: this is the step the page itself calls "the step most people skip". For a "first honest result" path, step 2 should not be a third-party paid key; the deterministic gate needs no key.
-- **Step 3's demo bug does not do what it claims.** It says a stray `console.log` is "error-severity. CI goes red." (`:124-130`). Live, the playground reports `console.log/debug/info` as a **warning** (codeQuality), and `/scan/preview` reports it as `info`. On top of that, `/github/setup:129` says fresh installs run in advisory mode. The documented "see it work" test would most likely leave CI green with no PR, so the visitor concludes the product is broken. That is the exact failure the header comment (`:10-12`) set out to prevent.
-- **The baseline section uses the old command.** It documents `gatetest --baseline` (`:226-231`), not the onboarding wizard `gatetest baseline --init` (`bin/gatetest.js:105-111`, `bin/gatetest-baseline.js`). The wizard is the one that prints the per-module count, the `reportOnlyUntil` snippet and the CI line. `report-only-until` is not mentioned on the quickstart at all. It appears only in `/docs/configuration` and the changelog.
-- **"You're live. What's next?"** (`:256`) assumes success. The next CTA is "See pricing" while sales are paused.
-- **Gluecron is never mentioned**, even though the header and hero sell it first.
-- The CLI help says `"full" is the 88-module engine` (`bin/gatetest.js` OPTIONS). The site says 89 (`site-stats.json` suites.full) and 122 total.
+**Design.**
+- `/github/setup` has warning/danger/success window dots (`:96-98`), a `border-warning` beta box (`:111`) with amber "Private beta." text, a 🔒 emoji (`:162`), and links under 24 px: "one-line CI installer" and "support@…" are 16 px tall.
+- `/github/installed` uses emerald.
+- Neither page overflows at 390.
+
+### 1.6 CLI, baseline wizard and quickstart
+
+**CLI, measured.** Run on a 3-file git repo containing a fake `sk_live_` string and a `console.log`.
+- `npx -y -p @gatetest/cli@1.62.0 gatetest --suite quick` printed `Scanning 3 files … across 42 modules … estimated ~0.5-1.6 s`. The actual engine time was **16.6 s** cold and 17.4 s warm. The slowest were `fakeFixDetector` (6.6 s), `prSize` (5.3 s) and `prQuality` (3.3 s), all git-history modules, on a 1-commit repo.
+- Warm-cache wall time was 70.7 s on the overloaded PC. The verdict was `GATE: BLOCKED`, exit 1, with `secrets` (src/index.js:1) and `codeQuality` console.log (src/index.js:3) as **errors**, plus 6 warnings.
+- **Honest:** "Deferred: security — … Runs in: `gatetest --suite standard`", and `wrong? add to .gatetestignore: …` on every finding.
+- **"quick" means three different things:** 42 modules in the CLI, 4 in the playground, 3 in `/scan/preview`.
+
+**What the CLI tells the visitor to do next is stale or blocked.**
+- "What now? Pick one: `gatetest --baseline` …" (`src/core/plain-summary.js:111`) uses the old vocabulary, not `gatetest baseline --init`.
+- "GateTest found 8 fixable issues … → https://gatetest.io (Scan + Fix, one verified PR)" (`src/reporters/console-reporter.js:501`) is an upsell while sales are paused. The run reported 2 errors and 6 warnings; "8 fixable" counts every warning as fixable.
+- "Already have an ANTHROPIC_API_KEY? Fix locally" (`:503`) and "`gatetest fix --apply` … (needs ANTHROPIC_API_KEY)" put a vendor name in the terminal output of the onboarding path.
+
+**`gatetest baseline --init`, measured: 148 s wall.**
+- **Output is good:** "Baseline captured: 9 finding(s) grandfathered", a per-module count, "Commit .gatetest/baseline.json", and a dated `{"reportOnlyUntil": "2026-10-22"}` snippet.
+- **The CI line it prints does not exist in a customer repo:** `node bin/gatetest.js --suite standard --sarif --junit --parallel --project .` (`bin/gatetest-baseline.js:64`). It should be the npx form.
+- **The baseline count does not match the run it is based on.** It baselined 9 findings, including `unitTests`, from a standard-suite run, while the quick run the visitor just saw showed 8.
+
+**Quickstart: `/quickstart` (`quickstart/page.tsx`).**
+- **The title promises "install to first fix PR in 5 minutes"** (`:26`). The H1 says "Add the gate to CI in four steps." A fix PR needs either a paid tier (paused) or a third-party key.
+- **Step 1 returns 404:** the curl installer (`:52`). The repo is private, and the script fetches two more files from it.
+- **Step 2 is "Add the ANTHROPIC_API_KEY secret"**, linking to console.anthropic.com (`:62-110`), with an amber "⚠ This is the step most people skip." (`:69`). That is a vendor name, and it makes a third-party paid key the critical path to a "first result", even though the deterministic gate needs no key. `tests/public-copy-vendor-neutral.test.js` allowlists these strings as bring-your-own-key names, so no test fails. Whether to change them is Craig's call.
+- **Step 3's "console.log … error-severity. CI goes red."** (`:124-130`) holds in the CLI on `src/`. It does not hold on the free web scanners (warning or info), and App installs run in advisory mode (`github/setup/page.tsx:129`), so the check stays green.
+- **The baseline section documents `gatetest --baseline`** (`:227`, `:245`), not `baseline --init`, and never mentions `report-only-until`. Across the website, `baseline --init` and `reportOnlyUntil` appear only in `/docs/configuration`. `/docs/baseline` returns 404.
+- **"You're live. What's next?"** then "See pricing →" (`:264`), while sales are paused. Gluecron is never mentioned.
+- **390:** no overflow. No CTA above the fold (H1 only). Height 7,178 px.
+
+**`/developers`** repeats the dead installer (`:16`), `uses: crclabs-hq/GateTest@v1` (`:39`) and `ANTHROPIC_API_KEY` (`:46`). Its five "Copy" buttons are 16 px tall at both widths, below the 24 px minimum in WCAG 2.5.8.
 
 ### 1.7 Sign in: `/login`, `/login/password/*`, `/api/auth/*`
 
 **Live.** `/api/auth/providers` returns `{"github":true,"gitlab":false,"google":true,"gluecron":false}`.
+- GitHub: 307 to the github.com OAuth App.
+- Google: 307 to accounts.google.com with `prompt=select_account`.
+- `/api/auth/gluecron` and `/api/auth/gitlab`: 503.
+- `/signup`: 301 to `/login`.
+- `/login` lists "Sign in with Gluecron — coming soon". That is honest, but the product promoted first cannot be used to sign in.
 
-| Provider | Live result |
-|---|---|
-| GitHub | `/api/auth/github` returns 307 to github.com OAuth (scope `read:user user:email`). Uses an **OAuth App** (`Ov23…`), not the GitHub App, so sign-in and install are two separate GitHub consents. |
-| Google | 307 to accounts.google.com |
-| Gluecron | Listed as "Sign in with Gluecron — coming soon". `/api/auth/gluecron` returns **503**. This is honest, but the product promoted first cannot be used to sign in. |
-| GitLab | Hidden; `/api/auth/gitlab` returns 503 |
-| Email + password | `/login/password` → register. A confirmation email is required before the password works (`register/page.tsx:39`). Not submitted. Route answers 503 `mail_unavailable` if the mailer is unset (`api/auth/password/register/route.ts:43-44`). |
-
-**What works.** `next` is carried through (`/login?next=/dashboard/usage` gives `/api/auth/github?next=…`). Errors use `role="alert"`. The 390 layout is clean, with 48-50 px buttons and no overflow.
+**What works.** `next` is carried through to the provider. The 390 layout is clean.
 
 **Problems**
-- "**There is no separate sign-up**: the first sign-in with any provider is how an account starts" (`login/page.tsx:92-95`) sits above an "Email and password" link that leads to "**Create an account**" (`login/password/register/page.tsx:38`). The two statements contradict each other.
-- The header "Sign in" points at `/dashboard` (`site-nav.ts:54`), which costs an extra 307 hop of about 1.1 s. The header never changes to show a signed-in state, because Navbar never calls `/api/auth/me`.
-- The dashboard has its own sign-in fallback with **GitHub only** (`dashboard/page.tsx:100-124`). It cannot normally be reached now that the proxy redirects, but it is a second copy of the sign-in screen.
-- The register page's back link says "Sign in with GitHub or Google instead" and leaves out Gluecron.
+- "There is no separate sign-up: the first sign-in with any provider is how an account starts" (`login/page.tsx:93-95`) sits above "Email and password", which leads to "**Create an account**" (`login/password/register/page.tsx:38`).
+- The register back-link says "Sign in with GitHub or Google instead" (`:49`) and leaves out Gluecron.
+- The header "Sign in" points at `/dashboard` (`site-nav.ts:54`), which costs an extra 307 (0.47-0.80 s). The header never shows a signed-in state.
+- "← Back to GateTest" is 19 px tall, below the 24 px target.
 
-### 1.8 Dashboard: `/dashboard` (`website/app/dashboard/page.tsx`, `api/dashboard/route.ts`)
+### 1.8 Dashboard: `/dashboard` (`dashboard/page.tsx`, `api/dashboard/route.ts`)
 
-- **Free users always see an empty dashboard.** It lists only rows in `scans`, which only the Stripe webhook writes. Free playground scans (not stored), web scans, GitHub App install scans, push scans and CLI runs never appear. With sales paused, **every new account sees "No scans yet"**.
-- **The empty-state CTA points at paid plans.** "Scan Your First Repo" and the header's "New Scan" link to `/#pricing` (`:149`, `:204`), not `/playground`. Those are paid tiers that are not on sale.
-- **Load failure looks like "No scans yet".** A failed `/api/dashboard` call is swallowed (`:77-79`, "this page has no error surface"), and `data` stays null, so the page shows the same empty state. A 500 or 401 reads as "you have nothing".
-- **Expanded details are always empty.** The route's `SELECT` does not include `results` (`api/dashboard/route.ts:62-65`), while the page reads `scan.results.modules` (`:220-224`). So expanding any scan always shows "Detailed module results not available for this scan."
-- **Stale request body.** The page still POSTs `{ email }` (`:71`). The server rightly ignores it (`route.ts:5-9`), but the dead body suggests otherwise to anyone reading the client.
-- **No installations, connected repos, baseline status, API keys or next step.** Nothing tells the user what is connected or what to do next.
-- **Design and accessibility.** Status pills use `bg-green-50`, `bg-red-50` and `bg-yellow-50`, and the module grid uses `green-100` and `red-200` (`:240-246`, `:291-306`). These are light-only colours, so dark mode has no matching structure. Expand rows have no `aria-expanded` (`:229-233`). `SiblingProducts` hard-codes `bg-white` (`components/SiblingProducts.tsx:30,47`), which breaks dark theme. The sibling tile still shows the "Ct" initials for Tallrig (`components/StackBar.tsx:40`, `stack/page.tsx:313`).
+Reached only after sign-in, so read from code. Live, `/dashboard`, `/dashboard/usage` and `/dashboard/intelligence` all send a 307 to `/login?next=…`, and `/account` sends a 307 to `/dashboard`.
+
+- **Empty for every new user.** It lists only `scans` rows, which only the Stripe webhook writes. Playground, web, App first-scan, push and CLI results never appear.
+- **The empty state sells plans that are not on sale.** "Scan Your First Repo" and "New Scan" go to `/#pricing` (`:149`, `:204`), not `/playground`.
+- **A load failure looks like "No scans yet".** It is swallowed: "this page has no error surface" (`:77-79`, and `:62`).
+- **Expanded rows are always empty.** The route's `SELECT` omits `results` (`route.ts:61-69`), and the page reads `scan.results.modules` (`:220-224`), so expanding a row always shows "Detailed module results not available" (`:335`).
+- **Dead request body:** `{ email }` (`:71`), which the server ignores.
+- **Nothing tells the user what is connected or what to do next:** no installations, connected repos, baseline status, API keys or next step.
+- **Design and accessibility.** Light-only `bg-green-50`, `bg-red-50`, `bg-yellow-50`, `green-100` and `red-200` (`:242-245`, `:293-304`). No `aria-expanded` on the row toggles. `SiblingProducts` hard-codes `bg-white` (`components/SiblingProducts.tsx:30,47`). The Tallrig tile still shows the initials "Ct" (`components/StackBar.tsx:40`), which also renders on `/checkout`, `/login` and `/github/installed`.
 
 ### 1.9 Baseline and first gate on a PR
 
-There are three vocabularies for "don't block yet":
+There are three vocabularies for "don't block yet", and no page puts them in order:
+1. **`mode: strict`** to opt in to blocking. Advisory is the App default (`github/setup/page.tsx:23,129`, `github/installed/page.tsx:14`).
+2. **`gatetest --baseline`** (quickstart `:227`, CLI "What now?").
+3. **`gatetest baseline --init` + `reportOnlyUntil`** (the CLI wizard, and `/docs/configuration` only).
 
-1. **`mode: strict` in `.gatetest.json`**, with advisory as the default for App installs (`github/setup/page.tsx:23,129`, `github/installed/page.tsx:14`).
-2. **`gatetest --baseline`** (quickstart `:226-231`).
-3. **`gatetest baseline --init` plus `reportOnlyUntil` or `--report-only-until`** (the CLI wizard; only in `/docs/configuration`).
+The recommended order would be: install, then the baseline wizard, then the report-only grace period, then strict.
 
-The home hero sells #2's idea ("a baseline file you commit"). The App install path uses #1. No page lays out the recommended order: install, then the baseline wizard, then the report-only grace period, then strict.
+No onboarding surface shows a first gated PR. The App path depends on the webhook and has no customer read-back. The Action and curl paths are dead.
 
-No onboarding surface shows a first gate on a PR. The App path depends on the webhook. The Action path is dead (private repo). The curl path is dead.
+### 1.10 Paid tier: `/api/sales-status` returns `paused: true`
 
-### 1.10 Paid tier
-
-`/api/sales-status` returns `{"paused":true,"message":"Paid plans are not on sale yet …"}`.
-
-| Surface | Respects the pause? |
+| Surface | Honours the pause? |
 |---|---|
-| `/playground` upgrade card (`:841-843`) | yes |
-| `/checkout?tier=…` | yes: shows the message and "Run the free scan" |
-| `/pricing` | **no**: "Everything is charged upfront at checkout" over 9 tiers with no pause notice |
-| `/web` result paywall "Unlock for $29" | **no** |
-| `/api/scan/preview` `nextStep` "Upgrade to Quick ($29)" | **no** |
-| `/github/installed` "From $199 per scan" | **no** |
+| `/` pricing table (`components/v2/Pricing.tsx:32`) | **yes** (client-rendered notice) |
+| `/pricing` table | **yes**. The lede "Everything is charged upfront at checkout" is not changed. The table has no buy buttons at all. |
+| `/playground` upgrade card (`:841-843`) | **yes**, but "Sign in to fix" is still shown on every finding |
+| `/mcp` hosted endpoint button ("not on sale yet") | **yes** |
+| `/checkout?tier=…` with no repo | **late**: "$29 · Continue to checkout", then "paused" after the POST |
+| `/web` "Unlock for $29" | **no**: the user finds out one click later |
+| `/scan/preview` "Upgrade to Quick ($29)" / "from $29 →" | **no** |
+| `/github/installed` "From $199 per scan … See Pricing" | **no** |
 | `/quickstart` "See pricing →" | **no** |
 | `/dashboard` "Scan Your First Repo" → `/#pricing` | **no** |
+| CLI "→ gatetest.io (Scan + Fix, one verified PR)" | **no** |
 
-`/pricing` also lists "Quick Scan $29" for the same 4 modules the playground runs free. "See … our own repository's current full-scan findings" links to `github.com/crclabs-hq/GateTest/actions/...`, which is **404** for the public (`lib/sample-report.*:17`, used by playground `:873` and `/pricing`).
+The `/pricing` "See … our own repository's current full-scan findings" link (`lib/sample-report.ts:17`) goes to the private repo's Actions page, which returns 404.
 
 ---
 
 ## 2. Cross-cutting findings
 
-**Honesty (dishonest states).**
+**Dead links to the private repo, on every page.**
+- The footer's "Resources" column: Documentation, GitHub, Changelog, Report Issue (`components/Footer.tsx:61-64`).
+- Elsewhere: the curl installer in 4 places, `uses: crclabs-hq/GateTest@v1`, the Marketplace Action, and the sample report.
+- `github.com/crclabs-hq/GateTest` returns 404 to the public, and so does the other owner name (`github.com/ccantynz-alt/gatetest`, and its raw `install.sh`).
+
+**Dishonest states.**
+- The playground progress goes 118 → 122/122 (100%) → 4/122.
+- `/scan/preview` ticks modules on a timer.
+- `/web` counts 13 no-op modules as "checked" ("19 of 20").
 - `/github/installed` always says "GateTest is live."
 - The dashboard shows "No scans yet" when the request failed.
-- `/scan/preview` ticks modules on a timer.
-- The playground progress bar fills to 118/122 before an error.
-- The playground's big grade on 50/214 files.
-- Paywalls are shown while sales are paused.
-- The quickstart promises "CI goes red", but the finding is a warning.
+- The grade is the headline at 50/214 files.
+- Paywalls appear while sales are paused.
+- The quickstart says "CI goes red" while App installs default to advisory.
+- The `/web` provenance SHA does not exist in the repo.
 
-**Vendor names.**
-- Quickstart and `/developers`: `ANTHROPIC_API_KEY`, console.anthropic.com.
-- `/mcp` FAQ.
+**Severity drift.** One rule, three severities: console.log is an **error** in the CLI, a **warning** in the playground and **info** in `/scan/preview` (the last two on the same file, `examples/auth/index.js`). Secrets on express: 0 issues in the playground, 3 in the preview.
+
+**Count drift.**
+- "122 modules" (site).
+- "121-module" (the GitHub App's own description).
+- "88-module" full (CLI help, `bin/gatetest.js:115`).
+- "89-module" (playground card).
+- "quick" = 42 (CLI), 4 (playground), 3 (preview, which labels itself "4 modules").
+- "20-module" vs "90+ live checks" (`/web`).
+
+**Vendor names on the onboarding path.**
+- Quickstart step 2 and `/developers` (`ANTHROPIC_API_KEY`, console.anthropic.com).
+- `/mcp` FAQ (`mcp/page.tsx:31,51`).
 - The playground locked chip `claudeCompliance`.
-- The npm package `@gatetest/cli` keywords include `"claude"` (`package.json:57`), shown on npmjs.com.
+- The CLI end-of-run hint.
+- The npm keywords `claude` and `gatecode` on `@gatetest/cli`.
 
 **Design law.**
-- No Geist anywhere: not in `globals.css` or the layout, and computed fonts are the system stack.
-- Red, amber, yellow, green and emerald appear across every onboarding file: playground 27 uses, url-scan-flow-progress 12, dashboard 11, scan/preview 6, installed 5, UrlScanFlow 4.
-- Severity is shown by colour and text, never by shape.
-- Light-only utility colours (`bg-*-50`, `bg-white`) break the matching dark theme.
-
-**Fragmentation.**
-- 4 free-scan implementations.
-- 2 sign-in screens.
-- 3 baseline vocabularies.
-- 3 module counts: 88 in the CLI help, 89 for the site's full suite, 122 total. Plus "90+ live checks" vs "20-module live-site suite".
+- **No Geist** on any public page: computed fonts are the system stack, and only Bricolage Grotesque is loaded (opt-in). Open PR #991 adds Geist for admin only.
+- **Banned-hue utility uses per file:** playground 28, dashboard 14, url-scan-flow-progress 12, url-scan-flow-cards 10, github/setup 9, scan/preview 8, github/installed 7, UrlScanFlow 4, quickstart 4.
+- **Severity is shown by colour and text, never by shape.**
+- **Dark theme (walked this run at 1440):**
+  - Structure holds on `/`, `/playground`, `/web`, `/quickstart`, `/github/*`, `/login`, `/scan/preview`, `/pricing` and `/checkout`. The only light backgrounds are the deliberately inverted primary buttons.
+  - The background is `rgb(11,18,16)`, a green-tinted near-black, not black.
+  - The red and amber accents carry over unchanged.
+  - Light-only utilities remain in the scan ticker (`bg-white`) and on the dashboard.
 
 **Accessibility.**
-- Progress bars have no `progressbar` role.
-- Expandable rows have no `aria-expanded`.
-- Emoji icons are announced.
-- Tap targets under 24 px: the "Where it runs" links (18 px), the playground footer links (14 px).
-- What works: real `<label>`s on the scan inputs, and `role="alert"` on login errors.
+- Targets under 24 px:
+  - "Copy" buttons 46x16 on `/developers`.
+  - Playground footer links 14 px.
+  - Setup inline links 16 px.
+  - "← Back" links 19 px.
+  - The home "Every repository…" link 20 px.
+- Live regions: the playground has none for its result or errors. `/web`'s ticker has `role="status" aria-live="polite"`, which is good.
+- No `progressbar` role anywhere.
+- Emoji are read aloud: 11 on `/mcp`, 4 each on `/playground` and `/github/setup`.
+- What works:
+  - Real `<label>`s on the scan inputs.
+  - 0 unlabelled inputs on any walked page.
+  - `role="alert"` on login errors.
+  - No console errors on any walked page.
 
 **Mobile (390).**
-- No horizontal page scroll on `/`, `/playground`, `/login` or `/web`.
-- The home page has no scan CTA above the fold; it is in the menu.
-- The home page is 11.7k px tall.
-- The chat bubble covers the replay status.
+- No horizontal page scroll on any of the 13 walked pages.
+- Page heights:
+
+  | Page | Height at 390 |
+  |---|---|
+  | `/` | 11,640 px |
+  | `/mcp` | 10,150 px |
+  | `/developers` | 9,286 px |
+  | `/web` | 7,506 px |
+  | `/quickstart` | 7,178 px |
+
+- The home page has no scan CTA above the fold.
+- The chat bubble overlaps the replay's status label.
 
 ---
 
 ## 3. COVERAGE
 
 **Covered**
-- Code read from `origin/main` (`10bdbc5f`):
-  - `page.tsx`
-  - `components/site-nav.ts`, `Navbar.tsx`, `SiteChrome.tsx`
-  - `preview/_components/{LiveRun,Runs}.tsx`
-  - `playground/page.tsx` (full)
-  - `scan/preview/page.tsx`, `scan/url/page.tsx` (head), `scan/status` (grep)
-  - `web/page.tsx` and `components/UrlScanFlow.tsx` (grep)
-  - `github/setup/page.tsx`, `github/installed/page.tsx`
-  - `api/github/callback/route.ts`, `lib/onboarding.js`, `lib/installation-store.js` (upsert)
-  - `lib/scan-worker.js` (reporting section)
-  - `quickstart/page.tsx` (full)
-  - `login/page.tsx`, `login/password/register/page.tsx`
-  - `api/auth/{providers,callback,github}/route.ts`, `api/auth/password/register/route.ts`
-  - `dashboard/page.tsx` (full), `api/dashboard/route.ts`
-  - `pricing/page.tsx`
-  - `bin/gatetest.js` (help, baseline), `bin/gatetest-baseline.js` (grep)
-  - `src/core/github-app-permissions.js` (slug)
-- Live:
-  - HTTP status and timing for 27 routes.
-  - `/` at 1440 and 390, `/playground` scan at 1440 (TTFHR 3.1 s), `/web` scan at 390 (43.7 s), `/login` at 390, `/pricing`, `/checkout` (paused state).
-  - APIs: `/api/auth/providers`, `/api/auth/me`, `/api/sales-status`, `/api/scan/preview` (GET and POST), `/api/playground/scan/stream` (private example repo).
-  - OAuth initiators: GitHub and Google 307; Gluecron and GitLab 503.
-  - External: github.com/apps/gatetest-hq and api.github.com/apps, the Marketplace Action (404), raw install.sh (404), repo visibility (private), the npm `@gatetest/cli` 1.62.0 and `@gatetest/mcp-server` 1.2.1 listings, the VS Code Marketplace and Open VSX listings (1.1.4), gluecron.com.
+- **Code** (`origin/main` `3d6650a8`, extracted with `git archive`):
+  - Home and nav: `page.tsx`, `components/site-nav.ts`, `components/Footer.tsx`, `layout.tsx`.
+  - Home components: `preview/_components/{LiveRun,Runs,Pricing}.tsx`, `components/v2/{Pricing,SalesPausedNotice}.tsx`.
+  - Free scanners: `playground/page.tsx` (scan handler, progress, result, CTAs), `components/url-scan-flow-sse.ts`, `components/sse-error-reason.js`, `api/playground/scan/stream/route.ts` (error events), `scan/preview/page.tsx`, `api/scan/preview/route.ts`.
+  - Website scan: `components/UrlScanFlow.tsx`, `components/url-scan-flow-{cards,progress}.tsx`, `lib/engine-build.js`.
+  - GitHub App: `github/{setup,installed}/page.tsx`, `api/github/callback/route.ts`, `lib/onboarding.js`, `lib/installation-store.js`.
+  - Quickstart and docs: `quickstart/page.tsx`, `developers/page.tsx`, `mcp/page.tsx`, `stack/page.tsx`.
+  - Sign in: `login/page.tsx`, `login/password/register/page.tsx`, `api/auth/callback/route.ts`.
+  - Dashboard: `dashboard/page.tsx`, `api/dashboard/route.ts`, `api/dashboard/usage/route.ts` (source table).
+  - Paid tier: `pricing/page.tsx`, `checkout/page.tsx`, `lib/sales-pause.js`, `lib/distribution.ts`, `lib/sample-report.ts`.
+  - CLI: `bin/gatetest.js` (help, baseline dispatch), `bin/gatetest-baseline.js:64`, `src/core/plain-summary.js`, `src/reporters/console-reporter.js`, `integrations/scripts/install.sh`.
+- **Live, HTTP status and timing:** 39 routes, including all `/api/auth/*` initiators.
+- **Live, headless walk** (title, H1, CTAs above the fold, overflow, targets under 24 px, warm and green colour audit, fonts, emoji, vendor strings, live regions, console errors, screenshots):
+  - 13 pages at 1440 and 390 in light.
+  - 10 pages at 1440 in dark.
+- **Live, scans:**
+  - `/playground` expressjs/express at 1440 and 390, with sampled progress.
+  - `/playground` private example chip, error path.
+  - `/scan/preview` expressjs/express (UI and API).
+  - `/web` example.com: UI at 390, plus the SSE timeline and completion payload from curl.
+  - Raw SSE capture of the playground error.
+- **CLI:** `@gatetest/cli@1.62.0` `--suite quick`, cold and warm, and `baseline --init`, on a local 3-file repo.
+- **External:**
+  - github.com/apps/gatetest-hq and api.github.com (public App record, permissions, description).
+  - Repo visibility: 404.
+  - Marketplace Action: 404.
+  - raw install.sh: 404.
+  - npm `@gatetest/cli` 1.62.0: deps, keywords, size.
+  - VS Code Marketplace and Open VSX: 1.1.4.
+  - gluecron.com: homepage text, GateTest links, 404 on `/docs/gatetest`, `/integrations/gatetest` and `/gatetest`.
 
 **Not reached, and why**
-- **Actually installing the GitHub App, and the callback's wait.** Needs a GitHub account and an install. Not done on production by rule.
-- **Completing GitHub, Google or password sign-in, and the signed-in dashboard.** No account creation on production. Dashboard behaviour comes from code.
-- **The first gate on a real PR** (App webhook, Action, commit status, PR comment). Needs an install or workflow.
-- **CLI time to first result.** The local `npx` run produced no output in 300 s on an overloaded machine. Inconclusive. Rerun on a healthy machine: `npx -y -p @gatetest/cli@1.62.0 gatetest --suite quick` in a 3-file repo, and `gatetest baseline --init`.
-- **VS Code extension and MCP server first run.** Not installed.
-- **Email delivery for password register, verify and forgot.** No submission.
-- **Dark-theme walk of each page.** Checked from code only (light-only utilities).
-- **The `/github/setup`, `/quickstart` and `/scan/preview` layouts at 390.** The browser tool timed out on those calls. Overflow was not checked; code shows `overflow-x-auto` on code blocks.
-- **`/dashboard/usage`, `/dashboard/intelligence`, `/account/*`, `/billing`.** Not read.
+- **Installing the GitHub App, the callback's real latency, and the first commit status / PR comment.** These need a GitHub account and an install. Not done on production by rule.
+- **Completing GitHub, Google or password sign-in, and the signed-in dashboard, `/dashboard/usage`, `/dashboard/intelligence` and `/billing` content.** No account creation on production. The dashboard findings come from code.
+- **Cleanup of the 10-07 `installations` row.** No database access in a read-only audit.
+- **The playground "Sign in to fix" round trip.** It would start a real OAuth flow.
+- **Clicking "Continue to checkout" or "Unlock for $29".** That would POST to `/api/checkout`. The pause behaviour comes from code (`checkout/page.tsx:48-52`) and from `/api/sales-status`.
+- **VS Code extension first run and MCP server first run.** Not installed. Local load was already at 100% CPU.
+- **Email delivery for register, verify and forgot.** No submission.
+- **Dark theme at 390, and every page beyond the 10 walked in dark.**
+- **Trustworthy CLI wall-clock.** The PC was at 100% CPU. Rerun on a healthy machine: `npx -y -p @gatetest/cli@1.62.0 gatetest --suite quick` in a fresh 3-file repo.
+- **Screen-reader pass.** Only attributes were checked; no assistive technology was run.
 
 ---
 
-## 4. Top 10 problems, ranked
+## 4. Top 10 problems, ranked by damage to time-to-first-honest-result
 
-1. **The two primary install CTAs do not lead to a result.** "Install Gluecron" (primary, ×2 above the fold) goes to a pre-launch site with no GateTest install path, and there are no GateTest docs for Gluecron. "Install the GitHub App" ends on a static "GateTest is live." page that shows no scans, even though `onboarding.js` queues them (`page.tsx:61-62`, `site-nav.ts:58`, `github/installed/page.tsx`).
-2. **The self-serve CI paths are dead because the repo is private.** This holds under both owner names: `ccantynz-alt/gatetest` also returns 404. Quickstart step 1 curl returns 404. `uses: crclabs-hq/GateTest@v1` cannot resolve outside the org. The Marketplace Action link returns 404. The "sample full report" link returns 404. These are the fallbacks the site itself recommends (`quickstart:52`, `developers:16,39`, `Runs.tsx:16`, `github/setup:115`, `lib/sample-report:17`).
-3. **The dashboard is always empty for free users and hides failures.** It reads only Stripe-written `scans`. It never shows installs, App or push scans. A failed load looks like "No scans yet". The CTA goes to paid pricing. Expanded rows never have details because `results` is not selected (`dashboard/page.tsx:77-79,204,220`, `api/dashboard/route.ts:62-65`).
-4. **The quickstart's critical path is wrong.** Step 2 makes an `ANTHROPIC_API_KEY` and console.anthropic.com the critical step. The vendor-copy test allowlists those strings, but they still conflict with the design law. Step 3's "console.log is error-severity, CI goes red" is false live (it is a warning or info), and installs default to advisory mode. The visitor's proof-of-life test produces nothing (`quickstart:62-130`).
-5. **The install callback can bind or overwrite installations without authentication, and installs are never tied to accounts.** `GET /api/github/callback` upserts any `installation_id` with no proof of ownership. A signed-in visitor can attach someone else's installation to their email (`COALESCE(EXCLUDED.customer_email, …)`, `installation-store.js:90-94`). Nothing ever reads the mapping for customers. A normal hero install stores `customer_email = NULL` for good. This was confirmed by accident during this audit (see the side-effect note at the top).
-6. **The sales pause is honoured on only 2 of 8 surfaces.** `/pricing`, the `/web` "Unlock for $29" paywall, the `/scan/preview` upsell, `/github/installed`, `/quickstart` and `/dashboard` all sell plans that are not on sale.
-7. **Four free scanners give inconsistent first results.** `/playground` and `/scan/preview` give different module sets and counts for the same repo, and the preview uses timer-driven fake progress. `/web` and an orphaned `/scan/url` add two more. The hero offers none of them; "Scan free" is header-only and inside the menu on mobile.
-8. **The production git-host credential returns 401, and the error is shown to visitors.** The playground's own example `crclabs-hq/gatetest` fails with "GateTest's git-host credential was rejected (401 Bad credentials) …". Public scans quietly fall back to archive reads with anonymous rate limits. The progress bar fills to 118/122 before the error.
-9. **Grades are shown as headlines on partial coverage, and counts contradict each other.** "B 85/100" over 50 of 214 files. "118 more" vs "89-module suite" vs CLI help "88". "20-module" vs "90+ live checks". The badge "updates after every scan" vs "this free scan doesn't update a badge".
-10. **Design-law violations across every onboarding surface.** No Geist font loaded anywhere. Red, amber, yellow and green severity and status colours throughout (playground alone has 27 uses). Severity is shown by colour, not shape. Light-only utilities break the matching dark theme (`bg-*-50`, `bg-white`). Emoji icons. Vendor names in the quickstart, `/developers`, `/mcp`, the `claudeCompliance` chip and the npm keywords. Stale "Ct" mark for Tallrig.
+1. **Neither primary home CTA leads to a result.**
+   - "Install Gluecron" (primary, twice above the fold, `page.tsx:61`, `site-nav.ts:58`) goes to a pre-launch site with no GateTest install path. gatetest.io has no Gluecron steps (`stack/page.tsx:243-245` asserts it works and gives no steps).
+   - "Install the GitHub App" ends on a static "GateTest is live." page (`github/installed/page.tsx:24`). It shows no scans, even though `lib/onboarding.js` queues them.
+   - The fastest honest path, `/playground`, is not in the hero, and on mobile it is inside the menu.
+2. **The self-serve CI paths are dead because the repo is private.**
+   - Quickstart step 1 curl returns 404, in 4 places (`quickstart:52`, `developers:16`, `/scan/preview`, `github/setup:169`).
+   - `uses: crclabs-hq/GateTest@v1` cannot resolve (`developers:39`, `Runs.tsx:16`).
+   - The Marketplace Action returns 404.
+   - The sample report returns 404 (`lib/sample-report.ts:17`).
+   - Footer Documentation, GitHub, Changelog and Report Issue return 404 on every page (`Footer.tsx:61-64`).
+   - The site's "private beta" warning sends visitors to these same dead fallbacks, while the App itself is publicly installable.
+3. **Installs and results never reach the customer.**
+   - The dashboard reads only Stripe-written `scans` (`api/dashboard/route.ts:61-69`), so every new account sees "No scans yet". The CTA goes to `/#pricing` (`dashboard/page.tsx:149,204`).
+   - Load failures look the same as empty (`:77-79`).
+   - Expanded rows are always empty because `results` is never selected.
+   - App installs are stored with `customer_email = NULL` and never read on a customer surface.
+4. **Progress and coverage misstate what ran.**
+   - The playground bar counts locked modules as done: 118 → 122/122 → 4/122 (`playground/page.tsx:662`).
+   - `/scan/preview` ticks on a timer (`:84-93`).
+   - `/web` counts 13 runtime modules that recorded no checks as "checked" and says "19 of 20". The visitor waits 37 of the 41 s for them, while the page says runtime checks did not run.
+   - The grade is the headline at 50/214 files.
+5. **Errors reach the visitor as raw JSON with operator internals, and production's git-host credential is broken.**
+   - `url-scan-flow-sse.ts:17-25` re-dispatches the raw string when a handler throws, so every SSE error on `/playground` and `/web` shows `{"error":"…"}`, truncated.
+   - The site's own example chip `crclabs-hq/gatetest` fails with "GateTest's git-host credential was rejected (401 Bad credentials) — this is our configuration…".
+   - Public scans quietly fall back to anonymous archive reads.
+6. **The quickstart's critical path is wrong.**
+   - The title promises "first fix PR in 5 minutes".
+   - Step 1 returns 404.
+   - Step 2 makes a third-party `ANTHROPIC_API_KEY` (console.anthropic.com) the step "most people skip". It is allowlisted in tests; changing it is Craig's call.
+   - Step 3's "CI goes red" holds only in the CLI, not in App advisory mode or the web scanners.
+   - Baseline uses the old `--baseline` vocabulary and never mentions `report-only-until`.
+7. **The sales pause is honoured on 4 surfaces and ignored on 6, plus 1 late.** Ignored: `/web` "Unlock for $29", `/scan/preview` "$29", `/github/installed` "$199", `/quickstart` "See pricing", `/dashboard` → `/#pricing`, and the CLI "Scan + Fix" upsell. Late: `/checkout` without a repo shows "Continue to checkout" before saying "paused". The playground also still shows "Sign in to fix" on every finding (`:816-823`).
+8. **The install callback writes without authentication.** `GET /api/github/callback` upserts any `installation_id`. A signed-in visitor can attach someone else's installation to their email (`installation-store.js:84-94`, `COALESCE`). An `install` action also triggers first-scan enqueues using that installation's token. The redirect waits on about 8 GitHub calls, despite "NEVER BLOCK THE REDIRECT".
+9. **Four free scanners and the CLI disagree on what a first result is.**
+   - "quick" is 42, 4 or 3 modules.
+   - console.log is error, warning or info.
+   - express secrets: 0 issues in the playground vs 3 in the preview.
+   - The preview's own card contradicts itself: "4 modules" with 3 run, rows summing to 4 under "40 issues", "[PASS]" next to "3 issues".
+   - "118 more" vs "89-module" vs CLI "88-module" vs App "121-module".
+   - The CLI estimate is "~0.5-1.6 s"; the measured engine time was 17 s.
+   - The baseline wizard prints a CI line, `node bin/gatetest.js`, that does not exist in a customer repo (`bin/gatetest-baseline.js:64`).
+10. **Design-law violations on every onboarding surface.**
+    - No Geist.
+    - Red, amber, yellow and green severity and status colours: 96 utility uses across the onboarding files, plus the replay `.bad` and `.gh-dot`.
+    - Severity is shown by colour, not shape.
+    - The dark theme is a tinted near-black, not black.
+    - Light-only `bg-white` and `bg-*-50` in the scan ticker and dashboard.
+    - Emoji icons are read aloud.
+    - Targets under 24 px: the `/developers` Copy buttons and the footer links.
+    - Vendor names: quickstart, `/developers`, `/mcp`, the `claudeCompliance` chip, the CLI hint, the npm keywords.
+    - The stale "Ct" mark for Tallrig.
 
-Also noted: the "private beta, completes only for our own org" App warning looks stale, since the GitHub API serves the App publicly. "Sign in to fix" drops the scan result (no `next`). "No separate sign-up" sits above a "Create an account" form. The baseline guidance is split across three vocabularies, and the `baseline --init` wizard is missing from the quickstart.
+Also noted:
+- "No separate sign-up" sits above a "Create an account" form.
+- The header "Sign in" costs an extra redirect and never shows a signed-in state.
+- The playground label promises website URLs, then rejects them.
+- "We store nothing" sits next to a report id.
+- Two GitHub consents: an OAuth App for sign-in and the GitHub App for install.
+- `/scan/url` is orphaned, and `components/Hero.tsx` / `HeroScanTabs` are dead code.

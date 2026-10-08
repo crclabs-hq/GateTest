@@ -1,222 +1,230 @@
-# Onboarding audit 05: synthesis
+# Onboarding audit 05: synthesis (re-run)
 
-Date 2026-10-07. Code: `origin/main` `10bdbc5f`. Inputs: `01-measure.md`, `02-benchmark.md`, designers A, B and C, `04-judges.md`, and the critic pass on this file (22 gaps; section 9 records what each one changed). Mock: `mock-final.html` (sample data only; every repository in it is fictional).
+Date 2026-10-08. Code: `origin/main` `14d6696c`, which is what is live. It is a docs-only merge on top of `3d6650a8`, so no onboarding file differs. Inputs: `01-measure.md`, `02-benchmark.md`, designers A, B and C, and `04-judges.md`. Mock: `mock-final.html` (sample data).
 
-**Base: Designer A** (two of three judges): hero scan box, four result states, Vercel-style import, grade only at full coverage. **Grafted:** C's activation record, unbound-install state and owner row-click; B's honest Gluecron tile, visitor-safe errors, "Prove the gate", baseline transcript and sales-pause test. **Removed:** every invented number (A's per-rule decimals, B's "0 on 5 repos", C's "94.1 percent"), every live-looking dead door (A's Gluecron button, C's copyable Action line, C's GitLab kicker), "Failed" as a heading for warnings, and (critic) every printed duration nobody measured, the teammate-invite row and CLI as a dashboard source.
+**Correction to 01.** The `/web` provenance SHA `14d6696c` does resolve: it is today's `origin/main`. The measuring clone had not been fetched. That fix is dropped.
 
-North star: **time to first honest result (TTFHR)**: a result about your own code that names what was not checked.
+**Base: Designer A.** The judges split 1-1-1, with summed means of 22.5, 22.3 and 22.3. A is the only design that withholds the grade at partial coverage and accounts for every module that did not run, and all three judges grafted from it most.
+- **From C:** one activation record, read by both the customer and the owner, and **derived on read** (no client writes).
+- **From B:** the sales-pause gate, the `actionPublic` flag, the error-code map, the precision line, the demo PR and "Strict mode on".
 
----
+**North star.** Time to first honest result (TTFHR).
 
 ## 1. Final journey per entry path
 
-Fixed order on every path: **result, save, connect, baseline, gate, upgrade.** Sign-in is never step 1. Every door writes the same activation record (section 5).
+Every path follows the same order: **result, then save, connect, baseline, gate, upgrade.** Sign-in is never the first step. A closed door shows **unavailable** with a reason. It never looks like a working link.
 
-The **Target** column is an internal goal for the admin funnel. It is never printed on a public page: a page shows the measured admin p50 for that door, or "not measured" (copy rule 3).
-
-| Door | Steps | First honest result | Target (internal) | What the card says it cannot see |
+| Door | Steps | First honest result | Card says it cannot see | Today |
 |---|---|---|---|---|
-| **Hero scan box** (repo or URL) | paste, Enter | `/scan`, streamed per module | repo < 10 s, site < 60 s | private code, files past the cap, PRs, your ESLint config |
-| **GitHub App** | Install, pick repos, land on `/github/installed` | done page: queued, results, skip reasons | < 3 min | repos beyond the first 3 until asked |
-| **Gluecron** (header "Install Gluecron") | on-site `/connect/gluecron` | none yet; says so; Notify me | when Gluecron ships an install path | everything, until the door opens |
-| **CLI** | `npx -p @gatetest/cli gatetest --suite quick` | report ending in a Not checked block (stays on the machine) | < 60 s, no account; **unmeasured**: the 01 run gave 300 s with no output | PRs, history, badge |
-| **GitHub Action** | `/connect/action` | none yet: "Not yet public", no copyable `uses:` | first CI run once public | everything, until public |
-| **VS Code / MCP** | install from listing | inline findings with Not checked | **not walked** in 01; no target until measured | repo-wide state; no gate |
-| **Sign in** | "Save this scan" on a result | dashboard already holding that scan | < 20 s | n/a |
-| **Baseline** | "Capture baseline" or `gatetest baseline --init` | baseline PR, parked count, report-only date | < 1 day | n/a |
-| **First gate** | "Prove the gate" demo PR, or a real PR | one status, one comment ending "Not checked on this PR" | < 7 days | n/a |
-| **Paid** | prompt on the gate as the grace window ends | checkout, or the sales-paused line | n/a | n/a |
+| **Hero scan box** | paste, Enter | streamed result (`/playground` for repos, `/web` for sites) | private code, files past cap, PRs, your ESLint config | no hero box |
+| **Install the GitHub App** (hero, second button) | consent, then `/github/installed` | done page: queued repos, results, skip reasons | repos beyond the first 3 | static "GateTest is live." |
+| **Install Gluecron** (header) | on-site `/connect/gluecron` | none yet. The page says so; Notify me | everything until it opens | off-site dead end |
+| **CLI** | `npx -p @gatetest/cli gatetest --suite quick` | report ending in Not checked | PRs, history; results stay local | works, next steps stale |
+| **GitHub Action** | hidden while `actionPublic=false` | one line on `/connect`: "not yet public, use the App or CLI" | n/a | 404 |
+| **VS Code / MCP** | listing, or `npx @gatetest/mcp-server` | inline findings | repo-wide state, no gate | not walked |
+| **Sign in** | "Save this scan" on a result | dashboard holding that scan | n/a | empty dashboard |
+| **Baseline** | card, or `gatetest baseline --init` | parked count, report-only date | n/a | wizard prints `node bin/gatetest.js` |
+| **First gate** | "Open a demo PR" (one known blocking finding) or a real PR | status plus comment ending "Not checked on this PR" | n/a | not shown |
+| **Paid** | only when `/api/sales-status` says `paused:false` | checkout | n/a | pause ignored on 6 surfaces |
 
-Today (01-measure): 3.1 s on `/playground` but not from the hero; the App ends on a static "live"; Gluecron, the Action and curl are dead ends; free dashboards are always empty.
-
-Rule: nobody leaves gatetest.io without a result or a named reason. A closed door renders **unavailable**, never a live-looking link or a button over a 503.
+Door cards show the admin-measured p50, or "not measured". Each card is tagged **No account** or **Account after result**.
 
 ## 2. IA and URLs
 
 ```
-/                    hero = scan box + precision line; Connect row of equal-weight doors
-/scan                one scanner; ?repo= ?url= ?s=   (/playground, /scan/preview, /scan/url, /web → 308, query kept)
-/connect             door chooser, sorted by what we know (GitHub session, Gluecron session, nothing)
-/connect/github      permission sentence + Install; repo table only after install   (/github/setup → 308)
-/connect/gluecron    better-together page; unavailable + Notify me until the install path exists
-/connect/cli         scan → baseline --init → --diff gate line
-/connect/action      "Not yet public" until the public Action repo resolves
-/connect/editor      VS Code and MCP
-/github/installed    done page reading the activation record (five states)
-/login?next=         the only sign-in screen
-/dashboard           checklist, scans from every account source, connected repos, baseline
-/admin → Onboarding  website/app/admin/tabs/OnboardingTab.tsx inside AdminPanel (no new route)
+/                    hero: scan box + "Install the GitHub App" + npx copy; Connect row
+/playground, /web    engines kept; hero routes repo → /playground, URL → /web
+/scan/preview, /scan/url → 308 /playground; their APIs stop selling
+/connect             chooser, permission sentence, advisory-mode line, precision table
+/connect/gluecron    better together; unavailable + Notify me
+/github/setup        308 → /connect ("private beta" goes: the App is public)
+/github/installed    done page reading this installation's queue
+/login?next=&s=      the only sign-in screen
+/dashboard           checklist, scans, installations, baseline
+/docs/baseline       baseline → report-only until <date> → strict
+/admin → Onboarding  admin/tabs/OnboardingTab.tsx
 ```
 
-Header: **Scan free** (primary), Connect, Pricing, **Install Gluecron** (agreed label, now on-site to `/connect/gluecron`), Sign in (to `/login`; the avatar once `/api/auth/me` answers). The hero keeps **Install the GitHub App** as the secondary action. Any new Gluecron copy is agreed with Gluecron and approved by Craig before merge.
-
-Retired APIs: `/api/scan/preview` and `/api/scan/url` still answer today and their `nextStep` still sells "Upgrade to Quick ($29)". PR6 deletes them, or routes them through `useSalesStatus`'s server check, so no API sells while sales are paused.
+**Header:** Scan free (primary), Connect, Docs, **Install Gluecron** (now on-site), and Sign in (`/login`, or the avatar from `/api/auth/me`). Pricing shows only when sales are open. No link anywhere points to the private repo.
 
 ## 3. Screens and states
 
-**Vocabulary.** A module is **queued, running, passed, found, failed to run** or **not checked (reason)**. *Failed* means only a module that did not run. Findings sit under **Found** by shape: ■ blocking, ▲ warning, ◇ info. Passed is a check stroke; not checked a dashed ring; failed to run a crossed square. Every shape differs in outline, not just fill, and always carries a label. Progress is `role="progressbar"` with `aria-valuenow` = completed modules; no timers, no percentages.
+**Legend.** Shapes differ in outline, not only fill, and each has a word beside it:
+- ✓ passed
+- ■ blocking
+- ▲ warning
+- ◇ info
+- dashed ring: not checked, with a reason
+- ⊠ failed to run
+- dash: queued
 
-**Landing.** Idle: one input ("Repository or website URL"), one button, the precision line. Example chips use public repositories only (the private `crclabs-hq/gatetest` chip at `playground/page.tsx:130` and `scan/preview/page.tsx:27` goes), and a chip click starts the scan. Running: the box becomes the named module list. Invalid: "Not a GitHub repository or a reachable site." Private (cannot tell): "We could not read this repository. Sign in with GitHub, or run `npx -p @gatetest/cli gatetest --suite quick` locally; nothing leaves your machine." Door cards show the measured p50 per door from the admin, or "not measured"; no typed durations. The hero H1, lede and precision-line wording are brand copy and wait on Craig (Boss Rule #8).
+"Failed" means a module that did not run, so a result with only warnings is never headed Failed. Progress uses `role="progressbar"` with the count of finished modules: no timer and no percentage. Spinners stop under reduced motion.
 
-**Result (`/scan?s=`).** Header: repo, commit, engine version, report id, server and browser time. Three columns: **Checked**, **Found**, **Not checked**.
+**Landing.**
+- One input, "Repository or website URL", and one Scan button.
+- Example chips are public repos and start the scan.
+- When running, the box becomes the named module list.
+- The H1 and lede wait on Craig (Boss Rule #8).
 
-- **Coverage line**, rendered from `site-stats.json` (`total`, `suites.full`) and the stream, never typed. The free scan runs 4 modules; an account runs the `full` suite (89 today), so an account adds **at most 85**; the other **33** never run on a repository scan (live-site, WordPress, CI-only). Copy: "4 of 122 modules ran. 118 did not: up to 85 more run with an account; 33 never run on a repository scan." Saying how many of the 85 apply to *this* repo needs an applicability field on each `module:locked` event, which the stream does not carry today; that engine work is PR7. Until it lands, the line says "applicability to this repo not yet known", never a split we did not compute.
-- **Lint is labelled for what it is.** The hosted `lint` (`lib/scan-modules/static-quality.ts:140`) is pattern rules over fetched text: no imports, no child process, no ESLint, so it does not execute repository config (critic gap 5, checked in code on 2026-10-07). The engine's `lint` (`src/modules/lint.js`) does run the repo's ESLint config and never runs on our host. The Checked row reads "lint (pattern rules)"; Not checked adds "your ESLint config: runs in the CLI and the Action, not on our host". PR6 keeps the hosted runner and adds a control pair as a regression guard.
-- **Grade.** A letter grade appears **only at full module coverage and 0 blocking findings**. Partial coverage: the headline is count and scope ("0 blocking, 71 warnings in 50 of 214 files") and a dashed ring with an inner coverage arc reads "Score on scanned files: 85 / 100. Not a grade for the repo." Full coverage with blocking findings: "Grade withheld: 2 blocking", never "Grade B" beside "2 blocking".
-- **Sharing.** "This link keeps the result 48 h" and Copy link render **only for public targets**. A result for a private repository (every App first scan) opens only for a session that owns the installation; `?s=` alone returns 404 or the cannot-tell state, so file paths and findings never travel with a link.
-- **States: partial, full, failed, rate-limited, cannot tell.** Failed shows the visitor "GateTest's own git-host read failed. Your code was not at fault. Incident inc_… is open. Not checked: everything." Rate-limited is separate: the archive fallback allows 60 anonymous reads per hour per IP, and moving the scan into the hero sends more traffic through it, so the visitor sees "Not checked: the git host's rate limit for anonymous reads. Retry at HH:MM", no incident, and the admin counts `git-host-rate-limit`. The operator sees the 401 in the admin.
-- Under Not checked: "Run the same checks locally, free: `npx -p @gatetest/cli gatetest --suite full`." Trust line: "A result with nothing in this column is one we would not trust either." The badge snippet renders only on account scans (a free scan does not update a badge; 01 §1.2 #4). Paid prompts render only when `useSalesStatus().paused === false`.
+**Result.**
+- **Header:** repo, commit, engine, report id, server and browser time.
+- **Headline:** coverage, then counts, e.g. "0 blocking, 71 warnings in 50 of 214 files". There is **no grade at partial coverage**. A grade appears only at full coverage with 0 blocking.
+- **Three columns:**
+  - Checked.
+  - Found, by shape. Each finding has a "wrong?" link with its `.gatetestignore` line.
+  - Not checked: the 118 modules not run, **summing exactly**, grouped by reason (free suite, needs git history, CI runner only, optional key, wrong stack, runtime worker off), plus the files past the cap and the local `npx` line.
+- **Below:** one precision line from `precision.json`, linking to `/precision`.
+- **States:** running, partial, full, failed, rate-limited, cannot tell.
 
-**Sign in (`/login`).** "Your scan is kept. Sign in to attach it. GitHub sign-in reads your profile and email; it reaches no repository unless the GateTest App is installed there." (The old line "No repository access is requested at sign-in" becomes false if sign-in moves onto the App, because an App user token carries the App's repository permissions; the new line is true under both options in section 4.) Rows come from `/api/auth/providers`: GitHub, Google, **Gluecron sign-in: not yet available** (a disabled, unfocusable row), "Email instead". GitLab is absent while false. States: provider error (`role="alert"`, `next` kept), email sent, "Mail is not configured on this deployment; use GitHub or Google." One sentence: "Your first sign-in creates your account." `/register` loses "Create an account" (it contradicts "no separate sign-up") and its back link names Gluecron with the other providers.
+**Errors.** Each error is one sentence, one next step with a Copy button, and its code in small type, under `role="alert"`. Raw JSON never reaches the visitor.
 
-**Connect.** Each door card: measured time or "not measured", what it cannot see, one action. Before install, the GitHub card shows only the permission sentence and Install; the repository table (names, languages, file counts) appears after install, read from the installation's own repository list, because sign-in grants no access to read it. App permission sentence, imported from `src/core/github-app-permissions.js`: "Reads: contents, pull requests, checks. Writes: one commit status and one PR comment per push. Never stored: your source." The write actions in PR3b extend it in the same PR. Gluecron at equal weight: "Better together: a native merge check, one install. Not available yet. We will not send you off-site to a dead end." with Notify me, which states its storage under the button: "We keep this email only to send one message when the door opens. Unsubscribe in that message." Action: "Not yet public." `/connect/cli`: a three-step strip.
+| Code | Sentence |
+|---|---|
+| `private-or-missing` | "Private repos need the GitHub App, or run it locally." |
+| `host-credential` | "Our git-host read failed, not your repository." |
+| `rate-limit` | Gives a retry time. |
+| `timeout` | "Nothing was scored." |
 
-**Installed (`/github/installed`).** Five states from the record:
-1. **bound**: "3 of 27 repositories queued; 24 on demand", each repo queued, running, result or skipped (`empty-repo`, `head`, `enqueue` in plain words); "live" only after a status posts; webhook off reads "PR gating is not switched on yet"; "Open result" works only for the owning session and offers no share link;
-2. **partial**: "2 of 3 queued; 1 skipped: empty repository";
-3. **failed:token**: "Install recorded. Scans not queued: we could not get a token for this installation. Retry";
-4. **unbound**: "Install recorded on GitHub. 3 repositories queued. Confirm with GitHub that you can access this installation to see names and results." The action runs the GitHub App's own user authorization (section 4), not the sign-in OAuth App;
-5. **unknown**: "We cannot tell which installation this is."
+No error claims that someone has been paged.
 
-Below: the **baseline card** (real `gatetest baseline --init` transcript, or "Capture baseline" opening a baseline PR, report-only 14 days) and the opt-in **"Prove the gate"** card (a demo PR with one known error-severity finding from a non-secret rule; permission line adds "creates one branch and one PR"). Both write actions ship in PR3b with their permissions declared. No upsell while paused.
+**Sign in.**
+- Copy: "Signing in creates your account. Scan `scn_…` comes with you."
+- Rows come from `/api/auth/providers`: GitHub, Google, and email + password, which is kept.
+- Gluecron shows disabled: "Gluecron sign-in is not switched on yet."
+- GitLab is hidden.
 
-**Dashboard.** Checklist on top (four rows, section 5). Scans from every **account** source: paid, App first scans, push, claimed anonymous. CLI reports are not a source until the opt-in upload in PR11 exists; telemetry forbids repo names and findings and is never the carrier. Each row ends in its Not checked count; every Details control has `aria-controls` and `aria-expanded`. Connected installations; baseline burn-down. Load failure: "The dashboard API answered HTTP 500 at 09:21 UTC. This is not 'no scans'; we do not know. Retry." Empty: one sentence plus the scan box. The leftover POST `{email}` body and the GitHub-only fallback sign-in screen are removed (`/login` is the only sign-in screen).
+**Connect.**
+- Permissions: "Reads code, PR diffs, checks. Writes one commit status and one PR comment per push, and a branch only when you ask for a demo or fix PR. Never stores your source."
+- Then: "Starts in advisory mode. Nothing blocks until you set `mode: strict`."
 
-## 4. Engineering corrections every PR inherits
+**Installed.** The page reads `scan_queue` rows with `event_id` `install-<id>-*` (`lib/onboarding.js:69`). Access needs a signed, short-lived token from the callback redirect, or an owning session. No upsell. The next card is Baseline. It is never "live" without a result id.
 
-- **Ownership, not existence.** The callback checks `installation_id` exists with the App JWT (`GET /app/installations/:id`); junk ids write nothing. `installation-store.js:90-94` never overwrites a non-null `customer_email`. Redirect first; queue in `after()`.
-- **Prove ownership with the GitHub App's own user token.** `GET /user/installations` accepts only a GitHub App user-to-server token. Today's GitHub sign-in is a separate OAuth App (`api/auth/github/route.ts:51`, scope `read:user user:email`; the critic reports its client id has the `Ov23` OAuth-App prefix), so its token can never list installations and an unbound claim could never be proven. Two options; PR2b picks one and records why:
-  - **(a)** keep sign-in on the OAuth App; run "claim" and install-time binding through the **GitHub App's user authorization** (the App's client id, a `state` nonce, the App callback URL), then `GET /user/installations` with that token;
-  - **(b)** move GitHub sign-in onto the GitHub App. Then every sign-in token carries the App's repository permissions on installed repos, which the sign-in copy in section 3 already allows for.
-- **No cross-account binding (CSRF).** With "Request user authorization during installation" ticked, an attacker can send a victim a callback URL carrying the attacker's `code` and `installation_id`. Binding therefore requires: the GitHub user id from the code exchange **equals** the GitHub identity of the signed-in session (or the session is new and takes that identity), and a `state` nonce bound to the session whenever the flow started on gatetest.io. A mismatch stores the install unbound and binds nothing.
-- **Persist the outcome.** `enqueueFirstScans`'s `{queued, skipped[{repository, reason}], reason}` (today only logged, `callback/route.ts:113-118`) is written server-side as activation facts keyed by installation. `scan_queue` has no installation column; join on the `install-<id>-` event-id prefix.
-- **No client-written facts**; no public POST `/api/activation`.
-- **Owned status reads.** Repo names go only to the session that owns the installation; anyone else gets counts and the unbound copy (closes the IDOR).
-- **Private results are owned too.** `/scan?s=` for a private target also requires a session that owns the installation; the signature alone is not enough. Share actions render for public targets only.
-- **Claims never move owned data.** Claiming an anonymous scan rewrites `subject` only while it is still the anonymous token. A scan already owned by an account is **copied** to the second account, never moved.
-- **Sync Rule for new App calls.** Any new write (branch, PR, contents) is declared in `src/core/github-app-permissions.js` in the same PR, with the Marketplace listing and install page, so `tests/marketplace-sync.test.js` passes. The live App config (surface 4) is a Craig item.
-- **No migration framework**: `CREATE TABLE IF NOT EXISTS` in `lib/`, as today. **Redirects are 308** (`permanent: true`).
-- **Baseline CI line.** `bin/gatetest-baseline.js:64` prints `node bin/gatetest.js …`, which works only inside this repo; customers get `npx -p @gatetest/cli gatetest …`.
-- **CLI help count.** `bin/gatetest.js:115` says "88-module" for `--suite full`; the registry says 89. Generate the number from the registry suite, and extend `tests/module-count-sync.test.js`, which matches only three-digit counts, to two-digit suite counts.
+| State | What it says |
+|---|---|
+| queued | |
+| partial | "2 of 3 queued; `empty-repo` skipped" |
+| done | "N modules ran, k not checked" |
+| failed | "scans not queued: token. Retry" |
+| unbound | "Sign in to claim it" |
+| no id | |
 
-## 5. Activation checklist and the owner view
+**Dashboard.** Order: checklist, then scans from every account source (each row shows its not-checked count, with `aria-expanded` toggles over real `results`), then installations, then baseline.
+- Empty: the scan box inline, or "Your install queued 3 scans → view".
+- Failure: "Could not load your scans (HTTP 500). Retry". It is never "No scans yet".
 
-**Record.** `activation_facts(subject, fact, source, source_id, at, not_checked jsonb, detail jsonb)`, unique on `(fact, source, source_id)`. `subject` is the account email, or the anonymous scan token until claimed; a claim rewrites the subject only while it is still that token (section 4). Anonymous facts are visitor data: they get a retention period for unclaimed rows and are disclosed on the privacy page (PR7b).
+**Baseline and gate.**
+- One vocabulary.
+- Burn-down: "9 parked, 7 remaining, report-only until 2026-10-22", plus a "Switch to strict now" button.
+- The wizard prints the npx line.
+- The PR comment ends "Would have blocked X · baselined Y · not checked Z".
 
-**Customer checklist.** Stripe-style, top of the dashboard until done, dismissible, never blocking; each row shows date, source door, what it unlocked, and one action when open.
+**Paid.** Every upsell reads `useSalesStatus`. While sales are paused the copy is "Paid scans are paused. The free scan, App and CLI keep working.", with no `$`, no "Sign in to fix" and no "See pricing".
 
-| # | Fact | Evidence | Unlocks |
-|---|---|---|---|
-| 1 | First honest result seen | report id with non-empty `not_checked` | share (public targets), save |
-| 2 | Repository connected | proven installation, or Action first run once public | push scans |
-| 3 | Baseline captured | `.gatetest/baseline.json` seen by a scan; parked count, report-only date | green day one |
-| 4 | First PR gated | first status on a PR, advisory or strict; offers "Prove the gate" | earned blocking |
+## 4. Activation record, checklist, owner view
 
-"Teammate invited" is dropped: there is no invite system. It returns as row 5 in the PR that builds invites. "CLI token" is not evidence until PR11 ships an opt-in upload.
+`lib/activation.js` computes the record on read. Producers write only their own tables. No browser writes a fact.
 
-While paused, an extra line: "Paid plans are not on sale yet. Free scans, the App and the CLI are complete on their own."
+| Fact | Derived from | Unknown state |
+|---|---|---|
+| `first_result_at` | claimed scans in `scans`; queue results for owned installations | n/a |
+| `repo_connected_at` | `installations` with this `customer_email` | unbound: "sign in to claim" |
+| `baseline_at` | push webhook sees `.gatetest/baseline.json` on the default branch | "cannot tell: no push yet" |
+| `first_gate_at` | first queue row with `pull_request_number` | n/a |
+| `strict_at` | `mode: strict` in config on a default-branch push | "cannot tell" |
 
-**Owner view: Onboarding tab** in `AdminPanel`, same white and black tokens as the admin:
-- per-door funnel (7 and 30 days): started, first result, connected, baseline, gated; conversion, p50 and p90 TTFHR, share of first results with a non-empty Not checked. The CLI row reads "not tracked: reports stay on the machine" until PR11. These p50 values are what public door cards render;
-- stuck list (connected with no result after 15 min; result with no save after 24 h), each with the failing step word from the record; each row is a `role="button"` with `aria-expanded` and opens **that** account's checklist, read-only, as the customer sees it;
-- errors by name (a table with headers): `token`, `list-repos`, `empty-repo`, `enqueue`, `no-eligible-repos`, `git-host-401`, `git-host-rate-limit`, and **`paywall-while-paused`, which must be 0**;
-- dead-end prober (hourly fetch of every outbound onboarding href, 404s with the owning file) and git-host credential health ("token rejected since 09:02 UTC");
-- last 50 installs (id, account or "unclaimed", queued, skipped with reason, first status at) and door state (Gluecron "door not open", Action "not yet public").
+Each fact carries `source` (the door), `result_id` and `not_checked[]`. There is no teammate fact and no CLI-upload fact, because neither has a backend.
 
-## 6. Copy rules
+**Checklist.** Five rows. Each is done, pending, not applicable or cannot tell, with a date and one action:
+1. First result seen.
+2. Repo connected.
+3. Baseline captured.
+4. First PR gated. Action: "Open a demo PR with one known blocking finding".
+5. Strict mode on.
 
-1. Three states everywhere. Never "live" without a posted status; never "secure", "battle-tested", "all set".
-2. Number, then scope: "0 blocking in 50 files", never "Grade B" on partial coverage or beside a blocking finding.
-3. **Numbers are rendered, never typed.** Counts from `site-stats.json`; the precision line from `precision.json` at build time (current draft: "Blocking findings held to a measured ceiling on 19 pinned repositories we do not control, plus a recall floor of 40 on OWASP NodeGoat. Regenerated nightly · engine v1.62.0."; final wording is Craig's). Never call it a false-block rate; no per-rule percentages until the calibration block carries them. **Durations too:** a time on a public page is the admin p50 for that door, or "not measured". A test fails on a typed percentage, repo count or duration in onboarding copy.
-4. No vendor or model names on public pages; optional AI is "bring your own key" under Advanced (renaming the key wording is Craig's call).
-5. Gluecron is "better together", never "needs". No GitLab in public copy while its provider is false.
-6. Every empty state: one sentence, one action.
-7. Design law: identical DOM in white and black, Geist and Geist Mono, no red/orange/amber/yellow/green, severity by shape, no emoji or dingbats, targets ≥ 24 px (44 px on mobile, small buttons included).
-8. Every place that stores visitor data says so where the data is entered (Notify me, anonymous scans), and the privacy page matches.
+While sales are paused, a sixth line reads "Paid plans: not on sale yet". The checklist collapses once all five are done.
 
-## 7. Metrics
+**Owner: Admin → Onboarding.** Same two themes, same DOM. It shows:
+- A 7- and 30-day funnel per door: landing, result, sign-in, connected, baseline, gate, strict. Each step shows count, conversion, p50 and p90.
+- A row click that opens the customer's checklist read-only.
+- A stuck list (connected, no result after 15 minutes), named by the word the customer saw: `token`, `enqueue`, `empty-repo`, `git-host-401`.
+- An hourly dead-end prober that reports each 404 with its owning file.
+- Git-host credential health. Today's 401 shows here, not to visitors.
+- The Gluecron Notify-me count, as demand evidence.
+- Sales-pause compliance.
+
+Any table it cannot reach shows "cannot tell".
+
+## 5. Copy rules
+
+1. Number, then scope. No grade at partial coverage.
+2. Every result says what was not checked. A module with no check records is **not checked**.
+3. Durations come from the admin p50 or read "not measured". Counts come from `site-stats.json`, precision from `precision.json`.
+4. Banned: "live", "battle-tested", "private beta", emoji icons, vendor or model names. The key is called "model provider key" and is optional.
+5. Gluecron is "better together", never "needs". New Gluecron copy needs Gluecron's agreement and Craig's approval. No Tallrig on onboarding pages.
+6. One rule has one severity everywhere, and "quick" means one thing.
+7. Every empty state has one sentence and one action, and never pricing.
+8. No red, orange, amber, yellow or green. Meaning comes from shape plus word.
+
+## 6. Metrics
 
 | Metric | Target | Today |
 |---|---|---|
-| Landing → first honest result, anonymous | p50 < 10 s repo, < 60 s site | 3.1 s playground (not hero), 43.7 s web |
-| Install → first result shown on gatetest.io | < 3 min | never shown |
-| Install → baseline / → first gated PR | < 1 day / < 7 days | not measured |
-| CLI first result, cold `npx` | < 60 s | inconclusive: 300 s, no output (01); rerun pending |
-| First results with non-empty Not checked | 100 % | playground and web yes, App no |
-| Dead-end CTAs | 0 | 5 |
-| Paid prompt rendered while paused | 0 | 6 surfaces |
-| Accounts with a scan shown "No scans yet" | 0 | every free user |
-| Private results readable from a link alone | 0 | not measured; App first scans are private |
-| Checklist completion per door; first-week return | tracked | unknown |
+| TTFHR anonymous, p50/p90 per door | repo < 10 s, site < 60 s | 1.1 s playground, 41.5 s web, none from hero |
+| Install to first result viewed | < 3 min | never |
+| Results with a complete Not checked block | 100% | web counts 13 no-op modules as checked |
+| Dead-end CTAs | 0 | 9, plus 4 footer links |
+| Raw-JSON errors | 0 | every SSE error |
+| Paid copy while paused | 0 surfaces | 6, plus late `/checkout` |
+| Checklist completion per door at 1 h, 24 h, 7 d | tracked | n/a |
 
-## 8. Ranked PRs
+The TTFHR median is published on `/status` beside precision.
 
-Each PR is small, ships alone, and carries its own proof:
-- **Journeys:** Playwright in four projects, **white-1440, black-1440, white-390, black-390** (black = `colorScheme: "dark"` plus `data-theme="dark"`). Every journey also asserts no horizontal scroll, tap targets ≥ 24 px (44 px at 390), and the same DOM outline in both themes.
-- **Ownership:** a browser journey cannot prove who owns what, so PR2a, 2b, 2c, 3, 3b and 9 also carry **node route tests with control pairs**: a junk installation id writes 0 rows; a non-owner cannot bind; a mismatched code exchange (the CSRF case) binds nothing; a non-null email is never overwritten; the status route returns counts only to a non-owner; a private result opened without an owning session returns 404 or cannot-tell; a claim of an already-owned scan copies, never moves; the admin tab returns 401 or 403 to a non-admin.
-- **Link checks over live hrefs** run as a separate scheduled job (or an allowed-to-fail step), never the PR gate, because a live 404 elsewhere would turn every PR red.
+## 7. Ranked PRs
 
-Order is fastest activation: the install path (audit blocker 1), then the record and dashboard, then the hero.
+Every proof is a Playwright spec in `website/e2e/` that loops over **white and black × 1440x900 and 390x844**. Each also asserts:
+- no horizontal scroll;
+- targets of at least 24 px;
+- no computed warm or green colour;
+- a word beside every glyph.
 
-1. **onboarding-e2e-matrix**: four Playwright projects; `e2e/helpers/onboarding.ts`; node route-test helpers; `tests/onboarding-copy-guard.test.js` (colour utilities, vendor names, typed percentages, repo counts and durations; a baseline count that only ratchets down). Deps: none.
-2a. **install-callback-existence**: App-JWT existence check, `after()` redirect, no email overwrite, junk ids write nothing. Deps: 1.
-2b. **install-binding**: user-to-server proof through the GitHub App's user authorization (option a or b, section 4), `state` nonce, code-exchange user id must match the session identity; CSRF control pair. Deps: 2a, and Craig's App OAuth settings.
-2c. **activation-record**: `lib/activation.js` persisting the enqueue outcome; claim rewrites only an anonymous subject, otherwise copies. Deps: 2a.
-3. **live-installed-page**: five states, owned status route, claim flow, private-result permalink guard, baseline card as transcript only. Deps: 2b, 2c.
-3b. **app-write-actions**: "Prove the gate" (one branch, one PR, one non-secret error-severity finding that trips neither push protection nor secret scanning) and "Capture baseline (opens a PR)"; `contents: write` and `pull_requests: write` plus the new calls declared in `src/core/github-app-permissions.js`; listing and install page in the same PR; `tests/marketplace-sync.test.js` green. Deps: 3; Craig accepts the permission change on the live App.
-4. **dashboard-every-source**: union of account sources (no CLI), `results` selected, error surface, `ActivationChecklist` (four rows), `aria-expanded`; POST `{email}` leftover and the GitHub-only fallback sign-in removed. Deps: 2c.
-5. **hero-scan-box**: one primary action, generated precision line, header on-site; `LiveRun` removed (it still says "running" and "queued" and uses red), `preview/_components/Runs.tsx` removed or fixed (18 px links, 404 Marketplace link); a copy button on the `npx` line; `<title>` matches the H1; the chat bubble moves off the replay at 390. Submits to `/scan`. Deps: 1 and 6 (or it points at `/playground` until 6 merges). Hero H1, lede and precision line merge only after Craig signs the wording.
-6. **one-scanner-and-pause**: `/scan` with 308s; the module set is the hosted pattern runners, with a control pair (a repo whose `eslint.config.js` writes a marker file: the marker never appears); timer loop and dead `lockedDelay` deleted; `useSalesStatus` on the six surfaces that ignore it; `/api/scan/preview` and `/api/scan/url` deleted or paused; private example chip removed and chips start the scan; `/web` free rows show the rule id, one module count ("20-module" vs "90+ live checks" resolved from `site-stats.json` `suites.web`), phantom `memory` row removed. Deps: 1.
-7. **three-state-result-and-save**: coverage line from `site-stats.json` plus an applicability field on `module:locked` (engine work); grade rule (full coverage and 0 blocking); Found and Not checked columns; visitor-safe failed state and a separate rate-limited state (`git-host-rate-limit` counted); share actions for public targets only; badge snippet on account scans only; `next=` permalink claimed through OAuth; provider-driven sign-in rows; `/register` copy and back link. Deps: 6, 2c.
-7b. **privacy-and-retention**: privacy page and `website/app/legal/_facts.js` disclose anonymous activation facts, the admin funnel and Notify me; a retention period for unclaimed facts; "We store nothing from playground scans" (`playground/page.tsx:929`) deleted; Notify me gets a store, an unsubscribe and a privacy line. Deps: 2c. **Merges only with Craig's sign-off (Boss Rule #9: users' data).**
-8a. **connect-pages**: `/connect/*` with unavailable and not-yet-public states; repo table only after install; Notify me wired to 7b's store. Deps: 1, 7b.
-8b. **quickstart-and-cli-lines**: quickstart rewrite (npx, baseline, demo finding verified error-severity). The deterministic path needs no key, so the `ANTHROPIC_API_KEY` step leaves the critical path and moves under Advanced as bring-your-own-key; only the env-var wording waits on Craig. Baseline CI line fixed; CLI help count generated; `module-count-sync` extended to two-digit suite counts; the onboarding link check added as a scheduled job. Deps: 1.
-9. **admin-onboarding-tab**: `OnboardingTab.tsx` funnel (CLI "not tracked"), stuck list with per-account panels, errors by name with headers, prober, credential health; 401/403 route test for non-admins. Deps: 2c, 4.
-10a. **geist-and-severity**: Geist via `next/font`, the `Severity` component. Deps: 1.
-10b–10f. **colour-token sweep, one surface per PR**: playground, web, dashboard, scan, installed. Deps: 10a.
-10g. **design-law-remainder**: "Ct" initials for Tallrig (`components/StackBar.tsx:40`, `stack/page.tsx:313`); `SiblingProducts` hard-coded `bg-white` (`:30`, `:47`); `border-warning` and the red/amber/green window dots on `/github/setup`; the 🔒 emoji at `/github/setup:162`; vendor names on `/developers:46` and `/mcp:51`; `claudeCompliance` by display name; npm keyword. Deps: 10a.
-11. **cli-upload-opt-in**: an explicit `gatetest login` plus `--upload` that sends one signed report to the signed-in account, separate from telemetry and off by default; only then do CLI reports become a dashboard source and a funnel row. Deps: 2c. Design signed by Craig first (users' data).
+PRs that touch the same file merge serially, never through "Update branch".
 
-**Craig-only (not code):**
-- delete the stray `installations` row (`installation_id='1'`, `customer_email IS NULL`);
-- rotate the git-host credential returning 401;
-- GitHub App OAuth settings for PR2b: tick "Request user authorization (OAuth) during installation", set the App callback URL, and choose option (a) or (b) in section 4;
-- accept the PR3b permission change (`contents: write`, `pull_requests: write`) on the live App config;
-- make the Action repository public or mirror it;
-- rule on the `ANTHROPIC_API_KEY` wording;
-- agree the Gluecron copy with Gluecron;
-- sign the hero H1, lede and precision-line wording (Boss Rule #8);
-- pricing: `/pricing` sells "Quick Scan $29" for the same 4 modules the free scan runs; keep, change or retire it (Boss Rule #3);
-- sign off PR7b (privacy copy, `_facts.js`, retention period) and the PR11 upload design (Boss Rule #9);
-- confirm whether the App is still private (the API serves it publicly).
+1. **landing-scan-box.**
+   - Change: scan box, App button and npx Copy in the hero. Public chips start a scan. Sign in goes to `/login`. `actionPublic` hides the Action, curl and footer repo links. Delete `Hero.tsx`. Add `StateGlyph`.
+   - Proof: at 390 the input is above the fold, with one primary button. A fixture scan reaches the result. Every `/` href returns 200.
+2. **install-callback-and-done-page** (needs 1).
+   - Change: verify `installation_id` with the App JWT. Redirect first; queue in `after()`. Persist the outcome. Never overwrite a non-null email. Six-state done page behind a signed token.
+   - Proof: `callback?installation_id=1` returns 403 with no row written. Fixtures cover all six states. A foreign token gets 403.
+3. **scanner-progress-and-errors** (needs 1).
+   - Change: progress counts only `module:end`. The handler moves outside the parse try. Errors map to sentences. "Sign in to fix" is pause-gated.
+   - Proof: `aria-valuenow` never exceeds finished modules and never decreases. An error fixture shows no `{`.
+4. **not-checked-accounting** (needs 3).
+   - Change: `/web` marks no-record modules as not checked and skips runtime modules while the worker is off. The 118 are grouped by reason. No partial grade. "wrong?" links and the precision line.
+   - Proof: example.com shows "6 of 20 checked". The groups sum to `122 − ran`. The partial fixture shows no "of 100".
+5. **sales-pause-single-gate.**
+   - Change: `useSalesStatus` on all six surfaces and `/checkout`. The CLI upsell is gated. The retired APIs stop selling.
+   - Proof: with `paused:true`, no `$`, "Unlock", "See pricing" or "Sign in to fix" appears on 7 pages. With `paused:false`, the prices return.
+6. **signin-saves-the-scan.**
+   - Change: the callback honours `next` and claims `?s=` into `scans`. One sign-in sentence. Gluecron listed with its reason. Header avatar.
+   - Proof: mocked OAuth from a result returns to that result, and the dashboard lists it.
+7. **dashboard-activation-checklist** (needs 2 and 6).
+   - Change: `lib/activation.js`. The dashboard route selects `results`, unions scans and queue rows, and returns installations. Checklist, error state, `aria-expanded`.
+   - Proof: fixtures for 0/5, 401, 500 ("Could not load"), 2/5 with an unbound install, and 5/5 collapsed.
+8. **one-baseline-vocabulary.**
+   - Change: quickstart order is npx, connect, `baseline --init`, PR. The key moves to an optional step. Dead curl and "private beta" are removed. CLI "What now?" and the wizard print the npx line. Add `/docs/baseline`.
+   - Proof: `/docs/baseline` returns 200. No `--baseline `, `bin/gatetest.js` or 404 href. A snapshot of the wizard output.
+9. **gluecron-door** (needs 1).
+   - Change: `/connect/gluecron` with `NotifySignup`; topic `gluecron` added to `VALID_TOPICS`. Copy approved.
+   - Proof: the header link stays on-site. The page shows unavailable with Notify me and no install button. A stubbed submit confirms.
+10. **onboarding-admin-tab** (needs 7).
+    - Change: `OnboardingTab.tsx` and `lib/admin-onboarding.ts`.
+    - Proof: identical DOM in both admin themes. A row click opens the read-only checklist. The prober lists the Marketplace 404 with its file. An unreachable table shows "cannot tell".
 
-**Craig or an agent (measurement before any time is printed):**
-- rerun `npx -y -p @gatetest/cli@1.62.0 gatetest --suite quick` cold on a healthy machine and record wall-clock (01 got 300 s with no output on a loaded desktop);
-- walk the VS Code and MCP doors to a first finding and record the time.
+## 8. Craig-only
 
-## 9. Critic pass (2026-10-07): what each gap changed
-
-| # | Gap | Where it landed |
-|---|---|---|
-| 1 | Claim needs an App user token; sign-in is an OAuth App | §4 options a/b; PR2b; Craig-only; sign-in copy rewritten |
-| 2 | Install-callback CSRF | §4 identity match + `state`; PR2b control pair |
-| 3 | Private results via `?s=` | §3 sharing; §4; PR3 and PR7; metric row |
-| 4 | Claim can take an owned scan | §4 copy-not-move; §5; PR2c test |
-| 5 | Playground `lint` running repo code | Checked in code: hosted lint is pattern-only and runs no config; PR6 keeps it with a control pair; labelled in the result |
-| 6 | Anonymous facts vs "We store nothing" | PR7b, Craig sign-off; copy rule 8; Notify me line |
-| 7 | App write actions undeclared | PR3b with permissions sync; non-secret demo finding |
-| 8 | PRs too big | 2a/2b/2c, 3/3b, 8a/8b, 10a–10g |
-| 9 | Playwright cannot prove ownership | §8 node route tests; link check off the PR gate |
-| 10 | Unmeasured timings | §1 internal-only targets; copy rule 3; measurement tasks |
-| 11 | "98 need an account" | §3 coverage line from `suites.full`; applicability in PR7 |
-| 12 | CLI help "88-module" | §4; PR8b |
-| 13 | Unowned measured items | PR4, PR6, PR7 |
-| 14 | Home page components | PR5 |
-| 15 | Design-law items | PR10g |
-| 16 | Invite and CLI upload not built | Row 5 dropped; CLI out of sources until PR11 |
-| 17 | Import table before install | §3 Connect; PR8a |
-| 18 | Hero copy and Quick Scan pricing | Craig-only |
-| 19 | Anonymous rate limit | §3 rate-limited state; admin errors |
-| 20 | Dependencies | PR5 deps 6; PR3 deps 2b |
-| 21 | Mock defects | `mock-final.html` fixed (44 px small buttons, Details wiring, per-row stuck panels, table headers, fictional repos, ceiling sentence, grade withheld) |
-| 22 | Quickstart key step | PR8b |
+- **Make the Action public.** This flips `actionPublic`.
+- **Fix the production git-host credential.** It returns 401.
+- **Turn on the App setting "Request user authorization during installation".** Without it, an install binds to an account only through "Sign in to claim".
+- **Delete the 10-07 audit row:** `DELETE FROM installations WHERE host='github' AND installation_id='1' AND customer_email IS NULL;`
+- **Approve copy:** the H1, lede and precision line; the Gluecron page (Gluecron agrees first); the key wording.
+- **Decide on site-wide Geist and a `#000` black theme.** The public restyle is parked. These PRs remove banned hues and add shapes only.
