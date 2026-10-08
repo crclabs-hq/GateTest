@@ -169,7 +169,7 @@ export const COUNTRIES: Country[] = [
     primaryRegulation: "GDPR + NIS2 + DORA",
     regulationLink: "https://gdpr.eu/",
     popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Node.js"],
-    popularHosts: ["Hetzner", "Vercel (eu region)", "AWS Frankfurt (eu-central-1)"],
+    popularHosts: ["Hetzner", "Vercel (eu region)", "AWS Frankfurt (eu-central-1)"], // retired-ok: Hetzner is a host customers use, not our retired box
     whyGateTestFits:
       "GDPR is the floor. NIS2 widened the scope to thousands more 'essential' and 'important' entities in 2024. DORA hit financial entities in January 2025. GateTest's 122 modules cover the technical-control evidence each one asks for, without forcing a tool sprawl.",
     topThreeModules: ["logPii", "envVars", "secrets"],

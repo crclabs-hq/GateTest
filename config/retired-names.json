@@ -1,0 +1,14 @@
+{
+  "source": "gluecron.com ccantynz/tallrig Main docs/CURRENT.md @7f3ec483e",
+  "synced": "2026-10-08",
+  "retired": [
+    {"id":"crontech","regex":"\\bcrontech(?:\\.ai)?\\b","flags":"i","replacement":"Tallrig"},
+    {"id":"hetzner","regex":"\\bhetzner\\b","flags":"i","replacement":"box B (ssh tallrig)"},
+    {"id":"box-158","regex":"149\\.28\\.119\\.158","flags":"","replacement":"box B 64.177.13.38 (ssh tallrig)"},
+    {"id":"gluecron-vapron-remote","regex":"gluecron\\.vapron\\.ai","flags":"i","replacement":"gluecron.com"},
+    {"id":"github-code-of-record","regex":"github\\.com/ccantynz-alt/(?:vapron|tallrig|crontech)","flags":"i","replacement":"gluecron.com ccantynz/tallrig"},
+    {"id":"apps-web","scope":["tallrig"],"regex":"\\bapps/web(?![-\\w])","flags":"","replacement":"apps/web-v3"},
+    {"id":"github-actions","scope":["tallrig"],"regex":"GitHub Actions","flags":"i","replacement":".gluecron/workflows (Rule-1 gate on box B)"},
+    {"id":"cloudflare-in-path","scope":["tallrig"],"regex":"cloudflare (?:proxy|proxied|tunnels?|dns|nameservers?)|(?:behind|proxied (?:by|through)|fronted by|via) cloudflare","flags":"i","replacement":"our own edge (Caddy + bun-gateway) and on-box DNS"}
+  ]
+}

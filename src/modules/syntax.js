@@ -449,7 +449,7 @@ class SyntaxModule extends BaseModule {
     // Discover every tsconfig.json in the workspace (depth-limited so we
     // don't walk node_modules). Then run tsc only in directories where
     // the tsconfig is "real" — i.e. has compilerOptions configured. Stub
-    // tsconfigs at monorepo roots (Crontech, Turborepo, etc.) often
+    // tsconfigs at monorepo roots (Tallrig, Turborepo, etc.) often
     // exist only as `extends`-only or empty-shell configs; running
     // `npx tsc` against them produces TS6142 "jsx not set" / TS6053 "no
     // inputs found" noise that drowns out real findings.

@@ -7,12 +7,13 @@
  * and crashes the module at LOAD time with `ReferenceError: X is not
  * defined`.
  *
- * Crontech shipped three of these in a single day (2026-05-24):
+ * Tallrig (then under its first name) shipped three of these in a single
+ * day (2026-05-24):
  *   - resolveTenantCapForHotPath in apps/api/src/cdn/handler.ts
  *   - createBuilderPublicApiApp in apps/api/src/index.ts
  *   - buildTrackingApp in apps/api/src/index.ts
  *
- * All crashed crontech-api on systemd start; rollback also failed
+ * All crashed the platform's API unit on systemd start; rollback also failed
  * because the previous SHA had the same class of bug; production was
  * down for hours. tsc would have caught all three at the merge gate.
  *
@@ -35,7 +36,7 @@
  * shape that crashes on module import). Function bodies are
  * intentionally NOT scanned in V1 because parameter / closure /
  * hoisted-function scope tracking is brittle without a real parser
- * and the false-positive cost dominates the catch rate. The Crontech
+ * and the false-positive cost dominates the catch rate. The Tallrig
  * bug class is module-load-time use, which V1 covers cleanly.
  */
 
@@ -292,7 +293,7 @@ class UndefinedRefModule extends BaseModule {
     //
     // Template literals: entire contents (INCLUDING `${...}` expressions)
     // are stripped. We lose the ability to detect undefined refs inside
-    // template expressions, but the Crontech bug class is plain
+    // template expressions, but the Tallrig bug class is plain
     // `{ key: undefinedName }` object literals — not template
     // interpolations. Preserving template expressions was attempted in
     // V1 but tracking template-brace nesting across multi-line literals
@@ -463,7 +464,7 @@ class UndefinedRefModule extends BaseModule {
     }
     // `for (const X of ...)`, `for (let X = 0; ...)`, `for (const X in ...)`.
     // The loop binding is in scope for the whole for-body — common cause
-    // of false-positives until covered. Crontech FP class.
+    // of false-positives until covered. Tallrig FP class.
     for (const m of src.matchAll(/\bfor\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\b/g)) {
       scope.add(m[1]);
     }
@@ -477,7 +478,7 @@ class UndefinedRefModule extends BaseModule {
     // Arrow function destructure param: `({ a, b }) =>` — strictly require
     // `=>` to disambiguate from object-literal arguments. A broader pattern
     // like `[(,=]\s*\{...\}\s*[,)=:]` accidentally absorbs object literals
-    // in function calls (the Crontech bug shape) into the scope set and
+    // in function calls (the Tallrig bug shape) into the scope set and
     // suppresses the rule entirely.
     for (const m of src.matchAll(/\(\s*\{([^{}]+)\}\s*\)\s*=>/g)) {
       this._parseDestructureNames(m[1]).forEach((n) => scope.add(n));
@@ -643,7 +644,7 @@ class UndefinedRefModule extends BaseModule {
     //
     //   { keyName: undefinedFunctionName, ... }
     //
-    // This is the EXACT shape of all three Crontech bugs from
+    // This is the EXACT shape of all three Tallrig bugs from
     // 2026-05-24 (resolveTenantCapForHotPath, createBuilderPublicApiApp,
     // buildTrackingApp) — a config object passes a function-as-value
     // where the function name was never imported.
@@ -680,7 +681,7 @@ class UndefinedRefModule extends BaseModule {
 
   _shouldFlag(name, inScope) {
     // Conservative thresholds chosen to MAXIMISE catch rate on the
-    // Crontech bug class while keeping FP rate near zero on real
+    // Tallrig bug class while keeping FP rate near zero on real
     // codebases. The three real bugs we're targeting are 16-28 chars,
     // all camelCase or PascalCase function names. Short common variable
     // names (`owner`, `repo`, `state`, `data`) are >99% of FP volume,
@@ -692,13 +693,13 @@ class UndefinedRefModule extends BaseModule {
     if (/^\d/.test(name)) return false;
     // Must look like a camelCase function / factory / handler name —
     // lowercase first letter AND a camelCase boundary later in the name
-    // (lowercase → uppercase transition). All three Crontech crashing
+    // (lowercase → uppercase transition). All three Tallrig crashing
     // names match: `resolveTenantCapForHotPath`, `createBuilderPublicApiApp`,
     // `buildTrackingApp`.
     //
     // Deliberately excluded by the lowercase-start requirement:
     //   - PascalCase brand names embedded in JSX text content
-    //     (`GateTest`, `Crontech`, `Cloudflare` — common dogfood FPs)
+    //     (`GateTest`, `Tallrig`, `Cloudflare` — common dogfood FPs)
     //   - React components / class names referenced as values (rare in
     //     practice; usually JSX or `new` constructors which sit in
     //     different positional contexts)
@@ -707,7 +708,7 @@ class UndefinedRefModule extends BaseModule {
     //     a different bug class than this module owns)
     //
     // Trade-off accepted: this module is laser-focused on the
-    // "undefined-function-as-config-value" shape that crashed Crontech.
+    // "undefined-function-as-config-value" shape that crashed Tallrig.
     // Broader shapes (PascalCase class refs, top-level Component values)
     // are left for V2 / a future module.
     if (!/^[a-z]/.test(name)) return false;

@@ -1,7 +1,7 @@
 name: Empire Smoke (cross-product)
 
 # Cross-product uptime probe over Craig's three live deployments: Tallrig (the
-# platform — named Vapron until 2026-09-14, Crontech before that),
+# platform — named Vapron until 2026-09-14),
 # Gluecron and GateTest.
 #
 # WHY THIS FILE EXISTS
@@ -11,8 +11,8 @@ name: Empire Smoke (cross-product)
 # key was decorative — so the probe had NEVER RUN, from the day it was
 # written until 2026-08-29. That was Known Issue #102.
 #
-# It had rotted accordingly: the platform had been renamed (Crontech ->
-# Vapron, 2026-06-12) and three of its five probes could not have passed —
+# It had rotted accordingly: the platform had been renamed (to Vapron,
+# 2026-06-12) and three of its five probes could not have passed —
 # hosts that no longer resolved, a homepage keyword naming the old brand,
 # and a health probe demanding `ok:true` from a platform that answers
 # `{"status":"ok"}`. All fixed and verified green against the live estate
@@ -25,8 +25,9 @@ name: Empire Smoke (cross-product)
 # This asks "is the estate up?" — Tallrig and Gluecron are not covered by
 # anything else.
 #
-# The `crontech-redirect` probe was dropped 2026-10-07. Reason:
-# crontech.ai retired (Craig, 2026-10-07) — no redirect left to guard.
+# The legacy-domain redirect probe was dropped 2026-10-07: the platform's
+# first domain is retired (Craig, 2026-10-07) — no redirect left to guard.
+# 2026-10-08: the platform's /api/platform-status is live and probed.
 #
 # Needs no secrets: every probe is a GET, a DNS lookup or a TLS handshake
 # against a public endpoint. A monitor that needs credentials tends not to

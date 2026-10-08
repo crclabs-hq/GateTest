@@ -3,7 +3,7 @@
 /**
  * Platform dispatch — POSTs a runtime-scan job from GateTest to the platform
  * worker tier (Tallrig; the file keeps its pre-rename name so nothing that
- * requires it moves — the platform was Crontech, then Vapron, now Tallrig).
+ * requires it moves — the platform was Vapron, now Tallrig).
  *
  * Why this exists:
  *   The /api/web/scan endpoint runs on Vercel-style serverless infra

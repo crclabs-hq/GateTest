@@ -40,7 +40,7 @@
  *     `actions:` scope, so any `gh run view` / `gh run download` / direct
  *     `/repos/.../actions/runs/...` API call silently 403s. The downstream
  *     workflow runs, errors out fetching upstream logs, and the operator
- *     spends hours blaming the wrong layer. Crontech's ai-deploy-supervisor
+ *     spends hours blaming the wrong layer. Tallrig's ai-deploy-supervisor
  *     hit this in production 2026-05-24 — every failed-deploy diagnosis
  *     hid behind the supervisor's own 403.
  *   - Workflow using `github/codeql-action/upload-sarif@*` but no
@@ -48,7 +48,7 @@
  *     workflow-runs API to attach SARIF results to the right run.
  *     Without the scope it fails with `"Resource not accessible by
  *     integration"` and the GitHub Security tab never sees the SARIF.
- *     Crontech's stale-installed GateTest workflow hit this 2026-05-25;
+ *     Tallrig's stale-installed GateTest workflow hit this 2026-05-25;
  *     OUR OWN ci.yml had the same bug. Static catch prevents recurrence.
  *     WARNING, not error (2026-09-14): GitHub's own upload-sarif docs
  *     require `actions: read` only for PRIVATE repositories — on a

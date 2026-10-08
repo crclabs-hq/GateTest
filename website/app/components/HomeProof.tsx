@@ -4,8 +4,8 @@
  * Three moves, for the buyer who isn't an HN developer:
  *   1. ROI — the real cost is the fragmented stack GateTest replaces.
  *   2. Proof — a real scan on a real production repo, with real numbers
- *      (Crontech — the platform now named Tallrig — from
- *      docs/proofs/phase-2-3-crontech-real-customer-grade.md, a dated proof).
+ *      (the platform now named Tallrig, scanned under its first name — from
+ *      docs/proofs/phase-2-3-crontech-real-customer-grade.md, a dated proof). retired-ok: dated proof filename
  *      Honest and verifiable — Bible Forbidden #1.
  *   3. Staying power — each new model generation still has the limitations
  *      GateTest solves, so this is a permanent layer, not a one-generation
