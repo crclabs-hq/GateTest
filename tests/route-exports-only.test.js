@@ -7,9 +7,12 @@
 // else (the 2026-10-07 case: website/app/api/status/route.ts exporting the
 // REQUIRED / IMPORTANT env catalogue for the admin Overview) compiles, then
 // fails `next build --webpack` at "Running TypeScript" with TS2344
-// "Property 'REQUIRED' is incompatible with index signature". Only a full
-// build caught it. This test catches it in seconds: shared values belong in
-// app/lib (the catalogue lives in app/lib/env-catalogue.js, Doctrine #4).
+// "Property 'REQUIRED' is incompatible with index signature". The default
+// Turbopack `next build` (what the box deploy runs) does NOT catch it —
+// measured 2026-10-08 on c0bd34e6 with the exports put back: exit 0, 301/301
+// pages. So only a webpack build saw it. This test catches it in seconds:
+// shared values belong in app/lib (the catalogue lives in
+// app/lib/env-catalogue.js, Doctrine #4).
 // =============================================================================
 
 const { describe, it } = require('node:test');
@@ -74,7 +77,7 @@ describe('route modules export route fields only', () => {
     const offenders = [];
     for (const file of routeFiles(APP)) {
       const extra = exportedNames(fs.readFileSync(file, 'utf8')).filter((n) => !ALLOWED.has(n));
-      if (extra.length) offenders.push(`${path.relative(APP, file)}: ${extra.join(', ')}`);
+      if (extra.length) offenders.push(`${path.relative(APP, file).split(path.sep).join('/')}: ${extra.join(', ')}`);
     }
     assert.deepEqual(offenders, [], 'move these exports into app/lib and import them from there');
   });
