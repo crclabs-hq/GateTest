@@ -50,6 +50,10 @@ import { getDb } from "@/app/lib/db";
 import { scoreToGrade, renderBadge, relativeTimeShort } from "@/app/lib/badge-svg";
 import { siteUrl } from "@/app/lib/site-url";
 import { flakeSegment } from "@/app/lib/flake-badge";
+// A saved free scan (lib/scan-claim.js) is never an account scan: it moves no
+// badge and no public count. One definition of its tier, passed as a value.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { FREE_TIER } = require("@/app/lib/scan-claim") as { FREE_TIER: string };
 
 export const dynamic = "force-dynamic";
 
@@ -94,6 +98,7 @@ export async function GET(
       WHERE repo_url ILIKE ${"%" + owner + "/" + repo}
         AND status = 'completed'
         AND score IS NOT NULL
+        AND tier <> ${FREE_TIER}
       ORDER BY completed_at DESC NULLS LAST, created_at DESC
       LIMIT 1
     `;

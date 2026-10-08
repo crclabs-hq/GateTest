@@ -15,6 +15,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "../../../lib/db";
 import { scoreToGrade } from "../../../lib/badge-svg";
+// A saved free scan (lib/scan-claim.js) is never an account scan: it moves no
+// badge and no public count. One definition of its tier, passed as a value.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { FREE_TIER } = require("@/app/lib/scan-claim") as { FREE_TIER: string };
 
 export const dynamic = "force-dynamic";
 
@@ -65,6 +69,7 @@ export async function GET(req: NextRequest) {
       WHERE repo_url LIKE ${"%" + repo}
         AND status = 'completed'
         AND score IS NOT NULL
+        AND tier <> ${FREE_TIER}
       ORDER BY created_at DESC
       LIMIT 1
     `;

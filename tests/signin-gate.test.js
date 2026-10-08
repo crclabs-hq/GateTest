@@ -175,12 +175,43 @@ describe('wiring', () => {
       assert.match(init, /safeNext\(request\.nextUrl\.searchParams\.get\("next"\)\)/);
       assert.match(init, new RegExp(`cookieStore\\.set\\("${cookie}", next, \\{\\s*httpOnly: true`), 'next travels in an httpOnly cookie');
       const cb = read(callback);
-      assert.match(cb, new RegExp(`safeNext\\(cookieStore\\.get\\("${cookie}"\\)\\?\\.value\\) \\?\\? "/dashboard"`));
+      assert.match(cb, new RegExp(`safeNext\\(cookieStore\\.get\\("${cookie}"\\)\\?\\.value\\)( \\?\\? "/dashboard"|;\\s*const landing = next \\?\\? "/dashboard")`));
       assert.match(cb, /NextResponse\.redirect\(`\$\{baseUrl\}\$\{landing\}`\)/, 'success lands on next');
-      assert.match(cb, /\/login\?error=/, 'callback failures land where the message is shown');
+      assert.match(cb, /\/login\?error=|loginErrorPath\(code, next\)/, 'callback failures land where the message is shown');
       assert.doesNotMatch(cb, /\/dashboard\?error=/, 'anonymous /dashboard is gated - an error there is never seen');
     });
   }
+});
+
+// Onboarding PR 6: a failed sign-in keeps `next` (so trying again still lands
+// on the result being saved), and every offered sign-in saves a pending claim.
+describe('sign-in callbacks keep next on failure and save the pending scan', () => {
+  const gate = require('../website/app/lib/session-gate.js');
+
+  it('loginErrorPath keeps a safe next and drops an unsafe one', () => {
+    assert.equal(gate.loginErrorPath('invalid_state', '/playground?saved=scn_0123456789abcdef01'),
+      '/login?error=invalid_state&next=%2Fplayground%3Fsaved%3Dscn_0123456789abcdef01');
+    assert.equal(gate.loginErrorPath('invalid_state', null), '/login?error=invalid_state');
+    assert.equal(gate.loginErrorPath('invalid_state', 'https://evil.example/'), '/login?error=invalid_state');
+    assert.equal(gate.loginErrorPath('invalid_state', '//evil.example/'), '/login?error=invalid_state');
+  });
+
+  for (const rel of ['app/api/auth/callback/route.ts', 'app/api/auth/google/callback/route.ts', 'app/api/auth/gluecron/callback/route.ts']) {
+    it(`${rel}: every failure goes through fail(), which keeps next; the claim is saved before landing`, () => {
+      const cb = read(rel);
+      assert.match(cb, /const fail = \(code: string\) => NextResponse\.redirect\(`\$\{baseUrl\}\$\{loginErrorPath\(code, next\)\}`\);/);
+      assert.doesNotMatch(cb, /redirect\(`\$\{baseUrl\}\/login\?error=/, 'a bare /login?error= redirect drops next');
+      assert.ok((cb.match(/return fail\("\w+"\);/g) || []).length >= 4, 'failures use fail()');
+      assert.match(cb, /await saveClaimOnSignIn\(claimCookie, email, sessionSecret\);[\s\S]{0,400}?\n\s*const response = NextResponse\.redirect\(`\$\{baseUrl\}\$\{landing\}`\);/, 'the claim is saved before the landing redirect');
+      assert.match(cb, /if \(claimCookie\) cookieStore\.delete\(CLAIM_COOKIE\);/);
+    });
+  }
+
+  it('the email + password login saves the pending scan too', () => {
+    const src = read('app/api/auth/password/login/route.ts');
+    assert.match(src, /await saveClaimOnSignIn\(claimCookie, result\.customer\.email, sessionSecret\(\)\);/);
+    assert.match(src, /if \(claimCookie\) \(await cookies\(\)\)\.delete\(CLAIM_COOKIE\);/);
+  });
 });
 
 // ── Providers on /login (owner directive 2026-09-29) ─────────────────────────
@@ -215,10 +246,10 @@ const linksOf = (list) => list.filter((e) => e.href).map((e) => e.id);
 const soonOf = (list) => list.filter((e) => !e.href).map((e) => e.id);
 
 describe('/login providers — a button iff the provider is configured', () => {
-  it('nothing configured: no buttons, only the honest coming-soon lines', ts, () => {
+  it('nothing configured: no buttons, only the honest unavailable rows', ts, () => {
     const list = withEnv({}, () => providers.signInProviders({ available: available() }));
     assert.deepEqual(linksOf(list), []);
-    assert.deepEqual(soonOf(list), ['gluecron', 'password']);
+    assert.deepEqual(soonOf(list), ['password', 'gluecron']);
   });
 
   it('GitHub only (production today)', ts, () => {
@@ -237,11 +268,14 @@ describe('/login providers — a button iff the provider is configured', () => {
     assert.equal(list[1].href, '/api/auth/google');
   });
 
-  it('all three OAuth providers, GitLab last', ts, () => {
+  // 05-synthesis.md §3 "Sign in" (2026-10-08): GitLab is hidden until it is
+  // walked end to end. Not offered, not listed as unavailable, even when set.
+  it('GitLab is hidden even when configured; GitHub and Google keep their order', ts, () => {
     const list = withEnv({ ...BASE, GITHUB_CLIENT_ID: 'id', GITHUB_CLIENT_SECRET: 's', GOOGLE_CLIENT_ID: 'g', GOOGLE_CLIENT_SECRET: 'gs', GITLAB_CLIENT_ID: 'l', GITLAB_CLIENT_SECRET: 'ls' },
-      () => providers.signInProviders({ available: available(), next: '/scan/status?id=1' }));
-    assert.deepEqual(linksOf(list), ['github', 'google', 'gitlab']);
-    assert.equal(list[2].href, '/api/auth/gitlab?next=%2Fscan%2Fstatus%3Fid%3D1');
+      () => providers.signInProviders({ available: available(), next: '/scan/status?id=1', passwordAuth: true }));
+    assert.deepEqual(linksOf(list), ['github', 'google', 'password']);
+    assert.ok(!list.some((e) => e.id === 'gitlab'), 'GitLab appears nowhere in the list');
+    assert.ok(providers.HIDDEN.has('gitlab'));
   });
 
   it('a provider with only a client id (no secret) is NOT offered', ts, () => {
@@ -256,12 +290,12 @@ describe('/login providers — a button iff the provider is configured', () => {
     assert.deepEqual(linksOf(list), []);
   });
 
-  it('Gluecron unconfigured: a muted line with no href, and the copy names no env var', () => {
+  it('Gluecron unconfigured: an unavailable row with its reason and no href, and the copy names no env var', () => {
     const list = providers.signInProviders({ available: { github: true, google: true, gitlab: true } });
     const glue = list.find((e) => e.id === 'gluecron');
     assert.equal(glue.href, undefined);
-    assert.equal(glue.label, 'Sign in with Gluecron');
-    assert.equal(glue.note, 'coming soon');
+    assert.equal(glue.label, 'Gluecron');
+    assert.equal(glue.note, 'Gluecron sign-in is not switched on yet.');
     assert.doesNotMatch(providersSrc, /process\.env/, 'the list is pure; the page passes the getters in');
     assert.doesNotMatch(providersSrc, /GLUECRON_OAUTH/, 'no env leak in customer copy');
     assert.doesNotMatch(read('app/login/page.tsx'), /GLUECRON_OAUTH/);
@@ -283,7 +317,7 @@ describe('/login providers — a button iff the provider is configured', () => {
     const noSession = withEnv({ NEXT_PUBLIC_BASE_URL: 'https://example.test', GLUECRON_OAUTH_CLIENT_ID: 'glc' },
       () => providers.signInProviders({ available: available() }));
     assert.deepEqual(linksOf(noSession), []);
-    assert.deepEqual(soonOf(noSession), ['gluecron', 'password']);
+    assert.deepEqual(soonOf(noSession), ['password', 'gluecron']);
   });
 
   it('the Gluecron getter: redirect URI from NEXT_PUBLIC_BASE_URL, base URL from GLUECRON_OAUTH_BASE_URL > GLUECRON_BASE_URL > gluecron.com', ts, () => {
@@ -318,7 +352,8 @@ describe('/login providers — a button iff the provider is configured', () => {
 
   it('every error code a callback redirects with has copy', () => {
     for (const rel of ['app/api/auth/callback/route.ts', 'app/api/auth/google/callback/route.ts', 'app/api/auth/gitlab/callback/route.ts', 'app/api/auth/gluecron/callback/route.ts']) {
-      const codes = [...read(rel).matchAll(/\/login\?error=(\w+)`/g)].map((m) => m[1]);
+      const src = read(rel);
+      const codes = [...src.matchAll(/\/login\?error=(\w+)`/g), ...src.matchAll(/return fail\("(\w+)"\);/g)].map((m) => m[1]);
       assert.ok(codes.length >= 4, `${rel} redirects with ${codes.length} codes`);
       for (const code of codes) {
         assert.equal(typeof providers.ERROR_COPY[code], 'string', `${rel}: no copy for ${code}`);
@@ -333,9 +368,17 @@ describe('/login providers — a button iff the provider is configured', () => {
     assert.equal(providers.errorMessage(undefined), null);
   });
 
-  it('copy: an account starts with any sign-in; no provider "needs" another; Gluecron spelled exactly', () => {
+  it('copy: one sentence on /login and register; no provider "needs" another; Gluecron spelled exactly', () => {
     const page = read('app/login/page.tsx');
-    assert.match(page, /the first sign-in with any provider is how an account\s+starts/);
+    const register = read('app/login/password/register/page.tsx');
+    const parts = read('app/components/SignInParts.tsx');
+    assert.match(parts, /Signing in creates your account\./);
+    assert.match(parts, /Scan <code[^>]*>\{scanId\}<\/code> comes with you\./);
+    for (const src of [page, register]) {
+      assert.match(src, /<SignInSentence /, 'both pages render the one shared sentence');
+      assert.doesNotMatch(src, /no separate sign-up/i, 'never "no separate sign-up" beside "Create an account"');
+      assert.match(src, /<UnavailableRow /, 'both pages list what is not available, with its reason');
+    }
     assert.doesNotMatch(page, /signing in with GitHub is how an account starts/);
     for (const src of [page, providersSrc]) {
       assert.doesNotMatch(src, /needs? Gluecron/i);

@@ -12,9 +12,18 @@ import Footer from "./Footer";
  */
 const NO_CHROME_PREFIXES = ["/admin"];
 
-function bare(pathname: string | null): boolean {
-  return !!pathname && NO_CHROME_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+/**
+ * Onboarding routes keep the header and footer but drop the sister-product
+ * banner (onboarding audit 05-synthesis.md §2, PR 6): sign-in and checkout
+ * are a single task, not a place to advertise.
+ */
+const NO_STACK_PREFIXES = ["/login", "/checkout"];
+
+function underAny(pathname: string | null, prefixes: string[]): boolean {
+  return !!pathname && prefixes.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
+
+const bare = (pathname: string | null) => underAny(pathname, NO_CHROME_PREFIXES);
 
 export function SiteHeader() {
   const pathname = usePathname();
@@ -25,5 +34,5 @@ export function SiteHeader() {
 export function SiteFooter() {
   const pathname = usePathname();
   if (bare(pathname)) return null;
-  return <Footer />;
+  return <Footer stackBar={!underAny(pathname, NO_STACK_PREFIXES)} />;
 }

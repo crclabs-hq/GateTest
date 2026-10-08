@@ -3,13 +3,18 @@ import Link from "next/link";
 import StackBar from "./StackBar";
 import { distribution } from "../lib/distribution";
 
-export default function Footer() {
+/**
+ * `stackBar` is false on onboarding routes (/login, /checkout): a visitor
+ * part-way through signing in or paying is not shown the sister-product
+ * banner (onboarding audit 05-synthesis.md §2 and PR 6).
+ */
+export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
   return (
     <footer className="relative border-t border-border py-12 px-6 bg-background-warm">
       <div className="footer-accent-bar absolute top-0 left-0 right-0" aria-hidden="true" />
       <div className="mx-auto max-w-6xl">
-        <StackBar currentProduct="GateTest" />
-        <div className={`mt-12 grid sm:grid-cols-2 ${distribution.actionPublic ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-10 mb-12`}>
+        {stackBar && <StackBar currentProduct="GateTest" />}
+        <div className={`${stackBar ? "mt-12 " : ""}grid sm:grid-cols-2 ${distribution.actionPublic ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-10 mb-12`}>
           <div>
             <div className="flex items-center gap-2 mb-4">
               <div className="w-6 h-6 rounded bg-accent flex items-center justify-center">

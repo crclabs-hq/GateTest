@@ -61,6 +61,17 @@ function loginLocation(pathname, search) {
 }
 
 /**
+ * Where a sign-in callback sends a failure: /login with the error code AND
+ * the `next` the visitor started with, so "Try again" still lands them back
+ * where they were (onboarding PR 6: a failed sign-in must not lose the scan
+ * they were saving). `next` is re-validated; an unsafe one is dropped.
+ */
+function loginErrorPath(code, next) {
+  const safe = safeNext(next);
+  return `/login?error=${encodeURIComponent(code)}${safe ? `&next=${encodeURIComponent(safe)}` : ''}`;
+}
+
+/**
  * The gate. `{ ok: true }` lets the request through; `{ ok: false,
  * location }` is where to 307 an anonymous request. Fails closed: no
  * SESSION_SECRET, no cookie, a bad or expired cookie are all "anonymous".
@@ -75,4 +86,4 @@ function requireSession({ pathname, search, cookie, secret, verify }) {
   return { ok: false, location: loginLocation(pathname, search) };
 }
 
-module.exports = { PROTECTED_PREFIXES, isProtectedPath, safeNext, loginLocation, requireSession };
+module.exports = { PROTECTED_PREFIXES, isProtectedPath, safeNext, loginLocation, loginErrorPath, requireSession };

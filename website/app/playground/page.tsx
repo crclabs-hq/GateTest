@@ -11,6 +11,7 @@ import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
+import SaveScan, { SavedWithoutResult, savedShareToken } from "@/app/components/SaveScan";
 
 // One definition of the honesty formatting shared with the two API routes
 // (Doctrine #4) — the server-time headline (N3/F3) so a 0.1s engine number is
@@ -406,7 +407,9 @@ export default function PlaygroundPage() {
   // need a Suspense boundary just for this one optional feature.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const shared = params.get("s");
+    // `?saved=<scanId>` is the landing after "Save this scan" + sign-in: the
+    // same signed result, kept by this tab (components/SaveScan.tsx).
+    const shared = params.get("s") ?? savedShareToken(params);
     if (!shared) return;
     let cancelled = false;
     fetch("/api/playground/share", {
@@ -420,7 +423,8 @@ export default function PlaygroundPage() {
         if (r.ok && body.result) {
           setResult({ ...body.result, shareToken: shared });
           setIsSharedView(true);
-          setPermalink(window.location.href);
+          // A `?saved=` landing shares the signed `?s=` link, never its own URL.
+          setPermalink(params.get("s") ? window.location.href : `${window.location.origin}/playground?s=${shared}`);
           setGradeAnimating(false);
         } else {
           setError(body.error || "This shared link has expired or is invalid — run a new scan below.");
@@ -643,6 +647,9 @@ export default function PlaygroundPage() {
       <Section>
         <div className="max-w-5xl mx-auto space-y-12">
 
+        {/* Back from "Save this scan" + sign-in, before (or without) the result. */}
+        {!result && <SavedWithoutResult />}
+
         {/* ── Shared-scan banner ── */}
         {isSharedView && result && (
           <div className="rounded-xl border border-accent/25 bg-accent/5 px-4 py-3 flex items-center justify-between gap-3">
@@ -694,6 +701,9 @@ export default function PlaygroundPage() {
                     {result.scopeLabel ?? "scan scope not recorded"}
                   </p>
                 </div>
+
+                {/* Result, then save (05-synthesis.md §1): keep this scan in an account. */}
+                <SaveScan scanId={result.scanId} shareToken={result.shareToken} />
 
                 {/* Health score + module grid */}
                 <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-8 items-start">
