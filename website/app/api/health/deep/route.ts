@@ -14,6 +14,9 @@
  * through all three). This one can: five sub-checks — db, queue, ai, mail,
  * runtime — each with a status, its latency and a reason; overall
  * `ok` / `status`; HTTP 503 when a REQUIRED check is down, 200 otherwise.
+ * `ok` is true only when `status` is "ok" — a degraded verdict answers 200
+ * with `ok: false` (production read `ok:true` while degraded with queue and
+ * ai failing, 2026-10-07, so a monitor reading `.ok` saw green).
  * The verdict rules live in app/lib/health-composite.js (pure, tested);
  * this file only gathers the readings.
  *
