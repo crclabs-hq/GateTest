@@ -191,7 +191,6 @@ export function NuclearScanTab() {
             onClick={runNuclear}
             disabled={scanning}
             className="btn-primary px-6 py-3 text-sm font-bold disabled:opacity-50"
-            style={{ background: "#111827" }}
           >
             {scanning ? "Scanning..." : "Forensic Scan"}
           </button>
@@ -241,7 +240,6 @@ export function NuclearScanTab() {
                   onClick={fixEverything}
                   disabled={fixing || healGate.kind === "checking"}
                   className="btn-primary w-full py-4 text-base font-bold disabled:opacity-50"
-                  style={{ background: "#059669" }}
                 >
                   {fixing ? "Generating fix plan..." : "Fix Everything Automatically"}
                 </button>

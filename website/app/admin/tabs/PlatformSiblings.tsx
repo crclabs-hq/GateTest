@@ -119,11 +119,11 @@ export default function PlatformSiblings() {
   }, [load]);
 
   return (
-    <div className="rounded-xl bg-white/[0.04] border border-white/8 p-5 mb-6">
+    <div className="rounded-xl bg-[var(--gt-admin-surface-2)] border border-[var(--gt-admin-line)] p-5 mb-6">
       <div className="flex items-center justify-between mb-4">
         <div>
-          <h3 className="text-sm font-bold text-white">Platform Family</h3>
-          <p className="text-xs text-white/40">
+          <h3 className="text-sm font-bold text-[var(--gt-admin-ink-1)]">Platform Family</h3>
+          <p className="text-xs text-[var(--gt-admin-ink-3)]">
             Live health across {PLATFORM_NAME}, Gluecron, and GateTest.
             {report?.cached && <span className="ml-1">(cached)</span>}
           </p>
@@ -131,7 +131,7 @@ export default function PlatformSiblings() {
         <button
           onClick={load}
           disabled={loading}
-          className="text-xs px-3 py-1.5 rounded-lg bg-white/5 text-white/60 border border-white/10 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
+          className="gt-admin-btn text-xs"
         >
           {loading && !report ? "Loading…" : "Refresh"}
         </button>
@@ -214,7 +214,7 @@ export default function PlatformSiblings() {
       </div>
 
       {report?.generated_at && (
-        <p className="text-[10px] text-white/30 mt-3 font-mono">
+        <p className="text-[10px] text-[var(--gt-admin-ink-3)] mt-3 font-mono">
           Generated {formatRelative(report.generated_at)}
         </p>
       )}

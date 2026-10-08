@@ -100,12 +100,9 @@ const SHRINKING_ALLOWLIST = {
   // --- Admin shell (website/app/admin/**) — issue #691's scope, not #686's.
   //     Left untouched here on purpose; #691 restyles admin onto the same v2
   //     tokens this branch's theme system defines. ---
-  'admin/learning/page.tsx': 8,
+  'admin/learning/page.tsx': 7,
   'lib/admin-hue.js': 22, // ADMIN_THEME_TOKENS — the §2 palette CONTRACT that admin/tokens.css and the browser walk are tested against (a test oracle, never rendered); admin PR #1
-  'admin/tabs/NuclearScanTab.tsx': 2,
   'admin/tabs/PlatformSiblings.tsx': 1,
-  'admin/tabs/ServerScanTab.tsx': 1,
-  'admin/tabs/WatchdogPanel.tsx': 1,
 
   // --- Public pages/components not in this branch's #686 phase-2 scope yet,
   //     or whose remaining literal is a status-colour dot deliberately kept

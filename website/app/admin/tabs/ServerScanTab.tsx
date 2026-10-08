@@ -115,7 +115,6 @@ export function ServerScanTab() {
                   onClick={generateFixes}
                   disabled={generatingFixes}
                   className="btn-primary px-4 py-2 text-xs disabled:opacity-50"
-                  style={{ background: "#059669" }}
                 >
                   {generatingFixes ? "Generating..." : `Generate Fixes`}
                 </button>

@@ -42,7 +42,7 @@ const adminCss = read(ADMIN, 'admin.css');
 const RATCHET = Object.freeze({
   'compliance/page.tsx': 20,
   'feedback/page.tsx': 5,
-  'health/page.tsx': 21,
+  'health/page.tsx': 18,
   'integrations/tallrig/page.tsx': 3,
   'learning/page.tsx': 14,
   'pipeline-trace/formatters.ts': 2,
@@ -209,6 +209,43 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     const rule = adminCss.match(/\.gt-admin-sidebar \{([^}]*)\}/);
     assert.ok(rule, '.gt-admin-sidebar rule missing');
     assert.match(rule[1], /background:\s*var\(--gt-admin-bg\)/);
+  });
+
+  it('no primary button sets its own colour inline (an inline style beats the ink rule and paired ink-on-ink in Black)', () => {
+    // Reviewer, PR #991: Forensic Scan kept style={{ background: "#111827" }},
+    // so in Black its #000 label sat on #111827 at 1.18:1. Five buttons did it.
+    const tagsWith = (src, needle) => {
+      const out = [];
+      for (let at = src.indexOf(needle); at !== -1; at = src.indexOf(needle, at + 1)) {
+        const open = src.lastIndexOf('<', at);
+        let depth = 0;
+        let end = open;
+        for (; end < src.length; end++) {
+          const ch = src[end];
+          if (ch === '{') depth++;
+          else if (ch === '}') depth--;
+          else if (ch === '>' && depth === 0) break;
+        }
+        out.push(src.slice(open, end + 1));
+      }
+      return out;
+    };
+    const inlineColour = /style=\{\{[^}]*\b(?:background(?:Color)?|color)\s*:/;
+    // POSITIVE CONTROL: the shape that shipped is caught; NEGATIVE: a plain one is not.
+    const shipped = '<button\n onClick={() => run()}\n className="btn-primary px-6"\n style={{ background: "#111827" }}\n>';
+    assert.equal(tagsWith(shipped, 'btn-primary').filter((t) => inlineColour.test(t)).length, 1);
+    assert.equal(tagsWith('<button onClick={() => run()} className="btn-primary">', 'btn-primary').filter((t) => inlineColour.test(t)).length, 0);
+
+    const offenders = [];
+    let seen = 0;
+    for (const file of scanned().filter((f) => /\.[jt]sx$/.test(f))) {
+      for (const tag of tagsWith(read(file), 'btn-primary')) {
+        seen++;
+        if (inlineColour.test(tag)) offenders.push(`${rel(file)}: ${tag.replace(/\s+/g, ' ').slice(0, 120)}`);
+      }
+    }
+    assert.ok(seen > 10, `anti-vacuity: only ${seen} primary buttons found`);
+    assert.deepEqual(offenders, [], 'drop the inline background/color — .gt-admin-scope .btn-primary is the one definition');
   });
 
   it('primary controls are ink; the accent marks only the current nav and focus in the shell', () => {

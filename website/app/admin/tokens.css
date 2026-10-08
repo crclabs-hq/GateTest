@@ -196,12 +196,6 @@
 .gt-admin-scope .border-l-red-500 { border-left-color: var(--gt-admin-ink-1); }
 .gt-admin-scope .border-l-amber-500 { border-left-color: var(--gt-admin-ink-2); }
 
-.gt-admin-scope :is(.from-amber-500, .to-red-500) {
-  --tw-gradient-from: var(--gt-admin-ink-1);
-  --tw-gradient-to: var(--gt-admin-ink-1);
-  color: var(--gt-admin-bg);
-}
-.gt-admin-scope .shadow-amber-500\/25 { --tw-shadow-color: var(--gt-admin-overlay); }
 .gt-admin-scope .ring-amber-500\/30 { --tw-ring-color: var(--gt-admin-line-strong); }
 
 /* === Buttons and callouts for token-native pages (hn-launch first) ====== */

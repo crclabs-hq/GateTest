@@ -247,15 +247,9 @@ export default function HealthPage() {
           <button
             onClick={runSelfTest}
             disabled={running}
-            className={`w-full py-6 rounded-2xl text-lg font-bold transition-all shadow-lg disabled:opacity-60 ${
-              allGreen
-                ? "bg-gradient-to-r from-green-500 to-emerald-600 text-white shadow-green-500/30"
-                : ready
-                ? "bg-gradient-to-r from-green-500 to-teal-500 text-white shadow-green-500/25"
-                : report && report.summary.fail > 0
-                ? "bg-gradient-to-r from-amber-500 to-red-500 text-white shadow-amber-500/25"
-                : "bg-gradient-to-r from-green-500 to-emerald-600 text-white shadow-green-500/25 hover:shadow-green-500/40"
-            }`}
+            // A primary action is ink in both themes; the state is in the label
+            // and its mark, never in a gradient (white on green-500 was 2.3:1).
+            className="btn-primary w-full py-6 rounded-2xl text-lg font-bold disabled:opacity-60"
           >
             <div className="flex items-center justify-center gap-3">
               {running ? (

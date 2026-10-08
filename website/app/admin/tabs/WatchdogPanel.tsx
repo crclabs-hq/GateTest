@@ -202,7 +202,6 @@ export function WatchdogPanel() {
                 onClick={fixAllFailing}
                 disabled={batchRunning || loading}
                 className="btn-primary px-4 py-2 text-xs font-semibold disabled:opacity-50"
-                style={{ background: "#059669" }}
               >
                 {batchRunning ? "Fixing…" : `Fix All ${failCount} Failing`}
               </button>

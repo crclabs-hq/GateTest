@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import hue from "../app/lib/admin-hue.js";
+import { CONTROL_SELECTOR, walkControlContrast, lowContrast, unmeasuredControls } from "./admin-contrast";
 
 // Admin PR #1 — "Tokens, Geist, hue ratchet" (docs/admin-audit/05-synthesis.md
 // §6, proof 1): no hue in 0–65° or 330–360° on ANY /admin route, in either
@@ -186,6 +187,7 @@ async function settle(page: Page) {
 }
 
 const measure = (page: Page) => page.evaluate(walkColours, hue.PICTOGRAPHIC_RE.source);
+const measureControls = (page: Page) => page.evaluate(walkControlContrast, CONTROL_SELECTOR);
 
 const allowed = (route: string, element: string) => HUE_ALLOWLIST.some((a) => a.route === route && a.element.test(element));
 
@@ -238,9 +240,16 @@ async function walkAdmin(page: Page, theme: (typeof THEMES)[number], width: numb
 
   const breaches: string[] = [];
   const unreadable: string[] = [];
-  const take = (where: string, walk: Walk) => {
+  const faint: string[] = [];
+  let controls = 0;
+  const take = async (where: string, walk: Walk) => {
     breaches.push(...warmBreaches(where, walk));
     unreadable.push(...walk.unreadable.map((u) => `${where} ${u}`), ...blankGlyphs(where, walk));
+    // Hue alone let ink-on-ink through (PR #991 review): judge every label's contrast too.
+    const samples = await measureControls(page);
+    controls += samples.length;
+    faint.push(...lowContrast(where, samples));
+    unreadable.push(...unmeasuredControls(where, samples));
   };
   fs.mkdirSync(SCREENS, { recursive: true });
   for (const route of routes) {
@@ -249,7 +258,7 @@ async function walkAdmin(page: Page, theme: (typeof THEMES)[number], width: numb
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme.stored);
     const walk = await measure(page);
     expect(walk.elements, `${route} rendered nothing to measure`).toBeGreaterThan(10);
-    take(route, walk);
+    await take(route, walk);
     await page.screenshot({ path: path.join(SCREENS, `${slug(route)}-${theme.name}-${width}${tag}.png`) });
   }
 
@@ -264,10 +273,11 @@ async function walkAdmin(page: Page, theme: (typeof THEMES)[number], width: numb
     const name = ((await tabs.nth(i).textContent()) || `tab-${i}`).trim();
     await tabs.nth(i).click();
     await settle(page);
-    take(`/admin [tab: ${name}]`, await measure(page));
+    await take(`/admin [tab: ${name}]`, await measure(page));
     await page.screenshot({ path: path.join(SCREENS, `admin-tab-${slug(name)}-${theme.name}-${width}${tag}.png`) });
   }
-  return { breaches, unreadable };
+  expect(controls, "anti-vacuity: the contrast walk measured labelled controls").toBeGreaterThan(20);
+  return { breaches, unreadable, faint };
 }
 
 test.describe("admin tokens: proof 1, no warm hue on any /admin route", () => {
@@ -280,9 +290,10 @@ test.describe("admin tokens: proof 1, no warm hue on any /admin route", () => {
         await page.setViewportSize(vp);
         await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
         await signIn(page);
-        const { breaches, unreadable } = await walkAdmin(page, theme, vp.width, "");
+        const { breaches, unreadable, faint } = await walkAdmin(page, theme, vp.width, "");
         expect(unreadable, "colours or glyphs the walk could not read (cannot tell is not a pass)").toEqual([]);
         expect(breaches, "warm hues rendered in the admin").toEqual([]);
+        expect(faint, "control labels under WCAG AA (4.5:1, 3:1 large)").toEqual([]);
       });
     }
   }
@@ -300,10 +311,11 @@ test.describe("admin tokens: proof 1, no warm hue on any /admin route", () => {
         failed++;
         return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"forced by admin-tokens.spec"}' });
       });
-      const { breaches, unreadable } = await walkAdmin(page, theme, 1440, "-api500");
+      const { breaches, unreadable, faint } = await walkAdmin(page, theme, 1440, "-api500");
       expect(failed, "anti-vacuity: the panels did call /api and got 500").toBeGreaterThan(0);
       expect(unreadable, "colours or glyphs the walk could not read (cannot tell is not a pass)").toEqual([]);
       expect(breaches, "warm hues rendered in the admin's failure states").toEqual([]);
+      expect(faint, "control labels under WCAG AA in the failure states").toEqual([]);
     });
   }
 });
@@ -373,6 +385,37 @@ test.describe("admin tokens: the walk's own controls", () => {
     expect(hue.breaksHueLaw(planted.color)).toBe(false);
     expect(planted.weight, "danger keeps its emphasis as weight").toBe("600");
   });
+
+  for (const theme of THEMES) {
+    test(`CONTRAST CONTROL PAIR (${theme.name}): a primary button with its own inline background is caught; the ink one is not`, async ({ page }) => {
+      await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
+      await signIn(page);
+      await page.goto("/admin/health");
+      await settle(page);
+      expect(lowContrast("/admin/health", await measureControls(page)), "the page is clean before planting").toEqual([]);
+      await page.evaluate(() => {
+        const host = document.querySelector(".gt-admin-page")!;
+        const plant = (id: string, inline: string) => {
+          const b = document.createElement("button");
+          b.id = id;
+          b.className = "btn-primary px-6 py-3 text-sm";
+          b.textContent = "planted";
+          if (inline) b.setAttribute("style", inline);
+          host.appendChild(b);
+        };
+        plant("ink", "");
+        plant("inline-111827", "background: #111827"); // the Forensic Scan button that shipped
+        plant("inline-0f766e", "background: #0f766e"); // "Refresh confidence"
+      });
+      const found = lowContrast("/admin/health", await measureControls(page)).join("\n");
+      expect(found).not.toMatch(/button#ink/);
+      if (theme.name === "black") {
+        // Black labels are #000: on the reviewer's two grounds they measured 1.18:1 and 3.84:1.
+        expect(found).toMatch(/1\.1\d:1 .*button#inline-111827/);
+        expect(found).toMatch(/3\.8\d:1 .*button#inline-0f766e/);
+      }
+    });
+  }
 });
 
 test.describe("admin tokens: theme contract, rail, Geist, theme control", () => {
