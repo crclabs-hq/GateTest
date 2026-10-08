@@ -426,7 +426,7 @@ const DEFAULT_CONFIG = {
       // explorer: clicks every button + form + dropdown via Playwright,
       // catches "button doesn't fire" and post-click JS errors. Skips
       // gracefully when Chromium isn't available (Vercel today; lights
-      // up when Crontech worker is wired).
+      // up when the Tallrig worker is wired).
       'explorer',
       // visualRegression: full-page screenshot diffing against a stored
       // baseline, catches redesigns / broken layouts that no static or
@@ -485,17 +485,17 @@ const DEFAULT_CONFIG = {
       'performance',
       'liveCrawler',     // 404 / 500 / broken-image / redirect-chain on the live URL; runs BEFORE `links` (#681 item 4)
       'links',           // repo scan: file-based link check; live scan: consumes liveCrawler's result via config._allResults
-      'runtimeErrors',   // live JS errors / CSP violations (needs Crontech worker)
-      'explorer',        // "button doesn't fire" detection (needs Crontech worker)
-      'visualRegression', // full-page screenshot diff vs stored baseline (needs Crontech worker)
-      'interactiveElements', // safe link liveness + destructive-skip button crawler (needs Crontech worker)
+      'runtimeErrors',   // live JS errors / CSP violations (needs the Tallrig worker)
+      'explorer',        // "button doesn't fire" detection (needs the Tallrig worker)
+      'visualRegression', // full-page screenshot diff vs stored baseline (needs the Tallrig worker)
+      'interactiveElements', // safe link liveness + destructive-skip button crawler (needs the Tallrig worker)
       'apiHealth',       // endpoint status/timing/content-type checks — pure HTTP, works on Vercel serverless
-      'performanceBudget', // live TTFB/LCP/CLS/page-weight, median of 3 runs (needs Crontech worker)
-      'mobileRendering', // overflow + tiny-text checks across 5 device widths (needs Crontech worker)
-      'formTesting',     // safe-form fill+submit, skips payment/auth/CAPTCHA (needs Crontech worker)
-      'consoleErrors',   // site-wide console error/warning aggregation across every crawled page (needs Crontech worker)
-      'designSystemCompliance', // color/spacing/typography drift on live computed styles (needs Crontech worker)
-      'crossBrowser',    // Chromium/Firefox/WebKit page-load + rendering diff (needs Crontech worker)
+      'performanceBudget', // live TTFB/LCP/CLS/page-weight, median of 3 runs (needs the Tallrig worker)
+      'mobileRendering', // overflow + tiny-text checks across 5 device widths (needs the Tallrig worker)
+      'formTesting',     // safe-form fill+submit, skips payment/auth/CAPTCHA (needs the Tallrig worker)
+      'consoleErrors',   // site-wide console error/warning aggregation across every crawled page (needs the Tallrig worker)
+      'designSystemCompliance', // color/spacing/typography drift on live computed styles (needs the Tallrig worker)
+      'crossBrowser',    // Chromium/Firefox/WebKit page-load + rendering diff (needs the Tallrig worker)
     ],
   },
 
@@ -824,7 +824,7 @@ const DEFAULT_CONFIG = {
  * the browser-driven modules in `suites.web` (runtimeErrors, explorer,
  * visualRegression, interactiveElements, performanceBudget, mobileRendering,
  * formTesting, consoleErrors, designSystemCompliance, crossBrowser) — they
- * need Playwright / the Crontech worker and would report an info "skipped"
+ * need Playwright / the Tallrig worker and would report an info "skipped"
  * pass, which is not a check. To add a module: implement its live mode
  * (`config.livePage` or `config.get('targetUrl')`), add its name here in web
  * suite order, and tests/crawl-honours-modules.test.js proves it is a member

@@ -7,10 +7,10 @@
  * discovers us through) and `app/api/admin/platform-siblings/route.ts` (the
  * admin health aggregator). They drifted, in the worst possible direction:
  *
- *   - 2026-07-27 someone measured `vapron.ai/api/platform-status` → 404, found
- *     the real endpoint on `api.vapron.ai`, and fixed *the admin copy*, leaving
- *     a comment explaining the 404.
- *   - The public copy kept serving `https://vapron.ai/api/platform-status`.
+ *   - 2026-07-27 someone measured the platform's (then Vapron's) site-host
+ *     `/api/platform-status` → 404, found the real endpoint on its API host,
+ *     and fixed *the admin copy*, leaving a comment explaining the 404.
+ *   - The public copy kept serving the site-host `/api/platform-status` URL.
  *     Re-measured 2026-09-01: still 404. So for five weeks our public platform
  *     map pointed anyone discovering Vapron through GateTest at a dead URL,
  *     while a file two directories away documented that it was dead.
@@ -59,20 +59,23 @@ const SIBLING_REGISTRY = [
     envVar: 'TALLRIG_STATUS_URL',
     /** Every env name honoured for the override, most-preferred first. */
     envVars: platformEnvNames('STATUS_URL'),
-    // Measured 2026-09-01, in conversation with the Vapron session:
-    //   vapron.ai/api/platform-status                → 404
-    //   api.vapron.ai/api/platform-status            → 404
-    //   vapron.ai/api/health/status                  → 200, public, real body
-    // Re-measured 2026-09-15 on the renamed host:
+    // Measured 2026-09-01 on the pre-rename hosts (in conversation with the
+    // Vapron session): site /api/platform-status → 404, API-host
+    // /api/platform-status → 404, site /api/health/status → 200, public,
+    // real body. Re-measured on the renamed host:
     //   tallrig.com/api/health/status                → 200, public, `overall`
+    //                                                  (2026-09-15, again 2026-10-07)
     //   api.tallrig.com/api/health/status            → 200 (same document)
+    //   tallrig.com/api/platform-status              → 404 (2026-10-07)
+    // Crontech's domain is retired (Craig, 2026-10-07); the Vapron hosts are
+    // a legacy alias, still served from box B — new references use Tallrig's.
     //
     // `/api/platform-status` has NEVER existed in Vapron — zero grep hits
     // across their apps/packages/services. Both of our old URLs were built on
     // a path nobody ever shipped.
     //
     // The trap, and the reason this comment is long: the previous "fix" pointed
-    // at api.vapron.ai/api/platform/api/platform-status because it answered 401
+    // at <api-host>/api/platform/api/platform-status because it answered 401
     // rather than 404, which was read as "alive, just needs a key". It is not.
     // EVERY path under /api/platform/ answers an identical 401 — the auth gate
     // fires before routing. Verified here by requesting an invented path:

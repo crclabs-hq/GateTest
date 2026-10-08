@@ -90,8 +90,8 @@ Honest limitations (HN's #1 / Bible Forbidden #1):
 - We don't claim "most reliable scanner" yet. We've built the
   continuous reliability framework; the track record starts now.
 
-Real-repo proofs are in /docs/proofs — including a Crontech.ai
-scan that found 754 errors and two critical attack chains, and a
+Real-repo proofs are in /docs/proofs — including a scan of Crontech
+(our sibling platform, since renamed) that found 754 errors and two critical attack chains, and a
 MarcoReid.com scan that caught a textbook parseFloat-on-trust-
 account-money bug.
 

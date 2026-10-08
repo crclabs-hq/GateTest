@@ -53,7 +53,7 @@ describe('playwright-stability — isThirdPartyUrl', () => {
 
   it('does NOT match the customer\'s own domain', () => {
     assert.ok(!PS.isThirdPartyUrl('https://gluecron.com/api/x'));
-    assert.ok(!PS.isThirdPartyUrl('https://crontech.ai/dashboard'));
+    assert.ok(!PS.isThirdPartyUrl('https://tallrig.com/dashboard'));
     assert.ok(!PS.isThirdPartyUrl('https://gatetest.io/api/scan'));
   });
 

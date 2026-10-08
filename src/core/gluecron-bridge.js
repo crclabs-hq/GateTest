@@ -139,8 +139,8 @@ function resolveBaseUrl(override) {
 
 /**
  * Single HTTPS/HTTP request (no retry). Uses URL parsing so we don't
- * assume hostname/port/protocol — Gluecron is Crontech-hosted today
- * but could move.
+ * assume hostname/port/protocol — Gluecron's host has moved before
+ * (it was once platform-hosted) and could move again.
  */
 function rawRequest(method, baseUrl, urlPath, token, body) {
   return new Promise((resolve, reject) => {

@@ -14,19 +14,20 @@
  * mocks; these tests never touch the network.
  *
  * TARGETS CORRECTED 2026-08-29 — and the corrections are what these tests
- * mostly guard. Crontech was renamed Vapron on 2026-06-12; this probe was
- * never updated and, because nothing ever ran it, nothing said so. Three of
- * its five probes could not have passed:
- *
- *   - api.crontech.ai and gluecron.crontech.ai no longer resolve at all.
- *   - The homepage probe demanded the body contain "Crontech"; vapron.ai
- *     serves "Vapron", so a perfectly healthy site read as FAIL.
- *   - The health probe demanded `ok:true`; Vapron answers
- *     `{"status":"ok","checks":[...]}` — right host, still red.
+ * mostly guard. The platform was renamed (Crontech -> Vapron 2026-06-12,
+ * Vapron -> Tallrig 2026-09-14); this probe was never updated and, because
+ * nothing ever ran it, nothing said so. Three of its five probes could not
+ * have passed: hosts that no longer resolved, a homepage keyword naming the
+ * old brand, and a health probe demanding `ok:true` from a platform that
+ * answers `{"status":"ok","checks":[...]}` — right host, still red.
  *
  * A probe nobody runs is worse than no probe: it rots in place and you find
  * out the day you need it. Hence the assertions below on BOTH health-payload
- * shapes and on the rename redirect itself.
+ * shapes and on the brand keyword.
+ *
+ * 2026-10-07: the `crontech-redirect` probe and its tests were removed.
+ * Reason: crontech.ai retired (Craig, 2026-10-07). The test below now pins
+ * that no probe targets a retired platform domain at all.
  */
 
 const test = require('node:test');
@@ -35,7 +36,6 @@ const assert = require('node:assert/strict');
 const {
   runEmpireSmoke,
   probeApiHealth,
-  probeRedirect,
   probePlatformStatus,
   DEFAULT_URLS,
   SLOW_MS,
@@ -86,16 +86,6 @@ function status(code) {
   };
 }
 
-function redirect(code, location) {
-  return {
-    status: code,
-    httpVersion: '2.0',
-    text: async () => '',
-    json: async () => ({}),
-    headers: { get: (h) => (String(h).toLowerCase() === 'location' ? location : null) },
-  };
-}
-
 // A resolve() that always succeeds (apex DNS exists).
 const resolveOk = async () => ['1.2.3.4'];
 
@@ -124,7 +114,6 @@ function healthyFetch(overrides = {}) {
         'https://api.tallrig.com/api/health': () =>
           okJson({ status: 'ok', checks: [{ name: 'database', ok: true }] }),
         'https://tallrig.com/': () => okText('<html>Welcome to Tallrig</html>'),
-        'https://crontech.ai/': () => redirect(301, 'https://tallrig.com/'),
         'https://gluecron.com/api/platform-status': () =>
           okJson({ product: 'gluecron', healthy: true, commit: 'unknown' }),
         'https://gluecron.com/': () => okText('<html>Gluecron</html>'),
@@ -153,7 +142,7 @@ function run(overrides = {}, opts = {}) {
 test('all probes pass -> green', async () => {
   const report = await run();
   assert.equal(report.status, 'green', JSON.stringify(report.probes, null, 2));
-  assert.equal(report.probes.length, 7);
+  assert.equal(report.probes.length, 6);
   assert.ok(report.probes.every((p) => p.status === 'pass'));
 });
 
@@ -196,7 +185,7 @@ test('markdown report shape includes table header and all probes', async () => {
 // ---------------------------------------------------------------------------
 // SLOW IS NOT DOWN
 //
-// Measured 2026-08-29: vapron.ai's 365KB homepage took 1.5s / 9.2s / 19.8s
+// Measured 2026-08-29: the platform's 365KB homepage (pre-rename host) took 1.5s / 9.2s / 19.8s
 // from a New Zealand dev box and ~300ms from a GitHub runner — the same page,
 // the same minute, with TTFB fast (0.5-3.7s) in both. The server answers
 // promptly; bulk transfer over one network path drags.
@@ -256,14 +245,21 @@ test('the hard timeout is well above the slow budget', () => {
 // THE RENAME — the reason this file was wrong for two months.
 // ---------------------------------------------------------------------------
 
-test('no probe still targets a crontech host except the redirect guard', () => {
+test('no probe targets the retired crontech.ai domain', () => {
+  // crontech.ai retired (Craig, 2026-10-07). The redirect probe that used to
+  // be the one legitimate crontech reference is gone. (vapron.ai is a live
+  // legacy alias, not retired; the probes simply use the current names.)
   const targets = Object.entries(DEFAULT_URLS)
-    .filter(([, v]) => typeof v === 'string' && v.includes('crontech'));
+    .filter(([, v]) => typeof v === 'string' && /crontech/i.test(v));
+  assert.deepEqual(targets.map(([k]) => k), []);
+});
+
+test('the crontech-redirect probe is gone from the report', async () => {
+  const report = await run();
+  assert.equal(report.probes.find((p) => p.name === 'crontech-redirect'), undefined);
   assert.deepEqual(
-    targets.map(([k]) => k),
-    ['crontechRedirect'],
-    'crontech.ai was renamed to vapron.ai on 2026-06-12 and to tallrig.com on 2026-09-14; the only legitimate ' +
-      'remaining reference is the probe asserting the redirect still works'
+    report.probes.map((p) => p.name),
+    ['platform-home', 'platform-api-health', 'gluecron-apex', 'gluecron-status', 'gatetest-status', 'cert-platform'],
   );
 });
 
@@ -284,54 +280,6 @@ test('the homepage keyword matches the CURRENT brand, not the old one', async ()
   const oldProbe = oldBrand.probes.find((p) => p.name === 'platform-home');
   assert.equal(oldProbe.status, 'fail');
   assert.match(oldProbe.detail, /missing "Tallrig"/);
-});
-
-test('the rename redirect is asserted, and a broken one fails', async () => {
-  const ok = await run();
-  assert.equal(ok.probes.find((p) => p.name === 'crontech-redirect').status, 'pass');
-
-  // Redirect quietly repointed somewhere else.
-  const wrong = await run({ 'https://crontech.ai/': () => redirect(301, 'https://example.com/') });
-  const probe = wrong.probes.find((p) => p.name === 'crontech-redirect');
-  assert.equal(probe.status, 'fail');
-  assert.match(probe.detail, /expected tallrig.com/);
-
-  // Redirect gone entirely — serving 200 instead of hopping.
-  const gone = await run({ 'https://crontech.ai/': () => status(200) });
-  assert.equal(gone.probes.find((p) => p.name === 'crontech-redirect').status, 'fail');
-});
-
-// The platform was renamed (Vapron → Tallrig, 2026-09-14). During a
-// window crontech.ai will 301 to the previous name, which 301s to the new
-// one. The probe follows the chain and judges the FINAL destination, read
-// from platform-config (env-driven), tolerating an intermediate hop.
-test('the rename redirect passes on the final destination, through one intermediate hop', async () => {
-  const twoHop = await run({
-    'https://crontech.ai/': () => redirect(301, 'https://old-name.example/'),
-    'https://old-name.example/': () => redirect(301, 'https://tallrig.com/'),
-  });
-  const probe = twoHop.probes.find((p) => p.name === 'crontech-redirect');
-  assert.equal(probe.status, 'pass', probe.detail);
-  assert.match(probe.detail, /old-name.example.*tallrig.com/);
-
-  // A chain that never reaches the canonical host fails and names the last host.
-  const stuck = await run({
-    'https://crontech.ai/': () => redirect(301, 'https://old-name.example/'),
-    'https://old-name.example/': () => status(200),
-  });
-  const stuckProbe = stuck.probes.find((p) => p.name === 'crontech-redirect');
-  assert.equal(stuckProbe.status, 'fail');
-  assert.match(stuckProbe.detail, /old-name\.example.*expected tallrig.com/);
-
-  // The expected host is env-driven: a deployment that has flipped asserts the new host.
-  const flipped = await run(
-    {
-      'https://crontech.ai/': () => redirect(301, 'https://tallrig.com/'),
-      'https://tallrig.com/': () => redirect(301, 'https://new-name.example/'),
-    },
-    { urls: { redirectHost: 'new-name.example' } },
-  );
-  assert.equal(flipped.probes.find((p) => p.name === 'crontech-redirect').status, 'pass');
 });
 
 // ---------------------------------------------------------------------------
@@ -397,14 +345,4 @@ test('requireCommit is off by default, so a known-open gap is not noise', async 
     'https://x/'
   );
   assert.equal(res.status, 'pass');
-});
-
-test('probeRedirect rejects a 3xx with no Location header', async () => {
-  const res = await probeRedirect(
-    makeFetch({ 'https://x/': () => ({ status: 301, headers: { get: () => null } }) }),
-    'https://x/',
-    'tallrig.com'
-  );
-  assert.equal(res.status, 'fail');
-  assert.match(res.detail, /no Location/);
 });
