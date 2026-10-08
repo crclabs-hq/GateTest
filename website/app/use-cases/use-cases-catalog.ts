@@ -9,6 +9,17 @@
  * Source of truth for the /use-cases URL set.
  */
 
+import { ACTION_USES, CLI_QUICK_COMMAND, INSTALL_SCRIPT_CMD, distribution } from "../lib/distribution";
+
+// While the Action's repository is private (distribution.actionPublic), `uses:`
+// and the curl installer are 404s for a visitor, so every snippet runs the CLI
+// from public npm instead: the same gate, the same exit code.
+const CLI_FULL = CLI_QUICK_COMMAND.replace(/--suite quick$/, "--suite full");
+const SETUP_NODE = `- uses: actions/setup-node@v4
+  with:
+    node-version: 20`;
+const indent = (text: string, pad: string) => text.split("\n").map((l) => pad + l).join("\n");
+
 interface UseCaseEntry {
   slug: string;
   title: string;
@@ -38,12 +49,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: crclabs-hq/GateTest@v1
+${distribution.actionPublic ? `      - ${ACTION_USES}
         with:
           suite: full
           # error-severity findings fail the job and block the merge;
           # set fail-on-warning: true to block on warnings as well
-          fail-on-warning: false`;
+          fail-on-warning: false` : `${indent(SETUP_NODE, "      ")}
+      # error-severity findings exit non-zero, fail the job and block the merge
+      - run: ${CLI_FULL}`}`;
 
 export const USE_CASES: UseCaseEntry[] = [
   {
@@ -197,12 +210,18 @@ export const USE_CASES: UseCaseEntry[] = [
     code: {
       lang: "bash",
       label: "install the pre-push hook",
-      content: `# from your repo root — installs .husky/pre-push,
+      content: distribution.actionPublic
+        ? `# from your repo root — installs .husky/pre-push,
 # the CI gate workflow and a .gatetest.json marker
-curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integrations/scripts/install.sh | bash
+${INSTALL_SCRIPT_CMD}
 
 # now every 'git push' runs a fast advisory scan;
-# a leaked secret or syntax error is shown inline, with file and line.`,
+# a leaked secret or syntax error is shown inline, with file and line.`
+        : `#!/bin/sh
+# .git/hooks/pre-push (make it executable): a fast advisory scan before
+# every push. A leaked secret or syntax error is shown inline, with file
+# and line; '|| true' keeps the hook advisory, CI stays the gate.
+${CLI_QUICK_COMMAND} || true`,
     },
     steps: [
       "Install the GateTest pre-push hook in your repo.",
@@ -240,7 +259,8 @@ curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integration
     code: {
       lang: "yaml",
       label: "upload SARIF to code scanning",
-      content: `- uses: crclabs-hq/GateTest@v1
+      content: distribution.actionPublic
+        ? `- ${ACTION_USES}
   id: gate
   with:
     suite: full
@@ -248,7 +268,13 @@ curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integration
 - uses: github/codeql-action/upload-sarif@v3
   if: always()
   with:
-    sarif_file: \${{ steps.gate.outputs.report-path }}`,
+    sarif_file: \${{ steps.gate.outputs.report-path }}`
+        : `${SETUP_NODE}
+- run: ${CLI_FULL} --sarif
+- uses: github/codeql-action/upload-sarif@v3
+  if: always()
+  with:
+    sarif_file: .gatetest/reports/gatetest-results.sarif`,
     },
     steps: [
       "Run GateTest with SARIF output enabled.",

@@ -3,6 +3,7 @@ import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import { SITE_URL, SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { distribution, GITHUB_ACTION_MARKETPLACE_URL, NPM_CLI_URL, SOURCE_REPO_URL } from "@/app/lib/distribution";
 
 /**
  * Public marketing page for the Triage workflow.
@@ -471,17 +472,20 @@ export default function TriagePage() {
           </div>
 
           <div className="mt-10 flex flex-wrap items-center justify-center gap-4 sm:gap-6">
+            {/* The Action and the source live in one repository: linked only once it is public. */}
+            {distribution.actionPublic && (
+              <a
+                href={GITHUB_ACTION_MARKETPLACE_URL}
+                className="rounded-lg border border-border bg-[var(--surface-solid)] px-4 py-2 text-xs text-muted hover:text-foreground hover:border-accent/50 transition-colors"
+              >
+                GitHub Action on the GitHub Marketplace
+              </a>
+            )}
             <a
-              href="https://github.com/marketplace/actions/gatetest-quality-gate"
+              href={distribution.actionPublic ? SOURCE_REPO_URL : NPM_CLI_URL}
               className="rounded-lg border border-border bg-[var(--surface-solid)] px-4 py-2 text-xs text-muted hover:text-foreground hover:border-accent/50 transition-colors"
             >
-              GitHub Action on the GitHub Marketplace
-            </a>
-            <a
-              href="https://github.com/crclabs-hq/gatetest"
-              className="rounded-lg border border-border bg-[var(--surface-solid)] px-4 py-2 text-xs text-muted hover:text-foreground hover:border-accent/50 transition-colors"
-            >
-              CLI is MIT-licensed — github.com/crclabs-hq/gatetest
+              {distribution.actionPublic ? "CLI is MIT-licensed — github.com/crclabs-hq/gatetest" : "CLI is MIT-licensed — @gatetest/cli on npm"}
             </a>
             {showLaunchBadges ? (
               <div className="rounded-lg border border-border bg-[var(--surface-solid)] px-4 py-2 text-xs text-muted">

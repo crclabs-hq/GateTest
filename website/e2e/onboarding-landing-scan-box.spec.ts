@@ -23,7 +23,7 @@ const VIEWPORTS = [
   { name: "390", width: 390, height: 844 },
 ];
 const SCREENS = path.join(__dirname, "__screens__", "onboarding-landing-scan-box");
-const PRIVATE_REPO = /(github\.com|githubusercontent\.com)\/crclabs-hq\/gatetest/i;
+const PRIVATE_REPO = /(github\.com|githubusercontent\.com)\/crclabs-hq\/gatetest(?![-\w])|github\.com\/marketplace\/actions\/gatetest/i;
 const PRIMARY = ".v2-btn-primary, .btn-cta, .btn-primary";
 
 // The fixture SSE the playground reads: start, two finished modules, complete.
@@ -61,13 +61,19 @@ const SSE = [
   .map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
   .join("");
 
-/** Hues the design law bans, in degrees: red, orange, amber, yellow, green. */
+/**
+ * Hues the design law bans, in degrees: red, orange, amber, yellow, green.
+ * Takes the `rgba(r, g, b, a)` string `computedColours` produces: every CSS
+ * colour on the page is first converted to sRGB through a canvas, so oklch(),
+ * oklab(), lab(), color() and hex reach this as rgba, never as a string the
+ * regex below cannot read.
+ */
 function bannedHue(rgba: string): string | null {
-  const m = rgba.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/);
-  if (!m) return null;
+  const m = rgba.match(/^rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)$/);
+  if (!m) throw new Error(`bannedHue takes rgb()/rgba(), got "${rgba}": convert it first`);
   const [r, g, b] = [m[1], m[2], m[3]].map((v) => Number(v) / 255);
   const a = m[4] === undefined ? 1 : Number(m[4]);
-  if (a < 0.1) return null;
+  if (a <= 0.02) return null; // transparent (a 5% tint is still a tint)
   const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
   if (d === 0) return null;
   const s = d / (1 - Math.abs(2 * l - 1));
@@ -83,22 +89,93 @@ function bannedHue(rgba: string): string | null {
   return null;
 }
 
-async function computedColours(page: Page) {
+type Colour = { el: string; prop: string; value: string; rgba: string | null };
+
+/**
+ * Every colour a visitor can see on the page, as computed by the browser and
+ * converted to sRGB: color, background-color and background-image (gradient
+ * stops), the four border sides, outline, text-decoration, box-shadow and
+ * text-shadow, SVG fill and stroke, on each visible element and on its
+ * ::before / ::after, plus input placeholders. `rgba: null` means the canvas
+ * could not read the value: the caller fails on it, never skips it.
+ */
+async function computedColours(page: Page): Promise<Colour[]> {
   return page.evaluate(() => {
-    const out: { el: string; prop: string; value: string }[] = [];
-    const describe = (el: Element) =>
-      `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}.${String(el.getAttribute("class") || "").split(/\s+/).slice(0, 3).join(".")}`;
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    const cache = new Map<string, string | null>();
+    const toRgba = (css: string): string | null => {
+      if (cache.has(css)) return cache.get(css)!;
+      // An unparseable fillStyle is ignored, so set two different sentinels:
+      // a value that leaves both in place was not read.
+      let read = false;
+      for (const sentinel of ["#010203", "#040506"]) {
+        ctx.fillStyle = sentinel;
+        ctx.fillStyle = css;
+        if (ctx.fillStyle !== sentinel) read = true;
+      }
+      let out: string | null = null;
+      if (read) {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillRect(0, 0, 1, 1);
+        const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+        out = `rgba(${r}, ${g}, ${b}, ${+(a / 255).toFixed(3)})`;
+      }
+      cache.set(css, out);
+      return out;
+    };
+    // Computed values hold resolved functions (no var()), and none nests parens.
+    const TOKEN = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)|#[0-9a-f]{3,8}\b/gi;
+    const out: { el: string; prop: string; value: string; rgba: string | null }[] = [];
+    const describe = (el: Element, pseudo = "") =>
+      `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}.${String(el.getAttribute("class") || "").split(/\s+/).slice(0, 3).join(".")}${pseudo}`;
+    const push = (where: string, prop: string, value: string) => {
+      if (!value || value === "none") return;
+      for (const token of value.match(TOKEN) || []) out.push({ el: where, prop, value: token, rgba: toRgba(token) });
+    };
+    const walk = (where: string, cs: CSSStyleDeclaration, svg: boolean) => {
+      push(where, "color", cs.color);
+      push(where, "background-color", cs.backgroundColor);
+      push(where, "background-image", cs.backgroundImage);
+      for (const side of ["Top", "Right", "Bottom", "Left"] as const) {
+        const w = cs.getPropertyValue(`border-${side.toLowerCase()}-width`);
+        const st = cs.getPropertyValue(`border-${side.toLowerCase()}-style`);
+        if (parseFloat(w) > 0 && st !== "none" && st !== "hidden") push(where, `border-${side.toLowerCase()}-color`, cs.getPropertyValue(`border-${side.toLowerCase()}-color`));
+      }
+      if (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) push(where, "outline-color", cs.outlineColor);
+      if (cs.textDecorationLine && cs.textDecorationLine !== "none") push(where, "text-decoration-color", cs.textDecorationColor);
+      push(where, "box-shadow", cs.boxShadow);
+      push(where, "text-shadow", cs.textShadow);
+      if (svg) {
+        push(where, "fill", cs.fill);
+        push(where, "stroke", cs.stroke);
+      }
+    };
     for (const el of Array.from(document.querySelectorAll("body *"))) {
       const r = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
       if (r.width === 0 || r.height === 0 || cs.visibility === "hidden" || cs.display === "none") continue;
-      const props: [string, string][] = [["color", cs.color], ["background-color", cs.backgroundColor]];
-      if (parseFloat(cs.borderTopWidth) > 0) props.push(["border-color", cs.borderTopColor]);
-      if (el instanceof SVGElement) props.push(["fill", cs.fill], ["stroke", cs.stroke]);
-      for (const [prop, value] of props) out.push({ el: describe(el), prop, value });
+      walk(describe(el), cs, el instanceof SVGElement);
+      for (const pseudo of ["::before", "::after"]) {
+        const ps = getComputedStyle(el, pseudo);
+        if (ps.content === "none" || ps.content === "normal" || ps.display === "none") continue;
+        walk(describe(el, pseudo), ps, false);
+      }
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+        push(describe(el, "::placeholder"), "color", getComputedStyle(el, "::placeholder").color);
+      }
     }
     return out;
   });
+}
+
+/** The colours on the page the design law bans, and any the canvas could not read. */
+async function warmOrGreen(page: Page) {
+  const all = await computedColours(page);
+  return {
+    banned: all.filter((c) => c.rgba && bannedHue(c.rgba)).map((c) => ({ ...c, hue: bannedHue(c.rgba!) })),
+    unread: all.filter((c) => !c.rgba),
+    count: all.length,
+  };
 }
 
 async function visibleTargets(page: Page) {
@@ -141,10 +218,10 @@ for (const theme of THEMES) {
         const small = (await visibleTargets(page)).filter((t) => t.w < 24 || t.h < 24);
         expect(small, "every visible target is at least 24px").toEqual([]);
 
-        const warm = (await computedColours(page))
-          .map((c) => ({ ...c, hue: bannedHue(c.value) }))
-          .filter((c) => c.hue);
-        expect(warm, "no red, orange, amber, yellow or green").toEqual([]);
+        const colours = await warmOrGreen(page);
+        expect(colours.count, "the walk read colours at all").toBeGreaterThan(100);
+        expect(colours.unread, "every colour converts to sRGB (none is skipped as unreadable)").toEqual([]);
+        expect(colours.banned, "no red, orange, amber, yellow or green").toEqual([]);
 
         fs.mkdirSync(SCREENS, { recursive: true });
         await page.screenshot({ path: path.join(SCREENS, `${theme.name}-${vp.name}.png`) });
@@ -198,6 +275,51 @@ test("the banned-hue classifier catches the hues it bans and spares ink, greys a
   expect(bannedHue("rgb(20, 184, 166)")).toBeNull(); // --accent, dark
   expect(bannedHue("rgb(17, 24, 39)")).toBeNull(); // ink
   expect(bannedHue("rgba(220, 38, 38, 0)")).toBeNull(); // transparent
+  expect(bannedHue("rgba(245, 158, 11, 0.05)")).toBe("orange"); // a 5% tint is still a tint
+  expect(() => bannedHue("oklch(0.769 0.188 70.08)")).toThrow(); // never read silently as "no hue"
+});
+
+// The control for the whole walk, not only the classifier: the hues the
+// design law bans, written the way Tailwind v4 and hand CSS write them
+// (oklch, oklab, lab, color(), hex, gradients, shadows, outlines, pseudo-
+// elements, SVG, placeholders), must each be reported, and the accent and
+// the greys must not be.
+test("the colour walk reads oklch, oklab, lab, color(), gradients, shadows, outlines and pseudo-elements", async ({ page }) => {
+  await page.setContent(`<!doctype html><html><head><style>
+    div, span, svg, input { display: block; width: 40px; height: 20px; margin: 4px; }
+    #pseudo::before { content: ""; display: block; width: 10px; height: 10px; background: oklch(0.723 0.219 149.579); }
+    #ph::placeholder { color: oklch(0.795 0.184 86.047); }
+  </style></head><body>
+    <div id="amber-bg" style="background-color: oklch(0.769 0.188 70.08)"></div>
+    <div id="amber-tint" style="background-color: oklch(0.769 0.188 70.08 / 0.05)"></div>
+    <div id="gradient" style="background-image: linear-gradient(to right in oklab, oklch(0.769 0.188 70.08 / 0.2) 0%, transparent 100%)"></div>
+    <div id="shadow" style="box-shadow: 0 0 0 3px oklab(0.628 0.225 0.126)"></div>
+    <div id="outline" style="outline: 2px solid color(srgb 0.92 0.8 0.1)"></div>
+    <div id="border-left" style="border-left: 3px solid #16a34a"></div>
+    <span id="lab-text" style="color: lab(55 70 60)">x</span>
+    <span id="underline" style="text-decoration: underline; text-decoration-color: oklch(0.637 0.237 25.331)">x</span>
+    <div id="pseudo"></div>
+    <input id="ph" placeholder="x">
+    <svg id="svg" viewBox="0 0 10 10"><rect id="rect" width="10" height="10" style="fill: oklch(0.637 0.237 25.331)"/></svg>
+    <div id="accent" style="background-color: oklch(0.6 0.118 184.704); color: oklch(0.21 0.034 264.665); border: 1px solid oklch(0.872 0.01 258.338)"></div>
+  </body></html>`);
+  const { banned, unread } = await warmOrGreen(page);
+  expect(unread).toEqual([]);
+  const hit = (id: string, prop: string) => banned.some((c) => c.el.includes(`#${id}`) && c.prop === prop);
+  for (const [id, prop] of [
+    ["amber-bg", "background-color"],
+    ["amber-tint", "background-color"],
+    ["gradient", "background-image"],
+    ["shadow", "box-shadow"],
+    ["outline", "outline-color"],
+    ["border-left", "border-left-color"],
+    ["lab-text", "color"],
+    ["underline", "text-decoration-color"],
+    ["pseudo", "background-color"],
+    ["ph", "color"],
+    ["rect", "fill"],
+  ]) expect(hit(id, prop), `${id} ${prop} is reported`).toBe(true);
+  expect(banned.filter((c) => c.el.includes("#accent")), "teal accent, ink and grey are not").toEqual([]);
 });
 
 test.describe("every href on /", () => {

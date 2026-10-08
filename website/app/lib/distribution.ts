@@ -54,6 +54,16 @@ export const distribution: { readonly actionPublic: boolean } = { actionPublic: 
 export const CLI_QUICK_COMMAND = "npx -p @gatetest/cli gatetest --suite quick";
 /** The Action's `uses:` line. Printed only while `distribution.actionPublic`. */
 export const ACTION_USES = "uses: crclabs-hq/GateTest@v1";
+/** The source repository: the same repository as the Action. Linked only while `distribution.actionPublic`. */
+export const SOURCE_REPO_URL = "https://github.com/crclabs-hq/GateTest";
+/**
+ * The CI installer one-liner. raw.githubusercontent reads the Action's
+ * repository, and the workflow it drops `uses:` the Action, so it is printed
+ * only while `distribution.actionPublic`. While it is not, pages print
+ * CLI_QUICK_COMMAND, which runs from public npm in any CI.
+ */
+export const INSTALL_SCRIPT_CMD =
+  "curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integrations/scripts/install.sh | bash";
 
 export const GITHUB_ACTION_MARKETPLACE_URL = "https://github.com/marketplace/actions/gatetest-quality-gate";
 export const NPM_CLI_URL = "https://www.npmjs.com/package/@gatetest/cli";
@@ -73,7 +83,7 @@ type Surface = {
   free: string;
 };
 
-export const SURFACES: Surface[] = [
+const ALL_SURFACES: Surface[] = [
   {
     id: "vscode",
     where: "In your editor",
@@ -138,3 +148,6 @@ export const SURFACES: Surface[] = [
     free: "Free preview. No plugin to install.",
   },
 ];
+
+/** Every live surface. The Action is listed only while its repository is public. */
+export const SURFACES: Surface[] = ALL_SURFACES.filter((s) => s.id !== "action" || distribution.actionPublic);

@@ -6,6 +6,7 @@
 // into its own "use client" file.
 
 import Link from "next/link";
+import { ACTION_USES, distribution } from "@/app/lib/distribution";
 // Version + module count come from the generated stats, never typed here.
 // This demo line read "v1.59.0 — 122 modules" while the CLI printed v1.61.0.
 import siteStats from "../data/site-stats.json";
@@ -36,7 +37,7 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
-      - uses: crclabs-hq/GateTest@v1
+      - ${ACTION_USES}
         with:
           suite: full
           auto-fix: \${{ github.event_name == 'pull_request' }}
@@ -221,8 +222,11 @@ export default function DevelopersPage() {
 
       <Section>
         <div className="v2-kicker mb-3">copy-paste — the same files README.md ships, comments included</div>
-        <h2 className="v2-h2 mb-10">The exact CI workflow, and the MCP config</h2>
+        <h2 className="v2-h2 mb-10">{distribution.actionPublic ? "The exact CI workflow, and the MCP config" : "The MCP config"}</h2>
         <div className="grid gap-6 lg:grid-cols-2">
+          {/* The Action's repository is private until distribution.actionPublic:
+              until then `uses:` fails on every runner, so the card hides. */}
+          {distribution.actionPublic && (
           <Card className="space-y-4">
             <p className="text-sm text-[var(--v2-muted)]">
               The composite Action, recommended for most users. Both optional
@@ -235,6 +239,7 @@ export default function DevelopersPage() {
               <code>{ACTION_YAML}</code>
             </Terminal>
           </Card>
+          )}
 
           <Card className="space-y-4">
             <p className="text-sm text-[var(--v2-muted)]">

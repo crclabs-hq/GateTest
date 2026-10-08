@@ -7,6 +7,7 @@ import TierTable from "../components/howitworks/TierTable";
 import { MODULE_CATEGORIES, totalModuleCount } from "../components/howitworks/modules-data";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
+import { distribution, SOURCE_REPO_URL } from "../lib/distribution";
 
 const TOTAL_MODULES = totalModuleCount();
 
@@ -325,8 +326,10 @@ export default function HowItWorksPage() {
           <Link href="/web" className="btn-cta inline-flex items-center justify-center px-6 py-3.5 text-sm">
             Run a free scan now
           </Link>
+          {/* Both links go into the Action's repository: shown only once it is public. */}
+          {distribution.actionPublic && (<>
           <a
-            href="https://github.com/crclabs-hq/gatetest"
+            href={SOURCE_REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="btn-secondary inline-flex items-center justify-center px-6 py-3.5 text-sm"
@@ -334,13 +337,14 @@ export default function HowItWorksPage() {
             See the GitHub Action
           </a>
           <a
-            href="https://github.com/crclabs-hq/gatetest/tree/main/docs/proofs"
+            href={`${SOURCE_REPO_URL}/tree/main/docs/proofs`}
             target="_blank"
             rel="noopener noreferrer"
             className="btn-secondary inline-flex items-center justify-center px-6 py-3.5 text-sm"
           >
             Read the proof docs
           </a>
+          </>)}
         </div>
       </Section>
     </main>

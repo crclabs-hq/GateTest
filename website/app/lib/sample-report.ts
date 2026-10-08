@@ -1,4 +1,6 @@
-﻿/**
+﻿import { distribution } from "./distribution";
+
+/**
  * The one "sample full report" link (issue #678 gap 6): a buyer should be
  * able to see what a full scan actually finds before paying for one,
  * without us fabricating a demo.
@@ -15,3 +17,11 @@
  */
 export const SAMPLE_REPORT_URL =
   "https://github.com/crclabs-hq/GateTest/actions/workflows/ci.yml?query=branch%3Amain";
+
+/**
+ * What pages link to. The run list lives in the same repository as the
+ * Action, so it is a 404 for a visitor while that repository is private
+ * (measured 2026-10-08). `null` until `distribution.actionPublic`: the type
+ * makes every caller decide what to render without it.
+ */
+export const SAMPLE_REPORT_LINK: string | null = distribution.actionPublic ? SAMPLE_REPORT_URL : null;

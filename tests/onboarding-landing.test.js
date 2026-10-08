@@ -97,6 +97,13 @@ describe('landing switches', () => {
     }
   });
 
+  it('the sample report and the Action surface read the flag at their one definition', () => {
+    const report = read('website/app/lib/sample-report.ts');
+    assert.match(report, /export const SAMPLE_REPORT_LINK: string \| null = distribution\.actionPublic \? SAMPLE_REPORT_URL : null;/);
+    const dist = read('website/app/lib/distribution.ts');
+    assert.match(dist, /export const SURFACES: Surface\[\] = ALL_SURFACES\.filter\(\(s\) => s\.id !== "action" \|\| distribution\.actionPublic\);/);
+  });
+
   it('the dead hero files are gone and nothing imports them', () => {
     for (const rel of ['website/app/components/Hero.tsx', 'website/app/components/HeroScanTabs.tsx']) {
       assert.ok(!fs.existsSync(path.join(ROOT, rel)), `${rel} still exists`);
@@ -109,5 +116,61 @@ describe('landing switches', () => {
     assert.ok(states.length >= 9, `states: ${states}`);
     for (const s of states) assert.match(src, new RegExp(`\\b${s}: "[a-z ]+"`), `no word for ${s}`);
     assert.doesNotMatch(src, /#[0-9a-f]{3,8}\b|rgb\(|hsl\(|(red|orange|amber|yellow|green|emerald|lime)-\d{2,3}/i);
+  });
+});
+
+// Onboarding PR 1a (absorbed here): while distribution.actionPublic is false,
+// nothing a visitor can reach links or prints a path into the private
+// repository. The browser proof is website/e2e/onboarding-private-repo-links.spec.ts;
+// this is the tripwire for a NEW file that adds such a link without the flag.
+describe('private-repository links read distribution.actionPublic', () => {
+  const PRIVATE_REF = /(?:github\.com|githubusercontent\.com)\/crclabs-hq\/gatetest(?![-\w])|github\.com\/marketplace\/actions\/gatetest|uses:\s*crclabs-hq\/gatetest@/i;
+  const GATED_EXPORT = /\b(?:SOURCE_REPO_URL|INSTALL_SCRIPT_CMD|ACTION_USES|GITHUB_ACTION_MARKETPLACE_URL)\b/;
+  // Each reason says why the reference never reaches a visitor, or who removes it.
+  const EXEMPT = {
+    'components/HomeSelfScan.tsx': 'dead component: nothing imports it (asserted below)',
+    'lib/trainers/hacker-news-monitor.js': 'admin-only draft marked "DO NOT POST", reviewed by Craig; never rendered on the site',
+    'github/setup/page.tsx': 'owned by #997, which removes the private-beta box and its Marketplace link',
+    'quickstart/page.tsx': 'owned by #997, which rewrites /quickstart around the npx CLI',
+  };
+
+  /** Files that reference the private repository (or import a gated export) without reading the flag. */
+  function offenders(files) {
+    const out = [];
+    for (const [rel, src] of Object.entries(files)) {
+      if (rel in EXEMPT) continue;
+      const refs = PRIVATE_REF.test(src) || (rel !== 'lib/distribution.ts' && GATED_EXPORT.test(src));
+      if (refs && !src.includes('distribution.actionPublic')) out.push(rel);
+      if (rel !== 'lib/sample-report.ts' && /\bSAMPLE_REPORT_URL\b/.test(src)) out.push(`${rel} (imports SAMPLE_REPORT_URL, not SAMPLE_REPORT_LINK)`);
+    }
+    return out;
+  }
+
+  const APP = path.join(ROOT, 'website', 'app');
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? (e.name === 'node_modules' ? [] : walk(path.join(dir, e.name))) : [path.join(dir, e.name)]);
+  const files = Object.fromEntries(walk(APP)
+    .filter((f) => /\.(?:tsx?|m?js|cjs)$/.test(f))
+    .map((f) => [path.relative(APP, f).split(path.sep).join('/'), fs.readFileSync(f, 'utf8')]));
+
+  it('CONTROL: an ungated link, an ungated gated-export import and a raw sample-report import are each caught', () => {
+    assert.deepEqual(offenders({
+      'a.tsx': '<a href="https://github.com/crclabs-hq/GateTest/issues">Issues</a>',
+      'b.tsx': 'import { INSTALL_SCRIPT_CMD } from "@/app/lib/distribution";',
+      'c.tsx': 'const x = "- uses: crclabs-hq/GateTest@v1";',
+      'd.tsx': 'import { SAMPLE_REPORT_URL } from "@/app/lib/sample-report"; distribution.actionPublic;',
+      'e.tsx': '{distribution.actionPublic && <a href="https://github.com/marketplace/actions/gatetest-quality-gate">x</a>}',
+      'f.tsx': 'fetch("https://github.com/crclabs-hq/gatetest-arena")', // a different, public repository
+    }), ['a.tsx', 'b.tsx', 'c.tsx', 'd.tsx (imports SAMPLE_REPORT_URL, not SAMPLE_REPORT_LINK)']);
+  });
+
+  it('every file under website/app that links into the private repository reads the flag, or is exempt with a reason', () => {
+    assert.ok(Object.keys(files).length > 300, 'the walk found the app');
+    assert.deepEqual(offenders(files), []);
+  });
+
+  it('the dead component exemption stays true: nothing imports HomeSelfScan', () => {
+    const importers = Object.entries(files).filter(([, src]) => /from\s+["'][^"']*HomeSelfScan["']/.test(src)).map(([rel]) => rel);
+    assert.deepEqual(importers, []);
   });
 });

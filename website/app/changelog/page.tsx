@@ -6,6 +6,7 @@ import changelog from "../data/changelog.json";
 import StatTiles from "../components/site/StatTiles";
 import { Hero, Section } from "../components/v2";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 
 // Every entry on this page comes from website/app/data/changelog.json, which
 // scripts/generate-changelog.js writes from the main branch's first-parent
@@ -35,7 +36,13 @@ type Entry = {
   version: string | null;
 };
 
-const REPO = "https://github.com/crclabs-hq/GateTest";
+// Every link below goes into the source repository. While it is private
+// (distribution.actionPublic) a link is a 404 for a visitor, so the same text
+// renders without one.
+function RepoLink({ path, className, children }: { path: string; className: string; children: React.ReactNode }) {
+  if (!distribution.actionPublic) return <span className={className}>{children}</span>;
+  return <a href={`${SOURCE_REPO_URL}${path}`} className={className} rel="noopener">{children}</a>;
+}
 // The JSON import is typed by inference over the current file, so a run of
 // entries with empty `modules` and `null` `version` (2026-09-26 refresh) makes
 // the inferred shape non-overlapping with Entry and TS2352 breaks the build.
@@ -108,15 +115,15 @@ function EntryRow({ e }: { e: Entry }) {
           </p>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted font-mono tabular-nums">
             {e.pr !== null ? (
-              <a href={`${REPO}/pull/${e.pr}`} className="inline-flex items-center min-h-6 hover:text-accent transition-colors" rel="noopener">
+              <RepoLink path={`/pull/${e.pr}`} className="inline-flex items-center min-h-6 hover:text-accent transition-colors">
                 #{e.pr}
-              </a>
+              </RepoLink>
             ) : (
               <span title="Committed directly to main">direct to main</span>
             )}
-            <a href={`${REPO}/commit/${e.sha}`} className="inline-flex items-center min-h-6 hover:text-accent transition-colors" rel="noopener">
+            <RepoLink path={`/commit/${e.sha}`} className="inline-flex items-center min-h-6 hover:text-accent transition-colors">
               {e.short}
-            </a>
+            </RepoLink>
             <span>{e.files} {e.files === 1 ? "file" : "files"}</span>
             {otherAreas.length > 0 && <span>also {otherAreas.map((a) => AREA_LABEL[a] ?? a).join(", ")}</span>}
             {e.version && (
@@ -184,13 +191,13 @@ export default function ChangelogPage() {
 
         <p className="mt-4 text-xs text-muted font-mono tabular-nums">
           Regenerated {generated.toISOString().slice(0, 10)} at{" "}
-          <a href={`${REPO}/commit/${changelog.head}`} className="hover:text-accent transition-colors" rel="noopener">
+          <RepoLink path={`/commit/${changelog.head}`} className="hover:text-accent transition-colors">
             {String(changelog.head).slice(0, 7)}
-          </a>
+          </RepoLink>
           {oldest && <> · history shown from {oldest.date}</>} · the narrative behind each release is in{" "}
-          <a href={`${REPO}/blob/main/docs/HISTORY.md`} className="hover:text-accent transition-colors" rel="noopener">
+          <RepoLink path="/blob/main/docs/HISTORY.md" className="hover:text-accent transition-colors">
             docs/HISTORY.md
-          </a>
+          </RepoLink>
         </p>
 
         <div className="mt-14">
@@ -210,9 +217,9 @@ export default function ChangelogPage() {
 
         <p className="mt-6 text-sm text-muted max-w-[62ch] leading-relaxed">
           Older history lives in{" "}
-          <a href={`${REPO}/blob/main/docs/HISTORY.md`} className="text-foreground-secondary hover:text-accent transition-colors" rel="noopener">
+          <RepoLink path="/blob/main/docs/HISTORY.md" className="text-foreground-secondary hover:text-accent transition-colors">
             docs/HISTORY.md
-          </a>
+          </RepoLink>
           , which also records the measurement behind each release. Want to see the engine on code it
           does not control? The <Link href="/precision" className="text-foreground-secondary hover:text-accent transition-colors">precision benchmark</Link> is
           regenerated nightly.

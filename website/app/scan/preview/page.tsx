@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { PreviewResults } from "./PreviewResults";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
+import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 
 interface PreviewResult {
   ok: boolean;
@@ -24,7 +25,8 @@ const EXAMPLE_REPOS = [
   { label: "vercel/next.js",      url: "https://github.com/vercel/next.js",      note: "React framework" },
   { label: "expressjs/express",   url: "https://github.com/expressjs/express",   note: "Node.js server" },
   { label: "supabase/supabase",   url: "https://github.com/supabase/supabase",   note: "Open-source Firebase" },
-  { label: "crclabs-hq/gatetest", url: "https://github.com/crclabs-hq/gatetest", note: "GateTest itself" },
+  // Our own repository is offered only once it is public (distribution.actionPublic).
+  ...(distribution.actionPublic ? [{ label: "crclabs-hq/gatetest", url: SOURCE_REPO_URL, note: "GateTest itself" }] : []),
 ];
 
 // The modules the hosted quick suite runs come from the engine via
