@@ -15,6 +15,13 @@ import hue from "../app/lib/admin-hue.js";
 // BASE_URL at it. Never a real credential.
 
 const PASSWORD = process.env.GATETEST_ADMIN_PASSWORD;
+
+// Every test in this file is a signed-in proof. Without a local test password
+// it cannot run, and "cannot run" is cannot-tell: it FAILS here with the
+// reason, rather than skipping into a summary that reads as green.
+test.beforeEach(() => {
+  expect(PASSWORD, "GATETEST_ADMIN_PASSWORD is not set — start a local server with a test admin password and export the same value (see above)").toBeTruthy();
+});
 const SCREENS = path.join(__dirname, "__screens__", "admin-tokens");
 
 const THEMES = [
@@ -264,7 +271,6 @@ async function walkAdmin(page: Page, theme: (typeof THEMES)[number], width: numb
 }
 
 test.describe("admin tokens: proof 1, no warm hue on any /admin route", () => {
-  test.skip(!PASSWORD, "GATETEST_ADMIN_PASSWORD is not set — the signed-in admin journey cannot run (SKIPPED, not passed)");
   test.describe.configure({ mode: "serial" });
 
   for (const vp of VIEWPORTS) {
@@ -303,7 +309,6 @@ test.describe("admin tokens: proof 1, no warm hue on any /admin route", () => {
 });
 
 test.describe("admin tokens: the walk's own controls", () => {
-  test.skip(!PASSWORD, "GATETEST_ADMIN_PASSWORD is not set — the signed-in admin journey cannot run (SKIPPED, not passed)");
 
   test("POSITIVE CONTROL: a planted warm text, oklch border and gradient are each caught", async ({ page }) => {
     await signIn(page);
@@ -371,7 +376,6 @@ test.describe("admin tokens: the walk's own controls", () => {
 });
 
 test.describe("admin tokens: theme contract, rail, Geist, theme control", () => {
-  test.skip(!PASSWORD, "GATETEST_ADMIN_PASSWORD is not set — the signed-in admin journey cannot run (SKIPPED, not passed)");
 
   for (const theme of THEMES) {
     test(`${theme.name}: computed tokens equal the §2 table; rail is bg; type is Geist`, async ({ page }) => {
