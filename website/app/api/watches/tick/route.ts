@@ -528,9 +528,38 @@ export async function GET(req: NextRequest) {
     results.push({ id: watch.id, target: watch.target, outcome: result.status, anomalies: anomalies.length, diagnosed });
   }
 
+  // ── Platform medic sweep (docs/ops/MEDIC.md) ────────────────────────
+  // Carried by this tick so the medic needs NO new cron entry (KI #41:
+  // only the two ticks fire scheduled work). It self-gates to ~30 min,
+  // spends no AI tokens in phase 1, and must never take the watchdog
+  // down — a sweep error is reported in the response, not thrown.
+  let medic: unknown = null;
+  try {
+    const { runMedicSweep } = require("@/app/lib/medic/run") as {
+      runMedicSweep: (deps: Record<string, unknown>) => Promise<unknown>;
+    };
+    const mailTransport = require("@/app/lib/mail-transport") as Record<string, unknown> & {
+      deliver: unknown;
+    };
+    medic = await runMedicSweep({
+      sql,
+      env: process.env,
+      now: new Date(),
+      mailTransport,
+      deliver: mailTransport.deliver,
+      fetchJson: async (path: string) => {
+        const res = await fetch(`${baseUrl}${path}`, { cache: "no-store" });
+        return res.json();
+      },
+    });
+  } catch (err) {
+    medic = { ran: false, reason: "sweep errored", error: err instanceof Error ? err.message : String(err) };
+  }
+
   return NextResponse.json({
     checked: due.length,
     results,
+    medic,
     timestamp: new Date().toISOString(),
   });
 }

@@ -1,0 +1,43 @@
+/**
+ * GET /api/medic/status — the medic board, read-only, admin-gated.
+ *
+ * The one place an operator (or an OUTSIDE monitor with the admin token)
+ * reads the platform self-test board: every case's three-state verdict
+ * with evidence, how long a red has been red, the last sweep, and the
+ * autopilot switch. When the box cron dies nothing inside can page, so
+ * `medic:heartbeat` going stale HERE is the externally visible alarm.
+ */
+
+import { NextRequest, NextResponse } from "next/server";
+import { getDb } from "../../../lib/db";
+import { requireAdminRoute } from "@/app/lib/admin-guard";
+
+const medicStore = require("@/app/lib/medic/store") as {
+  ensureMedicTables: (sql: unknown) => Promise<void>;
+  readBoard: (sql: unknown) => Promise<unknown[]>;
+  lastRunStartedAt: (sql: unknown) => Promise<Date | null>;
+  autopilotEnabled: (sql: unknown) => Promise<boolean>;
+};
+
+export async function GET(req: NextRequest) {
+  const refused = requireAdminRoute(req);
+  if (refused) return refused;
+
+  const sql = getDb();
+  await medicStore.ensureMedicTables(sql);
+  const [board, lastRunAt, autopilot] = await Promise.all([
+    medicStore.readBoard(sql),
+    medicStore.lastRunStartedAt(sql),
+    medicStore.autopilotEnabled(sql),
+  ]);
+
+  return NextResponse.json(
+    {
+      board,
+      lastRunAt: lastRunAt ? lastRunAt.toISOString() : null,
+      autopilot,
+      timestamp: new Date().toISOString(),
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}
