@@ -32,7 +32,27 @@ biggest risk and its next action. Sent to the merge steward the same day.
 - **Red board cases:** not yet readable from a session (admin token);
   expected red on first sweep: `secrets:apply-chain` (by design, until the
   box half is done). Owner: Craig.
-- **Biggest risk:** this repo's own PRs (including #1002/#1003) do not yet
-  carry the rule-2 five-section evidence contract — "Red first" and "Proof
-  after deploy" were implicit, not stated. Next action: every PR from today
-  uses the contract; reviewer returns CHANGES NEEDED without it.
+- **Biggest risk (morning):** this repo's own PRs (including #1002/#1003)
+  did not yet carry the rule-2 five-section evidence contract — "Red first"
+  and "Proof after deploy" were implicit, not stated. Closed the same day:
+  #1005 and #1006 both carry the full contract with pre-merge independent
+  reviews recorded on the PR.
+
+### Evening tally (measured ~14:00Z)
+
+- **Open, complete, CI-blocked: #1005** (rolling per-repo false-positive
+  rate — mandate priority 2; independent review CHANGES NEEDED → fixes →
+  re-review **APPROVE** on `3050b202`; full sweep green twice, 693 files)
+  and **#1006** (the #1004 truth fixes; verification review confirmed all
+  fixed + caught one defect the fixes introduced, closed in `994222df`).
+- **Biggest risk (evening): the crclabs-hq Actions billing outage** — every
+  job refuses to start ("recent account payments have failed or your
+  spending limit needs to be increased"), measured at 06:58Z, 08:43Z,
+  09:55Z, 12:01Z and 14:01Z (rerun attempts 2–4, each a zero-step failure
+  in seconds). NO measurable CI exists, so GateTest merges are halted;
+  auto-merge is disarmed on every open PR after #1004 merged under the
+  outage. Owner: Craig (GitHub → org Settings → Billing & plans); first
+  item on the steward's consolidated list.
+- **Production:** serves `153f2db3` (healthy, pull-deploy "up-to-date"
+  through 13:58Z) — the box-side pull deploy is unaffected by the Actions
+  outage.
