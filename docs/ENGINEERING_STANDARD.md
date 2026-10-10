@@ -1,0 +1,116 @@
+# Engineering standard — the bar every PR and every session must clear
+
+> Craig, 2026-10-10: "our coding standards across all our platforms has not
+> been good enough … very mediocre or sometimes entry level coding — this
+> needs to change ASAP." This is the estate-wide standard (canonical copy:
+> Tallrig `docs/ENGINEERING_STANDARD.md`, PR #6254), adopted into GateTest
+> with each rule mapped to THIS repo's own machinery. The Bible (CLAUDE.md)
+> holds the doctrine; this page is how compliance is SHOWN and CHECKED.
+> Each rule names the failure that earned it.
+
+## 1. Finish before you start
+
+- No new work in an area while your own PR there is unmerged, or merged but
+  **not deployed and proven**. "NOT deployed" is an open item with an owner
+  and a next step, never an ending.
+- One plan per goal, in the repo. A plan not on main does not exist; a new
+  plan replaces the old one in the same PR.
+
+**GateTest mapping:** "deployed and proven" = the box auto-deploy has built
+past your merge (`/api/platform-status` `commit`), AND the feature's own
+probe answered live (a route's status code, a board case, a scan output).
+*Earned here, 2026-10-10:* the admin secrets panel sat ten days "merged,
+never proven" — complete in code, dead on the box, reading to the owner as
+"not fully built".
+
+## 2. Every PR proves itself — the evidence contract
+
+A PR body has five sections or a reviewer returns CHANGES NEEDED and it
+goes to **draft**:
+
+1. **Why** — the failure, with where it was seen (log line, probe,
+   file:line, date). Not "improve X".
+2. **Red first** — the test that FAILS on the old code, with its failing
+   output. A fix without a red-first test is an opinion.
+3. **Checks run** — exact commands and results. For GateTest that means the
+   Bible sweep: `node scripts/run-tests.js --timeout 60000 tests/*.test.js`
+   plain AND under `GITHUB_ACTIONS=true`, eslint, `cd website && npx tsc
+   --noEmit && npx next build` when the site is touched, `--list`, and the
+   quick self-scan LAST — plus `scripts/real-world-precision.js` on any
+   rule-scope change and `scripts/determinism-check.js` on module/runner
+   changes. Pre-existing failures are named as pre-existing with proof main
+   has them too.
+4. **Proof after deploy** — the exact production command and the output
+   that means "done". The PR is not done until that output is recorded.
+5. **Rollback** — the exact undo and what it leaves behind.
+
+## 3. Nothing may report success that did not happen
+
+- Every success path has a false-success test (partial input, dependency
+  down, zero items, a write that matched nothing).
+- No silent fallbacks: a fallback logs, counts, and surfaces (medic board,
+  `/api/health/deep`, PR comment "not checked").
+- No badge without its probe; no dead buttons; every loading/empty/error
+  state says what happened and what to do next.
+
+**FOR GATETEST THIS RULE IS DOUBLE.** A scanner that shows green on a
+broken repo, or red on a fine one, is the worst failure a test product can
+have (Craig: "devops & developers hate spending time with false
+positives"). That is why Doctrine already demands: three-state verdicts
+(clean / found / **not checked** — and print the third), a control pair for
+every rule (the line that fires it AND the idiom beside it that must stay
+quiet), and precision measured on twenty third-party repos with ceilings
+that only ratchet down (`reliability-corpus/real-world.json`). A rule
+change is unvalidated until the corpus says otherwise.
+
+## 4. Measure, never recall
+
+- A statement about production carries the probe that showed it and when it
+  ran. A statement taken from a doc says so, labelled unverified.
+- Before calling something broken, reproduce it. Before calling it fixed,
+  watch it work.
+
+*Earned here, 2026-10-10:* "the panel was executed — a full panel" reported
+to Craig from file existence; the truth was merged-never-verified-on-box.
+
+## 5. Review is adversarial and independent
+
+- Every PR is reviewed before merge by an agent that did not write it,
+  reading the diff against this page. Findings are fixed or answered with
+  evidence.
+- Automation never merges past a review hold; a PR under CHANGES NEEDED
+  goes to draft at once. (GateTest's auto-merge arms only AFTER review on
+  non-trivial PRs; the scanner's own PR comments count as one reviewer but
+  never the only one.)
+
+## 6. The code floor
+
+- Strict types: no `any`, no `@ts-ignore`, no non-null `!` on external
+  data; every boundary (HTTP, env, DB rows, AI output, files) parsed before
+  use.
+- Small named functions; one module one job; no dead code; no stub
+  presented as a feature — unbuilt things throw honest errors and the UI
+  says "not available yet".
+- Comments say WHY with dated evidence. Tests run the real path with fakes
+  only at the system edge, using the repo's helpers. Touched files end
+  lint- and type-clean. Secrets never in URLs, argv, logs or responses;
+  identifiers allowlisted before SQL or a shell; every new endpoint states
+  who may call it and is tested for who may not.
+
+## 7. Every day, in numbers
+
+Once a day, measured not remembered, appended to `docs/DAILY-NUMBERS.md`
+and sent to the merge steward:
+
+- PRs merged, and how many are **deployed and proven** (with the proof);
+- open "NOT deployed / not proven" items, each with an owner;
+- red medic-board cases (`/api/medic/status`), each with an owner;
+- the one biggest risk and the next action on it.
+
+The target is *proven in production*, never *merged*.
+
+## Changing this page
+
+By PR; Craig reviews. The canonical seven rules change upstream (Tallrig's
+copy) first; the GateTest mappings change here. A rule arrives only with
+the failure that earned it; a rule nobody can check gets a check or goes.
