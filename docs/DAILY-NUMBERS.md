@@ -7,7 +7,7 @@ biggest risk and its next action. Sent to the merge steward the same day.
 ## 2026-10-10
 
 - **Merged: 3. Deployed: 3. Proven: 1.** *(Corrected from "deployed and
-  proven: 2" after independent review — by this doc's own rule-1
+  proven: 2" after independent review — by the standard's rule-1
   definition, a 401 on the status route proves #1002's route deployed and
   admin-gated, but proves nothing about #1003's board case having run.)*
   - #1002 medic phase 1 — production serves `98b52019` (builtAt

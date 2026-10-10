@@ -37,7 +37,9 @@ Neon Postgres today (`@neondatabase/serverless`, `DATABASE_URL`). Most
 tables self-create via idempotent `CREATE TABLE IF NOT EXISTS` in their
 store modules, but **not all of them: five tables are created ONLY by
 `POST /api/db/init` (admin-gated), which is therefore a REQUIRED
-bring-up step on a fresh database** — skipping it breaks the customer
+bring-up step on a fresh database** (the unexecuted manual mirror
+`website/app/lib/schema.sql` covers three of the five but no code path
+applies it) — skipping it breaks the customer
 watchdog (`watches`), scan records (`scans`), API keys (`api_keys`,
 `api_calls`) and heal history (`heal_history`), with nothing
 self-creating to save you.
@@ -109,7 +111,9 @@ have left a fresh box with no scheduler and no deploys):
   `gatetest-pull-deploy-onfailure.service` — the box-side pull deploy
   that actually ships every merge within ~8 min (ROADMAP KI #79); without
   it merges never reach production.
-- `gatetest-empire-smoke.timer` + `.service` — the post-deploy smoke.
+- `gatetest-empire-smoke.timer` + `.service` — the 5-minute cross-product
+  estate smoke probe (not deploy-triggered; the timer exists because
+  GitHub's `*/5` cron is throttled — KI #102).
 - `gatetest-secrets-apply.path` + `.service` (admin secrets panel apply
   chain — `scripts/deploy/install-secrets.sh`).
 - The GitHub-side flow `deploy-box.yml` → `scripts/deploy/deploy-on-box.sh`
