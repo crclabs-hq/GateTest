@@ -149,7 +149,7 @@ how to brief an agent — lives in `docs/DOCTRINE.md`. The principles:
 10. **Expect the worst of prior work, and prove it either way.** Run a subsystem end to end on real input before trusting its comments; reconstruct and diff when replacing.
 11. **Parallelise mechanical work; verify by reconstruction.** Agents get exact files, the tests to run, the control to show, and "do not commit"; the orchestrator runs the sweep and commits in units.
 12. **Edit files the way their bytes are stored.** CRLF and BOMs survive scripted edits; a diff far larger than the change is a line-ending accident.
-13. **Commit as coherent units; push and merge without being asked** (Craig). One cause per commit with the measurement in the message; a red PR is never "waiting on review".
+13. **Commit as coherent units; push and merge without being asked** (Craig). One cause per commit with the measurement in the message; a red PR is never "waiting on review". *Reconciled 2026-10-10 with `docs/ENGINEERING_STANDARD.md` rule 5, which wins where they meet: "without being asked" means without waiting for Craig, never without the independent review — an agent that didn't write the change reviews it before merge, and that review is fast, not a parking state.*
 14. **Speed is a precision feature.** Measure wall-clock before and after any change to the runner, a walker, or a file set.
 
 ---
