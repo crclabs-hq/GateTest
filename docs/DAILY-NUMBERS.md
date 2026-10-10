@@ -1,0 +1,29 @@
+# Daily numbers — measured, never remembered (Engineering Standard rule 7)
+
+Newest first. Each entry: merged vs deployed-and-proven (with the proof),
+open not-deployed items with owners, red board cases with owners, the one
+biggest risk and its next action. Sent to the merge steward the same day.
+
+## 2026-10-10
+
+- **Merged: 2. Deployed and proven: 2.**
+  - #1002 medic phase 1 — production serves `98b52019` (builtAt
+    2026-10-10T06:58Z, `/api/platform-status`); proof:
+    `GET /api/medic/status` answers 401 live (route deployed + admin-gated),
+    probed 07:30Z.
+  - #1003 `secrets:apply-chain` board case — in the same deployed build;
+    same probe. Board-row proof (a sweep having RUN) needs the admin token:
+    `curl -H "x-admin-token: …" https://gatetest.io/api/medic/status` —
+    owner: Craig or any session with admin env, open until recorded.
+- **Open NOT-deployed / not-proven items:**
+  - Secrets panel box half — `install-secrets.sh` + master key never run on
+    the box; owner: Craig (2-minute runbook step); the new
+    `secrets:apply-chain` case pages on it once a sweep runs.
+  - Medic sweep execution proof (above) — owner: Craig/admin-token holder.
+- **Red board cases:** not yet readable from a session (admin token);
+  expected red on first sweep: `secrets:apply-chain` (by design, until the
+  box half is done). Owner: Craig.
+- **Biggest risk:** this repo's own PRs (including #1002/#1003) do not yet
+  carry the rule-2 five-section evidence contract — "Red first" and "Proof
+  after deploy" were implicit, not stated. Next action: every PR from today
+  uses the contract; reviewer returns CHANGES NEEDED without it.
