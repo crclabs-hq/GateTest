@@ -158,6 +158,86 @@ async function probeEscalationPath(deps) {
 }
 
 /**
+ * secrets:apply-chain — the admin secrets panel's whole delivery chain.
+ *
+ * Earned 2026-10-10: the panel's CODE half shipped complete and tested
+ * while its BOX half (install-secrets.sh + the master key — the two owner
+ * steps in docs/ops/secrets-panel.md) sat unrun for ten days, and nothing
+ * paged. To the owner that reads as "not fully built". This case makes
+ * that state impossible to hide: half-wired = red = page. Names only,
+ * never a value — the keyring loader's own errors are name-only by
+ * design (crypto.js decodeKey).
+ *
+ * Chain, in install order:
+ *   1. master key loadable (GATETEST_SECRETS_MASTER_KEY, owner step 2)
+ *   2. unit-env directory present (install-secrets.sh, owner step 1)
+ *   3. stored rows, if any, actually rendered to platform.env
+ */
+async function probeSecretsApplyChain(deps) {
+  const fsImpl = deps.fs || require('node:fs');
+  const secretsCrypto = deps.secretsCrypto || require('../secrets/crypto');
+  const secretsMaterialize = deps.secretsMaterialize || require('../secrets/materialize');
+
+  try {
+    secretsCrypto.loadKeyring(deps.env);
+  } catch (err) {
+    return verdict(
+      'fail',
+      'master key not usable — owner step 2 of docs/ops/secrets-panel.md (GATETEST_SECRETS_MASTER_KEY)',
+      { error: (err instanceof Error ? err.message : String(err)).slice(0, 160) },
+    );
+  }
+
+  const envPath = secretsMaterialize.unitEnvPath(deps.env);
+  const envDir = envPath.slice(0, envPath.lastIndexOf('/'));
+  let dirExists;
+  let fileExists;
+  try {
+    dirExists = fsImpl.existsSync(envDir);
+    fileExists = fsImpl.existsSync(envPath);
+  } catch (err) {
+    return verdict('not_checked', 'could not read the unit-env path', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  if (!dirExists) {
+    return verdict(
+      'fail',
+      'install-secrets.sh has never been run on this box — owner step 1 of docs/ops/secrets-panel.md',
+      { missingDir: envDir },
+    );
+  }
+
+  let stored = 0;
+  try {
+    const rows = await deps.sql`SELECT COUNT(*)::int AS n FROM platform_secrets`;
+    stored = rows.length > 0 ? rows[0].n || 0 : 0;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // The table is created lazily on the panel's first use; absent table =
+    // nothing stored, which is a healthy idle chain, not an outage.
+    if (!/platform_secrets|does not exist|42P01/i.test(message)) {
+      return verdict('not_checked', 'could not count stored secrets', {
+        error: message.slice(0, 160),
+      });
+    }
+  }
+  if (stored > 0 && !fileExists) {
+    return verdict('fail', 'stored secrets have never been rendered to platform.env', {
+      stored,
+      envPath,
+    });
+  }
+  return verdict(
+    'pass',
+    stored > 0
+      ? `chain live — ${stored} stored, platform.env rendered`
+      : 'chain installed — nothing stored yet',
+    { stored },
+  );
+}
+
+/**
  * The board — ORDER IS THE ID LIST the status route and tests pin.
  * Adding a case here is the whole registration.
  */
@@ -167,6 +247,7 @@ const MEDIC_CASES = Object.freeze([
   Object.freeze({ id: 'worker:liveness', title: 'Worker claims queued work', probe: probeWorkerLiveness }),
   Object.freeze({ id: 'medic:heartbeat', title: 'Medic sweep cadence', probe: probeHeartbeat }),
   Object.freeze({ id: 'escalation:path', title: 'Escalation channel live', probe: probeEscalationPath }),
+  Object.freeze({ id: 'secrets:apply-chain', title: 'Secrets panel delivery chain', probe: probeSecretsApplyChain }),
 ]);
 
 module.exports = {

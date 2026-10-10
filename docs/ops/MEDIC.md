@@ -41,6 +41,7 @@ The sweep is carried by the watchdog tick (`/api/watches/tick`, box cron
 | `worker:liveness` | queued work exists but nothing claimed a row recently (silent-cron class) |
 | `medic:heartbeat` | the previous sweep is > 90 min old — the tick stopped carrying the medic |
 | `escalation:path` | mail transport unconfigured: a red could page nobody, which is itself a red |
+| `secrets:apply-chain` | the admin secrets panel is half-wired: master key unusable, `install-secrets.sh` never run, or stored rows never rendered to `platform.env` (earned 2026-10-10 — the panel sat in exactly this state for ten days with nothing paging) |
 
 ## Reading and controlling it
 
