@@ -26,7 +26,7 @@ const ACCOUNT_BOUND = [
   [/\bwt-[a-z0-9]/, 'a machine-local worktree name'],
   [/\/home\/user\//, 'a container home path'],
   [/\/ci-work\//, 'a runner container path'],
-  [/[A-Za-z]:\\\\/, 'a Windows drive path'],
+  [/[A-Za-z]:[\\/]/, 'a Windows drive path'],
 ];
 
 function loadLedger() {
@@ -92,6 +92,10 @@ describe('handoff ledger — schema and portability', () => {
     const bad = [
       '/tmp/claude-0/x', 'the scratchpad dir', 'session_01VutAbCdEfGh', 'in wt-993 now',
       '/home/user/gatetest', '/ci-work/run-1/checkout',
+      // The review of this PR found the Windows pattern dead (it required the
+      // pre-JSON-parse double backslash) BECAUSE it was the one shape with no
+      // positive control — the control list is complete now and stays so.
+      'C:\\Users\\craig\\gatetest', 'resume from D:/work/gatetest',
     ];
     for (const s of bad) assert.ok(accountBoundIn(s), `must flag: ${s}`);
     // ...and stays quiet on the portable shapes the ledger is made of.
@@ -103,10 +107,40 @@ describe('handoff ledger — schema and portability', () => {
     for (const s of good) assert.equal(accountBoundIn(s), null, `must not flag: ${s}`);
   });
 
-  it('the account checklist exists and never holds a secret-looking value', () => {
+  const SECRET_SHAPES =
+    /(sk-ant-|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|gh[osu]_[0-9A-Za-z]{20,}|npm_[0-9A-Za-z]{20,}|gtmcp_[0-9A-Za-z]{20,}|AKIA[0-9A-Z]{16})/;
+
+  it('neither handoff file holds a secret-looking value', () => {
     const checklist = fs.readFileSync(path.join(ROOT, 'docs', 'handoff', 'ACCOUNT_HANDOFF.md'), 'utf8');
     assert.match(checklist, /locations only/i, 'states the locations-only rule');
-    // The same shapes the committed-secrets gate step greps for.
-    assert.doesNotMatch(checklist, /(sk-ant-|ghp_[0-9A-Za-z]{20,}|gtmcp_[0-9A-Za-z]{20,}|AKIA[0-9A-Z]{16})/);
+    assert.doesNotMatch(checklist, SECRET_SHAPES);
+    assert.doesNotMatch(fs.readFileSync(LEDGER_PATH, 'utf8'), SECRET_SHAPES);
+  });
+
+  it('control: the secret sweep fires on each planted token shape', () => {
+    for (const planted of [
+      'sk-ant-abc', 'ghp_' + 'a'.repeat(24), 'github_pat_' + 'a'.repeat(24),
+      'gho_' + 'a'.repeat(24), 'npm_' + 'a'.repeat(24), 'gtmcp_' + 'a'.repeat(24),
+      'AKIA' + 'A'.repeat(16),
+    ]) {
+      assert.match(planted, SECRET_SHAPES, `must flag: ${planted.slice(0, 12)}…`);
+    }
+  });
+
+  it('every string value in the ledger is swept, not just the five named fields', () => {
+    // Closes the smuggling hole the review named: a future unlisted field
+    // (a "note") must not carry an account-bound reference either.
+    const offenders = [];
+    (function sweep(node, at) {
+      if (typeof node === 'string') {
+        const why = accountBoundIn(node);
+        if (why) offenders.push(`${at}: ${why}`);
+      } else if (Array.isArray(node)) {
+        node.forEach((v, i) => sweep(v, `${at}[${i}]`));
+      } else if (node && typeof node === 'object') {
+        for (const [k, v] of Object.entries(node)) sweep(v, `${at}.${k}`);
+      }
+    })(loadLedger(), 'ledger');
+    assert.deepEqual(offenders, [], `\naccount-bound references anywhere in the ledger:\n${offenders.join('\n')}`);
   });
 });

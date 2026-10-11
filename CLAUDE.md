@@ -36,7 +36,7 @@ The Bible holds **rules + current truth only**. Deep reference material lives in
 | `docs/ROADMAP.md` | Picking up new work — evolution tiers, Inclusive Agentic QA spec, **open Known Issues**, remote-MCP distribution plan |
 | `docs/HISTORY.md` | Wondering whether something was already built/decided — completed build plans, all version changelogs, resolved Known Issues |
 | `docs/DOCTRINE.md` | Before touching the engine or a rule — the fourteen working principles, each with the defect that proved it and the method that prevents it |
-| `docs/ENGINEERING_STANDARD.md` | Before opening ANY PR — the estate-wide seven rules (Craig 2026-10-10) mapped to this repo's gate; the five-section PR evidence contract; daily numbers in `docs/DAILY-NUMBERS.md` |
+| `docs/ENGINEERING_STANDARD.md` | Before opening ANY PR — the estate-wide rules (Craig 2026-10-10; §8 accounts-are-interchangeable added 2026-10-11) mapped to this repo's gate; the five-section PR evidence contract; daily numbers in `docs/DAILY-NUMBERS.md` |
 | `docs/THE-FIFTY.md` | Picking up new work — the current fifty-move plan with status and evidence per move; the work queue |
 
 **Session-start rule:** read this file end to end, then `docs/DOCTRINE.md`, then **`docs/ENGINEERING_STANDARD.md` (Craig's estate-wide bar, 2026-10-10 — the PR evidence contract, deployed-and-PROVEN, daily numbers)**, then `docs/THE-FIFTY.md` and the Known Issues in `docs/ROADMAP.md` for open work. Never re-implement something without checking `docs/HISTORY.md` first.
