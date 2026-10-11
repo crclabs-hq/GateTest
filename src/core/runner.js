@@ -1550,12 +1550,7 @@ class GateTestRunner extends EventEmitter {
     // (TestResult.duration, printed since #644/#650); this is just the
     // sorted shortlist so a customer sees where the time went without
     // scanning the full per-module dump.
-    const slowestModules = this.results
-      .filter((r) => typeof r.duration === 'number')
-      .slice()
-      .sort((a, b) => b.duration - a.duration)
-      .slice(0, 5)
-      .map((r) => ({ module: r.module, durationMs: r.duration }));
+    const slowestModules = topSlowestModules(this.results);
 
     const resultsJson = this.results.map(r => r.toJSON());
     let findings = [];
@@ -1735,8 +1730,25 @@ class GateTestRunner extends EventEmitter {
   }
 }
 
+/**
+ * The top-5 slowest modules from a results list — pure, so the exact
+ * ordering is unit-tested on hand-built durations instead of real sleeps
+ * (issue #1011: the sleep-based test flaked under CI load when 30ms gaps
+ * reordered; the integration test now pins only load-tolerant invariants
+ * and THIS function owns the ordering).
+ */
+function topSlowestModules(results, cap = 5) {
+  return (Array.isArray(results) ? results : [])
+    .filter((r) => typeof r.duration === 'number')
+    .slice()
+    .sort((a, b) => b.duration - a.duration)
+    .slice(0, cap)
+    .map((r) => ({ module: r.module, durationMs: r.duration }));
+}
+
 module.exports = {
   GateTestRunner,
+  topSlowestModules,
   TestResult,
   Severity,
   _ruleIdentity,

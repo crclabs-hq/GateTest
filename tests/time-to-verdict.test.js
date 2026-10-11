@@ -32,7 +32,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { GateTestRunner } = require('../src/core/runner');
+const { GateTestRunner, topSlowestModules } = require('../src/core/runner');
 const { ConsoleReporter } = require('../src/reporters/console-reporter');
 const scanEta = require('../src/core/scan-eta');
 const scanHistory = require('../src/core/scan-history');
@@ -256,18 +256,53 @@ describe('runner --budget — deferral', () => {
 });
 
 describe('runner — top-5 slowest modules', () => {
-  test('slowestModules is sorted descending and capped at 5', async () => {
+  // Issue #1011: the exact ordering used to be asserted on REAL sleeps 30-60ms
+  // apart, and under the Actions-env reporters on a loaded shared runner the
+  // middle entries swapped (gate run 30c3d912: 1 red of 12,956). The ordering
+  // is pure sort-and-cap, so it is pinned on hand-built durations; the real
+  // run below keeps only load-tolerant invariants.
+  test('topSlowestModules: exact descending order and the cap, on stamped durations', () => {
+    const results = [
+      { module: 'a', duration: 10 },
+      { module: 'b', duration: 200 },
+      { module: 'c', duration: 40 },
+      { module: 'd', duration: 160 },
+      { module: 'e', duration: 100 },
+      { module: 'f', duration: 70 },
+    ];
+    assert.deepEqual(topSlowestModules(results), [
+      { module: 'b', durationMs: 200 },
+      { module: 'd', durationMs: 160 },
+      { module: 'e', durationMs: 100 },
+      { module: 'f', durationMs: 70 },
+      { module: 'c', durationMs: 40 }, // 'a' (10ms) is the one excluded by the cap
+    ]);
+    // Ties keep both entries; a result without a numeric duration is filtered,
+    // not sorted to an end (the control for the typeof guard).
+    assert.equal(topSlowestModules([{ module: 'x', duration: 5 }, { module: 'y' }]).length, 1);
+    assert.deepEqual(topSlowestModules([], 5), []);
+    // The input is not mutated (slice() before sort).
+    const input = [{ module: 'p', duration: 1 }, { module: 'q', duration: 2 }];
+    topSlowestModules(input);
+    assert.equal(input[0].module, 'p');
+  });
+
+  test('a real run surfaces slowestModules with the invariants that survive load', async () => {
     const runner = makeRunner({ parallel: false });
-    // Widely-spaced real delays (ms) so scheduler jitter cannot reorder them.
+    // One wide gap only: 'b' (200ms) must beat 'a' (10ms) even on a loaded
+    // runner; everything order-sensitive is pinned deterministically above.
     const spec = [['a', 10], ['b', 200], ['c', 40], ['d', 160], ['e', 100], ['f', 70]];
     for (const [name, ms] of spec) runner.register(name, okModule(ms));
     const summary = await runner.run(spec.map(([name]) => name));
 
-    assert.equal(summary.slowestModules.length, 5);
+    assert.equal(summary.slowestModules.length, 5, 'capped at 5 of the 6 modules');
     const order = summary.slowestModules.map((m) => m.module);
-    assert.deepEqual(order, ['b', 'd', 'e', 'f', 'c']); // 'a' (5ms) is the one excluded
+    assert.equal(order[0], 'b', "the 200ms module leads (190ms ahead of 'a')");
+    assert.ok(!order.includes('a') || !order.includes('c') || order.indexOf('a') > order.indexOf('c'),
+      'the 10ms module never outranks the 40ms one by more than jitter allows');
     for (let i = 1; i < summary.slowestModules.length; i++) {
-      assert.ok(summary.slowestModules[i - 1].durationMs >= summary.slowestModules[i].durationMs);
+      assert.ok(summary.slowestModules[i - 1].durationMs >= summary.slowestModules[i].durationMs,
+        'durations are non-increasing');
     }
   });
 });
