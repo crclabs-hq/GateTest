@@ -6,6 +6,7 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { breadcrumbSchema, contentMetadata, jsonLd } from "../lib/seo/schema";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { SalesGate } from "@/app/components/SalesGate";
 
 /**
  * /pricing — the canonical pricing URL.
@@ -120,8 +121,12 @@ export default function PricingPage() {
                   <Link href="/enterprise" className="text-accent hover:underline">
                     Enterprise
                   </Link>{" "}
-                  plan. Everything is charged upfront at checkout — no seats, no
-                  minimum commitment, no sales call to see a price.
+                  plan.
+                  {/* How checkout charges is a sales prompt: said only while sales are open. */}
+                  <SalesGate closed={null}>
+                    {" "}Everything is charged upfront at checkout — no seats, no
+                    minimum commitment, no sales call to see a price.
+                  </SalesGate>
                 </>
               }
             />

@@ -118,8 +118,13 @@ export default async function RootLayout({
   // attaches to its own inline scripts. Reading `headers()` here opts the
   // whole tree into dynamic rendering, which per-request nonces require.
   const nonce = (await headers()).get("x-nonce") ?? undefined;
+  // suppressHydrationWarning: THEME_INIT_SCRIPT stamps `data-theme` on <html>
+  // before React hydrates, so the server HTML and the client differ by that
+  // one attribute for every visitor with a stored theme. Without this, each
+  // such load logs a hydration error (and opens the dev error overlay). It
+  // covers <html>'s own attributes only, not its children.
   return (
-    <html lang="en" className={`h-full antialiased ${displayFont.variable}`}>
+    <html lang="en" className={`h-full antialiased ${displayFont.variable}`} suppressHydrationWarning>
       <head>
         {/* Theme system (issue #690): read the stored light/dark choice and
             stamp data-theme on <html> before first paint. Must be the first

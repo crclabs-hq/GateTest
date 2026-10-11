@@ -70,7 +70,7 @@ describe('POST /api/checkout enforces it first', () => {
       const s = fs.readFileSync(f, 'utf8');
       // A session is CREATED by POSTing to /v1/checkout/sessions with no id;
       // reading one back (/v1/checkout/sessions/${id}) is fine.
-      if (/["'`](?:https:\/\/api\.stripe\.com)?\/v1\/checkout\/sessions["'`]/.test(s)) creators.push(path.relative(APP, f));
+      if (/["'`](?:https:\/\/api\.stripe\.com)?\/v1\/checkout\/sessions["'`]/.test(s)) creators.push(path.relative(APP, f).split(path.sep).join("/"));
     }
     // lib/stripe-checkout.js is the test-only twin of the route; it is gated too.
     assert.deepEqual(creators.sort(), ['api/checkout/route.ts', 'lib/stripe-checkout.js'].sort(),
@@ -113,5 +113,84 @@ describe('pages say "not on sale" instead of selling', () => {
     const cat = require(path.join(APP, 'lib', 'env-catalogue.js'));
     assert.ok(cat.OPTIONAL.includes('GATETEST_SALES_PAUSED'));
     assert.match(fs.readFileSync(path.join(ROOT, 'website', '.env.example'), 'utf8'), /^GATETEST_SALES_PAUSED=1$/m);
+  });
+});
+
+// ONE GATE FOR EVERY PAID PROMPT (docs/onboarding-audit/05-synthesis.md, PR 5).
+// Before this, six onboarding surfaces sold through the pause: the /web
+// paywall ("Unlock for $29"), the /scan/preview upsells, /github/setup and
+// /github/installed, the quickstart "See pricing", the dashboard CTA, and
+// /checkout showed its price before asking the server. The Playwright journey
+// website/e2e/onboarding-sales-pause-single-gate.spec.ts proves the rendered
+// pages; these pin the wiring so a new surface cannot skip the gate.
+describe('one sales gate for every paid prompt', () => {
+  const { SALES_PAUSED_LINE, SALES_UNKNOWN_LINE } = require(path.join(APP, 'lib', 'sales-pause.js'));
+  const SELLING = /\$|Unlock|See pricing|Sign in to fix|charged upfront/i;
+
+  it('the paused and cannot-tell lines sell nothing and point at the free paths', () => {
+    for (const line of [SALES_PAUSED_LINE, SALES_UNKNOWN_LINE]) {
+      assert.doesNotMatch(line, SELLING);
+      assert.match(line, /free scan, App and CLI keep working/);
+    }
+  });
+
+  it('one client read of /api/sales-status: only useSalesStatus.ts fetches it', () => {
+    const readers = walk(APP)
+      .filter((f) => /\.(ts|tsx|js)$/.test(f) && !f.includes(`${path.sep}api${path.sep}`))
+      .filter((f) => /fetch\(\s*["'`]\/api\/sales-status/.test(fs.readFileSync(f, 'utf8')))
+      .map((f) => path.relative(APP, f).split(path.sep).join('/'));
+    assert.deepEqual(readers, ['components/useSalesStatus.ts']);
+  });
+
+  it('the gate fails closed: children render only when sales are known to be open', () => {
+    const gate = read('components/SalesGate.tsx');
+    assert.match(gate, /if \(gate\.state === "open"\) return <>\{children\}<\/>;/);
+    assert.match(gate, /loading = null/, 'nothing paid flashes while the status loads');
+    const hook = read('components/useSalesStatus.ts');
+    assert.match(hook, /\{ state: "unknown"; reason: string \}/, 'an unreadable status is "cannot tell", not "open"');
+  });
+
+  it('every onboarding paid surface goes through the gate', () => {
+    const surfaces = [
+      'components/url-scan-flow-cards.tsx', // /web paywall + recommendation price
+      'web/page.tsx',                        // /web price table
+      'scan/preview/PreviewResults.tsx',     // /scan/preview upsells
+      'github/setup/page.tsx',
+      'github/installed/page.tsx',
+      'quickstart/page.tsx',
+      'dashboard/page.tsx',
+      'checkout/page.tsx',
+      'pricing/page.tsx',                    // the "charged upfront" lede
+    ];
+    for (const rel of surfaces) {
+      assert.match(read(rel), /<SalesGate\b|useSalesGate\(/, `${rel} must read the one sales gate`);
+    }
+  });
+
+  it('the dashboard never links a CTA to the price table except through the gate', () => {
+    const src = read('dashboard/page.tsx');
+    const hrefs = src.match(/href=["'{`][^"'}`]*#pricing/g) || [];
+    assert.deepEqual(hrefs, [], 'a literal /#pricing href bypasses the gate');
+    assert.match(src, /gate\.state === "open" \? "\/#pricing" : "\/playground"/);
+  });
+
+  it('/checkout shows no price and makes no POST until the gate is open', () => {
+    const src = read('checkout/page.tsx');
+    assert.match(src, /<SalesGate loading=\{<CheckingSales \/>\} closed=\{<CheckoutClosed \/>\}>\s*<CheckoutOpen \/>/);
+    const closed = src.slice(src.indexOf('function CheckoutClosed'), src.indexOf('function CheckoutOpen'));
+    assert.ok(closed.length > 0);
+    assert.doesNotMatch(closed, /formatPrice|fetch\(/, 'the closed view neither prices nor posts');
+  });
+
+  it('the retired /api/scan/preview names no price, tier or checkout', () => {
+    const src = read('api/scan/preview/route.ts');
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /\$\d|upgradePath|checkoutHint|price:|Upgrade to/);
+    assert.match(code, /nextStep: freeNextStep\(/);
+  });
+
+  it('the /api/scan/url answer carries no price either (control: it never did)', () => {
+    const code = read('api/scan/url/route.ts');
+    assert.doesNotMatch(code, /\$\d|price|checkout/i);
   });
 });

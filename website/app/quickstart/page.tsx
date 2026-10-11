@@ -18,6 +18,7 @@
 import Link from "next/link";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
+import { SalesClosedNote, SalesGate } from "../components/SalesGate";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { siteUrl } from "@/app/lib/site-url";
 
@@ -98,7 +99,7 @@ export default function Quickstart() {
                 >
                   console.anthropic.com
                 </a>
-                {" "}&mdash; pay-as-you-go, no minimum, a typical fix PR costs ~$0.02 in API spend.
+                {" "}&mdash; pay-as-you-go with that provider, no minimum; a typical fix PR costs about two US cents in API spend.
               </li>
               <li>Save.</li>
             </ol>
@@ -255,14 +256,21 @@ gatetest --suite full`}</CodeBlock>
         <div className="text-center">
           <h2 className="font-display text-2xl sm:text-3xl font-bold text-foreground mb-4">You&apos;re live. What&apos;s next?</h2>
           <p className="text-muted max-w-xl mx-auto mb-8">
-            The free path covers most of what you need. Upgrade tiers if you
-            want deeper analysis, pair-review, and cross-finding attack-chain
-            correlation.
+            The free path covers most of what you need.
+            {/* Paid tiers are a sales prompt: only while sales are open. */}
+            <SalesGate closed={null}>
+              {" "}Upgrade tiers if you want deeper analysis, pair-review, and
+              cross-finding attack-chain correlation.
+            </SalesGate>
           </p>
+          <SalesGate closed={<SalesClosedNote className="justify-center mb-6" />}>
+            <div className="flex justify-center mb-3">
+              <Link href="/#pricing" className="btn-cta px-6 py-3 text-sm font-semibold rounded-xl">
+                See pricing &rarr;
+              </Link>
+            </div>
+          </SalesGate>
           <div className="flex flex-wrap justify-center gap-3">
-            <Link href="/#pricing" className="btn-cta px-6 py-3 text-sm font-semibold rounded-xl">
-              See pricing &rarr;
-            </Link>
             <Link href="/docs/configuration" className="btn-secondary px-6 py-3 text-sm font-semibold rounded-xl">
               Config &amp; suppression
             </Link>

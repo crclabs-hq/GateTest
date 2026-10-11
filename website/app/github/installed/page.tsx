@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
+import { SalesGate } from "@/app/components/SalesGate";
 
 export const metadata: Metadata = {
   title: "GateTest Installed — You're All Set",
@@ -50,7 +51,8 @@ export default function Installed() {
             </div>
           </div>
 
-          {/* Upgrade CTA */}
+          {/* Upgrade CTA — a paid prompt, so only while sales are open. */}
+          <SalesGate closed={null}>
           <div className="card p-6 max-w-md mx-auto mb-8">
             <h2 className="font-display font-bold text-foreground mb-2">Want auto-fixes too?</h2>
             <p className="text-sm text-muted mb-4">
@@ -64,6 +66,7 @@ export default function Installed() {
               See Pricing
             </Link>
           </div>
+          </SalesGate>
 
           <Link
             href="/"
