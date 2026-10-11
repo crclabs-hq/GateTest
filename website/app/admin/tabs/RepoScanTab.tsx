@@ -10,6 +10,7 @@ import { maxPullRequests } from "./auto-fix-logic";
 import { FixProgressCard, FixResultCard } from "./FixResultCard";
 import { GuidancePanel, type GuidanceItem } from "./GuidancePanel";
 import { ModuleResults } from "./ModuleResults";
+import { copyText } from "../../lib/clipboard";
 
 // Tier options come from the checkout tier table — never a typed module count.
 const TIER_OPTIONS = repoScanTierKeys(TIERS).map((key) => ({ key, label: scanTierLabel(key, TIERS) }));
@@ -82,11 +83,11 @@ export function RepoScanTab({ onScanRecorded }: { onScanRecorded: () => void }) 
       const details = (m.details as string[]) || [];
       return `## ${m.name} (${m.issues} issues)\n${details.map((d) => `- ${d}`).join("\n")}`;
     }).join("\n\n");
-    try {
-      await navigator.clipboard.writeText(issueText);
+    const copied = await copyText(issueText);
+    if (copied.ok) {
       setError("");
       flashNotice(`Copied ${totalIssues} issue${totalIssues === 1 ? "" : "s"} to the clipboard`);
-    } catch {
+    } else {
       setError("Could not copy — the browser refused clipboard access");
     }
   }

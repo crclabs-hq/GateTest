@@ -55,7 +55,8 @@ test("triage page: renders verdict headline, rationale, and recommendedNext", ()
 test("triage page: has a Copy markdown button using the clipboard API", () => {
   const src = fs.readFileSync(PAGE_PATH, "utf8");
   assert.match(src, /Copy markdown/);
-  assert.match(src, /navigator\.clipboard\.writeText/);
+  // One copy definition (website/app/lib/clipboard.ts), which reports a refused copy.
+  assert.match(src, /await copyText\(/);
   // Has a copy handler
   assert.match(src, /handleCopy/);
 });
@@ -140,7 +141,7 @@ test("triage page: has Copy-all-findings button + handler", () => {
   assert.match(src, /Copy all findings/);
   // It writes plain-text (not the markdown) so verdict + every layer is captured
   const handler = src.slice(src.indexOf("handleCopyAll"), src.indexOf("handleCopyAll") + 2500);
-  assert.match(handler, /navigator\.clipboard\.writeText/);
+  assert.match(handler, /await copyText\(/);
   assert.match(handler, /topFindings/);
   assert.match(handler, /modulesBrief/);
 });

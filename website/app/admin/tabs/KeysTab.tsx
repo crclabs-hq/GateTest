@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { CopyButton } from "../_ui/CopyId";
 
 // The "API Keys" tab — issue and revoke keys for external platforms calling
 // POST /api/v1/scan.
@@ -182,14 +183,7 @@ export function KeysTab() {
               <code className="flex-1 font-mono text-xs bg-white border border-gray-200 rounded px-3 py-2 break-all text-gray-800">
                 {newKey.plaintext_key}
               </code>
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(newKey.plaintext_key);
-                }}
-                className="btn-secondary px-3 py-2 text-xs"
-              >
-                Copy
-              </button>
+              <CopyButton text={newKey.plaintext_key} ariaLabel="Copy the new key" />
             </div>
           </div>
         )}

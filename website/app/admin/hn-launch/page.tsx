@@ -22,6 +22,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RelativeTime } from "../_ui/RelativeTime";
+import { copyText } from "../../lib/clipboard";
 
 interface Draft {
   commentId: number;
@@ -93,15 +95,6 @@ function loadStoryId(): string {
 function persistStoryId(value: string) {
   if (typeof window === "undefined") return;
   try { window.localStorage.setItem(STORY_KEY, value); } catch { /* error-ok — localStorage quota or private mode — the story id lives in memory for this session */ }
-}
-
-function timeAgo(unix: number | null): string {
-  if (!unix) return "";
-  const diffMin = (Date.now() / 1000 - unix) / 60;
-  if (diffMin < 1) return "just now";
-  if (diffMin < 60) return `${Math.round(diffMin)}m ago`;
-  if (diffMin < 60 * 24) return `${Math.round(diffMin / 60)}h ago`;
-  return `${Math.round(diffMin / (60 * 24))}d ago`;
 }
 
 export default function HnLaunchDashboard() {
@@ -182,11 +175,11 @@ export default function HnLaunchDashboard() {
   };
 
   const handleCopy = async (draft: Draft) => {
-    try {
-      await navigator.clipboard.writeText(draft.draft);
+    const copied = await copyText(draft.draft);
+    if (copied.ok) {
       setCopyToast(draft.commentId);
       setTimeout(() => setCopyToast(null), 1500);
-    } catch {
+    } else {
       setError("Clipboard write failed — long-press to copy manually");
     }
   };
@@ -283,7 +276,7 @@ export default function HnLaunchDashboard() {
           <button onClick={clearSeen} className="gt-admin-btn">
             Reset seen ({seen.size})
           </button>
-          {lastPolledAt && <span>Last poll {timeAgo(new Date(lastPolledAt).getTime() / 1000)}</span>}
+          {lastPolledAt && <span>Last poll <RelativeTime value={lastPolledAt} /></span>}
         </div>
 
         {storyMeta && (
@@ -331,7 +324,7 @@ export default function HnLaunchDashboard() {
                     {d.author}
                   </a>
                   <span>&middot;</span>
-                  <span>{timeAgo(d.createdAtUnix)}</span>
+                  <RelativeTime value={d.createdAtUnix} unknown="time not recorded" />
                   <span>&middot;</span>
                   <a href={d.hnItemUrl} target="_blank" rel="noreferrer" className="font-mono underline underline-offset-4">
                     #{d.commentId}

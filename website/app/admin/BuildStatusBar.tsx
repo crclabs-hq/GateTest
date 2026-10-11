@@ -1,6 +1,7 @@
 "use client";
 
-import { useLiveRefresh, secondsAgo } from "./useLiveRefresh";
+import { useLiveRefresh } from "./useLiveRefresh";
+import { formatRelative } from "../lib/relative-time";
 
 interface BuildStatus {
   deployedShortCommit: string;
@@ -13,14 +14,10 @@ interface BuildStatus {
   };
 }
 
-function formatAge(seconds: number | null): string {
-  if (seconds === null) return "unknown";
-  if (seconds < 90) return `${seconds}s ago`;
-  const mins = Math.round(seconds / 60);
-  if (mins < 90) return `${mins}m ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 48) return `${hours}h ago`;
-  return `${Math.round(hours / 24)}d ago`;
+/** A build age in seconds, as of `now`, in the console's one relative-time form. */
+function formatAge(seconds: number | null, now: number): string {
+  if (seconds === null) return "at an unknown time";
+  return formatRelative(now - seconds * 1000, now) ?? "at an unknown time";
 }
 
 function mainLabel(main: BuildStatus["main"]): { label: string; tone: "ok" | "warn" | "bad" } {
@@ -63,11 +60,11 @@ export function BuildStatusBar() {
         className="gt-admin-fact"
         title={status.buildStale === null ? "Build is old and main could not be compared" : "Age only counts against a build when main has moved past it"}
       >
-        <span className={`gt-admin-dot ${staleTone}`} /> deployed {formatAge(status.buildAgeSeconds)}
+        <span className={`gt-admin-dot ${staleTone}`} /> deployed {formatAge(status.buildAgeSeconds, live.now)}
       </span>
       <span className="gt-admin-fact" title={live.error ?? "Re-read every 30s while this tab is visible"}>
         {live.error ? <span className="gt-admin-dot warn" /> : null}
-        {live.error ? "stale · " : ""}checked {secondsAgo(live.lastOkAt, live.now)}
+        {live.error ? "stale · " : ""}checked {formatRelative(live.lastOkAt, live.now) ?? "never"}
       </span>
     </div>
   );

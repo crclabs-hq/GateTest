@@ -1,29 +1,15 @@
 "use client";
 
 /**
- * Admin UI kit — the shared, accessible, token-styled primitives the admin
- * console shell is built from (the stats bar and the tab strip), matching
- * the site's teal design system (var(--accent) etc.).
+ * Admin UI kit — the in-page tab strip of the legacy /admin panel. The
+ * shared primitives (Panel, Mark, Stat, RelativeTime, CopyId) live in
+ * ./_ui; this file goes when PR #4 lifts the tabs into routes.
  *
  * Everything here is presentational + accessible: real focus rings and
  * role="tab"/aria-selected on the tab bar with arrow-key navigation.
  */
 
-import { useRef, type ReactNode } from "react";
-
-// ---------------------------------------------------------------------------
-// Stat card
-// ---------------------------------------------------------------------------
-export function StatCard({ label, value, tone }: { label: string; value: ReactNode; tone?: "accent" | "danger" }) {
-  const color =
-    tone === "accent" ? "text-[var(--accent)]" : tone === "danger" ? "text-[var(--danger)]" : "text-[var(--foreground)]";
-  return (
-    <div className="rounded-[var(--radius-lg)] bg-[var(--surface-solid)] border border-[var(--border)] shadow-[var(--shadow-sm)] p-4 text-center">
-      <p className={`text-2xl font-bold ${color}`}>{value}</p>
-      <p className="text-xs text-[var(--muted)] mt-0.5">{label}</p>
-    </div>
-  );
-}
+import { useRef } from "react";
 
 // ---------------------------------------------------------------------------
 // Accessible tabs

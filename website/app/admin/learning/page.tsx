@@ -15,6 +15,8 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
+import { RelativeTime } from "../_ui/RelativeTime";
+import { Stat } from "../_ui/Stat";
 
 interface TrackedModule {
   module: string;
@@ -197,13 +199,11 @@ export default function LearningDashboard() {
           <Stat
             label="Lowest score"
             value={status?.minScore != null ? status.minScore.toFixed(2) : "—"}
-            tone={status?.minScore != null && status.minScore < 0.65 ? "negative" : "neutral"}
           />
-          <Stat label="Highest score" value={status?.maxScore != null ? status.maxScore.toFixed(2) : "—"} tone="positive" />
+          <Stat label="Highest score" value={status?.maxScore != null ? status.maxScore.toFixed(2) : "—"} />
           <Stat
             label="Dissent (30d)"
             value={totalDissent}
-            tone={totalDissent > 50 ? "negative" : "neutral"}
           />
         </div>
 
@@ -270,7 +270,7 @@ export default function LearningDashboard() {
                           </td>
                           <td className="py-2 text-right font-mono tabular-nums">{m.dissentCount}</td>
                           <td className="py-2 text-right font-mono tabular-nums">{m.distinctRepos}</td>
-                          <td className="py-2 text-right text-muted">{relativeTime(m.updatedAt)}</td>
+                          <td className="py-2 text-right text-muted"><RelativeTime value={m.updatedAt} unknown="—" /></td>
                         </tr>
                       ))}
                     </tbody>
@@ -300,7 +300,7 @@ export default function LearningDashboard() {
                     <tbody>
                       {data.recentDissent.map((r) => (
                         <tr key={r.id} className="border-b border-border/40">
-                          <td className="py-2 text-muted">{relativeTime(r.createdAt)}</td>
+                          <td className="py-2 text-muted"><RelativeTime value={r.createdAt} unknown="—" /></td>
                           <td className="py-2 font-medium text-foreground">{r.module}</td>
                           <td className="py-2">
                             <span className="inline-block px-1.5 py-0.5 rounded bg-background-alt text-foreground text-[10px] font-mono">
@@ -325,19 +325,6 @@ export default function LearningDashboard() {
           Phase 5.2 closed feedback loop · cron `0 6 * * 1` · gatetest.io
         </p>
       </div>
-    </div>
-  );
-}
-
-function Stat({ label, value, tone }: { label: string; value: number | string; tone?: "positive" | "negative" | "neutral" }) {
-  const colorClass =
-    tone === "positive" ? "text-emerald-700"
-      : tone === "negative" ? "text-amber-700"
-      : "text-foreground";
-  return (
-    <div className="rounded-2xl border border-border bg-white px-5 py-4">
-      <p className="text-xs font-semibold uppercase tracking-wider text-muted mb-1">{label}</p>
-      <p className={`text-2xl font-bold tabular-nums ${colorClass}`}>{value}</p>
     </div>
   );
 }
@@ -459,17 +446,3 @@ function KindBar({ kind, count, total }: { kind: string; count: number; total: n
   );
 }
 
-function relativeTime(ts?: string | null): string {
-  if (!ts) return "—";
-  const t = new Date(ts).getTime();
-  if (Number.isNaN(t)) return "—";
-  const diff = Date.now() - t;
-  const minutes = Math.floor(diff / 60000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(ts).toLocaleDateString();
-}

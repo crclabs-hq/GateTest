@@ -13,6 +13,7 @@
 
 import { useState } from "react";
 import { FleetIntelligencePanel } from "./FleetIntelligencePanel";
+import { copyText } from "../../lib/clipboard";
 
 type Layer = "source" | "server" | "browser" | "build" | "mixed" | "unknown";
 type Confidence = "high" | "medium" | "low";
@@ -129,11 +130,11 @@ export default function TriageDashboard() {
 
   const handleCopy = async () => {
     if (!result) return;
-    try {
-      await navigator.clipboard.writeText(result.markdown);
+    const copied = await copyText(result.markdown);
+    if (copied.ok) {
       setCopied("markdown");
       setTimeout(() => setCopied(false), 1500);
-    } catch {
+    } else {
       setError("Clipboard write failed — long-press to copy manually.");
     }
   };
@@ -174,11 +175,11 @@ export default function TriageDashboard() {
     }
     lines.push("");
     lines.push(`Triaged at ${result.triagedAt} (${(result.durationMs / 1000).toFixed(1)}s)`);
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
+    const copied = await copyText(lines.join("\n"));
+    if (copied.ok) {
       setCopied("all");
       setTimeout(() => setCopied(false), 1500);
-    } catch {
+    } else {
       setError("Clipboard write failed — long-press to copy manually.");
     }
   };

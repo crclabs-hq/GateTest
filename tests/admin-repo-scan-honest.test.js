@@ -335,7 +335,9 @@ describe('wiring (source text)', () => {
     const copy = fnBody(code(tab), 'copyIssues');
     assert.doesNotMatch(copy, /setError\("Issues copied/);
     assert.match(copy, /flashNotice\(/);
-    assert.match(copy, /catch/);
+    // A refused copy is reported (lib/clipboard.ts resolves to what happened).
+    assert.match(copy, /await copyText\(/);
+    assert.match(copy, /if \(copied\.ok\)[\s\S]*else[\s\S]*setError\(/);
     assert.match(fnBody(code(tab), 'loadGuidance'), /!res\.ok/);
     assert.match(tab, /role="alert"/);
   });

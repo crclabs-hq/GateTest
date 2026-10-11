@@ -58,7 +58,8 @@ test("pipeline-trace page: has both Copy all and Copy markdown buttons with hand
   assert.match(src, /Copy markdown/);
   assert.match(src, /handleCopyAll/);
   assert.match(src, /handleCopyMarkdown/);
-  assert.match(src, /navigator\.clipboard\.writeText/);
+  // One copy definition (website/app/lib/clipboard.ts): reports a refused copy instead of claiming it.
+  assert.match(src, /await copyText\(/);
 });
 
 test("pipeline-trace page: humanAge helper exists (extracted to ./formatters)", () => {
