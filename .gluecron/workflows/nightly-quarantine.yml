@@ -1,0 +1,56 @@
+name: Nightly Quarantine Sweep
+
+# 06:00 UTC: runs every quarantined test (`tests/**/*.test.skip.js`) and
+# reports any that now pass. Run from Gluecron instead of GitHub Actions
+# (stalled since 2026-10-08; docs/ops/off-github.md). Same commands as
+# .github/workflows/nightly-quarantine.yml.
+#
+# Different on purpose: the GitHub file opened or updated a GitHub issue per
+# newly-passing test (actions/github-script). Gluecron runs no `uses:` steps
+# on its shared runner and has no GitHub token here, so this run goes RED
+# when a quarantined test passes, naming each file — that is the "act on
+# this" signal until a Gluecron issue path exists. All still failing (the
+# expected state) is green. Needs no secrets.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch: {}
+
+jobs:
+  quarantine-sweep:
+    runs-on: self
+    timeout-minutes: 30
+    steps:
+      - name: Install all workspaces
+        run: bash scripts/install-workspaces.sh
+
+      - name: Run each quarantined test and flag any that pass
+        run: |
+          mkdir -p .quarantine/results
+          find tests -maxdepth 3 -type f -name '*.test.skip.js' | sort > .quarantine/files.txt
+          COUNT="$(wc -l < .quarantine/files.txt | tr -d ' ')"
+          echo "Found $COUNT quarantined test file(s)"
+          : > .quarantine/passing.txt
+          while IFS= read -r FILE; do
+            [ -z "$FILE" ] && continue
+            OUTFILE=".quarantine/results/$(basename "$FILE").log"
+            echo "===> Running quarantined test: $FILE"
+            if node --test "$FILE" > "$OUTFILE" 2>&1; then
+              echo "PASS: $FILE — quarantined, but now passes"
+              echo "$FILE" >> .quarantine/passing.txt
+            else
+              echo "still-failing: $FILE (expected)"
+            fi
+          done < .quarantine/files.txt
+          if [ -s .quarantine/passing.txt ]; then
+            echo
+            echo "Quarantined tests that now PASS — rename each back to *.test.js (or fix its stale assertions) and let CI verify:" >&2
+            sed 's/^/  /' .quarantine/passing.txt >&2
+            while IFS= read -r FILE; do
+              echo "----- $FILE"
+              tail -40 ".quarantine/results/$(basename "$FILE").log"
+            done < .quarantine/passing.txt
+            exit 1
+          fi
+          echo "All quarantined tests still failing — nothing to flag."

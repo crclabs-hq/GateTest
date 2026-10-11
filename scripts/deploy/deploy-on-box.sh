@@ -10,6 +10,13 @@
 #   GATETEST_APP_DIR      — repo checkout path   (default: the repo this script lives in)
 #   GATETEST_RESTART_CMD  — restart command      (default: auto-detect pm2 'gatetest',
 #                           then systemd 'gatetest', else warn and skip)
+#   PULL_DEPLOY_TARGET_COMMIT — deploy exactly this commit instead of whatever
+#                           origin/main is at fetch time. Set only by
+#                           pull-deploy.sh when the box deploys from Gluecron,
+#                           where it has just checked that commit's CI run
+#                           (docs/deploy/PULL-DEPLOY.md "Deploying from
+#                           Gluecron"). Must be on origin/main; unset = the
+#                           old behaviour, origin/main.
 #
 # Exit codes — distinct per refusal, because the box reports only
 # "deploy-on-box.sh exited N" to /api/platform-status (lastPullDeploy.reason)
@@ -21,6 +28,7 @@
 #   11  tracked files changed on the box that this script did not change
 #   12  a `next build` is still running after the wait
 #   13  `systemctl list-unit-files` failed — restart unit unknown
+#   14  PULL_DEPLOY_TARGET_COMMIT is not on origin/main (pinned-commit refusal)
 #   other  the failing command's own status (git 128, npm/next build 1, …)
 set -euo pipefail
 
@@ -128,7 +136,20 @@ fi
 
 BEFORE=$(git rev-parse HEAD)
 git fetch origin main
-git reset --hard origin/main
+# A pinned target (pull-deploy.sh, Gluecron origin) is the commit whose CI run
+# was just checked. Without the pin, main moving between that check and this
+# fetch would deploy a commit nobody checked. The pin must still be on
+# origin/main, so it can never deploy something main does not contain.
+DEPLOY_TARGET="origin/main"
+if [ -n "${PULL_DEPLOY_TARGET_COMMIT:-}" ]; then
+  if ! git merge-base --is-ancestor "$PULL_DEPLOY_TARGET_COMMIT" origin/main 2>/dev/null; then
+    echo "[deploy] ERROR: PULL_DEPLOY_TARGET_COMMIT=$PULL_DEPLOY_TARGET_COMMIT is not on origin/main — refusing to deploy it." >&2
+    exit 14
+  fi
+  DEPLOY_TARGET="$PULL_DEPLOY_TARGET_COMMIT"
+  echo "[deploy] deploying the checked commit $DEPLOY_TARGET (origin/main is $(git rev-parse origin/main))"
+fi
+git reset --hard "$DEPLOY_TARGET"
 AFTER=$(git rev-parse HEAD)
 # --- end of sync phase --- (tests/deploy-recover.test.js runs the script up to this line)
 
