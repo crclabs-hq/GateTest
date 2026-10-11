@@ -59,19 +59,36 @@ const EXCLUDE = [
   /^website\/app\/data\/changelog\.json$/,
   /\.(png|jpg|jpeg|ico|svg|woff2?|lock)$/,
 ];
-// Customer-readable lib files added back, same set the vendor guard names.
+// Customer-readable lib files added back: the website/app/lib files the
+// vendor-neutral guard identifies as reaching a customer through the product
+// (chat self-description, hosted MCP tool text, checkout copy, and the
+// report/PR-markdown renderers). Review of this PR: the hosted tool
+// descriptions and the fix-PR/forensic renderers are exactly where
+// browser-library positioning could return unguarded.
 const SCOPE_FILES = [
-  'website/app/lib/chat-system-prompt.js', // the chat widget's self-description
+  'website/app/lib/chat-system-prompt.js',
+  'website/app/lib/checkout-tiers.ts',
+  'website/app/lib/mcp-remote-core.cjs',
+  'website/app/lib/mcp-remote-modules.json',
+  'website/app/lib/scan-finding-translate.js',
+  'website/app/lib/engine-models.js',
+  'website/app/lib/nuclear-diagnoser.js',
+  'website/app/lib/pr-composer.js',
+  'website/app/lib/cross-finding-correlator.js',
+  'website/app/lib/executive-summary.js',
+  'website/app/lib/architecture-annotator.js',
+  'website/app/lib/pair-review.js',
+  'website/app/lib/test-generator.js',
 ];
 const SCAN_EXT = /\.(tsx?|jsx?|mjs|cjs|md|txt|json|yml|yaml|html|xml)$/;
 
 const FORBIDDEN = /\b(playwright|puppeteer)\b/i;
 
-// Exact substrings removed before the forbidden regex runs.
-const GLOBAL_ALLOW = [
-  // Package-name data: the supply-chain watchlist names npm packages.
-  '"puppeteer", "playwright", "cypress"',
-];
+// Exact substrings removed before the forbidden regex runs. (The supply-chain
+// package watchlist lives under website/app/lib/scan-modules — an excluded
+// dir — so it needs no entry here; a global allow for it would also admit the
+// same literal in prose anywhere.)
+const GLOBAL_ALLOW = [];
 const PER_FILE_ALLOW = {
   // The customer's own e2e stack, named as what we ingest — not our plumbing.
   'website/app/components/HomeKills.tsx': ['Cypress/Playwright suites'],
@@ -90,6 +107,7 @@ const PER_FILE_ALLOW = {
 
 function walk(dir, out = []) {
   for (const name of fs.readdirSync(dir)) {
+    if (name === 'node_modules' || name === '.next') continue;
     const p = path.join(dir, name);
     const rel = path.relative(ROOT, p).split(path.sep).join('/');
     if (EXCLUDE.some((re) => re.test(rel))) continue;
@@ -100,12 +118,33 @@ function walk(dir, out = []) {
   return out;
 }
 
+function scopedFiles() {
+  return [...SCOPE_DIRS.flatMap((d) => walk(path.join(ROOT, d))), ...SCOPE_FILES];
+}
+
 describe('website copy is browser-tooling-neutral', () => {
+  const files = scopedFiles();
+
+  it('the scope is populated (anti-vacuity, Doctrine #3)', () => {
+    // The real positive control: an EXCLUDE typo or a renamed SCOPE_FILE must
+    // fail HERE, not let the main test pass vacuously over an empty list.
+    assert.ok(files.length > 100, `expected >100 scoped files, got ${files.length}`);
+    for (const must of [
+      'website/app/how-it-works/page.tsx',
+      'website/app/components/howitworks/modules-data.ts',
+      'website/app/components/HomeKills.tsx',
+      'website/app/preview/_components/LiveRun.tsx',
+      'website/app/web/page.tsx',
+      'website/app/lib/chat-system-prompt.js',
+      'website/app/lib/mcp-remote-core.cjs',
+      'website/app/lib/pr-composer.js',
+    ]) {
+      assert.ok(files.includes(must), `${must} must be in scope`);
+      assert.ok(fs.existsSync(path.join(ROOT, must)), `${must} must exist on disk (a rename silently empties its slot)`);
+    }
+  });
+
   it('no website surface names the browser-automation library', () => {
-    const files = [
-      ...SCOPE_DIRS.flatMap((d) => walk(path.join(ROOT, d))),
-      ...SCOPE_FILES,
-    ];
     const offenders = [];
     for (const rel of files) {
       let src;
@@ -123,9 +162,9 @@ describe('website copy is browser-tooling-neutral', () => {
     );
   });
 
-  it('control: the guard actually fires on a library name in prose', () => {
-    // A positive control so a future refactor of the walker cannot make this
-    // guard silently scan nothing (Doctrine #3).
+  it('control: the regex fires on a library name in prose', () => {
+    // Regex-level control; the walker's own control is the anti-vacuity
+    // test above.
     assert.match('clicks every button via Playwright', FORBIDDEN);
     assert.match('Puppeteer under the hood', FORBIDDEN);
     // And the engine-name policy: these must stay legal.
