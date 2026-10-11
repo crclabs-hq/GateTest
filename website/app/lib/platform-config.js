@@ -13,12 +13,17 @@
  *   https://tallrig.net                        → TLS not served yet
  * Re-measured 2026-10-07: tallrig.com, api.tallrig.com/api/health and
  * tallrig.com/api/health/status → 200, served from 64.177.13.38.
- * So the defaults below are Tallrig's. Crontech's domain is retired (Craig,
- * 2026-10-07); the Vapron names are a legacy alias, still served from box B
- * so existing links and integrations keep working — new references use the
- * Tallrig values below. The env precedence keeps
- * VAPRON_* and CRONTECH_* readable so a box that has not renamed its variables
- * keeps working (see docs/ops/tallrig-cutover.md for the flip).
+ * Measured 2026-10-08: https://tallrig.com/api/platform-status → 200
+ * {product:"tallrig", version, commit:"7f3ec48", healthy:true, timestamp,
+ * siblings} — Tallrig now serves the cross-repo contract
+ * (docs/PLATFORM_STATUS.md), so `statusUrl` points there.
+ * So the defaults below are Tallrig's. The platform's first domain is retired
+ * (Craig, 2026-10-07; docs/CURRENT.md on Tallrig's Main lists every retired
+ * name — config/retired-names.json is our vendored copy); the Vapron names are
+ * a legacy alias, still served from box B so existing links and integrations
+ * keep working — new references use the Tallrig values below. The env
+ * precedence keeps VAPRON_* and the oldest prefix readable so a box that has
+ * not renamed its variables keeps working (docs/ops/tallrig-cutover.md).
  *
  * Every hostname and the product name is read HERE and the override is an
  * env change on the box — no literal anywhere else, no rebuild-to-rename
@@ -45,11 +50,17 @@ const PLATFORM_DEFAULTS = Object.freeze({
   siteUrl: 'https://tallrig.com',
   apiUrl: 'https://api.tallrig.com',
   mailUrl: 'https://tallrig.com/api/platform/email/send',
-  statusUrl: 'https://tallrig.com/api/health/status',
+  /**
+   * The cross-repo /api/platform-status contract: `healthy` is Tallrig's
+   * public verdict (overall === "ok"; degraded or unknown → false). The
+   * richer /api/health/status (`overall` + `checks`) stays reachable through
+   * TALLRIG_STATUS_URL, and every reader here accepts both dialects.
+   */
+  statusUrl: 'https://tallrig.com/api/platform-status',
   /**
    * systemd unit prefix on the box: <prefix>-web, <prefix>-api,
    * <prefix>-bun-gateway. The units' rename is the platform's release, not
-   * ours; heal/ssh still falls back to vapron-* and crontech-* unit names, and
+   * ours; heal/ssh still falls back to the vapron-* unit names, and
    * PLATFORM_SERVICE_PREFIX=vapron restores the old prefix if the box has
    * not renamed them yet.
    */

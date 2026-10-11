@@ -227,6 +227,15 @@ async function probeRuntime(): Promise<Reading> {
   const r = await probeHttp(platformStatusUrl());
   if (r.status === 0) return { status: "down", reason: "runtime worker platform unreachable" };
   if (r.status !== 200) return { status: "down", reason: `runtime worker platform status not answering (HTTP ${r.status})` };
+  // The default is the cross-repo /api/platform-status contract, which says
+  // `healthy: boolean` (Tallrig: overall === "ok"; degraded or unknown is
+  // false). A TALLRIG_STATUS_URL override at /api/health/status speaks
+  // `overall` instead, so both dialects are read; the boolean wins.
+  if (typeof r.json?.healthy === "boolean") {
+    return r.json.healthy
+      ? { status: "ok", reason: "runtime worker platform reports healthy" }
+      : { status: "degraded", reason: "runtime worker platform reports unhealthy" };
+  }
   const overall = typeof r.json?.overall === "string" ? r.json.overall.toLowerCase() : "";
   if (overall === "ok" || overall === "operational" || overall === "healthy") return { status: "ok", reason: "runtime worker platform reports healthy" };
   if (/^[a-z-]{1,24}$/.test(overall)) return { status: "degraded", reason: `runtime worker platform reports ${overall}` };

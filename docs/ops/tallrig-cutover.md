@@ -15,8 +15,8 @@ side. It is the env file, one restart, and three curls.
 
 ## What is live today (measured 2026-09-15, curl from the dev box)
 
-> **Update 2026-10-07:** crontech.ai retired (Craig, 2026-10-07).
-> The old Vapron box 149.28.119.158 is retired (Craig, 2026-10-07) too. vapron.ai / api.vapron.ai are a **legacy alias, still served** from box B on purpose,
+> **Update 2026-10-07:** the platform's first domain is retired (Craig, 2026-10-07).
+> The old Vapron box (box 158) is retired (Craig, 2026-10-07) too; Tallrig's `docs/CURRENT.md` lists every retired name (vendored as `config/retired-names.json`). vapron.ai / api.vapron.ai are a **legacy alias, still served** from box B on purpose,
 > so existing links and the api.vapron.ai / vapron_* MCP integrations keep working — prefer the Tallrig
 > names in anything new. Tallrig serves from box B (64.177.13.38):
 > re-measured 2026-10-07, `tallrig.com/`, `api.tallrig.com/api/health` and
@@ -28,12 +28,12 @@ side. It is the env file, one restart, and three curls.
 | `https://tallrig.com/` | 200, body "Tallrig", footer "Tallrig Labs LLC" | the new product host |
 | `https://www.tallrig.com/` | 200 | |
 | `https://api.tallrig.com/` | 404 at root; `/api/health` → 200 `{"status":"ok"}` | the new API host (root 404 is normal — api.vapron.ai was the same) |
-| `https://tallrig.com/api/health/status` | 200, public, `overall: "ok"` + services | the inter-platform status document (`TALLRIG_STATUS_URL` default) |
+| `https://tallrig.com/api/health/status` | 200, public, `overall: "ok"` + services | the inter-platform status document (was the `TALLRIG_STATUS_URL` default until 2026-10-08; now `/api/platform-status`, see `docs/PLATFORM_STATUS.md`) |
 | `https://api.tallrig.com/api/health/status` | 200, same document | |
 | `https://tallrig.com/api/platform/email/send` | 401 | the mail endpoint exists and is key-gated (`TALLRIG_MAIL_URL` default) |
 | `https://api.tallrig.com/api/platform/<anything>` | 401 on every path | the dispatch base is key-gated before routing — a 401 is not proof a route exists (same trap as api.vapron.ai, see `platform-siblings.js`) |
-| `https://crontech.ai/` | 301 → `https://tallrig.com/` | the legacy redirect already lands on the new host <!-- retired-name-ok: dated 2026-09-15 measurement --> |
-| `https://vapron.ai/`, `https://www.vapron.ai/` | 200, same IP (149.28.119.158), same Tallrig-branded page | old name still serving during the transition window — it is NOT a redirect <!-- retired-name-ok: dated 2026-09-15 measurement --> |
+| `https://crontech.ai/` | 301 → `https://tallrig.com/` | the legacy redirect already lands on the new host <!-- retired-ok: dated 2026-09-15 measurement --> |
+| `https://vapron.ai/`, `https://www.vapron.ai/` | 200, same IP (149.28.119.158), same Tallrig-branded page | old name still serving during the transition window — it is NOT a redirect <!-- retired-ok: dated 2026-09-15 measurement --> |
 | `https://api.vapron.ai/api/health` | 200 | old API name still up |
 | `https://tallrig.io/` | 404 | ops host, nothing there yet |
 | `https://tallrig.net` | no TLS (http 308) | mail/infra host, not serving yet |
@@ -63,11 +63,11 @@ TALLRIG_DISPATCH_SECRET=<openssl rand -hex 32 — the SAME value must be held on
 
 # Optional — the defaults are already the Tallrig values below; set only to override.
 # TALLRIG_MAIL_URL=https://tallrig.com/api/platform/email/send
-# TALLRIG_STATUS_URL=https://tallrig.com/api/health/status
+# TALLRIG_STATUS_URL=https://tallrig.com/api/platform-status
 # PLATFORM_CANONICAL_HOST=tallrig.com
 
 # Only if the box's systemd units are still named vapron-* (check: systemctl list-units | grep -E 'vapron|tallrig').
-# The code defaults to tallrig-* and heal/ssh falls back to vapron-*/crontech-* anyway.
+# The code defaults to tallrig-* and heal/ssh falls back to vapron-* anyway.
 # PLATFORM_SERVICE_PREFIX=vapron
 
 # Mail — NOT part of this flip. Resend stays live while MAIL_PROVIDER is unset.
@@ -111,13 +111,13 @@ curl -s https://gatetest.io/api/status | jq .platform
 #   "unset"  → none of the three resolve; the env file was not reloaded (restart) or the lines did not save.
 
 curl -s https://gatetest.io/api/platform-status | jq .siblings
-#   expect the platform entry under the key "tallrig" → "https://tallrig.com/api/health/status"
+#   expect the platform entry under the key "tallrig" → "https://tallrig.com/api/platform-status"
 #   (the key was "vapron" — anything on the Gluecron/Tallrig side that read siblings.vapron must read siblings.tallrig)
 
 node integrations/smoke/empire-smoke.js
-#   expect: platform-home PASS/WARN(slow), platform-api-health PASS, gluecron-*, gatetest-status,
-#           cert-platform PASS/WARN. (The crontech-redirect probe was dropped 2026-10-07 — the
-#           legacy domain is retired, so there is no redirect left to assert.)
+#   expect: platform-home PASS/WARN(slow), platform-api-health PASS, platform-status PASS,
+#           gluecron-*, gatetest-status, cert-platform PASS/WARN. (The legacy-domain redirect
+#           probe was dropped 2026-10-07 — that domain is retired, so there is nothing to assert.)
 ```
 
 ## 5. After the flip
@@ -133,6 +133,6 @@ node integrations/smoke/empire-smoke.js
   rename banner.
 - Not settled by this branch, needs the Tallrig side or you: whether the box's
   systemd units were renamed (`vapron-bun-gateway` → `tallrig-bun-gateway`);
-  whether `github.com/ccantynz-alt/Vapron` was renamed; whether the Tallrig side
+  (settled: the code of record is gluecron.com ccantynz/tallrig, not GitHub); whether the Tallrig side
   has actually implemented `POST /api/jobs/web-runtime-scan` (the 401 proves
   only the key gate); tallrig.net has no TLS yet.

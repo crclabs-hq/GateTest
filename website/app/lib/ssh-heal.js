@@ -123,7 +123,7 @@ function isProxyMutation(cmd) {
 
 /**
  * The playbooks. `svc` is the platform's systemd unit prefix
- * (platformServicePrefix()); vapron-* / crontech-* are fallbacks until the
+ * (platformServicePrefix()); vapron-* is the fallback until the
  * box renames its units.
  */
 // hardcoded-url-ok — localhost here is the TARGET remote server being
@@ -131,7 +131,7 @@ function isProxyMutation(cmd) {
 function buildPlaybooks(svc) {
   const S = /^[a-z][a-z0-9-]*$/.test(String(svc || '')) ? svc : 'tallrig';
   const listeners = (ports) => `sudo ss -tlnp 2>&1 | grep -E '${ports}' | head -10 || echo 'nothing listening on ${ports}'`;
-  const services = `sudo systemctl list-units --type=service --state=running 2>&1 | grep -E '${S}|vapron|crontech|gateway|caddy|nginx|node|bun|pm2|docker' | head -15`;
+  const services = `sudo systemctl list-units --type=service --state=running 2>&1 | grep -E '${S}|vapron|gateway|caddy|nginx|node|bun|pm2|docker' | head -15`;
   return [
     {
       id: 'tls',
@@ -193,8 +193,8 @@ function buildPlaybooks(svc) {
       commands: [
         { label: 'Running services', cmd: services },
         { label: 'App ports', cmd: listeners(':3000|:3001|:8080|:443|:80') },
-        { label: `${S} service logs`, cmd: `sudo journalctl -u ${S}-web -n 20 --no-pager 2>&1 || sudo journalctl -u ${S}-api -n 20 --no-pager 2>&1 || sudo journalctl -u vapron-web -n 20 --no-pager 2>&1 || sudo journalctl -u crontech-web -n 20 --no-pager 2>&1 || echo 'no ${S} services found'` },
-        { label: `Restart the app's own ${S} units`, cmd: `sudo systemctl restart ${S}-web 2>&1 || sudo systemctl restart vapron-web 2>&1 || sudo systemctl restart crontech-web 2>&1 || true; sudo systemctl restart ${S}-api 2>&1 || sudo systemctl restart vapron-api 2>&1 || sudo systemctl restart crontech-api 2>&1 || true` },
+        { label: `${S} service logs`, cmd: `sudo journalctl -u ${S}-web -n 20 --no-pager 2>&1 || sudo journalctl -u ${S}-api -n 20 --no-pager 2>&1 || sudo journalctl -u vapron-web -n 20 --no-pager 2>&1 || echo 'no ${S} services found'` },
+        { label: `Restart the app's own ${S} units`, cmd: `sudo systemctl restart ${S}-web 2>&1 || sudo systemctl restart vapron-web 2>&1 || true; sudo systemctl restart ${S}-api 2>&1 || sudo systemctl restart vapron-api 2>&1 || true` },
         { label: 'Verify HTTP', cmd: 'curl -sI http://localhost:3000 2>&1 | head -3 || curl -sI http://localhost 2>&1 | head -3' }, // hardcoded-url-ok
       ],
     },

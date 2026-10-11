@@ -2,8 +2,8 @@
 #
 # This spec describes the expected steady-state of an example live server
 # (documentation IP 203.0.113.10, example.com hostnames). Copy it and fill in
-# your own box. Until 2026-10-07 it described the Crontech box; that platform
-# is retired (now Tallrig), so the example is neutral.
+# your own box. Until 2026-10-07 it described a real platform box that is now
+# retired, so the example is neutral.
 # Run from a trusted control host:
 #
 #   node integrations/infra/scanner.js integrations/infra/example-platform.spec.yaml

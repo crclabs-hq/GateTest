@@ -5,8 +5,8 @@
 > Edit any line. The code already points at these strings — change the
 > strings in this doc + the matching component file and rebuild.
 >
-> **Updated 2026-10-07:** the third product is **Tallrig** (tallrig.com). It was Crontech when this
-> doc was drafted, then Vapron; crontech.ai is retired (Craig, 2026-10-07) and vapron.ai / api.vapron.ai are a legacy alias, still served from box B. The site reads the platform's name and
+> **Updated 2026-10-07:** the third product is **Tallrig** (tallrig.com). It had its first name when this
+> doc was drafted (retired, Craig 2026-10-07), then Vapron; vapron.ai / api.vapron.ai are a legacy alias, still served from box B. The site reads the platform's name and
 > URL from `website/app/lib/platform-config.js` (`PLATFORM_NAME`, `PLATFORM_SITE_URL`), so a rename
 > is an env change, not a copy edit. Copy that names Tallrig is agreed with the Tallrig side first.
 
@@ -16,16 +16,16 @@
 |---|---|---|
 | **GateTest** | *"AI writes fast. GateTest keeps it honest."* | `website/app/components/Footer.tsx:59` and the existing Hero |
 | **Gluecron** | *"The git host built around Claude."* | `website/app/components/StackBar.tsx` + `website/app/stack/page.tsx` |
-| **Tallrig** (was Crontech) | *"Scheduled jobs with a record per run."* (current `/stack` copy; the 2026-05-13 line was *"AI-native. Edge-first. Zero ops."*) | `website/app/components/StackBar.tsx` + `website/app/stack/page.tsx`, name via `PLATFORM_NAME` |
+| **Tallrig** (formerly Vapron) | *"Scheduled jobs with a record per run."* (current `/stack` copy; the 2026-05-13 line was *"AI-native. Edge-first. Zero ops."*) | `website/app/components/StackBar.tsx` + `website/app/stack/page.tsx`, name via `PLATFORM_NAME` |
 
 ### Positioning notes
 
 - **Gluecron** is the git host (matches the Bible's Strategic Direction section). Differentiated from GitHub by being Claude-aware from day one — agent-friendly API, no AI-training opt-in, etc.
-- **Tallrig** (was Crontech) is the edge-runtime / scheduled-job platform — NOT uptime monitoring. The earlier draft assumed it was uptime monitoring; the corrected positioning is "scheduled jobs and background work running at the edge with zero infra."
+- **Tallrig** (formerly Vapron) is the edge-runtime / scheduled-job platform — NOT uptime monitoring. The earlier draft assumed it was uptime monitoring; the corrected positioning is "scheduled jobs and background work running at the edge with zero infra."
 
 ### Previous-draft archive (kept for reference)
 
-The first draft of this doc had Gluecron and Crontech swapped. Craig confirmed the correct mapping on 2026-05-13 via session 016MgmXrLw4Y35fnyTBLS96m. If anyone reading this finds an outdated "Crontech = uptime monitoring" reference anywhere in the codebase, it's stale and should be updated.
+The first draft of this doc had Gluecron and the platform swapped. Craig confirmed the correct mapping on 2026-05-13 via session 016MgmXrLw4Y35fnyTBLS96m. If anyone reading this finds an outdated "platform = uptime monitoring" reference anywhere in the codebase, it's stale and should be updated.
 
 ## Where the cross-promo appears
 
@@ -36,7 +36,7 @@ The first draft of this doc had Gluecron and Crontech swapped. Craig confirmed t
 
 ### Layer 2A — Contextual mention on `/wp` — REMOVED
 
-Originally drafted a Crontech contextual mention framed as "catches issues at run time" (uptime monitoring). After Craig clarified Crontech is actually an edge-runtime / scheduled-job platform, the audience overlap with WordPress owners is near zero — they don't run scheduled jobs at the edge, they manage CMS sites. **Mention removed.** WP owners still see the platform (Tallrig today) in the StackBar footer (Layer 1), which is appropriate exposure without forcing a poor product fit.
+Originally drafted a platform contextual mention framed as "catches issues at run time" (uptime monitoring). After Craig clarified the platform is actually an edge-runtime / scheduled-job platform, the audience overlap with WordPress owners is near zero — they don't run scheduled jobs at the edge, they manage CMS sites. **Mention removed.** WP owners still see the platform (Tallrig today) in the StackBar footer (Layer 1), which is appropriate exposure without forcing a poor product fit.
 
 ### Layer 2B — Gluecron in the developer Integrations grid
 **File:** `website/app/components/Integrations.tsx`

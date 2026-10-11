@@ -113,6 +113,9 @@ function healthyFetch(overrides = {}) {
           okJson({ status: 'ok', checks: [{ name: 'database', ok: true }] }),
         'https://api.tallrig.com/api/health': () =>
           okJson({ status: 'ok', checks: [{ name: 'database', ok: true }] }),
+        // Measured 2026-10-08 (the shape, not the timestamp).
+        'https://tallrig.com/api/platform-status': () =>
+          okJson({ product: 'tallrig', version: 'dev', commit: '7f3ec48', healthy: true }),
         'https://tallrig.com/': () => okText('<html>Welcome to Tallrig</html>'),
         'https://gluecron.com/api/platform-status': () =>
           okJson({ product: 'gluecron', healthy: true, commit: 'unknown' }),
@@ -142,7 +145,7 @@ function run(overrides = {}, opts = {}) {
 test('all probes pass -> green', async () => {
   const report = await run();
   assert.equal(report.status, 'green', JSON.stringify(report.probes, null, 2));
-  assert.equal(report.probes.length, 6);
+  assert.equal(report.probes.length, 7);
   assert.ok(report.probes.every((p) => p.status === 'pass'));
 });
 
@@ -259,7 +262,7 @@ test('the crontech-redirect probe is gone from the report', async () => {
   assert.equal(report.probes.find((p) => p.name === 'crontech-redirect'), undefined);
   assert.deepEqual(
     report.probes.map((p) => p.name),
-    ['platform-home', 'platform-api-health', 'gluecron-apex', 'gluecron-status', 'gatetest-status', 'cert-platform'],
+    ['platform-home', 'platform-api-health', 'platform-status', 'gluecron-apex', 'gluecron-status', 'gatetest-status', 'cert-platform'],
   );
 });
 
@@ -317,6 +320,31 @@ test('a failing subcheck degrades to warn, not pass', async () => {
 // ---------------------------------------------------------------------------
 // platform-status contract
 // ---------------------------------------------------------------------------
+
+test('the platform is probed through the shared /api/platform-status contract (2026-10-08)', async () => {
+  const platform = require('../website/app/lib/platform-config');
+  assert.equal(DEFAULT_URLS.platformStatus, platform.platformStatusUrl());
+  assert.equal(DEFAULT_URLS.platformStatus, 'https://tallrig.com/api/platform-status');
+  const report = await run();
+  const probe = report.probes.find((p) => p.name === 'platform-status');
+  assert.equal(probe.status, 'pass', probe.detail);
+  assert.match(probe.detail, /healthy @ 7f3ec48/);
+
+  const degraded = await run({ 'https://tallrig.com/api/platform-status': () => okJson({ product: 'tallrig', healthy: false, commit: '7f3ec48' }) });
+  assert.equal(degraded.probes.find((p) => p.name === 'platform-status').status, 'fail');
+  assert.equal(degraded.status, 'red');
+});
+
+test('platform-status reads `overall` when an override points at /api/health/status', async () => {
+  const ok = await probePlatformStatus(makeFetch({ 'https://x/': () => okJson({ overall: 'ok', checks: [] }) }), 'https://x/');
+  assert.equal(ok.status, 'pass');
+  const bad = await probePlatformStatus(makeFetch({ 'https://x/': () => okJson({ overall: 'degraded', checks: [] }) }), 'https://x/');
+  assert.equal(bad.status, 'fail');
+  assert.match(bad.detail, /overall=degraded/);
+  // The boolean wins when both are present.
+  const both = await probePlatformStatus(makeFetch({ 'https://x/': () => okJson({ healthy: false, overall: 'ok' }) }), 'https://x/');
+  assert.equal(both.status, 'fail');
+});
 
 test('platform-status requires healthy:true', async () => {
   const res = await probePlatformStatus(
