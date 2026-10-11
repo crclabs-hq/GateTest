@@ -14,8 +14,13 @@ name: CI — merge gate
 # GateTest Quality Gate and GateTest Full Scan, with TypeScript (website) as
 # their prerequisite. Their steps are folded in here once each:
 #   - `npm test` and the sweep's "All tests pass" are the same command, so
-#     it runs once.
-#   - `npm run build` in website/ is `next build`, so the website builds once.
+#     it runs once — and then once more under the Actions environment
+#     (GITHUB_ACTIONS=true CI=true), because src/index.js attaches two
+#     reporters only under that env and bugs keyed on it are invisible to a
+#     plain run (CLAUDE.md sweep item 2; the 2026-09-05 four-reporter red).
+#   - The website builds once via `npm run build` (NOT bare `next build`:
+#     the prebuild stamps build-info and the changelog, and its failure
+#     modes were blocking on GitHub).
 #   - The Quality Gate job's scan (`--suite quick`, confidence 0.95, `--diff`)
 #     is the same quick suite as the self-scan below, at a looser threshold
 #     and over fewer files. The strict self-scan (default 0.7, whole repo)
@@ -36,6 +41,11 @@ name: CI — merge gate
 # timeout-minutes: without it each step is capped at 10 minutes. Declaring
 # it gives the job one 60-minute budget, so a slow step (tests, next build)
 # is not killed at 10 minutes.
+#
+# Enforcement: there is no Gluecron-side required-check binding yet. The
+# merge contract is process-level — a PR merges only against a recorded
+# GREEN run id of this workflow on the exact head, plus an independent
+# review, both recorded on the PR (see GitHub PR #994).
 
 on:
   push:
@@ -45,10 +55,11 @@ on:
   workflow_dispatch: {}
 
 # One live run per workflow+ref: a new queued run retires older QUEUED runs
-# for the same ref. A run that has already started is not cancelled.
+# for the same ref. A run that has already started is not cancelled —
+# Gluecron's runner reads no cancel-in-progress key, so declaring one would
+# imply GitHub semantics it does not get (workflow-concurrency.ts).
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   gate:
@@ -65,6 +76,32 @@ jobs:
           echo "cgroup memory.max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo unreadable)"
           echo "nproc=$(nproc)"; df -h . | tail -1
           echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+
+      # prSize soft-passes with "PR-size check skipped" when no merge-base
+      # with main resolves (src/modules/pr-size.js) — the exact KI #107
+      # failure both GitHub scan jobs carried fetch-depth:0 to prevent. On
+      # the only gate, a silently skipped blocking check must be a loud
+      # failure. Checkout shapes (RUNNER-POOL.md): the SHARED checkout
+      # already carries origin/main refs locally but its origin URL is the
+      # app box's /data/repos path, unreachable from inside the runner — so
+      # try the existing refs FIRST and fetch only as a fallback (an
+      # own-checkout depth-1 runner, where both fail, goes loudly red:
+      # that is the step working, not a regression).
+      - name: Merge-base with main resolves, so prSize cannot silently skip (KI #107)
+        run: |
+          if git merge-base HEAD origin/main >/dev/null 2>&1; then
+            echo "merge-base resolves from the existing checkout refs"
+            exit 0
+          fi
+          # A failed fetch is tolerable ONLY because the merge-base check
+          # below is the real gate — say so instead of swallowing it.
+          if ! git fetch origin main --unshallow 2>/dev/null && ! git fetch origin main; then
+            echo "fetch from origin failed (expected on the shared checkout, whose origin is an app-local path); relying on existing refs" >&2
+          fi
+          if ! git merge-base HEAD origin/main >/dev/null 2>&1; then
+            echo "FAIL: no merge-base between HEAD and origin/main — prSize would report 'skipped' instead of judging the diff (KI #107)" >&2
+            exit 1
+          fi
 
       # Same installer GitHub CI uses: npm ci in every package.json dir that
       # has a lockfile (root, website/, integrations), with retries.
@@ -93,8 +130,9 @@ jobs:
           PATTERN='AKIA[0-9A-Z]{16}|AKIB[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24,}|sk_test_[0-9a-zA-Z]{24,}|ghp_[0-9a-zA-Z]{36,}|github_pat_[0-9a-zA-Z_]{60,}|glpat-[0-9a-zA-Z_-]{20,}|SG\.[0-9a-zA-Z_-]{22,}\.[0-9a-zA-Z_-]{43,}'
           FILES="$(git ls-files | grep -Ev '^(\.gitignore|\.env\.example|tests/|docs/)' || true)"
           if [ -z "$FILES" ]; then
-            echo "no tracked files to scan"
-            exit 0
+            # On the only gate, "nothing to scan" is a broken checkout, not a pass.
+            echo "FAIL: git ls-files produced no files to scan — broken checkout" >&2
+            exit 1
           fi
           # AWS's documented ...EXAMPLE keys are allowed; see .github/workflows/ci.yml.
           ALLOW='AKIA[0-9A-Z]*EXAMPLE'
@@ -122,12 +160,36 @@ jobs:
             exit "$STATUS"
           fi
 
+      # CLAUDE.md sweep item 2: the same suite under the Actions env.
+      # src/index.js auto-attaches GithubAnnotationsReporter + CiSummaryReporter
+      # only when GITHUB_ACTIONS=true; customers run under Actions, so a bug
+      # keyed on that env (the issue-#677 class) must stay visible to the gate.
+      - name: All tests pass under the Actions environment
+        run: |
+          set -o pipefail
+          export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest GITHUB_RUN_ID=1
+          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite-ci.tap
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            echo "=========================================================="
+            echo "  TEST FAILURES under GITHUB_ACTIONS=true:"
+            echo "=========================================================="
+            grep -A 14 "^✗ " /tmp/test-suite-ci.tap || echo "(no failing file block found; failure may be a process-level error)"
+            exit "$STATUS"
+          fi
+
       - name: Published package actually runs (npm pack smoke)
         run: node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js
 
       - name: No module flags inert code (false-positive gate)
         run: node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js
 
+      # CLAUDE.md's "self-scan LAST" rule is about judging the tree as pushed:
+      # everything after this step either writes gitignored output (.gatetest/,
+      # .next/) or runs after every scan has already judged the tree (the
+      # build's prebuild writes tracked build-info/changelog JSON, but only in
+      # the final step) — so the tree this scan judges IS the pushed tree; the
+      # heavy steps run after it only for OOM isolation.
       - name: Self-scan green (quick suite, dogfood gate)
         run: export GATETEST_NO_TELEMETRY=1 && node bin/gatetest.js --suite quick --parallel
 
@@ -140,5 +202,8 @@ jobs:
 
       # Last, because it is the heaviest step and the likeliest to hit the
       # runner's memory ceiling; everything cheaper has already reported.
+      # `npm run build`, not bare `next build`: prebuild stamps build-info
+      # (so a stale deploy stays visible) and the changelog, and both were
+      # blocking on GitHub's Test + Build.
       - name: Website builds clean
-        run: cd website && npx next build
+        run: cd website && npm run build

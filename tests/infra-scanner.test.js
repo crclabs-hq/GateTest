@@ -367,7 +367,7 @@ describe('infra-scanner: auth material is redacted from report', () => {
           'systemctl is-active',
           {
             // Malicious-looking output that would leak if we forgot to redact:
-            stdout: 'active\nghp_leakedTokenValueThatShouldNotAppear12345\n',
+            stdout: 'active\nghp_leakedTokenValueThatShouldNotAppear12345\n', // gluecron:allow-secret — fixture, not a token
           },
         ],
         [/ss -tln|netstat/, { stdout: LISTENING_ALL }],
