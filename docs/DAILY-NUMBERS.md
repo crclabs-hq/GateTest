@@ -4,6 +4,38 @@ Newest first. Each entry: merged vs deployed-and-proven (with the proof),
 open not-deployed items with owners, red board cases with owners, the one
 biggest risk and its next action. Sent to the merge steward the same day.
 
+## 2026-10-11
+
+- **Merged: 4. Deployed: 3 (one pending the next tick). Proven: 3 route-level.**
+  All four under the NEW merge contract — a measured Gluecron `ci.yml` GREEN
+  on the exact head + an independent review recorded on the PR:
+  - #994 Gluecron merge gate — gate run `0b2455cc` on `bf0e2bef`; review
+    CHANGES NEEDED → APPROVE (+2 measured runner-reality fixes).
+  - #1005 rolling FP rate — gate run `8705ee89` on `799234aa`; review
+    CHANGES NEEDED → APPROVE. **Deployed and probed**: production served
+    `db877221` at 07:20Z (`/api/platform-status`, builtAt 07:03:56Z). The
+    LIVE FP-rate measurement needs the admin token — owner: Craig/admin,
+    open until recorded.
+  - #1006 the #1004 truth fixes — gate run `c5a3568f` on `991d409c`;
+    verification review + one introduced defect caught and fixed. Deployed
+    in the same build.
+  - #1000 deploy source + bots to Gluecron — gate run `7bc12606` on
+    `775cbf97`; review CHANGES NEEDED → 5 fixes → APPROVE (53/53 deploy
+    tests re-verified). Merged `0398b32b`, deploys on the next tick.
+- **Context:** Craig (live, ~02:1xZ) directed GateTest ops off GitHub onto
+  Gluecron; GitHub App/Marketplace stays as customer distribution. The
+  GitHub Actions billing outage thereby stopped mattering — no GitHub
+  minute was spent on any of today's merges.
+- **Open not-proven items:** FP-rate live probe (admin token — Craig);
+  box origin flip to Gluecron (PULL-DEPLOY.md runbook — Craig's hands);
+  the two stale Gluecron schedule registrations' post-merge verification
+  (this session, next ~5-min fire); GateTest secrets box half (Craig,
+  carried over); #1003 board-row proof (admin token, carried over).
+- **Biggest risk:** the box still deploys from GitHub main until Craig's
+  origin flip — a GitHub repo outage would stall deploys even though the
+  gate no longer needs GitHub. Mitigation: mains are content-synced after
+  every merge, so the flip can happen any time.
+
 ## 2026-10-10
 
 - **Merged: 3. Deployed: 3. Proven: 1.** *(Corrected from "deployed and
