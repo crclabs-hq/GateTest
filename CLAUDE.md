@@ -226,6 +226,21 @@ This rule does NOT override **THE BOSS RULE**. The Boss Rule's 9 items still req
 
 **Gluecron.com is the future git host for Craig's stack — but GitHub is the distribution channel NOW.** Since 2026-04-22 GateTest is DUAL-HOST: push / PR events arrive from either GitHub App webhooks (`/api/webhook`) or Gluecron's Signal Bus (`/api/events/push`), both landing in the same `scan_queue`. Shutting off GitHub before Gluecron had paying customers was a commercial misstep; the webhook is alive again and will stay alive until Gluecron reaches revenue parity.
 
+**2026-10-11 — GateTest's OWN OPS run on Gluecron (Craig: "we should be
+running gatetest on gluecron i don't want to pay github anymore … github is
+our competition"):** the merge gate is `.gluecron/workflows/ci.yml` on
+`ccantynz/gatetest` (#994); the deploy source and scheduled bots moved in
+#1000 (`docs/ops/off-github.md` is the inventory; the box's origin flip to
+Gluecron is a Craig-hands runbook step in `docs/deploy/PULL-DEPLOY.md`, and
+until it runs the box deploys from GitHub main, kept content-synced).
+**The merge contract: a measured Gluecron `ci.yml` GREEN run on the PR's
+exact head, plus an independent review by an agent that did not write the
+change, both recorded on the PR** (enforcement note in the workflow header;
+Engineering Standard rule 5). GitHub Actions is NOT the gate anymore and
+its billing state is irrelevant to merges. The GitHub App / Marketplace /
+webhooks remain the CUSTOMER distribution surface — that half of dual-host
+is unchanged.
+
 The long-term direction is still Gluecron-first — the `HostBridge` abstraction exists so the migration can happen once the customer base follows. Every architectural decision must still pass: *does this make the eventual GitHub → Gluecron migration easier or harder?*
 
 Concretely:
