@@ -56,9 +56,6 @@
   "website/app/preview/_components/LiveRun.tsx": {
     "duration": 3
   },
-  "website/app/preview/_components/PrecisionChart.tsx": {
-    "colour": 1
-  },
   "website/app/quickstart/page.tsx": {
     "colour": 4,
     "duration": 6

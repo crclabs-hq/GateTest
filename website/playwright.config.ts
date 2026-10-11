@@ -13,11 +13,25 @@ const BASE_URL = process.env.BASE_URL || `http://localhost:${PORT}`;
  * pre-hydration script in app/layout.tsx stamps as `data-theme` before first
  * paint; white is the same pair for light. 390 is a touch phone.
  */
+// The specs WRITTEN for the theme/viewport matrix (they import the
+// helpers). Main-era specs assume a "system" visitor with no stored theme
+// — seeding storageState under them flips their own assertions (an html
+// with data-theme where they assert none) and silently double-runs their
+// own theme loops, so the matrix projects are scoped to exactly these
+// files and everything else runs under the `system` project below.
+const MATRIX_SPECS = [
+  "**/landing.spec.ts",
+  "**/onboarding-landing.spec.ts",
+  "**/onboarding-onboarding-e2e-matrix.spec.ts",
+  "**/tap-targets.spec.ts",
+];
+
 function project(name: string) {
   const [theme, width] = name.split("-") as [Theme, `${Width}`];
   const w = Number(width) as Width;
   return {
     name,
+    testMatch: MATRIX_SPECS,
     use: {
       ...devices["Desktop Chrome"],
       viewport: VIEWPORTS[w],
@@ -42,7 +56,18 @@ export default defineConfig({
     baseURL: BASE_URL,
     trace: "on-first-retry",
   },
-  projects: PROJECT_NAMES.map(project),
+  projects: [
+    ...PROJECT_NAMES.map(project),
+    // The default visitor: OS preference only, no stored choice — what the
+    // main-era specs (admin-tokens, onboarding-landing-scan-box,
+    // onboarding-private-repo-links) assert against, including "no
+    // data-theme until a choice is stored".
+    {
+      name: "system",
+      testIgnore: MATRIX_SPECS,
+      use: { ...devices["Desktop Chrome"] },
+    },
+  ],
   // BASE_URL means "a server is already running there" (e.g. a production
   // build started with a local test admin password) — do not start, or
   // silently reuse, a different one.
