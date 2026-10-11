@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { NAV_GROUPS, NAV_LINKS, NAV_ACTIONS, type NavItem } from "./site-nav";
 import { ThemeToggle } from "./ThemeToggle";
 import { useSalesStatus } from "./useSalesStatus";
+import { AccountLink, useAccount } from "./AccountLink";
 
 /**
  * The site header. Rendered ONCE from the root layout via SiteChrome — pages
@@ -98,6 +99,8 @@ export default function Navbar() {
   const sales = useSalesStatus();
   const links = NAV_LINKS.filter((l) => !l.salesOnly || sales?.paused === false);
   const scan = scanAction(pathname);
+  // One /api/auth/me read per page load, shared by the bar and the drawer.
+  const account = useAccount();
 
   // Route change closes everything.
   useEffect(() => { setOpen(null); setDrawer(false); }, [pathname]);
@@ -164,7 +167,7 @@ export default function Navbar() {
 
         <div className="hidden lg:flex items-center gap-2">
           <ThemeToggle />
-          <Link href={NAV_ACTIONS.signIn.href} className={`${LINK} px-3 py-2`}>{NAV_ACTIONS.signIn.label}</Link>
+          <AccountLink account={account} variant="bar" signInHref={NAV_ACTIONS.signIn.href} signInLabel={NAV_ACTIONS.signIn.label} />
           <ActionLink action={NAV_ACTIONS.install} className="inline-flex items-center min-h-6 px-3.5 py-2 text-sm font-medium rounded-lg border border-border text-foreground hover:border-accent/50 transition-colors whitespace-nowrap">
             {NAV_ACTIONS.install.label}
           </ActionLink>
@@ -216,7 +219,7 @@ export default function Navbar() {
                 {l.label}
               </Link>
             ))}
-            <Link href={NAV_ACTIONS.signIn.href} className="flex items-center min-h-11 px-3 py-3 font-medium text-foreground" onClick={() => setDrawer(false)}>{NAV_ACTIONS.signIn.label}</Link>
+            <AccountLink account={account} variant="drawer" signInHref={NAV_ACTIONS.signIn.href} signInLabel={NAV_ACTIONS.signIn.label} onNavigate={() => setDrawer(false)} />
           </div>
           <div className="grid gap-2 p-3">
             <ActionLink action={NAV_ACTIONS.install} className="flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-lg border border-border font-medium text-foreground" onClick={() => setDrawer(false)}>{NAV_ACTIONS.install.label}</ActionLink>

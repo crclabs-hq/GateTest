@@ -10,6 +10,10 @@
 
 import { NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
+// A saved free scan (lib/scan-claim.js) is never an account scan: it moves no
+// badge and no public count. One definition of its tier, passed as a value.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { FREE_TIER } = require("@/app/lib/scan-claim") as { FREE_TIER: string };
 
 export const dynamic = "force-dynamic";
 export const revalidate = 3600; // 1-hour ISR cache
@@ -19,9 +23,9 @@ export async function GET() {
     const sql = getDb();
 
     const [countRow, reposRow, scoreRow] = await Promise.all([
-      sql`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status = 'completed')::int AS completed FROM scans`,
-      sql`SELECT COUNT(DISTINCT repo_url)::int AS repos FROM scans WHERE status = 'completed'`,
-      sql`SELECT AVG(score)::numeric(5,1) AS avg_score FROM scans WHERE status = 'completed' AND score IS NOT NULL`,
+      sql`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status = 'completed')::int AS completed FROM scans WHERE tier <> ${FREE_TIER}`,
+      sql`SELECT COUNT(DISTINCT repo_url)::int AS repos FROM scans WHERE status = 'completed' AND tier <> ${FREE_TIER}`,
+      sql`SELECT AVG(score)::numeric(5,1) AS avg_score FROM scans WHERE status = 'completed' AND score IS NOT NULL AND tier <> ${FREE_TIER}`,
     ]) as unknown as [
       Array<{ total: number; completed: number }>,
       Array<{ repos: number }>,

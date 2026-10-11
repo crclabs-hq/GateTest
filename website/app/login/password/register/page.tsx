@@ -5,6 +5,12 @@ import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { safeNext } from "@/app/lib/session-gate";
 import { PASSWORD_MIN_LENGTH } from "@/app/lib/password-auth-core";
 import { PasswordAuthShell, Field, SubmitButton, copyFor, first } from "@/app/components/PasswordAuthShell";
+import { cookies } from "next/headers";
+import { SignInSentence, UnavailableRow } from "@/app/components/SignInParts";
+import { CLAIM_COOKIE, pendingClaim } from "@/app/lib/scan-claim-server";
+import { sessionSecret } from "@/app/lib/password-auth-http";
+import { getOAuthConfig, getGoogleOAuthConfig, getGitLabOAuthConfig, getGluecronOAuthConfig } from "@/app/lib/customer-session";
+import { signInProviders } from "@/app/lib/sign-in-providers";
 
 /**
  * /login/password/register — create an email + password account.
@@ -12,6 +18,12 @@ import { PasswordAuthShell, Field, SubmitButton, copyFor, first } from "@/app/co
  * Posts to /api/auth/password/register. The account is not usable until
  * the confirmation link in the e-mail is clicked; the page says the same
  * thing whether or not the address was already known.
+ *
+ * It says the same one sentence as /login (SignInParts.tsx): signing in
+ * creates the account, and a scan being saved comes along. The way back to
+ * /login names the other ways in from the same list /login renders, and any
+ * that is not available here (Gluecron until it is switched on) is shown
+ * with its reason, exactly as on /login.
  */
 
 export const metadata: Metadata = {
@@ -32,11 +44,28 @@ export default async function PasswordRegisterPage({
   const next = safeNext(first(params.next) ?? null);
   const { error, notice } = copyFor(first(params.error), first(params.notice));
   const q = next ? `?next=${encodeURIComponent(next)}` : "";
+  const secret = sessionSecret();
+  const claim = secret ? pendingClaim((await cookies()).get(CLAIM_COOKIE)?.value, secret) : null;
+  const ways = signInProviders({
+    available: {
+      github: getOAuthConfig().ok,
+      google: getGoogleOAuthConfig().ok,
+      gitlab: getGitLabOAuthConfig().ok,
+      gluecron: getGluecronOAuthConfig().ok,
+    },
+  });
+  const otherWays = ways.filter((e) => e.href && e.id !== "password").map((e) => e.label.replace(/^(Sign in|Continue) with /, ""));
+  const unavailable = ways.filter((e) => !e.href && e.id !== "password");
 
   return (
     <PasswordAuthShell
       title="Create an account"
-      intro={`Choose a password of at least ${PASSWORD_MIN_LENGTH} characters. We will send a link to confirm your email address before the password works.`}
+      intro={
+        <>
+          <SignInSentence as="span" scanId={claim?.scanId ?? null} className="block mb-2" />
+          {`Choose a password of at least ${PASSWORD_MIN_LENGTH} characters. We will send a link to confirm your email address before the password works.`}
+        </>
+      }
       error={error}
       notice={notice}
       footer={
@@ -45,9 +74,16 @@ export default async function PasswordRegisterPage({
             Already have one?{" "}
             <Link href={`/login/password${q}`} className="hover:text-foreground">Sign in</Link>
           </p>
-          <p>
-            <Link href={`/login${q}`} className="hover:text-foreground">&larr; Sign in with GitHub or Google instead</Link>
-          </p>
+          {otherWays.length > 0 && (
+            <p>
+              <Link href={`/login${q}`} className="hover:text-foreground">&larr; Sign in with {otherWays.join(" or ")} instead</Link>
+            </p>
+          )}
+          {unavailable.length > 0 && (
+            <ul className="grid gap-2 list-none p-0 m-0" aria-label="Not available here">
+              {unavailable.map((e) => <UnavailableRow key={e.id} label={e.label} reason={e.note ?? ""} />)}
+            </ul>
+          )}
         </>
       }
     >

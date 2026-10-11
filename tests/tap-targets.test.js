@@ -94,8 +94,14 @@ describe('Navbar.tsx — shared chrome', () => {
     assert.match(src, /flex items-center min-h-11 px-3 py-3 font-medium \$\{pathname/);
   });
 
-  it('phone drawer sign-in link is sized to 44px', () => {
-    assert.match(src, /className="flex items-center min-h-11 px-3 py-3 font-medium text-foreground"/);
+  // The account control (Sign in, or the signed-in monogram) lives in
+  // AccountLink.tsx since onboarding PR 6; the drawer renders its 44px variant.
+  it('phone drawer account control (sign-in link or avatar) is sized to 44px', () => {
+    assert.match(src, /<AccountLink account=\{account\} variant="drawer"/);
+    const account = read(path.join(APP, 'components', 'AccountLink.tsx'));
+    assert.match(account, /"flex items-center min-h-11 px-3 py-3 font-medium text-foreground"/, 'signed-out drawer link');
+    assert.match(account, /className="flex items-center gap-3 min-h-11 px-3 py-3 font-medium text-foreground"/, 'signed-in drawer link');
+    assert.match(account, /className="inline-flex items-center justify-center min-h-6 min-w-6 rounded-full"/, 'signed-in bar link');
   });
 
   it('phone drawer Install / Scan free buttons are sized to 44px', () => {

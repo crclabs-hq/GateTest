@@ -13,19 +13,25 @@ import {
 import { safeNext } from "@/app/lib/session-gate";
 import { signInProviders, ERROR_COPY, GENERIC_ERROR } from "@/app/lib/sign-in-providers";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
+import { CLAIM_COOKIE, pendingClaim } from "@/app/lib/scan-claim-server";
+import { SignInSentence, UnavailableRow } from "@/app/components/SignInParts";
 
 /**
- * /login — the sign-in entry (#810; providers per owner directive 2026-09-29).
+ * /login — the only sign-in screen (#810; providers per owner directive
+ * 2026-09-29; onboarding audit 05-synthesis.md §3 "Sign in", PR 6).
  *
- * Anonymous: one button per provider this deployment can actually serve
- * (Gluecron, GitHub, Google, GitLab), decided server-side from the OAuth
- * config getters, plus honest "coming soon" lines for Gluecron (until its
- * client id is set) and email + password (until that flow exists). Signed
- * in: straight on to `next`, or /dashboard. There is
- * no separate sign-up — /register, /signup and /sign-up are permanent
- * redirects here (next.config.ts), because the first sign-in with any provider
- * is how an account starts. `website/proxy.ts` sends anonymous requests for
- * protected pages here with `?next=<path>`.
+ * Anonymous: one button per provider this deployment can actually serve,
+ * decided server-side (sign-in-providers.js), and every way in that exists
+ * but is not switched on here as an unavailable row with its reason. Signing
+ * in IS how an account starts — one sentence says so, shared with the
+ * register page (SignInParts.tsx). When the visitor pressed "Save this scan"
+ * on a result, the page is headed "Save this scan" and names the scan that
+ * comes with them (the pending claim, lib/scan-claim.js). Signed in: straight
+ * on to `next`, or /dashboard. /register, /signup and /sign-up are permanent
+ * redirects here (next.config.ts). `website/proxy.ts` sends anonymous
+ * requests for protected pages here with `?next=<path>`. A failed sign-in
+ * comes back with `?error=` and keeps `next`, so every button still leads
+ * back to where the visitor began.
  */
 
 export const metadata: Metadata = {
@@ -77,34 +83,28 @@ export default async function LoginPage({
     passwordAuth: PASSWORD_AUTH_ENABLED,
   });
   const links = entries.filter((e) => e.href);
-  const comingSoon = entries.filter((e) => !e.href);
-  const anyProvider = links.length > 0;
+  const unavailable = entries.filter((e) => !e.href);
+  const claim = sessionSecret ? pendingClaim(cookieStore.get(CLAIM_COOKIE)?.value, sessionSecret) : null;
 
   return (
     <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
       <div className="max-w-sm w-full text-center">
         <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground mb-2">
-          Sign in to GateTest
+          {claim ? "Save this scan" : "Sign in to GateTest"}
         </h1>
-        <p className="text-muted text-sm mb-2">
-          Your scan history, results and usage are behind the sign-in.
-        </p>
-        <p className="text-muted text-sm mb-8">
-          There is no separate sign-up: the first sign-in with any provider is how an account
-          starts. GateTest asks the provider for your login and email address only.
-        </p>
+        <SignInSentence scanId={claim?.scanId ?? null} className="mb-8" />
         {errorMessage && (
           <p role="alert" className="text-sm text-foreground border border-border rounded-lg px-4 py-3 mb-6">
             {errorMessage}
           </p>
         )}
-        {anyProvider ? (
-          <ul className="grid gap-3 list-none p-0 m-0">
+        {links.length > 0 ? (
+          <ul className="grid gap-3 list-none p-0 m-0" aria-label="Ways to sign in">
             {links.map((e, i) => (
               <li key={e.id}>
                 <a
                   href={e.href}
-                  className={`${i === 0 ? "btn-cta" : "border border-border text-foreground hover:border-accent/50"} w-full py-3.5 text-sm block text-center rounded-xl font-semibold`}
+                  className={`${i === 0 ? "btn-cta" : "border border-border text-foreground hover:border-foreground"} w-full min-h-11 py-3.5 text-sm block text-center rounded-xl font-semibold`}
                 >
                   {e.label}
                 </a>
@@ -117,17 +117,16 @@ export default async function LoginPage({
             playground needs no account.
           </p>
         )}
-        {comingSoon.length > 0 && (
-          <ul className="grid gap-2 list-none p-0 mt-6" aria-label="Sign-in methods coming soon">
-            {comingSoon.map((e) => (
-              <li key={e.id} className="text-sm text-muted">
-                {e.label} — {e.note}
-              </li>
-            ))}
+        {unavailable.length > 0 && (
+          <ul className="grid gap-2 list-none p-0 mt-3" aria-label="Not available here">
+            {unavailable.map((e) => <UnavailableRow key={e.id} label={e.label} reason={e.note ?? ""} />)}
           </ul>
         )}
-        <div className="mt-6">
-          <Link href="/" className="text-sm text-muted hover:text-foreground">
+        <p className="text-xs text-muted mt-6">
+          GateTest asks the provider for your login and email address only.
+        </p>
+        <div className="mt-4">
+          <Link href="/" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground">
             &larr; Back to GateTest
           </Link>
         </div>

@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { PROJECT_NAMES, THEMES, VIEWPORTS, themeStorageState, type Theme, type Width } from "./e2e/helpers/onboarding";
+import { e2eServerEnv } from "./e2e/fixtures/e2e-env";
 
 // Own port by default (PLAYWRIGHT_PORT), so a run never silently reuses a
 // dev server some other checkout left on :3000 and tests the wrong code.
@@ -24,6 +25,7 @@ const MATRIX_SPECS = [
   "**/onboarding-landing.spec.ts",
   "**/onboarding-one-baseline-vocabulary.spec.ts",
   "**/onboarding-onboarding-e2e-matrix.spec.ts",
+  "**/onboarding-signin-saves-the-scan.spec.ts",
   "**/tap-targets.spec.ts",
 ];
 
@@ -81,5 +83,9 @@ export default defineConfig({
         // A cold `next dev` compiles the first page on request; 30 s was not
         // enough on a loaded machine.
         timeout: 120_000,
+        // Fixtures, never live hosts (05-synthesis.md §7): GitHub OAuth and the
+        // database are answered by e2e/fixtures/upstream-fakes.cjs. A server you
+        // start yourself for reuse needs the same env (e2e/fixtures/e2e-env.ts).
+        env: e2eServerEnv(BASE_URL, PORT),
       },
 });
