@@ -175,14 +175,16 @@ export default function Quickstart() {
       </Section>
 
       <Section narrow>
-        <nav aria-label="Next steps" className="text-center">
+        {/* A plain list, not a nav landmark: the site shell owns navigation
+            (tests/site-shell.test.js), and three next-step links are content. */}
+        <div className="text-center">
           <h2 className="mb-6 font-display text-2xl font-bold text-foreground sm:text-3xl">Next</h2>
           <ul className="flex flex-wrap justify-center gap-3">
             <li><Link href="/docs/baseline" className="btn-secondary inline-flex min-h-11 items-center rounded-xl px-6 py-3 text-sm font-semibold">Baseline and strict mode</Link></li>
             <li><Link href="/docs/configuration" className="btn-secondary inline-flex min-h-11 items-center rounded-xl px-6 py-3 text-sm font-semibold">Config and suppression</Link></li>
             <li><Link href="/docs/api" className="btn-secondary inline-flex min-h-11 items-center rounded-xl px-6 py-3 text-sm font-semibold">CLI reference</Link></li>
           </ul>
-        </nav>
+        </div>
       </Section>
     </main>
   );
