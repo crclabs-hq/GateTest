@@ -110,8 +110,34 @@ and sent to the merge steward:
 
 The target is *proven in production*, never *merged*.
 
+## 8. Accounts are interchangeable — state lives in the repo
+
+Added 2026-10-11 (Craig, relayed estate-wide via the Tallrig session, ahead
+of the ccanty48co → ccantynz account handover): "I always find the next
+user account is way behind." The failure that earned the rule: work that
+lives with an ACCOUNT — container scratchpads, session transcripts,
+cross-session messages, scheduled routines, PR subscriptions — dies with
+it, and the next account starts blind.
+
+- **Nothing may live only in a session, its container, or an account.**
+  Every in-flight branch is pushed to the code of record the moment it has
+  a coherent commit — WIP included (`wip/<date>-<topic>` is fine).
+- **`docs/handoff/LEDGER.json` is the one register of in-flight work**:
+  one entry per open PR, unmerged branch, pending decision, box step and
+  standing watch, each with its head SHA (where it has one) and the next
+  action. It is updated in the same PR as the work it describes, and read
+  at session start. Every reference in it must be openable by ANY account:
+  PR numbers, branch names, SHAs, repo paths, run ids — never a container
+  path, a scratchpad, a session id or a machine-local worktree.
+- **`docs/handoff/ACCOUNT_HANDOFF.md` is the account-scoped setup
+  checklist** (connectors, tokens' *locations*, routines to recreate,
+  subscriptions). The next account works from that file, not from memory.
+  Secret VALUES never appear in it — only where each one lives.
+- Enforced by `tests/handoff-ledger.test.js`: schema, and a ban on
+  account-bound reference shapes inside the ledger.
+
 ## Changing this page
 
-By PR; Craig reviews. The canonical seven rules change upstream (Tallrig's
+By PR; Craig reviews. The canonical rules change upstream (Tallrig's
 copy) first; the GateTest mappings change here. A rule arrives only with
 the failure that earned it; a rule nobody can check gets a check or goes.

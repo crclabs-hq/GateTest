@@ -1,0 +1,110 @@
+{
+  "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
+  "asOf": "2026-10-11T22:40:00Z",
+  "codeOfRecord": "gluecron.com ccantynz/gatetest (GitHub crclabs-hq/GateTest is the distribution mirror; mains content-synced after every merge)",
+  "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on GitHub (PUT pulls/N/merge with the pinned sha); sync Gluecron main after each.",
+  "entries": [
+    {
+      "id": "pr-999",
+      "kind": "pr",
+      "title": "feat(onboarding): #6 sign-in that keeps the scan you just ran",
+      "ref": "crclabs-hq/GateTest#999, branch feat/onboarding-w1-6-signin-saves-the-scan",
+      "head": "5d46abf04bb53b0818120bdc3eef25891a4d48de",
+      "state": "APPROVE recorded on the PR (474f257b + addendum for 5d46abf0); Gluecron gate run c165bbf5 in flight on the exact head",
+      "nextAction": "Merge at 5d46abf0 when run c165bbf5 is GREEN, with the merge record; then sync Gluecron main",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-1013",
+      "kind": "pr",
+      "title": "fix(tests): pin slowest-modules ordering on stamped durations (closes #1011)",
+      "ref": "crclabs-hq/GateTest#1013, branch fix/time-to-verdict-flake-1011",
+      "head": "df7f2ba675a8587e865a450e2b225408af49524e",
+      "state": "APPROVE recorded on the PR; Gluecron gate run 734a5e48 in flight on the exact head",
+      "nextAction": "Merge at df7f2ba6 when run 734a5e48 is GREEN, with the merge record; then sync Gluecron main",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-handoff",
+      "kind": "pr",
+      "title": "chore(handoff): ENGINEERING_STANDARD §8 + this ledger + account checklist",
+      "ref": "branch chore/account-handoff-ledger (PR number assigned at open)",
+      "head": "set at push",
+      "state": "in review/gate per the merge contract",
+      "nextAction": "Merge on GREEN + APPROVE; thereafter update this ledger in the same PR as any work it describes",
+      "owner": "any session"
+    },
+    {
+      "id": "decision-cron-secret",
+      "kind": "box-step",
+      "title": "Set CRON_SECRET for the ported cron-ticks schedule",
+      "ref": "gluecron.com/ccantynz/gatetest/settings/secrets (value from the box env, keyboard-to-settings only)",
+      "state": "cron-ticks schedule fails deliberately every 5 min until set (expected red, do not page)",
+      "nextAction": "Craig enters the value in Gluecron repo secrets; next scheduled run goes green",
+      "owner": "Craig"
+    },
+    {
+      "id": "decision-box-origin-flip",
+      "kind": "box-step",
+      "title": "Flip the production box's deploy origin from GitHub main to Gluecron main",
+      "ref": "runbook docs/deploy/PULL-DEPLOY.md",
+      "state": "Until run, the box deploys GitHub main (content-synced after every merge, so safe)",
+      "nextAction": "Craig runs the runbook step on the gatetest.io box",
+      "owner": "Craig"
+    },
+    {
+      "id": "decision-npm-release-path",
+      "kind": "decision",
+      "title": "npm release path while GitHub Actions billing is broken",
+      "ref": "publish.yml (GitHub OIDC trusted publishing; npm trusts GitHub/GitLab OIDC only)",
+      "state": "Next @gatetest/cli release currently has no working path",
+      "nextAction": "Craig picks: fix GitHub billing for releases only, or put a classic npm token in Gluecron secrets and port publish.yml (tag-push triggers verified supported on Gluecron)",
+      "owner": "Craig"
+    },
+    {
+      "id": "decision-ufw-tallrig01",
+      "kind": "decision",
+      "title": "tallrig-01 ufw deny of 66.42.121.161 — deliberate isolation or stale rule?",
+      "ref": "empire-smoke schedule (Gluecron workflow fbe027be...) fails on it every 30 min (expected red)",
+      "state": "Possibly deliberate platform isolation; no allowlist proposed until ruled",
+      "nextAction": "Craig rules: deliberate (then switch the probe to a neutral vantage) or allow 443 from 161",
+      "owner": "Craig"
+    },
+    {
+      "id": "proof-fp-rate-live",
+      "kind": "decision",
+      "title": "FP-rate live measurement (PR #1005) and medic board-row proof (PR #1003)",
+      "ref": "GET gatetest.io/api/admin/metrics/fp-rate and gatetest.io/api/medic/status, each with the admin token",
+      "state": "Deployed; live proof not yet recorded (needs admin token, which no session holds)",
+      "nextAction": "Craig or an admin-env session runs both probes and records the outputs on the PRs",
+      "owner": "Craig"
+    },
+    {
+      "id": "build-status-bridge",
+      "kind": "branch",
+      "title": "GitHub branch-protection bridge for Gluecron commit statuses",
+      "ref": "Blocked on Gluecron PR ccantynz/gluecron#6341 (automatic commit status per run, context 'ci/gluecron: CI — merge gate')",
+      "state": "Not started; design agreed with the Gluecron session (read combined status, post to GitHub statuses API, require via branch protection)",
+      "nextAction": "When #6341 is live: build the bridge as a gated PR, then Craig enables the required status in GitHub branch protection",
+      "owner": "any session (bridge), Craig (branch-protection toggle)"
+    },
+    {
+      "id": "watch-estate",
+      "kind": "watch",
+      "title": "Quiet estate check, roughly every 4 hours",
+      "ref": "Probe gatetest.io/api/platform-status + tallrig.com/api/version; list Gluecron workflow runs on branch main",
+      "state": "Runs as an account-bound scheduled reminder — it DIES with the account (see docs/handoff/ACCOUNT_HANDOFF.md)",
+      "nextAction": "The active account recreates the reminder after any handover; expected reds documented on entries decision-cron-secret and decision-ufw-tallrig01",
+      "owner": "active session account"
+    },
+    {
+      "id": "build-medic-phase2",
+      "kind": "branch",
+      "title": "GateTest medic phase 2 (modeled on Tallrig's medic)",
+      "ref": "docs/ROADMAP.md Known Issue #119; phase 1 merged in PR #1002",
+      "state": "Not started; next on the build queue after the handoff PR",
+      "nextAction": "Build as a gated PR per KI #119's scope",
+      "owner": "any session"
+    }
+  ]
+}

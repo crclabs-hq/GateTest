@@ -598,11 +598,14 @@ When something breaks:
 
 ### At the START of every session:
 1. Read this file end to end
-2. `git status && git log --oneline -10`
-3. `git branch` — verify on correct branch
-4. Check open Known Issues in `docs/ROADMAP.md`
-5. Check what needs to be done (`docs/ROADMAP.md` is the work queue)
-6. If unclear, ask Craig
+2. Read `docs/handoff/LEDGER.json` — the register of in-flight work
+   (ENGINEERING_STANDARD §8: accounts are interchangeable, state lives in
+   the repo); act on its `nextAction`s before starting anything new
+3. `git status && git log --oneline -10`
+4. `git branch` — verify on correct branch
+5. Check open Known Issues in `docs/ROADMAP.md`
+6. Check what needs to be done (`docs/ROADMAP.md` is the work queue)
+7. If unclear, ask Craig
 
 ### At the END of every session:
 1. Run ALL tests — `node scripts/run-tests.js --timeout 60000 tests/*.test.js` (fast) + `node scripts/run-tests.js --timeout 120000 tests/heavy/*.test.js` (heavy)
