@@ -11,6 +11,7 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import siteStats from "../data/site-stats.json";
 import { Hero, Section, Card } from "../components/v2";
 import { siteUrl } from "@/app/lib/site-url";
+import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 
 export const metadata = {
   alternates: { canonical: siteUrl("/web") },
@@ -90,6 +91,19 @@ export default function WebLanding() {
         </p>
       </Section>
 
+      {/* Prices are a paid prompt: shown only while sales are open. Paused,
+          the free preview stays described and nothing is offered for sale. */}
+      <SalesGate
+        closed={
+          <Section tight>
+            <h2 className="v2-h2 mb-4">What the free preview gives you</h2>
+            <p className="text-base text-[var(--v2-muted)] mb-4 max-w-2xl">
+              The top three highest-signal issues, your 0-100 Health Score and a plain-English summary. No signup.
+            </p>
+            <SalesClosedNote />
+          </Section>
+        }
+      >
       <Section>
         <div className="v2-kicker mb-3">pay per scan. no subscription required for the one-shot</div>
         <h2 className="v2-h2 mb-10">Honest pricing</h2>
@@ -113,6 +127,7 @@ export default function WebLanding() {
           ))}
         </div>
       </Section>
+      </SalesGate>
 
       <Section tight>
         <div className="text-center">

@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, type ReactNode } from "react";
 import Link from "next/link";
 import FindingsPanel from "@/app/components/FindingsPanel";
 import SiblingProducts from "@/app/components/SiblingProducts";
+import { useSalesGate } from "@/app/components/useSalesStatus";
 
 interface ModuleSummary {
   name: string;
@@ -41,6 +42,18 @@ interface DashboardData {
   scans: ScanRecord[];
   customer: CustomerInfo | null;
   note?: string;
+}
+
+/**
+ * The dashboard's "new scan" call to action. While sales are open it goes to
+ * the price table, as before; paused, loading or unreadable, it goes to the
+ * free scan instead, so the dashboard never points a customer at a plan that
+ * is not on sale (docs/onboarding-audit/05-synthesis.md, PR 5).
+ */
+function NewScanLink({ className, children }: { className: string; children: ReactNode }) {
+  const gate = useSalesGate();
+  const href = gate.state === "open" ? "/#pricing" : "/playground";
+  return <Link href={href} className={className}>{children}</Link>;
 }
 
 export default function Dashboard() {
@@ -125,6 +138,7 @@ export default function Dashboard() {
 
   // Logged in — dashboard
   const scans = data?.scans || [];
+  const totalSpent = scans.reduce((sum, s) => sum + Number(s.tier_price_usd || 0), 0);
 
   return (
     <div className="flex-1 bg-background px-6 py-12 sm:py-16">
@@ -146,9 +160,7 @@ export default function Dashboard() {
             <Link href="/dashboard/usage" className="text-sm text-muted hover:text-foreground">
               Usage
             </Link>
-            <Link href="/#pricing" className="btn-primary px-5 py-2.5 text-sm">
-              New Scan
-            </Link>
+            <NewScanLink className="btn-primary px-5 py-2.5 text-sm">New Scan</NewScanLink>
             <button
               onClick={logout}
               className="text-sm text-muted hover:text-foreground"
@@ -158,9 +170,10 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Stats */}
+        {/* Stats. "Total Spent" is a receipt, shown only when something was
+            spent: a "$0" tile on a free account reads as a price tag. */}
         {scans.length > 0 && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
+          <div className={`grid grid-cols-2 ${totalSpent > 0 ? "sm:grid-cols-4" : "sm:grid-cols-3"} gap-4 mb-8`}>
             <div className="card p-4 text-center">
               <p className="text-2xl font-bold">{scans.length}</p>
               <p className="text-xs text-muted">Total Scans</p>
@@ -177,18 +190,12 @@ export default function Dashboard() {
               </p>
               <p className="text-xs text-muted">Latest Score</p>
             </div>
-            <div className="card p-4 text-center">
-              <p className="text-2xl font-bold">
-                $
-                {scans
-                  .reduce(
-                    (sum, s) => sum + Number(s.tier_price_usd || 0),
-                    0
-                  )
-                  .toFixed(0)}
-              </p>
-              <p className="text-xs text-muted">Total Spent</p>
-            </div>
+            {totalSpent > 0 && (
+              <div className="card p-4 text-center">
+                <p className="text-2xl font-bold">${totalSpent.toFixed(0)}</p>
+                <p className="text-xs text-muted">Total Spent</p>
+              </div>
+            )}
           </div>
         )}
 
@@ -200,12 +207,9 @@ export default function Dashboard() {
               <p className="text-muted text-sm mb-6">
                 Run your first scan to see results here.
               </p>
-              <Link
-                href="/#pricing"
-                className="btn-primary px-6 py-3 text-sm inline-block"
-              >
+              <NewScanLink className="btn-primary px-6 py-3 text-sm inline-block">
                 Scan Your First Repo
-              </Link>
+              </NewScanLink>
             </div>
             <SiblingProducts />
           </div>

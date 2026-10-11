@@ -12,6 +12,7 @@ import {
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
 import { FindingWrong } from "./FindingWrong";
+import { SalesClosedNote, SalesGate } from "./SalesGate";
 
 function IconMark() {
   return (
@@ -247,11 +248,15 @@ export function RecommendationCard({ rec }: { rec: Recommendation }) {
           </div>
           <p className="text-sm text-foreground/90 leading-relaxed">
             <span className="font-semibold">Recommended:</span>{" "}
-            {rec.recommendation.suiteDescription.toLowerCase()} at{" "}
-            <span className="font-semibold capitalize">{rec.recommendation.tier.replace("_", " + ")}</span> tier
-            {rec.recommendation.tier !== "quick" && (
-              <span className="text-muted"> (${rec.recommendation.priceUsd})</span>
-            )}
+            {rec.recommendation.suiteDescription.toLowerCase()}
+            {/* The tier and its price are a paid prompt: only while sales are open. */}
+            <SalesGate closed={null}>
+              {" "}at{" "}
+              <span className="font-semibold capitalize">{rec.recommendation.tier.replace("_", " + ")}</span> tier
+              {rec.recommendation.tier !== "quick" && (
+                <span className="text-muted"> (${rec.recommendation.priceUsd})</span>
+              )}
+            </SalesGate>
             .
           </p>
           {rec.recommendation.reasoning[0] && (
@@ -317,7 +322,29 @@ export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckS
   );
 }
 
+/**
+ * The end of the free preview. While sales are open it offers the full
+ * report at its price; while paused (or when the status cannot be read) it
+ * still says how many issues the preview left out — that count is a fact
+ * about the scan — but offers nothing to buy.
+ */
 export function PaywallCard({ paywall, targetUrl }: { paywall: NonNullable<ScanResult["paywall"]>; targetUrl: string }) {
+  const hidden = `${paywall.remainingCount} more issue${paywall.remainingCount === 1 ? "" : "s"} not shown in the free preview`;
+  return (
+    <SalesGate
+      closed={
+        <section aria-label="Free preview ends here" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 sm:p-8">
+          <h3 className="text-xl font-semibold text-foreground mb-3">{hidden}</h3>
+          <SalesClosedNote />
+        </section>
+      }
+    >
+      <PaywallOffer paywall={paywall} targetUrl={targetUrl} />
+    </SalesGate>
+  );
+}
+
+function PaywallOffer({ paywall, targetUrl }: { paywall: NonNullable<ScanResult["paywall"]>; targetUrl: string }) {
   return (
     <div className="rounded-3xl bg-foreground text-background p-8 sm:p-10">
       <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">

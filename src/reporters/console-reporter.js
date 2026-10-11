@@ -10,7 +10,6 @@ const { triageFindings, countFoldedDuplicates } = require('../core/finding-triag
 const { suggestLine } = require('../core/ignore-file');
 const { replayCommand } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
-const { siteUrl } = require('../core/site-url');
 const { OFFLINE_NOTE } = require('../core/offline');
 
 class ConsoleReporter {
@@ -463,7 +462,7 @@ class ConsoleReporter {
 
     this._whatMatters(summary);
 
-    this._upsell(summary);
+    this._freeNextStep(summary);
 
     console.log('');
     console.log(`${COLORS.dim}  Report generated at ${summary.timestamp}${COLORS.reset}`);
@@ -472,37 +471,27 @@ class ConsoleReporter {
   }
 
   /**
-   * Conversion hook — fires only when there are fixable findings (the moment
-   * of maximum intent). The free CLI just told the developer what's broken;
-   * this is where we offer to fix it for them. Honest, single CTA, no spam.
-   * Suppressible in CI / scripted runs via GATETEST_NO_UPSELL.
+   * Where to go next when the scan found something. Free paths only: the
+   * paid "Scan + Fix" pitch that lived here was dropped
+   * (docs/onboarding-audit/05-synthesis.md, PR 5) because the reporter runs
+   * offline and cannot read GET /api/sales-status — an npm-published CLI
+   * would keep selling a plan that is not on sale for as long as that
+   * version is installed. A paid prompt belongs on the site, behind the one
+   * sales gate. Suppressible in CI / scripted runs via GATETEST_NO_UPSELL.
    */
-  _upsell(summary) {
+  _freeNextStep(summary) {
     if (process.env.GATETEST_NO_UPSELL) return;
     const errs =
       typeof summary.checks.errors === 'number'
         ? summary.checks.errors
         : (summary.checks.blockingErrors || 0) + (summary.checks.softErrors || 0);
     const warns = summary.checks.warnings || 0;
-    const fixable = errs + warns;
-    if (fixable <= 0) return;
+    if (errs + warns <= 0) return;
 
     console.log('');
-    console.log(`${COLORS.bold}${COLORS.magenta}  ────────────────────────────────────────${COLORS.reset}`);
     console.log(
-      `${COLORS.bold}  🔧 GateTest found ${COLORS.magenta}${fixable}${COLORS.reset}${COLORS.bold} fixable issue${fixable === 1 ? '' : 's'} in this scan.${COLORS.reset}`,
+      `${COLORS.dim}  Fix locally with your own model provider key: ${COLORS.reset}${COLORS.cyan}gatetest fix${COLORS.reset}`,
     );
-    console.log(
-      `${COLORS.dim}     This scan ran the deterministic engine for free. To have them FIXED —${COLORS.reset}`,
-    );
-    console.log(
-      `${COLORS.dim}     The fix engine opens a PR, re-scans each fix, and proves it worked:${COLORS.reset}`,
-    );
-    console.log(`     ${COLORS.cyan}${COLORS.bold}→ ${siteUrl()}${COLORS.reset}  ${COLORS.dim}(Scan + Fix, one verified PR)${COLORS.reset}`);
-    console.log(
-      `${COLORS.dim}     Already have an ANTHROPIC_API_KEY? Fix locally: ${COLORS.reset}${COLORS.cyan}gatetest fix${COLORS.reset}`,
-    );
-    console.log(`${COLORS.bold}${COLORS.magenta}  ────────────────────────────────────────${COLORS.reset}`);
   }
 }
 

@@ -16,7 +16,7 @@ interface PreviewResult {
   moduleSummary?: { module: string; status: string; issues: number }[];
   total?: number;
   truncated?: boolean;
-  nextStep?: { price: string; message: string };
+  nextStep?: { message: string; command?: string; url?: string };
   error?: string;
   hint?: string;
 }

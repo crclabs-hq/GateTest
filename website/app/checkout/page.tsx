@@ -5,10 +5,16 @@
 // link here with query params; this page POSTs /api/checkout and forwards
 // the visitor to Stripe. Before 2026-07-23 this route did not exist and
 // every one of those links 404'd at the moment of purchase intent.
+//
+// The sales gate comes FIRST (docs/onboarding-audit/05-synthesis.md, PR 5):
+// until GET /api/sales-status says sales are open, this page shows no price,
+// no form and makes no POST. POST /api/checkout still refuses on its own
+// while paused, and the "paused" phase below handles that answer too.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { TIERS } from "@/app/lib/checkout-tiers";
+import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 
 const REPO_FREE_TIERS = new Set(["mcp"]);
 const URL_TIERS = new Set(["web_scan", "wp_health"]);
@@ -17,7 +23,58 @@ function formatPrice(cents: number, recurring?: boolean): string {
   return `$${Math.round(cents / 100)}${recurring ? "/mo" : ""}`;
 }
 
+const noSubscribe = () => () => {};
+
+/** The tier named in the URL ("" on the server, where there is no URL to read). */
+function useTierFromUrl(): string {
+  return useSyncExternalStore(
+    noSubscribe,
+    () => (new URLSearchParams(window.location.search).get("tier") || "").trim(),
+    () => "",
+  );
+}
+
 export default function CheckoutPage() {
+  return (
+    <div className="flex-1 flex items-center justify-center bg-[var(--v2-bg)] px-6 py-16 sm:py-24">
+      <div className="v2-wrap-narrow max-w-md w-full text-center">
+        <SalesGate loading={<CheckingSales />} closed={<CheckoutClosed />}>
+          <CheckoutOpen />
+        </SalesGate>
+        <div className="mt-6">
+          <Link href="/" className="text-sm text-[var(--v2-muted)] hover:text-[var(--v2-fg)]">
+            &larr; Back to GateTest
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CheckingSales() {
+  return (
+    <p role="status" className="text-sm text-[var(--v2-muted)]">
+      Checking whether paid scans are on sale&hellip;
+    </p>
+  );
+}
+
+/** Paused, or the status could not be read: name the plan, offer the free scan, sell nothing. */
+function CheckoutClosed() {
+  const tier = useTierFromUrl();
+  const tierInfo = tier ? TIERS[tier] : undefined;
+  return (
+    <>
+      {tierInfo && <h1 className="v2-h1 !text-2xl sm:!text-3xl mb-4">{tierInfo.name}</h1>}
+      <SalesClosedNote className="justify-center text-left mb-6" />
+      <Link href="/playground" className="v2-btn v2-btn-primary w-full justify-center">
+        Run the free scan
+      </Link>
+    </>
+  );
+}
+
+function CheckoutOpen() {
   const [tier, setTier] = useState<string>("");
   const [repoUrl, setRepoUrl] = useState<string>("");
   const [phase, setPhase] = useState<"init" | "redirecting" | "form" | "error" | "paused">("init");
@@ -84,9 +141,9 @@ export default function CheckoutPage() {
   const tierInfo = tier ? TIERS[tier] : undefined;
 
   return (
-    <div className="flex-1 flex items-center justify-center bg-[var(--v2-bg)] px-6 py-16 sm:py-24">
-      <div className="v2-wrap-narrow max-w-md w-full text-center">
-        {tierInfo && (
+      <>
+        {/* No price once the server has refused: it is not on sale. */}
+        {tierInfo && phase !== "paused" && (
           <>
             <h1 className="v2-h1 !text-2xl sm:!text-3xl mb-1">{tierInfo.name}</h1>
             <p className="text-lg font-semibold mb-2 v2-mono">
@@ -138,7 +195,7 @@ export default function CheckoutPage() {
         {phase === "paused" && (
           <div role="status">
             <p className="text-sm text-[var(--v2-fg)] mb-6 leading-relaxed">{error}</p>
-            <Link href="/" className="v2-btn v2-btn-primary w-full justify-center">
+            <Link href="/playground" className="v2-btn v2-btn-primary w-full justify-center">
               Run the free scan
             </Link>
           </div>
@@ -164,13 +221,6 @@ export default function CheckoutPage() {
             )}
           </div>
         )}
-
-        <div className="mt-6">
-          <Link href="/" className="text-sm text-[var(--v2-muted)] hover:text-[var(--v2-fg)]">
-            &larr; Back to GateTest
-          </Link>
-        </div>
-      </div>
-    </div>
+      </>
   );
 }

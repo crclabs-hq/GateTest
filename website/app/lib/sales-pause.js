@@ -23,6 +23,21 @@ const SALES_PAUSED_MESSAGE =
   'Paid plans are not on sale yet — we are finishing them before we take anyone\'s money. ' +
   'The free scan works today. Email support@gatetest.io and we will tell you when paid plans open.';
 
+/**
+ * The one line a paid prompt shows in place of a price while sales are
+ * paused (docs/onboarding-audit/05-synthesis.md §3 Paid). Rendered by
+ * components/SalesGate.tsx; never a "$", "Unlock", "See pricing" or
+ * "Sign in to fix" beside it.
+ */
+const SALES_PAUSED_LINE = 'Paid scans are paused. The free scan, App and CLI keep working.';
+
+/**
+ * The "cannot tell" twin: the page could not read GET /api/sales-status, so
+ * it offers nothing paid rather than guess that sales are open.
+ */
+const SALES_UNKNOWN_LINE =
+  'Could not check whether paid scans are on sale, so none are offered here. The free scan, App and CLI keep working.';
+
 /** @param {Record<string, string | undefined>} [env] */
 function salesPaused(env = process.env) {
   return String(env.GATETEST_SALES_PAUSED == null ? '' : env.GATETEST_SALES_PAUSED).trim() !== '0';
@@ -33,4 +48,4 @@ function salesPausedBody() {
   return { error: SALES_PAUSED_MESSAGE, code: 'sales_paused' };
 }
 
-module.exports = { salesPaused, salesPausedBody, SALES_PAUSED_MESSAGE };
+module.exports = { salesPaused, salesPausedBody, SALES_PAUSED_MESSAGE, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE };
