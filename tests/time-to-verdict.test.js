@@ -277,9 +277,14 @@ describe('runner — top-5 slowest modules', () => {
       { module: 'f', durationMs: 70 },
       { module: 'c', durationMs: 40 }, // 'a' (10ms) is the one excluded by the cap
     ]);
-    // Ties keep both entries; a result without a numeric duration is filtered,
-    // not sorted to an end (the control for the typeof guard).
+    // A result without a numeric duration is filtered, not sorted to an end
+    // (the control for the typeof guard).
     assert.equal(topSlowestModules([{ module: 'x', duration: 5 }, { module: 'y' }]).length, 1);
+    // Ties keep both entries in input order (Array.prototype.sort is stable).
+    assert.deepEqual(
+      topSlowestModules([{ module: 'x', duration: 7 }, { module: 'y', duration: 7 }]).map((m) => m.module),
+      ['x', 'y'],
+    );
     assert.deepEqual(topSlowestModules([], 5), []);
     // The input is not mutated (slice() before sort).
     const input = [{ module: 'p', duration: 1 }, { module: 'q', duration: 2 }];
@@ -289,17 +294,17 @@ describe('runner — top-5 slowest modules', () => {
 
   test('a real run surfaces slowestModules with the invariants that survive load', async () => {
     const runner = makeRunner({ parallel: false });
-    // One wide gap only: 'b' (200ms) must beat 'a' (10ms) even on a loaded
-    // runner; everything order-sensitive is pinned deterministically above.
-    const spec = [['a', 10], ['b', 200], ['c', 40], ['d', 160], ['e', 100], ['f', 70]];
+    // The only order-sensitive assertion below is the leader, so the leader's
+    // margin over the RUNNER-UP ('d', 50ms) is 150ms — well past the 30-60ms
+    // jitter band that swapped entries in gate run 30c3d912. Everything
+    // finer-grained is pinned deterministically above.
+    const spec = [['a', 10], ['b', 200], ['c', 25], ['d', 50], ['e', 40], ['f', 30]];
     for (const [name, ms] of spec) runner.register(name, okModule(ms));
     const summary = await runner.run(spec.map(([name]) => name));
 
     assert.equal(summary.slowestModules.length, 5, 'capped at 5 of the 6 modules');
     const order = summary.slowestModules.map((m) => m.module);
-    assert.equal(order[0], 'b', "the 200ms module leads (190ms ahead of 'a')");
-    assert.ok(!order.includes('a') || !order.includes('c') || order.indexOf('a') > order.indexOf('c'),
-      'the 10ms module never outranks the 40ms one by more than jitter allows');
+    assert.equal(order[0], 'b', "the 200ms module leads (150ms ahead of the runner-up 'd')");
     for (let i = 1; i < summary.slowestModules.length; i++) {
       assert.ok(summary.slowestModules[i - 1].durationMs >= summary.slowestModules[i].durationMs,
         'durations are non-increasing');
