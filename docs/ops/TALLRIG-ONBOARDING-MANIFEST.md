@@ -9,7 +9,7 @@
 > through chat or this file.
 >
 > **Standing constraint:** gatetest.io's live serving does not change until
-> tallrig-01 serves it with TLS and the DNS flip verdict says GO (cutover
+> the Tallrig host serves it with TLS and the DNS flip verdict says GO (cutover
 > discipline — never move a pointer before the target answers).
 
 ## Environment variables (the set the app checks for)
@@ -33,23 +33,39 @@ are read as deprecated aliases of the `TALLRIG_*` ones.)
 
 ## Database shape
 
-Neon Postgres today (`@neondatabase/serverless`, `DATABASE_URL`); every
-table self-creates via idempotent `CREATE TABLE IF NOT EXISTS` in its
-store module — **no migration runner is needed to bring up a fresh DB**.
-Tables (generated 2026-10-10):
+Neon Postgres today (`@neondatabase/serverless`, `DATABASE_URL`). Most
+tables self-create via idempotent `CREATE TABLE IF NOT EXISTS` in their
+store modules, but **not all of them: five tables are created ONLY by
+`POST /api/db/init` (admin-gated), which is therefore a REQUIRED
+bring-up step on a fresh database** (the unexecuted manual mirror
+`website/app/lib/schema.sql` covers three of the five but no code path
+applies it) — skipping it breaks the customer
+watchdog (`watches`), scan records (`scans`), API keys (`api_keys`,
+`api_calls`) and heal history (`heal_history`), with nothing
+self-creating to save you.
 
-`admin_step_up_attempts`, `audit_log`, `auth_login_failures`,
+*Corrected 2026-10-10 after independent review: this section's first
+version claimed "no migration runner is needed" and listed 30 tables;
+the code at the same commit defines 43, five of them init-only. The list
+below was regenerated from the `CREATE TABLE IF NOT EXISTS` statements
+under `website/app` — init-only tables are marked.*
+
+`admin_auth_attempts`, `admin_auth_audit`, `admin_github_profiles`,
+`admin_platforms`, `admin_step_up_attempts`, `api_calls` **(init-only)**,
+`api_keys` **(init-only)**, `audit_log`, `auth_login_failures`,
 `auth_tokens`, `continuous_ai_ledger`, `continuous_subscriptions`,
-`customers`, `dissent`, `external_integrations`, `feedback_events`,
-`fix_recipes`, `fix_registry`, `fixes_log`, `installations`,
-`marketplace_purchases`, `mcp_subscriptions`, `medic_actions`,
-`medic_board`, `medic_controls`, `medic_runs`, `module_confidence`,
-`notify_signups`, `platform_secret_audit`, `platform_secrets`,
-`release_notifications`, `rule_suppressions`, `scan_fingerprint`,
-`scan_history`, `scan_queue`, `usage_events`
+`customer_memory`, `customers`, `dissent`, `external_integrations`,
+`feedback_events`, `finding_dismissals`, `fix_recipes`, `fix_registry`,
+`fixes_log`, `heal_history` **(init-only)**, `heal_log`,
+`installations`, `marketplace_purchases`, `mcp_subscriptions`,
+`medic_actions`, `medic_board`, `medic_controls`, `medic_runs`,
+`module_confidence`, `notify_signups`, `platform_secret_audit`,
+`platform_secrets`, `release_notifications`, `rule_suppressions`,
+`scan_findings`, `scan_fingerprint`, `scan_history`, `scan_queue`,
+`scans` **(init-only)**, `usage_events`, `watches` **(init-only)**
 
-Moving off Neon to tallrig-01's local PostgreSQL is cutover item 1 in
-CLAUDE.md (needs a `pg`-class driver + data migration) — Craig-sequenced.
+Moving off Neon to the Tallrig host's local PostgreSQL is cutover item 1
+in CLAUDE.md (needs a `pg`-class driver + data migration) — Craig-sequenced.
 
 ## Cron (the ONLY scheduled entry points — KI #41)
 
@@ -82,7 +98,23 @@ optional).
 
 ## Systemd/box extras beyond the web unit
 
+Everything under `scripts/deploy/systemd/` (regenerated 2026-10-10 — the
+first version of this section listed only the secrets pair and would
+have left a fresh box with no scheduler and no deploys):
+
+- `gatetest-web@.service` — the app itself.
+- `gatetest-tick.timer` + `.service` — fires `/api/scan/worker/tick`
+  (~2 min) and `gatetest-watches.timer` + `.service` — fires
+  `/api/watches/tick` (~5 min): the two cron entry points above ARE these
+  timers on the box.
+- `gatetest-pull-deploy.timer` + `.service` +
+  `gatetest-pull-deploy-onfailure.service` — the box-side pull deploy
+  that actually ships every merge within ~8 min (ROADMAP KI #79); without
+  it merges never reach production.
+- `gatetest-empire-smoke.timer` + `.service` — the 5-minute cross-product
+  estate smoke probe (not deploy-triggered; the timer exists because
+  GitHub's `*/5` cron is throttled — KI #102).
 - `gatetest-secrets-apply.path` + `.service` (admin secrets panel apply
   chain — `scripts/deploy/install-secrets.sh`).
-- The deploy flow: `deploy-box.yml` → `scripts/deploy/deploy-on-box.sh`
+- The GitHub-side flow `deploy-box.yml` → `scripts/deploy/deploy-on-box.sh`
   (git pull, build on box with staging dir swap, restart `gatetest-web`).

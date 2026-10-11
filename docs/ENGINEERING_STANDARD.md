@@ -2,8 +2,9 @@
 
 > Craig, 2026-10-10: "our coding standards across all our platforms has not
 > been good enough … very mediocre or sometimes entry level coding — this
-> needs to change ASAP." This is the estate-wide standard (canonical copy:
-> Tallrig `docs/ENGINEERING_STANDARD.md`, PR #6254), adopted into GateTest
+> needs to change ASAP." This is the estate-wide standard (the canonical
+> copy lives in the Tallrig repo's `docs/ENGINEERING_STANDARD.md`), adopted
+> into GateTest
 > with each rule mapped to THIS repo's own machinery. The Bible (CLAUDE.md)
 > holds the doctrine; this page is how compliance is SHOWN and CHECKED.
 > Each rule names the failure that earned it.
