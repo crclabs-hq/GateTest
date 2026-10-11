@@ -93,7 +93,11 @@ jobs:
             echo "merge-base resolves from the existing checkout refs"
             exit 0
           fi
-          git fetch origin main --unshallow 2>/dev/null || git fetch origin main || true
+          # A failed fetch is tolerable ONLY because the merge-base check
+          # below is the real gate — say so instead of swallowing it.
+          if ! git fetch origin main --unshallow 2>/dev/null && ! git fetch origin main; then
+            echo "fetch from origin failed (expected on the shared checkout, whose origin is an app-local path); relying on existing refs" >&2
+          fi
           if ! git merge-base HEAD origin/main >/dev/null 2>&1; then
             echo "FAIL: no merge-base between HEAD and origin/main — prSize would report 'skipped' instead of judging the diff (KI #107)" >&2
             exit 1
