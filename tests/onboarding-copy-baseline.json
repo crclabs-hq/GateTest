@@ -1,0 +1,81 @@
+{
+  "website/app/components/ChatWidget.tsx": {
+    "colour": 4
+  },
+  "website/app/components/FindingsPanel.tsx": {
+    "colour": 23
+  },
+  "website/app/components/LiveScanTerminal.tsx": {
+    "colour": 9
+  },
+  "website/app/components/NotifySignup.tsx": {
+    "colour": 2
+  },
+  "website/app/components/UrlScanFlow.tsx": {
+    "colour": 11
+  },
+  "website/app/components/UsageMeter.tsx": {
+    "colour": 10,
+    "percent": 3
+  },
+  "website/app/components/url-scan-flow-cards.tsx": {
+    "colour": 14
+  },
+  "website/app/components/url-scan-flow-export.tsx": {
+    "colour": 2
+  },
+  "website/app/components/url-scan-flow-progress.tsx": {
+    "colour": 12
+  },
+  "website/app/components/v2/Artifacts.tsx": {
+    "duration": 1
+  },
+  "website/app/components/v2/Faq.tsx": {
+    "repo-count": 1
+  },
+  "website/app/dashboard/intelligence/page.tsx": {
+    "colour": 24
+  },
+  "website/app/dashboard/page.tsx": {
+    "colour": 13
+  },
+  "website/app/dashboard/usage/page.tsx": {
+    "colour": 2
+  },
+  "website/app/github/installed/page.tsx": {
+    "colour": 3
+  },
+  "website/app/github/setup/page.tsx": {
+    "colour": 8,
+    "duration": 1
+  },
+  "website/app/playground/page.tsx": {
+    "colour": 27,
+    "duration": 1
+  },
+  "website/app/preview/_components/LiveRun.tsx": {
+    "duration": 3
+  },
+  "website/app/quickstart/page.tsx": {
+    "colour": 4,
+    "duration": 6
+  },
+  "website/app/scan/preview/PreviewResults.tsx": {
+    "colour": 22,
+    "duration": 1
+  },
+  "website/app/scan/preview/page.tsx": {
+    "colour": 7
+  },
+  "website/app/scan/status/page.tsx": {
+    "colour": 58,
+    "duration": 1
+  },
+  "website/app/scan/url/page.tsx": {
+    "colour": 43,
+    "duration": 1
+  },
+  "website/app/web/page.tsx": {
+    "colour": 3
+  }
+}
