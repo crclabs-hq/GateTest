@@ -110,6 +110,10 @@ const PAGES = [
   'website/app/github/setup/page.tsx',
   'website/app/docs/baseline/page.tsx',
   'website/app/docs/configuration/page.tsx',
+  // The landing page's FAQ answers the baseline question too — the review of
+  // this PR found it still speaking the retired flag, invisible to every
+  // other ratchet.
+  'website/app/components/v2/Faq.tsx',
 ];
 const RETIRED = [
   [/gatetest --baseline\b/, 'the bare --baseline flag (say `gatetest baseline --init`)'],

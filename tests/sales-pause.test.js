@@ -172,7 +172,10 @@ describe('one sales gate for every paid prompt', () => {
     // list above. This control keeps it honest: if a paid prompt returns,
     // either gate it (move the file back up) or this fails.
     const src = read('quickstart/page.tsx');
-    assert.doesNotMatch(src, /See pricing|Unlock|charged upfront|#pricing|Upgrade tiers/i);
+    // \$\d (not bare \$) so the page's template literals stay legal while a
+    // returning "$29"-style price is caught; \/pricing covers both the hash
+    // anchor and a bare /pricing href.
+    assert.doesNotMatch(src, /See pricing|Unlock|charged upfront|\/pricing|#pricing|Upgrade tiers|\$\d/i);
     assert.doesNotMatch(src, /<SalesGate\b|useSalesGate\(/, 'a gate with nothing to gate is dead code');
   });
 

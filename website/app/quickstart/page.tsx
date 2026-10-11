@@ -37,6 +37,10 @@ export const metadata = {
 
 const FIRST_SCAN = npxCommand(`--suite ${FIRST_SCAN_SUITE}`);
 const BASELINE = npxCommand(BASELINE_INIT);
+// The wizard WRITES only the baseline file; the .gatetest.json snippet it
+// prints must be pasted by hand first (the step copy says so), or
+// `git add .gatetest.json` fails with "did not match any files" and stages
+// neither file.
 const COMMIT_BASELINE = `git add .gatetest/baseline.json .gatetest.json
 git commit -m "chore: GateTest baseline"`;
 const CI_LINE = ciScanLine({ suite: "standard" });
@@ -95,7 +99,11 @@ export default function Quickstart() {
               then they report and never block.
             </p>
             <CommandBlock command={BASELINE} label="baseline command" />
-            <p className="mb-3 mt-4 text-sm text-muted">Commit both files:</p>
+            <p className="mb-3 mt-4 text-sm text-muted">
+              Paste the printed snippet into{" "}
+              <code className="text-foreground">.gatetest.json</code> (the
+              wizard writes only the baseline file), then commit both:
+            </p>
             <CommandBlock command={COMMIT_BASELINE} label="commit commands" />
             <p className="mt-4 text-sm">
               <Link href="/docs/baseline" className="inline-flex min-h-6 items-center text-accent hover:underline">

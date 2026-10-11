@@ -22,6 +22,7 @@ const BASE_URL = process.env.BASE_URL || `http://localhost:${PORT}`;
 const MATRIX_SPECS = [
   "**/landing.spec.ts",
   "**/onboarding-landing.spec.ts",
+  "**/onboarding-one-baseline-vocabulary.spec.ts",
   "**/onboarding-onboarding-e2e-matrix.spec.ts",
   "**/tap-targets.spec.ts",
 ];
