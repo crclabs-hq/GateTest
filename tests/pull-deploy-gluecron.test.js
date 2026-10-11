@@ -136,6 +136,7 @@ git reset --hard "\${PULL_DEPLOY_TARGET_COMMIT:-origin/main}"
 const FAKE_CURL = `#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$FAKE_CURL_DIR/argv"
 cat > "$FAKE_CURL_DIR/stdin"
+if [ -n "\${FAKE_CURL_EXIT:-}" ]; then exit "\${FAKE_CURL_EXIT}"; fi
 out=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "-o" ]; then out="$2"; shift; fi
@@ -184,8 +185,11 @@ function makeBox() {
   return { tmp, box, after, bin, tokenFile, originUrl: git(box, 'remote', 'get-url', 'origin') };
 }
 
-function runDeploy(b, { runs, code = '200', extra = {} } = {}) {
-  fs.writeFileSync(path.join(b.tmp, 'body.json'), JSON.stringify(runs ? { total_count: runs.length, workflow_runs: runs } : {}));
+function runDeploy(b, { runs, rawBody, code = '200', extra = {} } = {}) {
+  fs.writeFileSync(
+    path.join(b.tmp, 'body.json'),
+    rawBody !== undefined ? rawBody : JSON.stringify(runs ? { total_count: runs.length, workflow_runs: runs } : {}),
+  );
   const env = {
     ...process.env,
     PATH: `${b.bin}${path.delimiter}${process.env.PATH}`,
@@ -284,6 +288,32 @@ test('no token file refuses before calling the API; HTTP 404 refuses naming the 
     assert.equal(notFound.r.status, 1);
     assert.match(notFound.status.reason, /HTTP 404.*cannot read the repository/);
     assert.equal(notFound.stubRan, false);
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
+test('curl exiting nonzero (network down) fails CLOSED with the status file written, deploy never runs', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeBox();
+  try {
+    const out = runDeploy(b, { runs: greenRun(b.after), extra: { FAKE_CURL_EXIT: '7' } });
+    assert.equal(out.r.status, 1, out.r.stdout + out.r.stderr);
+    // The #706 class: a refusal that dies without writing status looks like
+    // a quiet box — the status file must carry the failure.
+    assert.equal(out.status.result, 'failed');
+    assert.match(out.status.reason, /unreachable/);
+    assert.equal(out.stubRan, false);
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
+test('an HTTP 200 whose body is not a runs list fails CLOSED, never reads as "no runs yet"', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeBox();
+  try {
+    const out = runDeploy(b, { rawBody: '{"error":"shape changed"}' });
+    assert.equal(out.r.status, 1, out.r.stdout + out.r.stderr);
+    assert.equal(out.status.result, 'failed');
+    assert.equal(out.stubRan, false);
+    // The control that matters: waiting-for-ci (exit 0) would be the
+    // fail-open misread of an unparseable body.
+    assert.notEqual(out.status.result, 'waiting-for-ci');
   } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
 });
 

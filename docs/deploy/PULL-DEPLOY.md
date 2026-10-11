@@ -172,7 +172,12 @@ ssh jarvis "cd /opt/gatetest && sudo git config credential.https://gluecron.com.
 ssh jarvis "sudo systemctl start gatetest-pull-deploy.service; tail -n1 /var/lib/gatetest/pull-deploy-status.json"
 
 # Back to GitHub at any time (the credential files can stay; nothing reads
-# them on a GitHub origin):
+# them on a GitHub origin) — WITH ONE ASYMMETRY: once the box has deployed
+# even one commit that exists only on Gluecron's main, flipping back makes
+# every tick refuse with the not-a-fast-forward provenance error (loud and
+# safe, but deploys stop). Recovery: mirror Gluecron main to GitHub main
+# first so the deployed commit is on both, or use DEPLOY_RECOVER per the
+# provenance section.
 ssh jarvis "cd /opt/gatetest && sudo git remote set-url origin https://github.com/crclabs-hq/GateTest.git && sudo git fetch origin main"
 ```
 

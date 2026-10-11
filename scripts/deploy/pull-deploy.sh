@@ -237,6 +237,9 @@ gluecron_ci_gate() {
     fail "could not read the Gluecron read token at $token_file"
   fi
 
+  # The status dir may not exist on a box's first Gluecron tick; without it
+  # curl's -o fails and misreads as "runs API unreachable".
+  mkdir -p "$(dirname "$STATUS_FILE")"
   local body_file="$STATUS_FILE.ci-body.$$"
   local http_code="000"
   if ! http_code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" | \
@@ -267,6 +270,12 @@ gluecron_ci_gate() {
       fail "Gluecron CI ($workflow) failed on $short: $detail; production stays on ${BEFORE:0:12} until main is green"
       ;;
     pending|none)
+      # HONESTY CAVEAT: the stall alarm is anchored to the commit's COMMITTER
+      # date, not to when this box first saw it. A fast-forward of an old
+      # commit can trip "after N minutes" on the very first tick while its
+      # gate run is genuinely still queued (false ops alarm, self-heals on
+      # green); a future-dated commit never trips it. Anchoring to first-seen
+      # time in the status file would make it exact — accepted debt for now.
       local committed_at=0 now age_min
       if ! committed_at="$(git show -s --format=%ct "$AFTER")"; then committed_at=0; fi
       now="$(date +%s)"

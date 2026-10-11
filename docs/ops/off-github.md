@@ -117,6 +117,18 @@ that; so does disabling those workflows in Gluecron's Actions UI. Once on
 `main`, cron-ticks and digest-weekly stay red until their secret is set —
 deliberately, as their GitHub originals did.
 
+**Two such registrations are ALREADY failing** (measured 2026-10-11): ids
+`48526966-5739-4c05-801f-ab88cda6f840` and
+`fbe027be-309f-4ac9-ade9-dd7654fde75a`, each red with `workflow_missing`
+every ~5 minutes since 2026-10-10 (~576 failed runs/day combined) — stale
+registrations from an earlier branch push. The registration catalogue is
+keyed repo+path, so merging this PR fixes them ONLY if its workflow paths
+match the registered ones. **Post-merge verification step (owner of this
+PR's merge):** after Gluecron `main` carries these files, confirm the two
+ids stop failing on the next scheduled fire; if either still fires
+`workflow_missing`, its registered path no longer exists in this tree and
+it must be disabled in Gluecron's Actions UI by id.
+
 ## Source of truth
 
 Today Gluecron's `main` is GitHub's `main` plus the Gluecron CI commit, and
