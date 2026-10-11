@@ -358,9 +358,16 @@ describe('"Sign in with Google" on /admin: next=/admin rides through the OAuth r
       '../../../lib/customer-session': cs, '../../../lib/session-gate': sessionGate,
       '../../../lib/auth-unavailable': { authUnavailable: (p) => ({ status: 503, provider: p }) },
     });
+    // PR #999's claim import, stubbed with the REAL cookie name (from the CJS
+    // rules module) and a no-op save — faithful here because this suite never
+    // sets a claim cookie, so the real saveClaimOnSignIn would no-op too.
+    // A bare require can't load the .ts module (it imports ./db), which is
+    // how gate run 189b9809 caught this mapping missing.
+    const { CLAIM_COOKIE } = require(path.join(LIB, 'scan-claim.js'));
     callbackRoute = loadTs(path.join(WEB, 'app', 'api', 'auth', 'google', 'callback', 'route.ts'), {
       'next/server': fakeNextServer, 'next/headers': headersMock,
       '../../../../lib/customer-session': cs, '../../../../lib/session-gate': sessionGate,
+      '../../../../lib/scan-claim-server': { CLAIM_COOKIE, saveClaimOnSignIn: async () => null },
     });
     realFetch = globalThis.fetch;
   });
