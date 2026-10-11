@@ -1153,7 +1153,8 @@ async function main() {
     console.log(`\n  \x1b[32m[GateTest] Baseline captured: ${b.captured} pre-existing finding(s) grandfathered.\x1b[0m`);
     console.log(`  File: ${b.path}`);
     console.log('  Commit this file. From now on the gate only fails on NEW findings.');
-    console.log('  Refresh after paying down debt: gatetest --baseline');
+    const { BASELINE_INIT, cliPrefix } = require('../src/core/cli-invocation');
+    console.log(`  Refresh after paying down debt: ${cliPrefix(process.env)} ${BASELINE_INIT}`);
     console.log('  See everything again: delete .gatetest/baseline.json\n');
     return finish(summary, scanExitCode(summary, { baseline: true }));
   }

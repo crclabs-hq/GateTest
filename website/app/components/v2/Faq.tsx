@@ -4,7 +4,7 @@
 const QA = [
   {
     q: "Will it block my whole backlog on day one?",
-    a: "No. `gatetest --baseline` snapshots every current finding into .gatetest/baseline.json, you commit it, and the gate fails only on findings not in it. Baselined findings stay visible in every report and are counted per file, so a new one cannot hide behind an old one.",
+    a: "No. `gatetest baseline --init` snapshots every current finding into .gatetest/baseline.json, you commit it, and the gate fails only on findings not in it. Baselined findings stay visible in every report and are counted per file, so a new one cannot hide behind an old one.",
   },
   {
     q: "How do I know the rules are not over-firing?",

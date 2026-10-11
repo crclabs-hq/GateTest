@@ -8,7 +8,7 @@
  * asserted by tests without running a scan. The first-contact case is the one
  * that decides adoption (Fifty, move 23): a team turns the gate on against a
  * mature repo, the full scan blocks on years of backlog they did not write,
- * and the recap has to say "gatetest --baseline" before anything else — or
+ * and the recap has to say "gatetest baseline --init" before anything else — or
  * they conclude the tool cries wolf and switch it off. A diff-scoped run or a
  * repo that already carries a baseline never gets that hint: there the
  * blocking findings ARE new code.
@@ -16,6 +16,7 @@
 
 const fs = require('fs');
 const { baselinePath } = require('./baseline');
+const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
 
 const ANSI = { g: '\x1b[32m', y: '\x1b[33m', r: '\x1b[31m', b: '\x1b[36m', bold: '\x1b[1m', dim: '\x1b[2m', off: '\x1b[0m' };
 const PLAIN = { g: '', y: '', r: '', b: '', bold: '', dim: '', off: '' };
@@ -33,12 +34,28 @@ function isDiffScoped(summary) {
 /**
  * Everything the recap needs beyond the summary: whether the repo already
  * carries a baseline (a file check, so bin stays thin and the lines function
- * stays pure).
+ * stays pure), and the command prefix that works for this invocation
+ * (`npx -p @gatetest/cli gatetest` under npx, where `gatetest` is not on PATH).
  */
-function plainSummaryContext(summary, projectRoot) {
+function plainSummaryContext(summary, projectRoot, env = process.env) {
   let hasBaseline = false;
   try { hasBaseline = fs.existsSync(baselinePath(projectRoot)); } catch { hasBaseline = false; } // error-ok
-  return { hasBaseline, diffScoped: isDiffScoped(summary) };
+  return { hasBaseline, diffScoped: isDiffScoped(summary), cli: cliPrefix(env) };
+}
+
+/**
+ * "What now?" options as aligned rows: the command, then its reason. The
+ * command column is as wide as the longest command, so the npx prefix
+ * cannot push a reason out of line.
+ */
+function optionRows(options, c) {
+  const width = Math.max(...options.map((o) => o.cmd.length));
+  const rows = [];
+  for (const o of options) {
+    rows.push(`    ${c.b}${o.cmd}${c.off}${' '.repeat(width - o.cmd.length + 2)}${c.dim}— ${o.why}${c.off}`);
+    if (o.more) rows.push(`    ${c.dim}${' '.repeat(width + 4)}${o.more}${c.off}`);
+  }
+  return rows;
 }
 
 /**
@@ -47,6 +64,10 @@ function plainSummaryContext(summary, projectRoot) {
  */
 function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
   const c = color ? ANSI : PLAIN;
+  // One vocabulary (docs/onboarding-audit/05-synthesis.md §3): the recap names
+  // the wizard the quickstart and /docs/baseline name, never the bare flag.
+  const cli = ctx.cli || 'gatetest';
+  const baselineCmd = `${cli} ${BASELINE_INIT}`;
   const checks = summary.checks || {};
   const blocking = checks.blockingErrors || 0;
   const soft = checks.softErrors || 0;
@@ -60,7 +81,7 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
   // Baseline transparency — never let grandfathered findings look like a
   // clean bill of health.
   if (baselined > 0) {
-    lines.push(`  ${c.dim}${baselined} pre-existing finding(s) baselined — not blocking. Refresh: gatetest --baseline${c.off}`);
+    lines.push(`  ${c.dim}${baselined} pre-existing finding(s) baselined — not blocking. Refresh: ${baselineCmd}${c.off}`);
   }
 
   // Ignore-suppression transparency (issue #657): a customer whose
@@ -112,12 +133,17 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
 
   // First contact with an existing codebase: a full scan, no baseline yet,
   // and it blocked. The backlog is not this commit's fault; say so first.
+  const options = [];
   if (blocking > 0 && !ctx.diffScoped && !ctx.hasBaseline) {
-    lines.push(`    ${c.b}gatetest --baseline${c.off}    ${c.dim}— turning the gate on for an existing repo? Grandfather ${blocking === 1 ? 'it' : `these ${blocking}`} as today's debt;${c.off}`);
-    lines.push(`    ${c.dim}                         commit .gatetest/baseline.json and from then on only NEW findings block${c.off}`);
+    options.push({
+      cmd: baselineCmd,
+      why: `turning the gate on for an existing repo? Grandfather ${blocking === 1 ? 'it' : `these ${blocking}`} as today's debt;`,
+      more: 'commit .gatetest/baseline.json and from then on only NEW findings block',
+    });
   }
-  lines.push(`    ${c.b}gatetest fix --apply${c.off}   ${c.dim}— let AI fix them, then review the diff (needs ANTHROPIC_API_KEY)${c.off}`);
-  lines.push(`    ${c.b}gatetest --noise${c.off}       ${c.dim}— if these look like false alarms, see which modules are noisy${c.off}`);
+  options.push({ cmd: `${cli} fix --apply`, why: 'let AI fix them, then review the diff (needs ANTHROPIC_API_KEY)' });
+  options.push({ cmd: `${cli} --noise`, why: 'if these look like false alarms, see which modules are noisy' });
+  lines.push(...optionRows(options, c));
   lines.push(`    ${c.dim}add a line to ${c.off}${c.bold}.gatetestignore${c.off}${c.dim} — permanently silence a check you've judged safe${c.off}`);
   lines.push('');
   return lines;

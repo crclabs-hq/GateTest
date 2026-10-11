@@ -3,7 +3,10 @@
 /**
  * CopyButton — reusable one-click clipboard component.
  *
- * Three states: idle / pending (mid-copy) / copied (briefly green).
+ * Three states: idle / pending (mid-copy) / copied (a word and a check in
+ * the accent, the pass colour). A blocked clipboard says "Blocked" in ink:
+ * the design law has no warm or green hues, so state is carried by the word
+ * and the glyph, never by a colour alone.
  * Uses navigator.clipboard.writeText with a textarea-select fallback
  * for older browsers / iframe contexts where clipboard API is blocked.
  *
@@ -86,9 +89,9 @@ export default function CopyButton({
         title={tooltip}
         className={`inline-flex items-center gap-1 text-xs font-medium ${
           state === "copied"
-            ? "text-emerald-600"
+            ? "text-accent"
             : state === "error"
-              ? "text-amber-600"
+              ? "text-foreground font-semibold"
               : "text-muted hover:text-accent"
         } transition-colors ${className}`}
       >
@@ -105,12 +108,12 @@ export default function CopyButton({
         disabled={state === "pending"}
         aria-label={aria}
         title={tooltip}
-        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+        className={`inline-flex items-center gap-1.5 min-h-6 px-3 py-1.5 rounded-lg text-xs font-semibold border bg-[var(--v2-bg)] transition-all ${
           state === "copied"
-            ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+            ? "border-accent text-accent"
             : state === "error"
-              ? "bg-amber-50 border-amber-200 text-amber-700"
-              : "bg-white border-border text-foreground hover:border-accent hover:text-accent"
+              ? "border-[var(--v2-line-strong)] text-foreground"
+              : "border-[var(--v2-line-strong)] text-foreground hover:border-accent hover:text-accent"
         } ${className}`}
       >
         {state === "copied" ? <CheckIcon /> : state === "error" ? <ErrorIcon /> : <ClipboardIcon />}
@@ -129,12 +132,12 @@ export default function CopyButton({
       disabled={state === "pending"}
       aria-label={aria}
       title={tooltip}
-      className={`inline-flex items-center justify-center w-6 h-6 rounded-md border text-xs transition-colors ${
+      className={`inline-flex items-center justify-center w-6 h-6 rounded-md border bg-[var(--v2-bg)] text-xs transition-colors ${
         state === "copied"
-          ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+          ? "border-accent text-accent"
           : state === "error"
-            ? "bg-amber-50 border-amber-200 text-amber-700"
-            : "bg-white border-border text-muted hover:border-accent hover:text-accent"
+            ? "border-[var(--v2-line-strong)] text-foreground"
+            : "border-border text-muted hover:border-accent hover:text-accent"
       } ${className}`}
     >
       {state === "copied" ? <CheckIcon /> : state === "error" ? <ErrorIcon /> : <ClipboardIcon />}
