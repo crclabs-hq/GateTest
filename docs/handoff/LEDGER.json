@@ -1,39 +1,9 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-11T22:45:00Z",
+  "asOf": "2026-10-11T23:25:00Z",
   "codeOfRecord": "gluecron.com ccantynz/gatetest (GitHub crclabs-hq/GateTest is the distribution mirror; mains content-synced after every merge)",
   "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on GitHub (PUT pulls/N/merge with the pinned sha); sync Gluecron main after each.",
   "entries": [
-    {
-      "id": "pr-999",
-      "kind": "pr",
-      "title": "feat(onboarding): #6 sign-in that keeps the scan you just ran",
-      "ref": "crclabs-hq/GateTest#999, branch feat/onboarding-w1-6-signin-saves-the-scan",
-      "head": "5d46abf04bb53b0818120bdc3eef25891a4d48de",
-      "state": "APPROVE recorded on the PR (474f257b + addendum for 5d46abf0); Gluecron gate run c165bbf5 in flight on the exact head",
-      "nextAction": "Merge at 5d46abf0 when run c165bbf5 is GREEN, with the merge record; then sync Gluecron main",
-      "owner": "any session"
-    },
-    {
-      "id": "pr-1013",
-      "kind": "pr",
-      "title": "fix(tests): pin slowest-modules ordering on stamped durations (closes #1011)",
-      "ref": "crclabs-hq/GateTest#1013, branch fix/time-to-verdict-flake-1011",
-      "head": "df7f2ba675a8587e865a450e2b225408af49524e",
-      "state": "APPROVE recorded on the PR; Gluecron gate run 734a5e48 in flight on the exact head",
-      "nextAction": "Merge at df7f2ba6 when run 734a5e48 is GREEN, with the merge record; then sync Gluecron main",
-      "owner": "any session"
-    },
-    {
-      "id": "pr-handoff",
-      "kind": "pr",
-      "title": "chore(handoff): ENGINEERING_STANDARD §8 + this ledger + account checklist",
-      "ref": "crclabs-hq/GateTest#1014, branch chore/account-handoff-ledger",
-      "head": "set at push",
-      "state": "in review/gate per the merge contract",
-      "nextAction": "Merge on GREEN + APPROVE; thereafter update this ledger in the same PR as any work it describes",
-      "owner": "any session"
-    },
     {
       "id": "decision-cron-secret",
       "kind": "box-step",
@@ -84,7 +54,7 @@
       "kind": "branch",
       "title": "GitHub branch-protection bridge for Gluecron commit statuses",
       "ref": "Blocked on Gluecron PR ccantynz/gluecron#6341 (automatic commit status per run, context 'ci/gluecron: CI — merge gate')",
-      "state": "Not started; design agreed with the Gluecron session (read combined status, post to GitHub statuses API, require via branch protection)",
+      "state": "Not started; design agreed. Gluecron drafts #6341 (statuses), #6342 (env+RUNNER.md), #6346 (runner origin), #6349 (cancel-in-progress) are up, in their review",
       "nextAction": "When #6341 is live: build the bridge as a gated PR, then Craig enables the required status in GitHub branch protection",
       "owner": "any session (bridge), Craig (branch-protection toggle)"
     },
@@ -113,6 +83,16 @@
       "ref": "Gluecron ccantynz/gatetest scheduled runs: list with event=schedule shows only cron-ticks 19:31-22:41Z; last measured empire-smoke fire 16:05Z (cadence proof on crclabs-hq/GateTest#1008)",
       "state": "Registration possibly dropped after a main sync; cause unmeasured",
       "nextAction": "Ask the Gluecron platform session why a schedule registration disappears on push/sync, or re-register by touching the workflow file in a gated PR; verify a fire within 30 min after",
+      "owner": "any session"
+    },
+    {
+      "id": "docs-daily-numbers-final",
+      "kind": "pr",
+      "title": "docs: DAILY-NUMBERS 2026-10-11 final tally + ledger refresh",
+      "ref": "branch docs/daily-numbers-2026-10-11-final (PR number assigned at open)",
+      "head": "set at push",
+      "state": "in review/gate per the merge contract",
+      "nextAction": "Merge on GREEN + APPROVE; last PR of 2026-10-11",
       "owner": "any session"
     }
   ]
