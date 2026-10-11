@@ -2,7 +2,7 @@
 
 > Authorisation: Craig 2026-05-15 — *"we need to set it up the integration up so any website can connect to it straight away ... I got so many platforms waiting to connect to this one So we need to get this done ASAP this is urgent."*
 >
-> Locks in the standard for how OTHER platforms integrate with GateTest. Every integration partner — Gluecron, Tallrig (formerly Crontech), future SaaS partners — follows this contract.
+> Locks in the standard for how OTHER platforms integrate with GateTest. Every integration partner — Gluecron, Tallrig, future SaaS partners — follows this contract.
 
 ## The two directions
 

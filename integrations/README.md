@@ -16,7 +16,7 @@ Today's protected platforms:
 
 | Platform     | Repository                                         |
 | ------------ | -------------------------------------------------- |
-| Tallrig (tallrig.com — formerly Crontech, then Vapron) | https://github.com/ccantynz-alt/tallrig |
+| Tallrig (tallrig.com — formerly Vapron) | https://gluecron.com/ccantynz/tallrig (code of record, per Tallrig docs/CURRENT.md) |
 | Gluecron.com | https://github.com/ccantynz-alt/Gluecron.com       |
 
 Every push and PR on those repos runs the full GateTest quality gate.

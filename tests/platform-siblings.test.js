@@ -66,25 +66,44 @@ describe('platform-siblings — registry', () => {
 });
 
 describe('platform-siblings — the dead URLs cannot return', () => {
-  // `/api/platform-status` has never existed anywhere in Vapron. BOTH URLs
-  // this registry has historically carried were built on that path: the
-  // marketing-host one (404) and the api-host one (401, which was mistaken for
-  // proof of life). Neither hostname is the issue — the path is.
-  it('does not point the platform at the path it never shipped', () => {
+  // Until 2026-10-07 the platform did not serve /api/platform-status: the
+  // marketing-host URL answered 404 and the api-host /api/platform/... one
+  // answered 401 (the auth gate fires before routing, so it was mistaken for
+  // proof of life). Tallrig shipped the contract on its site host, measured
+  // 2026-10-08 → 200. The api-host /api/platform/ tree is still not it.
+  it('never points the platform into the key-gated /api/platform/ tree', () => {
     const url = siblingUrlMap({}).tallrig;
     assert.ok(
-      !/platform-status/.test(url),
-      `platform URL uses /platform-status, a path that does not exist there: ${url}`,
+      !/\/api\/platform\//.test(url),
+      `platform URL is under /api/platform/, where every path answers 401: ${url}`,
     );
   });
 
-  it('points the platform (Tallrig) at its real public status document', () => {
-    // Measured 2026-09-01 on vapron.ai and 2026-09-15 on tallrig.com: 200, unauthenticated, body carries overall+services.
+  it('points the platform (Tallrig) at the shared /api/platform-status contract', () => {
+    // Measured 2026-10-08: tallrig.com/api/platform-status → 200, unauthenticated,
+    // {product:"tallrig", version, commit:"7f3ec48", healthy:true, timestamp, siblings}.
     // Not /api/health — that is a bare liveness ping.
     assert.strictEqual(
       siblingUrlMap({}).tallrig,
-      'https://tallrig.com/api/health/status',
+      'https://tallrig.com/api/platform-status',
     );
+  });
+
+  it('every sibling now follows the same contract path', () => {
+    for (const [id, url] of Object.entries(siblingUrlMap({}))) {
+      assert.match(new URL(url).pathname, /^\/api\/platform-status$/, `${id} → ${url}`);
+    }
+  });
+
+  it('the admin aggregator reads both status dialects: `healthy` first, then `overall`', () => {
+    // Tallrig's /api/platform-status says `healthy`; a TALLRIG_STATUS_URL
+    // override at /api/health/status says `overall`. Reading only one of them
+    // turned a degraded platform into a green pill once already.
+    const src = fs.readFileSync(path.join(REPO, 'website/app/api/admin/platform-siblings/route.ts'), 'utf8');
+    assert.match(src, /typeof body\.healthy === "boolean"[\s\S]{0,80}body\.healthy[\s\S]{0,80}typeof body\.overall === "string"/);
+    const deep = fs.readFileSync(path.join(REPO, 'website/app/api/health/deep/route.ts'), 'utf8');
+    assert.match(deep, /typeof r\.json\?\.healthy === "boolean"/, 'health/deep must read the contract\'s `healthy` boolean');
+    assert.match(deep, /r\.json\?\.overall/, 'health/deep must still read `overall` for an /api/health/status override');
   });
 
   it('does not mark the platform key-gated — its status contract is public', () => {

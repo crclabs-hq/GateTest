@@ -85,7 +85,7 @@ commits — nobody had run the deploy procedure above since the initial 2026-07-
 `gatetest.io/` served a cached "Page Not Found" page (200 status, `s-maxage=31536000` — a stale
 Next.js response cached for a year), `/api/status`, `/api/mcp`, `/icon.png` all 404.
 
-Also found: the live DNS zone had a **second** `A gatetest.io → 149.28.119.158` record (and one <!-- retired-name-ok: dated 2026-07-16 incident -->
+Also found: the live DNS zone had a **second** `A gatetest.io → 149.28.119.158` record (and one <!-- retired-ok: dated 2026-07-16 incident -->
 for `www`) alongside the correct `<box-ip>` one — direct violation of this doc's own "DNS
 follows hosting... never → 158" rule above. Port 443 on 158 isn't listening at all (it's a
 backend-only box per the two-box model), so any client whose DNS resolver picked that IP in the
