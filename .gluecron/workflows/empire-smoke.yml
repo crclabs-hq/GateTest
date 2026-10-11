@@ -20,13 +20,20 @@ name: Empire Smoke
 #     estate "from outside our own network" for the Gluecron probes. The box
 #     timer (scripts/deploy/systemd/gatetest-empire-smoke.timer) is unchanged.
 #
-# Cadence: */5 is Gluecron's floor (about a 5-minute scheduler tick). A
-# delayed run can start while the previous one is still finishing; the probe
-# only reads, so an overlap is harmless.
+# Cadence: every 30 minutes, dropped from */5 on 2026-10-11. The Gluecron
+# box's probes to the tallrig box (64.177.13.38) are being dropped (SYN
+# timeouts; gluecron.com/gatetest.io resolve to the Gluecron box itself, so
+# only the cross-host leg fails), and the leading hypothesis is a
+# fail2ban/firewall ban of the Gluecron IP that ~288 probes/day would
+# SUSTAIN. Until Craig checks ufw/fail2ban on the tallrig box, a hot loop
+# against a suspected ban is self-defeating. The box timer
+# (gatetest-empire-smoke.timer, 5 min) still provides the tight cadence
+# from its own vantage. A delayed run can start while the previous one is
+# still finishing; the probe only reads, so an overlap is harmless.
 
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch: {}
 
 concurrency:
