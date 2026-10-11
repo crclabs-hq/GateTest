@@ -110,7 +110,7 @@ describe('b. out_of_sync is pending, not a failure', () => {
     assert.equal(copy.pending, true);
     assert.equal(copy.ok, false);
     assert.doesNotMatch(copy.text, /Could not write/);
-    assert.equal(copy.text, 'Changes not applied yet (last applied 3 h ago)');
+    assert.equal(copy.text, 'Changes not applied yet (last applied 3h ago)');
     assert.equal(logic.applyStateCopy({ applied: false, reason: 'out_of_sync', lastAppliedAt: null }).text, 'Changes not applied yet');
   });
 

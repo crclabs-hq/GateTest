@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { humanAge, conclusionClass } from "./formatters";
 import { LiveScanFeed } from "./LiveScanFeed";
+import { copyText } from "../../lib/clipboard";
 
 type Layer =
   | "source"
@@ -242,11 +243,11 @@ export default function PipelineTracePage() {
 
   const handleCopyMarkdown = async () => {
     if (!result) return;
-    try {
-      await navigator.clipboard.writeText(result.markdown);
+    const copied = await copyText(result.markdown);
+    if (copied.ok) {
       setCopied("markdown");
       setTimeout(() => setCopied(false), 1500);
-    } catch {
+    } else {
       setError("Clipboard write failed — long-press to copy manually.");
     }
   };
@@ -302,11 +303,11 @@ export default function PipelineTracePage() {
       lines.push("");
     }
     lines.push(`Traced at ${result.tracedAt} (${(result.durationMs / 1000).toFixed(1)}s)`);
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
+    const copied = await copyText(lines.join("\n"));
+    if (copied.ok) {
       setCopied("all");
       setTimeout(() => setCopied(false), 1500);
-    } catch {
+    } else {
       setError("Clipboard write failed — long-press to copy manually.");
     }
   };

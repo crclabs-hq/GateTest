@@ -261,7 +261,7 @@ describe('logic.js', () => {
     assert.equal(logic.livenessMark('cannot-tell').ink, 'muted');
     assert.equal(logic.livenessMark('unchecked').ink, 'muted');
     const now = Date.parse('2026-09-30T12:00:00Z');
-    assert.equal(logic.livenessDetail('alive', '2026-09-30T11:57:00Z', now), 'checked 3 min ago');
+    assert.equal(logic.livenessDetail('alive', '2026-09-30T11:57:00Z', now), 'checked 3m ago');
     assert.equal(logic.livenessDetail('unchecked', undefined, now), 'never checked');
   });
 

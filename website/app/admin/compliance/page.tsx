@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { ControlStatus, ComplianceSnapshot } from "../../lib/compliance-status";
+import { Stat } from "../_ui/Stat";
 
 // One definition of the payload: the lib's own type (doctrine 4).
 type Snapshot = ComplianceSnapshot;
@@ -174,15 +175,6 @@ export default function CompliancePage() {
         )}
       </section>
     </main>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
-      <div className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">{label}</div>
-      <div className="mt-1 text-lg font-bold text-gray-900">{value}</div>
-    </div>
   );
 }
 

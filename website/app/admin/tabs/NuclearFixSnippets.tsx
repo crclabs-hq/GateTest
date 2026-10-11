@@ -1,21 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { CopyButton } from "../_ui/CopyId";
 import type { ServerFix } from "./ServerScanTab";
 
 // Ready-to-paste config snippets for the Forensic tab's "Fix Everything"
 // fallback path (used when SSH auto-heal isn't available).
 export function NuclearFixSnippets({ fixResult }: { fixResult: Record<string, unknown> }) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const fixes = fixResult.fixes as Record<string, ServerFix[]> || {};
   const total = (fixResult.totalFixes as number) || 0;
   const cats = (fixResult.categories as number) || 0;
-
-  function copySnippet(code: string, id: string) {
-    navigator.clipboard.writeText(code);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
-  }
 
   return (
     <div>
@@ -39,12 +32,7 @@ export function NuclearFixSnippets({ fixResult }: { fixResult: Record<string, un
                         <span className="text-xs font-bold text-gray-800">{f.platform}</span>
                         <span className="text-xs text-gray-500 ml-2">{f.title}</span>
                       </div>
-                      <button
-                        onClick={() => copySnippet(f.code, id)}
-                        className="text-xs px-3 py-1 rounded border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 font-medium transition-colors"
-                      >
-                        {copiedId === id ? "✓ Copied!" : "Copy"}
-                      </button>
+                      <CopyButton text={f.code} ariaLabel={`Copy ${f.platform} snippet`} />
                     </div>
                     <pre className="p-3 text-xs font-mono text-gray-700 bg-white overflow-x-auto whitespace-pre-wrap">{f.code}</pre>
                     <p className="px-3 py-2 bg-amber-50 text-xs text-amber-700 border-t border-amber-200">

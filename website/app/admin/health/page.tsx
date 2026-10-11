@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { CopyButton } from "../_ui/CopyId";
 
 interface Check {
   id: string;
@@ -125,52 +126,8 @@ function formatFullReport(report: HealthReport): string {
   }
 
   lines.push("---");
-  lines.push("Paste this into Claude Code or your issue tracker for diagnosis.");
+  lines.push("Paste this into your coding assistant or issue tracker for diagnosis.");
   return lines.join("\n");
-}
-
-async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // Fallback for older browsers / non-HTTPS
-    try {
-      const area = document.createElement("textarea");
-      area.value = text;
-      area.style.position = "fixed";
-      area.style.left = "-9999px";
-      document.body.appendChild(area);
-      area.select();
-      document.execCommand("copy");
-      document.body.removeChild(area);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
-
-function CopyButton({ text, label }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
-
-  async function handleCopy() {
-    const ok = await copyToClipboard(text);
-    if (ok) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-  }
-
-  return (
-    <button
-      onClick={handleCopy}
-      title={label || "Copy to clipboard"}
-      className="px-2 py-1 text-xs rounded-md border border-border hover:bg-slate-100 transition-colors shrink-0"
-    >
-      {copied ? "Copied!" : "Copy"}
-    </button>
-  );
 }
 
 export default function HealthPage() {
@@ -289,7 +246,7 @@ export default function HealthPage() {
                 <p className="text-sm font-medium text-red-700">Self-test error</p>
                 <p className="text-xs text-red-600 font-mono mt-1">{error}</p>
               </div>
-              <CopyButton text={error} label="Copy error" />
+              <CopyButton text={error} ariaLabel="Copy error" />
             </div>
           </div>
         )}
@@ -317,7 +274,7 @@ export default function HealthPage() {
             </div>
             <CopyButton
               text={formatFullReport(report)}
-              label="Copy full report as markdown — paste into Claude Code for diagnosis"
+              ariaLabel="Copy full report as markdown"
             />
           </div>
         )}
@@ -422,7 +379,7 @@ export default function HealthPage() {
                     <div className="mt-3 flex justify-end">
                       <CopyButton
                         text={formatCheckForCopy(c)}
-                        label="Copy this check's details"
+                        ariaLabel="Copy this check's details"
                       />
                     </div>
                   </div>

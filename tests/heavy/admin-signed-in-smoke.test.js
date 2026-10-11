@@ -57,6 +57,7 @@ const PAGES = [
   '/admin/integrations/tallrig',
   '/admin/secrets',
   '/admin/hn-launch',
+  '/admin/primitives',
 ];
 
 // GET-capable, no-required-query "index" routes for each admin API area.

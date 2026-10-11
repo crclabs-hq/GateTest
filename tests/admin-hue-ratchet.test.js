@@ -44,7 +44,7 @@ const RATCHET = Object.freeze({
   'feedback/page.tsx': 5,
   'health/page.tsx': 18,
   'integrations/tallrig/page.tsx': 3,
-  'learning/page.tsx': 14,
+  'learning/page.tsx': 13,
   'pipeline-trace/formatters.ts': 2,
   'pipeline-trace/LiveScanFeed.tsx': 6,
   'pipeline-trace/page.tsx': 22,
