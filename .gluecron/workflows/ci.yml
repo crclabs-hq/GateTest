@@ -77,14 +77,23 @@ jobs:
           echo "nproc=$(nproc)"; df -h . | tail -1
           echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
-      # Gluecron's account runner does a depth-1 fetch (RUNNER-POOL.md). At
-      # depth 1 prSize finds no merge-base and soft-passes with "PR-size
-      # check skipped" (src/modules/pr-size.js) — the exact KI #107 failure
-      # both GitHub scan jobs carried fetch-depth:0 to prevent. On the only
-      # gate, a silently skipped blocking check must be a loud failure.
-      - name: Full history so prSize cannot silently skip (KI #107)
+      # prSize soft-passes with "PR-size check skipped" when no merge-base
+      # with main resolves (src/modules/pr-size.js) — the exact KI #107
+      # failure both GitHub scan jobs carried fetch-depth:0 to prevent. On
+      # the only gate, a silently skipped blocking check must be a loud
+      # failure. Checkout shapes (RUNNER-POOL.md): the SHARED checkout
+      # already carries origin/main refs locally but its origin URL is the
+      # app box's /data/repos path, unreachable from inside the runner — so
+      # try the existing refs FIRST and fetch only as a fallback (an
+      # own-checkout depth-1 runner, where both fail, goes loudly red:
+      # that is the step working, not a regression).
+      - name: Merge-base with main resolves, so prSize cannot silently skip (KI #107)
         run: |
-          git fetch origin main --unshallow 2>/dev/null || git fetch origin main
+          if git merge-base HEAD origin/main >/dev/null 2>&1; then
+            echo "merge-base resolves from the existing checkout refs"
+            exit 0
+          fi
+          git fetch origin main --unshallow 2>/dev/null || git fetch origin main || true
           if ! git merge-base HEAD origin/main >/dev/null 2>&1; then
             echo "FAIL: no merge-base between HEAD and origin/main — prSize would report 'skipped' instead of judging the diff (KI #107)" >&2
             exit 1
