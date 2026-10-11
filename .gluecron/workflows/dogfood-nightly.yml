@@ -1,0 +1,54 @@
+name: Dogfood — Nightly
+
+# 03:15 UTC: the parts of .github/workflows/dogfood-nightly.yml that answer a
+# question nothing else asks, run from Gluecron instead of GitHub Actions
+# (stalled since 2026-10-08; docs/ops/off-github.md). Needs no secrets.
+#
+# Ported (same commands):
+#   - the marketing-claim verification (tests/heavy/marketing-claim-verification.test.js)
+#     — RED when a public claim (module count, pricing, model name) no longer
+#     matches the shipping code. On GitHub this opened an issue; here the red
+#     run is the signal.
+#   - the five single-module self-scans (dependencies, secrets, secret
+#     rotation, TypeScript strictness, log PII), printed as a short report.
+#
+# NOT ported, and why:
+#   - The full test sweep and the full self-scan: the merge gate
+#     (.gluecron/workflows/ci.yml) runs both on every push to main, and the
+#     two together do not fit Gluecron's 60-minute run cap
+#     (lib/workflow-runner.ts STUCK_RUN_MS) next to the install.
+#   - The rolling "site-stats" PR (site-stats.json, precision.json with the
+#     corpus ratchet, changelog.json): it pushes a branch and opens, readies
+#     and auto-merges a GitHub PR with `gh`. Regenerating the files without
+#     shipping them would be work that reports success while doing nothing.
+#     Needs a Gluecron PR path and a bot write token (docs/ops/off-github.md).
+#   - The dependency / claim-drift GitHub issues and the artifact upload.
+
+on:
+  schedule:
+    - cron: '15 3 * * *'
+  workflow_dispatch: {}
+
+jobs:
+  dogfood:
+    runs-on: self
+    timeout-minutes: 55
+    steps:
+      - name: Install all workspaces
+        run: bash scripts/install-workspaces.sh
+
+      - name: Self-scan — single modules (report only)
+        if: always()
+        run: |
+          export GATETEST_NO_TELEMETRY=1
+          mkdir -p .dogfood
+          for m in dependencies secrets secretRotation typescriptStrictness logPii; do
+            rc=0
+            node bin/gatetest.js --module "$m" > ".dogfood/$m.json" 2>&1 || rc=$?
+            n=$(node -e 'try { const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(String((r.checks || []).length)); } catch { process.stdout.write("unreadable"); }' ".dogfood/$m.json")
+            echo "$m: exit $rc, checks $n"
+          done
+
+      - name: Marketing-claim verification
+        if: always()
+        run: node scripts/run-tests.js --timeout 60000 tests/heavy/marketing-claim-verification.test.js

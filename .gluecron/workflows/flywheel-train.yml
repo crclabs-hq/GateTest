@@ -1,0 +1,87 @@
+name: Flywheel Training
+
+# Hourly: mine a fresh mutation corpus, replay the fixer over the seed and
+# mined corpora, and print the moat metric (the share of fixes that fell
+# through to the AI layer). Run from Gluecron instead of GitHub Actions
+# (stalled since 2026-10-08; docs/ops/off-github.md). Same commands as
+# .github/workflows/flywheel-train.yml. Needs no secrets.
+#
+# Differences, and why:
+#   - Schedule only, plus manual. The GitHub file also ran on pushes to main
+#     that touched the corpus or the fixers; Gluecron's push trigger fires on
+#     every push to any branch it matches, and the merge gate already runs the
+#     tests those paths have. The hourly run picks up any such change within
+#     the hour.
+#   - No artifact upload (skipped on Gluecron's shared runner) and no job
+#     summary ($GITHUB_STEP_SUMMARY is not set). The summary table is printed
+#     into the run log; the training JSON is printed in full.
+#   - HOME is pointed at a directory in the checkout inside each step (the
+#     GitHub file did it with step env); workflow-level env is dropped here.
+
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: flywheel-train
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: self
+    timeout-minutes: 30
+    steps:
+      - name: Install workspaces (root + website + vscode-extension)
+        run: bash scripts/install-workspaces.sh
+
+      - name: Mine a fresh mutation corpus
+        run: |
+          mkdir -p .flywheel corpus
+          node scripts/mine-mutations.js \
+            --root src/ \
+            --out corpus/mined-mutations.json \
+            --files 40 \
+            --per-file 3
+
+      - name: Run trainer over seed + mined corpus
+        run: |
+          export HOME="$PWD/.flywheel-home"
+          mkdir -p .flywheel "$HOME"
+          node scripts/train-flywheel.js --corpus corpus/seed/instances.json --json \
+            > .flywheel/training-run-seed.json
+          node scripts/train-flywheel.js --corpus corpus/mined-mutations.json --json \
+            > .flywheel/training-run-mined.json
+          cp .flywheel/training-run-seed.json .flywheel/training-run.json
+
+      - name: Telemetry snapshot and summary
+        if: always()
+        run: |
+          export HOME="$PWD/.flywheel-home"
+          mkdir -p .flywheel
+          node scripts/flywheel-stats.js \
+            --path "$HOME/.gatetest/telemetry/fix-attempts.jsonl" \
+            --json \
+            > .flywheel/stats-snapshot.json || echo "{}" > .flywheel/stats-snapshot.json
+          node scripts/flywheel-stats.js \
+            --path "$HOME/.gatetest/telemetry/fix-attempts.jsonl" || echo "flywheel-stats summary unavailable (exit $?) — the JSON snapshot is the record"
+          node -e '
+            const fs = require("node:fs");
+            let j = null;
+            try { j = JSON.parse(fs.readFileSync(".flywheel/training-run.json", "utf8")); } catch (e) {
+              process.stdout.write(`training-run.json not readable: ${e.message}\n`);
+              process.exit(0);
+            }
+            const s = j.summary || {};
+            const l = s.byLayer || {};
+            const rows = [
+              ["Instances", s.total ?? "n/a"],
+              ["Accurate", `${s.accurate ?? "n/a"} (${(s.accuracyPct ?? 0).toFixed(1)}%)`],
+              ["AST hits", l.ast || 0], ["Rule hits", l.rule || 0], ["Recipe hits", l.recipe || 0],
+              ["AI fallthrough", l.claude || 0], ["Unhandled", l.unhandled || 0],
+              ["AI-call ratio (lower = better)", `${(s.claudeRatioPct ?? 0).toFixed(1)}%`],
+            ];
+            process.stdout.write("Flywheel training run\n" + rows.map(([k, v]) => `  ${k}: ${v}`).join("\n") + "\n");
+          '
+          echo "----- training-run.json"
+          cat .flywheel/training-run.json 2>/dev/null || echo "(not written)"

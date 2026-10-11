@@ -1,0 +1,71 @@
+name: Cron Ticks
+
+# Drains production's scan queue and runs the watches, from Gluecron instead
+# of GitHub Actions (GitHub stopped allocating runners for this repo at about
+# 05:20Z on 2026-10-08; docs/ops/off-github.md). Same two POSTs as
+# .github/workflows/cron-ticks.yml, which stays in place until this one is
+# proven and a later PR removes it.
+#
+# The box's own systemd timer (scripts/deploy/systemd/gatetest-tick.timer),
+# where it is installed, is the primary scheduler for these endpoints; this is
+# the off-box stopgap, as the GitHub file was.
+#
+# Gluecron facts this file relies on (Gluecron src/, checked 2026-10-08):
+#   - `on: schedule` cron is 5-field UTC, fired from the autopilot tick on the
+#     default branch's HEAD (lib/scheduled-workflows.ts, lib/cron.ts). The
+#     tick is about 5 minutes, so */5 is the floor; missed fires collapse into
+#     one run.
+#   - Secrets reach a step only through `${{ secrets.NAME }}` in `run:` or in
+#     the STEP's own `env:` (lib/workflow-runner.ts declaredStepEnv). Job- and
+#     workflow-level `env:` are dropped, so the secret is declared per step.
+#   - A missing secret is NOT substituted: the step sees the literal
+#     `${{ secrets.CRON_SECRET }}` text. The guard below treats that as unset.
+#   - Only `run:` steps execute on the shared runner; no `uses:` here.
+#   - `concurrency` retires QUEUED runs only; a run already started is not
+#     cancelled. Both endpoints are idempotent server-side (the worker claims
+#     queue rows), so an overlap costs a wasted request, not a double scan.
+#
+# FAILS LOUDLY while CRON_SECRET is unset, exactly like the GitHub file: a
+# green tick that drained nothing is how the queue stalled unnoticed before.
+#
+# Secret (Gluecron → ccantynz/gatetest → Settings → Secrets):
+#   CRON_SECRET — the SAME value as CRON_SECRET in production's environment.
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: cron-ticks
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: self
+    timeout-minutes: 5
+    steps:
+      - name: Hit tick endpoints
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          BASE_URL: https://gatetest.io
+        run: |
+          case "$CRON_SECRET" in
+            ''|'${{'*)
+              echo "CRON_SECRET is NOT SET in Gluecron's secrets for ccantynz/gatetest — the production scan queue is not being drained from here. Set it at https://gluecron.com/ccantynz/gatetest/settings/secrets with the SAME value production uses, or the tick 401s." >&2
+              exit 1
+              ;;
+          esac
+          for path in /api/scan/worker/tick /api/watches/tick; do
+            code=$(curl -s -o /tmp/tick-body -w "%{http_code}" -X POST \
+              -H "Authorization: Bearer $CRON_SECRET" \
+              -H "Content-Type: application/json" \
+              --max-time 120 \
+              -d '{}' "$BASE_URL$path" || echo "000")
+            echo "$path -> HTTP $code"
+            if [ "$code" = "401" ]; then
+              echo "$path returned 401 — CRON_SECRET in Gluecron does not match the one on the production host." >&2
+              exit 1
+            fi
+            # 000/5xx: host briefly unreachable — the next tick retries; don't page.
+          done

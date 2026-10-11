@@ -484,7 +484,9 @@ test('pull-deploy.sh falls back to in-place when blue/green is not installed: ch
 test('pull-deploy.sh: every fallback branch selects the same in-place restart PULL_DEPLOY_INPLACE=1 selects', () => {
   const inPlaceAssignments = (fallbackSrc.match(/RESTART_MODE="in-place"/g) || []).length;
   assert.equal(inPlaceAssignments, 3, 'flag, missing template, missing active-port file');
-  assert.match(fallbackSrc, /if \[ "\$RESTART_MODE" = "in-place" \]; then\n\s*git show origin\/main:scripts\/deploy\/deploy-on-box\.sh \| GATETEST_APP_DIR="\$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s/);
+  // `env <pin>` carries PULL_DEPLOY_TARGET_COMMIT on a Gluecron origin and is
+  // empty on GitHub (tests/pull-deploy-gluecron.test.js).
+  assert.match(fallbackSrc, /if \[ "\$RESTART_MODE" = "in-place" \]; then\n\s*git show origin\/main:scripts\/deploy\/deploy-on-box\.sh \| env \$\{DEPLOY_PIN_ENV\[@\]\+"\$\{DEPLOY_PIN_ENV\[@\]\}"\} GATETEST_APP_DIR="\$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s/);
 });
 
 test('pull-deploy.sh: blue/green is still the default when nothing is missing', () => {

@@ -1,0 +1,71 @@
+name: Readiness Probe
+
+# "Are we production ready?" asked of the LIVE site every 30 minutes, from
+# Gluecron instead of GitHub Actions (stalled since 2026-10-08;
+# docs/ops/off-github.md). Same commands as .github/workflows/readiness-probe.yml:
+# scripts/ops/readiness-probe.js, then scripts/ops/verify-deploy.js for deploy
+# drift. Every request is a GET, a POST we expect to be rejected, or the free
+# public scan of our own repo — no secrets.
+#
+# What is different from the GitHub file, and why:
+#   - No `uses:` steps (the shared runner has the checkout and Node 22).
+#   - Deploy drift compares production with the commit THIS run checked out
+#     ($GITHUB_SHA — Gluecron runs a schedule on the default branch's HEAD and
+#     exports GITHUB_SHA / GLUECRON_SHA, lib/workflow-runner.ts stepGitEnv),
+#     not `git rev-parse origin/main`, which a runner checkout need not have.
+#     Until the box deploys from Gluecron, Gluecron's main and the deployed
+#     GitHub main can differ by the Gluecron-only commits; drift is only
+#     meaningful once they agree (docs/ops/off-github.md, "Deploy").
+#   - NOT PORTED: the "Production deploy stalled" issue step. It opens and
+#     closes a GitHub issue through the GitHub API (scripts/ops/deploy-stalled-issue.js
+#     with GITHUB_TOKEN). The red run here is the signal until a Gluecron
+#     issue path exists.
+#   - No artifact upload (skipped on Gluecron's shared runner); the JSON
+#     report is printed into the log instead.
+#   - A manual run can probe another base URL through the dispatch input,
+#     which Gluecron exports as INPUT_BASE_URL.
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Base URL to probe'
+        required: false
+        default: 'https://gatetest.io'
+
+jobs:
+  probe:
+    runs-on: self
+    timeout-minutes: 10
+    steps:
+      - name: Probe production
+        run: |
+          BASE_URL="${INPUT_BASE_URL:-https://gatetest.io}"
+          node scripts/ops/readiness-probe.js --base "$BASE_URL"
+
+      # verify-deploy.js exits 0 in sync (or lagging within the grace), 1
+      # lagging / not on main, 2 unreachable. Runs even after a red probe so a
+      # red run still says whether production is stale.
+      - name: Production runs main (deploy drift)
+        if: always()
+        run: |
+          BASE_URL="${INPUT_BASE_URL:-https://gatetest.io}"
+          expected="${GITHUB_SHA:-$(git rev-parse HEAD)}"
+          node scripts/ops/verify-deploy.js --base "$BASE_URL" --expect "$expected" --grace-minutes 30
+
+      # readiness-probe.js exit codes: 0 ready, 1 NOT ready (already decided
+      # above), 2 the probe itself could not run — surfaced, because a dead
+      # probe must not pass for a healthy site.
+      - name: Probe production (JSON report)
+        if: always()
+        run: |
+          BASE_URL="${INPUT_BASE_URL:-https://gatetest.io}"
+          rc=0
+          node scripts/ops/readiness-probe.js --base "$BASE_URL" --json > readiness.json || rc=$?
+          cat readiness.json
+          if [ "$rc" -gt 1 ]; then
+            echo "readiness probe could not run (exit $rc) — see stderr above" >&2
+            exit "$rc"
+          fi
