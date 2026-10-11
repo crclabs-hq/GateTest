@@ -53,7 +53,7 @@
       "id": "build-status-bridge",
       "kind": "branch",
       "title": "GitHub branch-protection bridge for Gluecron commit statuses",
-      "ref": "Blocked on Gluecron PR ccantynz/gluecron#6341 (automatic commit status per run, context 'ci/gluecron: CI — merge gate')",
+      "ref": "Blocked on Gluecron PR ccantynz/Gluecron.com#6341 (repo path per review measurement) (automatic commit status per run, context 'ci/gluecron: CI — merge gate')",
       "state": "Not started; design agreed. Gluecron drafts #6341 (statuses), #6342 (env+RUNNER.md), #6346 (runner origin), #6349 (cancel-in-progress) are up, in their review",
       "nextAction": "When #6341 is live: build the bridge as a gated PR, then Craig enables the required status in GitHub branch protection",
       "owner": "any session (bridge), Craig (branch-protection toggle)"
@@ -89,7 +89,7 @@
       "id": "docs-daily-numbers-final",
       "kind": "pr",
       "title": "docs: DAILY-NUMBERS 2026-10-11 final tally + ledger refresh",
-      "ref": "branch docs/daily-numbers-2026-10-11-final (PR number assigned at open)",
+      "ref": "crclabs-hq/GateTest#1016, branch docs/daily-numbers-2026-10-11-final",
       "head": "set at push",
       "state": "in review/gate per the merge contract",
       "nextAction": "Merge on GREEN + APPROVE; last PR of 2026-10-11",

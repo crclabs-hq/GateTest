@@ -6,13 +6,13 @@ biggest risk and its next action. Sent to the merge steward the same day.
 
 ## 2026-10-11 (final — supersedes the morning tally below in this entry)
 
-- **Merged: 18. Deployed: rolling** (the box pull-deploys GitHub main
+- **Merged: 17. Deployed: rolling** (the box pull-deploys GitHub main
   continuously; probed 22:30Z serving `11003915`, builtAt 22:29:15Z — every
-  merge through #1012 live; #1013/#999/#1014 landed 22:50–23:19Z and deploy
+  merge through #1012 live; #1013/#999/#1014 landed 23:01–23:21Z and deploy
   on the next tick). **Every merge under the contract**: a measured Gluecron
   `ci.yml` GREEN on the exact head + an independent adversarial review,
   both recorded on the PR. The 8-PR pre-migration backlog is fully drained;
-  **zero open PRs at day end** (main `df6503b8`, Gluecron main synced
+  **zero open PRs at day end besides this entry's own docs PR (#1016)** (main `df6503b8`, Gluecron main synced
   `24570bcf`).
   - Morning (recorded below in the original tally): #994 gate, #1005
     FP-rate, #1006 truth fixes, #1000 deploy+bots to Gluecron.
