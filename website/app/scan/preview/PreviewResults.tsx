@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { CLI_QUICK_COMMAND, INSTALL_SCRIPT_CMD, distribution } from "@/app/lib/distribution";
 import Link from "next/link";
 import { siteUrl, badgeUrl as badgeUrlFor } from "@/app/lib/site-url";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
@@ -40,7 +41,9 @@ const SEV_TERM = {
   info:    { bg: "",               badge: "section-alt text-muted border border-border", label: "INFO" },
 };
 
-const INSTALL_CMD = "curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integrations/scripts/install.sh | bash";
+// The curl installer reads the Action's repository: printed only while it is
+// public. Until then the card prints the CLI line, which runs from npm in any CI.
+const CI_CMD = distribution.actionPublic ? INSTALL_SCRIPT_CMD : CLI_QUICK_COMMAND;
 
 // Terminal-style summaries and commands stay dark panels.
 const PANEL = "rounded-xl bg-panel text-panel-foreground border border-panel-border overflow-hidden";
@@ -240,11 +243,14 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
         </div>
         <div className="p-5 space-y-4">
           <p className="text-sm text-foreground-secondary">
-            Run this against <em>your</em> repo on every push. One curl command drops the workflow, pre-push hook, and protection marker.
+            Run this against <em>your</em> repo on every push.{" "}
+            {distribution.actionPublic
+              ? "One curl command drops the workflow, pre-push hook, and protection marker."
+              : "Add this line to any CI pipeline; it needs nothing but npm."}
           </p>
           <div className={CMD_ROW}>
-            <span className="break-all">{INSTALL_CMD}</span>
-            <CopyButton text={INSTALL_CMD} />
+            <span className="break-all">{CI_CMD}</span>
+            <CopyButton text={CI_CMD} />
           </div>
           <p className="text-xs text-muted">
             Or install the{" "}

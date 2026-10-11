@@ -849,7 +849,9 @@ html {
   background: var(--v2-bg);
   transition: background var(--v2-motion-base) ease, border-color var(--v2-motion-base) ease, box-shadow var(--v2-motion-base) ease;
 }
-.v2-rail-stage[data-state="done"] .v2-rail-dot { background: var(--v2-ok); border-color: var(--v2-ok); }
+/* Owner design law (onboarding audit 2026-10-08): state by shape and fill,
+   never hue. A finished stage is ink; the current one keeps the accent. */
+.v2-rail-stage[data-state="done"] .v2-rail-dot { background: var(--v2-fg); border-color: var(--v2-fg); }
 .v2-rail-stage[data-state="active"] { color: var(--v2-fg); }
 .v2-rail-stage[data-state="active"] .v2-rail-dot {
   background: var(--v2-accent);
@@ -870,7 +872,7 @@ html {
   top: 0;
   width: 100%;
   height: 100%;
-  background: var(--v2-ok);
+  background: var(--v2-fg);
   transform: scaleY(0);
   transform-origin: top;
   /* transform, never height: height changes on a scroll handler force a
@@ -904,15 +906,17 @@ html {
   font-size: 13.5px;
 }
 .gh-row:first-child { border-top: 0; }
+/* Check states by shape (StateGlyph's set): pending is a dashed ring, a
+   failure a solid ink square, a success the filled accent circle. */
 .gh-dot { width: 8px; height: 8px; border-radius: 999px; flex: none; }
-.gh-dot[data-s="pending"] { background: var(--v2-warn); animation: v2-pulse 1.2s ease-in-out infinite; }
-.gh-dot[data-s="failure"] { background: var(--v2-bad); }
-.gh-dot[data-s="success"] { background: var(--v2-ok); }
+.gh-dot[data-s="pending"] { background: transparent; border: 1.5px dashed var(--v2-muted); animation: v2-pulse 1.2s ease-in-out infinite; }
+.gh-dot[data-s="failure"] { background: var(--v2-fg); border-radius: 1px; }
+.gh-dot[data-s="success"] { background: var(--accent); }
 .gh-comment { padding: 12px 14px; font-size: 13.5px; line-height: 1.55; }
 .gh-comment code, .gh-diff { font-family: var(--v2-mono); font-size: 12.5px; }
 .gh-diff { line-height: 1.6; white-space: pre; overflow-x: auto; padding: 10px 14px; max-width: 100%; }
-.gh-diff .del { color: var(--v2-bad); }
-.gh-diff .add { color: var(--v2-ok); }
+.gh-diff .del { color: var(--v2-muted); text-decoration: line-through; }
+.gh-diff .add { color: var(--v2-fg); font-weight: 600; }
 .gh-label {
   font-size: 11px;
   padding: 1px 7px;
@@ -945,7 +949,7 @@ html {
   color: rgba(255, 255, 255, 0.55);
 }
 .term-body { padding: 12px 14px; min-height: 17.5em; white-space: pre; overflow-x: auto; color: rgba(255, 255, 255, 0.82); max-width: 100%; }
-.term .bad { color: var(--v2-bad); }
+.term .bad { color: var(--panel-foreground); font-weight: 700; }
 .term .dim { color: rgba(255, 255, 255, 0.45); }
 .term .caret::after {
   content: "";

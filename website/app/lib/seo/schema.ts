@@ -15,6 +15,7 @@
 
 import type { Metadata } from "next";
 import { SITE_URL } from "../site-url";
+import { distribution, SOURCE_REPO_URL } from "../distribution";
 
 export const SITE = {
   baseUrl: SITE_URL,
@@ -148,7 +149,8 @@ export function organizationSchema() {
     logo: absUrl("/icon.svg"),
     description:
       "GateTest is an AI-powered code quality and security gate. 122 modules scan your codebase for security, supply-chain, accessibility, and reliability issues, then open auto-fix pull requests. Pay per scan — subscriptions optional.",
-    sameAs: ["https://github.com/crclabs-hq/gatetest"],
+    // The source repository is a 404 to crawlers while it is private.
+    ...(distribution.actionPublic ? { sameAs: [SOURCE_REPO_URL] } : {}),
   };
 }
 
