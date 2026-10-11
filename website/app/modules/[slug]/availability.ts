@@ -28,7 +28,7 @@ const usd = (t: keyof typeof TIERS) => `$${TIERS[t].priceInCents / 100}`;
 const QUICK_TIER_MODULES = TIERS.quick.modules.split(",").map((s) => s.trim());
 
 /**
- * Live-URL modules that need a real browser (Playwright / Chromium). The
+ * Live-URL modules that need a real driven browser (Chromium). The
  * hosted /web and /wp scans run on a serverless request with no browser; the
  * worker tier that would run these has not shipped, so today they run only
  * where the CLI or the GitHub Action can start Chromium. Mirrors the
