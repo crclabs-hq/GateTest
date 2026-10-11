@@ -15,7 +15,8 @@ import {
   CUSTOMER_COOKIE_NAME,
   CUSTOMER_MAX_AGE_SECONDS,
 } from "../../../../lib/customer-session";
-import { safeNext } from "../../../../lib/session-gate";
+import { loginErrorPath, safeNext } from "../../../../lib/session-gate";
+import { CLAIM_COOKIE, saveClaimOnSignIn } from "../../../../lib/scan-claim-server";
 
 export async function GET(req: NextRequest) {
   const url = new URL(req.url);
@@ -27,16 +28,19 @@ export async function GET(req: NextRequest) {
   const storedState = cookieStore.get("goog_oauth_state")?.value;
   cookieStore.delete("goog_oauth_state");
   // Where /login?next=… wanted to go; re-validated here, the cookie is client-held.
-  const landing = safeNext(cookieStore.get("goog_oauth_next")?.value) ?? "/dashboard";
+  const next = safeNext(cookieStore.get("goog_oauth_next")?.value);
+  const landing = next ?? "/dashboard";
   cookieStore.delete("goog_oauth_next");
+  // A failure keeps `next`, so trying again still lands where the visitor began.
+  const fail = (code: string) => NextResponse.redirect(`${baseUrl}${loginErrorPath(code, next)}`);
 
   if (!code || !state || state !== storedState) {
-    return NextResponse.redirect(`${baseUrl}/login?error=google_invalid_state`);
+    return fail("google_invalid_state");
   }
 
   const status = getGoogleOAuthConfig();
   if (!status.ok || !status.config) {
-    return NextResponse.redirect(`${baseUrl}/login?error=google_not_configured`);
+    return fail("google_not_configured");
   }
 
   const { clientId, clientSecret, redirectUri, sessionSecret } = status.config;
@@ -58,10 +62,10 @@ export async function GET(req: NextRequest) {
     const tokenData = await tokenRes.json();
     accessToken = tokenData.access_token;
     if (!accessToken) {
-      return NextResponse.redirect(`${baseUrl}/login?error=google_token_failed`);
+      return fail("google_token_failed");
     }
   } catch {
-    return NextResponse.redirect(`${baseUrl}/login?error=google_token_failed`);
+    return fail("google_token_failed");
   }
 
   // Fetch Google user profile
@@ -81,14 +85,23 @@ export async function GET(req: NextRequest) {
     login = user.name || email.split("@")[0] || user.id || "";
 
     if (!login) {
-      return NextResponse.redirect(`${baseUrl}/login?error=google_user_failed`);
+      return fail("google_user_failed");
     }
   } catch {
-    return NextResponse.redirect(`${baseUrl}/login?error=google_user_failed`);
+    return fail("google_user_failed");
   }
 
   const token = signCustomerSession(login, email, sessionSecret, undefined, emailVerified);
   const isProduction = process.env.NODE_ENV === "production";
+
+  // "Save this scan" (lib/scan-claim.js): the pending claim becomes a row
+  // for this account; the landing page checks whether it landed.
+  const claimCookie = cookieStore.get(CLAIM_COOKIE)?.value;
+  await saveClaimOnSignIn(claimCookie, email, sessionSecret);
+  // Through cookieStore, like the OAuth cookies above: a Max-Age=0 header
+  // appended to the response is re-serialised by Next without its Max-Age,
+  // which leaves an empty cookie behind instead of removing it.
+  if (claimCookie) cookieStore.delete(CLAIM_COOKIE);
 
   const response = NextResponse.redirect(`${baseUrl}${landing}`);
   response.headers.set(

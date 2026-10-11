@@ -23,6 +23,8 @@ import {
   answer, clientIp, csrfOk, mailer, origin, passwordAuthEnabled, readFields, redirectTo,
   sessionSecret, signInCookie, store, CSRF_FAIL, UNAVAILABLE,
 } from "@/app/lib/password-auth-http";
+import { cookies } from "next/headers";
+import { CLAIM_COOKIE, saveClaimOnSignIn } from "@/app/lib/scan-claim-server";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -46,12 +48,16 @@ export async function POST(req: NextRequest) {
     });
     if (!result.ok || !result.customer) return answer(form, result, pages);
     const cookie = signInCookie(result.customer);
-    if (form) {
-      const res = redirectTo(next ?? "/dashboard");
-      res.headers.set("Set-Cookie", cookie);
-      return res;
-    }
-    return answer(false, result, { ok: PAGE, error: PAGE, next: next ?? "/dashboard" }, cookie);
+    // "Save this scan" (lib/scan-claim.js): a pending claim becomes a row for
+    // this account, exactly as in the OAuth callbacks.
+    const claimCookie = req.cookies.get(CLAIM_COOKIE)?.value;
+    await saveClaimOnSignIn(claimCookie, result.customer.email, sessionSecret());
+    if (claimCookie) (await cookies()).delete(CLAIM_COOKIE);
+    const res = form
+      ? redirectTo(next ?? "/dashboard")
+      : answer(false, result, { ok: PAGE, error: PAGE, next: next ?? "/dashboard" }, cookie);
+    if (form) res.headers.set("Set-Cookie", cookie);
+    return res;
   } catch (err) {
     console.error("[password-auth] login failed:", err instanceof Error ? err.message : "error");
     return answer(form, { ok: false, status: 503, code: "db_unavailable" }, pages);

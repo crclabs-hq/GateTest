@@ -52,3 +52,15 @@ bashSafety:pipe-true@integrations/husky/pre-push
 # (modules.prSize.excludePatterns) for the same reason: a reviewer judges a
 # mock by looking at it, not line by line. Owner-directed redesign, 2026-09-30.
 docs/admin-audit/**
+
+# POST /api/scans/claim is DELIBERATELY pre-auth: the whole feature is "save
+# the scan, THEN sign in", so no session can exist when it is called. Its
+# protection is a capability token, not a session: csrfOk() fails closed,
+# then shareToken.verifyShare() must accept the signed share token before
+# anything happens, and the only effects are a row in the CALLER'S OWN
+# account (when signed in) or a signed httpOnly cookie. Adversarially
+# reviewed on PR #999 (cross-account claiming, open redirect, CSRF — all
+# closed; tests/scan-claim.test.js + tests/signin-gate.test.js pin it).
+# authBypass does not yet recognize the verified-signed-token idiom — rule
+# gap filed as a GitHub issue; remove this line when the rule learns it.
+authBypass@website/app/api/scans/claim/route.ts

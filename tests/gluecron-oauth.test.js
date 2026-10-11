@@ -230,7 +230,8 @@ describe('route wiring (source level)', () => {
     for (const cookie of ['glc_oauth_state', 'glc_oauth_pkce', 'glc_oauth_next']) {
       assert.match(cb, new RegExp(`cookieStore\\.delete\\("${cookie}"\\)`));
     }
-    const codes = [...cb.matchAll(/\/login\?error=(\w+)`/g)].map((m) => m[1]);
+    const codes = [...cb.matchAll(/\/login\?error=(\w+)`/g), ...cb.matchAll(/return fail\("(\w+)"\);/g)].map((m) => m[1]);
+    assert.match(cb, /loginErrorPath\(code, next\)/, 'every failure keeps next (onboarding PR 6)');
     assert.deepEqual([...new Set(codes)].sort(), ['gluecron_email_unverified', 'gluecron_invalid_state', 'gluecron_not_configured', 'gluecron_token_failed', 'gluecron_user_failed']);
     assert.doesNotMatch(cb, /\/dashboard\?error=/);
     const { ERROR_COPY } = require('../website/app/lib/sign-in-providers.js');

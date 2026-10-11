@@ -16,7 +16,7 @@
  * Each check returns its offenders as strings, so a failure names the
  * element instead of saying "false".
  */
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 /** Where a page's own content lives; shared chrome (header, footer) belongs to other PRs. */
 export const CONTENT = "main";
@@ -171,4 +171,37 @@ export async function deadHrefs(
 /** Fail with the offenders listed, one per line. */
 export function expectNone(offenders: string[], what: string): void {
   expect(offenders, `${what}:\n${offenders.join("\n")}`).toEqual([]);
+}
+
+/* ------------------------------------------------------------------------- *
+ * Locator-scoped wrappers (sign-in journey, PR #999): a journey asserts the
+ * region it owns. Each wrapper tags the locator's element with a temporary
+ * attribute and runs the ONE page-scope measurement above against it, so the
+ * computed-style logic stays defined once (Doctrine #4) — these add no second
+ * judgment of what a banned hue or a light surface is.
+ * ------------------------------------------------------------------------- */
+
+async function withRootScope<T>(root: Locator, fn: (page: Page, scope: string) => Promise<T>): Promise<T> {
+  const page = root.page();
+  await root.evaluate((el) => el.setAttribute("data-design-law-root", "1"));
+  try {
+    return await fn(page, '[data-design-law-root="1"]');
+  } finally {
+    await root.evaluate((el) => el.removeAttribute("data-design-law-root"));
+  }
+}
+
+/** No warm or green colour inside `root`; fails naming the elements. */
+export async function expectNoBannedHues(root: Locator, where: string): Promise<void> {
+  expectNone(await withRootScope(root, warmOrGreenColours), `${where}: warm/green colours`);
+}
+
+/** In black: nothing inside `root` lighter than the darkest raised surface. */
+export async function expectNoLightSurfacesInBlack(root: Locator, where: string): Promise<void> {
+  expectNone(await withRootScope(root, lightSurfacesInBlack), `${where}: light surfaces in the black theme`);
+}
+
+/** Every status glyph inside `root` has a word beside it. */
+export async function expectWordBesideEveryGlyph(root: Locator, where: string): Promise<void> {
+  expectNone(await withRootScope(root, glyphsWithoutWords), `${where}: glyphs with no word beside them`);
 }

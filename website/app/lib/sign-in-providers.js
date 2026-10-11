@@ -29,14 +29,22 @@ const OAUTH_PROVIDERS = [
 ];
 
 /**
- * Entries rendered as muted text with no href when they cannot be offered,
- * so the page is honest about what exists. Gluecron's flow is built
- * (app/api/auth/gluecron); it is a button once the deployment holds the
- * OAuth client id, and this line otherwise — the copy never names the
+ * Providers that are never offered on /login, configured or not. GitLab
+ * sign-in exists (app/api/auth/gitlab) but nobody has walked it end to end
+ * since the onboarding audit, so it is hidden rather than offered blind
+ * (docs/onboarding-audit/05-synthesis.md §3 "Sign in", 2026-10-08).
+ */
+const HIDDEN = new Set(['gitlab']);
+
+/**
+ * Entries shown as unavailable, with the reason, when they cannot be offered:
+ * a row that cannot be clicked or focused, never a link that leads nowhere.
+ * Gluecron's flow is built (app/api/auth/gluecron); it becomes a button once
+ * the deployment holds the OAuth client id. The reason never names the
  * variable, because the page is read by customers, not operators.
  */
-const COMING_SOON = [
-  { id: 'gluecron', label: 'Sign in with Gluecron', note: 'coming soon' },
+const UNAVAILABLE = [
+  { id: 'gluecron', label: 'Gluecron', note: 'Gluecron sign-in is not switched on yet.' },
 ];
 
 function withNext(initiate, next) {
@@ -49,7 +57,7 @@ function withNext(initiate, next) {
  * `passwordAuth` is PASSWORD_AUTH_ENABLED from auth-features.ts.
  *
  * Each entry: `{ id, label, href }` for a link, `{ id, label, note }` with no
- * href for a coming-soon line.
+ * href for an unavailable row (`note` is the reason, a full sentence).
  *
  * @param {{ available?: Record<string, boolean>, next?: string | null, passwordAuth?: boolean }} [opts]
  * @returns {Array<{ id: string, label: string, href?: string, note?: string }>}
@@ -58,15 +66,16 @@ function signInProviders({ available = {}, next = null, passwordAuth = false } =
   /** @type {Array<{ id: string, label: string, href?: string, note?: string }>} */
   const out = [];
   for (const p of OAUTH_PROVIDERS) {
+    if (HIDDEN.has(p.id)) continue;
     if (available[p.id] === true) out.push({ id: p.id, label: p.label, href: withNext(p.initiate, next) });
-  }
-  for (const c of COMING_SOON) {
-    if (available[c.id] !== true) out.push({ id: c.id, label: c.label, note: c.note });
   }
   if (passwordAuth) {
     out.push({ id: 'password', label: 'Email and password', href: withNext('/login/password', next) });
   } else {
-    out.push({ id: 'password', label: 'Email and password', note: 'coming soon' });
+    out.push({ id: 'password', label: 'Email and password', note: 'Email and password sign-in is not switched on yet.' });
+  }
+  for (const c of UNAVAILABLE) {
+    if (available[c.id] !== true) out.push({ id: c.id, label: c.label, note: c.note });
   }
   return out;
 }
@@ -104,4 +113,4 @@ function errorMessage(code) {
   return ERROR_COPY[code] || GENERIC_ERROR;
 }
 
-module.exports = { OAUTH_PROVIDERS, COMING_SOON, signInProviders, ERROR_COPY, GENERIC_ERROR, errorMessage };
+module.exports = { OAUTH_PROVIDERS, HIDDEN, UNAVAILABLE, signInProviders, ERROR_COPY, GENERIC_ERROR, errorMessage };
