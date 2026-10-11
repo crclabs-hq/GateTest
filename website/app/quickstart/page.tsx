@@ -1,286 +1,189 @@
-﻿/**
- * Quickstart — the 5-minute "install → first auto-fix PR" path.
+/**
+ * Quickstart: first honest result, then connect, baseline and the first
+ * gated pull request (docs/onboarding-audit/05-synthesis.md §1 and §7 PR 8).
  *
- * Built for the HN visitor who lands here from a comment thread, has a CI that
- * fails sometimes, and wants to confirm in under 5 minutes whether GateTest
- * actually opens a real fix PR. The two failure modes that kill day-one trust:
- *   1. They install but skip the ANTHROPIC_API_KEY step → CI fails → no PR
- *      opens → they conclude the product doesn't work. We make Step 2 visually
- *      impossible to miss.
- *   2. They install on a green CI → nothing to fix → no PR → assume the
- *      product is broken. We give an explicit "Step 4 — push a deliberate
- *      lint failure to see it work" so success is observable.
+ * Order matters. A visitor sees a result on their own machine before they
+ * are asked to install anything; the baseline comes before the first PR so
+ * the gate never opens by blocking on years of code the team did not write.
+ * The model provider key is an optional extra at the end: nothing above it
+ * needs one, so it is not presented as a step people "skip".
  *
- * Voice: direct imperative. No marketing fluff inside the steps. The header
- * sells the outcome; the steps just execute it.
+ * Every command is imported from app/lib/cli-invocation.js, the same strings
+ * the CLI recap and the baseline wizard print. No typed durations: a step
+ * either shows a measured time or none.
  */
 
 import Link from "next/link";
+import type { ReactNode } from "react";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
-import { SalesClosedNote, SalesGate } from "../components/SalesGate";
+import CommandBlock from "../components/site/CommandBlock";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { siteUrl } from "@/app/lib/site-url";
+import {
+  BASELINE_INIT,
+  FIRST_SCAN_SUITE,
+  REPORT_ONLY_GRACE_DAYS,
+  ciScanLine,
+  npxCommand,
+} from "@/app/lib/cli-invocation";
 
 export const metadata = {
   alternates: { canonical: siteUrl("/quickstart") },
-  title: "GateTest Quickstart — install to first fix PR in 5 minutes",
+  title: "GateTest Quickstart: first result, baseline, first gated pull request",
   description:
-    "Install GateTest on a GitHub repo, add one secret, push a commit, watch an auto-fix PR open. Four steps, five minutes. Free to try.",
+    "Run GateTest on your machine with npx, connect the repository, capture a baseline so only new findings count, then open a pull request.",
 };
+
+const FIRST_SCAN = npxCommand(`--suite ${FIRST_SCAN_SUITE}`);
+const BASELINE = npxCommand(BASELINE_INIT);
+// The wizard WRITES only the baseline file; the .gatetest.json snippet it
+// prints must be pasted by hand first (the step copy says so), or
+// `git add .gatetest.json` fails with "did not match any files" and stages
+// neither file.
+const COMMIT_BASELINE = `git add .gatetest/baseline.json .gatetest.json
+git commit -m "chore: GateTest baseline"`;
+const CI_LINE = ciScanLine({ suite: "standard" });
 
 export default function Quickstart() {
   return (
     <main>
       <PageHero
         align="center"
-        eyebrow="Install to first fix PR in about five minutes"
-        title={<>Add the gate to CI <span className="text-accent">in four steps.</span></>}
-        lede="One workflow file, one secret. The next time the job fails, a pull request with the patch and a regression test is opened for your review."
+        eyebrow="Quickstart"
+        title={<>First result, then the gate.</>}
+        lede="Scan on your machine, connect the repository, capture a baseline so only new findings count, then open a pull request. Every step works without a model provider key."
       />
 
-      {/* Steps */}
       <Section>
-        <div className="max-w-4xl mx-auto space-y-8">
-          {/* Step 1 — Install */}
-          <Step n={1} title="Install the workflow" timeEstimate="~30 seconds">
-            <p className="text-sm text-muted mb-4">
-              From the root of any GitHub repo, run the one-liner. It drops
-              three files: the CI workflow, a pre-push hook, and a protection
-              marker. Nothing else changes.
+        <ol className="mx-auto max-w-4xl space-y-8" aria-label="Quickstart steps">
+          <Step n="1" title="Scan on your machine">
+            <p className="mb-4 text-sm text-muted">
+              From the root of any repository. Node 20 or newer, no account,
+              no install step.
             </p>
-            <CodeBlock>
-              curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integrations/scripts/install.sh | bash
-            </CodeBlock>
+            <CommandBlock command={FIRST_SCAN} label="first scan command" />
             <Note>
-              Public or private repos both work. The workflow file only
-              <strong> reads</strong> your code &mdash; nothing is sent
-              anywhere until CI runs.
+              Your code stays on your machine. Anonymous module counts are sent
+              unless <code className="text-foreground">GATETEST_NO_TELEMETRY=1</code>.
+              The report ends with what was not checked, so a short run never
+              reads as a clean one.
             </Note>
           </Step>
 
-          {/* Step 2 — Secret. THE critical step. */}
-          <Step n={2} title="Add the ANTHROPIC_API_KEY secret" timeEstimate="~2 minutes" highlight>
-            <p className="text-sm text-muted mb-4">
-              This is what unlocks auto-fix PRs. Without this secret, CI still
-              runs the gate &mdash; but no PR opens when something fails.
+          <Step n="2" title="Connect the repository">
+            <p className="mb-4 text-sm text-muted">
+              Install the GitHub App to check every push and pull request. It
+              starts in advisory mode: nothing blocks until you set{" "}
+              <code className="text-foreground">{`"mode": "strict"`}</code> in{" "}
+              <code className="text-foreground">.gatetest.json</code>. The
+              install page lists every permission the App asks for.
             </p>
-
-            <div className="rounded-lg border border-warning/40 bg-warning/5 p-4 mb-5 text-sm">
-              <p className="font-semibold text-warning mb-2">⚠ This is the step most people skip.</p>
-              <p className="text-foreground-secondary">
-                If you skip it, your CI will still detect bugs but won&apos;t open fix PRs.
-                You&apos;ll see a yellow &ldquo;auto-repair not configured&rdquo; warning on every failing run.
-              </p>
-            </div>
-
-            <ol className="text-sm space-y-3 mb-5 list-decimal list-inside text-foreground">
-              <li>
-                Open the secrets page for your repo or org:
-                <CodeBlock>https://github.com/{"<your-org>"}/{"<your-repo>"}/settings/secrets/actions</CodeBlock>
-                <p className="text-xs text-muted mt-1 ml-5">
-                  Or for the whole org at once:{" "}
-                  <code className="text-foreground">github.com/organizations/{"<your-org>"}/settings/secrets/actions</code>
-                </p>
-              </li>
-              <li>
-                Click <strong>New repository secret</strong> (or <em>organization secret</em>).
-              </li>
-              <li>
-                <strong>Name:</strong> <code className="text-foreground">ANTHROPIC_API_KEY</code>
-              </li>
-              <li>
-                <strong>Value:</strong> your AI provider API key. Get one at{" "}
-                <a
-                  href="https://console.anthropic.com/settings/keys"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-accent hover:underline"
-                >
-                  console.anthropic.com
-                </a>
-                {" "}&mdash; pay-as-you-go with that provider, no minimum; a typical fix PR costs about two US cents in API spend.
-              </li>
-              <li>Save.</li>
-            </ol>
-
-            <Note>
-              We never see or store your key &mdash; it goes from GitHub Secrets
-              directly to the AI provider at fix-time. You&apos;re billed by the provider
-              for the API usage, not by us.
-            </Note>
-          </Step>
-
-          {/* Step 3 — Trigger */}
-          <Step n={3} title="Push a commit (deliberate or real)" timeEstimate="~1 minute">
-            <p className="text-sm text-muted mb-4">
-              On your next push or pull request, the workflow runs. If
-              everything passes, the gate shows green and you move on. If it
-              finds a fixable bug, Step 4 kicks in.
-            </p>
-            <p className="text-sm text-muted mb-4">
-              <strong>Want to see it work end-to-end?</strong> Add an obvious
-              bug and push:
-            </p>
-            <CodeBlock>{`# Pick any JS/TS file in the repo, add a stray console.log + commit
-echo 'console.log("debug");' >> src/some-file.js
-git add -A && git commit -m "test: trigger gate" && git push`}</CodeBlock>
-            <p className="text-xs text-muted mt-3">
-              The gate flags <code>console.log in library code</code> as
-              error-severity. CI goes red. Auto-fix runs.
+            <Link href="/github/setup" className="btn-cta inline-flex min-h-11 items-center px-5 py-2.5 text-sm">
+              Install the GitHub App
+            </Link>
+            <p className="mt-4 text-sm text-muted">
+              On another git host, skip this step: the CI line in step 4 runs
+              the gate in your own pipeline.
             </p>
           </Step>
 
-          {/* Step 4 — Receive PR */}
-          <Step n={4} title="Watch the fix PR open" timeEstimate="~1 minute">
-            <p className="text-sm text-muted mb-4">
-              Within ~60 seconds of CI failing, a new pull request appears in
-              your repo titled{" "}
-              <code className="text-foreground">
-                GateTest auto-fix — N fixes (M findings total)
-              </code>
-              . It contains:
+          <Step n="3" title="Capture a baseline">
+            <p className="mb-4 text-sm text-muted">
+              Records every current finding in{" "}
+              <code className="text-foreground">.gatetest/baseline.json</code>,
+              so the CLI and the CI line fail only on new ones. It also prints
+              a <code className="text-foreground">reportOnlyUntil</code> date{" "}
+              {REPORT_ONLY_GRACE_DAYS} days out for{" "}
+              <code className="text-foreground">.gatetest.json</code>: until
+              then they report and never block.
             </p>
-
-            <ul className="text-sm space-y-2 mb-5">
-              <Bullet>
-                The actual code fix &mdash; <code>console.log</code> replaced
-                with <code>process.stderr.write</code>, or whatever was
-                appropriate for the specific finding.
-              </Bullet>
-              <Bullet>
-                A before/after scan summary in the PR body.
-              </Bullet>
-              <Bullet>
-                A regression test for the bug (so it can&apos;t silently come
-                back).
-              </Bullet>
-              <Bullet>
-                On Scan + Fix and Forensic Scan tiers: a pair-review comment from a
-                second AI reviewer scoring the fix on 4 axes.
-              </Bullet>
-            </ul>
-
-            <p className="text-sm text-muted">
-              Review it like any other PR. Merge it if you&apos;re happy. Your
-              gate stays red until either this PR merges or you fix it yourself.
+            <CommandBlock command={BASELINE} label="baseline command" />
+            <p className="mb-3 mt-4 text-sm text-muted">
+              Paste the printed snippet into{" "}
+              <code className="text-foreground">.gatetest.json</code> (the
+              wizard writes only the baseline file), then commit both:
             </p>
-          </Step>
-        </div>
-      </Section>
-
-      {/* Troubleshooting */}
-      <Section alt narrow title="Nothing happened on a failing run?">
-        <div className="space-y-4">
-          <Trouble q="The workflow ran but no fix PR appeared.">
-            Check the workflow output for a yellow{" "}
-            <em>&ldquo;auto-repair not configured&rdquo;</em> warning. If you
-            see it, Step 2 didn&apos;t land &mdash; the{" "}
-            <code className="text-foreground">ANTHROPIC_API_KEY</code> secret
-            isn&apos;t set on the repo (or org).
-          </Trouble>
-          <Trouble q="The workflow says &ldquo;auto-repair could not generate any fixes.&rdquo;">
-            The fix engine ran but couldn&apos;t produce a verified patch.
-            Common causes: file too large (&gt; 50KB), config-level finding
-            with no file:line to anchor a fix, or the finding wasn&apos;t a
-            straightforward code change (architecture, dependency choice).
-            Check the per-finding{" "}
-            <code className="text-foreground">[skipped: &hellip;]</code>
-            {" "}lines in the workflow log for the reason.
-          </Trouble>
-          <Trouble q="CI passes but I want to see a fix PR anyway.">
-            The gate only opens PRs when something fails. Try Step 3&apos;s
-            &ldquo;add a deliberate bug&rdquo; trick &mdash; cheapest way to
-            see the loop work end-to-end on a real repo.
-          </Trouble>
-          <Trouble q="I&apos;m on GitLab/Jenkins/CircleCI, not GitHub.">
-            Don&apos;t hand-write the pipeline &mdash;{" "}
-            <code className="text-foreground">npx -p @gatetest/cli gatetest --ci-init gitlab</code>{" "}
-            writes a complete{" "}
-            <code className="text-foreground">.gitlab-ci.yml</code>, and{" "}
-            <code className="text-foreground">--ci-init circleci</code> writes{" "}
-            <code className="text-foreground">.circleci/config.yml</code> (
-            <code className="text-foreground">github</code> is also accepted).
-            Both generate a quick gate on merge requests, a full scan on the
-            main branch, and JUnit + SARIF artifacts wired to the native test
-            reporting. On any other CI,{" "}
-            <code className="text-foreground">npx -p @gatetest/cli gatetest --suite full</code>{" "}
-            from your pipeline runs the same {TOTAL_MODULES} modules. Auto-fix PRs are also
-            available from the CLI via{" "}
-            <code className="text-foreground">gatetest fix --apply</code> and{" "}
-            <code className="text-foreground">--auto-pr</code>.
-          </Trouble>
-        </div>
-      </Section>
-
-      {/* Onboarding an existing repo — baseline mode */}
-      <Section
-        narrow
-        title="Turning it on over an existing codebase"
-        lede={<>
-          Point any scanner at a mature repo and the first run is a backlog you
-          didn&apos;t write. Baseline mode grandfathers everything that exists
-          today, so the gate only ever fails on <strong>new</strong> findings
-          &mdash; you adopt it without stopping to fix years of history first.
-        </>}
-      >
-        <CodeBlock>{`# Snapshot every current finding, then commit the file
-gatetest --baseline
-git add .gatetest/baseline.json && git commit -m "chore: baseline GateTest"
-
-# From now on the gate blocks only on findings that aren't in it
-gatetest --suite full`}</CodeBlock>
-        <ul className="text-muted space-y-2 text-sm leading-relaxed list-disc pl-5 mt-6">
-          <li>
-            Baselined findings stay <strong>visible</strong> in every report.
-            They are silenced for the gate decision, not hidden from you.
-          </li>
-          <li>
-            The count is tracked per file, so you can&apos;t sneak a new
-            problem in behind an old one &mdash; add a second empty catch to a
-            file that already had one baselined and the gate blocks again.
-          </li>
-          <li>
-            Fix a baselined finding and it&apos;s gone for good. Refresh the
-            snapshot after paying down debt with{" "}
-            <code className="text-foreground">gatetest --baseline</code>, or
-            delete{" "}
-            <code className="text-foreground">.gatetest/baseline.json</code>{" "}
-            to see everything again.
-          </li>
-        </ul>
-      </Section>
-
-      {/* Next steps */}
-      <Section alt narrow>
-        <div className="text-center">
-          <h2 className="font-display text-2xl sm:text-3xl font-bold text-foreground mb-4">You&apos;re live. What&apos;s next?</h2>
-          <p className="text-muted max-w-xl mx-auto mb-8">
-            The free path covers most of what you need.
-            {/* Paid tiers are a sales prompt: only while sales are open. */}
-            <SalesGate closed={null}>
-              {" "}Upgrade tiers if you want deeper analysis, pair-review, and
-              cross-finding attack-chain correlation.
-            </SalesGate>
-          </p>
-          <SalesGate closed={<SalesClosedNote className="justify-center mb-6" />}>
-            <div className="flex justify-center mb-3">
-              <Link href="/#pricing" className="btn-cta px-6 py-3 text-sm font-semibold rounded-xl">
-                See pricing &rarr;
+            <CommandBlock command={COMMIT_BASELINE} label="commit commands" />
+            <p className="mt-4 text-sm">
+              <Link href="/docs/baseline" className="inline-flex min-h-6 items-center text-accent hover:underline">
+                How baseline, report-only and strict fit together
               </Link>
-            </div>
-          </SalesGate>
-          <div className="flex flex-wrap justify-center gap-3">
-            <Link href="/docs/configuration" className="btn-secondary px-6 py-3 text-sm font-semibold rounded-xl">
-              Config &amp; suppression
-            </Link>
-            <Link href="/docs/api" className="btn-secondary px-6 py-3 text-sm font-semibold rounded-xl">
-              CLI reference
-            </Link>
-            <Link href="/how-it-works" className="btn-secondary px-6 py-3 text-sm font-semibold rounded-xl">
-              How the fix loop works
-            </Link>
-          </div>
+            </p>
+          </Step>
+
+          <Step n="4" title="Open your first pull request">
+            <p className="mb-4 text-sm text-muted">
+              With the App, the pull request gets a check and a comment on the
+              lines it changed. Findings in files it did not touch are labelled
+              pre-existing and never fail its check. The App does not read the
+              baseline file yet; its switch is{" "}
+              <code className="text-foreground">{`"mode": "strict"`}</code>.
+            </p>
+            <p className="mb-4 text-sm text-muted">
+              In any other CI, add this line to the job:
+            </p>
+            <CommandBlock command={CI_LINE} label="CI command" />
+            <Note>
+              Before the <code className="text-foreground">reportOnlyUntil</code>{" "}
+              date the line never fails the job. From that date, only findings
+              that are not in the baseline fail it. Baselined findings stay
+              visible in every report.
+            </Note>
+          </Step>
+
+          <Step n="Optional" title="Auto-fix with a model provider key">
+            <p className="text-sm text-muted">
+              The gate above runs without a key. A model provider key adds{" "}
+              <code className="text-foreground">gatetest fix --apply</code>,
+              which proposes fixes for you to review. Set it as{" "}
+              <code className="text-foreground">ANTHROPIC_API_KEY</code> in your
+              shell or as a CI secret; usage is billed to your own provider
+              account, and GateTest never stores the key.
+            </p>
+          </Step>
+        </ol>
+      </Section>
+
+      <Section alt narrow title="Common questions">
+        <div className="space-y-4">
+          <Trouble q="The first scan blocked on code we did not write.">
+            That is the backlog, not this change. Step 3 grandfathers it: run{" "}
+            <code className="text-foreground">{BASELINE}</code>, commit the
+            file, and from then on only new findings block.
+          </Trouble>
+          <Trouble q="We use GitLab or CircleCI, not GitHub.">
+            <code className="text-foreground">{npxCommand("--ci-init gitlab")}</code>{" "}
+            writes a complete <code className="text-foreground">.gitlab-ci.yml</code>,
+            and <code className="text-foreground">--ci-init circleci</code> writes{" "}
+            <code className="text-foreground">.circleci/config.yml</code>. On any
+            other CI, the line in step 4 runs from your pipeline;{" "}
+            <code className="text-foreground">--suite full</code> runs every
+            module that applies to a repository, out of {TOTAL_MODULES} in the
+            engine.
+          </Trouble>
+          <Trouble q="How do we make the gate block?">
+            Two switches, both in <code className="text-foreground">.gatetest.json</code>.
+            For the CLI and the CI line, the{" "}
+            <code className="text-foreground">reportOnlyUntil</code> date ends
+            report-only on its own. On the GitHub App,{" "}
+            <code className="text-foreground">{`"mode": "strict"`}</code> turns
+            the advisory check into a failing one.{" "}
+            <Link href="/docs/baseline" className="text-accent hover:underline">Details</Link>.
+          </Trouble>
+        </div>
+      </Section>
+
+      <Section narrow>
+        {/* A plain list, not a nav landmark: the site shell owns navigation
+            (tests/site-shell.test.js), and three next-step links are content. */}
+        <div className="text-center">
+          <h2 className="mb-6 font-display text-2xl font-bold text-foreground sm:text-3xl">Next</h2>
+          <ul className="flex flex-wrap justify-center gap-3">
+            <li><Link href="/docs/baseline" className="btn-secondary inline-flex min-h-11 items-center rounded-xl px-6 py-3 text-sm font-semibold">Baseline and strict mode</Link></li>
+            <li><Link href="/docs/configuration" className="btn-secondary inline-flex min-h-11 items-center rounded-xl px-6 py-3 text-sm font-semibold">Config and suppression</Link></li>
+            <li><Link href="/docs/api" className="btn-secondary inline-flex min-h-11 items-center rounded-xl px-6 py-3 text-sm font-semibold">CLI reference</Link></li>
+          </ul>
         </div>
       </Section>
     </main>
@@ -289,71 +192,37 @@ gatetest --suite full`}</CodeBlock>
 
 /* ----------------------------- subcomponents ----------------------------- */
 
-function Step({
-  n,
-  title,
-  timeEstimate,
-  children,
-  highlight = false,
-}: {
-  n: number;
-  title: string;
-  timeEstimate: string;
-  children: React.ReactNode;
-  highlight?: boolean;
-}) {
+function Step({ n, title, children }: { n: string; title: string; children: ReactNode }) {
+  const optional = !/^\d+$/.test(n);
   return (
-    <div className={`p-6 sm:p-8 ${highlight ? "card-highlight" : "card"}`}>
-      <div className="flex items-start gap-4 mb-4">
-        <div
-          className={`w-10 h-10 rounded-lg flex items-center justify-center font-[var(--font-mono)] font-bold shrink-0 ${
-            highlight
-              ? "bg-accent/15 border border-accent/30 text-accent"
-              : "section-alt border border-border text-foreground"
+    <li className="card p-6 sm:p-8">
+      <div className="mb-4 flex items-start gap-4">
+        <span
+          className={`flex h-10 shrink-0 items-center justify-center rounded-lg border border-border font-[var(--font-mono)] font-bold text-foreground section-alt ${
+            optional ? "px-3 text-xs uppercase tracking-wide" : "w-10"
           }`}
         >
-          {n}
-        </div>
-        <div className="flex-1 min-w-0">
-          <h3 className="font-display text-xl font-semibold mb-1 text-foreground">{title}</h3>
-          <p className="text-xs text-muted">{timeEstimate}</p>
-        </div>
+          {optional ? n : <><span className="sr-only">Step </span>{n}</>}
+        </span>
+        <h2 className="min-w-0 flex-1 pt-1.5 font-display text-xl font-semibold text-foreground">{title}</h2>
       </div>
       <div className="pl-0 sm:pl-14">{children}</div>
-    </div>
+    </li>
   );
 }
 
-// Commands are what the terminal shows, so they stay a dark panel.
-function CodeBlock({ children }: { children: React.ReactNode }) {
+function Note({ children }: { children: ReactNode }) {
   return (
-    <pre className="rounded-lg bg-panel text-emerald-300 border border-panel-border p-4 mb-2 font-[var(--font-mono)] text-xs sm:text-sm overflow-x-auto whitespace-pre-wrap break-all">
-      {children}
-    </pre>
-  );
-}
-
-function Note({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="mt-4 text-xs text-muted section-alt border border-border rounded-lg p-3">
+    <p className="mt-4 rounded-lg border border-border p-3 text-xs text-muted section-alt">
       {children}
     </p>
   );
 }
 
-function Bullet({ children }: { children: React.ReactNode }) {
+function Trouble({ q, children }: { q: string; children: ReactNode }) {
   return (
-    <li className="flex items-start gap-2 text-foreground">
-      <span className="text-accent mt-0.5">&#10003;</span>
-      <span>{children}</span>
-    </li>
-  );
-}
-
-function Trouble({ q, children }: { q: string; children: React.ReactNode }) {
-  return (
-    <details className="card p-4 group">
-      <summary className="font-semibold text-foreground cursor-pointer group-open:mb-3">
+    <details className="card group p-4">
+      <summary className="min-h-6 cursor-pointer font-semibold text-foreground group-open:mb-3">
         {q}
       </summary>
       <p className="text-sm text-muted">{children}</p>

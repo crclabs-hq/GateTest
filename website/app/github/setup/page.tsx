@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { APP_PERMISSIONS, APP_SLUG, appInstallUrl } from "@/app/lib/github-app-permissions";
-import { SITE_URL } from "@/app/lib/site-url";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { SalesGate } from "@/app/components/SalesGate";
@@ -24,11 +23,13 @@ const AFTER_INSTALL = [
   { t: "dim",  text: "  Block on it: set mode: strict in .gatetest.json." },
 ];
 
+// Severity is the word ([FAIL], ERR) and its weight, never a warm or green
+// hue (design law); the accent marks a pass only.
 const T: Record<string, string> = {
   info: "text-panel-muted",
-  pass: "text-emerald-400",
-  fail: "text-red-400",
-  err:  "text-red-300",
+  pass: "text-accent-light",
+  fail: "text-panel-foreground font-semibold",
+  err:  "text-panel-foreground font-semibold",
   dim:  "text-panel-muted",
   sum:  "text-panel-foreground",
   ok:   "text-accent-light font-semibold",
@@ -55,7 +56,7 @@ const GITHUB_ICON = "M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.
 type Step = { n: string; title: string; desc: string };
 
 const FREE_STEPS: Step[] = [
-  { n: "1", title: "Install the app", desc: "Pick individual repos or the whole org. Takes 30 seconds. Free, no card required." },
+  { n: "1", title: "Install the app", desc: "Pick individual repos or the whole org. Free, no card required." },
   { n: "2", title: "Push or open a PR", desc: "GateTest hooks into GitHub webhooks — no config file needed. The free deterministic gate runs automatically on every push." },
   { n: "3", title: "See results in your PR", desc: "Commit status and a PR comment with what the gate found. Fresh installs run in advisory mode — the check stays green until you set mode: strict in .gatetest.json." },
 ];
@@ -96,7 +97,7 @@ export default function GitHubSetup() {
       <PageHero
         eyebrow="GitHub App · free deterministic gate · private repos supported"
         title={<>GateTest on GitHub — <span className="text-accent">install once, forget about config.</span></>}
-        lede={<>Free the moment you install: every push and PR runs the full deterministic engine — secrets, security, CI hardening, supply chain, code quality and more; only the AI-powered modules are skipped — with results posted as commit statuses and PR comments. Want AI code review on every push? Subscribe to Continuous. Want an auto-fix PR? Run a Scan + Fix or Forensic scan at <a href={SITE_URL} className="text-accent hover:underline">gatetest.io</a>.</>}
+        lede={<>Free the moment you install: every push and PR runs the full deterministic engine — secrets, security, CI hardening, supply chain, code quality and more; only the AI-powered modules are skipped — with results posted as commit statuses and PR comments. Want AI code review on every push? Subscribe to Continuous. Want an auto-fix PR? Run a Scan + Fix or Forensic scan at <Link href="/" className="text-accent hover:underline">gatetest.io</Link>.</>}
         actions={<InstallButton />}
       >
         {/* What happens after install — what the CI sees, so it stays a dark panel */}
@@ -118,31 +119,14 @@ export default function GitHubSetup() {
         {/* Install card */}
         <div className="card overflow-hidden mb-10">
           <div className="flex items-center gap-1.5 px-4 py-3 border-b border-border section-alt">
-            <div className="w-3 h-3 rounded-full bg-danger/80" />
-            <div className="w-3 h-3 rounded-full bg-warning/80" />
-            <div className="w-3 h-3 rounded-full bg-success/80" />
-            <span className="ml-3 text-xs text-muted font-mono">github.com/apps/{APP_SLUG}</span>
+            <span className="text-xs text-muted font-mono">github.com/apps/{APP_SLUG}</span>
           </div>
           <div className="p-8 text-center space-y-4">
             <p className="text-sm text-muted">
               Select which repos GateTest can access. Public or private. You control the scope — single repo or entire org.
             </p>
             <InstallButton />
-            <p className="text-xs text-muted">No credit card for the GitHub App install. Scans typically finish in under a minute.</p>
-            {/* Honesty (Forbidden #1): the App is not public yet. GitHub only
-                lets the owning org install a private App, so a customer who
-                clicks through today cannot complete the install. Say so, and
-                point at the path that works now. */}
-            <div className="rounded-lg border border-warning/40 bg-warning/5 px-4 py-3 text-left text-xs text-foreground-secondary leading-relaxed">
-              <strong className="text-warning">Private beta.</strong> The GitHub App is not yet listed publicly, so the
-              install button currently completes only for our own organisation. Everyone else gets the same push / PR gate
-              today from the{" "}
-              <a href="https://github.com/marketplace/actions/gatetest-quality-gate" className="text-accent hover:underline">
-                GateTest Quality Gate Action on the GitHub Marketplace
-              </a>{" "}
-              or the <Link href="/developers" className="text-accent hover:underline">one-line CI installer</Link>. Want the App
-              the day it opens? Email <a href="mailto:support@gatetest.io" className="text-accent hover:underline">support@gatetest.io</a>.
-            </div>
+            <p className="text-xs text-muted">No credit card for the GitHub App install.</p>
           </div>
         </div>
 
@@ -172,15 +156,15 @@ export default function GitHubSetup() {
         </div>
 
         {/* Privacy */}
-        <div className="rounded-xl bg-accent/5 border border-accent/15 px-5 py-4 mb-10 text-xs text-muted leading-relaxed">
-          🔒 <strong className="text-foreground">Code is never stored.</strong> GateTest reads your files, runs them through the modules included in your tier in memory, posts results to GitHub, then discards the source. What we keep is the findings — message, file path, line number — so your report exists. No database of your code. No training on your codebase.
+        <div className="rounded-xl section-alt border border-border px-5 py-4 mb-10 text-xs text-muted leading-relaxed">
+          <strong className="text-foreground">What is kept.</strong> GateTest reads your files, runs the modules in memory, posts results to GitHub, then discards the checkout. It keeps the findings (message, file path, line number) so your report exists. An auto-fix pull request also keeps short before and after snippets of the lines it changed. No training on your codebase.
         </div>
 
         {/* Not on GitHub? */}
         <div className="text-center space-y-3">
-          <p className="text-xs text-muted">Not using the GitHub App? Try the CI workflow installer:</p>
-          <Link href="/developers" className="text-sm text-accent hover:underline">
-            curl | bash install for any git host →
+          <p className="text-xs text-muted">Another git host, or your own CI? Capture a baseline and add one npx line:</p>
+          <Link href="/docs/baseline" className="inline-flex min-h-6 items-center text-sm text-accent hover:underline">
+            Baseline and the CI line →
           </Link>
         </div>
       </Section>

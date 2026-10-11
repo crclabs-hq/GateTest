@@ -45,20 +45,12 @@
   "website/app/github/installed/page.tsx": {
     "colour": 3
   },
-  "website/app/github/setup/page.tsx": {
-    "colour": 8,
-    "duration": 1
-  },
   "website/app/playground/page.tsx": {
     "colour": 27,
     "duration": 1
   },
   "website/app/preview/_components/LiveRun.tsx": {
     "duration": 3
-  },
-  "website/app/quickstart/page.tsx": {
-    "colour": 4,
-    "duration": 6
   },
   "website/app/scan/preview/PreviewResults.tsx": {
     "colour": 22,
