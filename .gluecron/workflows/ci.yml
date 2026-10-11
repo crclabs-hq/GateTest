@@ -41,6 +41,11 @@ name: CI — merge gate
 # timeout-minutes: without it each step is capped at 10 minutes. Declaring
 # it gives the job one 60-minute budget, so a slow step (tests, next build)
 # is not killed at 10 minutes.
+#
+# Enforcement: there is no Gluecron-side required-check binding yet. The
+# merge contract is process-level — a PR merges only against a recorded
+# GREEN run id of this workflow on the exact head, plus an independent
+# review, both recorded on the PR (see GitHub PR #994).
 
 on:
   push:
@@ -167,9 +172,11 @@ jobs:
         run: node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js
 
       # CLAUDE.md's "self-scan LAST" rule is about judging the tree as pushed:
-      # the two steps after this write only gitignored output (.gatetest/,
-      # .next/), so the tree this scan judges IS the pushed tree; they run
-      # after it only because they are the heaviest (OOM isolation).
+      # everything after this step either writes gitignored output (.gatetest/,
+      # .next/) or runs after every scan has already judged the tree (the
+      # build's prebuild writes tracked build-info/changelog JSON, but only in
+      # the final step) — so the tree this scan judges IS the pushed tree; the
+      # heavy steps run after it only for OOM isolation.
       - name: Self-scan green (quick suite, dogfood gate)
         run: export GATETEST_NO_TELEMETRY=1 && node bin/gatetest.js --suite quick --parallel
 
