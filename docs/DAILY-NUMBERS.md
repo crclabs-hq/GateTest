@@ -4,7 +4,62 @@ Newest first. Each entry: merged vs deployed-and-proven (with the proof),
 open not-deployed items with owners, red board cases with owners, the one
 biggest risk and its next action. Sent to the merge steward the same day.
 
-## 2026-10-11
+## 2026-10-11 (final — supersedes the morning tally below in this entry)
+
+- **Merged: 17. Deployed: rolling** (the box pull-deploys GitHub main
+  continuously; probed 22:30Z serving `11003915`, builtAt 22:29:15Z — every
+  merge through #1012 live; #1013/#999/#1014 landed 23:01–23:21Z and deploy
+  on the next tick). **Every merge under the contract**: a measured Gluecron
+  `ci.yml` GREEN on the exact head + an independent adversarial review,
+  both recorded on the PR. The 8-PR pre-migration backlog is fully drained;
+  **zero open PRs at day end besides this entry's own docs PR (#1016)** (main `df6503b8`, Gluecron main synced
+  `24570bcf`).
+  - Morning (recorded below in the original tally): #994 gate, #1005
+    FP-rate, #1006 truth fixes, #1000 deploy+bots to Gluecron.
+  - Afternoon/evening: #1007 docs, #1008 empire-smoke cadence, #996, #988,
+    #993 tallrig status flip, #992 onboarding matrix, #998 sales-pause
+    single gate, #1001 admin primitives, #997 one-baseline vocabulary,
+    #1012 browser-tooling-neutral copy + permanent ratchet (Craig-authorized
+    live), #999 sign-in-keeps-the-scan, #1013 flake fix (closes #1011),
+    #1014 ENGINEERING_STANDARD §8 + the handoff ledger (Craig's
+    account-handover directive; `docs/handoff/LEDGER.json` is now the
+    session-start register).
+- **The gate's four real catches** (defects authors AND independent
+  reviewers missed — measured, each closed against one defendant):
+  site-shell nav landmark on #997; the loadTs `.ts` import on #999 (1 of
+  699 test files, outside every targeted set); the authBypass false
+  positive on #999's capability-token claim route (defendant: the rule —
+  gap filed as #1015 with a control-pair spec); the time-to-verdict
+  ordering flake (measured in run `30c3d912`, fixed and closed as
+  #1011/#1013, re-verified under 2× CPU oversubscription).
+- **Estate finding (corrected 00:07Z by the Gluecron session's
+  measurement):** the empire-smoke schedule NEVER stopped — it fired every
+  30 minutes all evening (16:05 … 23:31Z), every run red on the probed
+  tallrig estate (the known ufw expected-red). The earlier "zero runs
+  since 16:05Z" reading — made twice, independently — was a measurement
+  artifact: the runs-listing API ignores its offset parameter, so every
+  page returns the same newest 30 and the 5-minute cron-ticks crowds the
+  30-minute empire-smoke off it. The real finding is the listing
+  pagination defect (reported to Gluecron) plus the case for their
+  schedule-health alerting; the ufw ruling remains Craig's.
+- **Gluecron build-out** (from GateTest's 13-item requirements list,
+  code-verified by their session first): drafts up same-day — #6341 auto
+  commit statuses, #6342 env fix + RUNNER.md, #6346 runner-reachable
+  origin, #6349 cancel-in-progress. When #6341 deploys, GateTest builds
+  the GitHub branch-protection bridge (merge contract becomes
+  platform-enforced).
+- **Open not-proven items (owners unchanged, all in the handoff ledger):**
+  FP-rate live probe + #1003 board row (admin token — Craig); CRON_SECRET
+  (Craig); box origin flip (Craig); npm release path decision (Craig —
+  GitHub OIDC is dead under the billing outage, token-on-Gluecron is the
+  alternative); tallrig-01 ufw ruling (Craig).
+- **Biggest risk:** unchanged — the box deploys from GitHub main until
+  Craig's origin flip; mains stay content-synced after every merge so the
+  flip can happen any time. New secondary: schedule registrations on
+  Gluecron can die silently (empire-smoke) — their health-alerting item
+  is the fix, our ledger watch is the interim.
+
+### Original morning tally (kept as the dated record)
 
 - **Merged: 4. Deployed: 4** (production probed serving `0398b32b`,
   builtAt 07:23:57Z — every one of today's merges live). **Feature-proven:
