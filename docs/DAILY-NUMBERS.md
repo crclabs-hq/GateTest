@@ -32,10 +32,16 @@ biggest risk and its next action. Sent to the merge steward the same day.
   gap filed as #1015 with a control-pair spec); the time-to-verdict
   ordering flake (measured in run `30c3d912`, fixed and closed as
   #1011/#1013, re-verified under 2× CPU oversubscription).
-- **Estate finding:** the Gluecron empire-smoke schedule silently stopped
-  firing ~16:05Z (zero scheduled runs after, cron-ticks unaffected,
-  workflow file unchanged on main) — ledgered watch entry; cause asked of
-  the Gluecron platform session.
+- **Estate finding (corrected 00:07Z by the Gluecron session's
+  measurement):** the empire-smoke schedule NEVER stopped — it fired every
+  30 minutes all evening (16:05 … 23:31Z), every run red on the probed
+  tallrig estate (the known ufw expected-red). The earlier "zero runs
+  since 16:05Z" reading — made twice, independently — was a measurement
+  artifact: the runs-listing API ignores its offset parameter, so every
+  page returns the same newest 30 and the 5-minute cron-ticks crowds the
+  30-minute empire-smoke off it. The real finding is the listing
+  pagination defect (reported to Gluecron) plus the case for their
+  schedule-health alerting; the ufw ruling remains Craig's.
 - **Gluecron build-out** (from GateTest's 13-item requirements list,
   code-verified by their session first): drafts up same-day — #6341 auto
   commit statuses, #6342 env fix + RUNNER.md, #6346 runner-reachable

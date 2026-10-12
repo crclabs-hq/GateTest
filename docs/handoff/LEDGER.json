@@ -1,6 +1,6 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-11T23:25:00Z",
+  "asOf": "2026-10-12T00:12:00Z",
   "codeOfRecord": "gluecron.com ccantynz/gatetest (GitHub crclabs-hq/GateTest is the distribution mirror; mains content-synced after every merge)",
   "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on GitHub (PUT pulls/N/merge with the pinned sha); sync Gluecron main after each.",
   "entries": [
@@ -36,7 +36,7 @@
       "kind": "decision",
       "title": "tallrig-01 ufw deny of 66.42.121.161 — deliberate isolation or stale rule?",
       "ref": "schedule .gluecron/workflows/empire-smoke.yml (cron */30, ufw rationale in its header)",
-      "state": "Possibly deliberate platform isolation; no allowlist proposed until ruled. MEASURED 2026-10-11T22:41Z: the empire-smoke schedule has NOT fired since about 16:05Z (zero scheduled runs 19:31-22:41Z while cron-ticks fired every 5 min) - see entry watch-empire-smoke-schedule",
+      "state": "Possibly deliberate platform isolation; no allowlist proposed until ruled. MEASURED (Gluecron session, 2026-10-12T00:07Z, via the paged REST listing): the empire-smoke schedule fires every 30 min and EVERY run fails on the tallrig probes (platform-home/api-health/status fetch-failed, cert timeout) — the documented expected-red. An earlier \"schedule stopped\" reading was a tool artifact (runs listing ignores offset).",
       "nextAction": "Craig rules: deliberate (then switch the probe to a neutral vantage) or allow 443 from 161",
       "owner": "Craig"
     },
@@ -77,15 +77,6 @@
       "owner": "any session"
     },
     {
-      "id": "watch-empire-smoke-schedule",
-      "kind": "watch",
-      "title": "empire-smoke schedule stopped firing (~16:05Z 2026-10-11)",
-      "ref": "Gluecron ccantynz/gatetest scheduled runs: list with event=schedule shows only cron-ticks 19:31-22:41Z; last measured empire-smoke fire 16:05Z (cadence proof on crclabs-hq/GateTest#1008)",
-      "state": "Registration possibly dropped after a main sync; cause unmeasured",
-      "nextAction": "Ask the Gluecron platform session why a schedule registration disappears on push/sync, or re-register by touching the workflow file in a gated PR; verify a fire within 30 min after",
-      "owner": "any session"
-    },
-    {
       "id": "docs-daily-numbers-final",
       "kind": "pr",
       "title": "docs: DAILY-NUMBERS 2026-10-11 final tally + ledger refresh",
@@ -93,6 +84,15 @@
       "head": "set at push",
       "state": "in review/gate per the merge contract",
       "nextAction": "Merge on GREEN + APPROVE; last PR of 2026-10-11",
+      "owner": "any session"
+    },
+    {
+      "id": "watch-runs-listing-pagination",
+      "kind": "watch",
+      "title": "Gluecron runs-listing pagination: offset ignored, newest-30 only",
+      "ref": "GET /api/v2/repos/:o/:r/actions/runs — offset parameter ignored (GitHub-style page/per_page works); measured independently by two sessions 2026-10-11/12",
+      "state": "Caused a false 'empire-smoke schedule dead' finding (made twice); Gluecron session has the defect and the paging workaround",
+      "nextAction": "Until fixed upstream: list schedule runs with page/per_page, never offset; verify any 'schedule dead' claim against the paged listing before recording it",
       "owner": "any session"
     }
   ]
