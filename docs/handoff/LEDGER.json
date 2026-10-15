@@ -94,6 +94,16 @@
       "state": "Caused a false 'empire-smoke schedule dead' finding (made twice); Gluecron session has the defect and the paging workaround",
       "nextAction": "Until fixed upstream: list schedule runs with page/per_page, never offset; verify any 'schedule dead' claim against the paged listing before recording it",
       "owner": "any session"
+    },
+    {
+      "id": "pr-admin-w1-6-health",
+      "kind": "pr",
+      "title": "feat(admin): #6 Health and deploy truth (docs/admin-audit/05-synthesis.md row 6, proof 6)",
+      "ref": "gluecron ccantynz/gatetest, branch feat/admin-w1-6-health (PR number recorded on the PR itself)",
+      "head": "set at push",
+      "state": "open, not merged; Gluecron ci.yml run + independent review pending",
+      "nextAction": "Measured GREEN ci.yml on the exact head + an independent review, then merge; after deploy run the proof in the PR body (Proof after deploy)",
+      "owner": "any session"
     }
   ]
 }

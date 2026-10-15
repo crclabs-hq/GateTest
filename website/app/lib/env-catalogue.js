@@ -252,6 +252,24 @@ function isSet(name, env) {
   });
 }
 
+/**
+ * The ONE definition of "Ready": every REQUIRED variable is genuinely set
+ * (isSet — a placeholder does not count). /api/status (and through it the
+ * admin Overview) and the /admin/health self-test both call this. Until
+ * 2026-10-15 the self-test had its own env list, where the AI key was
+ * optional, and called itself ready when no check failed — so the two pages
+ * could disagree about the same deployment (docs/admin-audit/01-measure.md,
+ * "Health": "'Ready' defined differently from Overview").
+ *
+ * @param {Record<string, string|undefined>} [env]
+ * @returns {{ ready: boolean, missing: Array<{ name: string, why: string }> }}
+ */
+function ready(env) {
+  const source = env || process.env;
+  const missing = REQUIRED.filter((v) => !isSet(v.name, source)).map((v) => ({ name: v.name, why: v.why }));
+  return { ready: missing.length === 0, missing };
+}
+
 /** Tier of a name in the catalogue, or null when the catalogue does not know it. */
 function tierOf(name) {
   if (REQUIRED.some((v) => v.name === name)) return 'required';
@@ -271,5 +289,5 @@ function catalogueEntries() {
 
 module.exports = {
   REQUIRED, IMPORTANT, OPTIONAL, OPTIONAL_WHY, ALIASES, IGNORED,
-  isSet, tierOf, catalogueEntries,
+  isSet, ready, tierOf, catalogueEntries,
 };

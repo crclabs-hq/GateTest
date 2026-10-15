@@ -1,9 +1,15 @@
 /**
- * Admin top-bar build facts — the deployed commit vs `origin/main`, and how
- * stale the running build is (issue #691, sidebar/top-bar item 1; reused by
- * the Overview dashboard, item 2 — "live commit vs origin/main and last
- * deploy time (the readiness-probe facts)"). One definition, imported by
- * both (Doctrine #4).
+ * Admin build facts — the deployed commit vs `origin/main`, and whether the
+ * running build is stale (issue #691; the top bar, the Overview and the
+ * /admin/health "Deployed build" panel). One definition, imported by all
+ * three (Doctrine #4).
+ *
+ * STALE MEANS DEPLOYED ≠ MAIN, NEVER AGE (admin PR #6,
+ * docs/admin-audit/05-synthesis.md §4 "Shell", proof 6). Until 2026-10-15 a
+ * build behind main was stale only once it was older than 24 h — so a deploy
+ * that missed the last hour of merges read fresh, the exact case an owner
+ * opens this page to catch — and a build that could not be compared read
+ * fresh while young. Age is shown; it never decides.
  *
  * The deployed commit + build time are read the same way
  * `/api/platform-status` and `public-status-collect.ts` already do:
@@ -25,16 +31,18 @@ export interface BuildStatus {
   builtAt: string | null;
   buildAgeSeconds: number | null;
   /**
-   * True only when main has moved past the deployed commit AND the build is
-   * older than the 24h ceiling. A week-old build identical to main is a quiet
-   * week, not a broken deploy. Null when main could not be compared and the
-   * build is old — unknown, not good and not bad. See isBuildStale().
+   * True when main has commits the deployed build lacks (behind / diverged);
+   * false when deployed = main or ahead of it, however old; null when main
+   * could not be compared — cannot tell. See isBuildStale().
    */
   buildStale: boolean | null;
+  /** The readiness line's relation to main, with its mark. See deployRelation(). */
+  relation: DeployRelation;
   main: {
     /** "ahead" | "behind" | "identical" | "diverged" | "unknown" */
     status: "ahead" | "behind" | "identical" | "diverged" | "unknown";
     behindBy: number | null;
+    aheadBy: number | null;
     commit: string | null;
     checked: boolean;
     reason?: string;
@@ -42,8 +50,14 @@ export interface BuildStatus {
   checkedAt: string;
 }
 
+/** The relation of the deployed build to main, as the readiness line prints it. */
+export interface DeployRelation {
+  /** A mark from the console's one mark table (app/admin/_ui/marks.ts). */
+  mark: "pass" | "high" | "notrun";
+  text: string;
+}
+
 const COMPARE_TIMEOUT_MS = 2500;
-const BUILD_STALE_SECONDS = 24 * 60 * 60;
 
 function repoSlug(): string {
   return process.env.GATETEST_REPO || "crclabs-hq/GateTest";
@@ -55,7 +69,7 @@ function deployedCommit(): string {
 
 async function compareToMain(commit: string): Promise<BuildStatus["main"]> {
   if (!commit || commit === "unknown") {
-    return { status: "unknown", behindBy: null, commit: null, checked: false, reason: "deployed commit unknown" };
+    return { status: "unknown", behindBy: null, aheadBy: null, commit: null, checked: false, reason: "deployed commit unknown" };
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), COMPARE_TIMEOUT_MS);
@@ -71,7 +85,7 @@ async function compareToMain(commit: string): Promise<BuildStatus["main"]> {
       cache: "no-store",
     });
     if (!res.ok) {
-      return { status: "unknown", behindBy: null, commit: null, checked: false, reason: `GitHub API ${res.status}` };
+      return { status: "unknown", behindBy: null, aheadBy: null, commit: null, checked: false, reason: `the compare API answered ${res.status}` };
     }
     const body = (await res.json()) as {
       status?: string;
@@ -93,6 +107,7 @@ async function compareToMain(commit: string): Promise<BuildStatus["main"]> {
     return {
       status,
       behindBy: typeof body.behind_by === "number" ? body.behind_by : null,
+      aheadBy: typeof body.ahead_by === "number" ? body.ahead_by : null,
       commit: mainSha,
       checked: true,
     };
@@ -100,6 +115,7 @@ async function compareToMain(commit: string): Promise<BuildStatus["main"]> {
     return {
       status: "unknown",
       behindBy: null,
+      aheadBy: null,
       commit: null,
       checked: false,
       reason: err instanceof Error ? err.message : "compare failed",
@@ -109,14 +125,36 @@ async function compareToMain(commit: string): Promise<BuildStatus["main"]> {
   }
 }
 
-/** One definition of "the running build is stale" — age only matters when behind main. */
-export function isBuildStale(buildAgeSeconds: number | null, main: BuildStatus["main"]): boolean | null {
-  if (buildAgeSeconds === null) return null;
-  const old = buildAgeSeconds > BUILD_STALE_SECONDS;
+/**
+ * One definition of "the running build is stale": main has commits the
+ * deployed build lacks. Behind or diverged → stale; identical or ahead →
+ * never stale, however old; not compared → null (cannot tell, never fresh).
+ */
+export function isBuildStale(main: BuildStatus["main"]): boolean | null {
   if (main.status === "identical" || main.status === "ahead") return false;
-  if (main.status === "behind") return old;
-  // diverged / unknown: we cannot say whether main moved on.
-  return old ? null : false;
+  if (main.status === "behind" || main.status === "diverged") return true;
+  return null;
+}
+
+/**
+ * The readiness line's relation to main — "= main · 0 behind" is the one
+ * pass; a stale build is ◆ high (the gate path's deployed build is not what
+ * was merged); an uncompared build is ◌ cannot tell, with the reason.
+ */
+export function deployRelation(main: BuildStatus["main"]): DeployRelation {
+  const behind = main.behindBy ?? "?";
+  switch (main.status) {
+    case "identical":
+      return { mark: "pass", text: "= main · 0 behind" };
+    case "ahead":
+      return { mark: "pass", text: `ahead of main by ${main.aheadBy ?? "?"} · 0 behind` };
+    case "behind":
+      return { mark: "high", text: `≠ main · ${behind} behind` };
+    case "diverged":
+      return { mark: "high", text: `≠ main · diverged, ${behind} behind` };
+    default:
+      return { mark: "notrun", text: `cannot tell — ${main.reason ?? "main could not be compared"}` };
+  }
 }
 
 export async function getBuildStatus(): Promise<BuildStatus> {
@@ -133,10 +171,10 @@ export async function getBuildStatus(): Promise<BuildStatus> {
     deployedShortCommit: commit === "unknown" ? "unknown" : commit.slice(0, 7),
     builtAt,
     buildAgeSeconds,
-    buildStale: isBuildStale(buildAgeSeconds, main),
+    buildStale: isBuildStale(main),
+    relation: deployRelation(main),
     main,
     checkedAt: new Date().toISOString(),
   };
 }
 
-export { BUILD_STALE_SECONDS };
