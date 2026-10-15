@@ -8,9 +8,6 @@
   "website/app/components/LiveScanTerminal.tsx": {
     "colour": 9
   },
-  "website/app/components/NotifySignup.tsx": {
-    "colour": 2
-  },
   "website/app/components/UrlScanFlow.tsx": {
     "colour": 11
   },
