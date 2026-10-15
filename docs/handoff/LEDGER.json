@@ -94,6 +94,16 @@
       "state": "Caused a false 'empire-smoke schedule dead' finding (made twice); Gluecron session has the defect and the paging workaround",
       "nextAction": "Until fixed upstream: list schedule runs with page/per_page, never offset; verify any 'schedule dead' claim against the paged listing before recording it",
       "owner": "any session"
+    },
+    {
+      "id": "pr-move-17-report-dir-everywhere",
+      "kind": "pr",
+      "title": "fix(move 17): report dir everywhere — one report location for every writer; MCP writes nothing into the checkout",
+      "ref": "Gluecron ccantynz/gatetest PR on branch fix/move-m17-report-dir-everywhere",
+      "head": "set at push",
+      "state": "opened 2026-10-15; awaiting the Gluecron ci.yml run and an independent review",
+      "nextAction": "Merge on GREEN + APPROVE per the merge contract; then mark LAUNCH_BOARD move 17 evidence with the merge sha",
+      "owner": "any session"
     }
   ]
 }
