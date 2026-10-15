@@ -25,6 +25,7 @@
 const { BLOCK_THRESHOLD, isBlockingFinding } = require('./confidence');
 const { suggestLine } = require('./ignore-file');
 const { toPosix } = require('./repo-path');
+const { bandOf } = require('./severity-map');
 
 const SEVERITY_RANK = { error: 0, warning: 1, info: 2 };
 
@@ -217,10 +218,13 @@ function summarizeFindings(findings) {
       s.modelJudged++;
       if (f.wouldBlock) s.modelJudgedWouldBlock++;
     }
-    if (f.severity === 'error') {
-      if (f.blocking) s.blocking++;
-      else if (f.verdictSource !== 'model') { s.softErrors++; s.hiddenLowConfidence++; }
-    } else if (f.severity === 'warning') s.warnings++;
+    // The band is the severity map's answer (src/core/severity-map.js), the
+    // same one the PR comment and the hosted free suite print per finding.
+    const band = bandOf(f);
+    if (band === 'blocking') s.blocking++;
+    else if (band === 'held') {
+      if (f.verdictSource !== 'model') { s.softErrors++; s.hiddenLowConfidence++; }
+    } else if (band === 'warning') s.warnings++;
     else s.info++;
   }
   return s;

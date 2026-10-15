@@ -69,7 +69,7 @@ const REQUIRED_KEYS = [
   'version', 'generatedAt', 'suite', 'module', 'project', 'files', 'passed', 'gateStatus', 'exitCode',
   'nothingChecked', 'summary', 'counts', 'modules', 'checks', 'duration', 'deferred', 'failedModules', 'report', 'issues',
 ];
-const ISSUE_KEYS = ['id', 'module', 'ruleId', 'severity', 'message', 'file', 'line', 'column', 'blocking', 'confidence', 'fixable', 'suggestion', 'ignoreLine'];
+const ISSUE_KEYS = ['id', 'module', 'ruleId', 'severity', 'message', 'file', 'line', 'column', 'blocking', 'band', 'confidence', 'fixable', 'suggestion', 'ignoreLine'];
 
 function assertShape(doc) {
   for (const k of REQUIRED_KEYS) assert.ok(Object.prototype.hasOwnProperty.call(doc, k), `missing top-level key "${k}"`);

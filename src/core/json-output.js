@@ -33,6 +33,7 @@ const { repoRelative, toPosix } = require('./repo-path');
 
 const PKG_VERSION = require('../../package.json').version;
 const { REPORT_SCHEMA_VERSION, blocksGate } = require('./report-schema');
+const { bandOf } = require('./severity-map');
 
 /** The severities an issue may carry — pinned so a consumer can switch on them. */
 const SEVERITIES = ['error', 'warning', 'info'];
@@ -136,6 +137,10 @@ function buildJsonOutput(summary, ctx) {
       line: intOrNull(f.line),
       column,
       blocking: f.blocking === true,
+      // The severity map's one answer (src/core/severity-map.js): blocking,
+      // held (an error the gate does not enforce), warning or info — the
+      // same band the hosted free suite and the PR comment print.
+      band: bandOf(f),
       confidence: typeof f.confidence === 'number' ? f.confidence : null,
       // A fix the engine can apply itself (`gatetest --fix` / the fix engine)
       fixable: typeof c.autoFix === 'function' || c.fixable === true,
