@@ -31,6 +31,7 @@ const { siteUrl } = require('./core/site-url');
 // execSync, so reaching for it is a visible change rather than a one-liner.
 const { execFileSync } = require('child_process');
 const { blocksGate } = require('./core/report-schema');
+const { resolveReportDir } = require('./core/report-paths');
 
 const PORT = process.env.PORT || 3333;
 const APP_ID = process.env.GATETEST_APP_ID;
@@ -276,7 +277,9 @@ async function cloneAndScan(owner, name, branch, token) {
     }
 
     // Parse results from JSON report
-    const reportPath = path.join(tmpDir, '.gatetest/reports/gatetest-report-latest.json');
+    // Where the child wrote it — the one report-location definition, which
+    // the child resolved from the same env (move 17).
+    const reportPath = path.join(resolveReportDir(tmpDir), 'gatetest-report-latest.json');
     let report = null;
     if (fs.existsSync(reportPath)) {
       try { report = JSON.parse(fs.readFileSync(reportPath, 'utf-8')); } catch {} // error-ok — malformed JSON treated as missing report

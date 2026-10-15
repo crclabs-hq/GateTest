@@ -1,62 +1,93 @@
 'use strict';
 /**
- * One resolved-path helper for every on-disk artifact GateTest writes into
- * the SCANNED repo: the JSON/HTML/compliance reports and the two memory
- * stores (`.gatetest/memory.json`, `.gatetest/memory/*.json`).
+ * Where GateTest writes inside (or instead of inside) the SCANNED repo — the
+ * one definition every writer and reader resolves through (Doctrine #4).
  *
  * Customer complaint C22 (2026-09-25): every scan wrote ~134 KB into the
- * scanned checkout with no CLI opt-out — a CI runner, a monorepo, or anyone
- * scanning a read-only tree got a dirty `git status` it could not avoid.
- * `--report-dir` / `GATETEST_REPORT_DIR` relocate all of it to one place;
- * `--no-artifacts` / `GATETEST_NO_ARTIFACTS=1` writes none of it. Both are
- * normalized into the env vars below by `bin/gatetest.js` BEFORE the
- * `GateTestConfig` and any memory store is constructed, so this file is the
- * single place that decides precedence (CLI flag > env var > `.gatetest.json`
- * `reporting.outputDir` > hardcoded default) for every consumer — reporters
- * that hold a `config` object and memory writers that only hold a bare
- * `projectRoot` string both resolve through here (doctrine #4: one
- * definition, imported).
+ * scanned checkout with no CLI opt-out. `--report-dir` / `GATETEST_REPORT_DIR`
+ * relocate all of it to one place; `--no-artifacts` / `GATETEST_NO_ARTIFACTS=1`
+ * writes none of it. Both are normalized into the env vars below by
+ * `bin/gatetest.js` BEFORE `GateTestConfig` or any memory store is built.
+ *
+ * Move 17 audit (2026-10-15, measured on a fresh fixture): the C22 fix only
+ * reached the writers that already imported this file. `--report-dir OUT
+ * --sarif --junit` still wrote `gatetest-results.sarif` / `.xml` into
+ * `<project>/.gatetest/reports/` (both reporters hardcoded the join), the
+ * ETA history landed at `OUT/reports/` while every other file sat flat in
+ * `OUT/`, and the MCP server wrote 8 files into every checkout it scanned.
+ *
+ * THE LAYOUT — two directories, and nothing GateTest generates lives anywhere
+ * else in the project:
+ *
+ * | Directory    | Default                     | --report-dir OUT | Holds                                                         |
+ * |--------------|-----------------------------|------------------|---------------------------------------------------------------|
+ * | report dir   | `<project>/.gatetest/reports` | `OUT`          | JSON / HTML / SARIF / JUnit / compliance reports, scan history, ETA history, mutation + crawl reports |
+ * | artifact root| `<project>/.gatetest`         | `OUT`          | memory.json, memory/, .eslintcache, sbom.cyclonedx.json, screenshots/, cache.json |
+ *
+ * `--no-artifacts`: neither directory is written. The crawl report is the one
+ * file a run must read back (its exit code is built from it), so under
+ * `--no-artifacts` it goes to the OS temp dir — still never the checkout.
+ *
+ * Precedence for the report dir: CLI flag > env var > `.gatetest.json`
+ * `reporting.outputDir` > default. The configured `reporting.outputDir` is
+ * only visible to callers holding a `config`; a caller holding a bare
+ * project root gets flag > env > default. Committed INPUTS (`.gatetest.json`,
+ * `.gatetest/baseline.json`, `.gatetest/accepted-risks.json`, visual
+ * baselines) are not artifacts and never move.
+ *
+ * `tests/report-dir-everywhere.test.js` fails on a `.gatetest` + `reports`
+ * path built anywhere else under `src/` or `bin/`.
  */
 
+const fs = require('fs');
 const path = require('path');
 
 /** Default reports directory, relative to the project root. */
 const DEFAULT_REPORT_DIR = '.gatetest/reports';
 
-/** Default root the memory stores live under, relative to the project root. */
+/** Default artifact root (memory stores, caches), relative to the project root. */
 const DEFAULT_ROOT_DIR = '.gatetest';
 
-/** `--report-dir <path>` / `GATETEST_REPORT_DIR` — redirects every reporter. */
+/** `--report-dir <path>` / `GATETEST_REPORT_DIR` — redirects every writer. */
 const ENV_REPORT_DIR = 'GATETEST_REPORT_DIR';
 
 /** `--no-artifacts` / `GATETEST_NO_ARTIFACTS=1` — suppresses every disk write. */
 const ENV_NO_ARTIFACTS = 'GATETEST_NO_ARTIFACTS';
 
-/**
- * Absolute reports directory for this config. Every reporter that writes
- * under `reporting.outputDir` (json/html/compliance) and the CLI's own
- * report reader (`gatetest --report`) call this instead of each re-deriving
- * `config.get('reporting.outputDir') || DEFAULT_REPORT_DIR` + `path.resolve`.
- *
- * @param {{ get(key: string): any, projectRoot: string }} config
- */
-function resolveReportDir(config) {
-  const configured = config.get('reporting.outputDir') || DEFAULT_REPORT_DIR;
-  return path.resolve(config.projectRoot, configured);
+/** A GateTestConfig-shaped object (has `get` and `projectRoot`). */
+function isConfig(x) {
+  return Boolean(x) && typeof x === 'object' && typeof x.get === 'function' && typeof x.projectRoot === 'string';
 }
 
 /**
- * Absolute root the memory stores write under. Mirrors `resolveReportDir`
- * but reads the env var directly rather than through a `config` object,
- * because every memory call site (`src/core/runner.js`, `src/core/noise-
- * model.js`, `src/core/scan-telemetry.js`, `src/modules/spine-health.js`,
- * `src/index.js`) holds only a bare `projectRoot` string.
+ * Absolute reports directory.
+ *
+ * Accepts a config (reporters, modules — honours `.gatetest.json`
+ * `reporting.outputDir`, which `GateTestConfig` has already overlaid with
+ * the flag/env pair) or a bare project root string (memory stores, scan
+ * history, the crawl report, out-of-process readers — flag/env/default).
+ *
+ * @param {{ get(key: string): any, projectRoot: string } | string} configOrRoot
+ * @returns {string}
+ */
+function resolveReportDir(configOrRoot) {
+  if (isConfig(configOrRoot)) {
+    const configured = configOrRoot.get('reporting.outputDir') || DEFAULT_REPORT_DIR;
+    return path.resolve(configOrRoot.projectRoot, configured);
+  }
+  const projectRoot = String(configOrRoot || process.cwd());
+  const override = process.env[ENV_REPORT_DIR];
+  if (override) return path.resolve(projectRoot, override);
+  return path.join(projectRoot, DEFAULT_REPORT_DIR);
+}
+
+/**
+ * Absolute artifact root: memory stores, caches, the SBOM, screenshots.
  *
  * When `--report-dir` / `GATETEST_REPORT_DIR` has redirected reports away
- * from the default, memory relocates to that SAME path (not underneath a
+ * from the default, this relocates to that SAME path (not underneath a
  * second `.gatetest` inside it) — a directory the customer named is the one
- * place they agreed GateTest may write, full stop. Otherwise memory keeps
- * living at the historical `<project>/.gatetest` root.
+ * place they agreed GateTest may write, full stop.
  *
  * @param {string} projectRoot
  */
@@ -66,9 +97,57 @@ function resolveMemoryRoot(projectRoot) {
   return path.join(projectRoot, DEFAULT_ROOT_DIR);
 }
 
-/** Are on-disk artifacts (reports + memory) suppressed for this process? */
-function artifactsDisabled() {
-  return process.env[ENV_NO_ARTIFACTS] === '1';
+/**
+ * Are on-disk artifacts suppressed? Reads the env pair, and — when a config
+ * is passed — `reporting.noArtifacts` too (which `GateTestConfig` sets from
+ * the same env, so a config holder and a bare-root holder always agree).
+ *
+ * @param {{ get(key: string): any } | undefined} [config]
+ */
+function artifactsDisabled(config) {
+  if (process.env[ENV_NO_ARTIFACTS] === '1') return true;
+  return Boolean(config && typeof config.get === 'function' && config.get('reporting.noArtifacts'));
+}
+
+/**
+ * The reports directory, created, ready to write — or null when artifacts
+ * are off. Every report writer calls this instead of `mkdirSync` on a join
+ * of its own, so `--report-dir` and `--no-artifacts` reach it by
+ * construction.
+ *
+ * @param {{ get(key: string): any, projectRoot: string } | string} configOrRoot
+ * @returns {string | null}
+ */
+function writableReportDir(configOrRoot) {
+  if (artifactsDisabled(isConfig(configOrRoot) ? configOrRoot : undefined)) return null;
+  const dir = resolveReportDir(configOrRoot);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/**
+ * Policy for a long-lived embedder that scans checkouts it does not own
+ * (the MCP server): write NOTHING into them. Artifacts are switched off for
+ * the process unless the operator named an ABSOLUTE `GATETEST_REPORT_DIR`
+ * (and did not also ask for no artifacts) — a relative one would resolve
+ * inside each scanned checkout, so it is dropped. Mutates the env it is given (the process env by default) and
+ * says what it decided, so the server can print it.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{ mode: 'report-dir', dir: string } | { mode: 'none', droppedRelative?: string }}
+ */
+function applyEmbedderArtifactPolicy(env = process.env) {
+  const dir = env[ENV_REPORT_DIR];
+  if (env[ENV_NO_ARTIFACTS] !== '1' && dir && path.isAbsolute(dir)) {
+    return { mode: 'report-dir', dir };
+  }
+  const decision = { mode: 'none' };
+  if (dir) {
+    delete env[ENV_REPORT_DIR];
+    decision.droppedRelative = dir;
+  }
+  env[ENV_NO_ARTIFACTS] = '1';
+  return decision;
 }
 
 module.exports = {
@@ -79,4 +158,6 @@ module.exports = {
   resolveReportDir,
   resolveMemoryRoot,
   artifactsDisabled,
+  writableReportDir,
+  applyEmbedderArtifactPolicy,
 };

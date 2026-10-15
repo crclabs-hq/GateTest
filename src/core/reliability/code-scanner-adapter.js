@@ -25,14 +25,16 @@
 
 const path = require("path");
 const { repoRelative } = require('../repo-path');
+const { resolveReportDir } = require('../report-paths');
 const fs = require("fs");
 
 /**
- * Find the most recently-modified JSON report file under
- * <projectRoot>/.gatetest/reports/. Returns the absolute path or null.
+ * Find the most recently-modified JSON report file in the report dir the
+ * child CLI wrote to (`report-paths.js`, resolved from the same env — move
+ * 17). Returns the absolute path or null.
  */
 function findLatestReport(projectRoot, _fs = fs, notBeforeMs = 0) {
-  const dir = path.join(projectRoot, ".gatetest", "reports");
+  const dir = resolveReportDir(projectRoot);
   if (!_fs.existsSync(dir)) return null;
   const entries = _fs.readdirSync(dir);
   // Only consider files matching the actual gatetest report pattern.

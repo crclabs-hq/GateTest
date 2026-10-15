@@ -83,6 +83,15 @@ const { aiFix } = require('../src/core/ai-fix-engine.js');
 const { MemoryStore } = require('../src/core/memory.js');
 const { computeSmartSuite } = require('../src/core/smart-suite-selector.js');
 const { apiBaseUrl, siteUrl } = require('../src/core/site-url.js');
+const { applyEmbedderArtifactPolicy } = require('../src/core/report-paths.js');
+
+// Move 17 (2026-10-15): this server scans checkouts it does not own, and
+// until now every scan_local / run_module / verify_fix wrote eight files
+// into `<checkout>/.gatetest/` (reports, history, memory) — the CLI had
+// --no-artifacts, this surface never used it. Applied at load, before any
+// GateTest is constructed, so every tool below inherits it. An operator who
+// wants the reports names an ABSOLUTE GATETEST_REPORT_DIR for the server.
+const ARTIFACT_POLICY = applyEmbedderArtifactPolicy(process.env);
 
 // Derived, never typed. Two hardcoded '1.59.0' literals had drifted two
 // releases behind package.json, and this string is what an MCP client shows
@@ -1258,7 +1267,11 @@ async function handleAuditLog(args) {
     const runs = Array.isArray(scans?.runs) ? scans.runs.slice(-limit).reverse() : [];
     const lines = [`## GateTest Audit Log for \`${projectPath}\``, ''];
     if (totalScans === 0) {
-      lines.push('No scans on record. Run GateTest at least once to populate the memory store.');
+      lines.push('No scans on record. Run the GateTest CLI in this checkout at least once to populate the memory store.');
+      // Move 17: say why MCP scans did not add to it, rather than implying they would.
+      if (ARTIFACT_POLICY.mode === 'none') {
+        lines.push('Scans run through this MCP server write nothing into the checkout, so they are not recorded here — give the server an absolute GATETEST_REPORT_DIR to keep a history.');
+      }
       return { content: [{ type: 'text', text: lines.join('\n') }] };
     }
     lines.push(`**Total scans:** ${totalScans}  |  **Showing:** last ${runs.length} (newest first)`);
@@ -2573,14 +2586,24 @@ if (isMain || startedByProxyBin) {
   // one — there is no other signal a user gets that it is alive and ready
   // for a client to connect. One line, stderr only (stdout is the JSON-RPC
   // stream and must stay clean).
-  process.stderr.write(`GateTest MCP server listening on stdio, ${TOOLS.length} tools\n`);
+  process.stderr.write(`GateTest MCP server listening on stdio, ${TOOLS.length} tools; ${describeArtifactPolicy(ARTIFACT_POLICY)}\n`);
   await startServer();
 }
 
-// Test-only surface — NOT part of the MCP protocol. See tests/mcp-verify-fix.test.js
-// and tests/mcp-eyes-tools.test.js.
+/** The startup line's account of where scans write (never silently). */
+function describeArtifactPolicy(policy) {
+  if (policy.mode === 'report-dir') return `scan reports go to ${policy.dir}`;
+  const dropped = policy.droppedRelative ? ` (ignored relative GATETEST_REPORT_DIR "${policy.droppedRelative}" — it would land inside each checkout; use an absolute path)` : '';
+  return `scans write nothing into the checkout${dropped}`;
+}
+
+// Test-only surface — NOT part of the MCP protocol. See tests/mcp-verify-fix.test.js,
+// tests/mcp-eyes-tools.test.js and tests/report-dir-everywhere.test.js.
 export {
   TOOLS,
+  ARTIFACT_POLICY,
+  handleScanLocal,
+  handleRunModule,
   handleVerifyFix,
   handleCaptureScreenshot,
   handleGetVisualDiff,

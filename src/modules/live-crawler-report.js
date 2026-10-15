@@ -2,7 +2,23 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { URL } = require('url');
+const { resolveReportDir, artifactsDisabled } = require('../core/report-paths');
+
+/**
+ * The crawl report's directory (move 17): the report dir like every other
+ * report (so `--report-dir` reaches it), except under `--no-artifacts`,
+ * where it goes to the OS temp dir. The crawl is the one run that must read
+ * its own report back — `bin/gatetest.js` builds the exit code and the
+ * `--format json` document from it — so it cannot simply skip the write;
+ * it can keep it out of the checkout. Until 2026-10-15 this hardcoded
+ * `<project>/.gatetest/reports` and ignored both flags.
+ */
+function crawlReportDir(projectRoot) {
+  if (artifactsDisabled()) return path.join(os.tmpdir(), 'gatetest-crawl');
+  return resolveReportDir(projectRoot);
+}
 
 /**
  * One definition of where a crawl's feedback report lives on disk — imported
@@ -18,7 +34,7 @@ const { URL } = require('url');
  * key off and is a last-crawl viewer by design.
  */
 function crawlReportPaths(projectRoot, baseUrl) {
-  const reportDir = path.resolve(projectRoot, '.gatetest/reports');
+  const reportDir = crawlReportDir(projectRoot);
   const runKey = `${process.pid}-${originSlug(baseUrl)}`;
   return {
     reportDir,
