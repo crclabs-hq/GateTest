@@ -32,24 +32,6 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { scoreToGrade } = require('./health-score');
 
-/**
- * Severity per quick-tier module. The module envelope carries plain strings
- * in `details`, so there is no per-finding severity at this layer; assigning
- * a defensible severity per module beats fabricating per-line precision.
- *
- * secrets / syntax stop a release — error (blocking).
- * lint / codeQuality are real findings that do not stop a release — warning.
- */
-const SEVERITY_BY_MODULE = Object.freeze({
-  secrets: 'error',
-  syntax: 'error',
-  lint: 'warning',
-  codeQuality: 'warning',
-});
-
-/** A module we have not classified is a warning, never a blocker. */
-const DEFAULT_MODULE_SEVERITY = 'warning';
-
 /** First blocking finding costs this; it alone drops the result below B. */
 const BLOCKING_FIRST_PENALTY = 30;
 /** Each additional blocking finding. */
@@ -73,35 +55,30 @@ const GRADE_COLORS = Object.freeze({
 /** Used when nothing was checked — grey, never a green tick (Doctrine #6). */
 const NOT_CHECKED_COLOR = '#6b7280';
 
-/** @param {string} name */
-function severityForModule(name) {
-  return Object.prototype.hasOwnProperty.call(SEVERITY_BY_MODULE, name)
-    ? SEVERITY_BY_MODULE[name]
-    : DEFAULT_MODULE_SEVERITY;
-}
-
 /** @param {unknown} n */
 function nonNegInt(n) {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
 }
 
 /**
- * Split a module list's findings into blocking / warning / info counts.
- * @param {Array<{name?:string, status?:string, issues?:number}>} modules
+ * Band counts in the shape the grade reads. `counts` comes from the severity
+ * map (`countBands` over the engine's ranked findings) — never from which
+ * module reported a finding. Until 2026-10-15 this file kept its own
+ * per-MODULE table (`codeQuality` → warning), which is how one console.log
+ * was a warning on /playground, info on the preview and an error in the CLI.
+ *
+ * @param {{blocking?:number, held?:number, warning?:number, info?:number}|null|undefined} counts
  */
-function countFindingsBySeverity(modules) {
-  const out = { blocking: 0, warnings: 0, info: 0, total: 0 };
-  const list = Array.isArray(modules) ? modules : [];
-  for (const m of list) {
-    if (!m || typeof m !== 'object') continue;
-    const issues = nonNegInt(m.issues);
-    if (issues === 0) continue;
-    const severity = severityForModule(String(m.name || ''));
-    if (severity === 'error') out.blocking += issues;
-    else if (severity === 'info') out.info += issues;
-    else out.warnings += issues;
-  }
-  out.total = out.blocking + out.warnings + out.info;
+function normaliseCounts(counts) {
+  const c = counts || {};
+  const out = {
+    blocking: nonNegInt(c.blocking),
+    held: nonNegInt(c.held),
+    warnings: nonNegInt(c.warning),
+    info: nonNegInt(c.info),
+    total: 0,
+  };
+  out.total = out.blocking + out.held + out.warnings + out.info;
   return out;
 }
 
@@ -119,25 +96,33 @@ function blockingPenalty(blocking) {
 
 /**
  * "0 blocking · 71 warnings" — both numbers, always, so a reader never has to
- * work out which of them produced the grade.
- * @param {{blocking:number, warnings:number, info:number}} counts
+ * work out which of them produced the grade. Held errors and info are named
+ * when there are any, in the severity map's own words.
+ * @param {{blocking:number, held?:number, warnings:number, info:number}} counts
  */
 function formatFindingCounts(counts) {
-  const parts = [
-    `${counts.blocking} blocking`,
-    `${counts.warnings} warning${counts.warnings === 1 ? '' : 's'}`,
-  ];
+  const held = nonNegInt(counts.held);
+  const parts = [`${counts.blocking} blocking`];
+  if (held > 0) parts.push(`${held} error${held === 1 ? '' : 's'} not blocking`);
+  parts.push(`${counts.warnings} warning${counts.warnings === 1 ? '' : 's'}`);
   if (counts.info > 0) parts.push(`${counts.info} info`);
   return parts.join(' · ');
 }
 
 /**
- * @param {Array<{name?:string, status?:string, issues?:number}>} modules
+ * The free suite's grade. Only BLOCKING findings fail it (the gate's rule);
+ * held errors and warnings cost a small, capped amount; info costs nothing.
+ *
+ * @param {{
+ *   modules: Array<{name?:string, status?:string}>,
+ *   counts: {blocking?:number, held?:number, warning?:number, info?:number},
+ * }} input  `counts` from the severity map over the engine's findings
  * @returns {{
  *   score: number|null,
  *   grade: string,
  *   gradeColor: string,
  *   blocking: number,
+ *   held: number,
  *   warnings: number,
  *   info: number,
  *   total: number,
@@ -146,10 +131,10 @@ function formatFindingCounts(counts) {
  *   summary: string,
  * }}
  */
-function computeScanGrade(modules) {
-  const list = Array.isArray(modules) ? modules : [];
+function computeScanGrade(input) {
+  const list = Array.isArray(input && input.modules) ? input.modules : [];
   const ran = list.filter((m) => m && typeof m === 'object' && m.status && m.status !== 'skipped');
-  const counts = countFindingsBySeverity(ran);
+  const counts = normaliseCounts(input && input.counts);
   const countLabel = formatFindingCounts(counts);
 
   // Doctrine #1's third state. No module produced a result, so there is no
@@ -160,6 +145,7 @@ function computeScanGrade(modules) {
       grade: '—',
       gradeColor: NOT_CHECKED_COLOR,
       blocking: 0,
+      held: 0,
       warnings: 0,
       info: 0,
       total: 0,
@@ -171,15 +157,16 @@ function computeScanGrade(modules) {
 
   const score = Math.max(
     0,
-    Math.min(100, 100 - blockingPenalty(counts.blocking) - warningPenalty(counts.warnings))
+    Math.min(100, 100 - blockingPenalty(counts.blocking) - warningPenalty(counts.held + counts.warnings))
   );
   const grade = scoreToGrade(score);
 
   let summary;
   if (counts.blocking > 0) {
-    summary = `Grade ${grade} — ${counts.blocking} blocking finding${counts.blocking === 1 ? '' : 's'} set the grade. ${counts.warnings} warning${counts.warnings === 1 ? '' : 's'} counted but not blocking.`;
-  } else if (counts.warnings > 0) {
-    summary = `Grade ${grade} — no blocking findings. ${counts.warnings} warning${counts.warnings === 1 ? '' : 's'} counted; warnings alone do not fail the gate.`;
+    const heldPart = counts.held > 0 ? `${counts.held} error${counts.held === 1 ? '' : 's'} not blocking and ` : '';
+    summary = `Grade ${grade} — ${counts.blocking} blocking finding${counts.blocking === 1 ? '' : 's'} set the grade. ${heldPart}${counts.warnings} warning${counts.warnings === 1 ? '' : 's'} counted but not blocking.`;
+  } else if (counts.held + counts.warnings > 0) {
+    summary = `Grade ${grade} — no blocking findings. ${countLabel} counted; nothing here fails the gate.`;
   } else {
     summary = `Grade ${grade} — no findings from the modules that ran.`;
   }
@@ -189,6 +176,7 @@ function computeScanGrade(modules) {
     grade,
     gradeColor: GRADE_COLORS[grade] || NOT_CHECKED_COLOR,
     blocking: counts.blocking,
+    held: counts.held,
     warnings: counts.warnings,
     info: counts.info,
     total: counts.total,
@@ -366,8 +354,6 @@ function formatDurationHeadline(timing) {
 }
 
 module.exports = {
-  SEVERITY_BY_MODULE,
-  DEFAULT_MODULE_SEVERITY,
   BLOCKING_FIRST_PENALTY,
   BLOCKING_EXTRA_PENALTY,
   WARNING_PENALTY_CAP,
@@ -376,8 +362,7 @@ module.exports = {
   GRADE_COLORS,
   NOT_CHECKED_COLOR,
   SOURCE_LABELS,
-  severityForModule,
-  countFindingsBySeverity,
+  normaliseCounts,
   warningPenalty,
   blockingPenalty,
   formatFindingCounts,

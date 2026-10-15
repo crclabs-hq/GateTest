@@ -23,6 +23,7 @@
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
 const { computeGateVerdict } = require('./gate-verdict');
+const { bandOf, bandLabel } = require('./severity-map');
 
 const GITHUB_API = 'https://api.github.com';
 const STATUS_CONTEXT = 'gatetest / scan';
@@ -320,7 +321,11 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
         : `### What matters (${Math.min(top.length, ranked.length)} of ${ranked.length}, ranked)`);
       lines.push('');
       for (const f of top) {
-        const sev = f.blocking ? '🔴' : f.severity === 'error' ? '🟠' : f.severity === 'warning' ? '🟡' : '🔵';
+        // Shape and word from the severity map (src/core/severity-map.js) —
+        // the same band the CLI's JSON and the hosted free suite give this
+        // finding. Until 2026-10-15 this was four coloured dots, a second
+        // severity vocabulary that a reader without colour could not read.
+        const sev = bandLabel(bandOf(f));
         const where = f.file ? linkifyFinding(`${f.file}${f.line ? `:${f.line}` : ''}`, owner, repoName, sha) : '';
         const conf = typeof f.confidence === 'number' && f.confidence < 1 ? ` · confidence ${Math.round(f.confidence * 100)}%` : '';
         const tag = attributed

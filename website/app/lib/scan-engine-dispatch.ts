@@ -57,6 +57,10 @@ interface EngineDispatchInput {
   fileContents: RepoFile[];
   token?: string;
   deadlineMs?: number;
+  /** Called as each module finishes, with the envelope the result will
+   *  carry — the /playground stream's progress events. Either engine calls
+   *  it; a throwing callback never stops the scan. */
+  onModuleEnd?: (module: ModuleResultEnvelope) => void;
 }
 
 export interface RankedFinding {
@@ -100,6 +104,7 @@ interface CliEngineRunner {
     suite: string;
     deadlineMs?: number;
     skipModules?: string[];
+    onModuleEnd?: (module: ModuleResultEnvelope) => void;
   }) => Promise<{
     modules: ModuleResultEnvelope[];
     totalIssues: number;
@@ -181,7 +186,13 @@ export function hostedModulesForTier(tier: string): string[] | null {
 }
 
 export async function runEngineForTier(input: EngineDispatchInput): Promise<EngineDispatchResult> {
-  const { tier, owner, repo, files, fileContents, token, deadlineMs } = input;
+  const { tier, owner, repo, files, fileContents, token, deadlineMs, onModuleEnd } = input;
+  // A progress listener that throws must not take the scan down with it.
+  const notify = onModuleEnd
+    ? (m: ModuleResultEnvelope) => {
+        try { onModuleEnd(m); } catch { /* error-ok — the caller's progress hook failing is not a failed scan */ }
+      }
+    : undefined;
   const cliEnabled = process.env.GATETEST_DISABLE_CLI_ENGINE !== "1" && CLI_ENGINE_TIERS.has(tier);
 
   if (cliEnabled) {
@@ -193,6 +204,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
         suite: engineSuiteForTier(tier),
         deadlineMs,
         skipModules: skipModulesForTier(tier),
+        onModuleEnd: notify,
       });
       if (cliResult.modules.length > 0) {
         return {
@@ -212,6 +224,6 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
     }
   }
 
-  const fallback = await runTier(tier, { owner, repo, files, fileContents, token, deadlineMs });
+  const fallback = await runTier(tier, { owner, repo, files, fileContents, token, deadlineMs }, notify);
   return { modules: fallback.modules, totalIssues: fallback.totalIssues, engineUsed: "runTier" };
 }

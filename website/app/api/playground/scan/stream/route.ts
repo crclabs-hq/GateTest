@@ -4,28 +4,28 @@
  * POST /api/playground/scan/stream
  * Body: { repo_url: string }
  *
- * Same free, no-auth, quick-tier (4 modules) scan as the non-streaming
- * route — this does NOT run the paid 122-module catalog for free (that
- * would give away the $99+ product). What it adds:
+ * The same free, no-auth FREE SUITE as the non-streaming route and the
+ * preview API — the engine's quick suite restricted to the modules the free
+ * tier is sold as, minus what the host never executes (free-suite.js,
+ * scan-engine-dispatch.ts `hostedModulesForTier`). It does NOT run the paid
+ * catalogue for free. What it adds:
  *
- *   - Real per-module completion events as the quick tier actually
- *     finishes each module (runTier's new onModuleComplete callback),
- *     not a fake setTimeout-staggered animation.
- *   - A `module:locked` event for every module in the full public
- *     catalog (modules-data.ts, 120 entries) that ISN'T in the free
- *     tier — same shadow-preview mechanic CLAUDE.md documents for the
- *     $29 tier's upsell mechanic (show the breadth of the product
- *     without doing the paid work for free). Lets the UI render an
- *     honest "4/120 complete, 116 locked" progress bar instead of
- *     either lying about running 122 modules or showing a misleading
- *     "4/4" bar that undersells the product.
+ *   - Real per-module completion events as the engine finishes each module
+ *     (the engine's onProgress hook, through runEngineForTier's
+ *     `onModuleEnd`), not a fake setTimeout-staggered animation.
+ *   - A `module:locked` event for every catalogue module that is NOT in the
+ *     free suite, so the progress bar can say "N of M ran" honestly.
  *
  * Event types:
- *   event: start          { totalModules, freeModules }
- *   event: module:end     { name, status, checks, issues, duration, severity }
+ *   event: start          { totalModules, freeModules, suite }
+ *   event: module:end     { name, status, checks, issues, duration, bands? }
  *   event: module:locked  { name, category }
  *   event: complete       <same payload shape as /api/playground/scan>
  *   event: error          { error }
+ *
+ * Severity: every finding carries `band` (blocking / held / warning / info)
+ * from the severity map (src/core/severity-map.js), the same answer the CLI
+ * and the PR comment give for it (onboarding PR 12).
  *
  * The `complete` payload is what the result view reads, and since 2026-09-22
  * it carries what a stranger needs to trust it (all shaped by
@@ -47,7 +47,9 @@
 
 import crypto from "crypto";
 import { NextRequest } from "next/server";
-import { runTier, type ModuleResultEnvelope } from "@/app/lib/scan-modules";
+import { type ModuleResultEnvelope } from "@/app/lib/scan-modules";
+import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
+import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { resolveRepoAuth, loadRepoFiles, resolveBaseBranchSha } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-viewer";
@@ -59,19 +61,42 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const QUICK_MODULES = ["syntax", "lint", "secrets", "codeQuality"];
-const MAX_FILES_TO_READ = 50;
+// The modules the free suite runs: the engine's quick suite ∩ the tier's
+// module list − what the host never executes (lint loads customer config).
+// Generated from the engine, never typed (Doctrine #7); `[]` only when the
+// engine is not on disk, and then the scan's own error says so.
+const FREE_SUITE_MODULES: string[] = hostedModulesForTier("quick") || [];
 
-// One definition of the grade, the severity split and the honesty labels —
-// shared with /api/playground/scan and proven by tests/free-scan-grade.test.js.
+// One definition of the free suite (files, cap, finding shape) and of
+// severity — the preview API reads the same files and bands each finding the
+// same way (onboarding PR 12, tests/one-severity-map.test.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const freeSuite = require("@/app/lib/free-suite") as {
+  FREE_SUITE_LABEL: string;
+  FREE_SUITE_TIER: string;
+  FREE_SUITE_MAX_FILES: number;
+  isFreeSuiteSource: (path: string) => boolean;
+  tallyBands: (findings: PreviewFinding[]) => BandCounts;
+};
+
+type BandCounts = Record<SeverityBand, number>;
+
+/** The free suite's result shows this many findings; the counts cover all of them. */
+const TOP_FINDINGS = 8;
+
+/** The engine stops between modules past this, inside the route's 60 s maxDuration. */
+const ENGINE_BUDGET_MS = 50_000;
+
+// One definition of the grade and the honesty labels — shared with
+// /api/playground/scan and proven by tests/free-scan-grade.test.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanGrade = require("@/app/lib/scan-grade") as {
-  severityForModule: (name: string) => "error" | "warning" | "info";
-  computeScanGrade: (modules: Array<{ name?: string; status?: string; issues?: number }>) => {
+  computeScanGrade: (input: { modules: Array<{ name?: string; status?: string }>; counts: BandCounts }) => {
     score: number | null;
     grade: string;
     gradeColor: string;
     blocking: number;
+    held: number;
     warnings: number;
     info: number;
     total: number;
@@ -145,14 +170,14 @@ export async function POST(req: NextRequest) {
       }, 10000);
 
       const totalModules = totalModuleCount();
-      send("start", { totalModules, freeModules: QUICK_MODULES.length, repoUrl });
+      send("start", { totalModules, freeModules: FREE_SUITE_MODULES.length, suite: freeSuite.FREE_SUITE_LABEL, repoUrl });
 
       // Locked-catalog entries animate in immediately alongside the real
       // scan — they're not doing any work, just declaring "this exists in
       // the full product and isn't part of the free tier."
       for (const category of MODULE_CATEGORIES) {
         for (const mod of category.modules) {
-          if (!QUICK_MODULES.includes(mod.name)) {
+          if (!FREE_SUITE_MODULES.includes(mod.name)) {
             send("module:locked", { name: mod.name, category: category.title });
           }
         }
@@ -164,9 +189,6 @@ export async function POST(req: NextRequest) {
         // the anonymous public archive (repo-snapshot.js, KI #100/#101).
         const token = auth.token || "";
 
-        const sourceExts = [".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".java", ".rb", ".md", ".json"];
-        const isPlaygroundSource = (f: string) =>
-          sourceExts.some((ext) => f.endsWith(ext)) && !f.includes("node_modules") && !f.includes(".next") && !f.includes("dist/");
         // F2 — the commit this scan actually read. resolveBaseBranchSha is the
         // one definition of "default branch + its head sha" and works
         // unauthenticated for public repos. It runs alongside the file read so
@@ -190,7 +212,10 @@ export async function POST(req: NextRequest) {
         let fetchMs = 0;
         try {
           const fetchStart = Date.now();
-          const loaded = await loadRepoFiles(owner, repo, "HEAD", token, { maxFiles: MAX_FILES_TO_READ, filter: isPlaygroundSource });
+          const loaded = await loadRepoFiles(owner, repo, "HEAD", token, {
+            maxFiles: freeSuite.FREE_SUITE_MAX_FILES,
+            filter: freeSuite.isFreeSuiteSource,
+          });
           fetchMs = Date.now() - fetchStart;
           files = loaded.paths;
           fileContents = loaded.fileContents;
@@ -212,31 +237,41 @@ export async function POST(req: NextRequest) {
         }
         const filesToFetch = fileContents.map((f) => f.path);
 
-        const { modules, totalIssues } = await runTier(
-          "quick",
-          { owner, repo, files: filesToFetch, fileContents },
-          (result: ModuleResultEnvelope) => {
+        // The ENGINE — the same dispatcher the preview API, the worker and
+        // every paid scan call. Until 2026-10-15 this route ran the in-memory
+        // runTier, a second scanner with no per-finding severity, so its
+        // findings wore a per-module severity and its secrets count differed
+        // from the preview's on the same repository. Progress events now
+        // come from the engine as each module finishes.
+        const engine = await runEngineForTier({
+          tier: freeSuite.FREE_SUITE_TIER,
+          owner,
+          repo,
+          files: filesToFetch,
+          fileContents,
+          token,
+          deadlineMs: startedAt + ENGINE_BUDGET_MS,
+          onModuleEnd: (result: ModuleResultEnvelope) => {
             send("module:end", {
               name: result.name,
               status: result.status,
               checks: result.checks,
               issues: result.issues,
               duration: result.duration,
-              severity: scanGrade.severityForModule(result.name),
+              // Per-module band counts from the severity map; absent on the
+              // engine-fallback path, which cannot band its findings.
+              ...(result.bands ? { bands: result.bands } : {}),
             });
-          }
-        );
+          },
+        });
+        const { modules, totalIssues } = engine;
 
-        const verdict = scanGrade.computeScanGrade(modules);
-        const topFindings: Array<{ module: string; message: string; severity: string }> = [];
-        for (const mod of modules) {
-          if (mod.status === "failed" && mod.details) {
-            for (const detail of mod.details.slice(0, 3)) {
-              if (topFindings.length >= 8) break;
-              topFindings.push({ module: mod.name, message: detail, severity: scanGrade.severityForModule(mod.name) });
-            }
-          }
-        }
+        // Every finding banded by the severity map; the counts and the grade
+        // read ALL of them, the result shows the first TOP_FINDINGS.
+        const findings = freeSuiteResultFindings(engine);
+        const counts = freeSuite.tallyBands(findings);
+        const verdict = scanGrade.computeScanGrade({ modules, counts });
+        const topFindings = findings.slice(0, TOP_FINDINGS);
 
         const head = await headPromise;
         const viewer = await viewerPromise;
@@ -251,10 +286,12 @@ export async function POST(req: NextRequest) {
         const completePayload = {
           status: "complete",
           repo_url: repoUrl,
-          tier: "quick",
+          tier: freeSuite.FREE_SUITE_TIER,
+          suite: freeSuite.FREE_SUITE_LABEL,
+          engine: engine.engineUsed,
           modules,
           totalModules,
-          freeModules: QUICK_MODULES.length,
+          freeModules: FREE_SUITE_MODULES.length,
           totalIssues,
           duration: engineMs,
           healthScore: verdict.score,
@@ -262,6 +299,7 @@ export async function POST(req: NextRequest) {
           gradeColor: verdict.gradeColor,
           // F1 — both numbers, always. The grade comes from `blocking`.
           blockingCount: verdict.blocking,
+          heldCount: verdict.held,
           warningCount: verdict.warnings,
           infoCount: verdict.info,
           countLabel: verdict.countLabel,
@@ -315,7 +353,9 @@ export async function POST(req: NextRequest) {
           // F4 — only a signed-in viewer with push access is offered a fix.
           viewer: { signedIn: viewer.signedIn, canSignIn: viewer.canSignIn, canFix: viewer.canFix },
           topFindings,
-          upgradeNote: `This is ${QUICK_MODULES.length} of ${totalModules} modules. A full scan would check ${totalModules - QUICK_MODULES.length} more.`,
+          // Every finding by severity band, not only the ones shown.
+          counts,
+          upgradeNote: `The ${freeSuite.FREE_SUITE_LABEL} ran ${FREE_SUITE_MODULES.length} of ${totalModules} modules. ${totalModules - FREE_SUITE_MODULES.length} were not run.`,
         };
         // A share link carries this result signed by the server that ran it
         // (lib/share-token.js); /playground renders a shared link only after
