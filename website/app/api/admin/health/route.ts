@@ -35,7 +35,7 @@ import type { RepoFile } from "@/app/lib/scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { endpoint: aiEndpoint, apiPath: aiApiPath, apiVersion: aiApiVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
+const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const catalogue = require("@/app/lib/env-catalogue") as {
   REQUIRED: Array<{ name: string }>;
@@ -54,7 +54,6 @@ export const maxDuration = 60;
 
 /** One check may take this long before it is reported failing — the page waits for the slowest. */
 const CHECK_CEILING_MS = 12_000;
-const HTTP_TIMEOUT_MS = 10_000;
 /** The tables a scan, a customer and a key need — the missing ones are named. */
 const CORE_TABLES = ["api_calls", "api_keys", "customers", "scans"];
 
@@ -63,7 +62,7 @@ type Status = "ok" | "warn" | "fail";
 interface Check {
   id: string;
   label: string;
-  status: Status;
+  status: "ok" | "warn" | "fail";
   detail?: string;
   duration?: number;
 }
@@ -75,18 +74,29 @@ function check(id: string, status: Status, detail: string, started?: number): Ch
 
 const env = () => process.env as Record<string, string | undefined>;
 
-function httpsRequest(options: https.RequestOptions, body?: string): Promise<{ status: number }> {
+function httpsGet(options: https.RequestOptions, timeoutMs = 10000): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const req = https.request(options, (res) => {
-      res.resume();
-      res.on("end", () => resolve({ status: res.statusCode ?? 0 }));
+      const chunks: Buffer[] = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf-8") }));
     });
     req.on("error", reject);
-    req.setTimeout(HTTP_TIMEOUT_MS, () => {
-      req.destroy();
-      reject(new Error(`no answer within ${HTTP_TIMEOUT_MS / 1000} s`));
+    req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error("timeout")); });
+    req.end();
+  });
+}
+
+function httpsPost(options: https.RequestOptions, body: string, timeoutMs = 15000): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = https.request(options, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf-8") }));
     });
-    if (body !== undefined) req.write(body);
+    req.on("error", reject);
+    req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error("timeout")); });
+    req.write(body);
     req.end();
   });
 }
@@ -149,13 +159,13 @@ async function checkPayments(): Promise<Check> {
   const key = process.env.STRIPE_SECRET_KEY || "";
   if (!catalogue.isSet("STRIPE_SECRET_KEY", env())) return check("payments", "fail", "STRIPE_SECRET_KEY is not set");
   try {
-    const res = await httpsRequest({
+    const res = await httpsGet({
       hostname: "api.stripe.com",
       port: 443,
       path: "/v1/balance",
       method: "GET",
       headers: { Authorization: `Bearer ${key}` },
-    });
+    }, 10000);
     if (res.status !== 200) return check("payments", "fail", `The key was refused (HTTP ${res.status})`, started);
     const mode = key.startsWith("sk_live_") ? "live" : key.startsWith("sk_test_") ? "test" : "unknown";
     // Test keys in production = real customer cards silently fail (ROADMAP #3).
@@ -175,22 +185,23 @@ async function checkAi(): Promise<Check> {
     return check("ai", "fail", "ANTHROPIC_API_KEY is not set — review and fix calls fail without it");
   }
   try {
-    const payload = JSON.stringify({ model: CHEAP_MODEL, max_tokens: 1, messages: [{ role: "user", content: "hi" }] });
-    const res = await httpsRequest(
-      {
-        hostname: aiEndpoint().hostname,
-        port: aiEndpoint().port,
-        path: aiApiPath("/v1/messages"),
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "anthropic-version": aiApiVersion(),
-          "x-api-key": key,
-          "Content-Length": Buffer.byteLength(payload),
-        },
+    const payload = JSON.stringify({
+      model: CHEAP_MODEL,
+      max_tokens: 1,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    const res = await httpsPost({
+      hostname: anthropicEndpoint().hostname,
+      port: anthropicEndpoint().port,
+      path: anthropicApiPath("/v1/messages"),
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "anthropic-version": anthropicVersion(),
+        "x-api-key": key,
+        "Content-Length": Buffer.byteLength(payload),
       },
-      payload,
-    );
+    }, payload, 15000);
     if (res.status !== 200) return check("ai", "fail", `The provider refused a one-token request (HTTP ${res.status})`, started);
     return check("ai", "ok", "Answered a one-token request — review is live", started);
   } catch (err) {
