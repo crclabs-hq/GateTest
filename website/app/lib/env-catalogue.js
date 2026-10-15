@@ -260,6 +260,37 @@ function tierOf(name) {
   return null;
 }
 
+/**
+ * Catalogue ids — the name the owner console SHOWS and LINKS by.
+ *
+ * For almost every entry the id is the variable's own name. A variable named
+ * after an AI vendor gets a neutral id instead, because console copy never
+ * names a vendor (Craig 2026-09-14). The id is a key, not a description: it
+ * is unique, it round-trips (nameForCatalogueId(catalogueId(n)) === n), and
+ * /admin/secrets/<id> resolves it back to the variable the env file holds.
+ *
+ * Defect this replaces (docs/admin-audit/01-measure.md, Overview): /api/status
+ * reports a missing vendor-named key under a renamed label, and the Overview
+ * matched that body against the RAW name — so a missing AI key read
+ * "present". The Overview now reads the catalogue itself and only DISPLAYS
+ * through this id; nothing is matched by display name any more.
+ */
+const CATALOGUE_IDS = Object.freeze({
+  ANTHROPIC_API_KEY: 'AI_API_KEY',
+  OPENAI_API_KEY: 'AI_SECOND_OPINION_API_KEY',
+});
+const NAMES_BY_ID = Object.freeze(Object.fromEntries(Object.entries(CATALOGUE_IDS).map(([n, id]) => [id, n])));
+
+/** The id the console shows for a variable name. */
+function catalogueId(name) {
+  return CATALOGUE_IDS[name] || name;
+}
+
+/** The variable name behind a console id (an unknown id is taken as a name). */
+function nameForCatalogueId(id) {
+  return NAMES_BY_ID[id] || id;
+}
+
 /** Catalogue entries in display order: required, important, optional. */
 function catalogueEntries() {
   return [
@@ -271,5 +302,5 @@ function catalogueEntries() {
 
 module.exports = {
   REQUIRED, IMPORTANT, OPTIONAL, OPTIONAL_WHY, ALIASES, IGNORED,
-  isSet, tierOf, catalogueEntries,
+  isSet, tierOf, catalogueEntries, catalogueId, nameForCatalogueId,
 };

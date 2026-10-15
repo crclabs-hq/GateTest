@@ -2,146 +2,295 @@
 /**
  * Admin Overview + build bar — never green on a read that did not happen.
  *
- *  1. Worker card: an empty or missing scan_queue used to come back as
- *     { stale: false }, which the card painted "Healthy" — a worker that has
- *     never done anything read as a healthy one (Doctrine #1).
- *  2. Build bar: any build older than 24h was flagged bad even when it was
- *     identical to main — a quiet week read as a broken deploy. Age matters
- *     only when main has moved past the deployed commit.
+ * Overview (first-wave PR #3, docs/admin-audit/05-synthesis.md §6 proof 3;
+ * defects from 01-measure.md, measured on cb26ff38): lib/admin-overview.ts is
+ * transpiled with the website's own `typescript` and run for real against a
+ * fake `sql` tag — only the database, the Tallrig ledger and the Marketplace
+ * store are stood in for. The env catalogue, the model, the verdict and the
+ * Next-actions builder are the real modules.
  *
- * admin-overview.ts and admin-build-status.ts are transpiled with the
- * website's own `typescript` (the harness tests/admin-route-guard.test.js
- * uses) and run for real; only their imports are stood in for.
+ *   - DATABASE_URL unset → cannot tell with the action that decides it, never
+ *     a row of zeros (was: zeros indistinguishable from a quiet month);
+ *   - a missing table → cannot tell; a query error, a timeout or a malformed
+ *     answer → failed, with the reason and no connection string;
+ *   - a missing AI key is MISSING, under the console id AI_API_KEY (was:
+ *     "present" — matched by raw name against a renamed label);
+ *   - "Billed (scans)" sums completed scans only (was: every scan's list
+ *     price, failed ones included, called "Revenue");
+ *   - a Tallrig ledger that throws is a failed read (was: "no events").
+ *
+ * Build bar: age is only a problem when main has moved past the deployed
+ * commit (admin-build-status.ts).
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 
 const WEB = path.join(__dirname, '..', 'website');
-const TS_COMPILER_PATH = path.join(WEB, 'node_modules', 'typescript', 'lib', 'typescript.js');
-
-function loadTs(rel, mocks) {
-  const file = path.join(WEB, rel);
-  const ts = require(TS_COMPILER_PATH);
-  const { outputText } = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+const APP = path.join(WEB, 'app');
+const ts = require(path.join(WEB, 'node_modules', 'typescript', 'lib', 'typescript.js'));
+const transpile = (file) =>
+  ts.transpileModule(fs.readFileSync(file, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, resolveJsonModule: true },
     fileName: file,
-  });
+  }).outputText;
+
+const saved = {};
+before(() => {
+  saved.ts = Module._extensions['.ts'];
+  Module._extensions['.ts'] = (mod, filename) => mod._compile(transpile(filename), filename);
+});
+after(() => {
+  if (saved.ts) Module._extensions['.ts'] = saved.ts;
+  else delete Module._extensions['.ts'];
+});
+
+/** Load a TS file with `mocks` by id; any other `@/app/…` id resolves to the real file. */
+function loadTs(rel, mocks) {
+  const file = path.join(WEB, rel);
   const m = new Module(file, module);
   m.filename = file;
   m.paths = Module._nodeModulePaths(path.dirname(file));
   const realRequire = m.require.bind(m);
-  m.require = (id) => (Object.prototype.hasOwnProperty.call(mocks, id) ? mocks[id] : realRequire(id));
-  m._compile(outputText, file);
+  m.require = (id) => {
+    if (Object.prototype.hasOwnProperty.call(mocks, id)) return mocks[id];
+    if (id.startsWith('@/app/')) {
+      const base = path.join(APP, id.slice('@/app/'.length));
+      for (const ext of ['.ts', '.js', '']) if (fs.existsSync(base + ext)) return realRequire(base + ext);
+    }
+    return realRequire(id);
+  };
+  m._compile(transpile(file), file);
   return m.exports;
 }
 
-function overviewWith(sqlImpl) {
+const NOW = Date.UTC(2026, 9, 15, 12, 0, 0);
+const iso = (secondsAgo) => new Date(NOW - secondsAgo * 1000).toISOString();
+
+const QUEUE_ROW = {
+  last_activity: iso(300),
+  last_delivery: iso(600),
+  waiting: 0,
+  running: 0,
+  oldest_waiting_s: null,
+  done_window: 12,
+  dead_window: 0,
+};
+const SCANS_ROW = { today: 2, this_week: 30, total_scans: 900, completed_scans: 850, billed: '199.00', avg_score: 81, total_customers: 30 };
+
+/** A fake `sql` tag: `handler(text)` answers (or throws) per statement; every statement is recorded. */
+function fakeSql(handler) {
+  const seen = [];
+  const sql = async (strings) => {
+    const text = strings.join('?');
+    seen.push(text);
+    return handler(text);
+  };
+  sql.seen = seen;
+  return sql;
+}
+const healthy = (text) => {
+  if (/FROM scan_queue/.test(text)) return [QUEUE_ROW];
+  if (/FROM scans/.test(text)) return [SCANS_ROW];
+  if (/marketplace_purchases/.test(text)) return [{ last: iso(86400) }];
+  return [];
+};
+
+function overview({ sql, getDbThrows = false, tallrig = () => [{ type: 'deploy.succeeded', receivedAt: iso(3600) }] } = {}) {
   return loadTs('app/lib/admin-overview.ts', {
-    'next/server': { NextRequest: class { constructor(url) { this.url = url; } } },
-    '@/app/api/status/route': {
-      GET: async () => ({ status: 200, json: async () => ({ ready: true, queue: { depth: 0 }, missing_required: [] }) }),
+    '@/app/lib/db': {
+      getDb: () => {
+        if (getDbThrows) throw new Error('DATABASE_URL is not set.');
+        return sql;
+      },
     },
-    '@/app/lib/env-catalogue': { REQUIRED: [], IMPORTANT: [] },
-    '@/app/lib/site-url': { siteUrl: (p) => `http://localhost${p}` },
-    '@/app/lib/db': { getDb: () => sqlImpl },
-    '@/app/lib/tallrig-push-event-store': { listRecent: () => [] },
-    '@/app/lib/marketplace-purchase-store': { summarize: async () => ({ counts: {}, activeInstalls: 0 }) },
-    '@/app/lib/env-placeholder': { inspectEnvValue: () => ({ ok: true }) },
+    '@/app/lib/tallrig-push-event-store': { listRecent: tallrig },
+    '@/app/lib/marketplace-purchase-store': { summarize: async () => ({ activeInstalls: 3 }) },
   });
 }
 
-function sqlReturning(handler) {
-  return async (strings) => handler(strings.join('?'));
-}
+const ENV_KEYS = ['ANTHROPIC_API_KEY', 'GLUECRON_EMITTER_SECRET', 'GITHUB_WEBHOOK_SECRET', 'GATETEST_APP_ID', 'GATETEST_PRIVATE_KEY'];
+const envBefore = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+afterEach(() => {
+  for (const [k, v] of Object.entries(envBefore)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
 
-describe('Overview worker card — no data is not "Healthy"', () => {
-  it('an empty scan_queue (no activity ever) is not reported as a fresh worker', async () => {
-    const sql = sqlReturning((text) => {
-      if (/last_activity/.test(text)) return [{ last_activity: null }];
-      if (/FROM scans/.test(text)) return [{ today: 0, this_week: 0, total_scans: 0, total_revenue: 0, avg_score: 0 }];
-      if (/FROM customers/.test(text)) return [{ total: 0 }];
-      return [{}];
-    });
-    const { getOverviewFacts } = overviewWith(sql);
-    const facts = await getOverviewFacts();
-    assert.equal(facts.worker.checked, true);
-    assert.equal(facts.worker.value.state, 'no_activity', 'the card must say "no activity yet", not Healthy');
-    assert.match(facts.worker.value.reason, /no scan has been claimed/i);
+describe('Overview — DATABASE_URL unset is cannot tell, never zeros', () => {
+  it('queue, worker, deliveries and scans cannot tell, each with the action that decides it', async () => {
+    const facts = await overview({ getDbThrows: true }).getOverviewFacts(NOW);
+    for (const key of ['queue', 'worker', 'deliveries', 'scans']) {
+      const p = facts.panels[key];
+      assert.equal(p.state, 'cannot-tell', `${key} cannot tell`);
+      assert.match(p.reason, /DATABASE_URL is not set/);
+      assert.deepEqual(p.action, { verb: 'Set DATABASE_URL', href: '/admin/secrets/DATABASE_URL' });
+      assert.equal('value' in p, false, `${key} carries no number`);
+    }
+    assert.equal(facts.panels.integrations.value.marketplace.state, 'cannot-tell');
+    assert.equal(facts.actions[0].gatePath, true, 'the gate path leads Next actions');
+    assert.equal(facts.actions[0].href, '/admin/secrets/DATABASE_URL');
+  });
+});
+
+describe('Overview — each table read lands in one of three states', () => {
+  it('control: a live queue and a scans row → ok, the gate path reads', async () => {
+    const facts = await overview({ sql: fakeSql(healthy) }).getOverviewFacts(NOW);
+    assert.equal(facts.panels.worker.state, 'ok');
+    assert.equal(facts.panels.worker.value.down, null);
+    assert.equal(facts.panels.queue.value.waiting, 0);
+    assert.equal(facts.panels.scans.value.billedUsd, 199);
+    assert.equal(facts.panels.scans.value.completedScans, 850);
   });
 
-  it('a missing scan_queue table is not_checked with the reason, not a healthy null', async () => {
-    const sql = sqlReturning((text) => {
-      if (/scan_queue/.test(text)) throw new Error('relation "scan_queue" does not exist');
-      if (/FROM scans/.test(text)) return [{ today: 0, this_week: 0, total_scans: 0, total_revenue: 0, avg_score: 0 }];
-      if (/FROM customers/.test(text)) return [{ total: 0 }];
-      return [{}];
-    });
-    const { getOverviewFacts } = overviewWith(sql);
-    const facts = await getOverviewFacts();
-    assert.equal(facts.worker.checked, false);
-    assert.match(facts.worker.reason, /scan_queue/);
+  it('one aggregate statement per table — no N+1', async () => {
+    const sql = fakeSql(healthy);
+    await overview({ sql }).getOverviewFacts(NOW);
+    assert.equal(sql.seen.filter((t) => /FROM scan_queue/.test(t)).length, 1);
+    assert.equal(sql.seen.filter((t) => /FROM scans/.test(t)).length, 1);
   });
 
-  it('a missing scans table is not_checked, not a row of zeros', async () => {
-    const sql = sqlReturning((text) => {
-      if (/last_activity/.test(text)) return [{ last_activity: new Date().toISOString() }];
-      if (/FROM scans/.test(text)) throw new Error('relation "scans" does not exist');
-      return [{}];
+  it('a missing scan_queue table → cannot tell (was: the worker card read Healthy)', async () => {
+    const sql = fakeSql((t) => {
+      if (/FROM scan_queue/.test(t)) throw new Error('relation "scan_queue" does not exist');
+      return healthy(t);
     });
-    const { getOverviewFacts } = overviewWith(sql);
-    const facts = await getOverviewFacts();
-    assert.equal(facts.scans.checked, false);
-    assert.equal(facts.worker.value.state, 'active');
+    const facts = await overview({ sql }).getOverviewFacts(NOW);
+    assert.equal(facts.panels.worker.state, 'cannot-tell');
+    assert.match(facts.panels.worker.reason, /the scan_queue table does not exist/);
+    assert.equal(facts.panels.scans.state, 'ok', 'one panel failing never blocks the rest');
   });
 
-  it('a public (unauthorised) readiness body is not read as "every secret present"', async () => {
-    // /api/status answers a caller without an admin session with a minimal
-    // body that lists nothing missing (GT-02). Read naively, every secret
-    // came back "present" while DATABASE_URL was unset.
-    const mod = loadTs('app/lib/admin-overview.ts', {
-      'next/server': { NextRequest: class { constructor(url, init) { this.url = url; this.init = init; } } },
-      '@/app/api/status/route': {
-        GET: async () => ({ status: 200, json: async () => ({ ok: true, healthy: false, version: 'x', commit: 'y' }) }),
+  it('a missing scans table → cannot tell, not a row of zeros', async () => {
+    const sql = fakeSql((t) => {
+      if (/FROM scans/.test(t)) throw new Error('relation "scans" does not exist');
+      return healthy(t);
+    });
+    const p = (await overview({ sql }).getOverviewFacts(NOW)).panels.scans;
+    assert.equal(p.state, 'cannot-tell');
+    assert.equal('value' in p, false);
+  });
+
+  it('a query error → failed with the reason, and a connection string is never echoed', async () => {
+    const sql = fakeSql((t) => {
+      if (/FROM scan_queue/.test(t)) throw new Error('connect ECONNREFUSED postgres://gt:hunter2@10.0.1.1:5432/gt'); // gluecron:allow-secret
+      return healthy(t);
+    });
+    const p = (await overview({ sql }).getOverviewFacts(NOW)).panels.worker;
+    assert.equal(p.state, 'failed');
+    assert.match(p.reason, /scan_queue query failed: connect ECONNREFUSED <url>/);
+    assert.doesNotMatch(p.reason, /hunter2/);
+  });
+
+  it('no answer within 2.5 s → failed, says how long it waited', async () => {
+    const sql = fakeSql((t) => (/FROM scans/.test(t) ? new Promise(() => {}) : healthy(t)));
+    const p = (await overview({ sql }).getOverviewFacts(NOW)).panels.scans;
+    assert.equal(p.state, 'failed');
+    assert.match(p.reason, /no answer within 2\.5 s/);
+  });
+
+  it('a malformed count → failed, never coerced to zero', async () => {
+    const sql = fakeSql((t) => (/FROM scan_queue/.test(t) ? [{ ...QUEUE_ROW, waiting: 'many' }] : healthy(t)));
+    const p = (await overview({ sql }).getOverviewFacts(NOW)).panels.worker;
+    assert.equal(p.state, 'failed');
+    assert.match(p.reason, /malformed waiting/);
+  });
+
+  it('"Billed (scans)" sums completed scans only — the SQL says so', async () => {
+    const sql = fakeSql(healthy);
+    await overview({ sql }).getOverviewFacts(NOW);
+    const scansSql = sql.seen.find((t) => /FROM scans/.test(t));
+    assert.match(scansSql, /SUM\(tier_price_usd\) FILTER \(WHERE status = 'completed'\)/);
+    assert.doesNotMatch(scansSql, /SUM\(tier_price_usd\)\s*,/, 'no unfiltered sum');
+  });
+
+  it('a Tallrig ledger that throws is a failed read (was: "no events")', async () => {
+    const facts = await overview({
+      sql: fakeSql(healthy),
+      tallrig: () => {
+        throw new Error('EACCES: ledger unreadable');
       },
-      '@/app/lib/env-catalogue': { REQUIRED: [{ name: 'DATABASE_URL', why: 'db' }], IMPORTANT: [] },
-      '@/app/lib/site-url': { siteUrl: (p) => `http://localhost${p}` },
-      '@/app/lib/db': { getDb: () => { throw new Error('DATABASE_URL is not set.'); } },
-      '@/app/lib/tallrig-push-event-store': { listRecent: () => [] },
-      '@/app/lib/marketplace-purchase-store': { summarize: async () => ({ counts: {}, activeInstalls: 0 }) },
-      '@/app/lib/env-placeholder': { inspectEnvValue: () => ({ ok: true }) },
-    });
-    const facts = await mod.getOverviewFacts();
-    assert.equal(facts.secrets.checked, false, 'secrets must be not checked, not all-present');
-    assert.equal(facts.readiness.checked, false);
-    assert.match(facts.secrets.reason, /operator detail/);
+    }).getOverviewFacts(NOW);
+    const t = facts.panels.integrations.value.tallrig;
+    assert.equal(t.state, 'failed');
+    assert.match(t.reason, /Tallrig event ledger could not be read: EACCES/);
+  });
+});
+
+describe('Overview — secrets by console id, names only', () => {
+  it('AI key unset → AI_API_KEY missing, readiness blocked by it, a Next action to /admin/secrets/AI_API_KEY', async () => {
+    delete process.env.ANTHROPIC_API_KEY;
+    const facts = await overview({ sql: fakeSql(healthy) }).getOverviewFacts(NOW);
+    const ai = facts.panels.secrets.value.problems.find((p) => p.id === 'AI_API_KEY');
+    assert.equal(ai && ai.problem, 'missing');
+    assert.equal(facts.panels.readiness.value.ready, false);
+    assert.ok(facts.panels.readiness.value.blocking.some((b) => b.id === 'AI_API_KEY'));
+    const action = facts.actions.find((a) => a.href === '/admin/secrets/AI_API_KEY');
+    assert.ok(action, 'a Next action links the AI key');
+    assert.equal(action.mark, 'blocker');
+    assert.doesNotMatch(JSON.stringify(facts), /ANTHROPIC/, 'the payload never names the vendor variable');
   });
 
-  it('the admin request cookie is forwarded to the in-process readiness probe', async () => {
-    let seen = null;
-    const mod = loadTs('app/lib/admin-overview.ts', {
-      'next/server': { NextRequest: class { constructor(url, init) { this.url = url; this.init = init; } } },
-      '@/app/api/status/route': {
-        GET: async (req) => { seen = req; return { status: 200, json: async () => ({ ready: true, missing_required: [] }) }; },
+  it('control: AI key set to a real-looking value → not listed', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-' + 'x7Rq2'.repeat(18); // gluecron:allow-secret
+    const facts = await overview({ sql: fakeSql(healthy) }).getOverviewFacts(NOW);
+    assert.equal(facts.panels.secrets.value.problems.some((p) => p.id === 'AI_API_KEY'), false);
+    assert.doesNotMatch(JSON.stringify(facts), /x7Rq2/, 'no value ever leaves the server');
+  });
+
+  it('placeholder text is a problem of its own, not "set"', async () => {
+    process.env.ANTHROPIC_API_KEY = 'your-api-key-here';
+    const facts = await overview({ sql: fakeSql(healthy) }).getOverviewFacts(NOW);
+    assert.equal(facts.panels.secrets.value.problems.find((p) => p.id === 'AI_API_KEY').problem, 'placeholder');
+  });
+
+  it('no git-host ingress configured → the deliveries panel says the gate cannot receive', async () => {
+    for (const k of ['GLUECRON_EMITTER_SECRET', 'GITHUB_WEBHOOK_SECRET', 'GATETEST_APP_ID', 'GATETEST_PRIVATE_KEY']) delete process.env[k];
+    const facts = await overview({ sql: fakeSql(healthy) }).getOverviewFacts(NOW);
+    assert.match(facts.panels.deliveries.value.down, /no git-host ingress is configured/);
+  });
+});
+
+describe('GET /api/admin/overview — admin only, one payload, a request id', () => {
+  function route(refuse) {
+    let called = 0;
+    const mod = loadTs('app/api/admin/overview/route.ts', {
+      'next/server': { NextResponse: { json: (body, init) => ({ body, init }) } },
+      '@/app/lib/admin-guard': { requireAdminRoute: () => (refuse ? { status: 401 } : null) },
+      '@/app/lib/admin-overview': {
+        getOverviewFacts: async () => {
+          called += 1;
+          return { panels: { readiness: {}, queue: {}, worker: { state: 'failed', reason: 'x' }, deliveries: {}, scans: {}, integrations: {}, secrets: {} } };
+        },
       },
-      '@/app/lib/env-catalogue': { REQUIRED: [], IMPORTANT: [] },
-      '@/app/lib/site-url': { siteUrl: (p) => `http://localhost${p}` },
-      '@/app/lib/db': { getDb: () => { throw new Error('DATABASE_URL is not set.'); } },
-      '@/app/lib/tallrig-push-event-store': { listRecent: () => [] },
-      '@/app/lib/marketplace-purchase-store': { summarize: async () => ({ counts: {}, activeInstalls: 0 }) },
-      '@/app/lib/env-placeholder': { inspectEnvValue: () => ({ ok: true }) },
     });
-    await mod.getOverviewFacts({ cookie: 'gt_admin=abc' });
-    assert.equal(seen.init.headers.cookie, 'gt_admin=abc');
+    return { mod, calls: () => called };
+  }
+
+  it('a caller who is not the admin gets the guard answer and no facts are read', async () => {
+    const r = route(true);
+    const res = await r.mod.GET({ headers: new Map() });
+    assert.equal(res.status, 401);
+    assert.equal(r.calls(), 0);
   });
 
-  it('readiness.queue reaches the overview facts', async () => {
-    const { getOverviewFacts } = overviewWith(sqlReturning(() => [{}]));
-    const facts = await getOverviewFacts();
-    assert.deepEqual(facts.readiness.value.queue, { depth: 0 });
+  it('the admin gets the payload, no-store, with a server-issued x-request-id', async () => {
+    const r = route(false);
+    const realError = console.error;
+    const logged = [];
+    console.error = (line) => logged.push(line);
+    try {
+      const res = await r.mod.GET({ headers: new Map() });
+      assert.equal(res.init.headers['Cache-Control'], 'no-store');
+      assert.match(res.init.headers['x-request-id'], /^ov_[0-9a-f-]{36}$/);
+      assert.ok(logged.some((l) => l.includes(res.init.headers['x-request-id']) && /worker read failed/.test(l)), 'a failed panel is logged under the id');
+    } finally {
+      console.error = realError;
+    }
   });
 });
 
