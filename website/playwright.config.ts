@@ -22,6 +22,7 @@ const BASE_URL = process.env.BASE_URL || `http://localhost:${PORT}`;
 // files and everything else runs under the `system` project below.
 const MATRIX_SPECS = [
   "**/landing.spec.ts",
+  "**/onboarding-gluecron-door.spec.ts",
   "**/onboarding-landing.spec.ts",
   "**/onboarding-one-baseline-vocabulary.spec.ts",
   "**/onboarding-onboarding-e2e-matrix.spec.ts",
