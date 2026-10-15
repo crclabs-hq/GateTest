@@ -33,6 +33,17 @@ const CANNOT_TELL_TITLES: Partial<Record<PanelKey, string>> = {
   deliveries: "Cannot tell whether pushes reach the gate",
 };
 
+/** The verb for "go look at the list behind this panel" (PANEL_HREFS). */
+const OPEN_VERBS: Readonly<Record<PanelKey, string>> = Object.freeze({
+  readiness: "Open health",
+  queue: "Open pipeline trace",
+  worker: "Open pipeline trace",
+  deliveries: "Open pipeline trace",
+  scans: "Open scans",
+  integrations: "Open integrations",
+  secrets: "Open secrets",
+});
+
 function fromRead(key: PanelKey, read: PanelRead<unknown>): NextAction | null {
   const gatePath = GATE_PATH.includes(key);
   if (read.state === "failed") {
@@ -53,7 +64,7 @@ function fromRead(key: PanelKey, read: PanelRead<unknown>): NextAction | null {
       gatePath,
       title: CANNOT_TELL_TITLES[key] ?? `${PANEL_LABELS[key]}: cannot tell`,
       detail: `${read.reason}. ${read.decide}`,
-      verb: read.action?.verb ?? `Open ${PANEL_LABELS[key].toLowerCase()}`,
+      verb: read.action?.verb ?? OPEN_VERBS[key],
       href: read.action?.href ?? PANEL_HREFS[key],
     };
   }
@@ -128,7 +139,23 @@ export function buildNextActions(p: OverviewPanels): NextAction[] {
       if (a) out.push(a);
     }
   }
-  return rankActions(out);
+  return rankActions(dedupe(out));
+}
+
+/**
+ * One action per cause: panels that share a read (worker and deliveries both
+ * come from the scan_queue row) fail or go silent for the SAME reason with
+ * the SAME fix — "Set DATABASE_URL" three times is noise, not three tasks.
+ * The first (page-order) action keeps the cause; the rest are dropped.
+ */
+function dedupe(actions: readonly NextAction[]): NextAction[] {
+  const seen = new Set<string>();
+  return actions.filter((a) => {
+    const cause = `${a.href ?? "retry"}|${a.detail}`;
+    if (seen.has(cause)) return false;
+    seen.add(cause);
+    return true;
+  });
 }
 
 /** Gate path first, then by mark; stable inside a rank (catalogue / page order). */

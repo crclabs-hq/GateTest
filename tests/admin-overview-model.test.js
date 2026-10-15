@@ -289,6 +289,18 @@ describe('4. Next actions — from the same reads, ranked, every one goes somewh
     for (const a of actions) if (a.href) assert.match(a.href, /^\/admin(\/|\?|$)/, `${a.key} links into the console`);
   });
 
+  it('a cannot-tell panel with no fix of its own links the list behind it, with a verb that says so', () => {
+    const actions = buildNextActions(panels({ worker: model.cannotTellRead('quiet', 'One scan decides it.') }));
+    assert.equal(actions[0].verb, 'Open pipeline trace');
+    assert.equal(actions[0].href, '/admin/pipeline-trace');
+  });
+
+  it('two panels failing on one shared read give one Retry, not two', () => {
+    const f = model.failedRead('scan_queue query failed: no answer within 2.5 s');
+    const actions = buildNextActions(panels({ worker: f, deliveries: f }));
+    assert.deepEqual(actions.map((a) => a.key), ['worker:failed']);
+  });
+
   it('worker down and no ingress are gate-path blockers with their own links', () => {
     const q = queue({ waiting: 1, oldestWaitingSeconds: 30 * 60, lastActivityAt: ago(H) });
     const actions = buildNextActions(

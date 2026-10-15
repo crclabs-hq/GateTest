@@ -237,6 +237,16 @@ test.describe("proof 3: White and Black, desktop and phone", () => {
         expect(hrefs.length, "anti-vacuity: the Overview links").toBeGreaterThan(5);
         expectNone(await deadHrefs(page, hrefs, { knownExternal: [], knownDead: [] }), "dead links on the Overview");
 
+        // The shell has no phone layout until PR #4: its fixed 240 px rail leaves
+        // the page 54 px at 390, where nothing can lay out. Record that, then set
+        // the rail aside (what PR 4's drawer does) and judge the Overview's OWN
+        // layout at a true phone width.
+        const shellOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        test.info().annotations.push({ type: "shell-overflow-px (PR #4)", description: String(shellOverflow) });
+        if (vp.width < 768) {
+          await page.addStyleTag({ content: ".gt-admin-sidebar { display: none !important; }" });
+          expect(await page.locator(".gt-ov").evaluate((el) => el.clientWidth), "the Overview gets a phone-width column").toBeGreaterThan(280);
+        }
         const spills = await page.evaluate(() => {
           const out: string[] = [];
           const root = document.querySelector(".gt-ov")!;
@@ -249,9 +259,6 @@ test.describe("proof 3: White and Black, desktop and phone", () => {
           return out;
         });
         expect(spills, "Overview parts overflowing their container").toEqual([]);
-        // The shell has no phone layout until PR #4 (rail → drawer): recorded, not judged.
-        const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-        test.info().annotations.push({ type: "shell-overflow-px (PR #4)", description: String(pageOverflow) });
 
         fs.mkdirSync(SCREENS, { recursive: true });
         await page.screenshot({ path: path.join(SCREENS, `overview-${theme.name}-${vp.width}.png`), fullPage: true });

@@ -134,6 +134,8 @@ describe('Overview — DATABASE_URL unset is cannot tell, never zeros', () => {
     assert.equal(facts.panels.integrations.value.marketplace.state, 'cannot-tell');
     assert.equal(facts.actions[0].gatePath, true, 'the gate path leads Next actions');
     assert.equal(facts.actions[0].href, '/admin/secrets/DATABASE_URL');
+    // Worker and deliveries share the queue read: one cause, one action (not one per panel).
+    assert.equal(facts.actions.filter((a) => a.gatePath && a.verb === 'Set DATABASE_URL').length, 1);
   });
 });
 
