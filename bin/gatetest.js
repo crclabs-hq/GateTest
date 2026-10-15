@@ -229,7 +229,10 @@ const HELP = `
                        loud warning (exit 2 under --strict/CI) and is not
                        applied. --until expires it: past that date the
                        finding blocks again, with a message naming the
-                       expired override. Without --persist an override
+                       expired override. Without --until it expires 90
+                       days from today (printed); nothing is accepted
+                       forever. One defect reported by several modules is
+                       covered by one override. Without --persist an override
                        applies to this run only; --persist also writes it to
                        .gatetest/accepted-risks.json, reviewed in PRs like
                        any other file.
@@ -795,9 +798,12 @@ async function main() {
   // merged set back to the file; without it, CLI overrides apply to this
   // run only. A group with no reason was already reported above and is
   // dropped here rather than silently applied.
-  const { loadAcceptedRisks, saveAcceptedRisks, mergeOverrides } = require('../src/core/accept-risk');
-  const validAcceptRisk = acceptRiskParse.overrides.filter((o) => o.reason);
+  const { loadAcceptedRisks, saveAcceptedRisks, mergeOverrides, expiryNotices } = require('../src/core/accept-risk');
+  const validAcceptRisk = acceptRiskParse.overrides.filter((o) => o.reason && !o.untilInvalid);
   const acceptRiskOverrides = mergeOverrides(loadAcceptedRisks(projectRoot), validAcceptRisk);
+  // Every expiry nobody chose is printed (stderr — `--format json` keeps
+  // stdout to the one document; the same facts ride in `overrides[].untilSource`).
+  for (const line of expiryNotices(acceptRiskOverrides)) console.error(`[GateTest] Notice: ${line}`);
   if (acceptRiskParse.persist && validAcceptRisk.length > 0) {
     const written = saveAcceptedRisks(projectRoot, acceptRiskOverrides);
     console.error(`[GateTest] ${validAcceptRisk.length} accepted risk(s) written to ${written}`);

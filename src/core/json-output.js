@@ -136,6 +136,10 @@ function buildJsonOutput(summary, ctx) {
       line: intOrNull(f.line),
       column,
       blocking: f.blocking === true,
+      // The accepted-risk record keeping this issue off the gate (its own
+      // id, or the one covering its duplicate group), or null. An issue
+      // with `overriddenBy` set never has `blocking: true`.
+      overriddenBy: typeof f.overriddenBy === 'string' ? f.overriddenBy : null,
       confidence: typeof f.confidence === 'number' ? f.confidence : null,
       // A fix the engine can apply itself (`gatetest --fix` / the fix engine)
       fixable: typeof c.autoFix === 'function' || c.fixable === true,
@@ -148,6 +152,7 @@ function buildJsonOutput(summary, ctx) {
     warnings: issues.filter((i) => i.severity === 'warning').length,
     notes: issues.filter((i) => i.severity === 'info').length,
     blocking: issues.filter((i) => i.blocking).length,
+    overridden: issues.filter((i) => i.overriddenBy !== null).length,
     total: issues.length,
     duplicatesCollapsed,
   };
