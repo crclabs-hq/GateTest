@@ -1073,35 +1073,29 @@ async function main() {
   // before the CLI went quiet, so a slow-but-healthy scan read identically
   // to a hang. Every number comes from a real walk, the resolved suite
   // (src/core/scan-scope.js `scanInventory`, one definition, the same
-  // exclude set every module honours) and this repo's own recorded run
-  // history (src/core/scan-history.js) — never typed. Printed within ~2s of
-  // start, before any module runs. Always stderr, unconditionally: a
-  // `--format json` run's stdout is the one JSON document, and this line
-  // must never land inside it either way.
-  let etaInventory = null;
+  // exclude set every module honours) and the median of this repo's own
+  // measured runs (src/core/scan-history.js), or "not measured" — never
+  // typed (onboarding PR 11). Printed within ~2s of start, before any
+  // module runs. Always stderr, unconditionally: a `--format json` run's
+  // stdout is the one JSON document, and this line must never land inside
+  // it either way.
+  const etaMode = { suite: args.suite || 'standard', parallel: Boolean(args.parallel) };
   if (!args.module) {
     const { scanInventory } = require('../src/core/scan-scope');
     const { readPathFilter } = require('../src/core/scan-paths');
     const { loadHistory } = require('../src/core/scan-history');
-    const { estimateScanMs, formatEta } = require('../src/core/scan-eta');
+    const { measuredEta, formatEta } = require('../src/core/scan-eta');
     const pathFilter = readPathFilter(gatetest.config);
     const inventory = scanInventory(projectRoot, pathFilter);
-    etaInventory = inventory;
-    const suiteModules = gatetest.config.getSuite(args.suite || 'standard');
-    const history = loadHistory(projectRoot);
-    const estimate = estimateScanMs({
-      fileCount: inventory.inScopeCount,
-      modules: suiteModules,
-      history,
-      parallel: Boolean(args.parallel),
-    });
+    const suiteModules = gatetest.config.getSuite(etaMode.suite);
+    const estimate = measuredEta(loadHistory(projectRoot), etaMode);
     console.error(
       // One pre-scan line, two contracts: issue #630's
       // "Scanning N files in P packages across M modules" and move 4's
       // in-scope count + ETA. tests/cli-prescan-line + tests/time-to-verdict.
       `[GateTest] Scanning ${inventory.fileCount} files in ${inventory.packageCount} packages ` +
       `across ${suiteModules.length} modules (${inventory.inScopeCount} in scope) ` +
-      `· suite ${args.suite || 'standard'} · estimated ${formatEta(estimate)}`
+      `· suite ${etaMode.suite} · ${formatEta(estimate)}`
     );
   }
 
@@ -1159,15 +1153,12 @@ async function main() {
     return finish(summary, scanExitCode(summary, { baseline: true }));
   }
 
-  // Feed this run's per-module timing back into scan-history.json (move 4)
-  // so the NEXT scan's ETA line has one more real sample instead of the
-  // static cold-start table. Best-effort — recordRun never throws, and a
-  // module run (no suite, no ETA line above) has nothing to record against.
-  if (etaInventory) {
-    require('../src/core/scan-history').recordRun(projectRoot, {
-      fileCount: etaInventory.inScopeCount,
-      results: (summary.results || []).map((r) => ({ module: r.module, duration: r.duration })),
-    });
+  // Feed this run's measured duration back into the ETA history so the
+  // NEXT scan's line has one more real sample. A --module run is not a
+  // sample of a suite, and a --budget run that was cut short is not one of
+  // a full run. Best-effort — recordRun never throws.
+  if (!args.module && !summary.budgetLimited) {
+    require('../src/core/scan-history').recordRun(projectRoot, { ...etaMode, durationMs: summary.duration });
   }
 
   // Flywheel: record this scan's anonymized finding signal (module names +

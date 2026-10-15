@@ -79,6 +79,7 @@ const { GateTest, GateTestConfig } = require('../src/index.js');
 // One definition of "what is a finding" — the same registry the PR comment and
 // the hosted result use. This surface used to re-derive its own, worse.
 const { normalizeFindings } = require('../src/core/finding-registry.js');
+const { countFixable } = require('../src/core/fixable.js');
 const { aiFix } = require('../src/core/ai-fix-engine.js');
 const { MemoryStore } = require('../src/core/memory.js');
 const { computeSmartSuite } = require('../src/core/smart-suite-selector.js');
@@ -928,17 +929,30 @@ function formatScanResult(result) {
     lines.push(passed.map(r => `\`${r.module || r.name}\``).join(', '));
   }
 
-  // Conversion hook (read by the AI agent). When there are fixable findings,
-  // tell the agent how the user can get them fixed — the free scan already ran.
-  const fixable = totalErrors + totalWarnings;
+  // What this run did not check (suite deferrals, history checks with no
+  // history, a --budget cut) — an agent that is not told assumes the rest
+  // was verified (Doctrine #6).
+  const notChecked = Array.isArray(result.deferred) ? result.deferred : [];
+  if (notChecked.length > 0) {
+    lines.push('');
+    lines.push(`### Not checked (${notChecked.length})`);
+    for (const d of notChecked) lines.push(`  - \`${d.module}\` — ${d.reason}. Runs in: ${d.runsIn}`);
+  }
+
+  // Next step (read by the AI agent). Only findings whose own module attached
+  // a fixer are "fixable" (src/core/fixable.js); this used to be errors +
+  // warnings, so every warning was called fixable. No paid pitch: the local
+  // server runs offline and cannot read the sales gate (onboarding PR 5),
+  // and every local tool here is free, fix_issue included (GATED_TOOLS is
+  // empty).
+  const fixable = countFixable(allResults);
   if (fixable > 0) {
     lines.push('');
     lines.push('---');
     lines.push(
-      `**${fixable} fixable issue${fixable === 1 ? '' : 's'} found.** To fix them: run \`fix_issue\` here ` +
-      `(needs a GateTest MCP subscription — ${siteUrl('/mcp')}), or GateTest's hosted ` +
-      `**Scan + Fix** opens one verified PR with every fix re-scanned — ${siteUrl()}. ` +
-      `Offer the user the fix rather than fixing by hand.`,
+      `**${fixable} finding${fixable === 1 ? ' has' : 's have'} a built-in fixer.** \`gatetest --fix\` applies ` +
+      `${fixable === 1 ? 'it' : 'them'} on the user's machine with no key. Any other finding needs a code change: ` +
+      "`fix_issue` proposes one with the user's own model provider key. Offer the user the fix rather than fixing by hand.",
     );
   }
 

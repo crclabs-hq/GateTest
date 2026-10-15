@@ -8,6 +8,8 @@ const { EventEmitter } = require('events');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative, toPosix } = require('./repo-path');
+const { historyGate } = require('./git-history');
+const { countFixable } = require('./fixable');
 
 // AI Fix Engine — injected after all modules run, before the autoFix pass.
 // Adds autoFix closures to any check that has a file path + fix hint but
@@ -792,6 +794,7 @@ class GateTestRunner extends EventEmitter {
     const startTime = Date.now();
     this._runStartTime = startTime;
     this._budgetDeferredModules = [];
+    this._historyNotChecked = [];
     this.results = [];
 
     // Is there anything here to check? A tree with no source file passes
@@ -878,7 +881,20 @@ class GateTestRunner extends EventEmitter {
       }
     }
 
-    const modulesToRun = moduleNames || Array.from(this.modules.keys());
+    // History checks with no history to read (a one-commit repository, a
+    // depth-1 clone) are not run and are reported as not checked — one git
+    // call decides it for all of them (src/core/git-history.js, onboarding
+    // PR 11: they were 15 s of a 17 s quick run, then passed on nothing).
+    const history = historyGate({
+      moduleNames: moduleNames || Array.from(this.modules.keys()),
+      projectRoot: this._projectRoot,
+      runnerOptions: this.options,
+      moduleConfigOf: (name) => (this.config && typeof this.config.getModuleConfig === 'function'
+        ? this.config.getModuleConfig(name)
+        : {}),
+    });
+    this._historyNotChecked = history.notChecked;
+    const modulesToRun = history.run;
     this._intendedModuleCount = modulesToRun.length;
 
     this.emit('suite:start', { modules: modulesToRun, diffOnly: this.options.diffOnly });
@@ -1544,7 +1560,7 @@ class GateTestRunner extends EventEmitter {
       reason: `budget ${Math.round(this._budgetMs / 1000)}s exhausted after ${this.results.length} of ${this._intendedModuleCount} modules`,
       runsIn: 'a run without --budget, or a higher one',
     }));
-    const deferred = [...(this.options.deferredModules || []), ...budgetDeferredEntries];
+    const deferred = [...(this.options.deferredModules || []), ...(this._historyNotChecked || []), ...budgetDeferredEntries];
 
     // Top-5 slowest modules (move 4) — per-module timing already exists
     // (TestResult.duration, printed since #644/#650); this is just the
@@ -1710,6 +1726,9 @@ class GateTestRunner extends EventEmitter {
         infoFindings: totalInfoFindings,
         baselined: totalBaselined,
         ignoreSuppressed: totalIgnoreSuppressed,
+        // Open findings whose own module attached a fixer — what
+        // `gatetest --fix` can apply with no key (src/core/fixable.js).
+        fixable: countFixable(this.results),
       },
       // The active demotion list (the Fifty, move 08) — a static fact about
       // this run's data/rule-demotions.json, independent of whether any

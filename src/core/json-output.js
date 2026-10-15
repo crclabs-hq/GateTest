@@ -30,6 +30,7 @@
 
 const path = require('path');
 const { repoRelative, toPosix } = require('./repo-path');
+const { hasFixer } = require('./fixable');
 
 const PKG_VERSION = require('../../package.json').version;
 const { REPORT_SCHEMA_VERSION, blocksGate } = require('./report-schema');
@@ -137,8 +138,9 @@ function buildJsonOutput(summary, ctx) {
       column,
       blocking: f.blocking === true,
       confidence: typeof f.confidence === 'number' ? f.confidence : null,
-      // A fix the engine can apply itself (`gatetest --fix` / the fix engine)
-      fixable: typeof c.autoFix === 'function' || c.fixable === true,
+      // A fixer of the finding's own module — what `gatetest --fix` applies
+      // with no key. A model attempt is not one (src/core/fixable.js).
+      fixable: hasFixer(c),
       suggestion: f.suggestion || null,
       ignoreLine: f.ignoreLine || null,
     });
@@ -148,6 +150,7 @@ function buildJsonOutput(summary, ctx) {
     warnings: issues.filter((i) => i.severity === 'warning').length,
     notes: issues.filter((i) => i.severity === 'info').length,
     blocking: issues.filter((i) => i.blocking).length,
+    fixable: issues.filter((i) => i.fixable).length,
     total: issues.length,
     duplicatesCollapsed,
   };
