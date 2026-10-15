@@ -34,7 +34,7 @@ const BASELINE_FILE = path.join(__dirname, 'onboarding-copy-baseline.json');
 const BASELINE = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8'));
 // The baseline total on 2026-10-07 (origin/main 10bdbc5f). Lower it whenever
 // the baseline goes down; raising it is the one edit this guard exists to stop.
-const BASELINE_CEILING = 302; // 321 at landing; 302 after onboarding PR 8 (quickstart, github/setup)
+const BASELINE_CEILING = 275; // 321 at landing; 302 after onboarding PR 8 (quickstart, github/setup); 275 after PR 12 (severity by shape on /playground and the preview)
 
 const CATEGORIES = ['colour', 'duration', 'percent', 'repo-count', 'vendor'];
 

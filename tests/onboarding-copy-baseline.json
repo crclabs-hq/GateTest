@@ -46,14 +46,14 @@
     "colour": 3
   },
   "website/app/playground/page.tsx": {
-    "colour": 27,
+    "colour": 9,
     "duration": 1
   },
   "website/app/preview/_components/LiveRun.tsx": {
     "duration": 3
   },
   "website/app/scan/preview/PreviewResults.tsx": {
-    "colour": 22,
+    "colour": 14,
     "duration": 1
   },
   "website/app/scan/preview/page.tsx": {

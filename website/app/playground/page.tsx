@@ -12,6 +12,19 @@ import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
 import SaveScan, { SavedWithoutResult, savedShareToken } from "@/app/components/SaveScan";
+import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
+
+// The severity map (src/core/severity-map.js): one band per finding, with its
+// shape and word — the same answer the CLI's JSON and the PR comment give
+// (onboarding PR 12). This page draws it; it never decides it.
+type Band = "blocking" | "held" | "warning" | "info";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const severityMap = require("@/app/lib/severity-map") as {
+  BAND_ORDER: readonly Band[];
+  bandInfo: (band: string) => { band: Band; glyphState: GlyphState; word: string; rank: number };
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { FREE_SUITE_LABEL } = require("@/app/lib/free-suite") as { FREE_SUITE_LABEL: string };
 
 // One definition of the honesty formatting shared with the two API routes
 // (Doctrine #4) — the server-time headline (N3/F3) so a 0.1s engine number is
@@ -40,6 +53,9 @@ interface ModuleResult {
   issues: number;
   duration: number;
   details?: string[];
+  /** This module's findings by severity band (the engine's own count). */
+  bands?: Partial<Record<Band, number>>;
+  /** Pre-2026-10-15 share links: the module-level severity they carried. */
   severity?: Severity;
 }
 
@@ -56,7 +72,13 @@ interface LockedModule {
 interface Finding {
   module: string;
   message: string;
+  /** The severity map's band. Absent on share links minted before 2026-10-15. */
+  band?: Band;
+  /** The band's three-value projection; the only field on older share links. */
   severity: string;
+  rule?: string;
+  file?: string | null;
+  line?: number | null;
 }
 
 interface ScanResult {
@@ -146,15 +168,38 @@ const MODULE_LABELS: Record<string, string> = {
 /** Grey when there is no grade to show — never a colour that reads as a pass. */
 const NO_GRADE_COLOR = "#6b7280";
 
-const SEVERITY_STYLE: Record<Severity, { label: string; text: string; bg: string; border: string; dot: string }> = {
-  error:    { label: "BLOCKING", text: "text-red-700",    bg: "bg-red-500/[0.06]",    border: "border-red-500/25",    dot: "bg-red-500" },
-  critical: { label: "BLOCKING", text: "text-red-700",    bg: "bg-red-500/[0.06]",    border: "border-red-500/25",    dot: "bg-red-500" },
-  warning:  { label: "WARNING",  text: "text-amber-700",  bg: "bg-amber-500/[0.06]",  border: "border-amber-500/25",  dot: "bg-amber-500" },
-  info:     { label: "INFO",     text: "text-sky-700",    bg: "bg-sky-500/[0.06]",    border: "border-sky-500/25",    dot: "bg-sky-500" },
-};
-
 function severityOf(raw: string | undefined): Severity {
   return raw === "error" || raw === "critical" || raw === "warning" || raw === "info" ? raw : "warning";
+}
+
+/**
+ * A finding's band. Current results carry it from the server; a share link
+ * signed before 2026-10-15 carries only `severity`, read here at face value
+ * (an "error" on those links was the gate's blocking word).
+ */
+function bandOfFinding(f: Pick<Finding, "band" | "severity">): Band {
+  if (f.band && severityMap.BAND_ORDER.includes(f.band)) return f.band;
+  const sev = severityOf(f.severity);
+  return sev === "error" || sev === "critical" ? "blocking" : sev;
+}
+
+/** "1 blocking · 3 warning" for one module, in the severity map's words. */
+function moduleBandSummary(mod: ModuleResult): { worst: Band | null; text: string } {
+  if (mod.bands) {
+    const parts: string[] = [];
+    let worst: Band | null = null;
+    for (const band of severityMap.BAND_ORDER) {
+      const n = mod.bands[band] || 0;
+      if (n === 0) continue;
+      worst = worst ?? band;
+      parts.push(`${n} ${severityMap.bandInfo(band).word}`);
+    }
+    return { worst, text: parts.join(" · ") };
+  }
+  // Older share links: one module-level severity for every finding.
+  if (mod.issues === 0) return { worst: null, text: "" };
+  const band = bandOfFinding({ severity: mod.severity || "warning" });
+  return { worst: band, text: `${mod.issues} ${severityMap.bandInfo(band).word}` };
 }
 
 // Share links carry the result as the server signed it (`shareToken`, from
@@ -233,31 +278,24 @@ function ModuleCard({ mod }: { mod: ModuleResult }) {
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  const passed = mod.status === "passed";
-  // A module whose findings are warnings is not a red light. Painting every
-  // non-clean module red is half of why a repo of lint warnings read as an F.
-  const blocking = !passed && severityOf(mod.severity) !== "warning" && severityOf(mod.severity) !== "info";
-  const accent = passed
-    ? { border: "rgba(34,197,94,0.3)", bg: "rgba(34,197,94,0.05)", pill: "bg-green-500/15 text-green-700" }
-    : blocking
-      ? { border: "rgba(239,68,68,0.3)", bg: "rgba(239,68,68,0.05)", pill: "bg-red-500/15 text-red-700" }
-      : { border: "rgba(245,158,11,0.3)", bg: "rgba(245,158,11,0.05)", pill: "bg-amber-500/15 text-amber-700" };
-  const noun = blocking ? "blocking" : "warning";
+  // Shape and word, never hue (design law): the module's worst band, a pass
+  // when it ran and found nothing, or not checked when it did not run.
+  const summary = moduleBandSummary(mod);
+  const skipped = mod.status === "skipped";
+  const glyph: GlyphState = skipped ? "notChecked" : summary.worst === null ? "pass" : severityMap.bandInfo(summary.worst).glyphState;
+  const label = skipped ? "not checked" : summary.worst === null ? "passed" : summary.text;
   return (
     <div
-      className="rounded-xl border p-4 transition-all duration-500"
+      className="rounded-xl border border-border section-alt p-4 transition-all duration-500"
+      data-module={mod.name}
       style={{
         opacity: visible ? 1 : 0,
         transform: visible ? "translateY(0)" : "translateY(10px)",
-        borderColor: accent.border,
-        background: accent.bg,
       }}
     >
-      <div className="flex items-center justify-between mb-1">
+      <div className="flex items-center justify-between gap-2 mb-1">
         <span className="text-sm font-semibold text-foreground">{MODULE_LABELS[mod.name] || mod.name}</span>
-        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${accent.pill}`}>
-          {passed ? "✓ PASS" : `${mod.issues} ${noun}${mod.issues !== 1 ? "s" : ""}`}
-        </span>
+        <StateGlyph state={glyph} label={label} className="text-xs" />
       </div>
       <p className="text-xs text-muted font-mono">{(mod.duration / 1000).toFixed(2)}s engine time · {mod.checks} checks</p>
     </div>
@@ -340,7 +378,7 @@ function TerminalWindow({ lines, scanning }: { lines: TerminalLine[]; scanning: 
         <span className="w-3 h-3 rounded-full bg-danger/80" />
         <span className="w-3 h-3 rounded-full bg-warning/80" />
         <span className="w-3 h-3 rounded-full bg-success/80" />
-        <span className="ml-3 text-xs text-panel-muted font-mono">gatetest — quick scan</span>
+        <span className="ml-3 text-xs text-panel-muted font-mono">gatetest — {FREE_SUITE_LABEL}</span>
         {scanning && (
           <span className="ml-auto flex items-center gap-1.5 text-xs text-yellow-400 font-mono">
             <span className="w-1.5 h-1.5 rounded-full bg-yellow-400 animate-pulse" />
@@ -464,7 +502,7 @@ export default function PlaygroundPage() {
     abortRef.current = new AbortController();
 
     const repoLabel = cleanUrl.replace("https://github.com/", "");
-    addLine("info", `GATETEST — Quick Scan`);
+    addLine("info", `GATETEST — ${FREE_SUITE_LABEL}`);
     addLine("info", `Target: ${repoLabel}`);
     addLine("info", "─────────────────────────────────");
 
@@ -485,18 +523,18 @@ export default function PlaygroundPage() {
       let completed: ScanResult | null = null;
       await consumeSseStream(res, (event, data) => {
         if (event === "start") {
-          const d = data as { totalModules: number; freeModules: number };
+          const d = data as { totalModules: number; freeModules: number; suite?: string };
           setTotalModules(d.totalModules);
-          addLine("info", `Suite: quick (${d.freeModules} free of ${d.totalModules} total modules)`);
+          addLine("info", `Suite: ${d.suite || FREE_SUITE_LABEL} (${d.freeModules} of ${d.totalModules} modules)`);
           addLine("info", "─────────────────────────────────");
         } else if (event === "module:end") {
           const d = data as ModuleResult;
           setLiveModules((prev) => [...prev, d]);
-          const sev = severityOf(d.severity);
-          const noun = sev === "warning" || sev === "info" ? "warning" : "blocking";
-          if (d.status === "passed") addLine("pass", `${MODULE_LABELS[d.name] || d.name} — ${d.checks} checks passed`);
-          else if (d.status === "failed") addLine("fail", `${MODULE_LABELS[d.name] || d.name} — ${d.issues} ${noun}${d.issues !== 1 ? "s" : ""}`);
-          else addLine("info", `${MODULE_LABELS[d.name] || d.name} — skipped`);
+          const summary = moduleBandSummary(d);
+          const name = MODULE_LABELS[d.name] || d.name;
+          if (d.status === "skipped") addLine("info", `${name} — not checked`);
+          else if (summary.worst === null) addLine("pass", `${name} — ${d.checks} checks passed`);
+          else addLine(summary.worst === "blocking" ? "fail" : "info", `${name} — ${summary.text}`);
         } else if (event === "module:locked") {
           const d = data as LockedModule;
           lockedDelay += 6;
@@ -728,7 +766,7 @@ export default function PlaygroundPage() {
                           experience; an old share link with no clientMs still
                           shows the "server time" label alone. */}
                       <span className="text-xs font-mono text-muted">
-                        {resultTiming.combined ?? `${resultTiming.headline} ${resultTiming.headlineLabel}`} · quick tier
+                        {resultTiming.combined ?? `${resultTiming.headline} ${resultTiming.headlineLabel}`} · {FREE_SUITE_LABEL}
                       </span>
                     </div>
                     {resultTiming.split && (
@@ -743,7 +781,7 @@ export default function PlaygroundPage() {
                       <ProgressBar completed={result.modules.length} total={result.totalModules} />
                     ) : null}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-module-grid>
                       {result.modules.map((mod) => (
                         <ModuleCard key={mod.name} mod={mod} />
                       ))}
@@ -759,9 +797,9 @@ export default function PlaygroundPage() {
                   </div>
                 </div>
 
-                {/* Top findings — severity colour-coded; the fix CTA is gated on the viewer */}
+                {/* Top findings — severity by shape and word (the severity map); the fix CTA is gated on the viewer */}
                 {result.topFindings.length > 0 && (
-                  <div className="space-y-3">
+                  <div className="space-y-3" data-findings-section>
                     <div className="flex items-center justify-between gap-3 flex-wrap">
                       <h3 className="text-sm font-bold text-muted uppercase tracking-widest font-mono">
                         Top Findings
@@ -769,7 +807,7 @@ export default function PlaygroundPage() {
                       {result.shareToken && (
                       <button
                         onClick={handleShare}
-                        className="text-xs font-mono text-muted hover:text-foreground transition-colors flex items-center gap-1.5"
+                        className="min-h-6 text-xs font-mono text-muted hover:text-foreground transition-colors flex items-center gap-1.5"
                       >
                         {shareCopied ? (
                           <>✓ Link copied</>
@@ -794,24 +832,24 @@ export default function PlaygroundPage() {
                       </Link>{" "}
                       doesn&apos;t update a badge — an account scan does.
                     </p>
-                    <div className="space-y-2">
+                    <div className="space-y-2" data-findings-list>
                       {result.topFindings.slice(0, 8).map((f, i) => {
-                        const sev = severityOf(f.severity);
-                        const style = SEVERITY_STYLE[sev];
+                        const band = severityMap.bandInfo(bandOfFinding(f));
                         return (
                           <div
                             key={i}
-                            className={`rounded-xl border ${style.border} ${style.bg} px-4 py-3 flex items-start gap-3`}
+                            data-finding-band={band.band}
+                            className="rounded-xl border border-border section-alt px-4 py-3 flex items-start gap-3"
                           >
-                            <span className={`shrink-0 mt-1 w-1.5 h-1.5 rounded-full ${style.dot}`} />
                             <div className="flex-1 min-w-0 space-y-1">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <span className={`text-[10px] font-bold ${style.text} font-mono uppercase tracking-wider`}>
-                                  {style.label}
-                                </span>
-                                <span className="text-xs font-bold text-muted font-mono uppercase">{f.module}</span>
+                                <StateGlyph state={band.glyphState} label={band.word} className="text-xs font-mono" />
+                                <span className="text-xs font-bold text-muted font-mono">{f.rule && f.rule !== f.module ? `${f.module} · ${f.rule}` : f.module}</span>
                               </div>
                               <p className="text-sm text-foreground-secondary break-all">{f.message}</p>
+                              {f.file && (
+                                <p className="text-xs font-mono text-muted break-all">{f.file}{f.line ? `:${f.line}` : ""}</p>
+                              )}
                             </div>
                             {/* F4 — the fix CTA is only real for someone who can
                                 push to this repository. Everyone else gets the

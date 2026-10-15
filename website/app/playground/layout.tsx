@@ -7,7 +7,7 @@ import { siteUrl } from "@/app/lib/site-url";
 export const metadata: Metadata = {
   title: "Free Repo Scan — GateTest Playground",
   description:
-    "Paste a public GitHub repository URL and run a free quick scan in your browser. Live module results, a health grade and the top findings in seconds, no sign-up.",
+    "Paste a public GitHub repository URL and run the free suite in your browser. Live module results, a health grade and the top findings in seconds, no sign-up.",
   alternates: { canonical: siteUrl("/playground") },
 };
 
