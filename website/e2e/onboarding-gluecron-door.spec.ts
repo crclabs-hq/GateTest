@@ -177,3 +177,18 @@ test("a 200 that does not say ok is not a success", async ({ page }, testInfo) =
   await expect(main.getByRole("alert")).toContainText("nothing was stored");
   await expect(main.getByRole("status")).not.toContainText(GLUECRON_DOOR.notify.recorded);
 });
+
+test("a 200 whose body is not JSON (a proxy page) is not a success", async ({ page }, testInfo) => {
+  const { theme } = projectOf(testInfo);
+  await mockSalesStatusPaused(page);
+  await page.route("**/api/notify", (route) =>
+    route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>Bad gateway</body></html>" }));
+  await gotoInTheme(page, GLUECRON_DOOR_PATH, theme);
+  const main = page.locator(CONTENT);
+
+  await page.getByLabel(GLUECRON_DOOR.notify.label).fill(EMAIL);
+  await main.getByRole("button", { name: "Notify me" }).click();
+  await expect(main.getByRole("alert")).toContainText("nothing was stored");
+  await expect(main.getByRole("alert")).not.toContainText("Bad gateway");
+  await expect(main.getByRole("status")).not.toContainText(GLUECRON_DOOR.notify.recorded);
+});

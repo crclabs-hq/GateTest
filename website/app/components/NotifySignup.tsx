@@ -30,6 +30,22 @@ export function notifyFailureSentence(status: number | "network"): string {
   return "Could not save it just now, so nothing was stored. Try again in a minute.";
 }
 
+/**
+ * True only when the body is JSON whose `ok` is exactly true. A body that is
+ * not JSON at all (a proxy's HTML error page) is a refusal, said as one —
+ * never swallowed into a default (our own errorSwallow rule flagged the
+ * first cut, `res.json().catch(() => null)`, on Gluecron CI run 60).
+ */
+export function bodySaysOk(body: string): boolean {
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  return typeof data === "object" && data !== null && (data as { ok?: unknown }).ok === true;
+}
+
 interface NotifySignupProps {
   readonly topic: string;
   /** The visible label above the field. */
@@ -69,8 +85,7 @@ export default function NotifySignup({
         body: JSON.stringify({ email, topic }),
       });
       status = res.status;
-      const data: unknown = await res.json().catch(() => null);
-      ok = res.ok && typeof data === "object" && data !== null && (data as { ok?: unknown }).ok === true;
+      ok = res.ok && bodySaysOk(await res.text());
     } catch {
       status = "network";
     }
@@ -83,7 +98,7 @@ export default function NotifySignup({
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-2 w-full max-w-md" aria-describedby={`${id}-note`} noValidate={false}>
+    <form onSubmit={submit} className="grid gap-2 w-full max-w-md" aria-describedby={`${id}-note`}>
       <label htmlFor={`${id}-email`} className="text-sm font-medium text-foreground">
         {label}
       </label>
