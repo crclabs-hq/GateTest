@@ -94,6 +94,16 @@
       "state": "Caused a false 'empire-smoke schedule dead' finding (made twice); Gluecron session has the defect and the paging workaround",
       "nextAction": "Until fixed upstream: list schedule runs with page/per_page, never offset; verify any 'schedule dead' claim against the paged listing before recording it",
       "owner": "any session"
+    },
+    {
+      "id": "admin-w1-3-overview",
+      "kind": "pr",
+      "title": "feat(admin): #3 Overview honest, rule zero, Next actions",
+      "ref": "gluecron ccantynz/gatetest#6490, branch feat/admin-w1-3-overview",
+      "head": "set at push",
+      "state": "Open, not merged. Unit 55/55, CI-env neighbours 263/263, tsc 0, next build ok, Playwright admin-overview 11/11. Heavy admin-signed-in-smoke not run (60 s start-wait timed out on the homepage on the loaded PC; requests replicated by hand, all 200 / 404 as expected)",
+      "nextAction": "Gluecron ci.yml GREEN on the head + independent review, then merge; re-run tests/heavy/admin-signed-in-smoke.test.js on CI; after deploy record the proof command from the PR body",
+      "owner": "any session"
     }
   ]
 }
