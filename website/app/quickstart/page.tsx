@@ -27,6 +27,7 @@ import {
   ciScanLine,
   npxCommand,
 } from "@/app/lib/cli-invocation";
+import { historyCheckList } from "@/app/lib/history-checks";
 
 export const metadata = {
   alternates: { canonical: siteUrl("/quickstart") },
@@ -69,6 +70,11 @@ export default function Quickstart() {
               The report ends with what was not checked, so a short run never
               reads as a clean one.
             </Note>
+            <p className="mt-4 text-sm text-muted" data-testid="history-checks">
+              On a repository with one commit, or a depth-1 clone, the checks
+              that read git history ({historyCheckList()}) have no change to
+              judge: the report lists them as not checked and they do not run.
+            </p>
           </Step>
 
           <Step n="2" title="Connect the repository">
