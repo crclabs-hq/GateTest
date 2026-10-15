@@ -1,86 +1,123 @@
 "use client";
 
 /**
- * <NotifySignup> — "email me when it launches" form.
- * Posts to /api/notify with a topic tag. Handles every state:
- * idle → submitting → done | error (Bible Forbidden #4: no dead states).
+ * <NotifySignup> — "email me once when it opens" form, posting to
+ * /api/notify with a topic tag.
+ *
+ * Three honest outcomes, never a fourth (Bible Forbidden #4; onboarding audit
+ * 05-synthesis.md §3, §5 rule 8):
+ *   - recorded: ONLY when the server answered 2xx with `ok: true`;
+ *   - refused / failed: one sentence saying nothing was stored, and what to
+ *     do next, under role="alert";
+ *   - sending: the button says so and cannot be pressed twice.
+ * Status is shape plus word (StateGlyph), never hue: the old version said
+ * success in emerald and failure in red.
+ *
+ * Rehabilitated 2026-10-15 for /connect/gluecron (onboarding PR 9). It had no
+ * caller before that; the module pages' penetration-testing notice uses mail.
  */
 
-import { useState } from "react";
+import { useId, useState, type FormEvent } from "react";
+import { StateGlyph } from "./StateGlyph";
+
+type Phase = "idle" | "sending" | "recorded" | "failed";
+
+/** What to say when the server or the network refused. Nothing raw reaches the visitor. */
+export function notifyFailureSentence(status: number | "network"): string {
+  if (status === "network") return "Could not reach GateTest, so nothing was stored. Check your connection and try again.";
+  if (status === 400) return "That does not look like an email address. Check it and try again.";
+  if (status === 429) return "Too many tries from this network. Wait a minute, then try again.";
+  return "Could not save it just now, so nothing was stored. Try again in a minute.";
+}
 
 interface NotifySignupProps {
   readonly topic: string;
+  /** The visible label above the field. */
+  readonly label: string;
+  /** One line under the form saying what the address is used for. */
+  readonly note: string;
+  /** The sentence shown once the server has recorded the address. */
+  readonly recordedText: string;
   readonly placeholder?: string;
   readonly buttonLabel?: string;
 }
 
 export default function NotifySignup({
   topic,
-  placeholder = "you@company.com",
+  label,
+  note,
+  recordedText,
+  placeholder = "you@company.dev",
   buttonLabel = "Notify me",
 }: NotifySignupProps) {
+  const id = useId();
   const [email, setEmail] = useState("");
-  const [state, setState] = useState<"idle" | "submitting" | "done" | "error">("idle");
-  const [error, setError] = useState("");
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [failure, setFailure] = useState("");
 
-  async function submit(e: React.FormEvent) {
+  async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (state === "submitting") return;
-    setState("submitting");
-    setError("");
+    if (phase === "sending") return;
+    setPhase("sending");
+    setFailure("");
+    let status: number | "network";
+    let ok = false;
     try {
       const res = await fetch("/api/notify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, topic }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.ok) {
-        setState("done");
-      } else {
-        setState("error");
-        setError(
-          typeof data.error === "string" ? data.error : "Something went wrong — please try again."
-        );
-      }
+      status = res.status;
+      const data: unknown = await res.json().catch(() => null);
+      ok = res.ok && typeof data === "object" && data !== null && (data as { ok?: unknown }).ok === true;
     } catch {
-      setState("error");
-      setError("Network error — please try again.");
+      status = "network";
+    }
+    if (ok) {
+      setPhase("recorded");
+    } else {
+      setPhase("failed");
+      setFailure(notifyFailureSentence(status));
     }
   }
 
-  if (state === "done") {
-    return (
-      <p className="text-emerald-400 text-sm font-semibold" role="status">
-        ✓ You&rsquo;re on the list — we&rsquo;ll email you the moment it&rsquo;s live.
-      </p>
-    );
-  }
-
   return (
-    <form onSubmit={submit} className="flex flex-col sm:flex-row gap-3 w-full max-w-md">
-      <label htmlFor={`notify-${topic}`} className="sr-only">
-        Email address
+    <form onSubmit={submit} className="grid gap-2 w-full max-w-md" aria-describedby={`${id}-note`} noValidate={false}>
+      <label htmlFor={`${id}-email`} className="text-sm font-medium text-foreground">
+        {label}
       </label>
-      <input
-        id={`notify-${topic}`}
-        type="email"
-        required
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-        placeholder={placeholder}
-        className="flex-1 rounded-lg bg-background border border-border px-4 py-2.5 text-sm text-foreground placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent"
-      />
-      <button
-        type="submit"
-        disabled={state === "submitting"}
-        className="rounded-lg bg-accent text-background font-semibold text-sm px-5 py-2.5 hover:opacity-90 transition-opacity disabled:opacity-50"
-      >
-        {state === "submitting" ? "Saving…" : buttonLabel}
-      </button>
-      {state === "error" && (
-        <p className="text-red-400 text-xs sm:basis-full" role="alert">
-          {error}
+      <div className="flex flex-col sm:flex-row gap-2">
+        <input
+          id={`${id}-email`}
+          type="email"
+          name="email"
+          autoComplete="email"
+          required
+          value={email}
+          onChange={(ev) => setEmail(ev.target.value)}
+          placeholder={placeholder}
+          disabled={phase === "recorded"}
+          className="flex-1 min-w-0 min-h-11 rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent"
+        />
+        <button
+          type="submit"
+          disabled={phase === "sending" || phase === "recorded"}
+          className="v2-btn justify-center min-h-11 disabled:opacity-60"
+        >
+          {phase === "sending" ? "Sending…" : buttonLabel}
+        </button>
+      </div>
+      <p id={`${id}-note`} className="text-xs text-muted">
+        {note}
+      </p>
+      {/* Always in the DOM so a screen reader hears the change when it lands. */}
+      <p role="status" className="text-sm text-foreground min-h-5" data-phase={phase}>
+        {phase === "recorded" && <StateGlyph state="pass" label={recordedText} />}
+      </p>
+      {phase === "failed" && (
+        <p role="alert" className="text-sm text-foreground">
+          <StateGlyph state="failed" label={failure} />
         </p>
       )}
     </form>
