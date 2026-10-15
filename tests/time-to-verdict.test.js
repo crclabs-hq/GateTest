@@ -37,6 +37,7 @@ const { ConsoleReporter } = require('../src/reporters/console-reporter');
 const scanEta = require('../src/core/scan-eta');
 const scanHistory = require('../src/core/scan-history');
 const { USAGE_EXIT_CODE } = require('../src/core/cli-args');
+const { NOT_CHECKED_EXIT_CODE } = require('../src/core/report-schema');
 
 const ROOT = path.resolve(__dirname, '..');
 const BIN = path.join(ROOT, 'bin', 'gatetest.js');
@@ -197,9 +198,10 @@ describe('runner --budget — deferral', () => {
       assert.match(d.reason, /budget 0s exhausted after 0 of 3 modules/);
       assert.ok(d.runsIn && d.runsIn.length > 0);
     }
-    // Nothing ran and nothing blocked, so the gate never fakes a failure —
-    // but it also never silently claims a full pass without the flag.
-    assert.equal(summary.gateStatus, 'PASSED');
+    // Nothing ran, so there is no verdict: NOT_CHECKED, never PASSED (move 4
+    // gap, 2026-10-15 — this line asserted 'PASSED' until then).
+    assert.equal(summary.gateStatus, 'NOT_CHECKED');
+    assert.deepEqual(summary.budget, { seconds: 0, intended: 3, ran: 0, deferredCount: 3, deferred: ['a', 'b', 'c'] });
   });
 
   test('budget 0 defers every module (parallel) — same reporting shape as sequential', async () => {
@@ -224,8 +226,8 @@ describe('runner --budget — deferral', () => {
     zeroBudget.register('bad', blockingModule());
     const deferredSummary = await zeroBudget.run(['bad']);
     // The module that would have blocked never ran — the gate does not
-    // invent a verdict for work it skipped.
-    assert.equal(deferredSummary.gateStatus, 'PASSED');
+    // invent a verdict for work it skipped, in either direction.
+    assert.equal(deferredSummary.gateStatus, 'NOT_CHECKED');
     assert.equal(deferredSummary.budgetLimited, true);
     assert.equal(deferredSummary.budgetDeferredCount, 1);
   });
@@ -234,24 +236,31 @@ describe('runner --budget — deferral', () => {
     const runner = makeRunner({ parallel: false, budgetMs: 0, strict: true });
     runner.register('a', okModule());
     const summary = await runner.run(['a']);
-    // runner.js deliberately leaves gateStatus alone (PASSED — nothing
-    // blocked) and only sets the flag; bin/gatetest.js is what turns
-    // `strict && budgetLimited` into exit 2 (USAGE_EXIT_CODE), proven by
-    // the CLI-level test below.
+    // The verdict is the same as without --strict (NOT_CHECKED — nothing
+    // ran); json-output.js `scanExitCode(summary, { strict: true })` is what
+    // turns a budget cut into exit 2 (USAGE_EXIT_CODE), proven by the
+    // CLI-level test below.
     assert.equal(summary.budgetLimited, true);
-    assert.equal(summary.gateStatus, 'PASSED');
+    assert.equal(summary.gateStatus, 'NOT_CHECKED');
   });
 
   test('a real (non-zero) budget lets early modules run and defers only the rest', async () => {
     // Loose, load-tolerant assertions: exact counts depend on real
-    // wall-clock timing, but the invariants must always hold.
-    const runner = makeRunner({ parallel: false, budgetMs: 30 });
+    // wall-clock timing, but the invariants must always hold. The budget was
+    // 30ms until 2026-10-15: under the Actions-env reporters on a loaded
+    // machine, run() spent >30ms before the FIRST dispatch (the source-file
+    // inventory of the cwd), so zero modules ran and "the first module
+    // always starts" went red. 500ms clears that setup; 300ms modules still
+    // exhaust it after the second.
+    const runner = makeRunner({ parallel: false, budgetMs: 500 });
     const names = ['a', 'b', 'c', 'd', 'e', 'f'];
-    for (const n of names) runner.register(n, okModule(25));
+    for (const n of names) runner.register(n, okModule(300));
     const summary = await runner.run(names);
 
     assert.equal(summary.modules.total + summary.budgetDeferredCount, 6);
     assert.ok(summary.modules.total >= 1, 'the first module always starts (budget check happens before dispatch)');
+    assert.ok(summary.budgetDeferredCount >= 1, '6 × 300ms cannot fit a 500ms budget');
+    assert.equal(summary.gateStatus, 'PARTIAL', 'some ran, none blocked, some never started — never PASSED');
   });
 });
 
@@ -321,13 +330,14 @@ describe('ConsoleReporter — budget-limited verdict and slowest-modules line', 
     return runner;
   }
 
-  test('a budget-limited PASS says so on the GATE line, never reads as a full pass', () => {
+  test('a budget-limited run is PARTIAL on the GATE line, never a pass', () => {
     const runner = fakeRunner();
     new ConsoleReporter(runner);
     const summary = {
-      gateStatus: 'PASSED',
+      gateStatus: 'PARTIAL',
       budgetLimited: true,
       budgetDeferredCount: 3,
+      budget: { seconds: 60, intended: 17, ran: 14, deferredCount: 3, deferred: ['x', 'y', 'z'] },
       deferred: [{ module: 'x', reason: 'budget 60s exhausted after 14 of 46 modules', runsIn: 'a run without --budget' }],
       modules: { total: 14, passed: 14, failed: 0, skipped: 0 },
       checks: { total: 0, passed: 0, failed: 0, errors: 0, warnings: 0 },
@@ -337,7 +347,10 @@ describe('ConsoleReporter — budget-limited verdict and slowest-modules line', 
       timestamp: new Date().toISOString(),
     };
     const { out } = withCapturedConsole(() => runner.emit('suite:end', summary));
-    assert.match(out, /GATE: PASSED \(budget-limited: 3 modules deferred\)/);
+    assert.match(out, /GATE: ◐ PARTIAL/);
+    assert.doesNotMatch(out, /GATE: PASSED/);
+    assert.match(out, /14 of 17 modules ran and none blocked; 3 never started before the 60s budget ran out — this is not a pass/);
+    assert.match(out, /Modules:\s+14\/14 passed — 3 of 17 never started \(budget 60s\)/);
     assert.match(out, /Deferred: x — budget 60s exhausted after 14 of 46 modules\. Runs in: a run without --budget/);
   });
 
@@ -371,13 +384,16 @@ describe('CLI — ETA line, --budget, env precedence, --strict usage failure', (
     );
   });
 
-  test('--budget 0 defers the whole suite and still exits 0 (nothing blocked)', () => {
+  test('--budget 0 defers the whole suite: NOT_CHECKED, exit 3, never a pass', () => {
     const dir = makeFixture();
     const res = runCli(['--suite', 'quick', '--project', dir, '--budget', '0', '--format', 'json']);
     const doc = JSON.parse(res.stdout);
     assert.equal(doc.budgetLimited, true);
     assert.ok(doc.deferred.length > 0);
-    assert.equal(res.status, 0);
+    assert.equal(doc.gateStatus, 'NOT_CHECKED');
+    assert.equal(doc.passed, false);
+    assert.equal(res.status, NOT_CHECKED_EXIT_CODE);
+    assert.equal(doc.exitCode, NOT_CHECKED_EXIT_CODE);
   });
 
   test('--strict with an exhausted budget is a usage failure (exit 2), not a gate result', () => {

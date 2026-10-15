@@ -83,6 +83,7 @@ const { aiFix } = require('../src/core/ai-fix-engine.js');
 const { MemoryStore } = require('../src/core/memory.js');
 const { computeSmartSuite } = require('../src/core/smart-suite-selector.js');
 const { apiBaseUrl, siteUrl } = require('../src/core/site-url.js');
+const { budgetVerdictSentence, GATE_LABELS } = require('../src/core/gate-status.js');
 
 // Derived, never typed. Two hardcoded '1.59.0' literals had drifted two
 // releases behind package.json, and this string is what an MCP client shows
@@ -842,7 +843,12 @@ const TOOLS = [
 function formatScanResult(result) {
   const lines = [];
   const blocked = result.gateStatus === 'BLOCKED';
-  const status = blocked ? '❌ BLOCKED' : (result.gateStatus === 'REPORT_ONLY' ? '⚠️ REPORT ONLY — gate not applied' : '✅ PASSED');
+  // A budget cut (PARTIAL / NOT_CHECKED, src/core/gate-status.js) never
+  // wears the pass tick — its sentence says how much never ran.
+  const budgetSentence = budgetVerdictSentence(result);
+  const status = blocked ? '❌ BLOCKED'
+    : (result.gateStatus === 'REPORT_ONLY' ? '⚠️ REPORT ONLY — gate not applied'
+      : (budgetSentence ? `${GATE_LABELS[result.gateStatus]} — ${budgetSentence}` : '✅ PASSED'));
   lines.push(`## GateTest Scan — ${status}`);
   lines.push('');
 

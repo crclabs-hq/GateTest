@@ -17,6 +17,7 @@
 const fs = require('fs');
 const { baselinePath } = require('./baseline');
 const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
+const { budgetVerdictSentence } = require('./gate-status');
 
 const ANSI = { g: '\x1b[32m', y: '\x1b[33m', r: '\x1b[31m', b: '\x1b[36m', bold: '\x1b[1m', dim: '\x1b[2m', off: '\x1b[0m' };
 const PLAIN = { g: '', y: '', r: '', b: '', bold: '', dim: '', off: '' };
@@ -112,6 +113,15 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
     const errors = (summary.checks && summary.checks.errors) || 0;
     lines.push(`  ${c.y}${c.bold}Report only — ${errors} error${errors === 1 ? '' : 's'} found, gate not applied.${c.off}`);
     lines.push(`  ${c.dim}Findings are listed above. Drop --report-only (or pass --strict) to enforce.${c.off}`, '');
+    return lines;
+  }
+
+  // Move 4 gap (2026-10-15): a budget cut is never "You're good" — the
+  // modules that might have blocked never ran. Say how much was cut and the
+  // way to get a real verdict.
+  if (summary.gateStatus === 'PARTIAL' || summary.gateStatus === 'NOT_CHECKED') {
+    lines.push(`  ${c.bold}${budgetVerdictSentence(summary)}${c.off}`);
+    lines.push(`  ${c.dim}Next: rerun the same command without --budget (or with a higher one) to get a verdict.${c.off}`, '');
     return lines;
   }
 

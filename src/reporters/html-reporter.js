@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const { resolveReportDir } = require('../core/report-paths');
+const { GATE_LABELS } = require('../core/gate-status');
 
 class HtmlReporter {
   constructor(runner, config) {
@@ -61,7 +62,9 @@ class HtmlReporter {
   _generateHtml(summary, history) {
     const passed = summary.gateStatus === 'PASSED';
     // REPORT_ONLY (#842 DR-a): neither the green nor the red banner is true.
-    const badge = summary.gateStatus === 'REPORT_ONLY' ? 'REPORT ONLY' : (passed ? 'PASSED' : 'BLOCKED');
+    // PARTIAL / NOT_CHECKED (a --budget cut) are named as themselves, never
+    // the green PASSED banner (src/core/gate-status.js). Unknown → BLOCKED.
+    const badge = GATE_LABELS[summary.gateStatus] || 'BLOCKED';
     const totalIssues = summary.checks.failed;
     const totalPassed = summary.checks.passed;
     // Info-severity "findings" (markdown whitespace nits, missing Stylelint

@@ -30,7 +30,7 @@ const { siteUrl } = require('./core/site-url');
 // of webhook-supplied owner/repo/branch text. Deliberately not importing
 // execSync, so reaching for it is a visible change rather than a one-liner.
 const { execFileSync } = require('child_process');
-const { blocksGate } = require('./core/report-schema');
+const { gateExitCode } = require('./core/report-schema');
 
 const PORT = process.env.PORT || 3333;
 const APP_ID = process.env.GATETEST_APP_ID;
@@ -292,7 +292,8 @@ async function cloneAndScan(owner, name, branch, token) {
       return {
         // REPORT_ONLY (#842 DR-a) is not a failure — the customer asked for
         // advisory mode — but the status text must not read as clean.
-        passed: !blocksGate(report.gatetest.gateStatus),
+        // NOT_CHECKED (nothing ran) is never a success status (gate-status.js).
+        passed: gateExitCode(report.gatetest.gateStatus) === 0,
         reportOnly: report.gatetest.gateStatus === 'REPORT_ONLY',
         issuesFound: report.summary.checks.failed - infoFindings,
         checksPassed: report.summary.checks.passed,

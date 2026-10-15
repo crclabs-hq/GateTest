@@ -43,6 +43,7 @@ const path = require('path');
 // whatever the gate actually ran with, which report-only inflates to
 // Infinity so nothing there ever reads as blocking).
 const { wouldBlockFinding } = require('../src/core/confidence');
+const { budgetVerdictSentence, GATE_SHAPES } = require('../src/core/gate-status');
 
 const GITHUB_API = 'https://api.github.com';
 const USER_AGENT = 'GateTest-Scan-Summary/1.0';
@@ -161,7 +162,7 @@ function renderFlakySection(flaky, flake) {
 
 function renderBody({
   grade, runUrl, overrides, deferred, budgetLimited, rootCause,
-  enforcing, reportOnlyUntil, wouldBlock, flaky, flake,
+  enforcing, reportOnlyUntil, wouldBlock, flaky, flake, gateStatus, budgetSentence,
 }) {
   const gradeEmoji = { A: '🟢', B: '🟢', C: '🟡', D: '🟠', F: '🔴' }[grade.grade] || '⚪';
   const budgetNote = budgetLimited ? ' ⏱️ budget-limited' : '';
@@ -171,7 +172,10 @@ function renderBody({
   // `enforcing === false` only when the JSON report says so explicitly
   // (older reports without the field default to enforcing, unaffected).
   const reportOnlyActive = enforcing === false;
-  const badge = (reportOnlyActive && wouldBlock) ? '🕓' : gradeEmoji;
+  // Move 4 gap (2026-10-15): a --budget cut (PARTIAL / NOT_CHECKED) never
+  // wears the grade's green dot — its shape says not checked.
+  const budgetShape = GATE_SHAPES[gateStatus] || null;
+  const badge = budgetShape || ((reportOnlyActive && wouldBlock) ? '🕓' : gradeEmoji);
   const modeNote = reportOnlyActive
     ? (reportOnlyUntil && reportOnlyUntil.active
         ? ` 🕓 report-only until ${reportOnlyUntil.date} (${reportOnlyUntil.daysLeft} day${reportOnlyUntil.daysLeft === 1 ? '' : 's'} left)`
@@ -184,6 +188,7 @@ function renderBody({
     `**${grade.passed}/${grade.total}** modules passed  |  **${grade.errors}** error(s)  |  **${grade.warnings}** warning(s)`,
     '',
   ];
+  if (budgetShape && budgetSentence) lines.push(`> **${budgetSentence}**`, '');
   if (reportOnlyActive && wouldBlock) {
     lines.push(
       '> ⚠️ **This run did not enforce** — at least one finding above would ' +
@@ -307,6 +312,8 @@ async function main() {
     flake: report?.summary?.flake || null,
     deferred: report?.summary?.deferred,
     budgetLimited: report?.summary?.budgetLimited === true,
+    gateStatus: report?.gatetest?.gateStatus || null,
+    budgetSentence: budgetVerdictSentence({ ...(report.summary || {}), gateStatus: report?.gatetest?.gateStatus }),
     rootCause,
     enforcing,
     reportOnlyUntil,

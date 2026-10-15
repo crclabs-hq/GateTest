@@ -94,6 +94,16 @@
       "state": "Caused a false 'empire-smoke schedule dead' finding (made twice); Gluecron session has the defect and the paging workaround",
       "nextAction": "Until fixed upstream: list schedule runs with page/per_page, never offset; verify any 'schedule dead' claim against the paged listing before recording it",
       "owner": "any session"
+    },
+    {
+      "id": "fix-move4-budget-never-fake-pass",
+      "kind": "pr",
+      "title": "fix(move 4): budget never fake pass — a --budget cut is PARTIAL or NOT_CHECKED (exit 3), never PASSED",
+      "ref": "Gluecron ccantynz/gatetest PR on branch fix/move-m4-budget-never-fake-pass",
+      "head": "set at push",
+      "state": "Open, not merged; awaiting the Gluecron ci.yml GREEN run on its head and an independent review",
+      "nextAction": "Merge on GREEN + APPROVE; then the post-deploy proof in the PR body (gatetest --budget 0 on the eval fixture exits 3, prints NOT CHECKED)",
+      "owner": "any session"
     }
   ]
 }

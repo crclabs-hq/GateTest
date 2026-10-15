@@ -35,12 +35,42 @@ const REPORT_SCHEMA_VERSION = 1;
  * `=== 'PASSED'` reads REPORT_ONLY as "not passed", which is the honest
  * reading; one that switches on `=== 'BLOCKED'` reads it as "not blocked",
  * which matches the exit code. Neither crashes.
+ *
+ *   PARTIAL      a whole-run `--budget` stopped some modules from starting;
+ *                the ones that ran blocked nothing. Not a pass. Exit 0
+ *                (`--strict` makes it a usage failure, exit 2).
+ *   NOT_CHECKED  the `--budget` ran out before ANY module started — nothing
+ *                was inspected. Exit NOT_CHECKED_EXIT_CODE (3).
+ *
+ * Both added 2026-10-15 (move 4 gap: `--budget 0` over a blocking eval()
+ * printed "GATE: PASSED" and exited 0) — additive members again, no version
+ * bump. The decision lives in src/core/gate-status.js.
  */
-const GATE_STATUSES = Object.freeze(['PASSED', 'BLOCKED', 'REPORT_ONLY']);
+const GATE_STATUSES = Object.freeze(['PASSED', 'BLOCKED', 'REPORT_ONLY', 'PARTIAL', 'NOT_CHECKED']);
+
+/** The exit code of a run that checked nothing — distinct from pass (0), block (1) and usage (2). */
+const NOT_CHECKED_EXIT_CODE = 3;
 
 /** Does this verdict fail the process (exit 1)? Only BLOCKED does. */
 function blocksGate(gateStatus) {
   return gateStatus === 'BLOCKED';
+}
+
+/**
+ * The exit code a verdict ends the process with — ONE map. An unknown value
+ * is treated as BLOCKED (never a fake pass).
+ */
+function gateExitCode(gateStatus) {
+  switch (gateStatus) {
+    case 'PASSED':
+    case 'REPORT_ONLY':
+    case 'PARTIAL':
+      return 0;
+    case 'NOT_CHECKED':
+      return NOT_CHECKED_EXIT_CODE;
+    default:
+      return 1;
+  }
 }
 
 // Entries the report currently marks deprecated: `{ field, since, removeIn }`.
@@ -59,7 +89,7 @@ const REPORT_CONTRACT = {
   gatetest: ['version', 'timestamp', 'gateStatus'],
   summary: [
     'duration', 'modules', 'checks', 'modelVerdictsBlock', 'nothingChecked',
-    'deferred', 'budgetLimited', 'rootCause', 'enforcing', 'reportOnlyUntil',
+    'deferred', 'budgetLimited', 'budget', 'rootCause', 'enforcing', 'reportOnlyUntil',
     'flake',
   ],
   'summary.modules': ['total', 'passed', 'failed', 'skipped'],
@@ -140,4 +170,7 @@ function checkReportContract(report) {
   return { ok: missing.length === 0, missing };
 }
 
-module.exports = { REPORT_SCHEMA_VERSION, REPORT_DEPRECATED, REPORT_CONTRACT, GATE_STATUSES, blocksGate, checkReportContract };
+module.exports = {
+  REPORT_SCHEMA_VERSION, REPORT_DEPRECATED, REPORT_CONTRACT, GATE_STATUSES,
+  NOT_CHECKED_EXIT_CODE, blocksGate, gateExitCode, checkReportContract,
+};

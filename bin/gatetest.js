@@ -241,12 +241,15 @@ const HELP = `
                        stderr — so an editor or script can JSON.parse it.
                        The exit code is unchanged: 0 gate passed (or
                        --report-only: gateStatus REPORT_ONLY, gate not
-                       applied), 1 gate blocked, 2 usage error. Shape:
+                       applied; or PARTIAL, a --budget cut where nothing
+                       that ran blocked), 1 gate blocked, 2 usage error,
+                       3 NOT_CHECKED (a --budget cut before any module
+                       ran). Shape:
                          { version, generatedAt, suite, module, project,
                            files, passed, gateStatus, exitCode, summary,
                            counts: { errors, warnings, notes, blocking,
                                      total, duplicatesCollapsed },
-                           modules, checks, duration, deferred,
+                           modules, checks, duration, deferred, budget,
                            failedModules, report,
                            issues: [ { id, module, ruleId,
                                        severity: error|warning|info,
@@ -342,9 +345,13 @@ const HELP = `
                        are DEFERRED — reported in the console, JSON
                        (summary.deferred / budgetLimited) and the PR
                        comment, same as SUITE_DEFERRALS. Never a fake pass:
-                       the exit code still reflects only the modules that
-                       ran. Under --strict, an exceeded budget is itself a
-                       usage failure (exit 2). Also settable via
+                       a cut run is gateStatus PARTIAL (some modules ran,
+                       none blocked; exit 0) or NOT_CHECKED (none ran;
+                       exit 3), never PASSED; a blocking finding in a
+                       module that ran is still BLOCKED (exit 1). Under
+                       --strict, an exceeded budget is itself a usage
+                       failure (exit 2). JSON: summary.budget lists the
+                       modules it never started. Also settable via
                        GATETEST_BUDGET_S; --budget wins when both are set.
     --timings          Print every module's own elapsed plus a running total
                        after the run (issue #770). Default output already
@@ -1192,7 +1199,10 @@ async function main() {
   // invoke the AI fix engine for every finding with a file path and open a
   // pull request. Closes the long-standing "gate finds errors but doesn't
   // fix them" UX gap.
-  if (args.autoPr && summary.gateStatus !== 'PASSED') {
+  // Same trigger as before the budget states existed (BLOCKED or
+  // REPORT_ONLY): a PARTIAL / NOT_CHECKED run blocked nothing, exactly like
+  // the PASSED it used to be mislabelled as, so it opens no fix PR.
+  if (args.autoPr && (summary.gateStatus === 'BLOCKED' || summary.gateStatus === 'REPORT_ONLY')) {
     const autoPrResult = await runAutoPr(summary, projectRoot, args);
     // The summary's gate verdict still drives the exit code so the original
     // PR remains blocked until reviewed — but the fix-PR is now waiting.
@@ -1218,21 +1228,19 @@ async function main() {
     maybeNoticeGitignore(projectRoot);
   }
 
-  // Move 4 — under --strict, a budget that cut modules off is a USAGE
-  // failure (exit 2, same family as a bad --project path or an unknown
-  // flag under --strict/CI), never a fake pass. Non-strict runs keep
-  // whatever the completed modules decided (runner.js already guarantees
-  // deferred modules cannot flip the verdict either way).
-  if (args.strict === true && summary.budgetLimited === true) {
+  // Move 4 — a budget cut is never a pass (src/core/gate-status.js):
+  // PARTIAL exits 0, NOT_CHECKED (nothing ran) exits 3, and under --strict
+  // either is a USAGE failure (exit 2, same family as a bad --project path).
+  // One exit-code definition: src/core/json-output.js `scanExitCode`.
+  const exitCode = scanExitCode(summary, { strict: args.strict === true });
+  if (exitCode === USAGE_EXIT_CODE) {
     console.error(
       `[GateTest] Usage error: --budget ${budgetS}s was exhausted after ${summary.budgetDeferredCount} ` +
       `module(s) were deferred, and --strict treats an incomplete budgeted run as a usage failure ` +
       `(exit ${USAGE_EXIT_CODE}).`
     );
-    return finish(summary, USAGE_EXIT_CODE);
   }
-
-  return finish(summary, scanExitCode(summary));
+  return finish(summary, exitCode);
 }
 
 /**

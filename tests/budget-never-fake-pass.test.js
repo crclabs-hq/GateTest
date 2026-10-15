@@ -1,0 +1,251 @@
+'use strict';
+/**
+ * A --budget cut is never a pass (move 4 gap).
+ *
+ * Audited on main 9b42cb60, 2026-10-15: `gatetest --suite quick --budget 0`
+ * over a repo whose one file is `return eval(userInput);` printed
+ *
+ *     GATE: PASSED (budget-limited: 47 modules deferred)
+ *     Modules:  0/0 passed
+ *     ✓ You're good. Nothing is blocking this commit.
+ *
+ * and exited 0 — zero modules ran. Only --strict turned it into a failure.
+ *
+ * Control pair, end to end on the same fixture: WITHOUT a budget the eval()
+ * blocks (codeQuality, exit 1) — so the fixture really is blocking; WITH
+ * `--budget 0` the verdict is NOT_CHECKED, exit 3, and no surface says
+ * "PASSED" or "Nothing is blocking". Every assertion marked "red on old
+ * code" fails on 9b42cb60.
+ */
+
+const { describe, test, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { spawnSync } = require('node:child_process');
+
+const { GateTestRunner } = require('../src/core/runner');
+const { resolveGateStatus, budgetVerdictSentence } = require('../src/core/gate-status');
+const { gateExitCode, NOT_CHECKED_EXIT_CODE, GATE_STATUSES } = require('../src/core/report-schema');
+const { scanExitCode } = require('../src/core/json-output');
+const { USAGE_EXIT_CODE } = require('../src/core/cli-args');
+const { plainSummaryLines } = require('../src/core/plain-summary');
+const { ConsoleReporter } = require('../src/reporters/console-reporter');
+const { renderBody } = require('../scripts/post-scan-summary-comment');
+
+const BIN = path.join(__dirname, '..', 'bin', 'gatetest.js');
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+const FAKE_PASS_RE = /GATE: PASSED|You're good|Nothing (NEW )?is blocking/;
+
+const fixtures = [];
+after(() => { for (const d of fixtures) fs.rmSync(d, { recursive: true, force: true }); });
+
+/** The audited repo: one source file whose only line is a blocking eval(). */
+function evalFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-budget-eval-'));
+  fixtures.push(dir);
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{ "name": "m4fix", "version": "1.0.0" }\n');
+  fs.writeFileSync(path.join(dir, 'src', 'index.js'),
+    'function run(userInput) {\n  return eval(userInput);\n}\nmodule.exports = { run };\n');
+  return dir;
+}
+
+function runCli(args) {
+  const env = { ...process.env, GATETEST_NO_TELEMETRY: '1', GATETEST_NO_ARTIFACTS: '1', NO_COLOR: '1', GATETEST_ADMIN: '' };
+  delete env.GATETEST_BUDGET_S;
+  const res = spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', timeout: 110000, env });
+  return { ...res, all: `${res.stdout}\n${res.stderr}`.replace(ANSI_RE, '') };
+}
+
+function makeRunner(options) {
+  return new GateTestRunner({ projectRoot: process.cwd() }, options);
+}
+const okModule = (delayMs = 0) => ({
+  async run(result) {
+    if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
+    result.addCheck('ok', true);
+  },
+});
+const blockingModule = (delayMs = 0) => ({
+  async run(result) {
+    if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
+    result.addCheck('eval-usage', false, { severity: 'error', confidence: 1, message: 'eval() usage detected', file: 'src/index.js' });
+  },
+});
+
+describe('resolveGateStatus — one decision, every branch', () => {
+  test('no budget cut → the verdicts that existed before (control)', () => {
+    assert.equal(resolveGateStatus({ gateOpen: true, reportOnly: false, modulesRan: 3, budgetDeferred: 0 }), 'PASSED');
+    assert.equal(resolveGateStatus({ gateOpen: false, reportOnly: false, modulesRan: 3, budgetDeferred: 0 }), 'BLOCKED');
+    assert.equal(resolveGateStatus({ gateOpen: true, reportOnly: true, modulesRan: 3, budgetDeferred: 0 }), 'REPORT_ONLY');
+  });
+
+  test('a budget cut is NOT_CHECKED when nothing ran, PARTIAL when some did — never PASSED', () => {
+    assert.equal(resolveGateStatus({ gateOpen: true, reportOnly: false, modulesRan: 0, budgetDeferred: 42 }), 'NOT_CHECKED');
+    assert.equal(resolveGateStatus({ gateOpen: true, reportOnly: false, modulesRan: 5, budgetDeferred: 37 }), 'PARTIAL');
+  });
+
+  test('a real blocking finding in a module that ran still BLOCKS under a budget', () => {
+    assert.equal(resolveGateStatus({ gateOpen: false, reportOnly: false, modulesRan: 5, budgetDeferred: 37 }), 'BLOCKED');
+  });
+
+  test('both new values are members of the one enum', () => {
+    assert.ok(GATE_STATUSES.includes('PARTIAL'));
+    assert.ok(GATE_STATUSES.includes('NOT_CHECKED'));
+  });
+});
+
+describe('exit codes — one map, NOT_CHECKED is distinct', () => {
+  test('PASSED 0, PARTIAL 0, REPORT_ONLY 0, BLOCKED 1, NOT_CHECKED 3, unknown → 1', () => {
+    assert.equal(gateExitCode('PASSED'), 0);
+    assert.equal(gateExitCode('PARTIAL'), 0);
+    assert.equal(gateExitCode('REPORT_ONLY'), 0);
+    assert.equal(gateExitCode('BLOCKED'), 1);
+    assert.equal(gateExitCode('NOT_CHECKED'), 3);
+    assert.equal(NOT_CHECKED_EXIT_CODE, 3);
+    assert.equal(gateExitCode('SOMETHING_NEW'), 1, 'an unknown verdict is never a fake pass');
+    assert.notEqual(NOT_CHECKED_EXIT_CODE, USAGE_EXIT_CODE);
+  });
+
+  test('--strict turns either budget state into a usage failure (2); a real PASSED stays 0 (control)', () => {
+    assert.equal(scanExitCode({ gateStatus: 'PARTIAL' }, { strict: true }), USAGE_EXIT_CODE);
+    assert.equal(scanExitCode({ gateStatus: 'NOT_CHECKED' }, { strict: true }), USAGE_EXIT_CODE);
+    assert.equal(scanExitCode({ gateStatus: 'PASSED' }, { strict: true }), 0);
+    assert.equal(scanExitCode({ gateStatus: 'BLOCKED' }, { strict: true }), 1);
+    assert.equal(scanExitCode({ gateStatus: 'NOT_CHECKED' }), NOT_CHECKED_EXIT_CODE);
+    assert.equal(scanExitCode({ gateStatus: 'PARTIAL' }), 0);
+  });
+});
+
+describe('runner — the verdict a budget cut produces', () => {
+  test('control: the blocking module with no budget BLOCKS; with --budget 0 it is NOT_CHECKED (red on old code: PASSED)', async () => {
+    const free = makeRunner({ parallel: false });
+    free.register('codeQuality', blockingModule());
+    assert.equal((await free.run(['codeQuality'])).gateStatus, 'BLOCKED');
+
+    const cut = makeRunner({ parallel: false, budgetMs: 0 });
+    cut.register('codeQuality', blockingModule());
+    const summary = await cut.run(['codeQuality']);
+    assert.equal(summary.gateStatus, 'NOT_CHECKED');
+    assert.deepEqual(summary.budget, { seconds: 0, intended: 1, ran: 0, deferredCount: 1, deferred: ['codeQuality'] });
+  });
+
+  test('some modules ran, none blocked, the rest never started → PARTIAL (red on old code: PASSED)', async () => {
+    // The first module is dispatched at t≈0, well inside 500ms; it sleeps
+    // past the budget, so the second is checked at t≥600ms and deferred.
+    const runner = makeRunner({ parallel: false, budgetMs: 500 });
+    runner.register('first', okModule(600));
+    runner.register('second', okModule());
+    const summary = await runner.run(['first', 'second']);
+    assert.equal(summary.gateStatus, 'PARTIAL');
+    assert.equal(summary.budget.ran, 1);
+    assert.deepEqual(summary.budget.deferred, ['second']);
+  });
+
+  test('a blocking finding in a module that DID run still BLOCKS a partial run', async () => {
+    const runner = makeRunner({ parallel: false, budgetMs: 500 });
+    runner.register('first', blockingModule(600));
+    runner.register('second', okModule());
+    const summary = await runner.run(['first', 'second']);
+    assert.equal(summary.gateStatus, 'BLOCKED');
+    assert.equal(summary.budgetLimited, true);
+  });
+});
+
+describe('every surface — no pass wording on a budget cut', () => {
+  const notChecked = {
+    gateStatus: 'NOT_CHECKED', budgetLimited: true, budgetDeferredCount: 42,
+    budget: { seconds: 0, intended: 42, ran: 0, deferredCount: 42, deferred: ['memory'] },
+    modules: { total: 0, passed: 0, failed: 0, skipped: 0 },
+    checks: { total: 0, passed: 0, failed: 0, errors: 0, blockingErrors: 0, softErrors: 0, warnings: 0 },
+    fixes: { total: 0 }, failedModules: [], deferred: [], duration: 3, timestamp: new Date().toISOString(),
+  };
+  const passed = { ...notChecked, gateStatus: 'PASSED', budgetLimited: false, budgetDeferredCount: 0, budget: null };
+
+  test('the sentence names the cut; other verdicts get none', () => {
+    assert.match(budgetVerdictSentence(notChecked), /^◌ Not checked: the 0s budget ran out before any of 42 modules started — nothing was inspected, this is not a pass\.$/);
+    assert.equal(budgetVerdictSentence(passed), null);
+  });
+
+  test('plain recap: NOT_CHECKED never says "You\'re good"; a real PASSED still does (control)', () => {
+    const cut = plainSummaryLines(notChecked, {}, { color: false }).join('\n');
+    assert.doesNotMatch(cut, FAKE_PASS_RE);
+    assert.match(cut, /Not checked/);
+    const ok = plainSummaryLines(passed, {}, { color: false }).join('\n');
+    assert.match(ok, /You're good\. Nothing is blocking/);
+  });
+
+  test('console banner: NOT_CHECKED is not "GATE: PASSED"; a real PASSED is (control)', () => {
+    const capture = (summary) => {
+      const runner = new EventEmitter();
+      runner.options = {};
+      new ConsoleReporter(runner);
+      const lines = [];
+      const orig = console.log;
+      console.log = (...a) => lines.push(a.join(' '));
+      try { runner.emit('suite:end', summary); } finally { console.log = orig; }
+      return lines.join('\n').replace(ANSI_RE, '');
+    };
+    const cut = capture(notChecked);
+    assert.doesNotMatch(cut, FAKE_PASS_RE);
+    assert.match(cut, /GATE: ◌ NOT CHECKED/);
+    assert.match(cut, /Modules:\s+0\/0 passed — 42 of 42 never started \(budget 0s\)/);
+    assert.match(capture(passed), /GATE: PASSED/);
+  });
+
+  test('PR summary comment: the shape replaces the grade dot', () => {
+    const grade = { grade: 'F', score: 0, errors: 0, warnings: 0, total: 0, passed: 0, findings: [] };
+    const body = renderBody({ grade, runUrl: 'x', overrides: [], deferred: [], gateStatus: 'NOT_CHECKED', budgetSentence: budgetVerdictSentence(notChecked) });
+    assert.match(body, /## ◌ GateTest/);
+    assert.match(body, /Not checked: the 0s budget ran out/);
+    const okBody = renderBody({ grade: { ...grade, grade: 'A', score: 100 }, runUrl: 'x', overrides: [], deferred: [], gateStatus: 'PASSED', budgetSentence: null });
+    assert.match(okBody, /## 🟢 GateTest/);
+  });
+});
+
+describe('CLI end to end — the audited command on the audited repo', () => {
+  const dir = evalFixture();
+
+  let controlDoc = null;
+
+  test('control: without --budget the eval() blocks (exit 1) — the fixture is really blocking (green on old code too)', () => {
+    const res = runCli(['--project', dir, '--module', 'codeQuality', '--format', 'json']);
+    controlDoc = JSON.parse(res.stdout);
+    assert.equal(res.status, 1, res.stderr);
+    assert.equal(controlDoc.gateStatus, 'BLOCKED');
+    assert.ok(controlDoc.issues.some((i) => i.blocking && /eval/.test(i.message)), 'the eval() is the blocking finding');
+  });
+
+  test('no budget set → `budget` is null in the JSON, never omitted', () => {
+    assert.ok(controlDoc, 'the control run produced a document');
+    assert.equal(controlDoc.budget, null);
+  });
+
+  test('--budget 0, human output: no pass wording anywhere, exit 3 (red on old code: exit 0 + "GATE: PASSED")', () => {
+    const res = runCli(['--project', dir, '--suite', 'quick', '--budget', '0']);
+    assert.equal(res.status, NOT_CHECKED_EXIT_CODE, res.all);
+    assert.doesNotMatch(res.all, FAKE_PASS_RE);
+    assert.match(res.all, /GATE: ◌ NOT CHECKED/);
+    assert.match(res.all, /nothing was inspected, this is not a pass/);
+  });
+
+  test('--budget 0, JSON: NOT_CHECKED, passed false, exit 3, and the deferred list as data (red on old code)', () => {
+    const res = runCli(['--project', dir, '--suite', 'quick', '--budget', '0', '--format', 'json']);
+    const doc = JSON.parse(res.stdout);
+    assert.equal(res.status, NOT_CHECKED_EXIT_CODE);
+    assert.equal(doc.exitCode, NOT_CHECKED_EXIT_CODE);
+    assert.equal(doc.gateStatus, 'NOT_CHECKED');
+    assert.equal(doc.passed, false);
+    assert.equal(doc.budget.ran, 0);
+    assert.equal(doc.budget.seconds, 0);
+    assert.ok(doc.budget.intended > 0);
+    assert.equal(doc.budget.deferred.length, doc.budget.intended, 'every module the run meant to start is named');
+    assert.equal(doc.budget.deferredCount, doc.budget.intended);
+    assert.ok(doc.budget.deferred.includes('codeQuality'), 'the module that would have blocked is named');
+    assert.match(doc.summary, /NOT_CHECKED .* never started \(budget 0s\)$/);
+  });
+});
