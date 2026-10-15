@@ -233,6 +233,9 @@ test('omits file= when check has no file', () => {
 test('blocked gate in Actions emits one "reproduce locally" notice with the replay command', () => {
   const saved = { ...process.env };
   Object.assign(process.env, { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42' });
+  // The runner's own server must not leak in: on the Gluecron CI runner
+  // GITHUB_SERVER_URL is https://gluecron.com, and this case pins the default.
+  delete process.env.GITHUB_SERVER_URL;
   try {
     const runner = makeRunner();
     new GithubAnnotationsReporter(runner);
@@ -241,7 +244,7 @@ test('blocked gate in Actions emits one "reproduce locally" notice with the repl
     const passed = captureStdout(() => runner.emit('suite:end', { gateStatus: 'PASSED', results: [] }));
     assert.doesNotMatch(passed, /reproduce locally/);
   } finally {
-    for (const k of ['GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID']) {
+    for (const k of ['GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID', 'GITHUB_SERVER_URL']) {
       if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
     }
   }
