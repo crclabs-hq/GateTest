@@ -3,15 +3,17 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { consumeSseStream } from "@/app/components/url-scan-flow-sse";
-import { sseErrorReason } from "@/app/components/sse-error-reason";
 import { totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { SITE_URL, badgeUrl } from "@/app/lib/site-url";
 import { Hero, Section } from "../components/v2";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
-import { useSalesStatus } from "@/app/components/useSalesStatus";
+import { useSalesGate } from "@/app/components/useSalesStatus";
 import SaveScan, { SavedWithoutResult, savedShareToken } from "@/app/components/SaveScan";
+import { TIERS } from "@/app/lib/scan-modules/types";
+import { ScanProgress, type ProgressViewModel } from "./_components/ScanProgress";
+import { ScanErrorPanel, type ScanErrorViewModel } from "./_components/ScanErrorPanel";
 
 // One definition of the honesty formatting shared with the two API routes
 // (Doctrine #4) — the server-time headline (N3/F3) so a 0.1s engine number is
@@ -30,6 +32,36 @@ const scanGrade = require("@/app/lib/scan-grade") as {
     combined: string | null;
   };
 };
+
+// Onboarding PR 3 (docs/onboarding-audit/05-synthesis.md §3, §7): progress
+// counts finished modules only, and an error is a code rendered as one
+// sentence — both from one definition the stream route shares.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const scanProgress = require("@/app/lib/scan-progress") as {
+  initialProgress: () => ProgressState;
+  reduceProgress: (state: ProgressState, event: string, data: unknown) => ProgressState;
+  progressView: (state: ProgressState) => ProgressViewModel;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { SHARE_RETENTION } = require("@/app/lib/share-retention") as { SHARE_RETENTION: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const scanError = require("@/app/lib/scan-error") as {
+  scanErrorView: (code: string, opts?: { retryAt?: string }) => ScanErrorViewModel;
+  scanErrorFromEvent: (data: unknown) => ScanErrorViewModel;
+  scanErrorFromHttp: (status: number, opts?: { retryAfter?: string | null }) => ScanErrorViewModel;
+};
+
+/** Opaque to the page: only lib/scan-progress.js reads or writes its fields. */
+type ProgressState = { readonly __brand: "ProgressState" };
+
+/** A failed scan carries the code view it renders; its message is the code. */
+class ScanFailure extends Error {
+  constructor(readonly view: ScanErrorViewModel) {
+    super(view.code);
+  }
+}
+
+const ERROR_ID = "playground-scan-error";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -134,7 +166,8 @@ const EXAMPLE_REPOS = [
   ...(distribution.actionPublic ? [{ label: "crclabs-hq/gatetest", url: SOURCE_REPO_URL }] : []),
 ];
 
-const QUICK_MODULES = ["syntax", "lint", "secrets", "codeQuality"];
+/** The free suite: the engine's quick tier, imported (lib/scan-modules/types.ts). */
+const QUICK_MODULES = TIERS.quick;
 
 const MODULE_LABELS: Record<string, string> = {
   syntax:      "Syntax validation",
@@ -264,11 +297,10 @@ function ModuleCard({ mod }: { mod: ModuleResult }) {
   );
 }
 
-// One chip per module in the full 122-module catalog that ISN'T part of
-// the free tier — the "X/120 complete" progress bar needs something to
-// count up to, and this is the shadow-preview mechanic (same pattern the
-// $29 tier's upsell already uses) rather than either lying about running
-// 122 modules for free or showing a misleadingly small "4/4" bar.
+// One chip per catalogue module that ISN'T part of the free suite, shown on
+// the result so the visitor sees what was not run. Never progress: until
+// onboarding PR 3 these were counted into the bar, which read "118/122"
+// before the first real module finished.
 function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -277,7 +309,7 @@ function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) 
   }, [delay]);
   return (
     <div
-      title={`${mod.name} — unlock with a paid scan`}
+      title={`${mod.name}: not in the free suite`}
       className="rounded-lg border border-border section-alt px-2.5 py-1.5 flex items-center gap-1.5 transition-all duration-300"
       style={{ opacity: visible ? 1 : 0, transform: visible ? "scale(1)" : "scale(0.9)" }}
     >
@@ -290,24 +322,6 @@ function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) 
   );
 }
 
-function ProgressBar({ completed, total }: { completed: number; total: number }) {
-  const pct = total > 0 ? Math.min(100, (completed / total) * 100) : 0;
-  return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-xs font-mono">
-        <span className="text-foreground-secondary">{completed}/{total} modules</span>
-        <span className="text-muted">{pct.toFixed(0)}%</span>
-      </div>
-      <div className="h-1.5 rounded-full bg-border overflow-hidden">
-        <div
-          className="h-full rounded-full bg-accent"
-          style={{ width: `${pct}%`, transition: "width 0.3s ease-out" }}
-        />
-      </div>
-    </div>
-  );
-}
-
 // The terminal is what the CLI prints, so it stays a dark panel.
 function TerminalWindow({ lines, scanning }: { lines: TerminalLine[]; scanning: boolean }) {
   const endRef = useRef<HTMLDivElement>(null);
@@ -315,12 +329,10 @@ function TerminalWindow({ lines, scanning }: { lines: TerminalLine[]; scanning: 
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [lines]);
 
+  // Design law: a line's meaning is its glyph and words, never a hue.
   const lineColor = (type: TerminalLine["type"]) => {
-    if (type === "pass")  return "text-green-400";
-    if (type === "fail")  return "text-red-400";
-    if (type === "run")   return "text-yellow-400";
-    if (type === "done")  return "text-cyan-400";
-    if (type === "error") return "text-red-500";
+    if (type === "fail" || type === "error") return "text-panel-foreground font-semibold";
+    if (type === "pass" || type === "done") return "text-panel-foreground";
     return "text-panel-muted";
   };
 
@@ -334,16 +346,16 @@ function TerminalWindow({ lines, scanning }: { lines: TerminalLine[]; scanning: 
   };
 
   return (
-    <div className="rounded-2xl border border-panel-border bg-panel text-panel-foreground overflow-hidden shadow-lg">
+    <div className="rounded-2xl border border-panel-border bg-panel text-panel-foreground overflow-hidden shadow-lg" data-scan-terminal="">
       {/* Terminal title bar */}
       <div className="flex items-center gap-2 px-4 py-3 border-b border-panel-border bg-panel-alt">
-        <span className="w-3 h-3 rounded-full bg-danger/80" />
-        <span className="w-3 h-3 rounded-full bg-warning/80" />
-        <span className="w-3 h-3 rounded-full bg-success/80" />
+        <span className="w-3 h-3 rounded-full bg-panel-border" aria-hidden="true" />
+        <span className="w-3 h-3 rounded-full bg-panel-border" aria-hidden="true" />
+        <span className="w-3 h-3 rounded-full bg-panel-border" aria-hidden="true" />
         <span className="ml-3 text-xs text-panel-muted font-mono">gatetest — quick scan</span>
         {scanning && (
-          <span className="ml-auto flex items-center gap-1.5 text-xs text-yellow-400 font-mono">
-            <span className="w-1.5 h-1.5 rounded-full bg-yellow-400 animate-pulse" />
+          <span className="ml-auto flex items-center gap-1.5 text-xs text-panel-muted font-mono">
+            <span className="w-2 h-2 rounded-full border border-current motion-safe:animate-pulse" aria-hidden="true" />
             scanning
           </span>
         )}
@@ -352,17 +364,17 @@ function TerminalWindow({ lines, scanning }: { lines: TerminalLine[]; scanning: 
       <div className="p-4 font-mono text-xs space-y-0.5 min-h-[240px] max-h-[320px] overflow-y-auto">
         {lines.map((line) => (
           <div key={line.id} className={`flex gap-1 ${lineColor(line.type)}`}>
-            <span className="shrink-0 select-none">{linePrefix(line.type)}</span>
-            <span className="break-all">{line.text}</span>
+            {/* One element: the glyph and its words are read together (design law). */}
+            <span className="break-all whitespace-pre-wrap">{linePrefix(line.type)}{line.text}</span>
           </div>
         ))}
         {scanning && (
           <div className="flex gap-1 text-panel-muted">
             <span>  </span>
             <span className="inline-flex gap-0.5">
-              <span className="animate-bounce" style={{ animationDelay: "0ms" }}>.</span>
-              <span className="animate-bounce" style={{ animationDelay: "100ms" }}>.</span>
-              <span className="animate-bounce" style={{ animationDelay: "200ms" }}>.</span>
+              <span className="motion-safe:animate-bounce" style={{ animationDelay: "0ms" }}>.</span>
+              <span className="motion-safe:animate-bounce" style={{ animationDelay: "100ms" }}>.</span>
+              <span className="motion-safe:animate-bounce" style={{ animationDelay: "200ms" }}>.</span>
             </span>
           </div>
         )}
@@ -372,26 +384,51 @@ function TerminalWindow({ lines, scanning }: { lines: TerminalLine[]; scanning: 
   );
 }
 
+/**
+ * The ONE thing the page says about the README badge (issue #651): it reads
+ * account scans, so a free scan never moves it. Until onboarding PR 3 the
+ * share link said this while the badge card promised a grade that refreshed
+ * on every scan.
+ */
+const BADGE_STATEMENT = "The badge shows your latest account scan. This free scan does not update it.";
+
+/** Line glyphs for the three intro cards (emoji until onboarding PR 3). */
+function CardGlyph({ name }: { name: "modules" | "target" | "clock" }) {
+  return (
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false" className="text-foreground">
+      {name === "modules" && <><rect x="3.5" y="3.5" width="7" height="7" rx="1" /><rect x="13.5" y="3.5" width="7" height="7" rx="1" /><rect x="3.5" y="13.5" width="7" height="7" rx="1" /><rect x="13.5" y="13.5" width="7" height="7" rx="1" /></>}
+      {name === "target" && <><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="4.5" /><circle cx="12" cy="12" r="1" fill="currentColor" /></>}
+      {name === "clock" && <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>}
+    </svg>
+  );
+}
+
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function PlaygroundPage() {
-  // Sales paused (lib/sales-pause.js): no paid upgrade links while nothing is on sale.
-  const salesStatus = useSalesStatus();
-  const salesPaused = Boolean(salesStatus && salesStatus.paused);
+  // Sales paused (lib/sales-pause.js): no paid upgrade links while nothing is
+  // on sale. The two per-finding fix prompts (the checkout link and the
+  // sign-in link) show only when sales are KNOWN to be open — loading or an unreadable
+  // switch is "cannot tell", never open (onboarding PR 3).
+  const salesGate = useSalesGate();
+  const salesPaused = salesGate.state === "paused";
+  const salesMessage = salesGate.state === "paused" ? salesGate.message : undefined;
+  const salesOpen = salesGate.state === "open";
   const [url, setUrl]             = useState("");
   const [scanning, setScanning]   = useState(false);
   const [result, setResult]       = useState<ScanResult | null>(null);
-  const [error, setError]         = useState("");
+  const [error, setError]         = useState<ScanErrorViewModel | null>(null);
   const [lines, setLines]         = useState<TerminalLine[]>([]);
   const [gradeAnimating, setGradeAnimating] = useState(true);
-  const [liveModules, setLiveModules] = useState<ModuleResult[]>([]);
+  const [progress, setProgress]   = useState<ProgressState>(() => scanProgress.initialProgress());
   const [lockedModules, setLockedModules] = useState<LockedModule[]>([]);
-  const [totalModules, setTotalModules] = useState(0);
   const [isSharedView, setIsSharedView] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [permalink, setPermalink] = useState<string | null>(null);
   const lineId = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  // The URL the last scan ran on, for the error panel's "Try again".
+  const [lastScanUrl, setLastScanUrl] = useState<string | null>(null);
   // Issue #662 — set the instant a real scan starts (right after the click
   // validates, before any network work), read back when the "complete"
   // event arrives to produce clientMs: the browser's own stopwatch, click to
@@ -427,21 +464,21 @@ export default function PlaygroundPage() {
           setPermalink(params.get("s") ? window.location.href : `${window.location.origin}/playground?s=${shared}`);
           setGradeAnimating(false);
         } else {
-          setError(body.error || "This shared link has expired or is invalid — run a new scan below.");
+          setError(scanError.scanErrorView("share-invalid"));
         }
       })
-      .catch(() => { if (!cancelled) setError("Could not verify this shared link — run a new scan below."); });
+      .catch(() => { if (!cancelled) setError(scanError.scanErrorView("share-unverified")); });
     return () => { cancelled = true; };
   }, []);
 
   const runScan = useCallback(async (repoUrl: string) => {
     if (scanning) return;
     const cleanUrl = repoUrl.trim().replace(/\.git$/, "");
-    if (!cleanUrl) { setError("Enter a GitHub repo URL"); return; }
-    if (!/github\.com\/[^/]+\/[^/?#\s]+/.test(cleanUrl)) {
-      setError("Must be a github.com URL — e.g. https://github.com/owner/repo");
+    if (!cleanUrl || !/github\.com\/[^/]+\/[^/?#\s]+/.test(cleanUrl)) {
+      setError(scanError.scanErrorView("bad-url"));
       return;
     }
+    setLastScanUrl(cleanUrl);
 
     // Issue #662 — the browser's own stopwatch starts here: right after the
     // click validates and before any network work, so clientMs measures the
@@ -450,11 +487,10 @@ export default function PlaygroundPage() {
 
     setScanning(true);
     setResult(null);
-    setError("");
+    setError(null);
     setLines([]);
-    setLiveModules([]);
+    setProgress(scanProgress.initialProgress());
     setLockedModules([]);
-    setTotalModules(0);
     setIsSharedView(false);
     setShareCopied(false);
     setPermalink(null);
@@ -468,7 +504,6 @@ export default function PlaygroundPage() {
     addLine("info", `Target: ${repoLabel}`);
     addLine("info", "─────────────────────────────────");
 
-    let lockedDelay = 0;
     try {
       const res = await fetch("/api/playground/scan/stream", {
         method: "POST",
@@ -476,22 +511,18 @@ export default function PlaygroundPage() {
         body: JSON.stringify({ repo_url: cleanUrl }),
         signal: abortRef.current.signal,
       });
-      if (!res.ok) {
-        let msg = `Scan failed (HTTP ${res.status})`;
-        try { const j = await res.json(); msg = j?.error || msg; } catch { /* error-ok — error body unreadable — the status alone is reported */ }
-        throw new Error(msg);
-      }
+      // The answer's own text is never shown: its status picks the code.
+      if (!res.ok) throw new ScanFailure(scanError.scanErrorFromHttp(res.status, { retryAfter: res.headers.get("retry-after") }));
 
       let completed: ScanResult | null = null;
       await consumeSseStream(res, (event, data) => {
+        setProgress((p) => scanProgress.reduceProgress(p, event, data));
         if (event === "start") {
           const d = data as { totalModules: number; freeModules: number };
-          setTotalModules(d.totalModules);
           addLine("info", `Suite: quick (${d.freeModules} free of ${d.totalModules} total modules)`);
           addLine("info", "─────────────────────────────────");
         } else if (event === "module:end") {
           const d = data as ModuleResult;
-          setLiveModules((prev) => [...prev, d]);
           const sev = severityOf(d.severity);
           const noun = sev === "warning" || sev === "info" ? "warning" : "blocking";
           if (d.status === "passed") addLine("pass", `${MODULE_LABELS[d.name] || d.name} — ${d.checks} checks passed`);
@@ -499,7 +530,6 @@ export default function PlaygroundPage() {
           else addLine("info", `${MODULE_LABELS[d.name] || d.name} — skipped`);
         } else if (event === "module:locked") {
           const d = data as LockedModule;
-          lockedDelay += 6;
           setLockedModules((prev) => [...prev, d]);
         } else if (event === "complete") {
           completed = data as ScanResult;
@@ -518,19 +548,24 @@ export default function PlaygroundPage() {
           if (completed.scopeLabel) addLine("info", completed.scopeLabel);
           if (completed.resultHeader) addLine("info", completed.resultHeader);
         } else if (event === "error") {
-          throw new Error(sseErrorReason(data));
+          throw new ScanFailure(scanError.scanErrorFromEvent(data));
         }
       }, abortRef.current.signal);
 
-      if (!completed) throw new Error("Scan stream closed unexpectedly — please try again");
+      if (!completed) throw new ScanFailure(scanError.scanErrorView("stream-ended"));
       setResult(completed);
       setPermalink(pushPermalink(completed));
       setTimeout(() => setGradeAnimating(false), 200);
     } catch (err: unknown) {
       if (err instanceof Error && err.name === "AbortError") return;
-      const msg = err instanceof Error ? err.message : "Network error — please try again";
-      addLine("error", msg);
-      setError(msg);
+      // fetch and the stream reader reject with a TypeError when the
+      // connection drops; anything else unexpected is a failed scan. Neither
+      // shows its own message: the visitor reads the code's sentence.
+      const view = err instanceof ScanFailure
+        ? err.view
+        : scanError.scanErrorView(err instanceof TypeError ? "network" : "scan-failed");
+      addLine("error", view.sentence);
+      setError(view);
     } finally {
       setScanning(false);
     }
@@ -571,6 +606,8 @@ export default function PlaygroundPage() {
   // window). Issue #662 — clientMs (browser stopwatch, click to render) rides
   // alongside on the same ScanResult, so a restored share link that predates
   // #662 shows only the server number, never a recomputed browser one.
+  const progressNow = scanProgress.progressView(progress);
+
   const resultTiming = scanGrade.formatDurationHeadline(
     result ? { ...(result.coverage ?? { engineMs: result.duration }), clientMs: result.clientMs ?? null } : null
   );
@@ -581,9 +618,9 @@ export default function PlaygroundPage() {
         <div className="v2-wrap">
         <Hero
           align="center"
-          kicker="Live · Free · No account needed"
+          kicker="Free · No account needed"
           title={<>Scan any <span className="text-[var(--v2-accent)]">GitHub repo</span></>}
-          lede={<>Paste a URL. Watch {QUICK_MODULES.length} battle-tested modules run in real time — and see the full {totalModuleCount()}-module catalogue light up alongside them.</>}
+          lede={<>Paste a public repository URL. The free suite&apos;s {QUICK_MODULES.length} modules run on your code, and each one is listed as it finishes.</>}
           actions={
           <div className="w-full max-w-3xl mx-auto space-y-4 text-left">
             <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-3">
@@ -592,13 +629,15 @@ export default function PlaygroundPage() {
                   is not a label — it disappears on first keystroke and several
                   screen readers never announce it. */}
               <label className="sr-only" htmlFor="playground-repo-url">
-                GitHub repository or website URL to scan
+                GitHub repository URL to scan
               </label>
               <input
                 id="playground-repo-url"
                 type="url"
                 value={url}
-                onChange={(e) => { setUrl(e.target.value); setError(""); }}
+                onChange={(e) => { setUrl(e.target.value); setError(null); }}
+                aria-invalid={error?.code === "bad-url" || undefined}
+                aria-describedby={error ? ERROR_ID : undefined}
                 placeholder="https://github.com/owner/repo"
                 className="flex-1 min-w-0 px-5 py-4 rounded-2xl bg-[var(--surface-solid)] border border-border text-foreground placeholder:text-muted font-mono text-sm focus:outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/20 transition-all"
                 disabled={scanning}
@@ -610,7 +649,7 @@ export default function PlaygroundPage() {
               >
                 {scanning ? (
                   <span className="flex items-center justify-center gap-2">
-                    <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none">
+                    <svg className="motion-safe:animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                       <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeOpacity="0.3" />
                       <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
                     </svg>
@@ -621,7 +660,11 @@ export default function PlaygroundPage() {
             </form>
 
             {error && (
-              <p className="text-sm text-danger font-mono px-1">{error}</p>
+              <ScanErrorPanel
+                id={ERROR_ID}
+                view={error}
+                onRetry={lastScanUrl ? () => runScan(lastScanUrl) : undefined}
+              />
             )}
 
             {/* Example repos */}
@@ -630,7 +673,7 @@ export default function PlaygroundPage() {
               {EXAMPLE_REPOS.map((repo) => (
                 <button
                   key={repo.url}
-                  onClick={() => { setUrl(repo.url); setError(""); }}
+                  onClick={() => { setUrl(repo.url); setError(null); }}
                   disabled={scanning}
                   className="px-3 py-1 rounded-full text-xs font-mono border border-border bg-[var(--surface-solid)] text-foreground-secondary hover:text-foreground hover:border-accent/50 transition-all disabled:opacity-40"
                 >
@@ -667,9 +710,9 @@ export default function PlaygroundPage() {
           </div>
         )}
 
-        {/* ── Progress bar — live during a streaming scan ── */}
-        {scanning && totalModules > 0 && (
-          <ProgressBar completed={liveModules.length + lockedModules.length} total={totalModules} />
+        {/* ── Progress — finished modules only, live during a streaming scan ── */}
+        {scanning && progressNow.max > 0 && (
+          <ScanProgress view={progressNow} labels={MODULE_LABELS} />
         )}
 
         {/* ── Terminal + Results ──
@@ -700,6 +743,10 @@ export default function PlaygroundPage() {
                   <p className="text-xs font-mono text-muted break-all">
                     {result.scopeLabel ?? "scan scope not recorded"}
                   </p>
+                  {/* True per lib/share-token.js: the signed link verifies for SHARE_RETENTION. */}
+                  {result.shareToken && (
+                    <p className="text-xs text-muted">This link keeps the result for {SHARE_RETENTION}. Save it to keep it.</p>
+                  )}
                 </div>
 
                 {/* Result, then save (05-synthesis.md §1): keep this scan in an account. */}
@@ -740,7 +787,9 @@ export default function PlaygroundPage() {
                     )}
 
                     {result.totalModules ? (
-                      <ProgressBar completed={result.modules.length} total={result.totalModules} />
+                      <p className="text-xs text-muted">
+                        {result.modules.length} of {result.totalModules} modules ran. The rest are not in the free suite.
+                      </p>
                     ) : null}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -779,21 +828,12 @@ export default function PlaygroundPage() {
                               <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
                               <path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" />
                             </svg>
-                            Share results (link works for 48h)
+                            Share results (link works for {SHARE_RETENTION})
                           </>
                         )}
                       </button>
                       )}
                     </div>
-                    {/* issue #651 — the badge's own "needs account scan" copy says this
-                        same thing; a customer reading a shared free-scan link should not
-                        conclude their README badge updated when it did not. */}
-                    <p className="text-[11px] font-mono text-muted text-right -mt-1">
-                      <Link href="/playground" className="underline hover:text-foreground transition-colors">
-                        This free scan
-                      </Link>{" "}
-                      doesn&apos;t update a badge — an account scan does.
-                    </p>
                     <div className="space-y-2">
                       {result.topFindings.slice(0, 8).map((f, i) => {
                         const sev = severityOf(f.severity);
@@ -817,7 +857,7 @@ export default function PlaygroundPage() {
                                 push to this repository. Everyone else gets the
                                 sign-in link, or nothing. `viewer` is resolved
                                 server-side from the session cookie. */}
-                            {!isSharedView && !salesPaused && result.viewer?.canFix && (
+                            {!isSharedView && salesOpen && result.viewer?.canFix && (
                               <Link
                                 href={`/checkout?tier=scan_fix&repo=${encodeURIComponent(result.repo_url)}&module=${encodeURIComponent(f.module)}`}
                                 className="btn-secondary shrink-0 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap"
@@ -826,7 +866,7 @@ export default function PlaygroundPage() {
                                 Fix This PR →
                               </Link>
                             )}
-                            {!isSharedView && !result.viewer?.canFix && !result.viewer?.signedIn && result.viewer?.canSignIn && (
+                            {!isSharedView && salesOpen && !result.viewer?.canFix && !result.viewer?.signedIn && result.viewer?.canSignIn && (
                               // eslint-disable-next-line @next/next/no-html-link-for-pages -- an API route that redirects to GitHub: a full navigation, never a client-side page change
                               <a
                                 href="/api/auth/github"
@@ -849,11 +889,11 @@ export default function PlaygroundPage() {
                     <p className="text-sm font-bold text-foreground">{result.upgradeNote}</p>
                     <p className="text-xs text-muted">
                       The full scan adds N+1 queries, race conditions, money float bugs, TLS bypasses,
-                      secret rotation age, PR size enforcement, and {totalModuleCount() - QUICK_MODULES.length} more battle-tested checks.
+                      secret rotation age, PR size enforcement, and {totalModuleCount() - QUICK_MODULES.length} more checks.
                     </p>
                   </div>
                   {salesPaused ? (
-                    <p role="status" className="text-sm text-foreground-secondary">{salesStatus?.message}</p>
+                    <p role="status" className="text-sm text-foreground-secondary">{salesMessage}</p>
                   ) : (
                   <>
                   <div className="flex flex-wrap gap-3">
@@ -902,9 +942,9 @@ export default function PlaygroundPage() {
                     the markdown's own alt text, not just in the grade line above; a badge
                     pasted into a README outlives this page and must carry the caveat itself. */}
                 <div className="card p-6 space-y-3">
-                  <h3 className="text-sm font-bold text-foreground">Add a live badge to your README</h3>
+                  <h3 className="text-sm font-bold text-foreground">Add a badge to your README</h3>
                   <p className="text-xs text-muted">
-                    Shows your live GateTest grade — updates after every scan.
+                    {BADGE_STATEMENT}
                     {result.coverage?.partial && (
                       <> Partial coverage: scanned {result.coverage.scanned} of {result.coverage.total} files (file cap reached).</>
                     )}
@@ -928,25 +968,25 @@ export default function PlaygroundPage() {
             `scanning`/`lines`, neither of which a restored `result` sets. */}
         {!scanning && lines.length === 0 && !result && (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {[
+            {([
               {
-                icon: "⚡",
-                title: "4 modules, real results",
-                body: "Syntax validation, lint rules, secret detection, and code quality — the four checks that catch the most critical issues.",
+                icon: "modules",
+                title: `${QUICK_MODULES.length} modules, real results`,
+                body: "Syntax validation, lint rules, secret detection, and code quality — the checks that catch the most critical issues.",
               },
               {
-                icon: "🎯",
+                icon: "target",
                 title: "Real checks, real findings",
-                body: `This isn't a canned demo — it runs the same four checks a paid Quick Scan does against your actual code. Paid Full, Scan + Fix and Forensic scans run the ${FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine) on top.`,
+                body: `This isn't a canned demo — it runs the same checks a paid Quick Scan does against your actual code. Paid Full, Scan + Fix and Forensic scans run the ${FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine) on top.`,
               },
               {
-                icon: "🔒",
-                title: "Nothing stored",
-                body: "Your code is fetched from GitHub's public API, scanned in memory, and discarded. We store nothing from playground scans.",
+                icon: "clock",
+                title: `Kept for ${SHARE_RETENTION}`,
+                body: `A result's link keeps it for ${SHARE_RETENTION}. Save it to your dashboard to keep it.`,
               },
-            ].map((card) => (
+            ] satisfies Array<{ icon: "modules" | "target" | "clock"; title: string; body: string }>).map((card) => (
               <div key={card.title} className="card p-5 space-y-2">
-                <span className="text-2xl">{card.icon}</span>
+                <CardGlyph name={card.icon} />
                 <h3 className="text-sm font-bold text-foreground">{card.title}</h3>
                 <p className="text-xs text-muted leading-relaxed">{card.body}</p>
               </div>
@@ -955,10 +995,11 @@ export default function PlaygroundPage() {
         )}
 
         {/* ── Related links ── */}
-        <div className="text-center text-xs text-muted font-mono space-x-4">
-          <Link href="/#pricing" className="hover:text-foreground transition-colors">Pricing</Link>
-          <Link href="/badge" className="hover:text-foreground transition-colors">README Badge</Link>
-          <Link href="/docs/api" className="hover:text-foreground transition-colors">API Docs</Link>
+        {/* 24 px targets (WCAG 2.5.8); pricing only while something is on sale. */}
+        <div className="flex flex-wrap justify-center gap-x-4 text-xs text-muted font-mono">
+          {salesOpen && <Link href="/#pricing" className="inline-flex min-h-6 items-center hover:text-foreground transition-colors">Pricing</Link>}
+          <Link href="/badge" className="inline-flex min-h-6 items-center hover:text-foreground transition-colors">README Badge</Link>
+          <Link href="/docs/api" className="inline-flex min-h-6 items-center hover:text-foreground transition-colors">API Docs</Link>
         </div>
         </div>
       </Section>
