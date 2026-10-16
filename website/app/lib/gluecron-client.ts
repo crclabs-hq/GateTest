@@ -1174,7 +1174,8 @@ function githubCommentRequest(token: string): CommentRequest {
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    const data: unknown = await res.json().catch(() => null);
+    let data: unknown = null;
+    try { data = await res.json(); } catch { data = null; } // error-ok — a body-less response (204, HTML error page) is reported by its status; the upsert reads `status`, never a missing body as success
     return { status: res.status, data };
   };
 }
