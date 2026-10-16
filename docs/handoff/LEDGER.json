@@ -94,6 +94,16 @@
       "state": "Caused a false 'empire-smoke schedule dead' finding (made twice); Gluecron session has the defect and the paging workaround",
       "nextAction": "Until fixed upstream: list schedule runs with page/per_page, never offset; verify any 'schedule dead' claim against the paged listing before recording it",
       "owner": "any session"
+    },
+    {
+      "id": "pr-move-9-self-host-templates",
+      "kind": "pr",
+      "title": "fix(move 9): self host templates — one CI generator for GitHub, GitLab, CircleCI, Bitbucket, Gluecron; npx -p @gatetest/cli; templates/ci/ synced and executed",
+      "ref": "Gluecron ccantynz/gatetest, branch fix/move-m9-self-host-templates",
+      "head": "set at push",
+      "state": "open; needs a Gluecron ci.yml GREEN run on the head and an independent review",
+      "nextAction": "Merge on GREEN + APPROVE; then Craig decides on the drafted Gluecron line for README / quickstart (cross-platform copy rule) and the GitLab OAuth app",
+      "owner": "any session"
     }
   ]
 }

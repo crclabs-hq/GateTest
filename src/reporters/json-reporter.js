@@ -10,7 +10,7 @@ const path = require('path');
 // so deriving it makes it meaningful rather than decorative.
 const PKG_VERSION = require('../../package.json').version;
 const { buildProvenance, signatureFor } = require('../core/report-provenance');
-const { resolveReportDir } = require('../core/report-paths');
+const { resolveReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 const { REPORT_SCHEMA_VERSION, REPORT_DEPRECATED } = require('../core/report-schema');
 
 class JsonReporter {
@@ -115,7 +115,7 @@ class JsonReporter {
     fs.writeFileSync(filepath, JSON.stringify(report, null, 2));
 
     // Also write a "latest" symlink / copy
-    const latestPath = path.join(absDir, 'gatetest-report-latest.json');
+    const latestPath = path.join(absDir, REPORT_FILE_NAMES.latestJson);
     fs.writeFileSync(latestPath, JSON.stringify(report, null, 2));
   }
 }
