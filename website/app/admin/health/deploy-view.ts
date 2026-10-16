@@ -68,12 +68,19 @@ export function parseDeployView(body: unknown): DeployView | null {
   };
 }
 
-/** The "Stale" fact in words — yes / no / cannot tell, with the reason. Never "fresh" on an uncompared build. */
+const commits = (n: number | null): string => (n === null ? "commits" : `${n} commit${n === 1 ? "" : "s"}`);
+
+/**
+ * The "Stale" fact in words — yes / no / cannot tell, with the reason. Never
+ * "fresh" on an uncompared build. "No" only when deployed = main (stale is
+ * false for nothing else — lib/admin-build-status.ts isBuildStale); a build
+ * ahead of main is "Yes" and names what main lacks (it runs unmerged code).
+ */
 export function staleWord(view: DeployView): { mark: MarkKind; text: string } {
   if (view.buildStale === false) return { mark: "pass", text: "No — main has nothing this build lacks" };
   if (view.buildStale === true) {
-    const n = view.main.behindBy;
-    return { mark: "high", text: `Yes — main has ${n === null ? "commits" : `${n} commit${n === 1 ? "" : "s"}`} this build lacks` };
+    if (view.main.status === "ahead") return { mark: "high", text: `Yes — this build has ${commits(view.main.aheadBy)} main lacks` };
+    return { mark: "high", text: `Yes — main has ${commits(view.main.behindBy)} this build lacks` };
   }
   return { mark: "notrun", text: `Cannot tell — ${view.main.reason ?? "main could not be compared"}` };
 }

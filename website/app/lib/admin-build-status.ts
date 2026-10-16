@@ -31,9 +31,9 @@ export interface BuildStatus {
   builtAt: string | null;
   buildAgeSeconds: number | null;
   /**
-   * True when main has commits the deployed build lacks (behind / diverged);
-   * false when deployed = main or ahead of it, however old; null when main
-   * could not be compared — cannot tell. See isBuildStale().
+   * True when deployed ≠ main (behind / diverged / ahead); false only when
+   * deployed = main, however old; null when main could not be compared —
+   * cannot tell. See isBuildStale().
    */
   buildStale: boolean | null;
   /** The readiness line's relation to main, with its mark. See deployRelation(). */
@@ -96,10 +96,9 @@ async function compareToMain(commit: string): Promise<BuildStatus["main"]> {
     const mainSha = body.base_commit?.sha ?? null;
     // GitHub's compare direction here is base(main)...head(deployed): a
     // deployed commit that is "ahead" of main (status: "ahead") means
-    // deployed has commits main doesn't — the ordinary case right after a
-    // merge into main hasn't been picked up by main's OWN history yet, or
-    // this deployment is running a feature branch. "behind" means main has
-    // moved past what's deployed — the case operators care about.
+    // deployed has commits main doesn't — this deployment runs a branch or
+    // an unmerged commit. "behind" means main has moved past what's
+    // deployed. Both are deployed ≠ main, so both are stale (isBuildStale).
     const status =
       body.status === "ahead" || body.status === "behind" || body.status === "identical" || body.status === "diverged"
         ? body.status
@@ -126,20 +125,24 @@ async function compareToMain(commit: string): Promise<BuildStatus["main"]> {
 }
 
 /**
- * One definition of "the running build is stale": main has commits the
- * deployed build lacks. Behind or diverged → stale; identical or ahead →
- * never stale, however old; not compared → null (cannot tell, never fresh).
+ * One definition of "the running build is stale": deployed ≠ main.
+ * Identical → never stale, however old. Behind, diverged OR ahead → stale:
+ * a build ahead of main runs commits that were never merged (a branch or an
+ * unmerged deploy), which is as much "not what was merged" as a build main
+ * has moved past (review of Gluecron PR #6498 — it read "Stale: No").
+ * Not compared → null (cannot tell, never fresh).
  */
 export function isBuildStale(main: BuildStatus["main"]): boolean | null {
-  if (main.status === "identical" || main.status === "ahead") return false;
-  if (main.status === "behind" || main.status === "diverged") return true;
+  if (main.status === "identical") return false;
+  if (main.status === "behind" || main.status === "diverged" || main.status === "ahead") return true;
   return null;
 }
 
 /**
  * The readiness line's relation to main — "= main · 0 behind" is the one
- * pass; a stale build is ◆ high (the gate path's deployed build is not what
- * was merged); an uncompared build is ◌ cannot tell, with the reason.
+ * pass; every stale build (behind, diverged, ahead) is ◆ high (the deployed
+ * build is not what was merged); an uncompared build is ◌ cannot tell, with
+ * the reason.
  */
 export function deployRelation(main: BuildStatus["main"]): DeployRelation {
   const behind = main.behindBy ?? "?";
@@ -147,7 +150,7 @@ export function deployRelation(main: BuildStatus["main"]): DeployRelation {
     case "identical":
       return { mark: "pass", text: "= main · 0 behind" };
     case "ahead":
-      return { mark: "pass", text: `ahead of main by ${main.aheadBy ?? "?"} · 0 behind` };
+      return { mark: "high", text: `≠ main · ${main.aheadBy ?? "?"} ahead` };
     case "behind":
       return { mark: "high", text: `≠ main · ${behind} behind` };
     case "diverged":

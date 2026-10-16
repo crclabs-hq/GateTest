@@ -53,25 +53,29 @@ const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
 /** A build-status answer; `ageMs` sets how old the build is (age must never decide stale). */
-function buildAnswer(rel: "identical" | "behind" | "unknown", ageMs = 3 * DAY) {
+function buildAnswer(rel: "identical" | "behind" | "ahead" | "unknown", ageMs = 3 * DAY) {
   const main =
     rel === "identical"
       ? { status: "identical", behindBy: 0, aheadBy: 0, commit: "7c41d0e".padEnd(40, "0"), checked: true }
       : rel === "behind"
         ? { status: "behind", behindBy: 1, aheadBy: 0, commit: "9e8f7a6".padEnd(40, "0"), checked: true }
-        : { status: "unknown", behindBy: null, aheadBy: null, commit: null, checked: false, reason: "the compare API answered 403" };
+        : rel === "ahead"
+          ? { status: "ahead", behindBy: 0, aheadBy: 3, commit: "5b4c3d2".padEnd(40, "0"), checked: true }
+          : { status: "unknown", behindBy: null, aheadBy: null, commit: null, checked: false, reason: "the compare API answered 403" };
   const relation =
     rel === "identical"
       ? { mark: "pass", text: "= main · 0 behind" }
       : rel === "behind"
         ? { mark: "high", text: "≠ main · 1 behind" }
-        : { mark: "notrun", text: "cannot tell — the compare API answered 403" };
+        : rel === "ahead"
+          ? { mark: "high", text: "≠ main · 3 ahead" }
+          : { mark: "notrun", text: "cannot tell — the compare API answered 403" };
   return {
     deployedCommit: "7c41d0e".padEnd(40, "0"),
     deployedShortCommit: "7c41d0e",
     builtAt: new Date(Date.now() - ageMs).toISOString(),
     buildAgeSeconds: Math.floor(ageMs / 1000),
-    buildStale: rel === "identical" ? false : rel === "behind" ? true : null,
+    buildStale: rel === "identical" ? false : rel === "unknown" ? null : true,
     relation,
     main,
     checkedAt: new Date().toISOString(),
@@ -202,6 +206,18 @@ test.describe("proof 6: health and deploy truth", () => {
     await expect(panel.locator(".gt-readiness")).toHaveAttribute("data-mark", "high");
     await expect(panel.locator(".gt-readiness")).toContainText("≠ main · 1 behind");
     await expect(panel).toContainText("Yes — main has 1 commit this build lacks");
+  });
+
+  test("a build ahead of main runs unmerged code: ◆ ≠ main · 3 ahead, stale Yes — never a pass", async ({ page }) => {
+    await page.unroute(BUILD);
+    await page.route(BUILD, (r) => json(r, buildAnswer("ahead", 60 * 60 * 1000)));
+    await page.goto("/admin/health");
+    const panel = deployPanel(page);
+    await expect(panel.locator(".gt-readiness")).toHaveAttribute("data-mark", "high");
+    await expect(panel.locator(".gt-readiness")).toContainText("Deployed 7c41d0e ≠ main · 3 ahead");
+    await expect(panel).toContainText("Yes — this build has 3 commits main lacks");
+    await expect(panel).not.toContainText("No — main has nothing this build lacks");
+    await expect(panel.locator('[data-mark="pass"]')).toHaveCount(0);
   });
 
   test("an uncompared build is cannot tell with the reason — never fresh", async ({ page }) => {
