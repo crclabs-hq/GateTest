@@ -257,8 +257,8 @@ The `HostBridge` refactor is pre-authorized, and both bridges (GitHub + Gluecron
 
 ## DEPLOYMENT DOCTRINE — GATETEST.IO RUNS ON TALLRIG (Craig 2026-09-11, read before any infra work)
 
-**The platform is Tallrig — tallrig.com / api.tallrig.com, entity Tallrig Labs
-LLC. It was named Vapron until 2026-09-14** (Craig: "vapron is no longer, we've
+**The platform is Tallrig — tallrig.com / api.tallrig.com, entity not yet
+registered (Craig 2026-10-16). It was named Vapron until 2026-09-14** (Craig: "vapron is no longer, we've
 had a name change to Tallrig.com"; before that it was Crontech, renamed
 2026-06-12). Every hostname and the product name is read from ONE place,
 `website/app/lib/platform-config.js`, whose defaults are the Tallrig values
