@@ -46,7 +46,7 @@ Secrets travel keyboard → settings/platform intake, never through chat.
    `docs/ROADMAP.md` — the Bible's own session protocol.
 2. Read `docs/handoff/LEDGER.json` and act on `nextAction`s in order of
    the merge contract (gates first, then builds).
-3. `git fetch origin main` and verify production:
+3. `git fetch gcom main` (the code of record; `origin` is the GitHub mirror) and verify production:
    `curl -s https://gatetest.io/api/platform-status` — the served commit
    should be on main's history.
 
@@ -54,8 +54,8 @@ Secrets travel keyboard → settings/platform intake, never through chat.
 
 | Credential | Lives at | Needed for |
 |---|---|---|
-| GitHub access | claude.ai connector (per account) | PR reads/merges on crclabs-hq/GateTest |
-| Gluecron git + API | Gluecron MCP server attachment (per environment) | gate dispatch, pushes to the code of record |
+| GitHub access | claude.ai connector (per account) | the mirror push of Gluecron main to GitHub main (the box still pulls it until the origin flip); never PRs, merges or Actions (Craig 2026-10-15) |
+| Gluecron git + API | Gluecron MCP server attachment (per environment) | pushes to the code of record, PRs, review comments, gate runs and `merge_pr` (the merge contract, `docs/handoff/LEDGER.json`) |
 | CRON_SECRET | box env + (pending) gluecron.com/ccantynz/gatetest/settings/secrets | cron-ticks schedule |
 | GATETEST_ADMIN token | box env only | admin-route proofs (FP-rate, medic board) |
 | npm publish | NOT provisioned on Gluecron (ledger: decision-npm-release-path) | @gatetest/cli releases |

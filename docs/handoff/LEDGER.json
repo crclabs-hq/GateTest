@@ -1,8 +1,8 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-12T00:12:00Z",
-  "codeOfRecord": "gluecron.com ccantynz/gatetest (GitHub crclabs-hq/GateTest is the distribution mirror; mains content-synced after every merge)",
-  "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on GitHub (PUT pulls/N/merge with the pinned sha); sync Gluecron main after each.",
+  "asOf": "2026-10-15T00:00:00Z",
+  "codeOfRecord": "gluecron.com ccantynz/gatetest (GitHub crclabs-hq/GateTest is only the mirror the production box pulls until the origin flip; no gh, GitHub PRs, GitHub Actions or GitHub API for repo work — Craig 2026-10-15)",
+  "mergeContract": "The PR is opened on Gluecron (ccantynz/gatetest), never on GitHub. Gate: a GREEN run of .gluecron/workflows/ci.yml, workflow name exactly \"CI — merge gate\" (scripts/ops/required-checks.js GLUECRON_MERGE_GATE), on the PR's exact head; Gluecron fires pull_request for PRs opened by MCP, REST or web and on every push to the head, and its required check counts any green run of that name on the head sha. Plus an independent review by an agent that did not write the change, posted as a comment on the Gluecron PR naming the sha it reviewed. Then merge_pr on Gluecron. GitHub main is a mirror for the box until Craig's origin flip (entry decision-box-origin-flip): after each Gluecron merge, push the merged Gluecron main to GitHub main as a normal push, never force.",
   "entries": [
     {
       "id": "decision-cron-secret",
@@ -18,7 +18,7 @@
       "kind": "box-step",
       "title": "Flip the production box's deploy origin from GitHub main to Gluecron main",
       "ref": "runbook docs/deploy/PULL-DEPLOY.md",
-      "state": "Until run, the box deploys GitHub main (content-synced after every merge, so safe)",
+      "state": "Until run, the box deploys GitHub main, which is safe only while the mirror push after every Gluecron merge lands. Since 2026-10-15 merges execute on Gluecron, so GitHub main moves only by that mirror push; if GitHub refuses it (for example a branch-protection rule that requires checks GitHub Actions can no longer run), the box silently deploys stale code. Not measured from this side: GitHub API use is off-limits.",
       "nextAction": "Craig runs the runbook step on the gatetest.io box",
       "owner": "Craig"
     },
@@ -51,12 +51,12 @@
     },
     {
       "id": "build-status-bridge",
-      "kind": "branch",
-      "title": "GitHub branch-protection bridge for Gluecron commit statuses",
-      "ref": "Blocked on Gluecron PR ccantynz/Gluecron.com#6341 (repo path per review measurement) (automatic commit status per run, context 'ci/gluecron: CI — merge gate')",
-      "state": "Not started; design agreed. Gluecron drafts #6341 (statuses), #6342 (env+RUNNER.md), #6346 (runner origin), #6349 (cancel-in-progress) are up, in their review",
-      "nextAction": "When #6341 is live: build the bridge as a gated PR, then Craig enables the required status in GitHub branch protection",
-      "owner": "any session (bridge), Craig (branch-protection toggle)"
+      "kind": "decision",
+      "title": "GitHub branch-protection bridge for Gluecron commit statuses — superseded?",
+      "ref": "Gluecron PR ccantynz/Gluecron.com#6341 (automatic commit status per run, context 'ci/gluecron: CI — merge gate'); mergeContract above",
+      "state": "Premise gone 2026-10-15: merges now execute on Gluecron, whose own required check counts the 'CI — merge gate' run on the head sha, so no merge waits on GitHub branch protection. The bridge would only matter if GitHub main must stay protected while it is a mirror.",
+      "nextAction": "Craig rules: drop this entry (recommended — the origin flip removes GitHub from the deploy path), or keep the bridge so mirror pushes to a protected GitHub main carry a status",
+      "owner": "Craig"
     },
     {
       "id": "watch-estate",
@@ -77,14 +77,13 @@
       "owner": "any session"
     },
     {
-      "id": "docs-daily-numbers-final",
-      "kind": "pr",
-      "title": "docs: DAILY-NUMBERS 2026-10-11 final tally + ledger refresh",
-      "ref": "crclabs-hq/GateTest#1016, branch docs/daily-numbers-2026-10-11-final",
-      "head": "set at push",
-      "state": "in review/gate per the merge contract",
-      "nextAction": "Merge on GREEN + APPROVE; last PR of 2026-10-11",
-      "owner": "any session"
+      "id": "workflow-gluecron-native-build",
+      "kind": "watch",
+      "title": "Gluecron-native build workflow: admin first wave #3-#12, onboarding gaps, the 20-moves gaps, secrets-platform gaps, Gluecron-native ops g1-g3",
+      "ref": "Script docs/handoff/briefs/gluecron-native-build-workflow.js (workflow name gatetest-gluecron-native-build). Branches on gluecron.com/ccantynz/gatetest: feat/admin-w1-*, feat/onboarding-*, fix/move-*, feat/secrets-*, chore/g1-* to chore/g3-*. Every item's PR is a Gluecron PR.",
+      "state": "Started 2026-10-15 from one account's session. Per item: build, independent review on the Gluecron PR (up to three rounds), ci.yml gate on the head, merge_pr on Gluecron, mirror to GitHub main. A workflow run id is bound to the session that started it and does not carry over.",
+      "nextAction": "To resume from any account: (1) list Gluecron PRs on ccantynz/gatetest and the remote branches matching the patterns in ref; (2) in a copy of the script, drop every item whose PR is merged, point ROOT at your own clone of the code of record, and note that an item whose branch already exists must reuse it (its builder re-verifies on gcom/main and returns already_done for delivered work); (3) start it fresh with the Workflow tool. The brief text in the script is the contract each agent was given.",
+      "owner": "active session account"
     },
     {
       "id": "watch-runs-listing-pagination",

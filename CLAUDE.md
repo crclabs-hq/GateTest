@@ -232,12 +232,18 @@ our competition"):** the merge gate is `.gluecron/workflows/ci.yml` on
 `ccantynz/gatetest` (#994); the deploy source and scheduled bots moved in
 #1000 (`docs/ops/off-github.md` is the inventory; the box's origin flip to
 Gluecron is a Craig-hands runbook step in `docs/deploy/PULL-DEPLOY.md`, and
-until it runs the box deploys from GitHub main, kept content-synced).
-**The merge contract: a measured Gluecron `ci.yml` GREEN run on the PR's
-exact head, plus an independent review by an agent that did not write the
-change, both recorded on the PR** (enforcement note in the workflow header;
-Engineering Standard rule 5). GitHub Actions is NOT the gate anymore and
-its billing state is irrelevant to merges. The GitHub App / Marketplace /
+until it runs the box deploys from GitHub main, which moves only by a mirror
+push after each Gluecron merge).
+**The merge contract is Gluecron-native (2026-10-15; its one statement is
+`docs/handoff/LEDGER.json` `mergeContract`): the PR is opened on Gluecron;
+a GREEN `ci.yml` run ("CI — merge gate", which Gluecron's required check
+counts on the head sha) on the PR's exact head, plus an independent review
+by an agent that did not write the change, posted on the Gluecron PR; then
+`merge_pr` on Gluecron.** GitHub main is a mirror for the box until the
+origin flip (enforcement note in the workflow header; Engineering Standard
+rule 5). Never gh, GitHub PRs, GitHub Actions or the GitHub API for repo
+work (Craig 15 Oct: "we run on Gluecron for repo and Tallrig for anything
+else"); GitHub Actions' billing state is irrelevant to merges. The GitHub App / Marketplace /
 webhooks remain the CUSTOMER distribution surface — that half of dual-host
 is unchanged.
 
