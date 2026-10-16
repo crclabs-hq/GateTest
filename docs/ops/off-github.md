@@ -151,7 +151,12 @@ a check that npm serves exactly that version
    publishes as <npm user>` and pack the tarball; both smoke steps print
    `NOT CHECKED — a dry run published nothing`. Red at a publish step names
    the cause (`NPM_TOKEN is not set`, `EOTP`, `E401`, `E403`) and what fixes
-   it.
+   it. Red at **Run test suite** means no publish step ran at all: Gluecron
+   skips every step after a failed one, so a red suite blocks the release as
+   surely as a bad token. The suite has to pass on Gluecron's runner, which
+   exports `GITHUB_SERVER_URL=https://gluecron.com` and `GITHUB_ACTIONS=true`
+   into every step — a test that reads a `GITHUB_*` variable without setting
+   it turns every release red (PR #6543 fixed the one that did).
 
 **Each release**
 
