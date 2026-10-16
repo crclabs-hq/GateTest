@@ -219,3 +219,169 @@ describe('audit hash chain', () => {
     assert.equal(verifyAuditChain(adapter.audit).ok, true);
   });
 });
+
+// ── No audit, no effect: a set/delete whose audit row fails leaves the store as it was ──
+// 2026-10-16, reproduced on gcom/main 24570bcf: with insertAudit throwing
+// 57P01, store.set('RESEND_API_KEY', …) rejected while the row stayed stored —
+// the route answered 503 over a value that was stored, unaudited and unapplied.
+
+const DB_GONE = () => Object.assign(new Error('terminating connection due to administrator command'), { code: '57P01' });
+const isAuditUnavailable = (e) => e.name === 'StoreUnavailable' && e.reason === 'audit_unavailable';
+
+/** Both adapter shapes: the one-statement path (store-pg.js) and the compensating fallback. */
+const MODES = [
+  { mode: 'atomic adapter (one statement)', atomic: true },
+  { mode: 'plain adapter (compensating rollback)', atomic: false },
+];
+
+function storeOver(adapter) {
+  return createSecretsStore({ adapter, env: env(), exampleFiles: [] });
+}
+
+/** A healthy write and a liveness mark, then insertAudit broken from here on. */
+async function seededThenAuditDown(atomic) {
+  const adapter = createMemoryAdapter({ atomic });
+  const store = storeOver(adapter);
+  await store.set('RESEND_API_KEY', 're_' + 'live_first_value_0001', WHO);
+  await store.markVerified('RESEND_API_KEY', 'live', '2026-10-16T09:00:00.000Z');
+  const rowBefore = { ...adapter.rows.get('RESEND_API_KEY') };
+  const auditBefore = adapter.audit.length;
+  adapter.insertAudit = async () => { throw DB_GONE(); };
+  return { adapter, store, rowBefore, auditBefore };
+}
+
+for (const { mode, atomic } of MODES) {
+  describe(`store: a change and its audit row land together — ${mode}`, () => {
+    it('a NEW secret whose audit fails is not stored (503 audit_unavailable)', async () => {
+      const adapter = createMemoryAdapter({ atomic });
+      adapter.insertAudit = async () => { throw DB_GONE(); };
+      const store = storeOver(adapter);
+      await assert.rejects(store.set('RESEND_API_KEY', 're_' + 'live_never_lands_9999', WHO), isAuditUnavailable);
+      assert.deepEqual(await adapter.listSecrets(), [], 'nothing stored without its audit row');
+      assert.equal(adapter.audit.length, 0);
+    });
+
+    it('an OVERWRITE whose audit fails leaves the old row byte for byte: value, fingerprint, liveness', async () => {
+      const { adapter, store, rowBefore, auditBefore } = await seededThenAuditDown(atomic);
+      assert.equal(rowBefore.liveness, 'live', 'control: the seeded row carries a liveness mark to lose');
+      await assert.rejects(store.set('RESEND_API_KEY', 're_' + 'live_second_value_002', WHO), isAuditUnavailable);
+      assert.deepEqual(adapter.rows.get('RESEND_API_KEY'), rowBefore);
+      assert.equal(await store.get('RESEND_API_KEY'), 're_' + 'live_first_value_0001');
+      assert.equal(adapter.audit.length, auditBefore);
+    });
+
+    it('a DELETE whose audit fails leaves the row stored, exactly as it was', async () => {
+      const { adapter, store, rowBefore, auditBefore } = await seededThenAuditDown(atomic);
+      await assert.rejects(store.remove('RESEND_API_KEY', WHO), isAuditUnavailable);
+      assert.deepEqual(adapter.rows.get('RESEND_API_KEY'), rowBefore);
+      assert.equal(adapter.audit.length, auditBefore);
+    });
+
+    it('deleting a name that is not stored is audited not_found; an audit failure there is audit_unavailable too', async () => {
+      const adapter = createMemoryAdapter({ atomic });
+      const store = storeOver(adapter);
+      assert.deepEqual(await store.remove('NEVER_STORED', WHO), { removed: false });
+      assert.deepEqual(adapter.audit.map((a) => [a.action, a.outcome]), [['delete', 'not_found']]);
+      adapter.insertAudit = async () => { throw DB_GONE(); };
+      await assert.rejects(store.remove('NEVER_STORED', WHO), isAuditUnavailable);
+    });
+
+    it('control: with the audit healthy, set and delete each write exactly one audit row and the chain verifies', async () => {
+      const adapter = createMemoryAdapter({ atomic });
+      const store = storeOver(adapter);
+      await store.set('RESEND_API_KEY', 're_' + 'live_first_value_0001', WHO);
+      await store.set('RESEND_API_KEY', 're_' + 'live_second_value_002', WHO);
+      assert.equal(await store.get('RESEND_API_KEY'), 're_' + 'live_second_value_002');
+      assert.deepEqual(await store.remove('RESEND_API_KEY', WHO), { removed: true });
+      assert.deepEqual(await adapter.listSecrets(), []);
+      assert.deepEqual(adapter.audit.map((a) => [a.action, a.outcome]), [['set', 'ok'], ['set', 'ok'], ['delete', 'ok']]);
+      assert.match(adapter.audit[2].detail, /^fingerprint [0-9a-f]{8}$/, 'the delete row names the fingerprint it removed');
+      assert.deepEqual(verifyAuditChain(adapter.audit), { ok: true, count: 3 });
+    });
+
+    it('a prev_hash race re-runs the change with its audit row: one row stored, chain intact', async () => {
+      const adapter = createMemoryAdapter({ atomic });
+      const store = storeOver(adapter);
+      await store.set('FIRST_TOKEN', 'first-value-1234567890', WHO);
+      const realLast = adapter.lastAudit;
+      let raced = false;
+      adapter.lastAudit = async () => {
+        const tail = await realLast();
+        if (!raced) {
+          raced = true;
+          await appendAudit({ lastAudit: realLast, insertAudit: adapter.insertAudit }, { actor: 'other', action: 'list', outcome: 'ok' });
+        }
+        return tail;
+      };
+      await store.set('SECOND_TOKEN', 'second-value-1234567890', WHO);
+      assert.deepEqual((await adapter.listSecrets()).map((r) => r.name), ['FIRST_TOKEN', 'SECOND_TOKEN']);
+      assert.deepEqual(adapter.audit.map((a) => a.action), ['set', 'list', 'set']);
+      assert.equal(verifyAuditChain(adapter.audit).ok, true);
+    });
+  });
+}
+
+describe('store: the compensating rollback says so when IT fails too', () => {
+  it('audit down AND the undo write down: audit_unavailable_rollback_failed, never a plain audit_unavailable', async () => {
+    const adapter = createMemoryAdapter();
+    adapter.insertAudit = async () => { throw DB_GONE(); };
+    adapter.deleteSecret = async () => { throw DB_GONE(); };
+    const store = storeOver(adapter);
+    await assert.rejects(store.set('RESEND_API_KEY', 're_' + 'live_stuck_value_0003', WHO),
+      (e) => e.name === 'StoreUnavailable' && e.reason === 'audit_unavailable_rollback_failed');
+    // Control: the row really is stuck, so the reason names the state the store is in.
+    assert.deepEqual((await adapter.listSecrets()).map((r) => r.name), ['RESEND_API_KEY']);
+  });
+});
+
+describe('store-pg: each audited write is ONE statement', () => {
+  const { createPgAdapter } = require(path.join(LIB, 'store-pg.js'));
+  /** A tagged-template stand-in that records every statement it is sent. */
+  function recordingSql(answer) {
+    const calls = [];
+    const sql = async (strings, ...values) => {
+      const text = strings.join('?');
+      calls.push({ text, values });
+      return /^\s*CREATE/.test(text) ? [] : answer(text);
+    };
+    return { sql, calls };
+  }
+  const ROW = { at: '2026-10-16T00:00:00.000Z', actor: 'admin', action: 'set', name: 'A_TOKEN', ip: null, outcome: 'ok', detail: 'd', prevHash: 'genesis', hash: 'h' };
+  const SECRET = { name: 'A_TOKEN', ciphertext: 'c', iv: 'i', tag: 't', keyVersion: 'v1:00', fingerprint: 'f', updatedAt: ROW.at, updatedBy: 'admin' };
+  const conflictClause = (text) => text.slice(text.indexOf('ON CONFLICT')).split('RETURNING')[0].replace(/\s+/g, ' ').trim();
+
+  async function sentAfterSchema(answer, call) {
+    const { sql, calls } = recordingSql(answer);
+    const pg = createPgAdapter(sql);
+    await pg.ensureSchema();
+    const before = calls.length;
+    const result = await call(pg);
+    return { result, sent: calls.slice(before) };
+  }
+
+  it('upsertSecretAudited: the upsert and the audit insert travel in a single statement', async () => {
+    const { result, sent } = await sentAfterSchema(() => [{ id: 1 }], (pg) => pg.upsertSecretAudited(SECRET, ROW));
+    assert.equal(result, true);
+    assert.equal(sent.length, 1, 'one statement, so Postgres commits both or neither');
+    assert.match(sent[0].text, /INSERT INTO platform_secrets[\s\S]*INSERT INTO platform_secret_audit[\s\S]*FROM changed/);
+    assert.ok(sent[0].values.includes(ROW.prevHash) && sent[0].values.includes(SECRET.ciphertext));
+  });
+
+  it("upsertSecretAudited keeps upsertSecret's column rules (liveness kept only for the same fingerprint)", async () => {
+    const { sql, calls } = recordingSql(() => [{ id: 1 }]);
+    const pg = createPgAdapter(sql);
+    await pg.upsertSecret(SECRET);
+    const plain = calls[calls.length - 1].text;
+    await pg.upsertSecretAudited(SECRET, ROW);
+    const audited = calls[calls.length - 1].text;
+    assert.ok(conflictClause(plain).length > 40, 'control: the clause was found');
+    assert.equal(conflictClause(audited), conflictClause(plain));
+  });
+
+  it('deleteSecretAudited: one statement; false when nothing was there, so nothing was written', async () => {
+    const { result, sent } = await sentAfterSchema(() => [], (pg) => pg.deleteSecretAudited('A_TOKEN', { ...ROW, action: 'delete' }));
+    assert.equal(result, false);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /DELETE FROM platform_secrets[\s\S]*INSERT INTO platform_secret_audit[\s\S]*FROM gone/);
+  });
+});
