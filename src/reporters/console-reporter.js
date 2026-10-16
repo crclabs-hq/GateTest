@@ -11,7 +11,7 @@ const { suggestLine } = require('../core/ignore-file');
 const { replayCommand } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
-const { budgetVerdictSentence, GATE_LABELS, GATE_SHAPES } = require('../core/gate-status');
+const { budgetVerdictSentence, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES } = require('../core/gate-status');
 
 class ConsoleReporter {
   /**
@@ -284,9 +284,9 @@ class ConsoleReporter {
     if (summary.nothingChecked) {
       const where = summary.projectRoot || 'the project root';
       console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ No source files found under ${where} — nothing was checked.${COLORS.reset}`);
-      console.log(`  ${COLORS.yellow}${summary.gateStatus === 'PASSED'
-        ? 'Every module passed by default, not by inspection. Check --project, or pass --strict to fail an empty scan.'
-        : 'The gate is BLOCKED because --strict was set: an empty scan enforces nothing.'}${COLORS.reset}`);
+      // One line per verdict, switched explicitly (src/core/gate-status.js)
+      // — a budget state is never reported as "blocked under --strict".
+      console.log(`  ${COLORS.yellow}${emptyScanVerdictLine(summary)}${COLORS.reset}`);
       console.log('');
     }
     if (summary.diffOnly) {

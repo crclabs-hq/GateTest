@@ -249,3 +249,92 @@ describe('CLI end to end — the audited command on the audited repo', () => {
     assert.match(doc.summary, /NOT_CHECKED .* never started \(budget 0s\)$/);
   });
 });
+
+// Review finding on PR #6491 (head 386c90ea): an empty tree under --budget 0
+// WITHOUT --strict printed "The gate is BLOCKED because --strict was set"
+// beside a NOT CHECKED banner and exit 3. Both empty-scan branches read
+// "not PASSED" as "BLOCKED under --strict"; before move 4 the only other
+// verdict there was a strict BLOCKED, so the old text was true. Control pair:
+// the same empty tree and budget, with and without --strict.
+describe('empty tree + --budget 0 — the empty-scan line names the real verdict', () => {
+  const { GateTestConfig } = require('../src/core/config');
+  const STRICT_CLAIM_RE = /because --strict was set|Blocked under --strict/;
+
+  function emptyTree() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-budget-empty-'));
+    fixtures.push(dir);
+    fs.writeFileSync(path.join(dir, 'README.md'), '# only docs here\n');
+    return dir;
+  }
+  async function emptySummary(options) {
+    const runner = new GateTestRunner(new GateTestConfig(emptyTree()), { parallel: false, budgetMs: 0, ...options });
+    runner.register('codeQuality', okModule());
+    return runner.run(['codeQuality']);
+  }
+  function consoleText(summary) {
+    const runner = new EventEmitter();
+    runner.options = {};
+    new ConsoleReporter(runner);
+    const lines = [];
+    const orig = console.log;
+    console.log = (...a) => lines.push(a.join(' '));
+    try { runner.emit('suite:end', summary); } finally { console.log = orig; }
+    return lines.join('\n').replace(ANSI_RE, '');
+  }
+  const plainText = (summary) => plainSummaryLines(summary, {}, { color: false }).join('\n');
+
+  test('without --strict: NOT_CHECKED, and no surface claims --strict blocked it (red on 386c90ea)', async () => {
+    const s = await emptySummary({});
+    assert.equal(s.gateStatus, 'NOT_CHECKED');
+    assert.equal(s.nothingChecked, true);
+    for (const text of [consoleText(s), plainText(s)]) {
+      assert.doesNotMatch(text, STRICT_CLAIM_RE);
+      assert.doesNotMatch(text, FAKE_PASS_RE);
+      assert.match(text, /No source files found under/);
+      assert.match(text, /Not checked: the 0s budget ran out/);
+    }
+  });
+
+  test('with --strict (control): BLOCKED, and both surfaces still say --strict is why', async () => {
+    const s = await emptySummary({ strict: true });
+    assert.equal(s.gateStatus, 'BLOCKED');
+    assert.equal(s.nothingChecked, true);
+    assert.match(consoleText(s), /The gate is BLOCKED because --strict was set/);
+    assert.match(plainText(s), /because --strict was set/);
+  });
+
+  test('PARTIAL on an empty tree gets the budget line too, never the --strict one', () => {
+    const s = {
+      gateStatus: 'PARTIAL', nothingChecked: true, projectRoot: '/repo', budgetLimited: true, budgetDeferredCount: 1,
+      budget: { seconds: 1, intended: 2, ran: 1, deferredCount: 1, deferred: ['b'] },
+      modules: { total: 1, passed: 1, failed: 0, skipped: 0 },
+      checks: { total: 1, passed: 1, failed: 0, errors: 0, blockingErrors: 0, softErrors: 0, warnings: 0 },
+      fixes: { total: 0 }, failedModules: [], deferred: [], duration: 1, timestamp: new Date().toISOString(),
+    };
+    for (const text of [consoleText(s), plainText(s)]) {
+      assert.doesNotMatch(text, STRICT_CLAIM_RE);
+      assert.match(text, /Partial: 1 of 2 modules ran/);
+    }
+  });
+
+  test('BLOCKED on an empty tree for another reason (a module result) never blames --strict', () => {
+    const s = {
+      gateStatus: 'BLOCKED', nothingChecked: true, emptyScanStrict: false, projectRoot: '/repo',
+      modules: { total: 1, passed: 0, failed: 1, skipped: 0 },
+      checks: { total: 1, passed: 0, failed: 1, errors: 1, blockingErrors: 1, softErrors: 0, warnings: 0 },
+      fixes: { total: 0 }, failedModules: [], deferred: [], duration: 1, timestamp: new Date().toISOString(),
+    };
+    for (const text of [consoleText(s), plainText(s)]) assert.doesNotMatch(text, STRICT_CLAIM_RE);
+  });
+
+  test('CLI control pair on the audited shape: exit 3 without --strict (no --strict claim), exit 1 with it (red on 386c90ea)', () => {
+    const dir = emptyTree();
+    const loose = runCli(['--project', dir, '--suite', 'quick', '--budget', '0']);
+    assert.equal(loose.status, NOT_CHECKED_EXIT_CODE, loose.all);
+    assert.match(loose.all, /GATE: ◌ NOT CHECKED/);
+    assert.doesNotMatch(loose.all, STRICT_CLAIM_RE);
+    const strict = runCli(['--project', dir, '--suite', 'quick', '--budget', '0', '--strict']);
+    assert.equal(strict.status, 1, strict.all);
+    assert.match(strict.all, /because --strict was set/);
+  });
+});

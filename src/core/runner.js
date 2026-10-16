@@ -1634,6 +1634,10 @@ class GateTestRunner extends EventEmitter {
       // consumer can read an empty scan as a clean one. `strict` turns it
       // into the verdict itself (see the gate decision above).
       nothingChecked,
+      // True only when --strict on an empty tree is what closed the gate,
+      // so a surface never blames --strict for a verdict it did not decide
+      // (src/core/gate-status.js `emptyScanVerdictLine`).
+      emptyScanStrict: strictEmpty && failed.length === 0 && totalBlockingErrors === 0,
       projectRoot: this._projectRoot,
       findings,
       findingSummary,

@@ -17,7 +17,7 @@
 const fs = require('fs');
 const { baselinePath } = require('./baseline');
 const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
-const { budgetVerdictSentence } = require('./gate-status');
+const { budgetVerdictSentence, emptyScanVerdictLine } = require('./gate-status');
 
 const ANSI = { g: '\x1b[32m', y: '\x1b[33m', r: '\x1b[31m', b: '\x1b[36m', bold: '\x1b[1m', dim: '\x1b[2m', off: '\x1b[0m' };
 const PLAIN = { g: '', y: '', r: '', b: '', bold: '', dim: '', off: '' };
@@ -95,15 +95,16 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
 
   // An empty scan is not a clean one. No source file under the root means
   // every module passed by default; say that INSTEAD of "You're good", and
-  // under --strict (the gate is BLOCKED with zero findings) say why.
+  // say what actually decided the verdict.
   if (summary.nothingChecked) {
     const where = summary.projectRoot || 'the project root';
     lines.push(`  ${c.y}${c.bold}⚠ Nothing was checked.${c.off} No source files found under ${where}.`);
-    if (summary.gateStatus === 'PASSED') {
-      lines.push(`  ${c.dim}The gate passed by default, not by inspection. Check the --project path; pass --strict to make an empty scan fail.${c.off}`, '');
-    } else {
-      lines.push(`  ${c.r}${c.bold}✗ Blocked under --strict:${c.off} an empty scan enforces nothing. Check the --project path.`, '');
-    }
+    // The budget states keep their own sentence (how much never ran); then
+    // the one empty-scan line, switched on each verdict explicitly
+    // (src/core/gate-status.js) — never "blocked under --strict" unless it was.
+    const budgetLine = budgetVerdictSentence(summary);
+    if (budgetLine) lines.push(`  ${c.bold}${budgetLine}${c.off}`);
+    lines.push(`  ${c.dim}${emptyScanVerdictLine(summary)}${c.off}`, '');
     return lines;
   }
 

@@ -95,4 +95,53 @@ function budgetVerdictSentence(summary) {
   return `${GATE_SHAPES.PARTIAL} Partial: ${ran} of ${plural(intended, 'module')} ran and none blocked; ${deferred} never started before ${budget} ran out — this is not a pass.`;
 }
 
-module.exports = { resolveGateStatus, budgetVerdictSentence, GATE_LABELS, GATE_SHAPES };
+/**
+ * Was this BLOCKED verdict caused by `--strict` on an empty tree, and by
+ * nothing else? The runner records it as `emptyScanStrict`; a summary
+ * without the field (an older on-disk report) falls back to the only shape
+ * that could mean it: BLOCKED with zero blocking findings and zero crashed
+ * modules.
+ */
+function blockedByStrictEmpty(summary) {
+  if (summary.gateStatus !== 'BLOCKED') return false;
+  if (typeof summary.emptyScanStrict === 'boolean') return summary.emptyScanStrict;
+  const blocking = (summary.checks && summary.checks.blockingErrors) || 0;
+  const crashed = (summary.modules && summary.modules.failed) || 0;
+  return blocking === 0 && crashed === 0;
+}
+
+/**
+ * The one line every surface prints under "no source files found" — it
+ * says WHY the verdict is what it is, switched on each verdict explicitly.
+ *
+ * WHY (review of PR #6491, head 386c90ea): both surfaces read "not PASSED"
+ * as "BLOCKED under --strict". Before move 4 that was true; afterwards an
+ * empty tree under `--budget 0` without --strict printed "The gate is
+ * BLOCKED because --strict was set" beside a NOT CHECKED banner and exit 3.
+ * An unknown verdict gets a "cannot tell" line, never a pass or a cause it
+ * did not have.
+ *
+ * @param {object} summary  runner summary (gateStatus, nothingChecked, ...)
+ * @returns {string|null}   null when the scan was not empty
+ */
+function emptyScanVerdictLine(summary) {
+  if (!summary || summary.nothingChecked !== true) return null;
+  const status = summary.gateStatus;
+  if (status === 'PASSED') {
+    return 'Every module passed by default, not by inspection. Check the --project path, or pass --strict to make an empty scan fail.';
+  }
+  if (status === 'BLOCKED') {
+    return blockedByStrictEmpty(summary)
+      ? 'The gate is BLOCKED because --strict was set: an empty scan enforces nothing. Check the --project path.'
+      : 'The gate is BLOCKED by a module result above, not by the empty tree (--strict did not decide it). Check the --project path.';
+  }
+  if (status === 'REPORT_ONLY') {
+    return 'Report only: the gate was not applied, and no source file was inspected. Check the --project path.';
+  }
+  if (status === 'PARTIAL' || status === 'NOT_CHECKED') {
+    return `${GATE_SHAPES[status]} ${GATE_LABELS[status]}, not blocked: --budget cut the run before a verdict, and there was no source file to read either. Check the --project path, then rerun without --budget.`;
+  }
+  return `Cannot tell: verdict ${String(status)} is not one this line knows, and no source file was inspected. Check the --project path.`;
+}
+
+module.exports = { resolveGateStatus, budgetVerdictSentence, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES };
