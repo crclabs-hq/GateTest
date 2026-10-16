@@ -129,6 +129,8 @@ export interface QueueFacts {
   /** Rows a worker holds right now (status running). */
   running: number;
   oldestWaitingSeconds: number | null;
+  /** How long the oldest running row has been held (NOW - MIN(started_at)); null when none is running. */
+  oldestRunningSeconds: number | null;
   doneInWindow: number;
   deadInWindow: number;
 }
@@ -153,12 +155,52 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 const DECIDE_WITH_A_SCAN = "A scan queued now decides it: if the worker claims it, the gate is running.";
 
+/**
+ * A row held in running is judged against the queue store's own stuck
+ * threshold (scan-queue-store.js STUCK_RUNNING_MINUTES, passed in by the
+ * server — this module stays free of server imports). Every worker tick
+ * reclaims a row held past it, so a row held past it AND past the stall
+ * window means no tick has run: the worker died mid-job. Between the two, a
+ * tick may simply not have come round yet — cannot tell, never ok.
+ *
+ * Defect this replaces (review of Gluecron #6490, probe case A): running > 0
+ * read as "busy on a long job" with no age check, so an orphaned row turned
+ * stall detection off while the backlog grew — "Gate held" for up to 24 h.
+ */
+function classifyRunning(q: QueueFacts, stuckAfterSeconds: number, nowMs: number): PanelRead<WorkerFacts> | null {
+  if (q.running === 0) return null;
+  const held = q.oldestRunningSeconds;
+  if (held === null) {
+    return cannotTellRead(
+      `${plural(q.running, "job")} in running with no start time recorded`,
+      "The queue cannot say how long it has been held, so this panel cannot decide whether the worker is alive. The next worker tick decides it.",
+    );
+  }
+  if (held <= stuckAfterSeconds) return null;
+  const heldMin = Math.floor(held / 60);
+  const stuckMin = Math.round(stuckAfterSeconds / 60);
+  if (held > Math.max(STALL_SECONDS, stuckAfterSeconds)) {
+    const backlog = q.waiting > 0 ? `, ${plural(q.waiting, "job")} waiting behind it` : "";
+    return okRead({
+      ...q,
+      down: `a job has been held in running for ${heldMin} min${backlog} — every worker tick reclaims a running job after ${stuckMin} min, so no tick has run since ${since(new Date(nowMs - held * 1000).toISOString(), nowMs)}`,
+    });
+  }
+  return cannotTellRead(
+    `a job has been held in running for ${heldMin} min, past the queue's ${stuckMin}-min stuck threshold`,
+    `The next worker tick reclaims it. If it is still held ${STALL_SECONDS / 60} min after it started, the worker is down; until then this panel cannot decide.`,
+  );
+}
+
 /** Worker verdict from the queue row. Silence is cannot tell, never healthy. */
-export function classifyWorker(q: QueueFacts, nowMs: number): PanelRead<WorkerFacts> {
+export function classifyWorker(q: QueueFacts, nowMs: number, stuckAfterSeconds: number): PanelRead<WorkerFacts> {
+  const running = classifyRunning(q, stuckAfterSeconds, nowMs);
+  if (running) return running;
   const age = ageSeconds(q.lastActivityAt, nowMs);
   const waitedMin = Math.floor((q.oldestWaitingSeconds ?? 0) / 60);
   const idleSinceWait = age === null || age > (q.oldestWaitingSeconds ?? 0);
-  // A worker busy on a long job is not stalled: only a queue nobody holds can be.
+  // A worker busy on a job younger than the stuck threshold is not stalled
+  // (classifyRunning has judged every older one): only a queue nobody holds can be.
   if (q.waiting > 0 && q.running === 0 && (q.oldestWaitingSeconds ?? 0) > STALL_SECONDS && idleSinceWait) {
     const last = q.lastActivityAt ? `the last claim was ${since(q.lastActivityAt, nowMs)}` : "no job has ever been claimed";
     return okRead({ ...q, down: `${plural(q.waiting, "job")} waiting, the oldest for ${waitedMin} min, and ${last}` });
@@ -274,6 +316,78 @@ export const PANEL_LABELS: Readonly<Record<PanelKey, string>> = Object.freeze({
   integrations: "Integrations",
   secrets: "Secrets",
 });
+
+// ── reads nested inside a panel, and the state a panel really is in ──────
+
+export type ReadState = PanelRead<unknown>["state"];
+
+/** A read nested inside a panel's ok value (the Integrations listeners today). */
+export interface SubRead {
+  key: string;
+  label: string;
+  read: PanelRead<unknown>;
+}
+
+/** The nested reads of one panel, in page order. One definition: the verdict, the log, the chrome and Next actions all walk this. */
+export function subReadsOf(panels: OverviewPanels, key: PanelKey): SubRead[] {
+  if (key !== "integrations") return [];
+  const p = panels.integrations;
+  if (p?.state !== "ok" || !p.value) return [];
+  return [
+    { key: "marketplace", label: "Marketplace webhook", read: p.value.marketplace },
+    { key: "tallrig", label: "Tallrig deploy events", read: p.value.tallrig },
+  ].filter((s) => s.read && typeof s.read === "object");
+}
+
+const sentenceOf = (s: string) => s.replace(/[.\s]+$/, "");
+
+/**
+ * The read a panel's chrome, the verdict and the log go by: its own read when
+ * that is not ok; otherwise the worst of its nested reads (failed > cannot
+ * tell), so an ok shell around a failed sub-read is never an ok panel.
+ *
+ * Defect this replaces (review of Gluecron #6490, probe cases B and C): the
+ * Integrations panel was okRead(...) around its listener reads and only the
+ * top-level state was judged — a failed Marketplace query, a throwing Tallrig
+ * ledger or a listener that never had an event still gave "● Gate held"
+ * under "Read Xs ago", while Next actions listed the failed read.
+ */
+export function effectiveRead<K extends PanelKey>(panels: OverviewPanels, key: K): OverviewPanels[K] {
+  const own = panels[key];
+  if (own?.state !== "ok") return own;
+  const subs = subReadsOf(panels, key);
+  const failed = subs.filter((s) => s.read.state === "failed");
+  if (failed.length > 0) {
+    return failedRead(
+      failed.map((s) => `${s.label} read failed — ${sentenceOf(s.read.state === "failed" ? s.read.reason : "")}`).join("; "),
+    ) as OverviewPanels[K];
+  }
+  const unknown = subs.flatMap((s) => (s.read.state === "cannot-tell" ? [{ label: s.label, read: s.read }] : []));
+  if (unknown.length > 0) {
+    return cannotTellRead(
+      unknown.map((u) => `${u.label}: ${sentenceOf(u.read.reason)}`).join("; "),
+      unknown.map((u) => u.read.decide).join(" "),
+      unknown.find((u) => u.read.action)?.read.action ?? null,
+    ) as OverviewPanels[K];
+  }
+  return own;
+}
+
+/** ok / failed / cannot-tell for a panel, nested reads included. */
+export function panelState(panels: OverviewPanels, key: PanelKey): ReadState {
+  return effectiveRead(panels, key)?.state ?? "failed";
+}
+
+/** Every failed read on the page, nested ones as "panel.sub", for the server log under the request id. */
+export function failedReads(panels: OverviewPanels): Array<{ at: string; reason: string }> {
+  const out: Array<{ at: string; reason: string }> = [];
+  for (const key of PANEL_KEYS) {
+    const own = panels[key];
+    if (own?.state === "failed") out.push({ at: key, reason: own.reason });
+    for (const s of subReadsOf(panels, key)) if (s.read.state === "failed") out.push({ at: `${key}.${s.key}`, reason: s.read.reason });
+  }
+  return out;
+}
 
 /** The panels on the gate path (rule zero); the deployed build joins in PR 6. */
 export const GATE_PATH: readonly PanelKey[] = Object.freeze(["worker", "deliveries"]);

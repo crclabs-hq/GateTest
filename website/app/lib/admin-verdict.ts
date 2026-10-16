@@ -12,7 +12,10 @@
  * "Gate held" is the only pass mark a headline may carry, and only when
  * every panel on the page read ok. When the gate path is fine but another
  * panel did not read, the headline drops to "Gate running" (no mark) and
- * says "Partial verdict: N panels are not ok". Rule 4 of the synthesis
+ * says "Partial verdict: N panels are not ok". A panel is ok only when its
+ * own read AND every read nested in it are ok (panelState — was: the
+ * top-level state only, so a failed Marketplace read inside Integrations
+ * still gave "Gate held"; review of Gluecron #6490). Rule 4 of the synthesis
  * ("Gate running · N merges blocked") needs per-PR gate results the store
  * does not keep yet; it lands with them (W2), never as a guessed number.
  *
@@ -20,7 +23,7 @@
  */
 
 import type { MarkKind } from "../admin/_ui/marks";
-import { GATE_PATH, PANEL_KEYS, PANEL_LABELS, type OverviewPanels, type PanelKey } from "./admin-overview-model";
+import { GATE_PATH, PANEL_KEYS, PANEL_LABELS, panelState, type OverviewPanels, type PanelKey } from "./admin-overview-model";
 
 export type VerdictKind = "read-failed" | "cannot-tell" | "not-running" | "running-partial" | "held";
 
@@ -56,7 +59,7 @@ function partialLine(notOk: PanelKey[]): string | null {
 
 /** Rule zero over the panels the server read. */
 export function verdictFromPanels(panels: OverviewPanels): Verdict {
-  const notOk = PANEL_KEYS.filter((k) => panels[k].state !== "ok");
+  const notOk = PANEL_KEYS.filter((k) => panelState(panels, k) !== "ok");
   const partial = partialLine(notOk);
   const gate = GATE_PATH.map((k) => ({ key: k, read: panels[k] }));
 

@@ -6,12 +6,21 @@
  * and the same evidence line ("GET /api/admin/overview → 200 · request id …")
  * without a second fetch.
  *
- * Pure (no React): tests/admin-overview-model.test.js runs both functions.
+ * A panel's state is its EFFECTIVE read (admin-overview-model.ts
+ * effectiveRead): an ok shell around a failed or cannot-tell sub-read is that
+ * failure, so the chrome never says "Read Xs ago" over a row that says "Read
+ * failed" (review of Gluecron #6490). The rows that did read are still handed
+ * to the panel by readPartOf, shown beneath the state, never as the state.
+ *
+ * Pure (no React): tests/admin-overview-model.test.js runs every function.
  */
 
 import type { AdminRead } from "../../lib/admin-fetch";
-import { isOverviewFacts, type OverviewFacts, type PanelRead } from "../../lib/admin-overview-model";
+import { effectiveRead, isOverviewFacts, type OverviewFacts, type OverviewPanels, type PanelKey, type PanelRead } from "../../lib/admin-overview-model";
 import type { ReadView } from "../_ui/useAdminFetch";
+
+/** The value an ok read of panel K carries. */
+export type PanelValue<K extends PanelKey> = OverviewPanels[K] extends PanelRead<infer T> ? T : never;
 
 /** The page read, with a 2xx body that is not an Overview payload judged as failed — never rendered blank. */
 export function overviewView(view: ReadView<unknown>): ReadView<OverviewFacts> {
@@ -31,19 +40,29 @@ function fromPanel<T>(page: Extract<AdminRead<OverviewFacts>, { state: "ok" }>, 
   return { state: "cannot-tell", reason: read.reason, meta: page.meta };
 }
 
-/** One panel's view: the page's failure when the page failed, else the panel's own state. */
-export function panelView<T>(page: ReadView<OverviewFacts>, pick: (f: OverviewFacts) => PanelRead<T>): ReadView<T> {
+const readOf = <K extends PanelKey>(f: OverviewFacts, key: K) => effectiveRead(f.panels, key) as PanelRead<PanelValue<K>>;
+
+/** One panel's view: the page's failure when the page failed, else the panel's effective state. */
+export function panelView<K extends PanelKey>(page: ReadView<OverviewFacts>, key: K): ReadView<PanelValue<K>> {
   const cur = page.current;
-  const current: AdminRead<T> | null = !cur ? null : cur.state === "ok" ? fromPanel(cur, pick(cur.data)) : cur;
-  const lastPanel = page.lastOk ? pick(page.lastOk.data) : null;
+  const current: AdminRead<PanelValue<K>> | null = !cur ? null : cur.state === "ok" ? fromPanel(cur, readOf(cur.data, key)) : cur;
+  const lastPanel = page.lastOk ? readOf(page.lastOk.data, key) : null;
   const lastOk = page.lastOk && lastPanel?.state === "ok" ? { state: "ok" as const, data: lastPanel.value, meta: page.lastOk.meta } : null;
   return { ...page, current, lastOk: current?.state === "ok" ? current : lastOk };
 }
 
 /** The "decide" sentence and action of a cannot-tell panel, for <Panel cannotTell>. */
-export function cannotTellOf<T>(page: ReadView<OverviewFacts>, pick: (f: OverviewFacts) => PanelRead<T>) {
+export function cannotTellOf<K extends PanelKey>(page: ReadView<OverviewFacts>, key: K) {
   const cur = page.current;
   if (!cur || cur.state !== "ok") return null;
-  const read = pick(cur.data);
+  const read = readOf(cur.data, key);
   return read.state === "cannot-tell" ? read : null;
+}
+
+/** The value of a panel whose own read was ok but a nested read was not: what DID read, shown beneath the state. */
+export function readPartOf<K extends PanelKey>(page: ReadView<OverviewFacts>, key: K): PanelValue<K> | null {
+  const cur = page.current;
+  if (!cur || cur.state !== "ok") return null;
+  const own = cur.data.panels[key] as PanelRead<PanelValue<K>>;
+  return own.state === "ok" && readOf(cur.data, key).state !== "ok" ? own.value : null;
 }

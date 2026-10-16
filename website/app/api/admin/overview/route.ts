@@ -7,9 +7,11 @@
  * cannot disagree (docs/admin-audit/05-synthesis.md §1, §6 PR 3). The reads
  * live in lib/admin-overview.ts.
  *
- * Each response carries a server-issued `x-request-id`; a panel whose read
- * failed is logged under that id, so the id printed on the page finds the
- * server line. No secret value, connection string or env value is ever in
+ * Each response carries a server-issued `x-request-id`; every read that
+ * failed — a panel's own, or one nested inside it ("integrations.marketplace")
+ * — is logged under that id, so the id printed on the page finds the server
+ * line. (Was: top-level panels only, so a failed Marketplace or Tallrig read
+ * was never logged; review of Gluecron #6490.) No secret value, connection string or env value is ever in
  * the body — secret names only, by console id.
  */
 
@@ -17,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRoute } from "@/app/lib/admin-guard";
 import { getOverviewFacts } from "@/app/lib/admin-overview";
-import { PANEL_KEYS } from "@/app/lib/admin-overview-model";
+import { failedReads } from "@/app/lib/admin-overview-model";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -28,9 +30,6 @@ export async function GET(req: NextRequest) {
 
   const requestId = `ov_${randomUUID()}`;
   const facts = await getOverviewFacts();
-  for (const key of PANEL_KEYS) {
-    const read = facts.panels[key];
-    if (read.state === "failed") console.error(`[admin-overview] ${requestId} ${key} read failed: ${read.reason}`);
-  }
+  for (const f of failedReads(facts.panels)) console.error(`[admin-overview] ${requestId} ${f.at} read failed: ${f.reason}`);
   return NextResponse.json(facts, { headers: { "Cache-Control": "no-store", "x-request-id": requestId } });
 }

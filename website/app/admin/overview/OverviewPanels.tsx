@@ -13,9 +13,9 @@
  */
 
 import type { ReactNode } from "react";
-import { PANEL_HREFS, secretHref, type OverviewFacts, type PanelRead } from "../../lib/admin-overview-model";
+import { PANEL_HREFS, secretHref, type OverviewFacts, type PanelKey, type PanelRead } from "../../lib/admin-overview-model";
 import { Panel, RelativeTime, StatusLabel, type ReadView } from "../_ui";
-import { cannotTellOf, panelView } from "./panel-view";
+import { cannotTellOf, panelView, readPartOf, type PanelValue } from "./panel-view";
 
 const usd = (n: number) => `$${n.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 
@@ -28,29 +28,35 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** <Panel> over one slice of the page read, with the slice's own "decide" copy when it cannot tell. */
-function OverviewPanel<T>({
+/**
+ * <Panel> over one panel of the page read — its effective state (nested reads
+ * included), the slice's own "decide" copy when it cannot tell, and the parts
+ * that did read when it is not ok as a whole.
+ */
+function OverviewPanel<K extends PanelKey>({
   page,
-  pick,
+  panel,
   title,
   what,
   definition,
   children,
 }: {
   page: ReadView<OverviewFacts>;
-  pick: (f: OverviewFacts) => PanelRead<T>;
+  panel: K;
   title: string;
   what: string;
   definition: ReactNode;
-  children: (data: T) => ReactNode;
+  children: (data: PanelValue<K>) => ReactNode;
 }) {
-  const unknown = cannotTellOf(page, pick);
+  const unknown = cannotTellOf(page, panel);
+  const part = readPartOf(page, panel);
   return (
     <Panel
       title={title}
-      view={panelView(page, pick)}
+      view={panelView(page, panel)}
       what={what}
       definition={definition}
+      partial={part === null ? undefined : children(part)}
       cannotTell={
         unknown
           ? {
@@ -73,7 +79,7 @@ export function ScansPanel({ page }: { page: ReadView<OverviewFacts> }) {
   return (
     <OverviewPanel
       page={page}
-      pick={(f) => f.panels.scans}
+      panel="scans"
       title="Scans"
       what="could not read the scans table"
       definition="Billed (scans) = list price of completed scans. It is not money received; payments live in the payments provider."
@@ -118,7 +124,7 @@ export function IntegrationsPanel({ page }: { page: ReadView<OverviewFacts> }) {
   return (
     <OverviewPanel
       page={page}
-      pick={(f) => f.panels.integrations}
+      panel="integrations"
       title="Integrations"
       what="could not read the integrations"
       definition="An integration is not live until its first event arrives. Silence past 30 days is cannot tell, never healthy."
@@ -156,7 +162,7 @@ export function SecretsSummaryPanel({ page }: { page: ReadView<OverviewFacts> })
   return (
     <OverviewPanel
       page={page}
-      pick={(f) => f.panels.secrets}
+      panel="secrets"
       title="Secrets"
       what="could not read the environment catalogue"
       definition="Set = present and not placeholder text. Names only — no value ever leaves the server."

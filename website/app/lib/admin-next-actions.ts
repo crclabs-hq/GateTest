@@ -21,11 +21,13 @@ import {
   PANEL_KEYS,
   PANEL_LABELS,
   secretHref,
+  subReadsOf,
   type NextAction,
   type OverviewPanels,
   type PanelKey,
   type PanelRead,
   type SecretRef,
+  type SubRead,
 } from "./admin-overview-model";
 
 const CANNOT_TELL_TITLES: Partial<Record<PanelKey, string>> = {
@@ -84,7 +86,7 @@ function fromSecret(s: SecretRef): NextAction {
   };
 }
 
-function fromSubRead(key: string, label: string, read: PanelRead<unknown>): NextAction | null {
+function fromSubRead({ key, label, read }: SubRead): NextAction | null {
   if (read.state === "ok") return null;
   const failed = read.state === "failed";
   return {
@@ -131,13 +133,9 @@ export function buildNextActions(p: OverviewPanels): NextAction[] {
     });
   }
   if (p.secrets.state === "ok") out.push(...p.secrets.value.problems.map(fromSecret));
-  if (p.integrations.state === "ok") {
-    for (const a of [
-      fromSubRead("marketplace", "Marketplace webhook", p.integrations.value.marketplace),
-      fromSubRead("tallrig", "Tallrig deploy events", p.integrations.value.tallrig),
-    ]) {
-      if (a) out.push(a);
-    }
+  for (const s of subReadsOf(p, "integrations")) {
+    const a = fromSubRead(s);
+    if (a) out.push(a);
   }
   return rankActions(dedupe(out));
 }
