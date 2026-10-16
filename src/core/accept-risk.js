@@ -45,6 +45,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { isValidIsoDate } = require('./onboarding-mode');
 
 const ACCEPTED_RISKS_RELPATH = path.join('.gatetest', 'accepted-risks.json');
 /** The same path, '/'-joined, for messages (identical on every OS). */
@@ -57,19 +58,15 @@ const DEFAULT_OVERRIDE_DAYS = 90;
 const UNTIL_SOURCES = Object.freeze(['explicit', 'default', 'legacy-default', 'undated']);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const UNTIL_SHAPE = /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z?)?$/;
-
 /**
- * A YYYY-MM-DD (or full ISO) string that names a real calendar date.
- * `new Date('2026-02-31')` rolls over to March 3, so the date part must
- * survive the round trip.
+ * A real calendar date — YYYY-MM-DD, or a full timestamp WITH a zone (Z or
+ * ±HH:MM). The one definition is onboarding-mode's isValidIsoDate, imported;
+ * a zone-less time is rejected because it would read as local time and the
+ * same committed entry would be valid on one machine and not another.
  * @param {unknown} until
  */
 function isValidUntil(until) {
-  if (typeof until !== 'string' || !UNTIL_SHAPE.test(until)) return false;
-  const d = new Date(until);
-  if (Number.isNaN(d.getTime())) return false;
-  return d.toISOString().slice(0, 10) === until.slice(0, 10);
+  return isValidIsoDate(until, { allowTime: true });
 }
 
 /** `date` + `days`, as YYYY-MM-DD (UTC). */

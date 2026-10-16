@@ -309,3 +309,60 @@ describe('accept-risk — expiry is never silently permanent', () => {
     }
   });
 });
+
+// =============================================================================
+// One definition of "real calendar date", the same answer in every timezone
+// (review on head 885254cd). accept-risk.js had its own copy that accepted
+// '2026-10-16T20:00' with no zone: that parses as LOCAL time, so the same
+// committed accepted-risks.json entry was valid under TZ=UTC and invalid on
+// a machine east of it. Control pair: a zone-less time is rejected in every
+// zone AND a time with Z or an offset is accepted in every zone.
+// =============================================================================
+describe('accept-risk — until is the one isValidIsoDate definition, timezone-independent', () => {
+  const NOW = new Date('2026-10-15T12:00:00Z');
+  const { spawnSync } = require('child_process');
+  const CASES = {
+    '2026-10-16': true,
+    '2026-10-16T20:00:00Z': true,
+    '2026-10-16T20:00:00.000Z': true,
+    '2026-10-16T20:00Z': true,
+    '2026-10-16T20:00:00+13:00': true,
+    '2026-10-16T20:00:00-05:00': true,
+    '2026-10-16T20:00': false,          // no zone: local time — machine-dependent
+    '2026-10-16T20:00:00': false,       // same
+    '2026-10-16T20:00:00.000': false,   // same
+    '2026-02-30T00:00:00Z': false,      // not a calendar date
+    '2026-10-16T25:00:00Z': false,      // no hour 25
+    '2026-10-16T20:60:00Z': false,      // no minute 60
+    '2026-10-16T20:00:00+24:00': false, // no such offset
+  };
+
+  it('gives the same answer under UTC, UTC+13 and UTC-7', () => {
+    const modPath = path.join(__dirname, '..', 'src', 'core', 'accept-risk.js');
+    const script = `const { isValidUntil } = require(${JSON.stringify(modPath)});
+      const cases = ${JSON.stringify(Object.keys(CASES))};
+      process.stdout.write(JSON.stringify(Object.fromEntries(cases.map((c) => [c, isValidUntil(c)]))));`;
+    for (const tz of ['UTC', 'Pacific/Auckland', 'America/Los_Angeles']) {
+      const r = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, TZ: tz }, encoding: 'utf-8' });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout), CASES, `TZ=${tz}`);
+    }
+  });
+
+  it('is the onboarding-mode definition, imported — no second date pattern in accept-risk.js', () => {
+    const { isValidIsoDate } = require('../src/core/onboarding-mode');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'accept-risk.js'), 'utf-8');
+    assert.match(src, /require\('\.\/onboarding-mode'\)/);
+    assert.doesNotMatch(src, /\d\{4\}-\d\{2\}-\d\{2\}/, 'accept-risk.js defines its own date pattern');
+    for (const [c, want] of Object.entries(CASES)) assert.equal(isValidIsoDate(c, { allowTime: true }), want, c);
+  });
+
+  it('a file entry with a zone-less time is named as not a date and falls back — never machine-dependent', () => {
+    const [o] = mergeOverrides([{ id: 'f:tz', reason: 'r', until: '2026-12-01T20:00', created: '2026-10-01T00:00:00Z' }], [], { now: NOW });
+    assert.equal(o.untilSource, 'legacy-default');
+    assert.match(expiryNotices([o])[0], /\("until": "2026-12-01T20:00" is not a date\)/);
+    const [ok] = mergeOverrides([{ id: 'f:z', reason: 'r', until: '2026-12-01T20:00:00Z' }], [], { now: NOW });
+    assert.equal(ok.untilSource, 'explicit');
+    assert.equal(ok.until, '2026-12-01T20:00:00Z');
+  });
+});
