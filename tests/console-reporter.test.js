@@ -135,6 +135,18 @@ describe('ConsoleReporter — a blocked gate leads with `gatetest replay` in CI'
     }));
     assert.doesNotMatch(passed, /Reproduce locally/);
   });
+  it('on the Gluecron runner says replay is not supported there and gives the local command', () => {
+    const output = withEnv({ ...GHA, GITHUB_SERVER_URL: 'https://gluecron.com', GITHUB_API_URL: 'https://gluecron.com/api/v3' }, () => captureLog(() => {
+      const runner = new EventEmitter();
+      new ConsoleReporter(runner);
+      runner.emit('suite:end', blocked);
+    }));
+    const lines = output.split('\n').map((l) => l.replace(/\x1b\[[0-9;]*m/g, ''));
+    const i = lines.findIndex((l) => /GATE: BLOCKED/.test(l));
+    assert.ok(i >= 0);
+    assert.match(lines[i + 1], /Reproduce locally: replay from Gluecron run URLs is not supported yet; run: npx gatetest/);
+    assert.doesNotMatch(output, /gatetest replay/);
+  });
 });
 
 describe('ConsoleReporter — field-silence demotion line (the Fifty, move 08)', () => {

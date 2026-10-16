@@ -184,7 +184,11 @@ function localReplayCommand({ suite, moduleName, projectRoot }) {
   return parts.join(' ');
 }
 
-/** CI form (`gatetest replay <run-url>`) when a run URL is resolvable, local form otherwise. */
+/**
+ * CI form (`gatetest replay <run-url>`) when the run URL is resolvable and on a
+ * host replay can fetch from (github.com); local form otherwise — including on
+ * the Gluecron runner, where a replay command would fail.
+ */
 function resolveReplay({ suite, moduleName, projectRoot, env }) {
   const ci = ciReplayCommand(env);
   return ci || localReplayCommand({ suite, moduleName, projectRoot });
