@@ -208,7 +208,37 @@ const { composePrBody } = require("@/app/lib/pr-composer") as {
       counts?: { Critical: number; High: number; Medium: number; Low: number };
       failed?: boolean;
     };
+    /** Symptom-patch verdict per change (judgeFixes().proof). Absent → "Not checked". */
+    fixProof?: FixProof;
+    /** What was executed against the change. Absent → "Not run". */
+    testRun?: { state: "ran" | "not-run"; reason?: string };
   }) => string;
+};
+
+// MOVE 8 — the fake-fix detector's verdict on every change this route ships,
+// plus the per-tier lines-changed cap. One definition with the CLI and the
+// AI CI-fixer (src/core/fix-proof.js via the website/app/lib shim).
+type FixVerdict = {
+  file: string;
+  state: "clean" | "flagged" | "withheld" | "not-checked";
+  added: number | null;
+  removed: number | null;
+  linesChanged: number | null;
+  overCap: boolean;
+  findings: Array<{ ruleId: string; severity: string; title: string; line: number }>;
+  reason: string | null;
+};
+type FixProof = { lineCap: number | null; verdicts: FixVerdict[] };
+type ProofFix = { file: string; original: string; fixed: string; issues: string[] };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { judgeFixes, HOSTED_TESTS_NOT_RUN, toDiffPath } = require("@/app/lib/fix-proof") as {
+  judgeFixes: <F extends ProofFix>(fixes: F[], opts?: { lineCap?: number | null }) => {
+    shipped: F[];
+    withheld: Array<{ fix: F; verdict: FixVerdict }>;
+    proof: FixProof;
+  };
+  HOSTED_TESTS_NOT_RUN: string;
+  toDiffPath: (file: string) => string;
 };
 
 // Phase 1.3 — test generation per fix.
@@ -465,7 +495,8 @@ const { clusterAndRank } = require("@/app/lib/finding-clusterer") as {
   };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { applyFixCap, clustersToIssues, renderAdvisorySection } = require("@/app/lib/fix-cap") as {
+const { applyFixCap, clustersToIssues, renderAdvisorySection, getLineCapForTier } = require("@/app/lib/fix-cap") as {
+  getLineCapForTier: (tier: string) => number;
   applyFixCap: (
     clusters: Array<{
       file: string;
@@ -2283,13 +2314,40 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // MOVE 8 — symptom-patch check + lines-changed cap, on every fix that
+  // survived the syntax and scanner gates and BEFORE test generation (a
+  // withheld fix earns no test, and no AI spend on one). The fake-fix
+  // detector is the same pattern engine that gates a customer's own PR; an
+  // error-severity finding (a skipped test, an emptied catch, `if (false)`,
+  // a `@ts-ignore`) or a change over the tier's line cap withholds the fix.
+  // Every verdict, including "not checked", is rendered in the PR body.
+  const lineCap = getLineCapForTier(tierForCap);
+  const fixJudgement = judgeFixes(fixes, { lineCap });
+  for (const w of fixJudgement.withheld) {
+    errors.push(`Withheld ${w.fix.file}: ${w.verdict.reason}`);
+  }
+  if (fixJudgement.withheld.length > 0) {
+    fixes.length = 0;
+    fixes.push(...fixJudgement.shipped);
+  }
+  const fixProof: FixProof = { lineCap: fixJudgement.proof.lineCap, verdicts: [...fixJudgement.proof.verdicts] };
+  if (fixes.length === 0) {
+    return NextResponse.json({
+      status: "no_fixes",
+      message: "Every fix was withheld by the symptom-patch check or the lines-changed cap — none is safe to ship.",
+      errors,
+      skippedForBudget,
+      failedFiles,
+      fixProof,
+    });
+  }
+
   // Phase 1.3 — test generation per fix. For every successful,
-  // gate-passed fix, ask Claude to write a regression test that
-  // would have failed against the original code. Tests are added
-  // to `fixes` as new-file entries so the existing PR commit logic
-  // ships them in the same PR. Per-fix failures here NEVER block
-  // the underlying fix — a missing regression test is annoying but
-  // not destructive.
+  // gate-passed fix, ask the AI to write a regression test for the
+  // fixed code. Tests are added to `fixes` as new-file entries so the
+  // existing PR commit logic ships them in the same PR. They are NOT
+  // run here (HOSTED_TESTS_NOT_RUN) and the PR body says so. Per-fix
+  // failures NEVER block the underlying fix.
   const testGen = await generateTestsForFixes({
     fixes,
     askClaudeForTest,
@@ -2300,9 +2358,17 @@ export async function POST(req: NextRequest) {
     errors.push(`Test generation failed (no regression tests added): ${message}`);
     return { tests: [] as Array<{ path: string; content: string; sourceFile: string }>, skipped: [] as Array<{ sourceFile: string; reason: string }>, summary: `test generation: failed (${message})` };
   });
-  for (const t of testGen.tests) {
-    fixes.push({ file: t.path, original: "", fixed: t.content, issues: [`Regression test for ${t.sourceFile}`] });
+  // A generated test is a change this PR ships too: it gets the same
+  // symptom-patch check (a `.skip` / `xit` in a "regression test" is a
+  // test that cannot fail). No line cap — a new test file is all additions.
+  const testJudgement = judgeFixes(
+    testGen.tests.map((t) => ({ file: t.path, original: "", fixed: t.content, issues: [`Regression test for ${t.sourceFile}`] })),
+  );
+  fixProof.verdicts.push(...testJudgement.proof.verdicts);
+  for (const w of testJudgement.withheld) {
+    errors.push(`Withheld generated test ${w.fix.file}: ${w.verdict.reason}`);
   }
+  fixes.push(...testJudgement.shipped);
   for (const s of testGen.skipped) {
     errors.push(`No regression test for ${s.sourceFile}: ${s.reason}`);
   }
@@ -2338,6 +2404,10 @@ export async function POST(req: NextRequest) {
         failedFiles,
       });
     }
+    // The verdict table describes what the PR carries: a change the path
+    // guard just dropped is listed under Advisory, not as "clean" here.
+    const shippedFiles = new Set(fixes.map((f) => toDiffPath(f.file)));
+    fixProof.verdicts = fixProof.verdicts.filter((v) => v.state === "withheld" || shippedFiles.has(v.file));
   }
 
   // Create a branch, commit fixes, open PR
@@ -2550,6 +2620,8 @@ export async function POST(req: NextRequest) {
       postFixFindingsByModule,
       cveSection: cvePrSection || undefined,
       cisoReport: cisoReportDescriptor,
+      fixProof,
+      testRun: { state: "not-run", reason: HOSTED_TESTS_NOT_RUN },
     });
     // Cross-repo flywheel CONSUME side — annotate fixes whose diff shape
     // structurally matches anonymised vectors already shipped on other
@@ -2799,6 +2871,8 @@ export async function POST(req: NextRequest) {
         reason: hydration.reason,
       },
       testGeneration: { testsWritten: testGen.tests.length, skipped: testGen.skipped, summary: testGenSummary },
+      fixProof,
+      testRun: { state: "not-run", reason: HOSTED_TESTS_NOT_RUN },
       pairReview: pairReviewSummary
         ? { summary: pairReviewSummary }
         : { skipped: true, reason: "tier is not scan_fix or nuclear — pair review is a $199-tier value-add" },

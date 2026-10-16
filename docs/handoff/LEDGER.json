@@ -5,6 +5,16 @@
   "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on GitHub (PUT pulls/N/merge with the pinned sha); sync Gluecron main after each.",
   "entries": [
     {
+      "id": "move8-fix-pr-proof-honest",
+      "kind": "pr",
+      "title": "fix(move 8): fix pr proof honest — symptom-patch check + lines-changed cap on every fix diff, before/after test output, no unrun-test claims",
+      "ref": "Gluecron ccantynz/gatetest, branch fix/move-m8-fix-pr-proof-honest",
+      "head": "set at push",
+      "state": "open, not merged; per-tier line caps await Craig's confirmation",
+      "nextAction": "Gluecron ci.yml GREEN on the head + independent review, then merge; after deploy, run one hosted fix on a scratch repo and read the PR body's Symptom-patch check and Test run sections",
+      "owner": "any session"
+    },
+    {
       "id": "decision-cron-secret",
       "kind": "box-step",
       "title": "Set CRON_SECRET for the ported cron-ticks schedule",

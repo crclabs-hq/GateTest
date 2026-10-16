@@ -1193,3 +1193,27 @@ module.exports.MODEL_PRICING = MODEL_PRICING;
 module.exports.estimateCostUsd = estimateCostUsd;
 module.exports.getCostReport = getCostReport;
 module.exports.resetCostReport = resetCostReport;
+
+/**
+ * The pattern engine over a diff the caller already holds — no git, no AI,
+ * no result object. The fix PR paths (hosted /api/scan/fix, `gatetest fix
+ * --auto-pr`, the AI CI-fixer) judge every change they are about to ship
+ * through this, so the same rules that gate a customer's PR gate our own
+ * fixes (the MOVE 8 audit, 2026-10-15: no fix path referenced this module).
+ * Same instance semantics as `run()` with an injected diff: test-disabling
+ * findings keep their declared severity because there is no commit to read.
+ *
+ * @param {string} diff  unified diff (`diff --git` headers, `@@` hunks)
+ * @returns {Array<{ ruleId: string, file: string, line: number, severity: string, title: string, explanation: string, snippet: string }>}
+ */
+let patternJudge = null;
+module.exports.judgeDiffPatterns = function judgeDiffPatterns(diff) {
+  if (!patternJudge) patternJudge = new FakeFixDetectorModule();
+  if (typeof diff !== 'string' || !diff.trim()) return [];
+  return patternJudge._runPatternEngine(diff);
+};
+/** The file set the detector reads — fix PR paths say "not checked" for the rest. */
+module.exports.isDetectorSourceFile = function isDetectorSourceFile(filePath) {
+  return FakeFixDetectorModule.prototype._isSourceFile(filePath)
+    || POLICY_FILE_RE.test(String(filePath || ''));
+};
