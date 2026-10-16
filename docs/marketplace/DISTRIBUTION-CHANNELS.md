@@ -11,6 +11,13 @@ The homepage renders only the LIVE rows (`website/app/lib/distribution.ts`,
 guarded by `tests/distribution-surfaces.test.js`). A channel moves onto the
 homepage the day it is verified, not the day it is planned.
 
+**2026-10-16 — the Action's home moved.** `uses: crclabs-hq/GateTest@v1` now
+belongs to a thin public repository on Gluecron (action.yml + a wrapper that
+runs `@gatetest/cli` from npm; the engine stays private). Where it lives, what
+it cannot do yet, and Craig's GitHub mirror + Marketplace sequence:
+[`THIN-ACTION.md`](THIN-ACTION.md). The Marketplace row below is the 2026-09-16
+record; the listing 404s today while the repository is private.
+
 ## Live today (verified 2026-09-16)
 
 | Channel | Identifier | Verified by | Notes |
