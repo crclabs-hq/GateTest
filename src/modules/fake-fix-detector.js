@@ -22,6 +22,7 @@
 
 const BaseModule = require('./base-module');
 const { resolveDiffBase } = require('../core/diff-base');
+const { stripLineLiterals } = require('../core/source-strip');
 const https = require('https');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
@@ -319,6 +320,12 @@ const PATTERN_RULES = [
     // Exclude lines that carry a `// error-ok` suppressor documenting why
     // the empty catch is intentional (e.g. cleanup in finally, fallback value).
     pattern: /^\+.*\bcatch\s*(\([^)]*\))?\s*\{\s*\}(?!.*\berror-ok\b)/,
+    // The empty block must be CODE. A string that shows one is display text:
+    // website/app/components/howitworks/modules-data.ts carries
+    // `example: "catch (Exception e) {} at OrderService.java:301"`, and the
+    // move-11 self-scan (2026-10-16) blocked on it once a neighbouring field
+    // on that line changed. Tested on the literal-masked line.
+    outsideLiterals: /\bcatch\s*(\([^)]*\))?\s*\{\s*\}/,
     severity: 'error',
     title: 'Empty catch block added',
     explanation: 'An empty catch swallows errors silently — the root cause is hidden, not fixed.',
@@ -769,6 +776,8 @@ class FakeFixDetectorModule extends BaseModule {
           if (rule.codeOnly && isWholeLineComment(line.slice(1))) continue;
           if (rule.notInTests && this._isTestPath(hunk.file)) continue;
           if (rule.firstStatementOnly && !isFirstStatementOfBlock(hunk.lines, idx)) continue;
+
+          if (rule.outsideLiterals && !rule.outsideLiterals.test(stripLineLiterals(line.slice(1)))) continue;
 
           if (rule.pattern.test(line)) {
             if (rule.unlessReplacedBy && rule.unlessReplacedBy(hunk.lines, idx)) continue;

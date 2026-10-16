@@ -816,10 +816,11 @@ describe('FakeFixDetector — catch shapes added under a test tree are fixtures'
     `diff --git a/${file} b/${file}`,
     `--- a/${file}`,
     `+++ b/${file}`,
-    '@@ -1,3 +1,4 @@',
+    '@@ -1,2 +1,5 @@',
     ' const x = 1;',
     "+  '  try { doIt(); } catch {}',",
     '+  try { run(); } catch (err) { /* noted */ }',
+    '+  try { go(); } catch {}',
     ' module.exports = x;',
   ].join('\n');
 
@@ -839,6 +840,37 @@ describe('FakeFixDetector — catch shapes added under a test tree are fixtures'
     await mod.run(result, makeConfig(hunk('src/core/thing.js')));
     assert.ok(findFailure(result, 'empty-catch'), 'empty-catch must fire on product code');
     assert.ok(findFailure(result, 'catch-noop'), 'catch-noop must fire on product code');
+  });
+});
+
+// Self-scan of the move-11 PR (2026-10-16): the only blocking finding was
+// "Empty catch block added" on website/app/components/howitworks/modules-data.ts:195,
+// a STRING showing a Java empty catch as an example finding. The line was
+// touched because the description beside it changed. Display text is not
+// code; the rule now reads the literal-masked line.
+describe('FakeFixDetector — an empty catch inside a string literal is display text', () => {
+  const diffFor = (added) => [
+    'diff --git a/website/app/components/data.ts b/website/app/components/data.ts',
+    '--- a/website/app/components/data.ts',
+    '+++ b/website/app/components/data.ts',
+    '@@ -1,2 +1,2 @@',
+    '-      { name: "java", description: "old" },',
+    `+${added}`,
+  ].join('\n');
+
+  async function emptyCatch(added) {
+    const result = new TestResult('fakeFixDetector');
+    result.start();
+    await new FakeFixDetector().run(result, makeConfig(diffFor(added)));
+    return findFailure(result, 'empty-catch');
+  }
+
+  it('NEGATIVE: the verbatim modules-data.ts line stays quiet', async () => {
+    assert.ok(!await emptyCatch('      { name: "java", description: "SQL concatenation, empty catches.", example: "catch (Exception e) {} at OrderService.java:301" },'));
+  });
+
+  it('POSITIVE: a real empty catch on a line that also holds a string still fires', async () => {
+    assert.ok(await emptyCatch('      try { load("cfg.json"); } catch (e) {}'));
   });
 });
 
