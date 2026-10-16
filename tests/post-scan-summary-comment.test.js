@@ -119,27 +119,30 @@ describe('topFindings', () => {
 });
 
 describe('renderBody', () => {
-  it('includes the idempotency marker, grade, and counts', () => {
+  it('carries the ONE shared marker (lib/pr-comment.js), grade, and counts', () => {
+    const { PR_COMMENT_MARKER } = require('../lib/pr-comment');
     const body = renderBody({
       grade: { grade: 'B', score: 78, passed: 8, total: 10, errors: 2, warnings: 1, findings: [] },
       runUrl: 'https://github.com/o/r/actions/runs/123',
     });
-    assert.match(body, /<!-- gatetest-scan-summary -->/);
+    assert.ok(body.includes(PR_COMMENT_MARKER), 'the same marker the App writes');
+    assert.doesNotMatch(body, /<!-- gatetest-scan-summary -->/, 'the old Action-only marker is matched, never written');
     assert.match(body, /Grade B \(78\/100\)/);
     assert.match(body, /8\/10.*modules passed/);
     assert.match(body, /2.*error/);
     assert.match(body, /https:\/\/github\.com\/o\/r\/actions\/runs\/123/);
   });
 
-  it('omits the findings <details> block when there are no findings', () => {
+  it('omits the findings section when there are no findings', () => {
     const body = renderBody({
       grade: { grade: 'A', score: 100, passed: 10, total: 10, errors: 0, warnings: 0, findings: [] },
       runUrl: 'https://example.com',
     });
     assert.doesNotMatch(body, /<details>/);
+    assert.doesNotMatch(body, /What matters/);
   });
 
-  it('lists each finding with severity and module when present', () => {
+  it('lists each finding inline — mark, word and module — never inside a collapsed block', () => {
     const body = renderBody({
       grade: {
         grade: 'C', score: 65, passed: 6, total: 10, errors: 3, warnings: 1,
@@ -147,8 +150,9 @@ describe('renderBody', () => {
       },
       runUrl: 'https://example.com',
     });
-    assert.match(body, /<details>/);
-    assert.match(body, /\*\*\[error\]\*\* `secrets` — API key found/);
+    assert.match(body, /### What matters \(1 of 1, blocking first\)/);
+    assert.match(body, /^- ◆ \*\*Error\*\* `secrets` — API key found$/m);
+    assert.doesNotMatch(body, /<details>/);
   });
 
   // The Fifty, move 14 — a model-judged finding is labelled so a reviewer
@@ -164,8 +168,8 @@ describe('renderBody', () => {
       },
       runUrl: 'https://example.com',
     });
-    assert.match(body, /\*\*\[error\]\*\* `aiReview` _\(model-judged\)_ — Likely race condition/);
-    assert.match(body, /\*\*\[error\]\*\* `secrets` — API key found/);
+    assert.match(body, /`aiReview` _\(model-judged\)_ — Likely race condition/);
+    assert.match(body, /`secrets` — API key found/);
     assert.doesNotMatch(body, /`secrets` _\(model-judged\)_/);
   });
 });

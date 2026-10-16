@@ -21,18 +21,19 @@
  * widely-adopted status taxonomy. Non-GitHub bridges translate internally.
  */
 
+const { PR_COMMENT_MARKER, STATE_MARKS, upsertPrComment } = require('../../lib/pr-comment');
+
 const CANONICAL_COMMIT_STATES = ['pending', 'success', 'failure', 'error'];
 
 const MARKDOWN_FOOTER_VERSION = 'v1.5.0';
 
-// Signature marker placed as the FIRST line of every GateTest PR comment.
-// PR-comment posters list existing comments, look for this marker, and
-// PATCH the matching comment in place rather than POSTing a new one on
-// every push. Without this, busy PRs accumulate one duplicate GateTest
-// comment per push (Known Issue #23). The version suffix lets us
-// upgrade the marker without colliding with old comments — change it
-// when the marker shape evolves.
-const GATETEST_PR_COMMENT_MARKER = '<!-- gatetest-bot:gate-summary:v1 -->';
+// Signature marker placed as the FIRST line of every GateTest PR comment,
+// so a poster finds its prior comment and updates it in place instead of
+// adding one per push (Known Issue #23). ONE definition, lib/pr-comment.js,
+// shared with the Action, the hosted App, the App server and the Gluecron
+// path (move 7, 2026-10-15: the Action had its own marker and the hosted
+// App a private copy of this one). Re-exported for existing importers.
+const GATETEST_PR_COMMENT_MARKER = PR_COMMENT_MARKER;
 
 class NotImplemented extends Error {
   constructor(method, hostName) {
@@ -111,6 +112,10 @@ class HostBridge {
   async listPrComments(_owner, _repo, _prNumber, _options) {
     throw new NotImplemented('listPrComments', this.hostName);
   }
+  /** Replace a PR conversation comment's body. Throws on refusal. */
+  async updatePrComment(_owner, _repo, _commentId, _body) {
+    throw new NotImplemented('updatePrComment', this.hostName);
+  }
 
   // ---------------------------------------------------------------------------
   // Commits & statuses
@@ -145,12 +150,39 @@ class HostBridge {
   // ---------------------------------------------------------------------------
 
   /**
-   * Post a formatted GateTest report as a comment on a pull/merge request.
-   * Delegates comment posting to the concrete `addPrComment` primitive.
+   * Post a formatted GateTest report on a pull/merge request — the ONE
+   * GateTest comment, updated in place (lib/pr-comment.js). Until
+   * 2026-10-15 this POSTed a new comment on every call.
    */
   async postGateResult(owner, repo, prNumber, summary) {
     const body = this._formatGateResultMarkdown(summary);
-    return this.addPrComment(owner, repo, prNumber, body);
+    return this.upsertGateComment(owner, repo, prNumber, body);
+  }
+
+  /**
+   * Find-and-update a GateTest comment of one kind (marker) through this
+   * bridge's own primitives. Never throws; see lib/pr-comment.js for the
+   * outcomes. A bridge without `listPrComments` / `updatePrComment` still
+   * posts — the lookup is reported as failed, never silently skipped.
+   */
+  async upsertGateComment(owner, repo, prNumber, body, marker = PR_COMMENT_MARKER) {
+    return upsertPrComment({ port: this._commentPort(owner, repo, prNumber), body, marker });
+  }
+
+  _commentPort(owner, repo, prNumber) {
+    const failed = (err) => ({ ok: false, status: err && err.statusCode, reason: err && err.message ? err.message : String(err) });
+    return {
+      listPage: (page, perPage) => this.listPrComments(owner, repo, prNumber, { page, perPage }),
+      update: async (id, body) => {
+        try { await this.updatePrComment(owner, repo, id, body); return { ok: true, status: 200 }; } catch (err) { return failed(err); }
+      },
+      create: async (body) => {
+        try {
+          const created = await this.addPrComment(owner, repo, prNumber, body);
+          return { ok: true, status: 201, id: created && created.id };
+        } catch (err) { return failed(err); }
+      },
+    };
   }
 
   /**
@@ -193,7 +225,9 @@ class HostBridge {
    */
   _formatGateResultMarkdown(summary) {
     const lines = [GATETEST_PR_COMMENT_MARKER];
-    const icon = summary.status === 'passed' ? ':white_check_mark:' : ':x:';
+    // Shape, never hue (design law): the :white_check_mark: / :x: emoji this
+    // replaced paint in the font's own colours.
+    const icon = summary.status === 'passed' ? STATE_MARKS.passed : STATE_MARKS.failed;
     const title = summary.status === 'passed'
       ? 'GateTest Quality Gate — PASSED'
       : 'GateTest Quality Gate — FAILED';
@@ -219,9 +253,9 @@ class HostBridge {
       lines.push('| Module | Status | Checks | Duration |');
       lines.push('|--------|--------|--------|----------|');
       for (const mod of summary.modules) {
-        const modIcon = mod.status === 'passed' ? ':white_check_mark:'
-          : mod.status === 'failed' ? ':x:'
-          : ':fast_forward:';
+        const modIcon = mod.status === 'passed' ? STATE_MARKS.passed
+          : mod.status === 'failed' ? STATE_MARKS.failed
+          : STATE_MARKS.cannotTell;
         const modDuration = mod.duration >= 1000
           ? `${(mod.duration / 1000).toFixed(1)}s`
           : `${mod.duration}ms`;

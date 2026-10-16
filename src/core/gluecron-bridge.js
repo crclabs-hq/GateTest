@@ -28,6 +28,7 @@ const https = require('https');
 const http = require('http');
 const { URL } = require('url');
 const { HostBridge, registerBridge } = require('./host-bridge');
+const { gluecronCommentPort } = require('../../lib/pr-comment');
 
 const USER_AGENT = 'GateTest/1.2.0 (+gluecron-bridge)';
 
@@ -506,32 +507,49 @@ class GluecronBridge extends HostBridge {
   }
 
   /**
-   * Add a comment to a PR. Gluecron's endpoint is
-   * POST /api/v2/repos/:owner/:repo/pulls/:number/comments.
+   * The PR-comment URLs live in ONE place, lib/pr-comment.js
+   * `gluecronCommentPort` (shared with the website's Gluecron path): create
+   * through /api/v2's PR route, list and edit through /api/v3. These three
+   * primitives adapt it to the HostBridge contract (throw on refusal).
    */
-  async addPrComment(owner, repo, prNumber, body) {
-    const res = await this._api(
-      'POST',
-      `/api/v2/repos/${owner}/${repo}/pulls/${prNumber}/comments`,
-      { body }
-    );
-    if (res.statusCode !== 201) {
-      throw this._apiError('addPrComment', res);
-    }
-    return res.data;
+  _gluecronComments(owner, repo, prNumber) {
+    const request = (method, apiPath, body) => this._api(method, apiPath, body)
+      .then((res) => ({ status: res.statusCode, data: res.data }));
+    return gluecronCommentPort({ request, owner, repo, prNumber });
   }
 
+  async addPrComment(owner, repo, prNumber, body) {
+    const r = await this._gluecronComments(owner, repo, prNumber).create(body);
+    if (!r.ok) throw this._apiError('addPrComment', { statusCode: r.status, data: null });
+    return { id: r.id };
+  }
+
+  /**
+   * A PR's conversation comments, via /api/v3's issues route (it answers
+   * with the PR's general comments when no issue holds that number).
+   * Measured 2026-10-15 on Gluecron main: the /api/v2 GET this used before
+   * is not served — v2 has only the POST — so every lookup failed. An ISSUE
+   * with the same number wins on v3 (Gluecron numbers PRs separately):
+   * filed as a Gluecron gap in the move-7 PR.
+   */
   async listPrComments(owner, repo, prNumber, options = {}) {
-    const perPage = options.perPage || 100;
-    const page = options.page || 1;
-    const res = await this._api(
-      'GET',
-      `/api/v2/repos/${owner}/${repo}/pulls/${prNumber}/comments?per_page=${perPage}&page=${page}`
-    );
-    if (res.statusCode !== 200) {
-      throw this._apiError('listPrComments', res);
+    try {
+      return await this._gluecronComments(owner, repo, prNumber).listPage(options.page || 1, options.perPage || 100);
+    } catch (err) {
+      throw new Error(`[GateTest] Gluecron listPrComments failed: ${err.message}`);
     }
-    return res.data;
+  }
+
+  /**
+   * Edit a comment through the GitHub-shaped PATCH. Not served by Gluecron
+   * as of 2026-10-15 (comment edit is web-form only): it throws, and the
+   * shared upsert reports the refusal and posts a fresh comment rather than
+   * leave a stale verdict. It updates in place once Gluecron ships the route.
+   */
+  async updatePrComment(owner, repo, commentId, body) {
+    const r = await this._gluecronComments(owner, repo, 0).update(commentId, body);
+    if (!r.ok) throw this._apiError('updatePrComment', { statusCode: r.status, data: null });
+    return { id: commentId };
   }
 
   // ---------------------------------------------------------------------------

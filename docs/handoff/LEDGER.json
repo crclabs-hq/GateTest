@@ -87,6 +87,16 @@
       "owner": "any session"
     },
     {
+      "id": "pr-move-7-pr-comments",
+      "kind": "pr",
+      "title": "fix(move 7): one GateTest PR comment, blocking first, on every host (lib/pr-comment.js)",
+      "ref": "Gluecron ccantynz/gatetest, branch fix/move-m7-pr-comments-one-and-ranked",
+      "head": "set at push",
+      "state": "opened on Gluecron, not merged; awaits the Gluecron ci.yml run on its head and an independent review",
+      "nextAction": "Review + merge per the merge contract; after deploy, prove one comment per PR (Craig runbook in the PR body). Gluecron gaps filed in the PR: REST comment edit (PATCH /api/v3/repos/:o/:r/issues/comments/:id) and an unambiguous list of a PR's general comments",
+      "owner": "any session"
+    },
+    {
       "id": "watch-runs-listing-pagination",
       "kind": "watch",
       "title": "Gluecron runs-listing pagination: offset ignored, newest-30 only",

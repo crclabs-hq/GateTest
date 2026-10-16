@@ -21,6 +21,10 @@
  *   GET  /api/v2/repos/:owner/:repo/contents/:path — base64 file contents
  *   POST /api/v2/repos/:owner/:repo/statuses/:sha  — commit status
  *   POST /api/v2/repos/:owner/:repo/pulls/:number/comments — PR comment
+ *   GET  /api/v3/repos/:owner/:repo/issues/:number/comments — find GateTest's comment
+ *   PATCH /api/v3/repos/:owner/:repo/issues/comments/:id — update it in place
+ *        (not served by Gluecron as of 2026-10-15: lib/pr-comment.js then
+ *        posts a fresh comment and reports the refusal)
  *   POST /api/v2/repos/:owner/:repo/git/refs   — create branch
  *   PUT  /api/v2/repos/:owner/:repo/contents/:path — upsert file
  *   POST /api/v2/repos/:owner/:repo/pulls      — open PR (baseBranch/headBranch)
@@ -1106,41 +1110,101 @@ export async function postStatus(
   );
 }
 
+// ── The ONE GateTest PR comment (lib/pr-comment.js) ───────────────────
+// Typed at the boundary: the shared definition is plain CommonJS so the
+// engine, the Action and this server all import the same file.
+
+type CommentRequest = (
+  method: string,
+  path: string,
+  body?: Record<string, unknown>
+) => Promise<{ status: number; data: unknown }>;
+
+interface CommentPort {
+  listPage(page: number, perPage: number): Promise<Array<{ id: string | number; body?: string }>>;
+  update(id: string | number, body: string): Promise<{ ok: boolean; status?: number }>;
+  create(body: string): Promise<{ ok: boolean; status?: number; id?: string | number }>;
+}
+
+export interface CommentUpsertResult {
+  ok: boolean;
+  action: "updated" | "unchanged" | "created" | "failed";
+  status?: number;
+  commentId?: string | number | null;
+  lookup: "complete" | "partial" | "failed";
+  pagesRead: number;
+  matches: number;
+  refused: number;
+  superseded: number;
+  reason?: string;
+}
+
+interface PrCommentLib {
+  PR_COMMENT_MARKER: string;
+  FIX_REPORT_MARKER: string;
+  upsertPrComment(opts: { port: CommentPort; body: string; marker?: string }): Promise<CommentUpsertResult>;
+  githubCommentPort(opts: { request: CommentRequest; owner: string; repo: string; prNumber: number }): CommentPort;
+  gluecronCommentPort(opts: { request: CommentRequest; owner: string; repo: string; prNumber: number }): CommentPort;
+  describeUpsert(result: CommentUpsertResult): string;
+}
+
+// Relative, not `@lib/*`: tests compile this file under plain node (see
+// tests/gluecron-client-resolve-sha.test.js), where the alias does not resolve.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const prCommentLib = require("../../../lib/pr-comment") as PrCommentLib;
+
+export const PR_COMMENT_MARKER = prCommentLib.PR_COMMENT_MARKER;
+export const FIX_REPORT_MARKER = prCommentLib.FIX_REPORT_MARKER;
+export const describeCommentUpsert = prCommentLib.describeUpsert;
+
+/** Gluecron's web origin — file links in a comment point here. */
+export function gluecronWebBase(): string {
+  return getBaseUrl();
+}
+
+function githubCommentRequest(token: string): CommentRequest {
+  return async (method, apiPath, body) => {
+    const res = await fetchWithTimeout(`https://api.github.com${apiPath}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "User-Agent": "GateTest",
+        Accept: "application/vnd.github.v3+json",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const data: unknown = await res.json().catch(() => null);
+    return { status: res.status, data };
+  };
+}
+
 /**
- * Post a comment on a pull request.
+ * Post or update THE GateTest comment of one kind on a PR: the gate verdict
+ * (`PR_COMMENT_MARKER`, default) or the fix report (`FIX_REPORT_MARKER`).
+ * GitHub tokens go to GitHub, everything else to Gluecron (the routing the
+ * removed `postPrComment` used), unless the caller already knows the host
+ * (`host: "gluecron"` — the Gluecron scan callback). Never throws; every
+ * outcome is in the result.
  */
-export async function postPrComment(
+export async function upsertPrComment(
   owner: string,
   repo: string,
   prNumber: number,
   body: string,
-  token: string
-): Promise<GluecronApiResponse> {
-  if (isGitHubToken(token)) {
-    try {
-      const ghRes = await fetchWithTimeout(
-        `https://api.github.com/repos/${owner}/${repo}/issues/${prNumber}/comments`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "User-Agent": "GateTest",
-            Accept: "application/vnd.github.v3+json",
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ body }),
-        }
-      );
-      const data = await ghRes.json().catch(() => ({}));
-      return { status: ghRes.status, data: data as Record<string, unknown> };
-    } catch { /* error-ok — GitHub attempt failed — the Gluecron path below is next */ }
-
-  }
-  return gluecronApi(
-    "POST",
-    `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}/comments`,
-    { body }
-  );
+  token: string,
+  marker: string = PR_COMMENT_MARKER,
+  host: "auto" | "gluecron" = "auto"
+): Promise<CommentUpsertResult> {
+  const port = host === "auto" && isGitHubToken(token)
+    ? prCommentLib.githubCommentPort({ request: githubCommentRequest(token), owner, repo, prNumber })
+    : prCommentLib.gluecronCommentPort({
+        request: (method, apiPath, payload) => gluecronApi(method, apiPath, payload),
+        owner,
+        repo,
+        prNumber,
+      });
+  return prCommentLib.upsertPrComment({ port, body, marker });
 }
 
 /**
