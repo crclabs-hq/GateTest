@@ -76,6 +76,7 @@ const QUEUE_ROW = {
   waiting: 0,
   running: 0,
   oldest_waiting_s: null,
+  oldest_running_s: null,
   done_window: 12,
   dead_window: 0,
 };
@@ -202,12 +203,41 @@ describe('Overview — each table read lands in one of three states', () => {
     assert.match(p.reason, /malformed waiting/);
   });
 
+  it('the queue read selects the age of the oldest running row (a job orphaned mid-run is visible)', async () => {
+    const sql = fakeSql(healthy);
+    await overview({ sql }).getOverviewFacts(NOW);
+    assert.match(sql.seen.find((t) => /FROM scan_queue/.test(t)), /MIN\(started_at\) FILTER \(WHERE status = 'running'\)/);
+  });
+
+  it('a worker that died mid-job (running row held 3 h, 40 waiting) → the worker panel says the gate is not running', async () => {
+    const sql = fakeSql((t) =>
+      /FROM scan_queue/.test(t)
+        ? [{ ...QUEUE_ROW, last_activity: iso(3 * 3600), waiting: 40, running: 1, oldest_waiting_s: 3 * 3600 - 60, oldest_running_s: 3 * 3600 }]
+        : healthy(t),
+    );
+    const facts = await overview({ sql }).getOverviewFacts(NOW);
+    assert.match(facts.panels.worker.value.down, /held in running for 180 min/);
+    assert.equal(facts.actions[0].key, 'worker:down');
+  });
+
   it('"Billed (scans)" sums completed scans only — the SQL says so', async () => {
     const sql = fakeSql(healthy);
     await overview({ sql }).getOverviewFacts(NOW);
     const scansSql = sql.seen.find((t) => /FROM scans/.test(t));
     assert.match(scansSql, /SUM\(tier_price_usd\) FILTER \(WHERE status = 'completed'\)/);
     assert.doesNotMatch(scansSql, /SUM\(tier_price_usd\)\s*,/, 'no unfiltered sum');
+  });
+
+  it('a failed Marketplace read and a throwing ledger → the Integrations panel is failed, never part of "Gate held"', async () => {
+    const sql = fakeSql((t) => {
+      if (/marketplace_purchases/.test(t)) throw new Error('connection reset');
+      return healthy(t);
+    });
+    const facts = await overview({ sql, tallrig: () => { throw new Error('EACCES'); } }).getOverviewFacts(NOW);
+    const model = require(path.join(APP, 'lib', 'admin-overview-model.ts'));
+    const { verdictFromPanels } = require(path.join(APP, 'lib', 'admin-verdict.ts'));
+    assert.equal(model.panelState(facts.panels, 'integrations'), 'failed');
+    assert.notEqual(verdictFromPanels(facts.panels).kind, 'held');
   });
 
   it('a Tallrig ledger that throws is a failed read (was: "no events")', async () => {
@@ -258,7 +288,7 @@ describe('Overview — secrets by console id, names only', () => {
 });
 
 describe('GET /api/admin/overview — admin only, one payload, a request id', () => {
-  function route(refuse) {
+  function route(refuse, panels) {
     let called = 0;
     const mod = loadTs('app/api/admin/overview/route.ts', {
       'next/server': { NextResponse: { json: (body, init) => ({ body, init }) } },
@@ -266,7 +296,7 @@ describe('GET /api/admin/overview — admin only, one payload, a request id', ()
       '@/app/lib/admin-overview': {
         getOverviewFacts: async () => {
           called += 1;
-          return { panels: { readiness: {}, queue: {}, worker: { state: 'failed', reason: 'x' }, deliveries: {}, scans: {}, integrations: {}, secrets: {} } };
+          return { panels: panels ?? { readiness: {}, queue: {}, worker: { state: 'failed', reason: 'x' }, deliveries: {}, scans: {}, integrations: {}, secrets: {} } };
         },
       },
     });
@@ -290,6 +320,34 @@ describe('GET /api/admin/overview — admin only, one payload, a request id', ()
       assert.equal(res.init.headers['Cache-Control'], 'no-store');
       assert.match(res.init.headers['x-request-id'], /^ov_[0-9a-f-]{36}$/);
       assert.ok(logged.some((l) => l.includes(res.init.headers['x-request-id']) && /worker read failed/.test(l)), 'a failed panel is logged under the id');
+    } finally {
+      console.error = realError;
+    }
+  });
+});
+
+describe('GET /api/admin/overview — nested failed reads are logged under the request id', () => {
+  it('a failed Marketplace read inside an ok Integrations panel is logged (was: only top-level panels)', async () => {
+    const panels = {
+      readiness: { state: 'ok', value: {} }, queue: { state: 'ok', value: {} }, worker: { state: 'ok', value: {} },
+      deliveries: { state: 'ok', value: {} }, scans: { state: 'ok', value: {} }, secrets: { state: 'ok', value: {} },
+      integrations: { state: 'ok', value: { marketplace: { state: 'failed', reason: 'marketplace_purchases query failed: boom' }, tallrig: { state: 'ok', value: {} } } },
+    };
+    const mod = loadTs('app/api/admin/overview/route.ts', {
+      'next/server': { NextResponse: { json: (body, init) => ({ body, init }) } },
+      '@/app/lib/admin-guard': { requireAdminRoute: () => null },
+      '@/app/lib/admin-overview': { getOverviewFacts: async () => ({ panels }) },
+    });
+    const realError = console.error;
+    const logged = [];
+    console.error = (line) => logged.push(line);
+    try {
+      const res = await mod.GET({ headers: new Map() });
+      const id = res.init.headers['x-request-id'];
+      assert.ok(
+        logged.some((l) => l.includes(id) && /integrations\.marketplace read failed: marketplace_purchases query failed: boom/.test(l)),
+        `nested failure logged under the id; got ${JSON.stringify(logged)}`,
+      );
     } finally {
       console.error = realError;
     }

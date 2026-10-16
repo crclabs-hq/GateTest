@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as M from "../app/lib/admin-overview-model";
 import { buildNextActions } from "../app/lib/admin-next-actions";
+import { STUCK_RUNNING_MINUTES } from "../app/lib/scan-queue-store";
 import { deadHrefs, expectNoBannedHues, expectNone, hrefsIn } from "./helpers/design-law";
 import { CONTROL_SELECTOR, walkControlContrast, lowContrast, unmeasuredControls } from "./admin-contrast";
 
@@ -59,10 +60,13 @@ const liveQueue = (over: Partial<M.QueueFacts> = {}): M.QueueFacts => ({
   waiting: 0,
   running: 0,
   oldestWaitingSeconds: null,
+  oldestRunningSeconds: null,
   doneInWindow: 41,
   deadInWindow: 0,
   ...over,
 });
+/** The server's call: the queue store's own stuck threshold, never a second number. */
+const worker = (q: M.QueueFacts) => M.classifyWorker(q, NOW, STUCK_RUNNING_MINUTES * 60);
 const DB_UNSET = M.cannotTellRead<never>(
   "DATABASE_URL is not set — this deployment has no scan store to read",
   "Set DATABASE_URL; the first read after that decides it.",
@@ -75,7 +79,7 @@ function panels(over: Partial<M.OverviewPanels> = {}, unset: string[] = []): M.O
   return {
     readiness: M.okRead(M.readinessFromSecrets(s)),
     queue: M.okRead(q),
-    worker: M.classifyWorker(q, NOW),
+    worker: worker(q),
     deliveries: M.classifyDeliveries(q.lastDeliveryAt, INGRESS, NOW),
     scans: M.okRead({ today: 7, thisWeek: 84, totalScans: 1312, completedScans: 1240, billedUsd: 18_455, avgScore: 82, totalCustomers: 37 }),
     integrations: M.okRead({
@@ -144,7 +148,7 @@ test.describe("proof 3: the Overview never shows more than it read", () => {
 
   test("no worker activity → \"Cannot tell whether the gate is running\", and no ●", async ({ page }) => {
     const q = liveQueue({ lastActivityAt: null });
-    await answer(page, facts(panels({ queue: M.okRead(q), worker: M.classifyWorker(q, NOW) })));
+    await answer(page, facts(panels({ queue: M.okRead(q), worker: worker(q) })));
     await page.goto("/admin");
     await expect(headline(page)).toHaveText("Cannot tell whether the gate is running — no scan has ever been claimed on this database");
     await expect(verdict(page)).toHaveAttribute("data-verdict", "cannot-tell");
@@ -186,6 +190,54 @@ test.describe("proof 3: the Overview never shows more than it read", () => {
     await expect(panel(page, "Scans")).not.toContainText("Revenue");
   });
 
+  // Review of Gluecron #6490, probe cases A–C: each of these read "● Gate held".
+  const integrationsWith = (marketplace: M.IntegrationFacts["marketplace"], tallrig?: M.IntegrationFacts["tallrig"]) =>
+    M.okRead<M.IntegrationFacts>({
+      gitHubAppConfigured: true,
+      gluecronConfigured: true,
+      marketplace,
+      tallrig: tallrig ?? M.okRead({ lastEventType: "deploy.succeeded", lastEventAt: ago(5400) }),
+    });
+
+  test("an Integrations sub-read failed → no pass mark, a partial verdict, and the panel chrome says Failed", async ({ page }) => {
+    await answer(page, facts(panels({ integrations: integrationsWith(M.failedRead("marketplace_purchases query failed: boom"), M.failedRead("the Tallrig event ledger could not be read: EACCES")) })));
+    await page.goto("/admin");
+    await expect(headline(page)).toHaveText("Gate running");
+    await expect(verdict(page).locator("[data-mark=pass]")).toHaveCount(0);
+    await expect(verdict(page)).toContainText("Partial verdict: 1 panel is not ok (Integrations).");
+    const integrations = panel(page, "Integrations");
+    await expect(integrations).toHaveAttribute("data-state", "failed");
+    await expect(integrations.locator(".gt-read-stamp")).toContainText("Failed");
+    await expect(integrations.locator(".gt-read-stamp")).not.toContainText("Read ");
+    await expect(integrations.locator(".gt-fail")).toContainText("Marketplace webhook read failed — marketplace_purchases query failed: boom");
+    // What did read is still shown, labelled as parts, beneath the state.
+    await expect(integrations.locator(".gt-partread")).toContainText("GitHub App");
+    await expect(integrations.locator("[data-mark=pass]")).toHaveCount(0);
+  });
+
+  test("a listener that has never had an event → Integrations cannot tell, and no pass mark", async ({ page }) => {
+    await answer(page, facts(panels({ integrations: integrationsWith(M.classifyListener({ activeInstalls: 0, lastEventAt: null }, NOW)) })));
+    await page.goto("/admin");
+    await expect(headline(page)).toHaveText("Gate running");
+    await expect(verdict(page).locator("[data-mark=pass]")).toHaveCount(0);
+    await expect(panel(page, "Integrations")).toHaveAttribute("data-state", "cannot-tell");
+    await expect(panel(page, "Integrations").locator(".gt-cannot")).toContainText("Marketplace webhook: no event has ever arrived");
+  });
+
+  test("a worker that died mid-job (a running row held 3 h, 40 waiting) → \"Gate is not running\"", async ({ page }) => {
+    const p = panels();
+    p.integrations = integrationsWith(M.okRead({ activeInstalls: 3, lastEventAt: ago(86400) }));
+    const q = liveQueue({ lastActivityAt: ago(3 * 3600), waiting: 40, running: 1, oldestWaitingSeconds: 3 * 3600 - 60, oldestRunningSeconds: 3 * 3600 });
+    p.queue = M.okRead(q);
+    p.worker = worker(q);
+    await answer(page, facts(p));
+    await page.goto("/admin");
+    await expect(headline(page)).toHaveText("Gate is not running");
+    await expect(verdict(page).locator("[data-mark=blocker]")).toHaveCount(1);
+    await expect(verdict(page).locator("[data-mark=pass]")).toHaveCount(0);
+    await expect(page.locator(".gt-nx > li").first()).toContainText("held in running for 180 min");
+  });
+
   test("a 200 that is not an Overview payload is failed, never a blank page", async ({ page }) => {
     await answer(page, { ok: true, hello: "world" });
     await page.goto("/admin");
@@ -202,10 +254,10 @@ test.describe("proof 3: the Overview never shows more than it read", () => {
     await page.goto("/admin");
     await expect(headline(page)).not.toHaveText(/Loading/);
     for (const [title, key] of [["Scans", "scans"], ["Integrations", "integrations"], ["Secrets", "secrets"]] as const) {
-      await expect(panel(page, title), title).toHaveAttribute("data-state", live.panels[key].state);
+      await expect(panel(page, title), title).toHaveAttribute("data-state", M.panelState(live.panels, key));
     }
     if (live.panels.scans.state !== "ok") await expect(panel(page, "Scans").locator(".gt-ov-big")).toHaveCount(0);
-    const anyNotOk = M.PANEL_KEYS.some((k) => live.panels[k].state !== "ok");
+    const anyNotOk = M.PANEL_KEYS.some((k) => M.panelState(live.panels, k) !== "ok");
     if (anyNotOk) await expect(verdict(page).locator("[data-mark=pass]")).toHaveCount(0);
     test.info().annotations.push({ type: "live verdict", description: (await headline(page).innerText()).trim() });
   });
@@ -219,7 +271,7 @@ test.describe("proof 3: White and Black, desktop and phone", () => {
         await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
         await signIn(page);
         const q = liveQueue({ lastActivityAt: ago(26 * 3600), lastDeliveryAt: ago(26 * 3600) });
-        await answer(page, facts(panels({ queue: M.okRead(q), worker: M.classifyWorker(q, NOW), deliveries: M.classifyDeliveries(q.lastDeliveryAt, INGRESS, NOW) }, ["ANTHROPIC_API_KEY", "RESEND_API_KEY"])));
+        await answer(page, facts(panels({ queue: M.okRead(q), worker: worker(q), deliveries: M.classifyDeliveries(q.lastDeliveryAt, INGRESS, NOW) }, ["ANTHROPIC_API_KEY", "RESEND_API_KEY"])));
         await page.goto("/admin");
         await page.evaluate(() => document.fonts.ready);
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme.stored);

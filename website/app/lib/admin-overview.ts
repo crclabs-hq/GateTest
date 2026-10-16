@@ -12,7 +12,9 @@
  *     name against it and a missing AI key read "present" (01-measure.md,
  *     admin-overview.ts:269,278 on cb26ff38). The catalogue is read directly
  *     and every secret is carried by its console id (catalogueId).
- *   - scan_queue, ONE aggregate row: worker, queue and git-host deliveries.
+ *   - scan_queue, ONE aggregate row: worker, queue and git-host deliveries —
+ *     including how long the oldest RUNNING row has been held, judged against
+ *     the store's own STUCK_RUNNING_MINUTES (a worker that died mid-job).
  *   - scans + customers, ONE aggregate row: volume and "Billed (scans)" —
  *     SUM(tier_price_usd) over COMPLETED scans only. Was every scan's list
  *     price, failed ones included, labelled "Revenue".
@@ -58,6 +60,8 @@ const catalogue = require("@/app/lib/env-catalogue") as {
 const tallrigPushEventStore = require("@/app/lib/tallrig-push-event-store") as {
   listRecent: (n: number) => Array<{ type: string | null; receivedAt: string }>;
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const scanQueueStore = require("@/app/lib/scan-queue-store") as { STUCK_RUNNING_MINUTES: number };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const marketplacePurchaseStore = require("@/app/lib/marketplace-purchase-store") as {
   summarize: (sql: unknown) => Promise<{ activeInstalls: number }>;
@@ -154,6 +158,7 @@ async function readQueue(sql: Sql): Promise<PanelRead<QueueFacts>> {
             COUNT(*) FILTER (WHERE status = 'queued' AND next_run_at <= NOW())::int AS waiting,
             COUNT(*) FILTER (WHERE status = 'running')::int AS running,
             EXTRACT(EPOCH FROM NOW() - MIN(next_run_at) FILTER (WHERE status = 'queued' AND next_run_at <= NOW()))::int AS oldest_waiting_s,
+            EXTRACT(EPOCH FROM NOW() - MIN(started_at) FILTER (WHERE status = 'running'))::int AS oldest_running_s,
             COUNT(*) FILTER (WHERE status = 'done' AND completed_at >= NOW() - make_interval(hours => ${GATE_WINDOW_HOURS}::int))::int AS done_window,
             COUNT(*) FILTER (WHERE status = 'dead' AND completed_at >= NOW() - make_interval(hours => ${GATE_WINDOW_HOURS}::int))::int AS dead_window
           FROM scan_queue`,
@@ -167,6 +172,7 @@ async function readQueue(sql: Sql): Promise<PanelRead<QueueFacts>> {
       waiting: count(r.waiting, "waiting"),
       running: count(r.running, "running"),
       oldestWaitingSeconds: secondsOrNull(r.oldest_waiting_s),
+      oldestRunningSeconds: secondsOrNull(r.oldest_running_s),
       doneInWindow: count(r.done_window, "done"),
       deadInWindow: count(r.dead_window, "dead"),
     });
@@ -261,7 +267,8 @@ export async function getOverviewFacts(nowMs: number = Date.now()): Promise<Over
   const panels: OverviewFacts["panels"] = {
     readiness: secrets.state === "ok" ? okRead(readinessFromSecrets(secrets.value)) : secrets,
     queue,
-    worker: queue.state === "ok" ? classifyWorker(queue.value, nowMs) : queue,
+    // The queue's own stuck threshold (one definition): a running row held past it is judged, never "busy".
+    worker: queue.state === "ok" ? classifyWorker(queue.value, nowMs, scanQueueStore.STUCK_RUNNING_MINUTES * 60) : queue,
     deliveries: queue.state === "ok" ? classifyDeliveries(queue.value.lastDeliveryAt, ing, nowMs) : queue,
     scans,
     integrations: okRead({
