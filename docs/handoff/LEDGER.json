@@ -94,6 +94,16 @@
       "state": "Caused a false 'empire-smoke schedule dead' finding (made twice); Gluecron session has the defect and the paging workaround",
       "nextAction": "Until fixed upstream: list schedule runs with page/per_page, never offset; verify any 'schedule dead' claim against the paged listing before recording it",
       "owner": "any session"
+    },
+    {
+      "id": "pr-fp-ledger-live",
+      "kind": "pr",
+      "title": "fix(move 20): fp ledger live — 97 retractions backfilled, prebuild regenerates /trust, offline SLA, named control-pair cases",
+      "ref": "Gluecron ccantynz/gatetest PR (number set after open), branch fix/move-m20-fp-ledger-live",
+      "head": "set at push",
+      "state": "open, awaiting Gluecron ci.yml GREEN + independent review",
+      "nextAction": "Review and merge; after deploy, GET gatetest.io/trust and confirm the False positives paragraph reads 97 reported, median 61.6 hours over 23",
+      "owner": "any session"
     }
   ]
 }

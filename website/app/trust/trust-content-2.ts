@@ -15,6 +15,34 @@ const PAY = vendor("Stripe");
 const MON = vendor("Sentry");
 const SECURITY_TXT = F.siteUrl("/.well-known/security.txt");
 
+/** The shape scripts/generate-fp-ledger-stats.js writes (src/core/fp-ledger.js computeStats). */
+type FpLedgerStats = {
+  reportedCount: number;
+  retractedCount: number;
+  openCount: number;
+  timedCount: number;
+  untimedCount: number;
+  medianHoursToFix: number | null;
+  pastSlaCount: number;
+  slaDays: number;
+  asOf: string | null;
+};
+const FP: FpLedgerStats = fpLedgerStats;
+// Only a retraction whose report time is on record can time a fix; the rest
+// are counted but left out of the median (2026-10-15: folded in, the 74
+// entries dated from the fix rather than the report pulled it from 61.6 h to 1.1 h).
+const FP_MEDIAN = FP.medianHoursToFix === null
+  ? "no retraction with a recorded report time to measure yet"
+  : `median ${FP.medianHoursToFix} hours from report to fix, over the ${FP.timedCount} whose report time is on record`;
+const FP_SUMMARY = [
+  `**${FP.reportedCount} reported · ${FP.retractedCount} retracted${FP.openCount > 0 ? ` · ${FP.openCount} still open` : ""} · ${FP_MEDIAN}.**`,
+  FP.untimedCount > 0
+    ? `The other ${FP.untimedCount} we found ourselves, in triage and in scans of our own code, or their report time is not on record — they are dated from the first commit of the fix, so they are counted but left out of the median rather than flattering it.`
+    : "",
+  FP.pastSlaCount > 0 ? `${FP.pastSlaCount} took longer than ${FP.slaDays} days.` : "",
+  "Counted from `docs/precision/retractions.json` and regenerated at every build from the timestamps on each entry — not typed by hand.",
+].filter(Boolean).join(" ");
+
 export const SECTIONS_2: LegalSection[] = [
   {
     id: "ai-provider-security",
@@ -89,7 +117,7 @@ export const SECTIONS_2: LegalSection[] = [
     heading: "False positives",
     body: [
       { p: "A finding that fires on code it should not have is a defect in the scanner, not a fact about your code. Every one we retract ships with a control-pair test — the exact line that fired it, pinned as a regression test so the same shape cannot fire again without the test failing first." },
-      { p: `**${fpLedgerStats.reportedCount} reported · ${fpLedgerStats.retractedCount} retracted · median ${fpLedgerStats.medianHoursToFix} hours to a fix.** Counted from \`docs/precision/retractions.json\`, regenerated at build time from the reported and retracted timestamps on each entry — not typed by hand.` },
+      { p: FP_SUMMARY },
       { p: distribution.actionPublic
         ? `Report one with \`gatetest report-fp <module:rule> --reason "<text>"\`, which prints a prefilled issue URL and sends nothing itself, or open the [false-positive issue form](${SOURCE_REPO_URL}/issues/new?template=false-positive.yml) directly. Open reports past 7 days without a resolution are tracked as a guard in the test suite, the same way a customer-facing SLA would be.`
         // The issue form, and the issue URL report-fp prints, are in the source

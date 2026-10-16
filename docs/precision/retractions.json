@@ -1,82 +1,61 @@
 {
-  "$schema": "one entry per retracted false positive; run `node scripts/generate-fp-ledger-stats.js` after editing `entries` to refresh the computed fields below",
+  "$schema": "one entry per retracted false positive (src/core/fp-ledger.js is the definition: validateEntry, computeStats). reported.basis says what reported.date measures; only issue-created / issue-on-record dates time a fix. controlPairCase is the exact title of the test that pins the retraction. An entry with retracted: null is an OPEN report and the offline SLA check fails it after 7 days. Run node scripts/generate-fp-ledger-stats.js after editing entries.",
+  "coverage": {
+    "through": "2026-10-15",
+    "method": "Backfilled 2026-10-15 from git history (gcom/main 24570bcf + GitHub main 9b42cb60): every merged PR from 2026-09-14 on whose change narrowed a rule because it fired on code it should not have, one entry per rule per PR. retracted.date is the merge commit; reported.date per reported.basis. The issue tracker was not read, so an issue whose filing time is not in git is dated from the first fix commit and is not timed.",
+    "excluded": [
+      {
+        "pr": 776,
+        "why": "scan scope (.gitignore and build output), not a rule"
+      },
+      {
+        "pr": 844,
+        "why": "reporting shape: line numbers and one finding per component; nothing retracted"
+      },
+      {
+        "pr": 848,
+        "why": "recall: the secrets rule now sees compound names"
+      },
+      {
+        "pr": 890,
+        "why": "recall: a red suite no longer reads green"
+      },
+      {
+        "pr": 908,
+        "why": "corpus harness: judges rules, not the live advisory feed"
+      },
+      {
+        "pr": 937,
+        "why": "recall: error-detail-leak catches raw caught messages"
+      },
+      {
+        "pr": 938,
+        "why": "recall: error-detail-leak sees casts, String(err), redirects"
+      },
+      {
+        "pr": 941,
+        "why": "recall: an unnamed id no longer labels an input"
+      },
+      {
+        "pr": 944,
+        "why": "recall: internal-pricing-exposure reads shorthand keys"
+      }
+    ]
+  },
   "entries": [
-    {
-      "rule": "promptSafety",
-      "reported": {
-        "date": "2026-09-22T07:28:21Z",
-        "issue": 633
-      },
-      "retracted": {
-        "date": "2026-09-22T13:23:58Z",
-        "pr": 654
-      },
-      "controlPairTest": "tests/prompt-safety.test.js",
-      "source": "history"
-    },
-    {
-      "rule": "crossFileTaint",
-      "reported": {
-        "date": "2026-09-22T07:28:21Z",
-        "issue": 633
-      },
-      "retracted": {
-        "date": "2026-09-22T13:23:58Z",
-        "pr": 654
-      },
-      "controlPairTest": "tests/heavy/cross-file-taint.test.js",
-      "source": "history"
-    },
-    {
-      "rule": "resourceLeak",
-      "reported": {
-        "date": "2026-09-22T07:28:21Z",
-        "issue": 633
-      },
-      "retracted": {
-        "date": "2026-09-22T13:23:58Z",
-        "pr": 654
-      },
-      "controlPairTest": "tests/resource-leak.test.js",
-      "source": "history"
-    },
-    {
-      "rule": "sqlMigrations",
-      "reported": {
-        "date": "2026-09-22T07:28:21Z",
-        "issue": 633
-      },
-      "retracted": {
-        "date": "2026-09-22T13:23:58Z",
-        "pr": 654
-      },
-      "controlPairTest": "tests/sql-migrations.test.js",
-      "source": "history"
-    },
-    {
-      "rule": "secrets",
-      "reported": {
-        "date": "2026-09-23T01:47:51Z",
-        "issue": 682
-      },
-      "retracted": {
-        "date": "2026-09-23T04:41:51Z",
-        "pr": 694
-      },
-      "controlPairTest": "tests/secrets-corpus7-precision.test.js",
-      "source": "history"
-    },
     {
       "rule": "ciSecurity",
       "reported": {
         "date": "2026-09-14T20:33:21Z",
-        "issue": null
+        "issue": null,
+        "basis": "pr-created"
       },
       "retracted": {
         "date": "2026-09-15T03:33:50Z",
         "pr": 497
       },
       "controlPairTest": "tests/ci-security.test.js",
+      "controlPairCase": "WARNS when upload-sarif is used without actions: read — private repos need the scope, public ones do not, and the file cannot say which (was error until 2026-09-14)",
       "source": "history",
       "note": "self-found via corpus/dogfood, not a public issue — reported.date is the fix PR's own creation time"
     },
@@ -84,13 +63,15 @@
       "rule": "cookieSecurity",
       "reported": {
         "date": "2026-09-14T20:33:21Z",
-        "issue": null
+        "issue": null,
+        "basis": "pr-created"
       },
       "retracted": {
         "date": "2026-09-15T03:33:50Z",
         "pr": 497
       },
       "controlPairTest": "tests/cookie-security-framework-defaults.test.js",
+      "controlPairCase": "django/conf/global_settings.py — every cookie finding is info, and says it is a defaults file",
       "source": "history",
       "note": "self-found via corpus/dogfood, not a public issue — reported.date is the fix PR's own creation time"
     },
@@ -98,13 +79,15 @@
       "rule": "datetimeBug",
       "reported": {
         "date": "2026-09-14T20:33:21Z",
-        "issue": null
+        "issue": null,
+        "basis": "pr-created"
       },
       "retracted": {
         "date": "2026-09-15T03:33:50Z",
         "pr": 497
       },
       "controlPairTest": "tests/datetime-bug.test.js",
+      "controlPairCase": "warns on bare datetime.now() — advice, not a gate (was error until 2026-09-14)",
       "source": "history",
       "note": "self-found via corpus/dogfood, not a public issue — reported.date is the fix PR's own creation time"
     },
@@ -112,13 +95,15 @@
       "rule": "errorSwallow",
       "reported": {
         "date": "2026-09-14T20:33:21Z",
-        "issue": null
+        "issue": null,
+        "basis": "pr-created"
       },
       "retracted": {
         "date": "2026-09-15T03:33:50Z",
         "pr": 497
       },
       "controlPairTest": "tests/error-swallow-got-shapes.test.js",
+      "controlPairCase": "index.ts:1191 — under `if (options.ignoreInvalidCookies)`: opt-in, warning",
       "source": "history",
       "note": "self-found via corpus/dogfood, not a public issue — reported.date is the fix PR's own creation time"
     },
@@ -126,13 +111,15 @@
       "rule": "shell",
       "reported": {
         "date": "2026-09-14T20:33:21Z",
-        "issue": null
+        "issue": null,
+        "basis": "pr-created"
       },
       "retracted": {
         "date": "2026-09-15T03:33:50Z",
         "pr": 497
       },
       "controlPairTest": "tests/shell-rm-force-only.test.js",
+      "controlPairCase": "django scripts/backport.sh — `rm -f ${TMPFILE}` does not fire",
       "source": "history",
       "note": "self-found via corpus/dogfood, not a public issue — reported.date is the fix PR's own creation time"
     },
@@ -140,19 +127,1391 @@
       "rule": "syntax",
       "reported": {
         "date": "2026-09-14T20:33:21Z",
-        "issue": null
+        "issue": null,
+        "basis": "pr-created"
       },
       "retracted": {
         "date": "2026-09-15T03:33:50Z",
         "pr": 497
       },
       "controlPairTest": "tests/syntax-template-files.test.js",
+      "controlPairCase": "django/views/templates/i18n_catalog.js is classified, not parsed — a passing info check",
       "source": "history",
       "note": "self-found via corpus/dogfood, not a public issue — reported.date is the fix PR's own creation time"
+    },
+    {
+      "rule": "deployContract",
+      "reported": {
+        "date": "2026-09-16T04:01:25Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-16T04:20:44Z",
+        "pr": 522
+      },
+      "controlPairTest": "tests/deploy-rules-self-scan-2026-09-16.test.js",
+      "controlPairCase": "a basePath that appears only in a comment is not a base path",
+      "source": "git-history"
+    },
+    {
+      "rule": "deployScriptValidator",
+      "reported": {
+        "date": "2026-09-16T04:01:25Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-16T04:20:44Z",
+        "pr": 522
+      },
+      "controlPairTest": "tests/deploy-rules-self-scan-2026-09-16.test.js",
+      "controlPairCase": "body_path in a release workflow is not harvested as a health URL; a k8s probe path still is",
+      "source": "git-history"
+    },
+    {
+      "rule": "typescriptStrictness",
+      "reported": {
+        "date": "2026-09-18T20:42:41Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-18T20:44:15Z",
+        "pr": 608
+      },
+      "controlPairTest": "tests/typescript-strictness.test.js",
+      "controlPairCase": "does NOT read prose as a cast: \"same as any other host\" in a JSDoc (PR #606)",
+      "source": "git-history"
+    },
+    {
+      "rule": "liveCrawler",
+      "reported": {
+        "date": "2026-09-22T10:49:34Z",
+        "issue": 641,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T12:52:44Z",
+        "pr": 646
+      },
+      "controlPairTest": "tests/live-crawler-title-and-favicon.test.js",
+      "controlPairCase": "a page with an attributed <title> is NOT reported missing; empty/absent titles still are",
+      "source": "git-history"
+    },
+    {
+      "rule": "crossFileTaint",
+      "reported": {
+        "date": "2026-09-22T07:28:21Z",
+        "issue": 633,
+        "basis": "issue-created"
+      },
+      "retracted": {
+        "date": "2026-09-22T13:23:58Z",
+        "pr": 654
+      },
+      "controlPairTest": "tests/heavy/cross-file-taint.test.js",
+      "controlPairCase": "quiet: the target is checked against a signature before res.redirect",
+      "source": "history"
+    },
+    {
+      "rule": "errorSwallow",
+      "reported": {
+        "date": "2026-09-22T07:28:21Z",
+        "issue": 633,
+        "basis": "issue-created"
+      },
+      "retracted": {
+        "date": "2026-09-22T13:23:58Z",
+        "pr": 654
+      },
+      "controlPairTest": "tests/error-swallow.test.js",
+      "controlPairCase": "`catch (e) { result = null } … if (result === null) …` — the caught value IS the signal, checked downstream — quiet",
+      "source": "git-history"
+    },
+    {
+      "rule": "hardcodedUrl",
+      "reported": {
+        "date": "2026-09-22T07:28:21Z",
+        "issue": 633,
+        "basis": "issue-created"
+      },
+      "retracted": {
+        "date": "2026-09-22T13:23:58Z",
+        "pr": 654
+      },
+      "controlPairTest": "tests/hardcoded-url.test.js",
+      "controlPairCase": "a data-table export of loopback health-check URLs is quiet",
+      "source": "git-history"
+    },
+    {
+      "rule": "moneyFloat",
+      "reported": {
+        "date": "2026-09-22T07:28:21Z",
+        "issue": 633,
+        "basis": "issue-created"
+      },
+      "retracted": {
+        "date": "2026-09-22T13:23:58Z",
+        "pr": 654
+      },
+      "controlPairTest": "tests/money-float.test.js",
+      "controlPairCase": "CONTROL PAIR (issue #633): a display-named target (label/text/formatted/…) is quiet; a money-named target (total) still fires",
+      "source": "git-history"
+    },
+    {
+      "rule": "promptSafety",
+      "reported": {
+        "date": "2026-09-22T07:28:21Z",
+        "issue": 633,
+        "basis": "issue-created"
+      },
+      "retracted": {
+        "date": "2026-09-22T13:23:58Z",
+        "pr": 654
+      },
+      "controlPairTest": "tests/prompt-safety.test.js",
+      "controlPairCase": "does NOT flag a prompt-shaped template when the only AI-adjacency signal is an unrelated NEXT_PUBLIC_* env var (issue #633)",
+      "source": "history"
+    },
+    {
+      "rule": "resourceLeak",
+      "reported": {
+        "date": "2026-09-22T07:28:21Z",
+        "issue": 633,
+        "basis": "issue-created"
+      },
+      "retracted": {
+        "date": "2026-09-22T13:23:58Z",
+        "pr": 654
+      },
+      "controlPairTest": "tests/resource-leak.test.js",
+      "controlPairCase": "downgrades a bare setInterval inside function main()",
+      "source": "history"
+    },
+    {
+      "rule": "shell",
+      "reported": {
+        "date": "2026-09-22T07:28:21Z",
+        "issue": 633,
+        "basis": "issue-created"
+      },
+      "retracted": {
+        "date": "2026-09-22T13:23:58Z",
+        "pr": 654
+      },
+      "controlPairTest": "tests/shell.test.js",
+      "controlPairCase": "CONTROL PAIR (issue #633): `eval \"$@\"` (positional-params wrapper) is quiet; `eval \"$CMD\"` beside it still fires",
+      "source": "git-history"
+    },
+    {
+      "rule": "sqlMigrations",
+      "reported": {
+        "date": "2026-09-22T07:28:21Z",
+        "issue": 633,
+        "basis": "issue-created"
+      },
+      "retracted": {
+        "date": "2026-09-22T13:23:58Z",
+        "pr": 654
+      },
+      "controlPairTest": "tests/sql-migrations.test.js",
+      "controlPairCase": "NEGATIVE: the full create/copy/drop/rename idiom does NOT fire as destructive",
+      "source": "history"
+    },
+    {
+      "rule": "seo",
+      "reported": {
+        "date": "2026-09-22T13:35:08Z",
+        "issue": 653,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T13:55:28Z",
+        "pr": 656
+      },
+      "controlPairTest": "tests/seo.test.js",
+      "controlPairCase": "a fixture reproducing the tallrig.com false positive now passes both checks",
+      "source": "git-history"
+    },
+    {
+      "rule": "hardcodedUrl",
+      "reported": {
+        "date": "2026-09-22T14:06:01Z",
+        "issue": 657,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T14:47:45Z",
+        "pr": 660
+      },
+      "controlPairTest": "tests/hardcoded-url.test.js",
+      "controlPairCase": "an 18-entry table shaped exactly like PINNED_UNITS, URL wrapped in http(...), is quiet",
+      "source": "git-history"
+    },
+    {
+      "rule": "tlsSecurity",
+      "reported": {
+        "date": "2026-09-22T14:06:01Z",
+        "issue": 657,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T14:47:45Z",
+        "pr": 660
+      },
+      "controlPairTest": "tests/tls-security.test.js",
+      "controlPairCase": "a tls.connect() probe that grades the handshake result is quiet (deliberate, must-not-fire)",
+      "source": "git-history"
+    },
+    {
+      "rule": "undefinedRef",
+      "reported": {
+        "date": "2026-09-22T14:06:01Z",
+        "issue": 657,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T14:47:45Z",
+        "pr": 660
+      },
+      "controlPairTest": "tests/undefined-ref.test.js",
+      "controlPairCase": "NEGATIVE: the customer's exact shape (this.headObject, === null narrowing, object-literal value) is quiet, with a qualifying-length name",
+      "source": "git-history"
+    },
+    {
+      "rule": "fakeFixDetector",
+      "reported": {
+        "date": "2026-09-22T15:24:18Z",
+        "issue": 666,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T16:07:36Z",
+        "pr": 668
+      },
+      "controlPairTest": "tests/fake-fix-detector.test.js",
+      "controlPairCase": "#666: downgrades @ts-expect-error to info in a test file when the next line is an expect(...)",
+      "source": "git-history"
+    },
+    {
+      "rule": "moneyFloat",
+      "reported": {
+        "date": "2026-09-22T15:24:18Z",
+        "issue": 666,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T16:07:36Z",
+        "pr": 668
+      },
+      "controlPairTest": "tests/money-float.test.js",
+      "controlPairCase": "does NOT fire on a duration parser (`* 60`, `/ 1000`) with no money anywhere in the file",
+      "source": "git-history"
+    },
+    {
+      "rule": "webHeaders",
+      "reported": {
+        "date": "2026-09-22T15:24:18Z",
+        "issue": 666,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T16:07:36Z",
+        "pr": 668
+      },
+      "controlPairTest": "tests/web-headers.test.js",
+      "controlPairCase": "#666: does not fire on the unrelated `wasm-unsafe-eval` directive",
+      "source": "git-history"
+    },
+    {
+      "rule": "fakeFixDetector",
+      "reported": {
+        "date": "2026-09-22T16:19:04Z",
+        "issue": 669,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T17:26:13Z",
+        "pr": 671
+      },
+      "controlPairTest": "tests/fake-fix-detector.test.js",
+      "controlPairCase": "does not fire on a JSDoc line that mentions @ts-expect-error in prose",
+      "source": "git-history"
+    },
+    {
+      "rule": "promptSafety",
+      "reported": {
+        "date": "2026-09-22T16:19:04Z",
+        "issue": 669,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T17:26:13Z",
+        "pr": 671
+      },
+      "controlPairTest": "tests/prompt-safety.test.js",
+      "controlPairCase": "downgrades to info when the in-repo client the call comes from sets a max_tokens default",
+      "source": "git-history"
+    },
+    {
+      "rule": "promptSafety",
+      "reported": {
+        "date": "2026-09-22T19:16:18Z",
+        "issue": 673,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-22T19:42:24Z",
+        "pr": 675
+      },
+      "controlPairTest": "tests/prompt-safety.test.js",
+      "controlPairCase": "the customer's two-file shape (?? DEFAULT_MAX_OUTPUT_TOKENS, statically imported) downgrades to info and names the constant",
+      "source": "git-history"
+    },
+    {
+      "rule": "promptSafety",
+      "reported": {
+        "date": "2026-09-23T04:18:16Z",
+        "issue": 680,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-23T04:26:09Z",
+        "pr": 692
+      },
+      "controlPairTest": "tests/prompt-safety.test.js",
+      "controlPairCase": "a static import of a scoped workspace subpath resolves through exports and downgrades to info",
+      "source": "git-history"
+    },
+    {
+      "rule": "secrets",
+      "reported": {
+        "date": "2026-09-23T01:47:51Z",
+        "issue": 682,
+        "basis": "issue-created"
+      },
+      "retracted": {
+        "date": "2026-09-23T04:41:51Z",
+        "pr": 694
+      },
+      "controlPairTest": "tests/secrets-corpus7-precision.test.js",
+      "controlPairCase": "silent: an OAuth enum constant on a grant_type line",
+      "source": "history"
+    },
+    {
+      "rule": "accessibility",
+      "reported": {
+        "date": "2026-09-23T08:19:50Z",
+        "issue": 707,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-23T08:27:15Z",
+        "pr": 709
+      },
+      "controlPairTest": "tests/accessibility.test.js",
+      "controlPairCase": "NEGATIVE: a literal \"<html\" / \"<head\" inside a JSDoc comment and a template-literal string does not fire (issue #707: ThemeToggle.tsx)",
+      "source": "git-history"
+    },
+    {
+      "rule": "promptSafety",
+      "reported": {
+        "date": "2026-09-23T15:41:24Z",
+        "issue": 713,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-23T17:12:32Z",
+        "pr": 717
+      },
+      "controlPairTest": "tests/prompt-safety.test.js",
+      "controlPairCase": "does NOT flag a PUBLIC_*-shaped constant only ever compared against and rejected (#713)",
+      "source": "git-history"
+    },
+    {
+      "rule": "errorSwallow",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 769,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-26T16:29:45Z",
+        "pr": 775
+      },
+      "controlPairTest": "tests/error-swallow-consumed-sentinel.test.js",
+      "controlPairCase": "(a) `const u = await load().catch(() => null); if (!u) return res.status(404).end();` — consumed, no blocking finding",
+      "source": "git-history"
+    },
+    {
+      "rule": "ciSecurity",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-28T23:38:25Z",
+        "pr": 816
+      },
+      "controlPairTest": "tests/ci-security.test.js",
+      "controlPairCase": "GT-10 NEGATIVE (issue #771): echo \"$SECRET\" > file / >> file is quiet — writing to a file is not logging",
+      "source": "git-history"
+    },
+    {
+      "rule": "resourceLeak",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-28T23:38:25Z",
+        "pr": 816
+      },
+      "controlPairTest": "tests/resource-leak.test.js",
+      "controlPairCase": "QUIET: `const timer = setInterval(...); timer.unref();`",
+      "source": "git-history"
+    },
+    {
+      "rule": "secrets",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-28T23:38:25Z",
+        "pr": 816
+      },
+      "controlPairTest": "tests/secrets.test.js",
+      "controlPairCase": "QUIET: webhooks.ts:63 `secret: \"whsec_••••••••\"` (masked example)",
+      "source": "git-history"
+    },
+    {
+      "rule": "accessibility",
+      "reported": {
+        "date": "2026-09-28T22:28:03Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-29T00:05:10Z",
+        "pr": 820
+      },
+      "controlPairTest": "tests/accessibility.test.js",
+      "controlPairCase": "NEGATIVE: <Input label/aria-label/aria-labelledby/placeholder+title /> is labelled; unknown <Input /> warns; raw <input> unchanged",
+      "source": "git-history"
+    },
+    {
+      "rule": "liveCrawler",
+      "reported": {
+        "date": "2026-09-28T22:28:03Z",
+        "issue": 806,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-29T00:05:10Z",
+        "pr": 820
+      },
+      "controlPairTest": "tests/live-crawler-canonical.test.js",
+      "controlPairCase": "apex seeded without the slash, linked both ways, plus a canonical alias -> the apex is one page, no duplicate-title finding",
+      "source": "git-history"
+    },
+    {
+      "rule": "retryHygiene",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-29T00:05:10Z",
+        "pr": 820
+      },
+      "controlPairTest": "tests/retry-hygiene.test.js",
+      "controlPairCase": "NEGATIVE: the exact ssrf-guard shape (>= then return err, `hops += 1` later) is quiet",
+      "source": "git-history"
+    },
+    {
+      "rule": "bashSafety",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-29T00:50:40Z",
+        "pr": 825
+      },
+      "controlPairTest": "tests/bash-safety.test.js",
+      "controlPairCase": "NEGATIVE: \"Upload coverage\" / `npx codecov || true` is a warning, with the reason",
+      "source": "git-history"
+    },
+    {
+      "rule": "lint",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-29T00:50:40Z",
+        "pr": 825
+      },
+      "controlPairTest": "tests/lint.test.js",
+      "controlPairCase": "NEGATIVE: dist/bundle.js is gitignored and full of lint errors, src/ is clean — ESLint stays quiet",
+      "source": "git-history"
+    },
+    {
+      "rule": "unitTests",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-29T00:50:40Z",
+        "pr": 825
+      },
+      "controlPairTest": "tests/unit-tests.test.js",
+      "controlPairCase": "NEGATIVE: esbuild-shaped \"Transform failed\" before any test ran is a warning, not \"tests failed\"",
+      "source": "git-history"
+    },
+    {
+      "rule": "authBypass",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-29T01:09:13Z",
+        "pr": 821
+      },
+      "controlPairTest": "tests/auth-bypass-precision.test.js",
+      "controlPairCase": "NEGATIVE: the customer line — GET /, GET /v1, GET /openapi.yaml, ROUTE /v1/uptime produce no finding",
+      "source": "git-history"
+    },
+    {
+      "rule": "crossFileTaint",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-29T01:09:13Z",
+        "pr": 821
+      },
+      "controlPairTest": "tests/heavy/cross-file-taint.test.js",
+      "controlPairCase": "quiet: the customer line — `${webUrl}/onboarding?connected=gmail&email=${encodeURIComponent(tokens.email)}`",
+      "source": "git-history"
+    },
+    {
+      "rule": "dataIntegrity",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-29T01:09:13Z",
+        "pr": 821
+      },
+      "controlPairTest": "tests/data-integrity.test.js",
+      "controlPairCase": "NEGATIVE: the customer line — a scripts/ CLI echoing the email it was invoked for",
+      "source": "git-history"
+    },
+    {
+      "rule": "deployScriptValidator",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-29T01:09:13Z",
+        "pr": 821
+      },
+      "controlPairTest": "tests/deploy-rules-self-scan-2026-09-16.test.js",
+      "controlPairCase": "the customer line — `path: /tmp/e2e-api.log` under upload-artifact is not harvested; a real probe beside it still is",
+      "source": "git-history"
+    },
+    {
+      "rule": "logPii",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-29T01:09:13Z",
+        "pr": 821
+      },
+      "controlPairTest": "tests/log-pii.test.js",
+      "controlPairCase": "silent: the customer line — apps/api/scripts/create-admin-user.ts printing the one-time password it just generated",
+      "source": "git-history"
+    },
+    {
+      "rule": "deployContract",
+      "reported": {
+        "date": "2026-09-26T10:03:32Z",
+        "issue": 771,
+        "basis": "issue-on-record"
+      },
+      "retracted": {
+        "date": "2026-09-29T01:42:28Z",
+        "pr": 830
+      },
+      "controlPairTest": "tests/deploy-contract-output-flag.test.js",
+      "controlPairCase": "quiet: output flag value in a health-named workflow is not a health check of \"/\"",
+      "source": "git-history"
+    },
+    {
+      "rule": "featureFlag",
+      "reported": {
+        "date": "2026-09-29T14:33:55Z",
+        "issue": 842,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-29T14:45:04Z",
+        "pr": 843
+      },
+      "controlPairTest": "tests/feature-flag.test.js",
+      "controlPairCase": "NEGATIVE: the DavenRoe page is quiet — mid-sentence `if (1)` and a prose line that starts with it",
+      "source": "git-history"
+    },
+    {
+      "rule": "performance",
+      "reported": {
+        "date": "2026-09-29T14:33:55Z",
+        "issue": 842,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-29T14:45:04Z",
+        "pr": 843
+      },
+      "controlPairTest": "tests/performance.test.js",
+      "controlPairCase": "NEGATIVE: the DavenRoe service worker produces no perf:event-cleanup",
+      "source": "git-history"
+    },
+    {
+      "rule": "security",
+      "reported": {
+        "date": "2026-09-29T14:33:55Z",
+        "issue": 842,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-29T14:45:04Z",
+        "pr": 843
+      },
+      "controlPairTest": "tests/security-inert-patterns.test.js",
+      "controlPairCase": "NEGATIVE: the DavenRoe page — an apostrophe in JSX text, the sentence in a string, \"disable CSRF\" in JSX text — is quiet",
+      "source": "git-history"
+    },
+    {
+      "rule": "authBypass",
+      "reported": {
+        "date": "2026-09-29T14:53:56Z",
+        "issue": 842,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-29T16:08:47Z",
+        "pr": 846
+      },
+      "controlPairTest": "tests/auth-bypass-http-client.test.js",
+      "controlPairCase": "QUIET: axios instance `api.post(...)` in a page component (DavenRoe Bills.jsx shape)",
+      "source": "git-history"
+    },
+    {
+      "rule": "dataIntegrity",
+      "reported": {
+        "date": "2026-09-29T14:53:56Z",
+        "issue": 842,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-29T16:08:47Z",
+        "pr": 846
+      },
+      "controlPairTest": "tests/dev-tools-and-placeholders.test.js",
+      "controlPairCase": "QUIET: frontend/scripts/inspect.mjs",
+      "source": "git-history"
+    },
+    {
+      "rule": "hardcodedUrl",
+      "reported": {
+        "date": "2026-09-29T14:53:56Z",
+        "issue": 842,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-29T16:08:47Z",
+        "pr": 846
+      },
+      "controlPairTest": "tests/dev-tools-and-placeholders.test.js",
+      "controlPairCase": "QUIET (info): frontend/scripts/doctor.mjs",
+      "source": "git-history"
+    },
+    {
+      "rule": "secrets",
+      "reported": {
+        "date": "2026-09-29T14:53:56Z",
+        "issue": 842,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-29T16:08:47Z",
+        "pr": 846
+      },
+      "controlPairTest": "tests/dev-tools-and-placeholders.test.js",
+      "controlPairCase": "QUIET: `change-me-in-production` (DavenRoe config.py:12 and :153 shapes)",
+      "source": "git-history"
+    },
+    {
+      "rule": "security",
+      "reported": {
+        "date": "2026-09-30T01:55:28Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-09-30T04:15:45Z",
+        "pr": 858
+      },
+      "controlPairTest": "tests/security-inert-patterns.test.js",
+      "controlPairCase": "QUIET: ApolloServer.ts:354 `config.csrfPrevention === false` is a comparison — no finding at all",
+      "source": "git-history"
+    },
+    {
+      "rule": "security",
+      "reported": {
+        "date": "2026-10-01T01:01:50Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-01T01:28:14Z",
+        "pr": 872
+      },
+      "controlPairTest": "tests/dependency-reachability.test.js",
+      "controlPairCase": "fires on the third-party dependency, stays quiet (warning) on the workspace member",
+      "source": "git-history"
+    },
+    {
+      "rule": "syntax",
+      "reported": {
+        "date": "2026-10-02T05:09:18Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-02T14:11:25Z",
+        "pr": 892
+      },
+      "controlPairTest": "tests/syntax-tsc-workspaces.test.js",
+      "controlPairCase": "Tallrig shape: root base is skipped, each hoisted package is checked with its own tsconfig",
+      "source": "git-history"
+    },
+    {
+      "rule": "errorSwallow",
+      "reported": {
+        "date": "2026-10-02T17:58:19Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-02T19:04:09Z",
+        "pr": 900
+      },
+      "controlPairTest": "tests/error-swallow-never-rejects.test.js",
+      "controlPairCase": "`.catch(() => {})` on an imported async function that catches its own errors is not blocking",
+      "source": "git-history"
+    },
+    {
+      "rule": "authBypass",
+      "reported": {
+        "date": "2026-10-02T18:02:48Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-02T19:11:38Z",
+        "pr": 901
+      },
+      "controlPairTest": "tests/auth-bypass-hono-inline.test.js",
+      "controlPairCase": "`if (!c.get(\"user\")) return c.json({…}, 401)` after softAuth is protected",
+      "source": "git-history"
+    },
+    {
+      "rule": "bashSafety",
+      "reported": {
+        "date": "2026-10-02T19:27:39Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-02T19:34:18Z",
+        "pr": 903
+      },
+      "controlPairTest": "tests/bash-safety-discarded-notify.test.js",
+      "controlPairCase": "a health-check ping whose body is discarded is a warning",
+      "source": "git-history"
+    },
+    {
+      "rule": "bashSafety",
+      "reported": {
+        "date": "2026-10-03T11:11:15Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T11:48:58Z",
+        "pr": 913
+      },
+      "controlPairTest": "tests/bash-safety.test.js",
+      "controlPairCase": "NEGATIVE: the pre-push clone is one warning, with the reason",
+      "source": "git-history"
+    },
+    {
+      "rule": "accessibility",
+      "reported": {
+        "date": "2026-10-03T11:13:40Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T12:46:58Z",
+        "pr": 924
+      },
+      "controlPairTest": "tests/a11y-reduced-motion-token.test.js",
+      "controlPairCase": "an identifier ending in \"tween\" is not a tween library",
+      "source": "git-history"
+    },
+    {
+      "rule": "authBypass",
+      "reported": {
+        "date": "2026-10-03T11:16:43Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T12:46:58Z",
+        "pr": 924
+      },
+      "controlPairTest": "tests/auth-bypass-use-callback.test.js",
+      "controlPairCase": "NEGATIVE: authenticateFleetAgent inside the callback guards the route",
+      "source": "git-history"
+    },
+    {
+      "rule": "crossFileTaint",
+      "reported": {
+        "date": "2026-10-03T11:19:58Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T12:46:58Z",
+        "pr": 924
+      },
+      "controlPairTest": "tests/cross-file-taint-receivers.test.js",
+      "controlPairCase": "a member named path: issue.path.join(\".\")",
+      "source": "git-history"
+    },
+    {
+      "rule": "envVars",
+      "reported": {
+        "date": "2026-10-03T11:06:09Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T12:46:58Z",
+        "pr": 924
+      },
+      "controlPairTest": "tests/env-vars-presence-check.test.js",
+      "controlPairCase": "JSX prose naming a key is not a read at all",
+      "source": "git-history"
+    },
+    {
+      "rule": "hardcodedUrl",
+      "reported": {
+        "date": "2026-10-03T11:23:18Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T12:46:58Z",
+        "pr": 924
+      },
+      "controlPairTest": "tests/hardcoded-url-multiline-table.test.js",
+      "controlPairCase": "NEGATIVE: a helper-wrapped entry on its own line",
+      "source": "git-history"
+    },
+    {
+      "rule": "nPlusOne",
+      "reported": {
+        "date": "2026-10-03T11:12:18Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T12:46:58Z",
+        "pr": 924
+      },
+      "controlPairTest": "tests/n-plus-one-chunked-bounded.test.js",
+      "controlPairCase": "chunked insert: i += CHUNK",
+      "source": "git-history"
+    },
+    {
+      "rule": "performance",
+      "reported": {
+        "date": "2026-10-03T11:09:37Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T12:46:58Z",
+        "pr": 924
+      },
+      "controlPairTest": "tests/performance-masked-cleanup.test.js",
+      "controlPairCase": "inline <script> inside a template string on a server-rendered page",
+      "source": "git-history"
+    },
+    {
+      "rule": "secrets",
+      "reported": {
+        "date": "2026-10-03T11:22:03Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T12:46:58Z",
+        "pr": 924
+      },
+      "controlPairTest": "tests/secrets-fallback-location.test.js",
+      "controlPairCase": "a public URL with no userinfo is not a secret",
+      "source": "git-history"
+    },
+    {
+      "rule": "undefinedRef",
+      "reported": {
+        "date": "2026-10-03T11:17:58Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T12:46:58Z",
+        "pr": 924
+      },
+      "controlPairTest": "tests/undefined-ref-regex-literal.test.js",
+      "controlPairCase": "a message after /\"/g is still a string",
+      "source": "git-history"
+    },
+    {
+      "rule": "liveCrawler",
+      "reported": {
+        "date": "2026-10-03T20:37:35Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T20:44:31Z",
+        "pr": 929
+      },
+      "controlPairTest": "tests/live-crawler-content-fp.test.js",
+      "controlPairCase": "a framework not-found payload inside <script> on a healthy page is not a 404",
+      "source": "git-history"
+    },
+    {
+      "rule": "accessibility",
+      "reported": {
+        "date": "2026-10-03T20:48:06Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T20:54:00Z",
+        "pr": 931
+      },
+      "controlPairTest": "tests/live-false-positives-2026-10-03.test.js",
+      "controlPairCase": "a11y live: /api/graphql playground gets no landmark/lang finding; a content page without <main> still does",
+      "source": "git-history"
+    },
+    {
+      "rule": "cookieSecurity",
+      "reported": {
+        "date": "2026-10-03T20:48:06Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T20:54:00Z",
+        "pr": 931
+      },
+      "controlPairTest": "tests/live-false-positives-2026-10-03.test.js",
+      "controlPairCase": "cookie: csrf_token Secure; SameSite=Lax without HttpOnly stays quiet (gluecron.com)",
+      "source": "git-history"
+    },
+    {
+      "rule": "seo",
+      "reported": {
+        "date": "2026-10-03T20:48:06Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T20:54:00Z",
+        "pr": 931
+      },
+      "controlPairTest": "tests/live-false-positives-2026-10-03.test.js",
+      "controlPairCase": "seo live: /api/graphql playground gets no metadata finding; a content page still does",
+      "source": "git-history"
+    },
+    {
+      "rule": "serverScanner",
+      "reported": {
+        "date": "2026-10-03T20:48:06Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T20:54:00Z",
+        "pr": 931
+      },
+      "controlPairTest": "tests/live-false-positives-2026-10-03.test.js",
+      "controlPairCase": "tls: a leaf minted by the local intercepting CA -> expiry reported as not checked (info)",
+      "source": "git-history"
+    },
+    {
+      "rule": "security",
+      "reported": {
+        "date": "2026-10-03T21:33:28Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:08:59Z",
+        "pr": 934
+      },
+      "controlPairTest": "tests/disclosure-leak-precision.test.js",
+      "controlPairCase": "quiet: a route gated by requireAdmin may name the variable",
+      "source": "git-history"
+    },
+    {
+      "rule": "deployContract",
+      "reported": {
+        "date": "2026-10-03T21:54:38Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:16:25Z",
+        "pr": 936
+      },
+      "controlPairTest": "tests/deploy-rules-gluecron-fp-shape-9.test.js",
+      "controlPairCase": "NEGATIVE: /healthz declared in health-probe.ts is not under /api from api.ts",
+      "source": "git-history"
+    },
+    {
+      "rule": "deployScriptValidator",
+      "reported": {
+        "date": "2026-10-03T21:54:38Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:16:25Z",
+        "pr": 936
+      },
+      "controlPairTest": "tests/deploy-rules-gluecron-fp-shape-9.test.js",
+      "controlPairCase": "NEGATIVE: fetch('/admin/deploys/trigger', { method: 'POST' }) (admin-deploys-page.tsx:891)",
+      "source": "git-history"
+    },
+    {
+      "rule": "e2e",
+      "reported": {
+        "date": "2026-10-03T21:54:38Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:16:25Z",
+        "pr": 936
+      },
+      "controlPairTest": "tests/e2e-environment-not-checked.test.js",
+      "controlPairCase": "NEGATIVE: Playwright browser executable missing (the real Gluecron output) → warning, not blocking, says not checked",
+      "source": "git-history"
+    },
+    {
+      "rule": "hardcodedUrl",
+      "reported": {
+        "date": "2026-10-03T21:54:38Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:16:25Z",
+        "pr": 936
+      },
+      "controlPairTest": "tests/hardcoded-url-prose-unix-config.test.js",
+      "controlPairCase": "NEGATIVE: example URL inside an error message",
+      "source": "git-history"
+    },
+    {
+      "rule": "links",
+      "reported": {
+        "date": "2026-10-03T21:54:38Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:16:25Z",
+        "pr": 936
+      },
+      "controlPairTest": "tests/links-script-wired-anchor.test.js",
+      "controlPairCase": "NEGATIVE: data-*-target hook (billing.tsx:832)",
+      "source": "git-history"
+    },
+    {
+      "rule": "promptSafety",
+      "reported": {
+        "date": "2026-10-03T21:54:38Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:16:25Z",
+        "pr": 936
+      },
+      "controlPairTest": "tests/prompt-safety-data-and-typed-spread.test.js",
+      "controlPairCase": "NEGATIVE: a pricing-table object key",
+      "source": "git-history"
+    },
+    {
+      "rule": "rollbackHonesty",
+      "reported": {
+        "date": "2026-10-03T21:54:38Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:16:25Z",
+        "pr": 936
+      },
+      "controlPairTest": "tests/deploy-rules-gluecron-fp-shape-9.test.js",
+      "controlPairCase": "NEGATIVE: no rollback; header says \"restores\", an echo prints the curl hint",
+      "source": "git-history"
+    },
+    {
+      "rule": "unitTests",
+      "reported": {
+        "date": "2026-10-03T21:54:38Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:16:25Z",
+        "pr": 936
+      },
+      "controlPairTest": "tests/unit-tests-bun-environment.test.js",
+      "controlPairCase": "NEGATIVE: cross-file mock pollution across many files → warning \"not checked\", never a block",
+      "source": "git-history"
+    },
+    {
+      "rule": "cookieSecurity",
+      "reported": {
+        "date": "2026-10-03T21:49:51Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:24:16Z",
+        "pr": 935
+      },
+      "controlPairTest": "tests/gluecron-fp-shapes.test.js",
+      "controlPairCase": "CONTROL PAIR: CSRF_COOKIE const and theme/lang/locale are quiet; session, theme_session and an unresolved name still fire",
+      "source": "git-history"
+    },
+    {
+      "rule": "dataIntegrity",
+      "reported": {
+        "date": "2026-10-03T21:49:51Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:24:16Z",
+        "pr": 935
+      },
+      "controlPairTest": "tests/gluecron-fp-shapes.test.js",
+      "controlPairCase": "CONTROL PAIR pii: \"token\" in prose after JSON.stringify(instance) is quiet; JSON.stringify({ password }) still fires",
+      "source": "git-history"
+    },
+    {
+      "rule": "errorSwallow",
+      "reported": {
+        "date": "2026-10-03T21:49:51Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:24:16Z",
+        "pr": 935
+      },
+      "controlPairTest": "tests/gluecron-fp-shapes.test.js",
+      "controlPairCase": "CONTROL PAIR argv: git merge --abort / worktree remove (pulls.tsx) stay non-blocking; git push and saveInvoice still block",
+      "source": "git-history"
+    },
+    {
+      "rule": "moneyFloat",
+      "reported": {
+        "date": "2026-10-03T21:49:51Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:24:16Z",
+        "pr": 935
+      },
+      "controlPairTest": "tests/gluecron-fp-shapes.test.js",
+      "controlPairCase": "CONTROL PAIR count: total from count(*)::int is quiet; total from req.body.price still fires",
+      "source": "git-history"
+    },
+    {
+      "rule": "retryHygiene",
+      "reported": {
+        "date": "2026-10-03T21:49:51Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:24:16Z",
+        "pr": 935
+      },
+      "controlPairTest": "tests/gluecron-fp-shapes.test.js",
+      "controlPairCase": "CONTROL PAIR: runner-agent admit() loop with `if (now >= deadline) return` is quiet; for(;;){ await fetch(u) } and a success-only return still fire",
+      "source": "git-history"
+    },
+    {
+      "rule": "shell",
+      "reported": {
+        "date": "2026-10-03T21:49:51Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-03T22:24:16Z",
+        "pr": 935
+      },
+      "controlPairTest": "tests/gluecron-fp-shapes.test.js",
+      "controlPairCase": "CONTROL PAIR: printed hints are quiet; bare `curl | bash`, `bash -c \"curl | sh\"` and a command after a printed string still fire",
+      "source": "git-history"
+    },
+    {
+      "rule": "accessibility",
+      "reported": {
+        "date": "2026-10-03T23:45:32Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-04T00:05:27Z",
+        "pr": 939
+      },
+      "controlPairTest": "tests/a11y-input-label-tallrig-shapes.test.js",
+      "controlPairCase": "quiet: <input {...control}> inside an open <Field label=…>",
+      "source": "git-history"
+    },
+    {
+      "rule": "liveCrawler",
+      "reported": {
+        "date": "2026-10-04T00:44:12Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-04T01:06:24Z",
+        "pr": 943
+      },
+      "controlPairTest": "tests/live-crawler-head-fallback-bot-challenge.test.js",
+      "controlPairCase": "a page that answers HEAD 404 but GET 200 is not broken",
+      "source": "git-history"
+    },
+    {
+      "rule": "liveCrawler",
+      "reported": {
+        "date": "2026-10-04T04:35:57Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-04T04:44:13Z",
+        "pr": 946
+      },
+      "controlPairTest": "tests/live-crawler-seo-head-tags.test.js",
+      "controlPairCase": "an HTML GraphQL explorer under /api is not reported; a content page missing both still is",
+      "source": "git-history"
+    },
+    {
+      "rule": "deadCode",
+      "reported": {
+        "date": "2026-10-05T08:11:05Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-05T08:39:48Z",
+        "pr": 976
+      },
+      "controlPairTest": "tests/import-graph.test.js",
+      "controlPairCase": "end to end — deadCode no longer calls the loaded file shipped-but-unreachable; a genuinely unimported one still is",
+      "source": "git-history"
+    },
+    {
+      "rule": "fakeFixDetector",
+      "reported": {
+        "date": "2026-10-05T08:11:05Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-05T08:39:48Z",
+        "pr": 976
+      },
+      "controlPairTest": "tests/fake-fix-detector.test.js",
+      "controlPairCase": "NEGATIVE CONTROL (#965) — the same assertion with a superset of expected keys stays quiet",
+      "source": "git-history"
+    },
+    {
+      "rule": "raceCondition",
+      "reported": {
+        "date": "2026-10-05T08:11:05Z",
+        "issue": null,
+        "basis": "first-fix-commit"
+      },
+      "retracted": {
+        "date": "2026-10-05T08:39:48Z",
+        "pr": 976
+      },
+      "controlPairTest": "tests/race-condition.test.js",
+      "controlPairCase": "NEGATIVE CONTROL — existsSync then read/rm on a local variable is quiet in a test file",
+      "source": "git-history"
     }
   ],
-  "generatedAt": "2026-09-26T09:18:25.354Z",
-  "reportedCount": 11,
-  "retractedCount": 11,
-  "medianHoursToFix": 7
+  "reportedCount": 97,
+  "retractedCount": 97,
+  "openCount": 0,
+  "timedCount": 23,
+  "untimedCount": 74,
+  "medianHoursToFix": 61.6,
+  "pastSlaCount": 0,
+  "asOf": "2026-10-05T08:39:48.000Z",
+  "slaDays": 7
 }
