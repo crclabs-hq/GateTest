@@ -48,9 +48,7 @@ const readRepoFile = (rel) => {
   return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null;
 };
 const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj[k]]));
-const runGenerator = (args, env = {}) => execFileSync(process.execPath, [GENERATOR, ...args], {
-  cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env },
-});
+const runGenerator = (args) => execFileSync(process.execPath, [GENERATOR, ...args], { cwd: ROOT, encoding: 'utf8' });
 
 describe('false-positive ledger — schema', () => {
   it('every entry is valid (rule, reported date + basis, retraction PR, named control-pair case)', () => {
@@ -229,7 +227,7 @@ describe('false-positive ledger — the build regenerates the public counter', (
       const ledgerPath = path.join(dir, 'retractions.json');
       const outPath = path.join(dir, 'fp-ledger-stats.json');
       fs.writeFileSync(ledgerPath, staleText);
-      runGenerator(['--website-only'], { FP_LEDGER_PATH: ledgerPath, FP_LEDGER_WEBSITE_OUT: outPath });
+      runGenerator(['--website-only', `--ledger=${ledgerPath}`, `--out=${outPath}`]);
       assert.equal(fs.readFileSync(ledgerPath, 'utf8'), staleText, 'the prebuild mode rewrote the ledger');
       assert.deepEqual(JSON.parse(fs.readFileSync(outPath, 'utf8')), computeStats(ledger), 'the copy must come from the entries, not the stale derived field');
     } finally {

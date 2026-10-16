@@ -27,7 +27,8 @@
  *   node scripts/generate-fp-ledger-stats.js --website-only  # website copy only (prebuild)
  *   node scripts/generate-fp-ledger-stats.js --dry-run       # print, write nothing
  *
- * FP_LEDGER_PATH / FP_LEDGER_WEBSITE_OUT redirect the two files (tests only).
+ *   --ledger=<path> / --out=<path> redirect the two files (tests only; flags,
+ *   not env vars, so no deploy env ever has to know about them).
  */
 'use strict';
 
@@ -35,10 +36,15 @@ const fs = require('fs');
 const path = require('path');
 const { computeStats, hoursBetween, median, STAT_KEYS } = require('../src/core/fp-ledger');
 
-const LEDGER_PATH = process.env.FP_LEDGER_PATH
-  || path.join(__dirname, '..', 'docs', 'precision', 'retractions.json');
-const WEBSITE_COPY_PATH = process.env.FP_LEDGER_WEBSITE_OUT
-  || path.join(__dirname, '..', 'website', 'app', 'data', 'fp-ledger-stats.json');
+const LEDGER_PATH = path.join(__dirname, '..', 'docs', 'precision', 'retractions.json');
+const WEBSITE_COPY_PATH = path.join(__dirname, '..', 'website', 'app', 'data', 'fp-ledger-stats.json');
+
+/** The value of `--name=<value>`, or the fallback when the flag is absent or empty. */
+function flagValue(argv, name, fallback) {
+  const prefix = `--${name}=`;
+  const hit = argv.find((a) => a.startsWith(prefix));
+  return hit && hit.length > prefix.length ? hit.slice(prefix.length) : fallback;
+}
 
 const toJson = (value) => JSON.stringify(value, null, 2) + '\n';
 
@@ -56,7 +62,9 @@ function websiteCopy(stats) {
 function main(argv) {
   const dryRun = argv.includes('--dry-run');
   const websiteOnly = argv.includes('--website-only');
-  const ledger = JSON.parse(fs.readFileSync(LEDGER_PATH, 'utf8'));
+  const ledgerPath = flagValue(argv, 'ledger', LEDGER_PATH);
+  const outPath = flagValue(argv, 'out', WEBSITE_COPY_PATH);
+  const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
   const stats = computeStats(ledger);
   const ledgerText = toJson(withStats(ledger, stats));
   const copyText = toJson(websiteCopy(stats));
@@ -65,8 +73,8 @@ function main(argv) {
     process.stdout.write(copyText);
     return;
   }
-  if (!websiteOnly) fs.writeFileSync(LEDGER_PATH, ledgerText);
-  fs.writeFileSync(WEBSITE_COPY_PATH, copyText);
+  if (!websiteOnly) fs.writeFileSync(ledgerPath, ledgerText);
+  fs.writeFileSync(outPath, copyText);
   console.log(
     `[fp-ledger] ${stats.retractedCount}/${stats.reportedCount} retracted · `
     + `median ${stats.medianHoursToFix ?? 'n/a'}h to a fix over ${stats.timedCount} timed · `
