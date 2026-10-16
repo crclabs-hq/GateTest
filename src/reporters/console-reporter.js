@@ -275,7 +275,13 @@ class ConsoleReporter {
     // Never let an empty scan read as a clean one: no source file under the
     // root means every module passed by default, and this is said beside
     // the verdict, not buried in a module line (src/core/scan-scope.js).
-    if (summary.nothingChecked) {
+    if (summary.nothingChecked && summary.nothingCheckedWhy) {
+      console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ Nothing was checked — ${summary.nothingCheckedWhy}.${COLORS.reset}`);
+      console.log(`  ${COLORS.yellow}${summary.gateStatus === 'PASSED'
+        ? 'The gate passed by default, not by inspection. Pass --strict to fail a run that checked nothing.'
+        : 'The gate is BLOCKED because --strict was set: a run that checked nothing enforces nothing.'}${COLORS.reset}`);
+      console.log('');
+    } else if (summary.nothingChecked) {
       const where = summary.projectRoot || 'the project root';
       console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ No source files found under ${where} — nothing was checked.${COLORS.reset}`);
       console.log(`  ${COLORS.yellow}${summary.gateStatus === 'PASSED'

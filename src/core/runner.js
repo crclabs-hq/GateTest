@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative, toPosix } = require('./repo-path');
 const { historyGate } = require('./git-history');
+const { NO_MODULE_RAN } = require('./history-checks');
 const { countFixable } = require('./fixable');
 
 // AI Fix Engine — injected after all modules run, before the autoFix pass.
@@ -795,6 +796,7 @@ class GateTestRunner extends EventEmitter {
     this._runStartTime = startTime;
     this._budgetDeferredModules = [];
     this._historyNotChecked = [];
+    this._nothingCheckedWhy = null;
     this.results = [];
 
     // Is there anything here to check? A tree with no source file passes
@@ -895,6 +897,14 @@ class GateTestRunner extends EventEmitter {
     });
     this._historyNotChecked = history.notChecked;
     const modulesToRun = history.run;
+    // Every module asked for was a history check that could not run: zero
+    // modules ran, and a pass over zero modules is the empty scan above in
+    // another shape (review of PR #6493: "Modules: 0/0 passed", "You're
+    // good", nothingChecked false). Same flag, so --strict fails it too.
+    if (modulesToRun.length === 0 && history.notChecked.length > 0 && !this._nothingChecked) {
+      this._nothingChecked = true;
+      this._nothingCheckedWhy = NO_MODULE_RAN;
+    }
     this._intendedModuleCount = modulesToRun.length;
 
     this.emit('suite:start', { modules: modulesToRun, diffOnly: this.options.diffOnly });
@@ -1645,6 +1655,9 @@ class GateTestRunner extends EventEmitter {
       // consumer can read an empty scan as a clean one. `strict` turns it
       // into the verdict itself (see the gate decision above).
       nothingChecked,
+      // Why, when it is not the default (no source file under the root):
+      // reporters print this sentence instead of naming the root.
+      nothingCheckedWhy: nothingChecked ? (this._nothingCheckedWhy || null) : null,
       projectRoot: this._projectRoot,
       findings,
       findingSummary,

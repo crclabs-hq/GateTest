@@ -71,9 +71,11 @@ export default function Quickstart() {
               reads as a clean one.
             </Note>
             <p className="mt-4 text-sm text-muted" data-testid="history-checks">
-              On a repository with one commit, or a depth-1 clone, the checks
-              that read git history ({historyCheckList()}) have no change to
-              judge: the report lists them as not checked and they do not run.
+              On a repository with one commit, or a depth-1 clone,{" "}
+              {historyCheckList((c) => c.readsUncommitted)} judge your staged
+              and unstaged changes, and {historyCheckList((c) => !c.readsUncommitted)}{" "}
+              needs commits to read. A check with nothing to judge is listed
+              as not checked and does not run.
             </p>
           </Step>
 

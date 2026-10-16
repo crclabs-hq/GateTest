@@ -11,6 +11,12 @@
  * asks once, before any module starts, and a history check that cannot have
  * a change to judge is reported as not checked with the reason, never run
  * and never passed (Doctrine #1, #6).
+ *
+ * "Cannot have a change to judge" is per check: fakeFixDetector and prSize
+ * also read the staged and working-tree diffs, so with a short history a
+ * second probe asks whether anything is staged or changed, and they run
+ * when it is (review of PR #6493: skipping them let a staged empty catch
+ * pass that main blocked).
  */
 
 const { execFileSync } = require('child_process');
@@ -19,6 +25,7 @@ const {
   MIN_HISTORY_DEPTH,
   NEEDS_HISTORY,
   HISTORY_RUNS_IN,
+  HISTORY_OR_CHANGE_RUNS_IN,
 } = require('./history-checks');
 
 const PROBE_TIMEOUT_MS = 10000;
@@ -45,11 +52,50 @@ function historyDepth(projectRoot) {
   }
 }
 
-/** The sentence a skipped history check carries, by what the probe saw. */
-function historyReason(depth) {
+/**
+ * Is anything staged or changed in tracked files? The same diffs the
+ * uncommitted readers fall back to (`git diff --cached`, `git diff`), asked
+ * once for the whole repository: a superset of the modules' own `-- .`
+ * scope, so the probe can let a module run that then finds nothing (the old
+ * behaviour), never skip one that had a change. No optional locks: a scan
+ * never writes the index.
+ *
+ * @param {string} projectRoot
+ * @returns {boolean}
+ */
+function hasUncommittedChange(projectRoot) {
+  try {
+    const out = execFileSync('git', ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'], {
+      cwd: projectRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: PROBE_TIMEOUT_MS,
+    });
+    return out.trim().length > 0;
+  } catch {
+    return false; // error-ok — no repository or no git: there is no change git can show the module either
+  }
+}
+
+/** Where the probe found no history: the clause both reasons share. */
+function noHistoryClause(depth) {
   return depth === 0
-    ? 'needs git history: no commit is reachable here (not a git repository, or nothing committed yet)'
-    : 'needs git history: HEAD has no parent commit here (a one-commit repository or a depth-1 clone)';
+    ? 'no commit is reachable here (not a git repository, or nothing committed yet)'
+    : 'HEAD has no parent commit here (a one-commit repository or a depth-1 clone)';
+}
+
+/**
+ * The sentence a skipped history check carries, by what the probes saw and
+ * what the check can read.
+ *
+ * @param {number} depth
+ * @param {{ readsUncommitted?: boolean }} [check]
+ */
+function historyReason(depth, check = {}) {
+  if (check.readsUncommitted) {
+    return `needs git history or an uncommitted change: ${noHistoryClause(depth)}, and nothing is staged or changed`;
+  }
+  return `needs git history: ${noHistoryClause(depth)}; it reads commit subjects, which an uncommitted change does not have`;
 }
 
 /**
@@ -75,20 +121,36 @@ function needsHistory(name, runnerOptions, moduleConfig) {
  * @param {object} [opts.runnerOptions]
  * @param {(name: string) => object} [opts.moduleConfigOf]
  * @param {(root: string) => number} [opts.probe] — historyDepth, or a fake in tests
+ * @param {(root: string) => boolean} [opts.changeProbe] — hasUncommittedChange, or a fake
  * @returns {{ run: string[], notChecked: Array<{module:string, reason:string, runsIn:string, kind:string}>, depth: number|null }}
  */
-function historyGate({ moduleNames, projectRoot, runnerOptions = {}, moduleConfigOf = () => ({}), probe = historyDepth }) {
+function historyGate({
+  moduleNames,
+  projectRoot,
+  runnerOptions = {},
+  moduleConfigOf = () => ({}),
+  probe = historyDepth,
+  changeProbe = hasUncommittedChange,
+}) {
   const names = Array.isArray(moduleNames) ? moduleNames : [];
   const gated = names.filter((n) => needsHistory(n, runnerOptions, moduleConfigOf(n) || {}));
   if (gated.length === 0) return { run: names, notChecked: [], depth: null };
   const depth = probe(projectRoot);
   if (depth >= MIN_HISTORY_DEPTH) return { run: names, notChecked: [], depth };
-  const reason = historyReason(depth);
+  const checkOf = (n) => HISTORY_CHECKS.find((c) => c.module === n) || {};
+  // The second probe only when a check that reads uncommitted changes is gated.
+  const changed = gated.some((n) => checkOf(n).readsUncommitted) && changeProbe(projectRoot) === true;
+  const skipped = gated.filter((n) => !(changed && checkOf(n).readsUncommitted));
   return {
-    run: names.filter((n) => !gated.includes(n)),
-    notChecked: gated.map((module) => ({ module, reason, runsIn: HISTORY_RUNS_IN, kind: NEEDS_HISTORY })),
+    run: names.filter((n) => !skipped.includes(n)),
+    notChecked: skipped.map((module) => ({
+      module,
+      reason: historyReason(depth, checkOf(module)),
+      runsIn: checkOf(module).readsUncommitted ? HISTORY_OR_CHANGE_RUNS_IN : HISTORY_RUNS_IN,
+      kind: NEEDS_HISTORY,
+    })),
     depth,
   };
 }
 
-module.exports = { historyDepth, historyGate, historyReason, needsHistory };
+module.exports = { historyDepth, hasUncommittedChange, historyGate, historyReason, needsHistory };

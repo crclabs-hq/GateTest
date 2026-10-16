@@ -28,7 +28,7 @@ const { GateTestRunner } = require('../src/core/runner');
 const { GateTestConfig } = require('../src/core/config');
 const { buildJsonOutput } = require('../src/core/json-output');
 const { historyDepth, historyGate } = require('../src/core/git-history');
-const { HISTORY_MODULES, NEEDS_HISTORY, historyCheckList } = require('../src/core/history-checks');
+const { HISTORY_CHECKS, HISTORY_MODULES, NEEDS_HISTORY, historyCheckList } = require('../src/core/history-checks');
 const { countFixable, hasFixer, MODEL_FIXER } = require('../src/core/fixable');
 const { injectAutoFixes } = require('../src/core/ai-fix-engine');
 const scanEta = require('../src/core/scan-eta');
@@ -100,7 +100,7 @@ describe('history checks: one probe decides, not checked is printed', () => {
     const notChecked = summary.deferred.filter((d) => d.kind === NEEDS_HISTORY);
     assert.deepEqual(notChecked.map((d) => d.module).sort(), [...HISTORY_MODULES].sort());
     for (const d of notChecked) {
-      assert.match(d.reason, /^needs git history: HEAD has no parent commit/);
+      assert.match(d.reason, /^needs git history( or an uncommitted change)?: HEAD has no parent commit/);
       assert.match(d.runsIn, /at least two commits/);
     }
   });
@@ -147,6 +147,122 @@ describe('history checks: one probe decides, not checked is printed', () => {
     registry.loadBuiltIn();
     for (const m of HISTORY_MODULES) assert.ok(registry.get(m), `${m} is not a registered module`);
     assert.equal(historyCheckList(), 'fake-fix detection, PR size and PR quality');
+    assert.equal(historyCheckList((c) => c.readsUncommitted), 'fake-fix detection and PR size');
+    assert.equal(historyCheckList((c) => !c.readsUncommitted), 'PR quality');
+  });
+});
+
+/**
+ * Review of PR #6493 (2026-10-16). fakeFixDetector and prSize read the
+ * staged diff, then the working-tree diff, before any history
+ * (fake-fix-detector.js `_getDiff`, pr-size.js fallbackCommands); neither
+ * needs a parent commit for those. The first gate skipped them on every
+ * one-commit repository, so a staged `try {...} catch {}` that gcom/main
+ * blocked passed. prQuality reads commit subjects only and still needs
+ * history.
+ */
+const UNCOMMITTED_READERS = HISTORY_CHECKS.filter((c) => c.readsUncommitted).map((c) => c.module);
+const COMMIT_ONLY = HISTORY_CHECKS.filter((c) => !c.readsUncommitted).map((c) => c.module);
+
+/** A one-commit repository, then (optionally) a staged edit that swallows the error. */
+function makeFakeFixRepo({ stage }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-quick-fakefix-'));
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"fx","version":"1.0.0","main":"src/index.js"}\n');
+  fs.writeFileSync(path.join(dir, 'src', 'index.js'), 'function run(input) {\n  return JSON.parse(input);\n}\nmodule.exports = { run };\n');
+  git(dir, 'init', '-q', '.');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'feat: parse the input');
+  if (stage) {
+    fs.writeFileSync(path.join(dir, 'src', 'index.js'), 'function run(input) {\n  try {\n    return JSON.parse(input);\n  } catch {}\n}\nmodule.exports = { run };\n');
+    git(dir, 'add', '-A');
+  }
+  return dir;
+}
+
+describe('history checks that read uncommitted changes run on them without history', () => {
+  it('the readers are fakeFixDetector and prSize; prQuality reads commit subjects only', () => {
+    assert.deepEqual([...UNCOMMITTED_READERS].sort(), ['fakeFixDetector', 'prSize']);
+    assert.deepEqual(COMMIT_ONLY, ['prQuality']);
+  });
+
+  it('a one-commit repository with a staged empty catch: fakeFixDetector runs and blocks it', async () => {
+    const dir = makeFakeFixRepo({ stage: true });
+    assert.equal(historyDepth(dir), 1);
+    const { runner, calls } = runnerFor(dir, ['fakeFixDetector']);
+    const summary = await runner.run(['fakeFixDetector']);
+    assert.deepEqual(calls, ['fakeFixDetector'], 'a staged change is a change to judge');
+    const failed = summary.results.flatMap((r) => r.checks).filter((c) => !c.passed).map((c) => c.name);
+    assert.ok(failed.some((n) => n.startsWith('fake-fix:pattern:empty-catch:src/index.js')), `got ${JSON.stringify(failed)}`);
+    assert.equal(summary.gateStatus, 'BLOCKED');
+    assert.equal(summary.deferred.filter((d) => d.kind === NEEDS_HISTORY).length, 0);
+  });
+
+  it('the same repository: prSize runs on the staged change, prQuality is not checked with its own reason', async () => {
+    const dir = makeFakeFixRepo({ stage: true });
+    const { runner, calls } = runnerFor(dir, HISTORY_MODULES);
+    const summary = await runner.run(HISTORY_MODULES);
+    assert.deepEqual([...calls].sort(), [...UNCOMMITTED_READERS].sort());
+    const notChecked = summary.deferred.filter((d) => d.kind === NEEDS_HISTORY);
+    assert.deepEqual(notChecked.map((d) => d.module), COMMIT_ONLY);
+    assert.match(notChecked[0].reason, /reads commit subjects/);
+  });
+
+  it('control: the same repository with nothing staged or changed: all three are not checked, and the reason says so', () => {
+    const dir = makeFakeFixRepo({ stage: false });
+    const gate = historyGate({ moduleNames: HISTORY_MODULES, projectRoot: dir });
+    assert.deepEqual(gate.run, []);
+    const byModule = Object.fromEntries(gate.notChecked.map((d) => [d.module, d]));
+    for (const m of ['fakeFixDetector', 'prSize']) {
+      assert.match(byModule[m].reason, /nothing is staged or changed/);
+      assert.match(byModule[m].runsIn, /a staged or unstaged change/);
+    }
+    assert.doesNotMatch(byModule.prQuality.reason, /staged/);
+  });
+
+  it('the change probe runs only when a reader is gated and history is short', () => {
+    let changeProbes = 0;
+    const changeProbe = () => { changeProbes += 1; return false; };
+    historyGate({ moduleNames: HISTORY_MODULES, projectRoot: '.', probe: () => 2, changeProbe });
+    assert.equal(changeProbes, 0, 'enough history: no second probe');
+    historyGate({ moduleNames: ['prQuality'], projectRoot: '.', probe: () => 1, changeProbe });
+    assert.equal(changeProbes, 0, 'only a commit-only check gated: no second probe');
+    const gate = historyGate({ moduleNames: HISTORY_MODULES, projectRoot: '.', probe: () => 1, changeProbe: () => true });
+    assert.deepEqual([...gate.run].sort(), ['fakeFixDetector', 'prSize']);
+  });
+});
+
+describe('a run whose every module was a history check that could not run is nothing checked', () => {
+  it('one commit, clean tree, history checks only: nothingChecked with the reason, never "You\'re good"', async () => {
+    const dir = makeFakeFixRepo({ stage: false });
+    const { runner } = runnerFor(dir, ['fakeFixDetector']);
+    const summary = await runner.run(['fakeFixDetector']);
+    assert.equal(summary.results.length, 0);
+    assert.equal(summary.nothingChecked, true);
+    assert.match(summary.nothingCheckedWhy, /no module ran/);
+    const doc = buildJsonOutput(summary, { projectRoot: dir, suite: null, files: null, exitCode: 0, reportPath: null });
+    assert.equal(doc.nothingChecked, true);
+    assert.match(doc.summary, /no module ran/);
+    const { plainSummaryLines } = require('../src/core/plain-summary');
+    const text = plainSummaryLines({ ...summary, gateStatus: 'PASSED' }, {}, { color: false }).join('\n');
+    assert.doesNotMatch(text, /You're good/);
+    assert.match(text, /no module ran/);
+    assert.doesNotMatch(text, /No source files/);
+  });
+
+  it('the same run under --strict is BLOCKED', async () => {
+    const dir = makeFakeFixRepo({ stage: false });
+    const { runner } = runnerFor(dir, ['fakeFixDetector'], { strict: true });
+    const summary = await runner.run(['fakeFixDetector']);
+    assert.equal(summary.gateStatus, 'BLOCKED');
+  });
+
+  it('control: one module that did run keeps nothingChecked false', async () => {
+    const dir = makeFakeFixRepo({ stage: false });
+    const { runner } = runnerFor(dir, ['fakeFixDetector', 'codeQuality']);
+    const summary = await runner.run(['fakeFixDetector', 'codeQuality']);
+    assert.equal(summary.nothingChecked, false);
+    assert.equal(summary.nothingCheckedWhy, null);
   });
 });
 

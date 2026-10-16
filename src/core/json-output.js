@@ -96,11 +96,11 @@ function plural(n, word) {
  * One line a status bar or output channel can show.
  * "quick scan BLOCKED — 2 errors, 3 warnings, 1 note across 12 modules (1.2s)"
  */
-function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, files }) {
+function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files }) {
   const parts = [plural(counts.errors, 'error'), plural(counts.warnings, 'warning'), plural(counts.notes, 'note')];
   const where = files && files.length ? ` in ${plural(files.length, 'file')}` : '';
   const secs = typeof duration === 'number' ? ` (${(duration / 1000).toFixed(1)}s)` : '';
-  const empty = nothingChecked ? ' — no source files found under the project root' : '';
+  const empty = nothingChecked ? ` — ${nothingCheckedWhy || 'no source files found under the project root'}` : '';
   return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}`;
 }
 
@@ -198,7 +198,7 @@ function buildJsonOutput(summary, ctx) {
     rawGateStatus: summary.rawGateStatus || gateStatus,
     exitCode: ctx.exitCode,
     nothingChecked: summary.nothingChecked === true,
-    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, files }),
+    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files }),
     counts,
     modules: {
       total: modules.total || 0,

@@ -21,9 +21,10 @@ import { historyCheckList } from "../app/lib/history-checks";
  * tests/cli-quick-speed.test.js; this is the door a visitor reads before
  * running it:
  *
- *   - the first-scan step names the checks the CLI reports as not checked
- *     on a one-commit repository or a depth-1 clone, from the engine's own
- *     list (src/core/history-checks.js), never a typed copy;
+ *   - the first-scan step names, from the engine's own list
+ *     (src/core/history-checks.js), never a typed copy, which history
+ *     checks judge staged and unstaged changes on a one-commit repository
+ *     or a depth-1 clone and which need commits;
  *   - no typed duration on the page (copy rule 3: a measured p50 or none —
  *     the CLI once printed "~0.5-1.6 s" above a 17 s run);
  *   - the design law, in white and black at 1440 and 390.
@@ -51,7 +52,9 @@ test.describe("onboarding: the CLI door says what quick cannot check", () => {
 
     const history = first.getByTestId("history-checks");
     await expect(history).toBeVisible();
-    await expect(history).toContainText(historyCheckList());
+    await expect(history).toContainText(historyCheckList((c) => c.readsUncommitted));
+    await expect(history).toContainText(historyCheckList((c) => !c.readsUncommitted));
+    await expect(history).toContainText("staged");
     await expect(history).toContainText("not checked");
     await expect(history).toContainText("one commit");
     await expect(history).toContainText("depth-1 clone");
