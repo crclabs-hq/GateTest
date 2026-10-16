@@ -192,3 +192,38 @@ test("a 200 whose body is not JSON (a proxy page) is not a success", async ({ pa
   await expect(main.getByRole("alert")).not.toContainText("Bad gateway");
   await expect(main.getByRole("status")).not.toContainText(GLUECRON_DOOR.notify.recorded);
 });
+
+// PR #6496 review: before React hydrates, a native submit was a GET to this
+// page with the address in the query string (proxy logs, history, Referer)
+// and no outcome shown. With scripts off the page never hydrates, so this is
+// the pre-hydration form held still: it must send nothing, keep the address
+// out of every URL, and say why it cannot send. The control is the three
+// hydrated submits above, which do send.
+test.describe("before hydration", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("a submit before hydration sends nothing and never puts the address in a URL", async ({ page }) => {
+    const urls: string[] = [];
+    page.on("request", (req) => urls.push(req.url()));
+    const res = await page.goto(GLUECRON_DOOR_PATH, { waitUntil: "domcontentloaded" });
+    expect(res?.status() ?? 0).toBeLessThan(400);
+    const main = page.locator(CONTENT);
+    const field = page.getByLabel(GLUECRON_DOOR.notify.label);
+    const button = main.getByRole("button", { name: "Notify me" });
+
+    await expect(button, "the button cannot be pressed until the page can send").toBeDisabled();
+    await expect(field, "the field has no name, so a native submit carries no address").not.toHaveAttribute("name");
+    // Playwright's text matchers skip <noscript>; read the markup the browser was served.
+    expect(await main.locator("noscript").innerHTML()).toContain("This form needs JavaScript. Nothing is sent without it.");
+
+    await field.fill(EMAIL);
+    await field.press("Enter");
+    const navigatedWithQuery = await page
+      .waitForURL((u) => u.search !== "", { timeout: 3_000, waitUntil: "commit" })
+      .then(() => true, () => false);
+    expect(navigatedWithQuery, `no submit navigation; landed on ${page.url()}`).toBe(false);
+    expect(new URL(page.url()).search).toBe("");
+    const leaked = urls.filter((u) => u.includes("door-e2e") || /[?&]email=/.test(u));
+    expect(leaked, "no request URL carries the address").toEqual([]);
+  });
+});

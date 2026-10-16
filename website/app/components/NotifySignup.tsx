@@ -13,11 +13,17 @@
  * Status is shape plus word (StateGlyph), never hue: the old version said
  * success in emerald and failure in red.
  *
+ * Before hydration the form cannot submit at all: the button is disabled
+ * until React has mounted, and the field has no `name`. A native submit
+ * would be a GET to this page with the address in the query string (proxy
+ * logs, history, Referer) and no outcome shown: a leak and a silent failure
+ * (PR #6496 review). Without JavaScript the visitor is told so.
+ *
  * Rehabilitated 2026-10-15 for /connect/gluecron (onboarding PR 9). It had no
  * caller before that; the module pages' penetration-testing notice uses mail.
  */
 
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, useSyncExternalStore, type FormEvent } from "react";
 import { StateGlyph } from "./StateGlyph";
 
 type Phase = "idle" | "sending" | "recorded" | "failed";
@@ -46,6 +52,13 @@ export function bodySaysOk(body: string): boolean {
   return typeof data === "object" && data !== null && (data as { ok?: unknown }).ok === true;
 }
 
+const noSubscribe = () => () => {};
+
+/** False on the server and during the pre-hydration paint; true once React runs in the browser. */
+function useHydrated(): boolean {
+  return useSyncExternalStore(noSubscribe, () => true, () => false);
+}
+
 interface NotifySignupProps {
   readonly topic: string;
   /** The visible label above the field. */
@@ -70,10 +83,11 @@ export default function NotifySignup({
   const [email, setEmail] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   const [failure, setFailure] = useState("");
+  const hydrated = useHydrated();
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (phase === "sending") return;
+    if (!hydrated || phase === "sending") return;
     setPhase("sending");
     setFailure("");
     let status: number | "network";
@@ -106,7 +120,6 @@ export default function NotifySignup({
         <input
           id={`${id}-email`}
           type="email"
-          name="email"
           autoComplete="email"
           required
           value={email}
@@ -117,7 +130,7 @@ export default function NotifySignup({
         />
         <button
           type="submit"
-          disabled={phase === "sending" || phase === "recorded"}
+          disabled={!hydrated || phase === "sending" || phase === "recorded"}
           className="v2-btn justify-center min-h-11 disabled:opacity-60"
         >
           {phase === "sending" ? "Sending…" : buttonLabel}
@@ -126,6 +139,9 @@ export default function NotifySignup({
       <p id={`${id}-note`} className="text-xs text-muted">
         {note}
       </p>
+      <noscript>
+        <p className="text-sm text-foreground">This form needs JavaScript. Nothing is sent without it.</p>
+      </noscript>
       {/* Always in the DOM so a screen reader hears the change when it lands. */}
       <p role="status" className="text-sm text-foreground min-h-5" data-phase={phase}>
         {phase === "recorded" && <StateGlyph state="pass" label={recordedText} />}
