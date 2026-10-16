@@ -172,11 +172,22 @@ async function probeEscalationPath(deps) {
  *   1. master key loadable (GATETEST_SECRETS_MASTER_KEY, owner step 2)
  *   2. unit-env directory present (install-secrets.sh, owner step 1)
  *   3. stored rows, if any, actually rendered to platform.env
+ *   4. platform.env IN SYNC with the store (panel.js applyStateOf — the
+ *      same answer the panel's listing gives; drifting key names only)
+ *   5. every stored value is the one the running process holds
+ *      (shadow.js detectShadow `live`) — the medic sweep runs inside the
+ *      web process (/api/watches/tick), so deps.env IS that process's env
+ *
+ * Earned 2026-10-15 (gcom/main 24570bcf): links 4 and 5 were missing, and
+ * 3 stored rows over a platform.env holding count=0 read `pass "chain live
+ * — 3 stored, platform.env rendered"`. Existence is not delivery.
  */
 async function probeSecretsApplyChain(deps) {
   const fsImpl = deps.fs || require('node:fs');
   const secretsCrypto = deps.secretsCrypto || require('../secrets/crypto');
   const secretsMaterialize = deps.secretsMaterialize || require('../secrets/materialize');
+  const { applyStateOf } = require('../secrets/panel');
+  const { detectShadow } = require('../secrets/shadow');
 
   try {
     secretsCrypto.loadKeyring(deps.env);
@@ -208,33 +219,80 @@ async function probeSecretsApplyChain(deps) {
     );
   }
 
-  let stored = 0;
+  let raw = [];
   try {
-    const rows = await deps.sql`SELECT COUNT(*)::int AS n FROM platform_secrets`;
-    stored = rows.length > 0 ? rows[0].n || 0 : 0;
+    raw = await deps.sql`SELECT name, fingerprint FROM platform_secrets ORDER BY name`;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // The table is created lazily on the panel's first use; absent table =
     // nothing stored, which is a healthy idle chain, not an outage.
     if (!/platform_secrets|does not exist|42P01/i.test(message)) {
-      return verdict('not_checked', 'could not count stored secrets', {
+      return verdict('not_checked', 'could not read stored secrets', {
         error: message.slice(0, 160),
       });
     }
   }
-  if (stored > 0 && !fileExists) {
-    return verdict('fail', 'stored secrets have never been rendered to platform.env', {
-      stored,
-      envPath,
+  const rows = storedFingerprintRows(raw);
+  if (!rows) {
+    return verdict('not_checked', 'platform_secrets answered an unrecognised row shape', {
+      rows: Array.isArray(raw) ? raw.length : null,
     });
+  }
+  const stored = rows.length;
+  if (!fileExists) {
+    if (stored > 0) {
+      return verdict('fail', 'stored secrets have never been rendered to platform.env', { stored, envPath });
+    }
+    return verdict('pass', 'chain installed — nothing stored yet', { stored });
+  }
+
+  const sync = applyStateOf(rows, envPath, fsImpl);
+  if (!sync.applied) return syncVerdict(sync, stored, envPath);
+
+  const notRunning = rows
+    .filter((r) => !detectShadow({ name: r.name, storedFingerprint: r.fingerprint, runtimeEnv: deps.env || {}, appEnv: null }).live)
+    .map((r) => r.name);
+  if (notRunning.length > 0) {
+    return verdict(
+      'fail',
+      `stored but not in the running process — ${notRunning.length} of ${stored} (${notRunning.join(', ')}); the process predates the last apply or its unit does not load platform.env`,
+      { stored, notRunning, lastAppliedAt: sync.lastAppliedAt },
+    );
   }
   return verdict(
     'pass',
     stored > 0
-      ? `chain live — ${stored} stored, platform.env rendered`
+      ? `chain live — ${stored} stored, platform.env in sync, all running`
       : 'chain installed — nothing stored yet',
-    { stored },
+    { stored, lastAppliedAt: sync.lastAppliedAt },
   );
+}
+
+/** DB boundary: name + fingerprint strings on every row, or null (never guessed). */
+function storedFingerprintRows(raw) {
+  if (!Array.isArray(raw)) return null;
+  const ok = raw.every(
+    (r) => r && typeof r.name === 'string' && r.name !== '' && typeof r.fingerprint === 'string' && r.fingerprint !== '',
+  );
+  return ok ? raw.map((r) => ({ name: r.name, fingerprint: r.fingerprint })) : null;
+}
+
+/** applyStateOf said "not applied": drift is red; a file we could not read is not_checked. */
+function syncVerdict(sync, stored, envPath) {
+  if (sync.reason === 'out_of_sync') {
+    const drifting = Array.isArray(sync.drifting) ? sync.drifting : [];
+    return verdict(
+      'fail',
+      `out_of_sync — platform.env does not match the store for ${drifting.length} key(s): ${drifting.join(', ')}`,
+      { stored, drifting, lastAppliedAt: sync.lastAppliedAt },
+    );
+  }
+  if (sync.reason === 'target-missing') {
+    return verdict('fail', 'stored secrets have never been rendered to platform.env', { stored, envPath });
+  }
+  return verdict('not_checked', 'could not read platform.env to compare it with the store', {
+    reason: sync.reason || 'unknown',
+  });
 }
 
 /**
