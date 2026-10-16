@@ -1,0 +1,15 @@
+{
+  "title": "panic! on bad input in a library",
+  "source": {
+    "title": "The Rust Programming Language — To panic! or Not to panic!",
+    "url": "https://doc.rust-lang.org/book/ch09-03-to-panic-or-not-to-panic.html"
+  },
+  "cwe": "CWE-248",
+  "bad": [
+    "bad.rs"
+  ],
+  "quiet": [
+    "quiet.rs"
+  ],
+  "quietIdiom": "returning a Result, std::panic::set_hook, and the word panic!( inside a string"
+}

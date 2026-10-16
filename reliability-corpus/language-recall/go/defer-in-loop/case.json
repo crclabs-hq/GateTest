@@ -1,0 +1,15 @@
+{
+  "title": "defer inside a loop",
+  "source": {
+    "title": "staticcheck SA9001 — defers in range loops may not run when you expect them to",
+    "url": "https://staticcheck.dev/docs/checks/#SA9001"
+  },
+  "cwe": "CWE-772",
+  "bad": [
+    "bad.go"
+  ],
+  "quiet": [
+    "quiet.go"
+  ],
+  "quietIdiom": "the loop body wrapped in a closure, and a helper function per resource"
+}

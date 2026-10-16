@@ -1,0 +1,15 @@
+{
+  "title": ".unwrap() on a Result in the request path",
+  "source": {
+    "title": "Cloudflare — outage on 18 November 2025",
+    "url": "https://blog.cloudflare.com/18-november-2025-outage/"
+  },
+  "cwe": "CWE-248",
+  "bad": [
+    "bad.rs"
+  ],
+  "quiet": [
+    "quiet.rs"
+  ],
+  "quietIdiom": "a Mutex or RwLock guard's unwrap (the standard library's own idiom), unwrap_or, and a lifetime-annotated signature"
+}

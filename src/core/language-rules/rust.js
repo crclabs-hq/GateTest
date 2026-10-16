@@ -1,0 +1,83 @@
+'use strict';
+/**
+ * Rust line rules. Matched on the masked line — the C-like grammar in
+ * src/core/source-strip.js, after neutraliseRustLifetimes() so `'a` does not
+ * open a phantom string. Planted bugs and quiet idioms:
+ * reliability-corpus/language-recall/rust/, measured by
+ * scripts/language-recall.js.
+ */
+
+const { SQL_SHAPE_RE, codeMatches, stringLiteralAt } = require('./shared');
+
+/**
+ * `.unwrap()` on a lock guard is the documented idiom — the std::sync::Mutex
+ * examples write `data.lock().unwrap()`, because a poisoned lock means
+ * another thread already panicked mid-update and propagating that panic is
+ * the correct response (also argued in "Using unwrap() in Rust is Okay").
+ * The line is reported only when SOME unwrap on it is not on a lock.
+ * RwLock's read()/write() take no argument; io::Read/Write's do.
+ */
+function unwrapNotOnLock(ctx) {
+  return codeMatches(ctx, /\.unwrap\s*\(\s*\)/g)
+    .some(({ index }) => !/\.(?:lock|read|write)\s*\(\s*\)\s*$/.test(ctx.masked.slice(0, index)));
+}
+
+/**
+ * Is there a `// SAFETY:` comment on this line or directly above it
+ * (comment lines and attributes may sit between)? The convention the Rust
+ * standard library holds itself to, and clippy's undocumented_unsafe_blocks.
+ */
+function hasSafetyComment(ctx) {
+  if (/\/\/\s*SAFETY:/.test(ctx.raw)) return true;
+  for (let k = ctx.index - 1; k >= 0 && k >= ctx.index - 8; k -= 1) {
+    const t = ctx.rawLines[k].trim();
+    if (!t) continue;
+    if (/^(?:\/\/|\/\*|\*)/.test(t)) { if (/SAFETY:/.test(t)) return true; continue; }
+    if (t.startsWith('#[')) continue;
+    return false;
+  }
+  return false;
+}
+
+/** `format!("SELECT … {}", x)` — SQL text with an interpolation hole. */
+function sqlFormat(ctx) {
+  return codeMatches(ctx, /\bformat!\s*\(/g).some(({ end }) => {
+    const text = stringLiteralAt(ctx.raw, end);
+    return text !== null && SQL_SHAPE_RE.test(text) && /\{[^{}]*\}/.test(text.replace(/\{\{|\}\}/g, ''));
+  });
+}
+
+const RUST_SPEC = {
+  name: 'rust',
+  displayName: 'Rust',
+  extensions: ['.rs'],
+  testFilePattern: /(^|\/)tests\/|#\[test\]|#\[cfg\(test\)\]/,
+  mask: true,
+  patterns: [
+    { name: 'unwrap', detect: unwrapNotOnLock, severity: 'warning',
+      message: '.unwrap() panics on error — production code should handle Result explicitly',
+      suggestion: 'Use ? for propagation, .expect("context") for clarity, or a proper match.' },
+    { name: 'panic-macro', pattern: /\bpanic!\s*\(/, severity: 'warning',
+      message: 'panic!() in source — crashes the process',
+      suggestion: 'Return a Result<T, E> with a meaningful error.' },
+    // `todo!("wire up auth")` panics exactly like `todo!()`; the old pattern
+    // required empty parentheses and missed every placeholder with a note.
+    { name: 'todo-macro', pattern: /\btodo!\s*\(/, severity: 'error',
+      message: 'todo!() placeholder left in code — will panic at runtime',
+      suggestion: 'Replace with real implementation before merging.' },
+    { name: 'unimplemented', pattern: /\bunimplemented!\s*\(/, severity: 'error',
+      message: 'unimplemented!() left in code — runtime panic',
+      suggestion: 'Implement, or return an explicit error.' },
+    // Was an always-passing info line on every unsafe block, documented or
+    // not. Now a warning only when nothing says why the block is sound.
+    { name: 'unsafe-block', pattern: /\bunsafe\s*\{/, severity: 'warning',
+      quietIf: (ctx) => (hasSafetyComment(ctx) ? 'a // SAFETY: comment documents the invariant' : null),
+      message: 'unsafe block without a // SAFETY: comment',
+      suggestion: 'Add // SAFETY: describing why this block is sound.' },
+    { name: 'sql-format', detect: sqlFormat, severity: 'error',
+      message: 'SQL built with format! — SQL injection risk (CWE-89)',
+      suggestion: 'Bind values instead: sqlx::query("… WHERE id = $1").bind(id).' },
+  ],
+};
+
+module.exports = { RUST_SPEC, hasSafetyComment };

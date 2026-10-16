@@ -13,6 +13,17 @@
  * trust more than a missed issue. Memory-driven agentic exploration is
  * the layer that catches the subtle ones.
  *
+ * MEASURED, NOT ASSUMED (2026-10-15). Go, Python, Java and Rust keep their
+ * rules in src/core/language-rules/ and are held to planted bugs from public
+ * write-ups, each beside the quiet idiom it resembles
+ * (reliability-corpus/language-recall/, scripts/language-recall.js, the
+ * "Languages" table on /precision). Those four match the MASKED line
+ * (`mask: true`): strings and comments are blanked by
+ * src/core/source-strip.js before a rule sees the line, and a rule may be a
+ * `detect(ctx)` function or carry a `quietIf(ctx)` that names the safe idiom
+ * a matched line turned out to be. Ruby, PHP, C#, Kotlin and Swift still
+ * match the raw line and have no measured fixtures yet.
+ *
  * TODO(gluecron): once Gluecron exposes language metadata, prefer that
  * signal over file extension sniffing.
  */
@@ -20,6 +31,13 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
+const { isTestPath } = require('./test-paths');
+const { maskSource } = require('./source-strip');
+const { neutraliseRustLifetimes } = require('./language-rules/shared');
+const { GO_SPEC } = require('./language-rules/go');
+const { PYTHON_SPEC } = require('./language-rules/python');
+const { JAVA_SPEC } = require('./language-rules/java');
+const { RUST_SPEC } = require('./language-rules/rust');
 
 /**
  * Skip these files & directories entirely.
@@ -31,118 +49,10 @@ const { WALK_EXCLUDES: DEFAULT_EXCLUDES } = require('./walk-excludes');
  * stripped before matching to minimise false positives.
  */
 const LANGUAGE_SPECS = {
-  python: {
-    name: 'python',
-    displayName: 'Python',
-    extensions: ['.py'],
-    testFilePattern: /(^|\/)(test_|.*_test)\.py$|(^|\/)tests?\//i,
-    patterns: [
-      // `(?<!def\s)` — django/template/smartif.py defines `def eval(self,
-      // context)` on its expression nodes; a method DEFINITION named eval
-      // is not a call to the builtin. Four of Django's eight real-source
-      // hits were definitions.
-      { name: 'eval', pattern: /(?<![.\w])(?<!def\s)eval\s*\(/, severity: 'error',
-        message: 'eval() — arbitrary code execution risk',
-        suggestion: 'Use ast.literal_eval for literals, or refactor to avoid eval entirely.' },
-      // `(?<![.\w])` — a METHOD named exec (`session.exec(select(...))` in
-      // SQLModel, `cursor.exec`, `re.compile(...).exec`) is not the builtin.
-      { name: 'exec', pattern: /(?<![.\w])(?<!def\s)exec\s*\(/, severity: 'error',
-        message: 'exec() — arbitrary code execution risk',
-        suggestion: 'Refactor to call the target function directly. Exec is rarely needed.' },
-      { name: 'bare-except', pattern: /^\s*except\s*:/, severity: 'warning',
-        message: 'bare except swallows all exceptions including SystemExit and KeyboardInterrupt',
-        suggestion: 'Catch a specific exception class, e.g. `except ValueError:`' },
-      { name: 'mutable-default', pattern: /def\s+\w+\s*\([^)]*=\s*(\[\]|\{\})/, severity: 'warning',
-        message: 'Mutable default argument — shared across calls, common bug source',
-        suggestion: 'Use `None` as the default and construct the mutable inside the function.' },
-      { name: 'sql-concat', pattern: /(execute|query|cursor\.execute)\s*\(\s*["'].*(\+|%|\.format|f["'])/, severity: 'error',
-        message: 'Likely SQL string concatenation — SQL injection risk',
-        suggestion: 'Use parameterised queries: cursor.execute(sql, params).' },
-      { name: 'pickle-load', pattern: /\bpickle\.loads?\s*\(/, severity: 'warning',
-        message: 'pickle.load on untrusted input = RCE',
-        suggestion: 'Use json, or validate the pickle source cryptographically.' },
-    ],
-  },
-
-  go: {
-    name: 'go',
-    displayName: 'Go',
-    extensions: ['.go'],
-    testFilePattern: /_test\.go$/,
-    patterns: [
-      // `_, _ =` is the RAREST way a Go programmer ignores an error. The
-      // canonical form is `f, _ := os.Open(path)` — keep the value, discard
-      // the error — and the old line-anchored `^\s*_\s*,\s*_` matched none
-      // of it. Verified on a planted file: `f, _ := os.Open("/etc/passwd")`
-      // and `data, _ := io.ReadAll(r)` were both silent.
-      //
-      // Now: `_` as the LAST assigned name, with a CALL on the right. The
-      // negative lookahead excludes `for i, _ := range xs`, where the `_`
-      // discards a value, not an error — Go puts the error last by
-      // convention, and range has none.
-      { name: 'ignored-error', pattern: /,\s*_\s*:?=\s*(?![^\n]*\brange\b)[^\n]*\(/, severity: 'warning',
-        message: 'Error return discarded with `_` — the failure is invisible',
-        suggestion: 'Check the error return, even if only to log it.' },
-      { name: 'fmt-println-lib', pattern: /^\s*fmt\.Println\s*\(/, severity: 'info',
-        message: 'fmt.Println in source — consider structured logging',
-        suggestion: 'Use log package or a structured logger for anything beyond main().' },
-      // Line-anchored, so `if err != nil { panic(err) }` — the shape panic
-      // almost always takes in real Go — never matched. Whole-line comments
-      // are already skipped before patterns run (isLikelyCommentOrFixture),
-      // so dropping the anchor does not start matching prose.
-      { name: 'panic-in-lib', pattern: /\bpanic\s*\(/, severity: 'warning',
-        message: 'panic() call — library code should return errors, not panic',
-        suggestion: 'Return an error value. Reserve panic for truly unrecoverable conditions.' },
-      { name: 'goroutine-wait-missing', pattern: /^\s*go\s+func\s*\(/, severity: 'info',
-        message: 'Goroutine launched — verify its lifetime is bounded (context, WaitGroup, or channel)',
-        suggestion: 'Ensure the goroutine cannot outlive its caller uncontrollably.' },
-    ],
-  },
-
-  rust: {
-    name: 'rust',
-    displayName: 'Rust',
-    extensions: ['.rs'],
-    testFilePattern: /(^|\/)tests\/|#\[test\]|#\[cfg\(test\)\]/,
-    patterns: [
-      { name: 'unwrap', pattern: /\.unwrap\s*\(\s*\)/, severity: 'warning',
-        message: '.unwrap() panics on error — production code should handle Result explicitly',
-        suggestion: 'Use ? for propagation, .expect("context") for clarity, or a proper match.' },
-      { name: 'panic-macro', pattern: /\bpanic!\s*\(/, severity: 'warning',
-        message: 'panic!() in source — crashes the process',
-        suggestion: 'Return a Result<T, E> with a meaningful error.' },
-      { name: 'todo-macro', pattern: /\btodo!\s*\(\s*\)/, severity: 'error',
-        message: 'todo!() placeholder left in code — will panic at runtime',
-        suggestion: 'Replace with real implementation before merging.' },
-      { name: 'unimplemented', pattern: /\bunimplemented!\s*\(\s*\)/, severity: 'error',
-        message: 'unimplemented!() left in code — runtime panic',
-        suggestion: 'Implement, or return an explicit error.' },
-      { name: 'unsafe-block', pattern: /\bunsafe\s*\{/, severity: 'info',
-        message: 'unsafe block — verify invariants are documented',
-        suggestion: 'Add // SAFETY: comment describing why this block is sound.' },
-    ],
-  },
-
-  java: {
-    name: 'java',
-    displayName: 'Java',
-    extensions: ['.java'],
-    testFilePattern: /(^|\/)(test|Test)\/|Test\.java$|Tests\.java$/,
-    patterns: [
-      { name: 'sysout', pattern: /^\s*System\.out\.print(ln)?\s*\(/, severity: 'info',
-        message: 'System.out in source — use a logger',
-        suggestion: 'Replace with SLF4J / java.util.logging.' },
-      { name: 'catch-exception', pattern: /catch\s*\(\s*Exception\s+\w+\s*\)/, severity: 'warning',
-        message: 'catch (Exception e) swallows too broadly — catches RuntimeExceptions unintentionally',
-        suggestion: 'Catch specific exception classes. If truly needed, comment why Exception is correct.' },
-      { name: 'empty-catch', pattern: /catch\s*\([^)]+\)\s*\{\s*\}/, severity: 'error',
-        message: 'Empty catch block silently swallows errors',
-        suggestion: 'At minimum log the exception. Re-throw if the caller should know.' },
-      { name: 'printstacktrace', pattern: /\.printStackTrace\s*\(\s*\)/, severity: 'warning',
-        message: 'e.printStackTrace() writes to stderr without context',
-        suggestion: 'Use a logger: log.error("context", e).' },
-    ],
-  },
+  python: PYTHON_SPEC,
+  go: GO_SPEC,
+  rust: RUST_SPEC,
+  java: JAVA_SPEC,
 
   ruby: {
     name: 'ruby',
@@ -335,9 +245,9 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
 
   let issuesFound = 0;
   let filesScanned = 0;
+  let quieted = 0;
 
   for (const file of files) {
-    const isTest = spec.testFilePattern && spec.testFilePattern.test(file.replace(/\\/g, '/'));
     let content;
     try {
       content = fs.readFileSync(file, 'utf-8');
@@ -345,68 +255,108 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
       continue;
     }
     filesScanned += 1;
-
-    const lines = content.split('\n');
-    // Rust keeps its unit tests INSIDE the source file, under
-    // `#[cfg(test)] mod tests { … }` at the bottom. The path pattern cannot
-    // see that; the file's own text can. From that attribute to EOF the
-    // rules run at test severity — axum's `todo!()` / `unimplemented!()`
-    // inside `mod tests` were 13 of its 28 blocking findings (2026-09-05).
-    let inTestScope = Boolean(isTest);
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      if (spec.name === 'rust' && !inTestScope && /^\s*#\[cfg\(test\)\]/.test(line)) inTestScope = true;
-      // Skip obvious comments and string-only lines where heuristics often
-      // fire false positives. This is intentional: we prefer missing a
-      // genuine issue to burning trust on a bad warning.
-      if (isLikelyCommentOrFixture(line, spec)) continue;
-
-      for (const p of spec.patterns) {
-        // For test files, downgrade info/warning patterns to info to reduce noise.
-        let severity = p.severity;
-        // A test file is not an attack surface. `eval(method)` iterating a
-        // table of helper names in actionview/test/, or `cursor.execute("..."
-        // + sql)` in django/tests/backends/, exercises the thing under test;
-        // it does not expose it. The old rule downgraded only NON-error
-        // severities here, so every error-severity rule (eval, exec,
-        // sql-concat, system-interp) kept blocking inside test trees.
-        // Measured on rails @1ec64ce: 40+ of 54 `ruby:eval` blocking findings
-        // were test files; on django @b3f4d83, 30 of 39 `sql-concat` were.
-        // Errors drop to warning (still reported, no longer a build verdict);
-        // warnings and below drop to info, as before.
-        if (inTestScope) severity = severity === 'error' ? 'warning' : 'info';
-        if (!p.pattern.test(line)) continue;
-
-        // A pattern may prove a matched line is materially safer than the
-        // rule's headline case (e.g. shell interpolation of a provable
-        // integer). It returns a reason string; the finding stays visible
-        // but drops below the block threshold instead of gating the build.
-        let downgradeNote = '';
-        if (severity === 'error' && typeof p.downgrade === 'function') {
-          const reason = p.downgrade(line, content);
-          if (reason) { severity = 'warning'; downgradeNote = ` — ${reason}`; }
-        }
-
-        const relPath = repoRelative(projectRoot, file);
-        const passed = severity === 'info';
-        result.addCheck(`${lang}:${p.name}:${relPath}:${i + 1}`, passed, {
-          severity,
-          file: relPath,
-          line: i + 1,
-          message: `[${spec.displayName}] ${p.message}${downgradeNote}`,
-          suggestion: p.suggestion,
-        });
-        if (!passed) issuesFound += 1;
-      }
-    }
+    const tally = scanFile(spec, projectRoot, file, content, result);
+    issuesFound += tally.issues;
+    quieted += tally.quieted;
   }
 
+  const quietNote = quieted > 0 ? `, ${quieted} matched line(s) judged the documented safe idiom` : '';
   result.addCheck(`${lang}:summary`, true, {
     severity: 'info',
-    message: `${spec.displayName}: scanned ${filesScanned} file(s), ${issuesFound} issue(s) found`,
+    message: `${spec.displayName}: scanned ${filesScanned} file(s), ${issuesFound} issue(s) found${quietNote}`,
   });
 
   return { filesScanned, issuesFound };
+}
+
+/**
+ * Is this file test code? Judged on the REPO-RELATIVE path. Until
+ * 2026-10-15 the language pattern ran on the absolute path, so a checkout
+ * that happened to live under a directory named `test/` or `tests/`
+ * (a CI workspace named for its job, `/srv/tests/app/`) put every Python,
+ * Java and Rust file in test scope: every error dropped to a warning and the
+ * gate could not block. The canonical predicate (src/core/test-paths.js)
+ * joins the language's own convention (`_test.go`, `FooTest.java`).
+ */
+function isTestFile(spec, relPath) {
+  return Boolean((spec.testFilePattern && spec.testFilePattern.test(relPath)) || isTestPath(relPath));
+}
+
+/**
+ * The masked twin of a file's lines (strings and comments blanked, offsets
+ * kept) for a spec that matches on code only; null for the raw-line specs.
+ */
+function maskedLinesFor(spec, content, relPath) {
+  if (!spec.mask) return null;
+  const src = spec.name === 'rust' ? neutraliseRustLifetimes(content) : content;
+  return maskSource(src, relPath).split('\n');
+}
+
+/** Does rule `p` match this line? A `detect` function decides alone; a regex reads the masked line when there is one. */
+function ruleMatches(p, ctx) {
+  if (typeof p.detect === 'function') return Boolean(p.detect(ctx));
+  return p.pattern.test(ctx.masked);
+}
+
+function scanFile(spec, projectRoot, file, content, result) {
+  const relPath = repoRelative(projectRoot, file);
+  const rawLines = content.split('\n');
+  const maskedLines = maskedLinesFor(spec, content, relPath);
+  let issues = 0;
+  let quieted = 0;
+  // Rust keeps its unit tests INSIDE the source file, under
+  // `#[cfg(test)] mod tests { … }` at the bottom. The path pattern cannot
+  // see that; the file's own text can. From that attribute to EOF the
+  // rules run at test severity — axum's `todo!()` / `unimplemented!()`
+  // inside `mod tests` were 13 of its 28 blocking findings (2026-09-05).
+  let inTestScope = isTestFile(spec, relPath);
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    if (spec.name === 'rust' && !inTestScope && /^\s*#\[cfg\(test\)\]/.test(line)) inTestScope = true;
+    // Masked specs skip what the mask blanked (comments, docstrings, blank
+    // lines). The raw-line specs keep the old heuristic: we prefer missing a
+    // genuine issue to burning trust on a bad warning.
+    if (maskedLines ? !maskedLines[i].trim() : isLikelyCommentOrFixture(line, spec)) continue;
+    const ctx = { raw: line, masked: maskedLines ? maskedLines[i] : line, rawLines, maskedLines: maskedLines || rawLines, index: i, relPath };
+
+    for (const p of spec.patterns) {
+      let severity = p.severity;
+      // A test file is not an attack surface. `eval(method)` iterating a
+      // table of helper names in actionview/test/, or `cursor.execute("..."
+      // + sql)` in django/tests/backends/, exercises the thing under test;
+      // it does not expose it. Measured on rails @1ec64ce: 40+ of 54
+      // `ruby:eval` blocking findings were test files; on django @b3f4d83,
+      // 30 of 39 `sql-concat` were. Errors drop to warning (still reported,
+      // no longer a build verdict); warnings and below drop to info.
+      if (inTestScope) severity = severity === 'error' ? 'warning' : 'info';
+      if (!ruleMatches(p, ctx)) continue;
+      // The matched line is the documented safe idiom the rule resembles
+      // (a re-raising bare except, a lock guard's unwrap, a commented empty
+      // catch). Not a finding; counted in the summary so it is not silent.
+      if (typeof p.quietIf === 'function' && p.quietIf(ctx)) { quieted += 1; continue; }
+
+      // A pattern may prove a matched line is materially safer than the
+      // rule's headline case (e.g. shell interpolation of a provable
+      // integer). It returns a reason string; the finding stays visible
+      // but drops below the block threshold instead of gating the build.
+      let downgradeNote = '';
+      if (severity === 'error' && typeof p.downgrade === 'function') {
+        const reason = p.downgrade(line, content);
+        if (reason) { severity = 'warning'; downgradeNote = ` — ${reason}`; }
+      }
+
+      const passed = severity === 'info';
+      result.addCheck(`${spec.name}:${p.name}:${relPath}:${i + 1}`, passed, {
+        severity,
+        file: relPath,
+        line: i + 1,
+        message: `[${spec.displayName}] ${p.message}${downgradeNote}`,
+        suggestion: p.suggestion,
+      });
+      if (!passed) issues += 1;
+    }
+  }
+  return { issues, quieted };
 }
 
 function collectLanguageFiles(projectRoot, extensions) {

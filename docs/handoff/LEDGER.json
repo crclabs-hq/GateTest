@@ -87,6 +87,16 @@
       "owner": "any session"
     },
     {
+      "id": "pr-move-11-language-recall",
+      "kind": "pr",
+      "title": "fix(move 11): language recall measured (Go/Python/Java/Rust planted-bug corpus, /precision Languages table)",
+      "ref": "Gluecron ccantynz/gatetest PR from branch fix/move-m11-language-recall-measured",
+      "head": "set at push",
+      "state": "opened on Gluecron, not merged; awaiting the ci.yml gate run and an independent review",
+      "nextAction": "Merge on GREEN + APPROVE; Craig picks the parser approach proposed in the PR body",
+      "owner": "any session (merge), Craig (parser decision)"
+    },
+    {
       "id": "watch-runs-listing-pagination",
       "kind": "watch",
       "title": "Gluecron runs-listing pagination: offset ignored, newest-30 only",

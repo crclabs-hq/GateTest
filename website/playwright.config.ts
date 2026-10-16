@@ -26,6 +26,7 @@ const MATRIX_SPECS = [
   "**/onboarding-one-baseline-vocabulary.spec.ts",
   "**/onboarding-onboarding-e2e-matrix.spec.ts",
   "**/onboarding-signin-saves-the-scan.spec.ts",
+  "**/precision-language-recall.spec.ts",
   "**/tap-targets.spec.ts",
 ];
 
