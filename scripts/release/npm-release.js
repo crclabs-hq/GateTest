@@ -242,7 +242,9 @@ async function main(argv) {
   const decision = lib.decideMode({
     eventName: process.env.GITHUB_EVENT_NAME,
     ref: process.env.GITHUB_REF,
-    dryRunInput: process.env.INPUT_DRY_RUN,
+    // Unset (a tag push carries no inputs) reads as the dispatch default: a
+    // dry run. decideMode ignores it on a push.
+    dryRunInput: process.env.INPUT_DRY_RUN ?? 'true',
   });
   if (!decision.ok) {
     out(`REFUSED: ${decision.reason}`);
