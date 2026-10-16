@@ -20,6 +20,18 @@ const QUEUE_STUCK_MINUTES = 15;
 /** The medic itself must have swept within this window (3× the cadence). */
 const HEARTBEAT_STALE_MINUTES = 90;
 
+/**
+ * How long a healthy secrets apply may take, from platform.env's
+ * rendered_at to a new process serving: secrets-apply.sh waits up to
+ * `flock -w 1800` for pull-deploy's lock, then blue-green-restart.sh polls
+ * the new instance for up to HEALTH_TIMEOUT_S (default 120). Both numbers
+ * live in those scripts; tests/medic-run.test.js reads them from there and
+ * fails if this sum drifts from them.
+ */
+const SECRETS_APPLY_LOCK_WAIT_SECONDS = 1800;
+const SECRETS_APPLY_HEALTH_TIMEOUT_SECONDS = 120;
+const SECRETS_APPLY_BOUND_SECONDS = SECRETS_APPLY_LOCK_WAIT_SECONDS + SECRETS_APPLY_HEALTH_TIMEOUT_SECONDS;
+
 function verdict(status, reason, evidence) {
   return { status, reason, evidence: evidence === undefined ? null : evidence };
 }
@@ -181,6 +193,15 @@ async function probeEscalationPath(deps) {
  * Earned 2026-10-15 (gcom/main 24570bcf): links 4 and 5 were missing, and
  * 3 stored rows over a platform.env holding count=0 read `pass "chain live
  * — 3 stored, platform.env rendered"`. Existence is not delivery.
+ *
+ * Link 5 is dated, not guessed: a process missing a stored value is only a
+ * definite red when it started AFTER platform.env's rendered_at (its unit
+ * does not load the file) or when the apply is older than
+ * SECRETS_APPLY_BOUND_SECONDS (the restart is overdue). A process older
+ * than an apply still inside that bound is a restart still pending —
+ * not_checked, so a self-healing window never spends the page. Clock and
+ * uptime are injectable: deps.now (Date) and deps.uptime() (seconds,
+ * default process.uptime).
  */
 async function probeSecretsApplyChain(deps) {
   const fsImpl = deps.fs || require('node:fs');
@@ -252,19 +273,66 @@ async function probeSecretsApplyChain(deps) {
   const notRunning = rows
     .filter((r) => !detectShadow({ name: r.name, storedFingerprint: r.fingerprint, runtimeEnv: deps.env || {}, appEnv: null }).live)
     .map((r) => r.name);
-  if (notRunning.length > 0) {
-    return verdict(
-      'fail',
-      `stored but not in the running process — ${notRunning.length} of ${stored} (${notRunning.join(', ')}); the process predates the last apply or its unit does not load platform.env`,
-      { stored, notRunning, lastAppliedAt: sync.lastAppliedAt },
-    );
-  }
+  if (notRunning.length > 0) return notRunningVerdict(deps, notRunning, stored, sync.lastAppliedAt);
   return verdict(
     'pass',
     stored > 0
       ? `chain live — ${stored} stored, platform.env in sync, all running`
       : 'chain installed — nothing stored yet',
     { stored, lastAppliedAt: sync.lastAppliedAt },
+  );
+}
+
+/**
+ * Stored values the running process does not hold: dated against the apply.
+ * (a) process started after rendered_at → fail, the unit does not load
+ *     platform.env; (b) process older than an apply still inside the bound →
+ *     not_checked, restart pending; (c) apply older than the bound → fail,
+ *     restart overdue. No usable rendered_at or uptime → not_checked: the
+ *     window cannot be dated, so it is neither a pass nor a page.
+ */
+function notRunningVerdict(deps, notRunning, stored, lastAppliedAt) {
+  const names = `${notRunning.length} of ${stored} (${notRunning.join(', ')})`;
+  const nowMs = deps.now instanceof Date ? deps.now.getTime() : Date.now();
+  let uptimeSeconds;
+  try {
+    uptimeSeconds = typeof deps.uptime === 'function' ? deps.uptime() : process.uptime();
+  } catch {
+    uptimeSeconds = NaN;
+  }
+  const renderedMs = typeof lastAppliedAt === 'string' ? Date.parse(lastAppliedAt) : NaN;
+  const evidence = { stored, notRunning, lastAppliedAt, applyBoundSeconds: SECRETS_APPLY_BOUND_SECONDS };
+  if (!Number.isFinite(renderedMs) || !Number.isFinite(uptimeSeconds) || uptimeSeconds < 0) {
+    return verdict(
+      'not_checked',
+      `stored but not in the running process — ${names}; cannot tell whether a restart is pending (${
+        Number.isFinite(renderedMs) ? 'process uptime unreadable' : 'platform.env has no rendered_at header'
+      })`,
+      evidence,
+    );
+  }
+  const startedMs = nowMs - uptimeSeconds * 1000;
+  const processStartedAt = new Date(startedMs).toISOString();
+  const applyAgeSeconds = Math.round((nowMs - renderedMs) / 1000);
+  const dated = { ...evidence, processStartedAt, applyAgeSeconds };
+  if (startedMs > renderedMs) {
+    return verdict(
+      'fail',
+      `stored but not in the running process — ${names}; the process started after the apply at ${lastAppliedAt}, so its unit does not load platform.env`,
+      dated,
+    );
+  }
+  if (applyAgeSeconds <= SECRETS_APPLY_BOUND_SECONDS) {
+    return verdict(
+      'not_checked',
+      `stored but not in the running process — ${names}; restart pending since ${lastAppliedAt} (a healthy apply may take up to ${SECRETS_APPLY_BOUND_SECONDS}s)`,
+      dated,
+    );
+  }
+  return verdict(
+    'fail',
+    `stored but not in the running process — ${names}; restart overdue — platform.env was applied at ${lastAppliedAt}, ${applyAgeSeconds}s ago, past the ${SECRETS_APPLY_BOUND_SECONDS}s apply bound, and the process predates it`,
+    dated,
   );
 }
 
@@ -312,4 +380,7 @@ module.exports = {
   MEDIC_CASES,
   QUEUE_STUCK_MINUTES,
   HEARTBEAT_STALE_MINUTES,
+  SECRETS_APPLY_LOCK_WAIT_SECONDS,
+  SECRETS_APPLY_HEALTH_TIMEOUT_SECONDS,
+  SECRETS_APPLY_BOUND_SECONDS,
 };

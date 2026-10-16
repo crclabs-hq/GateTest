@@ -41,7 +41,7 @@ The sweep is carried by the watchdog tick (`/api/watches/tick`, box cron
 | `worker:liveness` | queued work exists but nothing claimed a row recently (silent-cron class) |
 | `medic:heartbeat` | the previous sweep is > 90 min old — the tick stopped carrying the medic |
 | `escalation:path` | mail transport unconfigured: a red could page nobody, which is itself a red |
-| `secrets:apply-chain` | the admin secrets panel is half-wired: master key unusable, `install-secrets.sh` never run, or stored rows never rendered to `platform.env` (earned 2026-10-10 — the panel sat in exactly this state for ten days with nothing paging) |
+| `secrets:apply-chain` | the admin secrets panel is half-wired: master key unusable, `install-secrets.sh` never run, stored rows never rendered to `platform.env`, `platform.env` out of sync with the store, or a stored value missing from the running process once the restart is overdue (earned 2026-10-10 — the panel sat in exactly this state for ten days with nothing paging). A process older than an apply still inside the apply bound (`flock -w 1800` + the 120 s health poll, read from the deploy scripts) is `not_checked` "restart pending", so a self-healing window never spends the page |
 
 ## Reading and controlling it
 

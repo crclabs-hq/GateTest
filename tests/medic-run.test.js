@@ -240,6 +240,9 @@ describe('secrets:apply-chain — a half-wired panel pages instead of lurking', 
     return {
       env: { ...VALUES },
       now: new Date('2026-10-10T07:00:00Z'),
+      // The process started a minute before the sweep — long after the
+      // 2026-10-01 apply. Dating tests below override clock and uptime.
+      uptime: () => 60,
       sql: async () => STORED,
       secretsCrypto: { loadKeyring: () => ({}) },
       secretsMaterialize: { unitEnvPath: () => '/var/lib/gatetest/unit-env/platform.env' },
@@ -374,6 +377,138 @@ describe('secrets:apply-chain — a half-wired panel pages instead of lurking', 
     assert.match(v.reason, /stored but not in the running process/);
     assert.deepEqual(v.evidence.notRunning, ['ALPHA_TOKEN']);
     assertNoValues(v, ['fixture-alpha-before-apply']);
+  });
+
+  // Review finding on #6528 (2026-10-16): with an in-sync file and an old
+  // process missing CHARLIE_TOKEN, the probe failed — and the same sweep's
+  // rerun-probe (milliseconds later) failed too, so escalate paged while a
+  // healthy restart was still queued behind pull-deploy's lock (up to
+  // flock -w 1800 + the 120 s health poll). The verdict is now dated
+  // against platform.env's rendered_at.
+  describe('stored but not running is dated against the apply, never paged while a restart is pending', () => {
+    const {
+      SECRETS_APPLY_BOUND_SECONDS,
+      SECRETS_APPLY_LOCK_WAIT_SECONDS,
+      SECRETS_APPLY_HEALTH_TIMEOUT_SECONDS,
+    } = require('../website/app/lib/medic/cases');
+    const missingCharlie = () => {
+      const running = { ...VALUES };
+      delete running.CHARLIE_TOKEN;
+      return running;
+    };
+    const ONE_DAY_S = 86_400;
+    const at = (secondsAfterApply) => new Date(RENDERED_AT + secondsAfterApply * 1000);
+
+    it('(a) process started after rendered_at and the value is not live: fail, the unit does not load platform.env', async () => {
+      const v = await chainCase.probe(chainDeps({ env: missingCharlie(), now: at(600), uptime: () => 300 }));
+      assert.equal(v.status, 'fail');
+      assert.match(v.reason, /stored but not in the running process — 1 of 3 \(CHARLIE_TOKEN\)/);
+      assert.match(v.reason, /does not load platform\.env/);
+      assert.equal(v.evidence.processStartedAt, '2026-10-01T00:05:00.000Z');
+      assertNoValues(v);
+    });
+
+    it('(b) process older than an apply 10 minutes ago: not_checked, restart pending since rendered_at', async () => {
+      const v = await chainCase.probe(chainDeps({ env: missingCharlie(), now: at(600), uptime: () => ONE_DAY_S }));
+      assert.equal(v.status, 'not_checked');
+      assert.match(v.reason, /restart pending since 2026-10-01T00:00:00\.000Z/);
+      assert.deepEqual(v.evidence.notRunning, ['CHARLIE_TOKEN']);
+      assert.equal(v.evidence.applyAgeSeconds, 600);
+      assertNoValues(v);
+    });
+
+    it('(b) the bound is inclusive: exactly lock wait + health timeout after the apply is still pending', async () => {
+      const v = await chainCase.probe(
+        chainDeps({ env: missingCharlie(), now: at(SECRETS_APPLY_BOUND_SECONDS), uptime: () => ONE_DAY_S }),
+      );
+      assert.equal(v.status, 'not_checked');
+    });
+
+    it('(c) process older than an apply past the bound: fail, restart overdue', async () => {
+      const v = await chainCase.probe(
+        chainDeps({ env: missingCharlie(), now: at(SECRETS_APPLY_BOUND_SECONDS + 1), uptime: () => ONE_DAY_S }),
+      );
+      assert.equal(v.status, 'fail');
+      assert.match(v.reason, /restart overdue/);
+      assert.equal(v.evidence.applyAgeSeconds, SECRETS_APPLY_BOUND_SECONDS + 1);
+      assertNoValues(v);
+    });
+
+    it('an in-sync file with no rendered_at header cannot be dated: not_checked, never pass and never a page', async () => {
+      const headerless = IN_SYNC_FILE.split('\n').filter((l) => !l.startsWith('# rendered_at=')).join('\n');
+      const v = await chainCase.probe(
+        chainDeps({ env: missingCharlie(), uptime: () => ONE_DAY_S, fs: { existsSync: () => true, readFileSync: () => headerless } }),
+      );
+      assert.equal(v.status, 'not_checked');
+      assert.match(v.reason, /no rendered_at header/);
+    });
+
+    it('control: the same pending window with every value live passes', async () => {
+      const v = await chainCase.probe(chainDeps({ now: at(600), uptime: () => ONE_DAY_S }));
+      assert.equal(v.status, 'pass');
+    });
+
+    it('the bound is generated from the deploy scripts, not typed twice', () => {
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const root = path.join(__dirname, '..');
+      const apply = fs.readFileSync(path.join(root, 'scripts/deploy/secrets-apply.sh'), 'utf8');
+      const restart = fs.readFileSync(path.join(root, 'scripts/deploy/blue-green-restart.sh'), 'utf8');
+      const lock = /flock -w (\d+) 200/.exec(apply);
+      const health = /HEALTH_TIMEOUT_S="\$\{PULL_DEPLOY_HEALTH_TIMEOUT_S:-(\d+)\}"/.exec(restart);
+      assert.ok(lock, 'secrets-apply.sh no longer has `flock -w N 200`');
+      assert.ok(health, 'blue-green-restart.sh no longer has the HEALTH_TIMEOUT_S default');
+      assert.equal(SECRETS_APPLY_LOCK_WAIT_SECONDS, Number(lock[1]));
+      assert.equal(SECRETS_APPLY_HEALTH_TIMEOUT_SECONDS, Number(health[1]));
+      assert.equal(SECRETS_APPLY_BOUND_SECONDS, Number(lock[1]) + Number(health[1]));
+    });
+
+    function sweepDeps(now, delivered) {
+      const base = withQueue(makeMockSql(), { queued: 0 });
+      async function routed(strings, ...values) {
+        if (strings.join(' ').toLowerCase().includes('from platform_secrets')) return STORED;
+        return base(strings, ...values);
+      }
+      routed.state = base.state;
+      const healthy = healthyDeps(routed);
+      return healthyDeps(routed, {
+        env: { ...healthy.env, ...missingCharlie() },
+        now,
+        uptime: () => ONE_DAY_S,
+        fs: { existsSync: () => true, readFileSync: () => IN_SYNC_FILE },
+        deliver: async (msg) => {
+          delivered.push(msg);
+          return { ok: true, id: 'receipt-s1', provider: 'resend' };
+        },
+      });
+    }
+
+    it('the sweep spends no page on a pending restart: no rerun, no escalate, counted not_checked', async () => {
+      const delivered = [];
+      const deps = sweepDeps(at(600), delivered);
+      const summary = await runMedicSweep(deps);
+      assert.equal(summary.reds, 0);
+      assert.equal(summary.notChecked, 1);
+      assert.equal(deps.sql.state.actions.filter((a) => a.case_id === 'secrets:apply-chain').length, 0);
+      assert.equal(delivered.length, 0);
+    });
+
+    it('control: the same sweep once the restart is overdue pages with a receipt', async () => {
+      const delivered = [];
+      const deps = sweepDeps(at(SECRETS_APPLY_BOUND_SECONDS + 600), delivered);
+      const summary = await runMedicSweep(deps);
+      assert.equal(summary.reds, 1);
+      const acts = deps.sql.state.actions.filter((a) => a.case_id === 'secrets:apply-chain');
+      assert.deepEqual(
+        acts.map((a) => [a.action_id, a.status]),
+        [
+          ['rerun-probe', 'done'],
+          ['escalate', 'done'],
+        ],
+      );
+      assert.equal(delivered.length, 1);
+      assert.match(delivered[0].subject, /secrets:apply-chain/);
+    });
   });
 
   it('a row without a name and fingerprint is not_checked — never read as nothing stored', async () => {
