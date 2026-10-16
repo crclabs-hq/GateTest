@@ -747,7 +747,11 @@ class FakeFixDetectorModule extends BaseModule {
         // reported all six as symptom patches on the commit that added it.
         // Same reason fake-fix-detector already exempts itself.
         || /(?:^|\/)src\/core\/guarded-catch\.js$/.test(hunk.file)
-        || /(?:^|\/)tests\/(?:fake-fix-detector|claude-compliance|ai-hallucination|guarded-catch|error-swallow)\.test\.js$/.test(hunk.file);
+        // tests/fix-proof.test.js drives THIS engine through judgeFix with
+        // the symptom-patch shapes as string fixtures (`"it.skip('"`); the
+        // quick self-scan blocked the MOVE 8 commit on its own control pair
+        // (2026-10-16, test-skip-added at tests/fix-proof.test.js:91).
+        || /(?:^|\/)tests\/(?:fake-fix-detector|claude-compliance|ai-hallucination|guarded-catch|error-swallow|fix-proof)\.test\.js$/.test(hunk.file);
 
       // Walk added / removed lines
       for (let idx = 0; idx < hunk.lines.length; idx += 1) {

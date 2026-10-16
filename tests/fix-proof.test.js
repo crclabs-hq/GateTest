@@ -66,6 +66,17 @@ describe('fake-fix-detector exports the pattern engine for fix diffs', () => {
     assert.deepEqual(judgeDiffPatterns(undefined), []);
   });
 
+  test('this file is a detector fixture file: its string shapes never hard-error; the same line elsewhere does', () => {
+    // The quick self-scan blocked the MOVE 8 commit on this file's own
+    // `.skip` fixture (test-skip-added, 2026-10-16). Same exemption as
+    // tests/fake-fix-detector.test.js; the control proves the rule still
+    // fires on any other test file.
+    const line = "    judge(before.replace(\"it('\", \"it.skip('\"));\n";
+    const errorsIn = (file) => judgeDiffPatterns(unifiedDiff(file, '', line)).filter((f) => f.severity === 'error');
+    assert.deepEqual(errorsIn('tests/fix-proof.test.js'), []);
+    assert.equal(errorsIn('tests/parse.test.js')[0].ruleId, 'test-skip-added');
+  });
+
   test('isDetectorSourceFile: source and policy files yes, prose no', () => {
     assert.equal(isDetectorSourceFile('src/a.ts'), true);
     assert.equal(isDetectorSourceFile('.gatetest.json'), true);
