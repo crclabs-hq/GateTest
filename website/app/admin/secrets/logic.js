@@ -127,10 +127,19 @@ function sourceLabel(source) {
   }
 }
 
-/** @param {string | undefined} winner */
+/**
+ * Who answers instead of the stored value. The server (lib/secrets/shadow.js
+ * detectShadow) sends exactly 'app-env-file' or 'process-env'; until
+ * 2026-10-16 this mapped 'store' / 'env', which the server never sends, so
+ * the owner read "the app-env-file value wins". Anything else is named
+ * generically — a raw server string is never echoed.
+ *
+ * @param {string | undefined} winner
+ */
 function shadowCopy(winner) {
-  const w = winner === 'store' ? 'store' : winner === 'env' ? 'env file' : winner || 'other';
-  return `Shadowed: the ${w} value wins at runtime`;
+  const w =
+    winner === 'app-env-file' ? 'the .env.local line' : winner === 'process-env' ? 'a value from outside the store' : 'another value';
+  return `Shadowed: ${w} wins at runtime`;
 }
 
 /**
@@ -260,6 +269,9 @@ function applyReasonCopy(reason) {
   }
 }
 
+/** The one sentence for "the env file was written" — set, delete and Apply all use it. */
+const APPLIED_COPY = 'Env file written — waiting for the restart.';
+
 /**
  * What to say after a set / delete / apply finished, about the env file.
  *
@@ -268,7 +280,10 @@ function applyReasonCopy(reason) {
  */
 function applyResultCopy(apply) {
   if (!apply) return { ok: false, text: 'Saved to the store. The env file was not reported on; use Apply to service.' };
-  if (apply.applied) return { ok: true, text: 'Applied — the service restarts automatically when the env file changes.' };
+  // Writing the file is all this answer proves. Whether the service restarted
+  // and loaded it is shown per row (runningMark) on the next listing — the
+  // restart itself sends nothing back (2026-10-16), so it is never promised.
+  if (apply.applied) return { ok: true, text: APPLIED_COPY };
   return {
     ok: false,
     text: `Saved to the store, but the env file was not written: ${apply.reason ? applyReasonCopy(apply.reason) : 'no reason given'}.`,
@@ -402,6 +417,7 @@ module.exports = {
   livenessDetail,
   sourceLabel,
   shadowCopy,
+  APPLIED_COPY,
   shortFingerprint,
   relativeTime,
   clockTime,

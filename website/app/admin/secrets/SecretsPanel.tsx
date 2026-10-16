@@ -25,6 +25,7 @@ import {
   type DeleteResult,
 } from "./api";
 import {
+  APPLIED_COPY,
   applyResultCopy,
   clockTime,
   groupByTier,
@@ -153,7 +154,7 @@ export default function SecretsPanel() {
       pushNotices([
         {
           tone: "ok",
-          text: `Applied ${r.count} secret${r.count === 1 ? "" : "s"} to ${r.path} — the service restarts automatically when the env file changes.`,
+          text: `Wrote ${r.count} secret${r.count === 1 ? "" : "s"} to ${r.path}. ${APPLIED_COPY}`,
         },
       ]);
     } else if (drop.length > 0) {

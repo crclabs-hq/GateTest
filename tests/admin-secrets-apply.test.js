@@ -263,6 +263,39 @@ describe('panel flows (memory store, temp unit env file)', () => {
       assert.ok(!control.items.some((i) => i.name === 'BOX_ONLY_TOKEN'), 'control: without the file it is not invented');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+  it('listing says whether each stored value is in the running process: live / pending_restart / shadowed / not_stored', async () => {
+    // Red on the old code: a stored STRIPE_SECRET_KEY with runtimeEnv={} came
+    // back source:'store', shadowed:false and NO running field — a value that
+    // never reached the process looked exactly like one that had.
+    const { store, dir, file } = setup();
+    try {
+      const STRIPE = 'sk_' + 'live_abcdefghijklmnopqrstuv'; // gluecron:allow-secret
+      await store.set('STRIPE_SECRET_KEY', STRIPE, WHO);
+      await store.set('A_TOKEN', 'aaaa-aaaa-aaaa', WHO);
+      await store.set('B_TOKEN', 'bbbb-bbbb-bbbb', WHO);
+      const runtimeEnv = { A_TOKEN: 'aaaa-aaaa-aaaa', B_TOKEN: 'old-line', RESEND_API_KEY: 're_from_the_box_only' };
+      const appEnv = new Map([['B_TOKEN', 'old-line']]);
+      const body = await panel.buildListing({ store, runtimeEnv, appEnv, unitEnvFile: file });
+      const by = (n) => body.items.find((i) => i.name === n);
+      assert.deepEqual([by('STRIPE_SECRET_KEY').running, by('STRIPE_SECRET_KEY').shadowed], ['pending_restart', false]);
+      assert.equal(by('A_TOKEN').running, 'live');
+      assert.deepEqual([by('B_TOKEN').running, by('B_TOKEN').shadowWinner], ['shadowed', 'app-env-file']);
+      // Control: a name set only in the box env is running but NOT the store's — not_stored, never 'live'.
+      assert.equal(by('RESEND_API_KEY').running, 'not_stored');
+      assert.ok(body.items.every((i) => ['live', 'pending_restart', 'shadowed', 'not_stored'].includes(i.running)), 'every row says');
+      assert.ok(!JSON.stringify(body).includes(STRIPE), 'no value leaves the listing');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('store down: every row is not_stored and storeReady is false, so the panel says cannot tell rather than "0 of 0"', async () => {
+    const { dir, file } = setup();
+    try {
+      const body = await panel.buildListing({ store: panel.unavailableStore('no_master_key'), runtimeEnv: { A_TOKEN: 'x' }, appEnv: null, unitEnvFile: file });
+      assert.equal(body.storeReady, false);
+      assert.ok(body.items.every((i) => i.running === 'not_stored'));
+      const { runningSummary } = require('../website/app/admin/secrets/running-logic.js');
+      assert.equal(runningSummary(body).state, 'cannot_tell');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
   it('apply renders the store; listing then reports applied; a delete whose apply failed is still dropped later', async () => {
     const { store, dir, file } = setup();
     try {

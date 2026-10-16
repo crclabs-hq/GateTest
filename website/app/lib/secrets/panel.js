@@ -17,6 +17,7 @@ const { parseEnvFile, readHeader } = require('./render-env');
 const { materialize, accessReason } = require('./materialize');
 const { detectShadow } = require('./shadow');
 const { probeLiveness } = require('./liveness');
+const { RUNNING_STATES } = require('./running-states');
 
 const PROOF_ON_SAVE_TIMEOUT_MS = 6000;
 
@@ -57,6 +58,29 @@ function envState(name, env) {
   if (catalogue.isSet(name, env)) return 'set';
   const aliases = [name, ...(catalogue.ALIASES[name] || [])];
   return aliases.some((n) => typeof env[n] === 'string' && env[n].trim()) ? 'placeholder' : 'missing';
+}
+
+/**
+ * Is the STORED value the one the running process holds? One of:
+ *   'live'            — process.env[name] has the stored value (fingerprint match)
+ *   'pending_restart' — stored, but the running process has no value for it:
+ *                       the env file has not been applied, or the service has
+ *                       not restarted since (nothing else answers in its place)
+ *   'shadowed'        — stored, but a DIFFERENT value is in the process
+ *   'not_stored'      — the panel's store holds no row for this name
+ * Before 2026-10-16 the listing dropped detectShadow's `live` flag, so a
+ * stored value that never reached the process read as a plain stored row
+ * with shadowed:false — indistinguishable from one that is running.
+ *
+ * @param {object|null} row  the store's row for this name
+ * @param {{ shadowed:boolean, live:boolean }} shadow  detectShadow's answer
+ * @returns {'live'|'pending_restart'|'shadowed'|'not_stored'}  one of ./running-states.js
+ */
+function runningStateOf(row, shadow) {
+  const [LIVE, PENDING, SHADOWED, NOT_STORED] = RUNNING_STATES;
+  if (!row) return NOT_STORED;
+  if (shadow.shadowed) return SHADOWED;
+  return shadow.live ? LIVE : PENDING;
 }
 
 async function storedValue(store, name) {
@@ -113,6 +137,7 @@ async function buildListing(d) {
     items.push({
       name: e.name, tier: e.tier, why: e.why, state, source: shadow.source,
       shadowed: shadow.shadowed, ...(shadow.shadowWinner ? { shadowWinner: shadow.shadowWinner } : {}),
+      running: runningStateOf(row, shadow),
       ...(row ? { fingerprint: row.fingerprint, updatedAt: row.updatedAt, updatedBy: row.updatedBy } : {}),
       liveness: (row && row.liveness) || 'unchecked',
       ...(row && row.lastVerifiedAt ? { lastVerifiedAt: row.lastVerifiedAt } : {}),
@@ -225,4 +250,4 @@ function unavailableStore(reason) {
   };
 }
 
-module.exports = { PROOF_ON_SAVE_TIMEOUT_MS, buildListing, applyNow, verifyOne, applyStateOf, unavailableStore };
+module.exports = { PROOF_ON_SAVE_TIMEOUT_MS, buildListing, applyNow, verifyOne, applyStateOf, runningStateOf, unavailableStore };
