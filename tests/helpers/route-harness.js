@@ -70,6 +70,12 @@ function installTsRequire() {
       const hit = bundlerResolve(path.join(WEBSITE, request.slice(2)));
       if (hit) return hit;
     }
+    // `@lib/*` → `../lib/*` (website/tsconfig.json paths): the repo-root
+    // shared libraries, e.g. the rate limiter the free-suite routes use.
+    if (request.startsWith('@lib/')) {
+      const hit = bundlerResolve(path.join(ROOT, 'lib', request.slice('@lib/'.length)));
+      if (hit) return hit;
+    }
     try {
       return originalResolve.call(this, request, parent, ...rest);
     } catch (err) {

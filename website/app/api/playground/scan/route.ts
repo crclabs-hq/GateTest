@@ -17,22 +17,27 @@
  * It reads files through scan-executor's runScan, whose file budget is the
  * engine tiers' (not free-suite.js's), so on a repository larger than the
  * free suite's cap it can read more files than the stream route does.
+ *
+ * What ran, the upgrade note and the grade are read from the run itself
+ * (free-suite.js `describeFreeRun`, scan-grade.js): a run the engine did not
+ * judge carries `engineNote` and no grade. Rate limited per IP by the one
+ * free-suite guard (app/lib/free-suite-limit.ts).
  */
 
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runScan } from "@/app/lib/scan-executor";
 import { resolveBaseBranchSha, resolveRepoAuth } from "@/app/lib/gluecron-client";
-import { totalModuleCount } from "@/app/components/howitworks/modules-data";
+import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
-import { hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
+import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-// The modules the free suite runs, from the engine (never a typed "4").
-const FREE_SUITE_MODULES: string[] = hostedModulesForTier("quick") || [];
+// One free scan per IP per window — the same guard the stream and the preview use.
+const freeSuiteGuard = createFreeSuiteGuard();
 
 // One definition of the free suite's findings (banded by the severity map,
 // src/core/severity-map.js) and of the grade — shared with
@@ -42,10 +47,15 @@ const freeSuite = require("@/app/lib/free-suite") as {
   FREE_SUITE_LABEL: string;
   FREE_SUITE_TIER: string;
   tallyBands: (findings: PreviewFinding[]) => Record<SeverityBand, number>;
+  describeFreeRun: (
+    run: { modules: Array<{ name: string; skipped?: unknown }>; engineUsed: string },
+    catalogue: typeof MODULE_CATEGORIES,
+    totalModules: number
+  ) => { freeModules: number; engineNote: string | null; upgradeNote: string };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanGrade = require("@/app/lib/scan-grade") as {
-  computeScanGrade: (input: { modules: Array<{ name?: string; status?: string }>; counts: Record<SeverityBand, number> }) => {
+  computeScanGrade: (input: { modules: Array<{ name?: string; status?: string }>; counts: Record<SeverityBand, number>; engineUsed?: string }) => {
     score: number | null;
     grade: string;
     gradeColor: string;
@@ -80,6 +90,14 @@ export async function POST(req: NextRequest) {
   // or engine time (see the /stream sibling for the matching fix).
   const startedAt = Date.now();
 
+  const limit = await freeSuiteGuard(req);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).` },
+      { status: 429, headers: limit.headers }
+    );
+  }
+
   let body: { repo_url?: string };
   try {
     body = await req.json();
@@ -103,13 +121,15 @@ export async function POST(req: NextRequest) {
   // and the counts read all of them, the response lists the first eight.
   // Until 2026-10-15 every finding here wore its MODULE's severity
   // (`codeQuality` → warning), whatever the engine said about the line.
+  const engineUsed = result.engine === "cli" ? "cli" : "runTier";
   const findings = freeSuiteResultFindings({
-    engineUsed: result.engine === "cli" ? "cli" : "runTier",
+    engineUsed,
     findings: result.findings,
     modules: result.modules,
   });
   const counts = freeSuite.tallyBands(findings);
-  const verdict = scanGrade.computeScanGrade({ modules: result.modules, counts });
+  const verdict = scanGrade.computeScanGrade({ modules: result.modules, counts, engineUsed });
+  const ran = freeSuite.describeFreeRun({ modules: result.modules, engineUsed }, MODULE_CATEGORIES, totalModuleCount());
   const topFindings = findings.slice(0, 8);
 
   // The commit this scan read. Never guessed — a failure leaves it null and
@@ -149,8 +169,10 @@ export async function POST(req: NextRequest) {
     tier:            freeSuite.FREE_SUITE_TIER,
     suite:           freeSuite.FREE_SUITE_LABEL,
     engine:          result.engine ?? null,
+    engineNote:      ran.engineNote,
     modules:         result.modules,
     totalModules:    result.totalModules,
+    freeModules:     ran.freeModules,
     totalIssues:     result.totalIssues,
     duration:        result.duration,
     healthScore:     verdict.score,
@@ -202,6 +224,6 @@ export async function POST(req: NextRequest) {
     }),
     counts,
     topFindings,
-    upgradeNote:     `The ${freeSuite.FREE_SUITE_LABEL} ran ${FREE_SUITE_MODULES.length} of ${totalModuleCount()} modules. ${totalModuleCount() - FREE_SUITE_MODULES.length} were not run.`,
+    upgradeNote:     ran.upgradeNote,
   });
 }

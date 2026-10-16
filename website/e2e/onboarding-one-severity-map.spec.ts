@@ -142,3 +142,69 @@ test("a share link signed before the map (severity only) still reads at face val
   await expectDesignLaw(page.locator("[data-findings-list]"), "legacy findings", theme);
   await saveScreen(page, testInfo, SPEC, "2-legacy");
 });
+
+test("a run the engine did not judge renders as cannot tell: no letter grade, the reason, the run's own counts", async ({ page }, testInfo) => {
+  // Onboarding PR 12 review (2026-10-16): with the engine unresolvable the
+  // stream fell back to runTier, and the page showed its Grade D as the
+  // engine's verdict with "ran 0 of 122" beside four module cards. The
+  // server now withholds the grade and sends `engineNote`; the page draws
+  // the third state. This fixture is that payload, signed as the route signs it.
+  const { theme } = projectOf(testInfo);
+  await mockSalesStatusPaused(page);
+  const note = "The engine could not run this scan, so a fallback scanner did.";
+  const { scanId, token } = signedResult(FINDINGS.slice(0, 1), {
+    engine: "runTier",
+    engineNote: note,
+    healthScore: null, grade: "—", gradeColor: "#6b7280",
+    gradeSummary: `Cannot tell — not the engine. ${note}`,
+    modules: ["syntax", "lint", "secrets", "codeQuality"].map((name) => ({ name, status: "passed", checks: 3, issues: 0, duration: 10 })),
+    freeModules: 4,
+    upgradeNote: `The ${FREE_SUITE_LABEL} ran 4 of 122 modules. 118 were not run.`,
+  });
+
+  await gotoInTheme(page, `/playground?s=${token}`, theme);
+  await settled(page.getByText(`report ${scanId}`)).toBeVisible();
+
+  const verdict = page.locator("[data-engine-verdict]");
+  await expect(verdict).toHaveAttribute("data-engine-verdict", "not-engine");
+  await expect(verdict.locator("[data-glyph]")).toHaveAttribute("data-glyph", "notChecked");
+  await expect(verdict).toContainText("Cannot tell — not the engine");
+  await expect(verdict).toContainText(note);
+  await expectDesignLaw(verdict, "engine verdict", theme);
+
+  // No letter grade anywhere in the result; the run's own count, not 0.
+  const main = page.locator("main");
+  await expect(main.getByText(/Grade [A-F]\b/)).toHaveCount(0);
+  await expect(main).toContainText(`ran 4 of 122 modules`);
+  await expect(main.getByText(/ran 0 of/)).toHaveCount(0);
+  await expectNoHorizontalScroll(page, "fallback result");
+  await saveScreen(page, testInfo, SPEC, "3-not-engine");
+});
+
+test("control: an engine result shows no engine-verdict panel", async ({ page }, testInfo) => {
+  const { theme } = projectOf(testInfo);
+  await mockSalesStatusPaused(page);
+  const { scanId, token } = signedResult(FINDINGS);
+  await gotoInTheme(page, `/playground?s=${token}`, theme);
+  await settled(page.getByText(`report ${scanId}`)).toBeVisible();
+  await expect(page.locator("[data-engine-verdict]")).toHaveCount(0);
+});
+
+test("the hero names the free suite's size from the engine, never a typed count", async ({ page }, testInfo) => {
+  // The same definition GET /api/scan/preview publishes (hostedModulesForTier).
+  const { theme } = projectOf(testInfo);
+  await mockSalesStatusPaused(page);
+  const described = await (await page.request.get("/api/scan/preview")).json() as { modulesRun?: string[] };
+  const n = (described.modulesRun || []).length;
+  await gotoInTheme(page, "/playground", theme);
+  const hero = page.locator("main").getByText(/run in real time/).first();
+  await settled(hero).toBeVisible();
+  if (n > 0) {
+    await expect(hero).toContainText(`${n} battle-tested modules`);
+    await expect(page.locator("main")).toContainText(`${n} modules, real results`);
+  } else {
+    // Engine not readable on this server: the copy names no count at all.
+    await expect(hero).not.toContainText("battle-tested modules");
+  }
+  await expect(page.locator("main").getByText(/four checks|Watch 4 /)).toHaveCount(0);
+});

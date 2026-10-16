@@ -13,11 +13,22 @@
  *   - Real per-module completion events as the engine finishes each module
  *     (the engine's onProgress hook, through runEngineForTier's
  *     `onModuleEnd`), not a fake setTimeout-staggered animation.
- *   - A `module:locked` event for every catalogue module that is NOT in the
- *     free suite, so the progress bar can say "N of M ran" honestly.
+ *   - A `module:locked` event for every catalogue module that did NOT run,
+ *     sent once the run is over and taken from the modules the run returned
+ *     (free-suite.js `describeFreeRun`), so "N of M ran" is the run's own
+ *     number. Until 2026-10-16 these came from a list computed when the
+ *     route loaded: with the engine unresolvable it was `[]`, the run fell
+ *     back to runTier and ran four modules, and the page said "0 of 122"
+ *     and listed those four as locked.
+ *   - `engine` and `engineNote` on `complete`: a run the engine did not
+ *     judge (the runTier fallback) carries no grade and says why.
+ *
+ * Rate limit: one free scan per IP per window (app/lib/free-suite-limit.ts,
+ * the one definition shared with /api/scan/preview) — every request runs
+ * the engine in a temp workspace.
  *
  * Event types:
- *   event: start          { totalModules, freeModules, suite }
+ *   event: start          { totalModules, freeModules (expected, or null), suite }
  *   event: module:end     { name, status, checks, issues, duration, bands? }
  *   event: module:locked  { name, category }
  *   event: complete       <same payload shape as /api/playground/scan>
@@ -54,6 +65,7 @@ import { resolveRepoAuth, loadRepoFiles, resolveBaseBranchSha } from "@/app/lib/
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-viewer";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
+import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareToken = require("@/app/lib/share-token") as { signShare: (r: unknown) => string | null };
 
@@ -61,11 +73,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-// The modules the free suite runs: the engine's quick suite ∩ the tier's
-// module list − what the host never executes (lint loads customer config).
-// Generated from the engine, never typed (Doctrine #7); `[]` only when the
-// engine is not on disk, and then the scan's own error says so.
-const FREE_SUITE_MODULES: string[] = hostedModulesForTier("quick") || [];
+// One free scan per IP per window — the same guard the preview uses.
+const freeSuiteGuard = createFreeSuiteGuard();
 
 // One definition of the free suite (files, cap, finding shape) and of
 // severity — the preview API reads the same files and bands each finding the
@@ -77,6 +86,19 @@ const freeSuite = require("@/app/lib/free-suite") as {
   FREE_SUITE_MAX_FILES: number;
   isFreeSuiteSource: (path: string) => boolean;
   tallyBands: (findings: PreviewFinding[]) => BandCounts;
+  describeFreeRun: (
+    run: { modules: Array<{ name: string; skipped?: unknown }>; engineUsed: string },
+    catalogue: typeof MODULE_CATEGORIES,
+    totalModules: number
+  ) => {
+    modulesRun: string[];
+    freeModules: number;
+    notRun: number;
+    locked: Array<{ name: string; category: string }>;
+    engine: boolean;
+    engineNote: string | null;
+    upgradeNote: string;
+  };
 };
 
 type BandCounts = Record<SeverityBand, number>;
@@ -91,7 +113,7 @@ const ENGINE_BUDGET_MS = 50_000;
 // /api/playground/scan and proven by tests/free-scan-grade.test.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanGrade = require("@/app/lib/scan-grade") as {
-  computeScanGrade: (input: { modules: Array<{ name?: string; status?: string }>; counts: BandCounts }) => {
+  computeScanGrade: (input: { modules: Array<{ name?: string; status?: string }>; counts: BandCounts; engineUsed?: string }) => {
     score: number | null;
     grade: string;
     gradeColor: string;
@@ -122,6 +144,14 @@ export async function POST(req: NextRequest) {
   // against an independent stopwatch — small on a fast body, but the same
   // bug class as excluding fetch or engine time.
   const startedAt = Date.now();
+
+  const limit = await freeSuiteGuard(req);
+  if (!limit.allowed) {
+    return new Response(
+      JSON.stringify({ error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).` }),
+      { status: 429, headers: { "Content-Type": "application/json", ...(limit.headers || {}) } }
+    );
+  }
 
   let body: { repo_url?: string };
   try {
@@ -170,18 +200,12 @@ export async function POST(req: NextRequest) {
       }, 10000);
 
       const totalModules = totalModuleCount();
-      send("start", { totalModules, freeModules: FREE_SUITE_MODULES.length, suite: freeSuite.FREE_SUITE_LABEL, repoUrl });
-
-      // Locked-catalog entries animate in immediately alongside the real
-      // scan — they're not doing any work, just declaring "this exists in
-      // the full product and isn't part of the free tier."
-      for (const category of MODULE_CATEGORIES) {
-        for (const mod of category.modules) {
-          if (!FREE_SUITE_MODULES.includes(mod.name)) {
-            send("module:locked", { name: mod.name, category: category.title });
-          }
-        }
-      }
+      // What the engine is EXPECTED to run, asked per request (never cached
+      // at load) — or null when the engine cannot be read, and then the
+      // start line names no count rather than "0 of N". The counts a reader
+      // keeps come from the run itself, on `complete`.
+      const expected = hostedModulesForTier(freeSuite.FREE_SUITE_TIER);
+      send("start", { totalModules, freeModules: expected && expected.length > 0 ? expected.length : null, suite: freeSuite.FREE_SUITE_LABEL, repoUrl });
 
       try {
         const auth = await resolveRepoAuth(owner, repo);
@@ -266,11 +290,17 @@ export async function POST(req: NextRequest) {
         });
         const { modules, totalIssues } = engine;
 
+        // What ran is read from the run: the locked list, the counts and the
+        // note all follow the modules the dispatcher returned.
+        const ran = freeSuite.describeFreeRun(engine, MODULE_CATEGORIES, totalModules);
+        for (const mod of ran.locked) send("module:locked", mod);
+
         // Every finding banded by the severity map; the counts and the grade
-        // read ALL of them, the result shows the first TOP_FINDINGS.
+        // read ALL of them, the result shows the first TOP_FINDINGS. A run
+        // the engine did not judge gets no grade (scan-grade.js).
         const findings = freeSuiteResultFindings(engine);
         const counts = freeSuite.tallyBands(findings);
-        const verdict = scanGrade.computeScanGrade({ modules, counts });
+        const verdict = scanGrade.computeScanGrade({ modules, counts, engineUsed: engine.engineUsed });
         const topFindings = findings.slice(0, TOP_FINDINGS);
 
         const head = await headPromise;
@@ -289,9 +319,11 @@ export async function POST(req: NextRequest) {
           tier: freeSuite.FREE_SUITE_TIER,
           suite: freeSuite.FREE_SUITE_LABEL,
           engine: engine.engineUsed,
+          // Why a run has no grade when the engine did not judge it; null on the engine.
+          engineNote: ran.engineNote,
           modules,
           totalModules,
-          freeModules: FREE_SUITE_MODULES.length,
+          freeModules: ran.freeModules,
           totalIssues,
           duration: engineMs,
           healthScore: verdict.score,
@@ -355,7 +387,7 @@ export async function POST(req: NextRequest) {
           topFindings,
           // Every finding by severity band, not only the ones shown.
           counts,
-          upgradeNote: `The ${freeSuite.FREE_SUITE_LABEL} ran ${FREE_SUITE_MODULES.length} of ${totalModules} modules. ${totalModules - FREE_SUITE_MODULES.length} were not run.`,
+          upgradeNote: ran.upgradeNote,
         };
         // A share link carries this result signed by the server that ran it
         // (lib/share-token.js); /playground renders a shared link only after

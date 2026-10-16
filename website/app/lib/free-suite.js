@@ -120,6 +120,64 @@ function tallyBands(shaped) {
   return out;
 }
 
+/**
+ * Which engine judged a free run, in the visitor's words. Only `cli` is the
+ * engine; anything else (the in-memory `runTier` fallback the dispatcher
+ * drops to when the engine cannot be loaded, or a missing value) is "not the
+ * engine" — its verdict must never be shown as the engine's (Doctrine #6).
+ * @param {string|null|undefined} engineUsed  runEngineForTier's `engineUsed`
+ * @returns {{ engine: boolean, note: string|null }}
+ */
+function engineVerdictOf(engineUsed) {
+  if (engineUsed === 'cli') return { engine: true, note: null };
+  return {
+    engine: false,
+    note: 'The engine could not run this scan, so a fallback scanner did. ' +
+      'It judges some files by name rather than by content, so no grade is given: ' +
+      "its findings are listed, but they are not the engine's verdict. Scan again, or run the CLI locally.",
+  };
+}
+
+/**
+ * What a free run actually did, read from the modules it RETURNED — never
+ * from the list it was expected to run. Until 2026-10-16 /playground took
+ * these numbers from `hostedModulesForTier("quick")` computed when the route
+ * loaded: when the engine could not be resolved that list was `[]`, the run
+ * fell back to runTier and ran four modules, and the page said "0 of 122",
+ * listed the four that ran as locked, and drew a "4/122" bar beside them.
+ *
+ * A module with a `skipped` reason was held back (the host never runs lint)
+ * and did not run; a module with status "skipped" and no reason ran and had
+ * nothing to check, so it is counted as run.
+ *
+ * @param {{ modules?: Array<{ name?: string, skipped?: unknown }>, engineUsed?: string }} run
+ * @param {Array<{ title: string, modules: Array<{ name: string }> }>} catalogue  MODULE_CATEGORIES
+ * @param {number} totalModules  the catalogue's size (totalModuleCount())
+ */
+function describeFreeRun(run, catalogue, totalModules) {
+  const modules = Array.isArray(run && run.modules) ? run.modules : [];
+  const modulesRun = modules.filter((m) => m && m.name && !m.skipped).map((m) => String(m.name));
+  const ran = new Set(modulesRun);
+  const locked = [];
+  for (const category of Array.isArray(catalogue) ? catalogue : []) {
+    for (const mod of category.modules || []) {
+      if (!ran.has(mod.name)) locked.push({ name: mod.name, category: category.title });
+    }
+  }
+  const total = Number.isFinite(totalModules) ? totalModules : 0;
+  const notRun = Math.max(0, total - modulesRun.length);
+  const verdict = engineVerdictOf(run && run.engineUsed);
+  return {
+    modulesRun,
+    freeModules: modulesRun.length,
+    notRun,
+    locked,
+    engine: verdict.engine,
+    engineNote: verdict.note,
+    upgradeNote: `The ${FREE_SUITE_LABEL} ran ${modulesRun.length} of ${total} modules. ${notRun} were not run.`,
+  };
+}
+
 module.exports = {
   FREE_SUITE_LABEL,
   FREE_SUITE_TIER,
@@ -131,4 +189,6 @@ module.exports = {
   sortShaped,
   freeSuiteFindings,
   tallyBands,
+  engineVerdictOf,
+  describeFreeRun,
 };

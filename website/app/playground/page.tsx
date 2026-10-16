@@ -13,6 +13,7 @@ import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
 import SaveScan, { SavedWithoutResult, savedShareToken } from "@/app/components/SaveScan";
 import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
+import { useFreeSuiteModules } from "./free-suite-context";
 
 // The severity map (src/core/severity-map.js): one band per finding, with its
 // shape and word — the same answer the CLI's JSON and the PR comment give
@@ -87,7 +88,12 @@ interface ScanResult {
   tier: string;
   modules: ModuleResult[];
   totalModules?: number;
+  /** The modules that RAN (free-suite.js describeFreeRun), not a list typed or cached anywhere. */
   freeModules?: number;
+  /** Which scanner judged the run: "cli" is the engine; "runTier" is the fallback. */
+  engine?: string | null;
+  /** Why a run the engine did not judge has no grade. Null on the engine. */
+  engineNote?: string | null;
   totalIssues: number;
   duration: number;
   healthScore: number | null;
@@ -156,8 +162,8 @@ const EXAMPLE_REPOS = [
   ...(distribution.actionPublic ? [{ label: "crclabs-hq/gatetest", url: SOURCE_REPO_URL }] : []),
 ];
 
-const QUICK_MODULES = ["syntax", "lint", "secrets", "codeQuality"];
-
+// Display names only. WHICH modules the free suite runs is the engine's
+// answer (useFreeSuiteModules, from the server layout), never a list here.
 const MODULE_LABELS: Record<string, string> = {
   syntax:      "Syntax validation",
   lint:        "Lint & style rules",
@@ -416,6 +422,9 @@ export default function PlaygroundPage() {
   // Sales paused (lib/sales-pause.js): no paid upgrade links while nothing is on sale.
   const salesStatus = useSalesStatus();
   const salesPaused = Boolean(salesStatus && salesStatus.paused);
+  // The free suite as the engine lists it (layout.tsx), or null when the
+  // engine was not readable — then the copy names no count.
+  const freeSuiteModules = useFreeSuiteModules();
   const [url, setUrl]             = useState("");
   const [scanning, setScanning]   = useState(false);
   const [result, setResult]       = useState<ScanResult | null>(null);
@@ -523,9 +532,13 @@ export default function PlaygroundPage() {
       let completed: ScanResult | null = null;
       await consumeSseStream(res, (event, data) => {
         if (event === "start") {
-          const d = data as { totalModules: number; freeModules: number; suite?: string };
+          // `freeModules` here is what the engine is EXPECTED to run, or null
+          // when it cannot say; the count the result keeps is the run's own.
+          const d = data as { totalModules: number; freeModules: number | null; suite?: string };
           setTotalModules(d.totalModules);
-          addLine("info", `Suite: ${d.suite || FREE_SUITE_LABEL} (${d.freeModules} of ${d.totalModules} modules)`);
+          addLine("info", d.freeModules
+            ? `Suite: ${d.suite || FREE_SUITE_LABEL} (${d.freeModules} of ${d.totalModules} modules)`
+            : `Suite: ${d.suite || FREE_SUITE_LABEL}`);
           addLine("info", "─────────────────────────────────");
         } else if (event === "module:end") {
           const d = data as ModuleResult;
@@ -553,6 +566,8 @@ export default function PlaygroundPage() {
           }
           addLine("info", "─────────────────────────────────");
           addLine("done", `Scan complete — ${completed.countLabel ?? `${completed.totalIssues} findings`} · ${(completed.duration / 1000).toFixed(1)}s engine time · Grade ${completed.grade}`);
+          if (completed.upgradeNote) addLine("info", completed.upgradeNote);
+          if (completed.engine && completed.engine !== "cli") addLine("info", `Not the engine — ${completed.engineNote ?? "a fallback scanner ran this scan; no grade is given."}`);
           if (completed.scopeLabel) addLine("info", completed.scopeLabel);
           if (completed.resultHeader) addLine("info", completed.resultHeader);
         } else if (event === "error") {
@@ -609,6 +624,11 @@ export default function PlaygroundPage() {
   // window). Issue #662 — clientMs (browser stopwatch, click to render) rides
   // alongside on the same ScanResult, so a restored share link that predates
   // #662 shows only the server number, never a recomputed browser one.
+  // Doctrine #6 — a result the engine did not judge (`engine` present and
+  // not "cli") renders as cannot-tell. A share link from before the field
+  // existed carries no `engine` and renders as it always did.
+  const resultNotEngine = Boolean(result && result.engine && result.engine !== "cli");
+
   const resultTiming = scanGrade.formatDurationHeadline(
     result ? { ...(result.coverage ?? { engineMs: result.duration }), clientMs: result.clientMs ?? null } : null
   );
@@ -621,7 +641,7 @@ export default function PlaygroundPage() {
           align="center"
           kicker="Live · Free · No account needed"
           title={<>Scan any <span className="text-[var(--v2-accent)]">GitHub repo</span></>}
-          lede={<>Paste a URL. Watch {QUICK_MODULES.length} battle-tested modules run in real time — and see the full {totalModuleCount()}-module catalogue light up alongside them.</>}
+          lede={<>Paste a URL. Watch {freeSuiteModules ? <>the {FREE_SUITE_LABEL}&apos;s {freeSuiteModules.length} battle-tested modules</> : <>the {FREE_SUITE_LABEL}</>} run in real time — and see the full {totalModuleCount()}-module catalogue light up alongside them.</>}
           actions={
           <div className="w-full max-w-3xl mx-auto space-y-4 text-left">
             <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-3">
@@ -743,9 +763,30 @@ export default function PlaygroundPage() {
                 {/* Result, then save (05-synthesis.md §1): keep this scan in an account. */}
                 <SaveScan scanId={result.scanId} shareToken={result.shareToken} />
 
+                {/* Who judged this run (Doctrine #6). A run the engine did not
+                    judge — the runTier fallback — is a cannot-tell state: no
+                    grade, and the reason, never the engine's verdict worn by
+                    another scanner. The server withholds the grade too; this
+                    also covers a share link signed before it did. */}
+                {resultNotEngine && (
+                  <div role="status" data-engine-verdict="not-engine" className="rounded-xl border border-border section-alt px-4 py-3 space-y-1">
+                    <p className="text-sm font-bold text-foreground">
+                      <StateGlyph state="notChecked" label="Cannot tell — not the engine" />
+                    </p>
+                    <p className="text-xs text-muted">
+                      {result.engineNote ?? "A fallback scanner ran this scan, not the engine, so no grade is given. Its findings are listed below; they are not the engine's verdict."}
+                    </p>
+                  </div>
+                )}
+
                 {/* Health score + module grid */}
                 <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-8 items-start">
-                  <GradeRing grade={result.grade} score={result.healthScore} color={result.gradeColor} animating={gradeAnimating} />
+                  <GradeRing
+                    grade={resultNotEngine ? "—" : result.grade}
+                    score={resultNotEngine ? null : result.healthScore}
+                    color={resultNotEngine ? NO_GRADE_COLOR : result.gradeColor}
+                    animating={gradeAnimating}
+                  />
 
                   <div className="space-y-3">
                     <div className="flex items-baseline gap-3 flex-wrap">
@@ -778,7 +819,7 @@ export default function PlaygroundPage() {
                     )}
 
                     {result.totalModules ? (
-                      <ProgressBar completed={result.modules.length} total={result.totalModules} />
+                      <ProgressBar completed={result.freeModules ?? result.modules.length} total={result.totalModules} />
                     ) : null}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-module-grid>
@@ -886,8 +927,8 @@ export default function PlaygroundPage() {
                   <div className="space-y-1">
                     <p className="text-sm font-bold text-foreground">{result.upgradeNote}</p>
                     <p className="text-xs text-muted">
-                      The full scan adds N+1 queries, race conditions, money float bugs, TLS bypasses,
-                      secret rotation age, PR size enforcement, and {totalModuleCount() - QUICK_MODULES.length} more battle-tested checks.
+                      The full scan runs the {FULL_SCAN_MODULES}-module repository suite: N+1 queries, race conditions,
+                      money float bugs, TLS bypasses, secret rotation age, PR size enforcement and more.
                     </p>
                   </div>
                   {salesPaused ? (
@@ -969,18 +1010,20 @@ export default function PlaygroundPage() {
             {[
               {
                 icon: "⚡",
-                title: "4 modules, real results",
-                body: "Syntax validation, lint rules, secret detection, and code quality — the four checks that catch the most critical issues.",
+                title: freeSuiteModules ? `${freeSuiteModules.length} modules, real results` : "Real modules, real results",
+                body: freeSuiteModules
+                  ? `${freeSuiteModules.map((m) => MODULE_LABELS[m] || m).join(", ")} — the checks that catch the most critical issues.`
+                  : `The ${FREE_SUITE_LABEL}'s modules, listed by the engine itself — the checks that catch the most critical issues.`,
               },
               {
                 icon: "🎯",
                 title: "Real checks, real findings",
-                body: `This isn't a canned demo — it runs the same four checks a paid Quick Scan does against your actual code. Paid Full, Scan + Fix and Forensic scans run the ${FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine) on top.`,
+                body: `This isn't a canned demo — it runs the same checks a paid Quick Scan does against your actual code. Paid Full, Scan + Fix and Forensic scans run the ${FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine) on top.`,
               },
               {
                 icon: "🔒",
                 title: "Nothing stored",
-                body: "Your code is fetched from GitHub's public API, scanned in memory, and discarded. We store nothing from playground scans.",
+                body: "Your code is fetched from GitHub's public API, scanned in a temporary workspace that is deleted when the scan ends. We store nothing from playground scans.",
               },
             ].map((card) => (
               <div key={card.title} className="card p-5 space-y-2">

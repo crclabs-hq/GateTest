@@ -31,6 +31,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { scoreToGrade } = require('./health-score');
+const { engineVerdictOf } = require('./free-suite');
 
 /** First blocking finding costs this; it alone drops the result below B. */
 const BLOCKING_FIRST_PENALTY = 30;
@@ -113,9 +114,18 @@ function formatFindingCounts(counts) {
  * The free suite's grade. Only BLOCKING findings fail it (the gate's rule);
  * held errors and warnings cost a small, capped amount; info costs nothing.
  *
+ * A run the ENGINE did not judge (`engineUsed` given and not "cli": the
+ * dispatcher fell back to the in-memory runTier) gets no grade — the third
+ * state, with the reason — because that scanner judges some files by name,
+ * not content, and its verdict must never wear the engine's (Doctrine #6;
+ * /playground on expressjs/express, 2026-10-16: a fallback run graded D on a
+ * config-only .npmrc the engine judges clean). Omit `engineUsed` only where
+ * the caller has no engine to name.
+ *
  * @param {{
  *   modules: Array<{name?:string, status?:string}>,
  *   counts: {blocking?:number, held?:number, warning?:number, info?:number},
+ *   engineUsed?: string|null,
  * }} input  `counts` from the severity map over the engine's findings
  * @returns {{
  *   score: number|null,
@@ -153,6 +163,25 @@ function computeScanGrade(input) {
       countLabel,
       summary: 'Not checked — no module produced a result.',
     };
+  }
+
+  if (input && Object.prototype.hasOwnProperty.call(input, 'engineUsed')) {
+    const engine = engineVerdictOf(input.engineUsed);
+    if (!engine.engine) {
+      return {
+        score: null,
+        grade: '—',
+        gradeColor: NOT_CHECKED_COLOR,
+        blocking: counts.blocking,
+        held: counts.held,
+        warnings: counts.warnings,
+        info: counts.info,
+        total: counts.total,
+        notChecked: true,
+        countLabel,
+        summary: `Cannot tell — not the engine. ${engine.note}`,
+      };
+    }
   }
 
   const score = Math.max(
