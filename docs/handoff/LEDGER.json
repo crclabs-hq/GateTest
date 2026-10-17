@@ -92,8 +92,8 @@
       "title": "fix(move 7): one GateTest PR comment, blocking first, on every host (lib/pr-comment.js)",
       "ref": "Gluecron ccantynz/gatetest, branch fix/move-m7-pr-comments-one-and-ranked",
       "head": "set at push",
-      "state": "opened on Gluecron, not merged; awaits the Gluecron ci.yml run on its head and an independent review",
-      "nextAction": "Review + merge per the merge contract; after deploy, prove one comment per PR (Craig runbook in the PR body). Gluecron gaps filed in the PR: REST comment edit (PATCH /api/v3/repos/:o/:r/issues/comments/:id) and an unambiguous list of a PR's general comments",
+      "state": "opened on Gluecron, not merged; the 2026-10-16 review findings (blocked gate headlined as passed, other authors' comments overwritten, App and Action overwriting each other, a CI-host-dependent reporter test) are fixed on the branch — awaits a green Gluecron ci.yml run on the new head and re-review",
+      "nextAction": "Review + merge per the merge contract; after deploy, prove one comment per gate per PR, never written over a human's or the other gate's (Craig runbook in the PR body). Gluecron gaps filed in the PR: REST comment edit (PATCH /api/v3/repos/:o/:r/issues/comments/:id) and an unambiguous list of a PR's general comments",
       "owner": "any session"
     },
     {

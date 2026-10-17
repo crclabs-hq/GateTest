@@ -541,6 +541,14 @@ class GluecronBridge extends HostBridge {
   }
 
   /**
+   * Gluecron reports every comment author as type "User", so GateTest's own
+   * comments are recognised by the token's login (GET /api/v3/user).
+   */
+  async commentAuthorLogin() {
+    return this._gluecronComments('', '', 0).whoAmI();
+  }
+
+  /**
    * Edit a comment through the GitHub-shaped PATCH. Not served by Gluecron
    * as of 2026-10-15 (comment edit is web-form only): it throws, and the
    * shared upsert reports the refusal and posts a fresh comment rather than

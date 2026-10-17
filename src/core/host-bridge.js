@@ -116,6 +116,15 @@ class HostBridge {
   async updatePrComment(_owner, _repo, _commentId, _body) {
     throw new NotImplemented('updatePrComment', this.hostName);
   }
+  /**
+   * The login this bridge's token posts PR comments as, for a host that
+   * does not mark its own comments as a bot's (Gluecron). Null — the
+   * default — adopts only bot-authored comments (GitHub App tokens post as
+   * a bot). Never throws for "unknown"; see lib/pr-comment.js ownComments.
+   */
+  async commentAuthorLogin() {
+    return null;
+  }
 
   // ---------------------------------------------------------------------------
   // Commits & statuses
@@ -173,6 +182,7 @@ class HostBridge {
     const failed = (err) => ({ ok: false, status: err && err.statusCode, reason: err && err.message ? err.message : String(err) });
     return {
       listPage: (page, perPage) => this.listPrComments(owner, repo, prNumber, { page, perPage }),
+      whoAmI: () => this.commentAuthorLogin(),
       update: async (id, body) => {
         try { await this.updatePrComment(owner, repo, id, body); return { ok: true, status: 200 }; } catch (err) { return failed(err); }
       },

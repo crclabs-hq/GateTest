@@ -35,6 +35,7 @@ const {
   renderRootCauseLines,
   upsertPrComment,
   githubCommentPort,
+  commentAuthor,
   COMMENTS_PER_PAGE,
   MAX_COMMENT_PAGES,
 } = require('../../../lib/pr-comment');
@@ -588,8 +589,9 @@ function githubRequestVia(fetchImpl, token) {
  *
  * A body carrying GATETEST_PR_COMMENT_MARKER (every buildMarkdownComment
  * body) goes through the shared find-and-update (lib/pr-comment.js): every
- * page searched, the match PATCHed in place, the Action's old-marker comment
- * adopted, other GateTest summaries collapsed. `idempotencyTag` keeps the
+ * page searched, the App's own comment PATCHed in place, its duplicates
+ * collapsed — never a human's comment, never the Action's (each gate owns
+ * its own comment; move-7 review 2026-10-16). `idempotencyTag` keeps the
  * same behaviour for a caller-named comment kind (`<!-- gatetest-tag:<t> -->`).
  * A body with neither is a plain POST.
  *
@@ -635,8 +637,10 @@ async function postPrComment({ owner, repo, prNumber, body, token, fetchImpl, id
 
 /**
  * Find a previous bot comment with our marker, walking every page through
- * the same port the upsert uses. Null when none, or when a page cannot be
- * read (the caller then posts — a fresh verdict beats none).
+ * the same port the upsert uses. Only a bot/App author counts (a human
+ * comment quoting the marker is not ours — move-7 review 2026-10-16). Null
+ * when none, or when a page cannot be read (the caller then posts — a fresh
+ * verdict beats none).
  *
  * @returns {Promise<{id: number, body: string} | null>}
  */
@@ -647,7 +651,7 @@ async function findExistingComment({ owner, repo, prNumber, token, fetchImpl, ma
     for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
       const batch = await port.listPage(page, COMMENTS_PER_PAGE);
       for (const c of batch) {
-        if (c && typeof c.body === 'string' && c.body.includes(searchMarker)) return { id: c.id, body: c.body };
+        if (c && typeof c.body === 'string' && c.body.includes(searchMarker) && commentAuthor(c).bot) return { id: c.id, body: c.body };
       }
       if (batch.length < COMMENTS_PER_PAGE) return null;
     }

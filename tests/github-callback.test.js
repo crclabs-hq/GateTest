@@ -850,7 +850,7 @@ describe('postPrComment — idempotent via signature marker', () => {
     const priorId = 777;
     const { doFetch, calls } = makeFetchSequence([
       // List page 1: one matching comment
-      { status: 200, json: async () => [{ id: priorId, body: `${GATETEST_PR_COMMENT_MARKER}\nold body` }] },
+      { status: 200, json: async () => [{ id: priorId, user: { login: 'gatetest[bot]', type: 'Bot' }, body: `${GATETEST_PR_COMMENT_MARKER}\nold body` }] },
       // PATCH that comment
       { status: 200, json: async () => ({ id: priorId }) },
     ]);
@@ -896,7 +896,7 @@ describe('postPrComment — idempotent via signature marker', () => {
   it('paginates through comment list (page 1 full, page 2 has match)', async () => {
     // Page 1 has 100 non-matching comments → must request page 2
     const page1 = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, body: 'other-bot comment' }));
-    const page2 = [{ id: 9999, body: `${GATETEST_PR_COMMENT_MARKER}\nold` }];
+    const page2 = [{ id: 9999, user: { login: 'gatetest[bot]', type: 'Bot' }, body: `${GATETEST_PR_COMMENT_MARKER}\nold` }];
     const { doFetch, calls } = makeFetchSequence([
       { status: 200, json: async () => page1 },
       { status: 200, json: async () => page2 },

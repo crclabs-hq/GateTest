@@ -12,11 +12,14 @@
  *
  * Idempotent through the ONE definition every GateTest poster shares
  * (lib/pr-comment.js): the same marker the App, the HostBridge and the
- * Gluecron path write, every page of the PR's comments searched, the match
- * updated in place, other GateTest summaries collapsed. Until 2026-10-15
- * this script wrote its own "gatetest-scan-summary" marker (so a
- * repo with the App AND the Action got two verdicts) and read only the
- * first 100 comments (so a long PR got a new comment every run).
+ * Gluecron path write, every page of the PR's comments searched, the
+ * Action's OWN comment (bot-authored, source `action`) updated in place and
+ * its own duplicates collapsed. It never writes a human's comment or the
+ * App's: the App enforces the whole repo while this defaults to the diff, so
+ * "App red, Action green" is ordinary, and one shared comment let the last
+ * writer hide the red verdict (move-7 review, 2026-10-16). Until 2026-10-15
+ * this script read only the first 100 comments (so a long PR got a new
+ * comment every run).
  *
  * Grade is derived from the same JSON report install-and-clone runs
  * already produce (.gatetest/reports/gatetest-report-latest.json),
@@ -233,18 +236,50 @@ function renderFlakySection(flaky, flake) {
 }
 
 /**
- * Grade → shape (design law: severity by shape, never hue — the emoji this
- * replaced painted red, orange and yellow in every theme).
+ * What the GATE decided — the one thing the headline mark may say.
+ *
+ * Until 2026-10-16 the mark came from the grade alone, so a quick scan that
+ * BLOCKED on three findings (a live key among them) but graded B was
+ * headlined with the passed mark (move-7 review, reproduced by
+ * tests/post-scan-summary-comment.test.js). The grade is a health score; the
+ * gate is the verdict. Read from the JSON report the gate wrote:
+ *   blocked     — `gatetest.gateStatus` BLOCKED, or any blocking finding
+ *   reportOnly  — the run did not enforce (`summary.enforcing === false`)
+ *   cannotTell  — no gate status on the report, or nothing was checked
+ *   passed      — `gatetest.gateStatus` PASSED with nothing blocking
  */
-function gradeMark(grade) {
-  if (grade === 'A' || grade === 'B') return STATE_MARKS.passed;
-  if (grade === 'F') return STATE_MARKS.failed;
-  return STATE_MARKS.advisory;
+function gateOutcome(report) {
+  const status = report?.gatetest?.gateStatus;
+  const blockingCount = Number(report?.summary?.checks?.blockingErrors || 0)
+    || (Array.isArray(report?.findings) ? report.findings.filter((f) => f && f.blocking === true && !f.duplicateOf).length : 0);
+  if (status === 'BLOCKED' || blockingCount > 0) return 'blocked';
+  if (report?.summary?.enforcing === false || status === 'REPORT_ONLY') return 'reportOnly';
+  if (report?.summary?.nothingChecked === true) return 'cannotTell';
+  if (status === 'PASSED') return 'passed';
+  return 'cannotTell';
+}
+
+/**
+ * Gate outcome (+ grade, on a pass) → shape and word. Design law: severity by
+ * shape and word, never hue. A pass with a weak grade is advisory, never the
+ * failed mark (that would be red on a passing gate); an unknown gate is
+ * "cannot tell", never a pass.
+ */
+function headlineState({ gate, grade, reportOnlyWouldBlock }) {
+  const good = grade === 'A' || grade === 'B';
+  if (gate === 'blocked') return { mark: STATE_MARKS.failed, word: 'Blocked' };
+  if (gate === 'reportOnly') {
+    return reportOnlyWouldBlock
+      ? { mark: STATE_MARKS.cannotTell, word: 'Not enforced' }
+      : { mark: good ? STATE_MARKS.passed : STATE_MARKS.advisory, word: 'Not enforced' };
+  }
+  if (gate === 'passed') return { mark: good ? STATE_MARKS.passed : STATE_MARKS.advisory, word: 'Passed' };
+  return { mark: STATE_MARKS.cannotTell, word: 'Cannot tell' };
 }
 
 function renderBody({
   grade, runUrl, overrides, deferred, budgetLimited, rootCause,
-  enforcing, reportOnlyUntil, wouldBlock, flaky, flake,
+  enforcing, reportOnlyUntil, wouldBlock, flaky, flake, gate,
 }) {
   const budgetNote = budgetLimited ? ' · budget-limited' : '';
   // Move 15 (onboarding mode): a report-only(-until) run must never wear
@@ -253,7 +288,12 @@ function renderBody({
   // `enforcing === false` only when the JSON report says so explicitly
   // (older reports without the field default to enforcing, unaffected).
   const reportOnlyActive = enforcing === false;
-  const badge = (reportOnlyActive && wouldBlock) ? STATE_MARKS.cannotTell : gradeMark(grade.grade);
+  // No gate outcome supplied → "cannot tell", never a pass by default.
+  const head = headlineState({
+    gate: reportOnlyActive ? 'reportOnly' : gate,
+    grade: grade.grade,
+    reportOnlyWouldBlock: Boolean(wouldBlock),
+  });
   const modeNote = reportOnlyActive
     ? (reportOnlyUntil && reportOnlyUntil.active
         ? ` · report-only until ${reportOnlyUntil.date} (${reportOnlyUntil.daysLeft} day${reportOnlyUntil.daysLeft === 1 ? '' : 's'} left)`
@@ -261,7 +301,7 @@ function renderBody({
     : '';
   const lines = [
     PR_COMMENT_MARKER,
-    `## ${badge} GateTest — Grade ${grade.grade} (${grade.score}/100)${budgetNote}${modeNote}`,
+    `## ${head.mark} GateTest — ${head.word} · Grade ${grade.grade} (${grade.score}/100)${budgetNote}${modeNote}`,
     '',
     `**${grade.passed}/${grade.total}** modules passed  |  **${grade.errors}** error(s)  |  **${grade.warnings}** warning(s)`,
     '',
@@ -381,6 +421,7 @@ async function main() {
     enforcing,
     reportOnlyUntil,
     wouldBlock,
+    gate: gateOutcome(report),
   });
 
   const result = await postSummary({
@@ -400,7 +441,7 @@ async function main() {
  * paging and the update/create decisions are tested without the network.
  */
 function postSummary({ owner, repo, prNumber, body, request }) {
-  return upsertPrComment({ port: githubCommentPort({ request, owner, repo, prNumber }), body });
+  return upsertPrComment({ port: githubCommentPort({ request, owner, repo, prNumber }), body, source: 'action' });
 }
 
 // Run only when invoked directly. action.yml's grade step requires this file
@@ -414,6 +455,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  computeGrade, topFindings, countListable, renderBody, renderFindingsSection,
+  computeGrade, gateOutcome, topFindings, countListable, renderBody, renderFindingsSection,
   renderOverridesSection, renderFlakySection, postSummary,
 };

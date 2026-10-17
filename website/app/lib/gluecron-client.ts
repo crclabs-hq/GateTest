@@ -1124,6 +1124,7 @@ interface CommentPort {
   listPage(page: number, perPage: number): Promise<Array<{ id: string | number; body?: string }>>;
   update(id: string | number, body: string): Promise<{ ok: boolean; status?: number }>;
   create(body: string): Promise<{ ok: boolean; status?: number; id?: string | number }>;
+  whoAmI?(): Promise<string | null>;
 }
 
 export interface CommentUpsertResult {
@@ -1136,13 +1137,17 @@ export interface CommentUpsertResult {
   matches: number;
   refused: number;
   superseded: number;
+  /** Marker-carrying comments another author wrote — never written to. */
+  ignored: number;
+  /** The other GateTest gate's comments (App vs Action) — never written to. */
+  otherSource: number;
   reason?: string;
 }
 
 interface PrCommentLib {
   PR_COMMENT_MARKER: string;
   FIX_REPORT_MARKER: string;
-  upsertPrComment(opts: { port: CommentPort; body: string; marker?: string }): Promise<CommentUpsertResult>;
+  upsertPrComment(opts: { port: CommentPort; body: string; marker?: string; source?: "app" | "action" }): Promise<CommentUpsertResult>;
   githubCommentPort(opts: { request: CommentRequest; owner: string; repo: string; prNumber: number }): CommentPort;
   gluecronCommentPort(opts: { request: CommentRequest; owner: string; repo: string; prNumber: number }): CommentPort;
   describeUpsert(result: CommentUpsertResult): string;

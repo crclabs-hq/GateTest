@@ -28,13 +28,23 @@ const action = require('../scripts/post-scan-summary-comment');
 const hosted = require('../website/app/lib/github-callback');
 const { findHueBreaches } = require('../website/app/lib/admin-hue');
 
-/** A fake GitHub REST host: comments in memory, every call recorded. */
-function fakeGithub(initial = [], { refuse = new Set(), listStatus = 200 } = {}) {
+/** GateTest's own App identity, as GitHub reports it on a comment. */
+const GT = { login: 'gatetest[bot]', type: 'Bot' };
+
+/**
+ * A fake GitHub REST host: comments in memory, every call recorded. `self`
+ * is the identity the token posts as (a bot gets 403 on GET /user, as an
+ * App or Actions token does on GitHub).
+ */
+function fakeGithub(initial = [], { refuse = new Set(), listStatus = 200, self = GT } = {}) {
   const comments = initial.map((c) => ({ ...c }));
   const calls = [];
   let nextId = 10_000;
   const request = async (method, apiPath, body) => {
     calls.push({ method, apiPath, body });
+    if (method === 'GET' && apiPath === '/user') {
+      return self.type === 'Bot' ? { status: 403, data: { message: 'Resource not accessible by integration' } } : { status: 200, data: self };
+    }
     const list = apiPath.match(/\/issues\/(\d+)\/comments\?per_page=(\d+)&page=(\d+)$/);
     if (method === 'GET' && list) {
       if (listStatus !== 200) return { status: listStatus, data: { message: 'boom' } };
@@ -52,7 +62,7 @@ function fakeGithub(initial = [], { refuse = new Set(), listStatus = 200 } = {})
       return { status: 200, data: c };
     }
     if (method === 'POST' && /\/issues\/\d+\/comments$/.test(apiPath)) {
-      const c = { id: nextId++, body: body.body };
+      const c = { id: nextId++, body: body.body, user: self };
       comments.push(c);
       return { status: 201, data: c };
     }
@@ -92,7 +102,7 @@ describe('one marker: the Action and the App write the same one', () => {
 // ── The upsert ───────────────────────────────────────────────────────────────
 describe('upsert: paging, adopting the old marker, collapsing duplicates', () => {
   it('the Action finds its comment on page 2 of a 150-comment PR and updates it (old code read one page and posted again)', async () => {
-    const gh = fakeGithub([...filler(130), { id: 500, body: `old\n${lib.PR_COMMENT_MARKER}` }, ...filler(19, 131)]);
+    const gh = fakeGithub([...filler(130), { id: 500, user: GT, body: `old\n${lib.PR_COMMENT_MARKER}\n${lib.sourceMarker('action')}` }, ...filler(19, 131)]);
     const r = await action.postSummary({ owner: 'o', repo: 'r', prNumber: 7, body: `new\n${lib.PR_COMMENT_MARKER}`, request: gh.request });
     assert.strictEqual(r.action, 'updated');
     assert.strictEqual(r.commentId, 500);
@@ -101,37 +111,38 @@ describe('upsert: paging, adopting the old marker, collapsing duplicates', () =>
     assert.match(gh.comments.find((c) => c.id === 500).body, /^new/);
   });
 
-  it('adopts the Action\'s pre-2026-10-15 comment and collapses the App\'s duplicate into one', async () => {
+  it('updates the gate\'s own comment and collapses its own duplicate into one', async () => {
     const gh = fakeGithub([
-      { id: 1, body: '<!-- gatetest-scan-summary -->\n## old Action verdict' },
-      { id: 2, body: `## old App verdict\n${lib.PR_COMMENT_MARKER}` },
+      { id: 1, user: GT, body: `## old App verdict\n${lib.PR_COMMENT_MARKER}` },
+      { id: 2, user: GT, body: `## older App duplicate\n${lib.PR_COMMENT_MARKER}` },
     ]);
     const r = await lib.upsertPrComment({ port: lib.githubCommentPort({ request: gh.request, owner: 'o', repo: 'r', prNumber: 3 }), body: `## fresh\n${lib.PR_COMMENT_MARKER}` });
     assert.strictEqual(r.action, 'updated');
     assert.strictEqual(r.commentId, 1);
     assert.strictEqual(r.superseded, 1);
     assert.match(gh.comments[0].body, /## fresh/);
+    assert.ok(gh.comments[0].body.includes(lib.sourceMarker('app')), 'the written body names its gate');
     assert.ok(gh.comments[1].body.includes(lib.SUPERSEDED_MARKER));
     assert.ok(!gh.comments[1].body.includes(lib.PR_COMMENT_MARKER), 'a collapsed duplicate is never matched again');
   });
 
   it('an unchanged body is not rewritten', async () => {
-    const body = `same\n${lib.PR_COMMENT_MARKER}`;
-    const gh = fakeGithub([{ id: 9, body }]);
+    const body = `same\n${lib.PR_COMMENT_MARKER}\n${lib.sourceMarker('app')}`;
+    const gh = fakeGithub([{ id: 9, user: GT, body }]);
     const r = await lib.upsertPrComment({ port: lib.githubCommentPort({ request: gh.request, owner: 'o', repo: 'r', prNumber: 1 }), body });
     assert.strictEqual(r.action, 'unchanged');
     assert.strictEqual(gh.calls.filter((c) => c.method !== 'GET').length, 0);
   });
 
   it('a match this identity may not edit is skipped for the next; all refused → one fresh comment, reported', async () => {
-    const gh = fakeGithub([{ id: 1, body: lib.PR_COMMENT_MARKER }, { id: 2, body: lib.PR_COMMENT_MARKER }], { refuse: new Set([1]) });
+    const gh = fakeGithub([{ id: 1, user: GT, body: lib.PR_COMMENT_MARKER }, { id: 2, user: GT, body: lib.PR_COMMENT_MARKER }], { refuse: new Set([1]) });
     const port = lib.githubCommentPort({ request: gh.request, owner: 'o', repo: 'r', prNumber: 1 });
     const r = await lib.upsertPrComment({ port, body: `x\n${lib.PR_COMMENT_MARKER}` });
     assert.strictEqual(r.action, 'updated');
     assert.strictEqual(r.commentId, 2);
     assert.strictEqual(r.refused, 1);
 
-    const gh2 = fakeGithub([{ id: 1, body: lib.PR_COMMENT_MARKER }], { refuse: new Set([1]) });
+    const gh2 = fakeGithub([{ id: 1, user: GT, body: lib.PR_COMMENT_MARKER }], { refuse: new Set([1]) });
     const r2 = await lib.upsertPrComment({ port: lib.githubCommentPort({ request: gh2.request, owner: 'o', repo: 'r', prNumber: 1 }), body: `y\n${lib.PR_COMMENT_MARKER}` });
     assert.strictEqual(r2.action, 'created');
     assert.strictEqual(r2.refused, 1);
@@ -166,18 +177,22 @@ describe('Gluecron port: the routes Gluecron serves, and an honest answer to the
     const calls = [];
     const request = async (method, apiPath) => {
       calls.push(`${method} ${apiPath.split('?')[0]}`);
-      if (method === 'GET') return { status: 200, data: [{ id: 'c1', body: `old\n${lib.PR_COMMENT_MARKER}` }] };
+      // Gluecron types every author "User" (github-compat-shapes.ts): GateTest's own comment is known by login.
+      if (method === 'GET' && apiPath === '/api/v3/user') return { status: 200, data: { login: 'gatetest', type: 'User' } };
+      if (method === 'GET') return { status: 200, data: [{ id: 'c0', user: { login: 'alice', type: 'User' }, body: `quoting ${lib.PR_COMMENT_MARKER}` }, { id: 'c1', user: { login: 'gatetest', type: 'User' }, body: `old\n${lib.PR_COMMENT_MARKER}` }] };
       if (method === 'PATCH') return { status: 404, data: { error: 'Not Found' } }; // measured 2026-10-15: no REST comment edit
       return { status: 201, data: { id: 'c2' } };
     };
     const r = await lib.upsertPrComment({ port: lib.gluecronCommentPort({ request, owner: 'ccantynz', repo: 'gatetest', prNumber: 12 }), body: 'new' });
     assert.deepStrictEqual(calls, [
       'GET /api/v3/repos/ccantynz/gatetest/issues/12/comments',
+      'GET /api/v3/user',
       'PATCH /api/v3/repos/ccantynz/gatetest/issues/comments/c1',
       'POST /api/v2/repos/ccantynz/gatetest/pulls/12/comments',
     ]);
     assert.strictEqual(r.action, 'created', 'a fresh verdict, not a stale one');
     assert.strictEqual(r.refused, 1, 'and the refusal is in the result');
+    assert.strictEqual(r.ignored, 1, 'alice\'s comment quoting the marker is never written');
   });
 
   it('the worker tick posts the ranked comment on a Gluecron PR (it posted none before)', () => {
@@ -328,7 +343,7 @@ describe('HostBridge.postGateResult updates in place (it POSTed a new comment ev
     constructor(comments) { super(); this.comments = comments; this.posted = 0; this.updated = 0; }
     async listPrComments(_o, _r, _n, { page, perPage }) { return this.comments.slice((page - 1) * perPage, page * perPage); }
     async updatePrComment(_o, _r, id, body) { this.updated += 1; this.comments.find((c) => c.id === id).body = body; return {}; }
-    async addPrComment(_o, _r, _n, body) { this.posted += 1; const c = { id: 99, body }; this.comments.push(c); return c; }
+    async addPrComment(_o, _r, _n, body) { this.posted += 1; const c = { id: 99, body, user: GT }; this.comments.push(c); return c; }
   }
   const summary = { status: 'passed', totalChecks: 1, passed: 1, failed: 0, skipped: 0, duration: 1 };
 
@@ -374,5 +389,89 @@ describe('/api/scan/fix writes ONE fix report (it posted up to four, never updat
     const s = verificationSection(2, ['**a.js**: eval']);
     assert.match(s.markdown, /^◐ \*\*1 file may still have issues\*\*/);
     assert.match(s.markdown, /- \*\*a\.js\*\*: eval/);
+  });
+});
+
+// ── Whose comment it is: author and source (move-7 review, 2026-10-16) ───────
+// Finding 2: any comment carrying the marker was adopted or overwritten,
+// whoever wrote it — a human comment quoting the marker was replaced by the
+// verdict (Forbidden #14), and a PR author could plant the marker and later
+// edit the "verdict" into a fake pass. Only a comment GateTest's own identity
+// wrote is ever written to.
+// Finding 3: the App and the Action shared one comment, so the last writer
+// won — the Action's diff-scoped pass replaced the App's whole-repo BLOCKED
+// verdict while the App's check stayed red. Each gate now owns its own
+// comment; neither writes to the other's.
+describe('author and source: only GateTest\'s own comment, only this gate\'s', () => {
+  const BOT = { login: 'gatetest[bot]', type: 'Bot' };
+  const ACTIONS_BOT = { login: 'github-actions[bot]', type: 'Bot' };
+  const ALICE = { login: 'alice', type: 'User' };
+  const ghPort = (gh) => lib.githubCommentPort({ request: gh.request, owner: 'o', repo: 'r', prNumber: 3 });
+
+  it('a human comment quoting the marker is never written; the bot\'s own comment is updated', async () => {
+    const gh = fakeGithub([
+      { id: 2, user: ALICE, body: `FYI the bot looks for ${lib.PR_COMMENT_MARKER} — please keep it` },
+      { id: 1003, user: BOT, body: `## App verdict BLOCKED\n${lib.PR_COMMENT_MARKER}` },
+    ]);
+    const r = await lib.upsertPrComment({ port: ghPort(gh), body: `## fresh\n${lib.PR_COMMENT_MARKER}` });
+    assert.strictEqual(r.action, 'updated');
+    assert.strictEqual(r.commentId, 1003);
+    assert.match(gh.comments[0].body, /^FYI the bot looks for/, 'alice\'s words are untouched');
+    assert.strictEqual(gh.calls.filter((c) => c.method === 'PATCH' && c.apiPath.endsWith('/comments/2')).length, 0);
+    assert.strictEqual(r.ignored, 1);
+    assert.match(lib.describeUpsert(r), /1 comment by another author ignored/);
+  });
+
+  it('a marker planted by the PR author is never adopted — a fresh comment is posted instead', async () => {
+    const gh = fakeGithub([{ id: 5, user: ALICE, body: `## ● GateTest — Passed\n${lib.PR_COMMENT_MARKER}` }]);
+    const r = await lib.upsertPrComment({ port: ghPort(gh), body: `## ■ Blocked\n${lib.PR_COMMENT_MARKER}` });
+    assert.strictEqual(r.action, 'created');
+    assert.match(gh.comments[0].body, /Passed/, 'the planted comment is left as written, not adopted');
+    assert.strictEqual(gh.comments.length, 2);
+  });
+
+  it('a token that posts as a user (a PAT) still finds its own comment, by login', async () => {
+    const PAT_USER = { login: 'ci-user', type: 'User' };
+    const gh = fakeGithub([{ id: 8, user: PAT_USER, body: `old\n${lib.PR_COMMENT_MARKER}\n${lib.sourceMarker('action')}` }], { self: PAT_USER });
+    const r = await lib.upsertPrComment({ port: ghPort(gh), body: `new\n${lib.PR_COMMENT_MARKER}`, source: 'action' });
+    assert.strictEqual(r.action, 'updated');
+    assert.strictEqual(r.commentId, 8);
+  });
+
+  it('the Action never overwrites the App\'s BLOCKED verdict — each gate keeps its own comment', async () => {
+    const gh = fakeGithub([{ id: 1003, user: BOT, body: `## App verdict BLOCKED\n${lib.PR_COMMENT_MARKER}` }]);
+    const r = await action.postSummary({ owner: 'o', repo: 'r', prNumber: 3, body: `## ● Grade B\n${lib.PR_COMMENT_MARKER}`, request: gh.request });
+    assert.strictEqual(r.action, 'created');
+    assert.match(gh.comments.find((c) => c.id === 1003).body, /App verdict BLOCKED/, 'the App\'s red verdict is still on the PR');
+    assert.strictEqual(r.otherSource, 1);
+    assert.match(lib.describeUpsert(r), /1 comment from the other GateTest gate left as is/);
+  });
+
+  it('the App never overwrites the Action\'s comment either, and each updates its own on the next run', async () => {
+    const gh = fakeGithub([
+      { id: 1, user: ACTIONS_BOT, body: `<!-- gatetest-scan-summary -->\n## Action verdict (pre-2026-10-15 marker)` },
+      { id: 2, user: BOT, body: `## App verdict\n${lib.PR_COMMENT_MARKER}` },
+    ]);
+    const app = await lib.upsertPrComment({ port: ghPort(gh), body: `## App fresh\n${lib.PR_COMMENT_MARKER}` });
+    assert.strictEqual(app.commentId, 2, 'the App adopts its own untagged comment');
+    assert.strictEqual(app.superseded, 0, 'and supersedes nothing of the Action\'s');
+    const act = await action.postSummary({ owner: 'o', repo: 'r', prNumber: 3, body: `## Action fresh\n${lib.PR_COMMENT_MARKER}`, request: gh.request });
+    assert.strictEqual(act.commentId, 1, 'the Action adopts its own old-marker comment');
+    assert.match(gh.comments[0].body, /## Action fresh/);
+    assert.match(gh.comments[1].body, /## App fresh/);
+    assert.strictEqual(gh.comments.length, 2);
+  });
+
+  it('duplicates are collapsed only among this gate\'s own comments', async () => {
+    const gh = fakeGithub([
+      { id: 1, user: ACTIONS_BOT, body: `a\n${lib.PR_COMMENT_MARKER}\n${lib.sourceMarker('action')}` },
+      { id: 2, user: BOT, body: `b\n${lib.PR_COMMENT_MARKER}` },
+      { id: 3, user: ACTIONS_BOT, body: `c\n${lib.PR_COMMENT_MARKER}\n${lib.sourceMarker('action')}` },
+    ]);
+    const r = await lib.upsertPrComment({ port: ghPort(gh), body: `d\n${lib.PR_COMMENT_MARKER}`, source: 'action' });
+    assert.strictEqual(r.commentId, 1);
+    assert.strictEqual(r.superseded, 1);
+    assert.ok(gh.comments[2].body.includes(lib.SUPERSEDED_MARKER));
+    assert.match(gh.comments[1].body, /^b/, 'the App\'s comment is not a duplicate of the Action\'s');
   });
 });
