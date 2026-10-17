@@ -99,10 +99,10 @@
       "id": "pr-fp-ledger-live",
       "kind": "pr",
       "title": "fix(move 20): fp ledger live — 97 retractions backfilled, prebuild regenerates /trust, offline SLA, named control-pair cases",
-      "ref": "Gluecron ccantynz/gatetest PR (number set after open), branch fix/move-m20-fp-ledger-live",
+      "ref": "Gluecron ccantynz/gatetest PR #6530, branch fix/move-m20-fp-ledger-live",
       "head": "set at push",
-      "state": "open, awaiting Gluecron ci.yml GREEN + independent review",
-      "nextAction": "Review and merge; after deploy, GET gatetest.io/trust and confirm the False positives paragraph reads 97 reported, median 61.6 hours over 23",
+      "state": "open; review findings (Docker builder prebuild, per-report median) fixed 2026-10-16, awaiting Gluecron ci.yml GREEN + re-review",
+      "nextAction": "Review and merge; after deploy, GET gatetest.io/trust and confirm the False positives paragraph reads 97 reported, median 6.2 hours over 4 reports (23 rules), 2 timed from a lower bound; and that the Docker image builds (the builder stage now COPYs the fp-ledger generator and docs/precision/retractions.json)",
       "owner": "any session"
     }
   ]

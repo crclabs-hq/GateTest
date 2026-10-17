@@ -1,5 +1,5 @@
 {
-  "$schema": "one entry per retracted false positive (src/core/fp-ledger.js is the definition: validateEntry, computeStats). reported.basis says what reported.date measures; only issue-created / issue-on-record dates time a fix. controlPairCase is the exact title of the test that pins the retraction. An entry with retracted: null is an OPEN report and the offline SLA check fails it after 7 days. Run node scripts/generate-fp-ledger-stats.js after editing entries.",
+  "$schema": "one entry per retracted false positive (src/core/fp-ledger.js is the definition: validateEntry, computeStats). reported.basis says what reported.date measures; only issue-created / issue-on-record dates time a fix, once per reported issue (to its last retraction), and issue-on-record is a lower bound. controlPairCase is the exact title of the test that pins the retraction. An entry with retracted: null is an OPEN report and the offline SLA check fails it after 7 days. Run node scripts/generate-fp-ledger-stats.js after editing entries.",
   "coverage": {
     "through": "2026-10-15",
     "method": "Backfilled 2026-10-15 from git history (gcom/main 24570bcf + GitHub main 9b42cb60): every merged PR from 2026-09-14 on whose change narrowed a rule because it fired on code it should not have, one entry per rule per PR. retracted.date is the merge commit; reported.date per reported.basis. The issue tracker was not read, so an issue whose filing time is not in git is dated from the first fix commit and is not timed.",
@@ -1508,10 +1508,12 @@
   "reportedCount": 97,
   "retractedCount": 97,
   "openCount": 0,
-  "timedCount": 23,
   "untimedCount": 74,
-  "medianHoursToFix": 61.6,
+  "medianHoursToFix": 6.2,
   "pastSlaCount": 0,
   "asOf": "2026-10-05T08:39:48.000Z",
-  "slaDays": 7
+  "slaDays": 7,
+  "timedReportCount": 4,
+  "timedRuleCount": 23,
+  "lowerBoundReportCount": 2
 }

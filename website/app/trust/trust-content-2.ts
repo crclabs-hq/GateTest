@@ -20,7 +20,9 @@ type FpLedgerStats = {
   reportedCount: number;
   retractedCount: number;
   openCount: number;
-  timedCount: number;
+  timedReportCount: number;
+  timedRuleCount: number;
+  lowerBoundReportCount: number;
   untimedCount: number;
   medianHoursToFix: number | null;
   pastSlaCount: number;
@@ -28,14 +30,22 @@ type FpLedgerStats = {
   asOf: string | null;
 };
 const FP: FpLedgerStats = fpLedgerStats;
-// Only a retraction whose report time is on record can time a fix; the rest
-// are counted but left out of the median (2026-10-15: folded in, the 74
-// entries dated from the fix rather than the report pulled it from 61.6 h to 1.1 h).
+// Only a report whose report time is on record can time a fix, and it is
+// timed ONCE however many rules it retracted (2026-10-16 review of PR #6530:
+// per rule entry, one report split into 13 rules set the median at 61.6 h; per
+// report it is 6.2 h). The self-found rest are counted, never timed.
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const FP_MEDIAN = FP.medianHoursToFix === null
-  ? "no retraction with a recorded report time to measure yet"
-  : `median ${FP.medianHoursToFix} hours from report to fix, over the ${FP.timedCount} whose report time is on record`;
+  ? "no report with a recorded report time to measure yet"
+  : `median ${FP.medianHoursToFix} hours from report to fix, over the ${plural(FP.timedReportCount, "report", "reports")} whose report time is on record (${plural(FP.timedRuleCount, "rule", "rules")} retracted; a report that retracted several counts once)`;
+// A clock that starts at the first commit recording the issue may start late:
+// say so, and which way it errs, rather than call it a report time.
+const FP_LOWER_BOUND = FP.lowerBoundReportCount === 0 ? "" : FP.lowerBoundReportCount === FP.timedReportCount
+  ? `Each of those is timed from the first commit that records the issue as filed, which can be later than the filing itself, so the real median may be longer, never shorter.`
+  : `${plural(FP.lowerBoundReportCount, "of those is", "of those are")} timed from the first commit that records the issue as filed, which can be later than the filing itself, so the real median may be longer, never shorter.`;
 const FP_SUMMARY = [
   `**${FP.reportedCount} reported · ${FP.retractedCount} retracted${FP.openCount > 0 ? ` · ${FP.openCount} still open` : ""} · ${FP_MEDIAN}.**`,
+  FP_LOWER_BOUND,
   FP.untimedCount > 0
     ? `The other ${FP.untimedCount} we found ourselves, in triage and in scans of our own code, or their report time is not on record — they are dated from the first commit of the fix, so they are counted but left out of the median rather than flattering it.`
     : "",

@@ -2,9 +2,11 @@
   "reportedCount": 97,
   "retractedCount": 97,
   "openCount": 0,
-  "timedCount": 23,
+  "timedReportCount": 4,
+  "timedRuleCount": 23,
+  "lowerBoundReportCount": 2,
   "untimedCount": 74,
-  "medianHoursToFix": 61.6,
+  "medianHoursToFix": 6.2,
   "pastSlaCount": 0,
   "slaDays": 7,
   "asOf": "2026-10-05T08:39:48.000Z"

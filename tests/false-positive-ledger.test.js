@@ -97,10 +97,11 @@ describe('false-positive ledger — schema', () => {
 });
 
 describe('false-positive ledger — the median times only report-dated entries', () => {
-  const entry = (basis, reported, retracted, pr) => ({
-    rule: 'r', reported: { date: reported, issue: null, basis },
-    retracted: { date: retracted, pr }, controlPairTest: 't', controlPairCase: 'c',
+  const entry = (basis, reported, retracted, pr, issue = null) => ({
+    rule: 'r', reported: { date: reported, issue, basis },
+    retracted: retracted ? { date: retracted, pr } : null, controlPairTest: 't', controlPairCase: 'c',
   });
+  const at = (h) => new Date(Date.UTC(2026, 0, 1) + h * 3600 * 1000).toISOString();
 
   it('a fix-start-dated retraction is counted but not timed', () => {
     const stats = computeStats({ entries: [
@@ -109,7 +110,8 @@ describe('false-positive ledger — the median times only report-dated entries',
       entry('first-fix-commit', '2026-01-01T00:00:00Z', '2026-01-01T00:30:00Z', 3),
     ] });
     assert.equal(stats.retractedCount, 3);
-    assert.equal(stats.timedCount, 1);
+    assert.equal(stats.timedReportCount, 1);
+    assert.equal(stats.timedRuleCount, 1);
     assert.equal(stats.untimedCount, 2);
     assert.equal(stats.medianHoursToFix, 48, 'the fix-start-dated entries must not pull the median to 0.5 h');
   });
@@ -117,7 +119,51 @@ describe('false-positive ledger — the median times only report-dated entries',
   it('control: nothing report-dated → the median is null ("cannot tell"), never 0', () => {
     const stats = computeStats({ entries: [entry('pr-created', '2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z', 1)] });
     assert.equal(stats.medianHoursToFix, null);
-    assert.equal(stats.timedCount, 0);
+    assert.equal(stats.timedReportCount, 0);
+  });
+
+  // Review of PR #6530 (2026-10-16): 23 timed entries from 4 reports, #771
+  // split into 13 of them, so the per-entry median WAS #771 (61.6 h) while
+  // the per-report median was ~6.2 h. The shape below is that ledger in small.
+  it('a report split into many rule entries counts once in the median', () => {
+    const many = Array.from({ length: 13 }, (_, i) => entry('issue-on-record', at(0), at(60), 100 + i, 771));
+    const stats = computeStats({ entries: [
+      ...many,
+      entry('issue-created', at(0), at(5), 1, 633),
+      entry('issue-created', at(0), at(6), 2, 682),
+    ] });
+    assert.equal(stats.timedReportCount, 3);
+    assert.equal(stats.timedRuleCount, 15);
+    assert.equal(stats.medianHoursToFix, 6, 'one report split into 13 rules must not outvote the other two');
+  });
+
+  it('a report is fixed when its LAST rule is retracted, and a report with a rule still open is not timed', () => {
+    const stats = computeStats({ entries: [
+      entry('issue-created', at(0), at(2), 1, 7),
+      entry('issue-created', at(0), at(10), 2, 7),
+      entry('issue-created', at(0), at(1), 3, 8),
+      entry('issue-created', at(0), null, null, 8), // #8 still has a rule open
+    ] });
+    assert.equal(stats.timedReportCount, 1);
+    assert.equal(stats.medianHoursToFix, 10);
+    assert.equal(stats.openCount, 1);
+  });
+
+  it('an issue-on-record report is counted as a lower bound; an issue-created one is not (control pair)', () => {
+    const stats = computeStats({ entries: [
+      entry('issue-on-record', at(0), at(3), 1, 769),
+      entry('issue-on-record', at(0), at(4), 2, 769),
+      entry('issue-created', at(0), at(5), 3, 682),
+    ] });
+    assert.equal(stats.timedReportCount, 2);
+    assert.equal(stats.lowerBoundReportCount, 1);
+  });
+
+  it('the generator drops the retired per-entry timedCount from the ledger', () => {
+    const { withStats } = require('../scripts/generate-fp-ledger-stats');
+    const next = withStats({ entries: [], timedCount: 23, generatedAt: 'x' }, computeStats({ entries: [] }));
+    assert.equal('timedCount' in next, false);
+    assert.equal('generatedAt' in next, false);
   });
 
   it('a timed retraction past the SLA is counted, not hidden', () => {

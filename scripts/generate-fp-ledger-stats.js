@@ -48,10 +48,17 @@ function flagValue(argv, name, fallback) {
 
 const toJson = (value) => JSON.stringify(value, null, 2) + '\n';
 
-/** The ledger with its derived fields replaced (key order kept; the retired wall-clock `generatedAt` dropped). */
+/**
+ * Derived fields an older generator wrote and this one no longer owns: the
+ * wall-clock `generatedAt`, and the per-ENTRY `timedCount` (2026-10-16 the
+ * median became per report — timedReportCount / timedRuleCount).
+ */
+const RETIRED_KEYS = Object.freeze(['generatedAt', 'timedCount']);
+
+/** The ledger with its derived fields replaced (key order kept; retired keys dropped). */
 function withStats(ledger, stats) {
   const next = { ...ledger, ...stats };
-  delete next.generatedAt;
+  for (const k of RETIRED_KEYS) if (!Object.prototype.hasOwnProperty.call(stats, k)) delete next[k];
   return next;
 }
 
@@ -77,7 +84,8 @@ function main(argv) {
   fs.writeFileSync(outPath, copyText);
   console.log(
     `[fp-ledger] ${stats.retractedCount}/${stats.reportedCount} retracted · `
-    + `median ${stats.medianHoursToFix ?? 'n/a'}h to a fix over ${stats.timedCount} timed · `
+    + `median ${stats.medianHoursToFix ?? 'n/a'}h to a fix over ${stats.timedReportCount} timed report(s) `
+    + `(${stats.timedRuleCount} rules, ${stats.lowerBoundReportCount} timed from a lower bound) · `
     + `${stats.untimedCount} dated from the fix, not timed · ${stats.openCount} open`
   );
 }
@@ -86,4 +94,4 @@ if (require.main === module) {
   main(process.argv.slice(2));
 }
 
-module.exports = { computeStats, hoursBetween, median, withStats, websiteCopy, LEDGER_PATH, WEBSITE_COPY_PATH };
+module.exports = { computeStats, hoursBetween, median, withStats, websiteCopy, RETIRED_KEYS, LEDGER_PATH, WEBSITE_COPY_PATH };

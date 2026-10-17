@@ -33,12 +33,17 @@ const { checkSla, SLA_DAYS } = require('./fp-sla-guard');
  * ones (5.9 h for #633, ~63 h for #771) they would have published "1.1 hours
  * to a fix", a number that measures how fast a commit merges, not how fast a
  * reported false positive is retracted.
+ *
+ * `lowerBound`: the date is no earlier than the report but may be later, so
+ * a time measured from it under-counts. /trust says how many reports carry
+ * one (review of PR #6530, 2026-10-16: the copy called all 23 "report time
+ * on record" while 14 were issue-on-record).
  */
 const REPORTED_BASES = Object.freeze({
-  'issue-created': { timed: true, meaning: 'the creation time of the public issue that reported it' },
-  'issue-on-record': { timed: true, meaning: 'the first commit in git history that records the issue as filed (the issue itself may be older, so this under-counts)' },
-  'pr-created': { timed: false, meaning: 'self-found; the creation time of the PR that fixed it' },
-  'first-fix-commit': { timed: false, meaning: 'self-found in triage or dogfood, or an issue whose filing time is not on record; the author time of the first commit of the fix' },
+  'issue-created': { timed: true, lowerBound: false, meaning: 'the creation time of the public issue that reported it' },
+  'issue-on-record': { timed: true, lowerBound: true, meaning: 'the first commit in git history that records the issue as filed (the issue itself may be older, so this under-counts)' },
+  'pr-created': { timed: false, lowerBound: false, meaning: 'self-found; the creation time of the PR that fixed it' },
+  'first-fix-commit': { timed: false, lowerBound: false, meaning: 'self-found in triage or dogfood, or an issue whose filing time is not on record; the author time of the first commit of the fix' },
 });
 
 const MS_PER_HOUR = 1000 * 60 * 60;
@@ -63,20 +68,49 @@ const isTimed = (e) => Boolean(e && e.reported
   && Object.prototype.hasOwnProperty.call(REPORTED_BASES, e.reported.basis) && REPORTED_BASES[e.reported.basis].timed);
 
 /**
- * The derived numbers. The median and the SLA count are over TIMED
- * retractions only (see REPORTED_BASES); the rest are counted, never timed.
- * `asOf` is the latest date any entry carries — never the wall clock — so
- * regenerating an unchanged ledger is a no-op.
- * @returns {{reportedCount:number, retractedCount:number, openCount:number, timedCount:number,
- *   untimedCount:number, medianHoursToFix:number|null, pastSlaCount:number, slaDays:number, asOf:string|null}}
+ * The timed REPORTS: one per reported issue, however many rule entries it
+ * split into. Review of PR #6530 (2026-10-16): the 23 timed entries came from
+ * 4 reports, #771 alone was 13 of them, so a per-entry median was #771's
+ * 61.6 h — one report outvoting three. A report is timed only when every
+ * rule it named is retracted; its time runs from its report date to its LAST
+ * retraction (when the reporter's false positive was actually gone). Entries
+ * with no issue number are one report each.
+ * @returns {{hours:number, rules:number, lowerBound:boolean}[]}
+ */
+function timedReports(entries) {
+  const groups = new Map();
+  entries.forEach((e, i) => {
+    if (!isTimed(e) || !isValidDate(e.reported.date)) return;
+    const key = Number.isInteger(e.reported.issue) ? `issue:${e.reported.issue}` : `entry:${i}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
+  });
+  const reports = [];
+  for (const group of groups.values()) {
+    if (!group.every((e) => isRetracted(e) && isValidDate(e.retracted.date))) continue; // still open
+    const reportedAt = Math.min(...group.map((e) => new Date(e.reported.date).getTime()));
+    const fixedAt = Math.max(...group.map((e) => new Date(e.retracted.date).getTime()));
+    const hours = (fixedAt - reportedAt) / MS_PER_HOUR;
+    if (!Number.isFinite(hours) || hours < 0) continue;
+    reports.push({ hours, rules: group.length, lowerBound: group.some((e) => REPORTED_BASES[e.reported.basis].lowerBound) });
+  }
+  return reports;
+}
+
+/**
+ * The derived numbers. The median and the SLA count are over timed REPORTS
+ * (see timedReports and REPORTED_BASES); self-found retractions are counted,
+ * never timed. `asOf` is the latest date any entry carries — never the wall
+ * clock — so regenerating an unchanged ledger is a no-op.
+ * @returns {{reportedCount:number, retractedCount:number, openCount:number, timedReportCount:number,
+ *   timedRuleCount:number, lowerBoundReportCount:number, untimedCount:number, medianHoursToFix:number|null,
+ *   pastSlaCount:number, slaDays:number, asOf:string|null}}
  */
 function computeStats(ledger) {
   const entries = entriesOf(ledger);
   const retracted = entries.filter(isRetracted);
-  const timed = retracted.filter((e) => isTimed(e) && isValidDate(e.reported.date));
-  const hours = timed
-    .map((e) => hoursBetween(e.reported.date, e.retracted.date))
-    .filter((h) => Number.isFinite(h) && h >= 0);
+  const reports = timedReports(entries);
+  const hours = reports.map((r) => r.hours);
   const dates = entries
     .flatMap((e) => [e && e.reported && e.reported.date, e && e.retracted && e.retracted.date])
     .filter(isValidDate)
@@ -85,8 +119,10 @@ function computeStats(ledger) {
     reportedCount: entries.length,
     retractedCount: retracted.length,
     openCount: entries.length - retracted.length,
-    timedCount: hours.length,
-    untimedCount: retracted.length - hours.length,
+    timedReportCount: reports.length,
+    timedRuleCount: reports.reduce((n, r) => n + r.rules, 0),
+    lowerBoundReportCount: reports.filter((r) => r.lowerBound).length,
+    untimedCount: retracted.filter((e) => !isTimed(e)).length,
     medianHoursToFix: hours.length > 0 ? Math.round(median(hours) * 10) / 10 : null,
     pastSlaCount: hours.filter((h) => h > SLA_DAYS * 24).length,
     slaDays: SLA_DAYS,

@@ -19,10 +19,15 @@ test.describe("/trust — false-positive counter", () => {
     // The JSON infers `number`; the generator writes null when nothing is timed.
     const median: number | null = fpLedgerStats.medianHoursToFix;
     if (median === null) {
-      expect(text).toContain("no retraction with a recorded report time to measure yet");
+      expect(text).toContain("no report with a recorded report time to measure yet");
     } else {
-      expect(text).toContain(`median ${median} hours from report to fix, over the ${fpLedgerStats.timedCount}`);
+      // Timed per REPORT, not per rule entry (review of PR #6530, 2026-10-16).
+      expect(text).toContain(`median ${median} hours from report to fix, over the ${fpLedgerStats.timedReportCount} report`);
+      expect(text).toContain(`${fpLedgerStats.timedRuleCount} rule`);
     }
+    // A clock that may start late is said to, and which way it errs.
+    if (fpLedgerStats.lowerBoundReportCount > 0) expect(text).toContain("may be longer, never shorter");
+    else expect(text).not.toContain("may be longer, never shorter");
     if (fpLedgerStats.untimedCount > 0) expect(text).toContain(`The other ${fpLedgerStats.untimedCount}`);
     expect(text).toContain("regenerated at every build");
     expect(text).not.toMatch(/\b(?:null|undefined|NaN)\b/);
