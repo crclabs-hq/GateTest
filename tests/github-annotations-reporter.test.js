@@ -232,7 +232,9 @@ test('omits file= when check has no file', () => {
 // checks tab; a passing gate, or a run outside Actions, emits none.
 test('blocked gate in Actions emits one "reproduce locally" notice with the replay command', () => {
   const saved = { ...process.env };
-  Object.assign(process.env, { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42' });
+  // Pin the server: a Gluecron runner exports GITHUB_SERVER_URL=https://gluecron.com,
+  // and the replay URL honours it (src/core/ci-run-url.js), so the test must not inherit it.
+  Object.assign(process.env, { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42', GITHUB_SERVER_URL: 'https://github.com' });
   try {
     const runner = makeRunner();
     new GithubAnnotationsReporter(runner);
@@ -241,7 +243,7 @@ test('blocked gate in Actions emits one "reproduce locally" notice with the repl
     const passed = captureStdout(() => runner.emit('suite:end', { gateStatus: 'PASSED', results: [] }));
     assert.doesNotMatch(passed, /reproduce locally/);
   } finally {
-    for (const k of ['GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID']) {
+    for (const k of ['GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID', 'GITHUB_SERVER_URL']) {
       if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
     }
   }
