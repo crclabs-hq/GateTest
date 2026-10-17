@@ -13,10 +13,11 @@
  *   - Real per-module completion events as the engine finishes each module
  *     (the engine's onProgress hook, through runEngineForTier's
  *     `onModuleEnd`), not a fake setTimeout-staggered animation.
- *   - A `module:locked` event for every catalogue module that did NOT run,
- *     sent once the run is over and taken from the modules the run returned
- *     (free-suite.js `describeFreeRun`), so "N of M ran" is the run's own
- *     number. Until 2026-10-16 these came from a list computed when the
+ *   - A `module:locked` event for every catalogue module the run did NOT
+ *     RETURN, sent once the run is over (free-suite.js `describeFreeRun`).
+ *     A returned module has its own card ("not checked" when skipped) and
+ *     is never also locked; "N of M checked" counts the cards that produced
+ *     a result (`moduleWasChecked`), so the number is the run's own. Until 2026-10-16 these came from a list computed when the
  *     route loaded: with the engine unresolvable it was `[]`, the run fell
  *     back to runTier and ran four modules, and the page said "0 of 122"
  *     and listed those four as locked.
@@ -87,13 +88,13 @@ const freeSuite = require("@/app/lib/free-suite") as {
   isFreeSuiteSource: (path: string) => boolean;
   tallyBands: (findings: PreviewFinding[]) => BandCounts;
   describeFreeRun: (
-    run: { modules: Array<{ name: string; skipped?: unknown }>; engineUsed: string },
+    run: { modules: Array<{ name: string; status?: string; skipped?: unknown }>; engineUsed: string },
     catalogue: typeof MODULE_CATEGORIES,
     totalModules: number
   ) => {
-    modulesRun: string[];
+    modulesChecked: string[];
     freeModules: number;
-    notRun: number;
+    notChecked: number;
     locked: Array<{ name: string; category: string }>;
     engine: boolean;
     engineNote: string | null;

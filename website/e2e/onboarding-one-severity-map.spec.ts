@@ -20,6 +20,7 @@ import { expect, test, type Locator } from "@playwright/test";
 import { E2E_SESSION_SECRET } from "./fixtures/e2e-env";
 import { expectNoHorizontalScroll, expectTapTargets, gotoInTheme, mockSalesStatusPaused, projectOf, saveScreen, TAP_TARGET_MIN } from "./helpers/onboarding";
 import { expectNoBannedHues, expectNoLightSurfacesInBlack, expectWordBesideEveryGlyph } from "./helpers/design-law";
+import { MODULE_CATEGORIES, totalModuleCount } from "../app/components/howitworks/modules-data";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { signShare } = require("../app/lib/share-token") as { signShare: (r: unknown) => string | null };
@@ -29,7 +30,14 @@ const severityMap = require("../app/lib/severity-map") as {
   SEVERITY_BANDS: Record<string, { glyphState: string; word: string }>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { FREE_SUITE_LABEL } = require("../app/lib/free-suite") as { FREE_SUITE_LABEL: string };
+const { FREE_SUITE_LABEL, describeFreeRun } = require("../app/lib/free-suite") as {
+  FREE_SUITE_LABEL: string;
+  describeFreeRun: (
+    run: { modules: Array<{ name: string; status: string; skipped?: string }>; engineUsed: string },
+    catalogue: typeof MODULE_CATEGORIES,
+    total: number
+  ) => { freeModules: number; locked: Array<{ name: string; category: string }>; upgradeNote: string; engineNote: string | null };
+};
 
 const SPEC = "onboarding-one-severity-map";
 
@@ -66,7 +74,7 @@ function signedResult(topFindings: unknown[], extra: Record<string, unknown> = {
     scopeLabel: "scanned 6 of 6 files",
     coverage: { filesAnalysed: 6, filesInRepo: 6, source: "archive", truncated: false, engineMs: 270, fetchMs: 300, wallMs: 700, scanned: 6, total: 6, partial: false },
     counts: { blocking: 1, held: 1, warning: 1, info: 1 },
-    topFindings, upgradeNote: `The ${FREE_SUITE_LABEL} ran 3 of 122 modules. 119 were not run.`,
+    topFindings, upgradeNote: `The ${FREE_SUITE_LABEL} checked 3 of 122 modules. 119 were not checked.`,
     ...extra,
   };
   const token = signShare(result);
@@ -159,7 +167,7 @@ test("a run the engine did not judge renders as cannot tell: no letter grade, th
     gradeSummary: `Cannot tell — not the engine. ${note}`,
     modules: ["syntax", "lint", "secrets", "codeQuality"].map((name) => ({ name, status: "passed", checks: 3, issues: 0, duration: 10 })),
     freeModules: 4,
-    upgradeNote: `The ${FREE_SUITE_LABEL} ran 4 of 122 modules. 118 were not run.`,
+    upgradeNote: `The ${FREE_SUITE_LABEL} checked 4 of 122 modules. 118 were not checked.`,
   });
 
   await gotoInTheme(page, `/playground?s=${token}`, theme);
@@ -175,10 +183,73 @@ test("a run the engine did not judge renders as cannot tell: no letter grade, th
   // No letter grade anywhere in the result; the run's own count, not 0.
   const main = page.locator("main");
   await expect(main.getByText(/Grade [A-F]\b/)).toHaveCount(0);
-  await expect(main).toContainText(`ran 4 of 122 modules`);
-  await expect(main.getByText(/ran 0 of/)).toHaveCount(0);
+  await expect(main).toContainText(`checked 4 of 122 modules`);
+  await expect(main.getByText(/checked 0 of/)).toHaveCount(0);
   await expectNoHorizontalScroll(page, "fallback result");
   await saveScreen(page, testInfo, SPEC, "3-not-engine");
+});
+
+test("a live run whose modules were all skipped: every card says not checked, none is also a locked chip, 0 checked", async ({ page }, testInfo) => {
+  // Onboarding PR 12 review (2026-10-16), measured on octocat/Hello-World:
+  // the runTier fallback skipped syntax / lint / codeQuality for "no matching
+  // files", and the page drew a "<name> — unlock with a paid scan" chip
+  // beside each one's own card and said "1/122 modules" beside four
+  // "not checked" cards. The locked list and the counts are the real
+  // describeFreeRun's over the real catalogue, as the stream route sends them.
+  const { theme } = projectOf(testInfo);
+  await mockSalesStatusPaused(page);
+  const modules = [
+    { name: "syntax", status: "skipped", checks: 0, issues: 0, duration: 1, skipped: "no readable files to parse" },
+    { name: "lint", status: "skipped", checks: 0, issues: 0, duration: 1, skipped: "no lintable source files" },
+    { name: "secrets", status: "skipped", checks: 0, issues: 0, duration: 1 },
+    { name: "codeQuality", status: "skipped", checks: 0, issues: 0, duration: 1, skipped: "no source files to inspect" },
+  ];
+  const total = totalModuleCount();
+  const ran = describeFreeRun({ modules, engineUsed: "runTier" }, MODULE_CATEGORIES, total);
+  const scannedAt = new Date().toISOString();
+  const complete = {
+    status: "complete", repo_url: "https://github.com/octocat/Hello-World", tier: "quick", suite: FREE_SUITE_LABEL,
+    engine: "runTier", engineNote: ran.engineNote, modules, totalModules: total, freeModules: ran.freeModules,
+    totalIssues: 0, duration: 4, healthScore: null, grade: "—", gradeColor: "#6b7280",
+    blockingCount: 0, heldCount: 0, warningCount: 0, infoCount: 0, countLabel: "no findings",
+    gradeSummary: "Not checked — no module produced a result.",
+    scanId: "scn_e2eallskipped0001", scannedAt, commitSha: null, branch: "master",
+    resultHeader: `octocat/Hello-World · ${scannedAt} · report scn_e2eallskipped0001`, scopeLabel: "scanned 1 of 1 files",
+    coverage: { filesAnalysed: 1, filesInRepo: 1, source: "archive", truncated: false, engineMs: 4, fetchMs: 10, wallMs: 30, scanned: 1, total: 1, partial: false },
+    viewer: { signedIn: false, canSignIn: false, canFix: false },
+    topFindings: [], counts: { blocking: 0, held: 0, warning: 0, info: 0 }, upgradeNote: ran.upgradeNote, shareToken: null,
+  };
+  const sse = [
+    ["start", { totalModules: total, freeModules: null, suite: FREE_SUITE_LABEL, repoUrl: complete.repo_url }],
+    ...modules.map((m) => ["module:end", m]),
+    ...ran.locked.map((m) => ["module:locked", m]),
+    ["complete", complete],
+  ].map(([event, data]) => `event: ${event}
+data: ${JSON.stringify(data)}
+
+`).join("");
+  await page.route("**/api/playground/scan/stream", (route) =>
+    route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream" }, body: sse }));
+
+  await gotoInTheme(page, `/playground?repo=${encodeURIComponent(complete.repo_url)}`, theme);
+  await settled(page.getByRole("paragraph").filter({ hasText: "report scn_e2eallskipped0001" })).toBeVisible();
+
+  const main = page.locator("main");
+  const grid = main.locator("[data-module-grid]");
+  for (const m of modules) {
+    const card = grid.locator(`[data-module="${m.name}"]`);
+    await expect(card).toBeVisible();
+    await expect(card.locator("[data-glyph]")).toHaveAttribute("data-glyph", "notChecked");
+    await expect(main.locator(`[title="${m.name} — unlock with a paid scan"]`), `${m.name} has a card, so no locked chip`).toHaveCount(0);
+  }
+  // Control: modules the run did not return are still drawn as locked.
+  expect(ran.locked.length).toBeGreaterThan(0);
+  await expect(main.locator(`[title="${ran.locked[0].name} — unlock with a paid scan"]`).first()).toBeVisible();
+  await expect(main).toContainText(`0/${total} modules`);
+  await expect(main).toContainText(`checked 0 of ${total} modules`);
+  await expectDesignLaw(grid, "all-skipped cards", theme);
+  await expectNoHorizontalScroll(page, "all-skipped result");
+  await saveScreen(page, testInfo, SPEC, "4-all-skipped");
 });
 
 test("control: an engine result shows no engine-verdict panel", async ({ page }, testInfo) => {

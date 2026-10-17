@@ -48,7 +48,7 @@ const freeSuite = require("@/app/lib/free-suite") as {
   FREE_SUITE_TIER: string;
   tallyBands: (findings: PreviewFinding[]) => Record<SeverityBand, number>;
   describeFreeRun: (
-    run: { modules: Array<{ name: string; skipped?: unknown }>; engineUsed: string },
+    run: { modules: Array<{ name: string; status?: string; skipped?: unknown }>; engineUsed: string },
     catalogue: typeof MODULE_CATEGORIES,
     totalModules: number
   ) => { freeModules: number; engineNote: string | null; upgradeNote: string };

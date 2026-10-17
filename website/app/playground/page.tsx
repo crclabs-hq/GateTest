@@ -25,7 +25,11 @@ const severityMap = require("@/app/lib/severity-map") as {
   bandInfo: (band: string) => { band: Band; glyphState: GlyphState; word: string; rank: number };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { FREE_SUITE_LABEL } = require("@/app/lib/free-suite") as { FREE_SUITE_LABEL: string };
+const { FREE_SUITE_LABEL, moduleWasChecked } = require("@/app/lib/free-suite") as {
+  FREE_SUITE_LABEL: string;
+  /** The one "produced a result" predicate: the card, the counts and the grade all read it. */
+  moduleWasChecked: (mod: { status?: string }) => boolean;
+};
 
 // One definition of the honesty formatting shared with the two API routes
 // (Doctrine #4) — the server-time headline (N3/F3) so a 0.1s engine number is
@@ -88,7 +92,7 @@ interface ScanResult {
   tier: string;
   modules: ModuleResult[];
   totalModules?: number;
-  /** The modules that RAN (free-suite.js describeFreeRun), not a list typed or cached anywhere. */
+  /** The modules that produced a result (free-suite.js describeFreeRun / moduleWasChecked), not a list typed or cached anywhere. */
   freeModules?: number;
   /** Which scanner judged the run: "cli" is the engine; "runTier" is the fallback. */
   engine?: string | null;
@@ -287,7 +291,7 @@ function ModuleCard({ mod }: { mod: ModuleResult }) {
   // Shape and word, never hue (design law): the module's worst band, a pass
   // when it ran and found nothing, or not checked when it did not run.
   const summary = moduleBandSummary(mod);
-  const skipped = mod.status === "skipped";
+  const skipped = !moduleWasChecked(mod);
   const glyph: GlyphState = skipped ? "notChecked" : summary.worst === null ? "pass" : severityMap.bandInfo(summary.worst).glyphState;
   const label = skipped ? "not checked" : summary.worst === null ? "passed" : summary.text;
   return (
@@ -308,11 +312,11 @@ function ModuleCard({ mod }: { mod: ModuleResult }) {
   );
 }
 
-// One chip per module in the full 122-module catalog that ISN'T part of
-// the free tier — the "X/120 complete" progress bar needs something to
-// count up to, and this is the shadow-preview mechanic (same pattern the
-// $29 tier's upsell already uses) rather than either lying about running
-// 122 modules for free or showing a misleadingly small "4/4" bar.
+// One chip per catalogue module the run did NOT return (free-suite.js
+// describeFreeRun). A returned module, even a skipped one, has its own card
+// saying "not checked" and never a chip: the chip's title says a paid scan
+// unlocks it, which is false for a module already in the free suite. The
+// chips are what the progress bar counts up to beside the cards.
 function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -545,7 +549,7 @@ export default function PlaygroundPage() {
           setLiveModules((prev) => [...prev, d]);
           const summary = moduleBandSummary(d);
           const name = MODULE_LABELS[d.name] || d.name;
-          if (d.status === "skipped") addLine("info", `${name} — not checked`);
+          if (!moduleWasChecked(d)) addLine("info", `${name} — not checked`);
           else if (summary.worst === null) addLine("pass", `${name} — ${d.checks} checks passed`);
           else addLine(summary.worst === "blocking" ? "fail" : "info", `${name} — ${summary.text}`);
         } else if (event === "module:locked") {

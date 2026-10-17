@@ -31,7 +31,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { scoreToGrade } = require('./health-score');
-const { engineVerdictOf } = require('./free-suite');
+const { engineVerdictOf, moduleWasChecked } = require('./free-suite');
 
 /** First blocking finding costs this; it alone drops the result below B. */
 const BLOCKING_FIRST_PENALTY = 30;
@@ -143,7 +143,8 @@ function formatFindingCounts(counts) {
  */
 function computeScanGrade(input) {
   const list = Array.isArray(input && input.modules) ? input.modules : [];
-  const ran = list.filter((m) => m && typeof m === 'object' && m.status && m.status !== 'skipped');
+  // The module card's predicate (free-suite.js): one definition of "produced a result".
+  const ran = list.filter(moduleWasChecked);
   const counts = normaliseCounts(input && input.counts);
   const countLabel = formatFindingCounts(counts);
 

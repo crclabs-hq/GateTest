@@ -110,7 +110,7 @@ describe('/playground on the runTier fallback: counts from the run, verdict not 
     const total = complete.data.totalModules;
 
     assert.equal(complete.data.freeModules, FALLBACK_MODULES.length, 'freeModules is the number of modules that ran');
-    assert.match(complete.data.upgradeNote, new RegExp(`ran ${FALLBACK_MODULES.length} of ${total} modules\\. ${total - FALLBACK_MODULES.length} were not run`));
+    assert.match(complete.data.upgradeNote, new RegExp(`checked ${FALLBACK_MODULES.length} of ${total} modules\\. ${total - FALLBACK_MODULES.length} were not checked`));
 
     const locked = events.filter((e) => e.event === 'module:locked').map((e) => e.data.name);
     for (const ran of FALLBACK_MODULES) {
@@ -134,15 +134,20 @@ describe('/playground on the runTier fallback: counts from the run, verdict not 
     assert.ok(complete.topFindings.length > 0, 'the findings are still listed — they are the fallback\'s, labelled');
   });
 
-  it('control: on the engine, the grade stands, lint (held back) is not counted as run, and no engine note is sent', async () => {
+  it('control: on the engine, the grade stands, lint (held back) is not counted as checked, and no engine note is sent', async () => {
     const { events } = await scan(streamWith(engineRun, { hosted: ['syntax', 'secrets', 'codeQuality'] }), '203.0.113.3');
     const complete = events.find((e) => e.event === 'complete').data;
     assert.equal(complete.engine, 'cli');
     assert.equal(complete.grade, 'A');
-    assert.equal(complete.freeModules, 3, 'syntax, secrets, codeQuality ran; lint was held back');
+    assert.equal(complete.freeModules, 3, 'syntax, secrets, codeQuality produced a result; lint was held back');
     assert.equal(complete.engineNote, null);
     const locked = events.filter((e) => e.event === 'module:locked').map((e) => e.data.name);
-    assert.ok(locked.includes('lint'), 'lint did not run, so it is listed as not run');
+    // lint was returned with a skip reason: its own card says "not checked".
+    // It is never also locked — a paid scan does not run it on the host either.
+    assert.ok(!locked.includes('lint'), 'a returned module is never streamed as locked');
+    const lint = complete.modules.find((m) => m.name === 'lint');
+    assert.equal(lint && lint.status, 'skipped', 'lint has its own card, which says not checked');
+    assert.ok(locked.length > 0, 'control: catalogue modules the run did not return are still locked');
   });
 });
 
@@ -212,5 +217,73 @@ describe('/playground copy: the free suite has one definition, generated from th
   it('the page renders the engine field: a run the engine did not judge shows a cannot-tell panel', () => {
     assert.match(page, /result\.engine/, 'page.tsx reads `engine` from the result');
     assert.match(page, /data-engine-verdict/, 'and renders a verdict panel for it');
+  });
+});
+
+describe('"checked" has one definition: the module card\'s, and a returned module is never locked', () => {
+  const { describeFreeRun, moduleWasChecked } = require('../website/app/lib/free-suite');
+  const MODULE_CATEGORIES_FOR_TEST = [
+    { title: 'Core', modules: [{ name: 'syntax' }, { name: 'lint' }, { name: 'secrets' }, { name: 'codeQuality' }] },
+    { title: 'More', modules: [{ name: 'deadCode' }] },
+  ];
+
+  /** The live repro (octocat/Hello-World, runTier fallback): every module skipped, three with a reason. */
+  const allSkipped = () => ({
+    engineUsed: 'runTier',
+    totalIssues: 0,
+    modules: [
+      { name: 'syntax', status: 'skipped', checks: 0, issues: 0, duration: 1, skipped: 'no readable files to parse' },
+      { name: 'lint', status: 'skipped', checks: 0, issues: 0, duration: 1, skipped: 'no lintable source files' },
+      { name: 'secrets', status: 'skipped', checks: 0, issues: 0, duration: 1 },
+      { name: 'codeQuality', status: 'skipped', checks: 0, issues: 0, duration: 1, skipped: 'no source files to inspect' },
+    ],
+  });
+
+  it('pure: a returned module with a skip reason is not locked, and nothing skipped counts as checked', () => {
+    const d = describeFreeRun(allSkipped(), MODULE_CATEGORIES_FOR_TEST, 5);
+    assert.deepEqual(d.locked.map((m) => m.name), ['deadCode'], 'only the catalogue module the run did not return is locked');
+    assert.equal(d.freeModules, 0, 'no module produced a result, as every card says "not checked"');
+    assert.match(d.upgradeNote, /checked 0 of 5 modules\. 5 were not checked\./);
+  });
+
+  it('pure control: passed and failed modules are checked; the counts follow the card predicate', () => {
+    const run = allSkipped();
+    run.modules[0].status = 'passed'; delete run.modules[0].skipped; run.modules[0].checks = 3;
+    run.modules[2].status = 'failed'; run.modules[2].checks = 2;
+    const d = describeFreeRun(run, MODULE_CATEGORIES_FOR_TEST, 5);
+    assert.equal(d.freeModules, 2);
+    assert.deepEqual(d.modulesChecked, ['syntax', 'secrets']);
+    for (const m of run.modules) {
+      assert.equal(d.modulesChecked.includes(m.name), moduleWasChecked(m), `${m.name}: the count and the card agree`);
+    }
+  });
+
+  it('engine path: a 0-check module (status skipped, no reason) is not counted as checked', () => {
+    const run = engineRun();
+    run.modules[2] = { name: 'secrets', status: 'skipped', checks: 0, issues: 0, duration: 0 };
+    const d = describeFreeRun(run, MODULE_CATEGORIES_FOR_TEST, 5);
+    assert.equal(d.freeModules, 2, 'syntax and codeQuality produced a result; secrets checked nothing');
+    assert.ok(!d.locked.some((m) => m.name === 'secrets' || m.name === 'lint'), 'returned modules are never locked');
+  });
+
+  it('/playground stream on the live repro: no locked chip for a module that has its own card', async () => {
+    const { events } = await scan(streamWith(allSkipped), '203.0.113.9');
+    const complete = events.find((e) => e.event === 'complete');
+    assert.ok(complete, `the stream completed: ${JSON.stringify(events.filter((e) => e.event === 'error'))}`);
+    const locked = events.filter((e) => e.event === 'module:locked').map((e) => e.data.name);
+    for (const m of complete.data.modules) {
+      assert.ok(!locked.includes(m.name), `${m.name} was returned (card "not checked"), so it is never "unlock with a paid scan"`);
+    }
+    assert.ok(locked.length > 0, 'control: catalogue modules the run did not return are still locked');
+    assert.equal(complete.data.freeModules, 0, 'four "not checked" cards are 0 checked, not 1');
+    assert.match(complete.data.upgradeNote, /checked 0 of \d+ modules/);
+  });
+
+  it('the card and the grade read the same predicate as the counts (one definition, imported)', () => {
+    const page = read('website/app/playground/page.tsx');
+    assert.match(page, /moduleWasChecked\(mod\)/, 'ModuleCard asks free-suite.js whether the module was checked');
+    assert.doesNotMatch(page, /const skipped = mod\.status === "skipped"/, 'no private card predicate');
+    const grade = read('website/app/lib/scan-grade.js');
+    assert.match(grade, /moduleWasChecked/, 'the grade counts modules that produced a result by the same predicate');
   });
 });

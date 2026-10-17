@@ -139,6 +139,21 @@ function engineVerdictOf(engineUsed) {
 }
 
 /**
+ * Did this module produce a result? The ONE definition of "checked" that the
+ * module card ("not checked" when false), the counts, the upgrade note and
+ * the grade (scan-grade.js) all read. A module the run returned with status
+ * "skipped" — whether the host held it back (`skipped` carries why), the
+ * fallback found no matching files (`skipped` carries why), or the engine
+ * ran it and it had nothing to check (no reason) — produced no result, and
+ * its card says "not checked"; counting it anywhere as checked would make
+ * the page disagree with itself (onboarding PR 12 review, 2026-10-16).
+ * @param {{ status?: string } | null | undefined} m  one returned module
+ */
+function moduleWasChecked(m) {
+  return Boolean(m && typeof m === 'object' && m.status && m.status !== 'skipped');
+}
+
+/**
  * What a free run actually did, read from the modules it RETURNED — never
  * from the list it was expected to run. Until 2026-10-16 /playground took
  * these numbers from `hostedModulesForTier("quick")` computed when the route
@@ -146,35 +161,41 @@ function engineVerdictOf(engineUsed) {
  * fell back to runTier and ran four modules, and the page said "0 of 122",
  * listed the four that ran as locked, and drew a "4/122" bar beside them.
  *
- * A module with a `skipped` reason was held back (the host never runs lint)
- * and did not run; a module with status "skipped" and no reason ran and had
- * nothing to check, so it is counted as run.
+ * Two questions, two predicates, never mixed:
+ *   - LOCKED = a catalogue module the run did not return at all. Only those
+ *     get a "unlock with a paid scan" chip. A returned module has its own
+ *     card; locking it too would tell the visitor that paying unlocks a
+ *     module that is already in the free suite (the fallback's skip reasons
+ *     are "no matching files", not "not in the free suite").
+ *   - CHECKED = `moduleWasChecked`, the card's predicate. `freeModules`,
+ *     the progress bar and the upgrade note count exactly the cards that do
+ *     not say "not checked".
  *
- * @param {{ modules?: Array<{ name?: string, skipped?: unknown }>, engineUsed?: string }} run
+ * @param {{ modules?: Array<{ name?: string, status?: string, skipped?: unknown }>, engineUsed?: string }} run
  * @param {Array<{ title: string, modules: Array<{ name: string }> }>} catalogue  MODULE_CATEGORIES
  * @param {number} totalModules  the catalogue's size (totalModuleCount())
  */
 function describeFreeRun(run, catalogue, totalModules) {
-  const modules = Array.isArray(run && run.modules) ? run.modules : [];
-  const modulesRun = modules.filter((m) => m && m.name && !m.skipped).map((m) => String(m.name));
-  const ran = new Set(modulesRun);
+  const modules = (Array.isArray(run && run.modules) ? run.modules : []).filter((m) => m && m.name);
+  const returned = new Set(modules.map((m) => String(m.name)));
+  const modulesChecked = modules.filter(moduleWasChecked).map((m) => String(m.name));
   const locked = [];
   for (const category of Array.isArray(catalogue) ? catalogue : []) {
     for (const mod of category.modules || []) {
-      if (!ran.has(mod.name)) locked.push({ name: mod.name, category: category.title });
+      if (!returned.has(mod.name)) locked.push({ name: mod.name, category: category.title });
     }
   }
   const total = Number.isFinite(totalModules) ? totalModules : 0;
-  const notRun = Math.max(0, total - modulesRun.length);
+  const notChecked = Math.max(0, total - modulesChecked.length);
   const verdict = engineVerdictOf(run && run.engineUsed);
   return {
-    modulesRun,
-    freeModules: modulesRun.length,
-    notRun,
+    modulesChecked,
+    freeModules: modulesChecked.length,
+    notChecked,
     locked,
     engine: verdict.engine,
     engineNote: verdict.note,
-    upgradeNote: `The ${FREE_SUITE_LABEL} ran ${modulesRun.length} of ${total} modules. ${notRun} were not run.`,
+    upgradeNote: `The ${FREE_SUITE_LABEL} checked ${modulesChecked.length} of ${total} modules. ${notChecked} were not checked.`,
   };
 }
 
@@ -190,5 +211,6 @@ module.exports = {
   freeSuiteFindings,
   tallyBands,
   engineVerdictOf,
+  moduleWasChecked,
   describeFreeRun,
 };
