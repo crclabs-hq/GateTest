@@ -874,6 +874,46 @@ describe('FakeFixDetector — an empty catch inside a string literal is display 
   });
 });
 
+// Review of PR #6537 (2026-10-16): the first cut masked JS/TS lines with
+// stripLineLiterals, the hash-comment fallback. It read `#` as a comment
+// start and did not know regex literals, so a real empty catch after a JS
+// private field or a quote inside a regex went silent. The mask now follows
+// the file's grammar (maskSource), and each blind spot has a control pair.
+describe('FakeFixDetector — the literal mask follows the file grammar', () => {
+  const diffFor = (file, added) => [
+    `diff --git a/${file} b/${file}`,
+    `--- a/${file}`,
+    `+++ b/${file}`,
+    '@@ -1,1 +1,2 @@',
+    ' const x = 1;',
+    `+${added}`,
+  ].join('\n');
+
+  async function emptyCatch(file, added) {
+    const result = new TestResult('fakeFixDetector');
+    result.start();
+    await new FakeFixDetector().run(result, makeConfig(diffFor(file, added)));
+    return findFailure(result, 'empty-catch');
+  }
+
+  for (const file of ['src/a.js', 'src/a.ts', 'src/a.jsx', 'src/a.tsx']) {
+    it(`POSITIVE ${file}: an empty catch after a private field fires`, async () => {
+      assert.ok(await emptyCatch(file, 'try { this.#flush(); } catch {}'));
+    });
+    it(`POSITIVE ${file}: an empty catch after a regex holding a quote fires`, async () => {
+      assert.ok(await emptyCatch(file, "const ok = /'/.test(s); try { run(); } catch (e) {}"));
+    });
+    it(`NEGATIVE ${file}: the same shapes inside a string stay quiet`, async () => {
+      assert.ok(!await emptyCatch(file, 'const msg = "this.#flush(); catch {} /\'/";'));
+      assert.ok(!await emptyCatch(file, "const ok = /'/.test(s); log('catch (e) {}');"));
+    });
+  }
+
+  it('POSITIVE: a plain empty catch still fires (baseline)', async () => {
+    assert.ok(await emptyCatch('src/a.js', 'try { run(); } catch (e) {}'));
+  });
+});
+
 describe('FakeFixDetectorModule — AI call failures are visible on the console line', () => {
   // 2026-09-26: three arena repair cycles printed "[AI] AI provider call failed
   // for this hunk" and nothing else; the 401 lived only in the JSON report's

@@ -22,7 +22,7 @@
 
 const BaseModule = require('./base-module');
 const { resolveDiffBase } = require('../core/diff-base');
-const { stripLineLiterals } = require('../core/source-strip');
+const { maskSource } = require('../core/source-strip');
 const https = require('https');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
@@ -324,7 +324,10 @@ const PATTERN_RULES = [
     // website/app/components/howitworks/modules-data.ts carries
     // `example: "catch (Exception e) {} at OrderService.java:301"`, and the
     // move-11 self-scan (2026-10-16) blocked on it once a neighbouring field
-    // on that line changed. Tested on the literal-masked line.
+    // on that line changed. Tested on the literal-masked line, masked with the
+    // file's own grammar (maskSource): the hash-comment line stripper read a
+    // JS private field `this.#x` as a comment and a quote inside a regex
+    // literal as a string, and silenced real empty catches (PR #6537 review).
     outsideLiterals: /\bcatch\s*(\([^)]*\))?\s*\{\s*\}/,
     severity: 'error',
     title: 'Empty catch block added',
@@ -777,7 +780,7 @@ class FakeFixDetectorModule extends BaseModule {
           if (rule.notInTests && this._isTestPath(hunk.file)) continue;
           if (rule.firstStatementOnly && !isFirstStatementOfBlock(hunk.lines, idx)) continue;
 
-          if (rule.outsideLiterals && !rule.outsideLiterals.test(stripLineLiterals(line.slice(1)))) continue;
+          if (rule.outsideLiterals && !rule.outsideLiterals.test(maskSource(line.slice(1), hunk.file))) continue;
 
           if (rule.pattern.test(line)) {
             if (rule.unlessReplacedBy && rule.unlessReplacedBy(hunk.lines, idx)) continue;
