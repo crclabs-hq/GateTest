@@ -6,15 +6,11 @@
  * none is ever shown as a zero, an empty list or "healthy".
  *
  * Sources, one round trip each:
- *   - env catalogue (in process, env-catalogue.js): secrets and readiness.
- *     Was: an in-process call to /api/status, whose body renames a missing
- *     vendor-named key to a neutral label — the page then matched the RAW
- *     name against it and a missing AI key read "present" (01-measure.md,
- *     admin-overview.ts:269,278 on cb26ff38). The catalogue is read directly
- *     and every secret is carried by its console id (catalogueId).
- *   - scan_queue, ONE aggregate row: worker, queue and git-host deliveries —
- *     including how long the oldest RUNNING row has been held, judged against
- *     the store's own STUCK_RUNNING_MINUTES (a worker that died mid-job).
+ *   - env catalogue, in process (lib/admin-overview-env.ts): secrets,
+ *     readiness and git-host ingress, every secret by its console id.
+ *   - scan_queue, ONE aggregate row: worker, queue and git-host deliveries,
+ *     with the age of the oldest RUNNING row (judged by the store's own
+ *     STUCK_RUNNING_MINUTES — a worker that died mid-job).
  *   - scans + customers, ONE aggregate row: volume and "Billed (scans)" —
  *     SUM(tier_price_usd) over COMPLETED scans only. Was every scan's list
  *     price, failed ones included, labelled "Revenue".
@@ -35,27 +31,17 @@ import {
   okRead,
   readinessFromSecrets,
   secretHref,
-  secretsFromCatalogue,
-  type CatalogueEntry,
   type IntegrationFacts,
   type OverviewFacts,
   type PanelRead,
   type QueueFacts,
   type ScanVolume,
-  type SecretProblem,
   type SecretsFacts,
 } from "@/app/lib/admin-overview-model";
 import { buildNextActions } from "@/app/lib/admin-next-actions";
+import { gitHostIngress, secretsFacts } from "@/app/lib/admin-overview-env";
 
 // CommonJS stores (same reason as the secrets panel: node:test requires them too).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const catalogue = require("@/app/lib/env-catalogue") as {
-  REQUIRED: Array<{ name: string; why: string }>;
-  IMPORTANT: Array<{ name: string; why: string }>;
-  ALIASES: Record<string, string[]>;
-  isSet: (name: string, env?: Record<string, string | undefined>) => boolean;
-  catalogueId: (name: string) => string;
-};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const tallrigPushEventStore = require("@/app/lib/tallrig-push-event-store") as {
   listRecent: (n: number) => Array<{ type: string | null; receivedAt: string }>;
@@ -122,26 +108,9 @@ const secondsOrNull = (v: unknown): number | null => (v === null || v === undefi
 
 // ── secrets and readiness ─────────────────────────────────────────────────
 
-function catalogueEntries(): CatalogueEntry[] {
-  const row = (tier: CatalogueEntry["tier"]) => (v: { name: string; why: string }) => ({
-    name: v.name,
-    id: catalogue.catalogueId(v.name),
-    tier,
-    why: v.why,
-  });
-  return [...catalogue.REQUIRED.map(row("required")), ...catalogue.IMPORTANT.map(row("important"))];
-}
-
-/** set / placeholder / missing for one name, aliases included; the value is never returned. */
-export function probeSecret(name: string, env: Record<string, string | undefined> = process.env): "set" | SecretProblem {
-  if (catalogue.isSet(name, env)) return "set";
-  const names = [name, ...(catalogue.ALIASES[name] ?? [])];
-  return names.some((n) => typeof env[n] === "string" && (env[n] as string).trim().length > 0) ? "placeholder" : "missing";
-}
-
 export function readSecrets(): PanelRead<SecretsFacts> {
   try {
-    return okRead(secretsFromCatalogue(catalogueEntries(), (n) => probeSecret(n)));
+    return okRead(secretsFacts());
   } catch (err) {
     return failedRead(`the environment catalogue could not be read: ${safeMessage(err)}`);
   }
@@ -179,13 +148,6 @@ async function readQueue(sql: Sql): Promise<PanelRead<QueueFacts>> {
   } catch (err) {
     return dbFailure(err, "scan_queue");
   }
-}
-
-function ingress() {
-  return {
-    gitHubApp: ["GITHUB_WEBHOOK_SECRET", "GATETEST_APP_ID", "GATETEST_PRIVATE_KEY"].every((n) => catalogue.isSet(n)),
-    gluecron: catalogue.isSet("GLUECRON_EMITTER_SECRET"),
-  };
 }
 
 // ── scans ─────────────────────────────────────────────────────────────────
@@ -263,7 +225,7 @@ export async function getOverviewFacts(nowMs: number = Date.now()): Promise<Over
     sql ? readScans(sql) : Promise.resolve(DB_UNSET()),
     readMarketplace(sql, nowMs),
   ]);
-  const ing = ingress();
+  const ing = gitHostIngress();
   const panels: OverviewFacts["panels"] = {
     readiness: secrets.state === "ok" ? okRead(readinessFromSecrets(secrets.value)) : secrets,
     queue,

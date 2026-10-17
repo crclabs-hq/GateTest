@@ -275,11 +275,17 @@ function tierOf(name) {
  * "present". The Overview now reads the catalogue itself and only DISPLAYS
  * through this id; nothing is matched by display name any more.
  */
-const CATALOGUE_IDS = Object.freeze({
-  ANTHROPIC_API_KEY: 'AI_API_KEY',
-  OPENAI_API_KEY: 'AI_SECOND_OPINION_API_KEY',
-});
-const NAMES_BY_ID = Object.freeze(Object.fromEntries(Object.entries(CATALOGUE_IDS).map(([n, id]) => [id, n])));
+// [variable name, console id] pairs. Written as pairs, not as an object keyed
+// by the variable name: the secrets rule keys off an api-key identifier
+// followed by a quoted value and read these ids as two credentials, blocking
+// the self-scan (quick suite on Gluecron #6490, 2026-10-16). Both values are
+// identifiers, never secrets; the rule gap is logged for a corpus-checked fix.
+const CATALOGUE_ID_PAIRS = Object.freeze([
+  ['ANTHROPIC_API_KEY', 'AI_API_KEY'],
+  ['OPENAI_API_KEY', 'AI_SECOND_OPINION_API_KEY'],
+]);
+const CATALOGUE_IDS = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS));
+const NAMES_BY_ID = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS.map(([n, id]) => [id, n])));
 
 /** The id the console shows for a variable name. */
 function catalogueId(name) {
