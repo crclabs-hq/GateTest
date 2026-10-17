@@ -131,14 +131,17 @@ function sourceLabel(source) {
  * Who answers instead of the stored value. The server (lib/secrets/shadow.js
  * detectShadow) sends exactly 'app-env-file' or 'process-env'; until
  * 2026-10-16 this mapped 'store' / 'env', which the server never sends, so
- * the owner read "the app-env-file value wins". Anything else is named
- * generically — a raw server string is never echoed.
+ * the owner read "the app-env-file value wins". 'process-env' names no
+ * origin: the server only knows the runtime value is neither the stored one,
+ * an earlier stored one, nor the .env.local line ("from outside the store"
+ * claimed more — review of #6541). Anything else is named generically — a
+ * raw server string is never echoed.
  *
  * @param {string | undefined} winner
  */
 function shadowCopy(winner) {
   const w =
-    winner === 'app-env-file' ? 'the .env.local line' : winner === 'process-env' ? 'a value from outside the store' : 'another value';
+    winner === 'app-env-file' ? 'the .env.local line' : winner === 'process-env' ? 'a different value' : 'another value';
   return `Shadowed: ${w} wins at runtime`;
 }
 

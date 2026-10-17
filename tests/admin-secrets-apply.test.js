@@ -150,6 +150,16 @@ describe('shadow detector — which value wins at runtime', () => {
     const r = detectShadow({ name: 'A_TOKEN', storedFingerprint: stored, runtimeEnv: { A_TOKEN: 'something-else' }, appEnv: new Map() });
     assert.deepEqual([r.shadowed, r.shadowWinner], [true, 'process-env']);
   });
+  it('the process holding an EARLIER stored value is not a shadow — the restart after the last apply is missing', () => {
+    // Red on 0651b253: detectShadow had no notion of the store's own history,
+    // so a rotated key read as shadowed by 'process-env'.
+    const priorFingerprints = new Set([fingerprint('the-old-stored-value')]);
+    const r = detectShadow({ name: 'A_TOKEN', storedFingerprint: stored, priorFingerprints, runtimeEnv: { A_TOKEN: 'the-old-stored-value' }, appEnv: new Map() });
+    assert.deepEqual([r.shadowed, r.live, r.source, r.shadowWinner], [false, false, 'store', undefined]);
+    // Control: the same history does not excuse a value the store never held.
+    const c = detectShadow({ name: 'A_TOKEN', storedFingerprint: stored, priorFingerprints, runtimeEnv: { A_TOKEN: 'something-else' }, appEnv: new Map() });
+    assert.deepEqual([c.shadowed, c.shadowWinner], [true, 'process-env']);
+  });
   it('stored but not yet in the process is pending, not shadowed; unstored is never shadowed', () => {
     assert.equal(detectShadow({ name: 'A_TOKEN', storedFingerprint: stored, runtimeEnv: {}, appEnv: null }).shadowed, false);
     assert.equal(detectShadow({ name: 'A_TOKEN', storedFingerprint: null, runtimeEnv: { A_TOKEN: 'x' }, appEnv: null }).source, 'env');
@@ -284,6 +294,51 @@ describe('panel flows (memory store, temp unit env file)', () => {
       assert.equal(by('RESEND_API_KEY').running, 'not_stored');
       assert.ok(body.items.every((i) => ['live', 'pending_restart', 'shadowed', 'not_stored'].includes(i.running)), 'every row says');
       assert.ok(!JSON.stringify(body).includes(STRIPE), 'no value leaves the listing');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('rotation waiting for the restart: the store\'s OWN older value in the process is pending_restart, not a shadow (review of #6541)', async () => {
+    // Red on 0651b253: after set v1 → apply → set v2 → apply, with the process
+    // still holding v1, the row came back shadowed:true, shadowWinner
+    // 'process-env', running 'shadowed' — "a value from outside the store
+    // wins" — when the process holds the store's own previous value and only
+    // the restart is missing (shadow.js's first listed cause).
+    const { store, dir, file } = setup();
+    try {
+      const { runningSummary } = require('../website/app/admin/secrets/running-logic.js');
+      await store.set('A_TOKEN', 'aaaa-v1-aaaa', WHO);
+      await store.set('B_TOKEN', 'bbbb-bbbb-bbbb', WHO);
+      await panel.applyNow({ store, unitEnvFile: file, ctx: WHO });
+      const running = { A_TOKEN: 'aaaa-v1-aaaa', B_TOKEN: 'bbbb-bbbb-bbbb' };
+      const before = await panel.buildListing({ store, runtimeEnv: running, appEnv: null, unitEnvFile: file });
+      assert.equal(before.items.find((i) => i.name === 'A_TOKEN').running, 'live');
+      await store.set('A_TOKEN', 'aaaa-v2-aaaa', WHO);
+      await panel.applyNow({ store, unitEnvFile: file, ctx: WHO });
+      assert.equal(parseEnvFile(fs.readFileSync(file, 'utf8')).get('A_TOKEN'), 'aaaa-v2-aaaa');
+      const after = await panel.buildListing({ store, runtimeEnv: running, appEnv: null, unitEnvFile: file });
+      const a = after.items.find((i) => i.name === 'A_TOKEN');
+      assert.deepEqual([a.running, a.shadowed, a.shadowWinner, a.source], ['pending_restart', false, undefined, 'store']);
+      const s = runningSummary(after);
+      assert.deepEqual([s.state, s.text, s.detail], ['waiting', '1 of 2 stored values are in the running process', '1 waiting for the restart']);
+      // Controls: a value the store never held is still a shadow, and an
+      // older value that is ALSO the raw .env.local line stays named as that
+      // line (a unit without platform.env would show exactly this) — the
+      // stricter answer, never downgraded to "waiting".
+      const foreign = await panel.buildListing({ store, runtimeEnv: { ...running, A_TOKEN: 'never-stored' }, appEnv: null, unitEnvFile: file });
+      const f = foreign.items.find((i) => i.name === 'A_TOKEN');
+      assert.deepEqual([f.running, f.shadowWinner], ['shadowed', 'process-env']);
+      const line = await panel.buildListing({ store, runtimeEnv: running, appEnv: new Map([['A_TOKEN', 'aaaa-v1-aaaa']]), unitEnvFile: file });
+      const l = line.items.find((i) => i.name === 'A_TOKEN');
+      assert.deepEqual([l.running, l.shadowWinner], ['shadowed', 'app-env-file']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('rotation history unreadable: the row stays "not running" (shadowed), never a pass', async () => {
+    const { store, dir, file } = setup();
+    try {
+      await store.set('A_TOKEN', 'aaaa-v1-aaaa', WHO);
+      await store.set('A_TOKEN', 'aaaa-v2-aaaa', WHO);
+      const blind = { ...store, allAudit: async () => { throw new Error('database_unavailable'); } };
+      const body = await panel.buildListing({ store: blind, runtimeEnv: { A_TOKEN: 'aaaa-v1-aaaa' }, appEnv: null, unitEnvFile: file });
+      assert.equal(body.items.find((i) => i.name === 'A_TOKEN').running, 'shadowed');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
   it('store down: every row is not_stored and storeReady is false, so the panel says cannot tell rather than "0 of 0"', async () => {

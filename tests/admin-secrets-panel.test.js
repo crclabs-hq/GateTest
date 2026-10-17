@@ -294,7 +294,11 @@ describe('logic.js', () => {
     // Red on the old code: it mapped 'env'/'store', which the server never
     // sends, and rendered "Shadowed: the app-env-file value wins at runtime".
     assert.equal(logic.shadowCopy('app-env-file'), 'Shadowed: the .env.local line wins at runtime');
-    assert.equal(logic.shadowCopy('process-env'), 'Shadowed: a value from outside the store wins at runtime');
+    // 'process-env' names NO origin (review of #6541): the server only knows
+    // the runtime value is neither the stored one, an earlier stored one, nor
+    // the .env.local line — "from outside the store" claimed more than that.
+    assert.equal(logic.shadowCopy('process-env'), 'Shadowed: a different value wins at runtime');
+    assert.doesNotMatch(logic.shadowCopy('process-env'), /outside|store/);
     // Control: anything else is named generically, the raw string never echoed.
     assert.equal(logic.shadowCopy('<b>x</b>'), 'Shadowed: another value wins at runtime');
     assert.equal(logic.shadowCopy(undefined), 'Shadowed: another value wins at runtime');

@@ -114,6 +114,20 @@ test.describe("the running-process card: three states", () => {
     await expect(page.locator("body")).not.toContainText(/restarts (automatically|itself)/);
   });
 
+  test("rotation waiting for its restart reads waiting; a process-env shadow names no origin (review of #6541)", async ({ page }) => {
+    // What the server now sends for a rotated key whose restart is missing
+    // (pending_restart, source store), beside a real process-env shadow.
+    await openPanel(page, listing([
+      { name: "A_TOKEN", running: "pending_restart", source: "store" },
+      { name: "B_TOKEN", running: "shadowed", shadowWinner: "process-env", source: "both" },
+    ]));
+    await expect(card(page)).toContainText("0 of 2 stored values are in the running process");
+    await expect(card(page)).toContainText("1 waiting for the restart · 1 shadowed by another value");
+    await expect(row(page, "A_TOKEN").locator("[data-running]")).toHaveText("Waiting for the restart");
+    await expect(page.locator(".gs-callout")).toHaveText("Shadowed: a different value wins at runtime");
+    await expect(page.locator("body")).not.toContainText("outside the store");
+  });
+
   test("ok: every stored value is running — the only accented mark is pass", async ({ page }) => {
     await openPanel(page, ALL_LIVE);
     await expect(card(page)).toHaveAttribute("data-running-state", "ok");

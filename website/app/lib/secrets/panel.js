@@ -63,10 +63,12 @@ function envState(name, env) {
 /**
  * Is the STORED value the one the running process holds? One of:
  *   'live'            — process.env[name] has the stored value (fingerprint match)
- *   'pending_restart' — stored, but the running process has no value for it:
+ *   'pending_restart' — stored, but the running process has no value for it,
+ *                       or still holds an EARLIER stored value (a rotation):
  *                       the env file has not been applied, or the service has
  *                       not restarted since (nothing else answers in its place)
- *   'shadowed'        — stored, but a DIFFERENT value is in the process
+ *   'shadowed'        — stored, but a value the store's history does not
+ *                       account for is in the process
  *   'not_stored'      — the panel's store holds no row for this name
  * Before 2026-10-16 the listing dropped detectShadow's `live` flag, so a
  * stored value that never reached the process read as a plain stored row
@@ -81,6 +83,30 @@ function runningStateOf(row, shadow) {
   if (!row) return NOT_STORED;
   if (shadow.shadowed) return SHADOWED;
   return shadow.live ? LIVE : PENDING;
+}
+
+const SET_DETAIL_RE = /^(?:created fingerprint ([0-9a-f]{8})|fingerprint ([0-9a-f]{8})->([0-9a-f]{8}))$/;
+
+/**
+ * name → every fingerprint the store has held for it, read from the audited
+ * sets (store.js writes 'created fingerprint Y' / 'fingerprint X->Y'). Lets
+ * detectShadow tell a rotation waiting for its restart from a real shadow
+ * (review of #6541, 2026-10-16). Fingerprints only, never a value. When the
+ * audit cannot be read the map is empty: such a row stays 'shadowed' — "not
+ * running" — which is never a pass.
+ */
+async function storedFingerprintHistory(store) {
+  const out = new Map();
+  let rows;
+  try { rows = await store.allAudit(); } catch { return out; }
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || r.action !== 'set' || r.outcome !== 'ok' || !r.name) continue;
+    const m = SET_DETAIL_RE.exec(r.detail || '');
+    if (!m) continue;
+    if (!out.has(r.name)) out.set(r.name, new Set());
+    for (const f of m.slice(1)) if (f) out.get(r.name).add(f);
+  }
+  return out;
 }
 
 async function storedValue(store, name) {
@@ -123,6 +149,7 @@ async function buildListing(d) {
     entries.push({ name, tier: 'custom', why: 'set in the server env file — not in the catalogue', fromServerFile: true });
   }
 
+  const history = rows.length ? await storedFingerprintHistory(d.store) : new Map();
   const items = [];
   for (const e of entries) {
     const row = byName.get(e.name) || null;
@@ -133,7 +160,10 @@ async function buildListing(d) {
       const sv = status.storeReady ? await storedValue(d.store, e.name) : { error: storeError };
       if (sv.error) { state = 'set'; error = sv.error; } else { state = stateOf(e.name, sv.value); }
     }
-    const shadow = detectShadow({ name: e.name, storedFingerprint: row ? row.fingerprint : null, runtimeEnv: d.runtimeEnv, appEnv: d.appEnv });
+    const shadow = detectShadow({
+      name: e.name, storedFingerprint: row ? row.fingerprint : null, priorFingerprints: history.get(e.name),
+      runtimeEnv: d.runtimeEnv, appEnv: d.appEnv,
+    });
     items.push({
       name: e.name, tier: e.tier, why: e.why, state, source: shadow.source,
       shadowed: shadow.shadowed, ...(shadow.shadowWinner ? { shadowWinner: shadow.shadowWinner } : {}),
