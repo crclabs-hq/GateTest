@@ -9,7 +9,9 @@
  *   - the module names are the progressbar's accessible description;
  *   - an error fixture shows one sentence, its code and a next step, and no
  *     `{` anywhere on the page (every SSE error printed its raw JSON);
- *   - "Sign in to fix" shows only while sales are open;
+ *   - "Sign in to fix" shows only while sales are open, and is a 24 px target;
+ *   - no price or checkout link while the sales switch is loading or
+ *     unreadable (500): the cannot-tell line instead (review of #6505);
  *   - the playground copy fixes (glyphs not emoji, no "battle-tested",
  *     the retention line instead of "We store nothing", a repository-only
  *     label, one badge statement).
@@ -29,6 +31,8 @@ import { expectNoBannedHues, expectNoLightSurfacesInBlack, expectWordBesideEvery
 const scanError = require("../app/lib/scan-error") as {
   scanErrorView: (code: string, opts?: { retryAt?: string }) => { code: string; sentence: string; retry: boolean; local: boolean };
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const salesPause = require("../app/lib/sales-pause") as { SALES_UNKNOWN_LINE: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { TIERS } = require("../app/lib/scan-modules/types") as { TIERS: Record<string, string[]> };
 
@@ -130,6 +134,17 @@ async function expectDesignLaw(page: Page, theme: "white" | "black", where: stri
   await expectNoHorizontalScroll(page, where);
 }
 
+/**
+ * The result state: every target at least 24 px and no sideways scroll (the
+ * gated fix prompts appear here). The hue law is not asserted on the result
+ * yet: its module cards still use the green / amber pass-warn palette, which
+ * predates this PR and is reported for its own change.
+ */
+async function expectResultTargets(page: Page, where: string): Promise<void> {
+  await expectTapTargets(page, TAP_TARGET_MIN.wcag, where);
+  await expectNoHorizontalScroll(page, where);
+}
+
 // `next dev` compiles /playground on first request; a loaded machine needs time.
 test.describe.configure({ timeout: 300_000 });
 
@@ -190,6 +205,8 @@ test("progress counts finished modules only, never decreases, and is described b
   // One badge statement.
   await expect(page.getByText("This free scan does not update it.")).toHaveCount(1);
   await expect(page.getByText(/updates after every scan/)).toHaveCount(0);
+  await expect(page.getByText(/\$\d{2,3}\b/)).toHaveCount(0);
+  await expectResultTargets(page, "result, sales paused");
   await saveScreen(page, testInfo, SPEC, "2-result-paused");
 });
 
@@ -203,6 +220,48 @@ test("control: with sales open, the signed-out visitor is offered Sign in to fix
   await closeStream(page);
   await expect(page.getByRole("heading", { level: 2, name: COMPLETE.countLabel })).toBeVisible();
   await expect(page.getByRole("link", { name: "Sign in to fix" })).toBeVisible();
+  // Control for the cannot-tell cases below: with sales open the prices show.
+  await expect(page.getByRole("link", { name: "Full Scan — $99" })).toBeVisible();
+  // The result state is where the gated prompts appear: every target ≥ 24 px.
+  await expectResultTargets(page, "result, sales open");
+  await saveScreen(page, testInfo, SPEC, "2-result-open");
+});
+
+/** Shows the result with the sales switch in a state that is neither open nor paused. */
+async function resultWithSalesSwitch(page: Page, theme: "white" | "black", answer: "500" | "never"): Promise<void> {
+  await page.route("**/api/sales-status", (route) =>
+    answer === "500"
+      ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) })
+      : new Promise<void>(() => { /* never answered: the switch stays "loading" */ }));
+  await gotoInTheme(page, "/playground", theme);
+  await startScan(page);
+  await push(page, "start", START);
+  await push(page, "complete", COMPLETE);
+  await closeStream(page);
+  await expect(page.getByRole("heading", { level: 2, name: COMPLETE.countLabel })).toBeVisible();
+}
+
+async function expectNothingSold(page: Page): Promise<void> {
+  await expect(page.getByText(/\$\d{2,3}\b/), "no price while the switch cannot be read").toHaveCount(0);
+  await expect(page.locator('a[href^="/checkout"]'), "no checkout link while the switch cannot be read").toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Sign in to fix" })).toHaveCount(0);
+  await expect(page.getByText("Fix This PR")).toHaveCount(0);
+}
+
+test("sales switch unreadable (500): no price, the cannot-tell line instead", async ({ page }, testInfo) => {
+  const { theme } = projectOf(testInfo);
+  await resultWithSalesSwitch(page, theme, "500");
+  await expect(page.locator('[data-sales-gate="unknown"]')).toBeVisible();
+  await expect(page.locator('[data-sales-gate="unknown"]')).toContainText(salesPause.SALES_UNKNOWN_LINE);
+  await expectNothingSold(page);
+  await expectResultTargets(page, "result, sales cannot tell");
+  await saveScreen(page, testInfo, SPEC, "2-result-cannot-tell");
+});
+
+test("sales switch never answers (loading): no price", async ({ page }, testInfo) => {
+  const { theme } = projectOf(testInfo);
+  await resultWithSalesSwitch(page, theme, "never");
+  await expectNothingSold(page);
 });
 
 const ERROR_FIXTURES: Array<{ name: string; data: Pushable; code: string; retryAt?: string }> = [

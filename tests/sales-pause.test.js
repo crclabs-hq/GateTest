@@ -179,6 +179,30 @@ describe('one sales gate for every paid prompt', () => {
     assert.doesNotMatch(src, /<SalesGate\b|useSalesGate\(/, 'a gate with nothing to gate is dead code');
   });
 
+  it('the playground prices render only through the gate, never while loading or unreadable (onboarding PR 3)', () => {
+    // Review of #6505: the upgrade card read `salesPaused ? message : prices`,
+    // so a loading or unreadable switch (state "loading" / "unknown") showed
+    // $99 / $199 / $399. Every price on the page must sit inside <SalesGate>,
+    // whose children render only for state "open".
+    const src = read('playground/page.tsx');
+    const prices = [...src.matchAll(/\$\d+/g)].map((m) => m.index);
+    assert.ok(prices.length >= 3, `control: the playground still names its three prices (found ${prices.length})`);
+    for (const at of prices) {
+      const open = src.lastIndexOf('<SalesGate', at);
+      const close = src.lastIndexOf('</SalesGate>', at);
+      assert.ok(open !== -1 && open > close, `the price at offset ${at} is outside <SalesGate>`);
+    }
+    assert.doesNotMatch(src, /salesPaused \? \(/, 'a paused-or-else branch sells while the switch is loading or unreadable');
+  });
+
+  it('the playground "Sign in to fix" prompt is at least a 24 px target (onboarding PR 3)', () => {
+    const src = read('playground/page.tsx');
+    const at = src.indexOf('href="/api/auth/github"');
+    assert.ok(at !== -1, 'control: the playground still offers the sign-in prompt');
+    const tag = src.slice(at, src.indexOf('>', at));
+    assert.match(tag, /className="[^"]*\bmin-h-6\b/, 'the sign-in prompt must be at least 24 px tall');
+  });
+
   it('the dashboard never links a CTA to the price table except through the gate', () => {
     const src = read('dashboard/page.tsx');
     const hrefs = src.match(/href=["'{`][^"'}`]*#pricing/g) || [];

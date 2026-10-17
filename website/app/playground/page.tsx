@@ -10,6 +10,7 @@ import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesGate } from "@/app/components/useSalesStatus";
+import { SalesGate } from "@/app/components/SalesGate";
 import SaveScan, { SavedWithoutResult, savedShareToken } from "@/app/components/SaveScan";
 import { TIERS } from "@/app/lib/scan-modules/types";
 import { ScanProgress, type ProgressViewModel } from "./_components/ScanProgress";
@@ -406,12 +407,11 @@ function CardGlyph({ name }: { name: "modules" | "target" | "clock" }) {
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function PlaygroundPage() {
-  // Sales paused (lib/sales-pause.js): no paid upgrade links while nothing is
-  // on sale. The two per-finding fix prompts (the checkout link and the
-  // sign-in link) show only when sales are KNOWN to be open — loading or an unreadable
-  // switch is "cannot tell", never open (onboarding PR 3).
+  // Sales paused (lib/sales-pause.js): no paid prompt unless sales are KNOWN
+  // to be open — loading or an unreadable switch is "cannot tell", never open
+  // (onboarding PR 3). The per-finding fix prompts read `salesOpen`; the
+  // upgrade card's prices sit inside <SalesGate>, the one gate.
   const salesGate = useSalesGate();
-  const salesPaused = salesGate.state === "paused";
   const salesMessage = salesGate.state === "paused" ? salesGate.message : undefined;
   const salesOpen = salesGate.state === "open";
   const [url, setUrl]             = useState("");
@@ -870,7 +870,7 @@ export default function PlaygroundPage() {
                               // eslint-disable-next-line @next/next/no-html-link-for-pages -- an API route that redirects to GitHub: a full navigation, never a client-side page change
                               <a
                                 href="/api/auth/github"
-                                className="shrink-0 text-xs font-mono text-muted hover:text-foreground underline whitespace-nowrap"
+                                className="shrink-0 inline-flex min-h-6 items-center text-xs font-mono text-muted hover:text-foreground underline whitespace-nowrap"
                                 title="Sign in to check whether you can open a fix PR on this repository"
                               >
                                 Sign in to fix
@@ -892,10 +892,11 @@ export default function PlaygroundPage() {
                       secret rotation age, PR size enforcement, and {totalModuleCount() - QUICK_MODULES.length} more checks.
                     </p>
                   </div>
-                  {salesPaused ? (
-                    <p role="status" className="text-sm text-foreground-secondary">{salesMessage}</p>
-                  ) : (
-                  <>
+                  {/* Prices render only when sales are KNOWN to be open: the one
+                      gate shows nothing while loading and the cannot-tell line
+                      when the switch is unreadable. A paused switch with its
+                      own message shows that message. */}
+                  <SalesGate closed={salesMessage ? <p role="status" className="text-sm text-foreground-secondary">{salesMessage}</p> : undefined}>
                   <div className="flex flex-wrap gap-3">
                     <Link
                       href={`/checkout?tier=full&repo=${encodeURIComponent(result.repo_url)}`}
@@ -919,8 +920,7 @@ export default function PlaygroundPage() {
                   <p className="text-xs text-muted">
                     One-time payment · Never auto-renews · Results in minutes
                   </p>
-                  </>
-                  )}
+                  </SalesGate>
                   {SAMPLE_REPORT_LINK && (
                   <p className="text-xs text-muted">
                     Not sure what a full report looks like?{" "}
