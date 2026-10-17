@@ -96,6 +96,29 @@ function budgetVerdictSentence(summary) {
 }
 
 /**
+ * The console headline for a budget-cut verdict — `[banner, sentence]`, or
+ * null for any other verdict. No pass colour: the shape carries the state.
+ */
+function budgetBannerLines(summary) {
+  const status = summary && summary.gateStatus;
+  if (status !== 'PARTIAL' && status !== 'NOT_CHECKED') return null;
+  return [`GATE: ${GATE_SHAPES[status]} ${GATE_LABELS[status]}`, budgetVerdictSentence(summary)];
+}
+
+/**
+ * The "Modules:" line. "0/0 passed" over a budget that started nothing read
+ * as a clean run, so the cut is stated on the same line (move 4 gap).
+ */
+function modulesLine(summary) {
+  const m = summary.modules || {};
+  const b = summary.budget;
+  const cut = b && b.deferredCount > 0
+    ? ` — ${b.deferredCount} of ${b.intended} never started (budget ${b.seconds}s)`
+    : '';
+  return `Modules:  ${m.passed}/${m.total} passed${cut}`;
+}
+
+/**
  * Was this BLOCKED verdict caused by `--strict` on an empty tree, and by
  * nothing else? The runner records it as `emptyScanStrict`; a summary
  * without the field (an older on-disk report) falls back to the only shape
@@ -127,6 +150,13 @@ function blockedByStrictEmpty(summary) {
 function emptyScanVerdictLine(summary) {
   if (!summary || summary.nothingChecked !== true) return null;
   const status = summary.gateStatus;
+  // A PASSED that GATETEST_ADMIN=1 softened from BLOCKED is not "passed by
+  // default" — it may have been --strict that blocked (review of PR #6491,
+  // head 37be6efe: "pass --strict to make an empty scan fail" printed while
+  // --strict was set).
+  if (status === 'PASSED' && summary.adminOverride === true) {
+    return 'GATETEST_ADMIN=1 softened a BLOCKED verdict to PASSED, and no source file was inspected. Unset GATETEST_ADMIN to enforce, and check the --project path.';
+  }
   if (status === 'PASSED') {
     return 'Every module passed by default, not by inspection. Check the --project path, or pass --strict to make an empty scan fail.';
   }
@@ -144,4 +174,6 @@ function emptyScanVerdictLine(summary) {
   return `Cannot tell: verdict ${String(status)} is not one this line knows, and no source file was inspected. Check the --project path.`;
 }
 
-module.exports = { resolveGateStatus, budgetVerdictSentence, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES };
+module.exports = {
+  resolveGateStatus, budgetVerdictSentence, budgetBannerLines, modulesLine, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES,
+};

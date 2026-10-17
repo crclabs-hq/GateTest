@@ -1533,7 +1533,14 @@ class GateTestRunner extends EventEmitter {
     if (adminOverrideActive) {
       console.error(adminOverride.notice({ totalBlockingErrors, failedModules: failed.length }));
     }
-    const gateStatus = adminOverrideActive ? 'PASSED' : rawGateStatus;
+    // Softening opens the gate; it never un-cuts a budget. The softened
+    // verdict goes through the same one decision with `gateOpen: true`, so a
+    // budget-limited run lands on PARTIAL / NOT_CHECKED, never PASSED
+    // (review of PR #6491, head 37be6efe: GATETEST_ADMIN=1 --budget 0
+    // --strict printed "GATE: PASSED (budget-limited ...)" and exited 0).
+    const gateStatus = adminOverrideActive
+      ? resolveGateStatus({ gateOpen: true, reportOnly: reportOnlyActive, modulesRan: this.results.length, budgetDeferred: budgetDeferredCount })
+      : rawGateStatus;
 
     // Finding registry: one defect = one finding across modules, ranked by
     // blocking → severity → confidence. Counts above are UNTOUCHED (the gate

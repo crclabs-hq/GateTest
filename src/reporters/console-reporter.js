@@ -11,7 +11,7 @@ const { suggestLine } = require('../core/ignore-file');
 const { replayCommand } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
-const { budgetVerdictSentence, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES } = require('../core/gate-status');
+const { budgetBannerLines, modulesLine, emptyScanVerdictLine } = require('../core/gate-status');
 
 class ConsoleReporter {
   /**
@@ -254,20 +254,14 @@ class ConsoleReporter {
       // a skim-reader looks; the Mode line below says why.
       const errors = (summary.checks && summary.checks.errors) || 0;
       console.log(`${COLORS.bold}${COLORS.yellow}  REPORT ONLY — ${errors} error${errors === 1 ? '' : 's'}, gate not applied  ${COLORS.reset}`);
-    } else if (summary.gateStatus === 'PARTIAL' || summary.gateStatus === 'NOT_CHECKED') {
-      // Move 4 gap (2026-10-15) — a budget cut is never a green banner: no
-      // pass colour, the shape carries the state, and the sentence says how
-      // much never ran (src/core/gate-status.js, one copy for every surface).
-      console.log(`${COLORS.bold}  GATE: ${GATE_SHAPES[summary.gateStatus]} ${GATE_LABELS[summary.gateStatus]}  ${COLORS.reset}`);
-      console.log(`  ${budgetVerdictSentence(summary)}`);
+    } else if (budgetBannerLines(summary)) {
+      // Move 4 gap — a budget cut is PARTIAL / NOT_CHECKED, never a green
+      // banner (src/core/gate-status.js owns the words for every surface).
+      const [banner, sentence] = budgetBannerLines(summary);
+      console.log(`${COLORS.bold}  ${banner}  ${COLORS.reset}`);
+      console.log(`  ${sentence}`);
     } else if (summary.gateStatus === 'PASSED') {
-      // Move 4 — a budget-limited PASS must never read identically to a
-      // full, unlimited one: some of the modules that would have decided
-      // this verdict never ran (Forbidden #16 — never a fake pass).
-      const budgetNote = summary.budgetLimited
-        ? ` (budget-limited: ${summary.budgetDeferredCount} module${summary.budgetDeferredCount === 1 ? '' : 's'} deferred)`
-        : '';
-      console.log(`${COLORS.bold}${COLORS.bgGreen}${COLORS.white}  GATE: PASSED${budgetNote}  ${COLORS.reset}`);
+      console.log(`${COLORS.bold}${COLORS.bgGreen}${COLORS.white}  GATE: PASSED  ${COLORS.reset}`);
     } else {
       console.log(`${COLORS.bold}${COLORS.bgRed}${COLORS.white}  GATE: BLOCKED  ${COLORS.reset}`);
       // First line under a red gate in CI: the command that reproduces it
@@ -331,13 +325,7 @@ class ConsoleReporter {
     if (summary.gitignoreSkip) {
       console.log(`${COLORS.dim}  Not checked: ${summary.gitignoreSkip.count} gitignored path(s) skipped (--include-ignored to scan them)${COLORS.reset}`);
     }
-    // "0/0 passed" over a budget that started nothing read as a clean run;
-    // the cut is stated on the same line (move 4 gap).
-    const budget = summary.budget;
-    const cutNote = budget && budget.deferredCount > 0
-      ? ` — ${budget.deferredCount} of ${budget.intended} never started (budget ${budget.seconds}s)`
-      : '';
-    console.log(`  Modules:  ${summary.modules.passed}/${summary.modules.total} passed${cutNote}`);
+    console.log(`  ${modulesLine(summary)}`);
     // "86/89 passed" reads as "the whole engine ran". When a suite
     // deliberately holds a module back, saying so here is the difference
     // between a documented trade-off and a silent coverage cut

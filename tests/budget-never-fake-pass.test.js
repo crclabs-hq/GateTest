@@ -54,8 +54,8 @@ function evalFixture() {
   return dir;
 }
 
-function runCli(args) {
-  const env = { ...process.env, GATETEST_NO_TELEMETRY: '1', GATETEST_NO_ARTIFACTS: '1', NO_COLOR: '1', GATETEST_ADMIN: '' };
+function runCli(args, extraEnv = {}) {
+  const env = { ...process.env, GATETEST_NO_TELEMETRY: '1', GATETEST_NO_ARTIFACTS: '1', NO_COLOR: '1', GATETEST_ADMIN: '', ...extraEnv };
   delete env.GATETEST_BUDGET_S;
   const res = spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', timeout: 110000, env });
   return { ...res, all: `${res.stdout}\n${res.stderr}`.replace(ANSI_RE, '') };
@@ -336,5 +336,115 @@ describe('empty tree + --budget 0 — the empty-scan line names the real verdict
     const strict = runCli(['--project', dir, '--suite', 'quick', '--budget', '0', '--strict']);
     assert.equal(strict.status, 1, strict.all);
     assert.match(strict.all, /because --strict was set/);
+  });
+});
+
+// Review finding on PR #6491 (head 37be6efe): with GATETEST_ADMIN=1 the
+// runner softened ANY BLOCKED straight to PASSED, budget cut or not.
+// `GATETEST_ADMIN=1 gatetest --suite quick --budget 0 --strict` over a
+// README-only tree printed "GATE: PASSED (budget-limited: 42 modules
+// deferred)" and exited 0 — the defect this PR removes, back by another
+// door. Softening opens the gate; it never un-cuts a budget. Control pair:
+// the same override with no budget still softens to PASSED.
+describe('GATETEST_ADMIN=1 + --budget — softening never un-cuts a budget', () => {
+  const { GateTestConfig } = require('../src/core/config');
+  const STRICT_HINT_RE = /pass --strict to make an empty scan fail/;
+
+  async function withAdmin(fn) {
+    const prev = process.env.GATETEST_ADMIN;
+    process.env.GATETEST_ADMIN = '1';
+    const origErr = console.error;
+    console.error = () => {}; // the softening notice — asserted by tests/admin-override.test.js
+    try { return await fn(); } finally {
+      console.error = origErr;
+      if (prev === undefined) delete process.env.GATETEST_ADMIN; else process.env.GATETEST_ADMIN = prev;
+    }
+  }
+  function readmeOnlyTree() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-budget-admin-'));
+    fixtures.push(dir);
+    fs.writeFileSync(path.join(dir, 'README.md'), '# only docs here\n');
+    return dir;
+  }
+  function consoleText(summary) {
+    const runner = new EventEmitter();
+    runner.options = {};
+    new ConsoleReporter(runner);
+    const lines = [];
+    const orig = console.log;
+    console.log = (...a) => lines.push(a.join(' '));
+    try { runner.emit('suite:end', summary); } finally { console.log = orig; }
+    return lines.join('\n').replace(ANSI_RE, '');
+  }
+
+  test('control: no budget, a blocking module → softened to PASSED (the override still works)', async () => {
+    const s = await withAdmin(async () => {
+      const runner = makeRunner({ parallel: false });
+      runner.register('codeQuality', blockingModule());
+      return runner.run(['codeQuality']);
+    });
+    assert.equal(s.rawGateStatus, 'BLOCKED');
+    assert.equal(s.adminOverride, true);
+    assert.equal(s.gateStatus, 'PASSED');
+  });
+
+  test('--budget 0 --strict on an empty tree → NOT_CHECKED, not PASSED (red on 37be6efe)', async () => {
+    const s = await withAdmin(async () => {
+      const runner = new GateTestRunner(new GateTestConfig(readmeOnlyTree()), { parallel: false, budgetMs: 0, strict: true });
+      runner.register('codeQuality', okModule());
+      return runner.run(['codeQuality']);
+    });
+    assert.equal(s.rawGateStatus, 'BLOCKED', 'the raw verdict is the --strict empty-scan block');
+    assert.equal(s.adminOverride, true);
+    assert.equal(s.gateStatus, 'NOT_CHECKED');
+    assert.equal(scanExitCode(s, { strict: true }), USAGE_EXIT_CODE);
+    const text = consoleText(s);
+    assert.doesNotMatch(text, FAKE_PASS_RE);
+    assert.doesNotMatch(text, STRICT_HINT_RE);
+    assert.match(text, /GATE: ◌ NOT CHECKED/);
+  });
+
+  test('a blocking module ran, the rest were cut → PARTIAL, not PASSED (red on 37be6efe)', async () => {
+    const s = await withAdmin(async () => {
+      const runner = makeRunner({ parallel: false, budgetMs: 500 });
+      runner.register('first', blockingModule(600));
+      runner.register('second', okModule());
+      return runner.run(['first', 'second']);
+    });
+    assert.equal(s.rawGateStatus, 'BLOCKED');
+    assert.equal(s.adminOverride, true);
+    assert.equal(s.gateStatus, 'PARTIAL');
+    assert.doesNotMatch(consoleText(s), FAKE_PASS_RE);
+  });
+
+  test('a softened PASSED on an empty --strict tree never tells you to pass --strict (red on 37be6efe)', async () => {
+    const s = await withAdmin(async () => {
+      const runner = new GateTestRunner(new GateTestConfig(readmeOnlyTree()), { parallel: false, strict: true });
+      runner.register('codeQuality', okModule());
+      return runner.run(['codeQuality']);
+    });
+    assert.equal(s.gateStatus, 'PASSED');
+    assert.equal(s.adminOverride, true);
+    for (const text of [consoleText(s), plainSummaryLines(s, {}, { color: false }).join('\n')]) {
+      assert.doesNotMatch(text, STRICT_HINT_RE);
+      assert.match(text, /GATETEST_ADMIN=1 softened a BLOCKED verdict to PASSED/);
+    }
+  });
+
+  test('CLI, the reviewer\'s exact command: exit 2 and NOT_CHECKED with the override, exit 1 without (control; red on 37be6efe: exit 0, "GATE: PASSED")', () => {
+    const dir = readmeOnlyTree();
+    const args = ['--project', dir, '--suite', 'quick', '--budget', '0', '--strict'];
+    const admin = runCli(args, { GATETEST_ADMIN: '1' });
+    assert.equal(admin.status, USAGE_EXIT_CODE, admin.all);
+    assert.doesNotMatch(admin.all, FAKE_PASS_RE);
+    assert.doesNotMatch(admin.all, STRICT_HINT_RE);
+    assert.match(admin.all, /GATE: ◌ NOT CHECKED/);
+    const json = runCli([...args, '--format', 'json'], { GATETEST_ADMIN: '1' });
+    const doc = JSON.parse(json.stdout);
+    assert.equal(doc.gateStatus, 'NOT_CHECKED');
+    assert.equal(doc.adminOverride, true);
+    assert.equal(doc.passed, false);
+    const enforced = runCli(args);
+    assert.equal(enforced.status, 1, enforced.all);
   });
 });
