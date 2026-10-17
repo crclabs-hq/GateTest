@@ -31,7 +31,7 @@ const { siteUrl } = require('./core/site-url');
 // execSync, so reaching for it is a visible change rather than a one-liner.
 const { execFileSync } = require('child_process');
 const { blocksGate } = require('./core/report-schema');
-const { resolveReportDir } = require('./core/report-paths');
+const { isolatedChildReport } = require('./core/report-paths');
 
 const PORT = process.env.PORT || 3333;
 const APP_ID = process.env.GATETEST_APP_ID;
@@ -248,6 +248,10 @@ async function handlePullRequest(event, token) {
 
 async function cloneAndScan(owner, name, branch, token) {
   const tmpDir = path.join('/tmp', `gatetest-${owner}-${name}-${Date.now()}`);
+  // This scan's own report dir, passed to the child as --report-dir: never
+  // the ambient GATETEST_REPORT_DIR, which concurrent scans for different
+  // customers would share (report-paths.js isolatedChildReport).
+  const childReport = isolatedChildReport('webhook');
 
   try {
     // Clone — array-args execFileSync, no shell, so an attacker-controlled
@@ -269,17 +273,16 @@ async function cloneAndScan(owner, name, branch, token) {
       // deployment-controlled and may contain spaces.
       output = execFileSync(
         process.execPath,
-        [path.join(GATETEST_DIR, 'bin/gatetest.js'), '--suite', 'standard', '--project', tmpDir],
-        { stdio: 'pipe', timeout: 120000, encoding: 'utf-8' }
+        [path.join(GATETEST_DIR, 'bin/gatetest.js'), '--suite', 'standard', '--project', tmpDir, ...childReport.args],
+        { stdio: 'pipe', timeout: 120000, encoding: 'utf-8', env: { ...process.env, ...childReport.env } }
       );
     } catch (e) {
       output = e.stdout || '';
     }
 
     // Parse results from JSON report
-    // Where the child wrote it — the one report-location definition, which
-    // the child resolved from the same env (move 17).
-    const reportPath = path.join(resolveReportDir(tmpDir), 'gatetest-report-latest.json');
+    // Where THIS child was told to write it — nothing another scan can touch.
+    const reportPath = childReport.latestReport;
     let report = null;
     if (fs.existsSync(reportPath)) {
       try { report = JSON.parse(fs.readFileSync(reportPath, 'utf-8')); } catch {} // error-ok — malformed JSON treated as missing report
@@ -329,6 +332,7 @@ async function cloneAndScan(owner, name, branch, token) {
     // sink to interpolate untrusted text into. It is also no longer
     // POSIX-only, and no longer silently a no-op on Windows.
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} // error-ok — cleanup in finally; failure is harmless
+    childReport.cleanup();
   }
 }
 

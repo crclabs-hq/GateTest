@@ -71,7 +71,8 @@ describe('src/app-server.js — webhook input never reaches a shell', () => {
   it('runs the scan through execFileSync with an argv array', () => {
     assert.match(
       source,
-      /execFileSync\(\s*process\.execPath,\s*\[[^\]]*'--project',\s*tmpDir\]/,
+      // `...childReport.args` (move 17): the scan's own --report-dir, also argv elements.
+      /execFileSync\(\s*process\.execPath,\s*\[[^\]]*'--project',\s*tmpDir(?:,\s*\.\.\.childReport\.args)?\]/,
       'the scan invocation must pass --project as its own argv element',
     );
   });

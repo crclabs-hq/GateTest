@@ -25,16 +25,17 @@
 
 const path = require("path");
 const { repoRelative } = require('../repo-path');
-const { resolveReportDir } = require('../report-paths');
+const { isolatedChildReport } = require('../report-paths');
 const fs = require("fs");
 
 /**
- * Find the most recently-modified JSON report file in the report dir the
- * child CLI wrote to (`report-paths.js`, resolved from the same env — move
- * 17). Returns the absolute path or null.
+ * Find the most recently-modified JSON report file in `dir` — the report
+ * dir THIS scan's child was handed with `--report-dir`. It takes the dir,
+ * not a project root: resolving it from the ambient GATETEST_REPORT_DIR
+ * made it "the newest report in a dir every concurrent scan shares"
+ * (independent review of move 17, 2026-10-16). Returns the path or null.
  */
-function findLatestReport(projectRoot, _fs = fs, notBeforeMs = 0) {
-  const dir = resolveReportDir(projectRoot);
+function findLatestReport(dir, _fs = fs, notBeforeMs = 0) {
   if (!_fs.existsSync(dir)) return null;
   const entries = _fs.readdirSync(dir);
   // Only consider files matching the actual gatetest report pattern.
@@ -134,6 +135,7 @@ const DEFAULT_EXEC = {
  * @param {string} args.gatetestBin      path to gatetest CLI
  * @param {object} [args._exec]          injectable exec adapter
  * @param {object} [args._fs]            injectable fs for tests
+ * @param {Function} [args._childReport] injectable isolatedChildReport for tests
  * @param {number} [args.timeoutMs]
  * @returns {Promise<{ findings: Array, peakMemoryMb: number|null, error?: string }>}
  */
@@ -143,6 +145,7 @@ async function scanCode({
   gatetestBin,
   _exec = DEFAULT_EXEC,
   _fs = fs,
+  _childReport = isolatedChildReport,
   timeoutMs,
 } = {}) {
   if (!target || target.type !== "code") {
@@ -175,19 +178,32 @@ async function scanCode({
     : path.resolve(target.codeRoot);
 
   const tier = manifest && manifest.tier ? manifest.tier : "quick";
+  // This scan's own report dir, handed over explicitly — never the ambient
+  // GATETEST_REPORT_DIR (report-paths.js isolatedChildReport).
+  const childReport = _childReport("reliability");
   const args = [
     gatetestBin,
     "--suite", tier,
     "--project", codeRootAbs,
     "--report-only", // never block from the CLI exit code; we read the report
+    ...childReport.args,
   ];
+  try {
+    return await runAndRead({ args, childReport, codeRootAbs, manifest, timeoutMs, _exec, _fs });
+  } finally {
+    childReport.cleanup();
+  }
+}
 
+/** Spawn the CLI and read the report it wrote into `childReport.dir`. */
+async function runAndRead({ args, childReport, codeRootAbs, manifest, timeoutMs, _exec, _fs }) {
   // Captured BEFORE the scan so we can reject reports left by earlier runs.
   // 1s of slack absorbs coarse filesystem mtime granularity.
   const scanStartedMs = Date.now() - 1000;
 
   const r = await _exec.run("node", args, {
     cwd: codeRootAbs,
+    env: childReport.env,
     timeoutMs: timeoutMs || (manifest && manifest.budgets && manifest.budgets.maxDurationMs ? manifest.budgets.maxDurationMs + 30_000 : 90_000),
   });
 
@@ -196,7 +212,7 @@ async function scanCode({
   }
 
   // The CLI may write the report regardless of exit code; try to read it.
-  const reportPath = findLatestReport(codeRootAbs, _fs, scanStartedMs);
+  const reportPath = findLatestReport(childReport.dir, _fs, scanStartedMs);
   if (!reportPath) {
     return {
       findings: [],
@@ -220,10 +236,10 @@ async function scanCode({
   }
 
   const findings = reportToFindings(report, codeRootAbs);
+  // No reportPath: the dir is this scan's alone and is removed once read.
   return {
     findings,
     peakMemoryMb: null,
-    reportPath,
     exitCode: r.exitCode,
   };
 }
@@ -232,10 +248,10 @@ async function scanCode({
  * Build a code-scanner adapter compatible with createScannerAdapter()'s
  * `_codeScanner` slot.
  */
-function createCodeScannerAdapter({ gatetestBin, _exec, _fs, timeoutMs } = {}) {
+function createCodeScannerAdapter({ gatetestBin, _exec, _fs, _childReport, timeoutMs } = {}) {
   return {
     scan: ({ manifest, target }) =>
-      scanCode({ manifest, target, gatetestBin, _exec, _fs, timeoutMs }),
+      scanCode({ manifest, target, gatetestBin, _exec, _fs, _childReport, timeoutMs }),
   };
 }
 

@@ -16,6 +16,16 @@
  * viewport pair always creates the baseline (info-level, never blocks).
  * Every run after that compares against it.
  *
+ * Where it writes (move 17 review, 2026-10-16: this module wrote its
+ * baseline and per-run current/diff PNGs into `<project>/.gatetest/
+ * visual-baselines/` whatever `--report-dir` or `--no-artifacts` said):
+ *   - default: as above, unchanged;
+ *   - `--report-dir OUT`: a NEW baseline and every current/diff PNG go to
+ *     `OUT/visual-baselines/`; a committed baseline in the project is still
+ *     read first (it is an input, never moved);
+ *   - `--no-artifacts`: nothing is written. A route with no baseline is
+ *     reported NOT CHECKED, never a silent pass.
+ *
  * On a failing diff, an optional Slack notification is sent: a bot-token
  * upload of a baseline|current|diff composite image when `slackBotToken`
  * + `slackChannel` are configured, or a text summary via
@@ -45,6 +55,7 @@ const { resolvePlaywright, slugifyRoute } = require('../core/screenshot-capture'
 // edit, not just THAT pixels changed.
 const { extractDiffRegions, collectVisualFacts, renderFactsDigest } = require('../core/visual-facts');
 const { botUserAgent } = require('../core/site-url');
+const { resolveMemoryRoot, artifactsDisabled, ENV_REPORT_DIR } = require('../core/report-paths');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 900 },
@@ -223,7 +234,7 @@ class VisualRegressionModule extends BaseModule {
       typeof moduleCfg.threshold === 'number' ? moduleCfg.threshold : DEFAULT_THRESHOLD_PERCENT;
     const waitMs = typeof moduleCfg.waitMs === 'number' ? moduleCfg.waitMs : DEFAULT_WAIT_MS;
     const platform = moduleCfg.platform || safePlatformName(baseUrl);
-    const baselineDir = moduleCfg.baselineDir || path.join(config.projectRoot, '.gatetest', 'visual-baselines');
+    const { baselineDir, artifactDir, artifactsOff } = this._resolveStorage(config, moduleCfg);
     const maskSelectors = this._resolveMaskSelectors(moduleCfg);
 
     let browser;
@@ -247,6 +258,8 @@ class VisualRegressionModule extends BaseModule {
             viewport,
             platform,
             baselineDir,
+            artifactDir,
+            artifactsOff,
             threshold,
             waitMs,
             maskSelectors,
@@ -262,6 +275,19 @@ class VisualRegressionModule extends BaseModule {
         /* error-ok — teardown of a browser we are discarding; the findings are already recorded */
       }
     }
+  }
+
+  // Where baselines are read from and where this run may write (see the
+  // header). `baselineDir` is the committed input; `artifactDir` is the
+  // same dir by default and `<report-dir>/visual-baselines` when the
+  // customer named a report dir, the one place they agreed GateTest may
+  // write (report-paths.js resolveMemoryRoot).
+  _resolveStorage(config, moduleCfg) {
+    const baselineDir = moduleCfg.baselineDir || path.join(config.projectRoot, '.gatetest', 'visual-baselines');
+    const artifactDir = process.env[ENV_REPORT_DIR]
+      ? path.join(resolveMemoryRoot(config.projectRoot), 'visual-baselines')
+      : baselineDir;
+    return { baselineDir, artifactDir, artifactsOff: artifactsDisabled(config) };
   }
 
   // Merges the auto-detected dynamic-content selectors (default ON) with
@@ -326,12 +352,16 @@ class VisualRegressionModule extends BaseModule {
     }, DYNAMIC_TEXT_PATTERNS.map((re) => re.source));
   }
 
-  async _checkRoute({ browser, baseUrl, route, viewport, platform, baselineDir, threshold, waitMs, maskSelectors, moduleCfg, result }) {
+  async _checkRoute({ browser, baseUrl, route, viewport, platform, baselineDir, artifactDir = baselineDir, artifactsOff = false, threshold, waitMs, maskSelectors, moduleCfg, result }) {
     const checkName = `visual-regression:${platform}:${viewport.name}:${route}`;
     const slug = slugifyRoute(route);
-    const viewportDir = path.join(baselineDir, platform, viewport.name);
-    const baselinePath = path.join(viewportDir, `${slug}.png`);
+    const baselinePath = path.join(baselineDir, platform, viewport.name, `${slug}.png`);
     const relBaselinePath = repoRelative(process.cwd(), baselinePath);
+    // Every file this run writes lives under here (the baseline's own dir
+    // by default; under the --report-dir when one was named).
+    const outDir = path.join(artifactDir, platform, viewport.name);
+    const candidatePath = path.join(outDir, `${slug}.png`);
+    const comparePath = [baselinePath, candidatePath].find((p) => fs.existsSync(p));
 
     let currentBuffer;
     try {
@@ -346,18 +376,12 @@ class VisualRegressionModule extends BaseModule {
       return;
     }
 
-    if (!fs.existsSync(baselinePath) || moduleCfg.updateBaseline) {
-      fs.mkdirSync(viewportDir, { recursive: true });
-      fs.writeFileSync(baselinePath, currentBuffer);
-      result.addCheck(checkName, true, {
-        severity: 'info',
-        message: `Baseline ${moduleCfg.updateBaseline ? 'updated' : 'created'} for ${route} (${viewport.name})`,
-        file: relBaselinePath,
-      });
+    if (!comparePath || moduleCfg.updateBaseline) {
+      this._writeBaseline({ checkName, route, viewport, currentBuffer, baselinePath, candidatePath, relBaselinePath, artifactsOff, update: Boolean(moduleCfg.updateBaseline), result });
       return;
     }
 
-    const baselineBuffer = fs.readFileSync(baselinePath);
+    const baselineBuffer = fs.readFileSync(comparePath);
     let diff;
     try {
       diff = compareScreenshots(baselineBuffer, currentBuffer, { pixelThreshold: DEFAULT_PIXEL_THRESHOLD });
@@ -369,14 +393,18 @@ class VisualRegressionModule extends BaseModule {
       return;
     }
 
-    const currentDir = path.join(viewportDir, 'current');
-    const diffDir = path.join(viewportDir, 'diff');
-    fs.mkdirSync(currentDir, { recursive: true });
-    fs.mkdirSync(diffDir, { recursive: true });
-    const currentPath = path.join(currentDir, `${slug}.png`);
-    const diffPath = path.join(diffDir, `${slug}.png`);
-    fs.writeFileSync(currentPath, currentBuffer);
-    fs.writeFileSync(diffPath, diff.diffPngBuffer);
+    // Per-run evidence PNGs are artifacts: they follow --report-dir and are
+    // not written at all under --no-artifacts.
+    let currentPath;
+    let diffPath;
+    if (!artifactsOff) {
+      currentPath = path.join(outDir, 'current', `${slug}.png`);
+      diffPath = path.join(outDir, 'diff', `${slug}.png`);
+      fs.mkdirSync(path.dirname(currentPath), { recursive: true });
+      fs.mkdirSync(path.dirname(diffPath), { recursive: true });
+      fs.writeFileSync(currentPath, currentBuffer);
+      fs.writeFileSync(diffPath, diff.diffPngBuffer);
+    }
 
     const passed = diff.diffPercent <= threshold;
     const pct = diff.diffPercent.toFixed(2);
@@ -407,7 +435,7 @@ class VisualRegressionModule extends BaseModule {
         : `Visual regression: ${pct}% of pixels changed on ${route} (${viewport.name}) — exceeds ${threshold}% threshold${diff.dimensionMismatch ? ' (page dimensions also changed)' : ''}${factsDigest ? `\n${factsDigest}` : ''}`,
       file: relBaselinePath,
       diffPercent: diff.diffPercent,
-      baselineFile: baselinePath,
+      baselineFile: comparePath,
       currentFile: currentPath,
       diffFile: diffPath,
       visualFacts: visualFacts || undefined,
@@ -419,6 +447,34 @@ class VisualRegressionModule extends BaseModule {
     if (!passed) {
       await this._notifySlack({ platform, route, viewport, diffPercent: diff.diffPercent, threshold, baselineBuffer, currentBuffer, diffBuffer: diff.diffPngBuffer, moduleCfg }).catch(() => {}); // error-ok: best-effort screenshot/cleanup; comparison already recorded the result
     }
+  }
+
+  // First run (or updateBaseline) for a route/viewport. The new baseline goes
+  // to `candidatePath`: the committed location by default, the --report-dir
+  // when one was named. Under --no-artifacts nothing is written and the
+  // route is NOT CHECKED, because there was nothing to compare against.
+  _writeBaseline({ checkName, route, viewport, currentBuffer, baselinePath, candidatePath, relBaselinePath, artifactsOff, update, result }) {
+    if (artifactsOff) {
+      result.addCheck(checkName, false, {
+        severity: 'info',
+        notChecked: true,
+        message: update
+          ? `Not checked: a baseline update was asked for on ${route} (${viewport.name}), but --no-artifacts is on, so nothing was written`
+          : `Not checked: ${route} (${viewport.name}) has no baseline to compare against, and --no-artifacts is on, so none was written`,
+        file: relBaselinePath,
+        suggestion: `Commit a baseline at ${relBaselinePath}, or run once without --no-artifacts to create one.`,
+      });
+      return;
+    }
+    fs.mkdirSync(path.dirname(candidatePath), { recursive: true });
+    fs.writeFileSync(candidatePath, currentBuffer);
+    const elsewhere = candidatePath !== baselinePath;
+    result.addCheck(checkName, true, {
+      severity: 'info',
+      message: `Baseline ${update ? 'updated' : 'created'} for ${route} (${viewport.name})${elsewhere ? ` in the report dir (${candidatePath}); copy it to ${relBaselinePath} to commit it` : ''}`,
+      file: relBaselinePath,
+      baselineFile: candidatePath,
+    });
   }
 
   // Re-open the route in a fresh page and run the in-page harvester for

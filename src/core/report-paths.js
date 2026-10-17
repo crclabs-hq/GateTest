@@ -40,6 +40,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 /** Default reports directory, relative to the project root. */
@@ -150,11 +151,46 @@ function applyEmbedderArtifactPolicy(env = process.env) {
   return decision;
 }
 
+/** The JSON report every run writes last — the one a parent process reads back. */
+const LATEST_JSON_REPORT = 'gatetest-report-latest.json';
+
+/**
+ * A report dir that belongs to ONE child scan whose JSON report the parent
+ * process reads back (the webhook server, the reliability corpus adapter).
+ *
+ * Why (independent review of move 17, 2026-10-16): both parents spawned the
+ * CLI without `--report-dir` and then looked for the report through the
+ * AMBIENT `GATETEST_REPORT_DIR`. With an absolute dir in the server env,
+ * concurrent scans for different customers all wrote one
+ * `gatetest-report-latest.json`, so one customer's verdict could be posted
+ * on another customer's PR. A fresh `mkdtemp` dir, passed as an explicit
+ * flag (which beats the env in `bin/gatetest.js`), cannot be shared. The
+ * child's `GATETEST_NO_ARTIFACTS` is pinned off, because the parent needs
+ * the report and the dir is in the OS temp dir, never the checkout.
+ *
+ * @param {string} label short, fixed, caller-chosen (never request input)
+ * @returns {{ dir: string, args: string[], env: Record<string, string>, latestReport: string, cleanup(): void }}
+ */
+function isolatedChildReport(label) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `gatetest-${label}-report-`));
+  return {
+    dir,
+    args: ['--report-dir', dir],
+    env: { [ENV_NO_ARTIFACTS]: '0' },
+    latestReport: path.join(dir, LATEST_JSON_REPORT),
+    cleanup() {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* error-ok — a temp dir the OS reaps; the verdict is already read */ }
+    },
+  };
+}
+
 module.exports = {
   DEFAULT_REPORT_DIR,
   DEFAULT_ROOT_DIR,
   ENV_REPORT_DIR,
   ENV_NO_ARTIFACTS,
+  LATEST_JSON_REPORT,
+  isolatedChildReport,
   resolveReportDir,
   resolveMemoryRoot,
   artifactsDisabled,

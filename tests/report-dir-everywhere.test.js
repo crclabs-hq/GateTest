@@ -274,12 +274,154 @@ describe('every writer — default / --report-dir / --no-artifacts', () => {
 });
 
 // ---------------------------------------------------------------------------
+// visualRegression — baselines and per-run PNGs, per flag
+// (independent review, 2026-10-16: at 53349124 this module still wrote its
+// baseline and current/diff PNGs into <project>/.gatetest/visual-baselines
+// whatever --report-dir or --no-artifacts said)
+// ---------------------------------------------------------------------------
+
+/** A 4x4 PNG of one grey level, and a browser double that screenshots it. */
+function solidPng(level) {
+  const { PNG } = require('pngjs');
+  const png = new PNG({ width: 4, height: 4 });
+  png.data.fill(level);
+  for (let i = 3; i < png.data.length; i += 4) png.data[i] = 255;
+  return PNG.sync.write(png);
+}
+function browserShowing(buffer) {
+  const page = { goto: async () => {}, addStyleTag: async () => {}, evaluate: async () => {}, waitForTimeout: async () => {}, screenshot: async () => buffer, close: async () => {} };
+  return { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
+}
+
+/** Two visual runs on root under the current env: first creates, second diffs. */
+async function twoVisualRuns(root) {
+  const VisualRegression = require('../src/modules/visual-regression');
+  const m = new VisualRegression();
+  const storage = m._resolveStorage(new GateTestConfig(root), {});
+  const checks = [];
+  const result = { addCheck: (name, passed, details) => checks.push({ name, passed, ...details }) };
+  for (const level of [255, 0]) {
+    await m._checkRoute({
+      browser: browserShowing(solidPng(level)), baseUrl: 'https://example.com', route: '/', viewport: { name: 'desktop', width: 4, height: 4 },
+      platform: 'example', ...storage, threshold: 5, waitMs: 0, maskSelectors: [], moduleCfg: { autoMaskDynamicContent: false, collectFacts: false }, result,
+    });
+  }
+  return checks;
+}
+
+describe('visualRegression — baselines and current/diff PNGs per flag', () => {
+  it('default (control): baseline, current and diff under <project>/.gatetest/visual-baselines', async () => {
+    const root = fixture('gt-m17-vr-default-');
+    try {
+      let checks;
+      const files = await created(root, () => withArtifactEnv({}, async () => { checks = await twoVisualRuns(root); }));
+      for (const f of ['example/desktop/index.png', 'example/desktop/current/index.png', 'example/desktop/diff/index.png']) {
+        assert.ok(files.includes(`.gatetest/visual-baselines/${f}`), `${f} (got ${files.join(', ')})`);
+      }
+      assert.equal(checks[1].passed, false, 'control: the second run really diffed');
+    } finally { rm(root); }
+  });
+
+  it('--report-dir OUT: ZERO files in the fixture; baseline, current and diff in OUT', async () => {
+    const root = fixture('gt-m17-vr-rd-');
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-m17-vr-out-'));
+    try {
+      let checks;
+      const files = await created(root, () => withArtifactEnv({ GATETEST_REPORT_DIR: out }, async () => { checks = await twoVisualRuns(root); }));
+      assert.deepEqual(files, [], `written into the checkout: ${files.join(', ')}`);
+      const got = walk(out);
+      for (const f of ['example/desktop/index.png', 'example/desktop/current/index.png', 'example/desktop/diff/index.png']) {
+        assert.ok(got.includes(`visual-baselines/${f}`), `${f} in OUT (got ${got.join(', ')})`);
+      }
+      assert.equal(checks[1].passed, false, 'the second run compared against the baseline it wrote to OUT');
+    } finally { rm(root, out); }
+  });
+
+  it('a committed baseline in the project is still the one compared against under --report-dir', async () => {
+    const root = fixture('gt-m17-vr-commit-');
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-m17-vr-cout-'));
+    try {
+      const committed = path.join(root, '.gatetest', 'visual-baselines', 'example', 'desktop');
+      fs.mkdirSync(committed, { recursive: true });
+      fs.writeFileSync(path.join(committed, 'index.png'), solidPng(0));
+      let checks;
+      const files = await created(root, () => withArtifactEnv({ GATETEST_REPORT_DIR: out }, async () => { checks = await twoVisualRuns(root); }));
+      assert.deepEqual(files, [], `written into the checkout: ${files.join(', ')}`);
+      assert.equal(checks[0].passed, false, 'run 1 (white) differs from the committed (black) baseline');
+      assert.equal(checks[1].passed, true, 'run 2 (black) matches it');
+      assert.equal(walk(out).includes('visual-baselines/example/desktop/index.png'), false, 'no second baseline was made');
+    } finally { rm(root, out); }
+  });
+
+  it('--no-artifacts: ZERO files anywhere, and a route with no baseline is NOT CHECKED, never a pass', async () => {
+    const root = fixture('gt-m17-vr-none-');
+    try {
+      let checks;
+      const files = await created(root, () => withArtifactEnv({ GATETEST_NO_ARTIFACTS: '1' }, async () => { checks = await twoVisualRuns(root); }));
+      assert.deepEqual(files, [], `written under --no-artifacts: ${files.join(', ')}`);
+      for (const c of checks) {
+        assert.equal(c.passed, false, 'not a pass');
+        assert.equal(c.notChecked, true, 'said, as not checked');
+        assert.match(c.message, /^Not checked: .*no baseline/);
+      }
+    } finally { rm(root); }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// a child scan whose report the PARENT reads back (webhook server, reliability
+// adapter) — its own dir, passed explicitly, never the ambient env one
+// (independent review, 2026-10-16: with an absolute GATETEST_REPORT_DIR in
+// the server env, concurrent customer scans shared one report file)
+// ---------------------------------------------------------------------------
+
+describe('isolatedChildReport — one report dir per child scan', () => {
+  it('two scans under the same absolute ambient GATETEST_REPORT_DIR get two different dirs, neither the shared one', async () => {
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-m17-shared-'));
+    try {
+      await withArtifactEnv({ GATETEST_REPORT_DIR: shared }, () => {
+        const a = paths.isolatedChildReport('webhook');
+        const b = paths.isolatedChildReport('webhook');
+        try {
+          assert.notEqual(a.dir, b.dir);
+          for (const c of [a, b]) {
+            assert.notEqual(path.resolve(c.dir), path.resolve(shared));
+            assert.deepEqual(c.args, ['--report-dir', c.dir]);
+            assert.equal(c.latestReport, path.join(c.dir, paths.LATEST_JSON_REPORT));
+            assert.equal(c.env[paths.ENV_NO_ARTIFACTS], '0', 'the parent needs the report');
+          }
+        } finally { a.cleanup(); b.cleanup(); }
+        assert.equal(fs.existsSync(a.dir), false, 'cleanup removes it');
+      });
+    } finally { rm(shared); }
+  });
+
+  it('src/app-server.js passes the child its own --report-dir and reads only that', () => {
+    const src = fs.readFileSync(path.join(REPO, 'src', 'app-server.js'), 'utf8');
+    const code = src.split('\n').filter((l) => !/^\s*(?:\*|\/\/)/.test(l)).join('\n');
+    assert.match(code, /const childReport = isolatedChildReport\('webhook'\)/);
+    assert.match(code, /'--project', tmpDir, \.\.\.childReport\.args\]/, 'the child is TOLD where to write');
+    assert.match(code, /env: \{ \.\.\.process\.env, \.\.\.childReport\.env \}/);
+    assert.match(code, /const reportPath = childReport\.latestReport;/, 'the parent reads where it told the child to write');
+    assert.doesNotMatch(code, /resolveReportDir\(/, 'never the ambient report dir');
+    assert.match(code, /childReport\.cleanup\(\)/);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // the CLI, end to end, per flag — with every opt-in report on
 // ---------------------------------------------------------------------------
 
+/**
+ * The child's env, the same on every machine. Telemetry is pinned OFF: it is
+ * what the standard and CI scan steps export, it keeps the test off the
+ * network, and memory.json is written only under telemetry consent — so an
+ * assertion on it passed or failed with the caller's shell (independent
+ * review, 2026-10-16: red under GATETEST_NO_TELEMETRY=1, green without).
+ */
 function childEnv(extra = {}) {
-  const env = { ...process.env, ...extra };
-  for (const k of ['GATETEST_REPORT_DIR', 'GATETEST_NO_ARTIFACTS']) if (!(k in extra)) delete env[k];
+  const env = { ...process.env, GATETEST_NO_TELEMETRY: '1', ...extra };
+  for (const k of ['GATETEST_REPORT_DIR', 'GATETEST_NO_ARTIFACTS', 'GATETEST_TELEMETRY']) if (!(k in extra)) delete env[k];
   return env;
 }
 
@@ -311,11 +453,36 @@ describe('gatetest --suite quick --sarif --junit --compliance — files inside t
       const files = await created(root, () => cli([...REPORT_FLAGS, '--project', root, '--report-dir', out], childEnv()));
       assert.deepEqual(files, [], `written into the checkout: ${files.join(', ')}`);
       const got = walk(out);
-      for (const name of ['gatetest-results.sarif', 'gatetest-results.xml', 'gatetest-report-latest.json', 'gatetest-compliance-latest.json', 'scan-eta-history.json', 'scan-history.json', 'memory.json']) {
+      // Files every run writes whatever the telemetry consent; memory.json is
+      // consent-gated and is pinned by the in-process test below instead.
+      for (const name of ['gatetest-results.sarif', 'gatetest-results.xml', 'gatetest-report-latest.json', 'gatetest-compliance-latest.json', 'scan-eta-history.json', 'scan-history.json', 'memory/fingerprint.json']) {
         assert.ok(got.includes(name), `${name} in OUT (got ${got.join(', ')})`);
       }
       assert.equal(got.some((f) => f.startsWith('reports/')), false, 'one flat layout');
     } finally { rm(root, out); }
+  });
+
+  it('memory.json (written under telemetry consent) follows --report-dir too', async () => {
+    const memory = require('../src/core/persistent-memory');
+    const root = fixture('gt-m17-mem-');
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-m17-mem-out-'));
+    try {
+      const files = await created(root, () => withArtifactEnv({ GATETEST_REPORT_DIR: out }, () => memory.save(root, memory.load(root))));
+      assert.deepEqual(files, [], `written into the checkout: ${files.join(', ')}`);
+      assert.deepEqual(walk(out), ['memory.json']);
+    } finally { rm(root, out); }
+  });
+
+  it('an explicit --report-dir beats an ambient absolute GATETEST_REPORT_DIR (what the webhook parent relies on)', async () => {
+    const root = fixture('gt-m17-cli-iso-');
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-m17-cli-shared-'));
+    const child = paths.isolatedChildReport('test');
+    try {
+      const env = childEnv({ GATETEST_REPORT_DIR: shared, GATETEST_NO_ARTIFACTS: '1', ...child.env });
+      cli(['--suite', 'quick', '--project', root, ...child.args], env);
+      assert.ok(fs.existsSync(child.latestReport), `the report is where the parent told the child to write (got ${walk(child.dir).join(', ')})`);
+      assert.deepEqual(walk(shared), [], 'nothing in the dir every concurrent scan shares');
+    } finally { child.cleanup(); rm(root, shared); }
   });
 
   it('--no-artifacts: zero files in the fixture', async () => {
