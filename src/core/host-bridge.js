@@ -117,10 +117,11 @@ class HostBridge {
     throw new NotImplemented('updatePrComment', this.hostName);
   }
   /**
-   * The login this bridge's token posts PR comments as, for a host that
-   * does not mark its own comments as a bot's (Gluecron). Null — the
-   * default — adopts only bot-authored comments (GitHub App tokens post as
-   * a bot). Never throws for "unknown"; see lib/pr-comment.js ownComments.
+   * The login this bridge's token posts PR comments as, for a token whose
+   * comments are not marked as a bot's: Gluecron (every author is "User")
+   * and a GitHub personal access token (posts as its owner) — both bridges
+   * override this. Null — the default — adopts only bot-authored comments.
+   * Never throws for "unknown"; see lib/pr-comment.js ownComments.
    */
   async commentAuthorLogin() {
     return null;

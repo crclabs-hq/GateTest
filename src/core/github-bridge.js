@@ -710,7 +710,10 @@ class GitHubBridge extends HostBridge {
    * with 30 near-identical bot comments. PATCH-in-place keeps a single
    * up-to-date summary thread.
    *
-   * @returns {Promise<{action: 'created'|'updated', commentId: number}>}
+   * @returns {Promise<{action: 'created'|'updated', commentId: number,
+   *   ignored: number, otherSource: number, superseded: number, matches: number,
+   *   lookup: 'complete'|'partial'|'failed'}>} — the counts are lib/pr-comment.js's
+   *   own, so a caller can print what was left alone instead of hiding it.
    */
   async upsertPrComment(owner, repo, prNumber, body, marker) {
     if (!marker || typeof marker !== 'string') {
@@ -721,7 +724,29 @@ class GitHubBridge extends HostBridge {
     // outcome. Kept under this name and shape for existing callers.
     const r = await this.upsertGateComment(owner, repo, prNumber, body, marker);
     if (!r.ok) throw new Error(`[GateTest] upsertPrComment failed: ${r.reason || r.action}`);
-    return { action: r.action === 'unchanged' ? 'updated' : r.action, commentId: r.commentId };
+    return {
+      action: r.action === 'unchanged' ? 'updated' : r.action,
+      commentId: r.commentId,
+      ignored: r.ignored,
+      otherSource: r.otherSource,
+      superseded: r.superseded,
+      matches: r.matches,
+      lookup: r.lookup,
+    };
+  }
+
+  /**
+   * The login this token posts PR comments as. A personal access token
+   * posts as its owner (type "User", not a bot), so without this the shared
+   * upsert recognised none of the bridge's own comments and posted a fresh
+   * one on every call (move-7 review 2026-10-16: three calls left three
+   * comments). Same call as lib/pr-comment.js githubCommentPort.whoAmI. An
+   * App installation token is refused GET /user and posts as a bot — the
+   * bot check already covers it — so a non-200 answers null, never a guess.
+   */
+  async commentAuthorLogin() {
+    const res = await this._api('GET', '/user');
+    return res && res.statusCode === 200 && res.data && typeof res.data.login === 'string' ? res.data.login : null;
   }
 
   /** PATCH one issue/PR conversation comment. */
