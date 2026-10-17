@@ -467,3 +467,60 @@ test('MOVE 8 — order: fixed files, symptom-patch check, regression tests, test
   assert.ok(at('### Regression tests added') < at('### Test run'));
   assert.ok(at('### Test run') < at('### Advisory'));
 });
+
+// ---------- Review of PR #6521 (2026-10-16): name only the shapes the detector withholds ----------
+// Red on d00f77e7: the body said "a skipped test, an emptied catch block or a
+// stubbed return withholds the change". judgeFix ships a stubbed `return
+// true` FLAGGED, and an emptied catch is withheld only as a one-line
+// `catch (e) {}` — a catch whose body became `return null;` ships CLEAN.
+
+const { judgeFixes: judgeForBody } = require('../src/core/fix-proof');
+
+const NULLED_CATCH = {
+  file: 'src/load.js',
+  original: 'function load(p) {\n  try {\n    return JSON.parse(read(p));\n  } catch (err) {\n    throw new LoadError(p, err);\n  }\n}\n',
+  fixed: 'function load(p) {\n  try {\n    return JSON.parse(read(p));\n  } catch (err) {\n    return null;\n  }\n}\n',
+};
+
+test('review #6521 — the withhold list in the body is the detector\'s own, and says what it does not catch', () => {
+  const { proof } = judgeForBody([NULLED_CATCH]);
+  assert.equal(proof.verdicts[0].state, 'clean', 'precondition: the detector does not see this swallowed error');
+  // The limit sentence below names two shapes; both really pass the detector.
+  const emptiedAcrossLines = { ...NULLED_CATCH, fixed: NULLED_CATCH.original.replace('    throw new LoadError(p, err);\n', '') };
+  assert.equal(judgeForBody([emptiedAcrossLines]).proof.verdicts[0].state, 'clean');
+  const out = renderFixProof(proof);
+  for (const title of proof.rules.withholds) assert.ok(out.includes(title), `withhold shape listed: ${title}`);
+  assert.match(out, /Function reduced to `return true`/, 'a stubbed return is listed as a note');
+  assert.doesNotMatch(out, /an emptied catch block, a stubbed `return true`/);
+  assert.match(out, /● clean means none of these shapes was found, not that the change is right/);
+});
+
+test('review #6521 — no body claims an emptied catch, a stubbed return or a deleted test withholds', () => {
+  const lib = require('../lib/pr-composer.js');
+  const { proof } = judgeForBody([NULLED_CATCH]);
+  for (const compose of [composePrBody, lib.composePrBody]) {
+    for (const body of [compose({ fixes: WITH_TEST }), compose({ fixes: WITH_TEST, fixProof: proof })]) {
+      assert.doesNotMatch(body, /emptied catch block or a stubbed return withholds/);
+      assert.doesNotMatch(body, /a skipped or deleted test, an emptied catch block, a stubbed/);
+    }
+  }
+});
+
+test('review #6521 — "How GateTest works" says the check did not run when there is no proof', () => {
+  assert.match(composePrBody({ fixes: WITH_TEST }), /5\. \*\*Symptom-patch check\*\* — not run for this PR/);
+  const { proof } = judgeForBody([NULLED_CATCH]);
+  assert.match(composePrBody({ fixes: WITH_TEST, fixProof: proof }), /5\. \*\*Symptom-patch check\*\* — the fake-fix detector matched every change against the line shapes listed under \*\*Symptom-patch check\*\*/);
+});
+
+test('review #6521 — proof without a rule list names no shapes at all (never a typed list)', () => {
+  const out = renderFixProof({ lineCap: null, verdicts: [{ file: 'src/a.js', state: 'clean', added: 1, removed: 1, linesChanged: 2, findings: [] }] });
+  assert.doesNotMatch(out, /catch|return true|skipped/i);
+  assert.match(out, /A change with a blocking finding is withheld/);
+});
+
+test('review #6521 — the CLI/MCP lib copy renders the section byte-for-byte like the hosted one', () => {
+  const lib = require('../lib/pr-composer.js');
+  const { proof } = judgeForBody([NULLED_CATCH]);
+  assert.equal(lib.renderFixProof(proof), renderFixProof(proof));
+  assert.equal(lib.composePrBody({ fixes: WITH_TEST, fixProof: proof }), composePrBody({ fixes: WITH_TEST, fixProof: proof }));
+});

@@ -29,7 +29,7 @@
 
 const os = require('os');
 const { unifiedDiff, diffStats } = require('./line-diff');
-const { judgeDiffPatterns, isDetectorSourceFile } = require('../modules/fake-fix-detector');
+const { judgeDiffPatterns, isDetectorSourceFile, describePatternRules } = require('../modules/fake-fix-detector');
 
 /** The four verdicts a fix diff can carry. */
 const VERDICT = Object.freeze({
@@ -87,6 +87,27 @@ function judgeFix(fix, opts = {}) {
   }
 
   const stats = diffStats(fix.original, fix.fixed);
+
+  // Too large to align exactly: the block counts are display, not a
+  // measurement, and the block diff would hand the detector every unchanged
+  // line as "added". Decide only on the proven lower bound; never print a
+  // made-up count (review of PR #6521, 2026-10-16).
+  if (!stats.exact) {
+    if (lineCap !== null && fix.original !== '' && stats.changedAtLeast > lineCap) {
+      return {
+        ...base,
+        overCap: true,
+        state: VERDICT.WITHHELD,
+        reason: `changes more than ${stats.changedAtLeast} lines; the cap for one file in this run is ${lineCap}`,
+      };
+    }
+    return {
+      ...base,
+      state: VERDICT.NOT_CHECKED,
+      reason: `the change is too large to diff exactly (more than ${stats.changedAtLeast} lines changed), so neither the line count nor the symptom-patch detector could judge it`,
+    };
+  }
+
   const counted = { ...base, added: stats.added, removed: stats.removed, linesChanged: stats.changed };
 
   // The cap bounds how much of an EXISTING file a fix rewrites. A file the
@@ -130,9 +151,12 @@ function judgeFix(fix, opts = {}) {
  * @returns {{
  *   shipped: F[],
  *   withheld: Array<{ fix: F, verdict: ReturnType<typeof judgeFix> }>,
- *   proof: { lineCap: number | null, verdicts: Array<ReturnType<typeof judgeFix>> },
+ *   proof: { lineCap: number | null, verdicts: Array<ReturnType<typeof judgeFix>>, rules: { withholds: string[], notes: string[] } },
  * }}
  *   `proof` is plain data — exactly what `composePrBody({ fixProof })` renders.
+ *   `rules` is the detector's own list of the shapes that withhold a change
+ *   and the shapes that only note one, so the PR body names what was
+ *   actually checked instead of typing a list that drifts from the rules.
  */
 function judgeFixes(fixes, opts = {}) {
   const lineCap = Number.isFinite(opts.lineCap) && opts.lineCap > 0 ? opts.lineCap : null;
@@ -145,7 +169,7 @@ function judgeFixes(fixes, opts = {}) {
     if (verdict.state === VERDICT.WITHHELD) withheld.push({ fix, verdict });
     else shipped.push(fix);
   }
-  return { shipped, withheld, proof: { lineCap, verdicts } };
+  return { shipped, withheld, proof: { lineCap, verdicts, rules: describePatternRules() } };
 }
 
 /**

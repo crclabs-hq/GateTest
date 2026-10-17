@@ -228,7 +228,9 @@ type FixVerdict = {
   findings: Array<{ ruleId: string; severity: string; title: string; line: number }>;
   reason: string | null;
 };
-type FixProof = { lineCap: number | null; verdicts: FixVerdict[] };
+// `rules`: the detector's own withhold / note shape lists (describePatternRules) —
+// the PR body names shapes only from these, never a typed list.
+type FixProof = { lineCap: number | null; verdicts: FixVerdict[]; rules?: { withholds: string[]; notes: string[] } };
 type ProofFix = { file: string; original: string; fixed: string; issues: string[] };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { judgeFixes, HOSTED_TESTS_NOT_RUN, toDiffPath } = require("@/app/lib/fix-proof") as {
@@ -2318,9 +2320,13 @@ export async function POST(req: NextRequest) {
   // survived the syntax and scanner gates and BEFORE test generation (a
   // withheld fix earns no test, and no AI spend on one). The fake-fix
   // detector is the same pattern engine that gates a customer's own PR; an
-  // error-severity finding (a skipped test, an emptied catch, `if (false)`,
-  // a `@ts-ignore`) or a change over the tier's line cap withholds the fix.
-  // Every verdict, including "not checked", is rendered in the PR body.
+  // error-severity pattern finding or a change over the tier's line cap
+  // withholds the fix. Which line shapes those are is the detector's own
+  // list (fixJudgement.proof.rules), printed in the PR body — this comment
+  // does not repeat it, because a typed copy drifted: it promised that "an
+  // emptied catch" was withheld when only the one-line empty-catch shape is
+  // (review of PR #6521, 2026-10-16). Every verdict, including "not
+  // checked", is rendered in the PR body.
   const lineCap = getLineCapForTier(tierForCap);
   const fixJudgement = judgeFixes(fixes, { lineCap });
   for (const w of fixJudgement.withheld) {
@@ -2330,7 +2336,7 @@ export async function POST(req: NextRequest) {
     fixes.length = 0;
     fixes.push(...fixJudgement.shipped);
   }
-  const fixProof: FixProof = { lineCap: fixJudgement.proof.lineCap, verdicts: [...fixJudgement.proof.verdicts] };
+  const fixProof: FixProof = { lineCap: fixJudgement.proof.lineCap, verdicts: [...fixJudgement.proof.verdicts], rules: fixJudgement.proof.rules };
   if (fixes.length === 0) {
     return NextResponse.json({
       status: "no_fixes",

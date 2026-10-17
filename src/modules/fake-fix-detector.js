@@ -1216,6 +1216,23 @@ module.exports.judgeDiffPatterns = function judgeDiffPatterns(diff) {
   if (typeof diff !== 'string' || !diff.trim()) return [];
   return patternJudge._runPatternEngine(diff);
 };
+/**
+ * The pattern rules by consequence, generated from PATTERN_RULES: the titles
+ * of the error-severity rules (a fix path WITHHOLDS a change that adds one)
+ * and of the rest (the change ships with a note). A fix PR body prints this
+ * list rather than typing its own (Doctrine §7): the review of PR #6521
+ * (2026-10-16) found the typed copy promising that a stubbed return and an
+ * emptied catch were withheld when the first is a warning and the second
+ * matches only a one-line `catch (e) {}`.
+ *
+ * @returns {{ withholds: string[], notes: string[] }}
+ */
+module.exports.describePatternRules = function describePatternRules() {
+  return {
+    withholds: PATTERN_RULES.filter((r) => r.severity === 'error').map((r) => r.title),
+    notes: PATTERN_RULES.filter((r) => r.severity !== 'error').map((r) => r.title),
+  };
+};
 /** The file set the detector reads — fix PR paths say "not checked" for the rest. */
 module.exports.isDetectorSourceFile = function isDetectorSourceFile(filePath) {
   return FakeFixDetectorModule.prototype._isSourceFile(filePath)

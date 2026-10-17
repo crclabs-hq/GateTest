@@ -35,7 +35,7 @@ describe('line-diff — the one line diff', () => {
 
   test('control: identical content is no diff at all', () => {
     assert.equal(unifiedDiff('src/a.js', 'same\n', 'same\n'), '');
-    assert.deepEqual(diffStats('same', 'same'), { added: 0, removed: 0, changed: 0 });
+    assert.deepEqual(diffStats('same', 'same'), { added: 0, removed: 0, changed: 0, exact: true, changedAtLeast: 0 });
   });
 
   test('distant changes become separate hunks with three lines of context', () => {
@@ -46,7 +46,7 @@ describe('line-diff — the one line diff', () => {
   });
 
   test('diffStats counts a replaced line twice (the mutation-guard convention)', () => {
-    assert.deepEqual(diffStats('a\nb', 'a\nc'), { added: 1, removed: 1, changed: 2 });
+    assert.deepEqual(diffStats('a\nb', 'a\nc'), { added: 1, removed: 1, changed: 2, exact: true, changedAtLeast: 2 });
   });
 
   test('diffLineOps reports the shared prefix the dry-run plan starts from', () => {
@@ -164,7 +164,7 @@ describe('judgeFixes — the split every fix path applies', () => {
 
   test('zero fixes is an empty proof, not a crash', () => {
     const r = judgeFixes(undefined);
-    assert.deepEqual(r.proof, { lineCap: null, verdicts: [] });
+    assert.deepEqual({ lineCap: r.proof.lineCap, verdicts: r.proof.verdicts }, { lineCap: null, verdicts: [] });
   });
 });
 
@@ -212,5 +212,135 @@ describe('helpers', () => {
   test('the hosted not-run reason says why, and names no vendor', () => {
     assert.match(HOSTED_TESTS_NOT_RUN, /does not execute your project/);
     assert.doesNotMatch(HOSTED_TESTS_NOT_RUN, /claude|anthropic|openai|gpt/i);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review of PR #6521 (2026-10-16). Red on d00f77e7: once n*m passed 250,000
+// cells the diff fell back to "whole middle removed and re-added", so two
+// one-line edits in a 1,500-line file counted 2,962 lines (WITHHELD at the
+// 400 cap) and every untouched line reached the detector as an added line.
+// ---------------------------------------------------------------------------
+
+/** A file of `n` distinct lines with an edit on line 10 and line n-10. */
+function twoEdits(n, extra = (i) => `  const v${i} = compute(${i});`) {
+  const lines = Array.from({ length: n }, (_, i) => extra(i));
+  const before = lines.join('\n') + '\n';
+  const edited = lines.slice();
+  edited[10] = '  const v10 = compute(10) ?? 0;';
+  edited[n - 10] = `  const v${n - 10} = compute(${n - 10}) ?? 0;`;
+  return { before, after: edited.join('\n') + '\n' };
+}
+
+/** The textbook LCS edit distance (the old aligner), for small inputs only. */
+function lcsDistance(a, b) {
+  const n = a.length;
+  const m = b.length;
+  const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+    dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  }
+  return n + m - 2 * dp[0][0];
+}
+
+describe('line-diff is exact on large files (review of #6521)', () => {
+  for (const n of [500, 1500, 3000, 6000]) {
+    test(`two one-line edits in a ${n}-line file count 4 lines, in 2 hunks`, () => {
+      const { before, after } = twoEdits(n);
+      const s = diffStats(before, after);
+      assert.deepEqual({ added: s.added, removed: s.removed, changed: s.changed }, { added: 2, removed: 2, changed: 4 });
+      assert.equal(s.exact, true);
+      const d = unifiedDiff('src/big.js', before, after);
+      assert.equal((d.match(/^@@/gm) || []).length, 2);
+      assert.equal((d.match(/^[+-](?![+-]{2} )/gm) || []).length, 4);
+    });
+  }
+
+  test('control: the edit count equals the LCS distance on random small edits', () => {
+    let seed = 7;
+    const rnd = (k) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k; };
+    for (let round = 0; round < 300; round++) {
+      const a = Array.from({ length: rnd(40) }, () => `l${rnd(8)}`);
+      const b = a.slice();
+      for (let e = rnd(6); e > 0; e--) {
+        const op = rnd(3);
+        if (op === 0 && b.length) b.splice(rnd(b.length), 1);
+        else if (op === 1) b.splice(rnd(b.length + 1), 0, `l${rnd(8)}`);
+        else if (b.length) b[rnd(b.length)] = `l${rnd(8)}`;
+      }
+      const s = diffStats(a.join('\n'), b.join('\n'));
+      // '' is one empty line to the differ, as it is to every caller.
+      const lines = (x) => x.join('\n').split('\n');
+      assert.equal(s.changed, lcsDistance(lines(a), lines(b)), `round ${round}: ${JSON.stringify([a, b])}`);
+      // Replaying the ops rebuilds both sides exactly.
+      const { ops } = diffLineOps(a.join('\n'), b.join('\n'));
+      assert.equal(ops.filter((o) => o.op !== '+').map((o) => o.text).join('\n'), a.join('\n'));
+      assert.equal(ops.filter((o) => o.op !== '-').map((o) => o.text).join('\n'), b.join('\n'));
+    }
+  });
+
+  test('a rewrite too large to align in budget is marked inexact, with a true lower bound', () => {
+    const a = Array.from({ length: 20000 }, (_, i) => `a${i}`).join('\n');
+    const b = Array.from({ length: 20000 }, (_, i) => `b${i}`).join('\n');
+    const t0 = Date.now();
+    const s = diffStats(a, b);
+    assert.ok(Date.now() - t0 < 10000, 'bounded time');
+    assert.equal(s.exact, false);
+    assert.ok(s.changedAtLeast > 400 && s.changedAtLeast <= 40000, `lower bound ${s.changedAtLeast}`);
+  });
+});
+
+describe('judgeFix on large files (review of #6521)', () => {
+  test('two honest one-line edits in a 1,500-line file ship under the 400 cap', () => {
+    const { before, after } = twoEdits(1500);
+    const v = judgeFix({ file: 'src/big.js', original: before, fixed: after }, { lineCap: 400 });
+    assert.equal(v.state, VERDICT.CLEAN);
+    assert.equal(v.linesChanged, 4);
+  });
+
+  test('an untouched pre-existing empty catch is not read as added; adding one still is', () => {
+    const withCatch = (i) => (i === 600 ? '  try { warm(); } catch (e) {}' : `  const v${i} = compute(${i});`);
+    const { before, after } = twoEdits(1200, withCatch);
+    assert.equal(judgeFix({ file: 'src/big.js', original: before, fixed: after }).state, VERDICT.CLEAN);
+    // Control: the same file where the fix ADDS the empty catch is withheld.
+    const added = after.replace('  const v700 = compute(700);', '  try { compute(700); } catch (e) {}');
+    const bad = judgeFix({ file: 'src/big.js', original: before, fixed: added });
+    assert.equal(bad.state, VERDICT.WITHHELD);
+    assert.equal(bad.findings.length, 1);
+    assert.equal(bad.findings[0].line, 701);
+  });
+
+  test('an inexact diff over the cap is WITHHELD with "more than", never a made-up count', () => {
+    const a = Array.from({ length: 20000 }, (_, i) => `const a${i} = ${i};`).join('\n');
+    const b = Array.from({ length: 20000 }, (_, i) => `const b${i} = ${i};`).join('\n');
+    const v = judgeFix({ file: 'src/huge.js', original: a, fixed: b }, { lineCap: 400 });
+    assert.equal(v.state, VERDICT.WITHHELD);
+    assert.match(v.reason, /^changes more than \d+ lines; the cap for one file in this run is 400$/);
+    assert.equal(v.linesChanged, null, 'no exact count is claimed');
+  });
+
+  test('an inexact diff with no cap is NOT CHECKED, never judged on an over-counted diff', () => {
+    const a = Array.from({ length: 20000 }, (_, i) => `const a${i} = ${i};`).join('\n');
+    const b = Array.from({ length: 20000 }, (_, i) => `const b${i} = ${i};`).join('\n');
+    const v = judgeFix({ file: 'src/huge.js', original: a, fixed: b });
+    assert.equal(v.state, VERDICT.NOT_CHECKED);
+    assert.match(v.reason, /too large to diff exactly/);
+  });
+});
+
+describe('the withhold list is generated from the detector (review of #6521)', () => {
+  test('judgeFixes proof carries the rule titles that withhold and the ones that only note', () => {
+    const { proof } = judgeFixes([]);
+    assert.ok(proof.rules.withholds.includes('Empty catch block added'));
+    assert.ok(proof.rules.withholds.includes('Test was skipped instead of fixed'));
+    assert.ok(proof.rules.notes.includes('Function reduced to `return true`'), 'a stubbed return is noted, not withheld');
+    assert.ok(proof.rules.notes.includes('Assertion was removed from a test'), 'a deleted assertion is noted, not withheld');
+    assert.ok(!proof.rules.withholds.includes('Function reduced to `return true`'));
+  });
+
+  test('every shape on the withhold list really withholds; a stubbed return ships flagged', () => {
+    const before = 'function ok(x) {\n  return check(x);\n}\n';
+    const stub = judgeFix({ file: 'src/ok.js', original: before, fixed: 'function ok(x) {\n  return true;\n}\n' });
+    assert.equal(stub.state, VERDICT.FLAGGED);
   });
 });
