@@ -426,6 +426,19 @@ describe('runFixBatch dryRun — the control pair (KI #112)', () => {
     assert.match(plan, /1 file\(s\) would change\. Nothing was written\./);
     assert.doesNotMatch(plan, /Tests NOT run/, 'no testsNotChecked flag → no not-run warning');
   });
+
+  // Review of PR #6521 (2026-10-16): a rewrite too large to align exactly
+  // is shown as one block; its header must not print the block's counts as
+  // if they were measured.
+  test('formatDryRunPlan says "more than N lines" for a rewrite too large to diff exactly', () => {
+    const plan = formatDryRunPlan([{
+      file: 'src/huge.js',
+      original: Array.from({ length: 20000 }, (_, i) => `const a${i} = ${i};`).join('\n'),
+      fixed: Array.from({ length: 20000 }, (_, i) => `const b${i} = ${i};`).join('\n'),
+    }], { maxDiffLines: 2 });
+    assert.match(plan, /--- src\/huge\.js\s+\(more than \d+ lines changed, shown as one block, from line 1\)/);
+    assert.doesNotMatch(plan, /\+20000 -20000/);
+  });
 });
 
 // ── convergence guard — all-hypotheses-fail-syntax retries (C23) ──────────────

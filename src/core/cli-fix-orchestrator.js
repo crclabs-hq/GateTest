@@ -716,14 +716,16 @@ async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
  * `+` for lines only in `after`, unchanged lines omitted. The alignment is
  * the one line diff every fix path shares (`./line-diff`) — the same counts
  * the fix PR's lines-changed cap and the symptom-patch check read. It is a
- * plan for a human to read, not a patch for a tool to apply.
+ * plan for a human to read, not a patch for a tool to apply. A rewrite too
+ * large to align exactly comes back as one block with `exact: false`; the
+ * plan then prints the proven lower bound, not the block's counts.
  */
 function _lineDiff(before, after) {
-  const { ops, prefix } = diffLineOps(before, after);
+  const { ops, prefix, exact, changedAtLeast } = diffLineOps(before, after);
   const out = ops.filter((o) => o.op !== ' ').map((o) => `${o.op}${o.text}`);
   const removed = out.filter((l) => l[0] === '-').length;
   const added = out.length - removed;
-  return { lines: out, added, removed, firstLine: prefix + 1 };
+  return { lines: out, added, removed, firstLine: prefix + 1, exact, changedAtLeast };
 }
 
 /**
@@ -741,7 +743,8 @@ function formatDryRunPlan(accepted, opts = {}) {
   let notChecked = 0;
   for (const fix of accepted || []) {
     const diff = _lineDiff(fix.original ?? '', fix.fixed ?? '');
-    const header = `--- ${fix.file}  (+${diff.added} -${diff.removed}, from line ${diff.firstLine}` +
+    const counts = diff.exact ? `+${diff.added} -${diff.removed}` : `more than ${diff.changedAtLeast} lines changed, shown as one block`;
+    const header = `--- ${fix.file}  (${counts}, from line ${diff.firstLine}` +
       `${fix.result?.hypothesis ? `, hypothesis ${fix.result.hypothesis}` : ''})`;
     const issueLines = (fix.issues || []).map((s) => `    issue: ${s}`);
     const shown = diff.lines.slice(0, maxDiffLines).map((l) => `    ${l}`);
