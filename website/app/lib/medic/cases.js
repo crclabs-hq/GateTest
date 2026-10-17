@@ -21,16 +21,52 @@ const QUEUE_STUCK_MINUTES = 15;
 const HEARTBEAT_STALE_MINUTES = 90;
 
 /**
- * How long a healthy secrets apply may take, from platform.env's
- * rendered_at to a new process serving: secrets-apply.sh waits up to
- * `flock -w 1800` for pull-deploy's lock, then blue-green-restart.sh polls
- * the new instance for up to HEALTH_TIMEOUT_S (default 120). Both numbers
- * live in those scripts; tests/medic-run.test.js reads them from there and
- * fails if this sum drifts from them.
+ * Every timed wait a healthy secrets apply may spend between platform.env's
+ * rendered_at and the old process leaving service (the proxy switch
+ * verified). Each term lives in a deploy script; the medic cannot read
+ * those at runtime, so tests/helpers/deploy-apply-waits.js reads every one
+ * from the scripts — and inventories every curl / sleep / flock before the
+ * switch — and tests/medic-secrets-apply-chain.test.js fails if any term
+ * here drifts or a new wait appears that this object does not name.
+ *
+ * Review of #6528 (2026-10-16): the bound counted flock -w and the health
+ * timeout only (1920 s), so an apply 1921 s old paged "restart overdue"
+ * while a healthy restart was still on its way.
  */
-const SECRETS_APPLY_LOCK_WAIT_SECONDS = 1800;
-const SECRETS_APPLY_HEALTH_TIMEOUT_SECONDS = 120;
-const SECRETS_APPLY_BOUND_SECONDS = SECRETS_APPLY_LOCK_WAIT_SECONDS + SECRETS_APPLY_HEALTH_TIMEOUT_SECONDS;
+const SECRETS_APPLY_WORST_CASE = Object.freeze({
+  lockWaitSeconds: 1800, //              secrets-apply.sh `flock -w`
+  activeCommitCurlSeconds: 5, //         secrets-apply.sh active-commit curl -m
+  prevCommitCurlSeconds: 5, //           blue-green-restart.sh PREV_BODY curl -m
+  healthTimeoutSeconds: 120, //          blue-green-restart.sh HEALTH_TIMEOUT_S default
+  healthCurlSeconds: 5, //               health-loop curl -m
+  healthIntervalSeconds: 2, //           HEALTH_INTERVAL_S default
+  routeCheckCount: 2, //                 words in the ROUTE_CHECKS default
+  routeCurlSeconds: 15, //               route-check curl -m, once per route
+  switchVerifyAttempts: 30, //           switch-proxy.sh ATTEMPTS default
+  switchVerifyCurlSeconds: 3, //         switch-proxy.sh verify curl -m
+  switchVerifyIntervalSeconds: 0.5, //   switch-proxy.sh INTERVAL_S default
+});
+
+/**
+ * The sum, one definition. The health deadline is checked (in whole
+ * seconds) before each curl, so the loop may overrun it by one curl and
+ * one poll interval; the proxy verify loop may run every attempt before
+ * the new instance answers through the front door.
+ */
+function secretsApplyBoundSeconds(w) {
+  return (
+    w.lockWaitSeconds +
+    w.activeCommitCurlSeconds +
+    w.prevCommitCurlSeconds +
+    w.healthTimeoutSeconds +
+    w.healthCurlSeconds +
+    w.healthIntervalSeconds +
+    w.routeCheckCount * w.routeCurlSeconds +
+    w.switchVerifyAttempts * (w.switchVerifyCurlSeconds + w.switchVerifyIntervalSeconds)
+  );
+}
+
+const SECRETS_APPLY_BOUND_SECONDS = Math.ceil(secretsApplyBoundSeconds(SECRETS_APPLY_WORST_CASE));
 
 function verdict(status, reason, evidence) {
   return { status, reason, evidence: evidence === undefined ? null : evidence };
@@ -380,7 +416,7 @@ module.exports = {
   MEDIC_CASES,
   QUEUE_STUCK_MINUTES,
   HEARTBEAT_STALE_MINUTES,
-  SECRETS_APPLY_LOCK_WAIT_SECONDS,
-  SECRETS_APPLY_HEALTH_TIMEOUT_SECONDS,
+  SECRETS_APPLY_WORST_CASE,
+  secretsApplyBoundSeconds,
   SECRETS_APPLY_BOUND_SECONDS,
 };
