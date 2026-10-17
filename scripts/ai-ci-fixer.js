@@ -35,43 +35,36 @@ const fs = require('fs');
 const core = require('../lib/ai-ci-fixer-core');
 const diagnoseLib = require('../lib/ai-ci-fixer-diagnose');
 
-// Flywheel layers — try deterministic fixes BEFORE paying for Claude.
-// Imports are wrapped because they live under website/app/lib/ which may
-// not exist in every checkout (e.g. test contexts that stub the script).
+// Flywheel layers (AST + rule fixers, auto-distill, fix telemetry) — tried
+// BEFORE paying for Claude when a caller supplies them as `deps.flywheel`.
+//
+// They live in website/app/lib/, which this file must not load: it ships in
+// @gatetest/cli (`gatetest ci-fix`) and the tarball has no website/
+// (tests/lib-shims.test.js, KI #74 — a wrapped require of a file that is not
+// there turned "not installed" into "found nothing" for months). Measured
+// 2026-10-16 before removing the in-file loader: it returned
+// `available: false` in the root `npm ci` install that both the composite
+// Action and the repo's own ai-ci-fixer workflow use, because @babel/* is not
+// resolvable from scripts/ there — so the layers had never run on either
+// path. The default now says that in the log instead of trying.
+const FLYWHEEL_NOT_INSTALLED = 'flywheel layers not run: they live in website/app/lib, which this install does not carry — Claude-only';
 function loadFlywheel() {
-  try {
-    const astFixer  = require('../website/app/lib/ast-fixer');
-    const ruleFixer = require('../website/app/lib/rule-based-fixer');
-    const distill   = require('../website/app/lib/auto-distill');
-    const telemetry = require('../website/app/lib/fix-telemetry');
-    // ast-fixer lazy-loads @babel/parser inside getBabel(). The module
-    // require above doesn't surface that — verify here so callers can
-    // trust `available: true` means the AST path will actually run.
-    try {
-      require.resolve('@babel/parser');
-      require.resolve('@babel/traverse');
-      require.resolve('@babel/generator');
-    } catch (_e) {
-      core.logErr('flywheel layers loaded but @babel/* not resolvable — falling back to Claude-only', _e);
-      return { available: false };
-    }
-    return { astFixer, ruleFixer, distill, telemetry, available: true };
-  } catch (err) {
-    core.logErr('flywheel layers not available — falling back to Claude-only', err);
-    return { available: false };
-  }
+  return { available: false, reason: FLYWHEEL_NOT_INSTALLED };
 }
 
 const USAGE = `\
 ai-ci-fixer — watches for failing CI runs and proposes a Claude-generated fix.
 
 Usage:
-  node scripts/ai-ci-fixer.js
+  gatetest ci-fix              (ships in @gatetest/cli; what action.yml runs)
+  node scripts/ai-ci-fixer.js  (same code, from a source checkout)
 
 Environment:
   ANTHROPIC_API_KEY   Required. If missing, the fixer exits 0 (disabled).
-  GITHUB_TOKEN        Required.
+  GITHUB_TOKEN        Required — the job token of the git host.
   GITHUB_REPOSITORY   owner/repo
+  GITHUB_API_URL      The git host's REST API (GitHub or Gluecron), or
+                      GITHUB_SERVER_URL to derive it. Neither → disabled.
   WORKFLOW_RUN_ID     Numeric id of the failed workflow run.
   MAX_FIX_ATTEMPTS    Default 3.
   CLAUDE_MODEL        Default ${core.DEFAULT_MODEL}.
@@ -91,10 +84,10 @@ The fixer NEVER blocks CI. On any error it logs and exits 0.
  * If all 10 attempts are taken, we return `{ status: 'all-branches-taken' }`
  * and let the orchestrator open a fallback issue instead.
  */
-async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, model, baseRef, git: _git, transport, diagnosis, patches }) {
+async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, model, baseRef, git: _git, transport, apiBase, diagnosis, patches }) {
   // Pick a non-colliding branch name first. If every attempt slot is taken,
   // bail out gracefully so the caller can open an issue.
-  const free = await core.findFreeBranchName({ token, repo, baseRunId: runId, transport });
+  const free = await core.findFreeBranchName({ token, repo, baseRunId: runId, transport, apiBase });
   if (!free) {
     core.log(`branch ai-fix/${runId} and all attempt-2..${core.MAX_BRANCH_ATTEMPTS} variants are taken — giving up on PR`);
     return { status: 'all-branches-taken' };
@@ -142,7 +135,7 @@ async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, mode
     token, repo, head: branch, base: baseRef || 'main',
     title: `${titlePrefix}AI CI-fixer: repair workflow run #${runId}${titleSuffix}`,
     body:  core.buildPrBody({ runUrl, logExcerpt, attempt, model, diagnosis, patches }),
-    opts:  { transport },
+    opts:  { transport, apiBase },
   });
   // GitHub returns 201 on a freshly-created PR. Anything else (401 invalid
   // token, 403 missing `pull-requests: write` scope, 422 head ref not found /
@@ -398,11 +391,11 @@ async function runFixer(deps = {}) {
   // Fetch run + logs
   let runResp, logsResp;
   try {
-    runResp = await core.fetchWorkflowRun(cfg.token, cfg.repo, cfg.runId, { transport });
+    runResp = await core.fetchWorkflowRun(cfg.token, cfg.repo, cfg.runId, { transport, apiBase: cfg.apiBase });
     if (core.isRateLimited(runResp)) { core.log('GitHub API rate-limited — exiting 0'); return { status: 'rate-limited' }; }
     if (runResp.status !== 200)      { core.log(`could not fetch run (${runResp.status}) — exiting 0`); return { status: 'no-run' }; }
 
-    logsResp = await core.fetchWorkflowLogs(cfg.token, cfg.repo, cfg.runId, { transport });
+    logsResp = await core.fetchWorkflowLogs(cfg.token, cfg.repo, cfg.runId, { transport, apiBase: cfg.apiBase });
     if (logsResp && logsResp.response && core.isRateLimited(logsResp.response)) {
       core.log('GitHub API rate-limited fetching logs — exiting 0');
       return { status: 'rate-limited' };
@@ -412,7 +405,10 @@ async function runFixer(deps = {}) {
     return { status: 'github-error' };
   }
 
-  const runUrl     = runResp.body?.html_url || `https://github.com/${cfg.repo}/actions/runs/${cfg.runId}`;
+  // The host's own link first; else built on the job's server URL — never
+  // a link to a host other than the one this run lives on.
+  const runUrl     = runResp.body?.html_url
+    || (cfg.serverUrl ? `${cfg.serverUrl}/${cfg.repo}/actions/runs/${cfg.runId}` : `run #${cfg.runId}`);
   const logExcerpt = core.tailLines(logsResp.text || '', core.MAX_LOG_LINES);
 
   // Identify failing files
@@ -427,6 +423,7 @@ async function runFixer(deps = {}) {
   // Attempt loop — wire the flywheel so deterministic layers fire BEFORE
   // paying for Claude. Tests can override via `deps.flywheel`.
   const flywheel = deps.flywheel !== undefined ? deps.flywheel : loadFlywheel();
+  if (!flywheel || !flywheel.available) core.log((flywheel && flywheel.reason) || FLYWHEEL_NOT_INSTALLED);
   const attempted = [];
   let lastError = null;
   const tryDeps = { callClaude: _callClaude, git: _git, gate: _gate, transport, repoRoot, flywheel };
@@ -461,7 +458,7 @@ async function runFixer(deps = {}) {
         token: cfg.token, repo: cfg.repo, runId: cfg.runId, runUrl, logExcerpt,
         attempt, model: cfg.model,
         baseRef: runResp.body?.head_branch || 'main',
-        git: _git, transport,
+        git: _git, transport, apiBase: cfg.apiBase,
         diagnosis,
         patches: r.patches,
       });
@@ -504,7 +501,7 @@ async function runFixer(deps = {}) {
       token: cfg.token, repo: cfg.repo,
       title: `AI CI-fixer couldn't repair workflow run #${cfg.runId}`,
       body:  core.buildIssueBody({ runUrl, logExcerpt, attempted, lastError, model: cfg.model }),
-      opts:  { transport },
+      opts:  { transport, apiBase: cfg.apiBase },
     });
     return { status: 'gave-up', issue: issueResp, attempted };
   } catch (err) {
@@ -515,13 +512,14 @@ async function runFixer(deps = {}) {
 
 // ── Entry point ─────────────────────────────────────────────────────────────
 
-async function main() {
-  if (process.argv.includes('--help') || process.argv.includes('-h')) {
+/** `gatetest ci-fix [--help]`. Always resolves 0 — the fixer never blocks CI. */
+async function main(argv = process.argv.slice(2), deps = {}) {
+  if (argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(USAGE);
     return 0;
   }
   try {
-    const result = await runFixer();
+    const result = await runFixer(deps);
     core.log(`done: ${result.status}`);
     return 0;
   } catch (err) {
@@ -538,6 +536,7 @@ if (require.main === module) {
 
 module.exports = {
   ...core,
+  main,
   runFixer,
   openFixPr,
   tryAttempt,

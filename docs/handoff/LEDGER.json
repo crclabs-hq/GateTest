@@ -114,6 +114,15 @@
       "state": "Registration possibly dropped after a main sync; cause unmeasured",
       "nextAction": "Ask the Gluecron platform session why a schedule registration disappears on push/sync, or re-register by touching the workflow file in a gated PR; verify a fire within 30 min after",
       "owner": "any session"
+    },
+    {
+      "id": "thin-action-needs-cli-release",
+      "kind": "decision",
+      "title": "Public thin action reaches full parity only with the next @gatetest/cli release",
+      "ref": "Gluecron ccantynz/gatetest branch feat/cli-ships-action-scripts (gatetest grade / comment-summary / ci-fix / suggestions / track-non-fixable, defined in src/core/action-steps.js); thin action repo crclabs-hq/gatetest-action",
+      "state": "Merged code ships the helper steps in the package, but npm still serves 1.62.0, which has none of them; the thin action keeps printing 'not available in this version' until a release carries them",
+      "nextAction": "Craig sets NPM_TOKEN in Gluecron secrets so the tag-push publish workflow (PR g2) can release; then bump the version, tag, and switch the thin action's run.sh to call `gatetest <step>` exactly as action.yml does, pinning cli-version.txt to that release",
+      "owner": "Craig"
     }
   ]
 }

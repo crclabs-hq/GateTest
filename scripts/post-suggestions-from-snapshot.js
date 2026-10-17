@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * Entry script invoked by action.yml after AI auto-repair runs.
+ * `gatetest suggestions` — run by action.yml after AI auto-repair. The entry
+ * point is defined once (src/core/action-steps.js) and ships in
+ * @gatetest/cli, so the public thin action runs this same code.
  *
  * Reads `.gatetest/fix-patches.json` (the snapshot written by
  * `applyPatches` in lib/ai-ci-fixer-core.js), figures out the GitHub PR
@@ -19,6 +21,8 @@
  *   GITHUB_EVENT_NAME  — must be `pull_request` (or `pull_request_target`)
  *   GITHUB_REF         — `refs/pull/<N>/merge` — used to extract PR number
  *   GITHUB_SHA         — head commit SHA the suggestions anchor to
+ *   GITHUB_API_URL     — the host's REST API (GitHub or Gluecron), or
+ *                        GITHUB_SERVER_URL to derive it (src/core/git-host-api.js)
  *
  * For non-PR triggers (push, workflow_dispatch), this script no-ops
  * silently. For workflow_run triggers (downstream of another workflow),
@@ -32,96 +36,88 @@ const fs = require('fs');
 const path = require('path');
 
 const { postInlineSuggestionsForPatches } = require('./post-inline-suggestions');
+const { gitHostApiBase, API_HOST_UNKNOWN } = require('../src/core/git-host-api');
 
 function log(...args) { console.log('[post-suggestions]', ...args); }
 
-async function main() {
-  const eventName = process.env.GITHUB_EVENT_NAME || '';
+/**
+ * Always resolves 0 — inline suggestions are additive and never fail the
+ * gate — and returns why it did or did not post, for tests.
+ * @param {string[]} [_argv]
+ * @param {{ env?: NodeJS.ProcessEnv, fetchImpl?: typeof fetch, cwd?: string }} [deps]
+ */
+async function main(_argv = [], deps = {}) {
+  const env = deps.env || process.env;
+  const skip = (reason) => { log(reason); return { code: 0, posted: 0, reason }; };
+
+  const eventName = env.GITHUB_EVENT_NAME || '';
   const isPrTrigger = eventName === 'pull_request' || eventName === 'pull_request_target';
   if (!isPrTrigger) {
-    log(`event is "${eventName}" — only pull_request triggers post inline suggestions today. Skipping.`);
-    return 0;
+    return skip(`event is "${eventName}" — only pull_request triggers post inline suggestions today. Skipping.`);
   }
-
-  const token = process.env.GITHUB_TOKEN;
-  if (!token) {
-    log('GITHUB_TOKEN not present. Skipping.');
-    return 0;
-  }
-
-  const repoSlug = process.env.GITHUB_REPOSITORY || '';
+  const token = env.GITHUB_TOKEN;
+  if (!token) return skip('GITHUB_TOKEN not present. Skipping.');
+  const repoSlug = env.GITHUB_REPOSITORY || '';
   const [owner, repo] = repoSlug.split('/');
-  if (!owner || !repo) {
-    log(`GITHUB_REPOSITORY missing or malformed: "${repoSlug}". Skipping.`);
-    return 0;
-  }
+  if (!owner || !repo) return skip(`GITHUB_REPOSITORY missing or malformed: "${repoSlug}". Skipping.`);
+  const githubApi = gitHostApiBase(env);
+  if (!githubApi) return skip(API_HOST_UNKNOWN);
 
-  // Extract PR number from `refs/pull/<N>/merge` (the canonical form
-  // for pull_request-triggered workflows).
-  const ref = process.env.GITHUB_REF || '';
-  const refMatch = ref.match(/^refs\/pull\/(\d+)\/(merge|head)$/);
-  if (!refMatch) {
-    log(`GITHUB_REF doesn't look like a PR ref: "${ref}". Skipping.`);
-    return 0;
-  }
-  const prNumber = Number(refMatch[1]);
+  // PR number: the event payload names it on both hosts; `refs/pull/<N>/merge`
+  // is the fallback for a payload that could not be read.
+  const prNumber = readPrFromEvent(env, 'number') || prNumberFromRef(env.GITHUB_REF || '');
+  if (!prNumber) return skip(`could not determine the PR number (GITHUB_EVENT_PATH, GITHUB_REF "${env.GITHUB_REF || ''}"). Skipping.`);
 
-  // For pull_request triggers, GITHUB_SHA is the MERGE commit, not the
-  // PR head. GitHub's inline-comment API requires the PR HEAD SHA — the
-  // PR's `head.sha`. We grab it from GITHUB_HEAD_REF env (the PR head
-  // branch) — actually, the cleanest is to fetch the PR and read its
-  // head.sha. But the simplest robust shortcut: `pull_request.head.sha`
-  // is exposed via GITHUB_EVENT_PATH (the event payload JSON). Read it.
-  const headSha = readHeadShaFromEvent() || process.env.GITHUB_SHA;
-  if (!headSha) {
-    log('Could not determine head SHA. Skipping.');
-    return 0;
-  }
+  // For pull_request triggers GITHUB_SHA is the MERGE commit; the review
+  // comment API anchors to the PR HEAD, which the event payload carries.
+  const headSha = readPrFromEvent(env, 'headSha') || env.GITHUB_SHA;
+  if (!headSha) return skip('Could not determine head SHA. Skipping.');
 
-  const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+  const workspace = env.GITHUB_WORKSPACE || deps.cwd || process.cwd();
   const patchFile = path.join(workspace, '.gatetest', 'fix-patches.json');
   if (!fs.existsSync(patchFile)) {
-    log(`no patch snapshot at ${patchFile} — fix engine did not produce patches. Skipping.`);
-    return 0;
+    return skip(`no patch snapshot at ${patchFile} — fix engine did not produce patches. Skipping.`);
   }
 
-  log(`posting inline suggestions for ${owner}/${repo}#${prNumber} (head=${headSha.slice(0, 7)})`);
-
+  log(`posting inline suggestions for ${owner}/${repo}#${prNumber} (head=${String(headSha).slice(0, 7)})`);
   try {
     const r = await postInlineSuggestionsForPatches({
       patchFile: '.gatetest/fix-patches.json',
-      workspace,
-      owner,
-      repo,
-      prNumber,
-      headSha,
-      token,
-      fetchImpl: globalThis.fetch,
+      workspace, owner, repo, prNumber, headSha, token, githubApi,
+      fetchImpl: deps.fetchImpl || globalThis.fetch,
     });
     log(`outcome: posted=${r.posted}, skipped=${r.skipped}, errors=${r.errors}, total=${r.total}`);
-    if (r.details && r.details.length > 0) {
-      for (const d of r.details) log('  •', d);
-    }
+    for (const d of r.details || []) log('  •', d);
+    return { code: 0, posted: r.posted, reason: 'done' };
   } catch (err) {
-    log('unexpected error (non-fatal):', err && err.message ? err.message : err);
+    return skip(`unexpected error (non-fatal): ${err && err.message ? err.message : err}`);
   }
-  return 0;
 }
 
-function readHeadShaFromEvent() {
+function prNumberFromRef(ref) {
+  const m = ref.match(/^refs\/pull\/(\d+)\/(merge|head)$/);
+  return m ? Number(m[1]) : null;
+}
+
+/** `number` or `headSha` of the PR in the event payload, or null. */
+function readPrFromEvent(env, field) {
   try {
-    const eventPath = process.env.GITHUB_EVENT_PATH;
+    const eventPath = env.GITHUB_EVENT_PATH;
     if (!eventPath || !fs.existsSync(eventPath)) return null;
-    const event = JSON.parse(fs.readFileSync(eventPath, 'utf-8'));
-    return (event && event.pull_request && event.pull_request.head && event.pull_request.head.sha) || null;
+    const pr = JSON.parse(fs.readFileSync(eventPath, 'utf-8'))?.pull_request;
+    if (!pr) return null;
+    if (field === 'number') return Number.isInteger(pr.number) && pr.number > 0 ? pr.number : null;
+    return (pr.head && typeof pr.head.sha === 'string' && pr.head.sha) || null;
   } catch {
     return null;
   }
 }
 
-main()
-  .then((code) => process.exit(code || 0))
-  .catch((err) => {
+if (require.main === module) {
+  main().then(() => process.exit(0), (err) => {
     log('top-level reject (non-fatal):', err && err.message ? err.message : err);
     process.exit(0);
   });
+}
+
+module.exports = { main };

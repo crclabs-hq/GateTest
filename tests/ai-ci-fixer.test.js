@@ -67,7 +67,7 @@ function fakeTransport(responses) {
 
 test('runFixer returns disabled when ANTHROPIC_API_KEY is missing', async () => {
   const result = await fixer.runFixer({
-    env: { GITHUB_TOKEN: 'x', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1' },
+    env: { GITHUB_TOKEN: 'x', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1', GITHUB_API_URL: 'https://api.github.com' },
   });
   assert.equal(result.status, 'disabled');
   assert.match(result.reason, /ANTHROPIC_API_KEY/);
@@ -75,7 +75,7 @@ test('runFixer returns disabled when ANTHROPIC_API_KEY is missing', async () => 
 
 test('runFixer returns disabled when GITHUB_TOKEN is missing', async () => {
   const result = await fixer.runFixer({
-    env: { ANTHROPIC_API_KEY: 'x', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1' },
+    env: { ANTHROPIC_API_KEY: 'x', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1', GITHUB_API_URL: 'https://api.github.com' },
   });
   assert.equal(result.status, 'disabled');
   assert.match(result.reason, /GITHUB_TOKEN/);
@@ -94,7 +94,7 @@ test('readEnv parses MAX_FIX_ATTEMPTS and CLAUDE_MODEL', () => {
     ANTHROPIC_API_KEY: 'k',
     GITHUB_TOKEN:      't',
     GITHUB_REPOSITORY: 'o/r',
-    WORKFLOW_RUN_ID:   '42',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '42',
     MAX_FIX_ATTEMPTS:  '5',
     CLAUDE_MODEL:      'claude-sonnet-5',
   };
@@ -106,13 +106,13 @@ test('readEnv parses MAX_FIX_ATTEMPTS and CLAUDE_MODEL', () => {
 
 test('readEnv falls back to defaults when MAX_FIX_ATTEMPTS is unset/invalid', () => {
   const cfg1 = fixer.readEnv({
-    ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1',
+    ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1', GITHUB_API_URL: 'https://api.github.com',
   });
   assert.equal(cfg1.maxAttempts, fixer.DEFAULT_MAX_ATTEMPTS);
   assert.equal(cfg1.model, fixer.DEFAULT_MODEL);
 
   const cfg2 = fixer.readEnv({
-    ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1',
+    ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1', GITHUB_API_URL: 'https://api.github.com',
     MAX_FIX_ATTEMPTS: 'not-a-number',
   });
   assert.equal(cfg2.maxAttempts, fixer.DEFAULT_MAX_ATTEMPTS);
@@ -328,7 +328,7 @@ test('runFixer caps at MAX_FIX_ATTEMPTS when Claude returns unparseable response
       ANTHROPIC_API_KEY: 'k',
       GITHUB_TOKEN:      't',
       GITHUB_REPOSITORY: 'o/r',
-      WORKFLOW_RUN_ID:   '99',
+      GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '99',
       MAX_FIX_ATTEMPTS:  '2',
     };
 
@@ -369,7 +369,7 @@ test('runFixer exits cleanly when GitHub is rate-limited', async () => {
     ANTHROPIC_API_KEY: 'k',
     GITHUB_TOKEN:      't',
     GITHUB_REPOSITORY: 'o/r',
-    WORKFLOW_RUN_ID:   '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '1',
   };
   const transport = fakeTransport([
     { match: /\/actions\/runs\/1$/, status: 429, body: { message: 'rate limited' }, headers: {} },
@@ -389,7 +389,7 @@ test('runFixer exits cleanly when Claude throws on every attempt', async () => {
       ANTHROPIC_API_KEY: 'k',
       GITHUB_TOKEN:      't',
       GITHUB_REPOSITORY: 'o/r',
-      WORKFLOW_RUN_ID:   '5',
+      GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '5',
       MAX_FIX_ATTEMPTS:  '2',
     };
     const logText = `at ${dir}/broken.js:1`;
@@ -423,7 +423,7 @@ test('runFixer opens a PR when gate goes green', async () => {
       ANTHROPIC_API_KEY: 'k',
       GITHUB_TOKEN:      't',
       GITHUB_REPOSITORY: 'o/r',
-      WORKFLOW_RUN_ID:   '77',
+      GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '77',
     };
     const logText = `Error: bug\n    at ${dir}/broken.js:1`;
     let prCreated = false;
@@ -465,7 +465,7 @@ test('runFixer returns no-files when log has no parseable file references', asyn
     ANTHROPIC_API_KEY: 'k',
     GITHUB_TOKEN:      't',
     GITHUB_REPOSITORY: 'o/r',
-    WORKFLOW_RUN_ID:   '11',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '11',
   };
   const transport = fakeTransport([
     { match: /\/actions\/runs\/11$/,      status: 200, body: { html_url: 'http://example/run/11', head_branch: 'main' } },
@@ -1007,8 +1007,14 @@ test('flywheel: REGRESSION — real AST fixer fires on CI log content (Agent G b
   // for Claude. Fix: pass the CI log excerpt as the issue stream so the
   // matches predicates can fire.
   const realFixer = require('../scripts/ai-ci-fixer');
-  const flywheel = realFixer._loadFlywheel();
-  if (!flywheel.available) {
+  // The shipped script no longer loads website/ itself (KI #74); a caller
+  // that has the layers injects them, which is what this test does.
+  let flywheel;
+  try {
+    const lib = (n) => require(path.join(__dirname, '..', 'website', 'app', 'lib', n));
+    require.resolve('@babel/parser', { paths: [path.join(__dirname, '..', 'website')] });
+    flywheel = { available: true, astFixer: lib('ast-fixer'), ruleFixer: lib('rule-based-fixer'), distill: lib('auto-distill'), telemetry: lib('fix-telemetry') };
+  } catch {
     // Test environment without website/node_modules — skip rather than fail.
     return;
   }
@@ -1100,13 +1106,12 @@ test('REGRESSION: flywheel patches use `file` key — applyPatches contract hono
   assert.equal(result.patches[0].source, 'flywheel/ast');
 });
 
-test('flywheel: loadFlywheel returns { available: false } gracefully when layers missing', () => {
-  // The real loadFlywheel uses require — it'll find the real flywheel files
-  // in this repo. So this test just verifies the function exists and
-  // returns the expected shape.
+test('flywheel: the shipped default never reaches into website/ and says the layers did not run', () => {
+  // scripts/ai-ci-fixer.js ships in @gatetest/cli (no website/ in the
+  // tarball). Its default must be an honest "not run", never a silent empty.
   const result = fixer._loadFlywheel();
-  assert.ok(result);
-  assert.equal(typeof result.available, 'boolean');
+  assert.equal(result.available, false);
+  assert.match(result.reason, /not run/);
 });
 
 // ── Smart default activation (Task 1) ──────────────────────────────────────
@@ -1120,7 +1125,7 @@ test('readEnv: ANTHROPIC_API_KEY present + GATETEST_AI_CI_FIXER undefined → en
     ANTHROPIC_API_KEY: 'k',
     GITHUB_TOKEN:      't',
     GITHUB_REPOSITORY: 'o/r',
-    WORKFLOW_RUN_ID:   '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '1',
     // GATETEST_AI_CI_FIXER deliberately omitted
   });
   assert.equal(cfg.ok, true);
@@ -1131,7 +1136,7 @@ test('readEnv: GATETEST_AI_CI_FIXER="0" + key present → disabled with explicit
     ANTHROPIC_API_KEY:    'k',
     GITHUB_TOKEN:         't',
     GITHUB_REPOSITORY:    'o/r',
-    WORKFLOW_RUN_ID:      '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:      '1',
     GATETEST_AI_CI_FIXER: '0',
   });
   assert.equal(cfg.ok, false);
@@ -1144,7 +1149,7 @@ test('readEnv: GATETEST_AI_CI_FIXER="1" + key present → enabled (no different 
     ANTHROPIC_API_KEY:    'k',
     GITHUB_TOKEN:         't',
     GITHUB_REPOSITORY:    'o/r',
-    WORKFLOW_RUN_ID:      '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:      '1',
     GATETEST_AI_CI_FIXER: '1',
   });
   assert.equal(cfg.ok, true);
@@ -1155,7 +1160,7 @@ test('readEnv: no ANTHROPIC_API_KEY → disabled regardless of GATETEST_AI_CI_FI
   const cfg1 = fixer.readEnv({
     GITHUB_TOKEN:         't',
     GITHUB_REPOSITORY:    'o/r',
-    WORKFLOW_RUN_ID:      '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:      '1',
     GATETEST_AI_CI_FIXER: '1',
   });
   assert.equal(cfg1.ok, false);
@@ -1165,7 +1170,7 @@ test('readEnv: no ANTHROPIC_API_KEY → disabled regardless of GATETEST_AI_CI_FI
   const cfg2 = fixer.readEnv({
     GITHUB_TOKEN:         't',
     GITHUB_REPOSITORY:    'o/r',
-    WORKFLOW_RUN_ID:      '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:      '1',
     GATETEST_AI_CI_FIXER: '0',
   });
   assert.equal(cfg2.ok, false);
@@ -1213,7 +1218,7 @@ function branchTransport(statusByBranch) {
 test('findFreeBranchName: free branch on first try returns ai-fix/<runId>', async () => {
   const transport = branchTransport({}); // every branch 404 = free
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '100', transport,
+    token: 't', repo: 'o/r', baseRunId: '100', transport, apiBase: 'https://api.github.com',
   });
   assert.deepEqual(result, { branch: 'ai-fix/100', attemptNumber: 1 });
 });
@@ -1223,7 +1228,7 @@ test('findFreeBranchName: canonical branch taken, attempt-2 free → ai-fix/<run
     'ai-fix/200': 200,
   });
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '200', transport,
+    token: 't', repo: 'o/r', baseRunId: '200', transport, apiBase: 'https://api.github.com',
   });
   assert.deepEqual(result, { branch: 'ai-fix/200-attempt-2', attemptNumber: 2 });
 });
@@ -1235,7 +1240,7 @@ test('findFreeBranchName: through attempt-9, free on attempt-10', async () => {
   }
   const transport = branchTransport(statusMap);
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '300', transport,
+    token: 't', repo: 'o/r', baseRunId: '300', transport, apiBase: 'https://api.github.com',
   });
   assert.deepEqual(result, { branch: 'ai-fix/300-attempt-10', attemptNumber: 10 });
 });
@@ -1247,7 +1252,7 @@ test('findFreeBranchName: all 10 attempts taken → returns null', async () => {
   }
   const transport = branchTransport(statusMap);
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '400', transport,
+    token: 't', repo: 'o/r', baseRunId: '400', transport, apiBase: 'https://api.github.com',
   });
   assert.equal(result, null);
 });
@@ -1274,7 +1279,7 @@ test('findFreeBranchName: API error on every check → returns null (every branc
     },
   };
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '500', transport,
+    token: 't', repo: 'o/r', baseRunId: '500', transport, apiBase: 'https://api.github.com',
   });
   assert.equal(result, null);
 });
@@ -1289,7 +1294,7 @@ test('findFreeBranchName: transport that throws is treated as exists, eventually
     },
   };
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '600', transport,
+    token: 't', repo: 'o/r', baseRunId: '600', transport, apiBase: 'https://api.github.com',
   });
   assert.equal(result, null);
 });
@@ -1340,7 +1345,7 @@ test('openFixPr: uses findFreeBranchName and rotates title when attempt > 1', as
 
     const gitCalls = [];
     const result = await fixer.openFixPr({
-      token: 't', repo: 'o/r', runId: '700',
+      token: 't', repo: 'o/r', runId: '700', apiBase: 'https://api.github.com',
       runUrl: 'http://example/run/700',
       logExcerpt: 'log',
       attempt: 1,
@@ -1374,7 +1379,7 @@ test('openFixPr: returns all-branches-taken when every slot is occupied', async 
 
   let gitCallCount = 0;
   const result = await fixer.openFixPr({
-    token: 't', repo: 'o/r', runId: '800',
+    token: 't', repo: 'o/r', runId: '800', apiBase: 'https://api.github.com',
     runUrl: 'http://example/run/800',
     logExcerpt: 'log',
     attempt: 1,
@@ -1397,7 +1402,7 @@ test('openFixPr: returns pr-failed when GitHub rejects the POST /pulls with non-
     { match: /\/pulls$/,                  status: 422, body: { message: 'Validation Failed: A pull request already exists for o:ai-fix/900.' } },
   ]);
   const result = await fixer.openFixPr({
-    token: 't', repo: 'o/r', runId: '900',
+    token: 't', repo: 'o/r', runId: '900', apiBase: 'https://api.github.com',
     runUrl: 'http://example/run/900',
     logExcerpt: 'log',
     attempt: 1,
@@ -1418,7 +1423,7 @@ test('openFixPr: returns push-failed with stderr when git push fails', async () 
     { match: /\/branches\/ai-fix%2F901$/, status: 404, body: { message: 'not found' } },
   ]);
   const result = await fixer.openFixPr({
-    token: 't', repo: 'o/r', runId: '901',
+    token: 't', repo: 'o/r', runId: '901', apiBase: 'https://api.github.com',
     runUrl: 'http://example/run/901',
     logExcerpt: 'log',
     attempt: 1,
@@ -1447,7 +1452,7 @@ test('runFixer routes PR-failed through to fallback issue with real GitHub error
       ANTHROPIC_API_KEY: 'k',
       GITHUB_TOKEN:      't',
       GITHUB_REPOSITORY: 'o/r',
-      WORKFLOW_RUN_ID:   '950',
+      GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '950',
       MAX_FIX_ATTEMPTS:  '1',
     };
     const logText = `Error: bug\n    at ${dir}/broken.js:1`;

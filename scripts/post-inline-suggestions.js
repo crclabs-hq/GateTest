@@ -38,7 +38,9 @@
 const fs = require('fs');
 const path = require('path');
 
-const GITHUB_API = 'https://api.github.com';
+// The REST base is the caller's: the entry script reads it from the job's
+// GITHUB_API_URL / GITHUB_SERVER_URL (src/core/git-host-api.js), so the same
+// code posts to GitHub or to Gluecron. There is deliberately no default host.
 const USER_AGENT = 'GateTest-Inline-Suggestions/1.0';
 
 /**
@@ -133,10 +135,11 @@ async function postOneInlineSuggestion(opts) {
     owner, repo, prNumber, headSha,
     filePath, startLine, endLine, body,
     token,
-    githubApi = GITHUB_API,
+    githubApi,
     fetchImpl,
   } = opts;
   if (!fetchImpl) throw new Error('postOneInlineSuggestion: fetchImpl required');
+  if (!githubApi) throw new Error('postOneInlineSuggestion: githubApi required (gitHostApiBase in src/core/git-host-api.js)');
 
   const payload = {
     body,
@@ -183,6 +186,7 @@ async function postOneInlineSuggestion(opts) {
  * @param opts.headSha      — commit SHA the suggestions anchor to
  * @param opts.token        — GitHub token with pull-requests: write
  * @param opts.fetchImpl    — fetch implementation
+ * @param opts.githubApi    — REST base of the job's git host (required)
  *
  * @returns {Promise<{posted, skipped, errors, total}>}
  */
@@ -193,11 +197,16 @@ async function postInlineSuggestionsForPatches(opts) {
     workspace = process.cwd(),
     owner, repo, prNumber, headSha,
     token,
-    githubApi = GITHUB_API,
+    githubApi,
     fetchImpl,
   } = opts;
 
   const result = { posted: 0, skipped: 0, errors: 0, total: 0, details: [] };
+  if (!githubApi) {
+    result.errors = 1;
+    result.details.push({ reason: 'no-git-host-api', message: 'githubApi not given — nothing posted' });
+    return result;
+  }
 
   let patches = explicitPatches;
   if (!patches) {

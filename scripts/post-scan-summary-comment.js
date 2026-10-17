@@ -26,11 +26,18 @@
  * post-*.js script in this directory. The gate's own exit code is the
  * enforcement layer; this comment is purely informational.
  *
- * Required env (Actions context):
+ * Entry points (one definition, src/core/action-steps.js):
+ *   gatetest comment-summary   — post/update the PR comment (action.yml)
+ *   gatetest grade             — print "<grade> <score>" for the latest report
+ * Both ship in @gatetest/cli, so the public thin action runs the same code.
+ *
+ * Required env (Actions context, GitHub or Gluecron):
  *   GITHUB_TOKEN       — token with pull-requests: write
  *   GITHUB_REPOSITORY  — owner/repo
  *   GITHUB_EVENT_NAME  — must be `pull_request` or `pull_request_target`
  *   GITHUB_EVENT_PATH  — event payload JSON (for the PR number)
+ *   GITHUB_API_URL     — the host's REST API (or GITHUB_SERVER_URL to derive
+ *                        it); src/core/git-host-api.js — never a typed host
  */
 
 'use strict';
@@ -43,8 +50,9 @@ const path = require('path');
 // whatever the gate actually ran with, which report-only inflates to
 // Infinity so nothing there ever reads as blocking).
 const { wouldBlockFinding } = require('../src/core/confidence');
+const { gitHostApiBase, repoWebUrl, API_HOST_UNKNOWN } = require('../src/core/git-host-api');
+const { ciRunUrl } = require('../src/core/ci-run-url');
 
-const GITHUB_API = 'https://api.github.com';
 const USER_AGENT = 'GateTest-Scan-Summary/1.0';
 const COMMENT_MARKER = '<!-- gatetest-scan-summary -->';
 
@@ -229,12 +237,14 @@ function renderBody({
     lines.push('', '</details>', '');
   }
 
-  lines.push(`[Full run](${runUrl}) · [gatetest.io](https://gatetest.io)`);
+  // No run URL (the host gave no run id) → no link, never a link to a
+  // different host than the one the PR lives on.
+  lines.push(runUrl ? `[Full run](${runUrl}) · [gatetest.io](https://gatetest.io)` : '[gatetest.io](https://gatetest.io)');
   return lines.join('\n');
 }
 
-async function githubRequest(method, url, token, body) {
-  const res = await fetch(url, {
+async function githubRequest(fetchImpl, method, url, token, body) {
+  const res = await fetchImpl(url, {
     method,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -250,9 +260,9 @@ async function githubRequest(method, url, token, body) {
   return { status: res.status, data };
 }
 
-function readPrNumberFromEvent() {
+function readPrNumberFromEvent(env) {
   try {
-    const eventPath = process.env.GITHUB_EVENT_PATH;
+    const eventPath = env.GITHUB_EVENT_PATH;
     if (!eventPath || !fs.existsSync(eventPath)) return null;
     const event = JSON.parse(fs.readFileSync(eventPath, 'utf-8'));
     return (event && event.pull_request && event.pull_request.number) || null;
@@ -261,27 +271,8 @@ function readPrNumberFromEvent() {
   }
 }
 
-async function main() {
-  const eventName = process.env.GITHUB_EVENT_NAME || '';
-  if (eventName !== 'pull_request' && eventName !== 'pull_request_target') {
-    log(`event is "${eventName}" — summary comment only posts on pull_request. Skipping.`);
-    return 0;
-  }
-
-  const token = process.env.GITHUB_TOKEN;
-  if (!token) { log('GITHUB_TOKEN not present. Skipping.'); return 0; }
-
-  const repoSlug = process.env.GITHUB_REPOSITORY || '';
-  const [owner, repo] = repoSlug.split('/');
-  if (!owner || !repo) { log(`GITHUB_REPOSITORY missing/malformed: "${repoSlug}". Skipping.`); return 0; }
-
-  const prNumber = readPrNumberFromEvent();
-  if (!prNumber) { log('Could not determine PR number from GITHUB_EVENT_PATH. Skipping.'); return 0; }
-
-  const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
-  const report = readReport(workspace);
-  if (!report) { log('No JSON report found — skipping summary comment.'); return 0; }
-
+/** The PR comment body for `report`, or null when there is nothing to say. */
+function buildSummaryBody(report, { env, owner, repo }) {
   const grade = computeGrade(report);
   grade.findings = topFindings(report);
   const rootCause = (report.summary && report.summary.rootCause) || null;
@@ -295,13 +286,9 @@ async function main() {
     && Array.isArray(report.findings)
     && report.findings.some((f) => wouldBlockFinding({ severity: f.severity, confidence: f.confidence, passed: false }));
 
-  const runUrl = process.env.GITHUB_SERVER_URL && process.env.GITHUB_RUN_ID
-    ? `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`
-    : `https://github.com/${owner}/${repo}`;
-
-  const body = renderBody({
+  return renderBody({
     grade,
-    runUrl,
+    runUrl: ciRunUrl(env) || repoWebUrl(env, `${owner}/${repo}`),
     overrides: Array.isArray(report.overrides) ? report.overrides : [],
     flaky: Array.isArray(report.flaky) ? report.flaky : [],
     flake: report?.summary?.flake || null,
@@ -312,48 +299,105 @@ async function main() {
     reportOnlyUntil,
     wouldBlock,
   });
+}
 
-  try {
-    const list = await githubRequest(
-      'GET',
-      `${GITHUB_API}/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100`,
-      token,
-    );
-    const existing = Array.isArray(list.data)
-      ? list.data.find((c) => typeof c.body === 'string' && c.body.includes(COMMENT_MARKER))
-      : null;
-
-    if (existing) {
-      const r = await githubRequest(
-        'PATCH',
-        `${GITHUB_API}/repos/${owner}/${repo}/issues/comments/${existing.id}`,
-        token,
-        { body },
-      );
-      log(`updated existing summary comment #${existing.id} (status ${r.status})`);
-    } else {
-      const r = await githubRequest(
-        'POST',
-        `${GITHUB_API}/repos/${owner}/${repo}/issues/${prNumber}/comments`,
-        token,
-        { body },
-      );
-      log(`posted new summary comment (status ${r.status})`);
-    }
-  } catch (err) {
-    log('unexpected error (non-fatal):', err && err.message ? err.message : err);
+/** Find this script's own earlier comment and PATCH it, or POST a new one. */
+async function upsertSummaryComment({ fetchImpl, api, owner, repo, prNumber, token, body }) {
+  const list = await githubRequest(fetchImpl, 'GET', `${api}/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100`, token);
+  const existing = Array.isArray(list.data)
+    ? list.data.find((c) => typeof c.body === 'string' && c.body.includes(COMMENT_MARKER))
+    : null;
+  if (existing) {
+    const r = await githubRequest(fetchImpl, 'PATCH', `${api}/repos/${owner}/${repo}/issues/comments/${existing.id}`, token, { body });
+    log(`updated existing summary comment #${existing.id} (status ${r.status})`);
+    return { action: 'updated', status: r.status };
   }
+  const r = await githubRequest(fetchImpl, 'POST', `${api}/repos/${owner}/${repo}/issues/${prNumber}/comments`, token, { body });
+  log(`posted new summary comment (status ${r.status})`);
+  return { action: 'posted', status: r.status };
+}
+
+/**
+ * `gatetest comment-summary`. Always resolves 0 — a comment poster never
+ * fails the gate — and returns why it did or did not post, for tests.
+ * @param {string[]} [_argv]
+ * @param {{ env?: NodeJS.ProcessEnv, fetchImpl?: typeof fetch, cwd?: string }} [deps]
+ */
+async function main(_argv = [], deps = {}) {
+  const env = deps.env || process.env;
+  const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  const skip = (reason) => { log(reason); return { code: 0, posted: false, reason }; };
+
+  const eventName = env.GITHUB_EVENT_NAME || '';
+  if (eventName !== 'pull_request' && eventName !== 'pull_request_target') {
+    return skip(`event is "${eventName}" — summary comment only posts on pull_request. Skipping.`);
+  }
+  const token = env.GITHUB_TOKEN;
+  if (!token) return skip('GITHUB_TOKEN not present. Skipping.');
+  const repoSlug = env.GITHUB_REPOSITORY || '';
+  const [owner, repo] = repoSlug.split('/');
+  if (!owner || !repo) return skip(`GITHUB_REPOSITORY missing/malformed: "${repoSlug}". Skipping.`);
+  const api = gitHostApiBase(env);
+  if (!api) return skip(API_HOST_UNKNOWN);
+  const prNumber = readPrNumberFromEvent(env);
+  if (!prNumber) return skip('Could not determine PR number from GITHUB_EVENT_PATH. Skipping.');
+
+  const workspace = env.GITHUB_WORKSPACE || deps.cwd || process.cwd();
+  const report = readReport(workspace);
+  if (!report) return skip('No JSON report found — skipping summary comment.');
+
+  const body = buildSummaryBody(report, { env, owner, repo });
+  try {
+    const r = await upsertSummaryComment({ fetchImpl, api, owner, repo, prNumber, token, body });
+    return { code: 0, posted: r.status >= 200 && r.status < 300, reason: `${r.action} (HTTP ${r.status})` };
+  } catch (err) {
+    return skip(`unexpected error (non-fatal): ${err && err.message ? err.message : err}`);
+  }
+}
+
+/**
+ * `gatetest grade [--report <path>]` — prints "<grade> <score>" on stdout for
+ * the latest JSON report, or nothing when there is no readable report (the
+ * reason goes to stderr). The action's grade step reads that one line; an
+ * empty line means "no grade", which never fails the threshold gate.
+ * @param {string[]} [argv]
+ * @param {{ cwd?: string, stdout?: { write(s: string): unknown }, stderr?: { write(s: string): unknown } }} [deps]
+ */
+function gradeMain(argv = [], deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
+  const at = argv.indexOf('--report');
+  const reportPath = path.resolve(deps.cwd || process.cwd(),
+    at >= 0 && argv[at + 1] ? argv[at + 1] : path.join('.gatetest', 'reports', 'gatetest-report-latest.json'));
+  if (!fs.existsSync(reportPath)) {
+    stderr.write(`[gatetest grade] not checked: no JSON report at ${reportPath} — no grade computed\n`);
+    return 0;
+  }
+  let report;
+  try {
+    report = JSON.parse(fs.readFileSync(reportPath, 'utf-8'));
+  } catch (err) {
+    stderr.write(`[gatetest grade] not checked: ${reportPath} is not readable JSON (${err.message}) — no grade computed\n`);
+    return 0;
+  }
+  const g = computeGrade(report);
+  stdout.write(`${g.grade} ${g.score}\n`);
   return 0;
 }
 
-// Run only when invoked directly. action.yml's grade step requires this file
-// for computeGrade; an import must not post a comment or print a log line
-// (the log line became the `grade` output — 2026-09-14 dogfood run).
+// Run only when invoked directly (`node scripts/post-scan-summary-comment.js`
+// still works for workflows pinned to an older action). Requiring this file —
+// the CLI's `gatetest grade` / `comment-summary`, the tests — must not post a
+// comment or print a log line (the log line became the `grade` output —
+// 2026-09-14 dogfood run).
 if (require.main === module) {
-  main().catch((err) => {
+  main().then(() => process.exit(0), (err) => {
     log('crashed (non-fatal):', err && err.message ? err.message : err);
     process.exit(0);
   });
 }
 
-module.exports = { computeGrade, topFindings, renderBody, renderOverridesSection, renderFlakySection };
+module.exports = {
+  computeGrade, topFindings, renderBody, renderOverridesSection, renderFlakySection,
+  buildSummaryBody, main, gradeMain, COMMENT_MARKER,
+};

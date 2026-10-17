@@ -21,6 +21,10 @@ const {
   runIssueTracker,
 } = require('../scripts/post-tracking-issues');
 
+// The REST base is always the caller's (src/core/git-host-api.js reads it from
+// the job); a neutral host here proves nothing is hard-wired to one provider.
+const API = 'https://git.host.test/api/v3';
+
 // ─── findingHash + markerFor ───────────────────────────────────────────────
 describe('findingHash / markerFor', () => {
   it('hashes (module, file, line, name) into a stable 12-char id', () => {
@@ -160,7 +164,7 @@ describe('upsertTrackingIssues', () => {
     ]);
     const r = await upsertTrackingIssues({
       findings: [fixedFinding],
-      owner: 'o', repo: 'r', token: 't', fetchImpl,
+      owner: 'o', repo: 'r', token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.opened, 1);
     assert.strictEqual(r.skipped, 0);
@@ -179,7 +183,7 @@ describe('upsertTrackingIssues', () => {
     ]);
     const r = await upsertTrackingIssues({
       findings: [fixedFinding],
-      owner: 'o', repo: 'r', token: 't', fetchImpl,
+      owner: 'o', repo: 'r', token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.opened, 0);
     assert.strictEqual(r.skipped, 1);
@@ -197,7 +201,7 @@ describe('upsertTrackingIssues', () => {
     ]);
     const r = await upsertTrackingIssues({
       findings: [dupFinding, newFinding],
-      owner: 'o', repo: 'r', token: 't', fetchImpl,
+      owner: 'o', repo: 'r', token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.opened, 1);
     assert.strictEqual(r.skipped, 1);
@@ -214,7 +218,7 @@ describe('upsertTrackingIssues', () => {
     ]);
     const r = await upsertTrackingIssues({
       findings: [a, b],
-      owner: 'o', repo: 'r', token: 't', fetchImpl,
+      owner: 'o', repo: 'r', token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.opened, 1);
     assert.strictEqual(r.skipped, 1);
@@ -231,7 +235,7 @@ describe('runIssueTracker', () => {
   it('no-ops when the gate report does not exist', async () => {
     const { fetchImpl } = makeFetchMock([]);
     const r = await runIssueTracker({
-      workspace: tmp, owner: 'o', repo: 'r', token: 't', fetchImpl,
+      workspace: tmp, owner: 'o', repo: 'r', token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.opened, 0);
     assert.strictEqual(r.details[0].reason, 'no-gate-report');
@@ -261,11 +265,42 @@ describe('runIssueTracker', () => {
       { status: 201, body: { number: 7 } },        // POST one issue
     ]);
     const r = await runIssueTracker({
-      workspace: tmp, owner: 'o', repo: 'r', token: 't', fetchImpl,
+      workspace: tmp, owner: 'o', repo: 'r', token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.opened, 1, `expected 1 issue, got ${JSON.stringify(r)}`);
     const posted = JSON.parse(calls[1].init.body);
     assert.match(posted.title, /src\/other\.ts:9/);
     assert.doesNotMatch(posted.title, /src\/fixed\.ts/);
+  });
+});
+
+// 2026-10-16: runIssueTracker read only `gatetest-results.json`, a name the
+// engine never writes — the JSON reporter writes `gatetest-report-latest.json`
+// on every run — so `track-non-fixable: true` never filed an issue.
+describe('runIssueTracker reads the report the engine actually writes', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-track-latest-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('files an issue from .gatetest/reports/gatetest-report-latest.json', async () => {
+    fs.mkdirSync(path.join(tmp, '.gatetest', 'reports'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, '.gatetest', 'reports', 'gatetest-report-latest.json'),
+      JSON.stringify({ results: [{ module: 'secrets', checks: [
+        { name: 'hardcoded-key', passed: false, severity: 'error', file: 'src/k.js', line: 3, message: 'live key' },
+      ] }] }),
+    );
+    const { fetchImpl, calls } = makeFetchMock([{ status: 200, body: [] }, { status: 201, body: { number: 9 } }]);
+    const r = await runIssueTracker({ workspace: tmp, owner: 'o', repo: 'r', token: 't', fetchImpl, githubApi: API });
+    assert.strictEqual(r.opened, 1, JSON.stringify(r));
+    assert.strictEqual(calls[1].url, `${API}/repos/o/r/issues`);
+  });
+
+  it('files nothing and says why when no git host API base is given', async () => {
+    const { fetchImpl, calls } = makeFetchMock([]);
+    const r = await runIssueTracker({ workspace: tmp, owner: 'o', repo: 'r', token: 't', fetchImpl });
+    assert.strictEqual(r.opened, 0);
+    assert.strictEqual(r.details[0].reason, 'no-git-host-api');
+    assert.strictEqual(calls.length, 0);
   });
 });

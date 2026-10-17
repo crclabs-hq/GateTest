@@ -14,6 +14,12 @@
     "bin/",
     "src/",
     "lib/",
+    "scripts/ai-ci-fixer.js",
+    "scripts/post-inline-suggestions.js",
+    "scripts/post-scan-summary-comment.js",
+    "scripts/post-suggestions-from-snapshot.js",
+    "scripts/post-tracking-issues.js",
+    "scripts/track-non-fixable.js",
     "README.md",
     "LICENSE"
   ],

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * Entry script invoked by action.yml after gate + auto-fix.
+ * `gatetest track-non-fixable` — run by action.yml after gate + auto-fix.
+ * The entry point is defined once (src/core/action-steps.js) and ships in
+ * @gatetest/cli, so the public thin action runs this same code.
  *
  * Opens one GitHub Issue per error-severity finding the gate flagged
  * but auto-fix didn't patch. Reuses the same idempotent signature-marker
@@ -9,6 +11,8 @@
  * Required env (GitHub Actions context):
  *   GITHUB_TOKEN       — token with issues: write
  *   GITHUB_REPOSITORY  — owner/repo
+ *   GITHUB_API_URL     — the host's REST API (GitHub or Gluecron), or
+ *                        GITHUB_SERVER_URL to derive it (src/core/git-host-api.js)
  *
  * Optional:
  *   GATETEST_MAX_ISSUES — cap issues opened per scan (default 20)
@@ -19,50 +23,54 @@
 'use strict';
 
 const { runIssueTracker } = require('./post-tracking-issues');
+const { gitHostApiBase, repoWebUrl, API_HOST_UNKNOWN } = require('../src/core/git-host-api');
+const { ciRunUrl } = require('../src/core/ci-run-url');
 
 function log(...args) { console.log('[track-non-fixable]', ...args); }
 
-async function main() {
-  const token = process.env.GITHUB_TOKEN;
-  if (!token) {
-    log('GITHUB_TOKEN not present. Skipping.');
-    return;
-  }
-  const repoSlug = process.env.GITHUB_REPOSITORY || '';
+/**
+ * Always resolves 0 — issue filing never fails the gate — and returns the
+ * tracker outcome (or why it did not run), for tests.
+ * @param {string[]} [_argv]
+ * @param {{ env?: NodeJS.ProcessEnv, fetchImpl?: typeof fetch, cwd?: string }} [deps]
+ */
+async function main(_argv = [], deps = {}) {
+  const env = deps.env || process.env;
+  const skip = (reason) => { log(reason); return { code: 0, opened: 0, reason }; };
+
+  const token = env.GITHUB_TOKEN;
+  if (!token) return skip('GITHUB_TOKEN not present. Skipping.');
+  const repoSlug = env.GITHUB_REPOSITORY || '';
   const [owner, repo] = repoSlug.split('/');
-  if (!owner || !repo) {
-    log(`GITHUB_REPOSITORY missing or malformed: "${repoSlug}". Skipping.`);
-    return;
-  }
-  const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
-  const maxIssues = Number(process.env.GATETEST_MAX_ISSUES || 20);
-  const repoUrl = process.env.GITHUB_SERVER_URL && process.env.GITHUB_RUN_ID
-    ? `${process.env.GITHUB_SERVER_URL}/${repoSlug}/actions/runs/${process.env.GITHUB_RUN_ID}`
-    : `https://github.com/${repoSlug}`;
+  if (!owner || !repo) return skip(`GITHUB_REPOSITORY missing or malformed: "${repoSlug}". Skipping.`);
+  const githubApi = gitHostApiBase(env);
+  if (!githubApi) return skip(API_HOST_UNKNOWN);
+
+  const workspace = env.GITHUB_WORKSPACE || deps.cwd || process.cwd();
+  const maxIssues = Number(env.GATETEST_MAX_ISSUES || 20);
+  const repoUrl = ciRunUrl(env) || repoWebUrl(env, repoSlug);
 
   try {
     const r = await runIssueTracker({
-      workspace,
-      owner,
-      repo,
-      token,
-      repoUrl,
-      maxIssues,
-      fetchImpl: globalThis.fetch,
+      workspace, owner, repo, token, repoUrl, maxIssues, githubApi,
+      fetchImpl: deps.fetchImpl || globalThis.fetch,
     });
     log(`outcome: opened=${r.opened}, skipped=${r.skipped}, errors=${r.errors}, total=${r.total}`);
     if (r.details && r.details.length > 0) {
       for (const d of r.details.slice(0, 10)) log('  •', d);
       if (r.details.length > 10) log(`  ... and ${r.details.length - 10} more`);
     }
+    return { code: 0, ...r };
   } catch (err) {
-    log('unexpected error (non-fatal):', err && err.message ? err.message : err);
+    return skip(`unexpected error (non-fatal): ${err && err.message ? err.message : err}`);
   }
 }
 
-main()
-  .then(() => process.exit(0))
-  .catch((err) => {
+if (require.main === module) {
+  main().then(() => process.exit(0), (err) => {
     log('top-level reject (non-fatal):', err && err.message ? err.message : err);
     process.exit(0);
   });
+}
+
+module.exports = { main };
