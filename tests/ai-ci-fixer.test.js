@@ -14,7 +14,18 @@ const fs      = require('node:fs');
 const os      = require('node:os');
 const path    = require('node:path');
 
+const http    = require('node:http');
+
 const fixer = require('../scripts/ai-ci-fixer');
+
+// The shipped default flywheel now loads src/core/auto-distill and
+// src/core/fix-telemetry, which write under os.homedir(). Point the home
+// directory at a temp dir for this file so no test writes into the real
+// ~/.gatetest (os.homedir() reads HOME on POSIX, USERPROFILE on Windows).
+const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-ci-fixer-home-'));
+process.env.HOME = FAKE_HOME;
+process.env.USERPROFILE = FAKE_HOME;
+test.after(() => { try { fs.rmSync(FAKE_HOME, { recursive: true, force: true }); } catch { /* error-ok: temp dir cleanup only */ } });
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -1106,12 +1117,154 @@ test('REGRESSION: flywheel patches use `file` key — applyPatches contract hono
   assert.equal(result.patches[0].source, 'flywheel/ast');
 });
 
-test('flywheel: the shipped default never reaches into website/ and says the layers did not run', () => {
+test('flywheel: the shipped default loads distill + telemetry from src/core, never website/', () => {
   // scripts/ai-ci-fixer.js ships in @gatetest/cli (no website/ in the
-  // tarball). Its default must be an honest "not run", never a silent empty.
+  // tarball). Distill and telemetry ship in src/core and must load; the AST
+  // and rule fixers do not ship and must be reported as not run.
   const result = fixer._loadFlywheel();
-  assert.equal(result.available, false);
-  assert.match(result.reason, /not run/);
+  assert.equal(result.available, true);
+  assert.equal(result.distill, require('../src/core/auto-distill'));
+  assert.equal(result.telemetry, require('../src/core/fix-telemetry'));
+  assert.equal(result.astFixer, null);
+  assert.equal(result.ruleFixer, null);
+  assert.match(result.reason, /AST and rule fixers not run/);
+  assert.ok(result.recipeStorePath, 'distillClaudeFix writes nothing without a store path');
+  assert.ok(!result.recipeStorePath.startsWith(path.resolve(__dirname, '..')), 'recipe store must sit outside the repo: openFixPr runs git add -A');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'ai-ci-fixer.js'), 'utf8');
+  assert.doesNotMatch(src, /require\([^)]*website/, 'the shipped fixer must not require anything under website/');
+});
+
+test('flywheel: tryFlywheel tolerates absent AST / rule fixers (control: a present rule fixer still fires)', () => {
+  const files = [{ path: 'src/x.js', content: 'const x = 1;' }];
+  for (const flywheel of [
+    { available: true, astFixer: null, ruleFixer: null, telemetry: { recordFixAttempt: () => {} } },
+    { available: true, telemetry: { recordFixAttempt: () => {} } },
+  ]) {
+    const r = fixer._tryFlywheel({ files, repoRoot: '/tmp', flywheel, logExcerpt: 'x' });
+    assert.deepEqual(r.patches, []);
+    assert.equal(r.filesHandled.size, 0);
+  }
+  // Rule fixer present, AST absent: the rule layer must still run.
+  const r = fixer._tryFlywheel({
+    files, repoRoot: '/tmp', logExcerpt: 'x',
+    flywheel: { available: true, astFixer: null, ruleFixer: { tryRuleBasedFix: (c) => c + ' // rule' }, telemetry: { recordFixAttempt: () => {} } },
+  });
+  assert.equal(r.patches.length, 1);
+  assert.equal(r.patches[0].source, 'flywheel/rule');
+});
+
+test('flywheel: distillClaudeWins passes a recipe store path and awaits the remote push', async () => {
+  let resolvePush;
+  const pushed = new Promise((res) => { resolvePush = res; });
+  const seen = [];
+  const flywheel = {
+    available: true,
+    recipeStorePath: '/tmp/store.json',
+    distill: { distillClaudeFix: (e) => { seen.push(e); return { written: true, remoteSync: pushed }; } },
+  };
+  let settled = false;
+  const p = fixer._distillClaudeWins(flywheel, [{ file: 'a.js', content: 'b' }], { 'a.js': 'a' }, 'm', { X: '1' })
+    .then((t) => { settled = true; return t; });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settled, false, 'must wait for the recipe-store PUT before returning');
+  resolvePush(true);
+  const tally = await p;
+  assert.deepEqual(tally, { written: 1, pushed: 1, synced: 1 });
+  assert.equal(seen[0].recipeStorePath, '/tmp/store.json');
+  assert.equal(seen[0].originalModel, 'm');
+  assert.deepEqual(seen[0].env, { X: '1' });
+});
+
+// ── Recipe sync control pair (share-learnings / recipe-store-url) ─────────
+// action.yml sets GATETEST_RECIPE_STORE_URL from share-learnings +
+// recipe-store-url. A gate-passing Claude fix with that URL set must reach
+// saveRemoteRecipe (a PUT to the URL); without it, nothing is sent. Runs the
+// real default flywheel (no deps.flywheel) against a local HTTP server.
+
+function recipeStoreServer() {
+  const puts = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      puts.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : null });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, puts, url: `http://127.0.0.1:${server.address().port}/api/recipes` })));
+}
+
+async function runClaudeWin({ storeUrl, gateOk = true }) {
+  const dir = makeTmpDir();
+  const recipeStorePath = path.join(makeTmpDir(), 'recipes.json');
+  try {
+    fs.writeFileSync(path.join(dir, 'server.js'), 'const opts = { rejectUnauthorized: false };\nmodule.exports = opts;\n');
+    const env = {
+      ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r',
+      GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID: '88', MAX_FIX_ATTEMPTS: '1',
+      ...(storeUrl ? { GATETEST_RECIPE_STORE_URL: storeUrl } : {}),
+    };
+    const transport = fakeTransport([
+      { match: /\/actions\/runs\/88$/,      status: 200, body: { html_url: 'http://example/run/88', head_branch: 'main' } },
+      { match: /\/actions\/runs\/88\/jobs/, status: 200, body: { jobs: [{ id: 1, conclusion: 'failure' }] } },
+      { match: /\/actions\/jobs\/1\/logs/,  status: 200, body: `Error: tls\n    at ${dir}/server.js:1` },
+      { match: /\/pulls$/,                  status: 201, body: { number: 5, html_url: 'http://example/pr/5' } },
+      { match: /\/issues$/,                 status: 201, body: { number: 6, html_url: 'http://example/issue/6' } },
+    ]);
+    const result = await fixer.runFixer({
+      env, repoRoot: dir, transport, recipeStorePath,
+      callClaude: async () => 'FILE: server.js\nPATCH:\nconst opts = { rejectUnauthorized: true };\nmodule.exports = opts;\nEND_PATCH',
+      diagnose: async () => ({ rootCause: '', plan: '', confidence: 0, ok: false }),
+      git:  () => ({ ok: true, status: 0, stdout: '', stderr: '' }),
+      gate: () => ({ ok: gateOk, stdout: '', stderr: '' }),
+    });
+    const store = fs.existsSync(recipeStorePath) ? JSON.parse(fs.readFileSync(recipeStorePath, 'utf8')) : null;
+    return { result, store };
+  } finally {
+    cleanup(dir);
+    cleanup(path.dirname(recipeStorePath));
+  }
+}
+
+test('recipe sync: a Claude win with GATETEST_RECIPE_STORE_URL set reaches saveRemoteRecipe (PUT to the store)', async () => {
+  const { server, puts, url } = await recipeStoreServer();
+  try {
+    const { result, store } = await runClaudeWin({ storeUrl: url });
+    assert.equal(result.status, 'pr-opened');
+    assert.equal(store && store.recipes.length, 1, 'the local store holds the distilled recipe');
+    assert.equal(puts.length, 1, 'exactly one recipe PUT reached the store before runFixer returned');
+    assert.equal(puts[0].method, 'PUT');
+    assert.equal(puts[0].url, '/api/recipes');
+    assert.equal(puts[0].body.id, store.recipes[0].id);
+    assert.match(puts[0].body.after, /rejectUnauthorized: true/);
+  } finally {
+    server.close();
+  }
+});
+
+test('recipe sync control: the same win WITHOUT GATETEST_RECIPE_STORE_URL sends nothing (local store only)', async () => {
+  const { server, puts } = await recipeStoreServer();
+  try {
+    const { result, store } = await runClaudeWin({ storeUrl: '' });
+    assert.equal(result.status, 'pr-opened');
+    assert.equal(store && store.recipes.length, 1);
+    assert.equal(puts.length, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test('recipe sync control: a Claude patch that leaves the gate red is not distilled or shared', async () => {
+  const { server, puts, url } = await recipeStoreServer();
+  try {
+    const { result, store } = await runClaudeWin({ storeUrl: url, gateOk: false });
+    assert.notEqual(result.status, 'pr-opened');
+    assert.equal(store, null, 'no recipe written for a red-gate patch');
+    assert.equal(puts.length, 0);
+  } finally {
+    server.close();
+  }
 });
 
 // ── Smart default activation (Task 1) ──────────────────────────────────────

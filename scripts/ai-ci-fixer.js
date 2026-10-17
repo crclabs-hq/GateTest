@@ -32,24 +32,55 @@
 
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const core = require('../lib/ai-ci-fixer-core');
 const diagnoseLib = require('../lib/ai-ci-fixer-diagnose');
 
-// Flywheel layers (AST + rule fixers, auto-distill, fix telemetry) — tried
-// BEFORE paying for Claude when a caller supplies them as `deps.flywheel`.
+// Flywheel layers: deterministic fixers tried BEFORE paying for Claude, plus
+// the two layers that learn from a Claude win.
 //
-// They live in website/app/lib/, which this file must not load: it ships in
-// @gatetest/cli (`gatetest ci-fix`) and the tarball has no website/
-// (tests/lib-shims.test.js, KI #74 — a wrapped require of a file that is not
-// there turned "not installed" into "found nothing" for months). Measured
-// 2026-10-16 before removing the in-file loader: it returned
-// `available: false` in the root `npm ci` install that both the composite
-// Action and the repo's own ai-ci-fixer workflow use, because @babel/* is not
-// resolvable from scripts/ there — so the layers had never run on either
-// path. The default now says that in the log instead of trying.
-const FLYWHEEL_NOT_INSTALLED = 'flywheel layers not run: they live in website/app/lib, which this install does not carry — Claude-only';
-function loadFlywheel() {
-  return { available: false, reason: FLYWHEEL_NOT_INSTALLED };
+//   distill   - src/core/auto-distill.js: turns a templatey Claude fix into a
+//               recipe in the local store and, when GATETEST_RECIPE_STORE_URL
+//               is set (the Action's share-learnings / recipe-store-url
+//               inputs), PUTs it to that store.
+//   telemetry - src/core/fix-telemetry.js: which layer handled each attempt.
+//   astFixer / ruleFixer - website/app/lib (AST needs @babel/*). NOT shipped.
+//
+// distill and telemetry live in src/core, which ships in @gatetest/cli, so
+// they load here on every install. The AST and rule fixers stay out: this
+// file ships in the tarball and must not reach into website/ (KI #74: a
+// wrapped require of a file that is not there turned "not installed" into
+// "found nothing" for months; tests/lib-shims.test.js guards it). A caller
+// that has them injects them as `deps.flywheel`; tryFlywheel skips a layer
+// that is absent and the log says so.
+const DETERMINISTIC_NOT_SHIPPED = 'flywheel: AST and rule fixers not run (they live in website/app/lib, which @gatetest/cli does not ship); recipe distill + telemetry are on';
+
+// Local recipe store. Outside the repo on purpose: openFixPr runs `git add -A`,
+// so a store under the working tree would be committed into the fix PR.
+function defaultRecipeStorePath() {
+  return path.join(os.homedir(), '.gatetest', 'recipes', 'ci-fix-recipes.json');
+}
+
+function loadFlywheel({ recipeStorePath } = {}) {
+  let distill, telemetry;
+  try {
+    distill   = require('../src/core/auto-distill');
+    telemetry = require('../src/core/fix-telemetry');
+  } catch (err) {
+    // src/core ships beside this file; reaching here is a broken install,
+    // not "nothing to learn". Say so instead of returning a quiet empty.
+    core.logErr('flywheel: src/core/auto-distill or fix-telemetry failed to load; recipe distill and telemetry OFF', err);
+    return { available: false, reason: `flywheel not run: src/core failed to load (${err && err.message})` };
+  }
+  return {
+    available: true,
+    astFixer: null,
+    ruleFixer: null,
+    distill,
+    telemetry,
+    recipeStorePath: recipeStorePath || defaultRecipeStorePath(),
+    reason: DETERMINISTIC_NOT_SHIPPED,
+  };
 }
 
 const USAGE = `\
@@ -176,18 +207,34 @@ function issuesFromLog(logExcerpt, filePath) {
   return lines.slice(0, 80);
 }
 
+// A deterministic layer counts only when its entry point is a function: the
+// shipped default has neither (both null), and an injected caller may have one.
+function astLayer(flywheel) {
+  const a = flywheel && flywheel.astFixer;
+  return a && typeof a.applyAstTransforms === 'function' ? a : null;
+}
+function ruleLayer(flywheel) {
+  const r = flywheel && flywheel.ruleFixer;
+  return r && typeof r.tryRuleBasedFix === 'function' ? r : null;
+}
+function hasDeterministicLayer(flywheel) {
+  return !!(flywheel && flywheel.available && (astLayer(flywheel) || ruleLayer(flywheel)));
+}
+
 /**
  * Try deterministic flywheel layers (AST + Rule) per-file BEFORE Claude.
  * Returns the patch list (possibly empty) and a flag of whether any
  * layer fired. Telemetry is recorded for every attempt regardless of
- * outcome — see `website/app/lib/fix-telemetry.js`.
+ * outcome — see `src/core/fix-telemetry.js`.
  *
  * Each failing file is tried independently. A win on one file is kept
  * even if other files still need Claude — the orchestrator concatenates
  * the deterministic wins with the eventual Claude patches.
  */
 function tryFlywheel({ files, repoRoot, flywheel, logExcerpt }) {
-  if (!flywheel || !flywheel.available) return { patches: [], filesHandled: new Set() };
+  if (!hasDeterministicLayer(flywheel)) return { patches: [], filesHandled: new Set() };
+  const astFixer  = astLayer(flywheel);
+  const ruleFixer = ruleLayer(flywheel);
 
   const patches = [];
   const filesHandled = new Set();
@@ -205,10 +252,10 @@ function tryFlywheel({ files, repoRoot, flywheel, logExcerpt }) {
     // is right for curated issue lists but wrong for raw log excerpts.
     // Here we accept any successfully applied transform, regardless of
     // how many log lines were "unhandled" — those are noise, not bugs.
-    if (flywheel.astFixer.isJsOrTs && flywheel.astFixer.isJsOrTs(filePath)) {
+    if (astFixer && astFixer.isJsOrTs && astFixer.isJsOrTs(filePath)) {
       const t0 = Date.now();
       try {
-        const ast = flywheel.astFixer.applyAstTransforms(content, filePath, issues);
+        const ast = astFixer.applyAstTransforms(content, filePath, issues);
         if (ast && ast.content !== content && ast.handled && ast.handled.length > 0) {
           patches.push({ file: f.path, content: ast.content, source: 'flywheel/ast' });
           filesHandled.add(f.path);
@@ -224,9 +271,10 @@ function tryFlywheel({ files, repoRoot, flywheel, logExcerpt }) {
     }
 
     // Rule layer — language-agnostic regex.
+    if (!ruleFixer) continue;
     const t0 = Date.now();
     try {
-      const fixed = flywheel.ruleFixer.tryRuleBasedFix(content, filePath, issues);
+      const fixed = ruleFixer.tryRuleBasedFix(content, filePath, issues);
       if (fixed && fixed !== content) {
         patches.push({ file: f.path, content: fixed, source: 'flywheel/rule' });
         filesHandled.add(f.path);
@@ -245,32 +293,56 @@ function tryFlywheel({ files, repoRoot, flywheel, logExcerpt }) {
 }
 
 function recordTelemetry(flywheel, entry) {
+  if (!flywheel || !flywheel.available || !flywheel.telemetry) return;
   try { flywheel.telemetry.recordFixAttempt({ ...entry, issueRuleKey: 'ci-failure', module: 'ai-ci-fixer' }); }
   catch { /* error-ok — telemetry is best-effort; the fix result is already returned */ }
 }
 
 /**
- * After a successful Claude fix, distill it into a recipe so the next
+ * After a Claude fix passes the gate, distill it into a recipe so the next
  * time the same pattern fires, the recipe-store layer can serve it for
  * free. Honest scope: only distills when the diff is "templatey" per
- * the auto-distill heuristic.
+ * the auto-distill heuristic. When GATETEST_RECIPE_STORE_URL is set in `env`,
+ * auto-distill also PUTs each NEW recipe there; this resolves once every such
+ * push has settled (each bounded by recipe-store-remote's own 10 s timeout),
+ * because `gatetest ci-fix` calls process.exit as soon as the fixer returns
+ * and would otherwise kill the PUT mid-flight. Never rejects.
+ *
+ * @returns {Promise<{ written: number, pushed: number, synced: number }>}
  */
-function distillClaudeWins(flywheel, patches, originalContents, model) {
-  if (!flywheel || !flywheel.available || !flywheel.distill) return;
+async function distillClaudeWins(flywheel, patches, originalContents, model, env) {
+  const tally = { written: 0, pushed: 0, synced: 0 };
+  if (!flywheel || !flywheel.available || !flywheel.distill) return tally;
+  const pending = [];
   for (const p of patches) {
     const original = originalContents[p.file];
     if (!original) continue;
     try {
-      flywheel.distill.distillClaudeFix({
+      const r = flywheel.distill.distillClaudeFix({
         issue: { ruleKey: 'ci-failure', module: 'ai-ci-fixer', file: p.file },
         originalContent: original,
         patchedContent: p.content,
+        // Without a store path distillClaudeFix returns 'no-store-path' and
+        // writes nothing, which is what every call here did before.
+        recipeStorePath: flywheel.recipeStorePath,
+        originalModel: model,
         provenance: { originalModel: model, originalRuleKey: 'ci-failure' },
+        env: env || process.env,
       });
+      if (r && r.written) tally.written += 1;
+      if (r && r.remoteSync && typeof r.remoteSync.then === 'function') {
+        tally.pushed += 1;
+        pending.push(Promise.resolve(r.remoteSync).then((ok) => { if (ok) tally.synced += 1; }, () => {})); // error-ok: remoteSync never rejects; this keeps one bad push from failing the tally
+      }
     } catch (err) {
       core.logErr(`auto-distill on ${p.file}`, err);
     }
   }
+  if (pending.length) await Promise.all(pending);
+  if (tally.written || tally.pushed) {
+    core.log(`auto-distill: ${tally.written} new recipe(s)` + (tally.pushed ? `; recipe store accepted ${tally.synced}/${tally.pushed}` : ''));
+  }
+  return tally;
 }
 
 /**
@@ -285,7 +357,7 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
   // ── Layer 1+2: flywheel (AST + Rule) ──
   let allPatches = [];
   let claudeNeeded = files;
-  if (deps.flywheel && deps.flywheel.available) {
+  if (hasDeterministicLayer(deps.flywheel)) {
     const flywheelResult = tryFlywheel({ files, repoRoot: deps.repoRoot, flywheel: deps.flywheel, logExcerpt });
     allPatches = flywheelResult.patches;
     claudeNeeded = files.filter((f) => !flywheelResult.filesHandled.has(f.path));
@@ -307,10 +379,10 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
   }
 
   // ── Layer 4: Claude ──
-  // Note: we don't have a recipe-store layer wired here yet (the recipe
-  // layer needs the gate's structured findings, which the CI log doesn't
-  // give us). Recipe-store activation comes from website/app/lib/try-fix
-  // when called from the scan/fix route — see auto-distill flow above.
+  // Note: recipes are WRITTEN from here (distillClaudeWins below) but not
+  // READ back yet: replaying one needs the gate's structured findings, which
+  // the CI log doesn't give us. The scan/fix route (website/app/lib/try-fix)
+  // and `gatetest --fix` (src/core/cli-fix-orchestrator) are the readers.
   const user = core.buildClaudePrompt(logExcerpt, claudeNeeded);
   let responseText;
   const t0 = Date.now();
@@ -355,11 +427,12 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
 
   const gateResult = deps.gate();
 
-  // Auto-distill Claude wins regardless of gate outcome — even partial
-  // wins teach the flywheel. The distiller's templatey-heuristic decides
-  // what's worth keeping.
+  // Distill only a Claude fix the gate passed. Recipes are really written
+  // now and, with share-learnings on, PUT to a store other repos read; a
+  // patch that left the gate red is not a fix to teach anyone. Awaited so
+  // the PUT finishes before `gatetest ci-fix` exits the process.
   if (claudePatches.length > 0) {
-    distillClaudeWins(deps.flywheel, claudePatches, originalContents, cfg.model);
+    if (gateResult.ok) await distillClaudeWins(deps.flywheel, claudePatches, originalContents, cfg.model, deps.env);
     recordTelemetry(deps.flywheel, { layer: 'claude', success: gateResult.ok, file: '<batch>', durationMs: Date.now() - t0, model: cfg.model });
   }
 
@@ -422,11 +495,17 @@ async function runFixer(deps = {}) {
 
   // Attempt loop — wire the flywheel so deterministic layers fire BEFORE
   // paying for Claude. Tests can override via `deps.flywheel`.
-  const flywheel = deps.flywheel !== undefined ? deps.flywheel : loadFlywheel();
-  if (!flywheel || !flywheel.available) core.log((flywheel && flywheel.reason) || FLYWHEEL_NOT_INSTALLED);
+  const flywheel = deps.flywheel !== undefined ? deps.flywheel : loadFlywheel({ recipeStorePath: deps.recipeStorePath });
+  if (!flywheel || !flywheel.available) core.log((flywheel && flywheel.reason) || 'flywheel not run');
+  else if (!hasDeterministicLayer(flywheel)) core.log(flywheel.reason || DETERMINISTIC_NOT_SHIPPED);
+  if (flywheel && flywheel.available && flywheel.distill) {
+    core.log(env.GATETEST_RECIPE_STORE_URL
+      ? 'auto-distill: on; new recipes sync to the recipe store (GATETEST_RECIPE_STORE_URL)'
+      : 'auto-distill: on; local recipe store only (GATETEST_RECIPE_STORE_URL not set)');
+  }
   const attempted = [];
   let lastError = null;
-  const tryDeps = { callClaude: _callClaude, git: _git, gate: _gate, transport, repoRoot, flywheel };
+  const tryDeps = { callClaude: _callClaude, git: _git, gate: _gate, transport, repoRoot, flywheel, env };
 
   // Diagnosis step — runs ONCE before the fix loop. The structured
   // root-cause + confidence-score output lands in the PR body so reviewers
@@ -544,6 +623,7 @@ module.exports = {
   _tryFlywheel: tryFlywheel,
   _distillClaudeWins: distillClaudeWins,
   _loadFlywheel: loadFlywheel,
+  _defaultRecipeStorePath: defaultRecipeStorePath,
 };
 
 // Suppress "fs is unused" lint warning — kept for future patch-validation hook

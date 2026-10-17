@@ -83,11 +83,11 @@ inputs:
     required: false
     default: 'true'
   share-learnings:
-    description: 'OPT-IN: sync successful fix recipes (anonymised — no paths, no repo names, no source code outside the 2KB before/after snippet) to gatetest.io so every other customer benefits from this fix. Default off. See https://gatetest.io/trust for what is and is not shared.'
+    description: 'OPT-IN: sync successful fix recipes (anonymised — no paths, no repo names, no source code outside the 2KB before/after snippet) to gatetest.io so every other customer benefits from this fix. Default off. See https://gatetest.io/trust for what is and is not shared. Recipes come from the auto-repair step, which in this Action currently reports disabled (it has no failed-run log to read; KI #120), so nothing is synced from the Action until that is fixed.'
     required: false
     default: 'false'
   recipe-store-url:
-    description: 'HTTP endpoint to sync fix recipes to. Defaults to https://gatetest.io/api/recipes when share-learnings is true. Set to your own URL for a private recipe store (the Action will sync there instead).'
+    description: 'HTTP endpoint to sync fix recipes to. Defaults to https://gatetest.io/api/recipes when share-learnings is true. Set to your own URL for a private recipe store (the Action will sync there instead). Same limit as share-learnings: no sync from this Action until its auto-repair step runs (KI #120).'
     required: false
     default: ''
   mutation:
@@ -410,10 +410,11 @@ runs:
         ANTHROPIC_API_KEY: ${{ env.ANTHROPIC_API_KEY }}
         GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
         # Memory-as-a-Service opt-in. When share-learnings is on, point the
-        # local recipe store at gatetest.io/api/recipes (or the customer's
-        # own URL if they supplied one). The remote-store glue
-        # (website/app/lib/recipe-store-remote.js) reads this env var and
-        # syncs successful fixes there. Off by default — strictly opt-in.
+        # recipe sync at gatetest.io/api/recipes (or the customer's own URL
+        # if they supplied one). `gatetest ci-fix` distills each fix that
+        # passed the gate (src/core/auto-distill.js) and PUTs new recipes to
+        # this URL via src/core/recipe-store-remote.js, waiting for the PUT
+        # before it exits. Off by default — strictly opt-in.
         # See https://gatetest.io/trust for the privacy guarantees.
         GATETEST_RECIPE_STORE_URL: ${{ inputs.share-learnings == 'true' && (inputs.recipe-store-url != '' && inputs.recipe-store-url || 'https://gatetest.io/api/recipes') || '' }}
       run: |
