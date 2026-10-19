@@ -48,21 +48,17 @@ name: Docker image builds
 #   - The image size goes to the log, not $GITHUB_STEP_SUMMARY.
 #   - `concurrency` retires queued runs of the same ref only; a run that has
 #     started is not cancelled (src/lib/workflow-concurrency.ts).
+#
+# NO pull_request TRIGGER YET (2026-10-19). Gluecron's merge gate counts every
+# failing workflow on a PR's head, not just ci.yml, so a job that cannot run
+# anywhere blocked every PR it touched (#6575 and #6577, runs 1-3, refused at
+# merge). Until a runner holds the `docker` label, this runs weekly and on
+# demand only, and stays red there in plain view. When a docker runner is
+# registered, restore the GitHub file's pull_request paths (Dockerfile,
+# .dockerignore, docker-compose.yml, package*.json, website/**, src/**, bin/**,
+# lib/**, scripts/**, this file) and flip the test that pins this.
 
 on:
-  pull_request:
-    paths:
-      - Dockerfile
-      - .dockerignore
-      - docker-compose.yml
-      - package.json
-      - package-lock.json
-      - website/**
-      - src/**
-      - bin/**
-      - lib/**
-      - scripts/**
-      - .gluecron/workflows/docker-build.yml
   schedule:
     - cron: '30 4 * * 1'   # Monday 04:30 UTC, after the nightly jobs
   workflow_dispatch: {}

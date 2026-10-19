@@ -54,13 +54,12 @@ describe('.gluecron/workflows/docker-build.yml: loud when docker is not enabled'
     assert.match(yml, /docker logs gatetest-ci\n\s+exit 1/);
   });
 
-  it('keeps the GitHub triggers: PR on the image\'s files, weekly Monday 04:30, manual', () => {
+  it('runs weekly (Monday 04:30) and on demand, with no pull_request trigger until a docker runner exists', () => {
     // Against the comment-stripped text: the header prose names the GitHub file it was ported from.
-    assert.match(yml, /pull_request:\n    paths:\n      - Dockerfile/);
+    assert.doesNotMatch(yml, /pull_request/, 'a job no runner can take must not sit on PR heads: Gluecron blocks the merge on it');
     assert.match(yml, /- cron: '30 4 \* \* 1'/);
     assert.match(yml, /\n  workflow_dispatch/);
-    assert.match(yml, /- \.gluecron\/workflows\/docker-build\.yml/);
-    assert.doesNotMatch(yml, /\.github\/workflows\/docker-build\.yml/, 'the trigger lists its own path, not the GitHub file');
+    assert.match(raw, /NO pull_request TRIGGER YET[\s\S]*restore the GitHub file's pull_request paths/, 'the header says why and how to turn it back on');
   });
 
   it('says in its header what was not ported (docker compose config) rather than dropping it silently', () => {
