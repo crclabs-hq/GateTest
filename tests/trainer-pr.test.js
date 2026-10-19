@@ -78,6 +78,14 @@ describe('trainer-pr — the rolling PR text', () => {
     assert.match(body, /- history shallow/);
   });
 
+  it('never opens with an unqualified "All 8 trainers ran." when a report is NOT CHECKED', () => {
+    const quiet = tp.renderTrainerPr({ date: '2026-10-18' }).body;
+    assert.match(quiet, /All 8 trainers ran\. Review/);
+    const { body } = tp.renderTrainerPr({ date: '2026-10-18', notChecked: ['a', 'b'] });
+    assert.doesNotMatch(body, /All 8 trainers ran\. Review/);
+    assert.match(body, /2 report\(s\) are NOT CHECKED tonight/);
+  });
+
   it('is vendor-neutral (no model or vendor names in customer-readable text)', () => {
     const { body } = tp.renderTrainerPr({ date: '2026-10-18', notChecked: ['x'] });
     assert.doesNotMatch(body, /claude|anthropic|opus|sonnet|fable/i);

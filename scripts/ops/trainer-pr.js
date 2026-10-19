@@ -60,7 +60,9 @@ function renderTrainerPr({ date, notChecked = [] }) {
   const body = [
     `## Nightly flywheel trainer report (through ${date})`,
     '',
-    'All 8 trainers ran. Review each section and merge to land reports in docs/trainer/.',
+    notChecked.length
+      ? `All 8 trainers ran, but ${notChecked.length} report(s) are NOT CHECKED tonight (listed at the end) — an empty section there is not a clean result. Review each section and merge to land reports in docs/trainer/.`
+      : 'All 8 trainers ran. Review each section and merge to land reports in docs/trainer/.',
     '',
     '**Pending rule files** (if any) are under `website/app/lib/rule-based-fixer-pending/` — verify the source SHAs in the header comment, then move the rule into `rule-based-fixer.js` RULES array.',
     '',
