@@ -16,14 +16,40 @@ name: Readiness Probe
 #     Until the box deploys from Gluecron, Gluecron's main and the deployed
 #     GitHub main can differ by the Gluecron-only commits; drift is only
 #     meaningful once they agree (docs/ops/off-github.md, "Deploy").
-#   - NOT PORTED: the "Production deploy stalled" issue step. It opens and
-#     closes a GitHub issue through the GitHub API (scripts/ops/deploy-stalled-issue.js
-#     with GITHUB_TOKEN). The red run here is the signal until a Gluecron
-#     issue path exists.
-#   - No artifact upload (skipped on Gluecron's shared runner); the JSON
-#     report is printed into the log instead.
+#   - PORTED (2026-10-18): the "Production deploy stalled" issue step, the last
+#     step below. It opens, comments on and closes ONE issue on
+#     ccantynz/gatetest through Gluecron's GitHub-shaped API
+#     (scripts/ops/deploy-stalled-issue.js --readiness, API base from
+#     $GITHUB_API_URL, workflow-token.ts:570 workflowTokenApiEnv). Gluecron facts,
+#     read from ccantynz/Gluecron.com main:
+#       * the job token is `secrets.GITHUB_TOKEN`, minted per job with
+#         contents:read, widened only by a `permissions:` block, revoked at job
+#         end (src/lib/workflow-token.ts:142 defaultPermissions, :162
+#         parsePermissionsBlock); so the block
+#         below asks for issues:write and nothing else;
+#       * a secret reaches a step only through that step's own `env:`
+#         (declaredStepEnv, src/lib/workflow-runner.ts), so the token is
+#         declared on the one step that needs it;
+#       * the token may call GET/POST /api/v3/repos/:o/:r/issues,
+#         PATCH .../issues/:n and POST .../issues/:n/comments
+#         (workflow-token.ts:395 V3_RULES, issues:read/write) and nothing else this
+#         script uses; the script therefore skips the label filter, the assignee
+#         and the collaborator lookup it uses on GitHub (header of the script);
+#       * pinning has no Gluecron equivalent and the GitHub step never pinned.
+#     The issue is the same marker-identified issue the GitHub workflow keeps;
+#     while both hosts run, whichever sees it first manages it.
+#     A refused write is printed as NOT CHECKED and does not turn the run red:
+#     that verdict belongs to the probe and the drift step above, as on GitHub.
+#   - No artifact upload in this port; the JSON report is printed into the log
+#     instead.
 #   - A manual run can probe another base URL through the dispatch input,
 #     which Gluecron exports as INPUT_BASE_URL.
+
+# Minimal permissions (default is contents:read): issues:write is for the
+# "Production deploy stalled" issue only.
+permissions:
+  contents: read
+  issues: write
 
 on:
   schedule:
@@ -69,3 +95,23 @@ jobs:
             echo "readiness probe could not run (exit $rc) — see stderr above" >&2
             exit "$rc"
           fi
+
+      # The SAME "Production deploy stalled" issue .github/workflows/readiness-probe.yml
+      # manages (issue #706 part 2), opened only when deploy/fresh reports
+      # CRITICAL and closed on the first run that sees it pass. Reads
+      # readiness.json written above. Anything the report cannot say (the probe
+      # could not run, the site was unreachable, deploy/fresh printed NOT
+      # CHECKED) leaves the issue exactly as it is and prints NOT CHECKED: the
+      # GitHub step's inline snippet read those as "not critical" and closed it.
+      # Best-effort: the script always exits 0 and the run's colour is decided
+      # by the steps above. No continue-on-error (Gluecron parses it but does
+      # not honour it).
+      - name: Report deploy/fresh CRITICAL to the "Production deploy stalled" issue
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/ops/deploy-stalled-issue.js \
+            --readiness readiness.json \
+            --box-command "journalctl -u gatetest-pull-deploy -n 100 --no-pager" \
+            --source "readiness-probe.yml (deploy/fresh)"
