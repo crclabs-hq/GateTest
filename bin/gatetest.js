@@ -37,12 +37,6 @@ const { resolveReportDir, ENV_REPORT_DIR, ENV_NO_ARTIFACTS } = require('../src/c
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
 
-/**
- * `--project <path>` must name an existing directory, or the run is a usage
- * error — never a green scan of a directory this process created to have
- * somewhere to write the report (reproduced 2026-09-14). Shared by the scan
- * flow and `gatetest fix`, which resolve the root separately.
- */
 /** The usage error for a --module / --suite name that does not exist, or null. */
 function unknownRunName(gatetest, args) {
   try {
@@ -60,6 +54,12 @@ function unknownRunName(gatetest, args) {
   }
 }
 
+/**
+ * `--project <path>` must name an existing directory, or the run is a usage
+ * error — never a green scan of a directory this process created to have
+ * somewhere to write the report (reproduced 2026-09-14). Shared by the scan
+ * flow and `gatetest fix`, which resolve the root separately.
+ */
 function requireProjectDir(projectRoot) {
   const problem = projectPathProblem(projectRoot);
   if (!problem) return;
