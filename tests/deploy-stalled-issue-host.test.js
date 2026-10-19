@@ -120,6 +120,20 @@ describe('a refused call is not checked, never success', () => {
     assert.equal(refused.status, 401);
   });
 
+  it('lookupOpenIssue finds the marker issue behind a full first page, and never calls a full last page "none open"', async () => {
+    const filler = (n, from) => Array.from({ length: n }, (_, k) => ({ number: from + k, body: 'unrelated' }));
+    const ours = { number: 7, body: `stalled ${MARKER}` };
+    const behind = makeFetch([{ status: 200, body: filler(100, 1000) }, { status: 200, body: [...filler(20, 2000), ours] }]);
+    const found = await lookupOpenIssue({ owner: 'o', repo: 'r', token: 't', fetchImpl: behind.fetchImpl, labelFilter: false });
+    assert.deepEqual(found, { ok: true, issue: ours });
+    assert.match(behind.calls[1].url, /page=2/);
+
+    const full = makeFetch(Array.from({ length: 5 }, (_, p) => ({ status: 200, body: filler(100, p * 100) })));
+    const unknown = await lookupOpenIssue({ owner: 'o', repo: 'r', token: 't', fetchImpl: full.fetchImpl, labelFilter: false });
+    assert.equal(unknown.ok, false, 'five full pages without the marker prove nothing');
+    assert.equal(full.calls.length, 5);
+  });
+
   it('a refused comment is reported as an error, not "commented" (and not closed)', async () => {
     const { fetchImpl, calls } = makeFetch([
       { status: 200, body: [{ number: 9, body: `${MARKER}\nx` }] },

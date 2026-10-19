@@ -101,6 +101,9 @@ function renderIssue({ reason, unshipped = [], boxCommand, source, checkedAt }) 
   return { title: TITLE, body };
 }
 
+const ISSUE_PAGE_SIZE = 100; // Gluecron and GitHub both cap per_page at 100
+const MAX_ISSUE_PAGES = 5;
+
 /**
  * The one open "Production deploy stalled" issue, identified by marker (not
  * just title — a title match alone could pick up something a human opened
@@ -112,19 +115,27 @@ function renderIssue({ reason, unshipped = [], boxCommand, source, checkedAt }) 
  * on GitHub only; the header says why it cannot be relied on elsewhere.
  */
 async function lookupOpenIssue({ owner, repo, token, fetchImpl, githubApi = GITHUB_API, labelFilter = isGitHubDotCom(githubApi) }) {
-  const query = `state=open${labelFilter ? `&labels=${encodeURIComponent(LABEL)}` : ''}&per_page=100`;
-  const res = await fetchImpl(`${githubApi}/repos/${owner}/${repo}/issues?${query}`, {
-    method: 'GET',
-    headers: authHeaders(token),
-  });
-  if (res.status !== 200) {
-    log(`list issues non-200: ${res.status}`);
-    return { ok: false, status: res.status };
+  // Every page, not just the first: off GitHub the label filter is dropped, so
+  // the marker issue can sit behind the newest 100 open issues. Missing it there
+  // would open a duplicate, so a full last page proves nothing (NOT CHECKED).
+  for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
+    const query = `state=open${labelFilter ? `&labels=${encodeURIComponent(LABEL)}` : ''}&per_page=${ISSUE_PAGE_SIZE}&page=${page}`;
+    const res = await fetchImpl(`${githubApi}/repos/${owner}/${repo}/issues?${query}`, {
+      method: 'GET',
+      headers: authHeaders(token),
+    });
+    if (res.status !== 200) {
+      log(`list issues non-200: ${res.status}`);
+      return { ok: false, status: res.status };
+    }
+    const issues = await res.json().catch(() => null);
+    if (!Array.isArray(issues)) return { ok: false, status: res.status };
+    const issue = issues.find((i) => i && !i.pull_request && typeof i.body === 'string' && i.body.includes(MARKER)) || null;
+    if (issue) return { ok: true, issue };
+    if (issues.length < ISSUE_PAGE_SIZE) return { ok: true, issue: null };
   }
-  const issues = await res.json().catch(() => null);
-  if (!Array.isArray(issues)) return { ok: false, status: res.status };
-  const issue = issues.find((i) => i && !i.pull_request && typeof i.body === 'string' && i.body.includes(MARKER)) || null;
-  return { ok: true, issue };
+  log(`more than ${MAX_ISSUE_PAGES * ISSUE_PAGE_SIZE} open issues; cannot prove none carries the marker`);
+  return { ok: false, status: 'too-many-open-issues' };
 }
 
 /** The open issue, or null when none is open OR the listing failed. Kept for
@@ -208,7 +219,7 @@ async function upsertDeployStalledIssue(opts) {
 
   const lookup = await lookupOpenIssue({ owner, repo, token, fetchImpl, githubApi });
   if (!lookup.ok) {
-    return { action: 'not_checked', reason: `could not list open issues on ${owner}/${repo} (HTTP ${lookup.status}); nothing opened, commented on or closed` };
+    return { action: 'not_checked', reason: `could not list open issues on ${owner}/${repo} (${typeof lookup.status === 'number' ? `HTTP ${lookup.status}` : lookup.status}); nothing opened, commented on or closed` };
   }
   const existing = lookup.issue;
 
