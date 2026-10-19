@@ -161,24 +161,32 @@ describe('parseTranscript', () => {
 });
 
 describe('redaction: every rule fires on a real-shaped fake and stays quiet on its look-alike', () => {
-  const fake = (parts) => j(...parts);
   const hex32 = rep('0123456789abcdef', 2);
   const pairs = [
     // [id, fake, look-alike that must survive]
-    ['anthropic', fake(['sk', '-ant-', rep('a0', 10)]), 'sk-ant-abc'],
-    ['gluecron-deploy-token', fake(['gc', 'dt_', hex32]), 'the gcdt_ prefix'],
-    ['gluecron-repo-token', fake(['gc', 'ft_', hex32]), 'gcft_x'],
-    ['gatetest-mcp-key', fake(['gt', 'mcp_', hex32]), 'gtmcp_ keys are emailed'],
-    ['github-pat', fake(['gh', 'p_', rep('A1', 18)]), 'ghp_short'],
-    ['github-oauth', fake(['gh', 'o_', rep('B2', 18)]), 'gho_short'],
-    ['github-fine-grained', fake(['github', '_pat_', rep('C3', 11)]), 'github_pat_ is the prefix'],
-    ['openai-stripe', fake(['sk', '-', rep('d4', 16)]), 'sk-learn-pipeline'],
-    ['stripe-live', fake(['sk', '_live_', rep('e5', 12)]), 'sk_live_key'],
-    ['slack', fake(['xo', 'xb-', '1234567890']), 'xoxb-1'],
-    ['aws-access-key', fake(['AK', 'IA', 'ABCDEFGHIJKLMNOP']), 'AKIA1234'],
-    ['private-key', fake(['-----BEGIN RSA ', 'PRIVATE KEY-----']), '-----BEGIN CERTIFICATE-----'],
-    ['database-url', fake(['post', 'gres://', 'user:pw@db.internal/app']), 'redis://x'],
+    ['anthropic', j('sk', '-ant-', rep('a0', 10)), 'sk-ant-abc'],
+    ['gluecron-deploy-token', j('gc', 'dt_', hex32), 'the gcdt_ prefix'],
+    ['gluecron-repo-token', j('gc', 'ft_', hex32), 'gcft_x'],
+    ['gatetest-mcp-key', j('gt', 'mcp_', hex32), 'gtmcp_ keys are emailed'],
+    ['github-token', j('gh', 'p_', rep('A1', 18)), 'ghp_short'],
+    ['github-fine-grained', j('github', '_pat_', rep('C3', 11)), 'github_pat_ is the prefix'],
+    ['openai-style', j('sk', '-', rep('d4', 16)), 'sk-learn-pipeline'],
+    ['stripe', j('sk', '_live_', rep('e5', 12)), 'sk_live_key'],
+    ['stripe-webhook', j('wh', 'sec_', rep('a1', 8)), 'whsec_ header'],
+    ['resend', j('re', '_', rep('a1B2', 5)), 're_run'],
+    ['npm-token', j('npm', '_', rep('a1', 20)), 'npm_config_registry'],
+    ['google-api-key', j('AI', 'za', rep('Ab3_-', 7)), 'AIzaSyShort'],
+    ['sendgrid', j('SG', '.', rep('a1', 10), '.', rep('b2', 10)), 'SG.short.x'],
+    [
+      'jwt',
+      j('ey', 'JhbGciOiJIUzI1NiJ9', '.', 'ey', 'JzdWIiOiIxMjM0NTY3ODkwIn0', '.', 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r'),
+      'eyJ is how base64 JSON starts',
+    ],
+    ['slack', j('xo', 'xb-', '1234567890'), 'xoxb-1'],
+    ['aws-access-key', j('AK', 'IA', 'ABCDEFGHIJKLMNOP'), 'AKIA1234'],
   ];
+  // Rows whose redaction keeps part of the match; each has its own test below.
+  const special = ['private-key', 'url-credentials'];
 
   for (const [id, secret, lookalike] of pairs) {
     it(`${id}: fires on the fake, quiet on "${lookalike}"`, () => {
@@ -190,11 +198,145 @@ describe('redaction: every rule fires on a real-shaped fake and stays quiet on i
     });
   }
 
-  it('the table pins one row per shape id (no shape without a pair above)', () => {
+  it('the table pins one row per shape id (no shape without a pair)', () => {
     assert.deepEqual(
       SHAPES.map((s) => s.id).sort(),
-      pairs.map((p) => p[0]).sort(),
+      [...pairs.map((p) => p[0]), ...special].sort(),
     );
+  });
+
+  it('token families: every GitHub prefix, every Stripe key kind, dashed OpenAI-style keys', () => {
+    for (const prefix of ['ghp_', 'gho_', 'ghs_', 'ghu_', 'ghr_']) {
+      assert.equal(redactSecrets(j(prefix, rep('Z9', 20))), '[redacted:github-token]', prefix);
+    }
+    for (const prefix of ['sk_live_', 'sk_test_', 'rk_live_', 'rk_test_']) {
+      assert.equal(redactSecrets(j(prefix, rep('Q7', 6))), '[redacted:stripe]', prefix);
+    }
+    assert.equal(redactSecrets(j('sk', '-proj-', rep('Ab1_-', 10))), '[redacted:openai-style]');
+    // Look-alikes: a word that merely ends in "sk-", a kebab slug, snake_case, a bare "sk_".
+    const slug = 'the task-management-and-planning-for-all-users-everywhere page';
+    assert.equal(redactSecrets(slug), slug);
+    assert.equal(redactSecrets('we re_run it and use sk_ and npm_package_version'), 'we re_run it and use sk_ and npm_package_version');
+  });
+
+  it('private-key: the WHOLE PEM block goes (header to footer); text around it stays', () => {
+    const body = rep('MIIEvQIBADANBgkqhkiG9w0BAQEFAASC', 3);
+    const begin = j('-----BEGIN RSA ', 'PRIVATE KEY-----');
+    const end = j('-----END RSA ', 'PRIVATE KEY-----');
+    const out = redactSecrets(`before\n${begin}\n${body}\n${body}\n${end}\nafter`);
+    assert.equal(out, 'before\n[redacted:private-key]\nafter');
+    for (const kind of ['OPENSSH ', 'EC ', '', 'ENCRYPTED ']) {
+      const pem = j('-----BEGIN ', kind, 'PRIVATE KEY-----\n', body, '\n-----END ', kind, 'PRIVATE KEY-----');
+      assert.equal(redactSecrets(pem), '[redacted:private-key]', kind);
+    }
+  });
+
+  it('private-key with no footer: redacted to the end of the message', () => {
+    const begin = j('-----BEGIN OPENSSH ', 'PRIVATE KEY-----');
+    const out = redactSecrets(`before\n${begin}\n${rep('b3BlbnNzaC1rZXk', 4)}\nmore lines`);
+    assert.equal(out, 'before\n[redacted:private-key]');
+  });
+
+  it('private-key look-alikes stay: an ssh PUBLIC key line, a certificate, the word', () => {
+    const pub = j('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI', rep('Ap04Kvha9go', 3), ' ccant@Mac');
+    assert.equal(redactSecrets(pub), pub);
+    const cert = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
+    assert.equal(redactSecrets(cert), cert);
+    assert.equal(redactSecrets('rotate the private key tomorrow'), 'rotate the private key tomorrow');
+  });
+
+  it('url-credentials: userinfo goes, scheme and host stay (postgres, postgresql, https token, redis)', () => {
+    const cases = [
+      [j('post', 'gres://', 'app:pw1@db.internal:5432/app'), 'postgres://[redacted:url-credentials]@db.internal:5432/app'],
+      [j('post', 'gresql://', 'u:p%40ss@h/db?ssl=1'), 'postgresql://[redacted:url-credentials]@h/db?ssl=1'],
+      [j('https://', 'x-access-token:', 'ghs_', rep('Z9', 20), '@github.com/o/r.git'), 'https://[redacted:url-credentials]@github.com/o/r.git'],
+      [j('re', 'dis://', 'default:hunter2@cache:6379'), 'redis://[redacted:url-credentials]@cache:6379'],
+    ];
+    for (const [input, expected] of cases) {
+      assert.equal(redactSecrets(input), expected);
+    }
+  });
+
+  it('url-credentials look-alikes stay: plain URLs, host:port, scp-style git, user-only ssh', () => {
+    for (const quiet of [
+      'https://gluecron.com/a/b',
+      'git@github.com:o/r.git',
+      'http://localhost:8080/path and mail a@b.c',
+      'ssh://git@host/repo.git',
+      'postgres://localhost:5432/app',
+    ]) {
+      assert.equal(redactSecrets(quiet), quiet);
+    }
+  });
+
+  it('Authorization headers: Bearer / Basic / Token values go, also inside curl -H and JSON', () => {
+    const tok = rep('Ab9', 8);
+    assert.equal(redactSecrets(`Authorization: Bearer ${tok}`), 'Authorization: Bearer [redacted:auth-header]');
+    assert.equal(redactSecrets(`authorization: basic ${tok}=`), 'authorization: basic [redacted:auth-header]');
+    assert.equal(
+      redactSecrets(`curl -H 'Authorization: Bearer ${tok}' https://x.test/`),
+      "curl -H 'Authorization: Bearer [redacted:auth-header]' https://x.test/",
+    );
+    assert.equal(
+      redactSecrets(`{"Authorization": "Token ${tok}"}`),
+      '{"Authorization": "Token [redacted:auth-header]"}',
+    );
+    assert.equal(redactSecrets(`Authorization: ${rep('Xy7', 8)}`), 'Authorization: [redacted:auth-header]');
+  });
+
+  it('Authorization look-alikes stay: prose and a too-short value', () => {
+    for (const quiet of [
+      'Authorization: required',
+      'Authorization: Bearer tokens',
+      'the Authorization header is checked',
+    ]) {
+      assert.equal(redactSecrets(quiet), quiet);
+    }
+  });
+
+  it('NAME: value and JSON "name": "value" for credential-named keys', () => {
+    assert.equal(redactSecrets('api_key: abcdef123456'), 'api_key: [redacted:env-value]');
+    assert.equal(redactSecrets('X-Api-Key: abcdef123456'), 'X-Api-Key: [redacted:env-value]');
+    assert.equal(redactSecrets('password: hunter2'), 'password: [redacted:env-value]');
+    assert.equal(redactSecrets('{"db_password": "p w"}'), '{"db_password": [redacted:env-value]}');
+    assert.equal(redactSecrets("{'secretToken': 'x'}"), "{'secretToken': [redacted:env-value]}");
+    assert.equal(redactSecrets('line\nRESEND_API_KEY: re-abcdefgh\nnext'), 'line\nRESEND_API_KEY: [redacted:env-value]\nnext');
+  });
+
+  it('colon look-alikes stay: prose, short words, other names, scope operators', () => {
+    for (const quiet of [
+      'the secret: rotated',
+      'token: none',
+      'key: value pairs',
+      'Note: this is fine',
+      '{"name": "x", "title": "hello world"}',
+      'std::token_type and Foo::KEY',
+      'Token: 12:30',
+    ]) {
+      assert.equal(redactSecrets(quiet), quiet);
+    }
+  });
+
+  it('credential flags: --api-key X, --token X, --password X, --secret=X', () => {
+    assert.equal(redactSecrets('tool --api-key abcdef123456 run'), 'tool --api-key [redacted:env-value] run');
+    assert.equal(redactSecrets('tool --token xyz789ab'), 'tool --token [redacted:env-value]');
+    assert.equal(redactSecrets('mysql --password hunter2 -u root'), 'mysql --password [redacted:env-value] -u root');
+    assert.equal(redactSecrets('x --secret=abc'), 'x --secret=[redacted:env-value]');
+    assert.equal(redactSecrets('x --token "two words"'), 'x --token [redacted:env-value]');
+  });
+
+  it('credential flag look-alikes stay: prose after the word, a following flag', () => {
+    for (const quiet of ['use the --token option', 'pass --api-key --verbose', 'the --password flag']) {
+      assert.equal(redactSecrets(quiet), quiet);
+    }
+  });
+
+  it('-p X is a password only after sshpass; ssh/curl -p is a port', () => {
+    assert.equal(redactSecrets('sshpass -p hunter2 ssh root@box'), 'sshpass -p [redacted:env-value] ssh root@box');
+    assert.equal(redactSecrets("sshpass -e -p 'a b' ssh box"), 'sshpass -e -p [redacted:env-value] ssh box');
+    for (const quiet of ['ssh -p 2222 root@box', 'curl -p -x proxy:8080 https://a.b', 'sshpass -f pwfile ssh -p 22 box']) {
+      assert.equal(redactSecrets(quiet), quiet);
+    }
   });
 
   it('hex run: 64 hex chars (a pasted CRON_SECRET) fire; a 12-char short sha and 31 hex stay', () => {
@@ -237,6 +379,18 @@ describe('redaction: every rule fires on a real-shaped fake and stays quiet on i
     assert.equal(redactSecrets(once), once);
     const mixed = redactSecrets(`x ${j('sk', '-ant-', rep('a0', 10))} API_KEY=abc`);
     assert.equal(redactSecrets(mixed), mixed);
+    const everything = [
+      j('post', 'gres://', 'u:p@h/db'),
+      `Authorization: Bearer ${rep('Ab9', 8)}`,
+      'api_key: abcdef123456',
+      '{"password": "x y"}',
+      'tool --token abcdef123456',
+      'sshpass -p hunter2 ssh box',
+      j('-----BEGIN RSA ', 'PRIVATE KEY-----\nAAAA\n-----END RSA ', 'PRIVATE KEY-----'),
+    ].join('\n');
+    const red = redactSecrets(everything);
+    assert.notEqual(red, everything);
+    assert.equal(redactSecrets(red), red);
   });
 
   it('a secret straddling the length cap is redacted before the cut, never half-left', () => {

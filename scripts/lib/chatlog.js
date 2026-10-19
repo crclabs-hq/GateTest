@@ -182,30 +182,73 @@ function coalesce(events) {
 // ── Redaction and trimming ────────────────────────────────────────────
 
 /**
- * Token shapes. GateTest has no shared exported list (the vendor-shaped rows
- * live inside SecretsModule's constructor in src/modules/secrets.js, beside
- * rules that need the scanner's line context), so this mirrors those rows
- * and adds the platform tokens. Why local: the design doc, "Secret
- * redaction". tests/chatlog.test.js pins every row with a control pair.
+ * Secret shapes, applied in order. GateTest has no shared exported list (the
+ * vendor-shaped rows live inside SecretsModule's constructor in
+ * src/modules/secrets.js, beside rules that need the scanner's line
+ * context), so this mirrors those rows and adds the platform and vendor
+ * tokens. Why local: the design doc, "Secret redaction".
+ * tests/chatlog.test.js pins every row with a control pair.
+ *
+ * A row may carry `replace` (a String.replace callback) when part of the
+ * match must survive: a credentialed URL keeps its scheme and host.
  */
 const SHAPES = [
+  // The whole PEM block, header to matching footer; with no footer, to the
+  // end of the message (a truncated paste is still a key).
+  {
+    id: 'private-key',
+    pattern: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?![\s\S]))/g,
+  },
+  // scheme://user:password@host -> userinfo goes, scheme and host stay.
+  {
+    id: 'url-credentials',
+    pattern: /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:'"`]+:[^\s/@'"`]+@/gi,
+    replace: (whole, scheme) => `${scheme}[redacted:url-credentials]@`,
+  },
   { id: 'anthropic', pattern: /sk-ant-[A-Za-z0-9_-]{10,}/g },
   { id: 'gluecron-deploy-token', pattern: /gcdt_[A-Za-z0-9_-]{8,}/g },
   { id: 'gluecron-repo-token', pattern: /gcft_[A-Za-z0-9_-]{8,}/g },
   { id: 'gatetest-mcp-key', pattern: /gtmcp_[A-Za-z0-9_-]{8,}/g },
-  { id: 'github-pat', pattern: /ghp_[A-Za-z0-9_]{36,}/g },
-  { id: 'github-oauth', pattern: /gho_[A-Za-z0-9_]{36,}/g },
+  { id: 'github-token', pattern: /gh[pousr]_[A-Za-z0-9_]{20,}/g },
   { id: 'github-fine-grained', pattern: /github_pat_[A-Za-z0-9_]{22,}/g },
-  { id: 'openai-stripe', pattern: /sk-[A-Za-z0-9]{32,}/g },
-  { id: 'stripe-live', pattern: /sk_live_[A-Za-z0-9]{24,}/g },
+  // sk-, sk-proj-, sk-svcacct-: dashes allowed; not inside a word ("task-").
+  { id: 'openai-style', pattern: /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{32,}/g },
+  { id: 'stripe', pattern: /(?<![A-Za-z0-9])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/g },
+  { id: 'stripe-webhook', pattern: /(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{10,}/g },
+  { id: 'resend', pattern: /(?<![A-Za-z0-9_])re_[A-Za-z0-9_]{16,}/g },
+  { id: 'npm-token', pattern: /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{20,}/g },
+  { id: 'google-api-key', pattern: /AIza[0-9A-Za-z_-]{30,}/g },
+  { id: 'sendgrid', pattern: /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g },
+  { id: 'jwt', pattern: /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/g },
   { id: 'slack', pattern: /xox[bprs]-[A-Za-z0-9-]{10,}/g },
   { id: 'aws-access-key', pattern: /AKIA[A-Z0-9]{16}/g },
-  { id: 'private-key', pattern: /-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP) )?PRIVATE KEY(?: BLOCK)?-----/g },
-  { id: 'database-url', pattern: /(?:mongodb|postgres|mysql|redis):\/\/[^'"`\s]{10,}/gi },
 ];
 
 /** 32+ hex characters: a CRON_SECRET, a digest, a key. Short shas stay. */
 const HEX_RUN = /[0-9a-fA-F]{32,}/g;
+
+/**
+ * `Authorization: Bearer <tok>` / `Basic` / `Token` / `Digest`, also inside
+ * `curl -H '...'` and JSON (`"Authorization": "Bearer ..."`). With a scheme
+ * word the value needs 8+ characters; without one it needs 20+, so prose
+ * ("Authorization: required") stays.
+ */
+const AUTH_HEADER =
+  /\b(Authorization["']?[ \t]*[:=][ \t]*["']?)(?:(Bearer|Basic|Token|Digest)[ \t]+)?([^\s'"`]{8,})/gi;
+
+/**
+ * CLI flags that carry a credential: `--api-key X`, `--token=X`,
+ * `--password X`. A space-separated bare value must look like a value, not
+ * a word of prose (see looksLikeValue).
+ */
+const CREDENTIAL_FLAG =
+  /(?<![\w-])(--(?:[a-z0-9]+-)*(?:api-?key|token|password|passwd|secret|credential)s?)(=|[ \t]+)("[^"\n]+"|'[^'\n]+'|[^\s`'"-][^\s`'"]*)/gi;
+
+/** `sshpass -p X` (and only there: `ssh -p 2222` is a port). */
+const SSHPASS_PASSWORD =
+  /(\bsshpass[ \t]+(?:-[A-Za-z]+[ \t]+)*?-p[ \t]*)("[^"\n]*"|'[^'\n]*'|[^\s]+)/g;
+
+const CREDENTIAL_NAME = '[A-Za-z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD|PASS|CREDENTIAL)[A-Za-z0-9_]*';
 
 /**
  * NAME=value where NAME names a credential. The name is kept (it is the
@@ -214,20 +257,58 @@ const HEX_RUN = /[0-9a-fA-F]{32,}/g;
  * a command); a quoted value may sit after spaces (`KEY = "x"`) but must not
  * open with whitespace (`grep '^KEY=' file` closes a quote, it opens none).
  */
-const CREDENTIAL_ASSIGNMENT =
-  /(?<![A-Za-z0-9_])([A-Za-z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD|PASS|CREDENTIAL)[A-Za-z0-9_]*)([ \t]*=(?!=))(?:([ \t]*)("[^"\s][^"\n]*"|'[^'\s][^'\n]*')|([^\s`'"=][^\s`'"]*))/gi;
+const CREDENTIAL_ASSIGNMENT = new RegExp(
+  `(?<![A-Za-z0-9_])(${CREDENTIAL_NAME})([ \\t]*=(?!=))` +
+    '(?:([ \\t]*)("[^"\\s][^"\\n]*"|\'[^\'\\s][^\'\\n]*\')|([^\\s`\'"=][^\\s`\'"]*))',
+  'gi',
+);
+
+/**
+ * `NAME: value` (YAML, headers such as `X-Api-Key: ...`) and JSON
+ * `"name": "value"`. A quoted value always goes; a bare one only if it
+ * looks like a value, so "the secret: rotated" stays.
+ */
+const CREDENTIAL_COLON = new RegExp(
+  `(?<![A-Za-z0-9_])(${CREDENTIAL_NAME})(["']?)([ \\t]*:(?!:)[ \\t]*)` +
+    '(?:("[^"\\n]+"|\'[^\'\\n]+\')|([^\\s`\'",;{}]+))',
+  'gi',
+);
+
+/** A bare token that is a value rather than a word: long, or letters mixed with other characters. */
+function looksLikeValue(v) {
+  return v.length >= 8 || (v.length >= 4 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v));
+}
+
+const alreadyRedacted = (v) => v.includes('[redacted:');
 
 /** Every secret-shaped substring replaced with `[redacted:<shape>]`. */
 function redactSecrets(text) {
   let out = String(text);
-  for (const { id, pattern } of SHAPES) {
-    out = out.replace(pattern, `[redacted:${id}]`);
+  for (const { id, pattern, replace } of SHAPES) {
+    out = out.replace(pattern, replace || `[redacted:${id}]`);
   }
   out = out.replace(HEX_RUN, '[redacted:hex-secret]');
+  out = out.replace(AUTH_HEADER, (whole, lead, scheme, value) => {
+    if (alreadyRedacted(value) || (!scheme && value.length < 20)) return whole;
+    return `${lead}${scheme ? `${scheme} ` : ''}[redacted:auth-header]`;
+  });
+  out = out.replace(CREDENTIAL_FLAG, (whole, flag, sep, value) => {
+    const quoted = /^["']/.test(value);
+    if (alreadyRedacted(value) || (sep !== '=' && !quoted && !looksLikeValue(value))) return whole;
+    return `${flag}${sep}[redacted:env-value]`;
+  });
+  out = out.replace(SSHPASS_PASSWORD, (whole, lead, value) =>
+    alreadyRedacted(value) ? whole : `${lead}[redacted:env-value]`,
+  );
   out = out.replace(CREDENTIAL_ASSIGNMENT, (whole, name, eq, gap, quoted, bare) => {
     const value = quoted || bare;
-    if (value.includes('[redacted:')) return whole;
+    if (alreadyRedacted(value)) return whole;
     return `${name}${eq}${gap || ''}[redacted:env-value]`;
+  });
+  out = out.replace(CREDENTIAL_COLON, (whole, name, quote, colon, quoted, bare) => {
+    const value = quoted || bare;
+    if (alreadyRedacted(value) || (!quoted && !looksLikeValue(bare))) return whole;
+    return `${name}${quote}${colon}[redacted:env-value]`;
   });
   return out;
 }
@@ -286,9 +367,13 @@ function renderChatlog(meta, events, maxClaudeChars = DEFAULT_MAX_CLAUDE_CHARS) 
     '',
     `Session ${meta.sessionIds.join(', ')}. Generated by \`npm run chatlog\` from the session`,
     `transcript. ${meta.userName}'s messages are word for word; Claude's replies are cut to their`,
-    'opening. Tool calls and harness envelopes are omitted. Token-shaped strings, 32+ hex runs and',
-    'credential-named assignments (NAME=value) are redacted; a secret written as plain prose',
-    'is not recognisable by shape, so read the file before committing it.',
+    'opening. Tool calls and harness envelopes are omitted.',
+    'Redacted by shape: private-key blocks, URL credentials (user:password@host), vendor token',
+    'prefixes (Anthropic, OpenAI-style, GitHub, Stripe, Resend, npm, Google, SendGrid, Slack, AWS,',
+    'Gluecron, GateTest MCP), JWTs, runs of 32+ hex characters, Authorization header values, and',
+    'values named like a credential (NAME=value, NAME: value, JSON "name": "value", credential flags).',
+    'NOT recognised: a secret written as plain prose ("the cron secret is ..."), short bare base64,',
+    'or anything unlabelled. Read the file before committing it.',
     'Read with the handoff note that links here.',
   ];
   let lastDate = '';

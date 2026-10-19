@@ -88,28 +88,49 @@ rules that need the scanner's per-line context, and the module exports only the
 class. Exposing the list would mean editing the engine file, which this change
 is not allowed to touch and which would risk changing scanner behaviour
 (doctrine #2: a rule change is unvalidated until the corpus says otherwise). So
-`scripts/lib/chatlog.js` keeps a **local list that mirrors the vendor-shaped
-rows** of that table (GitHub PAT / OAuth / fine-grained, `sk-`, `sk_live_`,
-Slack, AWS access key id, private-key header, database URLs) and a test pins
-each row. Folding both into one exported definition is a follow-up for whoever
-next owns `secrets.js` (doctrine #4).
+`scripts/lib/chatlog.js` keeps a **local list** (`SHAPES`) that mirrors the
+vendor-shaped rows of that table and extends them (GitHub, `sk-`, Slack, AWS
+access key id, private key). Each row is pinned by a test control pair. Folding
+both into one exported definition is a follow-up for whoever next owns
+`secrets.js` (doctrine #4).
 
-Added because the redactor is the last defence for text that is kept verbatim
-(user messages) and the original session's own transcript showed it:
+Applied in this order, per message, before trimming:
 
-1. `sk-ant-…` keys, and the platform tokens `gcdt_`, `gcft_`, `gtmcp_`.
-2. Any run of 32 or more hex characters becomes `[redacted:hex-secret]` — a
+1. **Private-key blocks**: the whole PEM block, `-----BEGIN ... PRIVATE KEY-----`
+   through the matching `-----END ... PRIVATE KEY-----`, or to the end of the
+   message when no footer was pasted. An ssh *public* key line is not a secret
+   and stays.
+2. **Credentialed URLs**: any `scheme://user:password@host` keeps scheme and
+   host and loses the userinfo (postgres, postgresql, redis, `https://x-access-token:...@github.com`).
+   Plain URLs, `host:port`, `git@github.com:o/r` and user-only `ssh://git@host` stay.
+3. **Vendor token prefixes**: Anthropic `sk-ant-`, OpenAI-style `sk-` / `sk-proj-`
+   (dashes allowed, not inside a word such as `task-`), GitHub `ghp_ gho_ ghs_ ghu_ ghr_`
+   and `github_pat_`, Stripe `sk_/rk_ live/test` and `whsec_`, Resend `re_`, npm `npm_`,
+   Google `AIza`, SendGrid `SG.x.y`, JWTs, Slack, AWS access key ids, and the
+   platform's own `gcdt_`, `gcft_`, `gtmcp_`.
+4. **Any run of 32 or more hex characters** becomes `[redacted:hex-secret]`: a
    64-hex `CRON_SECRET` was pasted into a user message in the porting session.
    Cost, stated: a full 40-char git sha is also redacted; a 12-char short sha
    is not, and short shas are what a conversation uses.
-3. Any `NAME=value` where NAME contains SECRET, TOKEN, KEY, PASSWORD, PASS or
-   CREDENTIAL (case-insensitive): NAME is kept, the value is redacted. `==`/`===`
-   comparisons are not assignments.
+5. **`Authorization: Bearer|Basic|Token|Digest <value>`** (value 8+ chars; with no
+   scheme word 20+), also inside `curl -H '...'` and JSON.
+6. **Credential flags**: `--api-key X`, `--token X`, `--password X`, `--secret=X`
+   (a space-separated bare value must look like a value, not a word of prose),
+   and `sshpass -p X` only (`ssh -p 2222` is a port).
+7. **Credential-named values**, where the name contains SECRET, TOKEN, KEY,
+   PASSWORD, PASS or CREDENTIAL (case-insensitive): `NAME=value`, `NAME: value`
+   (YAML and headers such as `X-Api-Key:`) and JSON `"name": "value"`. The name
+   is kept, the value redacted. `==`/`===` comparisons, `std::`-style scopes and
+   `grep '^CRON_SECRET=' file` are not assignments. A bare `NAME: value` is
+   redacted only when the value looks like one (8+ chars, or 4+ mixing letters
+   with other characters), so "the secret: rotated" survives.
 
-Prose that merely mentions the word ("rotate the secret") is untouched. Prose
-secrets with no recognisable shape ("the password is hunter2") remain a
-review-time responsibility; the generated header says so and the first real
-chat log was read end to end and grepped before commit.
+Prose that merely mentions the word ("rotate the secret") is untouched. **Not
+recognised, and the generated header says so:** a secret written as plain
+prose ("the cron secret is ..."), short bare base64, and anything unlabelled.
+Those remain a review-time responsibility; the first real chat log was read end
+to end and grepped before commit, and `tests/chatlog.test.js` additionally
+requires every committed chat log to be a fixed point of the redactor.
 
 ## Failure modes
 
