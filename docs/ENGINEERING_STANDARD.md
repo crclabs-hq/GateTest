@@ -136,6 +136,62 @@ it, and the next account starts blind.
 - Enforced by `tests/handoff-ledger.test.js`: schema, and a ban on
   account-bound reference shapes inside the ledger.
 
+## 9. The operating system — how the work is shaped
+
+Added 2026-10-19. Craig named it his "Mandatory Engineering Operating
+System", set at 18:11Z for every platform, with "please pass onto all
+platforms" at 18:12Z. It reached this repo by relay from the Tallrig
+session and was confirmed by Craig directly in a GateTest session ("yes,
+record it"). Rules 1-8 say what a PR must prove. This rule says how the
+change itself is designed.
+
+The failure that earned it in this repo came the same day:
+- `config.getSuite` silently fell back to `standard` for any unknown name.
+  That was a bolt-on convenience.
+- It gave $199 Scan+Fix customers a shallower scan than $99 Full ones
+  (2026-08-18).
+- The fix then was a patch at one call site (`engineSuiteForTier`). The
+  fallback itself survived until #6592, and `gatetest --suite ful` and
+  `--module typo` kept passing green over zero checks.
+
+1. **No bolt-on patches.** When a requirement conflicts with the current
+   design, refactor the foundation first, then implement.
+   - Fix the class, not the instance: one rule enforced at every layer it
+     crosses. In #6592 that meant config, library, runner and CLI.
+   - Remove the debt you touch.
+2. **A ten-year architecture.**
+   - Clear layers and domain boundaries.
+   - Composition over inheritance.
+   - Clean interface contracts.
+   - Idempotent operations.
+   - Consistent tenancy and identity boundaries.
+
+   Here those boundaries are the one-definition homes in `docs/DOCTRINE.md`
+   §4 and the `HostBridge` contract between git hosts.
+3. **Production hardening.**
+   - Strict types: no `any` (rule 6).
+   - Concurrency, edge cases and races are primary concerns, not
+     follow-ups.
+   - Structured logging.
+   - Explicit domain errors: a named error with a `code` the caller can
+     act on, as `GATETEST_UNKNOWN_NAME` is. Never a silent default.
+4. **Plan first.**
+   - Before any multi-file change, state its structural impact, the
+     trade-offs and the failure modes. Put them in the PR body, under
+     rule 2's evidence contract.
+   - No stubs and no truncated code (rule 6).
+   - Challenge a fragile request instead of building it.
+5. **Major capabilities take two turns.**
+   - Turn 1 is the schema, the interfaces and the boundaries, reviewed on
+     their own.
+   - Turn 2 is the implementation.
+
+**How it is checked.** No script checks rule 9. The independent reviewer
+(rule 5) checks it on every PR, against the plan in the PR body. Strict
+typing is also checked mechanically: `npx tsc --noEmit` on `website/` and
+eslint on the root. A reviewer who finds a bolt-on patch or an unplanned
+multi-file change reports it as a blocking finding.
+
 ## Changing this page
 
 By PR; Craig reviews. The canonical rules change upstream (Tallrig's
