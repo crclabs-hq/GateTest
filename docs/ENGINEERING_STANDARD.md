@@ -192,6 +192,30 @@ typing in `website/` is also checked mechanically by `npx tsc --noEmit`.
 A reviewer who finds a bolt-on patch or an unplanned
 multi-file change reports it as a blocking finding.
 
+**6. Every error reaches its owner, and every error gets fixed.** Craig, in
+a GateTest session, 2026-10-19: "make sure you always message a platform if
+something is not working correctly all errors must be caught and fixed".
+
+The failure that earned it: on 2026-10-19, Gluecron's repo-secrets page
+blocked Craig for hours.
+- First, saves failed for lack of a key.
+- Then edits gave him no confirmation.
+- Then delete returned 502.
+
+Each step surfaced only when he reported it by hand.
+
+How errors are handled:
+- **Ours:** fix it in this repo, with a test that fails without the fix.
+- **Another platform's** (Gluecron, Tallrig, a runner, a monitor): send it
+  to that platform's session the moment it is seen. Include the URL or
+  route, the time in UTC, the observed result, the impact, and the run or
+  PR numbers. Ask for the fix PR or run back. Then verify the fix and close
+  the loop with Craig.
+- **Not checkable from here** (no DNS, no access): say so, still report it,
+  and ask the owner to verify.
+
+An error nobody was told about counts as unhandled.
+
 ## Changing this page
 
 By PR; Craig reviews. The canonical rules change upstream (Tallrig's
