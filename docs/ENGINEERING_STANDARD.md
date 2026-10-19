@@ -145,19 +145,19 @@ session and was confirmed by Craig directly in a GateTest session ("yes,
 record it"). Rules 1-8 say what a PR must prove. This rule says how the
 change itself is designed.
 
-The failure that earned it in this repo came the same day:
+The failure that earned it in this repo, closed the same day:
 - `config.getSuite` silently fell back to `standard` for any unknown name.
   That was a bolt-on convenience.
 - It gave $199 Scan+Fix customers a shallower scan than $99 Full ones
   (2026-08-18).
 - The fix then was a patch at one call site (`engineSuiteForTier`). The
-  fallback itself survived until #6592, and `gatetest --suite ful` and
+  fallback itself survived until Gluecron #6592 (commit `0b941827`), and `gatetest --suite ful` and
   `--module typo` kept passing green over zero checks.
 
 1. **No bolt-on patches.** When a requirement conflicts with the current
    design, refactor the foundation first, then implement.
    - Fix the class, not the instance: one rule enforced at every layer it
-     crosses. In #6592 that meant config, library, runner and CLI.
+     crosses. In Gluecron #6592 that meant config, library, runner and CLI.
    - Remove the debt you touch.
 2. **A ten-year architecture.**
    - Clear layers and domain boundaries.
@@ -188,8 +188,8 @@ The failure that earned it in this repo came the same day:
 
 **How it is checked.** No script checks rule 9. The independent reviewer
 (rule 5) checks it on every PR, against the plan in the PR body. Strict
-typing is also checked mechanically: `npx tsc --noEmit` on `website/` and
-eslint on the root. A reviewer who finds a bolt-on patch or an unplanned
+typing in `website/` is also checked mechanically by `npx tsc --noEmit`.
+A reviewer who finds a bolt-on patch or an unplanned
 multi-file change reports it as a blocking finding.
 
 ## Changing this page
