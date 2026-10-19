@@ -199,10 +199,12 @@ const SHAPES = [
     id: 'private-key',
     pattern: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?![\s\S]))/g,
   },
-  // scheme://user:password@host -> userinfo goes, scheme and host stay.
+  // scheme://user:password@host -> userinfo goes, scheme and host stay. The
+  // user may be empty (redis://:pass@host) and the password may hold an
+  // unencoded '/' (postgres://u:pa/ss@h); review of aeb05d5a found both leaking.
   {
     id: 'url-credentials',
-    pattern: /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:'"`]+:[^\s/@'"`]+@/gi,
+    pattern: /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:'"`]*:[^\s@'"`]+@/gi,
     replace: (whole, scheme) => `${scheme}[redacted:url-credentials]@`,
   },
   { id: 'anthropic', pattern: /sk-ant-[A-Za-z0-9_-]{10,}/g },

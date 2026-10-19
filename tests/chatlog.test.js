@@ -251,6 +251,9 @@ describe('redaction: every rule fires on a real-shaped fake and stays quiet on i
       [j('post', 'gresql://', 'u:p%40ss@h/db?ssl=1'), 'postgresql://[redacted:url-credentials]@h/db?ssl=1'],
       [j('https://', 'x-access-token:', 'ghs_', rep('Z9', 20), '@github.com/o/r.git'), 'https://[redacted:url-credentials]@github.com/o/r.git'],
       [j('re', 'dis://', 'default:hunter2@cache:6379'), 'redis://[redacted:url-credentials]@cache:6379'],
+      // empty user and an unencoded '/' in the password (review of aeb05d5a)
+      [j('re', 'dis://', ':secretpass@cache:6379'), 'redis://[redacted:url-credentials]@cache:6379'],
+      [j('post', 'gres://', 'u:pa/ss@h/db'), 'postgres://[redacted:url-credentials]@h/db'],
     ];
     for (const [input, expected] of cases) {
       assert.equal(redactSecrets(input), expected);
