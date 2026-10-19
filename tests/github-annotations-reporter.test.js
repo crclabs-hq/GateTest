@@ -232,7 +232,9 @@ test('omits file= when check has no file', () => {
 // checks tab; a passing gate, or a run outside Actions, emits none.
 test('blocked gate in Actions emits one "reproduce locally" notice with the replay command', () => {
   const saved = { ...process.env };
-  Object.assign(process.env, { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42' });
+  // GITHUB_SERVER_URL is pinned: the runner's own value leaks in otherwise, and
+  // on Gluecron CI it is https://gluecron.com (the URL follows the host — below).
+  Object.assign(process.env, { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42', GITHUB_SERVER_URL: 'https://github.com' });
   try {
     const runner = makeRunner();
     new GithubAnnotationsReporter(runner);
@@ -240,8 +242,11 @@ test('blocked gate in Actions emits one "reproduce locally" notice with the repl
     assert.match(out, /::notice title=GateTest — reproduce locally::npx gatetest replay https:\/\/github\.com\/o\/r\/actions\/runs\/42\n/);
     const passed = captureStdout(() => runner.emit('suite:end', { gateStatus: 'PASSED', results: [] }));
     assert.doesNotMatch(passed, /reproduce locally/);
+    process.env.GITHUB_SERVER_URL = 'https://gluecron.com';
+    const onGluecron = captureStdout(() => runner.emit('suite:end', { gateStatus: 'BLOCKED', results: [] }));
+    assert.match(onGluecron, /npx gatetest replay https:\/\/gluecron\.com\/o\/r\/actions\/runs\/42\n/);
   } finally {
-    for (const k of ['GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID']) {
+    for (const k of ['GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID', 'GITHUB_SERVER_URL']) {
       if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
     }
   }
