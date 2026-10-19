@@ -60,3 +60,13 @@ test('control: a lookalike without the brackets is not a bypass', () => {
     assert.strictEqual(check(dir), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a base ref holding shell syntax is passed to git as data, never run', () => {
+  const dir = repoWithRange({ bodyBytes: 10, commits: 1, trailerOn: 0 });
+  const marker = path.join(dir, 'pwned');
+  try {
+    const result = new PrSizeModule()._hasOversizeBypass(dir, {}, { against: `main$(touch ${marker})` });
+    assert.strictEqual(result, false, 'an unknown ref is no bypass');
+    assert.strictEqual(fs.existsSync(marker), false, 'the substitution must not execute');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
