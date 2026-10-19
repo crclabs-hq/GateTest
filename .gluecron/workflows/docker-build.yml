@@ -1,0 +1,103 @@
+name: Docker image builds
+
+# The image must keep building and starting: the Dockerfile rotted unnoticed
+# once (2026-09-14: `docker build .` failed after 19 minutes at main's tip and
+# nothing ran it). This is .github/workflows/docker-build.yml run on Gluecron
+# (gluecron.com, repo ccantynz/gatetest): build with no push, start the image,
+# ask it for /api/health. No registry, no secrets. Pushes to a registry are
+# docker-publish.yml's job and stay out of this port.
+#
+# HOW DOCKER REACHES THIS JOB. Rootless docker in CI steps shipped on Gluecron
+# 2026-10-18 (#6551) and is OFF unless a job opts in
+# (ccantynz/Gluecron.com docs/CI-DOCKER.md:44-48, src/lib/ci-docker.ts:102
+# decideDockerSteps). The form used here is `runs-on: [self-hosted, docker]`
+# (ci-docker.ts:26-29, CI-DOCKER.md:46): the job runs only on a runner
+# registered with the `docker` label, never on the shared pool. The other
+# opt-in, the repository variable GLUECRON_DOCKER_STEPS=rootless, is not used:
+# on a shared runner it additionally needs the instance to set HOSTED_CI_OPEN=1
+# and CI_DOCKER_STEPS_HOSTED=1 (ci-docker.ts:121-131), which is not the case.
+#
+# WHAT RED MEANS UNTIL A DOCKER RUNNER EXISTS. No runner carries the `docker`
+# label yet, and a runner needs rootless podman (CI-DOCKER.md, "Installing
+# rootless podman on a runner host"; a box step pending with Craig). Until
+# then this workflow FAILS, and that is correct, never to be turned into a
+# skip or a pass:
+#   - `[self-hosted, <label>]` with no runner holding the label fails the job
+#     at once with the reason and how to register one, and never falls back to
+#     a runner without it (docs/RUNNER.md:275);
+#   - on a runner without rootless podman every `docker` command fails with
+#     "docker is not enabled for this job ..." (ci-docker.ts:93 HOW_TO_ENABLE,
+#     CI-DOCKER.md:55-59).
+# There is no continue-on-error and no `if:` that could hide either.
+#
+# Differences from the GitHub file, and why:
+#   - NOT PORTED: the `docker compose config` step (does docker-compose.yml
+#     parse with only the documented defaults). `docker compose` is not
+#     supported in Gluecron steps (CI-DOCKER.md, "What works"). That check is
+#     therefore NOT RUN on Gluecron; it is not reported as passing anywhere.
+#   - `docker build` in a run: step instead of docker/build-push-action. The
+#     action resolves ${{ ... }} in `with:` against secrets and dispatch
+#     inputs only (src/lib/actions/docker-actions.ts, runDockerActionStep), so
+#     `GIT_COMMIT=${{ github.sha }}` would reach the build as literal text.
+#     The step reads $GITHUB_SHA from its environment instead.
+#   - No `cache-from/cache-to: type=gha`: GitHub's Actions cache has no
+#     Gluecron equivalent (only type=local is honoured, CI-DOCKER.md).
+#   - The image stays in the job's own rootless store and is removed, with
+#     every container, when the job ends (CI-DOCKER.md, "Teardown"); the GitHub
+#     file's explicit `docker rm -f` step is therefore not needed.
+#   - The image size goes to the log, not $GITHUB_STEP_SUMMARY.
+#   - `concurrency` retires queued runs of the same ref only; a run that has
+#     started is not cancelled (src/lib/workflow-concurrency.ts).
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker-compose.yml
+      - package.json
+      - package-lock.json
+      - website/**
+      - src/**
+      - bin/**
+      - lib/**
+      - scripts/**
+      - .gluecron/workflows/docker-build.yml
+  schedule:
+    - cron: '30 4 * * 1'   # Monday 04:30 UTC, after the nightly jobs
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-build-${{ github.ref }}
+
+jobs:
+  build:
+    name: docker build (no push)
+    runs-on: [self-hosted, docker]
+    timeout-minutes: 30
+    steps:
+      - name: docker build
+        run: |
+          set -eu
+          docker build --build-arg GIT_COMMIT="${GITHUB_SHA:-unknown}" -t gatetest:ci .
+
+      # The image must start and answer the same healthcheck compose uses.
+      # No database and no env are attached, so /api/health is the only route
+      # asked: it is a constant-body liveness ping by design. The container
+      # port is published on 127.0.0.1 only (CI-DOCKER.md, "No extra network").
+      - name: image starts and answers /api/health
+        run: |
+          docker run -d --name gatetest-ci -p 3000:3000 gatetest:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/api/health; then echo; echo "healthy after ${i}s"; exit 0; fi
+            sleep 1
+          done
+          echo "the image did not answer /api/health within 30s" >&2
+          docker logs gatetest-ci
+          exit 1
+
+      - name: image size
+        run: docker image ls gatetest:ci --format '{{.Repository}}:{{.Tag}} {{.Size}}'
