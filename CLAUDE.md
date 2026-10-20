@@ -36,7 +36,7 @@ The Bible holds **rules + current truth only**. Deep reference material lives in
 | `docs/ROADMAP.md` | Picking up new work — evolution tiers, Inclusive Agentic QA spec, **open Known Issues**, remote-MCP distribution plan |
 | `docs/HISTORY.md` | Wondering whether something was already built/decided — completed build plans, all version changelogs, resolved Known Issues |
 | `docs/DOCTRINE.md` | Before touching the engine or a rule — the fourteen working principles, each with the defect that proved it and the method that prevents it |
-| `docs/ENGINEERING_STANDARD.md` | Before opening ANY PR — the estate-wide rules (Craig 2026-10-10; §8 accounts-are-interchangeable added 2026-10-11) mapped to this repo's gate; the five-section PR evidence contract; daily numbers in `docs/DAILY-NUMBERS.md` |
+| `docs/ENGINEERING_STANDARD.md` | Before opening ANY PR — the estate-wide rules (Craig 2026-10-10; §8 accounts-are-interchangeable added 2026-10-11) mapped to this repo's gate; the five-section PR evidence contract; daily numbers in `docs/DAILY-NUMBERS.md`; §9 the Mandatory Engineering Operating System (Craig 2026-10-19: no bolt-on patches, plan first, 10-year architecture, hardening, two-turn design for major capabilities) |
 | `docs/THE-FIFTY.md` | Picking up new work — the current fifty-move plan with status and evidence per move; the work queue |
 
 **Session-start rule:** read this file end to end, then `docs/DOCTRINE.md`, then **`docs/ENGINEERING_STANDARD.md` (Craig's estate-wide bar, 2026-10-10 — the PR evidence contract, deployed-and-PROVEN, daily numbers)**, then `docs/THE-FIFTY.md` and the Known Issues in `docs/ROADMAP.md` for open work. Never re-implement something without checking `docs/HISTORY.md` first.
@@ -615,6 +615,7 @@ When something breaks:
 5. Commit and push everything; open the PR as a draft, drive it green, merge it, restart the branch from `main` — a branch left unmerged is work the customer cannot use
 6. Leave the codebase in a WORKING state
 7. If a principle in `docs/DOCTRINE.md` was proven or disproven this session, change it there and say why
+8. Handing off to another account or session: `npm run chatlog -- --account <name>` into `docs/handoff/`, read it, and commit it with the handoff note (chat history ships with every handoff — `docs/handoff/ACCOUNT_HANDOFF.md`)
 
 ### MCP Debug Protocol — MANDATORY
 When debugging ANY issue in this repo or any customer repo via GateTest MCP:
