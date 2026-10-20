@@ -325,3 +325,166 @@ describe('BaseModule._execFile', () => {
     } finally { cleanup(dir); }
   });
 });
+
+// ── option injection: a ref that git would read as a flag ─────────────────────
+// An argv stops a shell parsing a value; it does not stop git reading
+// `--output=/path/PWN` as an option and writing that file. Every ref that comes
+// from data (a repo's .gatetest.json, --since, a live site's platform-status)
+// passes isSafeRevision (src/core/diff-base.js) before it reaches git.
+
+describe('isSafeRevision', () => {
+  const { isSafeRevision, unsafeRevisions } = require('../src/core/diff-base');
+
+  test('accepts the revisions the engine really passes to git', () => {
+    for (const ok of ['main', 'origin/main', 'refs/heads/x', 'a'.repeat(40), 'abc1234', 'HEAD~1', 'HEAD^', 'v1.2.3', 'release/2026.10', '@{u}', 'v1^{commit}']) {
+      assert.strictEqual(isSafeRevision(ok), true, ok);
+    }
+  });
+
+  test('rejects an option, an empty value, control characters, a range and shell syntax', () => {
+    for (const bad of ['-x', '--output=y', '--output=/tmp/PWN', '', 'a\nb', 'a\rb', 'a\0b', 'a b', 'a..b', 'main$(touch x)', 'a;b', '`id`', 'a"b', null, undefined, 5, {}]) {
+      assert.strictEqual(isSafeRevision(bad), false, JSON.stringify(bad));
+    }
+  });
+
+  test('unsafeRevisions lists only the set-but-unsafe refs', () => {
+    assert.deepStrictEqual(unsafeRevisions(undefined, '', 'main', '--output=x', null), ['--output=x']);
+  });
+});
+
+describe('a ref git would read as an option is ignored, never run', () => {
+  const outDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gt-argv-out-'));
+  const wrote = (out) => fs.readdirSync(out).filter((n) => n.startsWith('PWN'));
+
+  test('pr-size: .gatetest.json `against` of --output=… writes nothing; the size is still computed (control)', async () => {
+    const PrSizeModule = require('../src/modules/pr-size');
+    const dir = tmpRepo('trunk');
+    const out = outDir();
+    try {
+      git(dir, 'checkout', '-q', '-b', 'feature');
+      commitFile(dir, 'added.js', 'a\nb\nc\n', 'add');
+      const against = `--output=${path.join(out, 'PWN')}`;
+      const mod = new PrSizeModule();
+      const diff = mod._getDiff(dir, {}, { against });
+      assert.deepStrictEqual(wrote(out), [], 'git must not be given the option');
+      assert.match(diff, /added\.js/, 'the last-commit fallback still sizes the change (control)');
+
+      const result = makeResult();
+      await mod.run(result, { projectRoot: dir, prSize: { against } });
+      assert.deepStrictEqual(wrote(out), []);
+      const note = result.checks.find((c) => c.name === 'pr-size:unsafe-ref');
+      assert.ok(note && /unsafe ref ignored/.test(note.message), 'the ignored ref is said out loud');
+      assert.ok(result.checks.some((c) => /^pr-size:/.test(c.name) && c.name !== 'pr-size:unsafe-ref' && c.name !== 'pr-size:no-diff'), 'a size verdict was still produced');
+    } finally { cleanup(dir); cleanup(out); }
+  });
+
+  test('pr-size: the [pr-size-ok] bypass with an option-shaped base writes nothing; a real base still finds the trailer (control)', () => {
+    const PrSizeModule = require('../src/modules/pr-size');
+    const dir = tmpRepo('trunk');
+    const out = outDir();
+    try {
+      git(dir, 'checkout', '-q', '-b', 'feature');
+      commitFile(dir, 'big.js', 'x\n', 'big change\n\n[pr-size-ok]');
+      const mod = new PrSizeModule();
+      assert.strictEqual(mod._hasOversizeBypass(dir, {}, { against: `--output=${path.join(out, 'PWN')}` }), false);
+      assert.deepStrictEqual(wrote(out), [], 'git must not be given the option');
+      assert.strictEqual(mod._hasOversizeBypass(dir, {}, { against: 'trunk' }), true, 'a real base finds the trailer (control)');
+    } finally { cleanup(dir); cleanup(out); }
+  });
+
+  test('runner: a --since ref of --output=… is reported unsafe and writes nothing; HEAD~1 still resolves (control)', () => {
+    const { GateTestRunner } = require('../src/core/runner');
+    const dir = tmpRepo();
+    const out = outDir();
+    try {
+      commitFile(dir, 'changed.js', 'x\n', 'change');
+      const runner = new GateTestRunner({ projectRoot: dir, config: {} });
+      const r = runner._resolveIncrementalFiles(`--output=${path.join(out, 'PWN')}`);
+      assert.match(r.error, /unsafe ref ignored/);
+      assert.deepStrictEqual(wrote(out), []);
+      assert.deepStrictEqual(runner._resolveIncrementalFiles('HEAD~1').files.map((f) => path.basename(f)), ['changed.js']);
+    } finally { cleanup(dir); cleanup(out); }
+  });
+
+  test('smart-suite-selector: a base of --output=… writes nothing; a real base lists the files (control)', () => {
+    const { getChangedFiles } = require('../src/core/smart-suite-selector');
+    const dir = tmpRepo();
+    const out = outDir();
+    try {
+      git(dir, 'checkout', '-q', '-b', 'feature');
+      commitFile(dir, 'feature.js', 'x\n', 'add');
+      assert.deepStrictEqual(getChangedFiles(dir, `--output=${path.join(out, 'PWN')}`), []);
+      assert.deepStrictEqual(wrote(out), []);
+      assert.deepStrictEqual(getChangedFiles(dir, 'main'), ['feature.js']);
+    } finally { cleanup(dir); cleanup(out); }
+  });
+
+  test('fake-fix-detector: --against of --output=… is ignored; the diff still comes from the fallbacks (control)', () => {
+    const FakeFixDetector = require('../src/modules/fake-fix-detector');
+    const dir = tmpRepo();
+    const out = outDir();
+    try {
+      fs.writeFileSync(path.join(dir, 'README.md'), '# changed\n');
+      const diff = new FakeFixDetector()._getDiff(dir, {}, { against: `--output=${path.join(out, 'PWN')}` });
+      assert.deepStrictEqual(wrote(out), []);
+      assert.match(diff, /\+# changed/);
+    } finally { cleanup(dir); cleanup(out); }
+  });
+
+  test('resolveDiffBase: an option-shaped explicit ref or --since is skipped, a real one resolves (control)', () => {
+    const { resolveDiffBase } = require('../src/core/diff-base');
+    const dir = tmpRepo();
+    const out = outDir();
+    try {
+      const bad = `--output=${path.join(out, 'PWN')}`;
+      assert.strictEqual(resolveDiffBase({ projectRoot: dir, explicit: bad, env: {} }).source, 'local', 'falls past the unsafe ref to the automatic base');
+      assert.strictEqual(resolveDiffBase({ projectRoot: dir, incrementalSince: bad, env: {} }).source, 'local');
+      assert.strictEqual(resolveDiffBase({ projectRoot: dir, explicit: 'main', env: {} }).source, 'explicit');
+      assert.deepStrictEqual(wrote(out), []);
+    } finally { cleanup(dir); cleanup(out); }
+  });
+
+  test('verify-deploy: an option-shaped deployed or expected commit is never passed to git — NOT CHECKED, not a throw', () => {
+    const { compare } = require('../src/core/verify-deploy');
+    const out = outDir();
+    try {
+      const bad = `--output=${path.join(out, 'PWN')}`;
+      for (const [deployed, expected] of [[bad, 'a'.repeat(40)], ['b'.repeat(40), bad]]) {
+        const calls = [];
+        const spy = (args) => { calls.push(args); throw new Error('no git here'); };
+        const v = compare({ deployed, expected, git: spy });
+        assert.strictEqual(v.state, 'unreachable');
+        assert.match(v.message, /NOT CHECKED — unsafe ref ignored/);
+        assert.deepStrictEqual(calls, [], 'git was never called');
+      }
+      // Control: two real shas still go to git and get a verdict.
+      const calls = [];
+      const v = compare({ deployed: 'b'.repeat(40), expected: 'a'.repeat(40), git: (args) => { calls.push(args); throw new Error('unknown'); } });
+      assert.strictEqual(v.state, 'not-on-main');
+      assert.ok(calls.length > 0);
+      assert.deepStrictEqual(wrote(out), []);
+    } finally { cleanup(out); }
+  });
+
+  test('readiness-probe: a live commit stamp of --output=… is NOT CHECKED, git never sees it', async () => {
+    const { _checkDeployFreshness, _checkDeployDrift } = require('../src/core/readiness-probe');
+    const out = outDir();
+    try {
+      const bad = `--output=${path.join(out, 'PWN')}`;
+      const calls = [];
+      const spy = (args) => { calls.push(args); throw new Error('no git here'); };
+      assert.strictEqual(_checkDeployDrift(spy, bad), null);
+      const fetchFn = async () => ({ status: 200, text: async () => JSON.stringify({ commit: bad, builtAt: new Date().toISOString() }) });
+      const step = await _checkDeployFreshness(fetchFn, 'https://example.test', undefined, spy);
+      assert.strictEqual(step.notChecked, true, JSON.stringify(step));
+      assert.match(step.detail, /unsafe ref ignored/);
+      assert.deepStrictEqual(calls, [], 'git was never called');
+      assert.deepStrictEqual(wrote(out), []);
+      // Control: a real stamp still reaches the adapter.
+      const good = await _checkDeployFreshness(
+        async () => ({ status: 200, text: async () => JSON.stringify({ commit: 'c'.repeat(40), builtAt: new Date().toISOString() }) }),
+        'https://example.test', undefined, spy);
+      assert.ok(good.name === 'deploy/fresh' && calls.length > 0, 'a real stamp is checked against git');
+    } finally { cleanup(out); }
+  });
+});

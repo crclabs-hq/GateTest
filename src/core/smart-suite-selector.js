@@ -16,6 +16,7 @@
  */
 
 const { execFileSync } = require('child_process');
+const { isSafeRevision } = require('./diff-base');
 
 // ── Affinity rules ────────────────────────────────────────────────────────────
 // Each rule: { test: RegExp, modules: string[], weight: number }
@@ -212,6 +213,9 @@ function selectModules(changedFiles, opts = {}) {
  * @returns {string[]}
  */
 function getChangedFiles(projectRoot, base) {
+  // An option-shaped base (`--output=…`) is a ref that does not resolve, and a
+  // named base that does not resolve never falls back to the other strategies.
+  if (base && !isSafeRevision(base)) return [];
   // argv, not a shell string: `base` is a ref name from a flag or the
   // environment and may legally hold `$(` or a backtick.
   const strategies = base

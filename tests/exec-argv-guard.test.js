@@ -156,6 +156,64 @@ test('no src/ or bin/ file passes an interpolated string to a shell', () => {
   );
 });
 
+// ── option injection: a revision range built from data ────────────────────────
+// An argv stops a shell; it does not stop git reading `--output=/x` as a flag.
+// A template that builds a revision (`${a}..HEAD`, `${a}...${b}`, `${a}^{commit}`)
+// must interpolate either a value the code produced (a name containing
+// mergeBase / sha / range) or one that the same file passed through
+// isSafeRevision (src/core/diff-base.js). A heuristic on the template SHAPE only:
+// a bare ref used as a whole argv element is not visible to it.
+const REV_TEMPLATE_RE = /`[^`\n]*(?:\$\{[^}]+\}\.{2,3}(?:HEAD|\$\{[^}]+\})|HEAD\.{2,3}\$\{[^}]+\}|\$\{[^}]+\}\^\{commit\})[^`\n]*`/g;
+const PRODUCED_NAME_RE = /(?:mergeBase|sha|range)$/i;
+
+function findUnvettedRevisions(raw) {
+  const masked = stripStringsAndComments(raw);
+  const hits = [];
+  REV_TEMPLATE_RE.lastIndex = 0;
+  let m;
+  while ((m = REV_TEMPLATE_RE.exec(raw)) !== null) {
+    if (masked[m.index] !== '`') continue; // inside a comment or a string
+    for (const hole of m[0].matchAll(/\$\{([^}]+)\}/g)) {
+      const expr = hole[1].trim();
+      if (PRODUCED_NAME_RE.test(expr)) continue;
+      const vetted = new RegExp(`isSafeRevision\\(\\s*(?:String\\()?\\s*${expr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+      if (!vetted.test(raw)) hits.push({ line: raw.slice(0, m.index).split('\n').length, text: `\${${expr}}` });
+    }
+  }
+  return hits;
+}
+
+test('every revision range built in src/ or bin/ interpolates a produced value or one vetted by isSafeRevision', () => {
+  const files = [...walk(path.join(ROOT, 'src'), []), ...walk(path.join(ROOT, 'bin'), [])];
+  const offenders = [];
+  for (const file of files) {
+    for (const hit of findUnvettedRevisions(fs.readFileSync(file, 'utf8'))) {
+      offenders.push(`${path.relative(ROOT, file)}:${hit.line}  ${hit.text}`);
+    }
+  }
+  assert.deepStrictEqual(
+    offenders,
+    [],
+    'a ref from data (config, a flag, a live site) that starts with `-` is read by git as an option (`--output=/x` writes a file); '
+      + 'guard it with isSafeRevision(ref) from src/core/diff-base.js:\n  ' + offenders.join('\n  '),
+  );
+});
+
+test('control (fires): an unvetted ref in a range or ^{commit} template is flagged', () => {
+  assert.strictEqual(findUnvettedRevisions('git(["log", `${base}..HEAD`]);').length, 1);
+  assert.strictEqual(findUnvettedRevisions('git(["diff", `${against}...HEAD`]);').length, 1);
+  assert.strictEqual(findUnvettedRevisions('git(["rev-list", `${a}..${b}`]);').length, 2);
+  assert.strictEqual(findUnvettedRevisions('git(["cat-file", `${live}^{commit}`]);').length, 1);
+});
+
+test('control (quiet): produced names, vetted refs, comments and non-revision templates are not flagged', () => {
+  assert.strictEqual(findUnvettedRevisions('git(["log", `${base.mergeBase}..HEAD`]);').length, 0, 'a merge-base sha is produced by git');
+  assert.strictEqual(findUnvettedRevisions('if (!isSafeRevision(base)) return;\ngit(["log", `${base}..HEAD`]);').length, 0);
+  assert.strictEqual(findUnvettedRevisions('if (!isSafeRevision(String(live))) return;\ngit(["cat-file", `${live}^{commit}`]);').length, 0);
+  assert.strictEqual(findUnvettedRevisions('// git(["log", `${base}..HEAD`]);').length, 0);
+  assert.strictEqual(findUnvettedRevisions('const msg = `loading ${name}...`; const r = `${n}..`;').length, 0, 'an ellipsis is not a range');
+});
+
 // ── control pair: the detector itself, on in-memory snippets ──────────────────
 
 test('control (fires): a template with a hole, a concatenation and a templated variable are flagged', () => {

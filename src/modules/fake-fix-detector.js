@@ -21,7 +21,7 @@
  */
 
 const BaseModule = require('./base-module');
-const { resolveDiffBase } = require('../core/diff-base');
+const { resolveDiffBase, unsafeRevisions } = require('../core/diff-base');
 const https = require('https');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
@@ -531,7 +531,16 @@ class FakeFixDetectorModule extends BaseModule {
     const tier = moduleConfig.tier || runnerOptions.tier || 'full';
     const ledger = initCostLedger(scanId, tier);
 
-    // Figure out what diff to analyse.
+    // Figure out what diff to analyse. A base ref that is not a plain revision
+    // (`--output=…`, a space, `$(`) is never handed to git: resolveDiffBase
+    // treats it as a ref that does not resolve, and it is said here.
+    const unsafeRefs = unsafeRevisions(moduleConfig.against, runnerOptions.against);
+    if (unsafeRefs.length) {
+      result.addCheck('fake-fix:unsafe-ref', true, {
+        severity: 'info',
+        message: `unsafe ref ignored (${unsafeRefs.map((r) => JSON.stringify(String(r).slice(0, 60))).join(', ')}) — a base ref must be a plain branch, tag or sha; the automatic base was used instead`,
+      });
+    }
     const diff = this._getDiff(projectRoot, runnerOptions, moduleConfig);
 
     if (!diff || !diff.trim()) {

@@ -1304,7 +1304,10 @@ class GateTestRunner extends EventEmitter {
    */
   _resolveIncrementalFiles(ref) {
     const { execFileSync } = require('child_process');
+    const { isSafeRevision } = require('./diff-base');
     const projectRoot = (this.config && this.config.projectRoot) || process.cwd();
+    // A ref from --since/--pr that git would read as an option (`--output=…`).
+    if (!isSafeRevision(ref)) return { error: `unsafe ref ignored: ${JSON.stringify(String(ref).slice(0, 60))} is not a plain branch, tag or sha` };
     try {
       const raw = execFileSync('git', ['diff', '--name-only', ref, 'HEAD'], {
         encoding: 'utf-8',

@@ -27,6 +27,32 @@
 const fs = require('fs');
 const { execFileSync } = require('child_process');
 
+// A revision, as far as this engine will hand one to git. ONE definition
+// (Doctrine #4). A ref reaches git as an argv element, which stops a shell
+// parsing it but not git: `--output=/path/x` is read as an option and git
+// writes the file. So a ref that came from data (a repo's .gatetest.json, a
+// --since flag, a live site's /api/platform-status) must pass this first.
+// `--end-of-options` is not used: customer CI may run git older than 2.24.
+//
+// Pure — no git spawn. Accepts branch, tag, remote-branch and full ref names,
+// hex shas and the rev-parse suffixes (HEAD~2, HEAD^, v1^{commit}, @{u}).
+// Rejects: not a string, empty, a leading `-`, `..` (callers build ranges
+// themselves), and anything outside the name/suffix alphabet — which excludes
+// whitespace, NUL/CR/LF, `$ ( ) ; & | < > ` and quotes.
+const REVISION_RE = /^[\p{L}\p{N}_./@~^{}+-]+$/u;
+const MAX_REVISION_LENGTH = 255;
+
+function isSafeRevision(ref) {
+  if (typeof ref !== 'string' || ref.length === 0 || ref.length > MAX_REVISION_LENGTH) return false;
+  if (ref.startsWith('-') || ref.includes('..')) return false;
+  return REVISION_RE.test(ref);
+}
+
+/** The refs among `refs` that are set but not safe — for "unsafe ref ignored" notes. */
+function unsafeRevisions(...refs) {
+  return refs.filter((r) => r !== undefined && r !== null && r !== '' && !isSafeRevision(r));
+}
+
 function git(projectRoot, args) {
   try {
     return execFileSync('git', args, { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
@@ -34,6 +60,7 @@ function git(projectRoot, args) {
 }
 
 function refExists(projectRoot, ref) {
+  if (!isSafeRevision(ref)) return false; // an unsafe ref is "does not resolve"
   return git(projectRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) !== null;
 }
 
@@ -86,4 +113,4 @@ function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = proces
   return null;
 }
 
-module.exports = { resolveDiffBase, mergeGroupBase };
+module.exports = { resolveDiffBase, mergeGroupBase, isSafeRevision, unsafeRevisions };
