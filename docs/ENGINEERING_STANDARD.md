@@ -136,6 +136,91 @@ it, and the next account starts blind.
 - Enforced by `tests/handoff-ledger.test.js`: schema, and a ban on
   account-bound reference shapes inside the ledger.
 
+## 9. The operating system — how the work is shaped
+
+Added 2026-10-19. Craig named it his "Mandatory Engineering Operating
+System", set at 18:11Z for every platform, with "please pass onto all
+platforms" at 18:12Z. It reached this repo by relay from the Tallrig
+session and was confirmed by Craig directly in a GateTest session ("yes,
+record it"). Rules 1-8 say what a PR must prove. This rule says how the
+change itself is designed.
+
+The failure that earned it in this repo, closed the same day:
+- `config.getSuite` silently fell back to `standard` for any unknown name.
+  That was a bolt-on convenience.
+- It gave $199 Scan+Fix customers a shallower scan than $99 Full ones
+  (2026-08-18).
+- The fix then was a patch at one call site (`engineSuiteForTier`). The
+  fallback itself survived until Gluecron #6592 (commit `0b941827`), and `gatetest --suite ful` and
+  `--module typo` kept passing green over zero checks.
+
+1. **No bolt-on patches.** When a requirement conflicts with the current
+   design, refactor the foundation first, then implement.
+   - Fix the class, not the instance: one rule enforced at every layer it
+     crosses. In Gluecron #6592 that meant config, library, runner and CLI.
+   - Remove the debt you touch.
+2. **A ten-year architecture.**
+   - Clear layers and domain boundaries.
+   - Composition over inheritance.
+   - Clean interface contracts.
+   - Idempotent operations.
+   - Consistent tenancy and identity boundaries.
+
+   Here those boundaries are the one-definition homes in `docs/DOCTRINE.md`
+   §4 and the `HostBridge` contract between git hosts.
+3. **Production hardening.**
+   - Strict types: no `any` (rule 6).
+   - Concurrency, edge cases and races are primary concerns, not
+     follow-ups.
+   - Structured logging.
+   - Explicit domain errors: a named error with a `code` the caller can
+     act on, as `GATETEST_UNKNOWN_NAME` is. Never a silent default.
+4. **Plan first.**
+   - Before any multi-file change, state its structural impact, the
+     trade-offs and the failure modes. Put them in the PR body, under
+     rule 2's evidence contract.
+   - No stubs and no truncated code (rule 6).
+   - Challenge a fragile request instead of building it.
+5. **Major capabilities take two turns.**
+   - Turn 1 is the schema, the interfaces and the boundaries, reviewed on
+     their own.
+   - Turn 2 is the implementation.
+
+6. **Every error reaches its owner, and every error gets fixed.** Craig, in
+   a GateTest session, 2026-10-19: "make sure you always message a platform
+   if something is not working correctly all errors must be caught and
+   fixed".
+
+   The failure that earned it: on 2026-10-19, Gluecron's repo-secrets page
+   blocked Craig for hours.
+   - First, saves failed for lack of a key.
+   - Then edits gave him no confirmation.
+   - Then delete returned 502.
+
+   Each step surfaced only when he reported it by hand.
+
+   How errors are handled:
+   - **Ours:** fix it in this repo, with a test that fails without the fix.
+   - **Another platform's** (Gluecron, Tallrig, a runner, a monitor): send
+     it to that platform's session the moment it is seen. Include the URL
+     or route, the time in UTC, the observed result, the impact, and the
+     run or PR numbers. Ask for the fix PR or run back. Then verify the fix
+     and close the loop with Craig.
+   - **Not checkable from here** (no DNS, no access): say so, still report
+     it, and ask the owner to verify.
+
+   An error nobody was told about counts as unhandled.
+
+**How it is checked.** No script checks rule 9. The independent reviewer
+(rule 5) checks it on every PR, against the plan in the PR body. Strict
+typing in `website/` is also checked mechanically by `npx tsc --noEmit`.
+A reviewer who finds a bolt-on patch or an unplanned
+multi-file change reports it as a blocking finding.
+For rule 6, the reviewer checks the session's report for any error that was
+seen but not fixed and not sent to its owner, and treats one as a blocking
+finding. Each PR's evidence (rule 2) lists the errors seen and where each
+one went.
+
 ## Changing this page
 
 By PR; Craig reviews. The canonical rules change upstream (Tallrig's

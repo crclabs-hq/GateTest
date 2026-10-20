@@ -225,3 +225,25 @@ test('compareResults — null inputs do not crash', () => {
   // Both undefined-passed treated as both failed-no-sig → same.
   assert.equal(r.matchesCi, true);
 });
+
+test('parseRunUrl — Gluecron run URL gets an honest "not supported yet" with the local command', () => {
+  assert.throws(
+    () => parseRunUrl('https://gluecron.com/ccantynz/gatetest/actions/runs/42'),
+    (err) => err instanceof InvalidUrlError
+      && /replay from Gluecron run URLs is not supported yet; run: npx gatetest$/.test(err.message),
+  );
+  // Gluecron run ids are not always numeric — still the honest answer.
+  assert.throws(
+    () => parseRunUrl('https://gluecron.com/ccantynz/gatetest/actions/runs/3d865e90'),
+    /replay from Gluecron run URLs is not supported yet/,
+  );
+});
+
+test('parseRunUrl — other Actions-compatible hosts are named, never mistaken for github.com', () => {
+  assert.throws(
+    () => parseRunUrl('https://ghe.example.com/o/r/actions/runs/42'),
+    /replay from ghe\.example\.com run URLs is not supported yet/,
+  );
+  // A malformed github.com run URL keeps the generic error, not "unsupported host".
+  assert.throws(() => parseRunUrl('https://github.com/o/r/actions/runs/abc'), /not a GitHub Actions run URL/);
+});
