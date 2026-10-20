@@ -5,7 +5,7 @@
 //
 //   1. Overriding the ONE eval() id `--format json` shows (security's) left
 //      the duplicate codeQuality copy — folded out of view by the registry —
-//      blocking the gate. Reproduced on a one-line `eval(input)` fixture with
+//      blocking the gate. Reproduced on a one-line `eval(input)` fixture with gluecron:allow-static-scan - comment describing the eval fixture, not code
 //      `--suite standard`: BLOCKED, failedModules: [codeQuality].
 //   2. finding-registry ignored `overriddenBy`, so the same run's JSON said
 //      `blocking: true` for the overridden issue, and the hosted verdict

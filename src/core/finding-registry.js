@@ -287,7 +287,7 @@ function annotateDuplicates(results, opts = {}) {
  * In-place: an ACTIVE accepted-risk override on any member of a duplicate
  * group (same `defectKey`) covers every member of that group.
  *
- * Why (move 3 audit, reproduced 2026-10-15 on a one-line `eval(input)`
+ * Why (move 3 audit, reproduced 2026-10-15 on a one-line `eval(input)` gluecron:allow-static-scan - comment describing the eval fixture, not code
  * fixture, `--suite standard`): security and codeQuality both report the
  * line; the registry folds codeQuality's copy under security's, so
  * `--format json` shows ONE issue, `security:security:eval():src/a.js:2`.
