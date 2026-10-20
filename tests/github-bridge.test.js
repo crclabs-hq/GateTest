@@ -172,4 +172,65 @@ describe('GitHubBridge Resilience', () => {
       assert.ok(CIRCUIT_BREAKER.resetTimeMs <= 300000, 'Reset time should not exceed 5min');
     });
   });
+
+  // Move-7 review 2026-10-16: a PAT posts as its owner (type "User"), so
+  // the bot check alone never recognised the bridge's own earlier comment
+  // and every call posted a fresh one (Known Issue #23 back). Control pair:
+  // the PAT's own comment is updated; a human's comment with the marker is not.
+  describe('upsertPrComment with a personal access token', () => {
+    const TAG = '<!-- gatetest-tag:gate-result -->';
+    function patBridge(comments, { userStatus = 200 } = {}) {
+      const bridge = new GitHubBridge({ token: 'fake-pat-not-secret' }); // gluecron:allow-secret
+      const calls = [];
+      bridge._api = async (method, p, body) => {
+        calls.push(`${method} ${p}`);
+        if (method === 'GET' && p === '/user') return userStatus === 200 ? { statusCode: 200, data: { login: 'craig' } } : { statusCode: userStatus, data: null };
+        if (method === 'GET' && /\/comments\?/.test(p)) return { statusCode: 200, data: comments };
+        if (method === 'POST') {
+          const c = { id: comments.length + 1, user: { login: 'craig', type: 'User' }, body: body.body };
+          comments.push(c);
+          return { statusCode: 201, data: c };
+        }
+        if (method === 'PATCH') {
+          const c = comments.find((x) => x.id === Number(p.split('/').pop()));
+          c.body = body.body;
+          return { statusCode: 200, data: c };
+        }
+        return { statusCode: 404, data: null };
+      };
+      return { bridge, calls };
+    }
+
+    it('reports the PAT owner as the comment author (GET /user)', async () => {
+      const { bridge } = patBridge([]);
+      assert.strictEqual(await bridge.commentAuthorLogin(), 'craig');
+    });
+
+    it('answers null when GET /user is refused — an App token, never a guess', async () => {
+      const { bridge } = patBridge([], { userStatus: 403 });
+      assert.strictEqual(await bridge.commentAuthorLogin(), null);
+    });
+
+    it('updates its own earlier comment on every later call — one comment, not three', async () => {
+      const comments = [{ id: 1, user: { login: 'dev', type: 'User' }, body: 'hello' }];
+      const { bridge } = patBridge(comments);
+      const actions = [];
+      for (let i = 1; i <= 3; i += 1) {
+        const r = await bridge.upsertPrComment('o', 'r', 7, `run ${i}\n${TAG}`, TAG);
+        actions.push(`${r.action} #${r.commentId}`);
+      }
+      assert.deepStrictEqual(actions, ['created #2', 'updated #2', 'updated #2']);
+      assert.strictEqual(comments.filter((c) => c.body.includes(TAG)).length, 1);
+    });
+
+    it('leaves a human comment that quotes the marker alone, and says so', async () => {
+      const comments = [{ id: 1, user: { login: 'alice', type: 'User' }, body: `see ${TAG}` }];
+      const { bridge } = patBridge(comments);
+      const r = await bridge.upsertPrComment('o', 'r', 7, `run\n${TAG}`, TAG);
+      assert.strictEqual(r.action, 'created');
+      assert.strictEqual(r.commentId, 2);
+      assert.strictEqual(r.ignored, 1);
+      assert.strictEqual(comments[0].body, `see ${TAG}`);
+    });
+  });
 });

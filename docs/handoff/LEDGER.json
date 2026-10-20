@@ -200,11 +200,11 @@
       "owner": "any session"
     },
     {
-      "id": "pr-6523",
+      "id": "pr-6525",
       "kind": "pr",
-      "title": "fix(move 7): pr comments one and ranked",
-      "ref": "Gluecron ccantynz/gatetest PR 6523, branch fix/move-m7-pr-comments-one-and-ranked",
-      "head": "72269c0c4f45bc68be4fdaf6b70a9ce7df9068af",
+      "title": "fix(move 9): self host templates",
+      "ref": "Gluecron ccantynz/gatetest PR 6525, branch fix/move-m9-self-host-templates",
+      "head": "b6b9166009e372f50634c229f08fd7e20b7b088e",
       "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
       "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
       "owner": "any session"
