@@ -1,5 +1,7 @@
 {
   "repo": "https://gluecron.com/crclabs-hq/GateTest",
+  "status": "not-published",
+  "statusMeasured": "2026-10-20: https://gluecron.com/crclabs-hq/GateTest -> HTTP 404",
   "uses": "crclabs-hq/GateTest@v1",
   "ref": "v1.0.0",
   "commit": "1d86ff3aac01033ec36a8e90a32ac71e8e586a26",

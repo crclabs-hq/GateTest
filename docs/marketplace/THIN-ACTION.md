@@ -1,26 +1,37 @@
 # The published Action — a thin public repository
 
+> **Not live yet (measured 2026-10-20).** `https://gluecron.com/crclabs-hq/GateTest`
+> returns HTTP 404. The thin repository was built and tagged (`v1.0.0`, `v1`) in a
+> local clone and has never been pushed: no remote, no Gluecron CI run, no GitHub
+> mirror, no Marketplace listing. It waits on Gluecron creating the `crclabs-hq`
+> owner / repository. Until then `uses: crclabs-hq/GateTest@v1` is still served by
+> the GitHub repository of that name, not by anything described below. This page
+> says what the repository **will be**; the status switch is
+> `vendor/thin-action/SOURCE.json` `status`, and `tests/thin-action-sync.test.js`
+> fails if a document claims otherwise.
+
 **Decided 2026-10-16 (Craig):** "a public crclabs-hq/GateTest repo on Gluecron
 holding only the thin action (action.yml plus a small wrapper that runs the
 published CLI), tagged v1. The engine stays private … the same thin repo can
 also mirror to GitHub for the Marketplace listing."
 
-## Where it lives
+## Where it will live
 
-The one place this repository names the Action's home is
+The one place this repository names the Action's planned home is
 [`vendor/thin-action/SOURCE.json`](../../vendor/thin-action/SOURCE.json):
 the Gluecron repository, the `uses:` line, the tag and commit the vendored copy
-was taken from, and the `@gatetest/cli` version that tag pins.
+was taken from (in the local clone, not on a remote), the `@gatetest/cli`
+version that tag pins, and the `status` switch.
 [`vendor/thin-action/action.yml`](../../vendor/thin-action/action.yml) is that
 tag's `action.yml`, byte for byte.
 
 | | |
 |---|---|
-| Repository | `https://gluecron.com/crclabs-hq/GateTest` (public) |
+| Repository | `https://gluecron.com/crclabs-hq/GateTest` — **planned, public once created; HTTP 404 today** |
 | Contents | `action.yml`, `scripts/run.sh` (+ two small node helpers), `cli-version.txt`, README, MIT LICENSE, CI, two fixtures. No engine code: its lint fails on any unexpected source file. |
 | What it runs | `npx --yes -p @gatetest/cli@<cli-version.txt> gatetest <flags mapped from inputs>` |
-| Tags | `v1.0.0` (annotated) and the moving `v1` |
-| CI | `.gluecron/workflows/ci.yml`: manifest lint, then the action on a clean fixture (exit 0), a broken one (exit 1), a first-run baseline (exit 0) and `block: false` (exit 0) |
+| Tags | `v1.0.0` (annotated) and the moving `v1`, both on commit `1d86ff3a` in the local clone only; not pushed |
+| CI | `.gluecron/workflows/ci.yml` (written, never run on Gluecron): manifest lint, then the action on a clean fixture (exit 0), a broken one (exit 1), a first-run baseline (exit 0) and `block: false` (exit 0) |
 
 The repository root `action.yml` here stays as the full-source action (it runs
 the engine from a checkout and is what this repository's own dogfood uses).
@@ -29,7 +40,7 @@ output here must exist in the thin action with the same default, and the thin
 action may add only the inputs listed in `SOURCE.json` `addedInputs`
 (today: `cli-version`).
 
-## Changing an input or output
+## Changing an input or output (once step (0) below is done)
 
 1. Change the thin repository first (Gluecron PR there: `action.yml`, wire it
    in `scripts/run.sh`, `node scripts/gen-readme.js`, CI green), tag
@@ -38,7 +49,7 @@ action may add only the inputs listed in `SOURCE.json` `addedInputs`
    `SOURCE.json` `ref` / `commit` / `cliVersion`, change the root
    `action.yml`, run `node --test tests/thin-action-sync.test.js`.
 
-## Releasing a new CLI version to Action users
+## Releasing a new CLI version to Action users (once step (0) below is done)
 
 Bump `cli-version.txt` in the thin repository, let its CI run the fixtures on
 the new version, tag `v1.x.y`, move `v1`. Then update `SOURCE.json`
@@ -76,7 +87,14 @@ The thin action's `description` and input descriptions carry no module counts
 and no AI vendor names (the full-source file still has both). Name and branding
 are identical, which the sync test pins.
 
-## GitHub mirror and Marketplace — Craig's sequence
+## Creating the repository, then the GitHub mirror and Marketplace — Craig's sequence
+
+**(0) Create `crclabs-hq/GateTest` on Gluecron and push the local clone** with
+tags `v1.0.0` and `v1`. Proof: `curl -s -o /dev/null -w '%{http_code}'
+https://gluecron.com/crclabs-hq/GateTest` prints 200 and its `ci.yml` run is
+green. Only then set `vendor/thin-action/SOURCE.json` `status` to `"published"`
+(with a new `statusMeasured` line) and remove the "Not live yet" banners from the
+four documents `tests/thin-action-sync.test.js` lists.
 
 Today `github.com/crclabs-hq/GateTest` is the **private full-source mirror**
 the production box still pulls, so the thin repository cannot take that name

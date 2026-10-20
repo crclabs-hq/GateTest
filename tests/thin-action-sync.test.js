@@ -92,3 +92,68 @@ describe('thin action: the published action.yml matches this one', () => {
     assert.doesNotMatch(THIN, /^\s+(-\s+)?uses:/m, 'only run: steps, so it resolves on any host');
   });
 });
+
+// =============================================================================
+// Status honesty (independent review of Gluecron #6535, 2026-10-16).
+//
+// The decision (2026-10-16, Craig) is a public repository at SOURCE.json
+// "repo". On 2026-10-20 `curl -s -o /dev/null -w '%{http_code}'
+// https://gluecron.com/crclabs-hq/GateTest` printed 404: the repository was
+// built and tagged locally and never pushed. The in-tree documents said it
+// was live ("resolves to", "now belongs to", "(public)", "mirrored to GitHub
+// for the Marketplace") — a claim about a URL that returned 404.
+//
+// SOURCE.json "status" is the one switch. While it is "not-published" every
+// document that names the repository must say "Not live yet" and must not use
+// a present-tense claim; flipping it to "published" is a deliberate edit that
+// also removes the banners. The CLAIMS fixtures are the pre-fix sentences: the
+// probe must flag each of them, or the guard below is silence.
+// =============================================================================
+
+const NOT_LIVE = 'Not live yet';
+const CLAIM_FILES = [
+  'action.yml',
+  'docs/marketplace/THIN-ACTION.md',
+  'docs/ops/off-github.md',
+  'docs/marketplace/DISTRIBUTION-CHANNELS.md',
+];
+const LIVE_CLAIMS = [
+  /resolves\s+to\s+a\s+thin\s+public\s+repository/i,
+  /now\s+belongs\s+to\s+a\s+thin\s+public\s+repository/i,
+  /tagged\s+`v1`\s+there,\s+mirrored\s+to\s+GitHub/i,
+  /\*\*moved\s+2026-10-16\s+\(Craig\)\*\*\s+—\s+the\s+published\s+action\s+is/i,
+  /\|\s*Repository\s*\|\s*`https:\/\/gluecron\.com\/crclabs-hq\/GateTest`\s*\(public\)/,
+];
+/** The present-tense live claims in a text. */
+const liveClaims = (text) => LIVE_CLAIMS.filter((re) => re.test(text)).map(String);
+
+describe('thin action: no document claims the repository is live while it is not', () => {
+  it('SOURCE.json carries the one status switch, with the measurement behind it', () => {
+    assert.ok(['not-published', 'published'].includes(SOURCE.status), `status is ${JSON.stringify(SOURCE.status)}`);
+    assert.match(SOURCE.statusMeasured || '', /^\d{4}-\d{2}-\d{2}: .+ -> HTTP \d{3}$/, 'statusMeasured quotes the date, URL and status code');
+  });
+
+  it('control: each pre-fix sentence IS flagged by the probe (it is not blind)', () => {
+    const preFix = [
+      '# `uses: crclabs-hq/GateTest@v1` line. PUBLISHED HOME (2026-10-16): customers\' `uses: crclabs-hq/GateTest@v1`\n# resolves to a thin public repository that runs @gatetest/cli from npm',
+      '`uses: crclabs-hq/GateTest@v1` now\nbelongs to a thin public repository on Gluecron',
+      'a thin public repository on Gluecron (`action.yml` + a wrapper running `@gatetest/cli` from npm; no engine), tagged `v1` there, mirrored to GitHub for the Marketplace.',
+      '**moved 2026-10-16 (Craig)** — the published action is a thin public repository',
+      '| Repository | `https://gluecron.com/crclabs-hq/GateTest` (public) |',
+    ];
+    for (const text of preFix) assert.ok(liveClaims(text).length >= 1, `not flagged: ${text}`);
+    assert.deepEqual(liveClaims('A thin public repository is planned; Not live yet.'), [], 'control: a status-honest sentence is not flagged');
+  });
+
+  for (const file of CLAIM_FILES) {
+    it(`${file} says the repository is "${NOT_LIVE}" and makes no present-tense live claim (status ${SOURCE.status})`, () => {
+      const text = read(file);
+      if (SOURCE.status === 'published') {
+        assert.ok(!text.includes(NOT_LIVE), `${file} still carries the "${NOT_LIVE}" banner after status was set to published`);
+        return;
+      }
+      assert.ok(text.includes(NOT_LIVE), `${file} names the thin repository but does not say "${NOT_LIVE}"`);
+      assert.deepEqual(liveClaims(text), [], `${file} claims the repository is live: SOURCE.json status is "not-published"`);
+    });
+  }
+});
