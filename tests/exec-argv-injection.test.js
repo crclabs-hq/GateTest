@@ -217,6 +217,34 @@ describe('hostile file names reach git and node as data', { skip: SKIP }, () => 
     } finally { cleanup(dir); }
   });
 
+  test('test-impact: a --diff-selected test file named $( ) is selected and run, never executed', () => {
+    const { planTestRun } = require('../src/core/test-impact');
+    const BaseModule = require('../src/modules/base-module');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-argv-impact-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'src'));
+      fs.mkdirSync(path.join(dir, 'tests'));
+      fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"p"}\n');
+      fs.writeFileSync(path.join(dir, 'src', 'a.js'), 'module.exports = 1;\n');
+      const bad = `a$(touch ${MARKER}).test.js`;
+      fs.writeFileSync(path.join(dir, 'tests', bad),
+        "const test = require('node:test');\nconst assert = require('node:assert');\ntest('selected-and-ran', () => assert.strictEqual(require('../src/a.js'), 1));\n");
+      const plan = planTestRun({
+        projectRoot: dir,
+        runnerOptions: { diffOnly: true, changedFiles: ['src/a.js'] },
+        testCommand: { name: 'Node.js test runner', command: 'node --test 2>&1' },
+      });
+      assert.ok(plan && plan.command, 'the hostile-named test is selected for the diff (control)');
+      assert.deepStrictEqual(plan.impact.selected, [`tests/${bad}`]);
+      const env = { ...process.env };
+      delete env.NODE_TEST_CONTEXT;
+      const r = new BaseModule('probe', 'probe')._exec(plan.command, { cwd: dir, env });
+      assert.strictEqual(planted(dir), false, 'the file name must not execute');
+      assert.strictEqual(r.exitCode, 0, `the selected test runs and passes (control): ${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, /selected-and-ran/);
+    } finally { cleanup(dir); }
+  });
+
   test('lint: ESLint is spawned with an argv — a gitignored directory with a hostile name stays one argument', {
     skip: SKIP || (process.platform === 'win32'),
   }, () => {
@@ -243,6 +271,19 @@ describe('hostile file names reach git and node as data', { skip: SKIP }, () => 
       assert.ok(argv.includes('--format') && argv.includes('json'), 'the fixed flags are intact (control)');
       assert.ok(result.checks.some((c) => c.name === 'lint:eslint' && c.passed), 'an empty report is a pass (control)');
     } finally { cleanup(dir); }
+  });
+});
+
+describe('test-impact quoting', () => {
+  const { quoteOne } = require('../src/core/test-impact');
+
+  test('POSIX: $( ), ${ }, backticks, quotes and backslashes are escaped; a plain name is unchanged', () => {
+    assert.strictEqual(quoteOne('tests/a.test.js', false), '"tests/a.test.js"');
+    assert.strictEqual(quoteOne('a$(x)`y`"z"\\w.js', false), '"a\\$(x)\\`y\\`\\"z\\"\\\\w.js"');
+  });
+
+  test('win32: cmd.exe has no substitution; only the double quote is removed, as before', () => {
+    assert.strictEqual(quoteOne('a"b$(x).js', true), '"ab$(x).js"');
   });
 });
 
