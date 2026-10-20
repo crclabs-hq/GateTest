@@ -37,10 +37,15 @@ WORKDIR /app
 COPY website/package.json website/package-lock.json ./website/
 RUN cd website && npm ci
 # Everything the website build reaches outside website/: the engine it
-# bundles for the hosted scan routes, the shared lib/, the two prebuild
-# scripts, and CLAUDE.md (generate-build-info.js reads the version from it).
+# bundles for the hosted scan routes, the shared lib/, the prebuild scripts,
+# CLAUDE.md (generate-build-info.js reads the version from it) and the
+# false-positive ledger (generate-fp-ledger-stats.js regenerates /trust's
+# counter from it; .dockerignore re-includes that one file from docs/).
+# tests/docker-builder-prebuild.test.js runs the real prebuild against
+# exactly these COPY lines, so a prebuild input missing here fails the suite.
 COPY package.json CLAUDE.md ./
-COPY scripts/generate-build-info.js scripts/generate-changelog.js ./scripts/
+COPY scripts/generate-build-info.js scripts/generate-changelog.js scripts/generate-fp-ledger-stats.js ./scripts/
+COPY docs/precision/retractions.json ./docs/precision/
 COPY src ./src
 COPY lib ./lib
 COPY bin ./bin
