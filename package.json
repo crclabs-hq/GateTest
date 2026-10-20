@@ -37,6 +37,7 @@
     "test:heavy": "node scripts/run-tests.js --timeout 120000 tests/heavy/*.test.js",
     "test:all": "node scripts/run-tests.js --timeout 120000 tests/*.test.js tests/heavy/*.test.js",
     "app": "node src/app-server.js",
+    "chatlog": "node scripts/chatlog.js",
     "sweep": "node bin/gatetest-sweep.js",
     "gatetest": "node bin/gatetest.js",
     "gatetest:full": "node bin/gatetest.js --suite full",

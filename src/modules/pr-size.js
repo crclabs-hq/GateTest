@@ -412,13 +412,21 @@ class PrSizeModule extends BaseModule {
         || (runnerOptions && runnerOptions.against)
         || (resolved && resolved.ref)
         || 'origin/main';
-      const { execSync } = require('child_process');
-      // Cheap: just grep the merge-range commit subjects + bodies.
-      const log = execSync(`git log "${base}..HEAD" --format=%B`, {
-        cwd: projectRoot, encoding: 'utf8', timeout: 5000,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-      return /\[pr-size-ok\]/.test(log || '');
+      const { execFileSync } = require('child_process');
+      // git does the search and prints at most one hash. Reading every commit
+      // body (`--format=%B`) overflowed execSync's 1 MB buffer on a long range
+      // and the catch below turned that into a silent "no bypass" (2026-10-19:
+      // a 1,475-commit range, 1.3 MB of messages, blocked a PR that carried
+      // the trailer). --fixed-strings: the brackets are literal, not a class.
+      // execFileSync with an argv, never a shell string: `base` comes from
+      // config, CLI flags or GITHUB_BASE_REF, and a ref name may legally hold
+      // `$(` or a backtick.
+      const hit = execFileSync(
+        'git',
+        ['log', `${base}..HEAD`, '--fixed-strings', '--grep=[pr-size-ok]', '--format=%H', '-n', '1'],
+        { cwd: projectRoot, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'] },
+      );
+      return /^[0-9a-f]{7,}/m.test(hit || '');
     } catch { return false; }
   }
 
