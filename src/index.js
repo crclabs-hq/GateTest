@@ -5,7 +5,7 @@
  * This is the main entry point for the GateTest library.
  */
 
-const { GateTestConfig } = require('./core/config');
+const { GateTestConfig, unknownNameError } = require('./core/config');
 const { GateTestRunner, TestResult, Severity } = require('./core/runner');
 const { ModuleRegistry } = require('./core/registry');
 const { ClaudeMdParser } = require('./core/claude-md-parser');
@@ -116,6 +116,10 @@ class GateTest {
    * Run a specific module by name.
    */
   async runModule(moduleName) {
+    // Unregistered used to become a [SKIP] under GATE: PASSED with 0 checks.
+    if (!this.registry.get(moduleName)) {
+      throw unknownNameError('module', moduleName, this.registry.list());
+    }
     return this._run([moduleName], { module: moduleName });
   }
 
