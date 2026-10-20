@@ -46,11 +46,23 @@ import {
   fetchFileSha,
   fetchTree,
   openPullRequest,
-  postPrComment,
   resolveBaseBranchSha,
   resolveRepoAuth,
   upsertFile,
+  upsertPrComment,
+  describeCommentUpsert,
+  FIX_REPORT_MARKER,
 } from "../../../lib/gluecron-client";
+// The one fix-report comment (move 7): every section collected, written once.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { renderFixReport, verificationSection } = require("@/app/lib/fix-report-comment") as {
+  renderFixReport: (sections: Partial<Record<"verification" | "architecture" | "pairReview" | "confidence", FixReportSection>>) => string;
+  verificationSection: (issuesFixed: number, remaining: string[]) => FixReportSection;
+};
+type FixReportSection =
+  | { state: "ok"; markdown: string }
+  | { state: "failed"; reason: string }
+  | { state: "not-checked"; reason: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
   createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
@@ -2713,7 +2725,12 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Post verification comment on the PR
+    // ONE fix-report comment on the PR (move 7). Until 2026-10-15 each of
+    // the four sections below was its own fresh POST that nothing updated;
+    // now each section records ok / failed / not-checked here and the whole
+    // report is written once, through the shared find-and-update, after the
+    // last section — one comment on every host, updated in place on a re-run.
+    const fixReport: Partial<Record<"verification" | "architecture" | "pairReview" | "confidence", FixReportSection>> = {};
     try {
       const remainingIssues: string[] = [];
       for (const fix of fixes) {
@@ -2722,14 +2739,9 @@ export async function POST(req: NextRequest) {
           remainingIssues.push(`**${fix.file}**: ${verify.newIssues.join(", ")}`);
         }
       }
-
-      const verifyBody = remainingIssues.length === 0
-        ? `## ✅ GateTest Verification Passed\n\nAll ${totalIssuesFixed} fixes have been verified against GateTest's pattern scanner. No new issues introduced.\n\n**This PR is safe to merge.**`
-        : `## ⚠️ GateTest Verification Warning\n\n${remainingIssues.length} file(s) may still have issues:\n${remainingIssues.map((i) => `- ${i}`).join("\n")}\n\nPlease review these files carefully before merging.`;
-
-      await postPrComment(owner, repo, prNumber, verifyBody, token);
-    } catch (err) { // error-ok: the PR exists; a missing verification comment is logged, never a failed fix
-      console.error("[scan/fix] verification comment failed (non-blocking):", err instanceof Error ? err.message : String(err));
+      fixReport.verification = verificationSection(totalIssuesFixed, remainingIssues);
+    } catch (err) { // error-ok: the PR exists; the report says verification failed rather than omitting it
+      fixReport.verification = { state: "failed", reason: `re-scan error: ${err instanceof Error ? err.message : String(err)}` };
     }
 
     // Phase 2.2 — architecture annotator. Runs only on the $199 tier.
@@ -2752,13 +2764,18 @@ export async function POST(req: NextRequest) {
         architectureSummary = arch.ok
           ? `architecture: ${arch.summary?.sourceFiles ?? '?'} source files analysed, ${arch.sampleFiles?.length ?? 0} sampled, report posted`
           : `architecture: skipped (${arch.reason})`;
-        const archMarkdown = renderArchitectureComment(arch);
-        await postPrComment(owner, repo, prNumber, archMarkdown, token);
+        fixReport.architecture = { state: "ok", markdown: renderArchitectureComment(arch) };
       } catch (err) {
         const message = err instanceof Error ? err.message : "architecture annotator failed";
         errors.push(`Architecture annotation failed (no report posted): ${message}`);
         architectureSummary = `architecture: failed (${message})`;
+        fixReport.architecture = { state: "failed", reason: message };
       }
+    } else {
+      fixReport.architecture = {
+        state: "not-checked",
+        reason: includesScanFixExtras ? "the request carried no original file contents to analyse" : "not part of this tier",
+      };
     }
 
     // Phase 2.1 — pair-review agent. Runs only when the caller's tier
@@ -2785,8 +2802,7 @@ export async function POST(req: NextRequest) {
           askClaudeForReview: askClaudeForTest, // same Claude wrapper, different prompt
         });
         pairReviewSummary = review.summary;
-        const reviewMarkdown = renderReviewComment(review.reviews, review.averages);
-        await postPrComment(owner, repo, prNumber, reviewMarkdown, token);
+        fixReport.pairReview = { state: "ok", markdown: renderReviewComment(review.reviews, review.averages) };
 
         // Tier-1 Item 5 — Confidence-Aware Reporting.
         // Aggregate the pair-review 4-axis scores into a per-fix confidence
@@ -2819,23 +2835,35 @@ export async function POST(req: NextRequest) {
               console.warn(`[GateTest] low-confidence fix ${f.file}: ${conf.toFixed(2)} (scan_fix threshold 0.85)`);
             }
           }
-          const confidenceMarkdown = formatConfidenceReport({ fixes: fixesWithScores, tier: confTier });
-          await postPrComment(owner, repo, prNumber, confidenceMarkdown, token);
+          fixReport.confidence = { state: "ok", markdown: formatConfidenceReport({ fixes: fixesWithScores, tier: confTier }) };
         } catch (confErr) {
-          // Non-critical — fix shipped, pair review posted, only the
+          // Non-critical — fix shipped, pair review recorded, only the
           // confidence summary failed.
           const message = confErr instanceof Error ? confErr.message : "confidence report failed";
           errors.push(`Confidence report failed (no comment posted): ${message}`);
           confidenceSummary = `confidence: failed (${message})`;
+          fixReport.confidence = { state: "failed", reason: message };
         }
       } catch (err) {
-        // Non-critical — PR + verification already posted. Pair review
-        // is a $199-tier value-add; if Claude is degraded, the rest
+        // Non-critical — PR + verification already recorded. Pair review
+        // is a $199-tier value-add; if the model is degraded, the rest
         // of the deliverable still ships.
         const message = err instanceof Error ? err.message : "pair review failed";
         errors.push(`Pair review failed (no critique posted): ${message}`);
         pairReviewSummary = `pair review: failed (${message})`;
+        fixReport.pairReview = { state: "failed", reason: message };
+        fixReport.confidence = { state: "not-checked", reason: "it is computed from the pair review, which failed" };
       }
+    } else {
+      fixReport.pairReview = { state: "not-checked", reason: "not part of this tier" };
+      fixReport.confidence = { state: "not-checked", reason: "not part of this tier" };
+    }
+
+    // Write the report — once. A failed write is in the response's
+    // `errors`, never silent; the PR itself already exists either way.
+    const commentResult = await upsertPrComment(owner, repo, prNumber, renderFixReport(fixReport), token, FIX_REPORT_MARKER);
+    if (!commentResult.ok) {
+      errors.push(`Fix report comment not written: ${describeCommentUpsert(commentResult)}`);
     }
 
     return NextResponse.json({

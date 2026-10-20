@@ -190,11 +190,11 @@
       "owner": "any session"
     },
     {
-      "id": "pr-6523",
+      "id": "pr-6521",
       "kind": "pr",
-      "title": "fix(move 7): pr comments one and ranked",
-      "ref": "Gluecron ccantynz/gatetest PR 6523, branch fix/move-m7-pr-comments-one-and-ranked",
-      "head": "72269c0c4f45bc68be4fdaf6b70a9ce7df9068af",
+      "title": "fix(move 8): fix pr proof honest",
+      "ref": "Gluecron ccantynz/gatetest PR 6521, branch fix/move-m8-fix-pr-proof-honest",
+      "head": "f84e83d46988f6aa12c75b8bc922aa882e1c2d14",
       "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
       "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
       "owner": "any session"
