@@ -41,16 +41,24 @@ function isWorkspaceRoot(projectRoot) {
  * (package, then up to the root). Never a downloaded one: bare `npx tsc`
  * with nothing installed fetches whatever version the registry serves and
  * type-checks the customer's code against a compiler they do not use.
+ *
+ * Returns an argv for `_execFile` — { file, args, shell } — never a shell
+ * string: the path is built from the scanned repo's directory names, and a
+ * directory called `a$(touch x)` is legal. `shell` is true only for the
+ * Windows `.cmd` shim Node will not spawn directly; its args are fixed.
  */
 function tscCommand(dir, projectRoot) {
-  const bin = process.platform === 'win32' ? 'tsc.cmd' : 'tsc';
+  const win = process.platform === 'win32';
+  const bin = win ? 'tsc.cmd' : 'tsc';
   const stop = path.resolve(projectRoot);
   for (let d = path.resolve(dir); ; d = path.dirname(d)) {
     const candidate = path.join(d, 'node_modules', '.bin', bin);
-    if (fs.existsSync(candidate)) return JSON.stringify(candidate);
+    // The Windows shim runs through cmd.exe, which parses the command line
+    // itself: quote the path (a Windows path cannot hold a double quote).
+    if (fs.existsSync(candidate)) return { file: win ? `"${candidate}"` : candidate, args: ['--noEmit'], shell: win };
     if (d === stop || path.dirname(d) === d) break;
   }
-  return 'npx --no-install tsc';
+  return { file: win ? 'npx.cmd' : 'npx', args: ['--no-install', 'tsc', '--noEmit'], shell: win };
 }
 
 class SyntaxModule extends BaseModule {
@@ -159,7 +167,7 @@ class SyntaxModule extends BaseModule {
       // vm.Script rejects ESM syntax — use `node --check` for these.
       const isEsm = ext === '.mjs' || this._isEsmFile(content, file);
       if (isEsm) {
-        const { exitCode, stderr } = this._exec(`node --check "${file}" 2>&1`, {
+        const { exitCode, stderr } = this._execFile('node', ['--check', file], {
           cwd: projectRoot,
         });
         if (exitCode !== 0 && stderr && /SyntaxError/i.test(stderr)) {
@@ -506,9 +514,11 @@ class SyntaxModule extends BaseModule {
       if (!hasOwnDeps && !inheritsRootDeps) continue;
       anyRan = true;
       ranCount += 1;
-      const { exitCode, stdout, stderr } = this._exec(`${tscCommand(dir, projectRoot)} --noEmit 2>&1`, {
+      const tsc = tscCommand(dir, projectRoot);
+      const { exitCode, stdout, stderr } = this._execFile(tsc.file, tsc.args, {
         cwd: dir,
         timeout: 120000,
+        shell: tsc.shell,
       });
       if (exitCode !== 0) {
         // Issue #649 (D2): a nonzero exit does not by itself mean tsc found

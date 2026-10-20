@@ -487,18 +487,18 @@ class PrSizeModule extends BaseModule {
       // committing directly and running the pre-push hook, where the last
       // commit is the thing to size.
       if (base.ref.startsWith('origin/')) {
-        const headRes = this._exec('git rev-parse HEAD', { cwd: projectRoot });
+        const headRes = this._execFile('git', ['rev-parse', 'HEAD'], { cwd: projectRoot });
         if (headRes.exitCode === 0 && (headRes.stdout || '').trim() === base.mergeBase) return '';
       }
-      const diffRes = this._exec(`git diff --numstat -C ${base.mergeBase}..HEAD`, { cwd: projectRoot });
+      const diffRes = this._execFile('git', ['diff', '--numstat', '-C', `${base.mergeBase}..HEAD`], { cwd: projectRoot });
       if (diffRes.exitCode === 0 && diffRes.stdout && diffRes.stdout.trim()) return diffRes.stdout;
     }
     // 3. Legacy `against` ref (three-dot range, equivalent to
     //    merge-base..HEAD).
     const against = moduleConfig.against || runnerOptions.against;
     if (against) {
-      const { stdout, exitCode } = this._exec(
-        `git diff --numstat -C ${against}...HEAD`,
+      const { stdout, exitCode } = this._execFile(
+        'git', ['diff', '--numstat', '-C', `${against}...HEAD`],
         { cwd: projectRoot },
       );
       if (exitCode === 0 && stdout && stdout.trim()) return stdout;
@@ -506,12 +506,12 @@ class PrSizeModule extends BaseModule {
     }
 
     const fallbackCommands = [
-      'git diff --numstat -C --cached',
-      'git diff --numstat -C',
-      'git diff --numstat -C HEAD~1 HEAD',
+      ['diff', '--numstat', '-C', '--cached'],
+      ['diff', '--numstat', '-C'],
+      ['diff', '--numstat', '-C', 'HEAD~1', 'HEAD'],
     ];
-    for (const cmd of fallbackCommands) {
-      const { stdout, exitCode } = this._exec(cmd, { cwd: projectRoot });
+    for (const args of fallbackCommands) {
+      const { stdout, exitCode } = this._execFile('git', args, { cwd: projectRoot });
       if (exitCode === 0 && stdout && stdout.trim()) {
         return stdout;
       }

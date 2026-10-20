@@ -19,7 +19,7 @@ const path   = require('path');
 const os     = require('os');
 const vm     = require('vm');
 const https  = require('https');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const { verifyGeneratedTest } = require('./bidirectional-test-gate');
 const {
   recordFixEvent,
@@ -221,7 +221,7 @@ function _runTests(testFile, timeout) {
   const childEnv = { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
   try {
-    execSync(`node --test "${testFile}"`, {
+    execFileSync('node', ['--test', testFile], {
       timeout,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: childEnv,

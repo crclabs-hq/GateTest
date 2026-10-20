@@ -123,10 +123,15 @@ class LintModule extends BaseModule {
       path.join(projectRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'eslint.cmd' : 'eslint'),
       path.join(projectRoot, '..', 'node_modules', '.bin', process.platform === 'win32' ? 'eslint.cmd' : 'eslint'),
     ];
+    // An argv (see _execFile), never a shell string: the path is built from
+    // the scanned repo's directory names. The Windows `.cmd` shim runs through
+    // cmd.exe (Node refuses to spawn it directly), so there the path is quoted
+    // and `shell` is set; a Windows path cannot hold a double quote.
+    const win = process.platform === 'win32';
     for (const bin of candidates) {
-      if (fs.existsSync(bin)) return `"${bin}"`;
+      if (fs.existsSync(bin)) return { file: win ? `"${bin}"` : bin, shell: win };
     }
-    return 'npx eslint';
+    return { file: win ? 'npx.cmd' : 'npx', prefix: ['eslint'], shell: win };
   }
 
   /**
@@ -184,11 +189,15 @@ class LintModule extends BaseModule {
     // GT-14a (#771): exclude gitignored / build-output directories so ESLint
     // never counts errors it can find only because a bundler wrote them —
     // the same scope `_collectFiles` already honours (issue #767 / #776).
+    // Each ignored directory is its own argv element (its name comes from the
+    // scanned repo). Under the Windows cmd.exe shim an element is quoted.
+    const q = (s) => (eslintBin.shell ? `"${s}"` : s);
     const ignoreFlags = this._ignoredDirPatterns(projectRoot)
-      .map((rel) => `--ignore-pattern "${rel}/**"`).join(' ');
-    const { exitCode, stdout, stderr, timedOut } = this._exec(
-      `${eslintBin} . --format json --cache --cache-location "${cacheLocation}"${ignoreFlags ? ' ' + ignoreFlags : ''}`,
-      { cwd: projectRoot, timeout: 180000 }
+      .flatMap((rel) => ['--ignore-pattern', q(`${rel}/**`)]);
+    const { exitCode, stdout, stderr, timedOut } = this._execFile(
+      eslintBin.file,
+      [...(eslintBin.prefix || []), '.', '--format', 'json', '--cache', '--cache-location', q(cacheLocation), ...ignoreFlags],
+      { cwd: projectRoot, timeout: 180000, shell: eslintBin.shell }
     );
 
     if (timedOut) {

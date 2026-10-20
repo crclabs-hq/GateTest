@@ -22,7 +22,7 @@
 const fs     = require('fs');
 const path   = require('path');
 const https  = require('https');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 // MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('./engine-models');
@@ -87,7 +87,7 @@ function _runTestFile(testPath, cwd, timeout) {
   const childEnv = { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
   try {
-    execSync(`node --test "${testPath}"`, {
+    execFileSync('node', ['--test', testPath], {
       cwd: cwd || path.dirname(testPath),
       timeout: timeout || TEST_TIMEOUT,
       stdio: ['pipe', 'pipe', 'pipe'],

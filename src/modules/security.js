@@ -1698,7 +1698,7 @@ class SecurityModule extends BaseModule {
       // Check if file is tracked by git
       // No shell redirect: stderr is piped by _exec, and `2>/dev/null` under
       // cmd.exe is a real file that concurrent probes collide on (secrets.js).
-      const { exitCode } = this._exec(`git ls-files --error-unmatch "${envFile}"`, {
+      const { exitCode } = this._execFile('git', ['ls-files', '--error-unmatch', '--', envFile], {
         cwd: projectRoot,
       });
 

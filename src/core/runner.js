@@ -1267,7 +1267,7 @@ class GateTestRunner extends EventEmitter {
    * Get list of files changed relative to the merge-base with the default branch.
    */
   _getChangedFiles() {
-    const { execSync } = require('child_process');
+    const { execFileSync } = require('child_process');
     const { resolveDiffBase } = require('./diff-base');
     const projectRoot = (this.config && this.config.projectRoot) || process.cwd();
     const opts = { encoding: 'utf-8', cwd: projectRoot, stdio: ['pipe', 'pipe', 'pipe'] };
@@ -1278,12 +1278,12 @@ class GateTestRunner extends EventEmitter {
       // origin exists. Before this the runner asked for local `main` first
       // and fell back to HEAD~1 on CI, where a PR checkout has no `main`.
       const base = resolveDiffBase({ projectRoot, incrementalSince: this.options.incrementalSince });
-      const diff = execSync(`git diff --name-only ${base ? base.mergeBase : 'HEAD~1'}`, opts).trim();
+      const diff = execFileSync('git', ['diff', '--name-only', base ? base.mergeBase : 'HEAD~1'], opts).trim();
 
       // Also include staged and unstaged changes
-      const staged = execSync('git diff --cached --name-only', opts).trim();
+      const staged = execFileSync('git', ['diff', '--cached', '--name-only'], opts).trim();
 
-      const unstaged = execSync('git diff --name-only', opts).trim();
+      const unstaged = execFileSync('git', ['diff', '--name-only'], opts).trim();
 
       const allChanged = new Set([
         ...diff.split('\n').filter(Boolean),
@@ -1303,10 +1303,10 @@ class GateTestRunner extends EventEmitter {
    * on failure (bad ref, not a git repo, etc.).
    */
   _resolveIncrementalFiles(ref) {
-    const { execSync } = require('child_process');
+    const { execFileSync } = require('child_process');
     const projectRoot = (this.config && this.config.projectRoot) || process.cwd();
     try {
-      const raw = execSync(`git diff --name-only "${ref}" HEAD`, {
+      const raw = execFileSync('git', ['diff', '--name-only', ref, 'HEAD'], {
         encoding: 'utf-8',
         cwd: projectRoot,
         stdio: ['pipe', 'pipe', 'pipe'],

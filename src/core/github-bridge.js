@@ -494,8 +494,8 @@ class GitHubBridge extends HostBridge {
 
       // Extract
       await this._git(['init'], destDir);
-      const { execSync } = require('child_process');
-      execSync(`tar -xzf "${tarPath}" --strip-components=1 -C "${destDir}"`, { timeout: 60000 });
+      const { execFileSync } = require('child_process');
+      execFileSync('tar', ['-xzf', tarPath, '--strip-components=1', '-C', destDir], { timeout: 60000 });
       fs.unlinkSync(tarPath);
       return destDir;
     }

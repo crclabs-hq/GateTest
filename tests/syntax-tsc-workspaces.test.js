@@ -29,7 +29,8 @@ const tsconfig = (extra) => JSON.stringify({ compilerOptions: { target: 'ES2022'
 function run(root) {
   const mod = new SyntaxModule();
   const calls = [];
-  mod._exec = (cmd, opts) => { calls.push({ cmd, cwd: path.relative(root, opts.cwd) || '.' }); return { exitCode: 0, stdout: '', stderr: '' }; };
+  // tsc is run through _execFile(file, args, opts) — an argv, never a shell string.
+  mod._execFile = (file, args, opts) => { calls.push({ file, cmd: [file, ...args].join(' '), cwd: path.relative(root, opts.cwd) || '.' }); return { exitCode: 0, stdout: '', stderr: '' }; };
   const checks = [];
   mod._checkTypeScript(root, { addCheck: (name, passed, d = {}) => checks.push({ name, passed, ...d }) }, { getModuleConfig: () => ({}) });
   return { calls, checks };
@@ -89,7 +90,7 @@ describe('typescript-strict on workspace monorepos', () => {
     write(root, 'node_modules/.keep', '');
     write(root, 'packages/a/tsconfig.json', tsconfig({}));
     const mod = new SyntaxModule();
-    mod._exec = () => ({ exitCode: 2, stdout: "src/a.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\n", stderr: '' });
+    mod._execFile = () => ({ exitCode: 2, stdout: "src/a.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\n", stderr: '' });
     const checks = [];
     mod._checkTypeScript(root, { addCheck: (name, passed, d = {}) => checks.push({ name, passed, ...d }) }, { getModuleConfig: () => ({}) });
     const c = checks.find((x) => x.name === 'typescript-strict');
@@ -108,6 +109,7 @@ describe('typescript-strict on workspace monorepos', () => {
     const bin = process.platform === 'win32' ? 'tsc.cmd' : 'tsc';
     write(root, `node_modules/.bin/${bin}`, '');
     ({ calls } = run(root));
-    assert.ok(calls[0].cmd.startsWith(JSON.stringify(path.join(root, 'node_modules', '.bin', bin))), calls[0].cmd);
+    assert.strictEqual(calls[0].file.replace(/"/g, ''), path.join(root, 'node_modules', '.bin', bin), calls[0].cmd);
+    assert.match(calls[0].cmd, /--noEmit$/);
   });
 });

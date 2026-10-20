@@ -1316,12 +1316,15 @@ function maybeNoticeGitignore(projectRoot) {
  *   - ANTHROPIC_API_KEY is set
  */
 async function runAutoPr(summary, projectRoot, args) {
-  const { execSync } = require('child_process');
+  const { execFileSync } = require('child_process');
   const { runFixBatch } = require('../src/core/cli-fix-orchestrator');
   const { resolveModelChoice, CHEAP_MODEL } = require('../src/core/engine-models');
 
-  function sh(cmd, opts) {
-    return execSync(cmd, { cwd: projectRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...opts });
+  // An argv, never a shell string: branch names come from the repo and a PR
+  // body carries finding text from the repo, and a `$(`, a backtick or a `"`
+  // in either would run as shell syntax inside JSON.stringify's quotes.
+  function sh(file, args, opts) {
+    return execFileSync(file, args, { cwd: projectRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...opts });
   }
 
   // Model choice: --model flag > GATETEST_FIX_MODEL env > CHEAP_MODEL.
@@ -1335,10 +1338,10 @@ async function runAutoPr(summary, projectRoot, args) {
   }
 
   // Pre-flight checks
-  try { sh('git rev-parse --git-dir'); }
+  try { sh('git', ['rev-parse', '--git-dir']); }
   catch { return { error: 'Not a git repository — auto-PR skipped' }; }
 
-  try { sh('gh --version'); }
+  try { sh('gh', ['--version']); }
   catch { return { error: 'gh CLI not found on PATH. Install: https://cli.github.com/' }; }
 
   // BYOK: this is the user's own Anthropic key — calls go straight from this
@@ -1350,7 +1353,7 @@ async function runAutoPr(summary, projectRoot, args) {
 
   // Capture original branch so we can return to it if needed
   let originalBranch = 'main';
-  try { originalBranch = sh('git rev-parse --abbrev-ref HEAD').trim(); }
+  try { originalBranch = sh('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim(); }
   catch { /* error-ok — no git repo or detached HEAD — main is the documented default base */ }
 
   const baseBranch = args.autoPrBase || originalBranch;
@@ -1362,8 +1365,8 @@ async function runAutoPr(summary, projectRoot, args) {
   // 2026-09-13 — two `catch { /* ignore */ }` here).
   const abandonFixBranch = () => {
     try {
-      sh(`git checkout ${originalBranch}`);
-      sh(`git branch -D ${fixBranch}`);
+      sh('git', ['checkout', originalBranch]);
+      sh('git', ['branch', '-D', fixBranch]);
       return '';
     } catch (cleanupErr) {
       return ` (cleanup failed: ${cleanupErr.message?.slice(0, 120) || cleanupErr} — you may still be on ${fixBranch})`;
@@ -1386,7 +1389,7 @@ async function runAutoPr(summary, projectRoot, args) {
 
   // Create fix branch off the current branch
   try {
-    sh(`git checkout -b ${fixBranch}`);
+    sh('git', ['checkout', '-b', fixBranch]);
   } catch (err) {
     return { error: `Could not create branch ${fixBranch}: ${err.message?.slice(0, 200) || err}` };
   }
@@ -1433,12 +1436,12 @@ async function runAutoPr(summary, projectRoot, args) {
 
   // Commit + push + open PR
   try {
-    sh('git add -A');
+    sh('git', ['add', '-A']);
     const filesFixed = accepted.length;
     const testsAdded = testFiles.length;
     const subject = `fix: GateTest auto-fixes (${filesFixed} file${filesFixed !== 1 ? 's' : ''}${testsAdded > 0 ? `, ${testsAdded} regression test${testsAdded !== 1 ? 's' : ''}` : ''})`;
-    sh(`git commit -m ${JSON.stringify(subject)}`);
-    sh(`git push -u origin ${fixBranch}`);
+    sh('git', ['commit', '-m', subject]);
+    sh('git', ['push', '-u', 'origin', fixBranch]);
 
     const totalActionable = fixable.length + needsManualReview.length;
 
@@ -1458,7 +1461,7 @@ async function runAutoPr(summary, projectRoot, args) {
     }
 
     const prTitle = `GateTest auto-fix — ${allFixes.length} fix${allFixes.length !== 1 ? 'es' : ''} (${totalActionable} findings total)`;
-    const prResult = sh(`gh pr create --base ${JSON.stringify(baseBranch)} --head ${JSON.stringify(fixBranch)} --title ${JSON.stringify(prTitle)} --body ${JSON.stringify(fullPrBody)}`);
+    const prResult = sh('gh', ['pr', 'create', '--base', baseBranch, '--head', fixBranch, '--title', prTitle, '--body', fullPrBody]);
     const prUrl = prResult.trim().split('\n').filter((l) => l.startsWith('https://')).pop();
 
     return { prUrl, fixesApplied: accepted.length, fixesAttempted: fixable.length };

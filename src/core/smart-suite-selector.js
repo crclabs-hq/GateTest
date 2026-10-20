@@ -15,7 +15,7 @@
  * We run exactly what matters.
  */
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 // ── Affinity rules ────────────────────────────────────────────────────────────
 // Each rule: { test: RegExp, modules: string[], weight: number }
@@ -212,17 +212,19 @@ function selectModules(changedFiles, opts = {}) {
  * @returns {string[]}
  */
 function getChangedFiles(projectRoot, base) {
+  // argv, not a shell string: `base` is a ref name from a flag or the
+  // environment and may legally hold `$(` or a backtick.
   const strategies = base
-    ? [`git diff --name-only ${base}...HEAD`]
+    ? [['diff', '--name-only', `${base}...HEAD`]]
     : [
-        'git diff --cached --name-only',      // staged (pre-push check)
-        'git diff --name-only HEAD~1..HEAD',  // last commit
-        'git diff --name-only HEAD',          // working tree vs HEAD
+        ['diff', '--cached', '--name-only'],      // staged (pre-push check)
+        ['diff', '--name-only', 'HEAD~1..HEAD'],  // last commit
+        ['diff', '--name-only', 'HEAD'],          // working tree vs HEAD
       ];
 
-  for (const cmd of strategies) {
+  for (const args of strategies) {
     try {
-      const out = execSync(cmd, {
+      const out = execFileSync('git', args, {
         cwd: projectRoot,
         timeout: 10_000,
         stdio: ['pipe', 'pipe', 'pipe'],
