@@ -35,6 +35,24 @@ const { crawlReportPaths, crawlExitCode, crawlResultLabel, buildCrawlFindings, c
 const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('../src/core/convergence-guard');
 const { resolveReportDir, ENV_REPORT_DIR, ENV_NO_ARTIFACTS } = require('../src/core/report-paths');
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
+const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
+
+/** The usage error for a --module / --suite name that does not exist, or null. */
+function unknownRunName(gatetest, args) {
+  try {
+    if (args.module) {
+      if (!gatetest.registry.get(args.module)) {
+        throw unknownNameError('module', args.module, gatetest.registry.list());
+      }
+    } else if (args.suite) {
+      gatetest.config.getSuite(args.suite);
+    }
+    return null;
+  } catch (err) {
+    if (err && err.code === 'GATETEST_UNKNOWN_NAME') return err.message;
+    throw err;
+  }
+}
 
 /**
  * `--project <path>` must name an existing directory, or the run is a usage
@@ -112,7 +130,7 @@ const HELP = `
 
   OPTIONS
     --suite <name>     Run a test suite: quick, standard, full (default: standard)
-                       "full" is the 88-module engine. It deliberately does
+                       "full" is the ${DEFAULT_CONFIG.suites.full.length}-module engine. It deliberately does
                        NOT run mutation testing, which re-runs your whole
                        test suite once per mutant — minutes, not seconds.
                        Every scan prints what it deferred. Run it directly
@@ -867,6 +885,15 @@ async function main() {
   });
 
   gatetest.init();
+
+  // An unknown --module or --suite is a usage error before anything runs:
+  // it used to scan nothing (or the `standard` suite) under a green gate.
+  const nameProblem = unknownRunName(gatetest, args);
+  if (nameProblem) {
+    console.error(`[GateTest] Error: ${nameProblem}`);
+    console.error('[GateTest] Nothing was scanned. `gatetest --list` shows every module and suite.');
+    process.exit(USAGE_EXIT_CODE);
+  }
 
   // Watch mode
   if (args.watch) {
