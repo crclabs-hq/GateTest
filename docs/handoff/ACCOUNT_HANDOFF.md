@@ -9,6 +9,27 @@ NOT here — read `docs/handoff/LEDGER.json` for that, and `CLAUDE.md` +
 **Secret values never appear in this file — only where each one lives.**
 Secrets travel keyboard → settings/platform intake, never through chat.
 
+**The chat history ships with every handoff (Craig, 2026-10-19: "chat
+history should always be included for context").** The ledger says what is
+open; the chat log says why and in what order, so the next account reads
+the conversation instead of burning tokens crawling for answers. It is
+generated, not hand-written, and `tests/chatlog.test.js` fails any
+`docs/handoff/HANDOFF_*.md` that does not link an existing `CHATLOG_*.md`.
+Design: `docs/plans/HANDOFF_CHATLOG_DESIGN_2026-10-19.md`.
+
+## 0. Outgoing account — before you hand off
+
+- [ ] Generate the chat log from this session's transcript:
+      `npm run chatlog -- --account <name>` (writes
+      `docs/handoff/CHATLOG_<start>_to_<end>_<name>.md`; add
+      `--transcript <file.jsonl>` per extra session). It exits 1 rather
+      than write an empty log.
+- [ ] Read the generated file before committing it. User messages are
+      verbatim and the redactor works by shape, so a secret written as
+      plain prose is not caught.
+- [ ] Link it from the handoff note (`HANDOFF_*.md`, if you write one) and
+      commit both together.
+
 ## 1. Repository access
 
 - [ ] GitHub: connect the account to **crclabs-hq/GateTest** (claude.ai
@@ -41,6 +62,9 @@ Secrets travel keyboard → settings/platform intake, never through chat.
 
 ## 3. Session start, every time (any account)
 
+0. If a handoff exists, read the newest `docs/handoff/CHATLOG_*.md` first
+   (before anything that costs tokens to rediscover): the decisions and
+   Craig's exact words are there.
 1. Read `CLAUDE.md` end to end, then `docs/DOCTRINE.md`,
    `docs/ENGINEERING_STANDARD.md`, `docs/THE-FIFTY.md`, Known Issues in
    `docs/ROADMAP.md` — the Bible's own session protocol.
