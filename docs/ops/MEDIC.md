@@ -41,7 +41,7 @@ The sweep is carried by the watchdog tick (`/api/watches/tick`, box cron
 | `worker:liveness` | queued work exists but nothing claimed a row recently (silent-cron class) |
 | `medic:heartbeat` | the previous sweep is > 90 min old — the tick stopped carrying the medic |
 | `escalation:path` | mail transport unconfigured: a red could page nobody, which is itself a red |
-| `secrets:apply-chain` | the admin secrets panel is half-wired: master key unusable, `install-secrets.sh` never run, or stored rows never rendered to `platform.env` (earned 2026-10-10 — the panel sat in exactly this state for ten days with nothing paging) |
+| `secrets:apply-chain` | the admin secrets panel is half-wired: master key unusable, `install-secrets.sh` never run, stored rows never rendered to `platform.env`, `platform.env` out of sync with the store, or a stored value missing from the running process once the restart is overdue (earned 2026-10-10 — the panel sat in exactly this state for ten days with nothing paging). A process older than an apply still inside the apply bound (every timed wait up to the verified proxy switch — the lock wait, the commit probes, the health poll and its overrun, the route checks, the proxy verify loop — each term read from `secrets-apply.sh`, `blue-green-restart.sh` and `switch-proxy.sh` by `tests/medic-secrets-apply-chain.test.js`, which also fails on a new wait the bound does not name) is `not_checked` "restart pending", so a self-healing window never spends the page |
 
 ## Reading and controlling it
 

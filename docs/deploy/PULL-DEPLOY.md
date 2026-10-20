@@ -27,7 +27,10 @@ Every real deploy leaves the tree with a handful of tracked files modified —
 `deploy-on-box.sh`'s own `SELF_DIRTIED` list: `package-lock.json`,
 `website/package-lock.json`, `website/app/data/build-info.json`,
 `website/app/data/changelog.json` (confirmed present after the 2026-09-19
-15:02Z recovery deploy). `pull-deploy.sh`'s up-to-date fast path judges
+15:02Z recovery deploy), and since 2026-10-15
+`website/app/data/fp-ledger-stats.json` (the prebuild regenerates it from
+`docs/precision/retractions.json`; on a consistent checkout the bytes are
+identical, so it is listed for the day they are not). `pull-deploy.sh`'s up-to-date fast path judges
 "nothing to do" **purely by comparing commits** (`git rev-parse HEAD` vs
 `git rev-parse origin/main`) — it never runs `git status` and never treats a
 dirty tree as a reason to deploy or to refuse. Working-tree cleanliness is
