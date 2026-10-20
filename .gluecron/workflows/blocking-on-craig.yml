@@ -1,0 +1,90 @@
+name: Blocking on Craig
+
+# The ONE always-current list of things only the owner can do — account
+# settings, secrets, tokens, DNS. Run from Gluecron instead of GitHub Actions
+# (stalled since 2026-10-08; docs/ops/off-github.md). Same intent as
+# .github/workflows/blocking-on-craig.yml, which stays beside this file until
+# this one is proven.
+#
+# Source of truth: docs/ops/blocking-on-craig.json. This workflow validates
+# it, then keeps ONE open issue labelled `craig-only` in step with it:
+#   * creates the issue "Blocking on Craig — N items, oldest X days", or
+#     updates it in place (never a second one: the issue is found by the
+#     marker in its body, not by title)
+#   * closes it, with a comment, when nothing is left
+# Ages are computed from each item's `since`, so the number climbs on its own.
+#
+# What changed from the GitHub file, and why (Gluecron facts are from
+# ccantynz/Gluecron.com main, checked 2026-10-18):
+#
+#   1. NO COMMIT BACK TO main. The original committed the rendered
+#      docs/ops/BLOCKING-ON-CRAIG.md to main ([skip ci]). Here that step is
+#      dropped. Gluecron's main is not the source of truth until Craig decides
+#      which host's main is (docs/ops/off-github.md "Source of truth"); a bot
+#      pushing to it would make the two mains diverge. The issue is the
+#      always-current view; docs/ops/BLOCKING-ON-CRAIG.md is rendered on
+#      demand with `node scripts/ops/blocking-on-craig.js --markdown`.
+#
+#   2. ISSUES GO THROUGH THE REST API, not `gh` (not on the runner image;
+#      Gluecron serves no GraphQL, docs/GITHUB_API_COMPAT.md). The logic is
+#      `blocking-on-craig.js --sync-issue`, using scripts/ops/forge-rest.js,
+#      against GITHUB_API_URL, which a Gluecron step gets set to
+#      `<server>/api/v3` (src/lib/workflow-token.ts:570, applied to step env at
+#      src/lib/workflow-runner.ts:2087). Routes used: GET/POST /issues,
+#      PATCH /issues/:n, POST /issues/:n/comments, GET /labels on /api/v3
+#      (src/routes/github-compat.ts:897, :964, :1064, :1210) and POST /labels on
+#      GLUECRON_API_URL (`/api/v2`, src/routes/api-v2.ts:3213), because the job
+#      token's /api/v3 allowlist has no label create (V3_RULES,
+#      workflow-token.ts:395; V2_RULES :355 has it). Listing filters
+#      `labels=craig-only` there (github-compat.ts:903-943), then falls back to
+#      scanning open issues for the marker, so an issue whose label did not
+#      attach is still found and not duplicated.
+#
+#   3. NO PINNING. `gh issue pin` is GraphQL on GitHub, and Gluecron's API has
+#      no pin endpoint. The issue is still the newest `craig-only` item; the
+#      pinned slot is simply not available.
+#
+#   4. THE TOKEN is the per-job `${{ secrets.GITHUB_TOKEN }}`, minted when the
+#      job starts and revoked when it ends (workflow-token.ts "MINTING"). Its
+#      default is contents:read, so the `permissions:` block asks for
+#      `issues: write` and nothing else. It reaches the script only through
+#      that step's `env:` (workflow-runner.ts declaredStepEnv, :1308).
+#
+# THREE STATES (docs/DOCTRINE.md, principle 1). The script exits 0 only when
+# the host confirmed the issue is right. No token, a refused token or an
+# unreachable host prints "NOT CHECKED" and exits 3, red; an invalid JSON file
+# exits 1 and touches nothing. Nothing is green by default.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/ops/blocking-on-craig.json
+      - scripts/ops/blocking-on-craig.js
+      - scripts/ops/forge-rest.js
+      - .gluecron/workflows/blocking-on-craig.yml
+  schedule:
+    # 07:00 UTC daily — before the working day starts.
+    - cron: '0 7 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  issues: write
+
+# One live run at a time; a run already started is not cancelled
+# (Gluecron's runner reads no cancel-in-progress key).
+concurrency:
+  group: blocking-on-craig
+
+jobs:
+  sync:
+    runs-on: self
+    timeout-minutes: 5
+    steps:
+      - name: Validate the queue
+        run: node scripts/ops/blocking-on-craig.js --check
+
+      - name: Create, update or close the one issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/ops/blocking-on-craig.js --sync-issue
