@@ -27,6 +27,7 @@ const MATRIX_SPECS = [
   "**/onboarding-onboarding-e2e-matrix.spec.ts",
   "**/onboarding-signin-saves-the-scan.spec.ts",
   "**/tap-targets.spec.ts",
+  "**/trust-fp-counter.spec.ts",
 ];
 
 function project(name: string) {

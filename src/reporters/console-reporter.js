@@ -8,7 +8,7 @@ const COLORS = require('../core/color').palette();
 
 const { triageFindings, countFoldedDuplicates } = require('../core/finding-triage');
 const { suggestLine } = require('../core/ignore-file');
-const { replayCommand } = require('../core/ci-run-url');
+const { reproduceHint } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
 const { budgetBannerLines, modulesLine, emptyScanVerdictLine } = require('../core/gate-status');
@@ -266,8 +266,10 @@ class ConsoleReporter {
       console.log(`${COLORS.bold}${COLORS.bgRed}${COLORS.white}  GATE: BLOCKED  ${COLORS.reset}`);
       // First line under a red gate in CI: the command that reproduces it
       // on the developer's machine (move 28). "Couldn't reproduce it
-      // locally" is the most expensive sentence in CI.
-      const replay = replayCommand();
+      // locally" is the most expensive sentence in CI. On a host replay
+      // cannot fetch from (e.g. the Gluecron runner) this says so and gives
+      // the local command instead of a replay command that would fail.
+      const replay = reproduceHint(process.env, summary.rootCause && summary.rootCause.replay);
       if (replay) console.log(`  ${COLORS.bold}Reproduce locally:${COLORS.reset} ${replay}`);
     }
 
