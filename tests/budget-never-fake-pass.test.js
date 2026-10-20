@@ -3,7 +3,7 @@
  * A --budget cut is never a pass (move 4 gap).
  *
  * Audited on main 9b42cb60, 2026-10-15: `gatetest --suite quick --budget 0`
- * over a repo whose one file is `return eval(userInput);` printed
+ * over a repo whose one file is `return eval(userInput);` printed gluecron:allow-static-scan - comment quoting the audited eval call, not executable code
  *
  *     GATE: PASSED (budget-limited: 47 modules deferred)
  *     Modules:  0/0 passed
@@ -50,7 +50,7 @@ function evalFixture() {
   fs.mkdirSync(path.join(dir, 'src'));
   fs.writeFileSync(path.join(dir, 'package.json'), '{ "name": "m4fix", "version": "1.0.0" }\n');
   fs.writeFileSync(path.join(dir, 'src', 'index.js'),
-    'function run(userInput) {\n  return eval(userInput);\n}\nmodule.exports = { run };\n');
+    'function run(userInput) {\n  return eval(userInput);\n}\nmodule.exports = { run };\n'); // gluecron:allow-static-scan - fixture string planting eval for the detector test
   return dir;
 }
 

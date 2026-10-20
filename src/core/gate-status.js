@@ -7,7 +7,7 @@
  * WHY (move 4 gap, audited on main 9b42cb60, 2026-10-15)
  * -----------------------------------------------------
  * `gatetest --suite quick --budget 0` on a repo whose only file is a
- * blocking `eval(userInput)` printed:
+ * blocking `eval(userInput)` printed: gluecron:allow-static-scan - doc comment quoting the audited eval call, not executable code
  *
  *     GATE: PASSED (budget-limited: 47 modules deferred)
  *     Modules:  0/0 passed
