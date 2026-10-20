@@ -9,6 +9,7 @@
  *   node scripts/ops/blocking-on-craig.js --markdown   # render the queue (default)
  *   node scripts/ops/blocking-on-craig.js --json       # items + ages + summary
  *   node scripts/ops/blocking-on-craig.js --file other.json --today 2026-09-16
+ *   node scripts/ops/blocking-on-craig.js --sync-issue # create/update/close the one craig-only issue
  *
  * Why this exists: every audit lists the Craig-only items, and then they sit
  * for days because a bullet in a closed PR is easy to ignore. The JSON at
@@ -19,15 +20,29 @@
  * computed from `since`, never typed — the number goes up on its own until
  * the item is marked `"done": true`.
  *
+ * --sync-issue is the host-neutral replacement for the `gh` shell the GitHub
+ * workflow used: it talks to whatever git host GITHUB_API_URL names, through
+ * scripts/ops/forge-rest.js (Gluecron's runner has no `gh`). It does the same
+ * job: ensure the `craig-only` label, then create or update the ONE open
+ * issue carrying the marker, or close it when the queue is empty. Pinning is
+ * not done (Gluecron's API has no pin endpoint).
+ *
  * Exit codes: 0 valid, 1 invalid data, 2 the script could not run (bad flag,
- * unreadable file). Node 22 builtins only.
+ * unreadable file), 3 NOT CHECKED (--sync-issue only: no token, the host
+ * refused it, or the host was unreachable, so the issue was not touched).
+ * Node 22 builtins only.
  */
 
 const fs = require('fs');
 const path = require('path');
+const { createClient, ForgeNotChecked } = require('./forge-rest');
 
 const DEFAULT_FILE = path.join(__dirname, '..', '..', 'docs', 'ops', 'blocking-on-craig.json');
 const SOURCE_REL = 'docs/ops/blocking-on-craig.json';
+
+const ISSUE_LABEL = 'craig-only';
+const ISSUE_MARKER = '<!-- blocking-on-craig:managed -->';
+const ISSUE_LABEL_OPTS = { color: 'B60205', description: 'Only the owner can do this: account settings, secrets, tokens, DNS' };
 
 const ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -284,11 +299,11 @@ function parseArgs(argv) {
   const opts = { mode: 'markdown', file: DEFAULT_FILE, today: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--check' || a === '--json' || a === '--markdown') opts.mode = a.slice(2);
+    if (a === '--check' || a === '--json' || a === '--markdown' || a === '--sync-issue') opts.mode = a.slice(2);
     else if (a === '--file' && argv[i + 1]) opts.file = path.resolve(argv[++i]);
     else if (a === '--today' && argv[i + 1]) opts.today = argv[++i];
     else if (a === '--help' || a === '-h') opts.mode = 'help';
-    else throw new Error(`unknown argument "${a}" (use --check, --json, --markdown, --file <path>, --today YYYY-MM-DD)`);
+    else throw new Error(`unknown argument "${a}" (use --check, --json, --markdown, --sync-issue, --file <path>, --today YYYY-MM-DD)`);
   }
   if (opts.today !== null && !isIsoDate(opts.today)) throw new Error(`--today must be YYYY-MM-DD, got "${opts.today}"`);
   return opts;
@@ -303,8 +318,12 @@ function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
     return 2;
   }
   if (opts.mode === 'help') {
-    io.stdout.write('usage: blocking-on-craig.js [--check | --json | --markdown] [--file <json>] [--today YYYY-MM-DD]\n');
+    io.stdout.write('usage: blocking-on-craig.js [--check | --json | --markdown | --sync-issue] [--file <json>] [--today YYYY-MM-DD]\n');
     return 0;
+  }
+  if (opts.mode === 'sync-issue') {
+    io.stderr.write('blocking-on-craig: --sync-issue is asynchronous; run the script as a CLI or call syncMain()\n');
+    return 2;
   }
   let data;
   try {
@@ -334,6 +353,95 @@ function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Issue sync (--sync-issue)
+// ---------------------------------------------------------------------------
+
+/** The issue body: marker, the rendered queue, and where it came from. Pure. */
+function issueBody(markdown, note) {
+  return [
+    ISSUE_MARKER,
+    '',
+    markdown.trimEnd(),
+    '',
+    '---',
+    `_Rendered by the Blocking on Craig workflow${note ? ` (${note})` : ''}. Edit \`${SOURCE_REL}\`, not this issue — it is overwritten daily at 07:00 UTC._`,
+  ].join('\n');
+}
+
+function runNote(env = process.env) {
+  if (!env.GITHUB_RUN_ID || !env.GITHUB_REPOSITORY) return '';
+  const server = String(env.GITHUB_SERVER_URL || '').replace(/\/+$/, '');
+  return `run ${env.GITHUB_RUN_ID}${server ? ` at ${server}/${env.GITHUB_REPOSITORY}/actions` : ''}`;
+}
+
+/**
+ * Make the host's issue list match the queue. `client` is a forge-rest client
+ * (injectable, so tests never touch the network). Returns what was done;
+ * throws ForgeNotChecked / ForgeError from the client untouched.
+ */
+async function syncIssue({ data, today, client, note = '' }) {
+  const summary = summarize(data, today);
+  await client.ensureLabel(ISSUE_LABEL, ISSUE_LABEL_OPTS);
+  if (summary.count === 0) {
+    const closed = await client.closeManagedIssue({
+      label: ISSUE_LABEL,
+      marker: ISSUE_MARKER,
+      comment: `Nothing is blocking on Craig as of ${today}. Closed by the Blocking on Craig workflow${note ? ` (${note})` : ''}; it opens a fresh issue when the JSON gains an item.`,
+    });
+    return closed ? { ...closed, title: summary.issueTitle } : { action: 'none-open', number: null, title: summary.issueTitle };
+  }
+  const result = await client.upsertManagedIssue({
+    label: ISSUE_LABEL,
+    marker: ISSUE_MARKER,
+    title: summary.issueTitle,
+    body: issueBody(render(data, today), note),
+  });
+  return { ...result, title: summary.issueTitle };
+}
+
+const SYNC_LINES = {
+  created: (r) => `created #${r.number}: ${r.title}`,
+  updated: (r) => `updated #${r.number}: ${r.title}`,
+  unchanged: (r) => `#${r.number} already current: ${r.title}`,
+  closed: (r) => `closed #${r.number} — queue is empty`,
+  'none-open': () => 'queue is empty and no issue is open — nothing to do',
+};
+
+async function syncMain(argv, io = { stdout: process.stdout, stderr: process.stderr }, deps = {}) {
+  let opts;
+  try {
+    opts = parseArgs(argv);
+  } catch (err) {
+    io.stderr.write(`blocking-on-craig: ${err.message}\n`);
+    return 2;
+  }
+  let data;
+  try {
+    data = load(opts.file);
+  } catch (err) {
+    io.stderr.write(`blocking-on-craig: ${err.message}\n`);
+    return 2;
+  }
+  const errors = validate(data);
+  if (errors.length) {
+    io.stderr.write(`blocking-on-craig: ${opts.file} is INVALID (${plural(errors.length, 'error')}) — the issue was not touched:\n`);
+    for (const e of errors) io.stderr.write(`  - ${e}\n`);
+    return 1;
+  }
+  const env = deps.env || process.env;
+  const client = deps.client || createClient({ env });
+  try {
+    const result = await syncIssue({ data, today: opts.today || todayIso(), client, note: runNote(env) });
+    io.stdout.write(`blocking-on-craig: ${SYNC_LINES[result.action](result)}\n`);
+    return 0;
+  } catch (err) {
+    const notChecked = err instanceof ForgeNotChecked;
+    io.stdout.write(`blocking-on-craig: ${notChecked ? 'NOT CHECKED' : 'FAILED'} — ${err.message}; the craig-only issue was not updated\n`);
+    return notChecked ? 3 : 1;
+  }
+}
+
 module.exports = {
   DEFAULT_FILE,
   ageDays,
@@ -346,8 +454,18 @@ module.exports = {
   todayIso,
   validate,
   main,
+  issueBody,
+  syncIssue,
+  syncMain,
+  ISSUE_LABEL,
+  ISSUE_MARKER,
 };
 
 if (require.main === module) {
-  process.exitCode = main(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv.includes('--sync-issue')) {
+    syncMain(argv).then((code) => { process.exitCode = code; });
+  } else {
+    process.exitCode = main(argv);
+  }
 }
