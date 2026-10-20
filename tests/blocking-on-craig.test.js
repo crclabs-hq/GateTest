@@ -240,3 +240,173 @@ describe('blocking-on-craig — CLI exit codes', () => {
     assert.match(missing.stderr, /cannot read/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// --sync-issue: the host-neutral replacement for the `gh` shell in the
+// GitHub workflow. Run against a stubbed fetch that behaves like a small
+// issue tracker; nothing touches the network.
+// ---------------------------------------------------------------------------
+
+const { createClient } = require('../scripts/ops/forge-rest');
+
+const GLUE_V3 = 'https://gluecron.test/api/v3';
+const SYNC_ENV = { GITHUB_API_URL: GLUE_V3, GLUECRON_API_URL: 'https://gluecron.test/api/v2', GITHUB_TOKEN: 'gcwt_x', GITHUB_REPOSITORY: 'ccantynz/gatetest', GITHUB_RUN_ID: '42', GITHUB_SERVER_URL: 'https://gluecron.test' };
+
+function issueTracker(initial = {}) {
+  const state = { labels: initial.labels || [], issues: initial.issues || [], next: 1 };
+  const calls = [];
+  const reply = (status, data) => ({ status, statusText: String(status), text: async () => JSON.stringify(data) });
+  async function fetchImpl(url, init) {
+    const u = new URL(url);
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    const p = u.pathname.replace(/^.*\/repos\/[^/]+\/[^/]+/, '');
+    calls.push({ method: init.method, origin: u.origin, path: p, body });
+    if (initial.status) return reply(initial.status, { message: 'forced' });
+    if (init.method === 'GET' && p === '/labels') return reply(200, state.labels.map((name) => ({ name })));
+    if (init.method === 'POST' && p === '/labels') { state.labels.push(body.name); return reply(201, {}); }
+    if (init.method === 'GET' && p === '/issues') {
+      const want = u.searchParams.get('labels');
+      return reply(200, state.issues.filter((i) => i.state === 'open' && (!want || i.labels.some((l) => l.name === want))));
+    }
+    if (init.method === 'POST' && p === '/issues') {
+      const issue = { number: state.next++, title: body.title, body: body.body, state: 'open', labels: body.labels.map((name) => ({ name })) };
+      state.issues.push(issue);
+      return reply(201, issue);
+    }
+    const m = /^\/issues\/(\d+)$/.exec(p);
+    if (init.method === 'PATCH' && m) {
+      const issue = state.issues.find((i) => i.number === Number(m[1]));
+      Object.assign(issue, body);
+      return reply(200, issue);
+    }
+    if (init.method === 'POST' && /^\/issues\/\d+\/comments$/.test(p)) return reply(201, {});
+    return reply(404, { message: `no route ${init.method} ${p}` });
+  }
+  return { fetchImpl, calls, state };
+}
+
+function sink() {
+  const out = { stdout: '', stderr: '' };
+  return { out, io: { stdout: { write: (s) => { out.stdout += s; } }, stderr: { write: (s) => { out.stderr += s; } } } };
+}
+
+describe('blocking-on-craig --sync-issue — idempotent, honest, host-neutral', () => {
+  let dir;
+  before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-boc-sync-')); });
+  after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  function fileOf(data) {
+    const file = path.join(dir, `q-${Math.random().toString(36).slice(2)}.json`);
+    fs.writeFileSync(file, JSON.stringify(data));
+    return file;
+  }
+  async function sync(tracker, file, env = SYNC_ENV) {
+    const s = sink();
+    const client = createClient({ env, fetchImpl: tracker.fetchImpl });
+    const code = await boc.syncMain(['--sync-issue', '--file', file, '--today', TODAY], s.io, { client, env });
+    return { code, ...s.out };
+  }
+
+  it('POSITIVE: an open queue creates ONE labelled issue titled from the summary, on the Gluecron base', async () => {
+    const t = issueTracker();
+    const r = await sync(t, fileOf(fixture()));
+    assert.equal(r.code, 0, r.stdout);
+    assert.match(r.stdout, /created #1: Blocking on Craig — 2 items, oldest 125 days/);
+    assert.equal(t.state.issues.length, 1);
+    assert.deepEqual(t.state.issues[0].labels, [{ name: boc.ISSUE_LABEL }]);
+    assert.ok(t.state.issues[0].body.startsWith(boc.ISSUE_MARKER));
+    assert.ok(t.state.issues[0].body.includes('### Alpha title'));
+    assert.ok(t.state.issues[0].body.includes('run 42 at https://gluecron.test/ccantynz/gatetest/actions'));
+    assert.ok(t.calls.every((c) => c.origin === 'https://gluecron.test'));
+  });
+
+  it('CONTROL: running again with the same queue creates nothing and says it is current', async () => {
+    const t = issueTracker();
+    const file = fileOf(fixture());
+    await sync(t, file);
+    const writesBefore = t.calls.filter((c) => c.method !== 'GET').length;
+    const r = await sync(t, file);
+    assert.equal(r.code, 0);
+    assert.match(r.stdout, /#1 already current/);
+    assert.equal(t.calls.filter((c) => c.method !== 'GET').length, writesBefore);
+    assert.equal(t.state.issues.length, 1);
+  });
+
+  it('a changed queue updates the same issue in place', async () => {
+    const t = issueTracker();
+    await sync(t, fileOf(fixture()));
+    const smaller = fixture();
+    smaller.items[1].done = true;
+    const r = await sync(t, fileOf(smaller));
+    assert.match(r.stdout, /updated #1: Blocking on Craig — 1 item, oldest 3 days/);
+    assert.equal(t.state.issues.length, 1);
+    assert.equal(t.state.issues[0].title, 'Blocking on Craig — 1 item, oldest 3 days');
+  });
+
+  it('an empty queue closes the managed issue; with none open it says so and does nothing', async () => {
+    const t = issueTracker();
+    await sync(t, fileOf(fixture()));
+    const empty = fixture();
+    for (const item of empty.items) item.done = true;
+    const r = await sync(t, fileOf(empty));
+    assert.match(r.stdout, /closed #1 — queue is empty/);
+    assert.equal(t.state.issues[0].state, 'closed');
+    const again = await sync(t, fileOf(empty));
+    assert.equal(again.code, 0);
+    assert.match(again.stdout, /nothing to do/);
+  });
+
+  it('NEVER writes to main: the sync touches only the issue and label API', async () => {
+    const t = issueTracker();
+    await sync(t, fileOf(fixture()));
+    for (const c of t.calls) assert.match(c.path, /^\/(issues|labels)/, `${c.method} ${c.path}`);
+  });
+
+  it('NOT CHECKED: no token exits 3, prints why, and touches nothing', async () => {
+    const t = issueTracker();
+    const r = await sync(t, fileOf(fixture()), { ...SYNC_ENV, GITHUB_TOKEN: '' });
+    assert.equal(r.code, 3);
+    assert.match(r.stdout, /NOT CHECKED — no token/);
+    assert.match(r.stdout, /issue was not updated/);
+    assert.equal(t.calls.length, 0);
+  });
+
+  it('NOT CHECKED: a refused token (403) exits 3, never 0', async () => {
+    const t = issueTracker({ status: 403 });
+    const r = await sync(t, fileOf(fixture()));
+    assert.equal(r.code, 3);
+    assert.match(r.stdout, /NOT CHECKED — .*refused \(HTTP 403\)/);
+  });
+
+  it('CONTROL: a host error (500) is FAILED with exit 1, a different word from NOT CHECKED', async () => {
+    const t = issueTracker({ status: 500 });
+    const r = await sync(t, fileOf(fixture()));
+    assert.equal(r.code, 1);
+    assert.match(r.stdout, /FAILED — /);
+    assert.doesNotMatch(r.stdout, /NOT CHECKED/);
+  });
+
+  it('an invalid queue exits 1 BEFORE any API call', async () => {
+    const t = issueTracker();
+    const bad = fixture();
+    delete bad.items[0].step;
+    const r = await sync(t, fileOf(bad));
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /issue was not touched/);
+    assert.equal(t.calls.length, 0);
+  });
+
+  it('the real CLI with no token exits 3 (the exit code the workflow step turns red on)', () => {
+    const file = fileOf(fixture());
+    const env = { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_API_URL: 'http://127.0.0.1:1', GITHUB_REPOSITORY: 'o/r' };
+    const r = spawnSync(process.execPath, [SCRIPT, '--sync-issue', '--file', file, '--today', TODAY], { encoding: 'utf8', env });
+    assert.equal(r.status, 3, r.stdout + r.stderr);
+    assert.match(r.stdout, /NOT CHECKED/);
+  });
+
+  it('the synchronous main() refuses --sync-issue instead of silently skipping it', () => {
+    const s = sink();
+    assert.equal(boc.main(['--sync-issue'], s.io), 2);
+    assert.match(s.out.stderr, /asynchronous/);
+  });
+});
