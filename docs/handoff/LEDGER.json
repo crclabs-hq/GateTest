@@ -104,6 +104,16 @@
       "state": "Open, not merged. Review findings of 2026-10-16 fixed on the branch: Integrations sub-reads now count in the verdict, the log and the panel chrome; a job held in running past the queue store's STUCK_RUNNING_MINUTES reads not running / cannot tell; /api/status names secrets by catalogueId; replay-notice test pins GITHUB_SERVER_URL (same commit as on feat/onboarding-1a and fix/move-m17). Targeted unit 973/973 plain and under the Actions env, tsc 0, Playwright admin-overview 13/14 locally (the AI-key focus case timed out on the loaded PC under next dev --webpack; secrets code untouched)",
       "nextAction": "Gluecron ci.yml GREEN on the new head + independent re-review of the four findings, then merge; re-run the AI-key Playwright case and tests/heavy/admin-signed-in-smoke.test.js where the machine is not overloaded; after deploy record the proof command from the PR body",
       "owner": "any session"
+    },
+    {
+      "id": "pr-fp-ledger-live",
+      "kind": "pr",
+      "title": "fix(move 20): fp ledger live — 97 retractions backfilled, prebuild regenerates /trust, offline SLA, named control-pair cases",
+      "ref": "Gluecron ccantynz/gatetest PR #6530, branch fix/move-m20-fp-ledger-live",
+      "head": "set at push",
+      "state": "open; review findings (Docker builder prebuild, per-report median) fixed 2026-10-16, awaiting Gluecron ci.yml GREEN + re-review",
+      "nextAction": "Review and merge; after deploy, GET gatetest.io/trust and confirm the False positives paragraph reads 97 reported, median 6.2 hours over 4 reports (23 rules), 2 timed from a lower bound; and that the Docker image builds (the builder stage now COPYs the fp-ledger generator and docs/precision/retractions.json)",
+      "owner": "any session"
     }
   ]
 }
