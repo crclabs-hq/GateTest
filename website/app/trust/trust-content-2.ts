@@ -15,6 +15,44 @@ const PAY = vendor("Stripe");
 const MON = vendor("Sentry");
 const SECURITY_TXT = F.siteUrl("/.well-known/security.txt");
 
+/** The shape scripts/generate-fp-ledger-stats.js writes (src/core/fp-ledger.js computeStats). */
+type FpLedgerStats = {
+  reportedCount: number;
+  retractedCount: number;
+  openCount: number;
+  timedReportCount: number;
+  timedRuleCount: number;
+  lowerBoundReportCount: number;
+  untimedCount: number;
+  medianHoursToFix: number | null;
+  pastSlaCount: number;
+  slaDays: number;
+  asOf: string | null;
+};
+const FP: FpLedgerStats = fpLedgerStats;
+// Only a report whose report time is on record can time a fix, and it is
+// timed ONCE however many rules it retracted (2026-10-16 review of PR #6530:
+// per rule entry, one report split into 13 rules set the median at 61.6 h; per
+// report it is 6.2 h). The self-found rest are counted, never timed.
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const FP_MEDIAN = FP.medianHoursToFix === null
+  ? "no report with a recorded report time to measure yet"
+  : `median ${FP.medianHoursToFix} hours from report to fix, over the ${plural(FP.timedReportCount, "report", "reports")} whose report time is on record (${plural(FP.timedRuleCount, "rule", "rules")} retracted; a report that retracted several counts once)`;
+// A clock that starts at the first commit recording the issue may start late:
+// say so, and which way it errs, rather than call it a report time.
+const FP_LOWER_BOUND = FP.lowerBoundReportCount === 0 ? "" : FP.lowerBoundReportCount === FP.timedReportCount
+  ? `Each of those is timed from the first commit that records the issue as filed, which can be later than the filing itself, so the real median may be longer, never shorter.`
+  : `${plural(FP.lowerBoundReportCount, "of those is", "of those are")} timed from the first commit that records the issue as filed, which can be later than the filing itself, so the real median may be longer, never shorter.`;
+const FP_SUMMARY = [
+  `**${FP.reportedCount} reported · ${FP.retractedCount} retracted${FP.openCount > 0 ? ` · ${FP.openCount} still open` : ""} · ${FP_MEDIAN}.**`,
+  FP_LOWER_BOUND,
+  FP.untimedCount > 0
+    ? `The other ${FP.untimedCount} we found ourselves, in triage and in scans of our own code, or their report time is not on record — they are dated from the first commit of the fix, so they are counted but left out of the median rather than flattering it.`
+    : "",
+  FP.pastSlaCount > 0 ? `${FP.pastSlaCount} took longer than ${FP.slaDays} days.` : "",
+  "Counted from `docs/precision/retractions.json` and regenerated at every build from the timestamps on each entry — not typed by hand.",
+].filter(Boolean).join(" ");
+
 export const SECTIONS_2: LegalSection[] = [
   {
     id: "ai-provider-security",
@@ -89,7 +127,7 @@ export const SECTIONS_2: LegalSection[] = [
     heading: "False positives",
     body: [
       { p: "A finding that fires on code it should not have is a defect in the scanner, not a fact about your code. Every one we retract ships with a control-pair test — the exact line that fired it, pinned as a regression test so the same shape cannot fire again without the test failing first." },
-      { p: `**${fpLedgerStats.reportedCount} reported · ${fpLedgerStats.retractedCount} retracted · median ${fpLedgerStats.medianHoursToFix} hours to a fix.** Counted from \`docs/precision/retractions.json\`, regenerated at build time from the reported and retracted timestamps on each entry — not typed by hand.` },
+      { p: FP_SUMMARY },
       { p: distribution.actionPublic
         ? `Report one with \`gatetest report-fp <module:rule> --reason "<text>"\`, which prints a prefilled issue URL and sends nothing itself, or open the [false-positive issue form](${SOURCE_REPO_URL}/issues/new?template=false-positive.yml) directly. Open reports past 7 days without a resolution are tracked as a guard in the test suite, the same way a customer-facing SLA would be.`
         // The issue form, and the issue URL report-fp prints, are in the source
