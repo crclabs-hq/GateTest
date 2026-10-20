@@ -419,6 +419,15 @@ describe('a ref git would read as an option is ignored, never run', () => {
     } finally { cleanup(dir); cleanup(out); }
   });
 
+  test('smart-suite-selector: an unsafe base is reported as ignored, never as "no diff" (control: a clean tree is "no diff")', () => {
+    const { computeSmartSuite } = require('../src/core/smart-suite-selector');
+    const dir = tmpRepo();
+    try {
+      assert.strictEqual(computeSmartSuite({ projectRoot: dir, base: '--output=x' }).selectionReason, 'unsafe-base-ignored');
+      assert.strictEqual(computeSmartSuite({ projectRoot: dir, base: 'main' }).selectionReason, 'no-diff-detected');
+    } finally { cleanup(dir); }
+  });
+
   test('fake-fix-detector: --against of --output=… is ignored; the diff still comes from the fallbacks (control)', () => {
     const FakeFixDetector = require('../src/modules/fake-fix-detector');
     const dir = tmpRepo();

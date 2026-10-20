@@ -269,11 +269,13 @@ function computeSmartSuite(opts = {}) {
     : getChangedFiles(projectRoot, base);
 
   if (changedFiles.length === 0) {
-    // No diff detected — signal caller to fall back
+    // No diff detected — signal caller to fall back. An unsafe base never
+    // reached git, so say that rather than claim there was no diff.
+    const unsafeBase = !(files && files.length > 0) && base && !isSafeRevision(base);
     return {
       modules:         null,
       changedFiles:    [],
-      selectionReason: 'no-diff-detected',
+      selectionReason: unsafeBase ? 'unsafe-base-ignored' : 'no-diff-detected',
       scores:          {},
     };
   }
