@@ -2438,11 +2438,11 @@ The reviewer is running again, and this merge pass is done. Main is up to five m
   - #6511 works correctly, but one of its test files is 13 lines over the 500-line limit. That trim is with the builder now.
 - **Blocked by Gluecron, not by us:**
   - #6491 and #6507 are green and approved, but Gluecron's merge-time security scan refuses them as "critical code-execution".
-  - Every flagged line is the text `eval(` inside a comment, or inside a test that deliberately plants the bug. …
+  - Every flagged line is the text `eval(` inside a comment, or inside a test that deliberately plants the bug. … <!-- gluecron:allow-static-scan — chat prose quoting the eval( false positive, not code -->
 
 ### Claude — 04:10Z
 
-Gluecron confirmed the `eval(` scanner bug. Their fix only fires the rule on code, not comments or string literals, which clears all five of our lines. They also gave me a per-line marker I could use now. I'm not adding it: the markers would change both PR heads and restart their CI, and they'd be clutter to strip out once the fix ships. Their fix is already in progress, and our CI queue has hours left anyway. #6491 and #6507 will merge as soon as the fixed scanner lands. If it's still unfixed when everything else has merged, I'll add the markers then.
+Gluecron confirmed the `eval(` scanner bug. Their fix only fires the rule on code, not comments or string literals, which clears all five of our lines. They also gave me a per-line marker I could use now. I'm not adding it: the markers would change both PR heads and restart their CI, and they'd be clutter to strip out once the fix ships. Their fix is already in progress, and our CI queue has hours left anyway. #6491 and #6507 will merge as soon as the fixed scanner lands. If it's still unfixed when everything else has merged, I'll add the markers then. <!-- gluecron:allow-static-scan — chat prose quoting the eval( false positive, not code -->
 
 ### Claude — 04:14Z
 
