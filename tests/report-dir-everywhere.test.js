@@ -38,62 +38,7 @@ const BIN = path.join(REPO, 'bin', 'gatetest.js');
 // helpers
 // ---------------------------------------------------------------------------
 
-function fixture(prefix) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'm17', version: '1.0.0', dependencies: { lodash: '4.17.21' } }) + '\n');
-  fs.mkdirSync(path.join(root, 'src'));
-  fs.writeFileSync(path.join(root, 'src', 'a.js'), 'module.exports = (a, b) => a + b;\n');
-  return root;
-}
-
-/** Every file under dir, posix-relative. */
-function walk(dir, base = dir, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) walk(p, base, out);
-    else out.push(path.relative(base, p).split(path.sep).join('/'));
-  }
-  return out;
-}
-
-/** Files created inside root by fn (directories created empty count too). */
-async function created(root, fn) {
-  const before = new Set([...walk(root), ...dirs(root)]);
-  await fn();
-  return [...walk(root), ...dirs(root)].filter((f) => !before.has(f)).sort();
-}
-
-function dirs(dir, base = dir, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (!e.isDirectory()) continue;
-    const p = path.join(dir, e.name);
-    out.push(path.relative(base, p).split(path.sep).join('/') + '/');
-    dirs(p, base, out);
-  }
-  return out;
-}
-
-/** Run fn with exactly these artifact env vars (others removed), then restore. */
-async function withArtifactEnv(vars, fn) {
-  const keys = [paths.ENV_REPORT_DIR, paths.ENV_NO_ARTIFACTS];
-  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
-  for (const k of keys) delete process.env[k];
-  Object.assign(process.env, vars);
-  try {
-    return await fn();
-  } finally {
-    for (const k of keys) {
-      if (saved[k] === undefined) delete process.env[k];
-      else process.env[k] = saved[k];
-    }
-  }
-}
-
-function rm(...dirsToRemove) {
-  for (const d of dirsToRemove) fs.rmSync(d, { recursive: true, force: true });
-}
+const { fixture, walk, created, withArtifactEnv, rm } = require('./helpers/report-dir-fixtures');
 
 // ---------------------------------------------------------------------------
 // the one definition
@@ -269,74 +214,6 @@ describe('every writer — default / --report-dir / --no-artifacts', () => {
         const { reportDir } = crawlReportPaths(root, 'https://example.com');
         assert.equal(path.relative(root, reportDir).startsWith('..'), true, 'not inside the checkout');
       });
-    } finally { rm(root); }
-  });
-});
-
-// ---------------------------------------------------------------------------
-// visualRegression — baselines and per-run PNGs, per flag
-// (independent review, 2026-10-16: at 53349124 this module still wrote its
-// baseline and current/diff PNGs into <project>/.gatetest/visual-baselines
-// whatever --report-dir or --no-artifacts said)
-// ---------------------------------------------------------------------------
-
-const { solidPng, twoVisualRuns } = require('./helpers/visual-regression-doubles');
-
-describe('visualRegression — baselines and current/diff PNGs per flag', () => {
-  it('default (control): baseline, current and diff under <project>/.gatetest/visual-baselines', async () => {
-    const root = fixture('gt-m17-vr-default-');
-    try {
-      let checks;
-      const files = await created(root, () => withArtifactEnv({}, async () => { checks = await twoVisualRuns(root); }));
-      for (const f of ['example/desktop/index.png', 'example/desktop/current/index.png', 'example/desktop/diff/index.png']) {
-        assert.ok(files.includes(`.gatetest/visual-baselines/${f}`), `${f} (got ${files.join(', ')})`);
-      }
-      assert.equal(checks[1].passed, false, 'control: the second run really diffed');
-    } finally { rm(root); }
-  });
-
-  it('--report-dir OUT: ZERO files in the fixture; baseline, current and diff in OUT', async () => {
-    const root = fixture('gt-m17-vr-rd-');
-    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-m17-vr-out-'));
-    try {
-      let checks;
-      const files = await created(root, () => withArtifactEnv({ GATETEST_REPORT_DIR: out }, async () => { checks = await twoVisualRuns(root); }));
-      assert.deepEqual(files, [], `written into the checkout: ${files.join(', ')}`);
-      const got = walk(out);
-      for (const f of ['example/desktop/index.png', 'example/desktop/current/index.png', 'example/desktop/diff/index.png']) {
-        assert.ok(got.includes(`visual-baselines/${f}`), `${f} in OUT (got ${got.join(', ')})`);
-      }
-      assert.equal(checks[1].passed, false, 'the second run compared against the baseline it wrote to OUT');
-    } finally { rm(root, out); }
-  });
-
-  it('a committed baseline in the project is still the one compared against under --report-dir', async () => {
-    const root = fixture('gt-m17-vr-commit-');
-    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-m17-vr-cout-'));
-    try {
-      const committed = path.join(root, '.gatetest', 'visual-baselines', 'example', 'desktop');
-      fs.mkdirSync(committed, { recursive: true });
-      fs.writeFileSync(path.join(committed, 'index.png'), solidPng(0));
-      let checks;
-      const files = await created(root, () => withArtifactEnv({ GATETEST_REPORT_DIR: out }, async () => { checks = await twoVisualRuns(root); }));
-      assert.deepEqual(files, [], `written into the checkout: ${files.join(', ')}`);
-      assert.equal(checks[0].passed, false, 'run 1 (white) differs from the committed (black) baseline');
-      assert.equal(checks[1].passed, true, 'run 2 (black) matches it');
-      assert.equal(walk(out).includes('visual-baselines/example/desktop/index.png'), false, 'no second baseline was made');
-    } finally { rm(root, out); }
-  });
-
-  it('--no-artifacts: ZERO files anywhere, and a route with no baseline is NOT CHECKED, never a pass', async () => {
-    const root = fixture('gt-m17-vr-none-');
-    try {
-      let checks;
-      const files = await created(root, () => withArtifactEnv({ GATETEST_NO_ARTIFACTS: '1' }, async () => { checks = await twoVisualRuns(root); }));
-      assert.deepEqual(files, [], `written under --no-artifacts: ${files.join(', ')}`);
-      for (const c of checks) {
-        assert.equal(c.passed, false, 'not a pass');
-        assert.equal(c.notChecked, true, 'said, as not checked');
-        assert.match(c.message, /^Not checked: .*no baseline/);
-      }
     } finally { rm(root); }
   });
 });
