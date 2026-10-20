@@ -1,26 +1,273 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-12T00:12:00Z",
-  "codeOfRecord": "gluecron.com ccantynz/gatetest (GitHub crclabs-hq/GateTest is the distribution mirror; mains content-synced after every merge)",
-  "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on GitHub (PUT pulls/N/merge with the pinned sha); sync Gluecron main after each.",
+  "asOf": "2026-10-20T05:05:00Z",
+  "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced; the production box still deploys from it (entry decision-box-origin-flip).",
+  "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on Gluecron (gluecron_merge_pr). A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR.",
   "entries": [
-    {
-      "id": "decision-cron-secret",
-      "kind": "box-step",
-      "title": "Set CRON_SECRET for the ported cron-ticks schedule",
-      "ref": "gluecron.com/ccantynz/gatetest/settings/secrets (value from the box env, keyboard-to-settings only)",
-      "state": "cron-ticks schedule fails deliberately every 5 min until set (expected red, do not page)",
-      "nextAction": "Craig enters the value in Gluecron repo secrets; next scheduled run goes green",
-      "owner": "Craig"
-    },
     {
       "id": "decision-box-origin-flip",
       "kind": "box-step",
-      "title": "Flip the production box's deploy origin from GitHub main to Gluecron main",
-      "ref": "runbook docs/deploy/PULL-DEPLOY.md",
-      "state": "Until run, the box deploys GitHub main (content-synced after every merge, so safe)",
-      "nextAction": "Craig runs the runbook step on the gatetest.io box",
+      "title": "URGENT: production has deployed nothing since 2026-10-12 — flip the box's deploy origin to Gluecron",
+      "ref": "runbook docs/deploy/PULL-DEPLOY.md, section \"The box-side switch\" (steps 1-4)",
+      "state": "Measured 2026-10-20 by Craig on the box: origin is git@github.com:crclabs-hq/GateTest.git at 9b42cb60 (2026-10-12). GitHub main is no longer synced, so every Gluecron merge since then (81 files) is undeployed. Preconditions verified: the box's pull-deploy.sh already has the Gluecron CI gate, and 9b42cb60 is an ancestor of Gluecron main (fast-forward OK).",
+      "nextAction": "Craig runs steps 1-4 (two Gluecron tokens keyboard-to-box, set-url, one manual tick). Then a session prioritises main's ci.yml run so the box's CI check sees GREEN on the exact main commit.",
       "owner": "Craig"
+    },
+    {
+      "id": "decision-daily-ai-ceiling",
+      "kind": "decision",
+      "title": "Default daily ceiling for server-key AI calls",
+      "ref": "website/app/lib/server-spend-guard.js:107-138; design docs/plans/LEARNING_ENGINE.md Stage 0",
+      "state": "GATETEST_DAILY_API_BUDGET_USD is blank and blank means NO ceiling (server-spend-guard.js:110-111) for heal webhook, watches tick, chat, guidance, server-fix.",
+      "nextAction": "Craig picks the default (proposed $10/day); then a session makes unset = NOT CHECKED + that default.",
+      "owner": "Craig"
+    },
+    {
+      "id": "decision-learning-engine",
+      "kind": "decision",
+      "title": "Learning Engine design (corpus, outcome reward, eval gate, distillation)",
+      "ref": "Gluecron PR 6663, docs/plans/LEARNING_ENGINE.md",
+      "state": "Craig approved mining OSV.dev advisories and learning from customer fix outcomes (2026-10-20); the design awaits his review. Decision recorded: each platform keeps its own scanner (blast radius).",
+      "nextAction": "Craig reviews PR 6663; build starts at Stage 0 only after his approval.",
+      "owner": "Craig"
+    },
+    {
+      "id": "watch-gluecron-defects",
+      "kind": "watch",
+      "title": "Gluecron defects reported tonight, fixes in progress on their side",
+      "ref": "Gluecron MAIN session; ccantynz/Gluecron.com",
+      "state": "(1) push secret scan flags header-only PEM lines (workaround: gluecron:allow-secret on secrets.js:980 and corpus-express-blockers.test.js:133 — remove after their fix). (2) merge-time static scan flags eval( in comments/strings (blocks PRs 6491, 6507). (3) auto-repair bot opens redundant .gitignore PRs on every branch push (69 closed as obsolete tonight). (4) no PATCH/DELETE for PR comments on /api/v2. (5) CI capacity: 3 slots until Gluecron #6623 merges and metal-1 returns (expected after 06:00Z).",
+      "nextAction": "When each fix lands: re-try the blocked merges, remove the two allow-secret markers, stop closing bot PRs by hand.",
+      "owner": "any session"
+    },
+    {
+      "id": "watch-merge-pass",
+      "kind": "watch",
+      "title": "Merge pass over the reviewed PR backlog",
+      "ref": "this ledger, entries pr-*",
+      "state": "Runs as an account-bound scheduled check-in that DIES with the account.",
+      "nextAction": "The active account re-arms a check-in about every 45-60 min: for each pr-* entry, merge if ci.yml is GREEN on its head; resolve append-conflicts as described; never merge PR 6663 without Craig.",
+      "owner": "active session account"
+    },
+    {
+      "id": "pr-6398",
+      "kind": "pr",
+      "title": "Sync Gluecron main with GitHub main (post-#1016)",
+      "ref": "Gluecron ccantynz/gatetest PR 6398, branch docs/daily-numbers-2026-10-11-final",
+      "head": "8cc4b9097612b1c8bfcf8a218d4d2beff7a847de",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6488",
+      "kind": "pr",
+      "title": "feat(onboarding): 13 one build stamp",
+      "ref": "Gluecron ccantynz/gatetest PR 6488, branch feat/onboarding-13-one-build-stamp",
+      "head": "aa3519dda58f268a32ef3e0ea3a5a597cae731e8",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6490",
+      "kind": "pr",
+      "title": "feat(admin): #3 Overview honest, rule zero, Next actions",
+      "ref": "Gluecron ccantynz/gatetest PR 6490, branch feat/admin-w1-3-overview",
+      "head": "deb1f2086eb16cdc8fd5520cfaeacae4635f1cee",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6491",
+      "kind": "pr",
+      "title": "fix(move 4): budget never fake pass",
+      "ref": "Gluecron ccantynz/gatetest PR 6491, branch fix/move-m4-budget-never-fake-pass",
+      "head": "a7b84af962a977288d90c72b5738a730eb82c344",
+      "state": "GREEN at 643f56c4; Gluecron merge-time static scan refuses it (false positive: eval( inside comments/fixture strings). New head a7b84af9 = ledger-conflict merge, merge-commit check recorded.",
+      "nextAction": "Merge when ci.yml is GREEN on the head AND Gluecron ships the code-only static-scan fix (Gluecron MAIN confirmed, building). Last resort only: per-line marker gluecron:allow-static-scan.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6493",
+      "kind": "pr",
+      "title": "feat(onboarding): 11 cli quick speed",
+      "ref": "Gluecron ccantynz/gatetest PR 6493, branch feat/onboarding-11-cli-quick-speed",
+      "head": "d121ab50ddfb39679e371d6c63c9aa15ed5c766d",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6496",
+      "kind": "pr",
+      "title": "feat(onboarding): 9 gluecron door",
+      "ref": "Gluecron ccantynz/gatetest PR 6496, branch feat/onboarding-9-gluecron-door",
+      "head": "4d36652253cf0090ecf63b8ca099baa9f4114a9b",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6498",
+      "kind": "pr",
+      "title": "feat(admin): #6 Health and deploy truth",
+      "ref": "Gluecron ccantynz/gatetest PR 6498, branch feat/admin-w1-6-health",
+      "head": "adf9360c12cfbdf5ba416ff1164edfcc5bac418c",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6503",
+      "kind": "pr",
+      "title": "feat(onboarding): 12 one severity map",
+      "ref": "Gluecron ccantynz/gatetest PR 6503, branch feat/onboarding-12-one-severity-map",
+      "head": "cea9adb03fc34a7d1e7cb7d9fa25c73b4560efe0",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6505",
+      "kind": "pr",
+      "title": "feat(onboarding): 3 scanner progress and errors",
+      "ref": "Gluecron ccantynz/gatetest PR 6505, branch feat/onboarding-3-scanner-progress-and-errors",
+      "head": "569df104f08d26c7ad943b830323d9b831c692d6",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6507",
+      "kind": "pr",
+      "title": "fix(move 3): override duplicates and expiry",
+      "ref": "Gluecron ccantynz/gatetest PR 6507, branch fix/move-m3-override-duplicates-and-expiry",
+      "head": "c19552bcc6edc6343dd63261a402409c5206a778",
+      "state": "GREEN at c19552bc; refused by the same Gluecron static-scan false positive.",
+      "nextAction": "Retry merge after Gluecron ships the static-scan fix.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6511",
+      "kind": "pr",
+      "title": "fix(move 17): report dir everywhere",
+      "ref": "Gluecron ccantynz/gatetest PR 6511, branch fix/move-m17-report-dir-everywhere",
+      "head": "37abc1916a452b830855047b3b5eb648841cceda",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6514",
+      "kind": "pr",
+      "title": "docs(ops): the merge contract is Gluecron-native",
+      "ref": "Gluecron ccantynz/gatetest PR 6514, branch chore/g1-merge-contract-gluecron-native",
+      "head": "ca312c2184007e99eea4f1ce87db837b23f29e60",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6516",
+      "kind": "pr",
+      "title": "docs(ops): off-GitHub inventory, current state",
+      "ref": "Gluecron ccantynz/gatetest PR 6516, branch chore/g3-off-github-inventory-current",
+      "head": "e72c20b093c13e1937ec260d7b946a9e1926fb38",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6518",
+      "kind": "pr",
+      "title": "ci(release): publish @gatetest/cli from a Gluecron tag workflow",
+      "ref": "Gluecron ccantynz/gatetest PR 6518, branch chore/g2-npm-release-on-gluecron",
+      "head": "91742ac864123e1ca67677ff56b5708341bba09e",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6521",
+      "kind": "pr",
+      "title": "fix(move 8): fix pr proof honest",
+      "ref": "Gluecron ccantynz/gatetest PR 6521, branch fix/move-m8-fix-pr-proof-honest",
+      "head": "f84e83d46988f6aa12c75b8bc922aa882e1c2d14",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6525",
+      "kind": "pr",
+      "title": "fix(move 9): self host templates",
+      "ref": "Gluecron ccantynz/gatetest PR 6525, branch fix/move-m9-self-host-templates",
+      "head": "b6b9166009e372f50634c229f08fd7e20b7b088e",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6535",
+      "kind": "pr",
+      "title": "chore(action): record the thin public action repo as the Action's home (+ sync test, GitHub mirror plan)",
+      "ref": "Gluecron ccantynz/gatetest PR 6535, branch chore/thin-action-repo",
+      "head": "8e80c7f25bddb90ffd454a41bac21dc66df6ef59",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6537",
+      "kind": "pr",
+      "title": "fix(move 11): language recall measured",
+      "ref": "Gluecron ccantynz/gatetest PR 6537, branch fix/move-m11-language-recall-measured",
+      "head": "61f3064cee7f3968520b543abf36e56935f356b6",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6541",
+      "kind": "pr",
+      "title": "feat(secrets): secrets panel: show whether each stored value is in the running process; fix shadow-winner copy",
+      "ref": "Gluecron ccantynz/gatetest PR 6541, branch feat/secrets-s2-secrets-panel-running-state",
+      "head": "5b72e130bbca986a56c4a0bc521b6436111a6ffb",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6546",
+      "kind": "pr",
+      "title": "feat(cli): ship the action's scripts in @gatetest/cli so the public thin action has full parity",
+      "ref": "Gluecron ccantynz/gatetest PR 6546, branch feat/cli-ships-action-scripts",
+      "head": "e92479561cd2e7390a9155d2f4f8dfe0fc547798",
+      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6639",
+      "kind": "pr",
+      "title": "fix(engine): no value is ever interpolated into a shell string — argv everywhere + guard test",
+      "ref": "Gluecron ccantynz/gatetest PR 6639, branch fix/exec-argv-class",
+      "head": "24d33429002cbc4b1cf1bf64c45612682f8c07e0",
+      "state": "Shell-injection class fix (27 sites argv, isSafeRevision, guard + injection tests); 4 review rounds approve, recorded.",
+      "nextAction": "Merge when ci.yml is GREEN on the head. Expect a one-line conflict with #6521 in src/core/cli-fix-orchestrator.js for whichever merges second.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6663",
+      "kind": "pr",
+      "title": "docs(plans): the Learning Engine — design for Craig's review",
+      "ref": "Gluecron ccantynz/gatetest PR 6663, branch docs/learning-engine-design",
+      "head": "8106a766b9fe1f3b0c7ab487c68c209d5a267446",
+      "state": "Design doc only; awaits Craig's review. Stage 0 (eval gate on Gluecron + daily AI ceiling) is a correctness fix needed regardless.",
+      "nextAction": "Craig approves or edits the design; do NOT merge without his word. Then build Stage 0 first.",
+      "owner": "any session"
     },
     {
       "id": "decision-npm-release-path",
@@ -77,42 +324,12 @@
       "owner": "any session"
     },
     {
-      "id": "docs-daily-numbers-final",
-      "kind": "pr",
-      "title": "docs: DAILY-NUMBERS 2026-10-11 final tally + ledger refresh",
-      "ref": "crclabs-hq/GateTest#1016, branch docs/daily-numbers-2026-10-11-final",
-      "head": "set at push",
-      "state": "in review/gate per the merge contract",
-      "nextAction": "Merge on GREEN + APPROVE; last PR of 2026-10-11",
-      "owner": "any session"
-    },
-    {
       "id": "watch-runs-listing-pagination",
       "kind": "watch",
       "title": "Gluecron runs-listing pagination: offset ignored, newest-30 only",
       "ref": "GET /api/v2/repos/:o/:r/actions/runs — offset parameter ignored (GitHub-style page/per_page works); measured independently by two sessions 2026-10-11/12",
       "state": "Caused a false 'empire-smoke schedule dead' finding (made twice); Gluecron session has the defect and the paging workaround",
       "nextAction": "Until fixed upstream: list schedule runs with page/per_page, never offset; verify any 'schedule dead' claim against the paged listing before recording it",
-      "owner": "any session"
-    },
-    {
-      "id": "fix-move4-budget-never-fake-pass",
-      "kind": "pr",
-      "title": "fix(move 4): budget never fake pass — a --budget cut is PARTIAL or NOT_CHECKED (exit 3), never PASSED",
-      "ref": "Gluecron ccantynz/gatetest PR on branch fix/move-m4-budget-never-fake-pass",
-      "head": "set at push",
-      "state": "Open, not merged; awaiting the Gluecron ci.yml GREEN run on its head and an independent review",
-      "nextAction": "Merge on GREEN + APPROVE; then the post-deploy proof in the PR body (gatetest --budget 0 on the eval fixture exits 3, prints NOT CHECKED)",
-      "owner": "any session"
-    },
-    {
-      "id": "pr-fp-ledger-live",
-      "kind": "pr",
-      "title": "fix(move 20): fp ledger live — 97 retractions backfilled, prebuild regenerates /trust, offline SLA, named control-pair cases",
-      "ref": "Gluecron ccantynz/gatetest PR #6530, branch fix/move-m20-fp-ledger-live",
-      "head": "set at push",
-      "state": "open; review findings (Docker builder prebuild, per-report median) fixed 2026-10-16, awaiting Gluecron ci.yml GREEN + re-review",
-      "nextAction": "Review and merge; after deploy, GET gatetest.io/trust and confirm the False positives paragraph reads 97 reported, median 6.2 hours over 4 reports (23 rules), 2 timed from a lower bound; and that the Docker image builds (the builder stage now COPYs the fp-ledger generator and docs/precision/retractions.json)",
       "owner": "any session"
     }
   ]

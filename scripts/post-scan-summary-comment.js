@@ -10,10 +10,16 @@
  * Issues for non-fixable ones, but neither gives a reviewer the single
  * "what's the overall verdict" comment a PR needs at a glance.
  *
- * Idempotent: looks for an existing comment carrying the
- * HTML marker below and PATCHes it instead of posting a new one on
- * every re-run — a PR that gets re-scanned 10 times should have ONE
- * updated comment, not 10.
+ * Idempotent through the ONE definition every GateTest poster shares
+ * (lib/pr-comment.js): the same marker the App, the HostBridge and the
+ * Gluecron path write, every page of the PR's comments searched, the
+ * Action's OWN comment (bot-authored, source `action`) updated in place and
+ * its own duplicates collapsed. It never writes a human's comment or the
+ * App's: the App enforces the whole repo while this defaults to the diff, so
+ * "App red, Action green" is ordinary, and one shared comment let the last
+ * writer hide the red verdict (move-7 review, 2026-10-16). Until 2026-10-15
+ * this script read only the first 100 comments (so a long PR got a new
+ * comment every run).
  *
  * Grade is derived from the same JSON report install-and-clone runs
  * already produce (.gatetest/reports/gatetest-report-latest.json),
@@ -44,10 +50,27 @@ const path = require('path');
 // Infinity so nothing there ever reads as blocking).
 const { wouldBlockFinding } = require('../src/core/confidence');
 const { budgetVerdictSentence, GATE_SHAPES } = require('../src/core/gate-status');
+// The ranked view the PR comment lists is the finding registry's (blocking
+// first, then severity, then confidence) — read off the report, or rebuilt
+// with the same function for a report written before the registry existed.
+const { normalizeFindings } = require('../src/core/finding-registry');
+const {
+  PR_COMMENT_MARKER,
+  STATE_MARKS,
+  findingMark,
+  modelJudgedTag,
+  renderRootCauseLines,
+  upsertPrComment,
+  githubCommentPort,
+  describeUpsert,
+} = require('../lib/pr-comment');
 
 const GITHUB_API = 'https://api.github.com';
 const USER_AGENT = 'GateTest-Scan-Summary/1.0';
-const COMMENT_MARKER = '<!-- gatetest-scan-summary -->';
+/** Shown inline; the rest of the listed findings fold into a <details>. */
+const INLINE_FINDINGS = 5;
+/** Never a wall: at most this many findings are listed at all. */
+const MAX_LISTED_FINDINGS = 20;
 
 function log(...args) { console.log('[post-scan-summary]', ...args); }
 
@@ -85,26 +108,79 @@ function computeGrade(report) {
   return { score, grade, errors, warnings, total: totalModules, passed };
 }
 
-function topFindings(report, limit = 10) {
+/**
+ * The findings the comment lists, BLOCKING FIRST. Until 2026-10-15 this
+ * walked `report.results` in module order and took the first ten failed
+ * checks, so a blocking secret in the thirtieth module sat under ten style
+ * warnings — or was cut off entirely. Now: the registry's ranked
+ * `report.findings` (duplicates folded), or the same ranking rebuilt from
+ * `results` for an older report.
+ */
+function rankedFindings(report) {
+  if (Array.isArray(report?.findings) && report.findings.length > 0) return report.findings;
+  // Older reports: a check's message may live under `details.message`.
+  const results = (report?.results || []).map((r) => ({
+    ...r,
+    checks: (r.checks || []).map((c) => (c && !c.message && c.details && c.details.message ? { ...c, message: c.details.message } : c)),
+  }));
+  return normalizeFindings(results);
+}
+
+function isListable(f) {
+  return Boolean(f) && !f.duplicateOf && (f.severity === 'error' || f.severity === 'warning');
+}
+
+function topFindings(report, limit = MAX_LISTED_FINDINGS) {
   const findings = [];
-  for (const mod of report?.results || []) {
-    const checks = mod.checks || [];
-    for (const c of checks) {
-      if (c.severity !== 'error' && c.severity !== 'warning') continue;
-      if (c.passed) continue;
-      findings.push({
-        module: mod.module || mod.name,
-        severity: c.severity,
-        message: (c.details && c.details.message) || c.name,
-        // The Fifty, move 14: a model-judged finding is labelled on the PR
-        // comment so a reviewer doesn't weigh an AI opinion the same as a
-        // deterministic rule firing.
-        verdictSource: c.verdictSource || 'deterministic',
-      });
-      if (findings.length >= limit) return findings;
-    }
+  for (const f of rankedFindings(report)) {
+    if (!isListable(f)) continue;
+    findings.push({
+      module: f.module,
+      severity: f.severity,
+      blocking: f.blocking === true,
+      message: f.message || f.rule || f.id,
+      file: f.file || null,
+      line: f.line || null,
+      // The Fifty, move 14: a model-judged finding is labelled on the PR
+      // comment so a reviewer doesn't weigh an AI opinion the same as a
+      // deterministic rule firing.
+      verdictSource: f.verdictSource || 'deterministic',
+    });
+    if (findings.length >= limit) break;
   }
   return findings;
+}
+
+/** How many error/warning findings the report holds in all (duplicates out). */
+function countListable(report) {
+  return rankedFindings(report).filter(isListable).length;
+}
+
+/** One finding, one line — shape and word carry the severity, never a hue. */
+function renderFindingLine(f) {
+  const mark = findingMark(f);
+  const where = f.file ? ` · \`${f.file}${f.line ? `:${f.line}` : ''}\`` : '';
+  return `- ${mark.glyph} **${mark.label}** \`${f.module}\`${modelJudgedTag(f)} — ${f.message}${where}`;
+}
+
+function renderFindingsSection(findings, total) {
+  if (!Array.isArray(findings) || findings.length === 0) return [];
+  const listed = findings.length;
+  const all = typeof total === 'number' && total > listed ? total : listed;
+  const inline = findings.slice(0, INLINE_FINDINGS);
+  const lines = [`### What matters (${inline.length} of ${all}, blocking first)`, ''];
+  for (const f of inline) lines.push(renderFindingLine(f));
+  const folded = findings.slice(INLINE_FINDINGS);
+  if (folded.length > 0) {
+    const unlisted = all > listed ? ` — ${all - listed} more in the full run` : '';
+    lines.push('', `<details><summary>${folded.length} more${unlisted}</summary>`, '');
+    for (const f of folded) lines.push(renderFindingLine(f));
+    lines.push('', '</details>');
+  } else if (all > listed) {
+    lines.push(`- *…${all - listed} more in the full run*`);
+  }
+  lines.push('');
+  return lines;
 }
 
 /**
@@ -160,42 +236,99 @@ function renderFlakySection(flaky, flake) {
   return lines;
 }
 
+/**
+ * What the GATE decided — the one thing the headline mark may say.
+ *
+ * Until 2026-10-16 the mark came from the grade alone, so a quick scan that
+ * BLOCKED on three findings (a live key among them) but graded B was
+ * headlined with the passed mark (move-7 review, reproduced by
+ * tests/post-scan-summary-comment.test.js). The grade is a health score; the
+ * gate is the verdict. Read from the JSON report the gate wrote:
+ *   blocked     — `gatetest.gateStatus` BLOCKED, or any blocking finding
+ *   reportOnly  — the run did not enforce (`summary.enforcing === false`)
+ *   partial     — `gatetest.gateStatus` PARTIAL: a --budget cut left modules unrun
+ *   notChecked  — `gatetest.gateStatus` NOT_CHECKED: the budget ran out first
+ *   cannotTell  — no gate status on the report, or nothing was checked
+ *   passed      — `gatetest.gateStatus` PASSED with nothing blocking
+ */
+function gateOutcome(report) {
+  const status = report?.gatetest?.gateStatus;
+  const blockingCount = Number(report?.summary?.checks?.blockingErrors || 0)
+    || (Array.isArray(report?.findings) ? report.findings.filter((f) => f && f.blocking === true && !f.duplicateOf).length : 0);
+  if (status === 'BLOCKED' || blockingCount > 0) return 'blocked';
+  if (report?.summary?.enforcing === false || status === 'REPORT_ONLY') return 'reportOnly';
+  // Move 4: a --budget cut is neither a pass nor a block — it has its own
+  // verdict (src/core/gate-status.js), so the headline says what happened.
+  if (status === 'PARTIAL') return 'partial';
+  if (status === 'NOT_CHECKED') return 'notChecked';
+  if (report?.summary?.nothingChecked === true) return 'cannotTell';
+  if (status === 'PASSED') return 'passed';
+  return 'cannotTell';
+}
+
+/**
+ * Gate outcome (+ grade, on a pass) → shape and word. Design law: severity by
+ * shape and word, never hue. A pass with a weak grade is advisory, never the
+ * failed mark (that would be red on a passing gate); an unknown gate is
+ * "cannot tell", never a pass.
+ */
+function headlineState({ gate, grade, reportOnlyWouldBlock }) {
+  const good = grade === 'A' || grade === 'B';
+  if (gate === 'blocked') return { mark: STATE_MARKS.failed, word: 'Blocked' };
+  if (gate === 'reportOnly') {
+    return reportOnlyWouldBlock
+      ? { mark: STATE_MARKS.cannotTell, word: 'Not enforced' }
+      : { mark: good ? STATE_MARKS.passed : STATE_MARKS.advisory, word: 'Not enforced' };
+  }
+  if (gate === 'partial') return { mark: GATE_SHAPES.PARTIAL, word: 'Partial' };
+  if (gate === 'notChecked') return { mark: GATE_SHAPES.NOT_CHECKED, word: 'Not checked' };
+  if (gate === 'passed') return { mark: good ? STATE_MARKS.passed : STATE_MARKS.advisory, word: 'Passed' };
+  return { mark: STATE_MARKS.cannotTell, word: 'Cannot tell' };
+}
+
 function renderBody({
   grade, runUrl, overrides, deferred, budgetLimited, rootCause,
-  enforcing, reportOnlyUntil, wouldBlock, flaky, flake, gateStatus, budgetSentence,
+  enforcing, reportOnlyUntil, wouldBlock, flaky, flake, gate, budgetSentence,
 }) {
-  const gradeEmoji = { A: '🟢', B: '🟢', C: '🟡', D: '🟠', F: '🔴' }[grade.grade] || '⚪';
-  const budgetNote = budgetLimited ? ' ⏱️ budget-limited' : '';
+  const budgetNote = budgetLimited ? ' · budget-limited' : '';
   // Move 15 (onboarding mode): a report-only(-until) run must never wear
-  // the same green tick as a real pass when a finding would have blocked
-  // under enforcement — this isn't a pass, it's an unused grace period.
+  // the same mark as a real pass when a finding would have blocked under
+  // enforcement — this isn't a pass, it's an unused grace period.
   // `enforcing === false` only when the JSON report says so explicitly
   // (older reports without the field default to enforcing, unaffected).
   const reportOnlyActive = enforcing === false;
-  // Move 4 gap (2026-10-15): a --budget cut (PARTIAL / NOT_CHECKED) never
-  // wears the grade's green dot — its shape says not checked.
-  const budgetShape = GATE_SHAPES[gateStatus] || null;
-  const badge = budgetShape || ((reportOnlyActive && wouldBlock) ? '🕓' : gradeEmoji);
+  // No gate outcome supplied → "cannot tell", never a pass by default.
+  const head = headlineState({
+    gate: reportOnlyActive ? 'reportOnly' : gate,
+    grade: grade.grade,
+    reportOnlyWouldBlock: Boolean(wouldBlock),
+  });
   const modeNote = reportOnlyActive
     ? (reportOnlyUntil && reportOnlyUntil.active
-        ? ` 🕓 report-only until ${reportOnlyUntil.date} (${reportOnlyUntil.daysLeft} day${reportOnlyUntil.daysLeft === 1 ? '' : 's'} left)`
-        : ' 🕓 report-only')
+        ? ` · report-only until ${reportOnlyUntil.date} (${reportOnlyUntil.daysLeft} day${reportOnlyUntil.daysLeft === 1 ? '' : 's'} left)`
+        : ' · report-only')
     : '';
   const lines = [
-    COMMENT_MARKER,
-    `## ${badge} GateTest — Grade ${grade.grade} (${grade.score}/100)${budgetNote}${modeNote}`,
+    PR_COMMENT_MARKER,
+    `## ${head.mark} GateTest — ${head.word} · Grade ${grade.grade} (${grade.score}/100)${budgetNote}${modeNote}`,
     '',
     `**${grade.passed}/${grade.total}** modules passed  |  **${grade.errors}** error(s)  |  **${grade.warnings}** warning(s)`,
     '',
   ];
-  if (budgetShape && budgetSentence) lines.push(`> **${budgetSentence}**`, '');
+  // Move 4: a --budget cut says so in words under the headline (PARTIAL /
+  // NOT_CHECKED only — budgetVerdictSentence is null for every other verdict).
+  if (budgetSentence) lines.push(`> **${budgetSentence}**`, '');
   if (reportOnlyActive && wouldBlock) {
     lines.push(
-      '> ⚠️ **This run did not enforce** — at least one finding above would ' +
+      '> **This run did not enforce** — at least one finding below would ' +
       'have blocked the gate under normal enforcement. Nothing here failed the build.',
       '',
     );
   }
+
+  // Blocking first, ABOVE everything collapsed: the one thing a reviewer is
+  // here for sits at the top of the comment, not inside a <details>.
+  lines.push(...renderFindingsSection(grade.findings, grade.findingsTotal));
 
   // Move 4 (time-to-verdict contract) — every deferred module, whether
   // SUITE_DEFERRALS or a --budget cut, is named here with why (Forbidden
@@ -208,31 +341,14 @@ function renderBody({
     lines.push('', '</details>', '');
   }
 
-  if (grade.findings && grade.findings.length > 0) {
-    lines.push('<details><summary>Top findings</summary>', '');
-    for (const f of grade.findings) {
-      const modelTag = f.verdictSource === 'model' ? ' _(model-judged)_' : '';
-      lines.push(`- **[${f.severity}]** \`${f.module}\`${modelTag} — ${f.message}`);
-    }
-    lines.push('', '</details>', '');
-  }
-
   lines.push(...renderOverridesSection(overrides));
   lines.push(...renderFlakySection(flaky, flake));
 
   // Root cause on every red run (move 12): why this blocked, which commit
   // git blame resolves it to (or an honest "not checked"/"unknown"), and
-  // the exact command to reproduce it locally. Absent on a green run.
-  if (rootCause && rootCause.why) {
-    const sinceText = rootCause.since && rootCause.since.sha
-      ? `${String(rootCause.since.sha).slice(0, 8)} ${rootCause.since.subject || ''}`.trim()
-      : (rootCause.since && rootCause.since.subject) || 'unknown';
-    lines.push('<details><summary>Root cause</summary>', '');
-    lines.push(`- **why:** ${rootCause.why}`);
-    lines.push(`- **since:** ${sinceText}`);
-    lines.push(`- **replay:** \`${rootCause.replay}\``);
-    lines.push('', '</details>', '');
-  }
+  // the replay command — one renderer, shared with the hosted comment
+  // (lib/pr-comment.js). Absent on a green run.
+  lines.push(...renderRootCauseLines(rootCause));
 
   lines.push(`[Full run](${runUrl}) · [gatetest.io](https://gatetest.io)`);
   return lines.join('\n');
@@ -289,6 +405,7 @@ async function main() {
 
   const grade = computeGrade(report);
   grade.findings = topFindings(report);
+  grade.findingsTotal = countListable(report);
   const rootCause = (report.summary && report.summary.rootCause) || null;
 
   // Move 15 (onboarding mode): `enforcing === false` only when the report
@@ -312,45 +429,32 @@ async function main() {
     flake: report?.summary?.flake || null,
     deferred: report?.summary?.deferred,
     budgetLimited: report?.summary?.budgetLimited === true,
-    gateStatus: report?.gatetest?.gateStatus || null,
     budgetSentence: budgetVerdictSentence({ ...(report.summary || {}), gateStatus: report?.gatetest?.gateStatus }),
     rootCause,
     enforcing,
     reportOnlyUntil,
     wouldBlock,
+    gate: gateOutcome(report),
   });
 
-  try {
-    const list = await githubRequest(
-      'GET',
-      `${GITHUB_API}/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100`,
-      token,
-    );
-    const existing = Array.isArray(list.data)
-      ? list.data.find((c) => typeof c.body === 'string' && c.body.includes(COMMENT_MARKER))
-      : null;
-
-    if (existing) {
-      const r = await githubRequest(
-        'PATCH',
-        `${GITHUB_API}/repos/${owner}/${repo}/issues/comments/${existing.id}`,
-        token,
-        { body },
-      );
-      log(`updated existing summary comment #${existing.id} (status ${r.status})`);
-    } else {
-      const r = await githubRequest(
-        'POST',
-        `${GITHUB_API}/repos/${owner}/${repo}/issues/${prNumber}/comments`,
-        token,
-        { body },
-      );
-      log(`posted new summary comment (status ${r.status})`);
-    }
-  } catch (err) {
-    log('unexpected error (non-fatal):', err && err.message ? err.message : err);
-  }
+  const result = await postSummary({
+    owner, repo, prNumber, body,
+    request: (method, apiPath, payload) => githubRequest(method, `${GITHUB_API}${apiPath}`, token, payload),
+  });
+  // Non-fatal by contract (the gate's exit code enforces), but never silent:
+  // a failed write is a workflow warning on the run page, not a log line.
+  log(`summary comment: ${describeUpsert(result)}`);
+  if (!result.ok) console.log(`::warning title=GateTest summary comment::${describeUpsert(result)}`);
   return 0;
+}
+
+/**
+ * Find-and-update the ONE GateTest comment on this PR (lib/pr-comment.js).
+ * `request(method, path, body)` resolves `{status, data}`; injected so the
+ * paging and the update/create decisions are tested without the network.
+ */
+function postSummary({ owner, repo, prNumber, body, request }) {
+  return upsertPrComment({ port: githubCommentPort({ request, owner, repo, prNumber }), body, source: 'action' });
 }
 
 // Run only when invoked directly. action.yml's grade step requires this file
@@ -363,4 +467,7 @@ if (require.main === module) {
   });
 }
 
-module.exports = { computeGrade, topFindings, renderBody, renderOverridesSection, renderFlakySection };
+module.exports = {
+  computeGrade, gateOutcome, topFindings, countListable, renderBody, renderFindingsSection,
+  renderOverridesSection, renderFlakySection, postSummary,
+};

@@ -119,19 +119,23 @@ describe('landing switches', () => {
   });
 });
 
-// Onboarding PR 1a (absorbed here): while distribution.actionPublic is false,
-// nothing a visitor can reach links or prints a path into the private
-// repository. The browser proof is website/e2e/onboarding-private-repo-links.spec.ts;
-// this is the tripwire for a NEW file that adds such a link without the flag.
+// Onboarding PR 1a (shipped inside 1b, #995): while distribution.actionPublic
+// is false, nothing a visitor can reach links or prints a path into the
+// private repository. The browser proof is
+// website/e2e/onboarding-private-links-hidden.spec.ts; this is the tripwire for
+// a NEW file that adds such a link without the flag. Both read the known
+// private routes from ONE fixture list (Doctrine #4).
 describe('private-repository links read distribution.actionPublic', () => {
-  const PRIVATE_REF = /(?:github\.com|githubusercontent\.com)\/crclabs-hq\/gatetest(?![-\w])|github\.com\/marketplace\/actions\/gatetest|uses:\s*crclabs-hq\/gatetest@/i;
+  const { PRIVATE_ROUTES, privateRoutesIn } = require('../website/e2e/fixtures/private-routes.cjs');
+  const isPrivateRef = (src) => privateRoutesIn(src).length > 0;
   const GATED_EXPORT = /\b(?:SOURCE_REPO_URL|INSTALL_SCRIPT_CMD|ACTION_USES|GITHUB_ACTION_MARKETPLACE_URL)\b/;
-  // Each reason says why the reference never reaches a visitor, or who removes it.
+  // Each reason says why the reference never reaches a visitor. A page another
+  // PR was about to fix leaves this list when that PR merges: #997 cleared
+  // quickstart/page.tsx and github/setup/page.tsx (2026-10-11), so a curl or
+  // Marketplace line coming back to either one now fails.
   const EXEMPT = {
     'components/HomeSelfScan.tsx': 'dead component: nothing imports it (asserted below)',
     'lib/trainers/hacker-news-monitor.js': 'admin-only draft marked "DO NOT POST", reviewed by Craig; never rendered on the site',
-    'github/setup/page.tsx': 'owned by #997, which removes the private-beta box and its Marketplace link',
-    'quickstart/page.tsx': 'owned by #997, which rewrites /quickstart around the npx CLI',
   };
 
   /** Files that reference the private repository (or import a gated export) without reading the flag. */
@@ -139,7 +143,7 @@ describe('private-repository links read distribution.actionPublic', () => {
     const out = [];
     for (const [rel, src] of Object.entries(files)) {
       if (rel in EXEMPT) continue;
-      const refs = PRIVATE_REF.test(src) || (rel !== 'lib/distribution.ts' && GATED_EXPORT.test(src));
+      const refs = isPrivateRef(src) || (rel !== 'lib/distribution.ts' && GATED_EXPORT.test(src));
       if (refs && !src.includes('distribution.actionPublic')) out.push(rel);
       if (rel !== 'lib/sample-report.ts' && /\bSAMPLE_REPORT_URL\b/.test(src)) out.push(`${rel} (imports SAMPLE_REPORT_URL, not SAMPLE_REPORT_LINK)`);
     }
@@ -167,6 +171,31 @@ describe('private-repository links read distribution.actionPublic', () => {
   it('every file under website/app that links into the private repository reads the flag, or is exempt with a reason', () => {
     assert.ok(Object.keys(files).length > 300, 'the walk found the app');
     assert.deepEqual(offenders(files), []);
+  });
+
+  it('every exemption names a file that exists and still references the private repository', () => {
+    for (const rel of Object.keys(EXEMPT)) {
+      assert.ok(rel in files, `${rel} is exempt but does not exist: drop the entry`);
+      assert.ok(isPrivateRef(files[rel]), `${rel} is exempt but no longer references the private repository: drop the entry`);
+    }
+  });
+
+  it('the fixture list knows every private URL the site defines, and names the sample report', () => {
+    // A constant pointing at a new private path (a second repository, a
+    // renamed workflow) must join the fixture, or neither this tripwire nor
+    // the browser proof can see it.
+    const CONSTANTS = ['ACTION_USES', 'GITHUB_ACTION_MARKETPLACE_URL', 'INSTALL_SCRIPT_CMD', 'SAMPLE_REPORT_URL', 'SOURCE_REPO_URL'];
+    const src = read('website/app/lib/distribution.ts') + read('website/app/lib/sample-report.ts');
+    const value = (name) => {
+      const m = new RegExp(`^export const ${name}(?::[^=]+)?\\s*=\\s*"([^"]+)"`, 'm').exec(src);
+      assert.ok(m, `${name} is not a string literal in distribution.ts or sample-report.ts`);
+      return m[1];
+    };
+    for (const name of CONSTANTS) assert.ok(isPrivateRef(value(name)), `${name} (${value(name)}) matches no known private route`);
+    assert.ok(privateRoutesIn(value('SAMPLE_REPORT_URL')).includes('sample-report'), 'the sample report is a named route in the fixture');
+    for (const r of PRIVATE_ROUTES) assert.ok(privateRoutesIn(r.example).includes(r.id), `${r.id} does not match its own example`);
+    assert.deepEqual(privateRoutesIn('https://github.com/apps/gatetest-hq/installations/new'), [], 'the public App is not a private route');
+    assert.deepEqual(privateRoutesIn('https://github.com/crclabs-hq/gatetest-arena'), [], 'a public sibling repository is not a private route');
   });
 
   it('the dead component exemption stays true: nothing imports HomeSelfScan', () => {

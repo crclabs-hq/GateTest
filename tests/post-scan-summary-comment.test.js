@@ -119,27 +119,30 @@ describe('topFindings', () => {
 });
 
 describe('renderBody', () => {
-  it('includes the idempotency marker, grade, and counts', () => {
+  it('carries the ONE shared marker (lib/pr-comment.js), grade, and counts', () => {
+    const { PR_COMMENT_MARKER } = require('../lib/pr-comment');
     const body = renderBody({
       grade: { grade: 'B', score: 78, passed: 8, total: 10, errors: 2, warnings: 1, findings: [] },
       runUrl: 'https://github.com/o/r/actions/runs/123',
     });
-    assert.match(body, /<!-- gatetest-scan-summary -->/);
+    assert.ok(body.includes(PR_COMMENT_MARKER), 'the same marker the App writes');
+    assert.doesNotMatch(body, /<!-- gatetest-scan-summary -->/, 'the old Action-only marker is matched, never written');
     assert.match(body, /Grade B \(78\/100\)/);
     assert.match(body, /8\/10.*modules passed/);
     assert.match(body, /2.*error/);
     assert.match(body, /https:\/\/github\.com\/o\/r\/actions\/runs\/123/);
   });
 
-  it('omits the findings <details> block when there are no findings', () => {
+  it('omits the findings section when there are no findings', () => {
     const body = renderBody({
       grade: { grade: 'A', score: 100, passed: 10, total: 10, errors: 0, warnings: 0, findings: [] },
       runUrl: 'https://example.com',
     });
     assert.doesNotMatch(body, /<details>/);
+    assert.doesNotMatch(body, /What matters/);
   });
 
-  it('lists each finding with severity and module when present', () => {
+  it('lists each finding inline — mark, word and module — never inside a collapsed block', () => {
     const body = renderBody({
       grade: {
         grade: 'C', score: 65, passed: 6, total: 10, errors: 3, warnings: 1,
@@ -147,8 +150,9 @@ describe('renderBody', () => {
       },
       runUrl: 'https://example.com',
     });
-    assert.match(body, /<details>/);
-    assert.match(body, /\*\*\[error\]\*\* `secrets` — API key found/);
+    assert.match(body, /### What matters \(1 of 1, blocking first\)/);
+    assert.match(body, /^- ◆ \*\*Error\*\* `secrets` — API key found$/m);
+    assert.doesNotMatch(body, /<details>/);
   });
 
   // The Fifty, move 14 — a model-judged finding is labelled so a reviewer
@@ -164,8 +168,8 @@ describe('renderBody', () => {
       },
       runUrl: 'https://example.com',
     });
-    assert.match(body, /\*\*\[error\]\*\* `aiReview` _\(model-judged\)_ — Likely race condition/);
-    assert.match(body, /\*\*\[error\]\*\* `secrets` — API key found/);
+    assert.match(body, /`aiReview` _\(model-judged\)_ — Likely race condition/);
+    assert.match(body, /`secrets` — API key found/);
     assert.doesNotMatch(body, /`secrets` _\(model-judged\)_/);
   });
 });
@@ -216,5 +220,101 @@ describe('renderBody — accepted risks section', () => {
       overrides: [],
     });
     assert.doesNotMatch(body, /Accepted risks/);
+  });
+});
+
+// ── The headline follows the GATE, never the grade ───────────────────────────
+// Review of move 7 (2026-10-16): the real Action script, run on a report whose
+// quick scan BLOCKED on three findings (a live key among them), headlined
+// "## ● GateTest — Grade B (86/100)" — the passed mark directly above
+// "■ Blocking" items, because gradeMark() read the grade alone. A failure
+// must never render as success (docs/DOCTRINE.md §1). These run the script
+// itself, as action.yml does, with fetch faked at the network edge.
+describe('the headline mark comes from the gate outcome, not the grade', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { spawnSync } = require('node:child_process');
+  const SCRIPT = path.join(__dirname, '..', 'scripts', 'post-scan-summary-comment.js');
+
+  /** Runs the script on `report`; returns the body it POSTed (null if none). */
+  function postedBody(report) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-summary-'));
+    try {
+      fs.mkdirSync(path.join(dir, '.gatetest', 'reports'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.gatetest', 'reports', 'gatetest-report-latest.json'), JSON.stringify(report));
+      fs.writeFileSync(path.join(dir, 'event.json'), JSON.stringify({ pull_request: { number: 7 } }));
+      const record = path.join(dir, 'requests.jsonl');
+      const preload = path.join(dir, 'fake-fetch.js');
+      fs.writeFileSync(preload, `
+        const fs = require('fs');
+        globalThis.fetch = async (url, init = {}) => {
+          const method = init.method || 'GET';
+          fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({ method, url, body: init.body || null }) + String.fromCharCode(10));
+          const reply = (status, data) => ({ status, text: async () => JSON.stringify(data) });
+          if (method === 'GET') return reply(200, []);
+          if (method === 'POST') return reply(201, { id: 1 });
+          return reply(404, null);
+        };
+      `);
+      const env = {
+        ...process.env,
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_TOKEN: 'test-token-not-a-secret', // gluecron:allow-secret
+        GITHUB_REPOSITORY: 'o/r',
+        GITHUB_EVENT_PATH: path.join(dir, 'event.json'),
+        GITHUB_WORKSPACE: dir,
+        GITHUB_SERVER_URL: 'https://github.com',
+        GITHUB_RUN_ID: '42',
+      };
+      const r = spawnSync(process.execPath, ['--require', preload, SCRIPT], { env, encoding: 'utf8', timeout: 30000 });
+      assert.strictEqual(r.status, 0, r.stderr);
+      if (!fs.existsSync(record)) return null;
+      const post = fs.readFileSync(record, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).find((c) => c.method === 'POST');
+      return post ? JSON.parse(post.body).body : null;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const blockingFinding = (i) => ({
+    id: `secrets:key:${i}`, module: 'secrets', rule: 'secrets:live-key', severity: 'error', confidence: 1,
+    blocking: true, file: `src/k${i}.js`, line: 1, message: `live key ${i}`,
+  });
+  const report = (over = {}) => ({
+    gatetest: { gateStatus: 'PASSED' },
+    summary: { modules: { total: 50, passed: 47 }, checks: { errors: 0, warnings: 0, blockingErrors: 0 }, enforcing: true },
+    findings: [],
+    ...over,
+  });
+  const headline = (body) => body.split('\n').find((l) => l.startsWith('## '));
+
+  it('a BLOCKED gate with a B grade is headlined with the failed mark and the word', () => {
+    const body = postedBody(report({
+      gatetest: { gateStatus: 'BLOCKED' },
+      summary: { modules: { total: 50, passed: 47 }, checks: { errors: 3, warnings: 0, blockingErrors: 3 }, enforcing: true },
+      findings: [1, 2, 3].map(blockingFinding),
+    }));
+    assert.ok(body, 'the script posted a comment');
+    assert.match(headline(body), /Grade B/, 'the fixture really is a B');
+    assert.match(headline(body), /^## ■ GateTest — Blocked/);
+    assert.doesNotMatch(headline(body), /●/, 'the passed mark never heads a blocked gate');
+  });
+
+  it('control: a PASSED gate with a good grade keeps the passed mark', () => {
+    const body = postedBody(report());
+    assert.match(headline(body), /^## ● GateTest — Passed · Grade A/);
+  });
+
+  it('a PASSED gate with a low grade is advisory, never the failed mark', () => {
+    const body = postedBody(report({ summary: { modules: { total: 10, passed: 3 }, checks: { errors: 2, warnings: 0, blockingErrors: 0 }, enforcing: true } }));
+    assert.match(headline(body), /^## ◐ GateTest — Passed · Grade F/);
+  });
+
+  it('a report with no gate status, or an empty checkout, cannot tell — it never says passed', () => {
+    const unknown = postedBody(report({ gatetest: {} }));
+    assert.match(headline(unknown), /^## ◌ GateTest — Cannot tell/);
+    const empty = postedBody(report({ summary: { modules: { total: 50, passed: 50 }, checks: { errors: 0, warnings: 0, blockingErrors: 0 }, enforcing: true, nothingChecked: true } }));
+    assert.match(headline(empty), /^## ◌ GateTest — Cannot tell/);
   });
 });

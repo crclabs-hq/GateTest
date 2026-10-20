@@ -33,7 +33,7 @@ const { scanExitCode } = require('../src/core/json-output');
 const { USAGE_EXIT_CODE } = require('../src/core/cli-args');
 const { plainSummaryLines } = require('../src/core/plain-summary');
 const { ConsoleReporter } = require('../src/reporters/console-reporter');
-const { renderBody } = require('../scripts/post-scan-summary-comment');
+const { renderBody, gateOutcome } = require('../scripts/post-scan-summary-comment');
 
 const BIN = path.join(__dirname, '..', 'bin', 'gatetest.js');
 // eslint-disable-next-line no-control-regex
@@ -197,13 +197,33 @@ describe('every surface — no pass wording on a budget cut', () => {
     assert.match(capture(passed), /GATE: PASSED/);
   });
 
-  test('PR summary comment: the shape replaces the grade dot', () => {
-    const grade = { grade: 'F', score: 0, errors: 0, warnings: 0, total: 0, passed: 0, findings: [] };
-    const body = renderBody({ grade, runUrl: 'x', overrides: [], deferred: [], gateStatus: 'NOT_CHECKED', budgetSentence: budgetVerdictSentence(notChecked) });
-    assert.match(body, /## ◌ GateTest/);
-    assert.match(body, /Not checked: the 0s budget ran out/);
-    const okBody = renderBody({ grade: { ...grade, grade: 'A', score: 100 }, runUrl: 'x', overrides: [], deferred: [], gateStatus: 'PASSED', budgetSentence: null });
-    assert.match(okBody, /## 🟢 GateTest/);
+  test('PR summary comment: a budget cut headlines Partial / Not checked, never Passed; a real pass still does (control)', () => {
+    const grade = { grade: 'A', score: 100, errors: 0, warnings: 0, total: 0, passed: 0, findings: [] };
+    const render = (summary) => {
+      const report = { gatetest: { gateStatus: summary.gateStatus }, summary: { ...summary, enforcing: true } };
+      return renderBody({
+        grade, runUrl: 'x', overrides: [], deferred: [],
+        gate: gateOutcome(report),
+        budgetSentence: budgetVerdictSentence(summary),
+      });
+    };
+    // Grade A over a run that inspected nothing: the headline must not borrow the grade's pass.
+    const cut = render(notChecked);
+    assert.match(cut, /^.*## ◌ GateTest — Not checked/m);
+    assert.match(cut, /Not checked: the 0s budget ran out/);
+    assert.doesNotMatch(cut, /GateTest — Passed/);
+    const partial = render({
+      ...notChecked, gateStatus: 'PARTIAL',
+      budget: { seconds: 5, intended: 42, ran: 10, deferredCount: 32, deferred: ['memory'] },
+      modules: { total: 10, passed: 10, failed: 0, skipped: 0 },
+    });
+    assert.match(partial, /## ◐ GateTest — Partial/);
+    assert.match(partial, /Partial: 10 of 42 modules ran and none blocked/);
+    assert.doesNotMatch(partial, /GateTest — Passed/);
+    // Control: a real PASSED keeps its pass headline and carries no budget sentence.
+    const ok = render(passed);
+    assert.match(ok, /## ● GateTest — Passed/);
+    assert.doesNotMatch(ok, /never started|Not checked/);
   });
 });
 
