@@ -992,8 +992,15 @@ class GateTestRunner extends EventEmitter {
     });
 
     if (!mod) {
-      result.skip(`Module "${name}" not registered`);
-      this.emit('module:skip', result);
+      // A name that matches no module ran nothing. It used to be a [SKIP]
+      // that left GATE: PASSED over zero checks (`--module doesNotExist`,
+      // or an MCP scan_local `modules` typo). It is a failed module now, so
+      // the gate blocks: zero work is never a pass (Doctrine #1).
+      const message = `Module "${name}" not registered — nothing was checked`;
+      result.start();
+      result.addCheck('module:not-registered', false, { severity: 'error', message });
+      result.fail(message);
+      this.emit('module:end', result);
       return result;
     }
 

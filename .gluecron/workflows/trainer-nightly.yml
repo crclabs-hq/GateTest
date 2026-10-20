@@ -1,0 +1,357 @@
+name: Flywheel Trainer — Nightly
+
+# Runs every night at 03:00 UTC. Ingests the last 30d of git history into the
+# session-fix corpus, runs the flywheel trainers, and opens (or updates) one
+# rolling pull request with the combined report. Run from Gluecron instead of
+# GitHub Actions (stalled since 2026-10-08; docs/ops/off-github.md). Same
+# trainers, same commands, as .github/workflows/trainer-nightly.yml, which
+# stays beside this file until this one is proven.
+#
+# Trainer inventory (unchanged):
+#   1. pattern-miner          — recurring patterns + under-tested modules
+#   2. recipe-promoter        — patterns → recipe proposals
+#   3. recipe-auto-promoter   — high-confidence swaps → pending rule files
+#   4. regression-test-generator — under-tested modules → .pending.test.js
+#   5. cross-repo-promoter    — anonymised structural rewrite vectors
+#   6. confidence-calibrator  — dismissal rates → severity downgrades
+#   7. adversarial-mutator    — self-tests the gate by mutating known-good code
+#   8. hacker-news-monitor    — HN mentions + competitor pain-points → drafts
+#                               FOR CRAIG REVIEW (read-only API, never posts)
+# Read-only on source code: nothing modifies modules, tests or rules directly.
+# Pending rule files and test stubs land in the trainer PR for human review.
+#
+# What changed from the GitHub file, and why (Gluecron facts are from
+# ccantynz/Gluecron.com main, checked 2026-10-18):
+#
+#   1. NO AUTO-MERGE. The original ended with `gh pr ready` and
+#      `gh pr merge --auto --squash`. Neither is ported. The merge contract
+#      (header of .gluecron/workflows/ci.yml) is a recorded GREEN "CI — merge
+#      gate" run on the PR's exact head plus an independent review, so a bot
+#      must not merge its own PR. The PR is opened or updated and waits.
+#
+#   2. THE PR IS OPENED THROUGH THE REST API, not `gh`. `gh` is not on the
+#      runner image and Gluecron serves no GraphQL (docs/GITHUB_API_COMPAT.md).
+#      scripts/ops/forge-rest.js (the one REST client) and
+#      scripts/ops/trainer-pr.js call GITHUB_API_URL, which a Gluecron step
+#      gets set to `<server>/api/v3` (src/lib/workflow-token.ts:570-580,
+#      applied to step env at src/lib/workflow-runner.ts:2087). The routes
+#      used are GET/POST/PATCH /pulls, /issues, /labels there, and
+#      POST /labels + POST .../actions/workflows/ci.yml/dispatches on
+#      GLUECRON_API_URL (`/api/v2`); the job token's /api/v3 allowlist has
+#      neither of those two (V3_RULES at workflow-token.ts:395 has no label
+#      create and no dispatch; V2_RULES at :355 has both). The `permissions:`
+#      block below is read by parsePermissionsBlock (:162); the default is
+#      contents:read only (defaultPermissions, :142).
+#
+#   3. THE BRANCH IS PUSHED WITH THE JOB TOKEN. `${{ secrets.GITHUB_TOKEN }}`
+#      is a per-job `gcwt_` token (workflow-token.ts: "Per-job workflow
+#      tokens"). It is accepted as a git credential on Smart HTTP: the option
+#      is `allowWorkflowToken` (src/lib/git-push-auth.ts:101), it is off
+#      unless the caller turns it on (git-push-auth.ts:366 Bearer, :381 Basic)
+#      and src/routes/git.ts turns it on for fetch/clone (:824) and for
+#      receive-pack (:213), so no owner setting is involved. A push needs
+#      `contents: write` (git.ts workflowTokenPushRefusal says so by name),
+#      which the `permissions:` block below asks for. The token is handed to
+#      git through GIT_CONFIG_* environment variables, never on a command
+#      line where `ps` would show it. The push and the PR are made as the run's
+#      actor and meet branch protection, rulesets and the secret scan like
+#      any other push.
+#
+#   4. A PUSH OR PR MADE WITH THE TOKEN STARTS NO RUN (workflow-token.ts
+#      workflowTokenSuppressesRun; pr-workflow-sync.ts:211,
+#      push-workflow-sync.ts:278), except workflow_dispatch. So the last step
+#      dispatches ci.yml on the branch, exactly what
+#      scripts/ops/dispatch-required-ci.sh did on GitHub. That run, GREEN on
+#      the head, is the half of the merge contract this workflow can supply.
+#
+#   5. THE PUBLISH WORKS IN A FRESH CLONE under $RUNNER_TEMP, not in the job's
+#      checkout. The runner's checkout can be shared (RUNNER-POOL.md), and
+#      `git checkout -B` plus a force-push from it would move a tree other
+#      jobs read. The trainers still write their pending files into the
+#      checkout; the publish step copies them across. Listing the branch on
+#      the remote is checked (git ls-remote exit 2 = absent, any other failure
+#      stops the step): the original swallowed a failed fetch and then
+#      force-pushed, which would have erased unmerged nights.
+#
+#   6. The artifact upload (`actions/upload-artifact`, 90 days) is not ported:
+#      `uses:` steps do not run here. The same reports are committed under
+#      docs/trainer/ in the PR, which is the durable copy.
+#
+#   7. The job `timeout-minutes` is declared, so the run gets one budget
+#      instead of 10 minutes a step (src/lib/run-timeouts.ts; step-level
+#      `timeout-minutes` is honoured too, workflow-parser-ext.ts:658).
+#
+# THREE STATES (docs/DOCTRINE.md, principle 1). Anything that was not
+# verified is written to .gatetest-train/not-checked.txt, printed as
+# "NOT CHECKED", listed in the PR body, and turns the final step RED. Today
+# that means: DATABASE_URL unset (the confidence-calibrator then reads no
+# finding_dismissals and its report is empty, not clean), a shallow git
+# history (the ingest saw fewer commits than the last 30 days), an empty
+# pattern-miner report. A green run therefore means those inputs were there.
+#
+# Secrets (Gluecron → ccantynz/gatetest → Settings → Secrets), each reaching a
+# step only through that step's own `env:` (workflow-runner.ts declaredStepEnv,
+# :1308):
+#   DATABASE_URL — production's database, for the confidence-calibrator.
+#                  Set by Craig. Unset → NOT CHECKED, run red.
+#   GITHUB_TOKEN — minted per job; not a stored secret.
+
+on:
+  schedule:
+    - cron: '0 3 * * *'   # 03:00 UTC nightly
+  workflow_dispatch: {}
+
+# contents: push the rolling branch. pull-requests: open/update the PR.
+# actions: dispatch ci.yml on that branch (item 4).
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  train:
+    name: Train flywheel
+    runs-on: self
+    timeout-minutes: 90
+    steps:
+      - name: Git history depth (the ingest reads 30 days of it)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .gatetest-train
+          : > .gatetest-train/not-checked.txt
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+            export GIT_CONFIG_VALUE_0="Authorization: Bearer ${GITHUB_TOKEN}"
+            if ! git fetch --quiet --unshallow "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git" main; then
+              echo "could not deepen the shallow checkout from ${GITHUB_SERVER_URL%/}"
+            fi
+          fi
+          SHALLOW=$(git rev-parse --is-shallow-repository)
+          N=$(git rev-list --count --since='30 days ago' HEAD)
+          echo "history: ${N} commit(s) in the last 30 days, shallow=${SHALLOW}"
+          if [ "$SHALLOW" = "true" ] || [ "$N" -lt 1 ]; then
+            echo "git history: shallow=${SHALLOW}, ${N} commit(s) visible in the last 30 days, so the ingest and the pattern-miner saw less than the real history" >> .gatetest-train/not-checked.txt
+            echo "NOT CHECKED: git history is incomplete (shallow=${SHALLOW}, ${N} commit(s) in 30 days)"
+          fi
+
+      - name: Install (no-op if no deps)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --ignore-scripts
+          fi
+
+      - name: Ingest last 30d of git history into session-fix corpus
+        run: |
+          node -e "
+            const ST = require('./src/core/session-telemetry.js');
+            const stats = ST.ingestGitHistory({ since: '30 days ago' });
+            console.log('ingest:', JSON.stringify(stats));
+          "
+
+      - name: Run pattern-miner trainer
+        run: |
+          mkdir -p .gatetest-train
+          node website/app/lib/trainers/pattern-miner.js > .gatetest-train/report.md
+          # Also dump the raw JSON next to the report
+          node -e "
+            const PM = require('./website/app/lib/trainers/pattern-miner.js');
+            PM.mine().then((r) => {
+              require('fs').writeFileSync('.gatetest-train/report.json', JSON.stringify(r, null, 2));
+            });
+          "
+          echo "pattern-miner report: $(wc -l < .gatetest-train/report.md) lines"
+
+      - name: Run recipe-promoter trainer
+        run: |
+          node website/app/lib/trainers/recipe-promoter.js > .gatetest-train/recipe-promoter.md
+          node -e "
+            const RP = require('./website/app/lib/trainers/recipe-promoter.js');
+            RP.propose().then((r) => {
+              require('fs').writeFileSync('.gatetest-train/recipe-promoter.json', JSON.stringify(r, null, 2));
+            });
+          "
+
+      - name: Run regression-test-generator trainer
+        run: |
+          # Trainer writes pending tests under tests/auto-generated/, which the
+          # publish step copies into the trainer PR for human review.
+          node website/app/lib/trainers/regression-test-generator.js > .gatetest-train/regression-test-generator.md
+          node -e "
+            const RTG = require('./website/app/lib/trainers/regression-test-generator.js');
+            RTG.generate().then((r) => {
+              require('fs').writeFileSync('.gatetest-train/regression-test-generator.json', JSON.stringify(r, null, 2));
+            });
+          "
+
+      - name: Run adversarial-mutator trainer (self-test the gate)
+        # Budgeted: 10 files × 5 mutations × quick suite. Caps wall time.
+        timeout-minutes: 30
+        run: |
+          node website/app/lib/trainers/adversarial-mutator.js > .gatetest-train/adversarial-mutator.md
+          # JSON written by the CLI's main() directly to ~/.gatetest/trainers/
+          # — copy it next to the other reports.
+          if [ -f "$HOME/.gatetest/trainers/adversarial-mutator-latest.json" ]; then
+            cp "$HOME/.gatetest/trainers/adversarial-mutator-latest.json" .gatetest-train/adversarial-mutator.json
+          fi
+
+      - name: Run recipe-auto-promoter trainer
+        # Reads recipe-promoter proposals → generates pending rule files under
+        # website/app/lib/rule-based-fixer-pending/ for human review. Only
+        # high-confidence token-swap proposals (≥2 agreeing commits); never
+        # auto-applies rules. A thin corpus is a clean exit 0 inside the
+        # trainer, so a non-zero exit is a crash and fails the run.
+        run: |
+          node website/app/lib/trainers/recipe-auto-promoter.js > .gatetest-train/recipe-auto-promoter.md
+          if [ -f "$HOME/.gatetest/trainers/recipe-auto-promoter-latest.json" ]; then
+            cp "$HOME/.gatetest/trainers/recipe-auto-promoter-latest.json" .gatetest-train/recipe-auto-promoter.json
+          fi
+
+      - name: Run cross-repo-promoter trainer
+        # Reads the local session-fix corpus → anonymised structural rewrite
+        # vectors in ~/.gatetest/cross-repo-corpus/. No-op on an empty corpus
+        # (exit 0); anything else is a crash worth seeing.
+        run: |
+          node website/app/lib/trainers/cross-repo-promoter.js > .gatetest-train/cross-repo-promoter.md
+          if [ -f "$HOME/.gatetest/trainers/cross-repo-promoter-latest.json" ]; then
+            cp "$HOME/.gatetest/trainers/cross-repo-promoter-latest.json" .gatetest-train/cross-repo-promoter.json
+          fi
+
+      - name: Run confidence-calibrator trainer
+        # Reads finding_dismissals from the database and recommends per-rule
+        # severity downgrades. Without DATABASE_URL the trainer degrades to an
+        # empty report with exit 0 — which looks identical to "no dismissals".
+        # Here that case is recorded as NOT CHECKED instead.
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          case "$DATABASE_URL" in
+            ''|'${{'*)
+              unset DATABASE_URL
+              echo "NOT CHECKED: DATABASE_URL is not set in Gluecron's secrets for ccantynz/gatetest, so the confidence-calibrator read no finding_dismissals"
+              echo "confidence-calibrator: DATABASE_URL is not set in Gluecron's secrets, so its report is empty, not clean" >> .gatetest-train/not-checked.txt
+              ;;
+          esac
+          node website/app/lib/trainers/confidence-calibrator.js > .gatetest-train/confidence-calibrator.md
+          if [ -f "$HOME/.gatetest/trainers/confidence-calibrator-latest.json" ]; then
+            cp "$HOME/.gatetest/trainers/confidence-calibrator-latest.json" .gatetest-train/confidence-calibrator.json
+          fi
+
+      - name: Run hacker-news-monitor trainer
+        # Read-only sweep of the public HN Algolia API: GateTest mentions,
+        # competitor pain-points, draft replies marked FOR CRAIG REVIEW. Never
+        # posts anywhere. Authorized by Craig 2026-06-12 (Boss Rule #7).
+        run: |
+          node website/app/lib/trainers/hacker-news-monitor.js > .gatetest-train/hacker-news.md
+          if [ -f "$HOME/.gatetest/trainers/hacker-news-latest.json" ]; then
+            cp "$HOME/.gatetest/trainers/hacker-news-latest.json" .gatetest-train/hacker-news.json
+          fi
+
+      - name: Open / update trainer PR (never merges)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # ROLLING BRANCH, NOT A DATED ONE (2026-08-04). Each night adds its own
+          # dated files, so an unmerged day's evidence lives only on its branch.
+          # Rebuild from main and carry the previous rolling branch's
+          # docs/trainer/ forward: one PR, always based on current main, holding
+          # every not-yet-merged night. Dated filenames never collide.
+          BRANCH="flywheel/trainer-report"
+          SRC="$PWD"
+          NC="$SRC/.gatetest-train/not-checked.txt"
+          if [ ! -s .gatetest-train/report.md ]; then
+            echo "NOT CHECKED: the pattern-miner report is empty, so no trainer PR was opened or updated"
+            echo "pattern-miner: empty report, so no trainer PR was opened or updated tonight" >> "$NC"
+            exit 0
+          fi
+
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          export GIT_CONFIG_VALUE_0="Authorization: Bearer ${GITHUB_TOKEN}"
+          URL="${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
+          WORK="${RUNNER_TEMP:-/tmp}/trainer-publish"
+          rm -rf "$WORK"
+          git clone --quiet --depth 1 --branch main "$URL" "$WORK"
+          cd "$WORK"
+          git config user.name  "gatetest-trainer[bot]"
+          git config user.email "gatetest-trainer@users.noreply.github.com"
+          git checkout -q -B "$BRANCH"
+
+          # Absent branch (ls-remote exit 2) is fine; any other failure stops
+          # here, because pushing without seeing the branch could erase nights.
+          REMOTE_SHA=""
+          if REMOTE_OUT=$(git ls-remote --exit-code --heads origin "$BRANCH"); then
+            REMOTE_SHA=${REMOTE_OUT%%[[:space:]]*}
+          else
+            RC=$?
+            if [ "$RC" -ne 2 ]; then
+              echo "cannot list $BRANCH on the remote (git exit $RC); not publishing, so no unmerged night is overwritten" >&2
+              exit 1
+            fi
+          fi
+          if [ -n "$REMOTE_SHA" ]; then
+            git fetch --quiet --depth 1 origin "$BRANCH"
+            if git checkout FETCH_HEAD -- docs/trainer/ 2>/dev/null; then
+              echo "carried forward $(git diff --cached --name-only -- docs/trainer/ | wc -l) unmerged report file(s)"
+            else
+              echo "no docs/trainer/ on $BRANCH yet — nothing to carry forward"
+            fi
+          fi
+
+          mkdir -p docs/trainer
+          DATE=$(date -u +%Y-%m-%d)
+          cp "$SRC/.gatetest-train/report.md"   "docs/trainer/${DATE}-pattern-miner.md"
+          cp "$SRC/.gatetest-train/report.json" "docs/trainer/${DATE}-pattern-miner.json"
+          # Optional reports: a trainer that did not run this night leaves no
+          # file, which is information, not an error to swallow — say which.
+          for name in recipe-promoter regression-test-generator adversarial-mutator recipe-auto-promoter cross-repo-promoter confidence-calibrator hacker-news; do
+            for ext in md json; do
+              if [ -f "$SRC/.gatetest-train/$name.$ext" ]; then
+                cp "$SRC/.gatetest-train/$name.$ext" "docs/trainer/${DATE}-$name.$ext"
+              else
+                echo "no $name.$ext this run"
+              fi
+            done
+          done
+
+          # recipe-auto-promoter writes pending rule files, regression-test-
+          # generator writes pending test stubs: both for human review.
+          for d in website/app/lib/rule-based-fixer-pending tests/auto-generated; do
+            if [ -d "$SRC/$d" ]; then
+              mkdir -p "$d"
+              cp -R "$SRC/$d/." "$d/"
+              git add "$d"
+            fi
+          done
+
+          git add docs/trainer/
+          if git diff --cached --quiet; then
+            echo "no new files against main plus the rolling branch — nothing to publish tonight"
+            exit 0
+          fi
+          git -c commit.gpgsign=false commit -q -m "chore(trainer): all-8-trainers report ${DATE}"
+          if [ -n "$REMOTE_SHA" ]; then
+            git push --force-with-lease="${BRANCH}:${REMOTE_SHA}" origin "$BRANCH"
+          else
+            git push origin "$BRANCH"
+          fi
+
+          # Open or update the PR, then start the merge gate on its head.
+          # No merge, no auto-merge (header, item 1).
+          cd "$SRC"
+          node scripts/ops/trainer-pr.js --branch "$BRANCH" --base main --date "$DATE" --not-checked "$NC" --dispatch ci.yml
+
+      - name: Verdict — what was NOT checked
+        if: always()
+        run: |
+          NC=.gatetest-train/not-checked.txt
+          if [ ! -f "$NC" ]; then
+            echo "NOT CHECKED: the setup step never ran, so nothing about tonight's inputs is known"
+            exit 1
+          fi
+          if [ -s "$NC" ]; then
+            echo "NOT CHECKED tonight. This run is red on purpose, so a gap is not read as a clean night:"
+            sed 's/^/  - /' "$NC"
+            exit 1
+          fi
+          echo "no input gaps were recorded by this workflow"

@@ -12,12 +12,40 @@ name: Fleet crawl
 # red only if the crawl could not be started at all.
 #
 # Differences, and why:
-#   - NOT PORTED: "Escalate two misses in a row" (scripts/ops/fleet-crawl-escalate.js).
-#     It reads the previous run's artifact and opens a GitHub issue through
-#     `gh api`. Gluecron's shared runner keeps no artifacts and this run holds
-#     no GitHub token. The summary below is printed to the log instead.
-#   - No artifact upload (skipped on the shared runner); the result JSON is
-#     printed to the log.
+#   - PORTED (2026-10-18): "Escalate two misses in a row"
+#     (scripts/ops/fleet-crawl-escalate.js), as the last two steps below: the
+#     result file is uploaded, then the escalation reads the PREVIOUS run's
+#     artifact and opens ONE issue on ccantynz/gatetest when the same platform
+#     missed twice running, commenting on it instead of opening a second.
+#     Gluecron facts, read from ccantynz/Gluecron.com main:
+#       * `actions/upload-artifact@v4` is translated to the built-in
+#         gluecron/upload-artifact@v1 (src/lib/uses-dispatch.ts:37) and, on a
+#         runner with its own checkout, runs ON the runner
+#         (src/lib/actions/remote-builtins.ts:72 RUNNER_BUILTINS, :448
+#         uploadArtifact). It takes `name` and `path` only: retention-days and
+#         if-no-files-found are not read, and a missing file fails the step.
+#       * The job token is `secrets.GITHUB_TOKEN`: contents:read unless a
+#         `permissions:` block widens it, revoked at job end
+#         (src/lib/workflow-token.ts:142, :162); a secret reaches a step only
+#         through that step's own `env:`, so only the escalation step has it.
+#       * The script reads $GITHUB_API_URL (= <gluecron>/api/v3, :570) and uses
+#         only GitHub-shaped routes. It lists issues and opens/comments on one
+#         (V3_RULES :395-424, issues:read/write: allowed).
+#       * NOT REACHABLE TODAY: the previous run's artifact. The
+#         artifact routes exist (/api/v3/repos/:o/:r/actions/artifacts,
+#         src/routes/github-compat.ts:583 list, :609 zip) but neither V2_RULES (:355) nor
+#         V3_RULES (:395) of the job-token allowlist lists them, so the token
+#         is refused. `download-artifact` with `run-id: previous` is no way
+#         round it: it only resolves a run for in-process steps
+#         (src/lib/actions/download-artifact-action.ts:86); the on-runner form
+#         (remote-builtins.ts:470) ignores `run-id` and reads this run's own
+#         artifacts. So on the first miss the step prints "NOT CHECKED —
+#         previous result unavailable (the artifact list was refused (HTTP
+#         403 ...))" and opens nothing. It is wired and tested, and starts
+#         working the day Gluecron adds the two artifact GETs to the
+#         allowlist; `actions: read` below is the permission that opens them.
+#     The escalation never turns the run red (the script always exits 0),
+#     exactly as `continue-on-error` kept it green on GitHub.
 #   - Gluecron caps a single step at 30 minutes and a run at 60
 #     (lib/workflow-runner.ts STEP_BUDGET_HARD_CAP_MS, STUCK_RUN_MS). The
 #     GitHub crawl step allowed 45; a crawl cut off at 30 is resolved to
@@ -29,6 +57,14 @@ on:
   schedule:
     - cron: '53 5 * * *'
   workflow_dispatch: {}
+
+# Minimal permissions (default is contents:read). issues:write is for the one
+# escalation issue; actions:read is what reading the previous run's artifact
+# needs once Gluecron's job-token allowlist lists those routes (header).
+permissions:
+  contents: read
+  issues: write
+  actions: read
 
 concurrency:
   group: fleet-crawl
@@ -52,3 +88,23 @@ jobs:
           node scripts/ops/fleet-crawl-summary.js --result fleet-crawl-result.json --step-outcome "$outcome"
           echo "----- fleet-crawl-result.json"
           cat fleet-crawl-result.json
+
+      # The result file goes up under the name the NEXT day's escalation looks
+      # for (lib.ARTIFACT_NAME). A missing file fails this step: the crawl step
+      # above always writes it, and an upload that silently did nothing is how
+      # the next day's comparison would quietly never happen.
+      - name: Upload the run artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-crawl-result
+          path: fleet-crawl-result.json
+
+      # Best-effort and never red: the script exits 0 and prints NOT CHECKED
+      # for anything it could not establish (no token, artifact list refused,
+      # no previous artifact, issue list or write refused).
+      - name: Escalate two misses in a row
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/ops/fleet-crawl-escalate.js --current fleet-crawl-result.json
