@@ -25,6 +25,7 @@ const MATRIX_SPECS = [
   "**/onboarding-landing.spec.ts",
   "**/onboarding-one-baseline-vocabulary.spec.ts",
   "**/onboarding-onboarding-e2e-matrix.spec.ts",
+  "**/onboarding-private-links-hidden.spec.ts",
   "**/onboarding-signin-saves-the-scan.spec.ts",
   "**/tap-targets.spec.ts",
   "**/trust-fp-counter.spec.ts",
@@ -63,8 +64,8 @@ export default defineConfig({
   projects: [
     ...PROJECT_NAMES.map(project),
     // The default visitor: OS preference only, no stored choice — what the
-    // main-era specs (admin-tokens, onboarding-landing-scan-box,
-    // onboarding-private-repo-links) assert against, including "no
+    // main-era specs (admin-tokens, onboarding-landing-scan-box) assert
+    // against, including "no
     // data-theme until a choice is stored".
     {
       name: "system",
