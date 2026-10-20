@@ -55,7 +55,7 @@ const { resolvePlaywright, slugifyRoute } = require('../core/screenshot-capture'
 // edit, not just THAT pixels changed.
 const { extractDiffRegions, collectVisualFacts, renderFactsDigest } = require('../core/visual-facts');
 const { botUserAgent } = require('../core/site-url');
-const { resolveMemoryRoot, artifactsDisabled, ENV_REPORT_DIR } = require('../core/report-paths');
+const { resolveVisualStorage, artifactsDisabled } = require('../core/report-paths');
 
 const DEFAULT_VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 900 },
@@ -278,16 +278,10 @@ class VisualRegressionModule extends BaseModule {
   }
 
   // Where baselines are read from and where this run may write (see the
-  // header). `baselineDir` is the committed input; `artifactDir` is the
-  // same dir by default and `<report-dir>/visual-baselines` when the
-  // customer named a report dir, the one place they agreed GateTest may
-  // write (report-paths.js resolveMemoryRoot).
+  // header) — report-paths.js resolveVisualStorage, the one definition the
+  // get_visual_diff MCP tool reads through as well.
   _resolveStorage(config, moduleCfg) {
-    const baselineDir = moduleCfg.baselineDir || path.join(config.projectRoot, '.gatetest', 'visual-baselines');
-    const artifactDir = process.env[ENV_REPORT_DIR]
-      ? path.join(resolveMemoryRoot(config.projectRoot), 'visual-baselines')
-      : baselineDir;
-    return { baselineDir, artifactDir, artifactsOff: artifactsDisabled(config) };
+    return { ...resolveVisualStorage(config.projectRoot, moduleCfg), artifactsOff: artifactsDisabled(config) };
   }
 
   // Merges the auto-detected dynamic-content selectors (default ON) with

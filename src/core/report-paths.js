@@ -151,6 +151,34 @@ function applyEmbedderArtifactPolicy(env = process.env) {
   return decision;
 }
 
+/**
+ * Where visual-regression baselines are READ from and where a run may WRITE
+ * (new baselines, and the per-run `current/` and `diff/` PNGs). The one
+ * definition both the visualRegression module and the `get_visual_diff` MCP
+ * tool resolve through (independent review of move 17, 2026-10-16: the tool
+ * hardcoded `<project>/.gatetest/visual-baselines`, so under
+ * `GATETEST_REPORT_DIR` it told the user "no baselines found" about a
+ * regression the module had just recorded in `<report-dir>/visual-baselines`).
+ *
+ * `baselineDir` is the committed input (`modules.visualRegression.baselineDir`
+ * or `<project>/.gatetest/visual-baselines`); it never moves. `artifactDir` is
+ * the same directory by default and `<report-dir>/visual-baselines` when a
+ * report dir was named. A reader looks for a baseline in BOTH (committed one
+ * first, as the module compares), and for `current/` and `diff/` in
+ * `artifactDir` only. Whether those exist at all is `artifactsDisabled()`.
+ *
+ * @param {string} projectRoot
+ * @param {{ baselineDir?: string }} [moduleCfg]
+ * @returns {{ baselineDir: string, artifactDir: string }}
+ */
+function resolveVisualStorage(projectRoot, moduleCfg) {
+  const baselineDir = (moduleCfg && moduleCfg.baselineDir) || path.join(projectRoot, DEFAULT_ROOT_DIR, 'visual-baselines');
+  const artifactDir = process.env[ENV_REPORT_DIR]
+    ? path.join(resolveMemoryRoot(projectRoot), 'visual-baselines')
+    : baselineDir;
+  return { baselineDir, artifactDir };
+}
+
 /** The JSON report every run writes last — the one a parent process reads back. */
 const LATEST_JSON_REPORT = 'gatetest-report-latest.json';
 
@@ -193,6 +221,7 @@ module.exports = {
   isolatedChildReport,
   resolveReportDir,
   resolveMemoryRoot,
+  resolveVisualStorage,
   artifactsDisabled,
   writableReportDir,
   applyEmbedderArtifactPolicy,

@@ -280,34 +280,7 @@ describe('every writer — default / --report-dir / --no-artifacts', () => {
 // whatever --report-dir or --no-artifacts said)
 // ---------------------------------------------------------------------------
 
-/** A 4x4 PNG of one grey level, and a browser double that screenshots it. */
-function solidPng(level) {
-  const { PNG } = require('pngjs');
-  const png = new PNG({ width: 4, height: 4 });
-  png.data.fill(level);
-  for (let i = 3; i < png.data.length; i += 4) png.data[i] = 255;
-  return PNG.sync.write(png);
-}
-function browserShowing(buffer) {
-  const page = { goto: async () => {}, addStyleTag: async () => {}, evaluate: async () => {}, waitForTimeout: async () => {}, screenshot: async () => buffer, close: async () => {} };
-  return { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
-}
-
-/** Two visual runs on root under the current env: first creates, second diffs. */
-async function twoVisualRuns(root) {
-  const VisualRegression = require('../src/modules/visual-regression');
-  const m = new VisualRegression();
-  const storage = m._resolveStorage(new GateTestConfig(root), {});
-  const checks = [];
-  const result = { addCheck: (name, passed, details) => checks.push({ name, passed, ...details }) };
-  for (const level of [255, 0]) {
-    await m._checkRoute({
-      browser: browserShowing(solidPng(level)), baseUrl: 'https://example.com', route: '/', viewport: { name: 'desktop', width: 4, height: 4 },
-      platform: 'example', ...storage, threshold: 5, waitMs: 0, maskSelectors: [], moduleCfg: { autoMaskDynamicContent: false, collectFacts: false }, result,
-    });
-  }
-  return checks;
-}
+const { solidPng, twoVisualRuns } = require('./helpers/visual-regression-doubles');
 
 describe('visualRegression — baselines and current/diff PNGs per flag', () => {
   it('default (control): baseline, current and diff under <project>/.gatetest/visual-baselines', async () => {
