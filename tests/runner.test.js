@@ -139,12 +139,15 @@ describe('GateTestRunner', () => {
     assert.strictEqual(summary.checks.failed, 1);
   });
 
-  it('should skip unregistered modules', async () => {
+  it('fails an unregistered module and blocks the gate (zero checks is never a pass)', async () => {
     const config = new GateTestConfig(path.resolve(__dirname, '..'));
     const runner = new GateTestRunner(config);
 
-    const summary = await runner.run(['nonexistent']);
-    assert.strictEqual(summary.modules.skipped, 1);
+    const saved = process.exitCode;
+    const summary = await runner.run(['nonexistent']).finally(() => { process.exitCode = saved; });
+    assert.strictEqual(summary.modules.failed, 1);
+    assert.strictEqual(summary.modules.skipped, 0);
+    assert.strictEqual(summary.gateStatus, 'BLOCKED');
   });
 
   it('should handle module errors gracefully', async () => {

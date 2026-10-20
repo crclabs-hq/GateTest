@@ -19,7 +19,27 @@
  * fails the workflow step that already knows the deploy state.
  *
  * Called from deploy-box.yml (poll-pull-deploy: missed merge, then catch-up)
- * and readiness-probe.yml (deploy/fresh CRITICAL, #700).
+ * and readiness-probe.yml (deploy/fresh CRITICAL, #700) — on GitHub Actions
+ * and, since 2026-10-18, from .gluecron/workflows/readiness-probe.yml.
+ *
+ * TWO HOSTS, one script. The API base is `GITHUB_API_URL` when the runner sets
+ * it (Gluecron exports `<gluecron>/api/v3` into every step, lib/workflow-token.ts:570
+ * workflowTokenApiEnv) and https://api.github.com when it does not. Three
+ * things differ on a non-GitHub base, each for a reason read from Gluecron's
+ * source (ccantynz/Gluecron.com, main):
+ *   - The open-issue lookup does not filter by the `ops` label. Gluecron
+ *     attaches a label at create time only if it already exists on the repo
+ *     (src/routes/github-compat.ts:964-1010) and its job token cannot create
+ *     one (workflow-token.ts:395-424 V3_RULES has no POST /labels), so an issue it
+ *     opened could be unlabelled and a label-filtered lookup would never see
+ *     it again: a new issue every 30 minutes. The marker in the body is the
+ *     identity on both hosts; the label is only an optimisation on GitHub.
+ *   - No assignee. The create handler reads title, body and labels only
+ *     (github-compat.ts:964-1010) and the token may not call
+ *     POST .../assignees (not in V3_RULES, workflow-token.ts:395-424), so the issue opens unassigned.
+ *   - Collaborators are not looked up (the token may not read them).
+ * A lookup the host refuses is NOT "no issue is open": it is reported as
+ * not checked and nothing is opened, commented on or closed.
  */
 
 const GITHUB_API = 'https://api.github.com';
@@ -29,6 +49,15 @@ const LABEL = 'ops';
 const MARKER = '<!-- gatetest-bot:deploy-stalled -->';
 
 function log(...args) { console.log('[deploy-stalled-issue]', ...args); }
+
+/** The API base for this runner: GITHUB_API_URL when set, else api.github.com. */
+function resolveApiBase(env = process.env) {
+  const raw = String((env && env.GITHUB_API_URL) || '').trim();
+  return (raw || GITHUB_API).replace(/\/+$/, '');
+}
+
+const isGitHubDotCom = (githubApi) => githubApi === GITHUB_API;
+const isOk = (res) => res && res.status >= 200 && res.status < 300;
 
 function short(sha) {
   return String(sha || '').slice(0, 12);
@@ -72,21 +101,49 @@ function renderIssue({ reason, unshipped = [], boxCommand, source, checkedAt }) 
   return { title: TITLE, body };
 }
 
-/** The one open "Production deploy stalled" issue, identified by marker (not
+const ISSUE_PAGE_SIZE = 100; // Gluecron and GitHub both cap per_page at 100
+const MAX_ISSUE_PAGES = 5;
+
+/**
+ * The one open "Production deploy stalled" issue, identified by marker (not
  * just title — a title match alone could pick up something a human opened
- * coincidentally with the same words). Returns null if none is open. */
-async function findOpenIssue({ owner, repo, token, fetchImpl, githubApi = GITHUB_API }) {
-  const res = await fetchImpl(
-    `${githubApi}/repos/${owner}/${repo}/issues?state=open&labels=${encodeURIComponent(LABEL)}&per_page=100`,
-    { method: 'GET', headers: authHeaders(token) },
-  );
-  if (res.status !== 200) {
-    log(`list issues non-200: ${res.status} — proceeding as if none is open`);
-    return null;
+ * coincidentally with the same words).
+ *
+ * Three-state: `{ ok: true, issue }` (issue is null when none is open) or
+ * `{ ok: false, status }` when the host refused or failed the listing. An
+ * unknown is not "none open" (Doctrine #1). The `ops` label narrows the list
+ * on GitHub only; the header says why it cannot be relied on elsewhere.
+ */
+async function lookupOpenIssue({ owner, repo, token, fetchImpl, githubApi = GITHUB_API, labelFilter = isGitHubDotCom(githubApi) }) {
+  // Every page, not just the first: off GitHub the label filter is dropped, so
+  // the marker issue can sit behind the newest 100 open issues. Missing it there
+  // would open a duplicate, so a full last page proves nothing (NOT CHECKED).
+  for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
+    const query = `state=open${labelFilter ? `&labels=${encodeURIComponent(LABEL)}` : ''}&per_page=${ISSUE_PAGE_SIZE}&page=${page}`;
+    const res = await fetchImpl(`${githubApi}/repos/${owner}/${repo}/issues?${query}`, {
+      method: 'GET',
+      headers: authHeaders(token),
+    });
+    if (res.status !== 200) {
+      log(`list issues non-200: ${res.status}`);
+      return { ok: false, status: res.status };
+    }
+    const issues = await res.json().catch(() => null);
+    if (!Array.isArray(issues)) return { ok: false, status: res.status };
+    const issue = issues.find((i) => i && !i.pull_request && typeof i.body === 'string' && i.body.includes(MARKER)) || null;
+    if (issue) return { ok: true, issue };
+    if (issues.length < ISSUE_PAGE_SIZE) return { ok: true, issue: null };
   }
-  const issues = await res.json().catch(() => []);
-  if (!Array.isArray(issues)) return null;
-  return issues.find((i) => i && !i.pull_request && typeof i.body === 'string' && i.body.includes(MARKER)) || null;
+  log(`more than ${MAX_ISSUE_PAGES * ISSUE_PAGE_SIZE} open issues; cannot prove none carries the marker`);
+  return { ok: false, status: 'too-many-open-issues' };
+}
+
+/** The open issue, or null when none is open OR the listing failed. Kept for
+ * callers that only want the issue; the upsert uses lookupOpenIssue so a
+ * refused listing is never mistaken for an empty one. */
+async function findOpenIssue(opts) {
+  const found = await lookupOpenIssue(opts);
+  return found.ok ? found.issue : null;
 }
 
 /**
@@ -160,17 +217,22 @@ async function upsertDeployStalledIssue(opts) {
   if (!fetchImpl) throw new Error('upsertDeployStalledIssue: fetchImpl required');
   if (!owner || !repo || !token) throw new Error('upsertDeployStalledIssue: owner, repo and token are required');
 
-  const existing = await findOpenIssue({ owner, repo, token, fetchImpl, githubApi });
+  const lookup = await lookupOpenIssue({ owner, repo, token, fetchImpl, githubApi });
+  if (!lookup.ok) {
+    return { action: 'not_checked', reason: `could not list open issues on ${owner}/${repo} (${typeof lookup.status === 'number' ? `HTTP ${lookup.status}` : lookup.status}); nothing opened, commented on or closed` };
+  }
+  const existing = lookup.issue;
 
   if (!stalled) {
     if (!existing) return { action: 'none' };
-    await fetchImpl(`${githubApi}/repos/${owner}/${repo}/issues/${existing.number}/comments`, {
+    const resolvedRes = await fetchImpl(`${githubApi}/repos/${owner}/${repo}/issues/${existing.number}/comments`, {
       method: 'POST',
       headers: { ...authHeaders(token), 'Content-Type': 'application/json' },
       body: JSON.stringify({
         body: `Resolved: production has caught up to \`main\` as of ${checkedAt} (**${source}**)${runUrl ? ` — [run](${runUrl})` : ''}. Closing.`,
       }),
     });
+    if (!isOk(resolvedRes)) return { action: 'error', status: resolvedRes.status, number: existing.number };
     const closeRes = await fetchImpl(`${githubApi}/repos/${owner}/${repo}/issues/${existing.number}`, {
       method: 'PATCH',
       headers: { ...authHeaders(token), 'Content-Type': 'application/json' },
@@ -180,7 +242,7 @@ async function upsertDeployStalledIssue(opts) {
   }
 
   if (existing) {
-    await fetchImpl(`${githubApi}/repos/${owner}/${repo}/issues/${existing.number}/comments`, {
+    const commentRes = await fetchImpl(`${githubApi}/repos/${owner}/${repo}/issues/${existing.number}/comments`, {
       method: 'POST',
       headers: { ...authHeaders(token), 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -192,11 +254,13 @@ async function upsertDeployStalledIssue(opts) {
         ].join('\n'),
       }),
     });
+    if (!isOk(commentRes)) return { action: 'error', status: commentRes.status, number: existing.number };
     return { action: 'commented', number: existing.number };
   }
 
   const { title, body } = renderIssue({ reason, unshipped, boxCommand, source, checkedAt });
-  const assignee = await resolveRepoOwnerLogin({ owner, repo, token, fetchImpl, githubApi });
+  // GitHub only: Gluecron's create handler ignores `assignees` (see header).
+  const assignee = isGitHubDotCom(githubApi) ? await resolveRepoOwnerLogin({ owner, repo, token, fetchImpl, githubApi }) : null;
   const payload = { title, body, labels: [LABEL] };
   if (assignee) payload.assignees = [assignee];
 
@@ -213,84 +277,174 @@ async function upsertDeployStalledIssue(opts) {
   return { action: 'opened', number: created && created.number, assignee };
 }
 
+/**
+ * deploy/fresh out of a readiness-probe `--json` report, three-state:
+ *   { checked: true, critical }   deploy/fresh ran; critical = it failed CRITICAL
+ *   { checked: false, reason }    the report cannot say (absent or unreadable,
+ *                                 no deploy/fresh step because the site was
+ *                                 unreachable or unstamped, or the step itself
+ *                                 reports NOT CHECKED)
+ * The GitHub workflow's inline snippet reads "cannot say" as "not critical",
+ * which closes an open stalled issue on a run that proved nothing. Here an
+ * issue is closed only on a positive reading.
+ */
+function stateFromReadiness(report) {
+  const steps = report && Array.isArray(report.steps) ? report.steps : null;
+  if (!steps) return { checked: false, reason: 'the readiness report is missing or unreadable (the probe did not produce one)' };
+  const step = steps.find((s) => s && s.name === 'deploy/fresh');
+  if (!step) {
+    const blocker = steps.find((s) => s && s.ok === false && /^deploy\//.test(String(s.name)));
+    return { checked: false, reason: `the readiness report has no deploy/fresh step${blocker ? ` (${blocker.name}: ${blocker.detail})` : ''}` };
+  }
+  if (step.notChecked === true) return { checked: false, reason: `deploy/fresh reports NOT CHECKED: ${step.detail}` };
+  const critical = step.ok === false && step.severity === 'critical';
+  return { checked: true, critical, reason: step.detail || '', commit: step.commit || null };
+}
+
+/** Merge commits between the live commit and HEAD; [] when the live commit is
+ * not in this checkout (the issue then says "none resolved"). `run` runs a
+ * version-control command and returns its stdout. */
+function unshippedMerges(commit, run) {
+  if (!commit) return [];
+  try {
+    run(['cat-file', '-e', commit]);
+    return run(['log', '--merges', '--oneline', `${commit}..HEAD`])
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const i = line.indexOf(' ');
+        return i === -1 ? { sha: line, subject: '' } : { sha: line.slice(0, i), subject: line.slice(i + 1) };
+      });
+  } catch {
+    return [];
+  }
+}
+
+function argVal(argv, name) {
+  const i = argv.indexOf(name);
+  return i !== -1 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : undefined;
+}
+
+function readJsonFile(fs, file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+/**
+ * The CLI, injectable so the control pairs run with no network, no process
+ * spawn and no disk. Returns the lines it printed. Never throws and the caller
+ * exits 0: issue-management trouble must never fail the calling job, which
+ * already has its own exit code for the actual deploy verdict. "Never fails"
+ * is not "never says": everything it did not do is printed as NOT CHECKED.
+ */
+async function main(argv = process.argv.slice(2), env = process.env, deps = {}) {
+  const fs = deps.fs || require('node:fs');
+  const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  const lines = [];
+  const say = (text) => { lines.push(text); log(text); };
+
+  let state = argVal(argv, '--state');
+  let reason = argVal(argv, '--reason') || '';
+  let commit = null;
+  const readinessFile = argVal(argv, '--readiness');
+  if (readinessFile) {
+    const read = stateFromReadiness(readJsonFile(fs, readinessFile));
+    if (!read.checked) {
+      say(`NOT CHECKED: ${read.reason}. The "Production deploy stalled" issue is left exactly as it is.`);
+      return lines;
+    }
+    state = read.critical ? 'stalled' : 'resolved';
+    reason = read.reason;
+    commit = read.commit;
+  }
+  if (state !== 'stalled' && state !== 'resolved') {
+    say('NOT CHECKED: --state must be "stalled" or "resolved" (or --readiness <file>); no issue touched');
+    return lines;
+  }
+
+  const [owner, repo] = String(env.GITHUB_REPOSITORY || '').split('/');
+  const rawToken = env.GITHUB_TOKEN || env.GH_TOKEN || '';
+  // An unsubstituted `${{ secrets.X }}` is text, not a token (Gluecron leaves a
+  // missing secret as its literal expression); treat it as absent.
+  const token = rawToken.startsWith('${{') ? '' : rawToken;
+  if (!owner || !repo || !token) {
+    say('NOT CHECKED: GITHUB_REPOSITORY and GITHUB_TOKEN (or GH_TOKEN) are required — the issue was not managed. Declare the token in the step env and the issues permission in the workflow.');
+    return lines;
+  }
+
+  let unshipped = [];
+  const unshippedFile = argVal(argv, '--unshipped-file');
+  if (unshippedFile) {
+    const fromFile = readJsonFile(fs, unshippedFile);
+    unshipped = Array.isArray(fromFile) ? fromFile : [];
+  } else if (readinessFile && state === 'stalled') {
+    const run = deps.run || ((args) => require('node:child_process').execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+    unshipped = unshippedMerges(commit, run);
+  }
+
+  const runUrl =
+    argVal(argv, '--run-url') ||
+    (env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID
+      ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
+      : null);
+
+  try {
+    const result = await upsertDeployStalledIssue({
+      stalled: state === 'stalled',
+      reason,
+      unshipped,
+      boxCommand: argVal(argv, '--box-command'),
+      source: argVal(argv, '--source') || 'deploy pipeline',
+      owner,
+      repo,
+      token,
+      fetchImpl,
+      githubApi: resolveApiBase(env),
+      runUrl,
+    });
+    if (result.action === 'not_checked') say(`NOT CHECKED: ${result.reason}`);
+    else if (result.action === 'error') say(`NOT CHECKED: the host refused the issue write (HTTP ${result.status}${result.number ? ` on #${result.number}` : ''}); the issue is not up to date`);
+    else if (result.action === 'comment-only') say(`commented on #${result.number} but the host refused to close it; the issue is still open`);
+    else say(`${result.action}${result.number ? ` #${result.number}` : ''}`);
+  } catch (err) {
+    say(`NOT CHECKED: ${err && err.message ? err.message : err}; the issue was not managed`);
+  }
+  return lines;
+}
+
 module.exports = {
   TITLE,
   LABEL,
   MARKER,
+  resolveApiBase,
+  stateFromReadiness,
+  unshippedMerges,
   renderIssue,
+  lookupOpenIssue,
   findOpenIssue,
   resolveRepoOwnerLogin,
   upsertDeployStalledIssue,
+  main,
 };
 
 // ---------------------------------------------------------------------------
-// CLI — invoked directly from a workflow step. Never throws past this point:
-// issue-management trouble must never fail the calling job, which already
-// has its own exit code for the actual deploy verdict.
+// CLI — invoked directly from a workflow step.
 //
 //   node scripts/ops/deploy-stalled-issue.js --state stalled \
 //     --reason "<reason>" --box-command "<cmd>" --source "<name>" \
 //     [--unshipped-file unshipped.json] [--run-url <url>]
 //   node scripts/ops/deploy-stalled-issue.js --state resolved --source "<name>"
+//   node scripts/ops/deploy-stalled-issue.js --readiness readiness.json \
+//     --box-command "<cmd>" --source "<name>"
 //
-// Env: GITHUB_TOKEN (or GH_TOKEN), GITHUB_REPOSITORY (owner/repo).
+// --readiness reads a `readiness-probe.js --json` report and decides the state
+// itself (stateFromReadiness): critical -> stalled, passing or warning-only ->
+// resolved, anything it cannot read -> NOT CHECKED, issue untouched.
+//
+// Env: GITHUB_TOKEN (or GH_TOKEN), GITHUB_REPOSITORY (owner/repo), and
+// GITHUB_API_URL when the host is not GitHub (Gluecron sets it in every step).
 // ---------------------------------------------------------------------------
 if (require.main === module) {
-  const fs = require('fs');
-
-  function argVal(name) {
-    const i = process.argv.indexOf(name);
-    return i !== -1 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : undefined;
-  }
-
-  (async () => {
-    const state = argVal('--state');
-    const reason = argVal('--reason') || '';
-    const boxCommand = argVal('--box-command');
-    const source = argVal('--source') || 'deploy pipeline';
-    const unshippedFile = argVal('--unshipped-file');
-    const runUrl =
-      argVal('--run-url') ||
-      (process.env.GITHUB_SERVER_URL && process.env.GITHUB_REPOSITORY && process.env.GITHUB_RUN_ID
-        ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
-        : null);
-
-    let unshipped = [];
-    if (unshippedFile) {
-      try {
-        unshipped = JSON.parse(fs.readFileSync(unshippedFile, 'utf8'));
-        if (!Array.isArray(unshipped)) unshipped = [];
-      } catch {
-        unshipped = [];
-      }
-    }
-
-    const [owner, repo] = String(process.env.GITHUB_REPOSITORY || '').split('/');
-    const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
-
-    if (state !== 'stalled' && state !== 'resolved') {
-      log('--state must be "stalled" or "resolved" — skipping');
-      return;
-    }
-    if (!owner || !repo || !token) {
-      log('GITHUB_REPOSITORY and GITHUB_TOKEN (or GH_TOKEN) are required — skipping');
-      return;
-    }
-
-    const result = await upsertDeployStalledIssue({
-      stalled: state === 'stalled',
-      reason,
-      unshipped,
-      boxCommand,
-      source,
-      owner,
-      repo,
-      token,
-      fetchImpl: globalThis.fetch,
-      runUrl,
-    });
-    log(`${result.action}${result.number ? ` #${result.number}` : ''}`);
-  })()
+  main()
     .then(() => process.exit(0))
     .catch((err) => {
       log('non-fatal error:', err && err.message ? err.message : err);

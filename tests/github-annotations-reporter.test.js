@@ -230,35 +230,69 @@ test('omits file= when check has no file', () => {
 
 // Move 28: a blocked gate leads with the replay command as a notice in the
 // checks tab; a passing gate, or a run outside Actions, emits none.
-test('blocked gate in Actions emits one "reproduce locally" notice with the replay command', () => {
-  const saved = { ...process.env };
-  Object.assign(process.env, { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42' });
-  // The runner's own server must not leak in: on the Gluecron CI runner
-  // GITHUB_SERVER_URL is https://gluecron.com, and this case pins the default.
-  delete process.env.GITHUB_SERVER_URL;
+//
+// Hermetic: the reporter reads these GITHUB_* variables (via
+// src/core/ci-run-url.js). Every case sets or clears ALL of them, so the
+// result never depends on the runner the suite happens to execute on — the
+// Gluecron runner sets GITHUB_SERVER_URL=https://gluecron.com and
+// GITHUB_ACTIONS=true, which once turned this file red on every PR.
+const REPORTER_ENV_KEYS = ['GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID', 'GITHUB_SERVER_URL', 'GITHUB_API_URL'];
+
+function withReporterEnv(vars, fn) {
+  const saved = {};
+  for (const k of REPORTER_ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
+  for (const [k, v] of Object.entries(vars)) process.env[k] = v;
   try {
-    const runner = makeRunner();
-    new GithubAnnotationsReporter(runner);
-    const out = captureStdout(() => runner.emit('suite:end', { gateStatus: 'BLOCKED', results: [] }));
-    assert.match(out, /::notice title=GateTest — reproduce locally::npx gatetest replay https:\/\/github\.com\/o\/r\/actions\/runs\/42\n/);
-    const passed = captureStdout(() => runner.emit('suite:end', { gateStatus: 'PASSED', results: [] }));
-    assert.doesNotMatch(passed, /reproduce locally/);
+    return fn();
   } finally {
-    for (const k of ['GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID', 'GITHUB_SERVER_URL']) {
+    for (const k of REPORTER_ENV_KEYS) {
       if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
     }
   }
+}
+
+function emitGate(gateStatus, extra = {}) {
+  const runner = makeRunner();
+  new GithubAnnotationsReporter(runner);
+  return captureStdout(() => runner.emit('suite:end', { gateStatus, results: [], ...extra }));
+}
+
+const ACTIONS_RUN = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42' };
+
+test('blocked gate in Actions emits one "reproduce locally" notice with the replay command', () => {
+  withReporterEnv({ ...ACTIONS_RUN, GITHUB_SERVER_URL: 'https://github.com', GITHUB_API_URL: 'https://api.github.com' }, () => {
+    const out = emitGate('BLOCKED');
+    assert.match(out, /::notice title=GateTest — reproduce locally::npx gatetest replay https:\/\/github\.com\/o\/r\/actions\/runs\/42\n/);
+    assert.strictEqual(out.match(/reproduce locally/g).length, 1);
+    assert.doesNotMatch(emitGate('PASSED'), /reproduce locally/);
+  });
+});
+
+test('GITHUB_SERVER_URL unset defaults the replay URL to github.com', () => {
+  withReporterEnv(ACTIONS_RUN, () => {
+    assert.match(emitGate('BLOCKED'), /::notice title=GateTest — reproduce locally::npx gatetest replay https:\/\/github\.com\/o\/r\/actions\/runs\/42\n/);
+  });
+});
+
+test('on the Gluecron runner the notice follows GITHUB_SERVER_URL and never prints a replay command that would fail', () => {
+  withReporterEnv({ ...ACTIONS_RUN, GITHUB_SERVER_URL: 'https://gluecron.com', GITHUB_API_URL: 'https://gluecron.com/api/v3' }, () => {
+    const out = emitGate('BLOCKED');
+    assert.doesNotMatch(out, /gatetest replay/);
+    assert.doesNotMatch(out, /github\.com/);
+    assert.match(out, /::notice title=GateTest — reproduce locally::replay from Gluecron run URLs is not supported yet; run: npx gatetest\n/);
+    // With a root cause, the local command is the one the runner computed.
+    const withCause = emitGate('BLOCKED', { rootCause: { replay: 'gatetest --suite quick --project .' } });
+    assert.match(withCause, /::notice title=GateTest — reproduce locally::replay from Gluecron run URLs is not supported yet; run: gatetest --suite quick --project \.\n/);
+    assert.doesNotMatch(emitGate('PASSED'), /reproduce locally/);
+  });
 });
 
 test('no replay notice outside Actions', () => {
-  const saved = process.env.GITHUB_ACTIONS;
-  delete process.env.GITHUB_ACTIONS;
-  try {
-    const runner = makeRunner();
-    new GithubAnnotationsReporter(runner);
-    const out = captureStdout(() => runner.emit('suite:end', { gateStatus: 'BLOCKED', results: [] }));
-    assert.doesNotMatch(out, /reproduce locally/);
-  } finally {
-    if (saved !== undefined) process.env.GITHUB_ACTIONS = saved;
-  }
+  withReporterEnv({}, () => {
+    assert.doesNotMatch(emitGate('BLOCKED'), /reproduce locally/);
+  });
+  // A server URL alone (no GITHUB_ACTIONS=true) is not a CI run either.
+  withReporterEnv({ GITHUB_SERVER_URL: 'https://gluecron.com', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42' }, () => {
+    assert.doesNotMatch(emitGate('BLOCKED'), /reproduce locally/);
+  });
 });

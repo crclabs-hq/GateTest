@@ -1106,7 +1106,18 @@ class GateTestConfig {
     // If someone calls getSuite('smart') directly (not via runSuite), fall back to quick
     // as the safe baseline — all baseline modules (syntax, secrets, memory) are in quick.
     if (suiteName === 'smart') return this.config.suites.quick;
-    return this.config.suites[suiteName] || this.config.suites.standard;
+    const suite = this.config.suites[suiteName];
+    // An unknown name is an error, never a quiet fallback to `standard`: the
+    // fallback gave $199 Scan+Fix customers a shallower scan than $99 Full
+    // ones (2026-08-18) and let `--suite ful` run 47 modules under a green
+    // gate. Doctrine #1 — a run must never report success for work it did not do.
+    if (!suite) throw unknownNameError('suite', suiteName, this.suiteNames());
+    return suite;
+  }
+
+  /** Every runnable suite name, `smart` included. */
+  suiteNames() {
+    return [...Object.keys(this.config.suites), 'smart'];
   }
 
   /**
@@ -1127,7 +1138,47 @@ class GateTestConfig {
   }
 }
 
+/** Up to three names within edit distance 3 of `name`, closest first (case-insensitive). */
+function nearestNames(name, valid) {
+  const dist = (a, b) => {
+    const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = row[0];
+      row[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const tmp = row[j];
+        row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = tmp;
+      }
+    }
+    return row[b.length];
+  };
+  const lower = name.toLowerCase();
+  return valid
+    .map((v) => ({ v, d: dist(lower, v.toLowerCase()) }))
+    .filter((x) => x.d <= 3)
+    .sort((x, y) => x.d - y.d)
+    .slice(0, 3)
+    .map((x) => x.v);
+}
+
+/**
+ * The one error for a suite or module name that does not exist. `code` lets
+ * the CLI turn it into a usage error (exit 2) with the valid names listed.
+ */
+function unknownNameError(kind, name, valid) {
+  const near = nearestNames(String(name), valid);
+  const hint = valid.length <= 12
+    ? `Valid ${kind}s: ${valid.join(', ')}`
+    : (near.length ? `Did you mean: ${near.join(', ')}?` : `${valid.length} ${kind}s exist; see gatetest --list`);
+  const err = new Error(`Unknown ${kind} "${name}". ${hint}`);
+  err.code = 'GATETEST_UNKNOWN_NAME';
+  err.kind = kind;
+  err.valid = valid;
+  return err;
+}
+
 module.exports = {
-  GateTestConfig, DEFAULT_CONFIG, SUITE_DEFERRALS, CRAWL_CAPABLE_MODULES, partitionCrawlSelection,
+  GateTestConfig, unknownNameError, DEFAULT_CONFIG, SUITE_DEFERRALS, CRAWL_CAPABLE_MODULES, partitionCrawlSelection,
   CRAWL_PAGE_MODULES, DEFAULT_CRAWL_CHECK_PAGES,
 };
