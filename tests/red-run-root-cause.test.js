@@ -285,6 +285,18 @@ describe('resolveReplay / localReplayCommand — local and CI forms', () => {
     const cmd = resolveReplay({ suite: 'quick', moduleName: null, projectRoot: '/repo', env });
     assert.strictEqual(cmd, 'npx gatetest replay https://github.com/crclabs-hq/GateTest/actions/runs/12345');
   });
+
+  it('resolveReplay falls back to the local form on the Gluecron runner — no replay command that would fail', () => {
+    const env = {
+      GITHUB_ACTIONS: 'true',
+      GITHUB_REPOSITORY: 'crclabs-hq/GateTest',
+      GITHUB_RUN_ID: '12345',
+      GITHUB_SERVER_URL: 'https://gluecron.com',
+      GITHUB_API_URL: 'https://gluecron.com/api/v3',
+    };
+    const cmd = resolveReplay({ suite: 'quick', moduleName: null, projectRoot: '/repo', env });
+    assert.strictEqual(cmd, 'gatetest --suite quick --project /repo');
+  });
 });
 
 describe('buildRootCause — the full three-field block', () => {
