@@ -16,7 +16,13 @@
  * `--provenance` — npm rejects provenance without a supported OIDC issuer.
  */
 
-/** The registry every command names explicitly, so no npmrc can redirect it. */
+/**
+ * The registry every command names explicitly. `--registry` is not a
+ * guarantee against a project or global npmrc that sets `@gatetest:registry`
+ * (npm prefers a scope's registry for a scoped package); the token is still
+ * safe then, because the auth line below is scoped to //registry.npmjs.org/
+ * and a redirected publish carries no credential and fails.
+ */
 const REGISTRY = 'https://registry.npmjs.org/';
 
 /**
@@ -49,16 +55,33 @@ function parseReleaseTag(ref) {
 }
 
 /**
+ * Gluecron's own event names for a run (Gluecron src/routes/workflows.tsx,
+ * src/lib/workflow-rerun.ts, src/routes/api-v2.ts): a tag push is `push`; the
+ * Actions page's Run button queues `manual` on the default branch with no
+ * inputs and no ref picker; its Re-run button queues `rerun` with the
+ * original ref (and the original inputs, if it had any); only the REST / MCP
+ * dispatch is `workflow_dispatch`. Review of Gluecron #6518 (2026-10-17):
+ * accepting only `push` and `workflow_dispatch` made the documented dry-run
+ * proof and the documented re-run path REFUSED by the host's own names.
+ *
  * What this run may do.
  *   push of a release tag                      -> publish
  *   workflow_dispatch, dry_run exactly "false" -> publish, on a release tag only
  *   workflow_dispatch, anything else           -> dry run (the safe default)
- * Everything else is refused with the reason.
+ *   manual (Run button: no inputs, default branch) -> dry run, always
+ *   rerun with no inputs, on a release tag     -> publish (a re-run of a tag push)
+ *   rerun with no inputs, on a branch          -> dry run (a re-run of a manual run)
+ *   rerun with inputs                          -> the dispatch rules above
+ * Everything else is refused with the reason. `dryRunInput` is the RAW input:
+ * undefined means the run carried no inputs, which is how a re-run of a tag
+ * push is told from a re-run of a dispatch.
  * @param {{ eventName?: string, ref?: string, dryRunInput?: string }} ctx
  */
 function decideMode({ eventName, ref, dryRunInput }) {
   const release = parseReleaseTag(ref);
-  if (eventName === 'push') {
+  const noInputs = dryRunInput === undefined || dryRunInput === null;
+  if (eventName === 'manual') return { ok: true, mode: 'dry-run', release };
+  if (eventName === 'push' || (eventName === 'rerun' && noInputs && ref && ref.startsWith(TAG_PREFIX))) {
     if (release) return { ok: true, mode: 'publish', release };
     return {
       ok: false,
@@ -67,7 +90,7 @@ function decideMode({ eventName, ref, dryRunInput }) {
         'The moving Action tag (v1) is advanced on the GitHub mirror, not pushed here — see docs/ops/off-github.md.',
     };
   }
-  if (eventName === 'workflow_dispatch') {
+  if (eventName === 'workflow_dispatch' || eventName === 'rerun') {
     if (String(dryRunInput ?? '').trim().toLowerCase() !== 'false') {
       return { ok: true, mode: 'dry-run', release };
     }
@@ -79,7 +102,7 @@ function decideMode({ eventName, ref, dryRunInput }) {
         'Push the tag instead, or run with dry_run=true.',
     };
   }
-  return { ok: false, reason: `event "${eventName || '(none)'}" does not publish; only a tag push or a manual run does` };
+  return { ok: false, reason: `event "${eventName || '(none)'}" does not publish; only a tag push, a re-run or a manual run does` };
 }
 
 /**

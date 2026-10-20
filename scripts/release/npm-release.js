@@ -242,9 +242,10 @@ async function main(argv) {
   const decision = lib.decideMode({
     eventName: process.env.GITHUB_EVENT_NAME,
     ref: process.env.GITHUB_REF,
-    // Unset (a tag push carries no inputs) reads as the dispatch default: a
-    // dry run. decideMode ignores it on a push.
-    dryRunInput: process.env.INPUT_DRY_RUN ?? 'true',
+    // Passed RAW: undefined means "this run carried no inputs" (a tag push,
+    // the Run button, a re-run of either), and decideMode reads it so — a
+    // default filled in here would hide that from it.
+    dryRunInput: process.env.INPUT_DRY_RUN || undefined, // an empty input is no input
   });
   if (!decision.ok) {
     out(`REFUSED: ${decision.reason}`);

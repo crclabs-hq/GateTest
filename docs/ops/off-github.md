@@ -146,8 +146,10 @@ a check that npm serves exactly that version
    secret **`NPM_TOKEN`**, value pasted from npm. Keyboard to settings page
    only; never through chat, a file or a commit.
 4. **Proof the secret works, before any release:** Gluecron → ccantynz/gatetest
-   → Actions → **Publish to npm** → Run workflow on `main`, `dry_run` left at
-   `true`. Green means: both publish steps print `auth: ok — the token
+   → Actions → **Publish to npm** → the **Run** button. It queues the run
+   on `main` with no inputs (Gluecron event name `manual`), and a `manual` run
+   is always a dry run — it cannot publish, and the page has no `dry_run`
+   field to set. Green means: both publish steps print `auth: ok — the token
    publishes as <npm user>` and pack the tarball; both smoke steps print
    `NOT CHECKED — a dry run published nothing`. Red at a publish step names
    the cause (`NPM_TOKEN is not set`, `EOTP`, `E401`, `E403`) and what fixes
@@ -165,8 +167,19 @@ a check that npm serves exactly that version
    and push the tag to Gluecron:
    `git tag vX.Y.Z <sha> && git push gcom vX.Y.Z`.
    The run is done when both smoke steps print `ok — npm serves …`; confirm by
-   hand with `npm view @gatetest/cli version`. A re-run (Run workflow on the
-   tag ref with `dry_run` = `false`) publishes only what npm is missing.
+   hand with `npm view @gatetest/cli version`.
+   **Finishing a release that stopped part-way** (for example one that failed
+   `E403` on the MCP package, or ran before `NPM_TOKEN` existed): press
+   **Re-run** on that tag's run. A re-run keeps the original ref and has no
+   inputs, so on a release tag it publishes only what npm is missing (both
+   publish steps are idempotent). A re-run of a dry run stays a dry run.
+   **A real publish without pushing a tag** (rare): the Run button cannot do
+   it — it has no ref and no inputs. Dispatch through the API/MCP with the
+   full ref and the input, e.g. the `gluecron_trigger_workflow` tool with
+   `filename: "publish.yml"`, `ref: "refs/tags/vX.Y.Z"` (the full form: a bare
+   `vX.Y.Z` is read as the branch `refs/heads/vX.Y.Z`) and
+   `inputs: {"dry_run": false}`; the same body to
+   `POST /api/v2/repos/ccantynz/gatetest/actions/workflows/publish.yml/dispatches`.
 6. **Stable releases only — advance the Action tag on the GitHub mirror**
    (after the mirror has the commit):
    `git tag -f v1 vX.Y.Z && git push -f origin refs/tags/v1`.

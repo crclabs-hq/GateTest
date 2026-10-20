@@ -27,6 +27,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -115,6 +116,48 @@ describe('decideMode — what this run is allowed to do', () => {
     const onBranch = rel.decideMode({ eventName: 'workflow_dispatch', ref: 'refs/heads/main', dryRunInput: 'false' });
     assert.equal(onBranch.ok, false);
     assert.match(onBranch.reason, /release tag/);
+  });
+
+  // Review of Gluecron #6518 (2026-10-17): Gluecron's Run button queues
+  // event "manual" (default branch, no inputs) and Re-run queues "rerun"
+  // (original ref); only the REST / MCP dispatch is "workflow_dispatch".
+  it('the Run button ("manual", default branch) is a dry run — the documented proof that the token works', () => {
+    for (const ref of ['refs/heads/main', 'refs/tags/v1.62.0']) {
+      const d = rel.decideMode({ eventName: 'manual', ref });
+      assert.equal(d.ok, true, ref);
+      assert.equal(d.mode, 'dry-run', ref);
+    }
+    assert.equal(rel.decideMode({ eventName: 'manual', ref: 'refs/heads/main' }).release, null);
+  });
+
+  it('a manual run never publishes, whatever its inputs claim (it has none)', () => {
+    const d = rel.decideMode({ eventName: 'manual', ref: 'refs/tags/v1.62.0', dryRunInput: 'false' });
+    assert.equal(d.mode, 'dry-run');
+  });
+
+  it('Re-run of a tag push (no inputs, release tag) publishes what is missing', () => {
+    const d = rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1.62.0' });
+    assert.equal(d.ok, true);
+    assert.equal(d.mode, 'publish');
+    assert.equal(d.release.version, '1.62.0');
+  });
+
+  it('Re-run of a tag push on the moving Action tag is refused, like the push it repeats', () => {
+    const d = rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1' });
+    assert.equal(d.ok, false);
+    assert.match(d.reason, /not a release tag/);
+  });
+
+  it('Re-run of a manual run (no inputs, a branch) is still a dry run, never a refusal and never a publish', () => {
+    const d = rel.decideMode({ eventName: 'rerun', ref: 'refs/heads/main' });
+    assert.equal(d.ok, true);
+    assert.equal(d.mode, 'dry-run');
+  });
+
+  it('Re-run of a dispatch keeps the dispatch rules: dry_run=false publishes on a tag only', () => {
+    assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1.62.0', dryRunInput: 'false' }).mode, 'publish');
+    assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/tags/v1.62.0', dryRunInput: 'true' }).mode, 'dry-run');
+    assert.equal(rel.decideMode({ eventName: 'rerun', ref: 'refs/heads/main', dryRunInput: 'false' }).ok, false);
   });
 
   it('any other event is refused', () => {
@@ -347,5 +390,48 @@ describe('the CLI exit codes', () => {
     for (const state of ['ok', 'published', 'already-on-npm', 'dry-run', 'not-checked']) assert.equal(rel.exitCodeFor(state), 0, state);
     assert.equal(rel.exitCodeFor('failed'), 1);
     assert.equal(rel.exitCodeFor('anything-else'), 1);
+  });
+});
+
+describe('the CLI reads Gluecron\'s event names from the environment', () => {
+  const CLI = path.join(__dirname, '..', 'scripts', 'release', 'npm-release.js');
+  /** `preflight` as a step runs it: a clean env carrying only what Gluecron exports. */
+  function preflight(env) {
+    const dir = pkgDir('@gatetest/cli', '1.62.0');
+    const clean = { ...process.env };
+    for (const k of Object.keys(clean)) if (/^(GITHUB_|INPUT_)/.test(k)) delete clean[k];
+    const r = spawnSync(process.execPath, [CLI, 'preflight', '--dir', dir], { env: { ...clean, ...env }, encoding: 'utf8' });
+    fs.rmSync(dir, { recursive: true, force: true });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  }
+
+  it('Run button on main: mode dry-run, exit 0 (INPUT_DRY_RUN unset)', () => {
+    const r = preflight({ GITHUB_EVENT_NAME: 'manual', GITHUB_REF: 'refs/heads/main' });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /mode: dry-run/);
+  });
+
+  it('Re-run of the tag push (INPUT_DRY_RUN unset): mode publish, tag checked against package.json', () => {
+    const r = preflight({ GITHUB_EVENT_NAME: 'rerun', GITHUB_REF: 'refs/tags/v1.62.0' });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /mode: publish — tag v1\.62\.0 matches package\.json/);
+  });
+
+  it('control: the REST / MCP dispatch and a tag push still behave as before', () => {
+    assert.match(preflight({ GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' }).out, /mode: dry-run/);
+    assert.match(preflight({ GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/v1.62.0' }).out, /mode: publish/);
+    assert.match(preflight({ GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/tags/v1.62.0', INPUT_DRY_RUN: 'false' }).out, /mode: publish/);
+  });
+
+  it('control: a branch push, a pull request and a real publish from a branch are still refused (exit 1)', () => {
+    for (const env of [
+      { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' },
+      { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1/merge' },
+      { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', INPUT_DRY_RUN: 'false' },
+    ]) {
+      const r = preflight(env);
+      assert.equal(r.code, 1, JSON.stringify(env));
+      assert.match(r.out, /REFUSED/);
+    }
   });
 });
