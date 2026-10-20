@@ -216,23 +216,44 @@ const runResult = (misses, extra = {}) => ({
   platforms: ['gatetest.io', 'gluecron.com', 'tallrig.com'].map((n) => platformResult(n, misses.includes(n))), ...extra,
 });
 
-/** A `gh api` stand-in answering by endpoint and recording every call. */
-function stubGh({ previous, existing = [], searchFails = false, artifacts = [{ id: 9, name: 'fleet-crawl-result', expired: false }] }) {
+/** A STORED zip holding one file (the shape Gluecron serves; escalate-host tests cover DEFLATE). */
+function storedZip(name, text) {
+  const data = Buffer.from(text, 'utf8');
+  const nm = Buffer.from(name, 'utf8');
+  const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(data.length, 22); lh.writeUInt16LE(nm.length, 26);
+  const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(data.length, 24); ch.writeUInt16LE(nm.length, 28);
+  const cdOff = 30 + nm.length + data.length;
+  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + nm.length, 12); end.writeUInt32LE(cdOff, 16);
+  return Buffer.concat([lh, nm, data, ch, nm, end]);
+}
+
+const NOW = Date.parse('2026-10-05T06:00:00Z');
+const art = (id, runId, createdAt, extra = {}) => ({ id, name: 'fleet-crawl-result', expired: false, created_at: createdAt, workflow_run: { id: runId }, ...extra });
+
+/**
+ * The host (GitHub or Gluecron) as a `fetch` stand-in, answering by endpoint
+ * and recording every call. The previous result it serves is run 100's.
+ */
+function stubHost({ previous, existing = [], listFails = false, artifacts = [art(9, 100, '2026-10-04T05:56:00Z'), art(10, 200, '2026-10-05T05:56:00Z')] }) {
   const calls = [];
-  const gh = (args) => {
-    calls.push(args);
-    const target = args.find((a) => /^(repos|search)\//.test(a)) || '';
-    if (target.includes('/workflows/fleet-crawl.yml/runs')) return JSON.stringify({ workflow_runs: [{ id: 200 }, { id: 100, html_url: `https://github.com/${REPO}/actions/runs/100` }] });
-    if (target.includes('/runs/100/artifacts')) return JSON.stringify({ artifacts });
-    if (target.startsWith('search/issues')) { if (searchFails) throw new Error('rate limited'); return JSON.stringify({ items: existing }); }
-    if (/\/issues$/.test(target)) return JSON.stringify({ number: 501, html_url: `https://github.com/${REPO}/issues/501` });
-    if (/\/comments$/.test(target)) return '{}';
-    throw new Error(`unexpected gh call ${args.join(' ')}`);
+  const reply = (status, body) => ({ status, json: async () => body, text: async () => JSON.stringify(body) });
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    const method = init.method || 'GET';
+    calls.push({ method, path: u.pathname, search: u.search, body: init.body ? JSON.parse(init.body) : null });
+    if (method === 'GET' && u.pathname === `/repos/${REPO}/actions/artifacts`) return reply(200, { total_count: artifacts.length, artifacts });
+    if (method === 'GET' && /\/actions\/artifacts\/\d+\/zip$/.test(u.pathname)) {
+      const zip = storedZip('fleet-crawl-result', JSON.stringify({ ...previous, runId: '100' }));
+      return { status: 200, arrayBuffer: async () => zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength) };
+    }
+    if (method === 'GET' && u.pathname === `/repos/${REPO}/issues`) return listFails ? reply(500, { message: 'boom' }) : reply(200, existing);
+    if (method === 'POST' && u.pathname === `/repos/${REPO}/issues`) return reply(201, { number: 501, html_url: `https://example.test/${REPO}/issues/501` });
+    if (method === 'POST' && /\/issues\/\d+\/comments$/.test(u.pathname)) return reply(201, {});
+    throw new Error(`unexpected call ${method} ${url}`);
   };
-  const github = escalateMod.makeGithub(gh, () => JSON.stringify(previous), REPO);
-  const writes = () => calls.filter((a) => a.includes('POST'));
-  const creates = () => writes().filter((a) => a.some((x) => /^repos\/.+\/issues$/.test(x)));
-  const comments = () => writes().filter((a) => a.some((x) => /\/comments$/.test(x)));
+  const github = escalateMod.makeGithub({ api: 'https://api.github.com', token: 't', repo: REPO, fetchImpl, now: () => NOW });
+  const creates = () => calls.filter((c) => c.method === 'POST' && c.path === `/repos/${REPO}/issues`);
+  const comments = () => calls.filter((c) => c.method === 'POST' && /\/comments$/.test(c.path));
   return { github, calls, creates, comments };
 }
 
@@ -251,13 +272,11 @@ async function runMain(current, stub, extraArgs = []) {
 
 describe('fleet-crawl-escalate: two misses in a row open ONE issue', () => {
   it('positive control: failed twice -> exactly one issue call, with the exact title and the evidence shape', async () => {
-    const stub = stubGh({ previous: runResult(['tallrig.com'], { generatedAt: '2026-10-04T05:55:00Z' }) });
+    const stub = stubHost({ previous: runResult(['tallrig.com'], { generatedAt: '2026-10-04T05:55:00Z' }) });
     const out = await runMain(runResult(['tallrig.com']), stub);
     assert.equal(stub.creates().length, 1, 'exactly one issue-create call');
     assert.equal(stub.comments().length, 0);
-    const args = stub.creates()[0];
-    const title = args.find((a) => a.startsWith('title=')).slice(6);
-    const body = args.find((a) => a.startsWith('body=')).slice(5);
+    const { title, body } = stub.creates()[0].body;
     assert.equal(title, 'fleet-crawl: tallrig.com unreachable two days running');
     for (const field of ['id + severity', 'URL or command, time, source host', 'Expected', 'Observed', 'Raw line', 'Repro', 'Competitor measured against']) {
       assert.ok(body.includes(`**${field}:**`), `evidence field missing: ${field}`);
@@ -268,7 +287,7 @@ describe('fleet-crawl-escalate: two misses in a row open ONE issue', () => {
   });
 
   it('negative control: failed then recovered -> no issue call and no comment', async () => {
-    const stub = stubGh({ previous: runResult(['tallrig.com']) });
+    const stub = stubHost({ previous: runResult(['tallrig.com']) });
     const out = await runMain(runResult([]), stub);
     assert.equal(stub.creates().length + stub.comments().length, 0);
     assert.equal(stub.calls.length, 0, 'a clean run makes no API call at all');
@@ -276,7 +295,7 @@ describe('fleet-crawl-escalate: two misses in a row open ONE issue', () => {
   });
 
   it('negative control: recovered yesterday, missed today -> no issue (one miss is not two)', async () => {
-    const stub = stubGh({ previous: runResult([]) });
+    const stub = stubHost({ previous: runResult([]) });
     const out = await runMain(runResult(['gluecron.com']), stub);
     assert.equal(stub.creates().length + stub.comments().length, 0);
     assert.match(out, /none missed the previous run too/);
@@ -284,39 +303,44 @@ describe('fleet-crawl-escalate: two misses in a row open ONE issue', () => {
 
   it('a third day of misses comments on the existing open issue and never opens a second', async () => {
     const title = lib.escalationTitle('tallrig.com');
-    const stub = stubGh({ previous: runResult(['tallrig.com']), existing: [{ number: 77, title }, { number: 78, title: `${title} (copy)` }] });
+    const stub = stubHost({ previous: runResult(['tallrig.com']), existing: [{ number: 78, title: `${title} (copy)` }, { number: 77, title }, { number: 79, title, pull_request: {} }] });
     const out = await runMain(runResult(['tallrig.com']), stub);
     assert.equal(stub.creates().length, 0, 'dedupe: no second issue');
     assert.equal(stub.comments().length, 1);
-    assert.ok(stub.comments()[0].some((a) => /repos\/.+\/issues\/77\/comments/.test(a)));
+    assert.equal(stub.comments()[0].path, `/repos/${REPO}/issues/77/comments`, 'the real issue, not the same-title pull request or the near-title copy');
     assert.match(out, /commented #77/);
   });
 
   it('two platforms down for two days open two issues, one each', async () => {
-    const stub = stubGh({ previous: runResult(['gluecron.com', 'tallrig.com']) });
+    const stub = stubHost({ previous: runResult(['gluecron.com', 'tallrig.com']) });
     await runMain(runResult(['gluecron.com', 'tallrig.com']), stub);
     assert.equal(stub.creates().length, 2);
   });
 
   it('an unknown is not "no issue": a failed search opens nothing', async () => {
-    const stub = stubGh({ previous: runResult(['tallrig.com']), searchFails: true });
+    const stub = stubHost({ previous: runResult(['tallrig.com']), listFails: true });
     const out = await runMain(runResult(['tallrig.com']), stub);
     assert.equal(stub.creates().length + stub.comments().length, 0);
     assert.match(out, /not_checked/);
   });
 
   it('a missing previous artifact says NOT CHECKED and opens nothing', async () => {
-    const stub = stubGh({ previous: runResult(['tallrig.com']), artifacts: [{ id: 9, name: 'fleet-crawl-result', expired: true }] });
+    const stub = stubHost({ previous: runResult(['tallrig.com']), artifacts: [art(9, 100, '2026-10-04T05:56:00Z', { expired: true })] });
     const out = await runMain(runResult(['tallrig.com']), stub);
     assert.equal(stub.creates().length, 0);
-    assert.match(out, /NOT CHECKED — previous result unavailable/);
+    assert.match(out, /NOT CHECKED — previous result unavailable \(every fleet-crawl-result artifact has expired\)/);
   });
 
-  it('the previous run is the latest completed scheduled run other than this one', async () => {
-    const stub = stubGh({ previous: runResult([]) });
+  it('the previous run is the newest artifact of ANOTHER run that is at least 12h old', async () => {
+    const stub = stubHost({
+      previous: runResult([]),
+      artifacts: [art(12, 200, '2026-10-05T05:56:00Z'), art(11, 150, '2026-10-05T04:00:00Z'), art(9, 100, '2026-10-04T05:56:00Z'), art(8, 90, '2026-10-03T05:56:00Z')],
+    });
     await runMain(runResult(['tallrig.com']), stub);
-    assert.ok(stub.calls[0].some((a) => a.includes('event=schedule') && a.includes('status=completed')));
-    assert.ok(stub.calls.some((a) => a.some((x) => x.includes('/runs/100/artifacts'))), 'run 200 is this run, so run 100 is read');
+    assert.match(stub.calls[0].search, /name=fleet-crawl-result/);
+    const zipped = stub.calls.filter((c) => /\/zip$/.test(c.path));
+    assert.equal(zipped.length, 1);
+    assert.match(zipped[0].path, /\/artifacts\/9\/zip$/, 'not 12 (this run), not 11 (a manual re-run 2h before), not 8 (older)');
   });
 
   it('--dry-run reads fixtures, prints the plan and exits 0 without touching GitHub', () => {
