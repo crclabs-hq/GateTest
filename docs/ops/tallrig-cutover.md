@@ -25,7 +25,7 @@ side. It is the env file, one restart, and three curls.
 
 | URL | Result | Meaning |
 |---|---|---|
-| `https://tallrig.com/` | 200, body "Tallrig", footer "Tallrig Labs LLC" | the new product host |
+| `https://tallrig.com/` | 200, body "Tallrig", footer naming a company (not registered — Craig 2026-10-16, so GateTest never repeats it) | the new product host |
 | `https://www.tallrig.com/` | 200 | |
 | `https://api.tallrig.com/` | 404 at root; `/api/health` → 200 `{"status":"ok"}` | the new API host (root 404 is normal — api.vapron.ai was the same) |
 | `https://tallrig.com/api/health/status` | 200, public, `overall: "ok"` + services | the inter-platform status document (was the `TALLRIG_STATUS_URL` default until 2026-10-08; now `/api/platform-status`, see `docs/PLATFORM_STATUS.md`) |
@@ -45,8 +45,8 @@ Merge `chore/tallrig-rename` (via `integration/launch-ready-2026-09-14`) and
 deploy as usual (`deploy-box.yml` → `deploy-on-box.sh`: git pull, `npm run build`
 in `website/`, restart `gatetest-web`). The `NEXT_PUBLIC_PLATFORM_*` values are
 inlined at build time and default to Tallrig, so the copy, the footer, the /stack
-page, the legal sub-processor row ("Tallrig", "Tallrig Labs LLC",
-`https://tallrig.com`) and `/api/status`'s `platform.name` flip with the build,
+page, the legal sub-processor row ("Tallrig", entity "Tallrig" — the trading
+name; no company is registered yet, Craig 2026-10-16 — `https://tallrig.com`) and `/api/status`'s `platform.name` flip with the build,
 no env needed.
 
 ## 2. `.env.local` on the box (`/opt/gatetest/website/.env.local`, chmod 600)
