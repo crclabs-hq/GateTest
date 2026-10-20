@@ -45,7 +45,10 @@ name: Publish to npm
 # Gluecron names its runs: a tag push is `push`; the Actions page's Run
 # button queues `manual` (default branch, no inputs, no ref picker) and is
 # ALWAYS a dry run; Re-run queues `rerun` with the original ref, which on a
-# release tag publishes what npm is missing and on a branch stays a dry run;
+# release tag publishes what npm is missing (so Re-run of an API dry-run
+# dispatch whose ref was a release tag publishes too: a re-run carries no
+# inputs and cannot be told from a re-run of a tag push) and on a branch
+# stays a dry run;
 # only the API/MCP dispatch (`workflow_dispatch`) carries dry_run, and a real
 # publish from it needs dry_run=false on a release tag ref
 # (scripts/release/npm-release-lib.js decideMode). A dry run packs both

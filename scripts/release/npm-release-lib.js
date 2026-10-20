@@ -69,7 +69,8 @@ function parseReleaseTag(ref) {
  *   workflow_dispatch, dry_run exactly "false" -> publish, on a release tag only
  *   workflow_dispatch, anything else           -> dry run (the safe default)
  *   manual (Run button: no inputs, default branch) -> dry run, always
- *   rerun with no inputs, on a release tag     -> publish (a re-run of a tag push)
+ *   rerun with no inputs, on a release tag     -> publish (a re-run of a tag push; an API
+ *                                                 dry-run dispatch on a tag re-runs the same way)
  *   rerun with no inputs, on a branch          -> dry run (a re-run of a manual run)
  *   rerun with inputs                          -> the dispatch rules above
  * Everything else is refused with the reason. `dryRunInput` is the RAW input:

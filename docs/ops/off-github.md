@@ -172,7 +172,13 @@ a check that npm serves exactly that version
    `E403` on the MCP package, or ran before `NPM_TOKEN` existed): press
    **Re-run** on that tag's run. A re-run keeps the original ref and has no
    inputs, so on a release tag it publishes only what npm is missing (both
-   publish steps are idempotent). A re-run of a dry run stays a dry run.
+   publish steps are idempotent). A re-run of the **Run button's** dry run (on
+   `main`) stays a dry run. **Caution:** a re-run carries no inputs, and Gluecron
+   does not tell it from a re-run of a tag push, so Re-run on an API/MCP
+   *dry-run dispatch whose ref was a release tag* (`dry_run: true` or omitted)
+   publishes. It only publishes a real release tag whose version matches
+   `package.json`, and what npm already has is skipped, but it is a publish —
+   do not press Re-run on a tag-ref dry run expecting another dry run.
    **A real publish without pushing a tag** (rare): the Run button cannot do
    it — it has no ref and no inputs. Dispatch through the API/MCP with the
    full ref and the input, e.g. the `gluecron_trigger_workflow` tool with
