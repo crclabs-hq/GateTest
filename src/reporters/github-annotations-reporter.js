@@ -12,7 +12,7 @@
  * findings always land within budget.
  */
 
-const { replayCommand } = require('../core/ci-run-url');
+const { reproduceHint } = require('../core/ci-run-url');
 
 const ANNOTATION_BUDGET_PER_LEVEL = 10;
 
@@ -29,8 +29,10 @@ class GithubAnnotationsReporter {
   _onSuiteEnd(summary) {
     // A blocked gate leads with the command that reproduces it locally
     // (move 28) — one notice, in the checks tab where the red X is read.
+    // Host-aware: off github.com (e.g. the Gluecron runner) the notice says
+    // replay is not supported there and gives the local command instead.
     if (summary && summary.gateStatus === 'BLOCKED') {
-      const replay = replayCommand();
+      const replay = reproduceHint(process.env, summary.rootCause && summary.rootCause.replay);
       if (replay) {
         process.stdout.write(`::notice title=GateTest — reproduce locally::${this._escapeData(replay)}\n`);
       }
