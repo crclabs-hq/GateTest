@@ -6,7 +6,9 @@
  * The platform was renamed Vapron → Tallrig ("vapron is no longer, we've had
  * a name change to Tallrig.com" — Craig, 2026-09-14). Measured 2026-09-15:
  *   https://tallrig.com/                       → 200, body "Tallrig",
- *                                                 footer "Tallrig Labs LLC"
+ *                                                 footer naming a company
+ *                                                 (not registered — Craig
+ *                                                 2026-10-16; never repeated here)
  *   https://api.tallrig.com/api/health         → 200 {"status":"ok"}
  *   https://tallrig.com/api/health/status      → 200, public, `overall`
  *   https://tallrig.com/api/platform/email/send → 401 (key-gated, exists)
@@ -46,7 +48,14 @@
 const PLATFORM_DEFAULTS = Object.freeze({
   id: 'tallrig',
   name: 'Tallrig',
-  entity: 'Tallrig Labs LLC',
+  /**
+   * The trading name, NOT a registered company — the company "doesn't exist
+   * yet" (Craig, 2026-10-16). A registered-entity name reaches the
+   * /legal pages only through NEXT_PUBLIC_PLATFORM_ENTITY, set on the box once
+   * the company exists — never as a default typed here
+   * (tests/legal-entity-unregistered.test.js).
+   */
+  entity: 'Tallrig',
   siteUrl: 'https://tallrig.com',
   apiUrl: 'https://api.tallrig.com',
   mailUrl: 'https://tallrig.com/api/platform/email/send',
