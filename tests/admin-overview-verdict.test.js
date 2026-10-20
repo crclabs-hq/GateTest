@@ -19,7 +19,7 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { WEB, APP, restore, model, verdictFromPanels, verdictForFailedRead, VERDICT_RULES, buildNextActions, catalogue, entry, NOW, ago, H, queue, ingress, worker, panels } =
+const { WEB, APP, restore, model, verdictFromPanels, verdictForFailedRead, VERDICT_RULES, buildNextActions, overviewView, panelView, cannotTellOf, readPartOf, catalogue, entry, NOW, ago, H, queue, ingress, worker, panels } =
   require('./helpers/admin-overview-harness.js');
 
 after(restore);
@@ -108,6 +108,52 @@ describe('3. rule zero — the headline takes the worst gate-path state', () => 
     assert.equal(verdictFromPanels(p).kind, 'held');
   });
 
+  // Review of Gluecron #6490, B1: a nested read that is missing or malformed was
+  // dropped by subReadsOf / counted ok by effectiveRead, so a 200 body with a
+  // bad Integrations value passed isOverviewFacts and rendered "Gate held".
+  const okTallrig = () => model.okRead({ lastEventType: 'deploy.succeeded', lastEventAt: ago(H) });
+  const ghostIntegrations = (over) => ({ state: 'ok', value: { gitHubAppConfigured: true, gluecronConfigured: true, marketplace: model.okRead({ activeInstalls: 3, lastEventAt: ago(2 * 86400) }), tallrig: okTallrig(), ...over } });
+
+  for (const [label, over] of [
+    ['a sub-read in an unknown state', { marketplace: { state: 'weird' }, tallrig: okTallrig() }],
+    ['a sub-read that is missing', { marketplace: undefined }],
+    ['a sub-read that is not an object', { tallrig: 'ok' }],
+    ['a failed sub-read with no reason', { marketplace: { state: 'failed' } }],
+    ['a cannot-tell sub-read with no decide copy', { tallrig: { state: 'cannot-tell', reason: 'quiet' } }],
+  ]) {
+    it(`malformed nested read (${label}) → Integrations failed, not held, no pass mark, logged`, () => {
+      const p = panels({ integrations: ghostIntegrations(over) });
+      assert.equal(model.isOverviewFacts({ generatedAt: 'x', actions: [], panels: p }), true, 'the top-level check cannot see this — the nested rule must');
+      assert.equal(model.panelState(p, 'integrations'), 'failed');
+      const v = verdictFromPanels(p);
+      assert.notEqual(v.kind, 'held');
+      assert.equal(v.mark, null);
+      assert.deepEqual(v.notOk, ['integrations']);
+      assert.match(v.partial, /Integrations/);
+      const logged = model.failedReads(p).filter((f) => f.at.startsWith('integrations.'));
+      assert.equal(logged.length, 1);
+      assert.match(logged[0].reason, /^malformed sub-read: /);
+      assert.ok(buildNextActions(p).some((a) => a.key.startsWith('integrations')), 'Next actions names it');
+    });
+  }
+
+  it('an ok Integrations panel with no value at all → failed, never held', () => {
+    const p = panels({ integrations: { state: 'ok' } });
+    assert.equal(model.panelState(p, 'integrations'), 'failed');
+    assert.notEqual(verdictFromPanels(p).kind, 'held');
+    assert.deepEqual(model.failedReads(p).map((f) => f.at), ['integrations.marketplace', 'integrations.tallrig']);
+  });
+
+  it('the Integrations chrome of a malformed nested read is failed, and what did read is kept', () => {
+    const meta = { endpoint: '/api/admin/overview', method: 'GET', status: 200, requestId: 'ov_1', at: NOW };
+    const f = { generatedAt: new Date(NOW).toISOString(), windowHours: 24, panels: panels({ integrations: ghostIntegrations({ marketplace: { state: 'weird' } }) }), actions: [] };
+    const page = overviewView({ current: { state: 'ok', data: f, meta }, lastOk: null, loadingSince: null, attempts: 0, notOkSince: null });
+    assert.equal(panelView(page, 'integrations').current.state, 'failed');
+    assert.match(panelView(page, 'integrations').current.message, /Marketplace webhook read failed — malformed sub-read/);
+    assert.equal(readPartOf(page, 'integrations').gitHubAppConfigured, true);
+    assert.equal(cannotTellOf(page, 'integrations'), null);
+  });
+
   it('every failed read, nested ones included, is listed for the server log', () => {
     const p = panels({ scans: model.failedRead('scans query failed'), integrations: integrations(model.failedRead('mq boom'), model.cannotTellRead('quiet', 'decide')) });
     assert.deepEqual(model.failedReads(p), [
@@ -192,12 +238,13 @@ describe('4. Next actions — from the same reads, ranked, every one goes somewh
 // ─── 6. server render ────────────────────────────────────────────────────────
 
 describe('6. VerdictHeadline and NextActions render what was decided (server render)', () => {
-  let React, render, VerdictHeadline, NextActions;
+  let React, render, VerdictHeadline, NextActions, IntegrationsPanel;
   before(() => {
     React = require(path.join(WEB, 'node_modules', 'react'));
     ({ renderToStaticMarkup: render } = require(path.join(WEB, 'node_modules', 'react-dom', 'server.node.js')));
     ({ VerdictHeadline } = require(path.join(APP, 'admin', '_ui', 'VerdictHeadline.tsx')));
     ({ NextActions } = require(path.join(APP, 'admin', '_ui', 'NextActions.tsx')));
+    ({ IntegrationsPanel } = require(path.join(APP, 'admin', 'overview', 'OverviewPanels.tsx')));
   });
 
   it('cannot tell → the dashed-ring mark, the reason, and no pass mark anywhere', () => {
@@ -235,4 +282,22 @@ describe('6. VerdictHeadline and NextActions render what was decided (server ren
   it('no actions → said in words, not an empty list', () => {
     assert.match(render(React.createElement(NextActions, { actions: [] })), /Nothing to do: every panel read/);
   });
+
+  // Review of Gluecron #6490, B1, render half: the panel must not throw on, or
+  // draw as read, a nested read that is missing or malformed.
+  for (const [label, over, shown] of [
+    ['unknown state', { marketplace: { state: 'weird' } }, /Read failed — malformed sub-read: its state is &quot;weird&quot;/],
+    ['missing', { marketplace: undefined }, /Read failed — malformed sub-read: it is missing/],
+  ]) {
+    it(`Integrations with a ${label} nested read renders Failed + the reason, never "Read Xs ago" or a throw`, () => {
+      const meta = { endpoint: '/api/admin/overview', method: 'GET', status: 200, requestId: 'ov_1', at: NOW };
+      const base = panels().integrations.value;
+      const data = { generatedAt: new Date(NOW).toISOString(), windowHours: 24, panels: panels({ integrations: { state: 'ok', value: { ...base, ...over } } }), actions: [] };
+      const page = overviewView({ current: { state: 'ok', data, meta }, lastOk: null, loadingSince: null, attempts: 0, notOkSince: null });
+      const html = render(React.createElement(IntegrationsPanel, { page }));
+      assert.match(html, shown);
+      assert.match(html, /malformed sub-read/);
+      assert.doesNotMatch(html, /Read \d+s ago/);
+    });
+  }
 });

@@ -13,7 +13,7 @@
  */
 
 import type { ReactNode } from "react";
-import { PANEL_HREFS, secretHref, type OverviewFacts, type PanelKey, type PanelRead } from "../../lib/admin-overview-model";
+import { PANEL_HREFS, checkedRead, secretHref, type OverviewFacts, type PanelKey, type PanelRead } from "../../lib/admin-overview-model";
 import { Panel, RelativeTime, StatusLabel, type ReadView } from "../_ui";
 import { cannotTellOf, panelView, readPartOf, type PanelValue } from "./panel-view";
 
@@ -114,7 +114,8 @@ export function ScansPanel({ page }: { page: ReadView<OverviewFacts> }) {
   );
 }
 
-function SubRead<T>({ read, children }: { read: PanelRead<T>; children: (v: T) => ReactNode }) {
+function SubRead<T>({ read: raw, children }: { read: PanelRead<T>; children: (v: T) => ReactNode }) {
+  const read = checkedRead(raw); // a missing or malformed nested read renders as failed, never throws or reads as ok
   if (read.state === "ok") return <>{children(read.value)}</>;
   if (read.state === "failed") return <StatusLabel kind="failed">Read failed — {read.reason}</StatusLabel>;
   return <StatusLabel kind="notrun">Cannot tell — {read.reason}</StatusLabel>;

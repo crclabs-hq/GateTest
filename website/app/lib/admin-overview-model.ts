@@ -328,15 +328,53 @@ export interface SubRead {
   read: PanelRead<unknown>;
 }
 
-/** The nested reads of one panel, in page order. One definition: the verdict, the log, the chrome and Next actions all walk this. */
+const READ_STATES = new Set(["ok", "failed", "cannot-tell"]);
+
+/** The listeners nested inside the Integrations panel, in page order. */
+const INTEGRATION_SUB_READS = [
+  { key: "marketplace", label: "Marketplace webhook" },
+  { key: "tallrig", label: "Tallrig deploy events" },
+] as const;
+
+const isText = (v: unknown): v is string => typeof v === "string";
+
+/** Why a nested read cannot be trusted as a PanelRead, or null when it is well-formed. */
+function malformedWhy(read: unknown): string | null {
+  if (typeof read !== "object" || read === null) return "it is missing";
+  const r = read as { state?: unknown; reason?: unknown; decide?: unknown };
+  if (!READ_STATES.has(String(r.state))) return `its state is ${JSON.stringify(r.state ?? null)}, not ok, failed or cannot-tell`;
+  if (r.state === "ok" && (typeof (r as { value?: unknown }).value !== "object" || (r as { value?: unknown }).value === null)) return "an ok read carries no value";
+  if (r.state === "failed" && !isText(r.reason)) return "a failed read carries no reason";
+  if (r.state === "cannot-tell" && !(isText(r.reason) && isText(r.decide))) return "a cannot-tell read carries no reason or decide copy";
+  return null;
+}
+
+/**
+ * A nested read as the page may trust it: the read itself when well-formed,
+ * otherwise a failed read that says what was wrong. The renderer and
+ * subReadsOf both go through this, so a malformed read is the same failure
+ * everywhere it is looked at.
+ */
+export function checkedRead<T>(read: PanelRead<T> | undefined): PanelRead<T> {
+  const why = malformedWhy(read);
+  return why === null ? (read as PanelRead<T>) : failedRead<T>(`malformed sub-read: ${why}`);
+}
+
+/**
+ * The nested reads of one panel, in page order. One definition: the verdict,
+ * the log, the chrome and Next actions all walk this.
+ *
+ * A nested read that is missing or malformed is a FAILED read, never skipped
+ * and never ok: the top-level check (isOverviewFacts) cannot see inside an ok
+ * panel, so this is where a malformed Integrations value is caught (review of
+ * Gluecron #6490, B1: `marketplace: { state: "weird" }` still gave "Gate held").
+ */
 export function subReadsOf(panels: OverviewPanels, key: PanelKey): SubRead[] {
   if (key !== "integrations") return [];
   const p = panels.integrations;
-  if (p?.state !== "ok" || !p.value) return [];
-  return [
-    { key: "marketplace", label: "Marketplace webhook", read: p.value.marketplace },
-    { key: "tallrig", label: "Tallrig deploy events", read: p.value.tallrig },
-  ].filter((s) => s.read && typeof s.read === "object");
+  if (p?.state !== "ok") return [];
+  const value = (typeof p.value === "object" && p.value !== null ? p.value : {}) as unknown as Record<string, unknown>;
+  return INTEGRATION_SUB_READS.map((s) => ({ key: s.key, label: s.label, read: checkedRead(value[s.key] as PanelRead<unknown> | undefined) }));
 }
 
 const sentenceOf = (s: string) => s.replace(/[.\s]+$/, "");
@@ -427,8 +465,6 @@ export interface OverviewFacts {
   /** Built on the server from `panels` (lib/admin-next-actions.ts), ranked. */
   actions: NextAction[];
 }
-
-const READ_STATES = new Set(["ok", "failed", "cannot-tell"]);
 
 /** Boundary check on the client: a body that is not an Overview payload is a failed read, never a blank page. */
 export function isOverviewFacts(v: unknown): v is OverviewFacts {
