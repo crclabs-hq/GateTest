@@ -237,7 +237,10 @@ const LANGUAGE_SPECS = {
       // 28 blocking findings (2026-09-05) were that method.
       // `(?<!function\s)` — laravel's PhpRedisConnection DEFINES
       // `public function eval($script, …)`; a method definition is not a call.
+      // `exempt` — `eval(` quoted inside a string literal on the same line is
+      // text, e.g. laravel's `str_contains($f, 'eval()\'d code')`.
       { name: 'eval', pattern: /(?<![\w$>:])(?<!function\s)eval\s*\(/, severity: 'error',
+        exempt: idioms.isInsideStringLiteral,
         message: 'eval() in PHP — arbitrary code execution',
         suggestion: 'Refactor. eval is almost never the right answer.' },
       { name: 'mysql-legacy', pattern: /\bmysql_(query|connect|fetch_)/, severity: 'error',

@@ -90,7 +90,38 @@ function isInteractivePromptEval(line, ctx) {
   return fromInput > 0;
 }
 
+// ---------------------------------------------------------------------------
+// PHP
+// ---------------------------------------------------------------------------
+
+/**
+ * True when column `col` of `line` sits inside a quoted string literal.
+ * Single- and double-quoted, backslash escapes honoured, one line only — a
+ * heredoc or a string continued over lines is not resolved and answers false,
+ * so the rule keeps firing there.
+ */
+function insideStringLiteral(line, col) {
+  let quote = null;
+  for (let i = 0; i < col; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    }
+  }
+  return quote !== null;
+}
+
+/** laravel Support/Onceable.php:60 — `str_contains($f, 'eval()\'d code')`. */
+function isInsideStringLiteral(line, ctx) {
+  return insideStringLiteral(line, ctx.col);
+}
+
 module.exports = {
   isPythonStartupFileExec,
   isInteractivePromptEval,
+  isInsideStringLiteral,
+  insideStringLiteral,
 };
