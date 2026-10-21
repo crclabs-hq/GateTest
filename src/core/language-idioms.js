@@ -18,6 +18,8 @@
 
 'use strict';
 
+const { stripLineLiterals } = require('./source-strip');
+
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ---------------------------------------------------------------------------
@@ -95,28 +97,15 @@ function isInteractivePromptEval(line, ctx) {
 // ---------------------------------------------------------------------------
 
 /**
- * True when column `col` of `line` sits inside a quoted string literal.
- * Single- and double-quoted, backslash escapes honoured, one line only — a
- * heredoc or a string continued over lines is not resolved and answers false,
- * so the rule keeps firing there.
+ * laravel Support/Onceable.php:60 — `str_contains($f, 'eval()\\'d code')`.
+ * True when the match column lies inside a quoted string (or a trailing
+ * comment) on its line. The one definition of that question is
+ * src/core/source-strip.js: a masked character that differs from the raw one
+ * is inside a literal. A string it cannot resolve answers false, so the rule
+ * keeps firing.
  */
-function insideStringLiteral(line, col) {
-  let quote = null;
-  for (let i = 0; i < col; i += 1) {
-    const ch = line[i];
-    if (quote) {
-      if (ch === '\\') i += 1;
-      else if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    }
-  }
-  return quote !== null;
-}
-
-/** laravel Support/Onceable.php:60 — `str_contains($f, 'eval()\'d code')`. */
 function isInsideStringLiteral(line, ctx) {
-  return insideStringLiteral(line, ctx.col);
+  return stripLineLiterals(line)[ctx.col] !== line[ctx.col];
 }
 
 // ---------------------------------------------------------------------------
@@ -234,7 +223,6 @@ module.exports = {
   isPythonStartupFileExec,
   isInteractivePromptEval,
   isInsideStringLiteral,
-  insideStringLiteral,
   isLiteralOnlyCommandWrapper,
   isInsideQuoteMacro,
   isUnsupportedFeatureTodo,
