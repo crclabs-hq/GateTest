@@ -196,7 +196,13 @@ const LANGUAGE_SPECS = {
       // for every real one. A command literal in Ruby is assigned or passed;
       // the bare-statement form is rare enough to be an accepted miss.
       // `(?<!\\)` keeps a regex literal's `\(\`?` out of it.
+      //
+      // `exempt` — a private helper whose whole body is `` `#{command}` `` and
+      // whose every caller in the file passes a string literal (rails
+      // generators/app_base.rb `capture_command`): nothing variable reaches
+      // the shell. A per-file proof; see isLiteralOnlyCommandWrapper.
       { name: 'system-interp', pattern: /(?:(?<![.\w])(?:system|exec|Kernel\.exec)\s*\(?\s*["'][^"']*#\{|(?<!\\)[=(,]\s*`[^`\n]*#\{[^`\n]*`)/, severity: 'error',
+        exempt: idioms.isLiteralOnlyCommandWrapper,
         message: 'Shell command with string interpolation — command injection risk',
         suggestion: 'Use the array form: system("cmd", arg1, arg2) to avoid shell parsing.',
         // `system "kill -9 #{pid}"` where pid came from `fork` cannot inject

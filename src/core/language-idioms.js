@@ -119,9 +119,68 @@ function isInsideStringLiteral(line, ctx) {
   return insideStringLiteral(line, ctx.col);
 }
 
+// ---------------------------------------------------------------------------
+// Ruby
+// ---------------------------------------------------------------------------
+
+function positionalParams(paramText) {
+  return paramText.split(',').map((p) => p.trim())
+    .filter((p) => p && !/^[*&]/.test(p) && !/^\w+:/.test(p))
+    .map((p) => p.split(/[=\s]/)[0]);
+}
+
+/**
+ * `` `#{command}` `` inside a private helper whose every caller, in this
+ * file, passes a string literal (rails generators/app_base.rb
+ * `capture_command`). The interpolated value is the helper's first parameter
+ * and nothing but literals reaches it.
+ *
+ * Proven: the whole backtick body is one interpolation of the first
+ * positional parameter; the `def` sits under `private`/`protected`; the name
+ * occurs elsewhere in the file ONLY as a call with a literal first argument
+ * (no `send`, no `method(:…)`, no variable argument) and at least once.
+ * A helper another file could call is outside what a single file can prove,
+ * so a subclass in a different file calling it with a variable is the
+ * accepted miss — the same trade `private` is trusted for everywhere else.
+ */
+function isLiteralOnlyCommandWrapper(line, ctx) {
+  const m = /`\s*#\{\s*([a-z_]\w*)\s*\}\s*`/.exec(line);
+  if (!m) return false;
+  const name = m[1];
+  let def = null;
+  let defIndex = -1;
+  for (let i = ctx.index; i >= 0; i -= 1) {
+    const d = /^\s*def\s+(?:self\.)?([A-Za-z_]\w*[?!]?)\s*(?:\(([^)]*)\))?/.exec(ctx.lines[i]);
+    if (d) { def = d; defIndex = i; break; }
+  }
+  if (!def) return false;
+  const params = positionalParams(def[2] || '');
+  if (params[0] !== name) return false;
+  let visibility = 'public';
+  for (let i = 0; i < defIndex; i += 1) {
+    const v = /^\s*(private|protected|public)\s*(?:#.*)?$/.exec(ctx.lines[i]);
+    if (v) visibility = v[1];
+  }
+  if (visibility === 'public') return false;
+  const fn = escapeRe(def[1]);
+  const mention = new RegExp(`(?<![\\w.@$])${fn}(?![\\w?!])`, 'g');
+  const literalCall = new RegExp(`(?<![\\w.@$])${fn}\\s*\\(?\\s*(?:"[^"#\\\\\\n]*"|'[^'\\\\\\n]*')\\s*(?:,|\\)|$)`, 'g');
+  let calls = 0;
+  for (let i = 0; i < ctx.lines.length; i += 1) {
+    if (i === defIndex || /^\s*#/.test(ctx.lines[i])) continue;
+    const mentions = (ctx.lines[i].match(mention) || []).length;
+    if (mentions === 0) continue;
+    const literal = (ctx.lines[i].match(literalCall) || []).length;
+    if (literal !== mentions) return false;
+    calls += literal;
+  }
+  return calls > 0;
+}
+
 module.exports = {
   isPythonStartupFileExec,
   isInteractivePromptEval,
   isInsideStringLiteral,
   insideStringLiteral,
+  isLiteralOnlyCommandWrapper,
 };
