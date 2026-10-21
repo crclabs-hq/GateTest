@@ -418,6 +418,21 @@ function hasSequentialRun(value, n = SEQUENTIAL_RUN) {
   return false;
 }
 
+// Does this env file carry at least one `KEY=value` line (optionally
+// `export KEY=value`)? Comments and blank lines are not assignments. A file we
+// cannot read answers yes — an unreadable `.env` is not evidence of safety, the
+// module fails toward detection.
+const ENV_ASSIGNMENT_RE = /^\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*=/;
+function envFileHasAssignment(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf-8');
+  } catch {
+    return true;
+  }
+  return text.split(/\r?\n/).some((l) => ENV_ASSIGNMENT_RE.test(l));
+}
+
 class SecretsModule extends BaseModule {
   constructor() {
     super('secrets', 'Secret & Credential Detection');
@@ -1375,6 +1390,9 @@ class SecretsModule extends BaseModule {
         } else if (matches(entry.name) && !/\.(example|sample|template|dist)$/.test(entry.name)) {
           const rel = repoRelative(projectRoot, path.join(dir, entry.name));
           if (vouched.has(rel)) continue;
+          // A `.env` with no assignment is documentation, not a leak
+          // (CleanArchitecture ClientApp-React/.env: two comment lines).
+          if (pattern === '.env' && !envFileHasAssignment(path.join(dir, entry.name))) continue;
           return true;
         }
       }

@@ -301,3 +301,46 @@ describe('secrets — fixture/example/mock paths are matched by segment and toke
     }
   });
 });
+
+// -----------------------------------------------------------------------------
+// A .env with no assignment holds nothing to leak (2026-10-21)
+// -----------------------------------------------------------------------------
+// jasontaylordev/CleanArchitecture src/Web/ClientApp-React/.env:
+//   # Vite environment variables
+//   # Variables must be prefixed with VITE_ to be exposed to client code
+// The file is committed as documentation of where the variables go. "A matching
+// file exists in the tree" turned the missing `.env` .gitignore line into a
+// blocking error on the strength of its NAME. The error needs a file that can
+// leak: at least one KEY=value line. A real assignment, an `export`, a file we
+// cannot read, and `.env.local` with a value all still escalate.
+describe('secrets — a comments-only .env does not make the missing .gitignore line an error', () => {
+  const sev = (found) => byId(found, 'secrets:gitignore-.env').severity;
+
+  it('warning: a .env that is only comments and blank lines (CleanArchitecture ClientApp-React/.env)', async () => {
+    const found = await scan({
+      'src/Web/ClientApp-React/.env': '# Vite environment variables\n# Variables must be prefixed with VITE_ to be exposed to client code\n\n',
+      'src/index.ts': 'export {};\n',
+    });
+    assert.strictEqual(sev(found), 'warning');
+  });
+
+  it('warning: an empty .env', async () => {
+    assert.strictEqual(sev(await scan({ '.env': '' })), 'warning');
+  });
+
+  it('error: a .env with a real KEY=value, an export, or a value after a comment', async () => {
+    for (const body of ['VITE_API_URL=https://api.example.test\n', 'export DEBUG=1\n', '# local settings\nPORT = 3000\n']) {
+      assert.strictEqual(sev(await scan({ 'app/.env': body })), 'error', body);
+    }
+  });
+
+  it('error: .env.local with a value escalates the same way; a commented-out assignment does not', async () => {
+    assert.strictEqual(sev(await scan({ '.env.local': 'SECRET_THING=abc\n' })), 'error');
+    assert.strictEqual(sev(await scan({ '.env.local': '# SECRET_THING=abc\n' })), 'warning');
+  });
+
+  it('error: one commented .env does not hide a second, real one elsewhere in the tree', async () => {
+    const found = await scan({ 'a/.env': '# nothing here\n', 'b/.env': 'TOKEN_SOURCE=vault\n' });
+    assert.strictEqual(sev(found), 'error');
+  });
+});
