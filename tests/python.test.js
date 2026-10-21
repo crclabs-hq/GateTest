@@ -94,3 +94,106 @@ describe('PythonModule — django @b3f4d83', () => {
     assert.ok(sc); assert.strictEqual(sc.severity, 'error');
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// flask @d318b683 and django @b3f4d83a — eval/exec of a file or a line the
+// OPERATOR supplied at their own terminal. Corpus: flask 2 blocking, django 46.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('PythonModule — operator-supplied code in an interactive shell', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-py-shell-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  async function scan(source) {
+    fs.writeFileSync(path.join(tmp, 'app.py'), source);
+    const result = makeResult();
+    await new PythonModule().run(result, { projectRoot: tmp });
+    return result.checks.filter((c) => !c.passed && c.severity === 'error').map((c) => c.name.split(':')[1]);
+  }
+
+  // flask/src/flask/cli.py:1020-1023
+  const FLASK = [
+    'def shell_command():',
+    '    startup = os.environ.get("PYTHONSTARTUP")',
+    '    if startup and os.path.isfile(startup):',
+    '        with open(startup) as f:',
+    '            eval(compile(f.read(), startup, "exec"), ctx)',
+    '',
+  ].join('\n');
+  // django/core/management/commands/shell.py:77-89
+  const DJANGO = [
+    'def python(self, options):',
+    '    for pythonrc in OrderedSet(',
+    '        [os.environ.get("PYTHONSTARTUP"), os.path.expanduser("~/.pythonrc.py")]',
+    '    ):',
+    '        with open(pythonrc) as handle:',
+    '            pythonrc_code = handle.read()',
+    '        try:',
+    '            exec(compile(pythonrc_code, pythonrc, "exec"), imported_objects)',
+    '        except Exception:',
+    '            traceback.print_exc()',
+    '',
+  ].join('\n');
+  // django/db/migrations/questioner.py:128-168 (trimmed)
+  const QUESTIONER = [
+    'def _ask_default(self, default=""):',
+    '    while True:',
+    '        try:',
+    '            code = input()',
+    '        except KeyboardInterrupt:',
+    '            sys.exit(1)',
+    '        if not code and default:',
+    '            code = default',
+    '        try:',
+    '            return eval(code, {}, {"datetime": datetime, "timezone": timezone})',
+    '        except Exception as e:',
+    '            print(e)',
+    '',
+  ].join('\n');
+
+  it('flask: exec of the PYTHONSTARTUP file the operator named is the interpreter\'s own behaviour', async () => {
+    assert.deepStrictEqual(await scan(FLASK), []);
+  });
+
+  it('django: the same idiom bound through a for-loop over environ is quiet', async () => {
+    assert.deepStrictEqual(await scan(DJANGO), []);
+  });
+
+  it('django: eval of what the operator typed at input() is quiet', async () => {
+    assert.deepStrictEqual(await scan(QUESTIONER), []);
+  });
+
+  it('CONTROL: compile-and-exec of a file named by a REQUEST still fires', async () => {
+    const found = await scan(FLASK.replace('os.environ.get("PYTHONSTARTUP")', 'request.args.get("startup")'));
+    assert.ok(found.includes('eval'), 'filename from the network is not the interpreter idiom');
+  });
+
+  it('CONTROL: PYTHONSTARTUP elsewhere in the file does not exempt a different variable', async () => {
+    const found = await scan(FLASK + 'def other():\n    name = request.args["f"]\n    exec(compile(open(name).read(), name, "exec"))\n');
+    assert.ok(found.includes('exec'), 'the proof is per-variable, not per-file');
+  });
+
+  it('CONTROL: compile of request data still fires even beside a startup read', async () => {
+    const found = await scan(FLASK.replace('compile(f.read(), startup', 'compile(request.data, startup'));
+    assert.ok(found.includes('eval'), 'the source argument must be the opened file, not a request');
+  });
+
+  it('CONTROL: eval of a name assigned from the request still fires', async () => {
+    const found = await scan(QUESTIONER.replace('code = input()', 'code = request.POST["code"]'));
+    assert.ok(found.includes('eval'));
+  });
+
+  it('CONTROL: one request-derived assignment among input() ones keeps the finding', async () => {
+    const found = await scan(QUESTIONER.replace('code = default', 'code = request.GET["c"]'));
+    assert.ok(found.includes('eval'));
+  });
+
+  it('CONTROL: eval of a function PARAMETER (caller-supplied) still fires', async () => {
+    const found = await scan('def run(self, code):\n    code = input()\n    return eval(code)\n');
+    assert.ok(found.includes('eval'));
+  });
+
+  it('CONTROL: a bare eval(expr) outside any prompt still fires', async () => {
+    assert.ok((await scan('def f(expr):\n    return eval(expr)\n')).includes('eval'));
+  });
+});

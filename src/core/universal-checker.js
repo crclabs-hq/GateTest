@@ -20,6 +20,8 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
+const idioms = require('./language-idioms');
+const { isPythonStartupFileExec, isInteractivePromptEval } = idioms;
 
 /**
  * Skip these files & directories entirely.
@@ -41,12 +43,21 @@ const LANGUAGE_SPECS = {
       // context)` on its expression nodes; a method DEFINITION named eval
       // is not a call to the builtin. Four of Django's eight real-source
       // hits were definitions.
+      //
+      // `exempt` — two idioms where the code is the OPERATOR's own, at their
+      // own terminal (src/core/language-idioms.js): running the PYTHONSTARTUP
+      // file a shell was started with (flask/cli.py:1023), and evaluating the
+      // line they typed at an `input()` prompt (django questioner.py:168).
+      // Each is a per-variable proof; eval of anything else still fires.
       { name: 'eval', pattern: /(?<![.\w])(?<!def\s)eval\s*\(/, severity: 'error',
+        exempt: (line, ctx) => isPythonStartupFileExec(line, ctx) || isInteractivePromptEval(line, ctx),
         message: 'eval() — arbitrary code execution risk',
         suggestion: 'Use ast.literal_eval for literals, or refactor to avoid eval entirely.' },
       // `(?<![.\w])` — a METHOD named exec (`session.exec(select(...))` in
       // SQLModel, `cursor.exec`, `re.compile(...).exec`) is not the builtin.
+      // `exempt` — running the PYTHONSTARTUP file (django shell.py:89); see eval.
       { name: 'exec', pattern: /(?<![.\w])(?<!def\s)exec\s*\(/, severity: 'error',
+        exempt: isPythonStartupFileExec,
         message: 'exec() — arbitrary code execution risk',
         suggestion: 'Refactor to call the target function directly. Exec is rarely needed.' },
       { name: 'bare-except', pattern: /^\s*except\s*:/, severity: 'warning',
@@ -375,7 +386,15 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
         // Errors drop to warning (still reported, no longer a build verdict);
         // warnings and below drop to info, as before.
         if (inTestScope) severity = severity === 'error' ? 'warning' : 'info';
-        if (!p.pattern.test(line)) continue;
+        const hit = p.pattern.exec(line);
+        if (!hit) continue;
+
+        // A pattern may carry an `exempt` PROOF that this matched line is the
+        // legitimate form of the shape (src/core/language-idioms.js). The
+        // finding is dropped only when the proof completes; every proof
+        // answers false on anything it cannot establish, so the rule fires.
+        if (typeof p.exempt === 'function'
+            && p.exempt(line, { lines, index: i, col: hit.index, content })) continue;
 
         // A pattern may prove a matched line is materially safer than the
         // rule's headline case (e.g. shell interpolation of a provable
