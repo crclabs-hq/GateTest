@@ -411,3 +411,53 @@ describe('NPlusOneModule — one stripper (control pair)', () => {
     assert.deepStrictEqual(flagged.map((c) => c.name), ['n-plus-one:query-in-loop:src/knex.js:3']);
   });
 });
+
+// ---------------------------------------------------------------------------
+// A pool that RUNS A FUNCTION is a concurrency limiter, not a database pool
+// (2026-10-21). honojs/hono src/helper/ssg/ssg.ts:243, :265 —
+//   await pool.run(() => app.fetch(forGetInfoURLRequest, { [SSG_CONTEXT]: true }))
+// `pool` there is the SSG helper's task pool; a driver's `pool.run(sql)` takes
+// statement text. A callback as the first argument is never SQL. The real
+// per-row driver call beside it still fires.
+// ---------------------------------------------------------------------------
+
+describe('NPlusOneModule — a task pool is not a database pool', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-np-taskpool-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const hits = (r) => r.checks.filter((c) => c.name.startsWith('n-plus-one:query-in-loop:'));
+
+  it('pool.run(() => app.fetch(...)) in a loop is not a query', async () => {
+    write(tmp, 'src/helper/ssg/ssg.ts', [
+      'async function generate(app, routes, pool) {',
+      '  for (const route of routes) {',
+      '    await pool.run(() => app.fetch(req, { [SSG_CONTEXT]: true }))',
+      '    let response = await pool.run(() =>',
+      '      app.request(url, requestInit, {',
+      '        [SSG_CONTEXT]: true,',
+      '      })',
+      '    )',
+      '    await pool.run(async () => app.fetch(req))',
+      '    await pool.run(function () { return app.fetch(req) })',
+      '    await pool.run(task => app.fetch(task))',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.deepStrictEqual(hits(await run(tmp)), []);
+  });
+
+  it('pool.run(sql) / pool.query(sql) and a driver call with a callback-looking value still fire', async () => {
+    write(tmp, 'src/orders.ts', [
+      'async function load(pool, users, runner) {',
+      '  for (const u of users) {',
+      '    await pool.run(`SELECT * FROM orders WHERE user_id = ${u.id}`);',
+      '    await pool.query("SELECT * FROM orders WHERE user_id = $1", [u.id]);',
+      '    await pool.run(runner(u.id));',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.deepStrictEqual(hits(await run(tmp)).map((h) => h.line), [3, 4, 5]);
+  });
+});

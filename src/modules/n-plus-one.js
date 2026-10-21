@@ -108,7 +108,8 @@ const QUERY_METHOD_RES = [
 // that says so (Doctrine §1: three states, and the third is printed).
 const RAW_DRIVER_RE = /\b(?:client|pool|db|connection|conn)\.(?:query|execute|prepare|run|get|all|each)\s*[`(]/;
 const NOT_N_PLUS_ONE_SQL_RE = /^\s*(?:CREATE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|SET|RESET|BEGIN|START|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|VACUUM|ANALYZE|ANALYSE|USE|PRAGMA|LOCK|UNLOCK|COMMENT|SELECT\s+1\b)/i;
-const OPAQUE_STATEMENT_RE = /^\s*[A-Za-z_$][\w$]*(?:\s*[.?]\s*[A-Za-z_$][\w$]*|\s*!)*\s*[,)]/;
+const CALLBACK_ARG_RE = /^\(\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)/;
+const OPAQUE_STATEMENT_RE =/^\s*[A-Za-z_$][\w$]*(?:\s*[.?]\s*[A-Za-z_$][\w$]*|\s*!)*\s*[,)]/;
 
 // Loop-opening patterns. Each entry: regex + hint about whether it's
 // a "block-form" loop (needs brace matching) or a "callback-form"
@@ -297,6 +298,11 @@ class NPlusOneModule extends BaseModule {
    */
   _rawDriverArgKind(line, code, matched, argStart) {
     if (!RAW_DRIVER_RE.test(matched)) return 'lookup';
+    // A function as the first argument is never SQL text: `pool.run(() =>
+    // app.fetch(…))` is a task pool limiting concurrency (hono ssg.ts:243,
+    // :265), not a driver pool. Read on the masked line — the callback's
+    // shape is code.
+    if (CALLBACK_ARG_RE.test(code.slice(argStart - 1))) return 'not-n-plus-one';
     const arg = line.slice(argStart - 1); // raw, including the `(` or backtick: the SQL text is inside the quotes
     const literal = /^[`(]\s*(['"`])([\s\S]*?)(?:\1|$)/.exec(arg) || /^`([\s\S]*?)(?:`|$)/.exec(arg);
     const sqlText = literal ? (literal[2] !== undefined ? literal[2] : literal[1]) : null;
