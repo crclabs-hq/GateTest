@@ -177,10 +177,45 @@ function isLiteralOnlyCommandWrapper(line, ctx) {
   return calls > 0;
 }
 
+// ---------------------------------------------------------------------------
+// Rust
+// ---------------------------------------------------------------------------
+
+function stripRustNoise(text) {
+  return text
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    .replace(/'(?:\\.|[^'\\])'/g, "''")
+    .replace(/\/\/.*$/, '');
+}
+
+/**
+ * True when the match sits inside the body of a `quote! { … }` family macro:
+ * tokens emitted into the USER's generated code, not executed by this crate
+ * (axum-macros from_request/mod.rs emits `::std::unimplemented!()` into the
+ * derived impl on purpose). Walks outward through unmatched brackets and asks
+ * of each whether a `quote!` / `quote_spanned!` / `parse_quote!` opened it.
+ */
+function isInsideQuoteMacro(line, ctx) {
+  let closers = 0;
+  for (let i = ctx.index; i >= 0; i -= 1) {
+    const text = stripRustNoise(i === ctx.index ? line.slice(0, ctx.col) : ctx.lines[i]);
+    for (let c = text.length - 1; c >= 0; c -= 1) {
+      const ch = text[c];
+      if (ch === '}' || ch === ')' || ch === ']') closers += 1;
+      else if (ch === '{' || ch === '(' || ch === '[') {
+        if (closers > 0) { closers -= 1; continue; }
+        if (/\b(?:quote|quote_spanned|parse_quote|parse_quote_spanned)\s*!\s*$/.test(text.slice(0, c))) return true;
+      }
+    }
+  }
+  return false;
+}
+
 module.exports = {
   isPythonStartupFileExec,
   isInteractivePromptEval,
   isInsideStringLiteral,
   insideStringLiteral,
   isLiteralOnlyCommandWrapper,
+  isInsideQuoteMacro,
 };

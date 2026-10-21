@@ -122,10 +122,16 @@ const LANGUAGE_SPECS = {
       { name: 'panic-macro', pattern: /\bpanic!\s*\(/, severity: 'warning',
         message: 'panic!() in source — crashes the process',
         suggestion: 'Return a Result<T, E> with a meaningful error.' },
+      // `exempt` (todo-macro and unimplemented) — a `todo!()` /
+      // `unimplemented!()` inside a `quote!{}` body is a TOKEN emitted into
+      // the user's generated code (axum-macros from_request/mod.rs:339), not a
+      // panic in this crate.
       { name: 'todo-macro', pattern: /\btodo!\s*\(\s*\)/, severity: 'error',
+        exempt: idioms.isInsideQuoteMacro,
         message: 'todo!() placeholder left in code — will panic at runtime',
         suggestion: 'Replace with real implementation before merging.' },
       { name: 'unimplemented', pattern: /\bunimplemented!\s*\(\s*\)/, severity: 'error',
+        exempt: idioms.isInsideQuoteMacro,
         message: 'unimplemented!() left in code — runtime panic',
         suggestion: 'Implement, or return an explicit error.' },
       { name: 'unsafe-block', pattern: /\bunsafe\s*\{/, severity: 'info',
