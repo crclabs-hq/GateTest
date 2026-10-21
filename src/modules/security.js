@@ -23,6 +23,7 @@ const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
 const { bindingIsInert } = require('../core/inert-binding');
+const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -505,7 +506,12 @@ class SecurityModule extends BaseModule {
       //
       // A leading `.` is deliberately NOT excluded, so genuine indirect calls
       // (`window.eval(...)`, `globalThis.eval(...)`) still fire.
-      { regex: /(?<![\w$])eval\s*\(/g, name: 'eval()', severity: 'critical' },
+      //
+      // `eval("require('crypto')")` — every eval on the line takes ONE fixed
+      // string literal — runs text the author wrote (rails activestorage.js
+      // vendored bundle, 2026-10-21). One predicate, shared with codeQuality's
+      // eval rule: src/core/static-literal.js.
+      { regex: /(?<![\w$])eval\s*\(/g, name: 'eval()', severity: 'critical', safeIf: (line) => everyEvalIsFixedLiteral(line) },
       { regex: /new\s+Function\s*\(/g, name: 'Function constructor', severity: 'critical' },
       // Fires on the SINK, then clears the ones that provably cannot inject.
       // As a bare `.innerHTML =` match this reported `el.innerHTML = ''`
