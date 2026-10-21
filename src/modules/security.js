@@ -1277,12 +1277,13 @@ class SecurityModule extends BaseModule {
     // "Names a credential" is a SHAPE, not a substring: snake/kebab case,
     // no digits, and either the bare word (`"secret"`, what Django's
     // fixtures use) or a separator on either side (`_password_reset_token`,
-    // `set-password`). `mysecretkey2024` and `secretpass1` are values that
+    // `set-password`; a dot separates too — `action_controller.csrf_token`,
+    // rails request_forgery_protection.rb:72, 2026-10-21). `mysecretkey2024` and `secretpass1` are values that
     // happen to contain the word, and they still fire — the first cut of
     // this rule skipped them, which is the recall hole this comment guards.
     const CREDENTIAL_WORD = 'password|passwd|secret|token|api[_-]?key|credential';
     const LABEL_RE = new RegExp(
-      `^(?:${CREDENTIAL_WORD})$|^[a-z]*[_-][a-z_-]*(?:${CREDENTIAL_WORD})[a-z_-]*$|^[a-z_-]*(?:${CREDENTIAL_WORD})[a-z_-]*[_-][a-z_-]*$`, 'i');
+      `^(?:${CREDENTIAL_WORD})$|^[a-z]*[_.-][a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*$|^[a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*[_.-][a-z_.-]*$`, 'i');
     const labelValue = (matched) => {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
       return q ? LABEL_RE.test(q[1]) : false;
