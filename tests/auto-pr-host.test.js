@@ -16,7 +16,7 @@ const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { parseGitRemote, classifyRemote, openPullRequest } = require('../src/core/auto-pr-host');
+const { parseGitRemote, classifyRemote, describeRemote, openPullRequest } = require('../src/core/auto-pr-host');
 
 const PR = { base: 'main', head: 'gatetest/auto-fix-1', title: 'GateTest auto-fix', body: 'body text' };
 
@@ -171,5 +171,24 @@ describe('bin wiring', () => {
     assert.equal((src.match(/gh pr create/g) || []).length, 1);
     assert.match(src, /runGh: \(base, head, title, body\) => sh\(`gh pr create/);
     assert.match(src, /PR not opened: \$\{pr\.reason\}/);
+  });
+});
+
+describe('describeRemote — what may be printed', () => {
+  it('never echoes credentials embedded in a remote URL', () => {
+    const out = describeRemote('https://user:ghp_SECRETtoken123@gluecron.com/o/r.git');
+    assert.equal(out, 'gluecron.com/o/r');
+    assert.doesNotMatch(out, /SECRET|user|ghp_/);
+    assert.equal(describeRemote('https://x-access-token:tok@github.com/o/r'), 'github.com/o/r');
+  });
+  it('names scp and ssh remotes by host/owner/repo, and an unparseable remote without echoing it', () => {
+    assert.equal(describeRemote('git@github.com:crclabs-hq/GateTest.git'), 'github.com/crclabs-hq/GateTest');
+    assert.equal(describeRemote('ssh://git@gluecron.com:2222/o/r'), 'gluecron.com/o/r');
+    assert.equal(describeRemote('https://tok@weird'), 'an unrecognised remote');
+  });
+  it('bin/gatetest.js prints describeRemote(remoteUrl), never the raw remote URL', () => {
+    const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'bin', 'gatetest.js'), 'utf8');
+    assert.match(src, /pushed to origin \(\$\{describeRemote\(remoteUrl\)\}\)/);
+    assert.doesNotMatch(src, /pushed to origin \(\$\{remoteUrl\}\)/);
   });
 });

@@ -56,6 +56,17 @@ function parseGitRemote(url) {
   return { host: host.toLowerCase(), owner: segments[0], repo };
 }
 
+/**
+ * A remote as it may be printed: `host/owner/repo` from the parsed form, never
+ * the raw URL — `https://user:token@host/…` would put a credential in CI logs.
+ * @param {string} url
+ * @returns {string}
+ */
+function describeRemote(url) {
+  const remote = parseGitRemote(url);
+  return remote ? `${remote.host}/${remote.owner}/${remote.repo}` : 'an unrecognised remote';
+}
+
 function _hostnameOf(value) {
   if (!value) return null;
   try { return new URL(value).hostname.toLowerCase(); } catch { return null; } // error-ok — an unparsable env value names no host
@@ -131,4 +142,4 @@ async function openGluecronPr(p, remote, env) {
   }
 }
 
-module.exports = { parseGitRemote, classifyRemote, openPullRequest };
+module.exports = { parseGitRemote, classifyRemote, describeRemote, openPullRequest };

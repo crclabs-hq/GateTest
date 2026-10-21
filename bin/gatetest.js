@@ -1348,7 +1348,7 @@ async function runAutoPr(summary, projectRoot, args) {
 
   // Which git host does `origin` point at? Only the GitHub path needs `gh`
   // (src/core/auto-pr-host.js is the one remote-URL parser).
-  const { classifyRemote, parseGitRemote, openPullRequest } = require('../src/core/auto-pr-host');
+  const { classifyRemote, parseGitRemote, openPullRequest, describeRemote } = require('../src/core/auto-pr-host');
   let remoteUrl = '';
   try { remoteUrl = sh('git remote get-url origin').trim(); }
   catch { return { error: 'No `origin` remote — auto-PR needs one to push the fix branch to' }; }
@@ -1485,7 +1485,7 @@ async function runAutoPr(summary, projectRoot, args) {
     if (!pr.opened) {
       // Three-state: the branch IS pushed; say exactly where and why no PR.
       return {
-        error: `PR not opened: ${pr.reason}. Branch ${fixBranch} was pushed to origin (${remoteUrl}).`,
+        error: `PR not opened: ${pr.reason}. Branch ${fixBranch} was pushed to origin (${describeRemote(remoteUrl)}).`,
         branch: fixBranch,
         fixesApplied: accepted.length,
       };
