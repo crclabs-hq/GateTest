@@ -111,7 +111,11 @@ function buildProvenance(summary, opts = {}) {
       paths: summary.pathFilter || null,
     },
     modules: { ran, skipped, deferred },
-    suppression: { ignoreFile, suppressedRules: summary.suppressedRules || null },
+    suppression: {
+      ignoreFile,
+      suppressedRules: summary.suppressedRules || null,
+      ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+    },
     policy: { configFile, ignoreFile },
     findings: { count: fingerprints.length, sha256: sha256(fingerprints.join('\n')) },
   };

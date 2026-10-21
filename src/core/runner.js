@@ -1685,6 +1685,13 @@ class GateTestRunner extends EventEmitter {
         : null,
       baseline: baselineInfo,
       suppressedRules,
+      // Lines of .gatetestignore / .gatetest.json `ignore` that parsed to no
+      // valid pattern (src/core/ignore-file.js). They suppress NOTHING; this
+      // is how the user finds out (Doctrine #1 — a dead ignore line must not
+      // look like a live one). Always an array.
+      ignoreWarnings: (this._ignoreMatcher && Array.isArray(this._ignoreMatcher.warnings))
+        ? this._ignoreMatcher.warnings
+        : [],
       overrides: acceptedRiskOverrides,
       flaky,
       flake,

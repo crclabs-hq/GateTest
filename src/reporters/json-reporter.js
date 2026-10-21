@@ -77,6 +77,8 @@ class JsonReporter {
         enforcing: summary.reportOnly !== true,
         reportOnlyUntil: summary.reportOnlyUntil || null,
         flake: summary.flake || null,
+        // Ignore lines that suppress nothing (always an array) — see runner.js.
+        ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
       },
       results: summary.results,
       failures: summary.failedModules,

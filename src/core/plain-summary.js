@@ -17,6 +17,7 @@
 const fs = require('fs');
 const { baselinePath } = require('./baseline');
 const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
+const { formatWarning: formatIgnoreWarning } = require('./ignore-file');
 
 const ANSI = { g: '\x1b[32m', y: '\x1b[33m', r: '\x1b[31m', b: '\x1b[36m', bold: '\x1b[1m', dim: '\x1b[2m', off: '\x1b[0m' };
 const PLAIN = { g: '', y: '', r: '', b: '', bold: '', dim: '', off: '' };
@@ -90,6 +91,12 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
   // matcher, Doctrine #4 — see src/core/ignore-file.js).
   if (ignoreSuppressed > 0) {
     lines.push(`  ${c.dim}${ignoreSuppressed} findings suppressed by ignore (config + .gatetestignore)${c.off}`);
+  }
+
+  // A dead ignore line must not look like a live one: it suppresses nothing,
+  // and the user who wrote it believes otherwise.
+  for (const w of summary.ignoreWarnings || []) {
+    lines.push(`  ${c.y}Warning: ${formatIgnoreWarning(w)}${c.off}`);
   }
 
   // An empty scan is not a clean one. No source file under the root means

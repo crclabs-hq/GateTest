@@ -238,6 +238,9 @@ function buildJsonOutput(summary, ctx) {
     // statements, an absent key is a silence (Forbidden #16).
     flaky: Array.isArray(summary.flaky) ? summary.flaky : [],
     flake: summary.flake || null,
+    // Ignore lines that parsed to no valid pattern and suppress nothing
+    // (`{file, line, text, reason}`). Always an array (Doctrine #1).
+    ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
   };
 }
 
