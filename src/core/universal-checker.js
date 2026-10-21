@@ -297,7 +297,11 @@ const LANGUAGE_SPECS = {
       { name: 'println-in-lib', pattern: /^\s*println\s*\(/, severity: 'info',
         message: 'println in source — use a logger',
         suggestion: 'Use SLF4J or a Kotlin logging library.' },
+      // `exempt` — TODO("<message> is not supported …") is the deliberate
+      // throw for an option a platform does not offer (ktor MediaDevices.kt).
+      // A bare TODO() or a "not yet implemented" message is still a stub.
       { name: 'todo-call', pattern: /\bTODO\s*\([^)]*\)/, severity: 'error',
+        exempt: idioms.isUnsupportedFeatureTodo,
         message: 'TODO() placeholder left in code — throws NotImplementedError at runtime',
         suggestion: 'Replace with real implementation before merge.' },
     ],

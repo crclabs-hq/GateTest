@@ -211,6 +211,25 @@ function isInsideQuoteMacro(line, ctx) {
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// Kotlin
+// ---------------------------------------------------------------------------
+
+/**
+ * `TODO("… is not supported …")` — the stdlib's NotImplementedError used as
+ * the deliberate throw for an option a platform does not offer (ktor
+ * ktor-client-webrtc MediaDevices.kt: "Latency is not supported yet for
+ * Android"; ktor-network DatagramSendChannelBase.kt: "doesn't support
+ * [onSend]"). The message STATES the limitation. A bare `TODO()`, the IDE's
+ * `TODO("Not yet implemented")`, or `TODO("implement later")` is a placeholder
+ * and still fires.
+ */
+function isUnsupportedFeatureTodo(line) {
+  const m = /\bTODO\s*\(\s*"((?:[^"\\]|\\.)+)"\s*\)/.exec(line);
+  if (!m) return false;
+  return /\bunsupported\b|\bnot\s+supported\b|\b(?:does|do|did)(?:n't|\s+not)\s+support\b|\bnot\s+available\b/i.test(m[1]);
+}
+
 module.exports = {
   isPythonStartupFileExec,
   isInteractivePromptEval,
@@ -218,4 +237,5 @@ module.exports = {
   insideStringLiteral,
   isLiteralOnlyCommandWrapper,
   isInsideQuoteMacro,
+  isUnsupportedFeatureTodo,
 };
