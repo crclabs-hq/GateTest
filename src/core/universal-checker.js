@@ -20,6 +20,7 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
+const { pythonSqlIsBoundOrQuoted } = require('./python-sql-safety');
 
 /**
  * Skip these files & directories entirely.
@@ -55,7 +56,13 @@ const LANGUAGE_SPECS = {
       { name: 'mutable-default', pattern: /def\s+\w+\s*\([^)]*=\s*(\[\]|\{\})/, severity: 'warning',
         message: 'Mutable default argument — shared across calls, common bug source',
         suggestion: 'Use `None` as the default and construct the mutable inside the function.' },
+      // `exempt(line, lines, i)` is a PROOF the matched line builds no SQL from
+      // input — a `%s` placeholder with a bound parameter list, or `%`
+      // operands that all went through `quote_name()` (django, 2026-10-21;
+      // src/core/python-sql-safety.js). Not a severity change: the line is
+      // not reported at all, and everything it cannot prove still fires.
       { name: 'sql-concat', pattern: /(execute|query|cursor\.execute)\s*\(\s*["'].*(\+|%|\.format|f["'])/, severity: 'error',
+        exempt: (line, lines, i) => pythonSqlIsBoundOrQuoted(lines, i),
         message: 'Likely SQL string concatenation — SQL injection risk',
         suggestion: 'Use parameterised queries: cursor.execute(sql, params).' },
       { name: 'pickle-load', pattern: /\bpickle\.loads?\s*\(/, severity: 'warning',
@@ -376,6 +383,7 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
         // warnings and below drop to info, as before.
         if (inTestScope) severity = severity === 'error' ? 'warning' : 'info';
         if (!p.pattern.test(line)) continue;
+        if (typeof p.exempt === 'function' && p.exempt(line, lines, i)) continue;
 
         // A pattern may prove a matched line is materially safer than the
         // rule's headline case (e.g. shell interpolation of a provable
