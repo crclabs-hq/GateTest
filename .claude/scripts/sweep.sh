@@ -34,14 +34,17 @@ fi
 
 # Usage Doctrine (2026-09-16): a session that changed nothing has nothing to
 # sweep. Skip the suite, the build and the rewake when the tree is clean and
-# HEAD is already on origin/main — every rewake is a full model turn.
+# HEAD is already a remote's main — every rewake is a full model turn. Any
+# remote counts: since 2026-10-12 the code of record is Gluecron main and a
+# clone's origin may be the frozen GitHub mirror, so "equals origin/main"
+# alone ran the full suite on every stop of a clean Gluecron checkout.
 # When only the owner docs are stale, report that alone: no code changed, so
 # the suite and the build have nothing new to judge.
 clean_tree=0
 if git rev-parse --git-dir >/dev/null 2>&1; then
   if [ -z "$(git status --porcelain 2>/dev/null)" ] \
-     && [ -n "$(git rev-parse --verify -q origin/main)" ] \
-     && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
+     && git for-each-ref --format='%(objectname)' 'refs/remotes/*/main' \
+          | grep -qx "$(git rev-parse HEAD)"; then
     clean_tree=1
   fi
 fi
