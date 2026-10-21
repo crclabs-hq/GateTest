@@ -307,3 +307,81 @@ describe('SecurityModule — SQL injection: a query inside a string, a template 
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// An identifier that is PROVABLY a number or a fixed string is not input.
+// prisma packages/1-framework/3-tooling/cli/scripts/record.ts:431-436, :448
+// (2026-10-21, corpus): `i` is the integer counter of the loop around the
+// query, `dbName` is a const built from a literal and that counter. The same
+// shapes with a value that CAN carry input — a parameter, a reassigned `let`,
+// a counter whose loop has already closed — still fire.
+// ---------------------------------------------------------------------------
+
+describe('SecurityModule — SQL injection: numeric loop counter and const-derived names', () => {
+  const sqli = (result) => result.checks.filter((c) => !c.passed && c.rule.startsWith('security:sql-injection:'));
+
+  it('stays quiet on the prisma record.ts shape (counter + const built from it)', async () => {
+    await withTmp('gt-sqli-counter-', async (tmp) => {
+      write(tmp, 'scripts/record.ts', [
+        'async function createDatabasePool(baseConnStr: string, count: number): Promise<string[]> {',
+        '  await testUtils.withClient(baseConnStr, async (client) => {',
+        '    for (let i = 0; i < count; i++) {',
+        '      const dbName = `prisma_rec_${i}`;',
+        '      await client.query(`DROP DATABASE IF EXISTS ${dbName}`);',
+        '      await client.query(`CREATE DATABASE ${dbName}`);',
+        '    }',
+        '  });',
+        '}',
+        'async function destroyDatabasePool(baseConnStr: string, count: number): Promise<void> {',
+        '  await testUtils.withClient(baseConnStr, async (client) => {',
+        '    for (let i = 0; i < count; i++) {',
+        '      await client.query(`DROP DATABASE IF EXISTS prisma_rec_${i}`);',
+        '    }',
+        '  });',
+        '}',
+        '',
+      ].join('\n'));
+      assert.deepStrictEqual(sqli(await run(tmp)).map((f) => f.line), []);
+    });
+  });
+
+  it('still fires when the name is a parameter, even beside a loop that uses the same shape', async () => {
+    await withTmp('gt-sqli-counter-param-', async (tmp) => {
+      write(tmp, 'scripts/record.ts', [
+        'async function a(client, count) {',
+        '  for (let i = 0; i < count; i++) {',
+        '    await client.query(`DROP DATABASE IF EXISTS prisma_rec_${i}`);',
+        '  }',
+        '}',
+        'async function b(client, dbName) {',
+        '  await client.query(`DROP DATABASE IF EXISTS ${dbName}`);',
+        '}',
+        'async function c(client, i) {',
+        '  await client.query(`DROP DATABASE IF EXISTS prisma_rec_${i}`);',
+        '}',
+        '',
+      ].join('\n'));
+      assert.deepStrictEqual(sqli(await run(tmp)).map((f) => f.line), [7, 10]);
+    });
+  });
+
+  it('still fires on a const built from request input, a reassigned let, and a counter used after its loop', async () => {
+    await withTmp('gt-sqli-counter-neg-', async (tmp) => {
+      write(tmp, 'src/db.js', [
+        'async function drop(client, req, count) {',
+        '  const dbName = `app_${req.query.name}`;',
+        '  await client.query(`DROP DATABASE IF EXISTS ${dbName}`);',
+        '  let name = "fixed";',
+        '  name = req.body.name;',
+        '  await client.query(`DROP DATABASE IF EXISTS ${name}`);',
+        '  for (let i = 0; i < count; i++) {',
+        '    await client.query("SELECT 1");',
+        '  }',
+        '  await client.query(`DROP DATABASE IF EXISTS prisma_rec_${i}`);',
+        '}',
+        '',
+      ].join('\n'));
+      assert.deepStrictEqual(sqli(await run(tmp)).map((f) => f.line), [3, 6, 10]);
+    });
+  });
+});

@@ -22,6 +22,7 @@ const BaseModule = require('./base-module');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
+const { bindingIsInert } = require('../core/inert-binding');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -257,17 +258,26 @@ function mathRandomIsSecuritySensitive(line) {
 // `${entry.literal}` are NOT constants and still fire; a splice that mixes
 // a constant with anything else still fires (`"${VALUE_COLUMN}" ${columnType}`
 // at postgres-codec-testkit/src/index.ts:337 is reported — correctly).
+// `${i}` is NOT a constant, but it is not input either when `i` is the
+// integer counter of the loop around the query (or a const built only from
+// literals and such a counter): `inert` asks src/core/inert-binding.js, which
+// reads the declaration above the use and says "no" to anything else — a
+// parameter, a reassigned `let`, a counter whose loop already closed
+// (prisma cli/scripts/record.ts:435-436, :448, 2026-10-21).
 // Four more were `rawSql()\`SELECT … ${1}\`` — a tagged template whose tag is
 // a CALL, which the `(?<![\w$])` tag exclusion could not see. `)` or `]`
 // immediately before a backtick is only ever a tag in JavaScript.
 // ---------------------------------------------------------------------------
 const SQL_CONSTANT_SPLICE_RE = /^\s*(?:[A-Z][A-Z0-9_]+|\d+(?:\.\d+)?)\s*$/;
 
-function sqlSpliceIsConstantOnly(line, match) {
+const SQL_PLAIN_IDENT_RE = /^[A-Za-z_$][\w$]*$/;
+
+function sqlSpliceIsConstantOnly(line, match, inert = () => false) {
+  const isInert = (s) => SQL_CONSTANT_SPLICE_RE.test(s) || (SQL_PLAIN_IDENT_RE.test(s.trim()) && inert(s.trim()));
   const text = match[0];
   if (text.startsWith('`')) {
     const splices = [...text.matchAll(/\$\{([^}]*)\}/g)].map((s) => s[1]);
-    return splices.length > 0 && splices.every((s) => SQL_CONSTANT_SPLICE_RE.test(s));
+    return splices.length > 0 && splices.every(isInert);
   }
   // Concat form: the match ends at the first `+ ident`; walk the rest of the
   // `+` chain on the line. Anything that is not a constant, a literal or a
@@ -282,7 +292,7 @@ function sqlSpliceIsConstantOnly(line, match) {
     if (!p) break;
     if (p[1] !== undefined) {
       sawIdent = true;
-      if (!SQL_CONSTANT_SPLICE_RE.test(p[1])) return false;
+      if (!isInert(p[1])) return false;
     }
     rest = rest.slice(p[0].length);
   }
@@ -785,7 +795,7 @@ class SecurityModule extends BaseModule {
         const match = SQL_CONCAT_RE.exec(line) || SQL_TEMPLATE_RE.exec(line);
         if (!match) continue;
         if (this._insideLiteral(masked, lines, i, match.index)) continue;
-        if (sqlSpliceIsConstantOnly(line, match)) continue;
+        if (sqlSpliceIsConstantOnly(line, match, (id) => bindingIsInert(lines, masked, i, id))) continue;
 
         // Built and used at a sink on the same line — flag directly.
         if (SQL_SINK_RE.test(line)) {
