@@ -35,7 +35,8 @@ const { stripStringsAndComments, literalKindAt, splitTopLevel: splitTopLevelMask
 // thing this list exists not to do.
 const ESCAPER = /\b(?:escapeHtml|escapeHTML|escHtml|escHTML|htmlEscape|escapeHtmlAttr|sanitizeHtml|sanitizeHTML|sanitize|escapeExpression|encodeURIComponent)\s*\(|\bDOMPurify\s*\.\s*sanitize\s*\(|\bpurify\s*\.\s*sanitize\s*\(/;
 
-const STATIC_LITERAL = /^'(?:[^'\\]|\\.)*'$|^"(?:[^"\\]|\\.)*"$|^`(?:[^`\\$]|\\.|\$(?!\{))*`$/;
+// One definition of a static literal (src/core/static-literal.js).
+const { STATIC_LITERAL } = require('./static-literal');
 
 /**
  * Split `expr` on a separator appearing at bracket depth 0 and outside any
@@ -108,7 +109,7 @@ function takeExpression(text) {
  *      a `+` chain. One unescaped segment and the assignment still fires —
  *      `escapeHtml(a) + b` is not safe.
  */
-function innerHtmlAssignmentIsSafe(line) {
+function innerHtmlAssignmentIsSafe(line, lines, at) {
   const sink = line.indexOf('.innerHTML');
   if (sink === -1) return false;
   const eq = line.indexOf('=', sink);
@@ -163,8 +164,30 @@ function innerHtmlAssignmentIsSafe(line) {
     }
   }
 
+  // The framework's own implementation of the opt-in (hono render.ts:188).
+  if (isFrameworkOptIn(rhs, lines, at)) return true;
+
   // A single bare expression: safe only if it is itself an escaper call.
   return ESCAPER.test(rhs);
+}
+
+/**
+ * `container.innerHTML = value.__html` written in the branch that handles the
+ * `dangerouslySetInnerHTML` prop. React-shaped renderers (hono/jsx/dom, preact)
+ * ARE the opt-in: a caller asks for raw markup by wrapping it in `{ __html }`,
+ * and the renderer writes it where asked. The injection, if any, is at the
+ * call site that builds the object from input - a different line, found by a
+ * different rule - not in the code that honours the contract.
+ *
+ * Both halves are required: the right-hand side is a bare `.__html` member
+ * read (not `value.__html + x`, not `value.html`), and the prop name appears
+ * on this line or one of the three above it (the `else if (key === '...')`
+ * header). Without the surrounding lines the answer is "not safe".
+ */
+function isFrameworkOptIn(rhs, lines, at) {
+  if (!Array.isArray(lines) || !Number.isInteger(at)) return false;
+  if (!/^[A-Za-z_$][\w$]*(?:\s*(?:\?\.|\.)\s*[A-Za-z_$][\w$]*)*\s*(?:\?\.|\.)\s*__html$/.test(rhs)) return false;
+  return lines.slice(Math.max(0, at - 3), at + 1).some((l) => /(?<![\w$])dangerouslySetInnerHTML(?![\w$])/.test(l));
 }
 
 module.exports = { innerHtmlAssignmentIsSafe, splitTopLevel };

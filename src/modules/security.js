@@ -488,8 +488,8 @@ class SecurityModule extends BaseModule {
     return splitTopLevel(expr, sep);
   }
 
-  _innerHtmlAssignmentIsSafe(line) {
-    return innerHtmlAssignmentIsSafe(line);
+  _innerHtmlAssignmentIsSafe(line, lines, at) {
+    return innerHtmlAssignmentIsSafe(line, lines, at);
   }
 
   _checkSourcePatterns(projectRoot, result) {
@@ -523,7 +523,7 @@ class SecurityModule extends BaseModule {
         regex: /\.innerHTML\s*=(?!=)/g,
         name: 'innerHTML assignment',
         severity: 'high',
-        safeIf: (line) => this._innerHtmlAssignmentIsSafe(line),
+        safeIf: (line, allLines, at) => this._innerHtmlAssignmentIsSafe(line, allLines, at),
       },
       { regex: /document\.write\s*\(/g, name: 'document.write()', severity: 'high' },
       { regex: /child_process.*exec\s*\(/g, name: 'shell exec without sanitization', severity: 'high' },
@@ -715,7 +715,7 @@ class SecurityModule extends BaseModule {
             // rule is looking for. Controls live in
             // tests/security-innerhtml-escaping.test.js — a suppression with
             // no positive control is indistinguishable from a broken rule.
-            if (pattern.safeIf && pattern.safeIf(line)) continue;
+            if (pattern.safeIf && pattern.safeIf(line, lines, i)) continue;
             result.addCheck(`security:${pattern.name}:${relPath}:${i + 1}`, false, {
               file: relPath,
               line: i + 1,
