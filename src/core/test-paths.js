@@ -54,12 +54,18 @@ const TEST_PATH_RE =
   // `test-suite`, `integration-testsuite` are harness; `testsuitebuilder.js`
   // is a file name, not a directory segment, and stays application code.
   //
+  // `^integration\/` — a directory named exactly `integration` at the PROJECT
+  // ROOT is a test harness (fastify's `integration/server.js` + `test.sh`,
+  // nest's `integration/microservices/`; corpus 2026-10-21). Anchored to the
+  // root on purpose: `src/integration/` is where an application keeps its
+  // third-party integrations, so the bare segment anywhere is NOT a test word.
+  //
   // `examples/` is deliberately NOT here, and neither is `docs/`. tRPC keeps
   // its real workspaces under `examples/*` — `tests/new-modules.test.js`
   // pins that trpcContract still reads a router there — and KI #77 recorded
   // why folding docs/ in would silence every module under it. Sample code
   // is a per-module judgement (claude-compliance makes it), not a harness.
-  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:test_[^/]*|[^/]*_test|tests|conftest)\.py$/i;
+  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|^integration\/|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:test_[^/]*|[^/]*_test|tests|conftest)\.py$/i;
 
 /**
  * Is this project-relative path test / fixture code? Normalises Windows
