@@ -111,6 +111,9 @@ function buildProvenance(summary, opts = {}) {
       paths: summary.pathFilter || null,
     },
     modules: { ran, skipped, deferred },
+    // Files not read because they exceeded the size ceiling: part of what the
+    // scan did NOT check, so part of what the signature covers.
+    notChecked: Array.isArray(summary.notChecked) ? summary.notChecked.map((n) => ({ path: n.path, bytes: n.bytes, limitBytes: n.limitBytes })) : [],
     suppression: {
       ignoreFile,
       suppressedRules: summary.suppressedRules || null,

@@ -241,6 +241,10 @@ function buildJsonOutput(summary, ctx) {
     // Ignore lines that parsed to no valid pattern and suppress nothing
     // (`{file, line, text, reason}`). Always an array (Doctrine #1).
     ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+    // Files the size ceiling kept out of the scan, `{path, bytes, limitBytes,
+    // message}` each — always an array, so an empty list says "none".
+    notChecked: Array.isArray(summary.notChecked) ? summary.notChecked : [],
+    fileSizeLimit: summary.fileSizeLimit || null,
   };
 }
 

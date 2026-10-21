@@ -79,6 +79,10 @@ class JsonReporter {
         flake: summary.flake || null,
         // Ignore lines that suppress nothing (always an array) — see runner.js.
         ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+        // Files the size ceiling kept out of the scan (always an array) and
+        // the ceiling that applied — see src/core/scan-limits.js.
+        notChecked: Array.isArray(summary.notChecked) ? summary.notChecked : [],
+        fileSizeLimit: summary.fileSizeLimit || null,
       },
       results: summary.results,
       failures: summary.failedModules,
