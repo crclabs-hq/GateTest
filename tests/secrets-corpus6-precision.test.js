@@ -344,3 +344,39 @@ describe('secrets — a comments-only .env does not make the missing .gitignore 
     assert.strictEqual(sev(found), 'error');
   });
 });
+
+// Review of Gluecron #6803, defect 6: the bare word `integration/` was a test
+// path, so a live key in an app's root integration/ dropped error -> warning.
+// The directory is a harness only when the project proves it
+// (src/core/test-paths.js harnessRootDirs).
+describe('secrets — a root integration/ directory is a harness only by evidence', () => {
+  const sevOf = async (files) => (await scan(files)).filter((c) => /billing\.js/.test(c.file || c.id)).map((c) => `${c.severity || 'error'}:${c.file}`);
+  const KEY_SRC = `const stripe = '${REAL_KEY}';\n`;
+
+  it('a live key in a root integration/ with no runner files or test script is still an error', async () => {
+    assert.deepStrictEqual(await sevOf({ 'integration/billing.js': KEY_SRC }), ['error:integration/billing.js']);
+  });
+  it('the same key under src/integration/ is still an error, even beside a root harness', async () => {
+    assert.deepStrictEqual(await sevOf({ 'src/integration/billing.js': KEY_SRC, 'integration/test.sh': 'x' }), ['error:src/integration/billing.js']);
+  });
+  it('CONTROL: the same key in a proven root harness (runner script beside it) is test severity', async () => {
+    assert.deepStrictEqual(await sevOf({ 'integration/billing.js': KEY_SRC, 'integration/test.sh': 'x' }), ['warning:integration/billing.js']);
+  });
+});
+
+// Review of Gluecron #6803, defect 7: `API_KEY: value` is an assignment too.
+describe('secrets — a `KEY: value` .env line is an assignment', () => {
+  const sev = (found) => byId(found, 'secrets:gitignore-.env').severity;
+
+  it('error: a .env with API_KEY: value and no .gitignore line', async () => {
+    for (const body of ['API_KEY: abc123\n', '# creds\nDB_PASSWORD:   hunter2\n', 'export TOKEN: xyz\n']) {
+      assert.strictEqual(sev(await scan({ '.env': body }, { gitignore: 'node_modules/\n' })), 'error', body);
+    }
+  });
+
+  it('control: a bare `KEY:` header, prose after a comment marker, and a commented-out line stay warnings', async () => {
+    for (const body of ['SECTION:\n', '# API_KEY: abc123\n', 'API_KEY: # fill me in\n']) {
+      assert.strictEqual(sev(await scan({ '.env': body })), 'warning', body);
+    }
+  });
+});

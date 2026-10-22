@@ -4,7 +4,7 @@
 
 // "Is this a test path" has ONE definition, src/core/test-paths.js; this
 // class exposes it to every module as `_isTestPath` and `TEST_PATH_RE`.
-const { TEST_PATH_RE, isTestPath } = require('../core/test-paths');
+const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-paths');
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
 
@@ -200,6 +200,7 @@ class BaseModule {
    * setting `this._respectsIncremental = false` in their constructor.
    */
   _collectFiles(projectRoot, patterns, excludes = []) {
+    this._testRoot = projectRoot;
     const fs = require('fs');
     const path = require('path');
     const files = [];
@@ -361,7 +362,22 @@ class BaseModule {
    * @returns {boolean}
    */
   _isTestPath(relPath) {
-    return isTestPath(relPath);
+    return isTestPath(relPath, this._harnessDirs());
+  }
+
+  /**
+   * Root-level directories the PROJECT proves are test harnesses (an
+   * `integration/` holding runner files or run by a test script). Read once
+   * per root, from the root `_collectFiles` last walked; no walk yet means no
+   * proof, so the answer is the plain path predicate (src/core/test-paths.js).
+   */
+  _harnessDirs() {
+    const root = this._testRoot;
+    if (!root) return undefined;
+    if (!this._harnessCache || this._harnessCache.root !== root) {
+      this._harnessCache = { root, dirs: harnessRootDirs(root) };
+    }
+    return this._harnessCache.dirs;
   }
 
   /**

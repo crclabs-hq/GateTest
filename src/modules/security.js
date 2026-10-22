@@ -301,6 +301,21 @@ function sqlSpliceIsConstantOnly(line, match, inert = () => false) {
   return sawIdent;
 }
 
+// Every SQL-looking splice on a line, concat form and template form, in
+// source order. A fresh global regex per call: the shared ones are stateless.
+function sqlMatchesOnLine(line) {
+  const out = [];
+  for (const re of [SQL_CONCAT_RE, SQL_TEMPLATE_RE]) {
+    const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    let m;
+    while ((m = g.exec(line)) !== null) {
+      out.push(m);
+      if (m[0] === '') g.lastIndex += 1;
+    }
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
+
 // The first createHash(...) on the masked line whose raw text names a weak
 // digest. The call shape is code and survives the mask; the algorithm is
 // string content the mask blanked, so `weakRe` (sticky) reads it from the raw
@@ -798,10 +813,12 @@ class SecurityModule extends BaseModule {
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const match = SQL_CONCAT_RE.exec(line) || SQL_TEMPLATE_RE.exec(line);
-        if (!match) continue;
-        if (this._insideLiteral(masked, lines, i, match.index)) continue;
-        if (sqlSpliceIsConstantOnly(line, match, (id) => bindingIsInert(lines, masked, i, id))) continue;
+        // EVERY splice on the line is judged: a line holding two queries is
+        // clean only when each one is (a constant-only first query used to
+        // vouch for a request-input second one — review of #6803).
+        const inert = (id) => bindingIsInert(lines, masked, i, id);
+        const live = sqlMatchesOnLine(line).some((m) => !this._insideLiteral(masked, lines, i, m.index) && !sqlSpliceIsConstantOnly(line, m, inert));
+        if (!live) continue;
 
         // Built and used at a sink on the same line — flag directly.
         if (SQL_SINK_RE.test(line)) {

@@ -221,6 +221,49 @@ describe('security — the framework\'s own implementation of dangerouslySetInne
     }
   });
 
+  // Review of Gluecron #6803, defect 4: the opt-in was a substring mention
+  // within three lines, the RHS could be rooted anywhere, and only the first
+  // assignment on a line was judged.
+  it('fires: the opt-in named only in a comment or inside a longer string above a request-body sink', () => {
+    for (const above of [
+      '  // dangerouslySetInnerHTML',
+      '  /* dangerouslySetInnerHTML */',
+      "  const note = 'see dangerouslySetInnerHTML docs';",
+      '  const t = `dangerouslySetInnerHTML ${x}`;',
+    ]) {
+      const lines = [above, '  el.innerHTML = req.body.__html'];
+      assert.strictEqual(innerHtmlAssignmentIsSafe(lines[1], lines, 1), false, above);
+    }
+  });
+
+  it('fires: a .__html read NOT rooted at the opt-in value, inside the real branch', () => {
+    const lines = [HONO[0], '        container.innerHTML = req.body.__html'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(lines[1], lines, 1), false);
+  });
+
+  it('silent: identifier opt-in, and a chain through .dangerouslySetInnerHTML (controls)', () => {
+    const a = ['if (props.dangerouslySetInnerHTML) {', '  el.innerHTML = props.dangerouslySetInnerHTML.__html;', '}'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(a[1], a, 1), true);
+    const b = ['const { dangerouslySetInnerHTML: html } = props;', 'el.innerHTML = html.__html'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(b[1], b, 1), true, 'destructured opt-in value is the root');
+    const c = ['const value = props.dangerouslySetInnerHTML; // opt-in', 'el.innerHTML = value.__html'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(c[1], c, 1), true, 'value bound from the opt-in on the line above');
+  });
+
+  it('fires: a second assignment on the line is proven too', () => {
+    for (const l of [
+      'el.innerHTML = v.__html; el.innerHTML = req.query.x;',
+      "el.innerHTML = ''; el.innerHTML = req.query.x;",
+    ]) {
+      const lines = [HONO[0], l];
+      assert.strictEqual(innerHtmlAssignmentIsSafe(l, lines, 1), false, l);
+    }
+    const ok = [HONO[0], "el.innerHTML = ''; other.innerHTML = '<hr>';"];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(ok[1], ok, 1), true, 'two static clears stay quiet');
+    const ok2 = [HONO[0], 'el.innerHTML = value.__html; other.innerHTML = value.__html;'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(ok2[1], ok2, 1), true, 'two opt-in reads stay quiet');
+  });
+
   it('the security module and codeQuality both pass the surrounding lines to the one predicate', async () => {
     const os = require('os');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-innerhtml-fw-'));

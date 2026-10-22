@@ -418,11 +418,13 @@ function hasSequentialRun(value, n = SEQUENTIAL_RUN) {
   return false;
 }
 
-// Does this env file carry at least one `KEY=value` line (optionally
+// Does this env file carry at least one `KEY=value` / `KEY: value` line (optionally
 // `export KEY=value`)? Comments and blank lines are not assignments. A file we
 // cannot read answers yes — an unreadable `.env` is not evidence of safety, the
 // module fails toward detection.
-const ENV_ASSIGNMENT_RE = /^\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*=/;
+// `KEY: value` (YAML-style, read by docker/compose env files and several
+// dotenv loaders) is an assignment too; a bare `KEY:` with nothing after it is not.
+const ENV_ASSIGNMENT_RE = /^\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*(?:=|:\s*[^\s#])/;
 function envFileHasAssignment(file) {
   let text;
   try {
