@@ -52,36 +52,35 @@ describe('premise: playground/free scans have no server-side store', () => {
   });
 });
 
-describe('/playground page — the badge gap is disclosed next to the share link (issue #651 follow-up)', () => {
+describe('/playground page — ONE badge statement (issue #651; onboarding PR 3)', () => {
+  // Until onboarding PR 3 (docs/onboarding-audit/05-synthesis.md §7) the page
+  // said two contradicting things: a note by the share link ("this free scan
+  // doesn't update a badge") and the badge card ("Shows your live GateTest
+  // grade — updates after every scan"). It now says one, the badge's own.
   const src = read('website/app/playground/page.tsx');
+  const m = src.match(/const BADGE_STATEMENT = "([^"]+)";/);
 
-  it('carries a one-sentence note, next to the share button, that a free scan does not update a badge', () => {
-    // Anchored to the same "Share results" button block, not just anywhere
-    // on the page — the reviewer asked for it "next to the share link".
-    const shareButtonIdx = src.indexOf('Share results (link works for 48h)');
-    assert.notStrictEqual(shareButtonIdx, -1, 'share button copy not found — did it move or reword?');
-    const nearby = src.slice(shareButtonIdx, shareButtonIdx + 1200);
-
-    assert.match(
-      nearby,
-      /doesn&apos;t update a badge — an account scan does\./,
-      'expected a one-sentence, badge-matching note ("needs account scan") near the share button',
-    );
+  it("defines the statement once, and it is the badge route's own truth: account scans only", () => {
+    assert.ok(m, 'BADGE_STATEMENT is gone');
+    assert.match(m[1], /account scan/);
+    assert.match(m[1], /free scan does not update it/);
   });
 
-  it('the note links to the same place the badge tooltip points (siteUrl(\'/playground\'))', () => {
-    const shareButtonIdx = src.indexOf('Share results (link works for 48h)');
-    const nearby = src.slice(shareButtonIdx, shareButtonIdx + 1200);
-    assert.match(nearby, /<Link href="\/playground"/, 'the note should link to /playground, matching the badge route\'s siteUrl(\'/playground\') destination');
+  it('renders it exactly once, inside the badge card', () => {
+    assert.strictEqual((src.match(/\{BADGE_STATEMENT\}/g) || []).length, 1);
+    const idx = src.indexOf('Add a badge to your README');
+    assert.ok(idx > 0, 'badge card heading not found');
+    assert.ok(src.slice(idx, idx + 300).includes('{BADGE_STATEMENT}'), 'the statement is not in the badge card');
+  });
 
-    const badgeRouteSrc = read('website/app/badge/[owner]/[repo]/route.ts');
-    assert.match(badgeRouteSrc, /siteUrl\('\/playground'\)/, 'premise: the badge tooltip must still point at /playground for this to match');
+  it('control: the contradicting copy is gone, and no second badge statement sits by the share link', () => {
+    assert.doesNotMatch(src, /updates after every scan/);
+    assert.doesNotMatch(src, /Add a live badge/);
+    assert.doesNotMatch(src, /doesn&apos;t update a badge/);
   });
 
   it('stays vendor-neutral (no AI vendor or model name)', () => {
-    const shareButtonIdx = src.indexOf('Share results (link works for 48h)');
-    const nearby = src.slice(shareButtonIdx, shareButtonIdx + 1200);
-    assert.doesNotMatch(nearby, /claude|anthropic|gpt|openai/i, 'the badge-gap note must not name a vendor or model');
+    assert.doesNotMatch(m[1], /claude|anthropic|gpt|openai/i);
   });
 });
 
@@ -132,12 +131,18 @@ function loadNeedsAccountScanBadge() {
 
   const routeJs = toJs(read(BADGE_ROUTE));
   const helperSrc = extractFunction(routeJs, 'function needsAccountScanBadge');
+  // The helper reads the route's own colour constant (GREY). Until 2026-10-15
+  // it was missing here, the describe below threw while collecting, and its
+  // four checks never ran while the file still reported 0 failures.
+  const greyDecl = routeJs.match(/^const GREY = [^;]+;$/m);
+  assert.ok(greyDecl, 'the route no longer declares GREY — update this wiring');
 
   // The transpiled route calls its imports as `(0, badge_svg_1.renderBadge)(...)`
   // / `(0, site_url_1.siteUrl)(...)` (TS's commonjs emit for named imports) —
   // those exact aliases are what needs to be in scope, wrapping the real
   // renderBadge/escapeXml so this proves the actual rendered string.
   const wiring = `
+    ${greyDecl[0]}
     ${escapeXmlSrc}
     ${renderBadgeSrc}
     const badge_svg_1 = { renderBadge: renderBadge };

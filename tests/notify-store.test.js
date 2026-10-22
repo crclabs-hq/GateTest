@@ -136,3 +136,113 @@ describe('listSignups', () => {
     await assert.rejects(() => Store.listSignups(sql, 'jetpacks'), /invalid topic/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// removeSignup — the removal path (onboarding audit 05-synthesis.md §7 PR 9:
+// "/api/notify has no removal path today … so this PR adds removeSignup and
+// a removal route BEFORE topic gluecron joins VALID_TOPICS"). The form's
+// promise is "Stored only to send this one email; reply to remove." — a
+// reply is only honoured if the operator has a way to delete the row.
+// ---------------------------------------------------------------------------
+
+describe('removeSignup', () => {
+  test('deletes the normalized (email, topic) row and reports it removed', async () => {
+    const sql = fakeSql([[{ id: 7 }]]);
+    const result = await Store.removeSignup(sql, { email: ' Craig@GateTest.AI ', topic: 'pentest' });
+    assert.deepStrictEqual(result, { ok: true, removed: true });
+    const del = sql.queries.find((q) => q.text.startsWith('DELETE FROM notify_signups'));
+    assert.ok(del, 'DELETE issued');
+    assert.match(del.text, /WHERE email = \? AND topic = \? RETURNING id/);
+    assert.deepStrictEqual(del.values, ['craig@gatetest.ai', 'pentest']);
+  });
+
+  test('a delete that matched nothing says removed:false — never a false success', async () => {
+    const sql = fakeSql([[]]);
+    const result = await Store.removeSignup(sql, { email: 'nobody@example.com', topic: 'pentest' });
+    assert.deepStrictEqual(result, { ok: true, removed: false });
+  });
+
+  test('rejects invalid email and unknown topic before any query', async () => {
+    const sql = fakeSql();
+    await assert.rejects(() => Store.removeSignup(sql, { email: 'nope', topic: 'pentest' }), /invalid email/);
+    await assert.rejects(() => Store.removeSignup(sql, { email: 'a@example.com', topic: 'jetpacks' }), /invalid topic/);
+    assert.strictEqual(sql.queries.length, 0, 'no query issued');
+  });
+
+  test('requires sql', async () => {
+    await assert.rejects(() => Store.removeSignup(null, { email: 'a@example.com', topic: 'pentest' }), /sql is required/);
+  });
+});
+
+/**
+ * A notify_signups table held in memory, answering the three statements the
+ * store issues. It is the "removal fixture" of PR 9's proof: rows go in
+ * through addSignup and must be gone after removeSignup, read back through
+ * listSignups — the real store code end to end, faked only at the database.
+ */
+function tableSql() {
+  const rows = [];
+  let nextId = 1;
+  const sql = (strings, ...values) => {
+    const text = strings.join('?').replace(/\s+/g, ' ').trim();
+    if (/^CREATE TABLE/i.test(text)) return Promise.resolve([]);
+    if (text.startsWith('INSERT INTO notify_signups')) {
+      const [email, topic] = values;
+      if (rows.some((r) => r.email === email && r.topic === topic)) return Promise.resolve([]);
+      const row = { id: nextId++, email, topic, created_at: new Date(Date.UTC(2026, 9, 15, 0, 0, nextId)).toISOString() };
+      rows.push(row);
+      return Promise.resolve([{ id: row.id }]);
+    }
+    if (text.startsWith('DELETE FROM notify_signups')) {
+      const [email, topic] = values;
+      const i = rows.findIndex((r) => r.email === email && r.topic === topic);
+      return Promise.resolve(i === -1 ? [] : rows.splice(i, 1).map((r) => ({ id: r.id })));
+    }
+    if (text.startsWith('SELECT email, created_at FROM notify_signups')) {
+      const [topic] = values;
+      return Promise.resolve(rows.filter((r) => r.topic === topic).map(({ email, created_at }) => ({ email, created_at })));
+    }
+    return Promise.reject(new Error(`tableSql: unexpected statement: ${text}`));
+  };
+  sql.rows = rows;
+  return sql;
+}
+
+describe('the removal fixture: a signup goes in, and a removal takes it out', () => {
+  test('add → list shows it → remove → list is empty; the other topic is untouched', async () => {
+    const sql = tableSql();
+    await Store.addSignup(sql, { email: 'Reader@Example.com', topic: 'gluecron' });
+    await Store.addSignup(sql, { email: 'reader@example.com', topic: 'pentest' });
+    assert.deepStrictEqual((await Store.listSignups(sql, 'gluecron')).map((r) => r.email), ['reader@example.com']);
+
+    const removed = await Store.removeSignup(sql, { email: 'READER@example.com', topic: 'gluecron' });
+    assert.deepStrictEqual(removed, { ok: true, removed: true });
+    assert.deepStrictEqual(await Store.listSignups(sql, 'gluecron'), [], 'the gluecron row is gone');
+    assert.deepStrictEqual((await Store.listSignups(sql, 'pentest')).map((r) => r.email), ['reader@example.com'], 'the pentest row stays');
+
+    const again = await Store.removeSignup(sql, { email: 'reader@example.com', topic: 'gluecron' });
+    assert.deepStrictEqual(again, { ok: true, removed: false }, 'a second removal reports nothing removed');
+  });
+});
+
+describe('no topic collects an email it cannot remove', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const ROUTE = path.join(__dirname, '..', 'website', 'app', 'api', 'admin', 'notify', 'route.ts');
+
+  test('the Gluecron door collects under topic "gluecron", the topic its page posts', () => {
+    assert.ok(Store.VALID_TOPICS.has('gluecron'), 'VALID_TOPICS includes gluecron (/connect/gluecron posts it)');
+    const door = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'gluecron-door.ts'), 'utf8');
+    const m = /export const GLUECRON_NOTIFY_TOPIC = "([^"]+)";/.exec(door);
+    assert.ok(m, 'lib/gluecron-door.ts declares GLUECRON_NOTIFY_TOPIC');
+    assert.ok(Store.VALID_TOPICS.has(m[1]), `the page's topic "${m[1]}" is one the store accepts`);
+  });
+
+  test('removeSignup exists and the admin removal route exports DELETE through the store', () => {
+    assert.strictEqual(typeof Store.removeSignup, 'function');
+    assert.ok(fs.existsSync(ROUTE), 'website/app/api/admin/notify/route.ts exists');
+    const src = fs.readFileSync(ROUTE, 'utf8');
+    assert.match(src, /export async function DELETE\(req: NextRequest\)/);
+    assert.match(src, /removeSignup/);
+  });
+});

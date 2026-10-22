@@ -100,7 +100,7 @@ const ALLOWLIST = {
     { includes: 'Want to hear if the penetration-testing product launches?', reason: 'only rendered for the NOT-available category; says the product has not launched' },
   ],
   'website/app/lib/notify-store.js': [
-    { includes: "const VALID_TOPICS = new Set(['pentest']);", reason: 'topic id for the "Penetration Testing — coming soon" notify-me list; stores emails, sells nothing' },
+    { includes: "const VALID_TOPICS = new Set(['pentest', 'gluecron']);", reason: 'topic id for the "Penetration Testing — not available" notify-me list (gluecron is the Gluecron door); stores emails, sells nothing' },
   ],
   'website/app/lib/mcp-remote-modules.json': [
     { includes: '(dormant — not run by any scan; reserved for a future penetration-testing product)', reason: 'generated from the five dormant src/modules/live-*.js probes; says they are NOT run and NOT sold' },

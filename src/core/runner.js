@@ -417,6 +417,24 @@ class TestResult {
     });
   }
 
+  /**
+   * After a change that can only REMOVE blocking findings from a module
+   * whose run already ended — an accepted-risk override reaching it through
+   * a duplicate in another module (finding-registry `propagateOverrides`),
+   * or an applied auto-fix — a module that failed ON FINDINGS and has none
+   * left blocking passes. A module that failed for any other reason (it
+   * threw, it timed out) never does: a crash with no findings is not a
+   * clean run (Forbidden #16). Returns whether the status changed.
+   */
+  resettleAfterFindingsChange() {
+    if (this.status !== 'failed' || this.failedOnFindings !== true) return false;
+    if (this.blockingErrorChecks.length > 0) return false;
+    this.status = 'passed';
+    this.error = null;
+    this.failedOnFindings = false;
+    return true;
+  }
+
   pass() {
     this.status = 'passed';
     this.endTime = Date.now();
@@ -899,6 +917,8 @@ class GateTestRunner extends EventEmitter {
       await this._runSequential(modulesToRun);
     }
 
+    this._settleOverridesAcrossDuplicates();
+
     // Inject AI autoFix closures onto checks that lack one (requires API key + file ref)
     if (this.config && this.config.projectRoot && _aiFix) {
       try { _aiFix.injectAutoFixes(this.results, this.config.projectRoot); } catch { /* error-ok — AI auto-fix injection is an enrichment; the scan result stands without it */ }
@@ -1058,6 +1078,8 @@ class GateTestRunner extends EventEmitter {
         result.fail(
           `${result.blockingErrorChecks.length} error(s): ${result.blockingErrorChecks.map(c => c.name).join(', ')}`
         );
+        // The ONLY failure `resettleAfterFindingsChange` may undo.
+        result.failedOnFindings = true;
       } else {
         result.pass();
       }
@@ -1067,6 +1089,35 @@ class GateTestRunner extends EventEmitter {
 
     this.emit('module:end', result);
     return result;
+  }
+
+  /**
+   * An accepted-risk override is a decision about a DEFECT, not about one
+   * module's copy of it: once every module has run, extend each active
+   * override to the other modules' reports of the same defect (one
+   * identity — finding-registry `defectKey`) and settle those modules'
+   * pass/fail again. Before this (move 3 audit, 2026-10-15), accepting the
+   * one eval() id `--format json` shows left codeQuality's folded copy
+   * blocking the gate. Runs after ALL modules because modules finish in
+   * any order under --parallel; the matcher alone cannot see a duplicate
+   * that has not been reported yet.
+   */
+  _settleOverridesAcrossDuplicates() {
+    if (!this._acceptRiskMatcher || this._acceptRiskOverrides.length === 0) return;
+    try {
+      const { propagateOverrides } = require('./finding-registry');
+      const { modules } = propagateOverrides(this.results, {
+        threshold: this._blockThreshold,
+        modelVerdictsBlock: this._modelVerdictsBlock,
+      });
+      if (modules.length === 0) return;
+      const touched = new Set(modules);
+      for (const result of this.results) {
+        if (touched.has(result.module)) result.resettleAfterFindingsChange();
+      }
+    } catch (err) { // error-ok — never fatal, never silent: the override then covers only the id it names, and the gate stays BLOCKED on the duplicate
+      console.error('[GateTest] accepted-risk duplicate settlement failed:', err && err.message ? err.message : err);
+    }
   }
 
   /**
@@ -1114,11 +1165,10 @@ class GateTestRunner extends EventEmitter {
       }
 
       // Re-evaluate module status after fixes — only confident errors
-      // can re-fail the module.
-      if (result.status === 'failed' && result.blockingErrorChecks.length === 0) {
-        result.status = 'passed';
-        result.error = null;
-      }
+      // can re-fail the module. Until 2026-10-15 this flipped ANY failed
+      // module with no blocking checks to passed, so under --fix a module
+      // that crashed (fail(err), zero checks) read as a clean pass.
+      result.resettleAfterFindingsChange();
     }
 
     if (totalFixed > 0) {
@@ -1454,20 +1504,37 @@ class GateTestRunner extends EventEmitter {
     // same reasoning as `suppressedRules` above.
     const acceptedRiskOverrides = [];
     {
-      const seen = new Set();
+      const byId = new Map();
       for (const r of this.results) {
         for (const c of r.checks) {
+          if (c.suppressed) continue;
           const applied = c.overriddenBy || c.expiredOverride;
-          if (!applied || seen.has(applied.id)) continue;
-          seen.add(applied.id);
-          acceptedRiskOverrides.push({
+          if (!applied) continue;
+          const existing = byId.get(applied.id);
+          if (existing) {
+            existing.findings++;
+            if (!existing.modules.includes(r.module)) existing.modules.push(r.module);
+            continue;
+          }
+          const entry = {
             id: applied.id,
             reason: applied.reason || null,
             by: applied.by || null,
             until: applied.until || null,
+            // Where `until` came from (src/core/accept-risk.js
+            // UNTIL_SOURCES): 'explicit', 'default' (90 days, printed),
+            // 'legacy-default' (90 days after `created`, warned) or
+            // 'undated' (warned every run — the one never-expiring case).
+            untilSource: applied.untilSource || (applied.until ? 'explicit' : 'undated'),
             created: applied.created || null,
             expired: Boolean(c.expiredOverride),
-          });
+            // Every finding this record covered, across modules — the id
+            // it names AND the duplicates it reached (propagateOverrides).
+            findings: 1,
+            modules: [r.module],
+          };
+          byId.set(applied.id, entry);
+          acceptedRiskOverrides.push(entry);
         }
       }
     }
