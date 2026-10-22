@@ -26,12 +26,53 @@
  *   - `--accept-risk <id> --reason "<text>" [--until YYYY-MM-DD] [--by name]`
  *     (repeatable; parseAcceptRiskArgs). `--persist` writes the CLI
  *     overrides into the file; without it they apply for this run only.
+ *
+ * NOTHING IS ACCEPTED FOREVER (move 3 audit, 2026-10-15): `--until` was
+ * optional and `isExpired(null)` is false, so every override written
+ * without one was permanent — `.gatetestignore` with a reason attached.
+ * Every override now resolves to an expiry (resolveExpiry):
+ *   explicit        `until` given — used as written (must be a real date)
+ *   default         CLI, no `--until` → today + 90 days, printed
+ *   legacy-default  file entry with no valid `until` but a `created`
+ *                   stamp → created + 90 days, warned every run
+ *   undated         file entry with neither → applies, warned every run
+ *                   ("will not expire until you add one"); the one case
+ *                   with no date to count from, so it is shouted, not
+ *                   guessed — a made-up expiry would be a surprise block.
+ * One defect reported by several modules is covered by one record
+ * (src/core/finding-registry.js `propagateOverrides`).
  */
 
 const fs = require('fs');
 const path = require('path');
+const { isValidIsoDate } = require('./onboarding-mode');
 
 const ACCEPTED_RISKS_RELPATH = path.join('.gatetest', 'accepted-risks.json');
+/** The same path, '/'-joined, for messages (identical on every OS). */
+const ACCEPTED_RISKS_DISPLAY = '.gatetest/accepted-risks.json';
+
+/** How long an override with no `--until` is accepted for. */
+const DEFAULT_OVERRIDE_DAYS = 90;
+
+/** Every value `untilSource` may take — see the header. */
+const UNTIL_SOURCES = Object.freeze(['explicit', 'default', 'legacy-default', 'undated']);
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * A real calendar date — YYYY-MM-DD, or a full timestamp WITH a zone (Z or
+ * ±HH:MM). The one definition is onboarding-mode's isValidIsoDate, imported;
+ * a zone-less time is rejected because it would read as local time and the
+ * same committed entry would be valid on one machine and not another.
+ * @param {unknown} until
+ */
+function isValidUntil(until) {
+  return isValidIsoDate(until, { allowTime: true });
+}
+
+/** `date` + `days`, as YYYY-MM-DD (UTC). */
+function addDays(date, days) {
+  return new Date(date.getTime() + days * DAY_MS).toISOString().slice(0, 10);
+}
 
 /** Absolute path to `.gatetest/accepted-risks.json` under a project root. */
 function acceptedRisksPath(projectRoot) {
@@ -63,7 +104,11 @@ function loadAcceptedRisks(projectRoot) {
 function saveAcceptedRisks(projectRoot, overrides) {
   const file = acceptedRisksPath(projectRoot);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(overrides, null, 2)}\n`, 'utf-8');
+  // Only the recorded fields go to disk. `untilSource` / `invalidUntil` are
+  // derived per run; a defaulted `until` IS written, so the file states the
+  // expiry the run printed and the next run reads it as explicit.
+  const records = (overrides || []).map(({ untilSource: _s, invalidUntil: _i, untilInvalid: _u, ...rest }) => rest);
+  fs.writeFileSync(file, `${JSON.stringify(records, null, 2)}\n`, 'utf-8');
   return file;
 }
 
@@ -128,6 +173,12 @@ function parseAcceptRiskArgs(argv) {
       current.reason = argv[++i] || null;
     } else if (arg === '--until' && current) {
       current.until = argv[++i] || null;
+      // A typo'd date used to read as "never expires" (isExpired on an
+      // unparsable date is false) — a permanent override nobody chose.
+      if (current.until !== null && !isValidUntil(current.until)) {
+        errors.push(`--accept-risk ${current.id}: --until "${current.until}" is not a date (YYYY-MM-DD)`);
+        current.untilInvalid = true;
+      }
     } else if (arg === '--by' && current) {
       current.by = argv[++i] || null;
     } else if (arg === '--persist') {
@@ -141,25 +192,76 @@ function parseAcceptRiskArgs(argv) {
 }
 
 /**
+ * Where an override's expiry comes from, and what it is. Pure.
+ *
+ * @param {{until?:string|null, created?:string|null}} o
+ * @param {'cli'|'file'} origin  a CLI group gets the printed 90-day default;
+ *                               a file entry is legacy and is warned about
+ * @param {Date} now
+ * @returns {{ until: string|null, untilSource: string }}
+ */
+function resolveExpiry(o, origin, now) {
+  if (isValidUntil(o.until)) return { until: o.until, untilSource: 'explicit' };
+  if (origin === 'cli') return { until: addDays(now, DEFAULT_OVERRIDE_DAYS), untilSource: 'default' };
+  const created = typeof o.created === 'string' ? new Date(o.created) : null;
+  if (created && !Number.isNaN(created.getTime())) {
+    return { until: addDays(created, DEFAULT_OVERRIDE_DAYS), untilSource: 'legacy-default' };
+  }
+  return { until: null, untilSource: 'undated' };
+}
+
+/**
  * Merge file-recorded overrides with CLI-supplied ones into one list, CLI
  * winning on a shared id (an operator overriding the record for this run).
- * Drops any override with no reason — the parser already reported why.
- * Stamps `created` on anything that lacks it.
+ * Drops any override with no reason, or with an `--until` that is not a
+ * date — the parser already reported why. A file entry's age is read from
+ * its own `created` (never stamped with this run's time — that would let an
+ * undated record restart its 90 days on every run); a new CLI group is
+ * stamped `created` now.
  * @param {Array<object>} fileOverrides
  * @param {Array<object>} cliOverrides
+ * @param {{now?: Date}} [opts]
  */
-function mergeOverrides(fileOverrides, cliOverrides) {
+function mergeOverrides(fileOverrides, cliOverrides, opts = {}) {
+  const now = opts.now || new Date();
+  const nowIso = now.toISOString();
   const byId = new Map();
-  const nowIso = new Date().toISOString();
   for (const o of fileOverrides || []) {
     if (!o || !o.id || !o.reason) continue;
-    byId.set(o.id, { created: nowIso, by: null, until: null, ...o });
+    const expiry = resolveExpiry(o, 'file', now);
+    // A file `until` that is not a date is named in the warning, then
+    // treated as absent — never as "never expires".
+    const invalid = o.until && expiry.untilSource !== 'explicit' ? { invalidUntil: String(o.until) } : {};
+    byId.set(o.id, { by: null, ...o, created: o.created || null, ...expiry, ...invalid });
   }
   for (const o of cliOverrides || []) {
-    if (!o || !o.id || !o.reason) continue;
-    byId.set(o.id, { created: nowIso, ...byId.get(o.id), ...o });
+    if (!o || !o.id || !o.reason || o.untilInvalid) continue;
+    const { invalidUntil: _dropped, ...previous } = byId.get(o.id) || {};
+    byId.set(o.id, { created: nowIso, ...previous, ...o, ...resolveExpiry(o, 'cli', now) });
   }
   return [...byId.values()];
+}
+
+/**
+ * The lines the CLI prints (stderr) about every expiry nobody chose. Never
+ * silent: a defaulted or missing expiry is exactly what used to make an
+ * override permanent without anyone deciding so.
+ * @param {Array<object>} overrides  mergeOverrides output
+ * @returns {string[]}
+ */
+function expiryNotices(overrides) {
+  const lines = [];
+  for (const o of overrides || []) {
+    const bad = o.invalidUntil ? ` ("until": "${o.invalidUntil}" is not a date)` : '';
+    if (o.untilSource === 'default') {
+      lines.push(`accepted risk ${o.id}: no --until given — expires ${o.until} (${DEFAULT_OVERRIDE_DAYS}-day default). Pass --until YYYY-MM-DD to choose.`);
+    } else if (o.untilSource === 'legacy-default') {
+      lines.push(`accepted risk ${o.id} in ${ACCEPTED_RISKS_DISPLAY} has no valid "until"${bad} — treated as expiring ${o.until} (${DEFAULT_OVERRIDE_DAYS} days after it was recorded). Add an "until" to make it explicit.`);
+    } else if (o.untilSource === 'undated') {
+      lines.push(`accepted risk ${o.id} in ${ACCEPTED_RISKS_DISPLAY} has no valid "until"${bad} and no "created" date — it will not expire until you add an "until".`);
+    }
+  }
+  return lines;
 }
 
 /**
@@ -185,6 +287,11 @@ function buildOverrideMatcher(overrides, opts = {}) {
 
 module.exports = {
   ACCEPTED_RISKS_RELPATH,
+  DEFAULT_OVERRIDE_DAYS,
+  UNTIL_SOURCES,
+  isValidUntil,
+  resolveExpiry,
+  expiryNotices,
   acceptedRisksPath,
   loadAcceptedRisks,
   saveAcceptedRisks,

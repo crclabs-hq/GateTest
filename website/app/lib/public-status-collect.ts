@@ -8,8 +8,8 @@
  *   - /api/status (its GET handler, called in-process — NOT re-implemented,
  *     so the REQUIRED / IMPORTANT lists have one home): config readiness,
  *     Stripe mode, and the scan_queue counts it already races against 2s.
- *   - build-info.json: version / commit / builtAt, the same stamp
- *     /api/platform-status serves.
+ *   - engine-build.js buildStamp(): version / commit / builtAt, the one
+ *     definition /api/platform-status serves.
  *   - scan_queue: the worker's last start/finish and the last GitHub delivery
  *     that reached the queue. Bounded by a 2s timeout like the readiness read.
  *   - GET /api/mcp over the public origin: the path an MCP client takes.
@@ -27,7 +27,7 @@
 
 import { unstable_cache } from "next/cache";
 import { NextRequest } from "next/server";
-import buildInfo from "@/app/data/build-info.json";
+import * as engineBuild from "@/app/lib/engine-build";
 import { GET as readinessGet } from "@/app/api/status/route";
 import { siteUrl } from "@/app/lib/site-url";
 
@@ -204,11 +204,7 @@ async function collectPublicStatus(): Promise<PublicStatus> {
     : failed;
 
   return summarisePublicStatus({
-    build: {
-      version: process.env.APP_VERSION ?? buildInfo.version,
-      commit: process.env.GIT_COMMIT ?? buildInfo.commit,
-      builtAt: buildInfo.builtAt ?? null,
-    },
+    build: engineBuild.buildStamp(),
     readiness: readinessOk ? readiness : failed,
     queue,
     worker,
