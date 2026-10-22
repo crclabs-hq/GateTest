@@ -466,10 +466,11 @@ module.exports = router;
 });
 
 // fastify integration/server.js (2026-10-21, corpus): the root-level
-// integration/ directory holds a server its own test.sh curls. It is a test
-// harness by the engine's one definition (src/core/test-paths.js), so its
-// unauthenticated routes are not a production surface. The identical routes
-// anywhere else still fire.
+// integration/ directory holds a server its own test.sh curls, so the PROJECT
+// proves it a harness (src/core/test-paths.js harnessRootDirs) and its
+// unauthenticated routes are not a production surface. The same directory
+// with no runner files, and the same routes anywhere else, still fire
+// (review of #6803: the bare word `integration/` had silenced real code).
 describe('authBypass — a root integration/ harness is not an attack surface', () => {
   const SERVER = `
 const Fastify = require('../fastify')
@@ -482,13 +483,17 @@ fastify.delete('/delete/:id', async function (request, reply) {
   reply.code(204).send({})
 })
 `;
-  it('integration/server.js stays quiet', async () => {
-    const r = await scan({ 'integration/server.js': SERVER });
+  it('integration/server.js beside a runner script (fastify test.sh) stays quiet', async () => {
+    const r = await scan({ 'integration/server.js': SERVER, 'integration/test.sh': '#!/bin/sh\ncurl localhost:3000\n' });
     assert.deepEqual(r.findings.map((c) => c.id), []);
   });
-  it('the same routes in src/integration/server.js and src/server.js still fire', async () => {
+  it('CONTROL: the same root integration/ with NO runner files or test script is production code and fires', async () => {
+    const r = await scan({ 'integration/server.js': SERVER });
+    assert.equal(r.findings.length, 1, JSON.stringify(r.checks));
+  });
+  it('CONTROL: the same routes in src/integration/server.js and src/server.js still fire, even beside a root harness', async () => {
     for (const file of ['src/integration/server.js', 'src/server.js']) {
-      const r = await scan({ [file]: SERVER });
+      const r = await scan({ [file]: SERVER, 'integration/test.sh': 'x' });
       assert.equal(r.findings.length, 1, `${file}: ${JSON.stringify(r.checks)}`);
     }
   });

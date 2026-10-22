@@ -20,6 +20,8 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
+const idioms = require('./language-idioms');
+const { isPythonStartupFileExec, isInteractivePromptEval } = idioms;
 const { pythonSqlIsBoundOrQuoted } = require('./python-sql-safety');
 
 /**
@@ -42,12 +44,21 @@ const LANGUAGE_SPECS = {
       // context)` on its expression nodes; a method DEFINITION named eval
       // is not a call to the builtin. Four of Django's eight real-source
       // hits were definitions.
+      //
+      // `exempt` — two idioms where the code is the OPERATOR's own, at their
+      // own terminal (src/core/language-idioms.js): running the PYTHONSTARTUP
+      // file a shell was started with (flask/cli.py:1023), and evaluating the
+      // line they typed at an `input()` prompt (django questioner.py:168).
+      // Each is a per-variable proof; eval of anything else still fires.
       { name: 'eval', pattern: /(?<![.\w])(?<!def\s)eval\s*\(/, severity: 'error',
+        exempt: (...args) => isPythonStartupFileExec(...args) || isInteractivePromptEval(...args),
         message: 'eval() — arbitrary code execution risk',
         suggestion: 'Use ast.literal_eval for literals, or refactor to avoid eval entirely.' },
       // `(?<![.\w])` — a METHOD named exec (`session.exec(select(...))` in
       // SQLModel, `cursor.exec`, `re.compile(...).exec`) is not the builtin.
+      // `exempt` — running the PYTHONSTARTUP file (django shell.py:89); see eval.
       { name: 'exec', pattern: /(?<![.\w])(?<!def\s)exec\s*\(/, severity: 'error',
+        exempt: isPythonStartupFileExec,
         message: 'exec() — arbitrary code execution risk',
         suggestion: 'Refactor to call the target function directly. Exec is rarely needed.' },
       { name: 'bare-except', pattern: /^\s*except\s*:/, severity: 'warning',
@@ -118,10 +129,16 @@ const LANGUAGE_SPECS = {
       { name: 'panic-macro', pattern: /\bpanic!\s*\(/, severity: 'warning',
         message: 'panic!() in source — crashes the process',
         suggestion: 'Return a Result<T, E> with a meaningful error.' },
+      // `exempt` (todo-macro and unimplemented) — a `todo!()` /
+      // `unimplemented!()` inside a `quote!{}` body is a TOKEN emitted into
+      // the user's generated code (axum-macros from_request/mod.rs:339), not a
+      // panic in this crate.
       { name: 'todo-macro', pattern: /\btodo!\s*\(\s*\)/, severity: 'error',
+        exempt: idioms.isInsideQuoteMacro,
         message: 'todo!() placeholder left in code — will panic at runtime',
         suggestion: 'Replace with real implementation before merging.' },
       { name: 'unimplemented', pattern: /\bunimplemented!\s*\(\s*\)/, severity: 'error',
+        exempt: idioms.isInsideQuoteMacro,
         message: 'unimplemented!() left in code — runtime panic',
         suggestion: 'Implement, or return an explicit error.' },
       { name: 'unsafe-block', pattern: /\bunsafe\s*\{/, severity: 'info',
@@ -192,7 +209,13 @@ const LANGUAGE_SPECS = {
       // for every real one. A command literal in Ruby is assigned or passed;
       // the bare-statement form is rare enough to be an accepted miss.
       // `(?<!\\)` keeps a regex literal's `\(\`?` out of it.
+      //
+      // `exempt` — a private helper whose whole body is `` `#{command}` `` and
+      // whose every caller in the file passes a string literal (rails
+      // generators/app_base.rb `capture_command`): nothing variable reaches
+      // the shell. A per-file proof; see isLiteralOnlyCommandWrapper.
       { name: 'system-interp', pattern: /(?:(?<![.\w])(?:system|exec|Kernel\.exec)\s*\(?\s*["'][^"']*#\{|(?<!\\)[=(,]\s*`[^`\n]*#\{[^`\n]*`)/, severity: 'error',
+        exempt: idioms.isLiteralOnlyCommandWrapper,
         message: 'Shell command with string interpolation — command injection risk',
         suggestion: 'Use the array form: system("cmd", arg1, arg2) to avoid shell parsing.',
         // `system "kill -9 #{pid}"` where pid came from `fork` cannot inject
@@ -233,7 +256,10 @@ const LANGUAGE_SPECS = {
       // 28 blocking findings (2026-09-05) were that method.
       // `(?<!function\s)` — laravel's PhpRedisConnection DEFINES
       // `public function eval($script, …)`; a method definition is not a call.
+      // `exempt` — `eval(` quoted inside a string literal on the same line is
+      // text, e.g. laravel's `str_contains($f, 'eval()\'d code')`.
       { name: 'eval', pattern: /(?<![\w$>:])(?<!function\s)eval\s*\(/, severity: 'error',
+        exempt: idioms.isInsideStringLiteral,
         message: 'eval() in PHP — arbitrary code execution',
         suggestion: 'Refactor. eval is almost never the right answer.' },
       { name: 'mysql-legacy', pattern: /\bmysql_(query|connect|fetch_)/, severity: 'error',
@@ -278,7 +304,11 @@ const LANGUAGE_SPECS = {
       { name: 'println-in-lib', pattern: /^\s*println\s*\(/, severity: 'info',
         message: 'println in source — use a logger',
         suggestion: 'Use SLF4J or a Kotlin logging library.' },
+      // `exempt` — TODO("<message> is not supported …") is the deliberate
+      // throw for an option a platform does not offer (ktor MediaDevices.kt).
+      // A bare TODO() or a "not yet implemented" message is still a stub.
       { name: 'todo-call', pattern: /\bTODO\s*\([^)]*\)/, severity: 'error',
+        exempt: idioms.isUnsupportedFeatureTodo,
         message: 'TODO() placeholder left in code — throws NotImplementedError at runtime',
         suggestion: 'Replace with real implementation before merge.' },
     ],
@@ -305,6 +335,28 @@ const LANGUAGE_SPECS = {
     ],
   },
 };
+
+/**
+ * A pattern may carry an `exempt(line, lines, i, match, content)` PROOF that a
+ * matched occurrence is the legitimate form of the shape
+ * (src/core/language-idioms.js). The hook shape `(line, lines, i)` is shared
+ * with every other proof (python sql-concat); the extra arguments are for
+ * proofs that need the match position or the whole file.
+ *
+ * The line is dropped only when EVERY match on it is proven: judging just the
+ * first let `$m = "eval("; eval($_GET['x']);` go quiet. A proof that throws
+ * answers "not exempt" — the finding is kept, never swallowed, and the scan
+ * does not crash on a line a proof could not read.
+ */
+function lineIsExempt(p, line, lines, i, content) {
+  if (typeof p.exempt !== 'function') return false;
+  const flags = p.pattern.flags.includes('g') ? p.pattern.flags : `${p.pattern.flags}g`;
+  const matches = [...line.matchAll(new RegExp(p.pattern.source, flags))];
+  if (matches.length === 0) return false;
+  return matches.every((m) => {
+    try { return Boolean(p.exempt(line, lines, i, m, content)); } catch { return false; }
+  });
+}
 
 /**
  * Run universal pattern checks for a given language against a project.
@@ -383,7 +435,7 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
         // warnings and below drop to info, as before.
         if (inTestScope) severity = severity === 'error' ? 'warning' : 'info';
         if (!p.pattern.test(line)) continue;
-        if (typeof p.exempt === 'function' && p.exempt(line, lines, i)) continue;
+        if (lineIsExempt(p, line, lines, i, content)) continue;
 
         // A pattern may prove a matched line is materially safer than the
         // rule's headline case (e.g. shell interpolation of a provable

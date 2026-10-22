@@ -69,3 +69,39 @@ describe('PhpModule — a method DEFINITION named eval is not a call', () => {
     assert.strictEqual(hits[0].line, 4);
   });
 });
+
+// laravel @cdbd17f7 src/Illuminate/Support/Onceable.php:60 — the word is in a
+// string literal: `str_contains($trace[0]['file'] ?? '', 'eval()\'d code')`.
+// PHP names a frame "eval()'d code" when the file was eval'd; the code only
+// compares text. Corpus: laravel 4 -> 3 blocking.
+describe('PhpModule — eval( inside a string literal is text, not a call', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-php-evalstr-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  async function lines(source) {
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'T.php'), `<?php\n${source}\n`);
+    const result = makeResult();
+    await new PhpModule().run(result, { projectRoot: tmp });
+    return result.checks.filter((c) => !c.passed && /php:eval/.test(c.name)).map((c) => c.line);
+  }
+  it('the laravel line is quiet', async () => {
+    assert.deepStrictEqual(await lines(
+      "if (str_contains($trace[0]['file'] ?? '', 'eval()\\'d code')) {"), []);
+  });
+  it('double-quoted and message strings are quiet', async () => {
+    assert.deepStrictEqual(await lines('throw new Exception("never call eval() here");'), []);
+  });
+  it('CONTROL: eval( outside a string still fires', async () => {
+    assert.deepStrictEqual(await lines('eval($code);'), [2]);
+  });
+  it('CONTROL: eval( AFTER a closed string on the same line still fires', async () => {
+    assert.deepStrictEqual(await lines("$label = 'x'; eval($_GET['c']);"), [2]);
+  });
+  it('CONTROL: an apostrophe inside a double-quoted string does not hide a later eval', async () => {
+    assert.deepStrictEqual(await lines('echo "it\'s"; eval($input);'), [2]);
+  });
+  it('CONTROL: eval of a string-concatenated payload still fires', async () => {
+    assert.deepStrictEqual(await lines('eval("return " . $_POST["expr"] . ";");'), [2]);
+  });
+});
