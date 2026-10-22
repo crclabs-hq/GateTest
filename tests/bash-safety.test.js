@@ -6,13 +6,14 @@
 //                `vitest run --coverage --config vitest.config.coverage.mts || true`
 //   trpc/trpc    .github/workflows/check-skills.yml:44
 //                `OUTPUT=$(intent stale --json 2>&1) || true` … `echo "$OUTPUT" | node -e`
-// and the one left blocking because it IS a swallow (defendant: the code):
+// and the one first left blocking as "a real swallow", ruling reversed
+// 2026-10-21 on measurement (see the test below):
 //   trpc/trpc    .github/workflows/main.yml:154
 //                `cp ./examples/${{ matrix.dir }}/.env.example … || true`
 //
-// Both downgrades are to WARNING, never silence: a coverage step that never
-// fails and a captured-then-inspected exit code are both shapes where a dead
-// command can read as clean (Doctrine §1), so the customer is still told.
+// The first two downgrades are to WARNING, never silence: a coverage step that
+// never fails and a captured-then-inspected exit code are both shapes where a
+// dead command can read as clean (Doctrine §1), so the customer is still told.
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
@@ -113,17 +114,80 @@ describe('bash-safety — `VAR=$(cmd) || true` whose output is inspected below',
     assert.equal(hit.severity, 'error');
   });
 
-  it('POSITIVE: trpc main.yml:154 `cp … || true` is a real swallow — stays an error (defendant: code)', async () => {
-    const yml = [
-      'jobs:', '  e2e:', '    steps:',
-      '      - run: pnpm build', '',
-      '      - run: cp ./examples/${{ matrix.dir }}/.env.example ./examples/${{ matrix.dir }}/.env || true',
-      '      - run: pnpm turbo --filter ./examples/${{ matrix.dir }} test-dev', '',
-    ].join('\n');
-    const f = await scan({ '.github/workflows/main.yml': yml });
+  // trpc main.yml:154 — RULING REVERSED 2026-10-21. It was pinned here as "a
+  // real swallow (defendant: code)". Measured on the pinned clone: the matrix
+  // has 19 example dirs and only next-sse-chat (commented out of the matrix)
+  // carries a `.env.example`; the three `.env` files are committed. The `cp`
+  // fails BY DESIGN in most cells — it is an optional seed of `.env` from a
+  // template that most examples do not have, and the job is
+  // `continue-on-error: true`. Defendant: the rule. The boundary is kept: the
+  // source must be the template BASENAME and the destination `.env`.
+  const TRPC_YML = (cp) => [
+    'jobs:', '  e2e:', '    steps:',
+    '      - run: pnpm build', '',
+    `      - run: ${cp}`,
+    '      - run: pnpm turbo --filter ./examples/${{ matrix.dir }} test-dev', '',
+  ].join('\n');
+
+  it('NEGATIVE: trpc main.yml:154 optional `.env.example` -> `.env` copy is not a swallow', async () => {
+    const f = await scan({ '.github/workflows/main.yml': TRPC_YML('cp ./examples/${{ matrix.dir }}/.env.example ./examples/${{ matrix.dir }}/.env || true') });
+    assert.equal(pipeTrue(f), undefined, names(f));
+  });
+
+  it('NEGATIVE: the same optional seed in package.json scripts', async () => {
+    const f = await scan({ 'package.json': JSON.stringify({ scripts: { setup: 'cp .env.example .env || true' } }) });
+    assert.equal(pipeTrue(f), undefined, names(f));
+  });
+
+  it('POSITIVE: `cp` of a build artefact into place with `|| true` still blocks', async () => {
+    const f = await scan({ '.github/workflows/main.yml': TRPC_YML('cp ./dist/app.js /opt/app/app.js || true') });
     const hit = pipeTrue(f);
     assert.ok(hit, names(f));
     assert.equal(hit.severity, 'error');
+  });
+
+  it('POSITIVE: a real env file is not a template — `cp .env.production .env || true` still blocks', async () => {
+    const f = await scan({ '.github/workflows/main.yml': TRPC_YML('cp .env.production .env || true') });
+    assert.equal(pipeTrue(f).severity, 'error');
+  });
+
+  it('POSITIVE (basename, not substring): `not.env.example` is not the template', async () => {
+    const f = await scan({ '.github/workflows/main.yml': TRPC_YML('cp ./cfg/not.env.example ./cfg/.env || true') });
+    assert.equal(pipeTrue(f).severity, 'error');
+  });
+
+  it('POSITIVE: seeding a PRODUCTION file from the template (`.env.example` -> `.env.production`) still blocks', async () => {
+    const f = await scan({ '.github/workflows/main.yml': TRPC_YML('cp .env.example .env.production || true') });
+    assert.equal(pipeTrue(f).severity, 'error');
+  });
+});
+
+describe('bash-safety — `git remote add … || true` is an idempotent setup (2026-10-21)', () => {
+  // laravel/framework bin/split.sh:16. `git remote add` fails only when the
+  // remote already exists — the exit code IS the answer, so under `set -e` the
+  // script needs the tolerance to be re-runnable. The head command is matched
+  // as the THREE words `git remote add`, so a different remote verb keeps
+  // blocking.
+  const SPLIT = (cmd) => ['#!/usr/bin/env bash', 'set -e', '', 'function remote()', '{', `    ${cmd}`, '}', ''].join('\n');
+
+  it('NEGATIVE: laravel split.sh `git remote add $1 $2 || true` is not a swallow', async () => {
+    const f = await scan({ 'bin/split.sh': SPLIT('git remote add $1 $2 || true') });
+    assert.equal(pipeTrue(f), undefined, names(f));
+  });
+
+  it('POSITIVE: `git remote set-url … || true` (a failure means the remote is missing) still blocks', async () => {
+    const f = await scan({ 'bin/split.sh': SPLIT('git remote set-url $1 $2 || true') });
+    assert.equal(pipeTrue(f).severity, 'error');
+  });
+
+  it('POSITIVE: `git push … || true` still blocks', async () => {
+    const f = await scan({ 'bin/split.sh': SPLIT('git push $1 main || true') });
+    assert.equal(pipeTrue(f).severity, 'error');
+  });
+
+  it('POSITIVE: a failed install piped to a shell and hidden — `curl … | sh || true` still blocks', async () => {
+    const f = await scan({ 'bin/setup.sh': ['#!/usr/bin/env bash', 'set -e', 'curl -fsSL https://example.com/install.sh | sh || true', ''].join('\n') });
+    assert.equal(pipeTrue(f).severity, 'error');
   });
 });
 
