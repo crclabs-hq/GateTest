@@ -19,7 +19,7 @@ const path   = require('path');
 const os     = require('os');
 const vm     = require('vm');
 const https  = require('https');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const { verifyGeneratedTest } = require('./bidirectional-test-gate');
 const {
   recordFixEvent,
@@ -227,7 +227,8 @@ function _runTests(testFile, timeout) {
   // command's before/after output, and "passed" with nothing to show is a
   // claim the reader cannot check (MOVE 8, 2026-10-15).
   try {
-    const out = execSync(`node --test "${testFile}"`, {
+    // argv, not a shell string: the path is never parsed by a shell.
+    const out = execFileSync('node', ['--test', testFile], {
       timeout,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: childEnv,
