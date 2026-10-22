@@ -5,7 +5,18 @@
       "Bash(npx*)",
       "Bash(git*)",
       "Bash(bun*)",
-      "Bash(bash /opt/jarvis/scripts/*)"
+      "Bash(bash /opt/jarvis/scripts/*)",
+      "mcp__Gluecron__gluecron_create_pr",
+      "mcp__Gluecron__gluecron_comment_pr",
+      "mcp__Gluecron__gluecron_merge_pr",
+      "mcp__Gluecron__gluecron_get_pr",
+      "mcp__Gluecron__gluecron_list_prs",
+      "mcp__Gluecron__gluecron_list_workflow_runs",
+      "mcp__Gluecron__gluecron_get_workflow_run",
+      "mcp__Gluecron__gluecron_get_workflow_logs",
+      "mcp__Gluecron__gluecron_trigger_workflow",
+      "mcp__Gluecron__gluecron_cancel_workflow_run",
+      "mcp__Gluecron__gluecron_clone_url"
     ]
   },
   "hooks": {
