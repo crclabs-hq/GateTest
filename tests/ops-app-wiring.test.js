@@ -18,6 +18,8 @@ const ROOT = path.join(__dirname, '..');
 const APP_DIR = path.join(ROOT, 'website', 'app', 'api', 'admin', 'app');
 const LIB_DIR = path.join(ROOT, 'website', 'app', 'lib', 'ops-app');
 const read = (p) => fs.readFileSync(p, 'utf8');
+// A throwaway P-256 key minted per run: no private-key material is ever committed.
+const TEST_APNS_KEY_P8 = require('node:crypto').generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ type: 'pkcs8', format: 'pem' });
 const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
 const rel = (p) => path.relative(APP_DIR, p).split(path.sep).join('/');
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
@@ -111,7 +113,7 @@ describe('hygiene of the library', () => {
 });
 
 describe('no response contains a token, a secret, or another device\'s key', () => {
-  const SECRETS = { CRON_SECRET: 'cron-secret-zz9-do-not-leak', GLUECRON_API_TOKEN: 'glc_' + 'f'.repeat(64), APNS_KEY_P8: '-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEG\n-----END PRIVATE KEY-----', APNS_KEY_ID: 'KEYID12345', APNS_TEAM_ID: 'TEAMID1234' };
+  const SECRETS = { CRON_SECRET: 'cron-secret-zz9-do-not-leak', GLUECRON_API_TOKEN: 'glc_' + 'f'.repeat(64), APNS_KEY_P8: TEST_APNS_KEY_P8, APNS_KEY_ID: 'KEYID12345', APNS_TEAM_ID: 'TEAMID1234' };
   const HEAD = SHA('a');
   const detail = { number: 12, title: 'PR 12', state: 'open', baseBranch: 'main', isDraft: false, url: '/ccantynz/gatetest/pulls/12', comments: [approvalComment(HEAD)] };
   const queue = `${JSON.stringify({ updated: '2026-10-21', items: [{ id: 'apple-key', title: 'Apple', since: '2026-10-12', unblocks: 'push', step: 'do it', where: 'portal', priority: 1, done: false }] }, null, 10)}\n`;
