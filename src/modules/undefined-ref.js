@@ -230,7 +230,8 @@ class UndefinedRefModule extends BaseModule {
       }
     };
     walk(projectRoot);
-    return out;
+    // Same size ceiling as BaseModule._collectFiles (one definition).
+    return this._sizeLimits(projectRoot).filter(out, projectRoot);
   }
 
   _scanFile(file, projectRoot, result) {

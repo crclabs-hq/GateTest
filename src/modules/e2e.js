@@ -7,6 +7,7 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
 const { isPassingTestLine } = require('../core/toolchain-signals');
+const { stabilizeToolOutput } = require('../core/volatile-text');
 
 // Signals that the E2E run never reached a journey: the browser binary is not
 // installed (Playwright's own wording, and its remedy line), or the app under
@@ -35,7 +36,7 @@ function looksLikeE2eEnvironmentFailure(out) {
 
 function firstE2eEnvironmentLine(out) {
   const line = withoutPassingLines(out).split(/\r?\n/).map((l) => l.trim()).find((l) => E2E_ENV_RE.test(l));
-  return (line || 'environment unavailable').slice(0, 200);
+  return stabilizeToolOutput(line || 'environment unavailable').slice(0, 200);
 }
 
 class E2eModule extends BaseModule {
