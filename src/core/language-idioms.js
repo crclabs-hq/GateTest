@@ -18,7 +18,7 @@
 
 'use strict';
 
-const { stripLineLiterals } = require('./source-strip');
+const { stripLineLiterals, stripPythonStringsAndComments } = require('./source-strip');
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -26,33 +26,167 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Python
 // ---------------------------------------------------------------------------
 
+let maskedCache = { content: null, lines: null };
+/** The file's lines with strings and comments blanked (offset-preserving). */
+function pyMaskedLines(content) {
+  if (maskedCache.content !== content) {
+    maskedCache = { content, lines: stripPythonStringsAndComments(content).split('\n') };
+  }
+  return maskedCache.lines;
+}
+
+const indentOf = (text) => /^\s*/.exec(text)[0].length;
+
+/**
+ * The function body the matched line sits in: from its nearest enclosing
+ * `def` (indented less than the line) to the line before the next line at or
+ * above the def's indent. No enclosing def -> the whole file.
+ */
+function pyScope(masked, index) {
+  const lineIndent = indentOf(masked[index]);
+  for (let i = index; i >= 0; i -= 1) {
+    const d = /^(\s*)(?:async\s+)?def\s+\w+/.exec(masked[i]);
+    if (!d || d[1].length >= lineIndent) continue;
+    let end = masked.length - 1;
+    for (let j = i + 1; j < masked.length; j += 1) {
+      if (masked[j].trim() && indentOf(masked[j]) <= d[1].length) { end = j - 1; break; }
+    }
+    return { start: i, end, defLine: i };
+  }
+  return { start: 0, end: masked.length - 1, defLine: -1 };
+}
+
+/** Parameter names of the scope's def, and the index of its last header line. */
+function pyParams(masked, scope) {
+  if (scope.defLine < 0) return { names: new Set(), headerEnd: -1 };
+  let headerEnd = scope.defLine;
+  while (headerEnd < scope.end && !/:\s*$/.test(masked[headerEnd])) headerEnd += 1;
+  const header = masked.slice(scope.defLine, headerEnd + 1).join(' ');
+  const open = header.indexOf('(');
+  const close = header.lastIndexOf(')');
+  const names = new Set();
+  if (open >= 0 && close > open) {
+    for (const piece of header.slice(open + 1, close).split(',')) {
+      const n = /^[A-Za-z_]\w*/.exec(piece.trim().replace(/^\*+/, ''));
+      if (n) names.add(n[0]);
+    }
+  }
+  return { names, headerEnd };
+}
+
+/** Text of `line` with everything inside brackets blanked, to find top-level `=`. */
+function flattenBrackets(line) {
+  let depth = 0;
+  let out = '';
+  for (const ch of line) {
+    if ('([{'.includes(ch)) { depth += 1; out += ' '; } else if (')]}'.includes(ch)) { depth = Math.max(0, depth - 1); out += ' '; } else out += depth > 0 ? ' ' : ch;
+  }
+  return out;
+}
+
+const ASSIGN_OP_RE = /(?<![=!<>:])(?:\/\/|\*\*|>>|<<|[-+*/%&|^@])?=(?!=)/g;
+
+/**
+ * Every line in the scope that BINDS `name`, by any form: assignment (plain,
+ * augmented, annotated, tuple, chained), walrus, `for` target (statement or
+ * comprehension), `with`/`except`/`import ... as`, `import`, `def`/`class`,
+ * `global`/`nonlocal`, `del`, and a parameter of the enclosing def (reported
+ * as the def line). The proofs below require their variable to have exactly
+ * ONE binding, so every form a reviewer could slip a second value in through
+ * must be seen here; over-reporting only withholds an exemption.
+ */
+function pyBindingSites(masked, scope, name) {
+  const id = escapeRe(name);
+  const word = new RegExp(`(?<![.\\w])${id}(?!\\w)`);
+  const sites = [];
+  const { names, headerEnd } = pyParams(masked, scope);
+  if (names.has(name)) sites.push(scope.defLine);
+  const first = scope.defLine >= 0 ? headerEnd + 1 : scope.start;
+  for (let i = first; i <= scope.end; i += 1) {
+    const text = masked[i];
+    if (!word.test(text)) continue;
+    let binds = new RegExp(`^\\s*(?:global|nonlocal|del)\\s+.*(?<![.\\w])${id}(?!\\w)`).test(text)
+      || new RegExp(`(?<![.\\w])${id}\\s*:=`).test(text)
+      || new RegExp(`\\bfor\\b[^:\\n]*?(?<![.\\w])${id}(?!\\w)[^:\\n]*?\\bin\\b`).test(text)
+      || new RegExp(`\\bas\\s+[\\w\\s,()\\[\\]]*?(?<![.\\w])${id}(?!\\w)`).test(text)
+      || new RegExp(`^\\s*(?:from\\s+\\S+\\s+)?import\\s+.*(?<![.\\w])${id}(?!\\w)`).test(text)
+      || new RegExp(`^\\s*(?:async\\s+)?(?:def|class)\\s+${id}\\b`).test(text);
+    if (!binds) {
+      const flat = flattenBrackets(text);
+      const ops = [...flat.matchAll(ASSIGN_OP_RE)];
+      let from = 0;
+      for (const op of ops) {
+        if (word.test(text.slice(from, op.index))) { binds = true; break; }
+        from = op.index + op[0].length;
+      }
+    }
+    if (binds) sites.push(i);
+  }
+  return sites;
+}
+
+const PYTHONSTARTUP_GET_RE = /os\.(?:environ\.get|getenv)\(\s*["']PYTHONSTARTUP["']\s*\)/;
+
+/** Is the single binding of `name` at line `site` an environ read of PYTHONSTARTUP? */
+function bindsPythonStartup(lines, site, name) {
+  const id = escapeRe(name);
+  const raw = lines[site].replace(/\r$/, '');
+  const assign = new RegExp(`^\\s*${id}\\s*=\\s*(?:os\\.(?:environ\\.get|getenv)\\(\\s*["']PYTHONSTARTUP["']\\s*\\)|os\\.environ\\[\\s*["']PYTHONSTARTUP["']\\s*\\])\\s*$`);
+  if (assign.test(raw)) return true;
+  if (!new RegExp(`^\\s*for\\s+${id}\\s+in\\b`).test(raw)) return false;
+  let end = site;
+  while (end < lines.length - 1 && end < site + 8 && !/:\s*$/.test(lines[end].replace(/\s*#.*$/, '').replace(/\r$/, ''))) end += 1;
+  const header = lines.slice(site, end + 1).join(' ');
+  let iterable = header.slice(header.search(/\sin\s/) + 3);
+  if (!PYTHONSTARTUP_GET_RE.test(iterable)) return false;
+  iterable = iterable
+    .replace(new RegExp(PYTHONSTARTUP_GET_RE.source, 'g'), '')
+    .replace(/os\.path\.expanduser\(\s*["'][^"'\\]*["']\s*\)/g, '')
+    .replace(/\b(?:OrderedSet|set|list|tuple)\b/g, '');
+  return /^[\s,()[\]:]*$/.test(iterable);
+}
+
 /**
  * `eval(compile(f.read(), startup, "exec"), ns)` where `startup` is the
  * PYTHONSTARTUP file — what the stock interpreter does with that variable
  * (flask/cli.py `flask shell`, django/core/management/commands/shell.py).
  * The operator chose to run their own startup script in their own shell.
  *
- * Proven, not assumed: the filename argument is a name that the file binds
- * ONLY from the PYTHONSTARTUP environment variable, the file opens that name,
- * and the source argument is a bare name or `name.read()` — never an
- * expression that could carry a request.
+ * Proven, for the call AT the matched column (not anywhere on the line):
+ *   - the filename is a name whose ONLY binding in the function is the
+ *     PYTHONSTARTUP environ read (or a loop over a list made only of it and
+ *     literal paths) — augmented, tuple, `with ... as`, parameter, global,
+ *     walrus or any other second binding withholds the exemption;
+ *   - the source is `<handle>.read()` or a name whose only binding is
+ *     `<handle> .read()`, and the handle's only binding is
+ *     `open(<that filename>)` — so no expression other than the file the
+ *     operator named can reach compile().
  */
 function isPythonStartupFileExec(line, ctx) {
-  const m = /(?<![.\w])(?:eval|exec)\s*\(\s*compile\s*\(\s*(\w+)(?:\.read\(\s*\))?\s*,\s*(\w+)\s*,\s*["']exec["']\s*\)/.exec(line);
+  const m = /^(?:eval|exec)\s*\(\s*compile\s*\(\s*(\w+(?:\.read\(\s*\))?)\s*,\s*(\w+)\s*,\s*["']exec["']\s*\)/.exec(line.slice(ctx.col));
   if (!m) return false;
+  const masked = pyMaskedLines(ctx.content);
+  const scope = pyScope(masked, ctx.index);
+  const only = (name) => { const s = pyBindingSites(masked, scope, name); return s.length === 1 ? s[0] : -1; };
   const filename = m[2];
-  const id = escapeRe(filename);
-  if (!new RegExp(`\\bopen\\(\\s*${id}\\b`).test(ctx.content)) return false;
-  let bindings = 0;
-  for (let i = 0; i < ctx.lines.length; i += 1) {
-    const isAssign = new RegExp(`^\\s*${id}\\s*=(?!=)`).test(ctx.lines[i]);
-    const isFor = new RegExp(`^\\s*for\\s+${id}\\s+in\\b`).test(ctx.lines[i]);
-    if (!isAssign && !isFor) continue;
-    bindings += 1;
-    const window = ctx.lines.slice(i, i + (isFor ? 4 : 3)).join('\n');
-    if (!/environ(?:\.get\s*\(|\s*\[)\s*["']PYTHONSTARTUP["']|getenv\s*\(\s*["']PYTHONSTARTUP["']/.test(window)) return false;
+  const fSite = only(filename);
+  if (fSite < 0 || !bindsPythonStartup(ctx.lines, fSite, filename)) return false;
+  let handle;
+  if (m[1].endsWith(')')) {
+    handle = m[1].replace(/\.read\(\s*\)$/, '');
+  } else {
+    const sSite = only(m[1]);
+    const s = sSite < 0 ? null : new RegExp(`^\\s*${escapeRe(m[1])}\\s*=\\s*(\\w+)\\.read\\(\\s*\\)\\s*$`).exec(masked[sSite]);
+    if (!s) return false;
+    handle = s[1];
   }
-  return bindings > 0;
+  if (handle === filename) return false;
+  const hSite = only(handle);
+  if (hSite < 0) return false;
+  const h = escapeRe(handle);
+  const f = escapeRe(filename);
+  const opened = `open\\(\\s*${f}\\s*(?:,[^()]*)?\\)`;
+  return new RegExp(`^\\s*with\\s+${opened}\\s+as\\s+${h}\\s*:|^\\s*${h}\\s*=\\s*${opened}\\s*$`).test(masked[hSite]);
 }
 
 /**
@@ -61,33 +195,29 @@ function isPythonStartupFileExec(line, ctx) {
  * `_ask_default`). `input()` reads the process's own stdin; nobody remote is
  * on the other end of it.
  *
- * Proven: the evaluated argument is a bare name that is not itself a
- * parameter and, inside its enclosing function, is assigned ONLY from the
- * builtin `input(...)` (at least once) or from a parameter of that function
- * (`if not code and default: code = default`).
+ * Proven, for the call at the matched column: the evaluated argument is a
+ * bare name that is not a parameter and whose bindings in the enclosing
+ * function are ALL either `name = input(...)` (at least one) or a copy of a
+ * parameter (`if not code and default: code = default`). Any other binding
+ * form — augmented, tuple, `with ... as`, `for`, walrus — withholds it.
  */
 function isInteractivePromptEval(line, ctx) {
-  const m = /(?<![.\w])eval\s*\(\s*([A-Za-z_]\w*)\s*[,)]/.exec(line);
+  const m = /^eval\s*\(\s*([A-Za-z_]\w*)\s*[,)]/.exec(line.slice(ctx.col));
   if (!m) return false;
+  const masked = pyMaskedLines(ctx.content);
+  const scope = pyScope(masked, ctx.index);
+  if (scope.defLine < 0) return false;
   const name = m[1];
-  const id = escapeRe(name);
-  let defIndex = -1;
-  for (let i = ctx.index; i >= 0; i -= 1) {
-    if (/^\s*(?:async\s+)?def\s+\w+\s*\(/.test(ctx.lines[i])) { defIndex = i; break; }
-  }
-  if (defIndex < 0) return false;
-  const params = /\(([^)]*)\)/.exec(ctx.lines[defIndex]);
-  const paramNames = params ? params[1].split(',').map((p) => p.trim().replace(/^\*+/, '').split(/[=:\s]/)[0]) : [];
-  if (paramNames.includes(name)) return false;
+  const { names } = pyParams(masked, scope);
+  if (names.has(name)) return false;
+  const sites = pyBindingSites(masked, scope, name);
+  const plain = new RegExp(`^\\s*${escapeRe(name)}\\s*=(?!=)\\s*(.*?)\\s*$`);
   let fromInput = 0;
-  for (let i = defIndex + 1; i <= ctx.index; i += 1) {
-    const text = ctx.lines[i];
-    if (new RegExp(`^\\s*for\\s+(?:[\\w,\\s]*\\b)?${id}\\b[\\w,\\s]*\\bin\\b|\\bas\\s+${id}\\b`).test(text)) return false;
-    const a = new RegExp(`^\\s*${id}\\s*=(?!=)\\s*(.*?)\\s*$`).exec(text);
-    if (!a) continue;
+  for (const site of sites) {
+    const a = plain.exec(masked[site]);
+    if (!a) return false;
     if (/^input\s*\([^()]*\)$/.test(a[1])) fromInput += 1;
-    else if (/^[A-Za-z_]\w*$/.test(a[1]) && paramNames.includes(a[1])) continue;
-    else return false;
+    else if (!(/^[A-Za-z_]\w*$/.test(a[1]) && names.has(a[1]))) return false;
   }
   return fromInput > 0;
 }
