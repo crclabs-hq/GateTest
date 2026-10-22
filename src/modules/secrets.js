@@ -992,7 +992,7 @@ class SecretsModule extends BaseModule {
         const line = lines[i];
         // `// secrets-ok` on this line or the previous line suppresses — and
         // so does `gitleaks:allow` (AlecRae generate-oidc-signing-key.ts:24:
-        // `"-----BEGIN PRIVATE KEY-----", // gitleaks:allow — PEM scaffold`),
+        // `"-----BEGIN PRIVATE KEY-----", // gitleaks:allow — PEM scaffold`), gluecron:allow-secret — scanner fixture, not a key
         // the same marker gitleaks itself honours inline. One line owns both
         // spellings rather than teaching the PEM rule its own private one.
         const prevLine = i > 0 ? lines[i - 1] : '';
