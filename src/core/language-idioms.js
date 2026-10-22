@@ -242,6 +242,40 @@ function isInsideStringLiteral(line, ctx) {
 // Ruby
 // ---------------------------------------------------------------------------
 
+/**
+ * The visibility in force at the `def` on line `defIndex`: the last bare
+ * `private` / `protected` / `public` BEFORE it that sits at the def's own
+ * indent (the same body level) inside its enclosing class or module — never
+ * a keyword from a sibling class, and never one inside a nested class (that
+ * body is indented deeper). No enclosing class: the file's top level.
+ */
+function rubyVisibilityAt(lines, defIndex) {
+  const defIndent = indentOf(lines[defIndex]);
+  let from = 0;
+  let classIndent = -1;
+  for (let i = defIndex - 1; i >= 0; i -= 1) {
+    const c = /^(\s*)(?:class|module)\b/.exec(lines[i]);
+    if (c && c[1].length < defIndent) { from = i + 1; classIndent = c[1].length; break; }
+  }
+  // A keyword aligned with the defs (`private` then defs at the same indent) or
+  // outdented to the class keyword (Rails style: `private` under `class`).
+  const keywordIndents = new Set([defIndent, classIndent]);
+  let visibility = 'public';
+  let nested = -1; // indent of a nested class/module whose body we are skipping
+  for (let i = from; i < defIndex; i += 1) {
+    const text = lines[i];
+    if (nested >= 0) {
+      if (new RegExp(`^\\s{${nested}}end\\b`).test(text) && indentOf(text) === nested) nested = -1;
+      continue;
+    }
+    const n = /^(\s*)(?:class|module)\b/.exec(text);
+    if (n && n[1].length >= defIndent) { nested = n[1].length; continue; }
+    const v = /^(\s*)(private|protected|public)\s*(?:#.*)?$/.exec(text);
+    if (v && keywordIndents.has(v[1].length)) visibility = v[2];
+  }
+  return visibility;
+}
+
 function positionalParams(paramText) {
   return paramText.split(',').map((p) => p.trim())
     .filter((p) => p && !/^[*&]/.test(p) && !/^\w+:/.test(p))
@@ -263,7 +297,7 @@ function positionalParams(paramText) {
  * accepted miss — the same trade `private` is trusted for everywhere else.
  */
 function isLiteralOnlyCommandWrapper(line, ctx) {
-  const m = /`\s*#\{\s*([a-z_]\w*)\s*\}\s*`/.exec(line);
+  const m = /^[=(,]\s*`\s*#\{\s*([a-z_]\w*)\s*\}\s*`$/.exec(ctx.m[0].trim());
   if (!m) return false;
   const name = m[1];
   let def = null;
@@ -273,14 +307,14 @@ function isLiteralOnlyCommandWrapper(line, ctx) {
     if (d) { def = d; defIndex = i; break; }
   }
   if (!def) return false;
+  const defIndent = indentOf(ctx.lines[defIndex]);
+  // The matched line must be INSIDE that def, not at class-body level after it.
+  for (let i = defIndex + 1; i <= ctx.index; i += 1) {
+    if (ctx.lines[i].trim() && indentOf(ctx.lines[i]) <= defIndent) return false;
+  }
   const params = positionalParams(def[2] || '');
   if (params[0] !== name) return false;
-  let visibility = 'public';
-  for (let i = 0; i < defIndex; i += 1) {
-    const v = /^\s*(private|protected|public)\s*(?:#.*)?$/.exec(ctx.lines[i]);
-    if (v) visibility = v[1];
-  }
-  if (visibility === 'public') return false;
+  if (rubyVisibilityAt(ctx.lines, defIndex) === 'public') return false;
   const fn = escapeRe(def[1]);
   const mention = new RegExp(`(?<![\\w.@$])${fn}(?![\\w?!])`, 'g');
   const literalCall = new RegExp(`(?<![\\w.@$])${fn}\\s*\\(?\\s*(?:"[^"#\\\\\\n]*"|'[^'\\\\\\n]*')\\s*(?:,|\\)|$)`, 'g');

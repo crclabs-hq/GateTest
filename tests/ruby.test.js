@@ -205,6 +205,87 @@ describe('RubyModule — a private command wrapper that only ever receives liter
     assert.deepStrictEqual(await interp(src), [4]);
   });
 
+  // Review of cae5bb1e: visibility was read file-wide, so a `private` in
+  // class A made a PUBLIC helper in class B look private.
+  const TWO_CLASSES = (aBody, bVisibility) => [
+    'class A',
+    ...aBody,
+    'end',
+    'class B',
+    ...bVisibility,
+    '  def capture_command(command)',
+    '    output = `#{command}`',
+    '  end',
+    '  def y',
+    '    capture_command("ls")',
+    '  end',
+    'end',
+    '',
+  ].join('\n');
+
+  it('CONTROL: a `private` in class A does not make class B\'s public helper private', async () => {
+    const src = TWO_CLASSES(['  private', '  def x; end'], []);
+    assert.deepStrictEqual(await interp(src), [7]);
+  });
+
+  it('a `private` inside the helper\'s OWN class still proves it private', async () => {
+    const src = TWO_CLASSES(['  def x; end'], ['  private']);
+    assert.deepStrictEqual(await interp(src), []);
+  });
+
+  it('CONTROL: a nested class\'s `private` does not make the outer class\'s helper private', async () => {
+    const src = [
+      'class Outer',
+      '  class Inner',
+      '    private',
+      '    def z; end',
+      '  end',
+      '  def capture_command(command)',
+      '    output = `#{command}`',
+      '  end',
+      '  def y',
+      '    capture_command("ls")',
+      '  end',
+      'end',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(await interp(src), [7]);
+  });
+
+  it('rails style: `private` outdented to the class keyword still proves the helper private', async () => {
+    // railties/lib/rails/generators/app_base.rb:152 — `    private` under `    class AppBase`.
+    const src = [
+      'module Rails',
+      '  class AppBase',
+      '  private',
+      '    def capture_command(command)',
+      '      output = `#{command}`',
+      '    end',
+      '    def y',
+      '      capture_command("ls")',
+      '    end',
+      '  end',
+      'end',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(await interp(src), []);
+  });
+
+  it('CONTROL: a backtick at class-body level AFTER a private def is not inside that def', async () => {
+    const src = [
+      'class A',
+      '  private',
+      '  def capture_command(command)',
+      '    1',
+      '  end',
+      '  x = `#{command}`',
+      '  capture_command("ls")',
+      'end',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(await interp(src), [6]);
+  });
+
   it('CONTROL: a command with extra text around the interpolation -> fires', async () => {
     const src = wrapper(LITERAL_CALLERS).replace('`#{command}`', '`git log #{command}`');
     assert.deepStrictEqual(await interp(src), [4]);
