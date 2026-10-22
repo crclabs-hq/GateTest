@@ -52,6 +52,42 @@ function getCapForTier(tier) {
 }
 
 /**
+ * Per-tier LINES-CHANGED cap: the most lines (added + removed, counted by
+ * src/core/line-diff.js) one file's fix may carry. MOVE 8 audit,
+ * 2026-10-15: TIER_CAPS bounds how many files a run touches, but nothing
+ * bounded how much of each file it rewrote — the whole-file mutation guard
+ * runs only on the whole-file fallback, so a surgical fix had no ceiling.
+ * A fix over the cap is withheld from the PR and listed in it (the
+ * symptom-patch section), never shipped with a note.
+ *
+ * The numbers start at the mutation guard's absolute floor (80 lines) and
+ * scale with how many findings a tier fixes per file. They are a safety
+ * ceiling, not a billing line — but they are per tier, so Craig confirms
+ * them (PR "Needs Craig").
+ */
+const TIER_LINE_CAPS = Object.freeze({
+  quick: 80,
+  full: 160,
+  scan_fix: 240,
+  scanFix: 240,
+  nuclear: 400,
+});
+const DEFAULT_LINE_CAP = TIER_LINE_CAPS.full;
+
+/**
+ * @param {string|undefined} tier
+ * @returns {number}
+ */
+function getLineCapForTier(tier) {
+  if (typeof tier !== 'string') return DEFAULT_LINE_CAP;
+  const normalized = tier.trim().toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(TIER_LINE_CAPS, normalized)) {
+    return TIER_LINE_CAPS[normalized];
+  }
+  return DEFAULT_LINE_CAP;
+}
+
+/**
  * Split a ranked cluster list into a "to-fix" set (within the cap) and
  * an "advisory" set (above the cap — surfaced in the PR comment with
  * file + count, no Claude fix).
@@ -137,6 +173,9 @@ module.exports = {
   TIER_CAPS,
   DEFAULT_CAP,
   getCapForTier,
+  TIER_LINE_CAPS,
+  DEFAULT_LINE_CAP,
+  getLineCapForTier,
   applyFixCap,
   clustersToIssues,
   renderAdvisorySection,

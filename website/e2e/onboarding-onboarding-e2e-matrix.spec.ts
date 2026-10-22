@@ -6,6 +6,7 @@ import {
   projectOf,
   saveScreen,
 } from "./helpers/onboarding";
+import { GLUECRON_DOOR_PATH } from "../app/lib/gluecron-door";
 
 /**
  * The onboarding journey matrix (docs/onboarding-audit/05-synthesis.md §8,
@@ -20,6 +21,7 @@ const JOURNEY = [
   { path: "/", name: "landing" },
   { path: "/playground", name: "playground" },
   { path: "/login", name: "login" },
+  { path: GLUECRON_DOOR_PATH, name: "connect-gluecron" },
   { path: "/dashboard", name: "dashboard" },
 ] as const;
 

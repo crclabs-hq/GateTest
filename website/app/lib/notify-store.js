@@ -17,8 +17,15 @@
  * helper is serverless-safe (single queries, no state).
  */
 
-/** Topics we accept signups for. Add here when a new waitlist opens. */
-const VALID_TOPICS = new Set(['pentest']);
+/**
+ * Topics we accept signups for. Add here when a new waitlist opens — and
+ * only once removeSignup and the admin removal route can take its rows out
+ * again (onboarding audit 05-synthesis.md §7 PR 9; tests/notify-store.test.js
+ * "no topic collects an email it cannot remove").
+ *   pentest  — the penetration-testing waitlist (no page posts it today)
+ *   gluecron — /connect/gluecron, the Gluecron door (not open yet)
+ */
+const VALID_TOPICS = new Set(['pentest', 'gluecron']);
 
 const MAX_EMAIL_LENGTH = 254; // RFC 5321 upper bound
 
@@ -77,11 +84,31 @@ async function listSignups(sql, topic) {
   return rows || [];
 }
 
+/**
+ * Delete one signup — how a "reply to remove" is honoured (the line under
+ * the /connect/gluecron form promises it). Returns { ok, removed }; removed
+ * is false when no row matched, so a removal of an address that was never
+ * stored is reported as exactly that, not as a success. Throws on invalid
+ * input before any query, like addSignup.
+ */
+async function removeSignup(sql, opts) {
+  const { email, topic } = opts || {};
+  if (!sql || typeof sql !== 'function') throw new Error('sql is required');
+  if (!isValidEmail(email)) throw new Error('invalid email');
+  if (!VALID_TOPICS.has(topic)) throw new Error(`invalid topic: ${topic}`);
+  await ensureSchema(sql);
+  const rows = await sql`DELETE FROM notify_signups
+    WHERE email = ${normalizeEmail(email)} AND topic = ${topic}
+    RETURNING id`;
+  return { ok: true, removed: Boolean(rows && rows[0]) };
+}
+
 module.exports = {
   VALID_TOPICS,
   isValidEmail,
   normalizeEmail,
   ensureSchema,
   addSignup,
+  removeSignup,
   listSignups,
 };
