@@ -1,6 +1,6 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-21T04:07:00Z",
+  "asOf": "2026-10-22T00:05:00Z",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced; the production box still deploys from it (entry decision-box-origin-flip).",
   "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on Gluecron (gluecron_merge_pr). A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR.",
   "entries": [
@@ -9,7 +9,7 @@
       "kind": "box-step",
       "title": "URGENT: production has deployed nothing since 2026-10-12 — flip the box's deploy origin to Gluecron",
       "ref": "runbook docs/deploy/PULL-DEPLOY.md, section \"The box-side switch\" (steps 1-4)",
-      "state": "Measured 2026-10-20 by Craig on the box: origin is git@github.com:crclabs-hq/GateTest.git at 9b42cb60 (2026-10-12). GitHub main is no longer synced, so every Gluecron merge since then (81 files) is undeployed. Preconditions verified: the box's pull-deploy.sh already has the Gluecron CI gate, and 9b42cb60 is an ancestor of Gluecron main (fast-forward OK). RE-MEASURED 2026-10-21T03:00Z (outside, read-only): gatetest.io/api/platform-status still commit 9b42cb6, lastPullDeploy \"up-to-date\" (against the frozen GitHub main), 0 failures; Gluecron main is 0bb401a, 1519 commits ahead.",
+      "state": "Measured 2026-10-20 by Craig on the box: origin is git@github.com:crclabs-hq/GateTest.git at 9b42cb60 (2026-10-12). GitHub main is no longer synced, so every Gluecron merge since then (81 files) is undeployed. Preconditions verified: the box's pull-deploy.sh already has the Gluecron CI gate, and 9b42cb60 is an ancestor of Gluecron main (fast-forward OK). RE-MEASURED 2026-10-21T03:00Z (outside, read-only): gatetest.io/api/platform-status still commit 9b42cb6, lastPullDeploy \"up-to-date\" (against the frozen GitHub main), 0 failures; Gluecron main is 0bb401a, 1519 commits ahead. RE-MEASURED 2026-10-22T00:04Z: production still commit 9b42cb6 (built 2026-10-12); Gluecron main b06ddb10 is 1524 commits ahead.",
       "nextAction": "Craig runs steps 1-4 (two Gluecron tokens keyboard-to-box, set-url, one manual tick). Then a session prioritises main's ci.yml run so the box's CI check sees GREEN on the exact main commit.",
       "owner": "Craig"
     },
@@ -342,13 +342,51 @@
       "owner": "Craig"
     },
     {
-      "id": "rule-owner-docs-checked-daily",
+      "id": "pr-6788",
       "kind": "pr",
-      "title": "Owner docs are re-checked every session; the Stop hook enforces it",
-      "ref": "branch claude/stoic-brown-q3ldc1 on gluecron.com ccantynz/gatetest (scripts/ops/owner-docs-fresh.js, .claude/scripts/sweep.sh)",
-      "head": "set at push",
-      "state": "Craig, 2026-10-21: \"we can never rely on docs if you dont update them every session\". The Stop hook now rewakes any session, including one that changed no code, until LEDGER.json asOf and blocking-on-craig.json updated carry today",
-      "nextAction": "Merge on GREEN + independent review",
+      "title": "feat(auto-pr): open the fix PR on the host origin points at (Gluecron parity)",
+      "ref": "gluecron.com ccantynz/gatetest PR #6788, branch feat/auto-pr-host-parity",
+      "head": "9fd935077dc686fa9ddae0407cefb38d8066cc91",
+      "state": "Independent review CHANGES NEEDED (credential leak in message) then fixed and re-reviewed APPROVE; CI run queued",
+      "nextAction": "Merge on GREEN + APPROVE (gluecron_merge_pr)",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6790",
+      "kind": "pr",
+      "title": "fix(engine): malformed ignore lines suppress nothing; no volatile text in findings; per-file size ceiling",
+      "ref": "gluecron.com ccantynz/gatetest PR #6790, branch fix/engine-robustness",
+      "head": "72b237537a76fb1adf2394d700ed02feeb6852c1",
+      "state": "Independent review APPROVE; CI run queued",
+      "nextAction": "Merge on GREEN + APPROVE (gluecron_merge_pr)",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6795",
+      "kind": "pr",
+      "title": "fix(precision): 5 language-rule false positives (python, php, ruby, rust, kotlin)",
+      "ref": "gluecron.com ccantynz/gatetest PR #6795, branch fix/fp-language-rules",
+      "head": "7dbe88186090352763c4ac1770f6c53082d4a752",
+      "state": "Review running; CI run queued",
+      "nextAction": "Merge on GREEN + APPROVE (gluecron_merge_pr)",
+      "owner": "any session"
+    },
+    {
+      "id": "decision-fix-tier-allowlist",
+      "kind": "decision",
+      "title": "Paid fix route accepts any paid scan, including 9 Quick / 9 Full (sold scan-only)",
+      "ref": "website/app/api/scan/fix/route.ts (PaymentIntent check ~621-680, tier ~1312-1316)",
+      "state": "Measured 2026-10-21 by a read-only audit: no tier allow-list, so a Quick-scan payment can obtain a fix PR. Billing logic, Boss Rule #3.",
+      "nextAction": "Craig says yes/no to allowing only scan_fix + forensic (+ MCP key path); then a session builds it with a control pair",
+      "owner": "Craig"
+    },
+    {
+      "id": "build-precision-program-2026-10-21",
+      "kind": "branch",
+      "title": "Precision program: 26 of 40 sampled corpus findings were false positives",
+      "ref": "batches: #6785 merged; #6795 language rules; fix/fp-security-flow (building); feat/corpus-verdicts itemised gate (building)",
+      "state": "Batch 1 merged (7 FPs). Batch 2 in review (5 rules). Batch 3 (11 FPs) and the verdict gate still building in worktrees. Ceiling ratchet deferred to one full-corpus run after all batches merge.",
+      "nextAction": "Merge each batch on GREEN + APPROVE, then run real-world-precision.js --ratchet --write-json website/app/data/precision.json on the merged tree",
       "owner": "any session"
     }
   ]
