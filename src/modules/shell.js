@@ -73,6 +73,52 @@ function insidePrintedStringArg(line, index) {
   return false;
 }
 
+// A literal worth trusting as an `rm -rf` target: not `/`, `.`, `..`, a bare
+// glob, nor a one-level absolute path (`/tmp`, `/usr/`) that is a directory
+// someone else owns. `/tmp/laravel-split` is a scratch directory of the script's own.
+const ROOTISH_LITERAL_RE = /^[./]*\*?$|^\/[^/]+\/?\*?$/;
+// Where the walk back from an `rm` stops: a block boundary or a function head
+// means an assignment further up may not have run on this path.
+const BLOCK_BOUNDARY_RE = /^\s*(?:fi|done|esac|else|elif\b.*|\}|\)|;;)\s*(?:;|#.*)?$|^\s*(?:function\s+[\w-]+|[\w-]+\s*\(\s*\))\s*\{?\s*$/;
+
+/**
+ * The target of `rm -rf $VAR`, when `VAR` was assigned a non-empty literal in
+ * the straight-line code just above it — laravel `bin/release.sh:64`:
+ *
+ *     TMP_DIR="/tmp/laravel-split"
+ *     REMOTE_URL="git@github.com:illuminate/$REMOTE.git"
+ *
+ *     rm -rf $TMP_DIR;
+ *
+ * The hazard is an empty or unset variable. A variable the script itself set
+ * to `/tmp/laravel-split` two lines up is neither. Narrow on every side: the
+ * NEAREST mention of the name above the `rm` must be a plain assignment of a
+ * literal (no `$`, backtick or glob in it) — an `unset`, `read`, `for NAME`,
+ * a `NAME=$(…)` or `NAME="$1"` is a different answer, so `DIR=$1` still fires;
+ * the walk (fifteen lines) stops at `fi` / `done` / `}` / a function head,
+ * where the assignment may be conditional; and the literal is not rootish.
+ * Names compare whole, so `TMP_DIR_OLD=/x` is not an assignment to `TMP_DIR`.
+ */
+function literalAssignedBefore(lines, idx, target) {
+  const m = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})(?:\/.*)?$/.exec(target);
+  if (!m) return false;
+  const name = m[1] || m[2];
+  const literal = new RegExp(`^\\s*(?:(?:export|readonly|declare|local)\\s+(?:-[A-Za-z]+\\s+)?)?${name}=(?:"([^"$\`\\\\]*)"|'([^']*)'|([^\\s"'$\`\\\\;&|<>()*?\\[\\]{}~]+))\\s*;?\\s*(?:#.*)?$`);
+  const mention = new RegExp(`(?<![\\w$])${name}\\+?=|\\b(?:unset|read|for|local|declare|readonly|export|getopts)\\b[^\\n#]*(?<![\\w$])${name}(?![\\w$])`);
+  for (let k = idx - 1; k >= Math.max(0, idx - 15); k -= 1) {
+    const text = lines[k];
+    if (!text.trim() || text.trim().startsWith('#')) continue;
+    if (BLOCK_BOUNDARY_RE.test(text)) return false;
+    const assigned = literal.exec(text);
+    if (assigned) {
+      const value = [assigned[1], assigned[2], assigned[3]].find((v) => v !== undefined) || '';
+      return value !== '' && !ROOTISH_LITERAL_RE.test(value);
+    }
+    if (mention.test(text)) return false;
+  }
+  return false;
+}
+
 class ShellModule extends BaseModule {
   constructor() {
     super('shell', 'Shell Script Security — curl|sh, unsafe rm, eval injection, hardcoded secrets, set -e, POSIX compliance');
@@ -199,7 +245,7 @@ class ShellModule extends BaseModule {
       if (rmRecursive) {
         const target = rmMatch[2];
         // Bare `$VAR` or `${VAR}` without quotes, or literal `/` / `/*`.
-        const unquotedVar = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/.test(target);
+        const unquotedVar = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/.test(target) && !literalAssignedBefore(lines, i, target);
         const rootish = /^\/(?:\*)?$/.test(target) || /^\/[^/]+\/\*?$/.test(target) && target.split('/').length <= 3;
         if (unquotedVar || rootish) {
           issues += flag(`shell:unsafe-rm:${rel}:${i + 1}`, {
