@@ -54,29 +54,84 @@ const TEST_PATH_RE =
   // `test-suite`, `integration-testsuite` are harness; `testsuitebuilder.js`
   // is a file name, not a directory segment, and stays application code.
   //
-  // `^integration\/` — a directory named exactly `integration` at the PROJECT
-  // ROOT is a test harness (fastify's `integration/server.js` + `test.sh`,
-  // nest's `integration/microservices/`; corpus 2026-10-21). Anchored to the
-  // root on purpose: `src/integration/` is where an application keeps its
-  // third-party integrations, so the bare segment anywhere is NOT a test word.
-  //
   // `examples/` is deliberately NOT here, and neither is `docs/`. tRPC keeps
   // its real workspaces under `examples/*` — `tests/new-modules.test.js`
   // pins that trpcContract still reads a router there — and KI #77 recorded
   // why folding docs/ in would silence every module under it. Sample code
   // is a per-module judgement (claude-compliance makes it), not a harness.
-  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|^integration\/|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:test_[^/]*|[^/]*_test|tests|conftest)\.py$/i;
+  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:test_[^/]*|[^/]*_test|tests|conftest)\.py$/i;
+
+// ---------------------------------------------------------------------------
+// A root-level `integration/` directory is a harness only when the repo says
+// so. fastify keeps `integration/server.js` beside `integration/test.sh`
+// (which curls it); nest keeps `integration/<name>/e2e/*.spec.ts` under a
+// `test:integration` script. But a path alone cannot tell that from an
+// application whose production code lives in `integration/` (review of
+// #6803: the bare `^integration/` word silenced auth-bypass and dropped
+// secrets error -> warning for such an app). So the answer is read from the
+// project, here, once: the directory counts when it HOLDS test-shaped files
+// or runner config, or when a test script in the root package.json runs
+// something under it. `src/integration/` and every other depth never count.
+// ---------------------------------------------------------------------------
+const HARNESS_CANDIDATES = ['integration'];
+const RUNNER_FILE_RE = /^(?:(?:test|tests|run[-_]?tests?|e2e)\.(?:sh|bash|js|mjs|cjs|ts|py|ps1)|[^/]*\.(?:test|spec|e2e-spec)\.[a-z]+|test_[^/]*\.py|[^/]*_test\.(?:py|go)|(?:jest|vitest|karma|playwright|cypress)[^/]*\.(?:config\.)?(?:js|cjs|mjs|ts|json)|jest-e2e\.json|\.mocharc[^/]*|docker-compose\.test\.ya?ml)$/i;
+const HARNESS_WALK_DEPTH = 3;
+const HARNESS_WALK_ENTRIES = 400;
+
+function holdsTestShapedFiles(fs, path, dir) {
+  let seen = 0;
+  const walk = (d, depth) => {
+    let entries;
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return false; }
+    for (const e of entries) {
+      seen += 1;
+      if (seen > HARNESS_WALK_ENTRIES) return false;
+      if (e.isFile() && RUNNER_FILE_RE.test(e.name)) return true;
+      if (e.isDirectory() && e.name !== 'node_modules' && depth < HARNESS_WALK_DEPTH && walk(path.join(d, e.name), depth + 1)) return true;
+    }
+    return false;
+  };
+  return walk(dir, 1);
+}
+
+function aTestScriptRunsUnder(fs, path, projectRoot, name) {
+  let scripts;
+  try { scripts = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf-8')).scripts; } catch { return false; }
+  if (!scripts || typeof scripts !== 'object') return false;
+  const under = new RegExp(`(?:^|[\\s"'=:])(?:\\./)?${name}/`);
+  return Object.entries(scripts).some(([key, cmd]) => /test|spec|e2e/i.test(key) && typeof cmd === 'string' && under.test(cmd));
+}
+
+/**
+ * The root-level directory names under `projectRoot` that are test harnesses
+ * BY EVIDENCE. Pass the result to `isTestPath(rel, dirs)`.
+ * @param {string} projectRoot
+ * @returns {string[]}
+ */
+function harnessRootDirs(projectRoot) {
+  if (typeof projectRoot !== 'string' || !projectRoot) return [];
+  const fs = require('fs');
+  const path = require('path');
+  return HARNESS_CANDIDATES.filter((name) => {
+    const dir = path.join(projectRoot, name);
+    try { if (!fs.statSync(dir).isDirectory()) return false; } catch { return false; }
+    return holdsTestShapedFiles(fs, path, dir) || aTestScriptRunsUnder(fs, path, projectRoot, name);
+  });
+}
 
 /**
  * Is this project-relative path test / fixture code? Normalises Windows
  * separators here, once — the omission at call sites was the bug this
  * predicate was built to fix.
  * @param {string} relPath
+ * @param {string[]} [harnessDirs] root-level dirs proven harness (harnessRootDirs)
  * @returns {boolean}
  */
-function isTestPath(relPath) {
+function isTestPath(relPath, harnessDirs) {
   if (typeof relPath !== 'string' || !relPath) return false;
-  return TEST_PATH_RE.test(relPath.replace(/\\/g, '/'));
+  const unix = relPath.replace(/\\/g, '/');
+  if (TEST_PATH_RE.test(unix)) return true;
+  return Array.isArray(harnessDirs) && harnessDirs.some((d) => unix.startsWith(`${d}/`));
 }
 
-module.exports = { TEST_PATH_RE, isTestPath };
+module.exports = { TEST_PATH_RE, isTestPath, harnessRootDirs };
