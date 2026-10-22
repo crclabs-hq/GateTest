@@ -43,8 +43,8 @@ async function buildOwner({ source, now = new Date() }) {
 
 const fail = (status, code, error) => ({ status, body: { error, code, committed: false, reason: error } });
 
-/** Serialise `data` the way `original` was written, or null when that cannot be proven. */
-function serialiseLike(original, data) {
+/** A serialiser matching how `original` was written, or null when that cannot be proven. */
+function serialiseLike(original) {
   const width = indentOf(original);
   if (!width) return null;
   const tail = original.endsWith('\n') ? '\n' : '';
@@ -61,7 +61,7 @@ async function markOwnerDone({ source, id, now = new Date(), audit }) {
   const item = data.items.find((i) => i.id === id);
   if (!item) return fail(404, 'unknown_item', 'no such item');
   if (item.done === true) return { status: 200, body: { committed: false, reason: 'already marked done' } };
-  const write = serialiseLike(file.text, data);
+  const write = serialiseLike(file.text);
   if (!write) return fail(422, 'format_unrecognised', 'the queue file is not in the format this action can safely rewrite');
   item.done = true;
   data.updated = boc.todayIso(now);

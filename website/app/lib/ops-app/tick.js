@@ -36,7 +36,7 @@ async function gatherFacts({ source, stamp, lastPullDeploy, loadSupportStore, sp
     notChecked,
     facts: {
       productionCommit: stamp.commit, behindBy: behind.behindBy, behindSince: behind.oldestAt, lastDeploy: lastPullDeploy,
-      mainCi: runs ? mainCiOf(runs) : null, unapproved, tickets: recent, spend: spendBody, webBase, now,
+      mainCi: runs ? mainCiOf(runs) : null, unapproved, tickets: recent, spend: spendBody, now,
     },
   };
 }

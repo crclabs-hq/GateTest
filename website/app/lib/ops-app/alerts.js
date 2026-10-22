@@ -30,7 +30,7 @@ const iso = (d) => d.toISOString();
  * @param {object} f facts; every field may be null/absent when it could not be read
  * @returns {Array<{id,key,kind,title,body,at,url,once}>}
  */
-function computeAlerts({ productionCommit, behindBy, behindSince, lastDeploy, mainCi, spend, unapproved, tickets, webBase = '', now = new Date() }) {
+function computeAlerts({ productionCommit, behindBy, behindSince, lastDeploy, mainCi, spend, unapproved, tickets, now = new Date() }) {
   const out = [];
   const add = (kind, key, title, body, at, url) => out.push({ id: `${kind}:${key}`, key: `${kind}:${key}`, kind, title, body, at: at || iso(now), url: url || null, once: EVENT_KINDS.has(kind) });
 
