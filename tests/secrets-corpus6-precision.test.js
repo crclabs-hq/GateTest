@@ -363,3 +363,20 @@ describe('secrets — a root integration/ directory is a harness only by evidenc
     assert.deepStrictEqual(await sevOf({ 'integration/billing.js': KEY_SRC, 'integration/test.sh': 'x' }), ['warning:integration/billing.js']);
   });
 });
+
+// Review of Gluecron #6803, defect 7: `API_KEY: value` is an assignment too.
+describe('secrets — a `KEY: value` .env line is an assignment', () => {
+  const sev = (found) => byId(found, 'secrets:gitignore-.env').severity;
+
+  it('error: a .env with API_KEY: value and no .gitignore line', async () => {
+    for (const body of ['API_KEY: abc123\n', '# creds\nDB_PASSWORD:   hunter2\n', 'export TOKEN: xyz\n']) {
+      assert.strictEqual(sev(await scan({ '.env': body }, { gitignore: 'node_modules/\n' })), 'error', body);
+    }
+  });
+
+  it('control: a bare `KEY:` header, prose after a comment marker, and a commented-out line stay warnings', async () => {
+    for (const body of ['SECTION:\n', '# API_KEY: abc123\n', 'API_KEY: # fill me in\n']) {
+      assert.strictEqual(sev(await scan({ '.env': body })), 'warning', body);
+    }
+  });
+});
