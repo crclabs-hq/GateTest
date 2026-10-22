@@ -461,3 +461,40 @@ describe('NPlusOneModule — a task pool is not a database pool', () => {
     assert.deepStrictEqual(hits(await run(tmp)).map((h) => h.line), [3, 4, 5]);
   });
 });
+
+// Review of Gluecron #6803, defect 5: a callback as the FIRST argument cleared
+// the whole line, so the query INSIDE the callback was never examined.
+describe('NPlusOneModule — a callback argument clears the wrapper, not the call inside it', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-np-cb-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const hits = (r) => r.checks.filter((c) => c.name.startsWith('n-plus-one:query-in-loop:'));
+
+  it('fires on a driver call inside a task-pool callback in a loop', async () => {
+    write(tmp, 'src/a.ts', [
+      'async function load(pool, db, users, sql) {',
+      '  for (const u of users) {',
+      '    await pool.run(async () => db.query(sql));',
+      '    await pool.get(k => db.query(`SELECT * FROM orders WHERE user_id = ${u.id}`));',
+      '    await pool.run(function () { return db.query(`SELECT * FROM t WHERE id = ${u.id}`); });',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.deepStrictEqual(hits(await run(tmp)).map((h) => h.line), [3, 4, 5]);
+  });
+
+  it('controls: a callback with no query inside, and a DDL literal beside a callback wrapper, stay quiet', async () => {
+    write(tmp, 'src/b.ts', [
+      'async function gen(pool, db, app, routes) {',
+      '  for (const r of routes) {',
+      '    await pool.run(async () => app.fetch(r));',
+      '    await pool.get(k => cache.compute(k));',
+      '    await pool.run(() => db.query("CREATE TABLE IF NOT EXISTS t (id int)"));',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+    assert.deepStrictEqual(hits(await run(tmp)), []);
+  });
+});
