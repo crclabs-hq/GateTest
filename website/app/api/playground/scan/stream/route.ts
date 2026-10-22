@@ -15,17 +15,18 @@
  *     catalog (modules-data.ts, 120 entries) that ISN'T in the free
  *     tier — same shadow-preview mechanic CLAUDE.md documents for the
  *     $29 tier's upsell mechanic (show the breadth of the product
- *     without doing the paid work for free). Lets the UI render an
- *     honest "4/120 complete, 116 locked" progress bar instead of
- *     either lying about running 122 modules or showing a misleading
- *     "4/4" bar that undersells the product.
+ *     without doing the paid work for free). The page lists them as
+ *     not in the free suite; they are NEVER progress (onboarding PR 3:
+ *     counting them made the bar read 118 of 122 before any module had
+ *     finished). Progress is finished free-suite modules only
+ *     (lib/scan-progress.js).
  *
  * Event types:
- *   event: start          { totalModules, freeModules }
- *   event: module:end     { name, status, checks, issues, duration, severity }
+ *   event: start          { totalModules, freeModules, modules }  (modules = the free suite's names)
+ *   event: module:end     { name, status, checks, issues, duration, severity, skipped? }
  *   event: module:locked  { name, category }
  *   event: complete       <same payload shape as /api/playground/scan>
- *   event: error          { error }
+ *   event: error          { code, error }  (lib/scan-error.js: a known code and its one sentence)
  *
  * The `complete` payload is what the result view reads, and since 2026-09-22
  * it carries what a stranger needs to trust it (all shaped by
@@ -47,19 +48,27 @@
 
 import crypto from "crypto";
 import { NextRequest } from "next/server";
-import { runTier, type ModuleResultEnvelope } from "@/app/lib/scan-modules";
+import { runTier, TIERS, type ModuleResultEnvelope } from "@/app/lib/scan-modules";
 import { resolveRepoAuth, loadRepoFiles, resolveBaseBranchSha } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-viewer";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareToken = require("@/app/lib/share-token") as { signShare: (r: unknown) => string | null };
+// The error vocabulary the page renders (onboarding PR 3): the stream sends a
+// code and its sentence, never the raw cause, which goes to the server log.
+const scanError = require("@/app/lib/scan-error") as {
+  classifyRepoReadFailure: (message: unknown) => string;
+  scanErrorEvent: (code: string, opts?: { retryAt?: string }) => { code: string; error: string; retryAt?: string };
+};
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const QUICK_MODULES = ["syntax", "lint", "secrets", "codeQuality"];
+// The free suite is the engine's own quick tier (lib/scan-modules/types.ts),
+// imported, never a second typed list; the `start` event hands it to the page.
+const QUICK_MODULES = TIERS.quick;
 const MAX_FILES_TO_READ = 50;
 
 // One definition of the grade, the severity split and the honesty labels —
@@ -145,7 +154,7 @@ export async function POST(req: NextRequest) {
       }, 10000);
 
       const totalModules = totalModuleCount();
-      send("start", { totalModules, freeModules: QUICK_MODULES.length, repoUrl });
+      send("start", { totalModules, freeModules: QUICK_MODULES.length, modules: QUICK_MODULES, repoUrl });
 
       // Locked-catalog entries animate in immediately alongside the real
       // scan — they're not doing any work, just declaring "this exists in
@@ -197,14 +206,16 @@ export async function POST(req: NextRequest) {
           readSource = loaded.source;
           readTruncated = loaded.truncated;
         } catch (err) {
-          send("error", { error: `Cannot access ${owner}/${repo} (${err instanceof Error ? err.message : "tree read failed"})` });
+          const cause = err instanceof Error ? err.message : "tree read failed";
+          console.error(`[playground/stream] ${owner}/${repo}: ${cause}`);
+          send("error", scanError.scanErrorEvent(scanError.classifyRepoReadFailure(cause)));
           clearInterval(keepAlive);
           closed = true;
           controller.close();
           return;
         }
         if (files.length === 0) {
-          send("error", { error: `Cannot access ${owner}/${repo} — empty tree` });
+          send("error", scanError.scanErrorEvent("no-source"));
           clearInterval(keepAlive);
           closed = true;
           controller.close();
@@ -223,6 +234,7 @@ export async function POST(req: NextRequest) {
               issues: result.issues,
               duration: result.duration,
               severity: scanGrade.severityForModule(result.name),
+              ...(result.skipped ? { skipped: result.skipped } : {}),
             });
           }
         );
@@ -324,7 +336,9 @@ export async function POST(req: NextRequest) {
         const { viewer: _viewer, ...shareable } = completePayload;
         send("complete", { ...completePayload, shareToken: shareToken.signShare(shareable) });
       } catch (err) {
-        send("error", { error: err instanceof Error ? err.message : "Scan failed" });
+        const cause = err instanceof Error ? err.message : "Scan failed";
+        console.error(`[playground/stream] ${owner}/${repo}: ${cause}`);
+        send("error", scanError.scanErrorEvent(/timed? ?out|AbortError|aborted/i.test(cause) ? "timeout" : "scan-failed"));
       } finally {
         clearInterval(keepAlive);
         closed = true;

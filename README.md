@@ -156,7 +156,12 @@ finding. `--reason` is required — without it the override is a loud warning
 (exit 2 under `--strict` or in CI) and is never applied. `--until` is the
 review date: past it, the finding **blocks again**, with a message naming
 the expired override — an accepted risk that nobody revisits is exactly the
-UNRECORDED bypass this feature exists to prevent. `--persist` writes the
+UNRECORDED bypass this feature exists to prevent. Nothing is accepted
+forever: without `--until` the override expires 90 days from today, and the
+run prints that date; a recorded entry with no `until` is warned about on
+every run. One defect reported by several modules (an `eval()` flagged by
+two of them) is covered by one override, whichever of their ids you name.
+`--persist` writes the
 override into `.gatetest/accepted-risks.json`, an array of
 `{ id, reason, by, until, created }` committed and reviewed like any other
 file; without `--persist` the override applies to this run only.
@@ -171,7 +176,7 @@ Security tab shows it dismissed *with your reason*, not silently absent).
 |---|---|---|
 | The finding is | wrong (false positive) | real, accepted on purpose |
 | Reason required? | no | yes |
-| Expires? | never | optional `--until` |
+| Expires? | never | always — `--until`, or 90 days (printed) |
 | Visible after applied? | in `suppressedChecks` only | in the report, PR comment, and SARIF |
 
 **The policy is reviewed as policy.** `.gatetest.json` and `.gatetestignore` are what
@@ -289,7 +294,7 @@ Works with Claude Code, Cursor, Windsurf, Continue, and Cline. See [`packages/mc
 
 Visit [gatetest.io/web](https://gatetest.io/web) and paste any URL. You get a free preview and a paid full report. For WordPress sites use [gatetest.io/wp](https://gatetest.io/wp).
 
-### Wire it into CI — GitHub, GitLab, or CircleCI
+### Wire it into CI — GitHub, GitLab, CircleCI, or Bitbucket
 
 Don't hand-write the pipeline. One command scaffolds a complete, conventional config:
 
@@ -297,6 +302,7 @@ Don't hand-write the pipeline. One command scaffolds a complete, conventional co
 gatetest --ci-init github     # .github/workflows/gatetest.yml
 gatetest --ci-init gitlab     # .gitlab-ci.yml
 gatetest --ci-init circleci   # .circleci/config.yml
+gatetest --ci-init bitbucket  # bitbucket-pipelines.yml
 ```
 
 Each generated config gates the right thing at the right time rather than running
@@ -304,9 +310,12 @@ everything everywhere: a **quick, diff-scoped** scan on merge requests and pull
 requests, a **full** scan on the main branch, and a separate security stage. JUnit
 and SARIF are emitted to `.gatetest/reports/` and wired into the platform's native
 test-reporting and artifact storage, so failures show up in the UI instead of only
-in the log.
+in the log. Every job runs the published CLI (`npx -p @gatetest/cli gatetest`), so
+nothing is installed into your project, and `--ci-init` never overwrites a pipeline
+file you already have (generate into an empty directory with `--project <dir>` and
+copy the jobs you want instead).
 
-On any other CI — Jenkins, Buildkite, Bitbucket, Drone — the CLI is the whole
+On any other CI — Jenkins, Buildkite, Drone — the CLI is the whole
 integration:
 
 ```bash
