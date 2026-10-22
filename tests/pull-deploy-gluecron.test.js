@@ -411,6 +411,11 @@ test('runbook step 2: the git credential helper answers git with the SAME token 
   // Only the credential-helper part runs here; the rest needs the real box.
   const configPart = m[1].split(' && sudo git remote set-url ')[0];
   assert.match(configPart, /git config --replace-all credential\.https:\/\/gluecron\.com\.helper /);
+  // A clean git environment: a CI runner may inject config through the
+  // environment (GIT_CONFIG_PARAMETERS / GIT_CONFIG_COUNT, e.g. an empty
+  // credential.helper that clears every helper), which the box does not.
+  const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  Object.assign(gitEnv, { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-cred-helper-'));
   try {
     const repo = path.join(tmp, 'repo');
@@ -421,13 +426,13 @@ test('runbook step 2: the git credential helper answers git with the SAME token 
       .replace('cd /opt/gatetest', `cd '${repo}'`)
       .split(DEFAULT_TOKEN_FILE).join(tokenFile)
       .replace(/\bsudo /g, '');
-    const set = spawnSync('bash', ['-c', local], { encoding: 'utf8' });
+    const set = spawnSync('bash', ['-c', local], { encoding: 'utf8', env: gitEnv });
     assert.equal(set.status, 0, set.stderr);
     const fill = spawnSync('git', ['credential', 'fill'], {
       cwd: repo,
       encoding: 'utf8',
       input: 'protocol=https\nhost=gluecron.com\npath=ccantynz/gatetest.git\n\n',
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      env: gitEnv,
     });
     assert.equal(fill.status, 0, fill.stderr);
     assert.match(fill.stdout, /^username=deploy$/m);
@@ -437,11 +442,11 @@ test('runbook step 2: the git credential helper answers git with the SAME token 
       cwd: repo,
       encoding: 'utf8',
       input: 'protocol=https\nhost=example.invalid\n\n',
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ASKPASS: 'false', SSH_ASKPASS: 'false' },
+      env: { ...gitEnv, GIT_ASKPASS: 'false', SSH_ASKPASS: 'false' },
     });
     assert.doesNotMatch(other.stdout, /gcdt_test_not_a_real_token/); // gluecron:allow-secret
     // Re-running step 2 replaces the helper instead of failing on a second value.
-    const again = spawnSync('bash', ['-c', local], { encoding: 'utf8' });
+    const again = spawnSync('bash', ['-c', local], { encoding: 'utf8', env: gitEnv });
     assert.equal(again.status, 0, again.stderr);
     assert.equal(git(repo, 'config', '--get-all', 'credential.https://gluecron.com.helper').split('\n').length, 1);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
