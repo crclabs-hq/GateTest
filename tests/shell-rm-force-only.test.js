@@ -96,3 +96,100 @@ describe('shell — the recursive flag is what makes an unquoted rm a root wipe'
     assert.deepStrictEqual(unsafeRm(r).map((c) => c.line), [4]);
   });
 });
+
+// =============================================================================
+// shell — `rm -rf $VAR` where the script itself set VAR to a literal just above
+// =============================================================================
+// laravel/framework @ master, `bin/release.sh:61-64` (inside the release loop):
+//     TMP_DIR="/tmp/laravel-split"
+//     REMOTE_URL="git@github.com:illuminate/$REMOTE.git"
+//
+//     rm -rf $TMP_DIR;
+// reported at error as "if the variable is empty/unset this wipes the
+// filesystem root". It is neither: the script assigned a literal two lines up.
+// The hazard is an EMPTY or UNSET variable, so every control below is a way the
+// variable can still be empty, and each must keep firing.
+describe('shell — an rm -rf target the script assigned a literal just above is not an empty-variable wipe', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-shell-rmlit-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const LARAVEL_RELEASE = [
+    '#!/usr/bin/env bash',
+    'set -e',
+    '',
+    'for REMOTE in auth broadcasting bus',
+    'do',
+    '    echo ""',
+    '    echo "Releasing $REMOTE";',
+    '',
+    '    TMP_DIR="/tmp/laravel-split"',
+    '    REMOTE_URL="git@github.com:illuminate/$REMOTE.git"',
+    '',
+    '    rm -rf $TMP_DIR;',
+    '    mkdir $TMP_DIR;',
+    'done',
+    '',
+  ].join('\n');
+  const script = (body) => ['#!/usr/bin/env bash', 'set -e', ...body, ''].join('\n');
+
+  it('NEGATIVE: laravel bin/release.sh — `TMP_DIR="/tmp/laravel-split"` then `rm -rf $TMP_DIR` does not fire', async () => {
+    write(tmp, 'bin/release.sh', LARAVEL_RELEASE);
+    assert.deepStrictEqual(unsafeRm(await run(tmp)).map((c) => c.name), []);
+  });
+
+  it('NEGATIVE: `${TMP_DIR}/sub` under a literal does not fire either', async () => {
+    write(tmp, 'a.sh', script(['TMP_DIR=/tmp/work', 'rm -rf ${TMP_DIR}/build']));
+    assert.deepStrictEqual(unsafeRm(await run(tmp)), []);
+  });
+
+  it('POSITIVE: the same `rm -rf $TMP_DIR` with the variable from user input (`TMP_DIR=$1`) still fires', async () => {
+    write(tmp, 'bin/release.sh', LARAVEL_RELEASE.replace('TMP_DIR="/tmp/laravel-split"', 'TMP_DIR=$1'));
+    const hits = unsafeRm(await run(tmp));
+    assert.strictEqual(hits.length, 1);
+    assert.strictEqual(hits[0].severity, 'error');
+  });
+
+  it('POSITIVE: the variable never assigned in the script still fires', async () => {
+    write(tmp, 'a.sh', script(['echo start', 'rm -rf $BUILD_DIR']));
+    assert.strictEqual(unsafeRm(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE: an expansion is not a literal — `TMP_DIR="/tmp/$NAME"` still fires', async () => {
+    write(tmp, 'a.sh', script(['TMP_DIR="/tmp/$NAME"', 'rm -rf $TMP_DIR']));
+    assert.strictEqual(unsafeRm(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE: an empty literal still fires', async () => {
+    write(tmp, 'a.sh', script(['TMP_DIR=""', 'rm -rf $TMP_DIR']));
+    assert.strictEqual(unsafeRm(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE: a rootish literal still fires (`DIR=/` and `DIR=/tmp` — the literal is the wipe)', async () => {
+    write(tmp, 'a.sh', script(['DIR=/', 'rm -rf $DIR']));
+    write(tmp, 'b.sh', script(['DIR=/tmp', 'rm -rf $DIR']));
+    assert.strictEqual(unsafeRm(await run(tmp)).length, 2);
+  });
+
+  it('POSITIVE: the NEAREST assignment decides — a later `TMP_DIR=$(…)` / `unset` / `read` still fires', async () => {
+    write(tmp, 'a.sh', script(['TMP_DIR=/tmp/a', 'TMP_DIR=$(pick_dir)', 'rm -rf $TMP_DIR']));
+    write(tmp, 'b.sh', script(['TMP_DIR=/tmp/a', 'unset TMP_DIR', 'rm -rf $TMP_DIR']));
+    write(tmp, 'c.sh', script(['TMP_DIR=/tmp/a', 'read -r TMP_DIR', 'rm -rf $TMP_DIR']));
+    assert.strictEqual(unsafeRm(await run(tmp)).length, 3);
+  });
+
+  it('POSITIVE: an assignment inside a closed `if` may not have run — still fires', async () => {
+    write(tmp, 'a.sh', script(['if [ -n "$1" ]; then', '  TMP_DIR=/tmp/a', 'fi', 'rm -rf $TMP_DIR']));
+    assert.strictEqual(unsafeRm(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE (whole name, not prefix): assigning `TMP_DIR_OLD` says nothing about `TMP_DIR`', async () => {
+    write(tmp, 'a.sh', script(['TMP_DIR_OLD=/tmp/a', 'rm -rf $TMP_DIR']));
+    assert.strictEqual(unsafeRm(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE: a literal assigned in another function above does not carry across a function head', async () => {
+    write(tmp, 'a.sh', script(['setup() {', '  TMP_DIR=/tmp/a', '}', 'clean() {', '  rm -rf $TMP_DIR', '}']));
+    assert.strictEqual(unsafeRm(await run(tmp)).length, 1);
+  });
+});
