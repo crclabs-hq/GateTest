@@ -110,8 +110,16 @@ function takeExpression(text) {
  *      `escapeHtml(a) + b` is not safe.
  */
 function innerHtmlAssignmentIsSafe(line, lines, at) {
-  const sink = line.indexOf('.innerHTML');
-  if (sink === -1) return false;
+  // EVERY `.innerHTML =` on the line is proven, not the first: a static
+  // clear beside `el.innerHTML = req.query.x;` must not vouch for it
+  // (review of #6803). A line with no assignment at all is "not safe" — the
+  // caller only asks about lines its sink regex matched.
+  const sinks = [...line.matchAll(/\.innerHTML\s*=(?!=)/g)];
+  if (sinks.length === 0) return false;
+  return sinks.every((m) => oneAssignmentIsSafe(line, lines, at, m.index));
+}
+
+function oneAssignmentIsSafe(line, lines, at, sink) {
   const eq = line.indexOf('=', sink);
   if (eq === -1) return false;
 
@@ -179,15 +187,48 @@ function innerHtmlAssignmentIsSafe(line, lines, at) {
  * call site that builds the object from input - a different line, found by a
  * different rule - not in the code that honours the contract.
  *
- * Both halves are required: the right-hand side is a bare `.__html` member
- * read (not `value.__html + x`, not `value.html`), and the prop name appears
- * on this line or one of the three above it (the `else if (key === '...')`
- * header). Without the surrounding lines the answer is "not safe".
+ * Three halves are required (review of #6803: a comment saying
+ * `// dangerouslySetInnerHTML` above `el.innerHTML = req.body.__html` cleared
+ * a request-body sink):
+ *   1. the right-hand side is a bare `.__html` member read (not
+ *      `value.__html + x`, not `value.html`);
+ *   2. the opt-in name is REAL CODE on this line or one of the three above —
+ *      an identifier, or a string literal that is exactly the name (the
+ *      `key === 'dangerouslySetInnerHTML'` header). A mention in a comment or
+ *      inside a longer string is judged by the one source-strip definition
+ *      and does not count;
+ *   3. the right-hand side is rooted at the opt-in's value object: its root
+ *      identifier appears on the opt-in line (`&& value`), or the chain itself
+ *      passes through `.dangerouslySetInnerHTML`. `req.body.__html` is neither.
+ * Without the surrounding lines the answer is "not safe".
  */
+const OPT_IN_NAME = /(?<![\w$])dangerouslySetInnerHTML(?![\w$])/g;
+const BARE_HTML_READ = /^([A-Za-z_$][\w$]*)((?:\s*(?:\?\.|\.)\s*[A-Za-z_$][\w$]*)*)\s*(?:\?\.|\.)\s*__html$/;
+
+function optInLines(lines, at) {
+  const masked = stripStringsAndComments(lines.join('\n')).split('\n');
+  const hits = [];
+  for (let l = Math.max(0, at - 3); l <= at; l += 1) {
+    const raw = lines[l] || '';
+    for (const m of raw.matchAll(OPT_IN_NAME)) {
+      const kind = literalKindAt(lines, masked, l, m.index);
+      const q = raw[m.index - 1];
+      const wholeLiteral = kind === 'string' && (q === "'" || q === '"') && raw[m.index + m[0].length] === q;
+      if (kind === 'code' || wholeLiteral) hits.push(masked[l] || '');
+    }
+  }
+  return hits;
+}
+
 function isFrameworkOptIn(rhs, lines, at) {
   if (!Array.isArray(lines) || !Number.isInteger(at)) return false;
-  if (!/^[A-Za-z_$][\w$]*(?:\s*(?:\?\.|\.)\s*[A-Za-z_$][\w$]*)*\s*(?:\?\.|\.)\s*__html$/.test(rhs)) return false;
-  return lines.slice(Math.max(0, at - 3), at + 1).some((l) => /(?<![\w$])dangerouslySetInnerHTML(?![\w$])/.test(l));
+  const read = BARE_HTML_READ.exec(rhs);
+  if (!read) return false;
+  const hits = optInLines(lines, at);
+  if (hits.length === 0) return false;
+  if (/(?<![\w$])dangerouslySetInnerHTML(?![\w$])/.test(read[2])) return true;
+  const root = new RegExp(`(?<![\\w$.])${read[1].replace(/\$/g, '\\$')}(?![\\w$])`);
+  return hits.some((h) => root.test(h));
 }
 
 module.exports = { innerHtmlAssignmentIsSafe, splitTopLevel };
