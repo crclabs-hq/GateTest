@@ -156,7 +156,12 @@ finding. `--reason` is required — without it the override is a loud warning
 (exit 2 under `--strict` or in CI) and is never applied. `--until` is the
 review date: past it, the finding **blocks again**, with a message naming
 the expired override — an accepted risk that nobody revisits is exactly the
-UNRECORDED bypass this feature exists to prevent. `--persist` writes the
+UNRECORDED bypass this feature exists to prevent. Nothing is accepted
+forever: without `--until` the override expires 90 days from today, and the
+run prints that date; a recorded entry with no `until` is warned about on
+every run. One defect reported by several modules (an `eval()` flagged by
+two of them) is covered by one override, whichever of their ids you name.
+`--persist` writes the
 override into `.gatetest/accepted-risks.json`, an array of
 `{ id, reason, by, until, created }` committed and reviewed like any other
 file; without `--persist` the override applies to this run only.
@@ -171,7 +176,7 @@ Security tab shows it dismissed *with your reason*, not silently absent).
 |---|---|---|
 | The finding is | wrong (false positive) | real, accepted on purpose |
 | Reason required? | no | yes |
-| Expires? | never | optional `--until` |
+| Expires? | never | always — `--until`, or 90 days (printed) |
 | Visible after applied? | in `suppressedChecks` only | in the report, PR comment, and SARIF |
 
 **The policy is reviewed as policy.** `.gatetest.json` and `.gatetestignore` are what

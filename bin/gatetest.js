@@ -252,7 +252,10 @@ const HELP = `
                        loud warning (exit 2 under --strict/CI) and is not
                        applied. --until expires it: past that date the
                        finding blocks again, with a message naming the
-                       expired override. Without --persist an override
+                       expired override. Without --until it expires 90
+                       days from today (printed); nothing is accepted
+                       forever. One defect reported by several modules is
+                       covered by one override. Without --persist an override
                        applies to this run only; --persist also writes it to
                        .gatetest/accepted-risks.json, reviewed in PRs like
                        any other file.
@@ -827,9 +830,12 @@ async function main() {
   // merged set back to the file; without it, CLI overrides apply to this
   // run only. A group with no reason was already reported above and is
   // dropped here rather than silently applied.
-  const { loadAcceptedRisks, saveAcceptedRisks, mergeOverrides } = require('../src/core/accept-risk');
-  const validAcceptRisk = acceptRiskParse.overrides.filter((o) => o.reason);
+  const { loadAcceptedRisks, saveAcceptedRisks, mergeOverrides, expiryNotices } = require('../src/core/accept-risk');
+  const validAcceptRisk = acceptRiskParse.overrides.filter((o) => o.reason && !o.untilInvalid);
   const acceptRiskOverrides = mergeOverrides(loadAcceptedRisks(projectRoot), validAcceptRisk);
+  // Every expiry nobody chose is printed (stderr — `--format json` keeps
+  // stdout to the one document; the same facts ride in `overrides[].untilSource`).
+  for (const line of expiryNotices(acceptRiskOverrides)) console.error(`[GateTest] Notice: ${line}`);
   if (acceptRiskParse.persist && validAcceptRisk.length > 0) {
     const written = saveAcceptedRisks(projectRoot, acceptRiskOverrides);
     console.error(`[GateTest] ${validAcceptRisk.length} accepted risk(s) written to ${written}`);
@@ -1315,6 +1321,38 @@ function maybeNoticeGitignore(projectRoot) {
 }
 
 /**
+ * Print what the fix engine proved about one accepted fix (MOVE 8): the
+ * failing-test verdict, then the before/after of the same test command,
+ * with the after-output tail when it is still red — the re-run output the
+ * PR body carries, surfaced in the terminal too.
+ */
+function printFixProof(fix) {
+  if (fix.result?.testName) {
+    console.log(fix.result.verified
+      ? `      failing test ${fix.result.testName} → fixed and re-verified`
+      : `      failing test ${fix.result.testName} → fix applied but re-verification failed (test still red)`);
+  }
+  const proof = fix.result?.testProof;
+  if (!proof) {
+    console.log('      tests: not run for this change');
+    return;
+  }
+  const before = proof.before ? (proof.before.passed ? 'passed' : 'failed') : 'not run';
+  const after = proof.after.passed ? 'passed' : 'FAILED';
+  console.log(`      ${proof.command}: before ${before} → after ${after}`);
+  if (!proof.after.passed && proof.after.output) {
+    for (const line of proof.after.output.split(/\r?\n/).slice(-12)) console.log(`        | ${line}`);
+  }
+}
+
+/** Print each change the symptom-patch check withheld, with the reason. */
+function printWithheld(orchestration) {
+  for (const w of orchestration.withheld || []) {
+    console.log(`  [■] ${w.file} withheld — ${w.reason}`);
+  }
+}
+
+/**
  * Auto-PR runner — applies AI-driven fixes to every finding that has a file
  * path, then opens a pull request on the git host
  * `origin` points at (src/core/auto-pr-host.js: GitHub via `gh`, Gluecron via
@@ -1430,9 +1468,13 @@ async function runAutoPr(summary, projectRoot, args) {
   }
 
   const { accepted, testFiles, allFixes, prBody } = orchestration;
+  printWithheld(orchestration);
 
   if (accepted.length === 0) {
-    return { error: `No fixes passed the syntax gate — nothing to commit${abandonFixBranch()}` };
+    const why = (orchestration.withheld || []).length > 0
+      ? 'Every fix was withheld by the symptom-patch check'
+      : 'No fixes passed the syntax gate';
+    return { error: `${why} — nothing to commit${abandonFixBranch()}` };
   }
 
   // Write accepted fixes to disk
@@ -1441,11 +1483,7 @@ async function runAutoPr(summary, projectRoot, args) {
     const absPath = require_path.isAbsolute(fix.file) ? fix.file : require_path.join(projectRoot, fix.file);
     require('fs').writeFileSync(absPath, fix.fixed, 'utf-8');
     console.log(`  [\x1b[32m✓\x1b[0m] ${fix.file} (${fix.issues.length} issue${fix.issues.length !== 1 ? 's' : ''})`);
-    if (fix.result?.testName) {
-      console.log(fix.result.verified
-        ? `      failing test ${fix.result.testName} → fixed and re-verified`
-        : `      failing test ${fix.result.testName} → fix applied but re-verification failed (test still red)`);
-    }
+    printFixProof(fix);
   }
 
   // Write generated test files
@@ -1632,11 +1670,14 @@ ${Object.entries(ALLOWED_FIX_MODELS)
   }
 
   const { accepted, testFiles } = orchestration;
+  printWithheld(orchestration);
 
   if (accepted.length === 0) {
     const testChangeProposed = (orchestration.failed || []).find((f) => f.reason === 'test-change proposed');
     if (testChangeProposed) {
       console.log(`\n  \x1b[33m[GateTest fix]\x1b[0m Refused: the model proposed changing the test, not the implementation (${testChangeProposed.file}) — nothing applied.\n`);
+    } else if ((orchestration.withheld || []).length > 0) {
+      console.log('\n  \x1b[33m[GateTest fix]\x1b[0m Every fix was withheld by the symptom-patch check — nothing applied.\n');
     } else {
       console.log('\n  \x1b[33m[GateTest fix]\x1b[0m No fixes passed the syntax gate.\n');
     }
@@ -1656,11 +1697,7 @@ ${Object.entries(ALLOWED_FIX_MODELS)
     const absPath = path.isAbsolute(fix.file) ? fix.file : path.join(rootDir, fix.file);
     fs.writeFileSync(absPath, fix.fixed, 'utf-8');
     console.log(`  [\x1b[32m✓\x1b[0m] ${fix.file} (${fix.issues.length} issue${fix.issues.length !== 1 ? 's' : ''} fixed)`);
-    if (fix.result?.testName) {
-      console.log(fix.result.verified
-        ? `      failing test ${fix.result.testName} → fixed and re-verified`
-        : `      failing test ${fix.result.testName} → fix applied but re-verification failed (test still red)`);
-    }
+    printFixProof(fix);
   }
 
   // Write regression tests

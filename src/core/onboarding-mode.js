@@ -30,11 +30,38 @@
  */
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/**
+ * Time-of-day suffix accepted only with `{ allowTime: true }`. The zone (Z
+ * or ±HH:MM) is REQUIRED: a zone-less time parses as the machine's local
+ * time, so the same committed value would be valid or expired depending on
+ * where it is read.
+ */
+const ISO_TIME_RE = /^T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-](\d{2}):(\d{2}))$/;
 
-/** Is `str` a real calendar date in strict `YYYY-MM-DD` form? */
-function isValidIsoDate(str) {
-  if (typeof str !== 'string' || !ISO_DATE_RE.test(str)) return false;
-  const [y, m, d] = str.split('-').map(Number);
+/**
+ * Is `str` a real calendar date in strict `YYYY-MM-DD` form?
+ *
+ * The one definition (Doctrine #4): `--report-only-until` uses it as is;
+ * accepted-risk `until` (src/core/accept-risk.js) passes `allowTime`, which
+ * also admits `YYYY-MM-DDTHH:MM[:SS[.fff]]` followed by `Z` or `±HH:MM` —
+ * an instant, so the answer is the same in every timezone.
+ * @param {unknown} str
+ * @param {{allowTime?: boolean}} [opts]
+ */
+function isValidIsoDate(str, opts = {}) {
+  if (typeof str !== 'string') return false;
+  const datePart = str.slice(0, 10);
+  const timePart = str.slice(10);
+  if (!ISO_DATE_RE.test(datePart)) return false;
+  if (timePart) {
+    const t = opts.allowTime ? ISO_TIME_RE.exec(timePart) : null;
+    if (!t) return false;
+    const [, hh, mm, ss = '0', zone, oh = '0', om = '0'] = t;
+    if (Number(hh) > 23 || Number(mm) > 59 || Number(ss) > 59) return false;
+    if (zone !== 'Z' && (Number(oh) > 23 || Number(om) > 59)) return false;
+    if (Number.isNaN(Date.parse(str))) return false;
+  }
+  const [y, m, d] = datePart.split('-').map(Number);
   if (m < 1 || m > 12 || d < 1 || d > 31) return false;
   const dt = new Date(Date.UTC(y, m - 1, d));
   // Rejects calendar overflow (2026-02-30 parses to March 2 without this).

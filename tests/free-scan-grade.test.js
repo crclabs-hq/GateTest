@@ -342,7 +342,7 @@ describe('coverage fraction — one definition, and the qualifier only appears w
 
   it('the free-scan page marks the badge markdown and alt text "partial" when coverage is partial', () => {
     const src = fs.readFileSync(path.join(ROOT, 'website/app/playground/page.tsx'), 'utf8');
-    const idx = src.indexOf('Add a live badge to your README');
+    const idx = src.indexOf('Add a badge to your README');
     assert.ok(idx > 0, 'badge embed section is gone');
     const body = src.slice(idx, idx + 900);
     assert.ok(/coverage\?\.partial/.test(body), 'the badge markdown does not check coverage.partial');

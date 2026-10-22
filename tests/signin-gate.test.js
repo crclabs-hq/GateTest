@@ -393,15 +393,20 @@ describe('header: Install Gluecron replaces Install GitHub App', () => {
   const nav = read('app/components/site-nav.ts');
   const navbar = read('app/components/Navbar.tsx');
 
-  it('NAV_ACTIONS.install is pinned to Gluecron, external', () => {
-    assert.match(nav, /install: \{ label: "Install Gluecron", href: "https:\/\/gluecron\.com", external: true \}/);
+  // Onboarding audit 2026-10-08 §2 / PR 9 supersedes "external": gluecron.com
+  // has no way to install GateTest, so the action opens the on-site door page
+  // (app/connect/gluecron), which says "not available yet" and takes one email.
+  it('NAV_ACTIONS.install is "Install Gluecron", on-site at the door page', () => {
+    assert.match(nav, /install: \{ label: "Install Gluecron", href: GLUECRON_DOOR_PATH \}/);
+    assert.match(read('app/lib/gluecron-door.ts'), /export const GLUECRON_DOOR_PATH = "\/connect\/gluecron";/);
+    assert.ok(fs.existsSync(path.join(WEB, 'app', 'connect', 'gluecron', 'page.tsx')), 'the door page exists');
+    assert.doesNotMatch(nav, /install: \{[^}]*external: true/, 'the header action never leaves the site');
     assert.doesNotMatch(nav, /Install GitHub App/);
   });
 
-  it('Navbar renders an external action as a new-tab anchor with rel="noopener", desktop and drawer', () => {
-    assert.match(navbar, /action\.external \? \(\s*<a href=\{action\.href\}[^>]*target="_blank" rel="noopener noreferrer">/);
-    assert.equal((navbar.match(/<ActionLink action=\{NAV_ACTIONS\.install\}/g) || []).length, 2, 'desktop + phone drawer');
-    assert.doesNotMatch(navbar, /<Link href=\{NAV_ACTIONS\.install\.href\}/, 'a Next Link would not open a new tab');
+  it('Navbar renders the install action as a same-tab Next Link, desktop and drawer', () => {
+    assert.equal((navbar.match(/<Link href=\{NAV_ACTIONS\.install\.href\}/g) || []).length, 2, 'desktop + phone drawer');
+    assert.doesNotMatch(navbar, /target="_blank"/, 'no header action opens a new tab');
   });
 
   it('no other header/nav surface still says "Install GitHub App"', () => {
