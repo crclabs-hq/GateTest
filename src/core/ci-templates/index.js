@@ -1,0 +1,31 @@
+'use strict';
+/**
+ * The CI hosts GateTest writes a pipeline for — the one list (Doctrine §4,
+ * §7). `--ci-init`, its help text, its error message, the checked-in copies
+ * under templates/ci/ (scripts/generate-ci-templates.js) and the tests all
+ * read this array; none of them types a host name.
+ *
+ * @typedef {object} CiHost
+ * @property {string} id      the `--ci-init` value
+ * @property {string} label   the host's own name for its CI product
+ * @property {string} path    where the file lives in a repository (POSIX)
+ * @property {() => string} render  the file's exact bytes
+ */
+
+/** @type {ReadonlyArray<CiHost>} */
+const CI_HOSTS = Object.freeze([
+  require('./github'),
+  require('./gitlab'),
+  require('./circleci'),
+  require('./bitbucket'),
+  require('./gluecron'),
+]);
+
+const CI_HOST_IDS = Object.freeze(CI_HOSTS.map((h) => h.id));
+
+/** @returns {CiHost|null} */
+function ciHost(id) {
+  return CI_HOSTS.find((h) => h.id === id) || null;
+}
+
+module.exports = { CI_HOSTS, CI_HOST_IDS, ciHost };
