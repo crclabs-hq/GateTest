@@ -34,7 +34,7 @@ describe('malformed .gatetestignore end to end', () => {
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ignore-e2e-'));
     fs.writeFileSync(path.join(root, 'package.json'), '{"name":"fixture","version":"1.0.0"}\n');
-    fs.writeFileSync(path.join(root, 'app.js'), 'function run(code) {\n  return eval(code);\n}\nmodule.exports = run;\n');
+    fs.writeFileSync(path.join(root, 'app.js'), 'function run(code) {\n  return eval(code);\n}\nmodule.exports = run;\n'); // gluecron:allow-static-scan — planted fixture text written to a temp file for GateTest to detect, never executed here
   });
   afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 

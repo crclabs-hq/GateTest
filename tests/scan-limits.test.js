@@ -111,9 +111,9 @@ describe('end to end: a big file is reported not-checked, a normal file is still
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-limits-e2e-'));
     fs.writeFileSync(path.join(root, 'package.json'), '{"name":"fixture","version":"1.0.0"}\n');
     // Normal size, planted defects: an eval() and the AWS documentation key.
-    fs.writeFileSync(path.join(root, 'app.js'), "function run(code) {\n  return eval(code);\n}\nconst KEY = 'AKIAIOSFODNN7EXAMPLE';\nmodule.exports = { run, KEY };\n");
+    fs.writeFileSync(path.join(root, 'app.js'), "function run(code) {\n  return eval(code);\n}\nconst KEY = 'AKIAIOSFODNN7EXAMPLE';\nmodule.exports = { run, KEY };\n"); // gluecron:allow-static-scan — planted fixture text written to a temp file for GateTest to detect, never executed here
     // Over the default ceiling, carrying the SAME eval() on every line.
-    writeSized(path.join(root, 'bundle.js'), Math.floor(1.5 * MB), 'function a(c){return eval(c)}');
+    writeSized(path.join(root, 'bundle.js'), Math.floor(1.5 * MB), 'function a(c){return eval(c)}'); // gluecron:allow-static-scan — planted fixture text written to a temp file for GateTest to detect, never executed here
   });
   afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
@@ -180,7 +180,7 @@ describe('end to end: a big file is reported not-checked, a normal file is still
   });
 
   it('a 30 MB file finishes quickly with the notice instead of exhausting memory', () => {
-    writeSized(path.join(root, 'huge.js'), 30 * MB, 'function a(c){return eval(c)}');
+    writeSized(path.join(root, 'huge.js'), 30 * MB, 'function a(c){return eval(c)}'); // gluecron:allow-static-scan — planted fixture text written to a temp file for GateTest to detect, never executed here
     const t0 = Date.now();
     const { json } = scan('codeQuality');
     assert.ok(Date.now() - t0 < 60000, 'scan finished well inside the harness timeout');
