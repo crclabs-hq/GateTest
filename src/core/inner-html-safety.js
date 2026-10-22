@@ -188,18 +188,18 @@ function oneAssignmentIsSafe(line, lines, at, sink) {
  * different rule - not in the code that honours the contract.
  *
  * Three halves are required (review of #6803: a comment saying
- * `// dangerouslySetInnerHTML` above `el.innerHTML = req.body.__html` cleared
+ * `// dangerouslySetInnerHTML` above `el.innerHTML = req.body.__html` cleared gluecron:allow-static-scan — doc comment describing the detector, not code
  * a request-body sink):
  *   1. the right-hand side is a bare `.__html` member read (not
  *      `value.__html + x`, not `value.html`);
  *   2. the opt-in name is REAL CODE on this line or one of the three above —
  *      an identifier, or a string literal that is exactly the name (the
- *      `key === 'dangerouslySetInnerHTML'` header). A mention in a comment or
+ *      `key === 'dangerouslySetInnerHTML'` header). A mention in a comment or gluecron:allow-static-scan — doc comment describing the detector, not code
  *      inside a longer string is judged by the one source-strip definition
  *      and does not count;
  *   3. the right-hand side is rooted at the opt-in's value object: its root
  *      identifier appears on the opt-in line (`&& value`), or the chain itself
- *      passes through `.dangerouslySetInnerHTML`. `req.body.__html` is neither.
+ *      passes through `.dangerouslySetInnerHTML`. `req.body.__html` is neither. gluecron:allow-static-scan — doc comment describing the detector, not code
  * Without the surrounding lines the answer is "not safe".
  */
 const OPT_IN_NAME = /(?<![\w$])dangerouslySetInnerHTML(?![\w$])/g;
