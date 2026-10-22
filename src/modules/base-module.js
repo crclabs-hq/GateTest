@@ -252,16 +252,31 @@ class BaseModule {
 
     // Incremental filter — applied AFTER the walk so the exclude rules
     // and extension matching still hold. Cheap set intersection.
+    let inScope = files;
     if (
       this._respectsIncremental !== false &&
       this._incrementalContext &&
       this._incrementalContext.changedFilesAbs instanceof Set
     ) {
       const changed = this._incrementalContext.changedFilesAbs;
-      return files.filter((f) => changed.has(f));
+      inScope = files.filter((f) => changed.has(f));
     }
 
-    return files;
+    // Size ceiling (src/core/scan-limits.js): a file over it is not read as
+    // source and is reported as "not checked" — only files that were otherwise
+    // in scope, so the notice never names a path the scan was not going to read.
+    return this._sizeLimits(projectRoot).filter(inScope, projectRoot);
+  }
+
+  /**
+   * The size ceiling for this scan: the runner's (config-aware, with the
+   * ledger the reporters read), or the default for a module run on its own.
+   * Private walkers call this too, so there is one answer to "too big?".
+   */
+  _sizeLimits(projectRoot) {
+    if (this._scanLimits) return this._scanLimits;
+    const { ScanLimits } = require('../core/scan-limits');
+    return new ScanLimits({ projectRoot });
   }
 
   /**
