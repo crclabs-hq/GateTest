@@ -18,7 +18,7 @@
 
 'use strict';
 
-const { stripLineLiterals, stripPythonStringsAndComments } = require('./source-strip');
+const { stripLineLiterals, stripPythonStringsAndComments, maskSource } = require('./source-strip');
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -334,24 +334,35 @@ function isLiteralOnlyCommandWrapper(line, ctx) {
 // Rust
 // ---------------------------------------------------------------------------
 
-function stripRustNoise(text) {
-  return text
-    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
-    .replace(/'(?:\\.|[^'\\])'/g, "''")
-    .replace(/\/\/.*$/, '');
+let rustCache = { content: null, lines: null };
+/**
+ * The file's lines with strings, char literals and comments (line AND block,
+ * spanning lines) blanked — the one definition, src/core/source-strip.js.
+ * Rust lifetimes (`'a`) are not char literals; the tick is blanked first so
+ * the stripper does not read the rest of the line as a string.
+ */
+function rustMaskedLines(content) {
+  if (rustCache.content !== content) {
+    const unticked = content.replace(/'(?=[A-Za-z_]\w*(?![\w']))/g, ' ');
+    rustCache = { content, lines: maskSource(unticked, 'lib.rs').split('\n') };
+  }
+  return rustCache.lines;
 }
 
 /**
  * True when the match sits inside the body of a `quote! { … }` family macro:
  * tokens emitted into the USER's generated code, not executed by this crate
  * (axum-macros from_request/mod.rs emits `::std::unimplemented!()` into the
- * derived impl on purpose). Walks outward through unmatched brackets and asks
- * of each whether a `quote!` / `quote_spanned!` / `parse_quote!` opened it.
+ * derived impl on purpose). Walks outward through unmatched brackets — on the
+ * masked text, so a brace or `quote! {` inside a string, char literal or any
+ * comment opens nothing — and asks of each whether a `quote!` /
+ * `quote_spanned!` / `parse_quote!` opened it.
  */
 function isInsideQuoteMacro(line, ctx) {
+  const masked = rustMaskedLines(ctx.content);
   let closers = 0;
   for (let i = ctx.index; i >= 0; i -= 1) {
-    const text = stripRustNoise(i === ctx.index ? line.slice(0, ctx.col) : ctx.lines[i]);
+    const text = i === ctx.index ? masked[i].slice(0, ctx.col) : masked[i];
     for (let c = text.length - 1; c >= 0; c -= 1) {
       const ch = text[c];
       if (ch === '}' || ch === ')' || ch === ']') closers += 1;

@@ -127,6 +127,38 @@ describe('RustModule — tokens inside quote!{} are generated code, not this cra
     assert.deepStrictEqual(await errorLines('pub fn f() -> u8 {\n    todo!()\n}\n'), [2]);
   });
 
+  // Review of 2b0a3f15: the bracket walk ignored block comments.
+  it('CONTROL: `quote! {` inside a block comment does not open a scope', async () => {
+    assert.deepStrictEqual(await errorLines('fn f() {\n    /* quote! { */ unimplemented!()\n}\n'), [2]);
+  });
+
+  it('CONTROL: `quote! {` inside a block comment spanning lines does not open a scope', async () => {
+    assert.deepStrictEqual(await errorLines('fn f() {\n    /* quote! {\n       still comment */\n    unimplemented!()\n}\n'), [4]);
+  });
+
+  it('CONTROL: `quote! {` inside a line comment does not open a scope', async () => {
+    assert.deepStrictEqual(await errorLines('fn f() {\n    // quote! {\n    unimplemented!()\n}\n'), [3]);
+  });
+
+  it('a lifetime tick earlier on the line does not hide a real quote! scope', async () => {
+    assert.deepStrictEqual(await errorLines([
+      "fn f<'a>(x: &'a str) -> TokenStream { quote! {",
+      '    ::std::unimplemented!()',
+      '} }',
+      '',
+    ].join('\n')), []);
+  });
+
+  it('a char literal holding a brace does not unbalance the walk', async () => {
+    assert.deepStrictEqual(await errorLines([
+      'fn f() -> TokenStream {',
+      "    let open = '{';",
+      '    quote! { ::std::todo!() }',
+      '}',
+      '',
+    ].join('\n')), []);
+  });
+
   it('CONTROL: a braces-in-a-string line does not open a phantom quote scope', async () => {
     assert.deepStrictEqual(await errorLines([
       'fn f() {',
