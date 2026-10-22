@@ -50,7 +50,7 @@ const LANGUAGE_SPECS = {
       // line they typed at an `input()` prompt (django questioner.py:168).
       // Each is a per-variable proof; eval of anything else still fires.
       { name: 'eval', pattern: /(?<![.\w])(?<!def\s)eval\s*\(/, severity: 'error',
-        exempt: (line, ctx) => isPythonStartupFileExec(line, ctx) || isInteractivePromptEval(line, ctx),
+        exempt: (...args) => isPythonStartupFileExec(...args) || isInteractivePromptEval(...args),
         message: 'eval() — arbitrary code execution risk',
         suggestion: 'Use ast.literal_eval for literals, or refactor to avoid eval entirely.' },
       // `(?<![.\w])` — a METHOD named exec (`session.exec(select(...))` in
@@ -330,6 +330,28 @@ const LANGUAGE_SPECS = {
 };
 
 /**
+ * A pattern may carry an `exempt(line, lines, i, match, content)` PROOF that a
+ * matched occurrence is the legitimate form of the shape
+ * (src/core/language-idioms.js). The hook shape `(line, lines, i)` is shared
+ * with every other proof (python sql-concat); the extra arguments are for
+ * proofs that need the match position or the whole file.
+ *
+ * The line is dropped only when EVERY match on it is proven: judging just the
+ * first let `$m = "eval("; eval($_GET['x']);` go quiet. A proof that throws
+ * answers "not exempt" — the finding is kept, never swallowed, and the scan
+ * does not crash on a line a proof could not read.
+ */
+function lineIsExempt(p, line, lines, i, content) {
+  if (typeof p.exempt !== 'function') return false;
+  const flags = p.pattern.flags.includes('g') ? p.pattern.flags : `${p.pattern.flags}g`;
+  const matches = [...line.matchAll(new RegExp(p.pattern.source, flags))];
+  if (matches.length === 0) return false;
+  return matches.every((m) => {
+    try { return Boolean(p.exempt(line, lines, i, m, content)); } catch { return false; }
+  });
+}
+
+/**
  * Run universal pattern checks for a given language against a project.
  * Adds checks to the `result` object; returns a small stat block.
  */
@@ -405,15 +427,8 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
         // Errors drop to warning (still reported, no longer a build verdict);
         // warnings and below drop to info, as before.
         if (inTestScope) severity = severity === 'error' ? 'warning' : 'info';
-        const hit = p.pattern.exec(line);
-        if (!hit) continue;
-
-        // A pattern may carry an `exempt` PROOF that this matched line is the
-        // legitimate form of the shape (src/core/language-idioms.js). The
-        // finding is dropped only when the proof completes; every proof
-        // answers false on anything it cannot establish, so the rule fires.
-        if (typeof p.exempt === 'function'
-            && p.exempt(line, { lines, index: i, col: hit.index, content })) continue;
+        if (!p.pattern.test(line)) continue;
+        if (lineIsExempt(p, line, lines, i, content)) continue;
 
         // A pattern may prove a matched line is materially safer than the
         // rule's headline case (e.g. shell interpolation of a provable

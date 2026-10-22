@@ -213,17 +213,24 @@ function isInsideQuoteMacro(line, ctx) {
  * `TODO("Not yet implemented")`, or `TODO("implement later")` is a placeholder
  * and still fires.
  */
-function isUnsupportedFeatureTodo(line) {
-  const m = /\bTODO\s*\(\s*"((?:[^"\\]|\\.)+)"\s*\)/.exec(line);
+function isUnsupportedFeatureTodo(line, ctx) {
+  const m = /^TODO\s*\(\s*"((?:[^"\\]|\\.)+)"\s*\)$/.exec(ctx.m[0]);
   if (!m) return false;
   return /\bunsupported\b|\bnot\s+supported\b|\b(?:does|do|did)(?:n't|\s+not)\s+support\b|\bnot\s+available\b/i.test(m[1]);
 }
 
+/**
+ * Adapt an idiom proof `(line, ctx)` to the checker's hook shape
+ * `(line, lines, index, match, content)` — the same leading arguments every
+ * other `exempt` takes, so proofs from different batches are interchangeable.
+ */
+const withCtx = (fn) => (line, lines, index, m, content) => fn(line, { lines, index, col: m.index, content, m });
+
 module.exports = {
-  isPythonStartupFileExec,
-  isInteractivePromptEval,
-  isInsideStringLiteral,
-  isLiteralOnlyCommandWrapper,
-  isInsideQuoteMacro,
-  isUnsupportedFeatureTodo,
+  isPythonStartupFileExec: withCtx(isPythonStartupFileExec),
+  isInteractivePromptEval: withCtx(isInteractivePromptEval),
+  isInsideStringLiteral: withCtx(isInsideStringLiteral),
+  isLiteralOnlyCommandWrapper: withCtx(isLiteralOnlyCommandWrapper),
+  isInsideQuoteMacro: withCtx(isInsideQuoteMacro),
+  isUnsupportedFeatureTodo: withCtx(isUnsupportedFeatureTodo),
 };
