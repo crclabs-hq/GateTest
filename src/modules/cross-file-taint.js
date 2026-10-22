@@ -1047,7 +1047,8 @@ class CrossFileTaintModule extends BaseModule {
       }
     };
     walk(root);
-    return out;
+    // Same size ceiling as BaseModule._collectFiles (one definition).
+    return this._sizeLimits(root).filter(out, root);
   }
 
   _resolve(spec, fromDir, fileSet) {
