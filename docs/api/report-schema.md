@@ -44,6 +44,10 @@ At version 1, `deprecated` is empty.
 - `findings` - ranked, cross-module-deduplicated findings; what to display.
 - `findingSummary` - counts over `findings` (may be `null` if the registry failed).
 - `overrides` - accepted-risk overrides that applied this run; never merged into `findings`.
+  Each carries `until` and `untilSource` (`explicit`, `default` — 90 days, printed —
+  `legacy-default` or `undated`, both warned), `expired`, and `findings` / `modules`:
+  every report of the defect it covered, across modules. A finding it covers has
+  `overriddenBy` set and `blocking: false`.
 - `flaky` - tests the flaky-test ledger measured as flaky that failed this run
   (`name`, `state`, `flips`, `runs`, `expiresAt`, ...). `state` is `quarantined`
   (the failure is a warning, not a block), `expired` (blocking again),

@@ -156,7 +156,11 @@ describe('Build bar — age is only a problem when main has moved on', () => {
     });
     try {
       const { getBuildStatus } = loadTs('app/lib/admin-build-status.ts', {
-        '@/app/data/build-info.json': { commit: 'a'.repeat(40), builtAt: new Date(Date.now() - 3 * DAY).toISOString() },
+        // The build stamp is one definition (app/lib/engine-build.js,
+        // onboarding PR 13); this fixture is a 3-day-old build.
+        '@/app/lib/engine-build': {
+          buildStamp: () => ({ version: '1.0.0', commit: 'a'.repeat(40), builtAt: new Date(Date.now() - 3 * DAY).toISOString() }),
+        },
       });
       return await getBuildStatus();
     } finally {

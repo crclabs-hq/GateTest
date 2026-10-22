@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { REPORT_SCHEMA_VERSION } = require('../core/report-schema');
+const { REPORT_FILE_NAMES } = require('../core/report-paths');
 
 class JunitReporter {
   constructor(runner, config) {
@@ -25,7 +26,7 @@ class JunitReporter {
       fs.mkdirSync(reportDir, { recursive: true });
     }
 
-    const outputPath = path.join(reportDir, 'gatetest-results.xml');
+    const outputPath = path.join(reportDir, REPORT_FILE_NAMES.junit);
     fs.writeFileSync(outputPath, xml);
   }
 
