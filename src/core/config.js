@@ -803,6 +803,12 @@ const DEFAULT_CONFIG = {
   // lines. The default is the array shape; `_deepMerge` (below) preserves
   // whichever shape the customer's file actually uses.
   ignore: [],
+
+  // Per-file size ceiling for content scanning (src/core/scan-limits.js):
+  // bytes, or a string such as "4mb"; null = the default (1 MiB); 0 / "off"
+  // removes it. A file over the ceiling is reported "not checked", never
+  // skipped silently.
+  maxFileSize: null,
 };
 
 /**
