@@ -374,7 +374,7 @@
     {
       "id": "decision-fix-tier-allowlist",
       "kind": "decision",
-      "title": "Paid fix route accepts any paid scan, including 9 Quick / 9 Full (sold scan-only)",
+      "title": "Paid fix route accepts any paid scan, including $29 Quick / $99 Full (sold scan-only)",
       "ref": "website/app/api/scan/fix/route.ts (PaymentIntent check ~621-680, tier ~1312-1316)",
       "state": "Measured 2026-10-21 by a read-only audit: no tier allow-list, so a Quick-scan payment can obtain a fix PR. Billing logic, Boss Rule #3.",
       "nextAction": "Craig says yes/no to allowing only scan_fix + forensic (+ MCP key path); then a session builds it with a control pair",
