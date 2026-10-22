@@ -35,6 +35,7 @@ const { crawlReportPaths, crawlExitCode, crawlResultLabel, buildCrawlFindings, c
 const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('../src/core/convergence-guard');
 const { resolveReportDir, ENV_REPORT_DIR, ENV_NO_ARTIFACTS } = require('../src/core/report-paths');
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
+const { CI_HOST_IDS } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
 
 /** The usage error for a --module / --suite name that does not exist, or null. */
@@ -313,7 +314,8 @@ const HELP = `
                        GITHUB_ACTIONS env var is set, so CI workflows
                        get this for free. Pass explicitly to force it
                        on outside Actions (e.g. local debugging).
-    --ci-init <type>   Generate CI config: github, gitlab, circleci
+    --ci-init <type>   Generate CI config: ${CI_HOST_IDS.join(', ')}.
+                       Never overwrites a different existing file.
     --project <path>   Set project root (default: cwd)
     --report-dir <path>
                        Redirect every report (JSON/HTML/SARIF/JUnit/
@@ -753,9 +755,17 @@ async function main() {
   // CI config generation
   if (args.ciInit) {
     const { CiGenerator } = require('../src/core/ci-generator');
-    const gen = new CiGenerator(projectRoot);
-    const outPath = gen.generate(args.ciInit);
-    console.log(`\n[GateTest] CI config generated: ${outPath}\n`);
+    let result;
+    try {
+      result = new CiGenerator(projectRoot).generate(args.ciInit);
+    } catch (err) {
+      // An unknown host, or a different pipeline file already there: nothing
+      // was written, and the operator decides what happens next.
+      console.error(`\n[GateTest] ${err.message}\n`);
+      process.exit(USAGE_EXIT_CODE);
+    }
+    const verb = result.status === 'written' ? 'generated' : 'already up to date';
+    console.log(`\n[GateTest] CI config ${verb}: ${result.outPath}\n`);
     return;
   }
 

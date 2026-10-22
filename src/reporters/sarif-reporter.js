@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { siteUrl } = require('../core/site-url');
+const { REPORT_FILE_NAMES } = require('../core/report-paths');
 // The SARIF driver version is shown next to every alert in GitHub Security.
 // It was hardcoded at '1.1.0' while the product shipped 1.61.0 — customers
 // reading their own security tab saw a version that never existed in this
@@ -176,7 +177,7 @@ class SarifReporter {
       fs.mkdirSync(reportDir, { recursive: true });
     }
 
-    const outputPath = path.join(reportDir, 'gatetest-results.sarif');
+    const outputPath = path.join(reportDir, REPORT_FILE_NAMES.sarif);
     fs.writeFileSync(outputPath, JSON.stringify(sarif, null, 2));
   }
 

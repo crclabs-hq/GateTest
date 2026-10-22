@@ -289,7 +289,7 @@ Works with Claude Code, Cursor, Windsurf, Continue, and Cline. See [`packages/mc
 
 Visit [gatetest.io/web](https://gatetest.io/web) and paste any URL. You get a free preview and a paid full report. For WordPress sites use [gatetest.io/wp](https://gatetest.io/wp).
 
-### Wire it into CI — GitHub, GitLab, or CircleCI
+### Wire it into CI — GitHub, GitLab, CircleCI, or Bitbucket
 
 Don't hand-write the pipeline. One command scaffolds a complete, conventional config:
 
@@ -297,6 +297,7 @@ Don't hand-write the pipeline. One command scaffolds a complete, conventional co
 gatetest --ci-init github     # .github/workflows/gatetest.yml
 gatetest --ci-init gitlab     # .gitlab-ci.yml
 gatetest --ci-init circleci   # .circleci/config.yml
+gatetest --ci-init bitbucket  # bitbucket-pipelines.yml
 ```
 
 Each generated config gates the right thing at the right time rather than running
@@ -304,9 +305,12 @@ everything everywhere: a **quick, diff-scoped** scan on merge requests and pull
 requests, a **full** scan on the main branch, and a separate security stage. JUnit
 and SARIF are emitted to `.gatetest/reports/` and wired into the platform's native
 test-reporting and artifact storage, so failures show up in the UI instead of only
-in the log.
+in the log. Every job runs the published CLI (`npx -p @gatetest/cli gatetest`), so
+nothing is installed into your project, and `--ci-init` never overwrites a pipeline
+file you already have (generate into an empty directory with `--project <dir>` and
+copy the jobs you want instead).
 
-On any other CI — Jenkins, Buildkite, Bitbucket, Drone — the CLI is the whole
+On any other CI — Jenkins, Buildkite, Drone — the CLI is the whole
 integration:
 
 ```bash

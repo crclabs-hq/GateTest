@@ -23,6 +23,31 @@ const path = require('path');
 /** Default reports directory, relative to the project root. */
 const DEFAULT_REPORT_DIR = '.gatetest/reports';
 
+/**
+ * File names each reporter writes inside the reports directory. The CI
+ * templates (src/core/ci-templates) publish these by name, so they live
+ * here once: until 2026-10-15 the generated GitHub workflow uploaded
+ * `gatetest-report.html`, a file no reporter has ever written (the HTML
+ * reporter writes `gatetest-report-latest.html`), and nothing noticed.
+ */
+const REPORT_FILE_NAMES = Object.freeze({
+  junit: 'gatetest-results.xml',
+  sarif: 'gatetest-results.sarif',
+  latestJson: 'gatetest-report-latest.json',
+  latestHtml: 'gatetest-report-latest.html',
+});
+
+/**
+ * The default-location path of one report, repo-relative and POSIX-joined,
+ * as a CI file names it.
+ * @param {keyof typeof REPORT_FILE_NAMES} kind
+ */
+function defaultReportPath(kind) {
+  const name = REPORT_FILE_NAMES[kind];
+  if (!name) throw new Error(`Unknown report kind: ${kind}. Known: ${Object.keys(REPORT_FILE_NAMES).join(', ')}`);
+  return `${DEFAULT_REPORT_DIR}/${name}`;
+}
+
 /** Default root the memory stores live under, relative to the project root. */
 const DEFAULT_ROOT_DIR = '.gatetest';
 
@@ -74,6 +99,8 @@ function artifactsDisabled() {
 module.exports = {
   DEFAULT_REPORT_DIR,
   DEFAULT_ROOT_DIR,
+  REPORT_FILE_NAMES,
+  defaultReportPath,
   ENV_REPORT_DIR,
   ENV_NO_ARTIFACTS,
   resolveReportDir,
