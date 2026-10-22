@@ -137,7 +137,11 @@ async function listPushTargets(sql, now = new Date()) {
   return (rows || []).map((r) => ({ id: r.id, token: r.apns_token, environment: r.apns_environment }));
 }
 
-/** Append an audit row. Throws when the write fails so callers can fail closed. */
+/**
+ * Append an audit row. Throws when the write fails so callers can fail closed.
+ * @param {Function} sql
+ * @param {{ deviceId?: string|null, action: string, target?: string|null, outcome: string, detail?: string|null, now?: Date }} row
+ */
 async function audit(sql, { deviceId = null, action, target = null, outcome, detail = null, now = new Date() }) {
   await sql`INSERT INTO ops_app_audit (at, device_id, action, target, outcome, detail)
     VALUES (${iso(now)}, ${deviceId}, ${action}, ${target}, ${outcome}, ${detail ? String(detail).slice(0, 500) : null})`;

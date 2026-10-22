@@ -288,6 +288,17 @@ const ALLOWLIST = new Map([
   ['website/app/api/admin/secrets/[name]/route.ts', 'secrets panel: lib/secrets/http.ts requireAdmin() → requireAdminRoute (+ step-up)'],
   ['website/app/api/admin/secrets/[name]/reveal/route.ts', 'secrets panel: lib/secrets/http.ts requireAdmin() → requireAdminRoute (+ step-up)'],
   ['website/app/api/admin/secrets/[name]/verify/route.ts', 'secrets panel: lib/secrets/http.ts requireAdmin() → requireAdminRoute'],
+
+  ['website/app/api/admin/app/pair/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that every handler goes through runOpsRoute'],
+  ['website/app/api/admin/app/overview/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that every handler goes through runOpsRoute'],
+  ['website/app/api/admin/app/merges/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that every handler goes through runOpsRoute'],
+  ['website/app/api/admin/app/merges/[number]/merge/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that every handler goes through runOpsRoute'],
+  ['website/app/api/admin/app/owner/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that every handler goes through runOpsRoute'],
+  ['website/app/api/admin/app/owner/[id]/done/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that every handler goes through runOpsRoute'],
+  ['website/app/api/admin/app/support/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that every handler goes through runOpsRoute'],
+  ['website/app/api/admin/app/spend/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that every handler goes through runOpsRoute'],
+  ['website/app/api/admin/app/devices/apns/route.ts', 'Ops iPhone app endpoint: called by the phone with a device bearer token (+ signature for actions), authenticated in lib/ops-app/app-api.js; tests/ops-app-wiring.test.js pins that every handler goes through runOpsRoute'],
+  ['website/app/api/admin/app/alerts/tick/route.ts', 'a cron trigger, gated by the CRON_SECRET bearer (constant-time compare, no secret means refused) — the caller is a machine with no admin session'],
 ]);
 
 function handlers(src) {
