@@ -28,14 +28,14 @@ const PUBLISHABLE_KEY = ['pk', 'live', '9f2b7c1d4e6a8b0c2d4e6f8a1b3c5d7e9f0a2b4c
 // A real-shaped PKCS#1 header plus a few base64 lines. The body is not a
 // valid key (the classifier only reads the header) but the shape is exact.
 const RSA_KEY_FILE = [
-  '-----BEGIN RSA PRIVATE KEY-----',
+  '-----BEGIN RSA PRIVATE KEY-----', // gluecron:allow-secret — scanner fixture, not a key
   'MIICXgIBAAKBgQCfn8uP4FuHaaAPrMkcl1fNMQM5EGMT4nnNxxxxxxxxxxxxxxxxxxxx',
   'AAAAB3NzaC1yc2EAAAADAQABAAABAQC7vbqajDw4o6gJy8UtmIbkcpnkO3Kwc4qkQ5w',
   '-----END RSA PRIVATE KEY-----',
   '',
 ].join('\n');
-const PKCS8_KEY_FILE = '-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n';
-const OPENSSH_KEY_FILE = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABlwAAAAdzc2gtcn\n-----END OPENSSH PRIVATE KEY-----\n';
+const PKCS8_KEY_FILE = '-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n'; // gluecron:allow-secret — scanner fixture, not a key
+const OPENSSH_KEY_FILE = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABlwAAAAdzc2gtcn\n-----END OPENSSH PRIVATE KEY-----\n'; // gluecron:allow-secret — scanner fixture, not a key
 const CERT_FILE = '-----BEGIN CERTIFICATE-----\nMIICpDCCAYwCCQCyP27z3r0PFjANBgkqhkiG9w0BAQsFADAUMRIwEAYDVQQDDAlsb2Nh\n-----END CERTIFICATE-----\n';
 const CA_BUNDLE_FILE = '##\n## Bundle of CA Root Certificates\n##\n\n' + CERT_FILE;
 
@@ -277,7 +277,7 @@ describe('secrets — corpus6: private key files are read, not inferred from .gi
 
   it('the inline PEM pattern learned the OpenSSH and PGP forms too', async () => {
     const found = fileFindings(await scan({
-      'src/keys.ts': 'const k = `-----BEGIN OPENSSH PRIVATE KEY-----\nconst p = `-----BEGIN PGP PRIVATE KEY BLOCK-----\n',
+      'src/keys.ts': 'const k = `-----BEGIN OPENSSH PRIVATE KEY-----\nconst p = `-----BEGIN PGP PRIVATE KEY BLOCK-----\n', // gluecron:allow-secret — scanner fixture, not a key
     }));
     assert.strictEqual(found.length, 1);
     assert.strictEqual(found[0].details.length, 2);
@@ -299,5 +299,48 @@ describe('secrets — fixture/example/mock paths are matched by segment and toke
     for (const p of ['src/mockingbird.ts', 'packages/counterexample-search/index.ts', 'src/examplesearch/x.js', 'lib/fixturesque.js', 'src/app.js']) {
       assert.ok(!re.test(p), p);
     }
+  });
+});
+
+// -----------------------------------------------------------------------------
+// A .env with no assignment holds nothing to leak (2026-10-21)
+// -----------------------------------------------------------------------------
+// jasontaylordev/CleanArchitecture src/Web/ClientApp-React/.env:
+//   # Vite environment variables
+//   # Variables must be prefixed with VITE_ to be exposed to client code
+// The file is committed as documentation of where the variables go. "A matching
+// file exists in the tree" turned the missing `.env` .gitignore line into a
+// blocking error on the strength of its NAME. The error needs a file that can
+// leak: at least one KEY=value line. A real assignment, an `export`, a file we
+// cannot read, and `.env.local` with a value all still escalate.
+describe('secrets — a comments-only .env does not make the missing .gitignore line an error', () => {
+  const sev = (found) => byId(found, 'secrets:gitignore-.env').severity;
+
+  it('warning: a .env that is only comments and blank lines (CleanArchitecture ClientApp-React/.env)', async () => {
+    const found = await scan({
+      'src/Web/ClientApp-React/.env': '# Vite environment variables\n# Variables must be prefixed with VITE_ to be exposed to client code\n\n',
+      'src/index.ts': 'export {};\n',
+    });
+    assert.strictEqual(sev(found), 'warning');
+  });
+
+  it('warning: an empty .env', async () => {
+    assert.strictEqual(sev(await scan({ '.env': '' })), 'warning');
+  });
+
+  it('error: a .env with a real KEY=value, an export, or a value after a comment', async () => {
+    for (const body of ['VITE_API_URL=https://api.example.test\n', 'export DEBUG=1\n', '# local settings\nPORT = 3000\n']) {
+      assert.strictEqual(sev(await scan({ 'app/.env': body })), 'error', body);
+    }
+  });
+
+  it('error: .env.local with a value escalates the same way; a commented-out assignment does not', async () => {
+    assert.strictEqual(sev(await scan({ '.env.local': 'SECRET_THING=abc\n' })), 'error');
+    assert.strictEqual(sev(await scan({ '.env.local': '# SECRET_THING=abc\n' })), 'warning');
+  });
+
+  it('error: one commented .env does not hide a second, real one elsewhere in the tree', async () => {
+    const found = await scan({ 'a/.env': '# nothing here\n', 'b/.env': 'TOKEN_SOURCE=vault\n' });
+    assert.strictEqual(sev(found), 'error');
   });
 });

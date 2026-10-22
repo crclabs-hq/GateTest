@@ -464,3 +464,32 @@ module.exports = router;
     assert.match(r.errors[0].meta.message, /POST \/api\/versions\/1\/publish/);
   });
 });
+
+// fastify integration/server.js (2026-10-21, corpus): the root-level
+// integration/ directory holds a server its own test.sh curls. It is a test
+// harness by the engine's one definition (src/core/test-paths.js), so its
+// unauthenticated routes are not a production surface. The identical routes
+// anywhere else still fire.
+describe('authBypass — a root integration/ harness is not an attack surface', () => {
+  const SERVER = `
+const Fastify = require('../fastify')
+const fastify = Fastify()
+fastify.post('/post/:id', async function (request, reply) {
+  const { id } = request.params
+  reply.code(201).send({ data: id })
+})
+fastify.delete('/delete/:id', async function (request, reply) {
+  reply.code(204).send({})
+})
+`;
+  it('integration/server.js stays quiet', async () => {
+    const r = await scan({ 'integration/server.js': SERVER });
+    assert.deepEqual(r.findings.map((c) => c.id), []);
+  });
+  it('the same routes in src/integration/server.js and src/server.js still fire', async () => {
+    for (const file of ['src/integration/server.js', 'src/server.js']) {
+      const r = await scan({ [file]: SERVER });
+      assert.equal(r.findings.length, 1, `${file}: ${JSON.stringify(r.checks)}`);
+    }
+  });
+});

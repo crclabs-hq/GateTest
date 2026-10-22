@@ -487,3 +487,39 @@ describe('AccessibilityModule — repo-defined components collapse to their defi
     assert.deepStrictEqual(f.map((c) => c.line), [2, 2]);
   });
 });
+
+describe('AccessibilityModule — html-lang given by a template expression (2026-10-21)', () => {
+  // django/contrib/admin/templates/admin/base.html:3 and
+  // django/views/templates/default_urlconf.html:4 —
+  //   <html lang="{{ LANGUAGE_CODE|default:"en-us" }}" dir="…">
+  // `lang` IS present; its value is a template expression the engine fills in.
+  // The check wanted a word character right after the opening quote, so every
+  // server-rendered template that computes its language read as having none.
+  // django/contrib/admin/templates/admin/popup_response.html:2 is a bare
+  // `<html>` and is still reported.
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-a11y-lang-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const w = (rel, c) => { const f = path.join(tmp, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c); };
+  const run = async () => { const r = makeResult(); await new AccessibilityModule().run(r, { projectRoot: tmp, getModuleConfig() { return {}; }, get() { return null; } }); return r.checks.filter((c) => !c.passed && c.name.startsWith('a11y:html-lang:')).map((c) => c.name); };
+  const page = (htmlTag) => `{% load i18n static tz %}<!DOCTYPE html>\n{% get_current_language as LANGUAGE_CODE %}\n${htmlTag}\n<head>\n<title>t</title>\n</head>\n<body><main>x</main></body>\n</html>\n`;
+
+  it('silent: Django / Jinja / ERB / PHP / ${} expressions as the lang value', async () => {
+    w('t/django.html', page('<html lang="{{ LANGUAGE_CODE|default:"en-us" }}" dir="{{ LANGUAGE_BIDI|yesno:\'rtl,ltr,auto\' }}">'));
+    w('t/tag.html', page('<html lang="{% get_current_language %}">'));
+    w('t/erb.html', page('<html lang="<%= I18n.locale %>">'));
+    w('t/php.html', page('<html lang="<?= $lang ?>">'));
+    w('t/dollar.html', page('<html lang="${locale}">'));
+    assert.deepStrictEqual(await run(), []);
+  });
+
+  it('still fires: no lang, an empty lang, a lang that is not a value', async () => {
+    w('t/bare.html', page('<html>'));
+    w('t/empty.html', page('<html lang="">'));
+    w('t/brace.html', page('<html lang="{">'));
+    w('t/other.html', page('<html data-lang="{{ x }}">'));
+    assert.deepStrictEqual((await run()).sort(), [
+      'a11y:html-lang:t/bare.html', 'a11y:html-lang:t/brace.html', 'a11y:html-lang:t/empty.html', 'a11y:html-lang:t/other.html',
+    ]);
+  });
+});

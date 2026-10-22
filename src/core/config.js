@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { innerHtmlAssignmentIsSafe } = require('./inner-html-safety');
+const { everyEvalIsFixedLiteral } = require('./static-literal');
 const { ENV_REPORT_DIR, ENV_NO_ARTIFACTS } = require('./report-paths');
 
 /**
@@ -654,7 +655,9 @@ const DEFAULT_CONFIG = {
         { pattern: /console\.(log|debug|info)\(/g, message: 'console.log/debug/info found' },
         { pattern: /\bdebugger\b/g, message: 'debugger statement found' },
         { pattern: /\/\/\s*(TODO|FIXME|HACK|XXX)/gi, message: 'Unresolved TODO/FIXME/HACK/XXX comment' },
-        { pattern: /(?<![\w.$])eval\s*\(/g, message: 'eval() usage detected' },
+        // safeIf: every eval on the line takes one fixed string literal —
+        // the same predicate as the security module's eval rule.
+        { pattern: /(?<![\w.$])eval\s*\(/g, message: 'eval() usage detected', safeIf: everyEvalIsFixedLiteral },
         { pattern: /new\s+Function\s*\(/g, message: 'Function constructor usage detected' },
         // safeIf shares ONE predicate with the security module's innerHTML
         // rule (src/core/inner-html-safety.js). Without it this rule failed

@@ -33,3 +33,21 @@ describe('test-paths — one definition, imported', () => {
     assert.strictEqual(isTestPath('src/attestation.js'), false);
   });
 });
+
+describe('test-paths — a repo-root integration/ harness (fastify, nest; 2026-10-21)', () => {
+  // fastify keeps `integration/server.js` + `integration/test.sh` at the root: a
+  // server the shell script curls. nest keeps `integration/microservices/…`.
+  // The directory is a harness ONLY at the project root — `src/integration/`
+  // is where an application keeps its third-party integrations, and
+  // `integrations/` / `integration-service/` are different words.
+  it('root-level integration/ is a harness', () => {
+    for (const p of ['integration/server.js', 'integration/microservices/src/app.controller.ts', 'integration\\server.js']) {
+      assert.strictEqual(isTestPath(p), true, p);
+    }
+  });
+  it('NEGATIVE CONTROL: the word anywhere else, or as part of another segment, is application code', () => {
+    for (const p of ['src/integration/stripe.js', 'packages/api/integration/server.js', 'integrations/slack.js', 'integration-service/server.js', 'integration.js', 'src/integrationRoutes.js']) {
+      assert.strictEqual(isTestPath(p), false, p);
+    }
+  });
+});

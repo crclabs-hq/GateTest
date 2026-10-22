@@ -92,6 +92,7 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { splitTopLevel } = require('../core/source-strip');
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -679,7 +680,7 @@ class CrossFileTaintModule extends BaseModule {
       if (isTaintSource) {
         // Destructure: const { id, name } = req.body
         const destruct = TAINT_DESTRUCT_RE.exec(sinkSafeLine);
-        if (destruct) {
+        if (destruct && !this._isBoundQueryOutput(destruct[2])) {
           for (const part of destruct[1].split(',')) {
             const t = part.trim().split(':')[0].trim(); // handle { id: userId }
             if (t && /^\w+$/.test(t)) markTainted(t, sinkSafeLine);
@@ -687,7 +688,7 @@ class CrossFileTaintModule extends BaseModule {
         }
         // Direct assignment: const userId = req.params.id
         const assign = TAINT_ASSIGN_RE.exec(sinkSafeLine);
-        if (assign && isTaintSource) {
+        if (assign && isTaintSource && !this._isBoundQueryOutput(assign[2])) {
           if (/^\w+$/.test(assign[1])) markTainted(assign[1], sinkSafeLine);
         }
         // Parameter receives req directly: function foo(req, res) — we
@@ -887,6 +888,42 @@ class CrossFileTaintModule extends BaseModule {
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
+
+  /**
+   * Is this right-hand side the OUTPUT of a query whose SQL text carries no
+   * request input — the request reaches the call only as bound parameters?
+   *
+   *   const rows = stmt.all(...toSqliteParams(request.params));
+   *   const rows = await db.query('SELECT … WHERE id = $1', [req.query.id]);
+   *
+   * `rows` is what the database returned, not what the client sent, and the
+   * call is parameterised; tainting it made the declaration its own sink's
+   * argument (prisma sqlite-driver.ts:100, 2026-10-21). In a prepared
+   * statement call (`stmt` / `statement` receiver) every argument is a bound
+   * value; in `query(sql, params)` the first one is the SQL text. A source
+   * ANYWHERE else on the right-hand side, or in the SQL text, and the answer
+   * is no — as it is for a call whose arguments run past the line.
+   * `rhs` is the masked right-hand side (strings blanked, `${…}` holes live).
+   */
+  _isBoundQueryOutput(rhs) {
+    const sink = SINKS[0];
+    const m = sink.re.exec(rhs || '');
+    if (!m || (sink.not && sink.not.test(rhs))) return false;
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let k = open; k < rhs.length; k += 1) {
+      if (rhs[k] === '(') depth += 1;
+      else if (rhs[k] === ')' && --depth === 0) { close = k; break; }
+    }
+    if (close === -1) return false;
+    const hasSource = (text) => TAINT_SOURCE_RES.some((re) => re.test(text));
+    if (hasSource(rhs.slice(0, open)) || hasSource(rhs.slice(close + 1))) return false;
+    const args = splitTopLevel(rhs.slice(open + 1, close), ',');
+    const preparedStatement = /(?:[Ss]tmt|[Ss]tatement)\s*\.\s*(?:execute|run|all)\s*\($/.test(m[0]);
+    const sqlText = preparedStatement ? [] : args.slice(0, 1);
+    return !sqlText.some(hasSource);
+  }
 
   _lineReferencesVar(line, varName) {
     // The variable as a whole token — not part of a longer identifier, and
