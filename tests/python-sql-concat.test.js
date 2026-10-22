@@ -110,4 +110,68 @@ describe('python:sql-concat — placeholders and quoted identifiers', () => {
       '',
     ].join('\n')), [2, 4, 8]);
   });
+  // Review of #6803 (independent, 2026-10-22): the proof judged the FIRST call
+  // on the line and the whole line was then cleared; and it saw only a plain
+  // `name =` binding. Each probe below fired on the base and went quiet.
+  it('still fires: a second call on the same line is judged on its own (every call, not the first)', async () => {
+    assert.deepStrictEqual(await lines([
+      'def a(self, cur, request, connection):',                                                                            // 1
+      '    table = connection.ops.quote_name("t")',                                                                         // 2
+      '    cur.execute("DELETE FROM %s" % table); cur.execute("DELETE FROM %s" % request.args["t"])',                       // 3
+      'def b(self, cur, request):',                                                                                         // 4
+      '    cur.execute("SELECT %s", [1]); cur.execute("SELECT " + request.args["t"])',                                      // 5
+      'def c(self, cur, request, connection):',                                                                             // 6
+      '    cur.execute("SELECT %s", [1]); cur.execute(f"SELECT {request.args}")',                                           // 7 a call we cannot judge
+      '',
+    ].join('\n')), [3, 5, 7]);
+  });
+
+  it('quiet control: two calls on one line that are each bound or quoted', async () => {
+    assert.deepStrictEqual(await lines([
+      'def a(self, cur, connection):',
+      '    table = connection.ops.quote_name("t")',
+      '    cur.execute("DELETE FROM %s" % table); cur.execute("SELECT %s", [1])',
+      '    cur.execute("SELECT %s", [1])  # the query (slow one)',
+      '',
+    ].join('\n')), []);
+  });
+
+  it('still fires: the quoted name was later rebound by any form', async () => {
+    assert.deepStrictEqual(await lines([
+      'def a(self, cur, request, connection):',                          // 1
+      '    table = connection.ops.quote_name("t")',                       // 2
+      '    table += request.args["t"]',                                   // 3  augmented
+      '    cur.execute("DELETE FROM %s" % table)',                        // 4
+      'def b(self, cur, request, connection):',                          // 5
+      '    table = connection.ops.quote_name("t")',                       // 6
+      '    for table in request.args:',                                   // 7  loop target
+      '        cur.execute("DELETE FROM %s" % table)',                    // 8
+      'def c(self, cur, request, connection):',                          // 9
+      '    table = connection.ops.quote_name("t")',                       // 10
+      '    table, other = request.args["t"], 1',                          // 11 tuple
+      '    cur.execute("DELETE FROM %s" % table)',                        // 12
+      'def d(self, cur, request, connection):',                          // 13
+      '    table = connection.ops.quote_name("t")',                       // 14
+      '    with request.open() as table:',                                // 15 with ... as
+      '        cur.execute("DELETE FROM %s" % table)',                    // 16
+      'def e(self, cur, request, connection):',                          // 17
+      '    table = connection.ops.quote_name("t")',                       // 18
+      '    if (table := request.args["t"]):',                             // 19 walrus
+      '        cur.execute("DELETE FROM %s" % table)',                    // 20
+      'def f(self, cur, request, connection):',                          // 21
+      '    cur.execute("DELETE FROM %s" % table)',                        // 22 use BEFORE the only binding
+      '    table = connection.ops.quote_name("t")',                       // 23
+      '',
+    ].join('\n')), [4, 8, 12, 16, 20, 22]);
+  });
+
+  it('quiet control: the only binding is the quoter call, with a trailing comment', async () => {
+    assert.deepStrictEqual(await lines([
+      'def a(self, cur, connection, other):',
+      '    table = connection.ops.quote_name(other)  # identifier, quoted',
+      '    n = 3',
+      '    cur.execute("DELETE FROM %s" % table)',
+      '',
+    ].join('\n')), []);
+  });
 });
