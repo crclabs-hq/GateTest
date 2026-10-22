@@ -47,7 +47,36 @@ const TOLERANT_EXIT = new Set([
   'jq', 'yq', 'head', 'tail', 'read',
   'git diff', 'git grep', 'git check-ignore', 'git ls-files', 'git show-ref',
   'npm ls', 'docker inspect', 'docker ps',
+  // `git remote add` fails only when the remote already exists: the exit code
+  // answers "already configured", and an idempotent setup needs the tolerance
+  // under `set -e` (laravel/framework bin/split.sh:16). Matched as THREE words,
+  // so `git remote set-url` / `git push` keep blocking.
+  'git remote add',
 ]);
+
+/**
+ * An optional seed of a local env file from its checked-in template:
+ * `cp .env.example .env || true`. The template is absent in some checkouts by
+ * design (trpc main.yml:154 runs the `cp` over a 19-directory matrix of which
+ * only one carries a `.env.example`), so a missing source is the answer, not a
+ * failure. Judged on BASENAMES — the source must BE a template name and the
+ * destination `.env` / `.env.local` — so `not.env.example`, `.env.production`
+ * and a build artefact copied into place all keep blocking.
+ */
+const ENV_TEMPLATE_BASENAMES = new Set(['.env.example', '.env.sample', '.env.template', '.env.dist']);
+const ENV_SEED_TARGETS = new Set(['.env', '.env.local']);
+function isOptionalEnvSeed(command) {
+  // `${{ matrix.dir }}` holds spaces and would split a path into words.
+  const cmd = String(command).replace(/\$\{\{[^}]*\}\}/g, 'X');
+  const at = cmd.search(/\|\|\s*true\b/);
+  if (at < 0) return false;
+  const words = cmd.slice(0, at).trim().split(/\s+/);
+  if (words[0] !== 'cp') return false;
+  const args = words.slice(1).filter((w) => !w.startsWith('-'));
+  if (args.length !== 2) return false;
+  const base = (p) => p.replace(/^["']|["']$/g, '').split('/').pop();
+  return ENV_TEMPLATE_BASENAMES.has(base(args[0])) && ENV_SEED_TARGETS.has(base(args[1]));
+}
 
 /**
  * Teardown of something that may already be gone, and read-only diagnostics
@@ -208,6 +237,7 @@ function guardedCommandHead(masked) {
   const two = `${words[0]} ${words[1] || ''}`.trim();
   if (TOLERANT_EXIT.has(two)) return two;
   const three = `${two} ${words[2] || ''}`.trim();
+  if (TOLERANT_EXIT.has(three)) return three;
   if (TEARDOWN_OR_READONLY.has(three)) return three;
   if (TEARDOWN_OR_READONLY.has(two)) return two;
   return words[0];
@@ -300,6 +330,7 @@ class BashSafetyModule extends BaseModule {
       for (const rule of RULES) {
         if (!rule.pattern.test(codeLine)) continue;
         if (rule.swallowGuard && isTolerantSwallow(rawLine)) continue;
+        if (rule.swallowGuard && isOptionalEnvSeed(this._continuedCommand(lines, idx))) continue;
         // `2>/dev/null || true` is reported once, as devnull-swallow — the
         // same line under pipe-true too doubled every such finding.
         if (rule.code === 'pipe-true' && DEVNULL_SWALLOW_RE.test(codeLine)) continue;
@@ -371,6 +402,7 @@ class BashSafetyModule extends BaseModule {
       for (const rule of RULES) {
         if (rule.pattern.test(stripShellLiterals(cmd))) {
           if (rule.swallowGuard && isTolerantSwallow(cmd)) continue;
+          if (rule.swallowGuard && isOptionalEnvSeed(stripShellLiterals(cmd))) continue;
           const coverage = rule.swallowGuard && isCoverageScript(name);
           result.addCheck(`bash-safety:${rule.code}:package.json:${name}`, false, {
             severity: coverage ? 'warning' : rule.severity,
