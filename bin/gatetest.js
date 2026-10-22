@@ -162,8 +162,12 @@ const HELP = `
     --stop-first       Stop on first module failure
     --fix              Auto-fix safe issues (formatting, imports, etc.)
     --auto-pr          After a failed gate, AI-fix every finding with a file path
-                       and open a pull request with the fixes. Requires gh CLI
-                       authenticated (or GH_TOKEN env var) AND ANTHROPIC_API_KEY.
+                       and open a pull request on your git host with the fixes.
+                       Needs ANTHROPIC_API_KEY plus the host's credentials:
+                       GitHub remote -> gh CLI authenticated (or GH_TOKEN);
+                       Gluecron remote -> GLUECRON_API_TOKEN. Any other host:
+                       the fix branch is pushed and the PR is left for you
+                       ("PR not opened: <reason>" is printed).
                        Use this in CI to turn "gate blocked" into "gate blocked
                        BUT here is a PR to merge."
     --auto-pr-base <ref>    Base branch for the auto-PR (default: current branch)
@@ -1334,7 +1338,9 @@ function printWithheld(orchestration) {
 
 /**
  * Auto-PR runner — applies AI-driven fixes to every finding that has a file
- * path, then opens a pull request via the `gh` CLI.
+ * path, then opens a pull request on the git host
+ * `origin` points at (src/core/auto-pr-host.js: GitHub via `gh`, Gluecron via
+ * GluecronBridge).
  *
  * Uses the full production fix pipeline (iterative retry loop, syntax gate,
  * regression test generation, rich PR body) — same pipeline as /api/scan/fix.
@@ -1344,7 +1350,9 @@ function printWithheld(orchestration) {
  *
  * Pre-conditions checked at runtime:
  *   - We're inside a git repository
- *   - `gh` CLI is on PATH and authenticated (or GH_TOKEN is set)
+ *   - GitHub remote: `gh` CLI is on PATH and authenticated (or GH_TOKEN is set)
+ *   - Gluecron remote: GLUECRON_API_TOKEN is set (else the PR is not opened and
+ *     the pushed branch is reported)
  *   - ANTHROPIC_API_KEY is set
  */
 async function runAutoPr(summary, projectRoot, args) {
@@ -1370,8 +1378,16 @@ async function runAutoPr(summary, projectRoot, args) {
   try { sh('git rev-parse --git-dir'); }
   catch { return { error: 'Not a git repository — auto-PR skipped' }; }
 
-  try { sh('gh --version'); }
-  catch { return { error: 'gh CLI not found on PATH. Install: https://cli.github.com/' }; }
+  // Which git host does `origin` point at? Only the GitHub path needs `gh`
+  // (src/core/auto-pr-host.js is the one remote-URL parser).
+  const { classifyRemote, parseGitRemote, openPullRequest, describeRemote } = require('../src/core/auto-pr-host');
+  let remoteUrl = '';
+  try { remoteUrl = sh('git remote get-url origin').trim(); }
+  catch { return { error: 'No `origin` remote — auto-PR needs one to push the fix branch to' }; }
+  if (classifyRemote(parseGitRemote(remoteUrl)) === 'github') {
+    try { sh('gh --version'); }
+    catch { return { error: 'gh CLI not found on PATH. Install: https://cli.github.com/' }; }
+  }
 
   // BYOK: this is the user's own Anthropic key — calls go straight from this
   // machine to api.anthropic.com; the user controls the spend.
@@ -1490,10 +1506,24 @@ async function runAutoPr(summary, projectRoot, args) {
     }
 
     const prTitle = `GateTest auto-fix — ${allFixes.length} fix${allFixes.length !== 1 ? 'es' : ''} (${totalActionable} findings total)`;
-    const prResult = sh(`gh pr create --base ${JSON.stringify(baseBranch)} --head ${JSON.stringify(fixBranch)} --title ${JSON.stringify(prTitle)} --body ${JSON.stringify(fullPrBody)}`);
-    const prUrl = prResult.trim().split('\n').filter((l) => l.startsWith('https://')).pop();
+    const pr = await openPullRequest({
+      remoteUrl,
+      base: baseBranch,
+      head: fixBranch,
+      title: prTitle,
+      body: fullPrBody,
+      runGh: (base, head, title, body) => sh(`gh pr create --base ${JSON.stringify(base)} --head ${JSON.stringify(head)} --title ${JSON.stringify(title)} --body ${JSON.stringify(body)}`),
+    });
+    if (!pr.opened) {
+      // Three-state: the branch IS pushed; say exactly where and why no PR.
+      return {
+        error: `PR not opened: ${pr.reason}. Branch ${fixBranch} was pushed to origin (${describeRemote(remoteUrl)}).`,
+        branch: fixBranch,
+        fixesApplied: accepted.length,
+      };
+    }
 
-    return { prUrl, fixesApplied: accepted.length, fixesAttempted: fixable.length };
+    return { prUrl: pr.prUrl, fixesApplied: accepted.length, fixesAttempted: fixable.length };
   } catch (err) {
     return { error: `Commit/push/PR step failed: ${err.message?.slice(0, 200) || err}`, fixesApplied: accepted.length };
   }

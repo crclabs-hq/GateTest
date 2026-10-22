@@ -1,6 +1,6 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-20T05:05:00Z",
+  "asOf": "2026-10-21T04:07:00Z",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced; the production box still deploys from it (entry decision-box-origin-flip).",
   "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on Gluecron (gluecron_merge_pr). A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR.",
   "entries": [
@@ -9,7 +9,7 @@
       "kind": "box-step",
       "title": "URGENT: production has deployed nothing since 2026-10-12 — flip the box's deploy origin to Gluecron",
       "ref": "runbook docs/deploy/PULL-DEPLOY.md, section \"The box-side switch\" (steps 1-4)",
-      "state": "Measured 2026-10-20 by Craig on the box: origin is git@github.com:crclabs-hq/GateTest.git at 9b42cb60 (2026-10-12). GitHub main is no longer synced, so every Gluecron merge since then (81 files) is undeployed. Preconditions verified: the box's pull-deploy.sh already has the Gluecron CI gate, and 9b42cb60 is an ancestor of Gluecron main (fast-forward OK).",
+      "state": "Measured 2026-10-20 by Craig on the box: origin is git@github.com:crclabs-hq/GateTest.git at 9b42cb60 (2026-10-12). GitHub main is no longer synced, so every Gluecron merge since then (81 files) is undeployed. Preconditions verified: the box's pull-deploy.sh already has the Gluecron CI gate, and 9b42cb60 is an ancestor of Gluecron main (fast-forward OK). RE-MEASURED 2026-10-21T03:00Z (outside, read-only): gatetest.io/api/platform-status still commit 9b42cb6, lastPullDeploy \"up-to-date\" (against the frozen GitHub main), 0 failures; Gluecron main is 0bb401a, 1519 commits ahead.",
       "nextAction": "Craig runs steps 1-4 (two Gluecron tokens keyboard-to-box, set-url, one manual tick). Then a session prioritises main's ci.yml run so the box's CI check sees GREEN on the exact main commit.",
       "owner": "Craig"
     },
@@ -310,7 +310,7 @@
       "kind": "watch",
       "title": "Quiet estate check, roughly every 4 hours",
       "ref": "Probe gatetest.io/api/platform-status + tallrig.com/api/version; list Gluecron workflow runs on branch main",
-      "state": "Runs as an account-bound scheduled reminder — it DIES with the account (see docs/handoff/ACCOUNT_HANDOFF.md)",
+      "state": "Runs as an account-bound scheduled reminder — it DIES with the account (see docs/handoff/ACCOUNT_HANDOFF.md) MEASURED 2026-10-21T03:00Z: tallrig.com/api/platform-status healthy; gatetest.ai answers 308 to .io; npm @gatetest/cli 1.62.0, @gatetest/mcp-server 1.2.1; tags v1 = v1.62.0.",
       "nextAction": "The active account recreates the reminder after any handover; expected reds documented on entries decision-cron-secret and decision-ufw-tallrig01",
       "owner": "active session account"
     },
@@ -330,6 +330,25 @@
       "ref": "GET /api/v2/repos/:o/:r/actions/runs — offset parameter ignored (GitHub-style page/per_page works); measured independently by two sessions 2026-10-11/12",
       "state": "Caused a false 'empire-smoke schedule dead' finding (made twice); Gluecron session has the defect and the paging workaround",
       "nextAction": "Until fixed upstream: list schedule runs with page/per_page, never offset; verify any 'schedule dead' claim against the paged listing before recording it",
+      "owner": "any session"
+    },
+    {
+      "id": "decision-box158-rotation",
+      "kind": "decision",
+      "title": "Box 158 is destroyed — confirm whether the secrets copied off it were rotated",
+      "ref": "docs/ops/blocking-on-craig.json items anthropic-key-rotate and cron-secret-repo",
+      "state": "Craig, 2026-10-21: box 158 is destroyed. The values and its vault key left it on 2026-09-10, so destroying the box does not revoke them; rotation status is unknown to every session.",
+      "nextAction": "Craig says whether the rotation was done at the rebuild; the session that hears it marks both items done (or leaves them open with the date)",
+      "owner": "Craig"
+    },
+    {
+      "id": "rule-owner-docs-checked-daily",
+      "kind": "pr",
+      "title": "Owner docs are re-checked every session; the Stop hook enforces it",
+      "ref": "branch claude/stoic-brown-q3ldc1 on gluecron.com ccantynz/gatetest (scripts/ops/owner-docs-fresh.js, .claude/scripts/sweep.sh)",
+      "head": "set at push",
+      "state": "Craig, 2026-10-21: \"we can never rely on docs if you dont update them every session\". The Stop hook now rewakes any session, including one that changed no code, until LEDGER.json asOf and blocking-on-craig.json updated carry today",
+      "nextAction": "Merge on GREEN + independent review",
       "owner": "any session"
     }
   ]
