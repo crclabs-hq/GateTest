@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { stabilizeToolOutput } = require('./volatile-text');
 
 // Each alternation is a runner that never reached a test: a missing binary
 // (`/bin/sh: 1: vendor/bin/phpunit: not found` — laravel, where composer had
@@ -81,7 +82,7 @@ function looksLikeToolchainBuildFailure(out) {
 function firstToolchainErrorLine(out) {
   const lines = String(out || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const hit = lines.find((l) => TOOLCHAIN_BUILD_FAILURE_RE.test(l));
-  return (hit || lines[0] || 'unknown error').slice(0, 200);
+  return stabilizeToolOutput(hit || lines[0] || 'unknown error').slice(0, 200);
 }
 
 /**

@@ -73,6 +73,7 @@ function _loadBaselineMatcher(projectRoot) {
  * @returns {string} the rule identity, e.g. `hardcoded-url:localhost`
  */
 const { readPathFilter: _readPathFilter, pathInScope: _pathInScope } = require('./scan-paths');
+const { ScanLimits } = require('./scan-limits');
 const { ruleIdentity: _ruleIdentity } = require('./rule-identity');
 const { isOffline: _isOffline } = require('./offline');
 
@@ -869,6 +870,15 @@ class GateTestRunner extends EventEmitter {
     this._pathFilter = _readPathFilter(this.config);
     this._pathFilterDropped = 0;
     for (const mod of this.modules.values()) mod._scanPathFilter = this._pathFilter;
+
+    // File-size ceiling: one ledger per run, stamped like the path filter so
+    // BaseModule._collectFiles applies it and the summary reports what it
+    // refused (src/core/scan-limits.js; .gatetest.json `maxFileSize`).
+    this._scanLimits = new ScanLimits({
+      maxFileSize: this.config && typeof this.config.get === 'function' ? this.config.get('maxFileSize') : undefined,
+      projectRoot: this._projectRoot,
+    });
+    for (const mod of this.modules.values()) mod._scanLimits = this._scanLimits;
 
     // Build an absolute-path Set of changed files once per run, then
     // stamp it onto each module so BaseModule._collectFiles can filter.
@@ -1752,6 +1762,21 @@ class GateTestRunner extends EventEmitter {
         : null,
       baseline: baselineInfo,
       suppressedRules,
+      // Lines of .gatetestignore / .gatetest.json `ignore` that parsed to no
+      // valid pattern (src/core/ignore-file.js). They suppress NOTHING; this
+      // is how the user finds out (Doctrine #1 — a dead ignore line must not
+      // look like a live one). Always an array.
+      // Files the size ceiling kept out of the scan, each with the sentence
+      // "not checked: <path> (<size>) exceeds <limit>" (Doctrine #1 / #6 — a
+      // file that was not read must not read as a file that was clean).
+      // `fileSizeLimit` says which ceiling applied and where it came from.
+      notChecked: this._scanLimits ? this._scanLimits.notChecked() : [],
+      fileSizeLimit: this._scanLimits
+        ? { bytes: Number.isFinite(this._scanLimits.maxFileBytes) ? this._scanLimits.maxFileBytes : null, source: this._scanLimits.source, warning: this._scanLimits.warning }
+        : null,
+      ignoreWarnings: (this._ignoreMatcher && Array.isArray(this._ignoreMatcher.warnings))
+        ? this._ignoreMatcher.warnings
+        : [],
       overrides: acceptedRiskOverrides,
       flaky,
       flake,
