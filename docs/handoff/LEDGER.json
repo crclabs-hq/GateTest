@@ -5,6 +5,26 @@
   "mergeContract": "The PR is opened on Gluecron (ccantynz/gatetest), never on GitHub. Gate: a GREEN run of .gluecron/workflows/ci.yml, workflow name exactly \"CI — merge gate\" (scripts/ops/required-checks.js GLUECRON_MERGE_GATE), on the PR's exact head; Gluecron fires pull_request for PRs opened by MCP, REST or web and on every push to the head, and its required check counts any green run of that name on the head sha. Plus an independent review by an agent that did not write the change, posted as a comment on the Gluecron PR naming the sha it reviewed. A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR. Then merge_pr on Gluecron. GitHub main (crclabs-hq/GateTest) was the box's mirror and is FROZEN at 9b42cb60 (2026-10-12), no longer synced; see codeOfRecord.",
   "entries": [
     {
+      "id": "decision-adr-001-host-order",
+      "kind": "decision",
+      "title": "ADR-001 production architecture — stage 1a needs Craig's host order",
+      "ref": "docs/plans/ADR-001-production-architecture.md (PR 6931 on Gluecron)",
+      "head": "set at push",
+      "state": "PROPOSED, accepted in principle under Craig's 2026-10-23 directive (rules serve the outcome). Stage 1a = a dedicated GateTest Tallrig-managed host; runtime class (gVisor on a VM vs Firecracker needing KVM) decides the host class.",
+      "nextAction": "Craig orders the stage-1a host and says its class; then a session writes the stage-1a runbook PR (gateway install, deploy, worker tier, the cutover rule: stop the old host's tick + pull-deploy at the DNS flip).",
+      "owner": "Craig (order), any session (runbook)"
+    },
+    {
+      "id": "pr-6931",
+      "kind": "pr",
+      "title": "docs: ADR-001 production architecture; rules serve the outcome (Bible)",
+      "ref": "Gluecron ccantynz/gatetest PR 6931, branch docs/adr-001-production-architecture",
+      "head": "set at push",
+      "state": "Independent architect review: CHANGES NEEDED on 7cf1b93f (10 findings) → all fixed → APPROVE on f7ec37b4; this commit clears four non-blocking notes; gate run on the final head decides",
+      "nextAction": "Merge on ci.yml GREEN on the exact head + the reviewer's APPROVE (explicit gluecron_merge_pr; the merge train's auto-merge arming is blocked by the session's permission classifier)",
+      "owner": "any session"
+    },
+    {
       "id": "decision-box-origin-flip",
       "kind": "box-step",
       "title": "URGENT: production has deployed nothing since 2026-10-12 — flip the box's deploy origin to Gluecron",
