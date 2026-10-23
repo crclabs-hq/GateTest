@@ -210,6 +210,11 @@ run, the control they must show, and "do not commit". The orchestrator runs
 the full suite, the self-scan and the corpus once everything lands, and
 commits in coherent units. Never let two agents edit the same file.
 
+**Proven again 2026-10-21/22 (three lessons, each paid for):**
+- *An exemption is a new way for a real bug to go quiet.* Two false-positive batches passed CI and their own tests, then an adversarial reviewer found 9 and 15 real vulnerabilities that fired on the base and went quiet on the head. The cause each time: the proof judged only the FIRST match on a line, or was not anchored to the use site. The method: every exemption judges every match on the line, is anchored at the match column, masks comments and strings via the one source-strip definition, and a proof that throws keeps the finding. The reviewer writes probes that try to sneak a real bug past the fix, run on base AND head.
+- *Green CI is not a review.* PR 6803 was merged at its unreviewed head by an actor outside the driving session while its review said CHANGES NEEDED; main carried the regression until the fixes landed. A merge needs an APPROVE recorded on the exact head (or a head whose extra commits are only merges of main).
+- *Agents here act as the owner.* The network proxy injects the owner's Gluecron token into every request to *.gluecron.com, so a subagent's "probe" of a merge endpoint is a real, authenticated merge attempt. Every brief forbids Gluecron write and merge calls; only the orchestrator merges.
+
 ## 12. Edit files the way their bytes are stored
 
 A Python text-mode read/write turned `docs/ARCHITECTURE.md` (CRLF) into LF —
