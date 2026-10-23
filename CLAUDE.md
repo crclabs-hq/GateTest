@@ -31,7 +31,7 @@ The Bible holds **rules + current truth only**. Deep reference material lives in
 
 | File | Read it when... |
 |---|---|
-| `docs/ARCHITECTURE.md` | Touching the stack, module system, serverless rules, key files, or env vars |
+| `docs/ARCHITECTURE.md` | Touching the stack, module system, stateless control-plane rules, key files, or env vars |
 | `docs/MODULES.md` | Adding/changing a module, or writing competitive/marketing copy about module coverage |
 | `docs/ROADMAP.md` | Picking up new work — evolution tiers, Inclusive Agentic QA spec, **open Known Issues**, remote-MCP distribution plan |
 | `docs/HISTORY.md` | Wondering whether something was already built/decided — completed build plans, all version changelogs, resolved Known Issues |
@@ -115,8 +115,8 @@ Marketplace reviewer audits.
 
 The following actions require **explicit authorization from Craig BEFORE execution**:
 
-1. **Major architectural changes** — swapping frameworks, changing core stack
-2. **New dependencies not already approved** — we don't add bloat
+1. **Major architectural changes** — designed in full as an ADR under `docs/plans/` (no authorization needed to design; see "Rules serve the outcome" below); EXECUTING one — host orders, cutovers, stack swaps — needs Craig's go, per the ADR's listed steps
+2. **New dependencies not already approved** — we don't add bloat (propose them in the ADR or PR; adding one to the build needs the go)
 3. **Pricing changes** — any modification to plans, tiers, or billing logic
 4. **Domain or DNS changes** — anything touching gatetest.io
 5. **Production deployments** — first-time deploy and any rollback
@@ -216,7 +216,7 @@ Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend C
 While working on any task in this repo, if you observe any of the following, **act on it before ending the turn** — do not wait to be asked, do not report and move on:
 
 1. **Broken state** — failing test, failing build, unloaded module, dead link, runtime error, TypeScript error, lint error, broken user flow, dependency drift.
-2. **Bible violations** — anything on the Forbidden List, missing protection artifact, `continue-on-error: true` on the gate, in-memory state on serverless, unhandled error path.
+2. **Bible violations** — anything on the Forbidden List, missing protection artifact, `continue-on-error: true` on the gate, in-memory state across requests, unhandled error path.
 3. **Obvious missing capability** — a competitor ships a feature we don't have; a module has a known false-positive; an untested module; a `TODO` / `FIXME` left in the code; a Known Issue marked `HIGH` that falls under the pre-authorization.
 4. **Drift from the Bible** — a file changed and this document wasn't updated; a new module added but not registered in the version section; a tier missing a new module name.
 
@@ -307,7 +307,7 @@ completes — do not configure, repair, or re-deploy to the old providers, and
 do not re-add their SDKs or env vars.
 
 Facts every session must respect:
-- **Runtime:** systemd service on shared bare metal, binding **127.0.0.1 only**.
+- **Runtime:** systemd service on shared bare metal (until ADR-001 stage 1a — then GateTest's own Tallrig-managed host), binding **127.0.0.1 only**.
   Never bind 0.0.0.0, never bind ports 80/443.
 - **Reverse proxy:** the platform's bun gateway (`tallrig-bun-gateway`; the
   unit was `vapron-bun-gateway` before the rename and may still carry that
