@@ -12,6 +12,10 @@ type Tier = "required" | "important" | "optional" | "custom";
 type SecretState = "set" | "missing" | "placeholder";
 type SecretSource = "store" | "env" | "both" | "none";
 type Liveness = "alive" | "dead" | "cannot-tell" | "unchecked";
+/** Who answers at runtime instead of the stored value (lib/secrets/shadow.js detectShadow). */
+type ShadowWinner = "app-env-file" | "process-env";
+/** Is the stored value the one in the running process (lib/secrets/panel.js runningStateOf)? */
+type RunningState = "live" | "pending_restart" | "shadowed" | "not_stored";
 
 export interface SecretItem {
   name: string;
@@ -20,7 +24,9 @@ export interface SecretItem {
   state: SecretState;
   source: SecretSource;
   shadowed: boolean;
-  shadowWinner?: string;
+  shadowWinner?: ShadowWinner;
+  /** Optional on the wire: a server older than 2026-10-16 does not send it, and the panel then says "cannot tell". */
+  running?: RunningState;
   fingerprint?: string;
   updatedAt?: string;
   updatedBy?: string;
