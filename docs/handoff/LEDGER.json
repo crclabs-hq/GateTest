@@ -349,8 +349,18 @@
       "kind": "branch",
       "title": "GateTest medic phase 2 (modeled on Tallrig's medic)",
       "ref": "docs/ROADMAP.md Known Issue #119; phase 1 merged in PR #1002",
-      "state": "Not started; next on the build queue after the handoff PR",
-      "nextAction": "Build as a gated PR per KI #119's scope",
+      "state": "Rung (d), the outside monitor, is up as a gated PR (entry pr-medic-heartbeat). Rungs (a)-(c) not started.",
+      "nextAction": "After rung (d) merges: trigger .gluecron/workflows/medic-heartbeat.yml once by workflow_dispatch and record the first state it sees. Expected until the box deploys from Gluecron main (decision-box-origin-flip): HTTP 404, the route is not deployed. After the flip: fresh, or not_checked = the tick (cron-ticks.yml → /api/watches/tick) is not reaching the deployment. Then build rung (a) as a gated PR per KI #119's scope.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-medic-heartbeat",
+      "kind": "pr",
+      "title": "feat(medic): outside heartbeat monitor (KI #119 phase 2 rung d)",
+      "ref": "Gluecron ccantynz/gatetest, branch feat/medic-p2-heartbeat-monitor — website/app/lib/medic/heartbeat.js, website/app/api/medic/heartbeat/route.ts (public by design, 200 fresh / 503 otherwise), .gluecron/workflows/medic-heartbeat.yml (13,43 * * * *), tests/medic-heartbeat.test.js",
+      "head": "set at push — read the head from the PR page",
+      "state": "Opened 2026-10-23 from work stranded uncommitted in a container since 2026-10-12 (a §8 breach, now closed). Awaiting the ci.yml gate and an independent review.",
+      "nextAction": "Merge when ci.yml is GREEN on the head and the review is recorded; then the build-medic-phase2 nextAction.",
       "owner": "any session"
     },
     {
