@@ -129,6 +129,34 @@ The following actions require **explicit authorization from Craig BEFORE executi
 
 **The exception:** Craig has pre-authorized continuous building of features within the existing build plan and stack. Routine code, bug fixes, refactors within the approved architecture, and committing/pushing to main do NOT require additional authorization.
 
+### Rules serve the outcome (Craig 2026-10-23)
+
+*"We need to always assume that we are not building and preparing for our own
+PRs — we could be talking millions in time as well as enterprise. When we are
+thinking of the future build-outs no boss rule or doctrine should determine
+the outcome, as those rules might very well be outdated. If that is the case,
+the conflicting files must be updated upon decisions being made. Without
+question we need the smartest, most intelligent, no-shortcuts engineering and
+the cleanest hygiene possible."*
+
+- **Design decisions are made on engineering merit at enterprise scale**
+  (millions of scans, multi-tenant, sold to security teams) — never bent to
+  fit a rule written for an earlier, smaller system.
+- **A decision that outgrows a rule rewrites the rule in the same PR.** The
+  Bible, `docs/DOCTRINE.md`, `docs/ARCHITECTURE.md` and the deploy doctrine
+  are living documents; a rule left contradicting the system is a defect
+  (measured example: §6 "Serverless Architecture" below, contradicted by the
+  queue + worker that already runs every hosted scan).
+- **The Boss Rule stays what it is: the list of actions Craig EXECUTES**
+  (money, DNS, Stripe, production hands, brand copy) — it is a fact about who
+  holds the accounts, not a veto on what gets designed. The design is written
+  first, in full, as an ADR under `docs/plans/`; the execution steps that need
+  his hands are listed in it, and he runs them.
+- **No shortcuts, clean hygiene:** every architecture decision is an ADR with
+  measured facts, a target state, staged execution, what each stage retires,
+  cost, and the alternatives rejected — reviewed and gated like code. First
+  instance: `docs/plans/ADR-001-production-architecture.md`.
+
 ---
 
 ## ENGINEERING DOCTRINE (READ THIS EVERY SESSION)
@@ -433,12 +461,18 @@ Build the most advanced, most aggressive, most beautiful QA testing platform eve
 - [ ] Paid scan starts after checkout.session.completed webhook (fail-closed signature verification)
 - [ ] Failed scans marked failed in DB; refunds handled via support (no auto-refund)
 
-### 6. Serverless Architecture
+### 6. Stateless control plane (the "Serverless Architecture" rules, superseded 2026-10-23)
 
-- [ ] NO in-memory state between requests
-- [ ] NO long-running async after response
-- [ ] ALL scan work completes within function response
+The 2026-era serverless checklist is contradicted by the system as built:
+every hosted scan already runs through `scan_queue` and the worker tick, not
+inside the request. ADR-001 (`docs/plans/ADR-001-production-architecture.md`)
+replaces it with the queue + worker contract and a sandboxed execution plane.
+What survives, because it is true of any horizontally-scaled control plane:
+
+- [ ] NO in-memory state between requests (sessions, queue, locks live in Postgres/Redis)
+- [ ] NO long-running work inside a request — enqueue, answer, let the worker run it
 - [ ] Stripe metadata used for persistence (not Maps or variables)
+- [ ] Nothing assumes one process or one host
 
 ### 7. GitHub App
 
@@ -499,7 +533,7 @@ Build the most advanced, most aggressive, most beautiful QA testing platform eve
 **NEVER do these things. Ever. Without exception:**
 
 1. **Never ship code that "compiles but doesn't work."** "It compiles" is not testing.
-2. **Never use in-memory storage on Vercel serverless.** Functions don't share memory.
+2. **Never keep in-memory state across requests.** The control plane is horizontally scaled (ADR-001): processes share nothing; state lives in Postgres/Redis. (Was: "on Vercel serverless" — the hosting changed, the invariant did not.)
 3. **Never depend on webhooks for critical user flows.** Direct API calls only.
 4. **Never let the scan page sit at 0% or loop.** Every state must be handled.
 5. **Never test with live Stripe keys.** Test keys only. Card 4242 4242 4242 4242.
