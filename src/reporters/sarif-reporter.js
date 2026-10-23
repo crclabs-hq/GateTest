@@ -16,7 +16,7 @@ const PKG_VERSION = require('../../package.json').version;
 const { isBlockingFinding } = require('../core/confidence');
 const { REPORT_SCHEMA_VERSION, blocksGate } = require('../core/report-schema');
 const { getComplianceMapping, hasExplicitMapping } = require('../core/compliance-mappings');
-const { writableReportDir } = require('../core/report-paths');
+const { writableReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 
 // Module → CWE / security-severity mapping. The OWASP category is NOT here:
 // it comes from src/core/compliance-mappings.js, the one table the CISO
@@ -178,7 +178,7 @@ class SarifReporter {
     const reportDir = writableReportDir(this.config);
     if (!reportDir) return;
     const sarif = this._buildSarif(summary);
-    const outputPath = path.join(reportDir, 'gatetest-results.sarif');
+    const outputPath = path.join(reportDir, REPORT_FILE_NAMES.sarif);
     fs.writeFileSync(outputPath, JSON.stringify(sarif, null, 2));
   }
 

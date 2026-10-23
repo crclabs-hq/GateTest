@@ -46,11 +46,23 @@ import {
   fetchFileSha,
   fetchTree,
   openPullRequest,
-  postPrComment,
   resolveBaseBranchSha,
   resolveRepoAuth,
   upsertFile,
+  upsertPrComment,
+  describeCommentUpsert,
+  FIX_REPORT_MARKER,
 } from "../../../lib/gluecron-client";
+// The one fix-report comment (move 7): every section collected, written once.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { renderFixReport, verificationSection } = require("@/app/lib/fix-report-comment") as {
+  renderFixReport: (sections: Partial<Record<"verification" | "architecture" | "pairReview" | "confidence", FixReportSection>>) => string;
+  verificationSection: (issuesFixed: number, remaining: string[]) => FixReportSection;
+};
+type FixReportSection =
+  | { state: "ok"; markdown: string }
+  | { state: "failed"; reason: string }
+  | { state: "not-checked"; reason: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
   createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
@@ -208,7 +220,39 @@ const { composePrBody } = require("@/app/lib/pr-composer") as {
       counts?: { Critical: number; High: number; Medium: number; Low: number };
       failed?: boolean;
     };
+    /** Symptom-patch verdict per change (judgeFixes().proof). Absent → "Not checked". */
+    fixProof?: FixProof;
+    /** What was executed against the change. Absent → "Not run". */
+    testRun?: { state: "ran" | "not-run"; reason?: string };
   }) => string;
+};
+
+// MOVE 8 — the fake-fix detector's verdict on every change this route ships,
+// plus the per-tier lines-changed cap. One definition with the CLI and the
+// AI CI-fixer (src/core/fix-proof.js via the website/app/lib shim).
+type FixVerdict = {
+  file: string;
+  state: "clean" | "flagged" | "withheld" | "not-checked";
+  added: number | null;
+  removed: number | null;
+  linesChanged: number | null;
+  overCap: boolean;
+  findings: Array<{ ruleId: string; severity: string; title: string; line: number }>;
+  reason: string | null;
+};
+// `rules`: the detector's own withhold / note shape lists (describePatternRules) —
+// the PR body names shapes only from these, never a typed list.
+type FixProof = { lineCap: number | null; verdicts: FixVerdict[]; rules?: { withholds: string[]; notes: string[] } };
+type ProofFix = { file: string; original: string; fixed: string; issues: string[] };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { judgeFixes, HOSTED_TESTS_NOT_RUN, toDiffPath } = require("@/app/lib/fix-proof") as {
+  judgeFixes: <F extends ProofFix>(fixes: F[], opts?: { lineCap?: number | null }) => {
+    shipped: F[];
+    withheld: Array<{ fix: F; verdict: FixVerdict }>;
+    proof: FixProof;
+  };
+  HOSTED_TESTS_NOT_RUN: string;
+  toDiffPath: (file: string) => string;
 };
 
 // Phase 1.3 — test generation per fix.
@@ -465,7 +509,8 @@ const { clusterAndRank } = require("@/app/lib/finding-clusterer") as {
   };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { applyFixCap, clustersToIssues, renderAdvisorySection } = require("@/app/lib/fix-cap") as {
+const { applyFixCap, clustersToIssues, renderAdvisorySection, getLineCapForTier } = require("@/app/lib/fix-cap") as {
+  getLineCapForTier: (tier: string) => number;
   applyFixCap: (
     clusters: Array<{
       file: string;
@@ -2283,13 +2328,44 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // MOVE 8 — symptom-patch check + lines-changed cap, on every fix that
+  // survived the syntax and scanner gates and BEFORE test generation (a
+  // withheld fix earns no test, and no AI spend on one). The fake-fix
+  // detector is the same pattern engine that gates a customer's own PR; an
+  // error-severity pattern finding or a change over the tier's line cap
+  // withholds the fix. Which line shapes those are is the detector's own
+  // list (fixJudgement.proof.rules), printed in the PR body — this comment
+  // does not repeat it, because a typed copy drifted: it promised that "an
+  // emptied catch" was withheld when only the one-line empty-catch shape is
+  // (review of PR #6521, 2026-10-16). Every verdict, including "not
+  // checked", is rendered in the PR body.
+  const lineCap = getLineCapForTier(tierForCap);
+  const fixJudgement = judgeFixes(fixes, { lineCap });
+  for (const w of fixJudgement.withheld) {
+    errors.push(`Withheld ${w.fix.file}: ${w.verdict.reason}`);
+  }
+  if (fixJudgement.withheld.length > 0) {
+    fixes.length = 0;
+    fixes.push(...fixJudgement.shipped);
+  }
+  const fixProof: FixProof = { lineCap: fixJudgement.proof.lineCap, verdicts: [...fixJudgement.proof.verdicts], rules: fixJudgement.proof.rules };
+  if (fixes.length === 0) {
+    return NextResponse.json({
+      status: "no_fixes",
+      message: "Every fix was withheld by the symptom-patch check or the lines-changed cap — none is safe to ship.",
+      errors,
+      skippedForBudget,
+      failedFiles,
+      fixProof,
+    });
+  }
+
   // Phase 1.3 — test generation per fix. For every successful,
-  // gate-passed fix, ask Claude to write a regression test that
-  // would have failed against the original code. Tests are added
-  // to `fixes` as new-file entries so the existing PR commit logic
-  // ships them in the same PR. Per-fix failures here NEVER block
-  // the underlying fix — a missing regression test is annoying but
-  // not destructive.
+  // gate-passed fix, ask the AI to write a regression test for the
+  // fixed code. Tests are added to `fixes` as new-file entries so the
+  // existing PR commit logic ships them in the same PR. They are NOT
+  // run here (HOSTED_TESTS_NOT_RUN) and the PR body says so. Per-fix
+  // failures NEVER block the underlying fix.
   const testGen = await generateTestsForFixes({
     fixes,
     askClaudeForTest,
@@ -2300,9 +2376,17 @@ export async function POST(req: NextRequest) {
     errors.push(`Test generation failed (no regression tests added): ${message}`);
     return { tests: [] as Array<{ path: string; content: string; sourceFile: string }>, skipped: [] as Array<{ sourceFile: string; reason: string }>, summary: `test generation: failed (${message})` };
   });
-  for (const t of testGen.tests) {
-    fixes.push({ file: t.path, original: "", fixed: t.content, issues: [`Regression test for ${t.sourceFile}`] });
+  // A generated test is a change this PR ships too: it gets the same
+  // symptom-patch check (a `.skip` / `xit` in a "regression test" is a
+  // test that cannot fail). No line cap — a new test file is all additions.
+  const testJudgement = judgeFixes(
+    testGen.tests.map((t) => ({ file: t.path, original: "", fixed: t.content, issues: [`Regression test for ${t.sourceFile}`] })),
+  );
+  fixProof.verdicts.push(...testJudgement.proof.verdicts);
+  for (const w of testJudgement.withheld) {
+    errors.push(`Withheld generated test ${w.fix.file}: ${w.verdict.reason}`);
   }
+  fixes.push(...testJudgement.shipped);
   for (const s of testGen.skipped) {
     errors.push(`No regression test for ${s.sourceFile}: ${s.reason}`);
   }
@@ -2338,6 +2422,10 @@ export async function POST(req: NextRequest) {
         failedFiles,
       });
     }
+    // The verdict table describes what the PR carries: a change the path
+    // guard just dropped is listed under Advisory, not as "clean" here.
+    const shippedFiles = new Set(fixes.map((f) => toDiffPath(f.file)));
+    fixProof.verdicts = fixProof.verdicts.filter((v) => v.state === "withheld" || shippedFiles.has(v.file));
   }
 
   // Create a branch, commit fixes, open PR
@@ -2550,6 +2638,8 @@ export async function POST(req: NextRequest) {
       postFixFindingsByModule,
       cveSection: cvePrSection || undefined,
       cisoReport: cisoReportDescriptor,
+      fixProof,
+      testRun: { state: "not-run", reason: HOSTED_TESTS_NOT_RUN },
     });
     // Cross-repo flywheel CONSUME side — annotate fixes whose diff shape
     // structurally matches anonymised vectors already shipped on other
@@ -2635,7 +2725,12 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Post verification comment on the PR
+    // ONE fix-report comment on the PR (move 7). Until 2026-10-15 each of
+    // the four sections below was its own fresh POST that nothing updated;
+    // now each section records ok / failed / not-checked here and the whole
+    // report is written once, through the shared find-and-update, after the
+    // last section — one comment on every host, updated in place on a re-run.
+    const fixReport: Partial<Record<"verification" | "architecture" | "pairReview" | "confidence", FixReportSection>> = {};
     try {
       const remainingIssues: string[] = [];
       for (const fix of fixes) {
@@ -2644,14 +2739,9 @@ export async function POST(req: NextRequest) {
           remainingIssues.push(`**${fix.file}**: ${verify.newIssues.join(", ")}`);
         }
       }
-
-      const verifyBody = remainingIssues.length === 0
-        ? `## ✅ GateTest Verification Passed\n\nAll ${totalIssuesFixed} fixes have been verified against GateTest's pattern scanner. No new issues introduced.\n\n**This PR is safe to merge.**`
-        : `## ⚠️ GateTest Verification Warning\n\n${remainingIssues.length} file(s) may still have issues:\n${remainingIssues.map((i) => `- ${i}`).join("\n")}\n\nPlease review these files carefully before merging.`;
-
-      await postPrComment(owner, repo, prNumber, verifyBody, token);
-    } catch (err) { // error-ok: the PR exists; a missing verification comment is logged, never a failed fix
-      console.error("[scan/fix] verification comment failed (non-blocking):", err instanceof Error ? err.message : String(err));
+      fixReport.verification = verificationSection(totalIssuesFixed, remainingIssues);
+    } catch (err) { // error-ok: the PR exists; the report says verification failed rather than omitting it
+      fixReport.verification = { state: "failed", reason: `re-scan error: ${err instanceof Error ? err.message : String(err)}` };
     }
 
     // Phase 2.2 — architecture annotator. Runs only on the $199 tier.
@@ -2674,13 +2764,18 @@ export async function POST(req: NextRequest) {
         architectureSummary = arch.ok
           ? `architecture: ${arch.summary?.sourceFiles ?? '?'} source files analysed, ${arch.sampleFiles?.length ?? 0} sampled, report posted`
           : `architecture: skipped (${arch.reason})`;
-        const archMarkdown = renderArchitectureComment(arch);
-        await postPrComment(owner, repo, prNumber, archMarkdown, token);
+        fixReport.architecture = { state: "ok", markdown: renderArchitectureComment(arch) };
       } catch (err) {
         const message = err instanceof Error ? err.message : "architecture annotator failed";
         errors.push(`Architecture annotation failed (no report posted): ${message}`);
         architectureSummary = `architecture: failed (${message})`;
+        fixReport.architecture = { state: "failed", reason: message };
       }
+    } else {
+      fixReport.architecture = {
+        state: "not-checked",
+        reason: includesScanFixExtras ? "the request carried no original file contents to analyse" : "not part of this tier",
+      };
     }
 
     // Phase 2.1 — pair-review agent. Runs only when the caller's tier
@@ -2707,8 +2802,7 @@ export async function POST(req: NextRequest) {
           askClaudeForReview: askClaudeForTest, // same Claude wrapper, different prompt
         });
         pairReviewSummary = review.summary;
-        const reviewMarkdown = renderReviewComment(review.reviews, review.averages);
-        await postPrComment(owner, repo, prNumber, reviewMarkdown, token);
+        fixReport.pairReview = { state: "ok", markdown: renderReviewComment(review.reviews, review.averages) };
 
         // Tier-1 Item 5 — Confidence-Aware Reporting.
         // Aggregate the pair-review 4-axis scores into a per-fix confidence
@@ -2741,23 +2835,35 @@ export async function POST(req: NextRequest) {
               console.warn(`[GateTest] low-confidence fix ${f.file}: ${conf.toFixed(2)} (scan_fix threshold 0.85)`);
             }
           }
-          const confidenceMarkdown = formatConfidenceReport({ fixes: fixesWithScores, tier: confTier });
-          await postPrComment(owner, repo, prNumber, confidenceMarkdown, token);
+          fixReport.confidence = { state: "ok", markdown: formatConfidenceReport({ fixes: fixesWithScores, tier: confTier }) };
         } catch (confErr) {
-          // Non-critical — fix shipped, pair review posted, only the
+          // Non-critical — fix shipped, pair review recorded, only the
           // confidence summary failed.
           const message = confErr instanceof Error ? confErr.message : "confidence report failed";
           errors.push(`Confidence report failed (no comment posted): ${message}`);
           confidenceSummary = `confidence: failed (${message})`;
+          fixReport.confidence = { state: "failed", reason: message };
         }
       } catch (err) {
-        // Non-critical — PR + verification already posted. Pair review
-        // is a $199-tier value-add; if Claude is degraded, the rest
+        // Non-critical — PR + verification already recorded. Pair review
+        // is a $199-tier value-add; if the model is degraded, the rest
         // of the deliverable still ships.
         const message = err instanceof Error ? err.message : "pair review failed";
         errors.push(`Pair review failed (no critique posted): ${message}`);
         pairReviewSummary = `pair review: failed (${message})`;
+        fixReport.pairReview = { state: "failed", reason: message };
+        fixReport.confidence = { state: "not-checked", reason: "it is computed from the pair review, which failed" };
       }
+    } else {
+      fixReport.pairReview = { state: "not-checked", reason: "not part of this tier" };
+      fixReport.confidence = { state: "not-checked", reason: "not part of this tier" };
+    }
+
+    // Write the report — once. A failed write is in the response's
+    // `errors`, never silent; the PR itself already exists either way.
+    const commentResult = await upsertPrComment(owner, repo, prNumber, renderFixReport(fixReport), token, FIX_REPORT_MARKER);
+    if (!commentResult.ok) {
+      errors.push(`Fix report comment not written: ${describeCommentUpsert(commentResult)}`);
     }
 
     return NextResponse.json({
@@ -2799,6 +2905,8 @@ export async function POST(req: NextRequest) {
         reason: hydration.reason,
       },
       testGeneration: { testsWritten: testGen.tests.length, skipped: testGen.skipped, summary: testGenSummary },
+      fixProof,
+      testRun: { state: "not-run", reason: HOSTED_TESTS_NOT_RUN },
       pairReview: pairReviewSummary
         ? { summary: pairReviewSummary }
         : { skipped: true, reason: "tier is not scan_fix or nuclear — pair review is a $199-tier value-add" },

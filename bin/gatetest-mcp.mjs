@@ -111,6 +111,7 @@ const {
 const { extractDiffRegions } = require('../src/core/visual-facts.js');
 const { fetchProductionErrors, resolveSourcesFromEnv } = require('../src/core/production-errors.js');
 const { composePrBody } = require('../lib/pr-composer.js');
+const { judgeFixes } = require('../src/core/fix-proof.js');
 const { diagnoseFinding } = require('../lib/nuclear-diagnoser.js');
 const { resolveStackTrace } = require('../src/core/source-map-resolver.js');
 const { blameLine, blameRange, showCommit, findLikelyRegressionCommit } = require('../src/core/regression-bisector.js');
@@ -439,14 +440,15 @@ const TOOLS = [
     description:
       'Render a PR body markdown describing a batch of fixes — Before/After scan ' +
       'comparison, per-file attempt history, gate results, fixed-files block, ' +
-      'and footer. Pure formatting; no API calls.',
+      'symptom-patch verdict per change (when each fix carries original + fixed ' +
+      'content; otherwise "not checked"), and footer. Pure formatting; no API calls.',
     inputSchema: {
       type: 'object',
       properties: {
         fixes: {
           type: 'array',
           items: { type: 'object' },
-          description: 'Array of { file, issues, attempts } objects',
+          description: 'Array of { file, issues, original?, fixed? } objects — pass original + fixed for the symptom-patch verdict',
         },
         repoUrl: {
           type: 'string',
@@ -1196,10 +1198,18 @@ async function handleComposePr(args) {
     return { content: [{ type: 'text', text: 'Error: fixes must be an array' }], isError: true };
   }
   try {
+    // MOVE 8: judge the changes when the caller handed over their content.
+    // Without before/after content there is nothing to judge, and the body
+    // says "Not checked" rather than implying a pass. compose_pr runs no
+    // tests, so the body says "Not run" as well.
+    const judgeable = fixes.filter((f) => f && typeof f.original === 'string' && typeof f.fixed === 'string');
+    const fixProof = judgeable.length > 0 ? judgeFixes(judgeable).proof : undefined;
     const body = composePrBody({
       fixes,
       repoUrl: repoUrl || 'unknown',
       tier: tier || 'full',
+      fixProof,
+      testRun: { state: 'not-run', reason: 'compose_pr writes the PR body only; it does not run tests' },
     });
     return { content: [{ type: 'text', text: body }] };
   } catch (err) {

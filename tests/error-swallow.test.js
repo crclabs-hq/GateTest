@@ -1224,3 +1224,263 @@ describe('ErrorSwallowModule — CONTROL PAIR (issue #633): empty stays blocking
     assert.deepStrictEqual(flagged, [], 'an assignment the caller checks is not a swallow at all');
   });
 });
+
+// =============================================================================
+// Control pair — four third-party shapes read as written (2026-10-21)
+// =============================================================================
+// Each fixture is the third-party line copied minimally; the positive control
+// beside it is a genuine bug of the SAME rule that must keep blocking.
+//   fastify  lib/reply.js:778,799        `reader.cancel().catch(noop)`
+//   prisma   .../telemetry/reporting.ts:89   `try { proc.stderr.write(...) } catch {}`
+//   hono     src/adapter/bun/serve-static.ts:22   `let isDir; try { ... isDir = ... } catch {} return isDir`
+//   zod      scripts/compile-fuzz.ts:370,391 `let code = ""; try { code = ... } catch {}`
+// A guarded shape is downgraded to warning with its reason, never dropped
+// (the module's standing policy — see src/core/guarded-catch.js).
+describe('ErrorSwallowModule — third-party no-op idioms (control pairs)', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-noop-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const swallows = (r) => r.checks.filter((c) => !c.passed && /^error-swallow:(?:empty-catch|catch-noop):/.test(c.name));
+  const blocking = (r) => swallows(r).filter((c) => c.severity === 'error');
+
+  // ── fastify: cancelling a stream reader is teardown ──────────────────────
+  const FASTIFY = [
+    "'use strict'",
+    'function sendWebStream (payload, res, reply) {',
+    '  let sourceOpen = true',
+    '  let errorLogged = false',
+    '  const reader = payload.getReader()',
+    '  eos(res, function (err) {',
+    '    if (sourceOpen) {',
+    '      if (err != null && res.headersSent && !errorLogged) {',
+    '        errorLogged = true',
+    '        logStreamError(err, reply, res)',
+    '      }',
+    '      reader.cancel().catch(noop)',
+    '    }',
+    '  })',
+    '}',
+    'function noop () { }',
+    '',
+  ].join('\n');
+
+  it('fastify reply.js:778 `reader.cancel().catch(noop)` is teardown — not blocking, and says why', async () => {
+    write(tmp, 'lib/reply.js', FASTIFY);
+    const r = await run(tmp);
+    const hits = swallows(r);
+    assert.strictEqual(hits.length, 1, JSON.stringify(hits.map((h) => h.name)));
+    assert.strictEqual(hits[0].severity, 'warning');
+    assert.strictEqual(hits[0].guarded, 'cleanup');
+    assert.match(hits[0].message, /teardown/);
+  });
+
+  it('POSITIVE: `db.commit().catch(noop)` in a business function still blocks', async () => {
+    write(tmp, 'lib/save.js', [
+      "'use strict'",
+      'async function save (order, db) {',
+      '  db.commit(order).catch(noop)',
+      '}',
+      'function noop () { }',
+      '',
+    ].join('\n'));
+    const hits = blocking(await run(tmp));
+    assert.strictEqual(hits.length, 1, 'a dropped commit rejection is the real swallow');
+  });
+
+  it('POSITIVE: a BUSINESS `cancel()` is not stream teardown — `order.cancel().catch(noop)` still blocks', async () => {
+    write(tmp, 'lib/orders.js', [
+      "'use strict'",
+      'async function cancelAll (order) {',
+      '  order.cancel().catch(noop)',
+      '}',
+      'function noop () { }',
+      '',
+    ].join('\n'));
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE (token, not substring): `spreader.cancel().catch(noop)` is not a reader', async () => {
+    write(tmp, 'lib/spread.js', [
+      "'use strict'",
+      'async function go (spreader) {',
+      '  spreader.cancel().catch(noop)',
+      '}',
+      'function noop () { }',
+      '',
+    ].join('\n'));
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+
+  // ── prisma: a best-effort notice on stderr has no other channel ───────────
+  const PRISMA = [
+    'export function resolveTelemetryHooks(proc: Pick<HostProcess, "env" | "stderr">) {',
+    '  const hasStoredId = Boolean(proc.env.ID);',
+    '  if (!hasStoredId) {',
+    '    try {',
+    '      proc.stderr.write(`${firstRunNotice(userConfigPath())}\\n`);',
+    '    } catch {}',
+    '  }',
+    '  return undefined;',
+    '}',
+    '',
+  ].join('\n');
+
+  it('prisma reporting.ts:89 `try { proc.stderr.write(notice) } catch {}` is not blocking', async () => {
+    write(tmp, 'src/orm/telemetry/reporting.ts', PRISMA);
+    const hits = swallows(await run(tmp));
+    assert.strictEqual(hits.length, 1, JSON.stringify(hits.map((h) => h.name)));
+    assert.strictEqual(hits[0].severity, 'warning');
+    assert.strictEqual(hits[0].guarded, 'best-effort-notice');
+  });
+
+  it('POSITIVE: a swallowed DB write still blocks', async () => {
+    write(tmp, 'src/store.ts', [
+      'export async function persist(db, row) {',
+      '  try {',
+      '    await db.insert(row);',
+      '  } catch (e) {}',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE: a swallowed write to STDOUT (the program\'s real output) still blocks', async () => {
+    write(tmp, 'src/out.ts', [
+      'export function emit(proc, report) {',
+      '  try {',
+      '    proc.stdout.write(report);',
+      '  } catch {}',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE: a stderr notice followed by a real write in the same try still blocks', async () => {
+    write(tmp, 'src/both.ts', [
+      'export async function go(proc, db, row) {',
+      '  try {',
+      '    proc.stderr.write("saving");',
+      '    await db.insert(row);',
+      '  } catch {}',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+
+  // ── hono: a predicate's falsy value IS the answer ─────────────────────────
+  const HONO = [
+    'export const serveStatic = (options) => async (c, next) => {',
+    '    const isDir = async (path: string) => {',
+    '      let isDir',
+    '      try {',
+    '        const stats = await stat(path)',
+    '        isDir = stats.isDirectory()',
+    '      } catch {}',
+    '      return isDir',
+    '    }',
+    '    return baseServeStatic({ ...options, isDir })(c, next)',
+    '}',
+    '',
+  ].join('\n');
+
+  it('hono serve-static.ts:22 failed stat -> `isDir` stays falsy and is returned — not blocking', async () => {
+    write(tmp, 'src/adapter/bun/serve-static.ts', HONO);
+    const hits = swallows(await run(tmp));
+    assert.strictEqual(hits.length, 1, JSON.stringify(hits.map((h) => h.name)));
+    assert.strictEqual(hits[0].severity, 'warning');
+    assert.strictEqual(hits[0].guarded, 'predicate-return');
+  });
+
+  it('POSITIVE: a non-predicate value returned after a swallowed read still blocks (`let user`)', async () => {
+    write(tmp, 'src/load.ts', [
+      'export async function load(id) {',
+      '  let user;',
+      '  try {',
+      '    const row = await db.users.find(id);',
+      '    user = row;',
+      '  } catch {}',
+      '  return user;',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE (token, not substring): `island` is not an `is…` predicate', async () => {
+    write(tmp, 'src/island.ts', [
+      'export async function pick(id) {',
+      '  let island;',
+      '  try {',
+      '    const row = await db.islands.find(id);',
+      '    island = row;',
+      '  } catch {}',
+      '  return island;',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE: a predicate whose try does real work (a bare write call) still blocks', async () => {
+    write(tmp, 'src/saved.ts', [
+      'export async function save(db, row) {',
+      '  let isSaved;',
+      '  try {',
+      '    await db.insert(row);',
+      '    isSaved = true;',
+      '  } catch {}',
+      '  return isSaved;',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE: a predicate defaulting to TRUE reports the wrong answer on failure — still blocks', async () => {
+    write(tmp, 'src/safe.ts', [
+      'export async function check(path) {',
+      '  let isSafe = true;',
+      '  try {',
+      '    const stats = await stat(path);',
+      '    isSafe = stats.isFile();',
+      '  } catch {}',
+      '  return isSafe;',
+      '}',
+      '',
+    ].join('\n'));
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+
+  // ── zod: a fuzz driver is a harness ───────────────────────────────────────
+  const ZOD = [
+    'export function report(built, startSeed) {',
+    '  let code = "";',
+    '  try {',
+    '    code = (compileFastpass(built.schema, { debug: true }) as any).code ?? "";',
+    '  } catch {}',
+    '  return `seed ${startSeed}: ${code}`;',
+    '}',
+    '',
+  ].join('\n');
+
+  it('zod scripts/compile-fuzz.ts:370 — a fuzz driver is a harness, so the debug-text fallback is not blocking', async () => {
+    write(tmp, 'scripts/compile-fuzz.ts', ZOD);
+    const hits = swallows(await run(tmp));
+    assert.strictEqual(hits.length, 1, JSON.stringify(hits.map((h) => h.name)));
+    assert.strictEqual(hits[0].severity, 'warning');
+  });
+
+  it('POSITIVE: the identical body in shipped code (`scripts/compile-dump.ts`) still blocks', async () => {
+    write(tmp, 'scripts/compile-dump.ts', ZOD);
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+
+  it('POSITIVE (token, not substring): `fuzzy-matcher.ts` is not a fuzz driver', async () => {
+    write(tmp, 'src/fuzzy-matcher.ts', ZOD);
+    assert.strictEqual(blocking(await run(tmp)).length, 1);
+  });
+});

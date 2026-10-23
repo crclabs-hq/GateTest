@@ -20,7 +20,11 @@ import { Mark } from "./PanelHeader";
 
 const COLUMNS = 7;
 
+/** DOM id of a secret's row — what /admin/secrets/:id scrolls to and focuses. */
+export const secretRowId = (name: string) => `secret-row-${name}`;
+
 export function SecretsTable({
+  focusName = null,
   groups,
   now,
   storeReady,
@@ -30,6 +34,7 @@ export function SecretsTable({
   onDelete,
   onVerify,
 }: {
+  focusName?: string | null;
   groups: ReturnType<typeof groupByTier<SecretItem>>;
   now: number;
   storeReady: boolean;
@@ -71,6 +76,7 @@ export function SecretsTable({
               <SecretRow
                 key={item.name}
                 item={item}
+                focused={item.name === focusName}
                 now={now}
                 storeReady={storeReady}
                 verifying={verifyingName === item.name}
@@ -89,6 +95,7 @@ export function SecretsTable({
 
 function SecretRow({
   item,
+  focused,
   now,
   storeReady,
   verifying,
@@ -98,6 +105,7 @@ function SecretRow({
   onVerify,
 }: {
   item: SecretItem;
+  focused: boolean;
   now: number;
   storeReady: boolean;
   verifying: boolean;
@@ -114,7 +122,13 @@ function SecretRow({
 
   return (
     <>
-      <tr className="gs-row">
+      <tr
+        className="gs-row"
+        id={secretRowId(item.name)}
+        tabIndex={focused ? -1 : undefined}
+        data-focused={focused || undefined}
+        aria-current={focused ? "location" : undefined}
+      >
         <td data-label="Name">
           <div className="gs-name">{item.name}</div>
           {item.why ? <div className="gs-why">{item.why}</div> : null}
