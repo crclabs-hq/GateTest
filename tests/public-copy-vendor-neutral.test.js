@@ -358,7 +358,9 @@ describe('customer-facing API messages are vendor-neutral', () => {
     // on the Overview, and /admin/secrets/AI_PROVIDER_API_KEY resolved nothing).
     assert.match(src, /const publicName = \(name: string\) => catalogue\.catalogueId\(name\);/);
     assert.doesNotMatch(src, /AI_PROVIDER_API_KEY/);
-    assert.ok(src.includes('const missing = REQUIRED.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));'));
+    // Required-missing comes from env-catalogue ready() (admin PR #6: one definition of Ready, shared with /admin/health).
+    assert.ok(src.includes('const verdict = catalogue.ready(process.env as Record<string, string | undefined>);'));
+    assert.ok(src.includes('const missing = verdict.missing.map((v) => ({ name: publicName(v.name), why: v.why }));'));
     assert.ok(src.includes('const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));'));
     assert.ok(src.includes('const optionalMissing = OPTIONAL.filter((n) => !isSet(n)).map(publicName);'));
     // The entry itself survives (readiness probe + marketplace preflight still fail on it) — only the name is neutral.

@@ -45,6 +45,33 @@ const CHECK_NAMES = Object.freeze(['db', 'queue', 'ai', 'mail', 'runtime']);
 const REQUIRED_CHECKS = Object.freeze(['db', 'queue', 'ai']);
 const OPTIONAL_CHECKS = Object.freeze(['mail', 'runtime']);
 
+/**
+ * The owner self-test's checks (GET /api/admin/health, /admin/health) — ONE
+ * roster, in display order, imported by the route that runs them and the
+ * page that lists them. Until 2026-10-15 each side typed its own id list and
+ * they drifted: the page waited for "github" while the route answered
+ * "gluecron", so a failing git-host check never drew a row
+ * (docs/admin-audit/01-measure.md, "Health"). An id that names the same
+ * subsystem as a deep-health check above is the same id (db, ai). Labels say
+ * what the subsystem does, never which AI vendor sits behind it.
+ */
+const SELF_TEST_CHECKS = Object.freeze([
+  { id: 'env', label: 'Required configuration' },
+  { id: 'db', label: 'Database' },
+  { id: 'git-host', label: 'Git host (Gluecron)' },
+  { id: 'payments', label: 'Payments (Stripe)' },
+  { id: 'ai', label: 'AI provider' },
+  { id: 'modules', label: 'Hosted scan modules' },
+  { id: 'scan', label: 'In-memory scan' },
+  { id: 'auth', label: 'Sign-in providers' },
+].map((c) => Object.freeze(c)));
+
+/** The roster label for a self-test id; the id itself when the roster does not know it. */
+function selfTestLabel(id) {
+  const hit = SELF_TEST_CHECKS.find((c) => c.id === id);
+  return hit ? hit.label : String(id);
+}
+
 const STATUSES = Object.freeze(['ok', 'degraded', 'unknown', 'down', 'not-configured']);
 const OVERALLS = Object.freeze(['ok', 'degraded', 'down']);
 
@@ -203,6 +230,8 @@ module.exports = {
   CHECK_NAMES,
   REQUIRED_CHECKS,
   OPTIONAL_CHECKS,
+  SELF_TEST_CHECKS,
+  selfTestLabel,
   STATUSES,
   OVERALLS,
   DEFAULT_TIMEOUT_MS,

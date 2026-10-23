@@ -325,3 +325,31 @@ describe('admin API index routes respond when signed in', () => {
     });
   }
 });
+
+// Admin PR #6 — "Health and deploy truth" (docs/admin-audit/05-synthesis.md
+// proof 6). Status codes are not enough here: the page keys its rows on the
+// roster in health-composite.js, so the LIVE route must answer exactly that
+// roster, and the build status must carry the readiness relation the page
+// and the top bar print. A route that drifts from the roster leaves a row
+// reading "Not checked" forever (the "github" vs "gluecron" defect).
+describe('health and deploy truth: the live routes answer what the page reads', () => {
+  const { SELF_TEST_CHECKS } = require(path.join(WEBSITE, 'app', 'lib', 'health-composite.js'));
+
+  it('GET /api/admin/health answers every roster id exactly once, and Ready agrees with missingRequired', async () => {
+    const res = await fetchWithTimeout(`${baseUrl}/api/admin/health`, { headers: authedHeaders() });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body.checks.map((c) => c.id), SELF_TEST_CHECKS.map((c) => c.id));
+    for (const c of body.checks) assert.ok(['ok', 'warn', 'fail'].includes(c.status), `${c.id}: ${c.status}`);
+    assert.equal(body.ready, body.missingRequired.length === 0);
+  });
+
+  it('GET /api/admin/build-status carries the readiness relation with a known mark', async () => {
+    const res = await fetchWithTimeout(`${baseUrl}/api/admin/build-status`, { headers: authedHeaders() });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.ok(['pass', 'high', 'notrun'].includes(body.relation && body.relation.mark), JSON.stringify(body.relation));
+    // Stale is deployed ≠ main: an uncompared build is null (cannot tell), never false.
+    if (!body.main.checked) assert.equal(body.buildStale, null);
+  });
+});

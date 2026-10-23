@@ -57,6 +57,7 @@ const catalogue = require("@/app/lib/env-catalogue") as {
   IMPORTANT: Array<{ name: string; why: string }>;
   OPTIONAL: string[];
   isSet: (name: string, env: Record<string, string | undefined>) => boolean;
+  ready: (env: Record<string, string | undefined>) => { ready: boolean; missing: Array<{ name: string; why: string }> };
   catalogueId: (name: string) => string;
 };
 
@@ -100,9 +101,10 @@ export async function GET(req: NextRequest) {
   const authed = isAuthorisedTick({ cronHeader, isAdmin: isAdminRequest(req), env: process.env });
 
   if (!authed) {
-    // Same REQUIRED list, same isSet() validity check as the full body below
-    // — only the verdict is exposed, never which variable or why.
-    const healthy = REQUIRED.every((v) => isSet(v.name));
+    // The same catalogue.ready() as the full body below (and as the
+    // /admin/health self-test) — only the verdict is exposed, never which
+    // variable or why.
+    const healthy = catalogue.ready(process.env as Record<string, string | undefined>).ready;
     const stamp = engineBuild.buildStamp();
     return NextResponse.json(
       {
@@ -126,7 +128,9 @@ export async function GET(req: NextRequest) {
   // label's /admin/secrets/<label> page resolved to nothing (review of
   // Gluecron #6490).
   const publicName = (name: string) => catalogue.catalogueId(name);
-  const missing = REQUIRED.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));
+  // One definition of Ready (env-catalogue.js ready()), shared with /admin/health.
+  const verdict = catalogue.ready(process.env as Record<string, string | undefined>);
+  const missing = verdict.missing.map((v) => ({ name: publicName(v.name), why: v.why }));
   const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));
   const optionalMissing = OPTIONAL.filter((n) => !isSet(n)).map(publicName);
 
@@ -168,7 +172,7 @@ export async function GET(req: NextRequest) {
       ? "Stripe is in TEST mode in production — real customer cards will fail. Swap to sk_live_ keys."
       : null;
 
-  const ready = missing.length === 0;
+  const ready = verdict.ready;
 
   // Queue posture (advancement #11: "queue depth on /api/status") — the
   // number that says whether pushes are actually being scanned. Bounded:

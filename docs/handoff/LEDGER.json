@@ -132,11 +132,11 @@
     {
       "id": "pr-6498",
       "kind": "pr",
-      "title": "feat(admin): #6 Health and deploy truth",
+      "title": "feat(admin): #6 Health and deploy truth (docs/admin-audit/05-synthesis.md row 6, proof 6)",
       "ref": "Gluecron ccantynz/gatetest PR 6498, branch feat/admin-w1-6-health",
       "head": "adf9360c12cfbdf5ba416ff1164edfcc5bac418c",
       "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
-      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit. After deploy run the proof in the PR body (Proof after deploy).",
       "owner": "any session"
     },
     {
