@@ -1,0 +1,116 @@
+name: Publish to npm
+
+# npm releases from Gluecron. A release tag pushed to ccantynz/gatetest on
+# Gluecron publishes @gatetest/cli and @gatetest/mcp-server.
+#
+# Why: the only release path was .github/workflows/publish.yml, and GitHub
+# Actions has allocated no runners to this repo since about 05:20Z on
+# 2026-10-08 (docs/ops/off-github.md). That file authenticates through npm's
+# OIDC trusted publishing, which npm accepts only from GitHub Actions and
+# GitLab CI — so it cannot simply move. This port authenticates with an npm
+# token kept in Gluecron's repository secrets.
+#
+# What is different from the GitHub file, and why:
+#   - Token, not OIDC, and so NO `--provenance`: npm refuses provenance
+#     without a supported OIDC issuer. Packages published from here carry no
+#     provenance attestation on npmjs.com.
+#   - Tag filter `v*`: Gluecron's ref glob has `*`, `**` and `?` only
+#     (Gluecron src/lib/workflow-dag.ts refGlobMatch), so GitHub's
+#     `v[0-9]+.[0-9]+.[0-9]+` would never match. `v*` also admits a bare
+#     `v1`, which the preflight refuses (scripts/release/npm-release-lib.js
+#     parseReleaseTag) — only vMAJOR.MINOR.PATCH[-pre] publishes.
+#   - The moving Action tag (`v1`) is NOT advanced here. It serves
+#     `uses: crclabs-hq/GateTest@v1`, a GitHub product, so it is moved on
+#     the GitHub mirror after the release (docs/ops/off-github.md, "npm
+#     releases"). No GitHub Release, no WordPress zip asset and no customer
+#     release e-mail either: each lives on GitHub or needs a GitHub token.
+#   - A pre-release publishes to the `next` dist-tag, not `latest`.
+#   - The MCP package's failure is fatal here: there is no later step (no
+#     release, no tag move) for a non-fatal failure to protect, and both
+#     publish steps are idempotent, so a re-run publishes only what is
+#     missing.
+#
+# Gluecron facts this file relies on (docs/ops/off-github.md, "Gluecron
+# workflow facts"): a tag push fires a workflow whose `on.push.tags` glob
+# matches and whose filter names no branches; only `run:` steps execute;
+# `${{ secrets.NAME }}` is substituted in a STEP's `env:` only (job- and
+# workflow-level env are dropped) and stays literal text when unset;
+# dispatch inputs arrive as INPUT_<NAME>; there is no GITHUB_OUTPUT, so each
+# step recomputes the mode from GITHUB_EVENT_NAME / GITHUB_REF / INPUT_DRY_RUN.
+#
+# Secret (Gluecron -> ccantynz/gatetest -> Settings -> Secrets):
+#   NPM_TOKEN — an npm granular access token that may publish both packages.
+#   Owner steps: docs/ops/off-github.md, "npm releases".
+#
+# Gluecron names its runs: a tag push is `push`; the Actions page's Run
+# button queues `manual` (default branch, no inputs, no ref picker) and is
+# ALWAYS a dry run; Re-run queues `rerun` with the original ref, which on a
+# release tag publishes what npm is missing (so Re-run of an API dry-run
+# dispatch whose ref was a release tag publishes too: a re-run carries no
+# inputs and cannot be told from a re-run of a tag push) and on a branch
+# stays a dry run;
+# only the API/MCP dispatch (`workflow_dispatch`) carries dry_run, and a real
+# publish from it needs dry_run=false on a release tag ref
+# (scripts/release/npm-release-lib.js decideMode). A dry run packs both
+# packages, proves the token with `npm whoami`, and fails while NPM_TOKEN is
+# unset — "a tag push could not publish" is the answer it exists to give.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run only (npm publish --dry-run; nothing is published)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: publish-npm-${{ github.ref }}
+
+jobs:
+  publish:
+    runs-on: self
+    timeout-minutes: 60
+    steps:
+      # Cheapest check first: a tag that is not a release, or that does not
+      # equal package.json's version, stops the run before the install.
+      - name: Release preflight (mode, tag equals package.json version)
+        run: |
+          echo "node=$(node --version) npm=$(npm --version) ref=${GITHUB_REF:-unset} event=${GITHUB_EVENT_NAME:-unset} sha=${GITHUB_SHA:-unset}"
+          node scripts/release/npm-release.js preflight
+
+      # The same pre-publish checks as .github/workflows/publish.yml. Its
+      # separate `cd website && npm ci` is covered here: install-workspaces.sh
+      # runs `npm ci` in every directory with a lockfile, website/ included
+      # (the Gluecron merge gate, .gluecron/workflows/ci.yml, runs the same
+      # suite after the same single install).
+      - name: Install all workspaces
+        run: bash scripts/install-workspaces.sh
+
+      - name: Verify all modules load
+        run: node bin/gatetest.js --list >/dev/null
+
+      - name: Run test suite
+        run: node scripts/run-tests.js --timeout 120000 tests/*.test.js
+
+      - name: npm publish @gatetest/cli
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/release/npm-release.js publish
+
+      - name: Post-publish smoke @gatetest/cli (npm serves the tagged version)
+        run: node scripts/release/npm-release.js verify
+
+      # Ships from the same tag: it is a thin proxy to @gatetest/cli and pins
+      # the CLI range (Craig, 2026-09-13: "the mcp should have been included
+      # absolutely"). Its version moves on its own, so an unchanged version is
+      # an "already on npm — skipping", not a failure.
+      - name: npm publish @gatetest/mcp-server
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/release/npm-release.js publish --dir packages/mcp-server
+
+      - name: Post-publish smoke @gatetest/mcp-server
+        run: node scripts/release/npm-release.js verify --dir packages/mcp-server
