@@ -1,7 +1,7 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
   "asOf": "2026-10-23T02:40:00Z",
-  "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced; the production box still deploys from it (entry decision-box-origin-flip).",
+  "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced. Production deploys from Gluecron main (measured 2026-10-23T02:37Z: gatetest.io serves 51a4bf08 = Gluecron main).",
   "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on Gluecron (gluecron_merge_pr). A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR.",
   "entries": [
     {
