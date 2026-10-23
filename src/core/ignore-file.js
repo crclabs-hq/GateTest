@@ -15,6 +15,11 @@
  *   module:rule@glob     suppress only in files matching the glob
  *   path/glob/**         suppress any finding whose file matches the glob
  *
+ * A line that does not parse into a valid, non-empty pattern (`[[[`, `:::`,
+ * `@@@`, `*:*:*@`) matches NOTHING and is returned in `warnings`
+ * (`{file, line, text, reason}`) so every reporter can say the line did
+ * nothing — an empty token must never mean "everything" (Doctrine #1).
+ *
  * Matching is case-insensitive on module/rule; globs use a minimal glob→regex
  * (`*` = any non-slash run, `**` = any run incl. slashes, `?` = one char).
  * Pure — no I/O beyond the single file read in load(); parse() takes text.
@@ -58,44 +63,84 @@ function _normToken(s) {
 }
 
 /**
- * Parse .gatetestignore text into a matcher.
- * @param {string} text
- * @returns {{ matches: (f: {module?:string, ruleKey?:string, name?:string, file?:string}) => boolean,
- *             rules: object[], isEmpty: boolean }}
+ * Turn ONE ignore line into a rule, or say why it is not one.
+ *
+ * Doctrine #1: a line that does not parse into a valid, non-empty pattern must
+ * never match anything. Before 2026-10-21 `[[[`, `:::`, `@@@` and `*:*:*@`
+ * all normalised to an EMPTY module token, and an empty module matched every
+ * finding — a BLOCKED scan printed PASSED with nothing said.
+ *
+ * @param {string} line  trimmed, non-empty, not a comment
+ * @returns {{rule: object}|{reason: string}}
  */
-function parse(text) {
-  const rules = [];
-  const lines = String(text || '').split(/\r?\n/);
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
+function _parseLine(line) {
+  // Split off an optional @glob file scope. `@` at index 0 is not a scope
+  // separator (nothing would be scoped), so it falls through to the body.
+  let body = line;
+  let fileGlob = null;
+  const at = line.indexOf('@');
+  if (at > 0) { body = line.slice(0, at).trim(); fileGlob = line.slice(at + 1).trim(); }
+  if (fileGlob === '') return { reason: 'empty file glob after "@"' };
 
-    // Split off an optional @glob file scope.
-    let body = line;
-    let fileGlob = null;
-    const at = line.indexOf('@');
-    if (at > 0) { body = line.slice(0, at).trim(); fileGlob = line.slice(at + 1).trim(); }
-
-    if (body.includes(':')) {
-      // module:rule form
-      const [modRaw, ruleRaw] = body.split(':');
-      const module = _normToken(modRaw.trim());
-      const rule = _normToken(ruleRaw.trim());
-      rules.push({
+  if (body.includes(':')) {
+    // module:rule form — exactly one colon; a third segment is ambiguous.
+    const parts = body.split(':');
+    if (parts.length !== 2) return { reason: 'expected "module:rule" (found more than one ":")' };
+    const module = _normToken(parts[0].trim());
+    const rule = _normToken(parts[1].trim());
+    if (module === '') return { reason: 'no module name before ":"' };
+    return {
+      rule: {
         kind: 'moduleRule',
         module: module === '*' ? null : module,
         rule: rule === '*' || rule === '' ? null : rule,
         fileRe: fileGlob ? _globToRegExp(fileGlob) : null,
-      });
-    } else if (body.includes('/') || body.includes('*') || /\.[a-z0-9]+$/i.test(body)) {
-      // bare path/glob form
-      rules.push({ kind: 'path', fileRe: _globToRegExp(body) });
-    } else {
-      // bare word → whole module
-      rules.push({ kind: 'moduleRule', module: _normToken(body), rule: null, fileRe: fileGlob ? _globToRegExp(fileGlob) : null });
-    }
+      },
+    };
   }
+  if (body.includes('/') || body.includes('*') || /\.[a-z0-9]+$/i.test(body)) {
+    // bare path/glob form
+    return { rule: { kind: 'path', fileRe: _globToRegExp(body) } };
+  }
+  // bare word → whole module. It must name one: a token with no letters or
+  // digits (`[[[`, `@@@`) names nothing, and "nothing" must not mean "all".
+  const module = _normToken(body);
+  if (module === '') return { reason: 'does not name a module, rule or path' };
+  return { rule: { kind: 'moduleRule', module, rule: null, fileRe: fileGlob ? _globToRegExp(fileGlob) : null } };
+}
 
+/**
+ * Parse ignore lines into rules + warnings.
+ * @param {{text:string, file:string, line:number}[]} entries
+ */
+function _parseEntries(entries) {
+  const rules = [];
+  const warnings = [];
+  for (const { text, file, line } of entries) {
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const parsed = _parseLine(trimmed);
+    if (parsed.rule) rules.push(parsed.rule);
+    else warnings.push({ file, line, text: trimmed, reason: parsed.reason });
+  }
+  return { rules, warnings };
+}
+
+/**
+ * Parse .gatetestignore text into a matcher.
+ * @param {string} text
+ * @param {{file?:string}} [opts] — names the source in warnings
+ * @returns {{ matches: (f: {module?:string, ruleKey?:string, name?:string, file?:string}) => boolean,
+ *             rules: object[], warnings: {file:string,line:number,text:string,reason:string}[],
+ *             isEmpty: boolean }}
+ */
+function parse(text, opts) {
+  const file = (opts && opts.file) || IGNORE_FILENAME;
+  const entries = String(text || '').split(/\r?\n/).map((t, i) => ({ text: t, file, line: i + 1 }));
+  return _buildMatcher(_parseEntries(entries));
+}
+
+function _buildMatcher({ rules, warnings }) {
   function ruleKeyMatches(rule, finding) {
     // A finding's rule identity is its ruleKey (may be "module:rule") or name.
     const key = String(finding.ruleKey || finding.name || '').toLowerCase();
@@ -148,7 +193,7 @@ function parse(text) {
     return matchKind(finding) !== null;
   }
 
-  return { matches, matchKind, rules, isEmpty: rules.length === 0 };
+  return { matches, matchKind, rules, warnings, isEmpty: rules.length === 0 };
 }
 
 /**
@@ -175,11 +220,15 @@ function load(projectRoot, extraLines) {
     text = fs.readFileSync(path.join(projectRoot || process.cwd(), IGNORE_FILENAME), 'utf-8');
   } catch { /* error-ok — no .gatetestignore file: the config array may still supply rules */ }
 
-  const extra = Array.isArray(extraLines)
-    ? extraLines.filter((l) => typeof l === 'string' && l.trim())
-    : [];
-  const combined = extra.length > 0 ? `${text}\n${extra.join('\n')}\n` : text;
-  return parse(combined);
+  // Each line keeps its origin so a warning can say WHERE the bad line is:
+  // the file and line number, or the `ignore` array's 1-based index.
+  const entries = text.split(/\r?\n/).map((t, i) => ({ text: t, file: IGNORE_FILENAME, line: i + 1 }));
+  if (Array.isArray(extraLines)) {
+    extraLines.forEach((l, i) => {
+      if (typeof l === 'string' && l.trim()) entries.push({ text: l, file: '.gatetest.json', line: i + 1 });
+    });
+  }
+  return _buildMatcher(_parseEntries(entries));
 }
 
 /**
@@ -228,4 +277,12 @@ function suggestLine(finding) {
   return null;
 }
 
-module.exports = { parse, load, suggestLine, IGNORE_FILENAME, _globToRegExp };
+/**
+ * The one sentence every reporter prints for a line that did nothing.
+ * @param {{file:string,line:number,text:string,reason:string}} w
+ */
+function formatWarning(w) {
+  return `${w.file} line ${w.line} ignored (${w.reason}) — it suppresses nothing: ${w.text}`;
+}
+
+module.exports = { parse, load, suggestLine, formatWarning, IGNORE_FILENAME, _globToRegExp };

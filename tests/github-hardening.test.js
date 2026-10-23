@@ -212,7 +212,7 @@ describe('postPrComment — idempotency (with tag)', () => {
       if (init.method === 'GET') {
         return jsonResponse(200, [
           { id: 100, body: 'unrelated bot comment' },
-          { id: 200, body: 'previous gate run\n\n<!-- gatetest-tag:gate-result -->\n' },
+          { id: 200, user: { login: 'gatetest[bot]', type: 'Bot' }, body: 'previous gate run\n\n<!-- gatetest-tag:gate-result -->\n' },
         ]);
       }
       // PATCH /repos/o/r/issues/comments/200
@@ -281,7 +281,9 @@ describe('findExistingComment — pagination walk', () => {
       }
       if (page === 2) {
         return jsonResponse(200, [
-          { id: 9999, body: 'gate body\n\n<!-- gatetest-tag:gate-result -->\n' },
+          // A human quoting the tag is not ours (move-7 review 2026-10-16).
+          { id: 9998, user: { login: 'alice', type: 'User' }, body: 'see <!-- gatetest-tag:gate-result -->' },
+          { id: 9999, user: { login: 'gatetest[bot]', type: 'Bot' }, body: 'gate body\n\n<!-- gatetest-tag:gate-result -->\n' },
         ]);
       }
       return jsonResponse(200, []);

@@ -615,7 +615,12 @@ class AccessibilityModule extends BaseModule {
     // elsewhere in the file can't supply the answer.
     const tagEndsAt = content.indexOf('>', htmlTagMatch.index);
     const rawTag = content.slice(htmlTagMatch.index, tagEndsAt === -1 ? content.length : tagEndsAt + 1);
-    const hasLang = /\blang\s*=\s*["']\w/i.test(rawTag) || /lang\s*=\s*\{/.test(rawTag);
+    // The value is a word, a JSX `{expression}`, or a server-side template
+    // expression the engine fills in — `{{ … }}` (Django, Jinja, Handlebars),
+    // `{% … %}`, `<%= … %>` (ERB / EJS), `<?= … ?>` (PHP), `${…}` — django's
+    // admin/base.html is `<html lang="{{ LANGUAGE_CODE|default:"en-us" }}">`.
+    // `lang` is a whole attribute name: `data-lang=` is not it.
+    const hasLang = /(?<![\w-])lang\s*=\s*["'](?:\w|\{\{|\{%|<%|<\?|\$\{)/i.test(rawTag) || /(?<![\w-])lang\s*=\s*\{/.test(rawTag);
     if (!hasLang) {
       result.addCheck(`a11y:html-lang:${relPath}`, false, {
         file: relPath,

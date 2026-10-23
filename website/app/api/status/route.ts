@@ -28,7 +28,8 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import buildInfo from "@/app/data/build-info.json";
+// The build stamp: one definition, read per request (onboarding PR 13).
+import * as engineBuild from "@/app/lib/engine-build";
 import { isAdminRequest } from "@/app/lib/admin-auth";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { findPlaceholders } = require("@/app/lib/env-placeholder");
@@ -102,12 +103,13 @@ export async function GET(req: NextRequest) {
     // Same REQUIRED list, same isSet() validity check as the full body below
     // — only the verdict is exposed, never which variable or why.
     const healthy = REQUIRED.every((v) => isSet(v.name));
+    const stamp = engineBuild.buildStamp();
     return NextResponse.json(
       {
         ok: true,
         healthy,
-        version: process.env.APP_VERSION ?? buildInfo.version ?? "dev",
-        commit: process.env.GIT_COMMIT ?? buildInfo.commit ?? "unknown",
+        version: stamp.version,
+        commit: stamp.commit,
         checked_at: new Date().toISOString(),
       },
       { status: healthy ? 200 : 503 },

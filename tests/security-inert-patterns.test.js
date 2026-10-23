@@ -949,3 +949,51 @@ describe('security — CSRF rule reads an assignment, not a comparison; a test s
     assert.deepStrictEqual(blocking(findings), [4, 8, 9]);
   });
 });
+
+// =============================================================================
+// eval() of ONE fixed string literal runs text the author wrote (2026-10-21)
+// =============================================================================
+// rails activestorage/app/assets/javascripts/activestorage.js:489-490 (and the
+// .esm.js twin) — the vendored SHA-256 bundle hides its Node `require` from
+// bundlers:
+//     var crypto = eval("require('crypto')");
+//     var Buffer = eval("require('buffer').Buffer");
+// No input reaches the argument. `eval(code)`, `eval("a" + x)`, a template with
+// a hole, and a line that mixes a fixed call with a dynamic one still fire — in
+// both rules that report eval (security, and codeQuality via config.js), which
+// share ONE predicate (src/core/static-literal.js).
+describe('security — eval() of a single fixed string literal', () => {
+  it('silent: the vendored-bundle idiom (rails activestorage.js:489-490)', async () => {
+    assert.deepStrictEqual(await scan([
+      'var nodeWrap = function(method, is224) {',
+      '  var crypto = eval("require(\'crypto\')");',
+      '  var Buffer = eval("require(\'buffer\').Buffer");',
+      '  var a = eval(\'1 + 1\'), b = eval(`2`);',
+      '};',
+      '',
+    ].join('\n')), []);
+  });
+
+  it('fires: a variable, a concatenation, a template hole, a trailing argument, a mixed line', async () => {
+    const found = await scan([
+      'eval(code);',                          // 1
+      'eval("a" + x);',                       // 2
+      'eval(`${x}`);',                        // 3
+      'eval("1", x);',                        // 4
+      'var m = eval("1") + eval(code);',      // 5
+      'window.eval(userInput);',              // 6
+      '',
+    ].join('\n'));
+    assert.strictEqual(found.length, 6, JSON.stringify(found));
+  });
+
+  it('the predicate: fixed literals only, and codeQuality imports the same function', () => {
+    const { everyEvalIsFixedLiteral } = require('../src/core/static-literal');
+    const { DEFAULT_CONFIG } = require('../src/core/config');
+    assert.strictEqual(everyEvalIsFixedLiteral('x = eval("require(\'crypto\')");'), true);
+    assert.strictEqual(everyEvalIsFixedLiteral('eval(code)'), false);
+    assert.strictEqual(everyEvalIsFixedLiteral('no call here'), false);
+    const rule = DEFAULT_CONFIG.modules.codeQuality.forbiddenPatterns.find((p) => p.message === 'eval() usage detected');
+    assert.strictEqual(rule.safeIf, everyEvalIsFixedLiteral, 'codeQuality must share the predicate');
+  });
+});

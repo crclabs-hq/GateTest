@@ -18,8 +18,8 @@
 
 const crypto = require("crypto");
 
-/** A shared result stays viewable this long after the scan ran. */
-const SHARE_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+/** A shared result stays viewable this long after the scan ran (one definition, shared with the page). */
+const { SHARE_MAX_AGE_MS } = require("./share-retention");
 
 function shareKey() {
   const material = process.env.GATETEST_SHARE_SIGNING_KEY || process.env.SESSION_SECRET || "";

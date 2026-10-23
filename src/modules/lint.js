@@ -8,6 +8,7 @@ const { splitLines, detectEol } = require('../core/text-lines');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { stabilizeToolOutput } = require('../core/volatile-text');
 
 class LintModule extends BaseModule {
   constructor() {
@@ -219,7 +220,10 @@ class LintModule extends BaseModule {
       // failures) print to stdout, not stderr, and the old message only
       // ever showed stderr — which is exactly why this was silently blank.
       if (exitCode !== 0) {
-        const diagnostic = (stderr || stdout || '').slice(0, 300).trim() || '(no output captured)';
+        // The child's own words carry its process id, temp dirs and the
+        // checkout path — volatile tokens that would make this finding
+        // different on every run of the same tree (src/core/volatile-text.js).
+        const diagnostic = stabilizeToolOutput(stderr || stdout || '', { projectRoot }).slice(0, 300).trim() || '(no output captured)';
         // Warning, not error — same reasoning as the timeout branch above.
         // A crash means we could not lint, which is not the same as finding a
         // defect, and we must never block a customer's build on our own
