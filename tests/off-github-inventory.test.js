@@ -101,6 +101,22 @@ test('"moved" must name a Gluecron file that exists', () => {
   assert.ok(problems.some((p) => /\.gluecron\/workflows\/ci\.yml is named by no inventory row/.test(p)));
 });
 
+test('"native" is a Gluecron-born workflow: no GitHub file is required, the Gluecron file must exist', () => {
+  const native = '| `born-here.yml` | native | `.gluecron/workflows/born-here.yml` | — | born on Gluecron |';
+  // control: passes with no GitHub twin, and satisfies "every Gluecron workflow is named"
+  assert.deepEqual(check(doc({ rows: [...GOOD_ROWS, native] }), undefined, ['ci.yml', 'born-here.yml']), []);
+  // the Gluecron file must exist
+  const missing = check(doc({ rows: [...GOOD_ROWS, native] }));
+  assert.ok(missing.some((p) => /born-here\.yml\): names \.gluecron\/workflows\/born-here\.yml, which does not exist/.test(p)), missing.join('\n'));
+  // an empty Gluecron cell is a problem that names the status
+  const empty = check(doc({ rows: [...GOOD_ROWS, '| `born-here.yml` | native | — | — | x |'] }), undefined, ['ci.yml', 'born-here.yml']);
+  assert.ok(empty.some((p) => /status native but the Gluecron file column is empty/.test(p)), empty.join('\n'));
+  // a GitHub twin means it is not native
+  const twin = check(doc({ rows: [...GOOD_ROWS, native] }), ['ci.yml', 'docker-build.yml', 'born-here.yml'], ['ci.yml', 'born-here.yml']);
+  assert.equal(twin.length, 1, twin.join('\n'));
+  assert.match(twin[0], /born-here\.yml is marked native but \.github\/workflows\/born-here\.yml exists/);
+});
+
 test('"blocked" must name a capability, and the capability must be defined', () => {
   const unnamed = check(doc({ rows: [GOOD_ROWS[0], '| `docker-build.yml` | blocked | — | — | x |'] }));
   assert.ok(unnamed.some((p) => /status blocked but no Gluecron capability/.test(p)), unnamed.join('\n'));
