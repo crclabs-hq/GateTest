@@ -192,7 +192,9 @@ test("a run the engine did not judge renders as cannot tell: no letter grade, th
 test("a live run whose modules were all skipped: every card says not checked, none is also a locked chip, 0 checked", async ({ page }, testInfo) => {
   // Onboarding PR 12 review (2026-10-16), measured on octocat/Hello-World:
   // the runTier fallback skipped syntax / lint / codeQuality for "no matching
-  // files", and the page drew a "<name> — unlock with a paid scan" chip
+  // files", and the page drew a locked chip (then titled "<name> — unlock
+  // with a paid scan"; since main's PR 3 the chip reads "<name>: not in
+  // the free suite" — page.tsx LockedModuleChip is the one definition)
   // beside each one's own card and said "1/122 modules" beside four
   // "not checked" cards. The locked list and the counts are the real
   // describeFreeRun's over the real catalogue, as the stream route sends them.
@@ -240,12 +242,14 @@ data: ${JSON.stringify(data)}
     const card = grid.locator(`[data-module="${m.name}"]`);
     await expect(card).toBeVisible();
     await expect(card.locator("[data-glyph]")).toHaveAttribute("data-glyph", "notChecked");
-    await expect(main.locator(`[title="${m.name} — unlock with a paid scan"]`), `${m.name} has a card, so no locked chip`).toHaveCount(0);
+    await expect(main.locator(`[title="${m.name}: not in the free suite"]`), `${m.name} has a card, so no locked chip`).toHaveCount(0);
   }
   // Control: modules the run did not return are still drawn as locked.
   expect(ran.locked.length).toBeGreaterThan(0);
-  await expect(main.locator(`[title="${ran.locked[0].name} — unlock with a paid scan"]`).first()).toBeVisible();
-  await expect(main).toContainText(`0/${total} modules`);
+  await expect(main.locator(`[title="${ran.locked[0].name}: not in the free suite"]`).first()).toBeVisible();
+  // Main's PR 3 replaced the branch's "0/N modules" progress bar with the
+  // result line "0 of N modules ran. The rest are not in the free suite."
+  await expect(main).toContainText(`0 of ${total} modules ran`);
   await expect(main).toContainText(`checked 0 of ${total} modules`);
   await expectDesignLaw(grid, "all-skipped cards", theme);
   await expectNoHorizontalScroll(page, "all-skipped result");
@@ -268,14 +272,19 @@ test("the hero names the free suite's size from the engine, never a typed count"
   const described = await (await page.request.get("/api/scan/preview")).json() as { modulesRun?: string[] };
   const n = (described.modulesRun || []).length;
   await gotoInTheme(page, "/playground", theme);
-  const hero = page.locator("main").getByText(/run in real time/).first();
+  // The merged lede (page.tsx, main's PR 3 wording — "battle-tested" is
+  // banned by onboarding-scanner-progress-and-errors.spec.ts): "The free
+  // suite's N modules run on your code, and each one is listed as it
+  // finishes."
+  const hero = page.locator("main").getByText(/listed as it finishes/).first();
   await settled(hero).toBeVisible();
   if (n > 0) {
-    await expect(hero).toContainText(`${n} battle-tested modules`);
+    await expect(hero).toContainText(`${n} modules run`);
     await expect(page.locator("main")).toContainText(`${n} modules, real results`);
   } else {
-    // Engine not readable on this server: the copy names no count at all.
-    await expect(hero).not.toContainText("battle-tested modules");
+    // Engine not readable on this server: the copy names no count at all
+    // ("modules run on your code", no number in front of it).
+    await expect(hero).not.toContainText(/\d+ modules run/);
   }
   await expect(page.locator("main").getByText(/four checks|Watch 4 /)).toHaveCount(0);
 });
