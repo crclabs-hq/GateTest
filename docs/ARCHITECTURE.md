@@ -1,6 +1,6 @@
 # GateTest Architecture
 
-Stack, module system, serverless rules, project tree, key-files reference, env vars.
+Stack, module system, stateless control-plane rules, project tree, key-files reference, env vars.
 
 > Split out of CLAUDE.md (the Bible) 2026-07-07 to keep every session's context lean.
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.

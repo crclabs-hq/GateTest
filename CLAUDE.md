@@ -315,14 +315,14 @@ Facts every session must respect:
   ACME certificates. Caddy, nginx, certbot, and every other proxy are BANNED —
   never suggest, install, or configure one. Public hostnames are added on the
   Tallrig side, not here.
-- **Data:** PostgreSQL and Redis run locally on the box (127.0.0.1). Never
+- **Data:** PostgreSQL and Redis run locally on the box (127.0.0.1) (until ADR-001 stage 3 — then the data host). Never
   suggest Neon, Upstash, Supabase, RDS, or any hosted database/queue.
 - **Email / comms / storage / AI gateway:** use the Tallrig platform APIs via
   `TALLRIG_BASE_URL` + `TALLRIG_API_KEY` (the `VAPRON_*` names still in the env
   file on the box are read as aliases — never print or commit their values).
 - **Env:** `/opt/<service>/.env` on the box, chmod 600. Secrets flow keyboard →
   env file, never through chat in either direction.
-- **Deploys:** build ON the box from a git pull, then restart the systemd unit.
+- **Deploys:** build ON the box from a git pull, then restart the systemd unit (until ADR-001 stage 4 — then atomic artifact promotion).
   No Vercel/Netlify/Render build pipelines.
 
 If an instruction you are about to give conflicts with any line above, the

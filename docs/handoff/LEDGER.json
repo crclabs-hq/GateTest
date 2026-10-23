@@ -1,6 +1,6 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-23T22:40:00Z",
+  "asOf": "2026-10-23T22:04:00Z",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced; the production box still deploys from it (entry decision-box-origin-flip).",
   "mergeContract": "The PR is opened on Gluecron (ccantynz/gatetest), never on GitHub. Gate: a GREEN run of .gluecron/workflows/ci.yml, workflow name exactly \"CI — merge gate\" (scripts/ops/required-checks.js GLUECRON_MERGE_GATE), on the PR's exact head; Gluecron fires pull_request for PRs opened by MCP, REST or web and on every push to the head, and its required check counts any green run of that name on the head sha. Plus an independent review by an agent that did not write the change, posted as a comment on the Gluecron PR naming the sha it reviewed. A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR. Then merge_pr on Gluecron. GitHub main (crclabs-hq/GateTest) was the box's mirror and is FROZEN at 9b42cb60 (2026-10-12), no longer synced; see codeOfRecord.",
   "entries": [
@@ -20,7 +20,7 @@
       "title": "docs: ADR-001 production architecture; rules serve the outcome (Bible)",
       "ref": "Gluecron ccantynz/gatetest PR 6931, branch docs/adr-001-production-architecture",
       "head": "set at push",
-      "state": "Independent architect review: CHANGES NEEDED on 7cf1b93f (10 findings), all fixed in 8657de99+; re-review pending; gate run on the head in flight",
+      "state": "Independent architect review: CHANGES NEEDED on 7cf1b93f (10 findings) → all fixed → APPROVE on f7ec37b4; this commit clears four non-blocking notes; gate run on the final head decides",
       "nextAction": "Merge on ci.yml GREEN on the exact head + the reviewer's APPROVE (explicit gluecron_merge_pr; the merge train's auto-merge arming is blocked by the session's permission classifier)",
       "owner": "any session"
     },
