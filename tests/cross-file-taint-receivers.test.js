@@ -47,3 +47,31 @@ describe('crossFileTaint — still sinks', () => {
     assert.deepStrictEqual(await sinks(handler('  const post = input.trimEnd();\n  el.innerHTML = post;')), ['taint:sink:dom-inject']);
   });
 });
+
+// A query's OUTPUT is not request input (2026-10-21). prisma
+// packages/3-targets/7-drivers/sqlite/src/sqlite-driver.ts:100 —
+//   const rows = stmt.all(...toSqliteParams(request.params)) as ReadonlyArray<…>
+// the request object is only the BOUND parameter list of a prepared statement;
+// `rows` is what the database returned. Tainting `rows` and then reading it
+// back on the same line as `stmt.all(` reported the declaration as the sink's
+// argument. Source text in the SQL position of the call still taints.
+describe('crossFileTaint — query output is not a taint source', () => {
+  it('prepared statement: request only in the bound parameters (prisma sqlite-driver.ts:100)', async () => {
+    assert.deepStrictEqual(await sinks([
+      'async function explain(request) {',
+      '  const stmt = this.db.prepare(`EXPLAIN QUERY PLAN ${request.sql}`);',
+      '  const rows = stmt.all(...toSqliteParams(request.params));',
+      '  return { rows };',
+      '}',
+    ].join('\n')), []);
+  });
+  it('parameterised query(): request only in the values array', async () => {
+    assert.deepStrictEqual(await sinks(handler('  const rows = await db.query("SELECT * FROM t WHERE id = $1", [req.query.id]);\n  res.json(rows);')), []);
+  });
+  it('still a sink: request input spliced into the SQL text of the same call', async () => {
+    assert.deepStrictEqual(await sinks(handler('  const rows = await db.query(`SELECT * FROM t WHERE id = ${req.query.id}`);\n  res.json(rows);')), ['taint:sink:sql-query']);
+  });
+  it('still a sink: a tainted variable passed to a prepared statement call', async () => {
+    assert.deepStrictEqual(await sinks(handler('  const rows = stmt.all(input);\n  res.json(rows);')), ['taint:sink:sql-query']);
+  });
+});

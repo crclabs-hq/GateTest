@@ -710,37 +710,52 @@ class GitHubBridge extends HostBridge {
    * with 30 near-identical bot comments. PATCH-in-place keeps a single
    * up-to-date summary thread.
    *
-   * @returns {Promise<{action: 'created'|'updated', commentId: number}>}
+   * @returns {Promise<{action: 'created'|'updated', commentId: number,
+   *   ignored: number, otherSource: number, superseded: number, matches: number,
+   *   lookup: 'complete'|'partial'|'failed'}>} — the counts are lib/pr-comment.js's
+   *   own, so a caller can print what was left alone instead of hiding it.
    */
   async upsertPrComment(owner, repo, prNumber, body, marker) {
     if (!marker || typeof marker !== 'string') {
       throw new Error('upsertPrComment requires a non-empty `marker` string to match prior comments');
     }
-    // GitHub paginates comments at 100 per page. We scan up to 10 pages
-    // (1000 comments) which is well above any realistic PR comment count.
-    // First match wins — most-recent re-comments are rare; if multiple
-    // exist (legacy state from before upsert shipped) we update the oldest
-    // and leave the rest as orphans (cosmetic, not a correctness issue).
-    for (let page = 1; page <= 10; page += 1) {
-      const comments = await this.listPrComments(owner, repo, prNumber, { page, perPage: 100 });
-      for (const c of comments) {
-        if (c && typeof c.body === 'string' && c.body.includes(marker)) {
-          const patchRes = await this._api(
-            'PATCH',
-            `/repos/${owner}/${repo}/issues/comments/${c.id}`,
-            { body },
-          );
-          if (patchRes.statusCode !== 200) {
-            throw this._apiError('upsertPrComment (PATCH)', patchRes);
-          }
-          return { action: 'updated', commentId: c.id };
-        }
-      }
-      if (!comments || comments.length < 100) break;
+    // The shared find-and-update (lib/pr-comment.js, via HostBridge
+    // upsertGateComment): every page, adopt-or-collapse duplicates, honest
+    // outcome. Kept under this name and shape for existing callers.
+    const r = await this.upsertGateComment(owner, repo, prNumber, body, marker);
+    if (!r.ok) throw new Error(`[GateTest] upsertPrComment failed: ${r.reason || r.action}`);
+    return {
+      action: r.action === 'unchanged' ? 'updated' : r.action,
+      commentId: r.commentId,
+      ignored: r.ignored,
+      otherSource: r.otherSource,
+      superseded: r.superseded,
+      matches: r.matches,
+      lookup: r.lookup,
+    };
+  }
+
+  /**
+   * The login this token posts PR comments as. A personal access token
+   * posts as its owner (type "User", not a bot), so without this the shared
+   * upsert recognised none of the bridge's own comments and posted a fresh
+   * one on every call (move-7 review 2026-10-16: three calls left three
+   * comments). Same call as lib/pr-comment.js githubCommentPort.whoAmI. An
+   * App installation token is refused GET /user and posts as a bot — the
+   * bot check already covers it — so a non-200 answers null, never a guess.
+   */
+  async commentAuthorLogin() {
+    const res = await this._api('GET', '/user');
+    return res && res.statusCode === 200 && res.data && typeof res.data.login === 'string' ? res.data.login : null;
+  }
+
+  /** PATCH one issue/PR conversation comment. */
+  async updatePrComment(owner, repo, commentId, body) {
+    const res = await this._api('PATCH', `/repos/${owner}/${repo}/issues/comments/${commentId}`, { body });
+    if (res.statusCode !== 200) {
+      throw this._apiError('updatePrComment', res);
     }
-    // No prior comment with the marker — POST a fresh one.
-    const created = await this.addPrComment(owner, repo, prNumber, body);
-    return { action: 'created', commentId: created && created.id };
+    return res.data;
   }
 
   /**

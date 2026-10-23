@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { NAV_GROUPS, NAV_LINKS, NAV_ACTIONS, type NavItem } from "./site-nav";
@@ -62,30 +62,6 @@ function ItemLink({
     <a href={item.href} className={cls} onClick={onClick} rel="noopener noreferrer">{inner}</a>
   ) : (
     <Link href={item.href} className={cls} onClick={onClick} aria-current={current ? "page" : undefined}>{inner}</Link>
-  );
-}
-
-/**
- * A NAV_ACTIONS button. An `external` action (Install Gluecron, owner
- * directive 2026-09-29) is a plain anchor in a new tab with rel="noopener";
- * a same-site one stays a Next Link. The className is passed through
- * verbatim so tests/tap-targets.test.js can read the sizing from source.
- */
-function ActionLink({
-  action,
-  className,
-  onClick,
-  children,
-}: {
-  action: { label: string; href: string; external?: boolean };
-  className: string;
-  onClick?: () => void;
-  children: ReactNode;
-}) {
-  return action.external ? (
-    <a href={action.href} className={className} onClick={onClick} target="_blank" rel="noopener noreferrer">{children}</a>
-  ) : (
-    <Link href={action.href} className={className} onClick={onClick}>{children}</Link>
   );
 }
 
@@ -168,9 +144,10 @@ export default function Navbar() {
         <div className="hidden lg:flex items-center gap-2">
           <ThemeToggle />
           <AccountLink account={account} variant="bar" signInHref={NAV_ACTIONS.signIn.href} signInLabel={NAV_ACTIONS.signIn.label} />
-          <ActionLink action={NAV_ACTIONS.install} className="inline-flex items-center min-h-6 px-3.5 py-2 text-sm font-medium rounded-lg border border-border text-foreground hover:border-accent/50 transition-colors whitespace-nowrap">
+          {/* On-site: the Gluecron door page (onboarding audit §7 PR 9). */}
+          <Link href={NAV_ACTIONS.install.href} className="inline-flex items-center min-h-6 px-3.5 py-2 text-sm font-medium rounded-lg border border-border text-foreground hover:border-accent/50 transition-colors whitespace-nowrap" aria-current={pathname === NAV_ACTIONS.install.href ? "page" : undefined}>
             {NAV_ACTIONS.install.label}
-          </ActionLink>
+          </Link>
           <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "border border-border text-foreground hover:border-[var(--v2-fg)]"} inline-flex items-center min-h-6 px-4 py-2 text-sm font-semibold rounded-lg whitespace-nowrap`}>
             {NAV_ACTIONS.primary.label} →
           </Link>
@@ -222,7 +199,7 @@ export default function Navbar() {
             <AccountLink account={account} variant="drawer" signInHref={NAV_ACTIONS.signIn.href} signInLabel={NAV_ACTIONS.signIn.label} onNavigate={() => setDrawer(false)} />
           </div>
           <div className="grid gap-2 p-3">
-            <ActionLink action={NAV_ACTIONS.install} className="flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-lg border border-border font-medium text-foreground" onClick={() => setDrawer(false)}>{NAV_ACTIONS.install.label}</ActionLink>
+            <Link href={NAV_ACTIONS.install.href} className="flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-lg border border-border font-medium text-foreground" onClick={() => setDrawer(false)} aria-current={pathname === NAV_ACTIONS.install.href ? "page" : undefined}>{NAV_ACTIONS.install.label}</Link>
             <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "border border-border text-foreground"} flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-lg font-semibold`} onClick={() => setDrawer(false)}>{NAV_ACTIONS.primary.label} →</Link>
           </div>
           <div className="flex items-center justify-between px-3 py-3 border-t border-border">

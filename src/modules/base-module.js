@@ -4,7 +4,7 @@
 
 // "Is this a test path" has ONE definition, src/core/test-paths.js; this
 // class exposes it to every module as `_isTestPath` and `TEST_PATH_RE`.
-const { TEST_PATH_RE, isTestPath } = require('../core/test-paths');
+const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-paths');
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
 
@@ -239,6 +239,7 @@ class BaseModule {
    * setting `this._respectsIncremental = false` in their constructor.
    */
   _collectFiles(projectRoot, patterns, excludes = []) {
+    this._testRoot = projectRoot;
     const fs = require('fs');
     const path = require('path');
     const files = [];
@@ -291,16 +292,31 @@ class BaseModule {
 
     // Incremental filter — applied AFTER the walk so the exclude rules
     // and extension matching still hold. Cheap set intersection.
+    let inScope = files;
     if (
       this._respectsIncremental !== false &&
       this._incrementalContext &&
       this._incrementalContext.changedFilesAbs instanceof Set
     ) {
       const changed = this._incrementalContext.changedFilesAbs;
-      return files.filter((f) => changed.has(f));
+      inScope = files.filter((f) => changed.has(f));
     }
 
-    return files;
+    // Size ceiling (src/core/scan-limits.js): a file over it is not read as
+    // source and is reported as "not checked" — only files that were otherwise
+    // in scope, so the notice never names a path the scan was not going to read.
+    return this._sizeLimits(projectRoot).filter(inScope, projectRoot);
+  }
+
+  /**
+   * The size ceiling for this scan: the runner's (config-aware, with the
+   * ledger the reporters read), or the default for a module run on its own.
+   * Private walkers call this too, so there is one answer to "too big?".
+   */
+  _sizeLimits(projectRoot) {
+    if (this._scanLimits) return this._scanLimits;
+    const { ScanLimits } = require('../core/scan-limits');
+    return new ScanLimits({ projectRoot });
   }
 
   /**
@@ -385,7 +401,22 @@ class BaseModule {
    * @returns {boolean}
    */
   _isTestPath(relPath) {
-    return isTestPath(relPath);
+    return isTestPath(relPath, this._harnessDirs());
+  }
+
+  /**
+   * Root-level directories the PROJECT proves are test harnesses (an
+   * `integration/` holding runner files or run by a test script). Read once
+   * per root, from the root `_collectFiles` last walked; no walk yet means no
+   * proof, so the answer is the plain path predicate (src/core/test-paths.js).
+   */
+  _harnessDirs() {
+    const root = this._testRoot;
+    if (!root) return undefined;
+    if (!this._harnessCache || this._harnessCache.root !== root) {
+      this._harnessCache = { root, dirs: harnessRootDirs(root) };
+    }
+    return this._harnessCache.dirs;
   }
 
   /**

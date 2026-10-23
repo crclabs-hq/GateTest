@@ -218,3 +218,95 @@ describe('ignore-file — load() merges .gatetest.json\'s `ignore` array (KI #11
     assert.equal(m.matches({ module: 'secrets', ruleKey: 'secrets:apiKey', file: 'a.js' }), true);
   });
 });
+
+// =============================================================================
+// Malformed lines (stress run 2026-10-21) — Doctrine #1, "reports success while
+// doing nothing". A .gatetestignore holding only `[[[` parsed to
+// { kind: 'moduleRule', module: '' } and an empty module matched EVERY
+// finding: a BLOCKED scan printed PASSED with 0 findings, `overrides` stayed
+// [] and nothing was said. Same for `:::`, `@@@` and `*:*:*@`.
+//
+// Control pair: the four malformed lines suppress nothing and are REPORTED
+// (file, line number, text); every valid grammar form still suppresses exactly
+// what it did before, including beside a malformed line.
+// =============================================================================
+describe('ignore-file — a malformed line suppresses nothing and says so', () => {
+  const MALFORMED = ['[[[', ':::', '@@@', '*:*:*@'];
+  const FINDINGS = [
+    { module: 'codeQuality', ruleKey: 'quality:eval', name: 'quality:eval() usage detected:app.js:2', file: 'app.js' },
+    { module: 'secrets', ruleKey: 'secrets:apiKey', file: 'src/a.js' },
+    { module: 'lint', ruleKey: 'lint:x', file: 'b.ts' },
+  ];
+
+  for (const bad of MALFORMED) {
+    it(`"${bad}" matches no finding and produces a warning naming file, line and text`, () => {
+      const m = parse(`# header\n${bad}\n`);
+      for (const f of FINDINGS) {
+        assert.equal(m.matches(f), false, `${bad} must not suppress ${f.module}`);
+        assert.equal(m.matchKind(f), null);
+      }
+      assert.equal(m.rules.length, 0, 'a malformed line is not a rule');
+      assert.equal(m.warnings.length, 1);
+      assert.deepEqual(
+        { file: m.warnings[0].file, line: m.warnings[0].line, text: m.warnings[0].text },
+        { file: '.gatetestignore', line: 2, text: bad },
+      );
+      assert.ok(m.warnings[0].reason && m.warnings[0].reason.length > 0, 'a warning says why');
+    });
+  }
+
+  it('valid lines still suppress exactly as before and warn about nothing', () => {
+    const m = parse([
+      'secrets:apiKey',
+      'deadCode',
+      '*:todoComment',
+      'perf:slow@src/**',
+      'benchmarks/bench-target/**',
+    ].join('\n'));
+    assert.deepEqual(m.warnings, []);
+    assert.equal(m.rules.length, 5);
+    assert.equal(m.matches({ module: 'secrets', ruleKey: 'secrets:apiKey', file: 'a.js' }), true);
+    assert.equal(m.matches({ module: 'deadCode', ruleKey: 'deadCode:unused', file: 'a.js' }), true);
+    assert.equal(m.matches({ module: 'lint', ruleKey: 'lint:todoComment', file: 'a.js' }), true);
+    assert.equal(m.matches({ module: 'perf', ruleKey: 'perf:slow', file: 'src/x/y.js' }), true);
+    assert.equal(m.matches({ module: 'perf', ruleKey: 'perf:slow', file: 'lib/y.js' }), false);
+    assert.equal(m.matches({ module: 'any', ruleKey: 'any:x', file: 'benchmarks/bench-target/a/b.js' }), true);
+    // ...and nothing it was not asked to
+    assert.equal(m.matches({ module: 'secrets', ruleKey: 'secrets:token', file: 'a.js' }), false);
+    assert.equal(m.matches({ module: 'codeQuality', ruleKey: 'quality:eval', file: 'app.js' }), false);
+  });
+
+  it('a valid line beside a malformed one still works, and only the bad one warns', () => {
+    const m = parse('secrets:apiKey\n[[[\ndeadCode\n');
+    assert.equal(m.matches({ module: 'secrets', ruleKey: 'secrets:apiKey', file: 'a.js' }), true);
+    assert.equal(m.matches({ module: 'deadCode', ruleKey: 'deadCode:x', file: 'a.js' }), true);
+    assert.equal(m.matches({ module: 'codeQuality', ruleKey: 'quality:eval', file: 'app.js' }), false);
+    assert.equal(m.warnings.length, 1);
+    assert.equal(m.warnings[0].line, 2);
+    assert.equal(m.warnings[0].text, '[[[');
+  });
+
+  describe('load() names the source of each warning', () => {
+    let tmp;
+    beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ignore-bad-')); });
+    afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+    it('a .gatetestignore with only `[[[` is a matcher that matches nothing, with a warning', () => {
+      fs.writeFileSync(path.join(tmp, '.gatetestignore'), '[[[\n');
+      const m = load(tmp);
+      assert.equal(m.matches(FINDINGS[0]), false);
+      assert.deepEqual(m.warnings.map((w) => [w.file, w.line, w.text]), [['.gatetestignore', 1, '[[[']]);
+    });
+
+    it('a malformed `.gatetest.json` ignore entry is attributed to the config, not to the file', () => {
+      fs.writeFileSync(path.join(tmp, '.gatetestignore'), 'deadCode\n');
+      const m = load(tmp, ['secrets:apiKey', ':::']);
+      assert.equal(m.matches({ module: 'secrets', ruleKey: 'secrets:apiKey', file: 'a.js' }), true);
+      assert.equal(m.matches(FINDINGS[0]), false);
+      assert.equal(m.warnings.length, 1);
+      assert.equal(m.warnings[0].file, '.gatetest.json');
+      assert.equal(m.warnings[0].line, 2, 'index within the `ignore` array, 1-based');
+      assert.equal(m.warnings[0].text, ':::');
+    });
+  });
+});

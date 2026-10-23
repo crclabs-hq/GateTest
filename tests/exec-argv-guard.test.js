@@ -225,6 +225,7 @@ test('control (fires): a template with a hole, a concatenation and a templated v
   assert.strictEqual(findShellInterpolations('const probe = win ? `where ${bin}` : `command -v ${bin}`;\nexecSync(probe, { shell: true });').length, 1, 'a ternary of templates');
   assert.strictEqual(findShellInterpolations('const c = { cmd: `git log ${r}` };\nexecSync(cmd);').length, 1, 'a templated property');
   assert.strictEqual(findShellInterpolations('child_process.exec(`rm ${nested(`${a}`)}`)').length, 1);
+  assert.strictEqual(findShellInterpolations('await open({ runGh: (base, head, title, body) => sh(`gh pr create --base ${JSON.stringify(base)} --body ${JSON.stringify(body)}`) });').length, 1, 'a shell string behind JSON.stringify inside an arrow callback');
 });
 
 test('control (quiet): argv calls, fixed strings, regex .exec and comments are not flagged', () => {
@@ -235,4 +236,5 @@ test('control (quiet): argv calls, fixed strings, regex .exec and comments are n
   assert.strictEqual(findShellInterpolations('const m = re.exec(`${line}`);').length, 0, 'regex exec is not a shell');
   assert.strictEqual(findShellInterpolations('// execSync(`git ${x}`)\nconst s = "execSync(`git ${x}`)";').length, 0);
   assert.strictEqual(findShellInterpolations('const command = pkg.scripts.test;\nthis._exec(command, { cwd });').length, 0, 'a configured command is a plain variable');
+  assert.strictEqual(findShellInterpolations('await open({ runGh: (base, head, title, body) => sh("gh", ["pr", "create", "--base", base, "--head", head, "--title", title, "--body", body]) });').length, 0, 'the same callback as an argv');
 });

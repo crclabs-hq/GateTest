@@ -94,3 +94,180 @@ describe('PythonModule — django @b3f4d83', () => {
     assert.ok(sc); assert.strictEqual(sc.severity, 'error');
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// flask @d318b683 and django @b3f4d83a — eval/exec of a file or a line the
+// OPERATOR supplied at their own terminal. Corpus: flask 2 blocking, django 46.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('PythonModule — operator-supplied code in an interactive shell', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-py-shell-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  async function scan(source) {
+    fs.writeFileSync(path.join(tmp, 'app.py'), source);
+    const result = makeResult();
+    await new PythonModule().run(result, { projectRoot: tmp });
+    return result.checks.filter((c) => !c.passed && c.severity === 'error').map((c) => c.name.split(':')[1]);
+  }
+
+  // flask/src/flask/cli.py:1020-1023
+  const FLASK = [
+    'def shell_command():',
+    '    startup = os.environ.get("PYTHONSTARTUP")',
+    '    if startup and os.path.isfile(startup):',
+    '        with open(startup) as f:',
+    '            eval(compile(f.read(), startup, "exec"), ctx)',
+    '',
+  ].join('\n');
+  // django/core/management/commands/shell.py:77-89
+  const DJANGO = [
+    'def python(self, options):',
+    '    for pythonrc in OrderedSet(',
+    '        [os.environ.get("PYTHONSTARTUP"), os.path.expanduser("~/.pythonrc.py")]',
+    '    ):',
+    '        with open(pythonrc) as handle:',
+    '            pythonrc_code = handle.read()',
+    '        try:',
+    '            exec(compile(pythonrc_code, pythonrc, "exec"), imported_objects)',
+    '        except Exception:',
+    '            traceback.print_exc()',
+    '',
+  ].join('\n');
+  // django/db/migrations/questioner.py:128-168 (trimmed)
+  const QUESTIONER = [
+    'def _ask_default(self, default=""):',
+    '    while True:',
+    '        try:',
+    '            code = input()',
+    '        except KeyboardInterrupt:',
+    '            sys.exit(1)',
+    '        if not code and default:',
+    '            code = default',
+    '        try:',
+    '            return eval(code, {}, {"datetime": datetime, "timezone": timezone})',
+    '        except Exception as e:',
+    '            print(e)',
+    '',
+  ].join('\n');
+
+  it('flask: exec of the PYTHONSTARTUP file the operator named is the interpreter\'s own behaviour', async () => {
+    assert.deepStrictEqual(await scan(FLASK), []);
+  });
+
+  it('django: the same idiom bound through a for-loop over environ is quiet', async () => {
+    assert.deepStrictEqual(await scan(DJANGO), []);
+  });
+
+  it('django: eval of what the operator typed at input() is quiet', async () => {
+    assert.deepStrictEqual(await scan(QUESTIONER), []);
+  });
+
+  it('CONTROL: compile-and-exec of a file named by a REQUEST still fires', async () => {
+    const found = await scan(FLASK.replace('os.environ.get("PYTHONSTARTUP")', 'request.args.get("startup")'));
+    assert.ok(found.includes('eval'), 'filename from the network is not the interpreter idiom');
+  });
+
+  it('CONTROL: PYTHONSTARTUP elsewhere in the file does not exempt a different variable', async () => {
+    const found = await scan(FLASK + 'def other():\n    name = request.args["f"]\n    exec(compile(open(name).read(), name, "exec"))\n');
+    assert.ok(found.includes('exec'), 'the proof is per-variable, not per-file');
+  });
+
+  it('CONTROL: compile of request data still fires even beside a startup read', async () => {
+    const found = await scan(FLASK.replace('compile(f.read(), startup', 'compile(request.data, startup'));
+    assert.ok(found.includes('eval'), 'the source argument must be the opened file, not a request');
+  });
+
+  it('CONTROL: eval of a name assigned from the request still fires', async () => {
+    const found = await scan(QUESTIONER.replace('code = input()', 'code = request.POST["code"]'));
+    assert.ok(found.includes('eval'));
+  });
+
+  it('CONTROL: one request-derived assignment among input() ones keeps the finding', async () => {
+    const found = await scan(QUESTIONER.replace('code = default', 'code = request.GET["c"]'));
+    assert.ok(found.includes('eval'));
+  });
+
+  it('CONTROL: eval of a function PARAMETER (caller-supplied) still fires', async () => {
+    const found = await scan('def run(self, code):\n    code = input()\n    return eval(code)\n');
+    assert.ok(found.includes('eval'));
+  });
+
+  it('CONTROL: a bare eval(expr) outside any prompt still fires', async () => {
+    assert.ok((await scan('def f(expr):\n    return eval(expr)\n')).includes('eval'));
+  });
+
+  // Review of 7dbe8818: the proofs judged the line, not the call, saw only
+  // `name =` / `for name in` bindings, and never proved compile()'s source.
+  describe('the proof is per call and per binding (review of 7dbe8818)', () => {
+    const insertAfter = (src, anchor, extra) => src.replace(anchor, `${anchor}\n${extra}`);
+    const START = '    startup = os.environ.get("PYTHONSTARTUP")';
+
+    it('a request exec beside a proven startup exec on one line fires, in either order', async () => {
+      const header = 'def shell():\n    startup = os.environ.get("PYTHONSTARTUP")\n    with open(startup) as f:\n';
+      const proven = 'exec(compile(f.read(), startup, "exec"), ctx)';
+      assert.ok((await scan(`${header}        exec(request.args['x']); ${proven}\n`)).includes('exec'));
+      assert.ok((await scan(`${header}        ${proven}; exec(request.args['x'])\n`)).includes('exec'));
+    });
+
+    it('a second binding of the filename, in any form, withholds the exemption', async () => {
+      for (const extra of [
+        '    startup += request.args["f"]',
+        '    a, startup = 1, request.args["f"]',
+        '    (a, startup) = (1, request.args["f"])',
+        '    a = startup = request.args["f"]',
+        '    startup: str = request.args["f"]',
+        '    if (startup := request.args["f"]):\n        pass',
+        '    with open("x") as startup:\n        pass',
+        '    for startup in request.args["fs"]:\n        pass',
+        '    global startup',
+      ]) {
+        const found = await scan(insertAfter(FLASK, START, extra));
+        assert.ok(found.includes('eval'), `must fire with: ${extra}`);
+      }
+    });
+
+    it('a parameter that shadows the filename withholds the exemption', async () => {
+      const found = await scan(FLASK.replace('def shell_command():', 'def shell_command(startup):'));
+      assert.ok(found.includes('eval'));
+    });
+
+    it('a filename bound in ANOTHER function does not carry over', async () => {
+      const found = await scan('def a():\n    startup = os.environ.get("PYTHONSTARTUP")\n\ndef b(startup):\n    with open(startup) as f:\n        eval(compile(f.read(), startup, "exec"), ctx)\n');
+      assert.ok(found.includes('eval'));
+    });
+
+    it('compile() of a request-derived source fires even with a proven filename', async () => {
+      assert.ok((await scan(insertAfter(FLASK.replace('compile(f.read(), startup', 'compile(data, startup'), START, '    data = request.data'))).includes('eval'));
+      assert.ok((await scan(FLASK.replace('compile(f.read(), startup', 'compile(request.data, startup'))).includes('eval'));
+    });
+
+    it('a handle opened from a DIFFERENT file than the filename fires', async () => {
+      const found = await scan(FLASK.replace('with open(startup) as f:', 'with open(request.args["f"]) as f:'));
+      assert.ok(found.includes('eval'));
+    });
+
+    it('a handle with a second binding fires', async () => {
+      const found = await scan(insertAfter(FLASK, '        with open(startup) as f:', '            f = request.stream'));
+      assert.ok(found.includes('eval'));
+    });
+
+    it('a for-loop over the startup file PLUS another entry fires', async () => {
+      const src = DJANGO.replace('os.path.expanduser("~/.pythonrc.py")', 'request.args["rc"]');
+      assert.ok((await scan(src)).includes('exec'));
+    });
+
+    it('interactive eval: a second binding of the typed name fires, in any form', async () => {
+      for (const extra of [
+        '            code += request.GET["c"]',
+        '            a, code = 1, request.GET["c"]',
+        '            with open("x") as code:\n                pass',
+        '            for code in request.GET["cs"]:\n                pass',
+        '            if (code := request.GET["c"]):\n                pass',
+      ]) {
+        const found = await scan(insertAfter(QUESTIONER, '            code = input()', extra));
+        assert.ok(found.includes('eval'), `must fire with: ${extra}`);
+      }
+    });
+  });
+});

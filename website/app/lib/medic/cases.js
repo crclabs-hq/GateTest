@@ -20,6 +20,54 @@ const QUEUE_STUCK_MINUTES = 15;
 /** The medic itself must have swept within this window (3× the cadence). */
 const HEARTBEAT_STALE_MINUTES = 90;
 
+/**
+ * Every timed wait a healthy secrets apply may spend between platform.env's
+ * rendered_at and the old process leaving service (the proxy switch
+ * verified). Each term lives in a deploy script; the medic cannot read
+ * those at runtime, so tests/helpers/deploy-apply-waits.js reads every one
+ * from the scripts — and inventories every curl / sleep / flock before the
+ * switch — and tests/medic-secrets-apply-chain.test.js fails if any term
+ * here drifts or a new wait appears that this object does not name.
+ *
+ * Review of #6528 (2026-10-16): the bound counted flock -w and the health
+ * timeout only (1920 s), so an apply 1921 s old paged "restart overdue"
+ * while a healthy restart was still on its way.
+ */
+const SECRETS_APPLY_WORST_CASE = Object.freeze({
+  lockWaitSeconds: 1800, //              secrets-apply.sh `flock -w`
+  activeCommitCurlSeconds: 5, //         secrets-apply.sh active-commit curl -m
+  prevCommitCurlSeconds: 5, //           blue-green-restart.sh PREV_BODY curl -m
+  healthTimeoutSeconds: 120, //          blue-green-restart.sh HEALTH_TIMEOUT_S default
+  healthCurlSeconds: 5, //               health-loop curl -m
+  healthIntervalSeconds: 2, //           HEALTH_INTERVAL_S default
+  routeCheckCount: 2, //                 words in the ROUTE_CHECKS default
+  routeCurlSeconds: 15, //               route-check curl -m, once per route
+  switchVerifyAttempts: 30, //           switch-proxy.sh ATTEMPTS default
+  switchVerifyCurlSeconds: 3, //         switch-proxy.sh verify curl -m
+  switchVerifyIntervalSeconds: 0.5, //   switch-proxy.sh INTERVAL_S default
+});
+
+/**
+ * The sum, one definition. The health deadline is checked (in whole
+ * seconds) before each curl, so the loop may overrun it by one curl and
+ * one poll interval; the proxy verify loop may run every attempt before
+ * the new instance answers through the front door.
+ */
+function secretsApplyBoundSeconds(w) {
+  return (
+    w.lockWaitSeconds +
+    w.activeCommitCurlSeconds +
+    w.prevCommitCurlSeconds +
+    w.healthTimeoutSeconds +
+    w.healthCurlSeconds +
+    w.healthIntervalSeconds +
+    w.routeCheckCount * w.routeCurlSeconds +
+    w.switchVerifyAttempts * (w.switchVerifyCurlSeconds + w.switchVerifyIntervalSeconds)
+  );
+}
+
+const SECRETS_APPLY_BOUND_SECONDS = Math.ceil(secretsApplyBoundSeconds(SECRETS_APPLY_WORST_CASE));
+
 function verdict(status, reason, evidence) {
   return { status, reason, evidence: evidence === undefined ? null : evidence };
 }
@@ -172,11 +220,31 @@ async function probeEscalationPath(deps) {
  *   1. master key loadable (GATETEST_SECRETS_MASTER_KEY, owner step 2)
  *   2. unit-env directory present (install-secrets.sh, owner step 1)
  *   3. stored rows, if any, actually rendered to platform.env
+ *   4. platform.env IN SYNC with the store (panel.js applyStateOf — the
+ *      same answer the panel's listing gives; drifting key names only)
+ *   5. every stored value is the one the running process holds
+ *      (shadow.js detectShadow `live`) — the medic sweep runs inside the
+ *      web process (/api/watches/tick), so deps.env IS that process's env
+ *
+ * Earned 2026-10-15 (gcom/main 24570bcf): links 4 and 5 were missing, and
+ * 3 stored rows over a platform.env holding count=0 read `pass "chain live
+ * — 3 stored, platform.env rendered"`. Existence is not delivery.
+ *
+ * Link 5 is dated, not guessed: a process missing a stored value is only a
+ * definite red when it started AFTER platform.env's rendered_at (its unit
+ * does not load the file) or when the apply is older than
+ * SECRETS_APPLY_BOUND_SECONDS (the restart is overdue). A process older
+ * than an apply still inside that bound is a restart still pending —
+ * not_checked, so a self-healing window never spends the page. Clock and
+ * uptime are injectable: deps.now (Date) and deps.uptime() (seconds,
+ * default process.uptime).
  */
 async function probeSecretsApplyChain(deps) {
   const fsImpl = deps.fs || require('node:fs');
   const secretsCrypto = deps.secretsCrypto || require('../secrets/crypto');
   const secretsMaterialize = deps.secretsMaterialize || require('../secrets/materialize');
+  const { applyStateOf } = require('../secrets/panel');
+  const { detectShadow } = require('../secrets/shadow');
 
   try {
     secretsCrypto.loadKeyring(deps.env);
@@ -208,33 +276,127 @@ async function probeSecretsApplyChain(deps) {
     );
   }
 
-  let stored = 0;
+  let raw = [];
   try {
-    const rows = await deps.sql`SELECT COUNT(*)::int AS n FROM platform_secrets`;
-    stored = rows.length > 0 ? rows[0].n || 0 : 0;
+    raw = await deps.sql`SELECT name, fingerprint FROM platform_secrets ORDER BY name`;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // The table is created lazily on the panel's first use; absent table =
     // nothing stored, which is a healthy idle chain, not an outage.
     if (!/platform_secrets|does not exist|42P01/i.test(message)) {
-      return verdict('not_checked', 'could not count stored secrets', {
+      return verdict('not_checked', 'could not read stored secrets', {
         error: message.slice(0, 160),
       });
     }
   }
-  if (stored > 0 && !fileExists) {
-    return verdict('fail', 'stored secrets have never been rendered to platform.env', {
-      stored,
-      envPath,
+  const rows = storedFingerprintRows(raw);
+  if (!rows) {
+    return verdict('not_checked', 'platform_secrets answered an unrecognised row shape', {
+      rows: Array.isArray(raw) ? raw.length : null,
     });
   }
+  const stored = rows.length;
+  if (!fileExists) {
+    if (stored > 0) {
+      return verdict('fail', 'stored secrets have never been rendered to platform.env', { stored, envPath });
+    }
+    return verdict('pass', 'chain installed — nothing stored yet', { stored });
+  }
+
+  const sync = applyStateOf(rows, envPath, fsImpl);
+  if (!sync.applied) return syncVerdict(sync, stored, envPath);
+
+  const notRunning = rows
+    .filter((r) => !detectShadow({ name: r.name, storedFingerprint: r.fingerprint, runtimeEnv: deps.env || {}, appEnv: null }).live)
+    .map((r) => r.name);
+  if (notRunning.length > 0) return notRunningVerdict(deps, notRunning, stored, sync.lastAppliedAt);
   return verdict(
     'pass',
     stored > 0
-      ? `chain live — ${stored} stored, platform.env rendered`
+      ? `chain live — ${stored} stored, platform.env in sync, all running`
       : 'chain installed — nothing stored yet',
-    { stored },
+    { stored, lastAppliedAt: sync.lastAppliedAt },
   );
+}
+
+/**
+ * Stored values the running process does not hold: dated against the apply.
+ * (a) process started after rendered_at → fail, the unit does not load
+ *     platform.env; (b) process older than an apply still inside the bound →
+ *     not_checked, restart pending; (c) apply older than the bound → fail,
+ *     restart overdue. No usable rendered_at or uptime → not_checked: the
+ *     window cannot be dated, so it is neither a pass nor a page.
+ */
+function notRunningVerdict(deps, notRunning, stored, lastAppliedAt) {
+  const names = `${notRunning.length} of ${stored} (${notRunning.join(', ')})`;
+  const nowMs = deps.now instanceof Date ? deps.now.getTime() : Date.now();
+  let uptimeSeconds;
+  try {
+    uptimeSeconds = typeof deps.uptime === 'function' ? deps.uptime() : process.uptime();
+  } catch {
+    uptimeSeconds = NaN;
+  }
+  const renderedMs = typeof lastAppliedAt === 'string' ? Date.parse(lastAppliedAt) : NaN;
+  const evidence = { stored, notRunning, lastAppliedAt, applyBoundSeconds: SECRETS_APPLY_BOUND_SECONDS };
+  if (!Number.isFinite(renderedMs) || !Number.isFinite(uptimeSeconds) || uptimeSeconds < 0) {
+    return verdict(
+      'not_checked',
+      `stored but not in the running process — ${names}; cannot tell whether a restart is pending (${
+        Number.isFinite(renderedMs) ? 'process uptime unreadable' : 'platform.env has no rendered_at header'
+      })`,
+      evidence,
+    );
+  }
+  const startedMs = nowMs - uptimeSeconds * 1000;
+  const processStartedAt = new Date(startedMs).toISOString();
+  const applyAgeSeconds = Math.round((nowMs - renderedMs) / 1000);
+  const dated = { ...evidence, processStartedAt, applyAgeSeconds };
+  if (startedMs > renderedMs) {
+    return verdict(
+      'fail',
+      `stored but not in the running process — ${names}; the process started after the apply at ${lastAppliedAt}, so its unit does not load platform.env`,
+      dated,
+    );
+  }
+  if (applyAgeSeconds <= SECRETS_APPLY_BOUND_SECONDS) {
+    return verdict(
+      'not_checked',
+      `stored but not in the running process — ${names}; restart pending since ${lastAppliedAt} (a healthy apply may take up to ${SECRETS_APPLY_BOUND_SECONDS}s)`,
+      dated,
+    );
+  }
+  return verdict(
+    'fail',
+    `stored but not in the running process — ${names}; restart overdue — platform.env was applied at ${lastAppliedAt}, ${applyAgeSeconds}s ago, past the ${SECRETS_APPLY_BOUND_SECONDS}s apply bound, and the process predates it`,
+    dated,
+  );
+}
+
+/** DB boundary: name + fingerprint strings on every row, or null (never guessed). */
+function storedFingerprintRows(raw) {
+  if (!Array.isArray(raw)) return null;
+  const ok = raw.every(
+    (r) => r && typeof r.name === 'string' && r.name !== '' && typeof r.fingerprint === 'string' && r.fingerprint !== '',
+  );
+  return ok ? raw.map((r) => ({ name: r.name, fingerprint: r.fingerprint })) : null;
+}
+
+/** applyStateOf said "not applied": drift is red; a file we could not read is not_checked. */
+function syncVerdict(sync, stored, envPath) {
+  if (sync.reason === 'out_of_sync') {
+    const drifting = Array.isArray(sync.drifting) ? sync.drifting : [];
+    return verdict(
+      'fail',
+      `out_of_sync — platform.env does not match the store for ${drifting.length} key(s): ${drifting.join(', ')}`,
+      { stored, drifting, lastAppliedAt: sync.lastAppliedAt },
+    );
+  }
+  if (sync.reason === 'target-missing') {
+    return verdict('fail', 'stored secrets have never been rendered to platform.env', { stored, envPath });
+  }
+  return verdict('not_checked', 'could not read platform.env to compare it with the store', {
+    reason: sync.reason || 'unknown',
+  });
 }
 
 /**
@@ -254,4 +416,7 @@ module.exports = {
   MEDIC_CASES,
   QUEUE_STUCK_MINUTES,
   HEARTBEAT_STALE_MINUTES,
+  SECRETS_APPLY_WORST_CASE,
+  secretsApplyBoundSeconds,
+  SECRETS_APPLY_BOUND_SECONDS,
 };

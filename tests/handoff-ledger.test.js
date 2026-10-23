@@ -127,6 +127,49 @@ describe('handoff ledger — schema and portability', () => {
     }
   });
 
+  // A repo path the ledger cites must exist, or the next account follows a
+  // dead pointer. Repo-relative shapes only (no host, no drive), anchored to
+  // the top-level directories this repo actually has.
+  const REPO_PATH = /(?:^|[\s(,'"`])((?:docs|scripts|tests|src|bin|website|\.gluecron)\/[\w./-]*\w\.(?:md|js|json|ya?ml|ts|tsx|sh))\b/g;
+  function repoPathsIn(text) {
+    return [...String(text).matchAll(REPO_PATH)].map((m) => m[1]);
+  }
+
+  it('every repo path the ledger cites exists in this checkout', () => {
+    const missing = [];
+    (function sweep(node, at) {
+      if (typeof node === 'string') {
+        for (const p of repoPathsIn(node)) {
+          if (!fs.existsSync(path.join(ROOT, p))) missing.push(`${at}: ${p}`);
+        }
+      } else if (node && typeof node === 'object') {
+        for (const [k, v] of Object.entries(node)) sweep(v, `${at}.${k}`);
+      }
+    })(loadLedger(), 'ledger');
+    assert.deepEqual(missing, [], `\ndead repo paths in the ledger:\n${missing.join('\n')}`);
+  });
+
+  it('control: the repo-path extractor finds cited paths and ignores hosts and prose', () => {
+    assert.deepEqual(repoPathsIn('runbook docs/deploy/PULL-DEPLOY.md'), ['docs/deploy/PULL-DEPLOY.md']);
+    assert.deepEqual(repoPathsIn('schedule .gluecron/workflows/empire-smoke.yml (cron)'), ['.gluecron/workflows/empire-smoke.yml']);
+    assert.deepEqual(repoPathsIn('script docs/handoff/briefs/x-workflow.js, resume'), ['docs/handoff/briefs/x-workflow.js']);
+    assert.deepEqual(repoPathsIn('gluecron.com/ccantynz/gatetest/settings/secrets'), []);
+    assert.deepEqual(repoPathsIn('publish.yml (GitHub OIDC)'), []);
+  });
+
+  it('the running build workflow is registered and any account can resume it from the repo', () => {
+    // Craig 2026-10-15: the Gluecron-native build runs as one agent
+    // workflow. Its script lived only in one account's session folder —
+    // exactly the §8 failure. The ledger names the committed copy.
+    const e = loadLedger().entries.find((x) => x.id === 'workflow-gluecron-native-build');
+    assert.ok(e, 'ledger entry workflow-gluecron-native-build exists');
+    const script = 'docs/handoff/briefs/gluecron-native-build-workflow.js';
+    assert.ok(e.ref.includes(script), `${e.id}.ref names ${script}`);
+    assert.ok(fs.existsSync(path.join(ROOT, script)), `${script} is committed`);
+    assert.match(fs.readFileSync(path.join(ROOT, script), 'utf8'), /name: 'gatetest-gluecron-native-build'/, 'it is the workflow named in the entry');
+    assert.match(e.nextAction, /resume/i, 'says how an account resumes it');
+  });
+
   it('every string value in the ledger is swept, not just the five named fields', () => {
     // Closes the smuggling hole the review named: a future unlisted field
     // (a "note") must not carry an account-bound reference either.

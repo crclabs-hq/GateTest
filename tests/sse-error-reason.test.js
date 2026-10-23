@@ -34,7 +34,9 @@ describe('sseErrorReason', () => {
 });
 
 describe('scan pages use the extractor', () => {
-  for (const f of ['website/app/playground/page.tsx', 'website/app/components/UrlScanFlow.tsx']) {
+  // /playground stopped printing server text in onboarding PR 3: it renders an
+  // error by its code (website/app/lib/scan-error.js, tests/scanner-errors.test.js).
+  for (const f of ['website/app/components/UrlScanFlow.tsx']) {
     it(`${f} no longer hard-codes d?.error || fallback`, () => {
       const src = read(f);
       assert.match(src, /sseErrorReason\(data\)/);

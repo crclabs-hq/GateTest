@@ -59,6 +59,15 @@ function git(projectRoot, args) {
   } catch { return null; } // error-ok — a missing ref or no repo is an answer, not a crash
 }
 
+/**
+ * Env vars other CI hosts set to the pull/merge request's target branch,
+ * with the `source` each resolution reports. Order is precedence.
+ */
+const PR_TARGET_ENV = Object.freeze([
+  ['CI_MERGE_REQUEST_TARGET_BRANCH_NAME', 'gitlab-mr-target'],
+  ['BITBUCKET_PR_DESTINATION_BRANCH', 'bitbucket-pr-destination'],
+]);
+
 function refExists(projectRoot, ref) {
   if (!isSafeRevision(ref)) return false; // an unsafe ref is "does not resolve"
   return git(projectRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) !== null;
@@ -97,6 +106,13 @@ function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = proces
   if (incrementalSince) candidates.push({ ref: incrementalSince, source: 'since' });
   for (const ref of mergeGroupBase(env) || []) candidates.push({ ref, source: 'merge-group' });
   if (env.GITHUB_BASE_REF) candidates.push({ ref: `origin/${env.GITHUB_BASE_REF}`, source: 'github-base-ref' });
+  // The same fact under other hosts' names (2026-10-15, CI templates for
+  // GitLab and Bitbucket, the Fifty move 9): without them a merge request
+  // into `develop` was diffed against origin/main. Gluecron exports
+  // GITHUB_BASE_REF itself.
+  for (const [name, source] of PR_TARGET_ENV) {
+    if (env[name]) candidates.push({ ref: `origin/${env[name]}`, source });
+  }
   // `origin/HEAD` first: it is the remote's DEFAULT branch, whatever it is
   // called. axios develops on `v1.x`; against `origin/main` a pinned v1.x
   // commit diffed as the entire branch (#418's corpus run, 2026-09-02).

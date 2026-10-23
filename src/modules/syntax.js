@@ -9,6 +9,7 @@ const { stripStringsAndComments } = require('../core/source-strip');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { stabilizeToolOutput } = require('../core/volatile-text');
 const { WALK_EXCLUDE_SET } = require('../core/walk-excludes');
 const { stripJsonc, isJsoncPath } = require('../core/jsonc');
 
@@ -173,7 +174,7 @@ class SyntaxModule extends BaseModule {
         if (exitCode !== 0 && stderr && /SyntaxError/i.test(stderr)) {
           result.addCheck(`syntax:${relPath}`, false, {
             file: relPath,
-            message: stderr.trim().slice(0, 200),
+            message: stabilizeToolOutput(stderr, { projectRoot }).trim().slice(0, 200),
             suggestion: 'Fix the syntax error at the indicated location',
           });
           return false;
