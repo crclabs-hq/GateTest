@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { REPORT_SCHEMA_VERSION } = require('../core/report-schema');
+const { writableReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 
 class JunitReporter {
   constructor(runner, config) {
@@ -19,13 +20,12 @@ class JunitReporter {
   }
 
   _onSuiteEnd(summary) {
+    // Move 17: one report-location definition (it hardcoded
+    // <project>/.gatetest/reports until 2026-10-15).
+    const reportDir = writableReportDir(this.config);
+    if (!reportDir) return;
     const xml = this._buildXml(summary);
-    const reportDir = path.join(this.config.projectRoot, '.gatetest', 'reports');
-    if (!fs.existsSync(reportDir)) {
-      fs.mkdirSync(reportDir, { recursive: true });
-    }
-
-    const outputPath = path.join(reportDir, 'gatetest-results.xml');
+    const outputPath = path.join(reportDir, REPORT_FILE_NAMES.junit);
     fs.writeFileSync(outputPath, xml);
   }
 

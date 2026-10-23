@@ -1,5 +1,18 @@
 # Agent briefs in flight — re-issue from here
 
+## gluecron-native-build-workflow.js (2026-10-15, current)
+
+A byte-for-byte copy of the running workflow `gatetest-gluecron-native-build`: the admin
+first wave #3-#12, the onboarding gaps, the 20-moves gaps, the secrets-platform gaps and the
+Gluecron-native ops PRs g1-g3. Each item is built, reviewed independently on its Gluecron
+PR, gated by `ci.yml` ("CI — merge gate") on the head, merged with `merge_pr` on Gluecron
+and mirrored to GitHub main for the box. Its ledger entry is
+`workflow-gluecron-native-build` in `docs/handoff/LEDGER.json`; the resume steps live there
+(one home). `ROOT` and the review fixture paths in the script are the starting PC's — point
+them at your own clone before running it.
+
+The sections below are the earlier (2026-09-30) workflows, kept as the briefs of record.
+
 Written 2026-09-30 at the account switch (ccantynz → ccanty48co) so the next session can
 continue without re-deriving anything. The briefs are the exact prompts the running agents
 were given; the workflow file holds all of them.

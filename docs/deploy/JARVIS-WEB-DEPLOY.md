@@ -4,7 +4,7 @@ Deployed by Jarvis session 50, 2026-07-08. Companion to `JARVIS-MCP-DEPLOY.md` (
 Implements the two-box-estate-model (Craig, 2026-07-08): box 161 hosts and serves the web pages;
 Tallrig (named Vapron until 2026-09-14) provides backend services (email/SMS/storage/AI) over HTTPS only,
 from its own box B (64.177.13.38, measured 2026-10-07). The old Vapron box 158 is retired (Craig, 2026-10-07).
-Never SSH between boxes. DNS follows hosting: `gatetest.io` A → <box-ip> (box 161), never → a Tallrig box.
+Never SSH between boxes. DNS follows hosting: `gatetest.io` A → <box-ip> (box 161) today. (The "never → a Tallrig box" rule this line carried is superseded by `docs/plans/ADR-001-production-architecture.md` stage 1a: gatetest.io moves to GateTest's OWN Tallrig-managed host, distinct from box B, at the stage-1a cutover.)
 
 ## Topology
 

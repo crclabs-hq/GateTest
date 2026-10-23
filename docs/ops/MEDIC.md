@@ -41,14 +41,24 @@ The sweep is carried by the watchdog tick (`/api/watches/tick`, box cron
 | `worker:liveness` | queued work exists but nothing claimed a row recently (silent-cron class) |
 | `medic:heartbeat` | the previous sweep is > 90 min old — the tick stopped carrying the medic |
 | `escalation:path` | mail transport unconfigured: a red could page nobody, which is itself a red |
-| `secrets:apply-chain` | the admin secrets panel is half-wired: master key unusable, `install-secrets.sh` never run, or stored rows never rendered to `platform.env` (earned 2026-10-10 — the panel sat in exactly this state for ten days with nothing paging) |
+| `secrets:apply-chain` | the admin secrets panel is half-wired: master key unusable, `install-secrets.sh` never run, stored rows never rendered to `platform.env`, `platform.env` out of sync with the store, or a stored value missing from the running process once the restart is overdue (earned 2026-10-10 — the panel sat in exactly this state for ten days with nothing paging). A process older than an apply still inside the apply bound (every timed wait up to the verified proxy switch — the lock wait, the commit probes, the health poll and its overrun, the route checks, the proxy verify loop — each term read from `secrets-apply.sh`, `blue-green-restart.sh` and `switch-proxy.sh` by `tests/medic-secrets-apply-chain.test.js`, which also fails on a new wait the bound does not name) is `not_checked` "restart pending", so a self-healing window never spends the page |
 
 ## Reading and controlling it
 
 - **Board:** `GET /api/medic/status` (admin token) — verdicts, evidence,
-  `red_since`, last sweep, autopilot. When box cron dies nothing inside
-  can page, so an OUTSIDE monitor polling this route and alarming on a
-  stale `medic:heartbeat` is the final rung.
+  `red_since`, last sweep, autopilot.
+- **Outside monitor (KI #119 rung d):** when box cron dies nothing inside
+  can page, so `GET /api/medic/heartbeat` (public by design, no token)
+  serves ONE fact — the last sweep's age, three-state: `fresh` (200),
+  `stale` (503, the tick died — page), `not_checked` (503, no sweep ever
+  recorded, or the DB unreadable: wiring, not the tick). The threshold is
+  the same `HEARTBEAT_STALE_MINUTES` the inside case uses.
+  `.gluecron/workflows/medic-heartbeat.yml` polls it at :13 and :43 from
+  outside the box and goes red on anything but 200; its header lists the
+  expected states and their owners, so a red run is never a mystery.
+  Until the box deploys from Gluecron main (ledger `decision-box-origin-flip`)
+  the route is not deployed and the monitor shows HTTP 404 — red by design.
+  The public body never carries a DB error message; that goes to the server log.
 - **Autopilot off:** `INSERT INTO medic_controls (key, value) VALUES
   ('autopilot', 'off') ON CONFLICT (key) DO UPDATE SET value = 'off'`.
   Anything but exactly `'off'` (including a missing row) means ON —

@@ -22,7 +22,11 @@
  * src/core/source-strip.js before a rule sees the line, and a rule may be a
  * `detect(ctx)` function or carry a `quietIf(ctx)` that names the safe idiom
  * a matched line turned out to be. Ruby, PHP, C#, Kotlin and Swift still
- * match the raw line and have no measured fixtures yet.
+ * match the raw line and have no measured fixtures yet. Any rule, in either
+ * group, may also carry an `exempt(line, lines, i, match, content)` PROOF
+ * that every match on the line is the legitimate form of the shape
+ * (src/core/language-idioms.js, src/core/python-sql-safety.js; see
+ * lineIsExempt below).
  *
  * TODO(gluecron): once Gluecron exposes language metadata, prefer that
  * signal over file extension sniffing.
@@ -38,6 +42,9 @@ const { GO_SPEC } = require('./language-rules/go');
 const { PYTHON_SPEC } = require('./language-rules/python');
 const { JAVA_SPEC } = require('./language-rules/java');
 const { RUST_SPEC } = require('./language-rules/rust');
+// Proofs for the raw-line specs below (ruby, php, kotlin). The four measured
+// languages import theirs inside src/core/language-rules/.
+const idioms = require('./language-idioms');
 
 /**
  * Skip these files & directories entirely.
@@ -95,7 +102,13 @@ const LANGUAGE_SPECS = {
       // for every real one. A command literal in Ruby is assigned or passed;
       // the bare-statement form is rare enough to be an accepted miss.
       // `(?<!\\)` keeps a regex literal's `\(\`?` out of it.
+      //
+      // `exempt` — a private helper whose whole body is `` `#{command}` `` and
+      // whose every caller in the file passes a string literal (rails
+      // generators/app_base.rb `capture_command`): nothing variable reaches
+      // the shell. A per-file proof; see isLiteralOnlyCommandWrapper.
       { name: 'system-interp', pattern: /(?:(?<![.\w])(?:system|exec|Kernel\.exec)\s*\(?\s*["'][^"']*#\{|(?<!\\)[=(,]\s*`[^`\n]*#\{[^`\n]*`)/, severity: 'error',
+        exempt: idioms.isLiteralOnlyCommandWrapper,
         message: 'Shell command with string interpolation — command injection risk',
         suggestion: 'Use the array form: system("cmd", arg1, arg2) to avoid shell parsing.',
         // `system "kill -9 #{pid}"` where pid came from `fork` cannot inject
@@ -136,7 +149,10 @@ const LANGUAGE_SPECS = {
       // 28 blocking findings (2026-09-05) were that method.
       // `(?<!function\s)` — laravel's PhpRedisConnection DEFINES
       // `public function eval($script, …)`; a method definition is not a call.
+      // `exempt` — `eval(` quoted inside a string literal on the same line is
+      // text, e.g. laravel's `str_contains($f, 'eval()\'d code')`.
       { name: 'eval', pattern: /(?<![\w$>:])(?<!function\s)eval\s*\(/, severity: 'error',
+        exempt: idioms.isInsideStringLiteral,
         message: 'eval() in PHP — arbitrary code execution',
         suggestion: 'Refactor. eval is almost never the right answer.' },
       { name: 'mysql-legacy', pattern: /\bmysql_(query|connect|fetch_)/, severity: 'error',
@@ -181,7 +197,11 @@ const LANGUAGE_SPECS = {
       { name: 'println-in-lib', pattern: /^\s*println\s*\(/, severity: 'info',
         message: 'println in source — use a logger',
         suggestion: 'Use SLF4J or a Kotlin logging library.' },
+      // `exempt` — TODO("<message> is not supported …") is the deliberate
+      // throw for an option a platform does not offer (ktor MediaDevices.kt).
+      // A bare TODO() or a "not yet implemented" message is still a stub.
       { name: 'todo-call', pattern: /\bTODO\s*\([^)]*\)/, severity: 'error',
+        exempt: idioms.isUnsupportedFeatureTodo,
         message: 'TODO() placeholder left in code — throws NotImplementedError at runtime',
         suggestion: 'Replace with real implementation before merge.' },
     ],
@@ -208,6 +228,42 @@ const LANGUAGE_SPECS = {
     ],
   },
 };
+
+/**
+ * A rule may carry an `exempt(line, lines, i, match, content)` PROOF that a
+ * matched occurrence is the legitimate form of the shape
+ * (src/core/language-idioms.js). The hook shape `(line, lines, i)` is shared
+ * with every other proof (python sql-concat); the extra arguments are for
+ * proofs that need the match position or the whole file. `line` and
+ * `lines` are the RAW text — a proof reads the operator's own words
+ * (`"exec"`, a TODO message) — and the match is re-anchored on the raw line
+ * at the column where the rule matched, so its text is the real one too.
+ *
+ * The line is dropped only when EVERY match on it is proven: judging just the
+ * first let `$m = "eval("; eval($_GET['x']);` go quiet. The matches are the
+ * rule's own — on the masked line for the measured languages, where an
+ * `eval(` inside a string was never a match and needs no proof; on the raw
+ * line for the rest. A `detect(ctx)` rule has no per-match positions, so
+ * its proof judges the line once (python sql-concat's walks every query
+ * call itself). A proof that throws answers "not exempt" — the finding is
+ * kept, never swallowed, and the scan does not crash on a line a proof could
+ * not read.
+ */
+function lineIsExempt(p, ctx, content) {
+  if (typeof p.exempt !== 'function') return false;
+  const judge = (m) => {
+    try { return Boolean(p.exempt(ctx.raw, ctx.rawLines, ctx.index, m, content)); } catch { return false; }
+  };
+  if (!(p.pattern instanceof RegExp)) return judge(null);
+  const flags = p.pattern.flags.replace(/[gy]/g, '');
+  const matches = [...ctx.masked.matchAll(new RegExp(p.pattern.source, `${flags}g`))];
+  if (matches.length === 0) return false;
+  const atColumn = new RegExp(p.pattern.source, `${flags}y`);
+  return matches.every((m) => {
+    atColumn.lastIndex = m.index;
+    return judge(atColumn.exec(ctx.raw) || m);
+  });
+}
 
 /**
  * Run universal pattern checks for a given language against a project.
@@ -332,8 +388,11 @@ function scanFile(spec, projectRoot, file, content, result) {
       if (!ruleMatches(p, ctx)) continue;
       // The matched line is the documented safe idiom the rule resembles
       // (a re-raising bare except, a lock guard's unwrap, a commented empty
-      // catch). Not a finding; counted in the summary so it is not silent.
+      // catch), or every match on it is PROVEN the legitimate form of the
+      // shape (lineIsExempt). Not a finding; counted in the summary so it is
+      // not silent.
       if (typeof p.quietIf === 'function' && p.quietIf(ctx)) { quieted += 1; continue; }
+      if (lineIsExempt(p, ctx, content)) { quieted += 1; continue; }
 
       // A pattern may prove a matched line is materially safer than the
       // rule's headline case (e.g. shell interpolation of a provable

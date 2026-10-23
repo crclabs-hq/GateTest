@@ -12,7 +12,8 @@
  *   - Run the scan via scan-executor.runScan
  *   - On success: markDone + host-aware callback
  *       GitHub jobs → sendGithubCallback (commit status + PR comment)
- *       Gluecron jobs → sendGluecronCallback (existing Signal Bus hook)
+ *       Gluecron jobs → sendGluecronCallback (existing Signal Bus hook),
+ *         a commit status, and the same single ranked PR comment (move 7)
  *   - On failure: markFailed(willRetry). If dead-lettered, also fire
  *     a callback so neither host waits forever.
  *   - NEVER throws to Vercel — all errors are caught and returned as JSON.
@@ -26,9 +27,15 @@ import { getDb } from "@/app/lib/db";
 import { isAdminRequest } from "@/app/lib/admin-auth";
 import { runScan } from "@/app/lib/scan-executor";
 import { sendGluecronCallback } from "@/app/lib/gluecron-callback";
-import { sendGithubCallback } from "@/app/lib/github-callback";
+import { sendGithubCallback, buildMarkdownComment } from "@/app/lib/github-callback";
 import { getAdminOrgs } from "@/app/lib/admin-platforms";
-import { postStatus as postGluecronStatus } from "@/app/lib/gluecron-client";
+import {
+  postStatus as postGluecronStatus,
+  upsertPrComment as upsertGluecronPrComment,
+  gluecronWebBase,
+  describeCommentUpsert,
+  PR_COMMENT_MARKER,
+} from "@/app/lib/gluecron-client";
 import { computeGateVerdict } from "@/app/lib/gate-verdict";
 import { siteUrl } from "@/app/lib/site-url";
 
@@ -115,7 +122,36 @@ async function dispatchCallback(args: CallbackArgs): Promise<void> {
       } catch (err) { // error-ok — the gate_runs hook already carried the verdict
         console.warn("[worker-tick] Gluecron commit status failed:", err instanceof Error ? err.message : String(err));
       }
+      // Host parity (move 7, 2026-10-15): a GitHub PR got the ranked,
+      // single, updated-in-place GateTest comment; a Gluecron PR got none.
+      // Same renderer (enforcing verdict, like the hook), same upsert.
+      if (typeof args.pullRequestNumber === "number" && args.pullRequestNumber > 0) {
+        await postGluecronPrComment(parts[0], parts[1], args.pullRequestNumber, args.repository, args.sha, scanResult);
+      }
     }
+  }
+}
+
+/** The gate comment on a Gluecron PR. Never throws; the outcome is logged. */
+async function postGluecronPrComment(
+  owner: string,
+  repo: string,
+  prNumber: number,
+  repository: string,
+  sha: string,
+  scanResult: object
+): Promise<void> {
+  try {
+    const body = buildMarkdownComment(repository, sha, scanResult, `${siteUrl()}/scan/status`, "strict", {
+      webBase: gluecronWebBase(),
+      host: "gluecron",
+    });
+    const result = await upsertGluecronPrComment(owner, repo, prNumber, body, "", PR_COMMENT_MARKER, "gluecron");
+    const line = `[worker-tick] Gluecron PR comment ${repository}#${prNumber}: ${describeCommentUpsert(result)}`;
+    if (result.ok) console.log(line);
+    else console.warn(line);
+  } catch (err) { // error-ok — the hook and the commit status already carried the verdict
+    console.warn("[worker-tick] Gluecron PR comment failed:", err instanceof Error ? err.message : String(err));
   }
 }
 

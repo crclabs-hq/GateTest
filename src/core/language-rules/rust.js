@@ -8,6 +8,7 @@
  */
 
 const { SQL_SHAPE_RE, codeMatches, stringLiteralAt } = require('./shared');
+const { isInsideQuoteMacro } = require('../language-idioms');
 
 /**
  * `.unwrap()` on a lock guard is the documented idiom — the std::sync::Mutex
@@ -62,10 +63,17 @@ const RUST_SPEC = {
       suggestion: 'Return a Result<T, E> with a meaningful error.' },
     // `todo!("wire up auth")` panics exactly like `todo!()`; the old pattern
     // required empty parentheses and missed every placeholder with a note.
+    //
+    // `exempt` (todo-macro and unimplemented) — a `todo!()` /
+    // `unimplemented!()` inside a `quote!{}` body is a TOKEN emitted into
+    // the user's generated code (axum-macros from_request/mod.rs:339), not a
+    // panic in this crate.
     { name: 'todo-macro', pattern: /\btodo!\s*\(/, severity: 'error',
+      exempt: isInsideQuoteMacro,
       message: 'todo!() placeholder left in code — will panic at runtime',
       suggestion: 'Replace with real implementation before merging.' },
     { name: 'unimplemented', pattern: /\bunimplemented!\s*\(/, severity: 'error',
+      exempt: isInsideQuoteMacro,
       message: 'unimplemented!() left in code — runtime panic',
       suggestion: 'Implement, or return an explicit error.' },
     // Was an always-passing info line on every unsafe block, documented or

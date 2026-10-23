@@ -9,6 +9,8 @@
  */
 
 const { indentOf, isCodeAt } = require('./shared');
+const { isPythonStartupFileExec, isInteractivePromptEval } = require('../language-idioms');
+const { pythonSqlIsBoundOrQuoted } = require('../python-sql-safety');
 
 /**
  * A string literal argument that is FORMATTED: a literal followed by `%`,
@@ -95,11 +97,20 @@ const PYTHON_SPEC = {
     // `(?<!def\s)` — django/template/smartif.py defines `def eval(self,
     // context)`; a method DEFINITION named eval is not a call. Masked line:
     // `raise ValueError("never eval() input")` is a message, not a call.
+    //
+    // `exempt` — two idioms where the code is the OPERATOR's own, at their
+    // own terminal (src/core/language-idioms.js): running the PYTHONSTARTUP
+    // file a shell was started with (flask/cli.py:1023), and evaluating the
+    // line they typed at an `input()` prompt (django questioner.py:168).
+    // Each is a per-variable proof; eval of anything else still fires.
     { name: 'eval', pattern: /(?<![.\w])(?<!def\s)eval\s*\(/, severity: 'error',
+      exempt: (...args) => isPythonStartupFileExec(...args) || isInteractivePromptEval(...args),
       message: 'eval() — arbitrary code execution risk',
       suggestion: 'Use ast.literal_eval for literals, or refactor to avoid eval entirely.' },
     // `(?<![.\w])` — `session.exec(select(...))` (SQLModel) is a method.
+    // `exempt` — running the PYTHONSTARTUP file (django shell.py:89); see eval.
     { name: 'exec', pattern: /(?<![.\w])(?<!def\s)exec\s*\(/, severity: 'error',
+      exempt: isPythonStartupFileExec,
       message: 'exec() — arbitrary code execution risk',
       suggestion: 'Refactor to call the target function directly. Exec is rarely needed.' },
     { name: 'bare-except', pattern: /^\s*except\s*:/, severity: 'warning',
@@ -118,7 +129,18 @@ const PYTHON_SPEC = {
     // (`execute(f"… {name}")`) was MISSED by the old rule, which required a
     // quote straight after the paren; psycopg's `execute("… %s", (x,))` was
     // FLAGGED as injection. Both measured in language-recall python/.
+    //
+    // `exempt(line, lines, i)` is a PROOF the matched line builds no SQL from
+    // input — a `%s` placeholder with a bound parameter list, or `%`
+    // operands that all went through `quote_name()` (django, 2026-10-21;
+    // src/core/python-sql-safety.js). The bound-placeholder shape no longer
+    // matches at all on the masked line; the quoted-identifier operand
+    // (`execute("DELETE FROM %s" % table)` after `table = quote_name(…)`)
+    // still does and is what the proof clears. Not a severity change: the
+    // line is not reported at all, and everything it cannot prove still
+    // fires.
     { name: 'sql-concat', detect: (ctx) => formattedCall(ctx, SQL_CALL_RE), severity: 'error',
+      exempt: (line, lines, i) => pythonSqlIsBoundOrQuoted(lines, i),
       message: 'Likely SQL string concatenation — SQL injection risk',
       suggestion: 'Use parameterised queries: cursor.execute(sql, params).' },
     { name: 'pickle-load', pattern: /\bpickle\.loads?\s*\(/, severity: 'warning',

@@ -757,7 +757,11 @@ class FakeFixDetectorModule extends BaseModule {
         // reported all six as symptom patches on the commit that added it.
         // Same reason fake-fix-detector already exempts itself.
         || /(?:^|\/)src\/core\/guarded-catch\.js$/.test(hunk.file)
-        || /(?:^|\/)tests\/(?:fake-fix-detector|claude-compliance|ai-hallucination|guarded-catch|error-swallow)\.test\.js$/.test(hunk.file);
+        // tests/fix-proof.test.js drives THIS engine through judgeFix with
+        // the symptom-patch shapes as string fixtures (`"it.skip('"`); the
+        // quick self-scan blocked the MOVE 8 commit on its own control pair
+        // (2026-10-16, test-skip-added at tests/fix-proof.test.js:91).
+        || /(?:^|\/)tests\/(?:fake-fix-detector|claude-compliance|ai-hallucination|guarded-catch|error-swallow|fix-proof)\.test\.js$/.test(hunk.file);
 
       // Walk added / removed lines
       for (let idx = 0; idx < hunk.lines.length; idx += 1) {
@@ -1205,3 +1209,44 @@ module.exports.MODEL_PRICING = MODEL_PRICING;
 module.exports.estimateCostUsd = estimateCostUsd;
 module.exports.getCostReport = getCostReport;
 module.exports.resetCostReport = resetCostReport;
+
+/**
+ * The pattern engine over a diff the caller already holds — no git, no AI,
+ * no result object. The fix PR paths (hosted /api/scan/fix, `gatetest fix
+ * --auto-pr`, the AI CI-fixer) judge every change they are about to ship
+ * through this, so the same rules that gate a customer's PR gate our own
+ * fixes (the MOVE 8 audit, 2026-10-15: no fix path referenced this module).
+ * Same instance semantics as `run()` with an injected diff: test-disabling
+ * findings keep their declared severity because there is no commit to read.
+ *
+ * @param {string} diff  unified diff (`diff --git` headers, `@@` hunks)
+ * @returns {Array<{ ruleId: string, file: string, line: number, severity: string, title: string, explanation: string, snippet: string }>}
+ */
+let patternJudge = null;
+module.exports.judgeDiffPatterns = function judgeDiffPatterns(diff) {
+  if (!patternJudge) patternJudge = new FakeFixDetectorModule();
+  if (typeof diff !== 'string' || !diff.trim()) return [];
+  return patternJudge._runPatternEngine(diff);
+};
+/**
+ * The pattern rules by consequence, generated from PATTERN_RULES: the titles
+ * of the error-severity rules (a fix path WITHHOLDS a change that adds one)
+ * and of the rest (the change ships with a note). A fix PR body prints this
+ * list rather than typing its own (Doctrine §7): the review of PR #6521
+ * (2026-10-16) found the typed copy promising that a stubbed return and an
+ * emptied catch were withheld when the first is a warning and the second
+ * matches only a one-line `catch (e) {}`.
+ *
+ * @returns {{ withholds: string[], notes: string[] }}
+ */
+module.exports.describePatternRules = function describePatternRules() {
+  return {
+    withholds: PATTERN_RULES.filter((r) => r.severity === 'error').map((r) => r.title),
+    notes: PATTERN_RULES.filter((r) => r.severity !== 'error').map((r) => r.title),
+  };
+};
+/** The file set the detector reads — fix PR paths say "not checked" for the rest. */
+module.exports.isDetectorSourceFile = function isDetectorSourceFile(filePath) {
+  return FakeFixDetectorModule.prototype._isSourceFile(filePath)
+    || POLICY_FILE_RE.test(String(filePath || ''));
+};
