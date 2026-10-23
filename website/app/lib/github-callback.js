@@ -371,9 +371,13 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
         : `### What matters (${Math.min(top.length, ranked.length)} of ${ranked.length}, blocking first)`);
       lines.push('');
       for (const f of top) {
-        // Severity by shape + word (lib/pr-comment.js FINDING_MARKS), and a
-        // model's judgment labelled as one (move 14) — the same two the
-        // Action comment prints, from the same definition.
+        // Severity by shape + word from the ONE PR-comment definition
+        // (lib/pr-comment.js findingMark), whose band is the severity map's
+        // (src/core/severity-map.js) — the same band the CLI's JSON and the
+        // hosted free suite give this finding — and a model's judgment
+        // labelled as one (move 14), the same two the Action comment prints.
+        // Until 2026-10-15 this was four coloured dots, a second severity
+        // vocabulary that a reader without colour could not read.
         const mark = findingMark(f);
         const where = f.file ? linkifyFinding(`${f.file}${f.line ? `:${f.line}` : ''}`, owner, repoName, sha, webBase) : '';
         const conf = typeof f.confidence === 'number' && f.confidence < 1 ? ` · confidence ${Math.round(f.confidence * 100)}%` : '';

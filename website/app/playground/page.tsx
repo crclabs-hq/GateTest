@@ -3,7 +3,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { consumeSseStream } from "@/app/components/url-scan-flow-sse";
-import { totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { SITE_URL, badgeUrl } from "@/app/lib/site-url";
 import { Hero, Section } from "../components/v2";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
@@ -12,9 +11,26 @@ import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesGate } from "@/app/components/useSalesStatus";
 import { SalesGate } from "@/app/components/SalesGate";
 import SaveScan, { SavedWithoutResult, savedShareToken } from "@/app/components/SaveScan";
-import { TIERS } from "@/app/lib/scan-modules/types";
+import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
+import { useFreeSuiteModules } from "./free-suite-context";
 import { ScanProgress, type ProgressViewModel } from "./_components/ScanProgress";
 import { ScanErrorPanel, type ScanErrorViewModel } from "./_components/ScanErrorPanel";
+
+// The severity map (src/core/severity-map.js): one band per finding, with its
+// shape and word — the same answer the CLI's JSON and the PR comment give
+// (onboarding PR 12). This page draws it; it never decides it.
+type Band = "blocking" | "held" | "warning" | "info";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const severityMap = require("@/app/lib/severity-map") as {
+  BAND_ORDER: readonly Band[];
+  bandInfo: (band: string) => { band: Band; glyphState: GlyphState; word: string; rank: number };
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { FREE_SUITE_LABEL, moduleWasChecked } = require("@/app/lib/free-suite") as {
+  FREE_SUITE_LABEL: string;
+  /** The one "produced a result" predicate: the card, the counts and the grade all read it. */
+  moduleWasChecked: (mod: { status?: string }) => boolean;
+};
 
 // One definition of the honesty formatting shared with the two API routes
 // (Doctrine #4) — the server-time headline (N3/F3) so a 0.1s engine number is
@@ -73,6 +89,9 @@ interface ModuleResult {
   issues: number;
   duration: number;
   details?: string[];
+  /** This module's findings by severity band (the engine's own count). */
+  bands?: Partial<Record<Band, number>>;
+  /** Pre-2026-10-15 share links: the module-level severity they carried. */
   severity?: Severity;
 }
 
@@ -89,7 +108,13 @@ interface LockedModule {
 interface Finding {
   module: string;
   message: string;
+  /** The severity map's band. Absent on share links minted before 2026-10-15. */
+  band?: Band;
+  /** The band's three-value projection; the only field on older share links. */
   severity: string;
+  rule?: string;
+  file?: string | null;
+  line?: number | null;
 }
 
 interface ScanResult {
@@ -98,7 +123,12 @@ interface ScanResult {
   tier: string;
   modules: ModuleResult[];
   totalModules?: number;
+  /** The modules that produced a result (free-suite.js describeFreeRun / moduleWasChecked), not a list typed or cached anywhere. */
   freeModules?: number;
+  /** Which scanner judged the run: "cli" is the engine; "runTier" is the fallback. */
+  engine?: string | null;
+  /** Why a run the engine did not judge has no grade. Null on the engine. */
+  engineNote?: string | null;
   totalIssues: number;
   duration: number;
   healthScore: number | null;
@@ -167,9 +197,8 @@ const EXAMPLE_REPOS = [
   ...(distribution.actionPublic ? [{ label: "crclabs-hq/gatetest", url: SOURCE_REPO_URL }] : []),
 ];
 
-/** The free suite: the engine's quick tier, imported (lib/scan-modules/types.ts). */
-const QUICK_MODULES = TIERS.quick;
-
+// Display names only. WHICH modules the free suite runs is the engine's
+// answer (useFreeSuiteModules, from the server layout), never a list here.
 const MODULE_LABELS: Record<string, string> = {
   syntax:      "Syntax validation",
   lint:        "Lint & style rules",
@@ -180,15 +209,38 @@ const MODULE_LABELS: Record<string, string> = {
 /** Grey when there is no grade to show — never a colour that reads as a pass. */
 const NO_GRADE_COLOR = "#6b7280";
 
-const SEVERITY_STYLE: Record<Severity, { label: string; text: string; bg: string; border: string; dot: string }> = {
-  error:    { label: "BLOCKING", text: "text-red-700",    bg: "bg-red-500/[0.06]",    border: "border-red-500/25",    dot: "bg-red-500" },
-  critical: { label: "BLOCKING", text: "text-red-700",    bg: "bg-red-500/[0.06]",    border: "border-red-500/25",    dot: "bg-red-500" },
-  warning:  { label: "WARNING",  text: "text-amber-700",  bg: "bg-amber-500/[0.06]",  border: "border-amber-500/25",  dot: "bg-amber-500" },
-  info:     { label: "INFO",     text: "text-sky-700",    bg: "bg-sky-500/[0.06]",    border: "border-sky-500/25",    dot: "bg-sky-500" },
-};
-
 function severityOf(raw: string | undefined): Severity {
   return raw === "error" || raw === "critical" || raw === "warning" || raw === "info" ? raw : "warning";
+}
+
+/**
+ * A finding's band. Current results carry it from the server; a share link
+ * signed before 2026-10-15 carries only `severity`, read here at face value
+ * (an "error" on those links was the gate's blocking word).
+ */
+function bandOfFinding(f: Pick<Finding, "band" | "severity">): Band {
+  if (f.band && severityMap.BAND_ORDER.includes(f.band)) return f.band;
+  const sev = severityOf(f.severity);
+  return sev === "error" || sev === "critical" ? "blocking" : sev;
+}
+
+/** "1 blocking · 3 warning" for one module, in the severity map's words. */
+function moduleBandSummary(mod: ModuleResult): { worst: Band | null; text: string } {
+  if (mod.bands) {
+    const parts: string[] = [];
+    let worst: Band | null = null;
+    for (const band of severityMap.BAND_ORDER) {
+      const n = mod.bands[band] || 0;
+      if (n === 0) continue;
+      worst = worst ?? band;
+      parts.push(`${n} ${severityMap.bandInfo(band).word}`);
+    }
+    return { worst, text: parts.join(" · ") };
+  }
+  // Older share links: one module-level severity for every finding.
+  if (mod.issues === 0) return { worst: null, text: "" };
+  const band = bandOfFinding({ severity: mod.severity || "warning" });
+  return { worst: band, text: `${mod.issues} ${severityMap.bandInfo(band).word}` };
 }
 
 // Share links carry the result as the server signed it (`shareToken`, from
@@ -267,41 +319,37 @@ function ModuleCard({ mod }: { mod: ModuleResult }) {
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  const passed = mod.status === "passed";
-  // A module whose findings are warnings is not a red light. Painting every
-  // non-clean module red is half of why a repo of lint warnings read as an F.
-  const blocking = !passed && severityOf(mod.severity) !== "warning" && severityOf(mod.severity) !== "info";
-  const accent = passed
-    ? { border: "rgba(34,197,94,0.3)", bg: "rgba(34,197,94,0.05)", pill: "bg-green-500/15 text-green-700" }
-    : blocking
-      ? { border: "rgba(239,68,68,0.3)", bg: "rgba(239,68,68,0.05)", pill: "bg-red-500/15 text-red-700" }
-      : { border: "rgba(245,158,11,0.3)", bg: "rgba(245,158,11,0.05)", pill: "bg-amber-500/15 text-amber-700" };
-  const noun = blocking ? "blocking" : "warning";
+  // Shape and word, never hue (design law): the module's worst band, a pass
+  // when it ran and found nothing, or not checked when it did not run.
+  const summary = moduleBandSummary(mod);
+  const skipped = !moduleWasChecked(mod);
+  const glyph: GlyphState = skipped ? "notChecked" : summary.worst === null ? "pass" : severityMap.bandInfo(summary.worst).glyphState;
+  const label = skipped ? "not checked" : summary.worst === null ? "passed" : summary.text;
   return (
     <div
-      className="rounded-xl border p-4 transition-all duration-500"
+      className="rounded-xl border border-border section-alt p-4 transition-all duration-500"
+      data-module={mod.name}
       style={{
         opacity: visible ? 1 : 0,
         transform: visible ? "translateY(0)" : "translateY(10px)",
-        borderColor: accent.border,
-        background: accent.bg,
       }}
     >
-      <div className="flex items-center justify-between mb-1">
+      <div className="flex items-center justify-between gap-2 mb-1">
         <span className="text-sm font-semibold text-foreground">{MODULE_LABELS[mod.name] || mod.name}</span>
-        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${accent.pill}`}>
-          {passed ? "✓ PASS" : `${mod.issues} ${noun}${mod.issues !== 1 ? "s" : ""}`}
-        </span>
+        <StateGlyph state={glyph} label={label} className="text-xs" />
       </div>
       <p className="text-xs text-muted font-mono">{(mod.duration / 1000).toFixed(2)}s engine time · {mod.checks} checks</p>
     </div>
   );
 }
 
-// One chip per catalogue module that ISN'T part of the free suite, shown on
-// the result so the visitor sees what was not run. Never progress: until
+// One chip per catalogue module the run did NOT return (free-suite.js
+// describeFreeRun), shown on the result so the visitor sees what was not
+// run. A returned module, even a skipped one, has its own card saying "not
+// checked" and never a chip: the chip's title says it is outside the free
+// suite, which is false for a module already in it. Never progress: until
 // onboarding PR 3 these were counted into the bar, which read "118/122"
-// before the first real module finished.
+// before the first real module finished (lib/scan-progress.js).
 function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -353,7 +401,7 @@ function TerminalWindow({ lines, scanning }: { lines: TerminalLine[]; scanning: 
         <span className="w-3 h-3 rounded-full bg-panel-border" aria-hidden="true" />
         <span className="w-3 h-3 rounded-full bg-panel-border" aria-hidden="true" />
         <span className="w-3 h-3 rounded-full bg-panel-border" aria-hidden="true" />
-        <span className="ml-3 text-xs text-panel-muted font-mono">gatetest — quick scan</span>
+        <span className="ml-3 text-xs text-panel-muted font-mono">gatetest — {FREE_SUITE_LABEL}</span>
         {scanning && (
           <span className="ml-auto flex items-center gap-1.5 text-xs text-panel-muted font-mono">
             <span className="w-2 h-2 rounded-full border border-current motion-safe:animate-pulse" aria-hidden="true" />
@@ -414,6 +462,9 @@ export default function PlaygroundPage() {
   const salesGate = useSalesGate();
   const salesMessage = salesGate.state === "paused" ? salesGate.message : undefined;
   const salesOpen = salesGate.state === "open";
+  // The free suite as the engine lists it (layout.tsx), or null when the
+  // engine was not readable — then the copy names no count.
+  const freeSuiteModules = useFreeSuiteModules();
   const [url, setUrl]             = useState("");
   const [scanning, setScanning]   = useState(false);
   const [result, setResult]       = useState<ScanResult | null>(null);
@@ -500,7 +551,7 @@ export default function PlaygroundPage() {
     abortRef.current = new AbortController();
 
     const repoLabel = cleanUrl.replace("https://github.com/", "");
-    addLine("info", `GATETEST — Quick Scan`);
+    addLine("info", `GATETEST — ${FREE_SUITE_LABEL}`);
     addLine("info", `Target: ${repoLabel}`);
     addLine("info", "─────────────────────────────────");
 
@@ -518,16 +569,21 @@ export default function PlaygroundPage() {
       await consumeSseStream(res, (event, data) => {
         setProgress((p) => scanProgress.reduceProgress(p, event, data));
         if (event === "start") {
-          const d = data as { totalModules: number; freeModules: number };
-          addLine("info", `Suite: quick (${d.freeModules} free of ${d.totalModules} total modules)`);
+          // `freeModules` here is what the engine is EXPECTED to run, or null
+          // when it cannot say; the count the result keeps is the run's own.
+          // Progress (the bar and its rows) is `scanProgress`, reduced above.
+          const d = data as { totalModules: number; freeModules: number | null; suite?: string };
+          addLine("info", d.freeModules
+            ? `Suite: ${d.suite || FREE_SUITE_LABEL} (${d.freeModules} of ${d.totalModules} modules)`
+            : `Suite: ${d.suite || FREE_SUITE_LABEL}`);
           addLine("info", "─────────────────────────────────");
         } else if (event === "module:end") {
           const d = data as ModuleResult;
-          const sev = severityOf(d.severity);
-          const noun = sev === "warning" || sev === "info" ? "warning" : "blocking";
-          if (d.status === "passed") addLine("pass", `${MODULE_LABELS[d.name] || d.name} — ${d.checks} checks passed`);
-          else if (d.status === "failed") addLine("fail", `${MODULE_LABELS[d.name] || d.name} — ${d.issues} ${noun}${d.issues !== 1 ? "s" : ""}`);
-          else addLine("info", `${MODULE_LABELS[d.name] || d.name} — skipped`);
+          const summary = moduleBandSummary(d);
+          const name = MODULE_LABELS[d.name] || d.name;
+          if (!moduleWasChecked(d)) addLine("info", `${name} — not checked`);
+          else if (summary.worst === null) addLine("pass", `${name} — ${d.checks} checks passed`);
+          else addLine(summary.worst === "blocking" ? "fail" : "info", `${name} — ${summary.text}`);
         } else if (event === "module:locked") {
           const d = data as LockedModule;
           setLockedModules((prev) => [...prev, d]);
@@ -545,6 +601,8 @@ export default function PlaygroundPage() {
           }
           addLine("info", "─────────────────────────────────");
           addLine("done", `Scan complete — ${completed.countLabel ?? `${completed.totalIssues} findings`} · ${(completed.duration / 1000).toFixed(1)}s engine time · Grade ${completed.grade}`);
+          if (completed.upgradeNote) addLine("info", completed.upgradeNote);
+          if (completed.engine && completed.engine !== "cli") addLine("info", `Not the engine — ${completed.engineNote ?? "a fallback scanner ran this scan; no grade is given."}`);
           if (completed.scopeLabel) addLine("info", completed.scopeLabel);
           if (completed.resultHeader) addLine("info", completed.resultHeader);
         } else if (event === "error") {
@@ -606,6 +664,11 @@ export default function PlaygroundPage() {
   // window). Issue #662 — clientMs (browser stopwatch, click to render) rides
   // alongside on the same ScanResult, so a restored share link that predates
   // #662 shows only the server number, never a recomputed browser one.
+  // Doctrine #6 — a result the engine did not judge (`engine` present and
+  // not "cli") renders as cannot-tell. A share link from before the field
+  // existed carries no `engine` and renders as it always did.
+  const resultNotEngine = Boolean(result && result.engine && result.engine !== "cli");
+
   const progressNow = scanProgress.progressView(progress);
 
   const resultTiming = scanGrade.formatDurationHeadline(
@@ -620,7 +683,7 @@ export default function PlaygroundPage() {
           align="center"
           kicker="Free · No account needed"
           title={<>Scan any <span className="text-[var(--v2-accent)]">GitHub repo</span></>}
-          lede={<>Paste a public repository URL. The free suite&apos;s {QUICK_MODULES.length} modules run on your code, and each one is listed as it finishes.</>}
+          lede={<>Paste a public repository URL. The {FREE_SUITE_LABEL}&apos;s {freeSuiteModules ? <>{freeSuiteModules.length} modules run</> : <>modules run</>} on your code, and each one is listed as it finishes.</>}
           actions={
           <div className="w-full max-w-3xl mx-auto space-y-4 text-left">
             <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-3">
@@ -752,9 +815,30 @@ export default function PlaygroundPage() {
                 {/* Result, then save (05-synthesis.md §1): keep this scan in an account. */}
                 <SaveScan scanId={result.scanId} shareToken={result.shareToken} />
 
+                {/* Who judged this run (Doctrine #6). A run the engine did not
+                    judge — the runTier fallback — is a cannot-tell state: no
+                    grade, and the reason, never the engine's verdict worn by
+                    another scanner. The server withholds the grade too; this
+                    also covers a share link signed before it did. */}
+                {resultNotEngine && (
+                  <div role="status" data-engine-verdict="not-engine" className="rounded-xl border border-border section-alt px-4 py-3 space-y-1">
+                    <p className="text-sm font-bold text-foreground">
+                      <StateGlyph state="notChecked" label="Cannot tell — not the engine" />
+                    </p>
+                    <p className="text-xs text-muted">
+                      {result.engineNote ?? "A fallback scanner ran this scan, not the engine, so no grade is given. Its findings are listed below; they are not the engine's verdict."}
+                    </p>
+                  </div>
+                )}
+
                 {/* Health score + module grid */}
                 <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-8 items-start">
-                  <GradeRing grade={result.grade} score={result.healthScore} color={result.gradeColor} animating={gradeAnimating} />
+                  <GradeRing
+                    grade={resultNotEngine ? "—" : result.grade}
+                    score={resultNotEngine ? null : result.healthScore}
+                    color={resultNotEngine ? NO_GRADE_COLOR : result.gradeColor}
+                    animating={gradeAnimating}
+                  />
 
                   <div className="space-y-3">
                     <div className="flex items-baseline gap-3 flex-wrap">
@@ -775,7 +859,7 @@ export default function PlaygroundPage() {
                           experience; an old share link with no clientMs still
                           shows the "server time" label alone. */}
                       <span className="text-xs font-mono text-muted">
-                        {resultTiming.combined ?? `${resultTiming.headline} ${resultTiming.headlineLabel}`} · quick tier
+                        {resultTiming.combined ?? `${resultTiming.headline} ${resultTiming.headlineLabel}`} · {FREE_SUITE_LABEL}
                       </span>
                     </div>
                     {resultTiming.split && (
@@ -788,11 +872,11 @@ export default function PlaygroundPage() {
 
                     {result.totalModules ? (
                       <p className="text-xs text-muted">
-                        {result.modules.length} of {result.totalModules} modules ran. The rest are not in the free suite.
+                        {result.freeModules ?? result.modules.length} of {result.totalModules} modules ran. The rest are not in the {FREE_SUITE_LABEL}.
                       </p>
                     ) : null}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-module-grid>
                       {result.modules.map((mod) => (
                         <ModuleCard key={mod.name} mod={mod} />
                       ))}
@@ -808,9 +892,9 @@ export default function PlaygroundPage() {
                   </div>
                 </div>
 
-                {/* Top findings — severity colour-coded; the fix CTA is gated on the viewer */}
+                {/* Top findings — severity by shape and word (the severity map); the fix CTA is gated on the viewer */}
                 {result.topFindings.length > 0 && (
-                  <div className="space-y-3">
+                  <div className="space-y-3" data-findings-section>
                     <div className="flex items-center justify-between gap-3 flex-wrap">
                       <h3 className="text-sm font-bold text-muted uppercase tracking-widest font-mono">
                         Top Findings
@@ -818,7 +902,7 @@ export default function PlaygroundPage() {
                       {result.shareToken && (
                       <button
                         onClick={handleShare}
-                        className="text-xs font-mono text-muted hover:text-foreground transition-colors flex items-center gap-1.5"
+                        className="min-h-6 text-xs font-mono text-muted hover:text-foreground transition-colors flex items-center gap-1.5"
                       >
                         {shareCopied ? (
                           <>✓ Link copied</>
@@ -834,24 +918,24 @@ export default function PlaygroundPage() {
                       </button>
                       )}
                     </div>
-                    <div className="space-y-2">
+                    <div className="space-y-2" data-findings-list>
                       {result.topFindings.slice(0, 8).map((f, i) => {
-                        const sev = severityOf(f.severity);
-                        const style = SEVERITY_STYLE[sev];
+                        const band = severityMap.bandInfo(bandOfFinding(f));
                         return (
                           <div
                             key={i}
-                            className={`rounded-xl border ${style.border} ${style.bg} px-4 py-3 flex items-start gap-3`}
+                            data-finding-band={band.band}
+                            className="rounded-xl border border-border section-alt px-4 py-3 flex items-start gap-3"
                           >
-                            <span className={`shrink-0 mt-1 w-1.5 h-1.5 rounded-full ${style.dot}`} />
                             <div className="flex-1 min-w-0 space-y-1">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <span className={`text-[10px] font-bold ${style.text} font-mono uppercase tracking-wider`}>
-                                  {style.label}
-                                </span>
-                                <span className="text-xs font-bold text-muted font-mono uppercase">{f.module}</span>
+                                <StateGlyph state={band.glyphState} label={band.word} className="text-xs font-mono" />
+                                <span className="text-xs font-bold text-muted font-mono">{f.rule && f.rule !== f.module ? `${f.module} · ${f.rule}` : f.module}</span>
                               </div>
                               <p className="text-sm text-foreground-secondary break-all">{f.message}</p>
+                              {f.file && (
+                                <p className="text-xs font-mono text-muted break-all">{f.file}{f.line ? `:${f.line}` : ""}</p>
+                              )}
                             </div>
                             {/* F4 — the fix CTA is only real for someone who can
                                 push to this repository. Everyone else gets the
@@ -888,8 +972,8 @@ export default function PlaygroundPage() {
                   <div className="space-y-1">
                     <p className="text-sm font-bold text-foreground">{result.upgradeNote}</p>
                     <p className="text-xs text-muted">
-                      The full scan adds N+1 queries, race conditions, money float bugs, TLS bypasses,
-                      secret rotation age, PR size enforcement, and {totalModuleCount() - QUICK_MODULES.length} more checks.
+                      The full scan runs the {FULL_SCAN_MODULES}-module repository suite: N+1 queries, race conditions,
+                      money float bugs, TLS bypasses, secret rotation age, PR size enforcement and more.
                     </p>
                   </div>
                   {/* Prices render only when sales are KNOWN to be open: the one
@@ -971,8 +1055,10 @@ export default function PlaygroundPage() {
             {([
               {
                 icon: "modules",
-                title: `${QUICK_MODULES.length} modules, real results`,
-                body: "Syntax validation, lint rules, secret detection, and code quality — the checks that catch the most critical issues.",
+                title: freeSuiteModules ? `${freeSuiteModules.length} modules, real results` : "Real modules, real results",
+                body: freeSuiteModules
+                  ? `${freeSuiteModules.map((m) => MODULE_LABELS[m] || m).join(", ")} — the checks that catch the most critical issues.`
+                  : `The ${FREE_SUITE_LABEL}'s modules, listed by the engine itself — the checks that catch the most critical issues.`,
               },
               {
                 icon: "target",

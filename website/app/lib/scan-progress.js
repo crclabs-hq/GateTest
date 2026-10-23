@@ -16,8 +16,13 @@
  * number of distinct modules that finished. No timer, no percentage.
  */
 
-/** @typedef {'pass'|'blocking'|'medium'|'low'|'notChecked'|'failed'|'running'} RowGlyph */
-/** @typedef {{ name: string, status?: string, checks?: number, issues?: number, severity?: string, skipped?: string }} ModuleEnd */
+// The severity map (src/core/severity-map.js, re-exported): the engine's
+// `module:end` carries per-band counts, and the row says them in the map's
+// own words and shape (onboarding PR 12). Nothing here decides a band.
+const { BAND_ORDER, bandInfo } = require('./severity-map');
+
+/** @typedef {'pass'|'blocking'|'high'|'medium'|'low'|'notChecked'|'failed'|'running'} RowGlyph */
+/** @typedef {{ name: string, status?: string, checks?: number, issues?: number, severity?: string, skipped?: string, bands?: Record<string, number> }} ModuleEnd */
 /** @typedef {{ expected: string[], max: number, finished: ModuleEnd[], notInSuite: number }} ProgressState */
 
 /** @returns {ProgressState} */
@@ -60,6 +65,7 @@ function reduceProgress(state, event, data) {
       issues: typeof d.issues === 'number' ? d.issues : undefined,
       severity: typeof d.severity === 'string' ? d.severity : undefined,
       skipped: typeof d.skipped === 'string' ? d.skipped : undefined,
+      bands: d.bands && typeof d.bands === 'object' ? /** @type {Record<string, number>} */ (d.bands) : undefined,
     };
     const finished = [...state.finished, row];
     return { ...state, finished, max: Math.max(state.max, finished.length) };
@@ -70,9 +76,31 @@ function reduceProgress(state, event, data) {
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /**
+ * "1 blocking · 3 warning" from the engine's per-band counts, worst band
+ * first, in the severity map's words; null when the counts are absent or
+ * all zero.
+ * @param {Record<string, number> | undefined} bands
+ * @returns {{ glyph: RowGlyph, word: string } | null}
+ */
+function bandedOutcome(bands) {
+  if (!bands) return null;
+  const parts = [];
+  let worst = null;
+  for (const band of BAND_ORDER) {
+    const n = count(bands[band]);
+    if (n === 0) continue;
+    worst = worst || band;
+    parts.push(`${n} ${bandInfo(band).word}`);
+  }
+  return worst ? { glyph: /** @type {RowGlyph} */ (bandInfo(worst).glyphState), word: parts.join(' · ') } : null;
+}
+
+/**
  * The glyph and word for a finished module. A module that ran no check is
  * never "passed": a thrown module is "failed to run", a skipped one is "not
- * checked". Warnings and info are never "blocking".
+ * checked". Warnings and info are never "blocking". A module from the
+ * engine carries `bands` (the severity map's counts) and is read from them;
+ * the module-level `severity` is only what a pre-2026-10-15 stream sent.
  * @param {ModuleEnd} m
  * @returns {{ glyph: RowGlyph, word: string }}
  */
@@ -82,6 +110,8 @@ function moduleOutcome(m) {
   if (m.status === 'skipped') return { glyph: 'notChecked', word: m.skipped ? `not checked: ${m.skipped}` : 'not checked' };
   if (m.status === 'failed' && count(m.checks) === 0) return { glyph: 'failed', word: 'failed to run' };
   if (m.status === 'failed') {
+    const banded = bandedOutcome(m.bands);
+    if (banded) return banded;
     if (m.severity === 'warning') return { glyph: 'medium', word: plural(issues, 'warning') };
     if (m.severity === 'info') return { glyph: 'low', word: `${issues} info` };
     return { glyph: 'blocking', word: `${issues} blocking` };

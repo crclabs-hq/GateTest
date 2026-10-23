@@ -1,6 +1,6 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-23T22:04:00Z",
+  "asOf": "2026-10-23T22:30:00Z",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced; the production box still deploys from it (entry decision-box-origin-flip).",
   "mergeContract": "The PR is opened on Gluecron (ccantynz/gatetest), never on GitHub. Gate: a GREEN run of .gluecron/workflows/ci.yml, workflow name exactly \"CI — merge gate\" (scripts/ops/required-checks.js GLUECRON_MERGE_GATE), on the PR's exact head; Gluecron fires pull_request for PRs opened by MCP, REST or web and on every push to the head, and its required check counts any green run of that name on the head sha. Plus an independent review by an agent that did not write the change, posted as a comment on the Gluecron PR naming the sha it reviewed. A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR. Then merge_pr on Gluecron. GitHub main (crclabs-hq/GateTest) was the box's mirror and is FROZEN at 9b42cb60 (2026-10-12), no longer synced; see codeOfRecord.",
   "entries": [
@@ -144,9 +144,19 @@
       "kind": "pr",
       "title": "feat(onboarding): 12 one severity map",
       "ref": "Gluecron ccantynz/gatetest PR 6503, branch feat/onboarding-12-one-severity-map",
-      "head": "cea9adb03fc34a7d1e7cb7d9fa25c73b4560efe0",
-      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
-      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "head": "set at push — merge of main b12f8fb8 into cea9adb0 (14f3afc1) plus the e2e-pin fix commit on top (see the PR page)",
+      "state": "Branch cea9adb0 approved; main b12f8fb8 merged in locally (nine composed decisions in the merge commit message); the merge-commit review found three stale pins in website/e2e/onboarding-one-severity-map.spec.ts that the gate cannot see (watch-e2e-not-gated) — fixed and MEASURED with Playwright in this container (see the fix commit).",
+      "nextAction": "Merge when ci.yml is GREEN on the fix commit; the merge-commit review (APPROVE after the pin fix) is recorded on the PR.",
+      "owner": "any session"
+    },
+    {
+      "id": "watch-e2e-not-gated",
+      "kind": "watch",
+      "title": "The website Playwright matrix (476 tests / 17 files) is run by NO workflow — e2e drift is invisible to the gate",
+      "ref": ".gluecron/workflows/ci.yml only runs the engine with --skip-module e2e; grep of every .gluecron workflow finds no `playwright test`. Measured 2026-10-23 on PR 6503: a merge that was GREEN on the gate had three branch e2e pins that could not pass on the merged tree (the hero lede, the locked-chip title, the progress count — all changed by main's onboarding PR 3).",
+      "state": "Open. A merge-commit reviewer or builder MUST run the touched e2e specs locally (website/: npx playwright test <spec> with the container Chromium via launchOptions.executablePath=/opt/pw-browsers/chromium; node_modules must be real directories, not symlinks — Turbopack refuses symlinks that point outside the project) until CI runs them. MEASURED 2026-10-23 on main 093aeb2c (no PR involved): 22 of the matrix's tests already fail on main — landing.spec.ts (10: og:url, 'Must be a github.com URL', header scanner link), onboarding-landing-scan-box.spec.ts:230 (4: 'exactly one scan request' sees 2), onboarding-sales-pause-single-gate.spec.ts quickstart view (8: no 'Config & suppression' link on /quickstart); plus 36 admin-*.spec.ts cases need GATETEST_ADMIN_PASSWORD exported for the local server (the e2e env does not set it). Full matrix on PR 6503's merge tree: 476 = 393 pass + 12 skip + 5 did-not-run + 66 fail, of which 58 are exactly the main-baseline/env set and 8 were one PR-6503 pin, fixed.",
+      "baselineFailingOnMain": ["website/e2e/landing.spec.ts", "website/e2e/onboarding-landing-scan-box.spec.ts:230", "website/e2e/onboarding-sales-pause-single-gate.spec.ts (quickstart view)"],
+      "nextAction": "Build a gated PR adding an e2e job to .gluecron/workflows/ci.yml (Chromium on the `self` runners or a browser-capable runner label; MATRIX_SPECS at least, full matrix if under the 20-minute budget). Until then every merge-pass PR that touches website/ gets its touched specs run locally and the counts recorded on the PR.",
       "owner": "any session"
     },
     {
@@ -339,8 +349,18 @@
       "kind": "branch",
       "title": "GateTest medic phase 2 (modeled on Tallrig's medic)",
       "ref": "docs/ROADMAP.md Known Issue #119; phase 1 merged in PR #1002",
-      "state": "Not started; next on the build queue after the handoff PR",
-      "nextAction": "Build as a gated PR per KI #119's scope",
+      "state": "Rung (d), the outside monitor, is up as a gated PR (entry pr-medic-heartbeat). Rungs (a)-(c) not started.",
+      "nextAction": "After rung (d) merges: trigger .gluecron/workflows/medic-heartbeat.yml once by workflow_dispatch and record the first state it sees. Expected until the box deploys from Gluecron main (decision-box-origin-flip): HTTP 404, the route is not deployed. After the flip: fresh, or not_checked = the tick (cron-ticks.yml → /api/watches/tick) is not reaching the deployment. Then build rung (a) as a gated PR per KI #119's scope.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-medic-heartbeat",
+      "kind": "pr",
+      "title": "feat(medic): outside heartbeat monitor (KI #119 phase 2 rung d)",
+      "ref": "Gluecron ccantynz/gatetest, branch feat/medic-p2-heartbeat-monitor — website/app/lib/medic/heartbeat.js, website/app/api/medic/heartbeat/route.ts (public by design, 200 fresh / 503 otherwise), .gluecron/workflows/medic-heartbeat.yml (13,43 * * * *), tests/medic-heartbeat.test.js",
+      "head": "set at push — read the head from the PR page",
+      "state": "Opened 2026-10-23 from work stranded uncommitted in a container since 2026-10-12 (a §8 breach, now closed). Awaiting the ci.yml gate and an independent review.",
+      "nextAction": "Merge when ci.yml is GREEN on the head and the review is recorded; then the build-medic-phase2 nextAction.",
       "owner": "any session"
     },
     {

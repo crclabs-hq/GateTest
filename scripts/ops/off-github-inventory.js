@@ -43,6 +43,7 @@ const STATUSES = Object.freeze({
   blocked: 'needs a Gluecron capability from the capability table',
   stays: 'stays on GitHub by design (a GitHub product or distribution channel)',
   retire: 'no longer needed; delete with Craig\'s OK',
+  native: 'born on Gluecron from the named .gluecron/workflows file; there is no GitHub file and never was',
 });
 
 const CAPABILITY_ID = /\bG-[A-Z0-9]+(?:-[A-Z0-9]+)*\b/g;
@@ -188,10 +189,13 @@ function rowProblems(row, gluecronSet, capabilities) {
   if (!Object.hasOwn(STATUSES, row.status)) {
     out.push(`${at}: status "${row.status}" is not one of ${Object.keys(STATUSES).join(', ')}`);
   }
-  if (row.status === 'moved') {
+  if (row.status === 'moved' || row.status === 'native') {
     const base = row.gluecron ? path.posix.basename(row.gluecron) : '';
-    if (!base) out.push(`${at}: status moved but the Gluecron file column is empty`);
+    if (!base) out.push(`${at}: status ${row.status} but the Gluecron file column is empty`);
     else if (!gluecronSet.has(base)) out.push(`${at}: names ${GLUECRON_DIR}/${base}, which does not exist`);
+    // A native row IS the Gluecron file's row: its first cell must be that
+    // file's own name, or the row describes nothing on disk.
+    else if (row.status === 'native' && base !== row.workflow) out.push(`${at}: status native but the first cell is not the Gluecron file's own name (${base})`);
   }
   if (row.status === 'blocked' && row.needs.length === 0) {
     out.push(`${at}: status blocked but no Gluecron capability (G-…) is named`);
@@ -243,8 +247,16 @@ function inventoryProblems({ markdown, githubWorkflows, gluecronWorkflows }) {
   for (const wf of githubWorkflows) {
     if (!seen.has(wf)) problems.push(`${GITHUB_DIR}/${wf} has no row in ${DOC_PATH} "Workflow inventory" — add one: moved, portable, blocked (name the G- capability), stays or retire`);
   }
+  // A "native" row is a workflow born on Gluecron: its first cell is the
+  // Gluecron file's own name and there is no GitHub file to look for. Every
+  // other status describes a GitHub file, which must exist.
   const onDisk = new Set(githubWorkflows);
+  const nativeRows = new Set(rows.filter((r) => r.status === 'native').map((r) => r.workflow));
   for (const [wf, line] of seen) {
+    if (nativeRows.has(wf)) {
+      if (onDisk.has(wf)) problems.push(`${DOC_PATH}:${line}: ${wf} is marked native but ${GITHUB_DIR}/${wf} exists — it has a GitHub file, so it is moved, portable, blocked, stays or retire`);
+      continue;
+    }
     if (!onDisk.has(wf)) problems.push(`${DOC_PATH}:${line}: row for ${wf}, which is not in ${GITHUB_DIR} — delete the row or restore the file`);
   }
   const named = new Set(rows.filter((r) => r.gluecron).map((r) => path.posix.basename(r.gluecron)));

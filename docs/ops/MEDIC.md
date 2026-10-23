@@ -46,9 +46,19 @@ The sweep is carried by the watchdog tick (`/api/watches/tick`, box cron
 ## Reading and controlling it
 
 - **Board:** `GET /api/medic/status` (admin token) — verdicts, evidence,
-  `red_since`, last sweep, autopilot. When box cron dies nothing inside
-  can page, so an OUTSIDE monitor polling this route and alarming on a
-  stale `medic:heartbeat` is the final rung.
+  `red_since`, last sweep, autopilot.
+- **Outside monitor (KI #119 rung d):** when box cron dies nothing inside
+  can page, so `GET /api/medic/heartbeat` (public by design, no token)
+  serves ONE fact — the last sweep's age, three-state: `fresh` (200),
+  `stale` (503, the tick died — page), `not_checked` (503, no sweep ever
+  recorded, or the DB unreadable: wiring, not the tick). The threshold is
+  the same `HEARTBEAT_STALE_MINUTES` the inside case uses.
+  `.gluecron/workflows/medic-heartbeat.yml` polls it at :13 and :43 from
+  outside the box and goes red on anything but 200; its header lists the
+  expected states and their owners, so a red run is never a mystery.
+  Until the box deploys from Gluecron main (ledger `decision-box-origin-flip`)
+  the route is not deployed and the monitor shows HTTP 404 — red by design.
+  The public body never carries a DB error message; that goes to the server log.
 - **Autopilot off:** `INSERT INTO medic_controls (key, value) VALUES
   ('autopilot', 'off') ON CONFLICT (key) DO UPDATE SET value = 'off'`.
   Anything but exactly `'off'` (including a missing row) means ON —

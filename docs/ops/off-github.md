@@ -35,6 +35,7 @@ shorter than the cited line. Run it alone with
 | **blocked** | Needs a Gluecron capability that does not exist; the `Needs` column names it from the capability table. |
 | **stays** | Stays on GitHub by design: a GitHub product sold to GitHub customers, or a channel that only exists there. |
 | **retire** | No longer needed. Delete with Craig's OK; nothing replaces it. |
+| **native** | Born on Gluecron: the first cell is the `.gluecron/workflows` file's own name, there is no GitHub file and never was. The row exists so the inventory stays a complete list of what runs on Gluecron. |
 
 A row may be **moved** or **portable** and still name a capability in
 `Needs`: that is the part that does not come across yet.
@@ -71,7 +72,8 @@ the tag's shape itself (`src/lib/workflow-dag.ts:41` (`refGlobMatch`), `:78`
 
 ## Workflow inventory
 
-One row per file in `.github/workflows/` (28 on 2026-10-16). Test-enforced.
+One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
+**native** row per workflow born on Gluecron with no GitHub twin. Test-enforced.
 
 | GitHub workflow | Status | Gluecron file | Needs | What it does and what is left |
 |---|---|---|---|---|
@@ -92,6 +94,7 @@ One row per file in `.github/workflows/` (28 on 2026-10-16). Test-enforced.
 | `head-to-head.yml` | **portable** | — | — | Weekly corpus vs other scanners, 420 min. Fits 480; Semgrep installs with `pip`; the CodeQL CLI bundle is not on the image and is downloaded per run (size and time not measured on Gluecron). Rolling PR via the workflow token + `workflow_dispatch` of the gate. |
 | `holden-mercer-gate.yml` | **retire** | — | — | Gate for an external "Holden Mercer" dashboard's `claude/**`, `holden/**`, `hm/**` branches. Last task file in `.holdenmercer/tasks/` is dated 2026-05-06; nothing in code dispatches it. Needs Craig: confirm the dashboard is gone. |
 | `holden-mercer-task.yml` | **retire** | — | — | That dashboard's 6-hour agent loop: commits with `GITHUB_TOKEN`, calls the model provider directly (`holden-mercer-task.yml:63`). Same Craig confirmation. |
+| `medic-heartbeat.yml` | **native** | `.gluecron/workflows/medic-heartbeat.yml` | — | The medic's OUTSIDE monitor (docs/ROADMAP.md KI #119 phase 2 rung d): reads `GET gatetest.io/api/medic/heartbeat` at :13 and :43 and goes red unless the last medic sweep is fresh. Born on Gluecron 2026-10-23 — never had a GitHub file. |
 | `mutation-nightly.yml` | **portable** | — | — | 330-min mutation run, fits 480. Artifacts upload; the "mutation score dropped" issue via the workflow token. |
 | `nightly-quarantine.yml` | **moved** | `.gluecron/workflows/nightly-quarantine.yml` | — | Goes red naming a quarantined test that now passes. |
 | `post-publish-smoke.yml` | **portable** | — | `G-WORKFLOW-RUN-TRIGGER` | Installs every published artifact anonymously (npm, VS Code, ghcr, Action listing) every 6 h. The schedule half is portable (anonymous, plain Node; issue via token). The "right after publish" half needs `on: workflow_run`; partly covered meanwhile: the Gluecron `publish.yml` checks after each publish that npm serves exactly the tagged version, not the fresh-install smoke of every channel (`scripts/ops/smoke-published.js`) or its issue. |
