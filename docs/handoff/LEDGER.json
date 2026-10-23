@@ -320,7 +320,7 @@
       "title": "GateTest medic phase 2 (modeled on Tallrig's medic)",
       "ref": "docs/ROADMAP.md Known Issue #119; phase 1 merged in PR #1002",
       "state": "Rung (d), the outside monitor, is up as a gated PR (entry pr-medic-heartbeat). Rungs (a)-(c) not started.",
-      "nextAction": "After rung (d) merges: trigger .gluecron/workflows/medic-heartbeat.yml once by workflow_dispatch and record the first state it sees (not_checked = the box tick never carried a sweep: owner Craig/box). Then build rung (a) as a gated PR per KI #119's scope.",
+      "nextAction": "After rung (d) merges: trigger .gluecron/workflows/medic-heartbeat.yml once by workflow_dispatch and record the first state it sees. Expected until the box deploys from Gluecron main (decision-box-origin-flip): HTTP 404, the route is not deployed. After the flip: fresh, or not_checked = the tick (cron-ticks.yml → /api/watches/tick) is not reaching the deployment. Then build rung (a) as a gated PR per KI #119's scope.",
       "owner": "any session"
     },
     {

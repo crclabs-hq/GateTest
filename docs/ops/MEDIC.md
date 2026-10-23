@@ -56,6 +56,9 @@ The sweep is carried by the watchdog tick (`/api/watches/tick`, box cron
   `.gluecron/workflows/medic-heartbeat.yml` polls it at :13 and :43 from
   outside the box and goes red on anything but 200; its header lists the
   expected states and their owners, so a red run is never a mystery.
+  Until the box deploys from Gluecron main (ledger `decision-box-origin-flip`)
+  the route is not deployed and the monitor shows HTTP 404 — red by design.
+  The public body never carries a DB error message; that goes to the server log.
 - **Autopilot off:** `INSERT INTO medic_controls (key, value) VALUES
   ('autopilot', 'off') ON CONFLICT (key) DO UPDATE SET value = 'off'`.
   Anything but exactly `'off'` (including a missing row) means ON —

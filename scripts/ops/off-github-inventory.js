@@ -193,6 +193,9 @@ function rowProblems(row, gluecronSet, capabilities) {
     const base = row.gluecron ? path.posix.basename(row.gluecron) : '';
     if (!base) out.push(`${at}: status ${row.status} but the Gluecron file column is empty`);
     else if (!gluecronSet.has(base)) out.push(`${at}: names ${GLUECRON_DIR}/${base}, which does not exist`);
+    // A native row IS the Gluecron file's row: its first cell must be that
+    // file's own name, or the row describes nothing on disk.
+    else if (row.status === 'native' && base !== row.workflow) out.push(`${at}: status native but the first cell is not the Gluecron file's own name (${base})`);
   }
   if (row.status === 'blocked' && row.needs.length === 0) {
     out.push(`${at}: status blocked but no Gluecron capability (G-…) is named`);

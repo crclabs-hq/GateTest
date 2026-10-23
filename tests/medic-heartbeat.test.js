@@ -70,6 +70,13 @@ describe('the heartbeat route — source-level pins', () => {
     assert.match(src, /status: 503/, 'the unreadable-DB branch refuses too');
   });
 
+  it('the unreadable-DB body is generic: the DB error text goes to the server log, never to the public', () => {
+    assert.match(src, /reason: "could not read medic_runs",/, 'a fixed string, not a template carrying err.message');
+    assert.doesNotMatch(src, /reason: `/, 'no interpolated reason on a public route');
+    assert.match(src, /console\.error\("\[medic\/heartbeat\]/, 'the detail is logged server-side');
+    assert.match(src, /staleAfterMinutes: HEARTBEAT_STALE_MINUTES,/, 'the error body keeps the same shape as the normal one');
+  });
+
   it('never caches: a monitor must see the present, not a CDN memory', () => {
     assert.match(src, /Cache-Control.*no-store|no-store/);
   });
@@ -94,7 +101,7 @@ describe('the outside monitor workflow — fail-closed shape', () => {
   });
 
   it('documents the expected states so a red is never a mystery', () => {
-    for (const must of ['fresh', 'stale', 'no medic sweep has ever been recorded', 'red-by-design']) {
+    for (const must of ['fresh', 'stale', 'no medic sweep has ever been recorded', 'could not read medic_runs', 'HTTP 404', 'decision-box-origin-flip', 'Red-by-design']) {
       assert.ok(wf.includes(must), `workflow header must document: ${must}`);
     }
   });

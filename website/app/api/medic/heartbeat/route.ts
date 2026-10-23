@@ -13,21 +13,25 @@
  * 200 = fresh; 503 = stale OR not_checked (no sweep ever recorded, DB
  * unreadable, DB not configured) — anything that means "the medic is not
  * demonstrably alive" refuses, fail-closed.
+ *
+ * Because it is public, the unreadable-DB branch says only THAT the store
+ * could not be read, never why: a driver or connection message can carry
+ * the DB host, the schema state ("relation medic_runs does not exist") or
+ * which env var is unset. The detail goes to the server log.
  */
 
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { getDb } from "../../../lib/db";
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { heartbeatAnswer } = require("@/app/lib/medic/heartbeat") as {
+const { heartbeatAnswer, HEARTBEAT_STALE_MINUTES } = require("@/app/lib/medic/heartbeat") as {
   heartbeatAnswer: (args: { lastRunAt: Date | null; now?: Date }) => {
     status: "fresh" | "stale" | "not_checked";
     ageMinutes: number | null;
     staleAfterMinutes: number;
     reason?: string;
   };
+  HEARTBEAT_STALE_MINUTES: number;
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const medicStore = require("@/app/lib/medic/store") as {
   lastRunStartedAt: (sql: unknown) => Promise<Date | null>;
 };
@@ -37,16 +41,17 @@ export const runtime = "nodejs";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
-export async function GET(_req: NextRequest) {
+export async function GET() {
   let lastRunAt: Date | null = null;
   try {
     lastRunAt = await medicStore.lastRunStartedAt(getDb());
   } catch (err) {
+    console.error("[medic/heartbeat] could not read medic_runs:", err instanceof Error ? err.message : String(err));
     const answer = {
       status: "not_checked" as const,
-      reason: `could not read medic_runs: ${err instanceof Error ? err.message : String(err)}`,
+      reason: "could not read medic_runs",
       ageMinutes: null,
-      staleAfterMinutes: null,
+      staleAfterMinutes: HEARTBEAT_STALE_MINUTES,
       timestamp: new Date().toISOString(),
     };
     return NextResponse.json(answer, { status: 503, headers: NO_STORE });

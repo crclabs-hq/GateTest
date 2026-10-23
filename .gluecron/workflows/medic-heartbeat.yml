@@ -14,12 +14,20 @@ name: Medic Heartbeat
 #
 # EXPECTED STATES, so a red here is never a mystery:
 #   - fresh (green): a sweep ran within HEARTBEAT_STALE_MINUTES (90).
-#   - not_checked "no medic sweep has ever been recorded": the medic has
-#     never run in production — the watchdog tick is not carrying it, or
-#     the box half was never armed. Owner: Craig/box (docs/ops/MEDIC.md).
-#     This is the state the monitor will show from its FIRST run until the
-#     production sweep proof lands; red-by-design, it makes the unproven
-#     state visible instead of silent.
+#   - HTTP 404 (an HTML page in the body): the route is not deployed —
+#     production still serves the frozen GitHub main (ledger entry
+#     decision-box-origin-flip), so this is the state the monitor shows
+#     from its FIRST run until the box deploys from Gluecron main. Owner:
+#     Craig/box. Red-by-design: it makes the undeployed state visible.
+#   - not_checked "no medic sweep has ever been recorded": the route is
+#     live but no sweep has ever been written — the sweep is carried by
+#     the watchdog tick (/api/watches/tick, POSTed by cron-ticks.yml every
+#     5 min), so this means the tick is not reaching this deployment or
+#     the medic tables were never created. Owner: Craig/box
+#     (docs/ops/MEDIC.md).
+#   - not_checked "could not read medic_runs": the store is unreadable
+#     (DB unset, unreachable or the table missing); the detail is in the
+#     server log, never in this public body.
 #   - stale: sweeps ran and then stopped — the box tick died. Page.
 #   - unreachable / 5xx from the host itself: the site is down; the
 #     empire-smoke schedule covers that case too.
@@ -42,10 +50,10 @@ jobs:
           set -o pipefail
           URL="https://gatetest.io/api/medic/heartbeat"
           # One retry for transient network blips; the second failure is real.
-          BODY=""
           CODE=""
           for attempt in 1 2; do
-            BODY=$(curl -sS --max-time 20 -o /tmp/heartbeat.json -w "%{http_code}" "$URL" 2>/tmp/heartbeat.err) && CODE="$BODY" || CODE=""
+            # -w prints only the status code; the body goes to the file.
+            CODE=$(curl -sS --max-time 20 -o /tmp/heartbeat.json -w "%{http_code}" "$URL" 2>/tmp/heartbeat.err) || CODE=""
             if [ -n "$CODE" ]; then break; fi
             echo "attempt $attempt: curl failed:" >&2
             cat /tmp/heartbeat.err >&2

@@ -111,6 +111,9 @@ test('"native" is a Gluecron-born workflow: no GitHub file is required, the Glue
   // an empty Gluecron cell is a problem that names the status
   const empty = check(doc({ rows: [...GOOD_ROWS, '| `born-here.yml` | native | — | — | x |'] }), undefined, ['ci.yml', 'born-here.yml']);
   assert.ok(empty.some((p) => /status native but the Gluecron file column is empty/.test(p)), empty.join('\n'));
+  // the first cell must be the Gluecron file's own name
+  const renamed = check(doc({ rows: [...GOOD_ROWS, '| `other-name.yml` | native | `.gluecron/workflows/born-here.yml` | — | x |'] }), undefined, ['ci.yml', 'born-here.yml']);
+  assert.ok(renamed.some((p) => /status native but the first cell is not the Gluecron file's own name \(born-here\.yml\)/.test(p)), renamed.join('\n'));
   // a GitHub twin means it is not native
   const twin = check(doc({ rows: [...GOOD_ROWS, native] }), ['ci.yml', 'docker-build.yml', 'born-here.yml'], ['ci.yml', 'born-here.yml']);
   assert.equal(twin.length, 1, twin.join('\n'));
