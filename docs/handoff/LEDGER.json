@@ -2,7 +2,7 @@
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
   "asOf": "2026-10-22T00:05:00Z",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced; the production box still deploys from it (entry decision-box-origin-flip).",
-  "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on Gluecron (gluecron_merge_pr). A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR.",
+  "mergeContract": "The PR is opened on Gluecron (ccantynz/gatetest), never on GitHub. Gate: a GREEN run of .gluecron/workflows/ci.yml, workflow name exactly \"CI — merge gate\" (scripts/ops/required-checks.js GLUECRON_MERGE_GATE), on the PR's exact head; Gluecron fires pull_request for PRs opened by MCP, REST or web and on every push to the head, and its required check counts any green run of that name on the head sha. Plus an independent review by an agent that did not write the change, posted as a comment on the Gluecron PR naming the sha it reviewed. A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR. Then merge_pr on Gluecron. GitHub main (crclabs-hq/GateTest) was the box's mirror and is FROZEN at 9b42cb60 (2026-10-12), no longer synced; see codeOfRecord.",
   "entries": [
     {
       "id": "decision-box-origin-flip",
@@ -17,7 +17,7 @@
       "id": "decision-daily-ai-ceiling",
       "kind": "decision",
       "title": "Default daily ceiling for server-key AI calls",
-      "ref": "website/app/lib/server-spend-guard.js:107-138; design docs/plans/LEARNING_ENGINE.md Stage 0",
+      "ref": "website/app/lib/server-spend-guard.js:107-138; design: Gluecron PR 6663 (LEARNING_ENGINE design doc, Stage 0; not on main until Craig approves)",
       "state": "GATETEST_DAILY_API_BUDGET_USD is blank and blank means NO ceiling (server-spend-guard.js:110-111) for heal webhook, watches tick, chat, guidance, server-fix.",
       "nextAction": "Craig picks the default (proposed $10/day); then a session makes unset = NOT CHECKED + that default.",
       "owner": "Craig"
@@ -26,7 +26,7 @@
       "id": "decision-learning-engine",
       "kind": "decision",
       "title": "Learning Engine design (corpus, outcome reward, eval gate, distillation)",
-      "ref": "Gluecron PR 6663, docs/plans/LEARNING_ENGINE.md",
+      "ref": "Gluecron PR 6663 (adds the LEARNING_ENGINE design doc under docs/plans; not on main until Craig approves)",
       "state": "Craig approved mining OSV.dev advisories and learning from customer fix outcomes (2026-10-20); the design awaits his review. Decision recorded: each platform keeps its own scanner (blast radius).",
       "nextAction": "Craig reviews PR 6663; build starts at Stage 0 only after his approval.",
       "owner": "Craig"
