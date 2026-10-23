@@ -241,7 +241,7 @@ describe('blocking first: the Action lists what blocks before anything else', ()
       runUrl: 'https://example.test/run',
     });
     const items = body.split('\n').filter((l) => /^- [■◆◐○] /.test(l));
-    assert.match(items[0], /^- ■ \*\*Blocking\*\* `secrets` — AWS key committed · `src\/config\.js:4`$/);
+    assert.match(items[0], /^- ■ \*\*blocking\*\* `secrets` — AWS key committed · `src\/config\.js:4`$/);
     assert.match(body, /### What matters \(5 of 12, blocking first\)/);
     const beforeDetails = body.split('<details>')[0];
     assert.match(beforeDetails, /AWS key committed/, 'the blocking finding is above every collapsed block');
@@ -328,7 +328,7 @@ describe('design law: comment bodies carry no colour emoji, and the shapes are t
     const marks = read('website/app/admin/_ui/marks.ts');
     const glyph = (kind) => (marks.match(new RegExp(`${kind}: \\{ glyph: "(.)"`)) || [])[1];
     assert.strictEqual(lib.FINDING_MARKS.blocking.glyph, glyph('blocker'));
-    assert.strictEqual(lib.FINDING_MARKS.error.glyph, glyph('high'));
+    assert.strictEqual(lib.FINDING_MARKS.held.glyph, glyph('high'));
     assert.strictEqual(lib.FINDING_MARKS.warning.glyph, glyph('medium'));
     assert.strictEqual(lib.FINDING_MARKS.info.glyph, glyph('low'));
     assert.strictEqual(lib.STATE_MARKS.passed, glyph('pass'));

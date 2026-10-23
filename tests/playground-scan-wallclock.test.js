@@ -31,7 +31,6 @@ const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const STREAM_ROUTE = 'website/app/api/playground/scan/stream/route.ts';
 const NON_STREAM_ROUTE = 'website/app/api/playground/scan/route.ts';
-const TS_COMPILER_PATH = path.join(ROOT, 'website/node_modules/typescript/lib/typescript.js');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -65,72 +64,18 @@ describe('wallMs starts at handler entry, before the body is parsed', () => {
   }
 });
 
-if (!fs.existsSync(TS_COMPILER_PATH)) {
-  throw new Error(`typescript compiler not found at ${TS_COMPILER_PATH} — recreate the website/node_modules junction first`);
-}
-const ts = require(TS_COMPILER_PATH);
+// The real route, transpiled, with only the network edge doubled — the
+// harness is shared with tests/one-severity-map.test.js.
+const { loadStreamPost: loadRealStreamPost } = require('./helpers/route-harness');
 
-/**
- * Transpile the stream route to plain JS and swap its external
- * dependencies (scan-modules, gluecron-client, modules-data,
- * free-scan-viewer, customer-session, scan-grade) for test doubles hung
- * off `global`, exactly as tests/gluecron-client-resolve-sha.test.js and
- * tests/badge-free-scan-honesty.test.js already do for TS files node
- * cannot `require()` directly.
- */
 function loadStreamPost(mocks) {
-  const source = read(STREAM_ROUTE);
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
-    fileName: path.join(ROOT, STREAM_ROUTE),
+  return loadRealStreamPost({
+    '@/app/lib/scan-engine-dispatch': mocks.engineDispatch,
+    '@/app/lib/gluecron-client': mocks.gluecronClient,
+    '@/app/components/howitworks/modules-data': mocks.modulesData,
+    '@/app/lib/free-scan-viewer': mocks.freeScanViewer,
+    '@/app/lib/customer-session': mocks.customerSession,
   });
-
-  const replacements = [
-    ['require("@/app/lib/scan-modules")', 'global.__PG_MOCK_SCAN_MODULES__'],
-    ['require("@/app/lib/gluecron-client")', 'global.__PG_MOCK_GLUECRON_CLIENT__'],
-    ['require("@/app/components/howitworks/modules-data")', 'global.__PG_MOCK_MODULES_DATA__'],
-    ['require("@/app/lib/free-scan-viewer")', 'global.__PG_MOCK_FREE_SCAN_VIEWER__'],
-    ['require("@/app/lib/customer-session")', 'global.__PG_MOCK_CUSTOMER_SESSION__'],
-    ['require("@/app/lib/scan-grade")', 'global.__PG_MOCK_SCAN_GRADE__'],
-    ['require("@/app/lib/share-token")', 'global.__PG_MOCK_SHARE_TOKEN__'],
-    // Pure, no I/O (onboarding PR 3): the real error vocabulary, not a double.
-    ['require("@/app/lib/scan-error")', 'require(' + JSON.stringify(path.join(ROOT, 'website/app/lib/scan-error.js')) + ')'],
-  ];
-  let patched = outputText;
-  for (const [from, to] of replacements) {
-    assert.ok(patched.includes(from), `expected to find ${from} in the transpiled stream route — source shape changed`);
-    patched = patched.replace(from, to);
-  }
-
-  global.__PG_MOCK_SCAN_MODULES__ = mocks.scanModules;
-  global.__PG_MOCK_GLUECRON_CLIENT__ = mocks.gluecronClient;
-  global.__PG_MOCK_MODULES_DATA__ = mocks.modulesData;
-  global.__PG_MOCK_FREE_SCAN_VIEWER__ = mocks.freeScanViewer;
-  global.__PG_MOCK_CUSTOMER_SESSION__ = mocks.customerSession;
-  global.__PG_MOCK_SCAN_GRADE__ = mocks.scanGrade;
-  global.__PG_MOCK_SHARE_TOKEN__ = mocks.shareToken || require('../website/app/lib/share-token');
-
-  const Module = require('node:module');
-  const modPath = path.join(ROOT, STREAM_ROUTE);
-  const mod = new Module(modPath, module);
-  mod.filename = modPath;
-  mod.paths = Module._nodeModulePaths(path.dirname(modPath));
-  mod._compile(patched, modPath);
-  return mod.exports.POST;
-}
-
-function fakeScanGrade() {
-  return {
-    severityForModule: () => 'info',
-    computeScanGrade: () => ({
-      summary: 'clean', score: 100, grade: 'A', gradeColor: '#059669',
-      blocking: 0, warnings: 0, info: 0, countLabel: '0 issues',
-    }),
-    computeCoverage: (scanned, total) => ({ scanned, total, partial: scanned < total }),
-    coverageQualifier: () => '',
-    formatResultHeader: () => 'GateTest: acme/widgets @ deadbeef',
-    describeScanScope: () => '1 of 1 files',
-  };
 }
 
 describe('POST /api/playground/scan/stream — wallMs accounts for the body-parse wait', () => {
@@ -140,13 +85,12 @@ describe('POST /api/playground/scan/stream — wallMs accounts for the body-pars
     const ENGINE_REPORTED_MS = 8;
 
     const POST = loadStreamPost({
-      scanModules: {
-        // The route reads the free suite from the engine's quick tier (onboarding PR 3).
-        TIERS: { quick: ['syntax'] },
-        runTier: async (_tier, _ctx, onModuleComplete) => {
+      engineDispatch: {
+        hostedModulesForTier: () => ['syntax', 'secrets', 'codeQuality'],
+        runEngineForTier: async ({ onModuleEnd }) => {
           const mod = { name: 'syntax', status: 'passed', checks: 3, issues: 0, duration: ENGINE_REPORTED_MS, details: [] };
-          onModuleComplete(mod);
-          return { modules: [mod], totalIssues: 0 };
+          onModuleEnd(mod);
+          return { modules: [mod], totalIssues: 0, engineUsed: 'cli', findings: [], findingSummary: null };
         },
       },
       gluecronClient: {
@@ -165,7 +109,6 @@ describe('POST /api/playground/scan/stream — wallMs accounts for the body-pars
       modulesData: { MODULE_CATEGORIES: [], totalModuleCount: () => 4 },
       freeScanViewer: { resolveFreeScanViewer: async () => ({ signedIn: false, canSignIn: false, login: null, canFix: false }) },
       customerSession: { CUSTOMER_COOKIE_NAME: 'gt_customer' },
-      scanGrade: fakeScanGrade(),
     });
 
     const fakeReq = {

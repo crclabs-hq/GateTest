@@ -35,14 +35,38 @@
  */
 
 import { parseDetail as extractFile } from "./issue-extractor";
+import freeSuiteModule from "./free-suite.js";
+import severityMapModule from "./severity-map.js";
+
+/** The severity map's bands (src/core/severity-map.js). */
+export type SeverityBand = "blocking" | "held" | "warning" | "info";
 
 export interface PreviewFinding {
   module: string;
+  /** The rule key the engine reported (finding-registry `ruleKeyOf`); the module name on the fallback path. */
+  rule: string;
+  /** The ONE severity answer, shared with the CLI and the PR comment. */
+  band: SeverityBand;
+  /** The band's three-value projection: `error` only when the gate enforces it. */
   severity: "error" | "warning" | "info";
   file: string | null;
   line: number | null;
   message: string;
 }
+
+// The severity map and the free-suite shaper are plain CommonJS shared with
+// the engine and the node tests; one definition, imported (Doctrine #4).
+// An `import` (not `require`): this file has ESM syntax, so Node's own
+// type-stripping loader (tests/preview-finding.test.js) runs it as ESM,
+// where `require` does not exist. The `.js` extension is for that loader.
+const freeSuite = freeSuiteModule as unknown as {
+  shapeFinding: (f: RankedFindingLike) => PreviewFinding;
+  freeSuiteFindings: (findings: unknown[]) => PreviewFinding[];
+  sortShaped: (findings: PreviewFinding[]) => PreviewFinding[];
+};
+const severityMap = severityMapModule as unknown as {
+  bandOf: (f: { severity?: string; blocking?: boolean }) => SeverityBand;
+};
 
 /**
  * The subset of the engine's ranked finding (`src/core/finding-registry.js`,
@@ -50,6 +74,7 @@ export interface PreviewFinding {
  */
 interface RankedFindingLike {
   module: string;
+  rule?: string;
   severity: "error" | "warning" | "info";
   confidence?: number;
   blocking?: boolean;
@@ -60,25 +85,17 @@ interface RankedFindingLike {
 }
 
 /**
- * Shape one ranked engine finding for the preview.
+ * Shape one ranked engine finding for the preview — through the free-suite
+ * shaper, so /playground and the preview cannot disagree on a finding.
  *
- * Since 2026-09-13 the preview runs the real CLI engine, whose findings carry
- * severity AND confidence. The gate blocks only on error-severity findings at
- * or above the confidence threshold; a low-confidence error is shown but does
- * not block. The preview keeps that distinction: a soft error is presented as
- * a warning, so the first five findings a prospect sees are the ones that
- * would actually block their commit — the same verdict the CLI prints.
+ * The engine's findings carry severity AND the gate's `blocking` decision.
+ * The severity map (src/core/severity-map.js) turns those two facts into
+ * one band; a held-back error stays visibly apart from a warning (its band
+ * is `held`, its `severity` projection `warning`), the same answer the CLI
+ * and the PR comment give for it.
  */
 export function fromRankedFinding(f: RankedFindingLike): PreviewFinding {
-  const severity: PreviewFinding["severity"] =
-    f.severity === "error" ? (f.blocking ? "error" : "warning") : f.severity;
-  return {
-    module: f.module,
-    severity,
-    file: f.file || null,
-    line: typeof f.line === "number" && f.line > 0 ? f.line : null,
-    message: String(f.message || "").trim(),
-  };
+  return freeSuite.shapeFinding(f);
 }
 
 /**
@@ -192,13 +209,46 @@ export function parseDetail(raw: string, moduleName: string): PreviewFinding {
 
   const finalMessage = message.trim();
 
+  // Severity is classified from the raw string (for an explicit prefix), the
+  // emitting module, and the path-stripped message — in that order. This is
+  // the ENGINE-FALLBACK path only (runTier has no per-finding severity or
+  // confidence); the response's `engine: "runTier"` says so. An error here
+  // is read as enforced because the fallback has no confidence to hold it
+  // back with.
+  const severity = classifySeverity(safeRaw, moduleName, finalMessage);
   return {
     module: moduleName,
-    // Severity is classified from the raw string (for an explicit prefix), the
-    // emitting module, and the path-stripped message — in that order.
-    severity: classifySeverity(safeRaw, moduleName, finalMessage),
+    rule: moduleName,
+    band: severityMap.bandOf({ severity, blocking: severity === "error" }),
+    severity,
     file,
     line,
     message: finalMessage,
   };
+}
+
+/**
+ * Every finding of one free-suite run, banded and in the one order — the
+ * single entry point both free surfaces (/playground and the preview API)
+ * call, so they cannot shape a result two ways.
+ *
+ * The engine's ranked list is used when the engine ran. The in-memory
+ * fallback has only detail strings; those are classified by `parseDetail`
+ * and the caller reports `engine: "runTier"` beside them. Either way every
+ * finding the modules reported is in the list: a fallback is never shown as
+ * a clean result.
+ */
+export function freeSuiteResultFindings(result: {
+  engineUsed: "cli" | "runTier";
+  findings?: unknown[];
+  modules: Array<{ name: string; details?: string[] }>;
+}): PreviewFinding[] {
+  if (result.engineUsed === "cli" && Array.isArray(result.findings)) {
+    return freeSuite.freeSuiteFindings(result.findings);
+  }
+  const parsed: PreviewFinding[] = [];
+  for (const m of result.modules) {
+    for (const d of m.details || []) parsed.push(parseDetail(d, m.name));
+  }
+  return freeSuite.sortShaped(parsed);
 }
