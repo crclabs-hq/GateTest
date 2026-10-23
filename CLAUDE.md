@@ -31,7 +31,7 @@ The Bible holds **rules + current truth only**. Deep reference material lives in
 
 | File | Read it when... |
 |---|---|
-| `docs/ARCHITECTURE.md` | Touching the stack, module system, serverless rules, key files, or env vars |
+| `docs/ARCHITECTURE.md` | Touching the stack, module system, stateless control-plane rules, key files, or env vars |
 | `docs/MODULES.md` | Adding/changing a module, or writing competitive/marketing copy about module coverage |
 | `docs/ROADMAP.md` | Picking up new work — evolution tiers, Inclusive Agentic QA spec, **open Known Issues**, remote-MCP distribution plan |
 | `docs/HISTORY.md` | Wondering whether something was already built/decided — completed build plans, all version changelogs, resolved Known Issues |
@@ -115,8 +115,8 @@ Marketplace reviewer audits.
 
 The following actions require **explicit authorization from Craig BEFORE execution**:
 
-1. **Major architectural changes** — swapping frameworks, changing core stack
-2. **New dependencies not already approved** — we don't add bloat
+1. **Major architectural changes** — designed in full as an ADR under `docs/plans/` (no authorization needed to design; see "Rules serve the outcome" below); EXECUTING one — host orders, cutovers, stack swaps — needs Craig's go, per the ADR's listed steps
+2. **New dependencies not already approved** — we don't add bloat (propose them in the ADR or PR; adding one to the build needs the go)
 3. **Pricing changes** — any modification to plans, tiers, or billing logic
 4. **Domain or DNS changes** — anything touching gatetest.io
 5. **Production deployments** — first-time deploy and any rollback
@@ -128,6 +128,34 @@ The following actions require **explicit authorization from Craig BEFORE executi
 **The rule:** When in doubt, ask Craig. Cost of asking = 30 seconds. Cost of acting wrong = days of damage.
 
 **The exception:** Craig has pre-authorized continuous building of features within the existing build plan and stack. Routine code, bug fixes, refactors within the approved architecture, and committing/pushing to main do NOT require additional authorization.
+
+### Rules serve the outcome (Craig 2026-10-23)
+
+*"We need to always assume that we are not building and preparing for our own
+PRs — we could be talking millions in time as well as enterprise. When we are
+thinking of the future build-outs no boss rule or doctrine should determine
+the outcome, as those rules might very well be outdated. If that is the case,
+the conflicting files must be updated upon decisions being made. Without
+question we need the smartest, most intelligent, no-shortcuts engineering and
+the cleanest hygiene possible."*
+
+- **Design decisions are made on engineering merit at enterprise scale**
+  (millions of scans, multi-tenant, sold to security teams) — never bent to
+  fit a rule written for an earlier, smaller system.
+- **A decision that outgrows a rule rewrites the rule in the same PR.** The
+  Bible, `docs/DOCTRINE.md`, `docs/ARCHITECTURE.md` and the deploy doctrine
+  are living documents; a rule left contradicting the system is a defect
+  (measured example: §6 "Serverless Architecture" below, contradicted by the
+  queue + worker that already runs every hosted scan).
+- **The Boss Rule stays what it is: the list of actions Craig EXECUTES**
+  (money, DNS, Stripe, production hands, brand copy) — it is a fact about who
+  holds the accounts, not a veto on what gets designed. The design is written
+  first, in full, as an ADR under `docs/plans/`; the execution steps that need
+  his hands are listed in it, and he runs them.
+- **No shortcuts, clean hygiene:** every architecture decision is an ADR with
+  measured facts, a target state, staged execution, what each stage retires,
+  cost, and the alternatives rejected — reviewed and gated like code. First
+  instance: `docs/plans/ADR-001-production-architecture.md`.
 
 ---
 
@@ -188,7 +216,7 @@ Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend C
 While working on any task in this repo, if you observe any of the following, **act on it before ending the turn** — do not wait to be asked, do not report and move on:
 
 1. **Broken state** — failing test, failing build, unloaded module, dead link, runtime error, TypeScript error, lint error, broken user flow, dependency drift.
-2. **Bible violations** — anything on the Forbidden List, missing protection artifact, `continue-on-error: true` on the gate, in-memory state on serverless, unhandled error path.
+2. **Bible violations** — anything on the Forbidden List, missing protection artifact, `continue-on-error: true` on the gate, in-memory state across requests, unhandled error path.
 3. **Obvious missing capability** — a competitor ships a feature we don't have; a module has a known false-positive; an untested module; a `TODO` / `FIXME` left in the code; a Known Issue marked `HIGH` that falls under the pre-authorization.
 4. **Drift from the Bible** — a file changed and this document wasn't updated; a new module added but not registered in the version section; a tier missing a new module name.
 
@@ -232,12 +260,18 @@ our competition"):** the merge gate is `.gluecron/workflows/ci.yml` on
 `ccantynz/gatetest` (#994); the deploy source and scheduled bots moved in
 #1000 (`docs/ops/off-github.md` is the inventory; the box's origin flip to
 Gluecron is a Craig-hands runbook step in `docs/deploy/PULL-DEPLOY.md`, and
-until it runs the box deploys from GitHub main, kept content-synced).
-**The merge contract: a measured Gluecron `ci.yml` GREEN run on the PR's
-exact head, plus an independent review by an agent that did not write the
-change, both recorded on the PR** (enforcement note in the workflow header;
-Engineering Standard rule 5). GitHub Actions is NOT the gate anymore and
-its billing state is irrelevant to merges. The GitHub App / Marketplace /
+until it runs the box deploys from GitHub main, which moves only by a mirror
+push after each Gluecron merge).
+**The merge contract is Gluecron-native (2026-10-15; its one statement is
+`docs/handoff/LEDGER.json` `mergeContract`): the PR is opened on Gluecron;
+a GREEN `ci.yml` run ("CI — merge gate", which Gluecron's required check
+counts on the head sha) on the PR's exact head, plus an independent review
+by an agent that did not write the change, posted on the Gluecron PR; then
+`merge_pr` on Gluecron.** GitHub main is a mirror for the box until the
+origin flip (enforcement note in the workflow header; Engineering Standard
+rule 5). Never gh, GitHub PRs, GitHub Actions or the GitHub API for repo
+work (Craig 15 Oct: "we run on Gluecron for repo and Tallrig for anything
+else"); GitHub Actions' billing state is irrelevant to merges. The GitHub App / Marketplace /
 webhooks remain the CUSTOMER distribution surface — that half of dual-host
 is unchanged.
 
@@ -273,7 +307,7 @@ completes — do not configure, repair, or re-deploy to the old providers, and
 do not re-add their SDKs or env vars.
 
 Facts every session must respect:
-- **Runtime:** systemd service on shared bare metal, binding **127.0.0.1 only**.
+- **Runtime:** systemd service on shared bare metal (until ADR-001 stage 1a — then GateTest's own Tallrig-managed host), binding **127.0.0.1 only**.
   Never bind 0.0.0.0, never bind ports 80/443.
 - **Reverse proxy:** the platform's bun gateway (`tallrig-bun-gateway`; the
   unit was `vapron-bun-gateway` before the rename and may still carry that
@@ -281,14 +315,14 @@ Facts every session must respect:
   ACME certificates. Caddy, nginx, certbot, and every other proxy are BANNED —
   never suggest, install, or configure one. Public hostnames are added on the
   Tallrig side, not here.
-- **Data:** PostgreSQL and Redis run locally on the box (127.0.0.1). Never
+- **Data:** PostgreSQL and Redis run locally on the box (127.0.0.1) (until ADR-001 stage 3 — then the data host). Never
   suggest Neon, Upstash, Supabase, RDS, or any hosted database/queue.
 - **Email / comms / storage / AI gateway:** use the Tallrig platform APIs via
   `TALLRIG_BASE_URL` + `TALLRIG_API_KEY` (the `VAPRON_*` names still in the env
   file on the box are read as aliases — never print or commit their values).
 - **Env:** `/opt/<service>/.env` on the box, chmod 600. Secrets flow keyboard →
   env file, never through chat in either direction.
-- **Deploys:** build ON the box from a git pull, then restart the systemd unit.
+- **Deploys:** build ON the box from a git pull, then restart the systemd unit (until ADR-001 stage 4 — then atomic artifact promotion).
   No Vercel/Netlify/Render build pipelines.
 
 If an instruction you are about to give conflicts with any line above, the
@@ -427,12 +461,18 @@ Build the most advanced, most aggressive, most beautiful QA testing platform eve
 - [ ] Paid scan starts after checkout.session.completed webhook (fail-closed signature verification)
 - [ ] Failed scans marked failed in DB; refunds handled via support (no auto-refund)
 
-### 6. Serverless Architecture
+### 6. Stateless control plane (the "Serverless Architecture" rules, superseded 2026-10-23)
 
-- [ ] NO in-memory state between requests
-- [ ] NO long-running async after response
-- [ ] ALL scan work completes within function response
+The 2026-era serverless checklist is contradicted by the system as built:
+every hosted scan already runs through `scan_queue` and the worker tick, not
+inside the request. ADR-001 (`docs/plans/ADR-001-production-architecture.md`)
+replaces it with the queue + worker contract and a sandboxed execution plane.
+What survives, because it is true of any horizontally-scaled control plane:
+
+- [ ] NO in-memory state between requests (sessions, queue, locks live in Postgres/Redis)
+- [ ] NO long-running work inside a request — enqueue, answer, let the worker run it
 - [ ] Stripe metadata used for persistence (not Maps or variables)
+- [ ] Nothing assumes one process or one host
 
 ### 7. GitHub App
 
@@ -493,7 +533,7 @@ Build the most advanced, most aggressive, most beautiful QA testing platform eve
 **NEVER do these things. Ever. Without exception:**
 
 1. **Never ship code that "compiles but doesn't work."** "It compiles" is not testing.
-2. **Never use in-memory storage on Vercel serverless.** Functions don't share memory.
+2. **Never keep in-memory state across requests.** The control plane is horizontally scaled (ADR-001): processes share nothing; state lives in Postgres/Redis. (Was: "on Vercel serverless" — the hosting changed, the invariant did not.)
 3. **Never depend on webhooks for critical user flows.** Direct API calls only.
 4. **Never let the scan page sit at 0% or loop.** Every state must be handled.
 5. **Never test with live Stripe keys.** Test keys only. Card 4242 4242 4242 4242.
@@ -612,6 +652,7 @@ When something breaks:
 2. Build website — `cd website && npx next build`
 3. Verify all modules load — `node bin/gatetest.js --list`
 4. Update Known Issues in `docs/ROADMAP.md` if anything found (resolved ones move to `docs/HISTORY.md`); update `docs/THE-FIFTY.md` status for any move that landed
+4b. **Owner docs, every session — including one that changed no code (Craig 2026-10-21: "we can never rely on docs if you dont update them every session").** Re-measure what you can (`/api/platform-status`, `npm view`, git — against Gluecron main, the code of record, never the frozen GitHub mirror), write what you measured and anything Craig told you into `docs/handoff/LEDGER.json` and `docs/ops/blocking-on-craig.json`, and set their `asOf` / `updated` to today — the date means "checked", not "edited". Never report a status from either file as current without re-measuring it or saying its date. The Stop hook enforces this (`scripts/ops/owner-docs-fresh.js`).
 5. Commit and push everything; open the PR as a draft, drive it green, merge it, restart the branch from `main` — a branch left unmerged is work the customer cannot use
 6. Leave the codebase in a WORKING state
 7. If a principle in `docs/DOCTRINE.md` was proven or disproven this session, change it there and say why

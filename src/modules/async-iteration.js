@@ -127,6 +127,35 @@ function isInsidePromiseCombinator(before) {
   return false;
 }
 
+const REDUCER_LOOKAHEAD_LINES = 200;
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Does the async reducer whose call opens at (line `at`, column `open`) await
+ * its own accumulator — the first parameter — in its body? Read on the MASKED
+ * lines, so `'await acc'` inside a string or a comment does not count.
+ * Only a plain identifier first parameter is judged (`async ({ a }, x)` is
+ * not), `await acc` / `(await acc)` count, `await check(acc)` does not (the
+ * accumulator is handed on, not unwrapped), and a call that never closes is
+ * "no": the finding stands.
+ */
+function awaitsAccumulator(masked, at, open) {
+  const text = [masked[at].slice(open), ...masked.slice(at + 1, at + 1 + REDUCER_LOOKAHEAD_LINES)].join('\n');
+  let depth = 0;
+  let close = -1;
+  for (let k = 0; k < text.length; k += 1) {
+    if (text[k] === '(') depth += 1;
+    else if (text[k] === ')' && --depth === 0) { close = k; break; }
+  }
+  if (close === -1) return false;
+  const callback = text.slice(1, close);
+  const head = /^\s*async\s*(?:function\s*[\w$]*\s*)?\(\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(callback)
+    || /^\s*async\s+([A-Za-z_$][\w$]*)\s*=>/.exec(callback);
+  if (!head) return false;
+  const body = callback.slice(head[0].length);
+  return new RegExp(`(?<![\\w$.])await\\s*\\(?\\s*${esc(head[1])}(?![\\w$])`).test(body);
+}
+
 class AsyncIterationModule extends BaseModule {
   constructor() {
     super(
@@ -236,6 +265,10 @@ class AsyncIterationModule extends BaseModule {
         }
 
         if (method === 'reduce' || method === 'reduceRight') {
+          // A reducer that awaits its accumulator on every step is the
+          // sequential idiom, not the defect this rule names (nest
+          // integration/microservices: `.reduce(async (a, b) => (await a) && b)`).
+          if (awaitsAccumulator(masked, i, m.index + m[0].indexOf('('))) continue;
           issues += this._flag(result, `async-iteration:async-reduce:${rel}:${i + 1}`, {
             severity: isTestFile ? 'warning' : 'error',
             file: rel,

@@ -28,7 +28,7 @@ const ALL_ROWS = [
   // module counts unless GATETEST_NO_TELEMETRY=1 (onboarding audit copy rule 9).
   { where: "VS Code / Open VSX", id: VSCODE_EXTENSION_ID, price: "free, runs on your machine", out: "findings in the Problems panel", href: VSCODE_MARKETPLACE_URL },
   { where: "AI agent (MCP)", id: "npx @gatetest/mcp-server", price: "free on your own keys", out: `${TOOL_COUNT} tools: scan, explain, fix, run tests, verify`, href: "/mcp" },
-  { where: "GitLab / CircleCI", id: "gatetest --ci-init gitlab | circleci", price: "free", out: "a complete pipeline file", href: "/quickstart" },
+  { where: "GitLab / CircleCI / Bitbucket", id: "gatetest --ci-init gitlab | circleci | bitbucket", price: "free", out: "a complete pipeline file", href: "/quickstart" },
   { where: "Any live site", id: "gatetest --crawl https://example.com", price: "free preview, no repo", out: "headers, TLS, links, a11y, SEO per page", href: "/web" },
 ];
 

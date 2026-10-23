@@ -61,7 +61,11 @@ async function buildStatus(compare, ageMs) {
   global.fetch = async () => compare;
   try {
     const { getBuildStatus } = loadTs('app/lib/admin-build-status.ts', {
-      '@/app/data/build-info.json': { commit: 'a'.repeat(40), builtAt: new Date(Date.now() - ageMs).toISOString() },
+      // The build stamp is one definition (app/lib/engine-build.js, onboarding
+      // PR 13): admin-build-status.ts reads buildStamp(), never build-info.json.
+      '@/app/lib/engine-build': {
+        buildStamp: () => ({ version: '1.0.0', commit: 'a'.repeat(40), builtAt: new Date(Date.now() - ageMs).toISOString() }),
+      },
     });
     return await getBuildStatus();
   } finally {

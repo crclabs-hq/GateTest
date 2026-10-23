@@ -58,6 +58,11 @@ const PAGES = [
   '/admin/secrets',
   '/admin/hn-launch',
   '/admin/primitives',
+  // Admin PR #3: the Overview's links — a secret by console id, a tab by query.
+  '/admin/secrets/AI_API_KEY',
+  '/admin/secrets/DATABASE_URL',
+  '/admin?tab=scans',
+  '/admin?tab=customers',
 ];
 
 // GET-capable, no-required-query "index" routes for each admin API area.
@@ -289,6 +294,24 @@ describe('admin pages render when signed in', () => {
       );
     });
   }
+});
+
+describe('admin Overview (PR #3) answers in three states, never a blank', () => {
+  it('GET /api/admin/overview → 200, every panel in ok / failed / cannot-tell, a server request id', async () => {
+    const res = await fetchWithTimeout(`${baseUrl}/api/admin/overview`, { headers: authedHeaders() });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('x-request-id') || '', /^ov_/);
+    const body = await res.json();
+    const keys = ['readiness', 'queue', 'worker', 'deliveries', 'scans', 'integrations', 'secrets'];
+    for (const k of keys) assert.ok(['ok', 'failed', 'cannot-tell'].includes(body.panels[k] && body.panels[k].state), `${k}: ${JSON.stringify(body.panels[k])}`);
+    assert.ok(Array.isArray(body.actions));
+    assert.doesNotMatch(JSON.stringify(body), /ANTHROPIC/, 'console ids only');
+  });
+
+  it('GET /admin/secrets/<not a variable name> → 404, not the panel', async () => {
+    const res = await fetchWithTimeout(`${baseUrl}/admin/secrets/not-a-name`, { headers: authedHeaders() });
+    assert.equal(res.status, 404);
+  });
 });
 
 describe('admin API index routes respond when signed in', () => {

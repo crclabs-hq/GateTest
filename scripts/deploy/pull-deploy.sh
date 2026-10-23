@@ -28,8 +28,13 @@
 # ci.yml) has a successful run on it. That check is read from Gluecron's runs
 # API with a read token; GitHub's origin needs none because branch protection
 # already guarantees it (see "Security model").
-#   PULL_DEPLOY_GLUECRON_TOKEN_FILE  file holding a Gluecron personal access
-#                                token that can READ the repo's runs
+#   PULL_DEPLOY_GLUECRON_TOKEN_FILE  file holding the repository's read-only
+#                                Gluecron deploy token (gcdt_...). It is the
+#                                box's ONE Gluecron credential: this script
+#                                sends it to the runs API, and git fetch reads
+#                                the same file through the credential helper
+#                                the runbook installs. A PAT that can read the
+#                                repository also works here.
 #                                (default: /etc/gatetest/gluecron-ci-read.token)
 #   PULL_DEPLOY_GLUECRON_API     API origin (default: https://gluecron.com)
 #   PULL_DEPLOY_GLUECRON_REPO    owner/repo (default: ccantynz/gatetest)
@@ -249,7 +254,7 @@ gluecron_ci_gate() {
   fi
   if [ "$http_code" != "200" ]; then
     rm -f "$body_file" 2>/dev/null
-    fail "Gluecron runs API answered HTTP $http_code for $repo/$workflow (404 = the token cannot read the repository, 401 = token revoked or expired); not deploying $short"
+    fail "Gluecron runs API answered HTTP $http_code for $repo/$workflow (404 = the token cannot read the repository, 403 = the deploy token belongs to a different repository, 401 = token revoked, mistyped, or this Gluecron does not yet accept deploy tokens on the runs API); not deploying $short"
   fi
 
   local verdict_line=""

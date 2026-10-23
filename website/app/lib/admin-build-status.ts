@@ -11,11 +11,11 @@
  * opens this page to catch — and a build that could not be compared read
  * fresh while young. Age is shown; it never decides.
  *
- * The deployed commit + build time are read the same way
- * `/api/platform-status` and `public-status-collect.ts` already do:
- * `GIT_COMMIT` env (a deploy platform may inject its own) else the git SHA
- * `scripts/generate-build-info.js` bakes into `app/data/build-info.json` at
- * build time.
+ * The deployed commit + build time come from the ONE build-stamp definition
+ * `/api/platform-status` and `public-status-collect.ts` import
+ * (`app/lib/engine-build.js`): `GIT_COMMIT` env (a deploy platform may inject
+ * its own) else the git SHA `scripts/generate-build-info.js` bakes into
+ * `app/data/build-info.json` at build time.
  *
  * `origin/main`'s current tip is read from the GitHub REST "compare" API —
  * best-effort, bounded by a short timeout, and NEVER allowed to fail the
@@ -23,7 +23,7 @@
  * error (Doctrine #1 — three-state, never a silent wrong answer).
  */
 
-import buildInfo from "@/app/data/build-info.json";
+import * as engineBuild from "@/app/lib/engine-build";
 
 export interface BuildStatus {
   deployedCommit: string;
@@ -61,10 +61,6 @@ const COMPARE_TIMEOUT_MS = 2500;
 
 function repoSlug(): string {
   return process.env.GATETEST_REPO || "crclabs-hq/GateTest";
-}
-
-function deployedCommit(): string {
-  return process.env.GIT_COMMIT ?? buildInfo.commit ?? "unknown";
 }
 
 async function compareToMain(commit: string): Promise<BuildStatus["main"]> {
@@ -161,8 +157,7 @@ export function deployRelation(main: BuildStatus["main"]): DeployRelation {
 }
 
 export async function getBuildStatus(): Promise<BuildStatus> {
-  const commit = deployedCommit();
-  const builtAt = buildInfo.builtAt ?? null;
+  const { commit, builtAt } = engineBuild.buildStamp();
   const now = Date.now();
   const builtAtMs = builtAt ? Date.parse(builtAt) : NaN;
   const buildAgeSeconds = Number.isFinite(builtAtMs) ? Math.max(0, Math.floor((now - builtAtMs) / 1000)) : null;

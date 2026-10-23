@@ -53,6 +53,24 @@ describe('resolveDiffBase', () => {
     assert.equal(resolveDiffBase({ projectRoot: tmp, env: env({ GITHUB_BASE_REF: 'nope' }) }).ref, 'origin/main');
   });
 
+  // 2026-10-15 (CI templates for GitLab and Bitbucket): those hosts name the
+  // merge/pull request's target in their own variables. Before, a merge
+  // request into `release` was diffed against origin/main.
+  it('GitLab and Bitbucket name the PR target in their own variables', () => {
+    for (const [name, source] of [
+      ['CI_MERGE_REQUEST_TARGET_BRANCH_NAME', 'gitlab-mr-target'],
+      ['BITBUCKET_PR_DESTINATION_BRANCH', 'bitbucket-pr-destination'],
+    ]) {
+      const r = resolveDiffBase({ projectRoot: tmp, env: env({ [name]: 'release' }) });
+      assert.deepEqual(r, { ref: 'origin/release', mergeBase: shas.root, source }, name);
+      // Control: an unfetched target falls through to origin/main, never a throw.
+      assert.equal(resolveDiffBase({ projectRoot: tmp, env: env({ [name]: 'nope' }) }).ref, 'origin/main', name);
+    }
+    // GITHUB_BASE_REF (also what Gluecron exports) keeps precedence.
+    const both = env({ GITHUB_BASE_REF: 'main', CI_MERGE_REQUEST_TARGET_BRANCH_NAME: 'release' });
+    assert.equal(resolveDiffBase({ projectRoot: tmp, env: both }).source, 'github-base-ref');
+  });
+
   it('a merge-queue event names its base in the payload, not in GITHUB_BASE_REF', () => {
     fs.writeFileSync(eventFile, JSON.stringify({ merge_group: { base_sha: shas.root, base_ref: 'refs/heads/release', head_sha: shas.head } }));
     const e = env({ GITHUB_EVENT_NAME: 'merge_group', GITHUB_EVENT_PATH: eventFile });

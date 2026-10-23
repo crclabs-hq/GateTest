@@ -1,219 +1,81 @@
 "use client";
 
-import { useLiveRefresh, LiveStamp } from "./useLiveRefresh";
-import { RelativeTime } from "./_ui/RelativeTime";
-import { formatRelative } from "../lib/relative-time";
+/**
+ * The Overview (docs/admin-audit/05-synthesis.md §6 PR 3): the verdict, Next
+ * actions, Readiness and the data panels, all from ONE read of
+ * /api/admin/overview, so no two parts of the page can disagree.
+ *
+ * The read goes through useAdminFetch (three states, 10 s timeout, re-read
+ * every 60 s only while the tab is visible, never overlapping). When the read
+ * itself fails the headline is "Cannot confirm the gate" with the endpoint,
+ * status and request id — nothing below it pretends to know more.
+ */
 
-type Checked<T> = { checked: true; value: T } | { checked: false; reason: string };
+import { verdictForCannotTell, verdictForFailedRead, verdictFromPanels } from "../lib/admin-verdict";
+import { CannotTellState, FailedState, NextActions, ReadStamp, useAdminFetch, VerdictHeadline, type ReadView } from "./_ui";
+import { IntegrationsPanel, ScansPanel, SecretsSummaryPanel } from "./overview/OverviewPanels";
+import { overviewView } from "./overview/panel-view";
+import { ReadinessPanel } from "./overview/ReadinessPanel";
+import "./overview/overview.css";
 
-interface WorkerHeartbeat {
-  state: "active" | "stale" | "no_activity";
-  reason: string;
-  lastActivityAt: string | null;
-  ageSeconds: number | null;
-  stale: boolean;
-}
-interface ScanVolume {
-  today: number;
-  thisWeek: number;
-  totalScans: number;
-  totalRevenueUsd: number;
-  avgScore: number;
-  totalCustomers: number;
-}
-interface IntegrationStatus {
-  githubApp: { configured: boolean; lastDeliveryAt: string | null; note: string | null };
-  marketplaceWebhook: { activeInstalls: number | null; lastEventAt: string | null; note: string | null };
-  tallrig: { lastEventType: string | null; lastEventAt: string | null };
-}
-interface SecretsChecklistItem {
-  name: string;
-  tier: "required" | "important";
-  present: boolean;
-  placeholder: boolean;
-}
-interface OverviewFacts {
-  generatedAt: string;
-  readiness: Checked<{ ready: boolean; stripeMode: string | null; queue: Record<string, unknown> | null }>;
-  worker: Checked<WorkerHeartbeat>;
-  scans: Checked<ScanVolume>;
-  integrations: Checked<IntegrationStatus>;
-  secrets: Checked<SecretsChecklistItem[]>;
-}
+export const OVERVIEW_ENDPOINT = "/api/admin/overview";
+const REFRESH_MS = 60_000;
 
-function NotChecked({ reason }: { reason: string }) {
-  return <p className="gt-admin-note">Not checked — {reason}.</p>;
-}
-
-const WORKER_BADGE: Record<WorkerHeartbeat["state"], { cls: string; label: string }> = {
-  active: { cls: "ok", label: "Active" },
-  stale: { cls: "bad", label: "Stale" },
-  no_activity: { cls: "muted", label: "No activity yet" },
-};
-
-/** "queued: N · running: M" from the readiness probe's queue block, or null if it carried none. */
-function queueLine(queue: Record<string, unknown> | null): string | null {
-  if (!queue) return null;
-  const parts = Object.entries(queue)
-    .filter(([, v]) => typeof v === "number" || typeof v === "string" || typeof v === "boolean")
-    .map(([k, v]) => `${k.replace(/_/g, " ")}: ${String(v)}`);
-  return parts.length ? parts.join(" · ") : null;
-}
-
-function TimestampRow({ label, at, note, empty }: { label: string; at: string | null; note: string | null; empty: string }) {
-  return (
-    <div className="gt-admin-checklist-item">
-      <span>{label}</span>
-      <span className={`gt-admin-badge ${note ? "warn" : at ? "ok" : "muted"}`} title={note ?? at ?? undefined}>
-        {note ? "not read" : at ? <RelativeTime value={at} /> : empty}
-      </span>
-    </div>
-  );
+function Verdict({ page }: { page: ReturnType<typeof overviewView> }) {
+  const cur = page.current;
+  const stamp = <ReadStamp view={page as ReadView<unknown>} />;
+  if (!cur) return <section className="gt-verdict" data-verdict="loading" aria-busy="true" aria-label="Gate verdict, loading" />;
+  if (cur.state === "failed") {
+    return (
+      <>
+        <VerdictHeadline verdict={verdictForFailedRead(cur.message)} stamp={stamp} />
+        <FailedState
+          what="could not read the Overview"
+          read={cur}
+          attempts={page.attempts}
+          since={page.notOkSince}
+          onRetry={page.retry}
+        />
+      </>
+    );
+  }
+  if (cur.state === "cannot-tell") {
+    return (
+      <>
+        <VerdictHeadline verdict={verdictForCannotTell(cur.reason)} stamp={stamp} />
+        <CannotTellState reason={cur.reason} meta={cur.meta} />
+      </>
+    );
+  }
+  return <VerdictHeadline verdict={verdictFromPanels(cur.data.panels)} stamp={stamp} />;
 }
 
 export function OverviewDashboard() {
-  const live = useLiveRefresh<OverviewFacts>("/api/admin/overview");
-  const facts = live.data;
-
-  if (!facts) {
-    return (
-      <div className="gt-admin-card" style={{ marginBottom: "1.25rem" }}>
-        <h3>Overview</h3>
-        {live.error ? <NotChecked reason={live.error} /> : <p className="gt-admin-note">Loading…</p>}
-      </div>
-    );
-  }
-
-  const queue = facts.readiness.checked ? queueLine(facts.readiness.value.queue) : null;
-
+  const page = overviewView(useAdminFetch<unknown>(OVERVIEW_ENDPOINT, { intervalMs: REFRESH_MS }));
+  const cur = page.current;
   return (
-    <>
-    <div className="gt-admin-liveops-head">
-      <h2>Overview</h2>
-      <LiveStamp state={live} />
-    </div>
-    <div className="gt-admin-grid" style={{ marginBottom: "1.25rem" }}>
-      <div className="gt-admin-card">
-        <h3>Readiness</h3>
-        {facts.readiness.checked ? (
-          <>
-            <div className="gt-admin-card-value">
-              <span className={`gt-admin-badge ${facts.readiness.value.ready ? "ok" : "bad"}`}>
-                {facts.readiness.value.ready ? "Ready" : "Not ready"}
-              </span>
-            </div>
-            {facts.readiness.value.stripeMode && (
-              <p className="gt-admin-note">Stripe: {facts.readiness.value.stripeMode}</p>
-            )}
-            <p className="gt-admin-note">
-              Queue: {queue ?? "the readiness probe reported no queue block"}
-            </p>
-          </>
-        ) : (
-          <NotChecked reason={facts.readiness.reason} />
-        )}
+    <div className="gt-ov">
+      <div className="gt-page-h">
+        <h1>Overview</h1>
+        <p>Every number links to the list behind it.</p>
       </div>
-
-      <div className="gt-admin-card">
-        <h3>Scan worker</h3>
-        {facts.worker.checked ? (
-          <>
-            <div className="gt-admin-card-value">
-              <span className={`gt-admin-badge ${WORKER_BADGE[facts.worker.value.state].cls}`}>
-                {WORKER_BADGE[facts.worker.value.state].label}
-              </span>
-            </div>
-            <p className="gt-admin-note">
-              {facts.worker.value.lastActivityAt
-                ? `Last activity ${formatRelative(facts.worker.value.lastActivityAt) ?? "never"} — ${facts.worker.value.reason}`
-                : facts.worker.value.reason}
-            </p>
-          </>
-        ) : (
-          <NotChecked reason={facts.worker.reason} />
-        )}
-      </div>
-
-      <div className="gt-admin-card">
-        <h3>Scans</h3>
-        {facts.scans.checked ? (
-          <>
-            <div className="gt-admin-card-value">{facts.scans.value.today} today</div>
-            <p className="gt-admin-note">
-              {facts.scans.value.thisWeek} this week &middot; {facts.scans.value.totalScans} total &middot; avg score{" "}
-              {facts.scans.value.avgScore}
-            </p>
-            <p className="gt-admin-note">
-              ${facts.scans.value.totalRevenueUsd.toFixed(0)} revenue &middot; {facts.scans.value.totalCustomers} customers
-            </p>
-          </>
-        ) : (
-          <NotChecked reason={facts.scans.reason} />
-        )}
-      </div>
-
-      <div className="gt-admin-card">
-        <h3>Integrations</h3>
-        {facts.integrations.checked ? (
-          <div className="gt-admin-checklist">
-            <div className="gt-admin-checklist-item">
-              <span>GitHub App</span>
-              <span className={`gt-admin-badge ${facts.integrations.value.githubApp.configured ? "ok" : "muted"}`}>
-                {facts.integrations.value.githubApp.configured ? "configured" : "not configured"}
-              </span>
-            </div>
-            <TimestampRow
-              label="Last GitHub delivery"
-              at={facts.integrations.value.githubApp.lastDeliveryAt}
-              note={facts.integrations.value.githubApp.note}
-              empty="none received"
-            />
-            <div className="gt-admin-checklist-item">
-              <span>Marketplace webhook</span>
-              <span className="gt-admin-badge muted">
-                {facts.integrations.value.marketplaceWebhook.activeInstalls ?? "—"} installs
-              </span>
-            </div>
-            <TimestampRow
-              label="Last Marketplace event"
-              at={facts.integrations.value.marketplaceWebhook.lastEventAt}
-              note={facts.integrations.value.marketplaceWebhook.note}
-              empty="none received"
-            />
-            <div className="gt-admin-checklist-item">
-              <span>Tallrig push</span>
-              <span className="gt-admin-badge muted">
-                {facts.integrations.value.tallrig.lastEventAt
-                  ? <RelativeTime value={facts.integrations.value.tallrig.lastEventAt} />
-                  : "no events"}
-              </span>
-            </div>
+      <Verdict page={page} />
+      {cur?.state === "ok" ? (
+        <section className="gt-ov-actions" aria-labelledby="gt-ov-nx-h">
+          <div className="gt-ov-sec-h">
+            <h2 id="gt-ov-nx-h">Next actions</h2>
+            <span className="gt-ov-hint">gate path first, then by mark · keys 1–8</span>
           </div>
-        ) : (
-          <NotChecked reason={facts.integrations.reason} />
-        )}
-      </div>
-
-      <div className="gt-admin-card" style={{ gridColumn: "1 / -1" }}>
-        <h3>Secrets presence (names only)</h3>
-        {facts.secrets.checked ? (
-          <div className="gt-admin-checklist">
-            {facts.secrets.value.map((item) => (
-              <div className="gt-admin-checklist-item" key={item.name}>
-                <span>
-                  {item.name} <span className="gt-admin-note">({item.tier})</span>
-                </span>
-                <span className={`gt-admin-badge ${item.present && !item.placeholder ? "ok" : item.placeholder ? "warn" : "bad"}`}>
-                  {item.placeholder ? "placeholder" : item.present ? "present" : "missing"}
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <NotChecked reason={facts.secrets.reason} />
-        )}
+          <NextActions actions={cur.data.actions} onRetry={page.retry} />
+          <p className="gt-ov-def">Built from the same read as the panels on this page, so the list cannot disagree with them.</p>
+        </section>
+      ) : null}
+      <ReadinessPanel page={page} />
+      <div className="gt-ov-grid">
+        <ScansPanel page={page} />
+        <IntegrationsPanel page={page} />
+        <SecretsSummaryPanel page={page} />
       </div>
     </div>
-    </>
   );
 }

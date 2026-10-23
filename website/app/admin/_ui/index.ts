@@ -12,3 +12,5 @@ export { RelativeTime } from "./RelativeTime";
 export { CopyId, CopyButton } from "./CopyId";
 export { Stat, StatStrip, type StatState } from "./Stat";
 export { useNow } from "./useNow";
+export { VerdictHeadline } from "./VerdictHeadline";
+export { NextActions } from "./NextActions";

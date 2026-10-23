@@ -5,6 +5,7 @@
  * secret, a shadow callout under a shadowed row. Presentational only.
  */
 
+import { StatusLabel } from "../_ui";
 import type { SecretItem } from "./api";
 import {
   livenessDetail,
@@ -17,10 +18,15 @@ import {
   type groupByTier,
 } from "./logic";
 import { Mark } from "./PanelHeader";
+import { runningMark } from "./running-logic";
 
 const COLUMNS = 7;
 
+/** DOM id of a secret's row — what /admin/secrets/:id scrolls to and focuses. */
+export const secretRowId = (name: string) => `secret-row-${name}`;
+
 export function SecretsTable({
+  focusName = null,
   groups,
   now,
   storeReady,
@@ -30,6 +36,7 @@ export function SecretsTable({
   onDelete,
   onVerify,
 }: {
+  focusName?: string | null;
   groups: ReturnType<typeof groupByTier<SecretItem>>;
   now: number;
   storeReady: boolean;
@@ -71,6 +78,7 @@ export function SecretsTable({
               <SecretRow
                 key={item.name}
                 item={item}
+                focused={item.name === focusName}
                 now={now}
                 storeReady={storeReady}
                 verifying={verifyingName === item.name}
@@ -89,6 +97,7 @@ export function SecretsTable({
 
 function SecretRow({
   item,
+  focused,
   now,
   storeReady,
   verifying,
@@ -98,6 +107,7 @@ function SecretRow({
   onVerify,
 }: {
   item: SecretItem;
+  focused: boolean;
   now: number;
   storeReady: boolean;
   verifying: boolean;
@@ -111,10 +121,17 @@ function SecretRow({
   const fp = shortFingerprint(item.fingerprint);
   const inStore = item.source === "store" || item.source === "both";
   const updated = item.updatedAt ? relativeTime(item.updatedAt, now) : "";
+  const running = runningMark(item.running);
 
   return (
     <>
-      <tr className="gs-row">
+      <tr
+        className="gs-row"
+        id={secretRowId(item.name)}
+        tabIndex={focused ? -1 : undefined}
+        data-focused={focused || undefined}
+        aria-current={focused ? "location" : undefined}
+      >
         <td data-label="Name">
           <div className="gs-name">{item.name}</div>
           {item.why ? <div className="gs-why">{item.why}</div> : null}
@@ -125,7 +142,14 @@ function SecretRow({
             {mark.label}
           </span>
         </td>
-        <td data-label="Source">{sourceLabel(item.source)}</td>
+        <td data-label="Source">
+          {sourceLabel(item.source)}
+          {running ? (
+            <div className="gs-small gs-running" data-running={item.running ?? "unknown"}>
+              <StatusLabel kind={running.kind}>{running.label}</StatusLabel>
+            </div>
+          ) : null}
+        </td>
         <td data-label="Fingerprint">
           {fp ? (
             <span>

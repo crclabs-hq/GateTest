@@ -90,7 +90,10 @@ const PREVIEW_TRUNCATED = {
   nextStep: { message: "Showing the top 5 of 7. Run the CLI locally to see every finding, or scan again on /playground." },
 };
 
-const PREVIEW_CLEAN = { ...PREVIEW_TRUNCATED, moduleSummary: [{ module: "secrets", status: "passed", issues: 0 }], findings: [], total: 0, truncated: false };
+// `modulesRun` is the API's own list of what ran; PreviewResults counts it
+// for the "[PASS] N modules" line (the typed "all 4 modules" was retired by
+// onboarding PR 12 — the count comes from the engine, never from copy).
+const PREVIEW_CLEAN = { ...PREVIEW_TRUNCATED, moduleSummary: [{ module: "secrets", status: "passed", issues: 0 }], findings: [], total: 0, truncated: false, modulesRun: ["syntax", "secrets", "codeQuality"] };
 
 // ─── the views: where each paid prompt lives, and what proves it when open ─
 
@@ -139,7 +142,7 @@ const VIEWS: View[] = [
     name: "scan-preview-clean",
     url: () => "/scan/preview?repo=https://github.com/fixture/repo",
     stub: (page) => stubPreview(page, PREVIEW_CLEAN),
-    ready: async (page) => { await expect(page.getByText("[PASS] all 4 modules — no issues found")).toBeVisible({ timeout: 60_000 }); },
+    ready: async (page) => { await expect(page.getByText("[PASS] 3 modules — no issues found")).toBeVisible({ timeout: 60_000 }); },
     openProof: async (page) => { await expect(page.getByRole("link", { name: /Run full scan — \$99/ })).toBeVisible(); },
     note: false,
   },
