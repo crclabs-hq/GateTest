@@ -721,6 +721,53 @@ function hasExitOutsideNestedFunctions(body) {
   return false;
 }
 
+// A name that asks a yes/no question. The LEAD WORD decides (`isDir`,
+// `hasConfig`, `canRetry`) — `island` and `isolate` are not `is…` predicates
+// (doctrine 5: words, not a prefix substring).
+const PREDICATE_LEADS = new Set(['is', 'has', 'can', 'should', 'does', 'did', 'was', 'are', 'will', 'supports', 'exists']);
+function isPredicateName(name) {
+  const words = nameWords(name);
+  return words.length > 0 && PREDICATE_LEADS.has(words[0]);
+}
+
+/**
+ * PREDICATE-RETURN. hono `src/adapter/bun/serve-static.ts:22`:
+ *
+ *     let isDir
+ *     try { const stats = await stat(path); isDir = stats.isDirectory() } catch {}
+ *     return isDir
+ *
+ * The function answers a yes/no question and a failed `stat` IS the answer
+ * "no": the target keeps its falsy start and the caller receives it. Narrow
+ * on every side, because `try { x = await fetchUser(); } catch {} return x;`
+ * is the documented swallow and stays blocking:
+ *   - the target is named as a predicate (lead word `is`/`has`/`can`…);
+ *   - it is declared before the try with no value or `false`/`null`/
+ *     `undefined`/`0` — a predicate that starts TRUE answers wrongly on failure;
+ *   - the try holds only local declarations and assignments to that target —
+ *     a bare call (`await db.insert(row)`) is work whose failure matters;
+ *   - the first thing after the catch is `return <target>`.
+ */
+function predicateReturn(masked, tryInfo, after) {
+  let target = null;
+  for (const st of topLevelStatements(tryInfo.body)) {
+    if (/^(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=]+)?=(?!=)/.test(st)) continue;
+    const m = st.match(/^([A-Za-z_$][\w$]*)\s*=(?!=)\s*\S/);
+    if (!m || !isPredicateName(m[1]) || (target && target !== m[1])) return null;
+    target = m[1];
+  }
+  if (!target) return null;
+  const name = escapeRe(target);
+  if (!new RegExp(`^\\s*return\\s+${name}\\s*;?\\s*(?:\\n|$)`).test(after)) return null;
+  const declRe = new RegExp(`\\b(?:let|var)\\s+${name}\\b(?:\\s*:\\s*[^=;\\n]+?)?\\s*(?:;|$|=\\s*(?:false|null|undefined|0)\\b)`);
+  const anyDeclRe = new RegExp(`\\b(?:let|var)\\s+${name}\\b`);
+  for (let ln = tryInfo.tryLine - 1; ln >= Math.max(0, tryInfo.tryLine - 30); ln -= 1) {
+    const text = masked[ln] || '';
+    if (anyDeclRe.test(text)) return declRe.test(text) ? target : null;
+  }
+  return null;
+}
+
 /**
  * Classify the empty catch whose `catch` keyword matched at
  * (`catchLine`, `catchIdx`).
@@ -761,9 +808,11 @@ function classifyEmptyCatch(masked, catchLine, catchIdx, raw = null) {
   if (/^\s*return\b/.test(after) && hasExitOutsideNestedFunctions(body)) return { guarded: true, shape: 'result-return' };
 
   const targets = assignedTargets(body);
-  if (!targets) return { guarded: false };
-  const checked = targets.find((t) => isTestedAfter(t, after));
+  const checked = targets && targets.find((t) => isTestedAfter(t, after));
   if (checked) return { guarded: true, shape: 'checked-target', target: checked };
+
+  const predicate = predicateReturn(masked, tryInfo, after);
+  if (predicate) return { guarded: true, shape: 'predicate-return', target: predicate };
 
   return { guarded: false };
 }
@@ -772,6 +821,7 @@ module.exports = {
   classifyEmptyCatch,
   enclosingContext,
   isTeardownName,
+  nameWords,
   // exported for direct unit tests of the individual judgements
   findBlockEnd,
   tryBodyBefore,

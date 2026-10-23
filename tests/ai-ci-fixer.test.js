@@ -1683,3 +1683,108 @@ END_PATCH`;
     cleanup(dir);
   }
 });
+
+// ── MOVE 8 (2026-10-15): a green gate is not yet a fix ──────────────────────
+// Red on the old fixer: it opened a PR the moment its gate went green — a
+// patch that emptied the catch that threw shipped as a "repair" — and the PR
+// body carried no output from the command it re-ran.
+
+function capturingTransport(runId, logText) {
+  const posted = { pr: null, issue: null };
+  const scripted = [
+    { match: new RegExp(`/actions/runs/${runId}$`),      status: 200, body: { html_url: `http://example/run/${runId}`, head_branch: 'main' } },
+    { match: new RegExp(`/actions/runs/${runId}/jobs`),  status: 200, body: { jobs: [{ id: 1, conclusion: 'failure' }] } },
+    { match: /\/actions\/jobs\/1\/logs/,                 status: 200, body: logText },
+  ];
+  const respond = (cb, status, body) => setImmediate(() => {
+    const raw = typeof body === 'string' ? body : JSON.stringify(body);
+    cb({ statusCode: status, headers: { 'content-type': 'application/json' }, on(ev, fn) { if (ev === 'data') fn(Buffer.from(raw)); if (ev === 'end') fn(); } });
+  });
+  const transport = {
+    request(opts, cb) {
+      if (opts.method === 'POST' && (opts.path.endsWith('/pulls') || opts.path.endsWith('/issues'))) {
+        let chunks = '';
+        return {
+          on() {}, destroy() {},
+          write(c) { chunks += c; },
+          end() {
+            const key = opts.path.endsWith('/pulls') ? 'pr' : 'issue';
+            posted[key] = JSON.parse(chunks);
+            respond(cb, 201, { number: 7, html_url: 'http://example/7' });
+          },
+        };
+      }
+      const hit = scripted.find((r) => r.match.test(opts.path));
+      if (hit) respond(cb, hit.status, hit.body); else respond(cb, 404, { message: 'not found' });
+      return { on() {}, write() {}, end() {}, destroy() {} };
+    },
+  };
+  return { transport, posted };
+}
+
+// GITHUB_API_URL: readEnv is host-aware and runs disabled without a host (src/core/git-host-api.js).
+const FIXER_ENV = (runId) => ({ ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: runId, GITHUB_API_URL: 'https://api.github.com' });
+const NO_DIAGNOSIS = async () => ({ rootCause: '', plan: '', confidence: 0, ok: false });
+
+test('MOVE 8 — a patch that turns the gate green by emptying a catch is withheld: no PR, and the issue says why', async () => {
+  const dir = makeTmpDir();
+  try {
+    fs.writeFileSync(path.join(dir, 'load.js'), 'function load(p) {\n  return JSON.parse(read(p));\n}\n');
+    const { transport, posted } = capturingTransport('801', `Error: bad json\n    at ${dir}/load.js:2`);
+    const symptom = 'FILE: load.js\nPATCH:\nfunction load(p) {\n  try {\n    return JSON.parse(read(p));\n  } catch (e) {}\n}\nEND_PATCH';
+    const gitCalls = [];
+    const result = await fixer.runFixer({
+      env: FIXER_ENV('801'), repoRoot: dir, transport, flywheel: null, diagnose: NO_DIAGNOSIS,
+      callClaude: async () => symptom,
+      git: (args) => { gitCalls.push(args); return { ok: true, stdout: '', stderr: '' }; },
+      gate: () => ({ ok: true, stdout: 'GATE: PASSED', stderr: '' }),
+    });
+    assert.notEqual(result.status, 'pr-opened', 'a symptom patch never reaches a PR');
+    assert.equal(posted.pr, null);
+    assert.ok(gitCalls.some((a) => a[0] === 'checkout' && a[1] === '--'), 'the symptom patch is rolled back');
+    assert.match(posted.issue.body, /Symptom patch withheld on attempt \d: load\.js: symptom patch: Empty catch block added/);
+    assert.match(posted.issue.body, /attempt 1: 1 patch\(es\) proposed/, 'the withheld patch still counts as proposed');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('MOVE 8 — control: an honest patch opens the PR with the verdict and the before/after of the re-run command', async () => {
+  const dir = makeTmpDir();
+  try {
+    fs.writeFileSync(path.join(dir, 'load.js'), 'function load(p) {\n  return JSON.parse(read(p) + "}");\n}\n');
+    const { transport, posted } = capturingTransport('802', `Error: bad json\n    at ${dir}/load.js:2`);
+    const honest = 'FILE: load.js\nPATCH:\nfunction load(p) {\n  return JSON.parse(read(p));\n}\nEND_PATCH';
+    let gateCalls = 0;
+    const result = await fixer.runFixer({
+      env: FIXER_ENV('802'), repoRoot: dir, transport, flywheel: null, diagnose: NO_DIAGNOSIS,
+      callClaude: async () => honest,
+      git: () => ({ ok: true, stdout: '', stderr: '' }),
+      gate: () => (++gateCalls === 1
+        ? { ok: false, stdout: `GATE: BLOCKED — 1 error in ${dir}/load.js`, stderr: '' }
+        : { ok: true, stdout: 'GATE: PASSED', stderr: '' }),
+    });
+    assert.equal(result.status, 'pr-opened');
+    assert.equal(gateCalls, 2, 'the same gate command ran before the patch and after it');
+    const body = posted.pr.body;
+    assert.match(body, /### Symptom-patch check[\s\S]*\| `load\.js` \| \+1 −\d \| ● clean \|/);
+    assert.match(body, /\| GateTest quick suite \(local re-run\) \| failed \| passed \| ● failed before, passes after \|/);
+    assert.match(body, /Command: `node bin\/gatetest\.js --suite quick`/);
+    assert.match(body, /Before the fix:\n\n```\nGATE: BLOCKED — 1 error in <repo>\/load\.js\n```/, 'before output, local path scrubbed');
+    assert.match(body, /After the fix:\n\n```\nGATE: PASSED\n```/);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('MOVE 8 — a re-run that was already green before the patch says it does not reproduce the CI failure', () => {
+  const proof = require('../lib/ai-ci-fixer-proof');
+  const out = proof.renderProofSections({
+    fixProof: { lineCap: null, verdicts: [] },
+    gateBefore: { ok: true, stdout: 'GATE: PASSED' },
+    gateAfter: { ok: true, stdout: 'GATE: PASSED' },
+  });
+  assert.match(out, /◐ passed before and after — this run does not show the bug/);
+  assert.match(out, /does not reproduce the CI failure/);
+  assert.match(proof.renderProofSections({}), /◌ \*\*Not run\*\* — the fixer did not re-run a command/);
+});

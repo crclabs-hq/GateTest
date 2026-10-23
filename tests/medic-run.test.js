@@ -14,41 +14,7 @@ const assert = require('node:assert/strict');
 const { runMedicSweep } = require('../website/app/lib/medic/run');
 const { MEDIC_CASES } = require('../website/app/lib/medic/cases');
 const { makeMockSql } = require('./medic-store.test');
-const mailTransport = require('../website/app/lib/mail-transport');
-
-/** scan_queue reads routed on top of the store mock. */
-function withQueue(sql, { queued = 0, oldestSeconds = null, lastClaimSeconds = 5 } = {}) {
-  const inner = sql;
-  async function routed(strings, ...values) {
-    const text = strings.join(' ').toLowerCase();
-    if (text.includes('from scan_queue')) {
-      if (text.includes('min(created_at)')) {
-        return [{ oldest_seconds: oldestSeconds, queued }];
-      }
-      return [{ queued, last_claim_seconds: lastClaimSeconds }];
-    }
-    if (text.includes('from platform_secrets')) return [{ n: 0 }];
-    return inner(strings, ...values);
-  }
-  routed.state = inner.state;
-  return routed;
-}
-
-function healthyDeps(sql, overrides = {}) {
-  return {
-    sql,
-    env: { MAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_test_fixture_not_a_key' },
-    now: new Date('2026-10-09T12:00:00Z'),
-    mailTransport,
-    deliver: async () => ({ ok: true, id: 'receipt-1', provider: 'resend' }),
-    fetchJson: async () => ({ status: 'ok', failing: [] }),
-    // secrets:apply-chain fakes — a healthy, fully installed chain.
-    secretsCrypto: { loadKeyring: () => ({}) },
-    secretsMaterialize: { unitEnvPath: () => '/var/lib/gatetest/unit-env/platform.env' },
-    fs: { existsSync: () => true },
-    ...overrides,
-  };
-}
+const { withQueue, healthyDeps } = require('./helpers/medic-deps');
 
 describe('medic sweep — healthy platform', () => {
   it('all five cases pass, no actions fire, the run is recorded', async () => {
@@ -213,86 +179,5 @@ describe('medic sweep — honesty of the third state', () => {
     const summary = await runMedicSweep(healthyDeps(dead));
     assert.equal(summary.ran, false);
     assert.equal(summary.reason, 'sweep errored');
-  });
-});
-
-
-describe('secrets:apply-chain — a half-wired panel pages instead of lurking', () => {
-  const chainCase = MEDIC_CASES.find((c) => c.id === 'secrets:apply-chain');
-  const { StoreUnavailable } = require('../website/app/lib/secrets/crypto');
-
-  function chainDeps(overrides = {}) {
-    return {
-      env: {},
-      now: new Date('2026-10-10T07:00:00Z'),
-      sql: async () => [{ n: 0 }],
-      secretsCrypto: { loadKeyring: () => ({}) },
-      secretsMaterialize: { unitEnvPath: () => '/var/lib/gatetest/unit-env/platform.env' },
-      fs: { existsSync: () => true },
-      ...overrides,
-    };
-  }
-
-  it('missing master key fails with the owner step named (the 2026-10-10 state)', async () => {
-    const v = await chainCase.probe(
-      chainDeps({
-        secretsCrypto: {
-          loadKeyring: () => {
-            throw new StoreUnavailable('master_key_missing', 'master_key is not set');
-          },
-        },
-      }),
-    );
-    assert.equal(v.status, 'fail');
-    assert.match(v.reason, /owner step 2/);
-    assert.match(v.reason, /GATETEST_SECRETS_MASTER_KEY/);
-  });
-
-  it('missing unit-env directory fails naming install-secrets.sh', async () => {
-    const v = await chainCase.probe(chainDeps({ fs: { existsSync: () => false } }));
-    assert.equal(v.status, 'fail');
-    assert.match(v.reason, /install-secrets\.sh/);
-  });
-
-  it('stored rows with no rendered platform.env fails', async () => {
-    const v = await chainCase.probe(
-      chainDeps({
-        sql: async () => [{ n: 3 }],
-        fs: {
-          existsSync: (p) => !String(p).endsWith('platform.env'),
-        },
-      }),
-    );
-    assert.equal(v.status, 'fail');
-    assert.match(v.reason, /never been rendered/);
-  });
-
-  it('an absent platform_secrets table reads as idle pass, never an outage (control)', async () => {
-    const v = await chainCase.probe(
-      chainDeps({
-        sql: async () => {
-          throw new Error('relation "platform_secrets" does not exist');
-        },
-      }),
-    );
-    assert.equal(v.status, 'pass');
-    assert.match(v.reason, /nothing stored yet/);
-  });
-
-  it('a healthy live chain passes with the stored count (control)', async () => {
-    const v = await chainCase.probe(chainDeps({ sql: async () => [{ n: 5 }] }));
-    assert.equal(v.status, 'pass');
-    assert.match(v.reason, /5 stored/);
-  });
-
-  it('an unrelated DB error is not_checked, never pass', async () => {
-    const v = await chainCase.probe(
-      chainDeps({
-        sql: async () => {
-          throw new Error('connection refused');
-        },
-      }),
-    );
-    assert.equal(v.status, 'not_checked');
   });
 });

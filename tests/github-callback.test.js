@@ -311,9 +311,9 @@ describe('buildMarkdownComment — advisory mode', () => {
     };
   }
 
-  it('uses neutral 🟡 icon and advisory headline when findings exist in advisory mode', () => {
+  it('uses the half mark and an advisory headline when findings exist in advisory mode', () => {
     const md = buildMarkdownComment('o/r', 'a'.repeat(40), makeResultWithIssues(), null, 'advisory');
-    assert.ok(md.includes('🟡'), `expected 🟡 icon in advisory-with-findings`);
+    assert.match(md, /^## ◐ GateTest — /m, 'expected ◐ in advisory-with-findings');
     assert.ok(md.includes('advisory'), `expected "advisory" in headline`);
   });
 
@@ -323,9 +323,9 @@ describe('buildMarkdownComment — advisory mode', () => {
     assert.ok(md.includes('"mode": "strict"'), `expected strict-mode upgrade snippet`);
   });
 
-  it('uses ❌ icon and a blocking-count headline in STRICT mode with errors', () => {
+  it('uses the failed mark and a blocking-count headline in STRICT mode with errors', () => {
     const md = buildMarkdownComment('o/r', 'a'.repeat(40), makeResultWithIssues(), null, 'strict');
-    assert.ok(md.includes('❌'), `expected ❌ icon in strict-with-errors`);
+    assert.match(md, /^## ■ GateTest — /m, 'expected ■ in strict-with-errors');
     // The headline names what made the check red, not a generic "Issues
     // found" — see tests/gate-verdict.test.js for the full contract.
     assert.match(md, /\d+ blocking finding/);
@@ -850,7 +850,7 @@ describe('postPrComment — idempotent via signature marker', () => {
     const priorId = 777;
     const { doFetch, calls } = makeFetchSequence([
       // List page 1: one matching comment
-      { status: 200, json: async () => [{ id: priorId, body: `${GATETEST_PR_COMMENT_MARKER}\nold body` }] },
+      { status: 200, json: async () => [{ id: priorId, user: { login: 'gatetest[bot]', type: 'Bot' }, body: `${GATETEST_PR_COMMENT_MARKER}\nold body` }] },
       // PATCH that comment
       { status: 200, json: async () => ({ id: priorId }) },
     ]);
@@ -896,7 +896,7 @@ describe('postPrComment — idempotent via signature marker', () => {
   it('paginates through comment list (page 1 full, page 2 has match)', async () => {
     // Page 1 has 100 non-matching comments → must request page 2
     const page1 = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, body: 'other-bot comment' }));
-    const page2 = [{ id: 9999, body: `${GATETEST_PR_COMMENT_MARKER}\nold` }];
+    const page2 = [{ id: 9999, user: { login: 'gatetest[bot]', type: 'Bot' }, body: `${GATETEST_PR_COMMENT_MARKER}\nold` }];
     const { doFetch, calls } = makeFetchSequence([
       { status: 200, json: async () => page1 },
       { status: 200, json: async () => page2 },
@@ -924,8 +924,8 @@ describe('buildMarkdownComment — What matters budget', () => {
   it('shows at most 5 ranked findings, says how many more, and reports folded duplicates + held-back errors', () => {
     const findings = [...Array.from({ length: 9 }, (_, i) => mk(i)), mk(99, { duplicateOf: 'm:r0' }), mk(98, { duplicateOf: 'm:r1' })];
     const body = buildMarkdownComment('o/r', 'abc1234def', { ...base, findings, findingSummary: { total: 9, blocking: 9, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 2, hiddenLowConfidence: 1 } }, null, 'strict');
-    assert.match(body, /### What matters \(5 of 9, ranked\)/);
-    assert.strictEqual((body.match(/^- 🔴 \*\*security:rule\d\*\*/gm) || []).length, 5, 'exactly five inline items');
+    assert.match(body, /### What matters \(5 of 9, blocking first\)/);
+    assert.strictEqual((body.match(/^- ■ Blocking \*\*security:rule\d\*\*/gm) || []).length, 5, 'exactly five inline items');
     assert.match(body, /…4 more, by module below/);
     assert.match(body, /2 duplicate reports folded/);
     assert.match(body, /1 low-confidence error held back from blocking/);
@@ -954,7 +954,7 @@ describe('buildMarkdownComment — in-this-change attribution', () => {
       changedFiles: 3, baseRef: 'b'.repeat(40),
     }, null, 'strict');
     assert.match(body, /### What matters — 1 in this change, 3 pre-existing/);
-    const items = body.split('\n').filter((l) => /^- 🔴/.test(l));
+    const items = body.split('\n').filter((l) => /^- ■ Blocking/.test(l));
     assert.match(items[0], /security:rule2.*`in this change`/);
     assert.match(items[1], /`pre-existing`/);
   });
@@ -975,7 +975,7 @@ describe('buildMarkdownComment — in-this-change attribution', () => {
       changedFiles: 2, baseRef: 'b'.repeat(40),
     }, null, 'strict');
     assert.match(body, /### What matters — 1 in this change, 2 pre-existing/);
-    const items = body.split('\n').filter((l) => /^- 🔴/.test(l));
+    const items = body.split('\n').filter((l) => /^- ■ Blocking/.test(l));
     assert.match(items[0], /security:rule2.*`in this change`/);
     assert.match(items[1], /security:rule1.*`pre-existing, in a changed file`/);
     assert.match(items[2], /security:rule0\*\* `pre-existing` \[/);
@@ -1014,14 +1014,14 @@ describe('buildMarkdownComment — says what it did not check', () => {
   it('a full CLI scan with full coverage adds nothing', () => {
     assert.deepStrictEqual(notCheckedLines(base(), base().modules), []);
     const body = buildMarkdownComment('o/r', 'abc1234def', base(), null, 'strict');
-    assert.match(body, /## ✅ GateTest — All checks passed/);
+    assert.match(body, /## ● GateTest — All checks passed/);
     assert.doesNotMatch(body, /Partial scan|Not checked|Coverage:/);
   });
 
   it('an engine fallback cannot wear the green tick', () => {
     const body = buildMarkdownComment('o/r', 'abc1234def', base({ engine: 'runTier' }), null, 'strict');
-    assert.match(body, /## 🟡 GateTest — Passed — partial scan \(engine fallback\)/);
-    assert.match(body, /> ⚠️ \*\*Partial scan\.\*\* The full engine was unavailable/);
+    assert.match(body, /## ◐ GateTest — Passed — partial scan \(engine fallback\)/);
+    assert.match(body, /> ◌ \*\*Partial scan\.\*\* The full engine was unavailable/);
   });
 
   it('truncated coverage says how many files were not read', () => {

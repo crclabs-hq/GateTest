@@ -35,6 +35,7 @@ const fs = require('fs');
 const os = require('os');
 const core = require('../lib/ai-ci-fixer-core');
 const diagnoseLib = require('../lib/ai-ci-fixer-diagnose');
+const proofLib = require('../lib/ai-ci-fixer-proof');
 
 // Flywheel layers: deterministic fixers tried BEFORE paying for Claude, plus
 // the two layers that learn from a Claude win.
@@ -115,7 +116,7 @@ The fixer NEVER blocks CI. On any error it logs and exits 0.
  * If all 10 attempts are taken, we return `{ status: 'all-branches-taken' }`
  * and let the orchestrator open a fallback issue instead.
  */
-async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, model, baseRef, git: _git, transport, apiBase, diagnosis, patches }) {
+async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, model, baseRef, git: _git, transport, apiBase, diagnosis, patches, proofMarkdown }) {
   // Pick a non-colliding branch name first. If every attempt slot is taken,
   // bail out gracefully so the caller can open an issue.
   const free = await core.findFreeBranchName({ token, repo, baseRunId: runId, transport, apiBase });
@@ -165,7 +166,7 @@ async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, mode
   const prResp = await core.createPullRequest({
     token, repo, head: branch, base: baseRef || 'main',
     title: `${titlePrefix}AI CI-fixer: repair workflow run #${runId}${titleSuffix}`,
-    body:  core.buildPrBody({ runUrl, logExcerpt, attempt, model, diagnosis, patches }),
+    body:  core.buildPrBody({ runUrl, logExcerpt, attempt, model, diagnosis, patches, proofMarkdown }),
     opts:  { transport, apiBase },
   });
   // GitHub returns 201 on a freshly-created PR. Anything else (401 invalid
@@ -346,8 +347,26 @@ async function distillClaudeWins(flywheel, patches, originalContents, model, env
 }
 
 /**
+ * A green gate is not yet a fix (MOVE 8): judge the patches with the
+ * fake-fix detector. A symptom patch — the gate went green because a test
+ * was skipped or a catch was emptied — is rolled back and the attempt fails
+ * with the reason; it never reaches a PR. Returns the attempt result.
+ */
+function judgeGreenAttempt({ patches, gate, originalContents, attempt, deps, extra = {} }) {
+  const verdict = proofLib.judgePatches(patches, originalContents);
+  if (verdict.withheld.length > 0) {
+    deps.git(['checkout', '--', '.']);
+    const why = verdict.withheld.map((w) => `${w.file}: ${w.reason}`).join('; ');
+    core.log(`attempt ${attempt}: gate green but the patch is a symptom patch — withheld (${why})`);
+    return { ok: false, patches, gate, error: new Error(`Symptom patch withheld on attempt ${attempt}: ${why}`) };
+  }
+  return { ok: true, patches, gate, fixProof: verdict.proof, ...extra };
+}
+
+/**
  * Try one fix-attempt: flywheel deterministic layers → Claude (if needed)
- * → apply → run gate. Returns { ok, patches, gate, response, error }.
+ * → apply → run gate → symptom-patch check. Returns { ok, patches, gate,
+ * fixProof, error }.
  */
 async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
   // Capture original contents per-file for auto-distill after a Claude win.
@@ -369,7 +388,10 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
       const written = core.applyPatches(allPatches, deps.repoRoot);
       core.log(`attempt ${attempt}: applied ${written.length} flywheel patch(es), no Claude call`);
       const gateResult = deps.gate();
-      if (gateResult.ok) return { ok: true, patches: allPatches, gate: gateResult, flywheelOnly: true };
+      if (gateResult.ok) {
+        const judged = judgeGreenAttempt({ patches: allPatches, gate: gateResult, originalContents, attempt, deps, extra: { flywheelOnly: true } });
+        if (judged.ok) return judged;
+      }
       // Flywheel patches didn't make the gate green — roll back and fall through to Claude on ALL files.
       deps.git(['checkout', '--', '.']);
       allPatches = [];
@@ -436,7 +458,8 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
     recordTelemetry(deps.flywheel, { layer: 'claude', success: gateResult.ok, file: '<batch>', durationMs: Date.now() - t0, model: cfg.model });
   }
 
-  return { ok: gateResult.ok, patches, gate: gateResult };
+  if (!gateResult.ok) return { ok: false, patches, gate: gateResult };
+  return judgeGreenAttempt({ patches, gate: gateResult, originalContents, attempt, deps });
 }
 
 // ── Orchestrator ────────────────────────────────────────────────────────────
@@ -525,6 +548,13 @@ async function runFixer(deps = {}) {
   } else {
     core.log('diagnosis: skipped or unparseable — proceeding without it');
   }
+  // The "before" half of the proof: the same gate command on the unpatched
+  // tree, so the PR body can show before/after output of one command — and
+  // say so when the command was green before the patch too (then it does
+  // not reproduce the CI failure and proves nothing about the fix).
+  const gateBefore = _gate();
+  core.log(`baseline: ${proofLib.GATE_COMMAND} ${gateBefore.ok ? 'passed' : 'failed'} before any patch`);
+
   for (let attempt = 1; attempt <= cfg.maxAttempts; attempt++) {
     core.log(`attempt ${attempt}/${cfg.maxAttempts}`);
     const r = await tryAttempt({ cfg, files, logExcerpt, attempt, deps: tryDeps });
@@ -540,6 +570,7 @@ async function runFixer(deps = {}) {
         git: _git, transport, apiBase: cfg.apiBase,
         diagnosis,
         patches: r.patches,
+        proofMarkdown: proofLib.renderProofSections({ fixProof: r.fixProof, gateBefore, gateAfter: r.gate, repoRoot }),
       });
       // Each openFixPr failure mode must route to the fallback-issue branch
       // with a real error message — otherwise the customer sees the

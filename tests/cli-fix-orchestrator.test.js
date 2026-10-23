@@ -426,6 +426,19 @@ describe('runFixBatch dryRun — the control pair (KI #112)', () => {
     assert.match(plan, /1 file\(s\) would change\. Nothing was written\./);
     assert.doesNotMatch(plan, /Tests NOT run/, 'no testsNotChecked flag → no not-run warning');
   });
+
+  // Review of PR #6521 (2026-10-16): a rewrite too large to align exactly
+  // is shown as one block; its header must not print the block's counts as
+  // if they were measured.
+  test('formatDryRunPlan says "more than N lines" for a rewrite too large to diff exactly', () => {
+    const plan = formatDryRunPlan([{
+      file: 'src/huge.js',
+      original: Array.from({ length: 20000 }, (_, i) => `const a${i} = ${i};`).join('\n'),
+      fixed: Array.from({ length: 20000 }, (_, i) => `const b${i} = ${i};`).join('\n'),
+    }], { maxDiffLines: 2 });
+    assert.match(plan, /--- src\/huge\.js\s+\(more than \d+ lines changed, shown as one block, from line 1\)/);
+    assert.doesNotMatch(plan, /\+20000 -20000/);
+  });
 });
 
 // ── convergence guard — all-hypotheses-fail-syntax retries (C23) ──────────────
@@ -498,6 +511,90 @@ describe('runFixOrchestration — convergence guard on repeated syntax failure',
       assert.equal(result.fixed, false);
       assert.equal(result.loop.reason, 'max-iterations');
       assert.equal(result.loop.iterations, 3);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+// ── MOVE 8 (2026-10-15): the CLI fix PR proves what it claims ────────────────
+// Red on the old orchestrator: runFixBatch composed the PR body from
+// { file, issues } alone — no symptom-patch verdict, no test output — and a
+// fix that "passed" by emptying the catch that threw was accepted.
+describe('runFixBatch — symptom-patch check and before/after test proof (MOVE 8)', () => {
+  const DELIMS = [
+    '=== GATETEST_HYPOTHESIS_ALPHA ===',
+    '=== GATETEST_HYPOTHESIS_BETA ===',
+    '=== GATETEST_HYPOTHESIS_GAMMA ===',
+  ];
+  const all3 = (code) => async () => [DELIMS[0], code, DELIMS[1], code, DELIMS[2], code].join('\n');
+
+  function project(source, testBody) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-proof-'));
+    fs.writeFileSync(path.join(tmp, 'parse.js'), source);
+    if (testBody) {
+      fs.mkdirSync(path.join(tmp, 'tests'));
+      fs.writeFileSync(path.join(tmp, 'tests', 'parse.test.js'), testBody);
+    }
+    return tmp;
+  }
+  const TEST = [
+    "const { test } = require('node:test');",
+    "const assert = require('node:assert');",
+    "const parse = require('../parse.js');",
+    "test('parses', () => { assert.strictEqual(parse('2'), 2); });",
+    '',
+  ].join('\n');
+  const BROKEN = "module.exports = function parse(s) {\n  return JSON.parse(s + '}');\n};\n";
+  const SYMPTOM = "module.exports = function parse(s) {\n  try {\n    return JSON.parse(s + '}');\n  } catch (e) {}\n};\n";
+  const HONEST = "module.exports = function parse(s) {\n  return JSON.parse(s);\n};\n";
+  const FINDINGS = [{ file: 'parse.js', message: 'parse throws', moduleName: 'logic', checkName: 'throws' }];
+
+  test('a fix that empties the catch is withheld, the original is back on disk, and the body says why', async () => {
+    const tmp = project(BROKEN, null);
+    try {
+      const r = await runFixBatch(FINDINGS, tmp, 'test-key', { maxAttempts: 1, _callClaude: all3(SYMPTOM) });
+      assert.equal(r.accepted.length, 0, 'a symptom patch is never accepted');
+      assert.equal(r.withheld.length, 1);
+      assert.match(r.withheld[0].reason, /Empty catch block added/);
+      assert.equal(fs.readFileSync(path.join(tmp, 'parse.js'), 'utf-8'), BROKEN, 'the original is restored');
+      assert.match(r.failed[0].reason, /^withheld — symptom patch/);
+      assert.match(r.prBody, /■ withheld — symptom patch: Empty catch block added/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('control: the honest fix ships clean, with the same test run before (red) and after (green)', async () => {
+    const tmp = project(BROKEN, TEST);
+    try {
+      const r = await runFixBatch(FINDINGS, tmp, 'test-key', { maxAttempts: 1, _callClaude: all3(HONEST) });
+      assert.equal(r.accepted.length, 1, `failed=${JSON.stringify(r.failed)}`);
+      assert.equal(r.withheld.length, 0);
+      assert.equal(r.fixProof.verdicts[0].state, 'clean');
+      const proof = r.accepted[0].result.testProof;
+      assert.equal(proof.command, 'node --test tests/parse.test.js');
+      assert.equal(proof.before.passed, false, 'the test was red on the original');
+      assert.equal(proof.after.passed, true, 'and green on the fix');
+      assert.match(proof.before.output, /fail 1|not ok/);
+      assert.equal(r.testRun.state, 'ran');
+      assert.match(r.prBody, /● clean/);
+      assert.match(r.prBody, /\| tests\/parse\.test\.js \| failed \| passed \| ● failed before, passes after \|/);
+      assert.match(r.prBody, /Before the fix:\n\n```\n[\s\S]*fail 1[\s\S]*After the fix:\n\n```\n[\s\S]*pass 1/, 'the PR body carries both outputs');
+      assert.ok(!r.prBody.includes(tmp), 'the machine-local project path is scrubbed from the output');
+      assert.ok(!r.prBody.includes(tmp.replace(/^[A-Za-z]:/, '')), 'including the drive-less form a relative test location carries');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('no test file: the body says the tests were not run, never that they passed', async () => {
+    const tmp = project(BROKEN, null);
+    try {
+      const r = await runFixBatch(FINDINGS, tmp, 'test-key', { maxAttempts: 1, _callClaude: all3(HONEST) });
+      assert.equal(r.accepted.length, 1);
+      assert.equal(r.testRun.state, 'not-run');
+      assert.match(r.prBody, /◌ \*\*Not run\*\* — no test was run for these changes/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

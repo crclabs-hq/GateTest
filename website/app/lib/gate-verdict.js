@@ -118,7 +118,10 @@ function countBlocking(scanResult) {
       blocking: blockingList.length,
       blockingInChange,
       blockingPreExisting: attributed ? blockingList.length - blockingInChange : 0,
-      softErrors: live.filter((f) => f.severity === 'error' && !f.blocking).length,
+      // An accepted-risk override (`f.overriddenBy`, engine
+      // finding-registry) is a recorded decision, not low confidence — it
+      // is never reported as "held back".
+      softErrors: live.filter((f) => f.severity === 'error' && !f.blocking && !f.overriddenBy).length,
     };
   }
 

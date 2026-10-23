@@ -24,9 +24,14 @@ const { gitHostApiBase, gitHostServerUrl, repoWebUrl, API_HOST_UNKNOWN } = requi
 
 const GITHUB = { GITHUB_SERVER_URL: 'https://github.com', GITHUB_API_URL: 'https://api.github.com' };
 const GLUECRON = { GITHUB_SERVER_URL: 'https://gluecron.com', GITHUB_API_URL: 'https://gluecron.com/api/v3' };
+// `prCommentCreate`: where lib/pr-comment.js creates the PR summary comment on
+// that host. Gluecron numbers PRs and issues separately, so its port creates
+// on /api/v2's PR route and lists / edits on the GitHub-compatible /api/v3.
 const HOSTS = [
-  { name: 'GitHub', env: GITHUB, api: 'https://api.github.com', hostname: 'api.github.com', prefix: '' },
-  { name: 'Gluecron', env: GLUECRON, api: 'https://gluecron.com/api/v3', hostname: 'gluecron.com', prefix: '/api/v3' },
+  { name: 'GitHub', env: GITHUB, api: 'https://api.github.com', hostname: 'api.github.com', prefix: '',
+    prCommentCreate: 'https://api.github.com/repos/o/r/issues/7/comments' },
+  { name: 'Gluecron', env: GLUECRON, api: 'https://gluecron.com/api/v3', hostname: 'gluecron.com', prefix: '/api/v3',
+    prCommentCreate: 'https://gluecron.com/api/v2/repos/o/r/pulls/7/comments' },
 ];
 
 describe('gitHostApiBase — which REST API the job talks to', () => {
@@ -115,9 +120,11 @@ describe('each Action step posts to the job\'s own host', () => {
       const { calls, fetchImpl } = recordingFetch((url, init) => (init.method === 'GET' ? { status: 200, body: [] } : { status: 201, body: { id: 1 } }));
       const r = await main([], { env: jobEnv(host, ws), fetchImpl });
       assert.equal(r.posted, true, r.reason);
+      // One lookup page (the fake PR has no comments), then the create on the
+      // host's own route: the paging and the port are lib/pr-comment.js's.
       assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), [
-        `GET ${host.api}/repos/o/r/issues/7/comments?per_page=100`,
-        `POST ${host.api}/repos/o/r/issues/7/comments`,
+        `GET ${host.api}/repos/o/r/issues/7/comments?per_page=100&page=1`,
+        `POST ${host.prCommentCreate}`,
       ]);
       // The run link points at the same host as the PR.
       assert.match(JSON.parse(calls[1].body).body, new RegExp(`\\(${host.env.GITHUB_SERVER_URL.replace(/[.]/g, '\\.')}/o/r/actions/runs/123\\)`));

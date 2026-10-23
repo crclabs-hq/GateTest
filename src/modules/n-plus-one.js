@@ -108,7 +108,8 @@ const QUERY_METHOD_RES = [
 // that says so (Doctrine §1: three states, and the third is printed).
 const RAW_DRIVER_RE = /\b(?:client|pool|db|connection|conn)\.(?:query|execute|prepare|run|get|all|each)\s*[`(]/;
 const NOT_N_PLUS_ONE_SQL_RE = /^\s*(?:CREATE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|SET|RESET|BEGIN|START|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|VACUUM|ANALYZE|ANALYSE|USE|PRAGMA|LOCK|UNLOCK|COMMENT|SELECT\s+1\b)/i;
-const OPAQUE_STATEMENT_RE = /^\s*[A-Za-z_$][\w$]*(?:\s*[.?]\s*[A-Za-z_$][\w$]*|\s*!)*\s*[,)]/;
+const CALLBACK_ARG_RE = /^\(\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)/;
+const OPAQUE_STATEMENT_RE =/^\s*[A-Za-z_$][\w$]*(?:\s*[.?]\s*[A-Za-z_$][\w$]*|\s*!)*\s*[,)]/;
 
 // Loop-opening patterns. Each entry: regex + hint about whether it's
 // a "block-form" loop (needs brace matching) or a "callback-form"
@@ -203,17 +204,14 @@ class NPlusOneModule extends BaseModule {
       const hasThen = /\.(?:then|catch|finally)\s*\(/.test(code);
       if (!hasAwait && !hasThen) continue;
 
-      // Check against every query method regex.
-      let matched = null;
-      let argStart = -1;
-      for (const re of QUERY_METHOD_RES) {
-        const m = typeof re === 'function' ? re(code, line) : code.match(re);
-        if (m) { matched = m[0]; argStart = m.index + m[0].length; break; }
-      }
-      if (!matched) continue;
-
-      const argKind = this._rawDriverArgKind(line, code, matched, argStart);
-      if (argKind === 'not-n-plus-one') continue;
+      // Check against every query method regex. A call that is itself "not an
+      // N+1" (a task-pool wrapper whose argument is a callback, a DDL literal)
+      // clears ITSELF only: its text is blanked and the rest of the line is
+      // searched again, so `pool.run(async () => db.query(sql))` is judged on
+      // the `db.query` inside the callback (review of #6803).
+      const found = this._firstJudgedQuery(code, line);
+      if (!found) continue;
+      const { matched, argKind } = found;
       const opaque = argKind === 'opaque';
 
       // Is this a batched fix shape? `await Promise.all(list.map(...))`
@@ -290,6 +288,28 @@ class NPlusOneModule extends BaseModule {
   }
 
   /**
+   * The first query call on the masked line that is NOT cleared by its own
+   * argument, with that argument's verdict; null when every call on the line
+   * is cleared (or there is none).
+   */
+  _firstJudgedQuery(code, line) {
+    let probe = code;
+    for (;;) {
+      let hit = null;
+      for (const re of QUERY_METHOD_RES) {
+        const m = typeof re === 'function' ? re(probe, line) : probe.match(re);
+        if (m) { hit = m; break; }
+      }
+      if (!hit) return null;
+      const matched = hit[0];
+      const argStart = hit.index + matched.length;
+      const argKind = this._rawDriverArgKind(line, probe, matched, argStart);
+      if (argKind !== 'not-n-plus-one') return { matched, argKind };
+      probe = probe.slice(0, hit.index) + ' '.repeat(matched.length) + probe.slice(argStart);
+    }
+  }
+
+  /**
    * For a raw-driver call (`client.query(…)`), what the FIRST ARGUMENT says
    * about the loop: 'not-n-plus-one' for a DDL / session-control / `SELECT 1`
    * literal, 'opaque' for a pre-built statement passed by name, 'lookup'
@@ -297,6 +317,11 @@ class NPlusOneModule extends BaseModule {
    */
   _rawDriverArgKind(line, code, matched, argStart) {
     if (!RAW_DRIVER_RE.test(matched)) return 'lookup';
+    // A function as the first argument is never SQL text: `pool.run(() =>
+    // app.fetch(…))` is a task pool limiting concurrency (hono ssg.ts:243,
+    // :265), not a driver pool. Read on the masked line — the callback's
+    // shape is code.
+    if (CALLBACK_ARG_RE.test(code.slice(argStart - 1))) return 'not-n-plus-one';
     const arg = line.slice(argStart - 1); // raw, including the `(` or backtick: the SQL text is inside the quotes
     const literal = /^[`(]\s*(['"`])([\s\S]*?)(?:\1|$)/.exec(arg) || /^`([\s\S]*?)(?:`|$)/.exec(arg);
     const sqlText = literal ? (literal[2] !== undefined ? literal[2] : literal[1]) : null;

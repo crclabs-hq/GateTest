@@ -42,10 +42,18 @@ name: CI — merge gate
 # it gives the job one 60-minute budget, so a slow step (tests, next build)
 # is not killed at 10 minutes.
 #
-# Enforcement: there is no Gluecron-side required-check binding yet. The
-# merge contract is process-level — a PR merges only against a recorded
-# GREEN run id of this workflow on the exact head, plus an independent
-# review, both recorded on the PR (see GitHub PR #994).
+# Enforcement (2026-10-15, per the Gluecron session, verified on Gluecron
+# 43615ef): Gluecron fires `pull_request` for PRs opened by MCP, REST or
+# the web UI and on every push to the head (synchronize), and its required
+# check counts any GREEN run on the head sha of the workflow named EXACTLY
+# "CI — merge gate". The `name:` above is therefore load-bearing: its one
+# definition is GLUECRON_MERGE_GATE in scripts/ops/required-checks.js, and
+# tests/gluecron-merge-gate.test.js fails on a rename or a dropped trigger.
+# The PR, the independent review comment and the merge (`merge_pr`) all
+# live on Gluecron; GitHub main is a mirror the box pulls until the origin
+# flip. The full contract has one home: docs/handoff/LEDGER.json
+# `mergeContract`. (It replaces the process-level contract of GitHub PR
+# #994, under which merges executed on GitHub.)
 
 on:
   push:
@@ -183,6 +191,13 @@ jobs:
 
       - name: No module flags inert code (false-positive gate)
         run: node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js
+
+      # The pipelines `gatetest --ci-init` writes for customers (GitHub,
+      # GitLab, CircleCI, Bitbucket, Gluecron), every shell line executed on
+      # a fixture clone, plus a planted-credential control. Until 2026-10-15
+      # none had ever run, and every one ran the wrong npm package.
+      - name: Customer CI templates run end to end
+        run: node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js
 
       # CLAUDE.md's "self-scan LAST" rule is about judging the tree as pushed:
       # everything after this step either writes gitignored output (.gatetest/,
