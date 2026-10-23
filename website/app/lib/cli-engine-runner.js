@@ -101,6 +101,33 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
   return { filesWritten, filesSkipped, bytesWritten };
 }
 
+/**
+ * The engine's root cause (src/core/root-cause.js), made true for a hosted
+ * scan. Two of its three fields describe the scanner's temp workspace, not
+ * the customer's repository: `since` blames into the one synthetic
+ * "scan seed" commit below (it would name that commit as the culprit), and
+ * the local replay command carries the temp path. `since` becomes an honest
+ * "not checked"; the replay runs from the customer's checkout root.
+ * `why` is the engine's own classification and passes through unchanged.
+ *
+ * @param {object|null|undefined} rootCause
+ * @param {string} workspaceRoot
+ * @returns {{why: string, since: object, sinceText: string, replay: string}|null}
+ */
+function hostedRootCause(rootCause, workspaceRoot) {
+  if (!rootCause || typeof rootCause !== 'object' || !rootCause.why) return null;
+  const notChecked = 'not checked — a hosted scan reads a snapshot of the files, not the repository history';
+  const replay = typeof rootCause.replay === 'string'
+    ? rootCause.replay.split(workspaceRoot).join('.')
+    : null;
+  return {
+    why: String(rootCause.why),
+    since: { sha: null, subject: notChecked, author: null, date: null },
+    sinceText: notChecked,
+    replay: replay || 'gatetest --suite full --project .',
+  };
+}
+
 function seedGitRepo(workspaceRoot) {
   // Lightweight git seed so modules that need `HEAD~1` or `origin/main` have
   // something to diff against. Failure is non-fatal — git-dependent modules
@@ -339,6 +366,10 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // above lose all of that). Consumers render THIS when present.
       findings: Array.isArray(summary.findings) ? summary.findings.slice(0, 500) : [],
       findingSummary: summary.findingSummary || null,
+      // Root cause of a BLOCKED run (move 12), so the hosted PR comment can
+      // say why — until 2026-10-15 it was dropped here and only the Action
+      // comment ever carried one. Null on a passed run.
+      rootCause: hostedRootCause(summary.rootCause, workspaceRoot),
       duration: Date.now() - started,
       engine: 'cli',
       engineMeta: {
@@ -382,6 +413,7 @@ module.exports = {
   translateSummary,
   writeFilesToWorkspace,
   isPathSafe,
+  hostedRootCause,
   DEFAULT_SUITE,
   MAX_WORKSPACE_BYTES,
   DETAIL_CAP_PER_MODULE, HOSTED_UNSAFE_MODULES };

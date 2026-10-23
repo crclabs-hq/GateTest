@@ -54,8 +54,7 @@ describe('AsyncIterationModule — async reducer', () => {
     write(tmp, 'src/a.ts', [
       'export async function sum(arr) {',
       '  return arr.reduce(async (acc, x) => {',
-      '    const prev = await acc;',
-      '    return prev + x;',
+      '    return acc + (await load(x));', // acc is a Promise from the 2nd step on: never awaited
       '  }, 0);',
       '}',
       '',
@@ -297,5 +296,54 @@ describe('AsyncIterationModule — matches on the masked line', () => {
     const r = await run(tmp);
     const names = r.checks.filter((c) => c.passed === false).map((c) => c.name);
     assert.deepStrictEqual(names, ['async-iteration:async-foreach:src/a.ts:9']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A reducer that AWAITS its accumulator is the sequential idiom, not the bug
+// (2026-10-21). nest integration/microservices/src/app.controller.ts:77 —
+//   data.map(async tab => send(tab)).reduce(async (a, b) => (await a) && b)
+// The defect the rule names is an accumulator nobody unwraps (`acc + x` on a
+// Promise); here `a` is awaited on every step, so the Promise chain is the
+// point. The previous positive control awaited `acc` too and so pinned the
+// idiom as an error — it now fails to await it.
+// ---------------------------------------------------------------------------
+
+describe('AsyncIterationModule — async reducer that awaits its accumulator', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ai-red-await-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const hits = (r) => r.checks.filter((c) => c.name && c.name.startsWith('async-iteration:async-reduce:') && !c.passed);
+
+  it('silent: (await a) && b, block form with `await acc`, async function form', async () => {
+    write(tmp, 'src/app.controller.ts', [
+      'function all(data, send) {',
+      '  return data',
+      '    .map(async tab => send(tab))',
+      '    .reduce(async (a, b) => (await a) && b);',
+      '}',
+      'async function sum(arr) {',
+      '  return arr.reduce(async (acc, x) => {',
+      '    const prev = await acc;',
+      '    return prev + x;',
+      '  }, 0);',
+      '}',
+      'const r = arr.reduce(async function (acc, x) { return (await acc).concat(x); }, []);',
+      '',
+    ].join('\n'));
+    assert.deepStrictEqual(hits(await run(tmp)), []);
+  });
+
+  it('still fires: the accumulator is never awaited, or a different name is', async () => {
+    write(tmp, 'src/a.ts', [
+      'const a = arr.reduce(async (acc, x) => acc + (await load(x)), 0);',            // 1
+      'const b = arr.reduce(async (acc, x) => { return acc.concat(await f(x)); }, []);', // 2
+      'const c = arr.reduce(async (acc, x) => (await other) && x, true);',            // 3
+      'const d = arr.reduce(async (acc, x) => await check(acc, x), true);',           // 4 acc passed, not awaited
+      'const e = arr.reduce(async (accumulator, x) => (await acc) && x, true);',      // 5
+      "const f = arr.reduce(async (acc, x) => { log('await acc'); return acc; }, 0);", // 6 inside a string
+      '',
+    ].join('\n'));
+    assert.deepStrictEqual(hits(await run(tmp)).map((h) => h.line), [1, 2, 3, 4, 5, 6]);
   });
 });

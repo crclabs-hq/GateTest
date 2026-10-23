@@ -70,6 +70,8 @@ export interface RankedFinding {
   severity: "error" | "warning" | "info";
   confidence: number;
   blocking: boolean;
+  /** move 14: "model" when a model's judgment produced it (labelled on the PR comment) */
+  verdictSource?: "deterministic" | "model";
   file: string | null;
   line: number | null;
   message: string;
@@ -88,6 +90,14 @@ export interface FindingSummary {
   hiddenLowConfidence: number;
 }
 
+/** Why a BLOCKED run blocked (src/core/root-cause.js, made hosted-true by cli-engine-runner). */
+export interface RootCause {
+  why: string;
+  since: { sha: string | null; subject: string | null; author: string | null; date: string | null };
+  sinceText: string;
+  replay: string;
+}
+
 interface EngineDispatchResult {
   modules: ModuleResultEnvelope[];
   totalIssues: number;
@@ -96,6 +106,8 @@ interface EngineDispatchResult {
   /** ranked + deduped (CLI engine only; the in-memory runTier has no registry) */
   findings?: RankedFinding[];
   findingSummary?: FindingSummary | null;
+  /** CLI engine, BLOCKED runs only */
+  rootCause?: RootCause | null;
 }
 
 interface CliEngineRunner {
@@ -113,6 +125,7 @@ interface CliEngineRunner {
     engineMeta?: Record<string, unknown>;
     findings?: RankedFinding[];
     findingSummary?: FindingSummary | null;
+    rootCause?: RootCause | null;
   }>;
 }
 
@@ -214,6 +227,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
           engineMeta: cliResult.engineMeta,
           findings: cliResult.findings || [],
           findingSummary: cliResult.findingSummary || null,
+          rootCause: cliResult.rootCause || null,
         };
       }
       // eslint-disable-next-line no-console

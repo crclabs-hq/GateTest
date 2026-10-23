@@ -19,7 +19,7 @@ const path   = require('path');
 const os     = require('os');
 const vm     = require('vm');
 const https  = require('https');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const { verifyGeneratedTest } = require('./bidirectional-test-gate');
 const {
   recordFixEvent,
@@ -30,6 +30,9 @@ const {
 const { CHEAP_MODEL } = require('./engine-models');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('./anthropic-config');
 const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('./convergence-guard');
+const { diffLineOps } = require('./line-diff');
+const { judgeFixes, tailOutput, scrubLocalPaths } = require('./fix-proof');
+const { repoRelative } = require('./repo-path');
 
 const TIMEOUT_MS      = 90_000;
 const TEST_TIMEOUT_MS = 15_000;
@@ -220,17 +223,26 @@ function _runTests(testFile, timeout) {
   // (exit 1 on failure) even when the orchestrator is called from inside a test suite.
   const childEnv = { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
+  // The output is kept on a pass too (its tail): the fix PR prints the same
+  // command's before/after output, and "passed" with nothing to show is a
+  // claim the reader cannot check (MOVE 8, 2026-10-15).
   try {
-    execSync(`node --test "${testFile}"`, {
+    // argv, not a shell string: the path is never parsed by a shell.
+    const out = execFileSync('node', ['--test', testFile], {
       timeout,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: childEnv,
     });
-    return { passed: true, output: '' };
+    return { passed: true, output: tailOutput(String(out || '')) };
   } catch (err) {
     const out = [err.stdout, err.stderr].filter(Boolean).join('\n');
-    return { passed: false, output: out.toString().slice(0, 500) };
+    return { passed: false, output: tailOutput(out.toString()) };
   }
+}
+
+/** The command `_runTests` runs, as the fix PR prints it. */
+function _testCommand(testFile, projectRoot) {
+  return `node --test ${repoRelative(projectRoot, testFile)}`;
 }
 
 // ── Scoring ───────────────────────────────────────────────────────────────────
@@ -455,6 +467,13 @@ async function runFixOrchestration(opts) {
       }
 
       if (winner.rank <= 2) {
+        // Before/after proof (MOVE 8, 2026-10-15): the SAME test command on
+        // the original (on disk now — the candidate loop restored it in its
+        // finally) and on the winner. The PR body prints both outputs, so
+        // "fixed" is something the reviewer can read, not take on trust. A
+        // test that passed before too is reported as not showing the bug.
+        const beforeResult = testFile ? _runTests(testFile, TEST_TIMEOUT_MS) : null;
+
         fs.writeFileSync(filePath, winner.code, 'utf-8');
 
         // Proof (THE-FIFTY move 8): re-run ONLY the failing test file, fresh,
@@ -464,13 +483,23 @@ async function runFixOrchestration(opts) {
         // green is still reported, never silently swallowed into `fixed: true`.
         let verified = null;
         let verifiedSummary = null;
+        let afterResult = testFile ? winner.testResult : null;
         if (enforceNoTestEdit) {
           const verifyResult = _runTests(testFile, TEST_TIMEOUT_MS);
+          afterResult = verifyResult;
           verified = verifyResult.passed;
           verifiedSummary = verifyResult.passed
             ? 'failing test file passed on re-run'
-            : (verifyResult.output || 'failing test file still red on re-run').slice(0, 500);
+            : (verifyResult.output || 'failing test file still red on re-run').slice(-500);
         }
+        const testProof = testFile && afterResult
+          ? {
+              label: repoRelative(projectRoot, testFile),
+              command: _testCommand(testFile, projectRoot),
+              before: beforeResult ? { passed: beforeResult.passed, output: scrubLocalPaths(beforeResult.output, projectRoot) } : null,
+              after: { passed: afterResult.passed, output: scrubLocalPaths(afterResult.output, projectRoot) },
+            }
+          : null;
 
         // Bidirectional gate — verify the fix with negative + positive controls.
         // Advisory only: the fix ships regardless. maxCorrections:0 prevents
@@ -530,6 +559,7 @@ async function runFixOrchestration(opts) {
           dryRun:     false,
           advisory:   winner.rank === 2 ? 'Some tests remain amber — review before merging' : null,
           loop:       guard.getResult(),
+          testProof,
           ...(enforceNoTestEdit ? {
             verified,
             verifiedSummary,
@@ -543,7 +573,7 @@ async function runFixOrchestration(opts) {
       // the guard the persistent failure as this iteration's finding: if
       // the SAME error comes back next attempt (own-fix re-flag / identical
       // set), stop now instead of spending another round on it.
-      priorError = winner.syntaxError || winner.testOutput || 'all hypotheses failed syntax';
+      priorError = winner.syntaxError || (winner.testOutput || '').slice(-500) || 'all hypotheses failed syntax';
       const guardStep = guard.step({
         findingIds: [priorError],
         fixed: [{ id: priorError, change: `attempt ${attempt}: ${H_NAMES[winner.index]} hypothesis` }],
@@ -583,7 +613,10 @@ async function runFixOrchestration(opts) {
  *   `dryRun: true` computes every fix without writing a byte — each accepted
  *   entry carries `fixed` (the would-be content) and `original` so the caller
  *   can print the plan. `_callClaude` is the test seam, passed straight through.
- * @returns {Promise<{accepted: object[], testFiles: object[], allFixes: object[], prBody: string, failed: object[], dryRun: boolean}>}
+ *   Every accepted change is judged by the fake-fix detector
+ *   (src/core/fix-proof.js); a symptom patch is withheld — restored on disk,
+ *   moved to `failed` and listed in `withheld` — never returned as accepted.
+ * @returns {Promise<{accepted: object[], testFiles: object[], allFixes: object[], prBody: string, failed: object[], withheld: object[], fixProof: object, testRun: object, dryRun: boolean}>}
  */
 async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
   const { maxAttempts = MAX_ATTEMPTS, fileCap = 50, model = CHEAP_MODEL, dryRun = false } = opts;
@@ -633,55 +666,67 @@ async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
     }
   }
 
+  // Symptom-patch check (MOVE 8): every accepted change goes through the
+  // fake-fix detector before it is reported as a fix. A blocking verdict
+  // withholds it — the original goes back on disk (apply mode) and the file
+  // moves to `failed` with the reason. No tiers on the CLI, so no line cap:
+  // the line counts are still printed in the PR body.
+  const judgement = judgeFixes(accepted.map((a) => ({
+    file: repoRelative(projectRoot, path.isAbsolute(a.file) ? a.file : path.join(projectRoot, a.file)),
+    original: a.original,
+    fixed: a.fixed,
+    entry: a,
+  })));
+  const withheld = [];
+  for (const { fix, verdict } of judgement.withheld) {
+    if (!dryRun && typeof fix.original === 'string') {
+      const abs = path.isAbsolute(fix.entry.file) ? fix.entry.file : path.join(projectRoot, fix.entry.file);
+      fs.writeFileSync(abs, fix.original, 'utf-8');
+    }
+    withheld.push({ file: fix.entry.file, reason: verdict.reason, verdict });
+    failed.push({ file: fix.entry.file, reason: `withheld — ${verdict.reason}`, issues: fix.entry.issues });
+  }
+  const shipped = judgement.shipped.map((f) => f.entry);
+
+  const runs = shipped.map((a) => a.result && a.result.testProof).filter(Boolean);
+  const notRun = shipped.filter((a) => !(a.result && a.result.testProof)).map((a) => a.file);
+  const testRun = runs.length > 0
+    ? { state: 'ran', runs, notRun }
+    : {
+        state: 'not-run',
+        reason: dryRun
+          ? 'tests are not run under --dry-run (running them would write the candidate to disk)'
+          : 'no test was run for these changes: no test file was found for them (looked for tests/<name>.test.js|ts, __tests__/<name>.test.js and a sibling <name>.test.js), or the fix came from a stored recipe',
+      };
+
   const { composePrBody } = require('../../lib/pr-composer.js');
-  const prBody = composePrBody({ fixes: accepted.map(({ file, issues }) => ({ file, issues })) });
+  const prBody = composePrBody({
+    fixes: shipped.map(({ file, issues, original, fixed }) => ({ file, issues, original, fixed })),
+    errors: withheld.map((w) => `Withheld ${w.file}: ${w.reason}`),
+    fixProof: judgement.proof,
+    testRun,
+  });
   // The orchestrator verifies existing tests; it does not generate new ones.
-  return { accepted, testFiles: [], allFixes: accepted, prBody, failed, dryRun };
+  return { accepted: shipped, testFiles: [], allFixes: shipped, prBody, failed, withheld, fixProof: judgement.proof, testRun, dryRun };
 }
 
 // ── Dry-run plan ─────────────────────────────────────────────────────────────
 
 /**
- * Minimal line diff: `-` for lines only in `before`, `+` for lines only in
- * `after`, unchanged lines omitted. Common prefix/suffix are stripped first;
- * the remaining middle is aligned with an LCS when it is small enough to be
- * worth it and shown as a whole-block replacement otherwise. It is a plan
- * for a human to read, not a patch for a tool to apply.
+ * Minimal line diff for the dry-run plan: `-` for lines only in `before`,
+ * `+` for lines only in `after`, unchanged lines omitted. The alignment is
+ * the one line diff every fix path shares (`./line-diff`) — the same counts
+ * the fix PR's lines-changed cap and the symptom-patch check read. It is a
+ * plan for a human to read, not a patch for a tool to apply. A rewrite too
+ * large to align exactly comes back as one block with `exact: false`; the
+ * plan then prints the proven lower bound, not the block's counts.
  */
 function _lineDiff(before, after) {
-  const a = String(before ?? '').split(/\r?\n/);
-  const b = String(after ?? '').split(/\r?\n/);
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  let endA = a.length, endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
-  const midA = a.slice(start, endA);
-  const midB = b.slice(start, endB);
-  const out = [];
-  if (midA.length * midB.length <= 250_000) {
-    // LCS table over the changed middle only.
-    const n = midA.length, m = midB.length;
-    const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
-    for (let i = n - 1; i >= 0; i--) {
-      for (let j = m - 1; j >= 0; j--) {
-        dp[i][j] = midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
-    }
-    let i = 0, j = 0;
-    while (i < n && j < m) {
-      if (midA[i] === midB[j]) { i++; j++; }
-      else if (dp[i + 1][j] >= dp[i][j + 1]) out.push(`-${midA[i++]}`);
-      else out.push(`+${midB[j++]}`);
-    }
-    while (i < n) out.push(`-${midA[i++]}`);
-    while (j < m) out.push(`+${midB[j++]}`);
-  } else {
-    for (const l of midA) out.push(`-${l}`);
-    for (const l of midB) out.push(`+${l}`);
-  }
+  const { ops, prefix, exact, changedAtLeast } = diffLineOps(before, after);
+  const out = ops.filter((o) => o.op !== ' ').map((o) => `${o.op}${o.text}`);
   const removed = out.filter((l) => l[0] === '-').length;
   const added = out.length - removed;
-  return { lines: out, added, removed, firstLine: start + 1 };
+  return { lines: out, added, removed, firstLine: prefix + 1, exact, changedAtLeast };
 }
 
 /**
@@ -699,7 +744,8 @@ function formatDryRunPlan(accepted, opts = {}) {
   let notChecked = 0;
   for (const fix of accepted || []) {
     const diff = _lineDiff(fix.original ?? '', fix.fixed ?? '');
-    const header = `--- ${fix.file}  (+${diff.added} -${diff.removed}, from line ${diff.firstLine}` +
+    const counts = diff.exact ? `+${diff.added} -${diff.removed}` : `more than ${diff.changedAtLeast} lines changed, shown as one block`;
+    const header = `--- ${fix.file}  (${counts}, from line ${diff.firstLine}` +
       `${fix.result?.hypothesis ? `, hypothesis ${fix.result.hypothesis}` : ''})`;
     const issueLines = (fix.issues || []).map((s) => `    issue: ${s}`);
     const shown = diff.lines.slice(0, maxDiffLines).map((l) => `    ${l}`);

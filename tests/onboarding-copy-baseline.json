@@ -8,9 +8,6 @@
   "website/app/components/LiveScanTerminal.tsx": {
     "colour": 9
   },
-  "website/app/components/NotifySignup.tsx": {
-    "colour": 2
-  },
   "website/app/components/UrlScanFlow.tsx": {
     "colour": 11
   },
@@ -44,10 +41,6 @@
   },
   "website/app/github/installed/page.tsx": {
     "colour": 3
-  },
-  "website/app/playground/page.tsx": {
-    "colour": 9,
-    "duration": 1
   },
   "website/app/preview/_components/LiveRun.tsx": {
     "duration": 3

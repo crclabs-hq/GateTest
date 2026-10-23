@@ -232,12 +232,18 @@ our competition"):** the merge gate is `.gluecron/workflows/ci.yml` on
 `ccantynz/gatetest` (#994); the deploy source and scheduled bots moved in
 #1000 (`docs/ops/off-github.md` is the inventory; the box's origin flip to
 Gluecron is a Craig-hands runbook step in `docs/deploy/PULL-DEPLOY.md`, and
-until it runs the box deploys from GitHub main, kept content-synced).
-**The merge contract: a measured Gluecron `ci.yml` GREEN run on the PR's
-exact head, plus an independent review by an agent that did not write the
-change, both recorded on the PR** (enforcement note in the workflow header;
-Engineering Standard rule 5). GitHub Actions is NOT the gate anymore and
-its billing state is irrelevant to merges. The GitHub App / Marketplace /
+until it runs the box deploys from GitHub main, which moves only by a mirror
+push after each Gluecron merge).
+**The merge contract is Gluecron-native (2026-10-15; its one statement is
+`docs/handoff/LEDGER.json` `mergeContract`): the PR is opened on Gluecron;
+a GREEN `ci.yml` run ("CI — merge gate", which Gluecron's required check
+counts on the head sha) on the PR's exact head, plus an independent review
+by an agent that did not write the change, posted on the Gluecron PR; then
+`merge_pr` on Gluecron.** GitHub main is a mirror for the box until the
+origin flip (enforcement note in the workflow header; Engineering Standard
+rule 5). Never gh, GitHub PRs, GitHub Actions or the GitHub API for repo
+work (Craig 15 Oct: "we run on Gluecron for repo and Tallrig for anything
+else"); GitHub Actions' billing state is irrelevant to merges. The GitHub App / Marketplace /
 webhooks remain the CUSTOMER distribution surface — that half of dual-host
 is unchanged.
 
@@ -612,6 +618,7 @@ When something breaks:
 2. Build website — `cd website && npx next build`
 3. Verify all modules load — `node bin/gatetest.js --list`
 4. Update Known Issues in `docs/ROADMAP.md` if anything found (resolved ones move to `docs/HISTORY.md`); update `docs/THE-FIFTY.md` status for any move that landed
+4b. **Owner docs, every session — including one that changed no code (Craig 2026-10-21: "we can never rely on docs if you dont update them every session").** Re-measure what you can (`/api/platform-status`, `npm view`, git — against Gluecron main, the code of record, never the frozen GitHub mirror), write what you measured and anything Craig told you into `docs/handoff/LEDGER.json` and `docs/ops/blocking-on-craig.json`, and set their `asOf` / `updated` to today — the date means "checked", not "edited". Never report a status from either file as current without re-measuring it or saying its date. The Stop hook enforces this (`scripts/ops/owner-docs-fresh.js`).
 5. Commit and push everything; open the PR as a draft, drive it green, merge it, restart the branch from `main` — a branch left unmerged is work the customer cannot use
 6. Leave the codebase in a WORKING state
 7. If a principle in `docs/DOCTRINE.md` was proven or disproven this session, change it there and say why

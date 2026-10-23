@@ -17,10 +17,14 @@
  *     RETURN, sent once the run is over (free-suite.js `describeFreeRun`).
  *     A returned module has its own card ("not checked" when skipped) and
  *     is never also locked; "N of M checked" counts the cards that produced
- *     a result (`moduleWasChecked`), so the number is the run's own. Until 2026-10-16 these came from a list computed when the
- *     route loaded: with the engine unresolvable it was `[]`, the run fell
- *     back to runTier and ran four modules, and the page said "0 of 122"
- *     and listed those four as locked.
+ *     a result (`moduleWasChecked`), so the number is the run's own. Until
+ *     2026-10-16 these came from a list computed when the route loaded:
+ *     with the engine unresolvable it was `[]`, the run fell back to runTier
+ *     and ran four modules, and the page said "0 of 122" and listed those
+ *     four as locked. Locked modules are NEVER progress (onboarding PR 3:
+ *     counting them made the bar read 118 of 122 before any module had
+ *     finished); progress is finished free-suite modules only
+ *     (lib/scan-progress.js), announced by name on `start`.
  *   - `engine` and `engineNote` on `complete`: a run the engine did not
  *     judge (the runTier fallback) carries no grade and says why.
  *
@@ -29,11 +33,11 @@
  * the engine in a temp workspace.
  *
  * Event types:
- *   event: start          { totalModules, freeModules (expected, or null), suite }
- *   event: module:end     { name, status, checks, issues, duration, bands? }
+ *   event: start          { totalModules, freeModules (expected, or null), modules? (the expected names), suite }
+ *   event: module:end     { name, status, checks, issues, duration, bands?, skipped? }
  *   event: module:locked  { name, category }
  *   event: complete       <same payload shape as /api/playground/scan>
- *   event: error          { error }
+ *   event: error          { code, error }  (lib/scan-error.js: a known code and its one sentence)
  *
  * Severity: every finding carries `band` (blocking / held / warning / info)
  * from the severity map (src/core/severity-map.js), the same answer the CLI
@@ -69,6 +73,12 @@ import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareToken = require("@/app/lib/share-token") as { signShare: (r: unknown) => string | null };
+// The error vocabulary the page renders (onboarding PR 3): the stream sends a
+// code and its sentence, never the raw cause, which goes to the server log.
+const scanError = require("@/app/lib/scan-error") as {
+  classifyRepoReadFailure: (message: unknown) => string;
+  scanErrorEvent: (code: string, opts?: { retryAt?: string }) => { code: string; error: string; retryAt?: string };
+};
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -203,10 +213,19 @@ export async function POST(req: NextRequest) {
       const totalModules = totalModuleCount();
       // What the engine is EXPECTED to run, asked per request (never cached
       // at load) — or null when the engine cannot be read, and then the
-      // start line names no count rather than "0 of N". The counts a reader
-      // keeps come from the run itself, on `complete`.
+      // start line names no count rather than "0 of N" and announces no
+      // names (the progress panel then grows as modules finish). The counts
+      // a reader keeps come from the run itself, on `complete`. The names
+      // are what lib/scan-progress.js lists as running until each one ends.
       const expected = hostedModulesForTier(freeSuite.FREE_SUITE_TIER);
-      send("start", { totalModules, freeModules: expected && expected.length > 0 ? expected.length : null, suite: freeSuite.FREE_SUITE_LABEL, repoUrl });
+      const announced = expected && expected.length > 0 ? expected : null;
+      send("start", {
+        totalModules,
+        freeModules: announced ? announced.length : null,
+        ...(announced ? { modules: announced } : {}),
+        suite: freeSuite.FREE_SUITE_LABEL,
+        repoUrl,
+      });
 
       try {
         const auth = await resolveRepoAuth(owner, repo);
@@ -247,14 +266,16 @@ export async function POST(req: NextRequest) {
           readSource = loaded.source;
           readTruncated = loaded.truncated;
         } catch (err) {
-          send("error", { error: `Cannot access ${owner}/${repo} (${err instanceof Error ? err.message : "tree read failed"})` });
+          const cause = err instanceof Error ? err.message : "tree read failed";
+          console.error(`[playground/stream] ${owner}/${repo}: ${cause}`);
+          send("error", scanError.scanErrorEvent(scanError.classifyRepoReadFailure(cause)));
           clearInterval(keepAlive);
           closed = true;
           controller.close();
           return;
         }
         if (files.length === 0) {
-          send("error", { error: `Cannot access ${owner}/${repo} — empty tree` });
+          send("error", scanError.scanErrorEvent("no-source"));
           clearInterval(keepAlive);
           closed = true;
           controller.close();
@@ -286,6 +307,9 @@ export async function POST(req: NextRequest) {
               // Per-module band counts from the severity map; absent on the
               // engine-fallback path, which cannot band its findings.
               ...(result.bands ? { bands: result.bands } : {}),
+              // Why a module did not run (budget, nothing to inspect): the
+              // progress row says "not checked: <reason>" (onboarding PR 3).
+              ...(result.skipped ? { skipped: result.skipped } : {}),
             });
           },
         });
@@ -397,7 +421,9 @@ export async function POST(req: NextRequest) {
         const { viewer: _viewer, ...shareable } = completePayload;
         send("complete", { ...completePayload, shareToken: shareToken.signShare(shareable) });
       } catch (err) {
-        send("error", { error: err instanceof Error ? err.message : "Scan failed" });
+        const cause = err instanceof Error ? err.message : "Scan failed";
+        console.error(`[playground/stream] ${owner}/${repo}: ${cause}`);
+        send("error", scanError.scanErrorEvent(/timed? ?out|AbortError|aborted/i.test(cause) ? "timeout" : "scan-failed"));
       } finally {
         clearInterval(keepAlive);
         closed = true;

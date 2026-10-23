@@ -28,7 +28,8 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import buildInfo from "@/app/data/build-info.json";
+// The build stamp: one definition, read per request (onboarding PR 13).
+import * as engineBuild from "@/app/lib/engine-build";
 import { isAdminRequest } from "@/app/lib/admin-auth";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { findPlaceholders } = require("@/app/lib/env-placeholder");
@@ -56,6 +57,7 @@ const catalogue = require("@/app/lib/env-catalogue") as {
   IMPORTANT: Array<{ name: string; why: string }>;
   OPTIONAL: string[];
   isSet: (name: string, env: Record<string, string | undefined>) => boolean;
+  catalogueId: (name: string) => string;
 };
 
 // Vars whose absence BREAKS a core user flow (scan / auth / payment).
@@ -101,22 +103,29 @@ export async function GET(req: NextRequest) {
     // Same REQUIRED list, same isSet() validity check as the full body below
     // — only the verdict is exposed, never which variable or why.
     const healthy = REQUIRED.every((v) => isSet(v.name));
+    const stamp = engineBuild.buildStamp();
     return NextResponse.json(
       {
         ok: true,
         healthy,
-        version: process.env.APP_VERSION ?? buildInfo.version ?? "dev",
-        commit: process.env.GIT_COMMIT ?? buildInfo.commit ?? "unknown",
+        version: stamp.version,
+        commit: stamp.commit,
         checked_at: new Date().toISOString(),
       },
       { status: healthy ? 200 : 503 },
     );
   }
 
-  // Everything below is the authenticated, full operator body. Vendor-named variables are reported under a neutral
-  // label so the response never says which AI provider the engine uses; the
-  // entry (and its `why`) stays so the readiness probe still fails on it.
-  const publicName = (name: string) => (/ANTHROPIC|OPENAI|CLAUDE/i.test(name) ? "AI_PROVIDER_API_KEY" : name);
+  // Everything below is the authenticated, full operator body. Vendor-named
+  // variables are reported under their console id (env-catalogue.js
+  // catalogueId — the ONE namer: the admin Overview and /admin/secrets/<id>
+  // use the same id), so the response never says which AI provider the engine
+  // uses; the entry (and its `why`) stays so the readiness probe still fails
+  // on it. Was a route-private regex rename of both vendor keys to one shared
+  // label: the Overview called the same missing key AI_API_KEY, and the
+  // label's /admin/secrets/<label> page resolved to nothing (review of
+  // Gluecron #6490).
+  const publicName = (name: string) => catalogue.catalogueId(name);
   const missing = REQUIRED.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));
   const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));
   const optionalMissing = OPTIONAL.filter((n) => !isSet(n)).map(publicName);
@@ -191,7 +200,7 @@ export async function GET(req: NextRequest) {
       missing_important: importantMissing.map((v) => ({ name: v.name, why: v.why })),
       // Set, but not real. Never echoes the value — only the name and why it
       // cannot be genuine.
-      invalid_placeholders: placeholders,
+      invalid_placeholders: placeholders.map((p: { name: string; reason: string }) => ({ ...p, name: publicName(p.name) })),
       missing_optional: optionalMissing,
       stripe: { mode: stripeMode, warning: stripeWarning },
       // Brand each platform variable resolves from (tallrig / legacy),

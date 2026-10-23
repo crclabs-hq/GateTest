@@ -26,6 +26,15 @@
  */
 
 const MAX_ATTEMPTS = 5;
+/**
+ * A row in status='running' longer than this is stuck: its worker is gone.
+ * One definition — reclaimStuck requeues by it, and the admin Overview's
+ * worker panel (admin-overview.ts → classifyWorker) judges a running row by
+ * it, so "busy on a long job" can never outlive what the queue itself calls
+ * stuck (review of Gluecron #6490, 2026-10-16: a worker that died mid-job
+ * read "Gate held" for up to 24 h).
+ */
+const STUCK_RUNNING_MINUTES = 5;
 const RETRY_BACKOFF_SECONDS = [30, 120, 300, 900, 1800]; // 30s, 2m, 5m, 15m, 30m
 
 /**
@@ -440,7 +449,7 @@ async function getQueueDepth(sql) {
 
 /**
  * Reclaim jobs that have been in status='running' for longer than the
- * stuck threshold (5 minutes). Vercel kills functions at 60s, but retries,
+ * stuck threshold (STUCK_RUNNING_MINUTES). Vercel kills functions at 60s, but retries,
  * network blips, or a crashed tick can leave a row orphaned.
  *
  * @param {Function} sql
@@ -455,7 +464,7 @@ async function reclaimStuck(sql) {
     SET status = 'queued',
         last_error = COALESCE(last_error, 'reclaimed from stuck running state')
     WHERE status = 'running'
-      AND started_at < NOW() - INTERVAL '5 minutes'
+      AND started_at < NOW() - make_interval(mins => ${STUCK_RUNNING_MINUTES}::int)
     RETURNING id
   `;
   return Array.isArray(rows) ? rows.length : 0;
@@ -529,5 +538,6 @@ module.exports = {
   REPO_HOSTS,
   DEFAULT_HOST,
   MAX_ATTEMPTS,
+  STUCK_RUNNING_MINUTES,
   RETRY_BACKOFF_SECONDS,
 };
