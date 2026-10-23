@@ -26,6 +26,7 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
 const { FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
+const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
 
 class ExplorerModule extends BaseModule {
   constructor() {
@@ -577,8 +578,12 @@ class ExplorerModule extends BaseModule {
       });
     }
 
-    // Take screenshot for visual record
-    const screenshotDir = path.resolve(this._getProjectRoot(), '.gatetest/screenshots');
+    // Take screenshot for visual record — under the artifact root
+    // (`.gatetest/screenshots` by default, the --report-dir otherwise), and
+    // not at all under --no-artifacts (move 17: it ignored both until
+    // 2026-10-15). The checks above never depended on the image.
+    if (artifactsDisabled()) return;
+    const screenshotDir = path.join(resolveMemoryRoot(this._getProjectRoot()), 'screenshots');
     if (!fs.existsSync(screenshotDir)) {
       fs.mkdirSync(screenshotDir, { recursive: true });
     }
@@ -598,14 +603,13 @@ class ExplorerModule extends BaseModule {
   }
 
   _generateCoverageMap(config, result) {
-    const reportDir = path.resolve(config.projectRoot, '.gatetest/reports');
-    if (!fs.existsSync(reportDir)) {
-      fs.mkdirSync(reportDir, { recursive: true });
-    }
-
-    // The coverage map will be populated as interactions are recorded
+    // Until 2026-10-15 this created an empty `<project>/.gatetest/reports/`
+    // and reported a coverage map "generated" there — no file was ever
+    // written (Doctrine #1: success that did not happen). No map exists yet,
+    // so nothing is written and the check says so.
     result.addCheck('explorer:coverage-map', true, {
-      message: 'Interactive coverage map generated at .gatetest/reports/',
+      severity: 'info',
+      message: 'Interactive coverage map: not available yet — interactions are reported as checks above',
     });
   }
 }

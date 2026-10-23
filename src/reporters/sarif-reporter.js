@@ -7,7 +7,6 @@
 const fs = require('fs');
 const path = require('path');
 const { siteUrl } = require('../core/site-url');
-const { REPORT_FILE_NAMES } = require('../core/report-paths');
 // The SARIF driver version is shown next to every alert in GitHub Security.
 // It was hardcoded at '1.1.0' while the product shipped 1.61.0 — customers
 // reading their own security tab saw a version that never existed in this
@@ -17,6 +16,7 @@ const PKG_VERSION = require('../../package.json').version;
 const { isBlockingFinding } = require('../core/confidence');
 const { REPORT_SCHEMA_VERSION, blocksGate } = require('../core/report-schema');
 const { getComplianceMapping, hasExplicitMapping } = require('../core/compliance-mappings');
+const { writableReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 
 // Module → CWE / security-severity mapping. The OWASP category is NOT here:
 // it comes from src/core/compliance-mappings.js, the one table the CISO
@@ -171,12 +171,13 @@ class SarifReporter {
   }
 
   _onSuiteEnd(summary) {
+    // Move 17: through the one report-location definition, so --report-dir
+    // and --no-artifacts reach SARIF too (it hardcoded
+    // <project>/.gatetest/reports until 2026-10-15 and wrote into the
+    // checkout under --report-dir).
+    const reportDir = writableReportDir(this.config);
+    if (!reportDir) return;
     const sarif = this._buildSarif(summary);
-    const reportDir = path.join(this.config.projectRoot, '.gatetest', 'reports');
-    if (!fs.existsSync(reportDir)) {
-      fs.mkdirSync(reportDir, { recursive: true });
-    }
-
     const outputPath = path.join(reportDir, REPORT_FILE_NAMES.sarif);
     fs.writeFileSync(outputPath, JSON.stringify(sarif, null, 2));
   }

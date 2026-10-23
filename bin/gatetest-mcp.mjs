@@ -83,6 +83,15 @@ const { aiFix } = require('../src/core/ai-fix-engine.js');
 const { MemoryStore } = require('../src/core/memory.js');
 const { computeSmartSuite } = require('../src/core/smart-suite-selector.js');
 const { apiBaseUrl, siteUrl } = require('../src/core/site-url.js');
+const { applyEmbedderArtifactPolicy, resolveVisualStorage, artifactsDisabled } = require('../src/core/report-paths.js');
+
+// Move 17 (2026-10-15): this server scans checkouts it does not own, and
+// until now every scan_local / run_module / verify_fix wrote eight files
+// into `<checkout>/.gatetest/` (reports, history, memory) — the CLI had
+// --no-artifacts, this surface never used it. Applied at load, before any
+// GateTest is constructed, so every tool below inherits it. An operator who
+// wants the reports names an ABSOLUTE GATETEST_REPORT_DIR for the server.
+const ARTIFACT_POLICY = applyEmbedderArtifactPolicy(process.env);
 
 // Derived, never typed. Two hardcoded '1.59.0' literals had drifted two
 // releases behind package.json, and this string is what an MCP client shows
@@ -1268,7 +1277,11 @@ async function handleAuditLog(args) {
     const runs = Array.isArray(scans?.runs) ? scans.runs.slice(-limit).reverse() : [];
     const lines = [`## GateTest Audit Log for \`${projectPath}\``, ''];
     if (totalScans === 0) {
-      lines.push('No scans on record. Run GateTest at least once to populate the memory store.');
+      lines.push('No scans on record. Run the GateTest CLI in this checkout at least once to populate the memory store.');
+      // Move 17: say why MCP scans did not add to it, rather than implying they would.
+      if (ARTIFACT_POLICY.mode === 'none') {
+        lines.push('Scans run through this MCP server write nothing into the checkout, so they are not recorded here — give the server an absolute GATETEST_REPORT_DIR to keep a history.');
+      }
       return { content: [{ type: 'text', text: lines.join('\n') }] };
     }
     lines.push(`**Total scans:** ${totalScans}  |  **Showing:** last ${runs.length} (newest first)`);
@@ -1684,6 +1697,9 @@ async function handleCaptureScreenshot(args) {
   }
 }
 
+const NOT_RECORDED_NOTE =
+  ' Not recorded: artifacts are off in this process (GATETEST_NO_ARTIFACTS=1, the MCP default), so no current/diff PNG exists and no comparison is shown — this is NOT a "no change" result. Set an absolute GATETEST_REPORT_DIR on the server to record them.';
+
 function listBaselineTree(baselineDir) {
   const triples = [];
   let platforms = [];
@@ -1712,6 +1728,24 @@ function listBaselineTree(baselineDir) {
   return triples;
 }
 
+/**
+ * Baselines across every directory a run can have recorded one in (the
+ * committed baselineDir and, under a report dir, the artifactDir), each
+ * (platform, viewport, slug) once. `dir` is where the baseline was found —
+ * the first directory listed wins, as the module compares the committed
+ * baseline before one it wrote itself.
+ */
+function listBaselineTrees(dirs) {
+  const seen = new Map();
+  for (const dir of dirs) {
+    for (const t of listBaselineTree(dir)) {
+      const key = `${t.platform}\0${t.viewport}\0${t.slug}`;
+      if (!seen.has(key)) seen.set(key, { ...t, dir });
+    }
+  }
+  return [...seen.values()];
+}
+
 async function handleGetVisualDiff(args) {
   const { path: projectPath, route, platform, viewport, panel, baselineDir: explicitDir, maxWidth, includeFacts } = args;
 
@@ -1720,22 +1754,26 @@ async function handleGetVisualDiff(args) {
   }
 
   try {
-    // Resolve baselineDir exactly like the visualRegression module does.
-    let baselineDir = explicitDir;
-    if (!baselineDir) {
-      const cfg = new GateTestConfig(projectPath);
-      const moduleCfg = cfg.getModuleConfig('visualRegression') || {};
-      baselineDir = moduleCfg.baselineDir || nodePath.join(projectPath, '.gatetest', 'visual-baselines');
-    }
+    // Resolve the storage dirs through the module's own definition
+    // (report-paths.js resolveVisualStorage): under GATETEST_REPORT_DIR the
+    // module records baselines and current/diff PNGs in
+    // <report-dir>/visual-baselines, not in the project.
+    const moduleCfg = new GateTestConfig(projectPath).getModuleConfig('visualRegression') || {};
+    const { baselineDir, artifactDir } = resolveVisualStorage(projectPath, explicitDir ? { ...moduleCfg, baselineDir: explicitDir } : moduleCfg);
+    const searched = [...new Set([baselineDir, artifactDir])];
+    const artifactsOff = artifactsDisabled();
 
-    const triples = listBaselineTree(baselineDir);
+    const triples = listBaselineTrees(searched);
     if (triples.length === 0) {
       return {
         content: [{
           type: 'text',
           text:
-            `No visual baselines found under ${baselineDir}.\n` +
-            'Run the visualRegression module first (suite "web" or "wp" with a target URL) to create baselines.',
+            `No visual baselines found under ${searched.join(' or ')}.\n` +
+            'Run the visualRegression module first (suite "web" or "wp" with a target URL) to create baselines.' +
+            (artifactsOff
+              ? '\nNot checked: artifacts are off in this process (GATETEST_NO_ARTIFACTS=1, the MCP default), so a run records no baseline and no current/diff PNG — only a baseline committed in the project can be shown. Set an absolute GATETEST_REPORT_DIR on the server to record them.'
+              : ''),
         }],
       };
     }
@@ -1766,15 +1804,17 @@ async function handleGetVisualDiff(args) {
             (resolvedPlatform
               ? `No baseline for route "${route}" (slug \`${slug}\`) under platform \`${resolvedPlatform}\`, viewport \`${resolvedViewport}\`.`
               : `Multiple platforms exist — pass \`platform\` explicitly.`) +
-            `\n\nAvailable baselines in ${baselineDir}:\n${listing}${triples.length > 60 ? `\n…and ${triples.length - 60} more` : ''}`,
+            `\n\nAvailable baselines in ${searched.join(' and ')}:\n${listing}${triples.length > 60 ? `\n…and ${triples.length - 60} more` : ''}`,
         }],
       };
     }
 
-    const viewportDir = nodePath.join(baselineDir, match.platform, match.viewport);
-    const baselinePath = nodePath.join(viewportDir, `${slug}.png`);
-    const currentPath = nodePath.join(viewportDir, 'current', `${slug}.png`);
-    const diffPath = nodePath.join(viewportDir, 'diff', `${slug}.png`);
+    // The baseline lives where listBaselineTrees found it; the per-run
+    // current/diff PNGs are artifacts, recorded under artifactDir.
+    const baselinePath = nodePath.join(match.dir, match.platform, match.viewport, `${slug}.png`);
+    const runDir = nodePath.join(artifactDir, match.platform, match.viewport);
+    const currentPath = nodePath.join(runDir, 'current', `${slug}.png`);
+    const diffPath = nodePath.join(runDir, 'diff', `${slug}.png`);
 
     const available = {
       baseline: fsSync.existsSync(baselinePath),
@@ -1812,7 +1852,7 @@ async function handleGetVisualDiff(args) {
         return {
           content: [{
             type: 'text',
-            text: `Panel "${resolvedPanel}" does not exist yet for ${route} (${match.viewport}). Available: ${Object.keys(available).filter((k) => available[k]).join(', ')}.`,
+            text: `Panel "${resolvedPanel}" does not exist yet for ${route} (${match.viewport}). Available: ${Object.keys(available).filter((k) => available[k]).join(', ')}.` + (artifactsOff ? NOT_RECORDED_NOTE : ''),
           }],
         };
       }
@@ -1837,6 +1877,11 @@ async function handleGetVisualDiff(args) {
         ` (${Math.round(capped.buffer.length / 1024)} KB${capped.downscaled ? ', downscaled to fit payload budget' : ''})` +
         (resolvedPanel === 'composite' ? '. Order: baseline | current | diff.' : ''),
     );
+
+    // No diff on disk under artifacts-off is "not recorded", never "no change".
+    if (artifactsOff && !available.diff) {
+      response.content.push({ type: 'text', text: NOT_RECORDED_NOTE.trim() });
+    }
 
     // Visual facts — changed-region bounding boxes clustered from the raw
     // diff PNG (fs-only here; the full selector/computed-style mapping
@@ -2583,14 +2628,24 @@ if (isMain || startedByProxyBin) {
   // one — there is no other signal a user gets that it is alive and ready
   // for a client to connect. One line, stderr only (stdout is the JSON-RPC
   // stream and must stay clean).
-  process.stderr.write(`GateTest MCP server listening on stdio, ${TOOLS.length} tools\n`);
+  process.stderr.write(`GateTest MCP server listening on stdio, ${TOOLS.length} tools; ${describeArtifactPolicy(ARTIFACT_POLICY)}\n`);
   await startServer();
 }
 
-// Test-only surface — NOT part of the MCP protocol. See tests/mcp-verify-fix.test.js
-// and tests/mcp-eyes-tools.test.js.
+/** The startup line's account of where scans write (never silently). */
+function describeArtifactPolicy(policy) {
+  if (policy.mode === 'report-dir') return `scan reports go to ${policy.dir}`;
+  const dropped = policy.droppedRelative ? ` (ignored relative GATETEST_REPORT_DIR "${policy.droppedRelative}" — it would land inside each checkout; use an absolute path)` : '';
+  return `scans write nothing into the checkout${dropped}`;
+}
+
+// Test-only surface — NOT part of the MCP protocol. See tests/mcp-verify-fix.test.js,
+// tests/mcp-eyes-tools.test.js and tests/report-dir-everywhere.test.js.
 export {
   TOOLS,
+  ARTIFACT_POLICY,
+  handleScanLocal,
+  handleRunModule,
   handleVerifyFix,
   handleCaptureScreenshot,
   handleGetVisualDiff,

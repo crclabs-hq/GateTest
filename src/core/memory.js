@@ -26,7 +26,7 @@
 const fs = require('fs');
 const path = require('path');
 const { isExcludedDir } = require('./walk-excludes');
-const { resolveMemoryRoot, artifactsDisabled } = require('./report-paths');
+const { resolveMemoryRoot, resolveReportDir, artifactsDisabled } = require('./report-paths');
 
 class MemoryStore {
   constructor(projectRoot) {
@@ -325,7 +325,9 @@ class MemoryStore {
    * issues to the history log. Returns the number of new issues added.
    */
   ingestLatestReport() {
-    const reportPath = path.join(this.projectRoot, '.gatetest/reports/gatetest-report-latest.json');
+    // The report dir the JSON reporter wrote to (move 17: this hardcoded the
+    // default, so under --report-dir the memory module never saw a report).
+    const reportPath = path.join(resolveReportDir(this.projectRoot), 'gatetest-report-latest.json');
     if (!fs.existsSync(reportPath)) return { scanIngested: false, newIssues: 0 };
     let report;
     try {
