@@ -70,6 +70,20 @@ the tag's shape itself (`src/lib/workflow-dag.ts:41` (`refGlobMatch`), `:78`
 (`selectPushWorkflow`), `src/lib/push-workflow-sync.ts:285`; checked
 2026-10-16).
 
+## Public Action distribution (PR 6535, decided 2026-10-16)
+
+The public Action `uses: crclabs-hq/GateTest@v1` and the `v1` tag move:
+**decided 2026-10-16 (Craig); Not live yet.** The published action is to be
+a thin public repository on Gluecron (`action.yml` + a wrapper running
+`@gatetest/cli` from npm; no engine), named in
+`vendor/thin-action/SOURCE.json`, tagged `v1` there, then mirrored to GitHub
+for the Marketplace. `https://gluecron.com/crclabs-hq/GateTest` returned
+HTTP 404 on 2026-10-20: it is built locally and has never been pushed, and
+`@v1` is served as before. `tests/thin-action-sync.test.js` keeps its inputs
+in step with the root `action.yml`. `publish.yml` still moves `v1` on this
+repository until the GitHub mirror sequence in
+`docs/marketplace/THIN-ACTION.md` is done.
+
 ## Workflow inventory
 
 One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
