@@ -1,18 +1,9 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-22T00:05:00Z",
+  "asOf": "2026-10-23T02:40:00Z",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced; the production box still deploys from it (entry decision-box-origin-flip).",
   "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on Gluecron (gluecron_merge_pr). A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR.",
   "entries": [
-    {
-      "id": "decision-box-origin-flip",
-      "kind": "box-step",
-      "title": "URGENT: production has deployed nothing since 2026-10-12 — flip the box's deploy origin to Gluecron",
-      "ref": "runbook docs/deploy/PULL-DEPLOY.md, section \"The box-side switch\" (steps 1-4)",
-      "state": "Measured 2026-10-20 by Craig on the box: origin is git@github.com:crclabs-hq/GateTest.git at 9b42cb60 (2026-10-12). GitHub main is no longer synced, so every Gluecron merge since then (81 files) is undeployed. Preconditions verified: the box's pull-deploy.sh already has the Gluecron CI gate, and 9b42cb60 is an ancestor of Gluecron main (fast-forward OK). RE-MEASURED 2026-10-21T03:00Z (outside, read-only): gatetest.io/api/platform-status still commit 9b42cb6, lastPullDeploy \"up-to-date\" (against the frozen GitHub main), 0 failures; Gluecron main is 0bb401a, 1519 commits ahead. RE-MEASURED 2026-10-22T00:04Z: production still commit 9b42cb6 (built 2026-10-12); Gluecron main b06ddb10 is 1524 commits ahead.",
-      "nextAction": "Craig runs steps 1-4 (two Gluecron tokens keyboard-to-box, set-url, one manual tick). Then a session prioritises main's ci.yml run so the box's CI check sees GREEN on the exact main commit.",
-      "owner": "Craig"
-    },
     {
       "id": "decision-daily-ai-ceiling",
       "kind": "decision",
@@ -310,7 +301,7 @@
       "kind": "watch",
       "title": "Quiet estate check, roughly every 4 hours",
       "ref": "Probe gatetest.io/api/platform-status + tallrig.com/api/version; list Gluecron workflow runs on branch main",
-      "state": "Runs as an account-bound scheduled reminder — it DIES with the account (see docs/handoff/ACCOUNT_HANDOFF.md) MEASURED 2026-10-21T03:00Z: tallrig.com/api/platform-status healthy; gatetest.ai answers 308 to .io; npm @gatetest/cli 1.62.0, @gatetest/mcp-server 1.2.1; tags v1 = v1.62.0.",
+      "state": "Runs as an account-bound scheduled reminder — it DIES with the account (see docs/handoff/ACCOUNT_HANDOFF.md) MEASURED 2026-10-23T02:37Z: gatetest.io/api/platform-status commit 51a4bf08 = Gluecron main (built 2026-10-22T19:07Z), healthy — the box now deploys from Gluecron (decision-box-origin-flip resolved). npm @gatetest/cli 1.62.0, mcp-server 1.2.1.",
       "nextAction": "The active account recreates the reminder after any handover; expected reds documented on entries decision-cron-secret and decision-ufw-tallrig01",
       "owner": "active session account"
     },
@@ -342,36 +333,6 @@
       "owner": "Craig"
     },
     {
-      "id": "pr-6788",
-      "kind": "pr",
-      "title": "feat(auto-pr): open the fix PR on the host origin points at (Gluecron parity)",
-      "ref": "gluecron.com ccantynz/gatetest PR #6788, branch feat/auto-pr-host-parity",
-      "head": "9fd935077dc686fa9ddae0407cefb38d8066cc91",
-      "state": "Independent review CHANGES NEEDED (credential leak in message) then fixed and re-reviewed APPROVE; CI run queued",
-      "nextAction": "Merge on GREEN + APPROVE (gluecron_merge_pr)",
-      "owner": "any session"
-    },
-    {
-      "id": "pr-6790",
-      "kind": "pr",
-      "title": "fix(engine): malformed ignore lines suppress nothing; no volatile text in findings; per-file size ceiling",
-      "ref": "gluecron.com ccantynz/gatetest PR #6790, branch fix/engine-robustness",
-      "head": "72b237537a76fb1adf2394d700ed02feeb6852c1",
-      "state": "Independent review APPROVE; CI run queued",
-      "nextAction": "Merge on GREEN + APPROVE (gluecron_merge_pr)",
-      "owner": "any session"
-    },
-    {
-      "id": "pr-6795",
-      "kind": "pr",
-      "title": "fix(precision): 5 language-rule false positives (python, php, ruby, rust, kotlin)",
-      "ref": "gluecron.com ccantynz/gatetest PR #6795, branch fix/fp-language-rules",
-      "head": "7dbe88186090352763c4ac1770f6c53082d4a752",
-      "state": "Review running; CI run queued",
-      "nextAction": "Merge on GREEN + APPROVE (gluecron_merge_pr)",
-      "owner": "any session"
-    },
-    {
       "id": "decision-fix-tier-allowlist",
       "kind": "decision",
       "title": "Paid fix route accepts any paid scan, including $29 Quick / $99 Full (sold scan-only)",
@@ -384,10 +345,47 @@
       "id": "build-precision-program-2026-10-21",
       "kind": "branch",
       "title": "Precision program: 26 of 40 sampled corpus findings were false positives",
-      "ref": "batches: #6785 merged; #6795 language rules; fix/fp-security-flow (building); feat/corpus-verdicts itemised gate (building)",
-      "state": "Batch 1 merged (7 FPs). Batch 2 in review (5 rules). Batch 3 (11 FPs) and the verdict gate still building in worktrees. Ceiling ratchet deferred to one full-corpus run after all batches merge.",
-      "nextAction": "Merge each batch on GREEN + APPROVE, then run real-world-precision.js --ratchet --write-json website/app/data/precision.json on the merged tree",
+      "ref": "Gluecron PRs 6785, 6795, 6803 (+ fix 6878) merged; fix/fp-web-a11y-perf (batch 4) building; feat/corpus-verdicts held",
+      "state": "Batches 1-3 merged. 6803 was merged at an unreviewed head by an actor outside the driving session; its 15 review defects were fixed in 6878 (merged 51a4bf08, CI run 250 GREEN + adversarial APPROVE). Batch 4 building. Verdict gate (155 findings: 48 real, 106 FP, 1 environment) held until batches land, then regenerated with --triage.",
+      "nextAction": "Merge batch 4 on GREEN + APPROVE; regenerate and land feat/corpus-verdicts; ratchet ceilings once on the merged tree",
       "owner": "any session"
+    },
+    {
+      "owner": "any session",
+      "id": "pr-6903",
+      "kind": "pr",
+      "title": "feat(ops-app): admin API for the GateTest Ops iPhone/iPad app",
+      "ref": "gluecron.com ccantynz/gatetest PR 6903, branch feat/ops-app-api",
+      "head": "c13c0237b0af4a77749e2c397e4d1b107e915c94",
+      "state": "Adversarial security review running; Gluecron size-risk 5/10 (45 files, +3567). Split into 4 PRs proposed to Craig, awaiting his answer.",
+      "nextAction": "Act on the security review; split if Craig agrees; merge on GREEN + APPROVE"
+    },
+    {
+      "owner": "Craig's Mac session (build), any session (review/merge), Craig (Apple steps)",
+      "id": "build-ops-ios-app",
+      "kind": "branch",
+      "title": "GateTest Ops native SwiftUI app (iPhone + iPad), built on Craig's MacBook",
+      "ref": "branch feat/ops-ios-app on gluecron.com ccantynz/gatetest (apps/ios/** only); contract = website/app/lib/ops-app/app-api.js on feat/ops-app-api",
+      "state": "Brief delivered 2026-10-22 to Craig's Remote Control session on his MacBook; that session was waiting on a Bash approval from Craig",
+      "nextAction": "Mac session pushes the branch; a cloud session reviews and merges. Craig: App ID io.gatetest.ops, APNs .p8 key into the box env, team in Xcode"
+    },
+    {
+      "owner": "any session",
+      "id": "build-support-agent",
+      "kind": "branch",
+      "title": "Support agent (cheap model first, Opus 5.5 on hard questions; widget, /support, dashboard, inbound email)",
+      "ref": "branches feat/support-agent-store (B, done), feat/support-inbound-email (D, done), feat/support-agent-core (A), feat/support-agent-ui (C); design in the session plan, summarised in this entry",
+      "state": "B: 6 commits, 95 tests. D: 3 commits, 33 tests (needs 5 env-catalogue entries). A and C builders were running when the container restarted; check for commits before relaunching.",
+      "nextAction": "Integrate A-D in one orchestrator PR with an adversarial review (injection, cross-customer data, invented prices, spend-cap bypass), then merge"
+    },
+    {
+      "owner": "any session",
+      "id": "watch-unreviewed-merges",
+      "kind": "watch",
+      "title": "GateTest PRs merged without the driving session (6803 at an unreviewed head, 6795)",
+      "ref": "gluecron.com ccantynz/gatetest PRs 6803 and 6795; question sent to the Gluecron session 2026-10-22",
+      "state": "Unknown actor; Gluecron auto-merge on green CI or another session's merge pass suspected. Agents in this environment act with the owner's Gluecron token via the proxy, so briefs must forbid merge calls.",
+      "nextAction": "Identify the actor; require an APPROVE on the exact head before any automated merge"
     }
   ]
 }
