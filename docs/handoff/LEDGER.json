@@ -132,11 +132,11 @@
     {
       "id": "pr-6498",
       "kind": "pr",
-      "title": "feat(admin): #6 Health and deploy truth",
+      "title": "feat(admin): #6 Health and deploy truth (docs/admin-audit/05-synthesis.md row 6, proof 6)",
       "ref": "Gluecron ccantynz/gatetest PR 6498, branch feat/admin-w1-6-health",
       "head": "adf9360c12cfbdf5ba416ff1164edfcc5bac418c",
       "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
-      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit. After deploy run the proof in the PR body (Proof after deploy).",
       "owner": "any session"
     },
     {
@@ -303,9 +303,9 @@
       "id": "decision-npm-release-path",
       "kind": "decision",
       "title": "npm release path while GitHub Actions billing is broken",
-      "ref": "publish.yml (GitHub OIDC trusted publishing; npm trusts GitHub/GitLab OIDC only)",
-      "state": "Next @gatetest/cli release currently has no working path",
-      "nextAction": "Craig picks: fix GitHub billing for releases only, or put a classic npm token in Gluecron secrets and port publish.yml (tag-push triggers verified supported on Gluecron)",
+      "ref": "branch chore/g2-npm-release-on-gluecron (Gluecron PR): .gluecron/workflows/publish.yml + scripts/release/npm-release.js; owner steps in docs/ops/off-github.md \"npm releases\"",
+      "state": "Gluecron tag workflow built (token auth, no provenance, post-publish version check); cannot publish until NPM_TOKEN is in Gluecron secrets",
+      "nextAction": "Merge the PR; Craig creates an npm granular token (publish, bypass 2FA) and enters NPM_TOKEN at gluecron.com/ccantynz/gatetest/settings/secrets; then a manual dry run of \"Publish to npm\" on main must go green",
       "owner": "Craig"
     },
     {
