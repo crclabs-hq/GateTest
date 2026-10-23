@@ -1,0 +1,35 @@
+/**
+ * The Overview page layout (website/app/admin/OverviewDashboard.tsx).
+ * Tokens only (tokens.css): no colour literal, no hue. The verdict and the
+ * Next actions list are shared primitives and live in _ui/primitives.css.
+ */
+
+.gt-ov { display: grid; gap: 16px; margin-bottom: 24px; color: var(--gt-admin-ink-1); min-width: 0; }
+.gt-ov > * { min-width: 0; }
+.gt-ov .gt-page-h { margin-bottom: 0; }
+
+.gt-ov-actions,
+.gt-ov-ready {
+  background: var(--gt-admin-surface);
+  border: 1px solid var(--gt-admin-line);
+  border-radius: var(--gt-admin-radius-lg);
+  padding: 12px 16px 10px;
+}
+.gt-ov-sec-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 8px; }
+.gt-ov-sec-h h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
+.gt-ov-hint { margin-left: auto; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-3); }
+.gt-ov-def { margin: 8px 0 0; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-3); }
+
+.gt-ov-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+
+.gt-ov-figures { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 20px; margin-bottom: 10px; }
+.gt-ov-fig { display: flex; flex-direction: column; color: var(--gt-admin-ink-1); text-decoration: none; }
+.gt-ov-fig:hover .gt-ov-big,
+.gt-ov-fig:hover .gt-ov-mid { text-decoration: underline; text-underline-offset: 3px; }
+.gt-ov-big { font-size: 24px; line-height: 32px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.gt-ov-mid { font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.gt-ov-cap { font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-3); }
+
+.gt-ov a:not(.gt-admin-btn):not(.gt-stat):not(.gt-ov-fig) { color: var(--gt-admin-ink-1); text-decoration: underline; text-underline-offset: 2px; }
+.gt-ov-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
+.gt-ov-open { margin: 10px 0 0; }

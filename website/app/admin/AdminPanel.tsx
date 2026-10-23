@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { AdminTabs, type TabDef } from "./ui";
-import { Stat, StatStrip } from "./_ui/Stat";
 import { OverviewDashboard } from "./OverviewDashboard";
 import { LiveOps } from "./LiveOps";
 import type { DbData } from "./tabs/types";
@@ -55,15 +54,25 @@ interface TabSignals {
 }
 type AdminTabId = "overview" | "scan" | "server" | "nuclear" | "watchdog" | "scans" | "customers" | "keys" | "platforms" | "accounts";
 
-interface AdminPanelProps {
-  adminLogin: string;
+/**
+ * `/admin?tab=<id>` opens that tab, so every number on the Overview can link
+ * to the list behind it today (05-synthesis.md §6 PR 3). PR 4 lifts the tabs
+ * into routes and turns these into redirects. An unknown id opens Overview.
+ */
+export function tabFromQuery(tab: string | undefined): AdminTabId {
+  return ADMIN_TABS.some((t) => t.id === tab) ? (tab as AdminTabId) : "overview";
 }
 
-export default function AdminPanel({ adminLogin }: AdminPanelProps) {
+interface AdminPanelProps {
+  adminLogin: string;
+  initialTab?: string;
+}
+
+export default function AdminPanel({ adminLogin, initialTab }: AdminPanelProps) {
   const [dbData, setDbData] = useState<DbData | null>(null);
   const [dbLoading, setDbLoading] = useState(true);
   const [dbError, setDbError] = useState("");
-  const [activeTab, setActiveTab] = useState<AdminTabId>("overview");
+  const [activeTab, setActiveTab] = useState<AdminTabId>(() => tabFromQuery(initialTab));
   const [statsError, setStatsError] = useState("");
   const [signals, setSignals] = useState<TabSignals>({ siblingsDown: 0, siblingNames: [], failedScans: 0 });
 
@@ -156,8 +165,6 @@ export default function AdminPanel({ adminLogin }: AdminPanelProps) {
     }
   }
 
-  const stats = dbData?.stats;
-
   // adminLogin is shown by the admin shell's sidebar (AdminShell.tsx) now —
   // this component used to render its own header with the same "Signed in
   // as" line plus links to four sections; both are redundant once every
@@ -168,23 +175,12 @@ export default function AdminPanel({ adminLogin }: AdminPanelProps) {
   return (
     <div>
       <div className="relative max-w-6xl mx-auto px-6 py-6">
-        {/* Live operations — first on screen, auto-refreshing every 30s */}
-        <LiveOps />
-
-        {/* Stats bar */}
-        {/* /api/admin/stats answers zeros plus a `note` when the database is
-            not configured — those zeros are a read that did not happen, so
-            the bar is hidden then and the note below says why. */}
-        {stats && !dbData?.note && (
-          <div className="mb-6">
-            <StatStrip label="Totals">
-              <Stat label="Total Scans" value={stats.total_scans} />
-              <Stat label="Customers" value={stats.total_customers} />
-              <Stat label="Revenue" value={`$${Number(stats.total_revenue || 0).toFixed(0)}`} />
-              <Stat label="Avg Score" value={stats.avg_score || 0} />
-            </StatStrip>
-          </div>
-        )}
+        {/* The stats bar that sat here is gone (05-synthesis.md §4, PR 3): it
+            repeated the Overview's numbers from a second query, and its
+            "Revenue" summed list prices over failed scans too. The Overview
+            reads them once, as "Billed (scans)" over completed scans. The
+            /api/admin/stats read below stays only for the Scans and
+            Customers tabs and their signal, which leave with PR 4. */}
 
         {/* Tab navigation — accessible (role=tab, aria-selected, arrow-key nav) */}
         <AdminTabs tabs={tabs} active={activeTab} onChange={(id) => setActiveTab(id as AdminTabId)} />
@@ -208,8 +204,13 @@ export default function AdminPanel({ adminLogin }: AdminPanelProps) {
           </div>
         )}
 
-        {/* Real dashboard — issue #691 item 2 */}
-        {activeTab === "overview" && <OverviewDashboard />}
+        {/* The Overview — verdict, Next actions, readiness, panels — then live operations. */}
+        {activeTab === "overview" && (
+          <>
+            <OverviewDashboard />
+            <LiveOps />
+          </>
+        )}
         {activeTab === "scan" && <RepoScanTab onScanRecorded={loadDbData} />}
         {activeTab === "server" && <ServerScanTab />}
         {activeTab === "nuclear" && <NuclearScanTab />}

@@ -36,6 +36,7 @@ const {
   REPO_HOSTS,
   DEFAULT_HOST,
   MAX_ATTEMPTS,
+  STUCK_RUNNING_MINUTES,
 } = require(path.resolve(
   __dirname,
   '..',
@@ -450,7 +451,12 @@ describe('reclaimStuck', () => {
     assert.match(call.text, /UPDATE scan_queue/i);
     assert.match(call.text, /SET status = 'queued'/);
     assert.match(call.text, /status = 'running'/);
-    assert.match(call.text, /started_at < NOW\(\) - INTERVAL '5 minutes'/);
+    // One definition: the threshold is the exported constant the admin
+    // Overview's worker panel also judges by (admin-overview.ts), not a
+    // literal only this statement knows.
+    assert.match(call.text, /started_at < NOW\(\) - make_interval\(mins => \?::int\)/);
+    assert.deepStrictEqual(call.values, [STUCK_RUNNING_MINUTES]);
+    assert.strictEqual(STUCK_RUNNING_MINUTES, 5);
   });
 
   it('returns 0 when nothing was reclaimed', async () => {

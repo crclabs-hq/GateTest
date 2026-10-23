@@ -390,6 +390,16 @@
       "owner": "any session"
     },
     {
+      "id": "admin-w1-3-overview",
+      "kind": "pr",
+      "title": "feat(admin): #3 Overview honest, rule zero, Next actions",
+      "ref": "gluecron ccantynz/gatetest#6490, branch feat/admin-w1-3-overview",
+      "head": "set at push",
+      "state": "Open, not merged. Review findings of 2026-10-16 fixed on the branch: Integrations sub-reads now count in the verdict, the log and the panel chrome; a job held in running past the queue store's STUCK_RUNNING_MINUTES reads not running / cannot tell; /api/status names secrets by catalogueId; replay-notice test pins GITHUB_SERVER_URL (same commit as on feat/onboarding-1a and fix/move-m17). Targeted unit 973/973 plain and under the Actions env, tsc 0, Playwright admin-overview 13/14 locally (the AI-key focus case timed out on the loaded PC under next dev --webpack; secrets code untouched)",
+      "nextAction": "Gluecron ci.yml GREEN on the new head + independent re-review of the four findings, then merge; re-run the AI-key Playwright case and tests/heavy/admin-signed-in-smoke.test.js where the machine is not overloaded; after deploy record the proof command from the PR body",
+      "owner": "any session"
+    },
+    {
       "id": "workflow-gluecron-native-build",
       "kind": "watch",
       "title": "Gluecron-native build workflow: admin first wave #3-#12, onboarding gaps, the 20-moves gaps, secrets-platform gaps, Gluecron-native ops g1-g3",
