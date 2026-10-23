@@ -22,6 +22,8 @@ const BaseModule = require('./base-module');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
+const { bindingIsInert } = require('../core/inert-binding');
+const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -257,17 +259,26 @@ function mathRandomIsSecuritySensitive(line) {
 // `${entry.literal}` are NOT constants and still fire; a splice that mixes
 // a constant with anything else still fires (`"${VALUE_COLUMN}" ${columnType}`
 // at postgres-codec-testkit/src/index.ts:337 is reported — correctly).
+// `${i}` is NOT a constant, but it is not input either when `i` is the
+// integer counter of the loop around the query (or a const built only from
+// literals and such a counter): `inert` asks src/core/inert-binding.js, which
+// reads the declaration above the use and says "no" to anything else — a
+// parameter, a reassigned `let`, a counter whose loop already closed
+// (prisma cli/scripts/record.ts:435-436, :448, 2026-10-21).
 // Four more were `rawSql()\`SELECT … ${1}\`` — a tagged template whose tag is
 // a CALL, which the `(?<![\w$])` tag exclusion could not see. `)` or `]`
 // immediately before a backtick is only ever a tag in JavaScript.
 // ---------------------------------------------------------------------------
 const SQL_CONSTANT_SPLICE_RE = /^\s*(?:[A-Z][A-Z0-9_]+|\d+(?:\.\d+)?)\s*$/;
 
-function sqlSpliceIsConstantOnly(line, match) {
+const SQL_PLAIN_IDENT_RE = /^[A-Za-z_$][\w$]*$/;
+
+function sqlSpliceIsConstantOnly(line, match, inert = () => false) {
+  const isInert = (s) => SQL_CONSTANT_SPLICE_RE.test(s) || (SQL_PLAIN_IDENT_RE.test(s.trim()) && inert(s.trim()));
   const text = match[0];
   if (text.startsWith('`')) {
     const splices = [...text.matchAll(/\$\{([^}]*)\}/g)].map((s) => s[1]);
-    return splices.length > 0 && splices.every((s) => SQL_CONSTANT_SPLICE_RE.test(s));
+    return splices.length > 0 && splices.every(isInert);
   }
   // Concat form: the match ends at the first `+ ident`; walk the rest of the
   // `+` chain on the line. Anything that is not a constant, a literal or a
@@ -282,12 +293,27 @@ function sqlSpliceIsConstantOnly(line, match) {
     if (!p) break;
     if (p[1] !== undefined) {
       sawIdent = true;
-      if (!SQL_CONSTANT_SPLICE_RE.test(p[1])) return false;
+      if (!isInert(p[1])) return false;
     }
     rest = rest.slice(p[0].length);
   }
   if (/^\s*\+/.test(rest)) return false; // a `+ something` we could not parse
   return sawIdent;
+}
+
+// Every SQL-looking splice on a line, concat form and template form, in
+// source order. A fresh global regex per call: the shared ones are stateless.
+function sqlMatchesOnLine(line) {
+  const out = [];
+  for (const re of [SQL_CONCAT_RE, SQL_TEMPLATE_RE]) {
+    const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    let m;
+    while ((m = g.exec(line)) !== null) {
+      out.push(m);
+      if (m[0] === '') g.lastIndex += 1;
+    }
+  }
+  return out.sort((a, b) => a.index - b.index);
 }
 
 // The first createHash(...) on the masked line whose raw text names a weak
@@ -478,8 +504,8 @@ class SecurityModule extends BaseModule {
     return splitTopLevel(expr, sep);
   }
 
-  _innerHtmlAssignmentIsSafe(line) {
-    return innerHtmlAssignmentIsSafe(line);
+  _innerHtmlAssignmentIsSafe(line, lines, at) {
+    return innerHtmlAssignmentIsSafe(line, lines, at);
   }
 
   _checkSourcePatterns(projectRoot, result) {
@@ -495,7 +521,12 @@ class SecurityModule extends BaseModule {
       //
       // A leading `.` is deliberately NOT excluded, so genuine indirect calls
       // (`window.eval(...)`, `globalThis.eval(...)`) still fire.
-      { regex: /(?<![\w$])eval\s*\(/g, name: 'eval()', severity: 'critical' },
+      //
+      // `eval("require('crypto')")` — every eval on the line takes ONE fixed
+      // string literal — runs text the author wrote (rails activestorage.js
+      // vendored bundle, 2026-10-21). One predicate, shared with codeQuality's
+      // eval rule: src/core/static-literal.js.
+      { regex: /(?<![\w$])eval\s*\(/g, name: 'eval()', severity: 'critical', safeIf: (line) => everyEvalIsFixedLiteral(line) },
       { regex: /new\s+Function\s*\(/g, name: 'Function constructor', severity: 'critical' },
       // Fires on the SINK, then clears the ones that provably cannot inject.
       // As a bare `.innerHTML =` match this reported `el.innerHTML = ''`
@@ -513,7 +544,7 @@ class SecurityModule extends BaseModule {
         regex: /\.innerHTML\s*=(?!=)/g,
         name: 'innerHTML assignment',
         severity: 'high',
-        safeIf: (line) => this._innerHtmlAssignmentIsSafe(line),
+        safeIf: (line, allLines, at) => this._innerHtmlAssignmentIsSafe(line, allLines, at),
       },
       { regex: /document\.write\s*\(/g, name: 'document.write()', severity: 'high' },
       { regex: /child_process.*exec\s*\(/g, name: 'shell exec without sanitization', severity: 'high' },
@@ -705,7 +736,7 @@ class SecurityModule extends BaseModule {
             // rule is looking for. Controls live in
             // tests/security-innerhtml-escaping.test.js — a suppression with
             // no positive control is indistinguishable from a broken rule.
-            if (pattern.safeIf && pattern.safeIf(line)) continue;
+            if (pattern.safeIf && pattern.safeIf(line, lines, i)) continue;
             result.addCheck(`security:${pattern.name}:${relPath}:${i + 1}`, false, {
               file: relPath,
               line: i + 1,
@@ -782,10 +813,12 @@ class SecurityModule extends BaseModule {
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const match = SQL_CONCAT_RE.exec(line) || SQL_TEMPLATE_RE.exec(line);
-        if (!match) continue;
-        if (this._insideLiteral(masked, lines, i, match.index)) continue;
-        if (sqlSpliceIsConstantOnly(line, match)) continue;
+        // EVERY splice on the line is judged: a line holding two queries is
+        // clean only when each one is (a constant-only first query used to
+        // vouch for a request-input second one — review of #6803).
+        const inert = (id) => bindingIsInert(lines, masked, i, id);
+        const live = sqlMatchesOnLine(line).some((m) => !this._insideLiteral(masked, lines, i, m.index) && !sqlSpliceIsConstantOnly(line, m, inert));
+        if (!live) continue;
 
         // Built and used at a sink on the same line — flag directly.
         if (SQL_SINK_RE.test(line)) {
@@ -1261,12 +1294,13 @@ class SecurityModule extends BaseModule {
     // "Names a credential" is a SHAPE, not a substring: snake/kebab case,
     // no digits, and either the bare word (`"secret"`, what Django's
     // fixtures use) or a separator on either side (`_password_reset_token`,
-    // `set-password`). `mysecretkey2024` and `secretpass1` are values that
+    // `set-password`; a dot separates too — `action_controller.csrf_token`,
+    // rails request_forgery_protection.rb:72, 2026-10-21). `mysecretkey2024` and `secretpass1` are values that
     // happen to contain the word, and they still fire — the first cut of
     // this rule skipped them, which is the recall hole this comment guards.
     const CREDENTIAL_WORD = 'password|passwd|secret|token|api[_-]?key|credential';
     const LABEL_RE = new RegExp(
-      `^(?:${CREDENTIAL_WORD})$|^[a-z]*[_-][a-z_-]*(?:${CREDENTIAL_WORD})[a-z_-]*$|^[a-z_-]*(?:${CREDENTIAL_WORD})[a-z_-]*[_-][a-z_-]*$`, 'i');
+      `^(?:${CREDENTIAL_WORD})$|^[a-z]*[_.-][a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*$|^[a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*[_.-][a-z_.-]*$`, 'i');
     const labelValue = (matched) => {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
       return q ? LABEL_RE.test(q[1]) : false;

@@ -103,6 +103,44 @@ function createPgAdapter(sql) {
       const rows = await sql`DELETE FROM platform_secrets WHERE name = ${name} RETURNING name`;
       return rows.length > 0;
     },
+    /**
+     * The upsert and its audit row as ONE statement (a data-modifying CTE), so
+     * Postgres commits both or neither on any client — the Neon HTTP driver
+     * included, which has no interactive transaction. A prev_hash collision
+     * (23505) aborts the upsert too, and appendAudit re-runs the pair on the
+     * new tail. Same column rules as upsertSecret.
+     */
+    async upsertSecretAudited(s, r) {
+      await schema();
+      const rows = await sql`WITH changed AS (
+          INSERT INTO platform_secrets (name, ciphertext, iv, tag, key_version, fingerprint, updated_at, updated_by)
+          VALUES (${s.name}, ${s.ciphertext}, ${s.iv}, ${s.tag}, ${s.keyVersion}, ${s.fingerprint}, ${s.updatedAt}, ${s.updatedBy})
+          ON CONFLICT (name) DO UPDATE SET ciphertext = EXCLUDED.ciphertext, iv = EXCLUDED.iv, tag = EXCLUDED.tag,
+            key_version = EXCLUDED.key_version, fingerprint = EXCLUDED.fingerprint, updated_at = EXCLUDED.updated_at,
+            updated_by = EXCLUDED.updated_by,
+            last_verified_at = CASE WHEN platform_secrets.fingerprint = EXCLUDED.fingerprint THEN platform_secrets.last_verified_at END,
+            liveness = CASE WHEN platform_secrets.fingerprint = EXCLUDED.fingerprint THEN platform_secrets.liveness END
+          RETURNING name)
+        INSERT INTO platform_secret_audit (at, actor, action, name, ip, outcome, detail, prev_hash, hash)
+        SELECT ${r.at}::timestamptz, ${r.actor}::text, ${r.action}::text, ${r.name}::text, ${r.ip}::text,
+          ${r.outcome}::text, ${r.detail}::text, ${r.prevHash}::text, ${r.hash}::text FROM changed
+        RETURNING id`;
+      return rows.length > 0;
+    },
+    /**
+     * The delete and its audit row as ONE statement: the audit row is written
+     * only if a row was deleted, and a failed audit insert undoes the delete.
+     * false = nothing was there and NOTHING was written (the caller audits that).
+     */
+    async deleteSecretAudited(name, r) {
+      await schema();
+      const rows = await sql`WITH gone AS (DELETE FROM platform_secrets WHERE name = ${name} RETURNING name)
+        INSERT INTO platform_secret_audit (at, actor, action, name, ip, outcome, detail, prev_hash, hash)
+        SELECT ${r.at}::timestamptz, ${r.actor}::text, ${r.action}::text, ${r.name}::text, ${r.ip}::text,
+          ${r.outcome}::text, ${r.detail}::text, ${r.prevHash}::text, ${r.hash}::text FROM gone
+        RETURNING id`;
+      return rows.length > 0;
+    },
     /** Re-encrypt one row only if it still carries the key version the sweep read. */
     async replaceCipher(name, fromVersion, c) {
       await schema();

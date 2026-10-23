@@ -134,7 +134,7 @@ function sourceLabel(source) {
  * the owner read "the app-env-file value wins". 'process-env' names no
  * origin: the server only knows the runtime value is neither the stored one,
  * an earlier stored one, nor the .env.local line ("from outside the store"
- * claimed more — review of #6541). Anything else is named generically — a
+ * claimed more — review of PR 6541). Anything else is named generically — a
  * raw server string is never echoed.
  *
  * @param {string | undefined} winner

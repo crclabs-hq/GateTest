@@ -25,7 +25,28 @@ function errReason(err) {
   return (err && (err.reason || err.code || err.name)) || 'error';
 }
 
-/** Is the store reflected in the rendered file? Reads fingerprints only. */
+/**
+ * Names whose rendered line does not match the store: stored but absent from
+ * the file, in the file but no longer stored, or present with a different
+ * fingerprint. Sorted, names only — a value never leaves this function.
+ */
+function driftingNames(rows, parsed) {
+  const drifting = new Set();
+  const storedNames = new Set();
+  for (const r of rows) {
+    storedNames.add(r.name);
+    if (!parsed.has(r.name) || fingerprint(parsed.get(r.name)) !== r.fingerprint) drifting.add(r.name);
+  }
+  for (const name of parsed.keys()) if (!storedNames.has(name)) drifting.add(name);
+  return [...drifting].sort();
+}
+
+/**
+ * Is the store reflected in the rendered file? Reads fingerprints only.
+ * The listing route and the medic's secrets:apply-chain case both read sync
+ * through this one function; `drifting` (names only) rides along when the
+ * answer is out_of_sync so the medic can name what drifted.
+ */
 function applyStateOf(rows, unitEnvFile, fs) {
   let text;
   try {
@@ -38,11 +59,12 @@ function applyStateOf(rows, unitEnvFile, fs) {
   }
   const header = readHeader(text);
   const parsed = parseEnvFile(text);
-  const inSync = parsed.size === rows.length && rows.every((r) => parsed.has(r.name) && fingerprint(parsed.get(r.name)) === r.fingerprint);
+  const drifting = driftingNames(rows, parsed);
+  const inSync = drifting.length === 0;
   return {
     lastAppliedAt: header ? header.renderedAt : null,
     applied: inSync,
-    ...(inSync ? {} : { reason: 'out_of_sync' }),
+    ...(inSync ? {} : { reason: 'out_of_sync', drifting }),
   };
 }
 

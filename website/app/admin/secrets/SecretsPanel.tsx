@@ -45,7 +45,8 @@ import {
   StatusCards,
   type Notice,
 } from "./PanelHeader";
-import { SecretsTable } from "./SecretsTable";
+import Link from "next/link";
+import { SecretsTable, secretRowId } from "./SecretsTable";
 import { SetSecretDialog } from "./SetSecretDialog";
 import { RevealDialog } from "./RevealDialog";
 import { DeleteDialog } from "./DeleteDialog";
@@ -65,7 +66,13 @@ type LoadState =
   | { phase: "ready"; data: SecretsList }
   | { phase: "error"; status: number; code: string };
 
-export default function SecretsPanel() {
+/** /admin/secrets/:id — the console id in the URL and the env name it resolves to. */
+export interface SecretFocus {
+  id: string;
+  name: string;
+}
+
+export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
   const [load, setLoad] = useState<LoadState>({ phase: "loading" });
   const [dialog, setDialog] = useState<DialogState>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
@@ -93,6 +100,16 @@ export default function SecretsPanel() {
       clearInterval(t);
     };
   }, []);
+
+  // A linked secret: bring its row into view and give it focus once the list is in.
+  const focusName = focus?.name ?? null;
+  const loaded = load.phase === "ready";
+  useEffect(() => {
+    if (!loaded || !focusName) return;
+    const row = document.getElementById(secretRowId(focusName));
+    row?.scrollIntoView({ block: "center" });
+    row?.focus({ preventScroll: true });
+  }, [loaded, focusName]);
 
   function pushNotices(list: Omit<Notice, "id">[]) {
     setNotices(list.map((n) => ({ ...n, id: ++noticeId.current })));
@@ -219,7 +236,10 @@ export default function SecretsPanel() {
 
       <NoticeList notices={notices} />
 
+      {focus ? <FocusNotice focus={focus} listed={data.items.some((i) => i.name === focus.name)} /> : null}
+
       <SecretsTable
+        focusName={focus?.name ?? null}
         groups={groups}
         now={now}
         storeReady={storeReady}
@@ -269,6 +289,26 @@ export default function SecretsPanel() {
         />
       ) : null}
     </div>
+  );
+}
+
+/** Says which row the URL named — or, honestly, that the panel does not list it. */
+function FocusNotice({ focus, listed }: { focus: SecretFocus; listed: boolean }) {
+  return (
+    <p className="gs-sub" role="status" data-secret-focus={focus.id}>
+      {listed ? (
+        <>
+          Showing <span className="gs-fp">{focus.id}</span> — its row is marked below.{" "}
+        </>
+      ) : (
+        <>
+          No secret named <span className="gs-fp">{focus.id}</span> is declared or stored.{" "}
+        </>
+      )}
+      <Link href="/admin/secrets" className="gs-link">
+        All secrets
+      </Link>
+    </p>
   );
 }
 

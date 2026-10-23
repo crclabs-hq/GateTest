@@ -558,7 +558,7 @@ class CodeQualityModule extends BaseModule {
           // neutralised one: neutralising blanks string literals, so the
           // right-hand side a predicate needs to inspect would already be
           // gone and every assignment would look unparseable.
-          if (safeIf && safeIf(line)) continue;
+          if (safeIf && safeIf(line, lines, i)) continue;
           const lineNum = i;
           const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole);
           result.addCheck(`quality:${message}:${relPath}:${i + 1}`, false, {

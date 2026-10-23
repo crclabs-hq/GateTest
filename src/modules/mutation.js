@@ -14,6 +14,7 @@ const { JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extensions');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { writableReportDir } = require('../core/report-paths');
 // Mutation operators extracted to a testable engine module so they can
 // be unit-tested independently of the test-runner orchestration.
 const { MUTATIONS, shouldSkipLine } = require('../core/mutation-engine');
@@ -387,10 +388,11 @@ class MutationModule extends BaseModule {
   }
 
   _writeReport(projectRoot, data) {
-    const reportDir = path.join(projectRoot, '.gatetest', 'reports');
-    if (!fs.existsSync(reportDir)) {
-      fs.mkdirSync(reportDir, { recursive: true });
-    }
+    // Move 17: the one report-location definition — honours --report-dir
+    // and writes nothing under --no-artifacts (the score is already on the
+    // result's checks; this file is the long-form copy).
+    const reportDir = writableReportDir(projectRoot);
+    if (!reportDir) return;
 
     const report = {
       type: 'mutation-testing',

@@ -8,6 +8,8 @@ const { splitLines, detectEol } = require('../core/text-lines');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
+const { stabilizeToolOutput } = require('../core/volatile-text');
 
 class LintModule extends BaseModule {
   constructor() {
@@ -168,6 +170,18 @@ class LintModule extends BaseModule {
     return patterns;
   }
 
+  /**
+   * ESLint's `--cache` flags for this run: the cache file under the artifact
+   * root, or none at all when artifacts are off (a cold lint, never a write
+   * into the checkout).
+   */
+  _eslintCacheFlags(projectRoot) {
+    if (artifactsDisabled()) return '';
+    const cacheLocation = path.join(resolveMemoryRoot(projectRoot), '.eslintcache');
+    try { fs.mkdirSync(path.dirname(cacheLocation), { recursive: true }); } catch { /* error-ok — best-effort — eslint still runs without a cache dir */ }
+    return ` --cache --cache-location "${cacheLocation}"`;
+  }
+
   _runEslint(projectRoot, result) {
     // Run without --max-warnings so the gate only blocks on actual errors.
     // Warnings still surface in the report (with their own severity)
@@ -176,18 +190,19 @@ class LintModule extends BaseModule {
     // --cache makes repeat scans (the common case: local dev loop, CI on
     // an unchanged tree) dramatically faster — ESLint skips unchanged
     // files entirely. First run on a cold cache pays full price; every
-    // scan after that doesn't. Cache lives under .gatetest/ so it's
-    // gitignored alongside the rest of our state, not the project's.
+    // scan after that doesn't. Cache lives under the artifact root
+    // (`<project>/.gatetest/` by default, the --report-dir otherwise) and is
+    // not used at all under --no-artifacts — until 2026-10-15 it was written
+    // into the checkout under both flags (move 17 audit).
     const eslintBin = this._resolveEslintBin(projectRoot);
-    const cacheLocation = path.join(projectRoot, '.gatetest', '.eslintcache');
-    try { fs.mkdirSync(path.dirname(cacheLocation), { recursive: true }); } catch { /* error-ok — best-effort — eslint still runs without a cache dir */ }
+    const cacheFlags = this._eslintCacheFlags(projectRoot);
     // GT-14a (#771): exclude gitignored / build-output directories so ESLint
     // never counts errors it can find only because a bundler wrote them —
     // the same scope `_collectFiles` already honours (issue #767 / #776).
     const ignoreFlags = this._ignoredDirPatterns(projectRoot)
       .map((rel) => `--ignore-pattern "${rel}/**"`).join(' ');
     const { exitCode, stdout, stderr, timedOut } = this._exec(
-      `${eslintBin} . --format json --cache --cache-location "${cacheLocation}"${ignoreFlags ? ' ' + ignoreFlags : ''}`,
+      `${eslintBin} . --format json${cacheFlags}${ignoreFlags ? ' ' + ignoreFlags : ''}`,
       { cwd: projectRoot, timeout: 180000 }
     );
 
@@ -219,7 +234,10 @@ class LintModule extends BaseModule {
       // failures) print to stdout, not stderr, and the old message only
       // ever showed stderr — which is exactly why this was silently blank.
       if (exitCode !== 0) {
-        const diagnostic = (stderr || stdout || '').slice(0, 300).trim() || '(no output captured)';
+        // The child's own words carry its process id, temp dirs and the
+        // checkout path — volatile tokens that would make this finding
+        // different on every run of the same tree (src/core/volatile-text.js).
+        const diagnostic = stabilizeToolOutput(stderr || stdout || '', { projectRoot }).slice(0, 300).trim() || '(no output captured)';
         // Warning, not error — same reasoning as the timeout branch above.
         // A crash means we could not lint, which is not the same as finding a
         // defect, and we must never block a customer's build on our own
