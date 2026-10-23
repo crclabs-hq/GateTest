@@ -27,6 +27,7 @@ const MATRIX_SPECS = [
   "**/onboarding-one-baseline-vocabulary.spec.ts",
   "**/onboarding-onboarding-e2e-matrix.spec.ts",
   "**/onboarding-one-build-stamp.spec.ts",
+  "**/onboarding-one-severity-map.spec.ts",
   "**/onboarding-private-links-hidden.spec.ts",
   "**/onboarding-scanner-progress-and-errors.spec.ts",
   "**/onboarding-signin-saves-the-scan.spec.ts",

@@ -99,6 +99,15 @@ describe('each row says what happened to its module, by shape and word', () => {
     assert.deepEqual(moduleOutcome({ name: 'x', status: 'what' }), { glyph: 'notChecked', word: 'cannot tell' });
   });
 
+  it('a module from the engine carries the severity map\'s band counts and is read from them, worst band first', () => {
+    const { bandInfo } = require('../src/core/severity-map');
+    assert.deepEqual(moduleOutcome({ name: 'lint', status: 'failed', checks: 5, issues: 3, bands: { blocking: 0, held: 0, warning: 3, info: 0 } }), { glyph: 'medium', word: '3 warning' });
+    assert.deepEqual(moduleOutcome({ name: 'secrets', status: 'failed', checks: 5, issues: 2, bands: { blocking: 1, held: 0, warning: 0, info: 1 } }), { glyph: 'blocking', word: '1 blocking · 1 info' });
+    assert.deepEqual(moduleOutcome({ name: 'x', status: 'failed', checks: 5, issues: 1, bands: { blocking: 0, held: 1, warning: 0, info: 0 } }), { glyph: bandInfo('held').glyphState, word: `1 ${bandInfo('held').word}` });
+    // No module-level severity on an engine row: bands decide, never a "blocking" default.
+    assert.notEqual(moduleOutcome({ name: 'lint', status: 'failed', checks: 5, issues: 3, bands: { warning: 3 } }).glyph, 'blocking');
+  });
+
   it('control pair: an error-severity finding is blocking; a warning never is', () => {
     assert.equal(moduleOutcome({ name: 'secrets', status: 'failed', checks: 5, issues: 1, severity: 'error' }).glyph, 'blocking');
     assert.equal(moduleOutcome({ name: 'lint', status: 'failed', checks: 5, issues: 1, severity: 'warning' }).word, '1 warning');
@@ -108,9 +117,12 @@ describe('each row says what happened to its module, by shape and word', () => {
 describe('the stream route announces the free suite from the one definition', () => {
   const route = fs.readFileSync(path.join(__dirname, '..', 'website/app/api/playground/scan/stream/route.ts'), 'utf8');
   const page = fs.readFileSync(path.join(__dirname, '..', 'website/app/playground/page.tsx'), 'utf8');
-  it('route: QUICK_MODULES is TIERS.quick and the start event carries the names', () => {
-    assert.match(route, /const QUICK_MODULES = TIERS\.quick;/);
-    assert.match(route, /send\("start", \{ totalModules, freeModules: QUICK_MODULES\.length, modules: QUICK_MODULES/);
+  it('route: the free suite is the engine\'s answer per request (hostedModulesForTier), and the start event carries the names', () => {
+    // Until onboarding PR 12 the names were `TIERS.quick`, a static import;
+    // they are now what the engine says it will run (free-suite-run-honesty).
+    assert.doesNotMatch(route, /const QUICK_MODULES\s*=/);
+    assert.match(route, /const expected = hostedModulesForTier\(freeSuite\.FREE_SUITE_TIER\);/);
+    assert.match(route, /\.\.\.\(announced \? \{ modules: announced \} : \{\}\)/, 'the expected names ride on `start` for the progress rows');
   });
   it('page: no typed list of the free suite, and no bar that adds locked modules', () => {
     assert.doesNotMatch(page, /\["syntax", "lint", "secrets", "codeQuality"\]/);

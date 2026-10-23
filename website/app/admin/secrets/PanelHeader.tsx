@@ -7,8 +7,10 @@
  */
 
 import type { ReactNode } from "react";
+import { StatusLabel } from "../_ui";
 import type { SecretsList } from "./api";
 import { applyStateCopy, errorCopy } from "./logic";
+import { runningSummary } from "./running-logic";
 
 const FIX_DOC = "docs/ops/secrets-panel.md";
 
@@ -121,6 +123,7 @@ export function StatusCards({ data, now, freshLabel }: { data: SecretsList; now:
           </p>
         ) : null}
       </div>
+      <RunningCard data={data} />
       <div className="gs-status-card">
         <h2>Step-up</h2>
         <p className="gs-status-line">
@@ -136,6 +139,25 @@ export function StatusCards({ data, now, freshLabel }: { data: SecretsList; now:
         </p>
       </div>
     </section>
+  );
+}
+
+/**
+ * Are the stored values the ones the running process holds? Three states
+ * (ok / waiting / cannot tell) from running-logic.js runningSummary; the env-file card
+ * above only proves the FILE was written, this one shows whether the service
+ * picked it up. `data-running-state` is what the e2e spec reads.
+ */
+function RunningCard({ data }: { data: SecretsList }) {
+  const r = runningSummary(data);
+  return (
+    <div className="gs-status-card" data-running-state={r.state}>
+      <h2>Running process</h2>
+      <p className="gs-status-line">
+        <StatusLabel kind={r.kind}>{r.state === "cannot_tell" ? `${r.text} — ${r.detail}` : r.text}</StatusLabel>
+      </p>
+      {r.state !== "cannot_tell" && r.detail ? <p className="gs-status-fix">{r.detail}</p> : null}
+    </div>
   );
 }
 
@@ -156,8 +178,8 @@ export function PendingApplyNotice({
   return (
     <div className="gs-notice neutral gs-notice-row" role="status">
       <span>
-        The store has changes the env file does not have yet. Apply to service writes them; the service then restarts
-        itself.
+        The store has changes the env file does not have yet. Apply to service writes them; the Running process card
+        then shows when the service has loaded them.
       </span>
       <button type="button" className="gs-btn small primary" disabled={!storeReady || applying} onClick={onApply}>
         {applying ? "Applying…" : "Apply to service"}

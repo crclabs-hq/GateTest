@@ -198,8 +198,8 @@ export async function expectNoHorizontalScroll(page: Page, where: string): Promi
  * as WCAG 2.5.8 allows: links set inline in a sentence, hidden or
  * visually-hidden elements (skip links until focused), disabled controls.
  */
-export async function smallTapTargets(page: Page, min: number): Promise<string[]> {
-  return page.evaluate((minPx) => {
+export async function smallTapTargets(page: Page, min: number, scope = "body"): Promise<string[]> {
+  return page.evaluate(([minPx, root]) => {
     const sel = "a[href], button, input:not([type=hidden]), select, textarea, summary, " +
       "[role=button], [role=link], [role=tab], [role=radio], [role=checkbox], [role=switch], [role=menuitem]";
     const inSentence = (el: Element) => {
@@ -207,7 +207,7 @@ export async function smallTapTargets(page: Page, min: number): Promise<string[]
       const p = el.parentElement;
       return !!p && Array.from(p.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent || "").trim().length > 0);
     };
-    return Array.from(document.querySelectorAll(sel))
+    return Array.from(document.querySelectorAll(root)).flatMap((r) => Array.from(r.querySelectorAll(sel)))
       .filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
       .filter((el) => !(el as HTMLButtonElement).disabled && el.getAttribute("aria-disabled") !== "true")
       .map((el) => ({ el, r: el.getBoundingClientRect() }))
@@ -217,11 +217,12 @@ export async function smallTapTargets(page: Page, min: number): Promise<string[]
         const name = (el.getAttribute("aria-label") || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 40);
         return `${el.tagName.toLowerCase()} "${name}" ${Math.round(r.width)}x${Math.round(r.height)}`;
       });
-  }, min);
+  }, [min, scope] as const);
 }
 
-export async function expectTapTargets(page: Page, min: number, where: string): Promise<void> {
-  const small = await smallTapTargets(page, min);
+/** `scope` narrows the check to the region a journey owns (default: the whole body). */
+export async function expectTapTargets(page: Page, min: number, where: string, scope = "body"): Promise<void> {
+  const small = await smallTapTargets(page, min, scope);
   expect(small, `${where}: ${small.length} tap targets under ${min}px:\n${small.join("\n")}`).toEqual([]);
 }
 
