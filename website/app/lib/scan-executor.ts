@@ -16,7 +16,7 @@ import https from "https";
 import { getDb } from "./db";
 import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
-import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary } from "./scan-engine-dispatch";
+import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
 
 /** Safe set of tier names — anything outside this set falls back to "quick". */
@@ -79,6 +79,8 @@ export interface ScanResult {
   /** ranked + cross-module-deduped findings (CLI engine tiers) */
   findings?: Array<RankedFinding & { inDiff?: boolean; inChangedFile?: boolean }>;
   findingSummary?: FindingSummary | null;
+  /** why a BLOCKED CLI-engine run blocked — rendered on the hosted PR comment */
+  rootCause?: RootCause | null;
   /** number of files this push/PR changed vs baseRef (null = no base known) */
   changedFiles?: number | null;
   baseRef?: string | null;
@@ -250,7 +252,7 @@ async function runGitlabScan(
   const owner = segments[0];
   const repo = segments.slice(1).join("/") || segments[0];
 
-  const { modules, totalIssues, engineUsed, findings, findingSummary } = await runEngineForTier({
+  const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause } = await runEngineForTier({
     tier: normalisedTier,
     owner,
     repo,
@@ -274,6 +276,7 @@ async function runGitlabScan(
     engine: engineUsed,
     findings,
     findingSummary,
+    rootCause: rootCause ?? null,
     changedFiles: null,
     baseRef: null,
   };
@@ -394,7 +397,7 @@ export async function runScan(
     return { ...f, inChangedFile, inDiff: inChangedFile && lineInChange(lines, f.line) };
   };
 
-  const { modules, totalIssues, engineUsed, findings, findingSummary } = await runEngineForTier({
+  const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause } = await runEngineForTier({
     tier: normalisedTier,
     owner,
     repo,
@@ -423,6 +426,7 @@ export async function runScan(
     engine: engineUsed,
     findings: findings ? findings.map(attribute) : findings,
     findingSummary,
+    rootCause: rootCause ?? null,
     changedFiles: changedFiles ? changedFiles.size : null,
     baseRef,
   };

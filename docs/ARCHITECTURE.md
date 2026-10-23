@@ -1,6 +1,6 @@
 # GateTest Architecture
 
-Stack, module system, serverless rules, project tree, key-files reference, env vars.
+Stack, module system, stateless control-plane rules, project tree, key-files reference, env vars.
 
 > Split out of CLAUDE.md (the Bible) 2026-07-07 to keep every session's context lean.
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.
@@ -74,12 +74,17 @@ BaseModule (abstract)
   └── Added to suites in src/core/config.js
 ```
 
-### Serverless Rules (Vercel)
-- **NO in-memory state between requests** — every function is stateless
-- **NO long-running async after response** — Vercel kills the function
-- **NO shared memory between function instances** — use external storage
-- **ALL scan work completes WITHIN the function response**
-- **Stripe metadata is the persistence layer** for scan results
+### Stateless control-plane rules (the Vercel-era "Serverless Rules", superseded 2026-10-23)
+The serverless checklist was contradicted by the system as built — every
+hosted scan runs through `scan_queue` and the worker tick (see HOSTED SCAN
+PATH below), not inside the request. `docs/plans/ADR-001-production-architecture.md`
+replaces it with the queue + worker contract and a sandboxed execution plane.
+What survives, true of any horizontally-scaled control plane:
+- **NO in-memory state between requests** — sessions, queue, locks live in Postgres/Redis
+- **NO long-running work inside a request** — enqueue, answer, let the worker run it
+- **NO shared memory between processes** — use external storage
+- **Stripe metadata is the persistence layer** for checkout state
+- **Nothing assumes one process or one host**
 
 ---
 

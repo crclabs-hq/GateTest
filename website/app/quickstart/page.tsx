@@ -152,11 +152,14 @@ export default function Quickstart() {
             <code className="text-foreground">{BASELINE}</code>, commit the
             file, and from then on only new findings block.
           </Trouble>
-          <Trouble q="We use GitLab or CircleCI, not GitHub.">
+          <Trouble q="We use GitLab, CircleCI or Bitbucket, not GitHub.">
             <code className="text-foreground">{npxCommand("--ci-init gitlab")}</code>{" "}
-            writes a complete <code className="text-foreground">.gitlab-ci.yml</code>,
-            and <code className="text-foreground">--ci-init circleci</code> writes{" "}
-            <code className="text-foreground">.circleci/config.yml</code>. On any
+            writes a complete <code className="text-foreground">.gitlab-ci.yml</code>,{" "}
+            <code className="text-foreground">--ci-init circleci</code> writes{" "}
+            <code className="text-foreground">.circleci/config.yml</code> and{" "}
+            <code className="text-foreground">--ci-init bitbucket</code> writes{" "}
+            <code className="text-foreground">bitbucket-pipelines.yml</code>. It
+            never overwrites a pipeline file you already have. On any
             other CI, the line in step 4 runs from your pipeline;{" "}
             <code className="text-foreground">--suite full</code> runs every
             module that applies to a repository, out of {TOTAL_MODULES} in the
