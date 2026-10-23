@@ -4,29 +4,44 @@
  * POST /api/playground/scan/stream
  * Body: { repo_url: string }
  *
- * Same free, no-auth, quick-tier (4 modules) scan as the non-streaming
- * route — this does NOT run the paid 122-module catalog for free (that
- * would give away the $99+ product). What it adds:
+ * The same free, no-auth FREE SUITE as the non-streaming route and the
+ * preview API — the engine's quick suite restricted to the modules the free
+ * tier is sold as, minus what the host never executes (free-suite.js,
+ * scan-engine-dispatch.ts `hostedModulesForTier`). It does NOT run the paid
+ * catalogue for free. What it adds:
  *
- *   - Real per-module completion events as the quick tier actually
- *     finishes each module (runTier's new onModuleComplete callback),
- *     not a fake setTimeout-staggered animation.
- *   - A `module:locked` event for every module in the full public
- *     catalog (modules-data.ts, 120 entries) that ISN'T in the free
- *     tier — same shadow-preview mechanic CLAUDE.md documents for the
- *     $29 tier's upsell mechanic (show the breadth of the product
- *     without doing the paid work for free). The page lists them as
- *     not in the free suite; they are NEVER progress (onboarding PR 3:
+ *   - Real per-module completion events as the engine finishes each module
+ *     (the engine's onProgress hook, through runEngineForTier's
+ *     `onModuleEnd`), not a fake setTimeout-staggered animation.
+ *   - A `module:locked` event for every catalogue module the run did NOT
+ *     RETURN, sent once the run is over (free-suite.js `describeFreeRun`).
+ *     A returned module has its own card ("not checked" when skipped) and
+ *     is never also locked; "N of M checked" counts the cards that produced
+ *     a result (`moduleWasChecked`), so the number is the run's own. Until
+ *     2026-10-16 these came from a list computed when the route loaded:
+ *     with the engine unresolvable it was `[]`, the run fell back to runTier
+ *     and ran four modules, and the page said "0 of 122" and listed those
+ *     four as locked. Locked modules are NEVER progress (onboarding PR 3:
  *     counting them made the bar read 118 of 122 before any module had
- *     finished). Progress is finished free-suite modules only
- *     (lib/scan-progress.js).
+ *     finished); progress is finished free-suite modules only
+ *     (lib/scan-progress.js), announced by name on `start`.
+ *   - `engine` and `engineNote` on `complete`: a run the engine did not
+ *     judge (the runTier fallback) carries no grade and says why.
+ *
+ * Rate limit: one free scan per IP per window (app/lib/free-suite-limit.ts,
+ * the one definition shared with /api/scan/preview) — every request runs
+ * the engine in a temp workspace.
  *
  * Event types:
- *   event: start          { totalModules, freeModules, modules }  (modules = the free suite's names)
- *   event: module:end     { name, status, checks, issues, duration, severity, skipped? }
+ *   event: start          { totalModules, freeModules (expected, or null), modules? (the expected names), suite }
+ *   event: module:end     { name, status, checks, issues, duration, bands?, skipped? }
  *   event: module:locked  { name, category }
  *   event: complete       <same payload shape as /api/playground/scan>
  *   event: error          { code, error }  (lib/scan-error.js: a known code and its one sentence)
+ *
+ * Severity: every finding carries `band` (blocking / held / warning / info)
+ * from the severity map (src/core/severity-map.js), the same answer the CLI
+ * and the PR comment give for it (onboarding PR 12).
  *
  * The `complete` payload is what the result view reads, and since 2026-09-22
  * it carries what a stranger needs to trust it (all shaped by
@@ -48,11 +63,14 @@
 
 import crypto from "crypto";
 import { NextRequest } from "next/server";
-import { runTier, TIERS, type ModuleResultEnvelope } from "@/app/lib/scan-modules";
+import { type ModuleResultEnvelope } from "@/app/lib/scan-modules";
+import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
+import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { resolveRepoAuth, loadRepoFiles, resolveBaseBranchSha } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-viewer";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
+import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareToken = require("@/app/lib/share-token") as { signShare: (r: unknown) => string | null };
 // The error vocabulary the page renders (onboarding PR 3): the stream sends a
@@ -66,21 +84,52 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-// The free suite is the engine's own quick tier (lib/scan-modules/types.ts),
-// imported, never a second typed list; the `start` event hands it to the page.
-const QUICK_MODULES = TIERS.quick;
-const MAX_FILES_TO_READ = 50;
+// One free scan per IP per window — the same guard the preview uses.
+const freeSuiteGuard = createFreeSuiteGuard();
 
-// One definition of the grade, the severity split and the honesty labels —
-// shared with /api/playground/scan and proven by tests/free-scan-grade.test.js.
+// One definition of the free suite (files, cap, finding shape) and of
+// severity — the preview API reads the same files and bands each finding the
+// same way (onboarding PR 12, tests/one-severity-map.test.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const freeSuite = require("@/app/lib/free-suite") as {
+  FREE_SUITE_LABEL: string;
+  FREE_SUITE_TIER: string;
+  FREE_SUITE_MAX_FILES: number;
+  isFreeSuiteSource: (path: string) => boolean;
+  tallyBands: (findings: PreviewFinding[]) => BandCounts;
+  describeFreeRun: (
+    run: { modules: Array<{ name: string; status?: string; skipped?: unknown }>; engineUsed: string },
+    catalogue: typeof MODULE_CATEGORIES,
+    totalModules: number
+  ) => {
+    modulesChecked: string[];
+    freeModules: number;
+    notChecked: number;
+    locked: Array<{ name: string; category: string }>;
+    engine: boolean;
+    engineNote: string | null;
+    upgradeNote: string;
+  };
+};
+
+type BandCounts = Record<SeverityBand, number>;
+
+/** The free suite's result shows this many findings; the counts cover all of them. */
+const TOP_FINDINGS = 8;
+
+/** The engine stops between modules past this, inside the route's 60 s maxDuration. */
+const ENGINE_BUDGET_MS = 50_000;
+
+// One definition of the grade and the honesty labels — shared with
+// /api/playground/scan and proven by tests/free-scan-grade.test.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanGrade = require("@/app/lib/scan-grade") as {
-  severityForModule: (name: string) => "error" | "warning" | "info";
-  computeScanGrade: (modules: Array<{ name?: string; status?: string; issues?: number }>) => {
+  computeScanGrade: (input: { modules: Array<{ name?: string; status?: string }>; counts: BandCounts; engineUsed?: string }) => {
     score: number | null;
     grade: string;
     gradeColor: string;
     blocking: number;
+    held: number;
     warnings: number;
     info: number;
     total: number;
@@ -106,6 +155,14 @@ export async function POST(req: NextRequest) {
   // against an independent stopwatch — small on a fast body, but the same
   // bug class as excluding fetch or engine time.
   const startedAt = Date.now();
+
+  const limit = await freeSuiteGuard(req);
+  if (!limit.allowed) {
+    return new Response(
+      JSON.stringify({ error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).` }),
+      { status: 429, headers: { "Content-Type": "application/json", ...(limit.headers || {}) } }
+    );
+  }
 
   let body: { repo_url?: string };
   try {
@@ -154,18 +211,21 @@ export async function POST(req: NextRequest) {
       }, 10000);
 
       const totalModules = totalModuleCount();
-      send("start", { totalModules, freeModules: QUICK_MODULES.length, modules: QUICK_MODULES, repoUrl });
-
-      // Locked-catalog entries animate in immediately alongside the real
-      // scan — they're not doing any work, just declaring "this exists in
-      // the full product and isn't part of the free tier."
-      for (const category of MODULE_CATEGORIES) {
-        for (const mod of category.modules) {
-          if (!QUICK_MODULES.includes(mod.name)) {
-            send("module:locked", { name: mod.name, category: category.title });
-          }
-        }
-      }
+      // What the engine is EXPECTED to run, asked per request (never cached
+      // at load) — or null when the engine cannot be read, and then the
+      // start line names no count rather than "0 of N" and announces no
+      // names (the progress panel then grows as modules finish). The counts
+      // a reader keeps come from the run itself, on `complete`. The names
+      // are what lib/scan-progress.js lists as running until each one ends.
+      const expected = hostedModulesForTier(freeSuite.FREE_SUITE_TIER);
+      const announced = expected && expected.length > 0 ? expected : null;
+      send("start", {
+        totalModules,
+        freeModules: announced ? announced.length : null,
+        ...(announced ? { modules: announced } : {}),
+        suite: freeSuite.FREE_SUITE_LABEL,
+        repoUrl,
+      });
 
       try {
         const auth = await resolveRepoAuth(owner, repo);
@@ -173,9 +233,6 @@ export async function POST(req: NextRequest) {
         // the anonymous public archive (repo-snapshot.js, KI #100/#101).
         const token = auth.token || "";
 
-        const sourceExts = [".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".java", ".rb", ".md", ".json"];
-        const isPlaygroundSource = (f: string) =>
-          sourceExts.some((ext) => f.endsWith(ext)) && !f.includes("node_modules") && !f.includes(".next") && !f.includes("dist/");
         // F2 — the commit this scan actually read. resolveBaseBranchSha is the
         // one definition of "default branch + its head sha" and works
         // unauthenticated for public repos. It runs alongside the file read so
@@ -199,7 +256,10 @@ export async function POST(req: NextRequest) {
         let fetchMs = 0;
         try {
           const fetchStart = Date.now();
-          const loaded = await loadRepoFiles(owner, repo, "HEAD", token, { maxFiles: MAX_FILES_TO_READ, filter: isPlaygroundSource });
+          const loaded = await loadRepoFiles(owner, repo, "HEAD", token, {
+            maxFiles: freeSuite.FREE_SUITE_MAX_FILES,
+            filter: freeSuite.isFreeSuiteSource,
+          });
           fetchMs = Date.now() - fetchStart;
           files = loaded.paths;
           fileContents = loaded.fileContents;
@@ -223,32 +283,50 @@ export async function POST(req: NextRequest) {
         }
         const filesToFetch = fileContents.map((f) => f.path);
 
-        const { modules, totalIssues } = await runTier(
-          "quick",
-          { owner, repo, files: filesToFetch, fileContents },
-          (result: ModuleResultEnvelope) => {
+        // The ENGINE — the same dispatcher the preview API, the worker and
+        // every paid scan call. Until 2026-10-15 this route ran the in-memory
+        // runTier, a second scanner with no per-finding severity, so its
+        // findings wore a per-module severity and its secrets count differed
+        // from the preview's on the same repository. Progress events now
+        // come from the engine as each module finishes.
+        const engine = await runEngineForTier({
+          tier: freeSuite.FREE_SUITE_TIER,
+          owner,
+          repo,
+          files: filesToFetch,
+          fileContents,
+          token,
+          deadlineMs: startedAt + ENGINE_BUDGET_MS,
+          onModuleEnd: (result: ModuleResultEnvelope) => {
             send("module:end", {
               name: result.name,
               status: result.status,
               checks: result.checks,
               issues: result.issues,
               duration: result.duration,
-              severity: scanGrade.severityForModule(result.name),
+              // Per-module band counts from the severity map; absent on the
+              // engine-fallback path, which cannot band its findings.
+              ...(result.bands ? { bands: result.bands } : {}),
+              // Why a module did not run (budget, nothing to inspect): the
+              // progress row says "not checked: <reason>" (onboarding PR 3).
               ...(result.skipped ? { skipped: result.skipped } : {}),
             });
-          }
-        );
+          },
+        });
+        const { modules, totalIssues } = engine;
 
-        const verdict = scanGrade.computeScanGrade(modules);
-        const topFindings: Array<{ module: string; message: string; severity: string }> = [];
-        for (const mod of modules) {
-          if (mod.status === "failed" && mod.details) {
-            for (const detail of mod.details.slice(0, 3)) {
-              if (topFindings.length >= 8) break;
-              topFindings.push({ module: mod.name, message: detail, severity: scanGrade.severityForModule(mod.name) });
-            }
-          }
-        }
+        // What ran is read from the run: the locked list, the counts and the
+        // note all follow the modules the dispatcher returned.
+        const ran = freeSuite.describeFreeRun(engine, MODULE_CATEGORIES, totalModules);
+        for (const mod of ran.locked) send("module:locked", mod);
+
+        // Every finding banded by the severity map; the counts and the grade
+        // read ALL of them, the result shows the first TOP_FINDINGS. A run
+        // the engine did not judge gets no grade (scan-grade.js).
+        const findings = freeSuiteResultFindings(engine);
+        const counts = freeSuite.tallyBands(findings);
+        const verdict = scanGrade.computeScanGrade({ modules, counts, engineUsed: engine.engineUsed });
+        const topFindings = findings.slice(0, TOP_FINDINGS);
 
         const head = await headPromise;
         const viewer = await viewerPromise;
@@ -263,10 +341,14 @@ export async function POST(req: NextRequest) {
         const completePayload = {
           status: "complete",
           repo_url: repoUrl,
-          tier: "quick",
+          tier: freeSuite.FREE_SUITE_TIER,
+          suite: freeSuite.FREE_SUITE_LABEL,
+          engine: engine.engineUsed,
+          // Why a run has no grade when the engine did not judge it; null on the engine.
+          engineNote: ran.engineNote,
           modules,
           totalModules,
-          freeModules: QUICK_MODULES.length,
+          freeModules: ran.freeModules,
           totalIssues,
           duration: engineMs,
           healthScore: verdict.score,
@@ -274,6 +356,7 @@ export async function POST(req: NextRequest) {
           gradeColor: verdict.gradeColor,
           // F1 — both numbers, always. The grade comes from `blocking`.
           blockingCount: verdict.blocking,
+          heldCount: verdict.held,
           warningCount: verdict.warnings,
           infoCount: verdict.info,
           countLabel: verdict.countLabel,
@@ -327,7 +410,9 @@ export async function POST(req: NextRequest) {
           // F4 — only a signed-in viewer with push access is offered a fix.
           viewer: { signedIn: viewer.signedIn, canSignIn: viewer.canSignIn, canFix: viewer.canFix },
           topFindings,
-          upgradeNote: `This is ${QUICK_MODULES.length} of ${totalModules} modules. A full scan would check ${totalModules - QUICK_MODULES.length} more.`,
+          // Every finding by severity band, not only the ones shown.
+          counts,
+          upgradeNote: ran.upgradeNote,
         };
         // A share link carries this result signed by the server that ran it
         // (lib/share-token.js); /playground renders a shared link only after

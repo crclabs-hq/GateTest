@@ -8,6 +8,19 @@ import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import { FindingWrong } from "@/app/components/FindingWrong";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
+import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
+
+// The severity map (src/core/severity-map.js): the band, its shape and its
+// word come from the engine's one definition — the same answer /playground,
+// the CLI's JSON and the PR comment give for a finding (onboarding PR 12).
+type Band = "blocking" | "held" | "warning" | "info";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const severityMap = require("@/app/lib/severity-map") as {
+  BAND_ORDER: readonly Band[];
+  bandInfo: (band: string) => { band: Band; glyphState: GlyphState; word: string };
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { FREE_SUITE_LABEL } = require("@/app/lib/free-suite") as { FREE_SUITE_LABEL: string };
 
 interface ModuleSummary {
   module: string;
@@ -17,6 +30,8 @@ interface ModuleSummary {
 
 interface PreviewFinding {
   module: string;
+  /** The severity map's band; older API answers carry only `severity`. */
+  band?: Band;
   severity: "error" | "warning" | "info";
   file: string | null;
   line: number | null;
@@ -28,6 +43,8 @@ interface PreviewResult {
   repo?: string;
   durationMs?: number;
   moduleSummary?: ModuleSummary[];
+  /** The modules that ran, from the engine (never a typed count). */
+  modulesRun?: string[];
   findings?: PreviewFinding[];
   total?: number;
   truncated?: boolean;
@@ -36,11 +53,11 @@ interface PreviewResult {
   hint?: string;
 }
 
-const SEV_TERM = {
-  error:   { bg: "bg-red-500/5",   badge: "bg-red-500/10 text-red-700 border border-red-500/30",   label: "ERR" },
-  warning: { bg: "bg-amber-500/5", badge: "bg-amber-500/10 text-amber-700 border border-amber-500/30", label: "WARN" },
-  info:    { bg: "",               badge: "section-alt text-muted border border-border", label: "INFO" },
-};
+/** The finding's band: from the API when present, else its severity at face value. */
+function bandOf(f: PreviewFinding): Band {
+  if (f.band && severityMap.BAND_ORDER.includes(f.band)) return f.band;
+  return f.severity === "error" ? "blocking" : f.severity;
+}
 
 // The curl installer reads the Action's repository: printed only while it is
 // public. Until then the card prints the CLI line, which runs from npm in any CI.
@@ -95,6 +112,12 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
   const badgeMarkdown = repoSlug ? `[![GateTest](${badgeImage})](${siteUrl(`/score/${repoSlug}`)})` : "";
   const hasErrors = result.findings?.some((f) => f.severity === "error");
   const issueCount = result.total ?? 0;
+  // What ran, counted from the API's own list; until 2026-10-15 this card
+  // typed "4 modules" while the engine ran three.
+  const runCount = result.modulesRun?.length;
+  const modulesRunLabel = typeof runCount === "number"
+    ? `${runCount} module${runCount === 1 ? "" : "s"}`
+    : "the modules that ran";
 
   return (
     <div className="space-y-5">
@@ -112,7 +135,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
             <div className="min-w-0">
               <p className="font-mono text-sm font-semibold text-panel-foreground truncate">{result.repo}</p>
               <p className="text-xs text-panel-muted mt-0.5 font-mono">
-                {result.durationMs != null ? `${(result.durationMs / 1000).toFixed(1)}s` : ""} · quick tier · 4 modules
+                {result.durationMs != null ? `${(result.durationMs / 1000).toFixed(1)}s` : ""} · {FREE_SUITE_LABEL} · {modulesRunLabel}
               </p>
             </div>
             <div className="text-right shrink-0">
@@ -155,13 +178,11 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           </div>
           <div className="divide-y divide-border">
             {result.findings!.map((f, i) => {
-              const cfg = SEV_TERM[f.severity];
+              const band = severityMap.bandInfo(bandOf(f));
               return (
-                <div key={i} className={`px-5 py-4 ${cfg.bg}`}>
+                <div key={i} className="px-5 py-4" data-finding-band={band.band}>
                   <div className="flex items-start gap-3">
-                    <span className={`shrink-0 text-[10px] font-bold font-mono px-1.5 py-0.5 rounded ${cfg.badge}`}>
-                      {cfg.label}
-                    </span>
+                    <StateGlyph state={band.glyphState} label={band.word} className="shrink-0 text-xs font-mono" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap mb-1">
                         <span className="text-xs font-mono text-accent">{f.module}</span>
@@ -182,9 +203,9 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
         </div>
       ) : (
         <div className="rounded-xl bg-success/5 border border-success/20 p-6 text-center">
-          <p className="font-mono text-success font-semibold mb-1">[PASS] all 4 modules — no issues found</p>
+          <p className="font-mono text-success font-semibold mb-1">[PASS] {modulesRunLabel} — no issues found</p>
           <p className="text-sm text-muted mt-2">
-            The Quick tier covers 4 modules.
+            The {FREE_SUITE_LABEL} ran {modulesRunLabel}.
             <SalesGate closed={null}>
               {" "}Full scan ($99) runs the {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
             </SalesGate>
@@ -221,9 +242,9 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
       {!result.truncated && issueCount === 0 && (
         <SalesGate closed={null}>
         <div className="card p-6">
-          <p className="font-semibold text-foreground mb-1">Quick scan: all clear.</p>
+          <p className="font-semibold text-foreground mb-1">{FREE_SUITE_LABEL}: all clear.</p>
           <p className="text-sm text-muted mb-4">
-            4 modules checked. Full scan ($99) runs the {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
+            {modulesRunLabel} checked. Full scan ($99) runs the {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
           </p>
           <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
             Run full scan — $99 →

@@ -151,7 +151,7 @@ describe('renderBody', () => {
       runUrl: 'https://example.com',
     });
     assert.match(body, /### What matters \(1 of 1, blocking first\)/);
-    assert.match(body, /^- ◆ \*\*Error\*\* `secrets` — API key found$/m);
+    assert.match(body, /^- ◆ \*\*error, not blocking\*\* `secrets` — API key found$/m);
     assert.doesNotMatch(body, /<details>/);
   });
 

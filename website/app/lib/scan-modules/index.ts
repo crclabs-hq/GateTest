@@ -82,6 +82,10 @@ export interface ModuleResultEnvelope {
   duration: number;
   details?: string[];
   skipped?: string;
+  /** This module's findings by severity band (src/core/severity-map.js).
+   *  Set by the CLI engine only; the in-memory runTier has no per-finding
+   *  severity, so it leaves this out rather than guessing one. */
+  bands?: { blocking: number; held: number; warning: number; info: number };
   /** Real USD cost incurred running this module (e.g. aiReview's Claude spend). Omitted/0 for free modules. */
   costUsd?: number;
   /** Token counts behind costUsd, when the provider reported them (usage meter). */
