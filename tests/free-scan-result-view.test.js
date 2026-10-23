@@ -172,7 +172,9 @@ describe('free-scan result view — the result has a URL (F5)', () => {
 
   it('reuses the signed 48h share token — no second store', () => {
     assert.ok(/\?s=\$\{result\.shareToken\}/.test(src), 'the permalink does not use the signed share token');
-    assert.ok(/SHARE_MAX_AGE_MS = 48 \* 60 \* 60 \* 1000/.test(fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'share-token.js'), 'utf8')), 'the 48h window moved');
+    // The window lives in lib/share-retention.js since onboarding PR 3 (the page prints it from there).
+    assert.ok(/SHARE_MAX_AGE_MS = 48 \* 60 \* 60 \* 1000/.test(fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'share-retention.js'), 'utf8')), 'the 48h window moved');
+    assert.ok(/require\("\.\/share-retention"\)/.test(fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'share-token.js'), 'utf8')), 'share-token.js no longer reads the one window');
     assert.strictEqual(
       (src.match(/\/playground\?s=/g) || []).length >= 1,
       true,

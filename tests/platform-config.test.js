@@ -66,7 +66,7 @@ describe('platform-config — defaults are today\'s Tallrig values', () => {
       assert.equal(cfg.PLATFORM_HOST, 'tallrig.com');
     }
     if (!process.env.NEXT_PUBLIC_PLATFORM_API_URL) assert.equal(cfg.PLATFORM_API_URL, 'https://api.tallrig.com');
-    if (!process.env.NEXT_PUBLIC_PLATFORM_ENTITY) assert.equal(cfg.PLATFORM_ENTITY, 'Tallrig Labs LLC');
+    if (!process.env.NEXT_PUBLIC_PLATFORM_ENTITY) assert.equal(cfg.PLATFORM_ENTITY, 'Tallrig', 'the trading name — the company is not registered (Craig 2026-10-16)');
     if (!process.env.NEXT_PUBLIC_PLATFORM_ID) assert.equal(cfg.PLATFORM_ID, 'tallrig');
   });
   it('the defaults table is frozen — the sunset is an explicit edit, never a drift', () => {

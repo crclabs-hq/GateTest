@@ -93,6 +93,8 @@ function loadStreamPost(mocks) {
     ['require("@/app/lib/customer-session")', 'global.__PG_MOCK_CUSTOMER_SESSION__'],
     ['require("@/app/lib/scan-grade")', 'global.__PG_MOCK_SCAN_GRADE__'],
     ['require("@/app/lib/share-token")', 'global.__PG_MOCK_SHARE_TOKEN__'],
+    // Pure, no I/O (onboarding PR 3): the real error vocabulary, not a double.
+    ['require("@/app/lib/scan-error")', 'require(' + JSON.stringify(path.join(ROOT, 'website/app/lib/scan-error.js')) + ')'],
   ];
   let patched = outputText;
   for (const [from, to] of replacements) {
@@ -139,6 +141,8 @@ describe('POST /api/playground/scan/stream — wallMs accounts for the body-pars
 
     const POST = loadStreamPost({
       scanModules: {
+        // The route reads the free suite from the engine's quick tier (onboarding PR 3).
+        TIERS: { quick: ['syntax'] },
         runTier: async (_tier, _ctx, onModuleComplete) => {
           const mod = { name: 'syntax', status: 'passed', checks: 3, issues: 0, duration: ENGINE_REPORTED_MS, details: [] };
           onModuleComplete(mod);

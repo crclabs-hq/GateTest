@@ -32,6 +32,9 @@ corpus
 reliability-corpus
 benchmarks
 docs
+# …except the false-positive ledger: the website prebuild regenerates /trust's
+# counter from it (scripts/generate-fp-ledger-stats.js --website-only).
+!docs/precision/retractions.json
 .claude
 integrations
 playwright-report

@@ -449,7 +449,7 @@ class AuthBypassDetector extends BaseModule {
     for (const file of files) {
       // Forward slashes always — findings must not differ by host OS.
       const rel = repoRelative(projectRoot, file);
-      if (isPublicFile(rel)) continue;
+      if (isPublicFile(rel) || this._isTestPath(rel)) continue;
 
       let content;
       try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }

@@ -33,3 +33,52 @@ describe('test-paths — one definition, imported', () => {
     assert.strictEqual(isTestPath('src/attestation.js'), false);
   });
 });
+
+describe('test-paths — a repo-root integration/ harness is proven by the project, not by the word (fastify, nest; review of #6803)', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { harnessRootDirs } = require('../src/core/test-paths');
+  const project = (files) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-harness-'));
+    for (const [rel, body] of Object.entries(files)) {
+      const full = path.join(root, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, body);
+    }
+    return root;
+  };
+  const dirsOf = (files) => {
+    const root = project(files);
+    try { return harnessRootDirs(root); } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  };
+
+  it('the path alone never decides: integration/ is application code without evidence', () => {
+    for (const p of ['integration/server.js', 'integration/a.js']) assert.strictEqual(isTestPath(p), false, p);
+    assert.strictEqual(isTestPath('integration/server.js', []), false);
+  });
+
+  it('a root integration/ holding a runner script (fastify test.sh) or spec files (nest) is a harness', () => {
+    assert.deepStrictEqual(dirsOf({ 'integration/server.js': 'x', 'integration/test.sh': 'curl' }), ['integration']);
+    assert.deepStrictEqual(dirsOf({ 'integration/microservices/e2e/app.spec.ts': 'x', 'integration/microservices/src/a.ts': 'x' }), ['integration']);
+  });
+
+  it('a root integration/ run by a test script in package.json is a harness', () => {
+    assert.deepStrictEqual(dirsOf({ 'integration/a.js': 'x', 'package.json': JSON.stringify({ scripts: { 'test:integration': 'node integration/a.js' } }) }), ['integration']);
+  });
+
+  it('NEGATIVE CONTROL: production code in integration/, a build script that merely names it, or no directory at all', () => {
+    assert.deepStrictEqual(dirsOf({ 'integration/a.js': 'app.delete("/x")', 'integration/lib/b.js': 'x' }), []);
+    assert.deepStrictEqual(dirsOf({ 'integration/a.js': 'x', 'package.json': JSON.stringify({ scripts: { build: 'node integration/a.js', start: 'node integration/a.js' } }) }), []);
+    assert.deepStrictEqual(dirsOf({ 'src/a.js': 'x' }), []);
+  });
+
+  it('only the ROOT directory counts: the word anywhere else, or inside another segment, is application code', () => {
+    for (const p of ['src/integration/stripe.js', 'packages/api/integration/server.js', 'integrations/slack.js', 'integration-service/server.js', 'integration.js', 'src/integrationRoutes.js']) {
+      assert.strictEqual(isTestPath(p, ['integration']), false, p);
+    }
+    for (const p of ['integration/server.js', 'integration/microservices/src/app.controller.ts', 'integration\\server.js']) {
+      assert.strictEqual(isTestPath(p, ['integration']), true, p);
+    }
+  });
+});

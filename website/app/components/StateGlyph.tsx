@@ -13,6 +13,8 @@ import type { ReactNode } from "react";
  *   ◌  notChecked   dashed ring: not run, or cannot tell
  *   ⊠  failed       crossed square: the check itself did not run
  *   –  queued       a dash
+ *   ◠  running      an open arc: started, not finished (turns only when
+ *                   the visitor allows motion; still under reduced motion)
  *   ⦸  unavailable  slashed circle: a closed door, not a not-checked ring
  *
  * The SVG is aria-hidden; the word is the accessible text. Colours are theme
@@ -27,6 +29,7 @@ export type GlyphState =
   | "notChecked"
   | "failed"
   | "queued"
+  | "running"
   | "unavailable";
 
 export const GLYPH_WORD: Record<GlyphState, string> = {
@@ -38,6 +41,7 @@ export const GLYPH_WORD: Record<GlyphState, string> = {
   notChecked: "not checked",
   failed: "failed to run",
   queued: "queued",
+  running: "running",
   unavailable: "not available yet",
 };
 
@@ -71,6 +75,8 @@ function Shape({ state }: { state: GlyphState }) {
       );
     case "queued":
       return <path d="M3 8h10" {...STROKE} strokeWidth={2} strokeLinecap="round" />;
+    case "running":
+      return <path d="M2.5 8a5.5 5.5 0 0 1 11 0" {...STROKE} strokeWidth={2} strokeLinecap="round" />;
     case "unavailable":
       return (
         <>
@@ -95,7 +101,7 @@ export function StateGlyph({
   const ink = state === "pass" ? "text-accent" : state === "low" ? "text-[var(--v2-muted)]" : "";
   return (
     <span className={`inline-flex items-center gap-1.5 ${className}`} data-glyph={state}>
-      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" className={`shrink-0 ${ink}`}>
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" className={`shrink-0 ${ink} ${state === "running" ? "motion-safe:animate-spin" : ""}`}>
         <Shape state={state} />
       </svg>
       <span className={`${state === "blocking" ? "font-semibold" : ""} ${state === "low" ? "text-[var(--v2-muted)]" : ""}`}>
