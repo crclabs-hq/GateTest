@@ -174,9 +174,9 @@
       "kind": "pr",
       "title": "fix(move 17): report dir everywhere",
       "ref": "Gluecron ccantynz/gatetest PR 6511, branch fix/move-m17-report-dir-everywhere",
-      "head": "37abc1916a452b830855047b3b5eb648841cceda",
-      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
-      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "head": "set at push — the merge of main b12f8fb8 into 37abc191 (see the PR page)",
+      "state": "Branch 37abc191 had an independent approve; main b12f8fb8 was merged in locally (8 conflicted files composed, see the merge commit message); the merge commit awaits its own ci.yml run and review.",
+      "nextAction": "Merge when ci.yml is GREEN on the merge commit and the merge-commit review is recorded; then mark LAUNCH_BOARD move 17 evidence with the merge sha.",
       "owner": "any session"
     },
     {

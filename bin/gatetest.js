@@ -33,7 +33,7 @@ const {
 const { buildJsonOutput, scanExitCode } = require('../src/core/json-output');
 const { crawlReportPaths, crawlExitCode, crawlResultLabel, buildCrawlFindings, crawlFindingIds } = require('../src/modules/live-crawler-report');
 const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('../src/core/convergence-guard');
-const { resolveReportDir, ENV_REPORT_DIR, ENV_NO_ARTIFACTS } = require('../src/core/report-paths');
+const { resolveReportDir, resolveMemoryRoot, ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR, DEFAULT_ROOT_DIR } = require('../src/core/report-paths');
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
 const { CI_HOST_IDS } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
@@ -307,7 +307,7 @@ const HELP = `
     --compliance       Write the compliance evidence pack: findings filed
                        under OWASP Top 10 2021 / CIS Controls v8, control by
                        control, with the raw results and the signed
-                       provenance (.gatetest/reports/gatetest-compliance-*).
+                       provenance (${DEFAULT_REPORT_DIR}/gatetest-compliance-*).
                        A control is PASS only when a mapped module ran and
                        found nothing; "not checked" is printed, never hidden.
     --github-annotations
@@ -321,20 +321,24 @@ const HELP = `
                        Never overwrites a different existing file.
     --project <path>   Set project root (default: cwd)
     --report-dir <path>
-                       Redirect every report (JSON/HTML/SARIF/JUnit/
-                       compliance) and the two memory stores away from the
-                       default .gatetest/ inside the scanned checkout.
+                       Redirect everything a scan writes — every report
+                       (JSON/HTML/SARIF/JUnit/compliance/mutation/crawl),
+                       scan history, the memory stores, the lint cache,
+                       the SBOM — into this one flat directory, away from
+                       the default .gatetest/ inside the scanned checkout.
                        Absolute, or relative to --project. Same as
                        GATETEST_REPORT_DIR; this flag wins when both are
-                       set. Default: .gatetest/reports (reports) and
-                       .gatetest/ (memory), inside the scanned checkout —
+                       set. Default: ${DEFAULT_REPORT_DIR} (reports) and
+                       ${DEFAULT_ROOT_DIR}/ (memory, caches), inside the scanned checkout —
                        add ".gatetest/" to that repo's .gitignore, or use
                        this flag / --no-artifacts, so "git status" stays
                        clean on a CI runner, a monorepo, or a read-only tree.
     --no-artifacts     Write nothing to disk — no reports, no scan history,
-                       no memory. The console summary still prints and
-                       --format json still emits its document on stdout;
-                       exit codes are unchanged. Same as
+                       no memory, no lint cache, no SBOM file. The console
+                       summary still prints and --format json still emits
+                       its document on stdout; exit codes are unchanged.
+                       (--crawl keeps its own report in the OS temp dir: its
+                       exit code is read back from it.) Same as
                        GATETEST_NO_ARTIFACTS=1.
     --no-quarantine    Block on every failing test. By default a test the
                        engine has measured as flaky (passed and failed on
@@ -943,7 +947,7 @@ async function main() {
   }
 
   if (args.report) {
-    showLatestReport(projectRoot);
+    showLatestReport(gatetest.config);
     return;
   }
 
@@ -1759,7 +1763,9 @@ function showNoiseReport(projectRoot) {
   }
 
   console.log('\n  \x1b[1mGateTest — module noise report\x1b[0m');
-  console.log('  \x1b[2m(learned from this repo\'s scan history: .gatetest/memory.json)\x1b[0m\n');
+  // The file it actually read (move 17: this printed the default even under --report-dir).
+  const memoryFile = path.relative(projectRoot, path.join(resolveMemoryRoot(projectRoot), 'memory.json')).split(path.sep).join('/');
+  console.log(`  \x1b[2m(learned from this repo's scan history: ${memoryFile})\x1b[0m\n`);
 
   const withHistory = rows.filter((r) => r.runs > 0 || r.dismissals > 0);
   if (withHistory.length === 0) {
@@ -1796,8 +1802,10 @@ function showNoiseReport(projectRoot) {
   }
 }
 
-function showLatestReport(projectRoot) {
-  const reportPath = path.join(projectRoot, '.gatetest/reports/gatetest-report-latest.json');
+// Reads where the scan wrote (move 17: this hardcoded the default, so
+// `gatetest --report --report-dir OUT` said "No reports found" over a report).
+function showLatestReport(config) {
+  const reportPath = path.join(resolveReportDir(config), 'gatetest-report-latest.json');
   if (!fs.existsSync(reportPath)) {
     console.log('\nNo reports found. Run "gatetest" first.\n');
     process.exit(1);
@@ -2138,7 +2146,8 @@ async function runCrawlLoop(gatetest, url, maxPages, authConfig = {}) {
 }
 
 function showCrawlFeedback(projectRoot) {
-  const feedbackPath = path.join(projectRoot, '.gatetest/reports/crawl-feedback.md');
+  // The writer's own path definition (move 17: this hardcoded the default).
+  const feedbackPath = crawlReportPaths(projectRoot, '').latestMdPath;
   if (!fs.existsSync(feedbackPath)) {
     console.log('\nNo crawl feedback found. Run "gatetest --crawl <url>" first.\n');
     process.exit(1);
