@@ -263,8 +263,8 @@ The `HostBridge` refactor is pre-authorized, and both bridges (GitHub + Gluecron
 
 ## DEPLOYMENT DOCTRINE — GATETEST.IO RUNS ON TALLRIG (Craig 2026-09-11, read before any infra work)
 
-**The platform is Tallrig — tallrig.com / api.tallrig.com, entity Tallrig Labs
-LLC. It was named Vapron until 2026-09-14** (Craig: "vapron is no longer, we've
+**The platform is Tallrig — tallrig.com / api.tallrig.com, entity not yet
+registered (Craig 2026-10-16). It was named Vapron until 2026-09-14** (Craig: "vapron is no longer, we've
 had a name change to Tallrig.com"; before that it was Crontech, renamed
 2026-06-12). Every hostname and the product name is read from ONE place,
 `website/app/lib/platform-config.js`, whose defaults are the Tallrig values
@@ -618,6 +618,7 @@ When something breaks:
 2. Build website — `cd website && npx next build`
 3. Verify all modules load — `node bin/gatetest.js --list`
 4. Update Known Issues in `docs/ROADMAP.md` if anything found (resolved ones move to `docs/HISTORY.md`); update `docs/THE-FIFTY.md` status for any move that landed
+4b. **Owner docs, every session — including one that changed no code (Craig 2026-10-21: "we can never rely on docs if you dont update them every session").** Re-measure what you can (`/api/platform-status`, `npm view`, git — against Gluecron main, the code of record, never the frozen GitHub mirror), write what you measured and anything Craig told you into `docs/handoff/LEDGER.json` and `docs/ops/blocking-on-craig.json`, and set their `asOf` / `updated` to today — the date means "checked", not "edited". Never report a status from either file as current without re-measuring it or saying its date. The Stop hook enforces this (`scripts/ops/owner-docs-fresh.js`).
 5. Commit and push everything; open the PR as a draft, drive it green, merge it, restart the branch from `main` — a branch left unmerged is work the customer cannot use
 6. Leave the codebase in a WORKING state
 7. If a principle in `docs/DOCTRINE.md` was proven or disproven this session, change it there and say why

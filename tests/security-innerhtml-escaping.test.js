@@ -26,7 +26,7 @@ const path = require('path');
 
 const SecurityModule = require('../src/modules/security');
 const { innerHtmlAssignmentIsSafe } = require('../src/core/inner-html-safety');
-const { DEFAULT_CONFIG } = require('../src/core/config');
+const { DEFAULT_CONFIG, GateTestConfig } = require('../src/core/config');
 
 const mod = new SecurityModule();
 const isSafe = (line) => mod._innerHtmlAssignmentIsSafe(line);
@@ -187,5 +187,106 @@ describe('security — the assignment expression, not the rest of the line', () 
   it('a bare esc() is NOT trusted', () => {
     // Three letters could be escape, escaped, or nothing to do with HTML.
     assert.strictEqual(isSafe(`el.innerHTML = '<b>' + esc(x) + '</b>';`), false);
+  });
+});
+
+describe('security — the framework\'s own implementation of dangerouslySetInnerHTML', () => {
+  // honojs/hono src/jsx/dom/render.ts:187-188 (2026-10-21, corpus). The DOM
+  // renderer IS the opt-in: `dangerouslySetInnerHTML={{ __html: x }}` is how a
+  // caller asks for raw markup, and the renderer writes `value.__html` where it
+  // was asked to. The risk lives at the call site that builds `{ __html }`
+  // from input, not in the renderer that honours it. Cleared only when BOTH
+  // hold: the right-hand side is a `.__html` member read, and the branch is
+  // the one named dangerouslySetInnerHTML. Either alone is not enough.
+  const HONO = [
+    "      } else if (key === 'dangerouslySetInnerHTML' && value) {",
+    '        container.innerHTML = value.__html',
+    "      } else if (key === 'ref') {",
+  ];
+
+  it('silent: value.__html inside the dangerouslySetInnerHTML branch (hono render.ts:188)', () => {
+    assert.strictEqual(innerHtmlAssignmentIsSafe(HONO[1], HONO, 1), true);
+  });
+
+  it('fires: the same assignment with no dangerouslySetInnerHTML branch around it', () => {
+    const lines = ['function f(el, value) {', '  el.innerHTML = value.__html', '}'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(lines[1], lines, 1), false);
+    assert.strictEqual(innerHtmlAssignmentIsSafe(lines[1]), false, 'no surrounding lines given: not judged safe');
+  });
+
+  it('fires: anything but a bare .__html read inside that branch', () => {
+    for (const rhs of ['userInput', 'value.__html + req.query.x', 'req.query.html', 'value.html', 'value.__htmlish']) {
+      const lines = [HONO[0], `        container.innerHTML = ${rhs}`];
+      assert.strictEqual(innerHtmlAssignmentIsSafe(lines[1], lines, 1), false, rhs);
+    }
+  });
+
+  // Review of Gluecron #6803, defect 4: the opt-in was a substring mention
+  // within three lines, the RHS could be rooted anywhere, and only the first
+  // assignment on a line was judged.
+  it('fires: the opt-in named only in a comment or inside a longer string above a request-body sink', () => {
+    for (const above of [
+      '  // dangerouslySetInnerHTML',
+      '  /* dangerouslySetInnerHTML */',
+      "  const note = 'see dangerouslySetInnerHTML docs';",
+      '  const t = `dangerouslySetInnerHTML ${x}`;',
+    ]) {
+      const lines = [above, '  el.innerHTML = req.body.__html'];
+      assert.strictEqual(innerHtmlAssignmentIsSafe(lines[1], lines, 1), false, above);
+    }
+  });
+
+  it('fires: a .__html read NOT rooted at the opt-in value, inside the real branch', () => {
+    const lines = [HONO[0], '        container.innerHTML = req.body.__html'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(lines[1], lines, 1), false);
+  });
+
+  it('silent: identifier opt-in, and a chain through .dangerouslySetInnerHTML (controls)', () => {
+    const a = ['if (props.dangerouslySetInnerHTML) {', '  el.innerHTML = props.dangerouslySetInnerHTML.__html;', '}'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(a[1], a, 1), true);
+    const b = ['const { dangerouslySetInnerHTML: html } = props;', 'el.innerHTML = html.__html'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(b[1], b, 1), true, 'destructured opt-in value is the root');
+    const c = ['const value = props.dangerouslySetInnerHTML; // opt-in', 'el.innerHTML = value.__html'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(c[1], c, 1), true, 'value bound from the opt-in on the line above');
+  });
+
+  it('fires: a second assignment on the line is proven too', () => {
+    for (const l of [
+      'el.innerHTML = v.__html; el.innerHTML = req.query.x;',
+      "el.innerHTML = ''; el.innerHTML = req.query.x;",
+    ]) {
+      const lines = [HONO[0], l];
+      assert.strictEqual(innerHtmlAssignmentIsSafe(l, lines, 1), false, l);
+    }
+    const ok = [HONO[0], "el.innerHTML = ''; other.innerHTML = '<hr>';"];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(ok[1], ok, 1), true, 'two static clears stay quiet');
+    const ok2 = [HONO[0], 'el.innerHTML = value.__html; other.innerHTML = value.__html;'];
+    assert.strictEqual(innerHtmlAssignmentIsSafe(ok2[1], ok2, 1), true, 'two opt-in reads stay quiet');
+  });
+
+  it('the security module and codeQuality both pass the surrounding lines to the one predicate', async () => {
+    const os = require('os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-innerhtml-fw-'));
+    try {
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src/render.ts'), `${HONO.join('\n')}\n`);
+      fs.writeFileSync(path.join(root, 'src/other.ts'), 'function f(el, value) {\n  el.innerHTML = value.__html\n}\n');
+      const checks = [];
+      const result = { addCheck(rule, passed, meta = {}) { checks.push({ rule, passed, ...meta }); } };
+      await new SecurityModule().run(result, { projectRoot: root });
+      const hits = checks.filter((c) => !c.passed && /innerHTML assignment/.test(c.rule)).map((c) => c.file);
+      assert.deepStrictEqual(hits, ['src/other.ts']);
+
+      const CodeQuality = require('../src/modules/code-quality');
+      const cq = [];
+      await new CodeQuality().run(
+        { addCheck(rule, passed, meta = {}) { cq.push({ rule, passed, ...meta }); } },
+        new GateTestConfig(root),
+      );
+      const cqHits = cq.filter((c) => !c.passed && /innerHTML/.test(c.rule)).map((c) => c.file);
+      assert.deepStrictEqual(cqHits, ['src/other.ts']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

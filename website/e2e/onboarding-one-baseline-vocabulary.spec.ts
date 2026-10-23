@@ -55,12 +55,10 @@ const RETIRED: [RegExp, string][] = [
 
 /** External links reviewed by hand on 2026-10-08 (the App page answers 200 signed out). */
 const KNOWN_EXTERNAL = [appInstallUrl()];
-/** Answer 404 today: the product repository is private and the Action is not listed. */
-const KNOWN_DEAD = [
-  /raw\.githubusercontent\.com\/crclabs-hq\//i,
-  /github\.com\/marketplace\/actions\/gatetest-quality-gate/i,
-  /github\.com\/crclabs-hq\/gatetest(?:[/?#]|$)/i,
-];
+/** Answer 404 today: the product repository is private and the Action is not listed (one fixture list, onboarding 1a). */
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const KNOWN_DEAD = (require("./fixtures/private-routes.cjs") as { PRIVATE_ROUTES: readonly { pattern: RegExp }[] })
+  .PRIVATE_ROUTES.map((r) => r.pattern);
 
 test.describe("onboarding: one baseline vocabulary", () => {
   test.beforeEach(async ({ page }) => {

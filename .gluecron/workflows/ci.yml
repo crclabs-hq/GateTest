@@ -192,6 +192,13 @@ jobs:
       - name: No module flags inert code (false-positive gate)
         run: node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js
 
+      # The pipelines `gatetest --ci-init` writes for customers (GitHub,
+      # GitLab, CircleCI, Bitbucket, Gluecron), every shell line executed on
+      # a fixture clone, plus a planted-credential control. Until 2026-10-15
+      # none had ever run, and every one ran the wrong npm package.
+      - name: Customer CI templates run end to end
+        run: node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js
+
       # CLAUDE.md's "self-scan LAST" rule is about judging the tree as pushed:
       # everything after this step either writes gitignored output (.gatetest/,
       # .next/) or runs after every scan has already judged the tree (the

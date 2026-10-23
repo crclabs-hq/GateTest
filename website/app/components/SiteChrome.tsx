@@ -15,9 +15,10 @@ const NO_CHROME_PREFIXES = ["/admin"];
 /**
  * Onboarding routes keep the header and footer but drop the sister-product
  * banner (onboarding audit 05-synthesis.md §2, PR 6): sign-in and checkout
- * are a single task, not a place to advertise.
+ * are a single task, not a place to advertise. /connect (the doors, PR 9)
+ * follows copy rule 5: no Tallrig on onboarding pages.
  */
-const NO_STACK_PREFIXES = ["/login", "/checkout"];
+const NO_STACK_PREFIXES = ["/login", "/checkout", "/connect"];
 
 function underAny(pathname: string | null, prefixes: string[]): boolean {
   return !!pathname && prefixes.some((p) => pathname === p || pathname.startsWith(`${p}/`));
