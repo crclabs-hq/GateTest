@@ -113,12 +113,15 @@ class PerformanceModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
 
-      // Check for render-blocking scripts in <head>
+      // Check for render-blocking scripts in <head>. One that writes the
+      // root element while it is evaluated is blocking on purpose — see
+      // _isPrePaintRootWriter.
       const headMatch = content.match(/<head>([\s\S]*?)<\/head>/i);
       if (headMatch) {
         const head = headMatch[1];
-        const blockingScripts = head.match(/<script\b(?![^>]*(?:async|defer|type="module"))[^>]*src=/gi);
-        if (blockingScripts && blockingScripts.length > 0) {
+        const blockingScripts = (head.match(/<script\b(?![^>]*(?:async|defer|type="module"))[^>]*src=[^>]*>/gi) || [])
+          .filter((tag) => !this._isPrePaintRootWriter(projectRoot, tag));
+        if (blockingScripts.length > 0) {
           result.addCheck(`perf:render-blocking:${relPath}`, false, {
             file: relPath,
             message: `${blockingScripts.length} render-blocking script(s) in <head>`,
@@ -127,6 +130,86 @@ class PerformanceModule extends BaseModule {
         }
       }
     }
+  }
+
+  /**
+   * Is this `<script src>` a pre-paint root writer — a script whose own
+   * evaluation sets the root element's dataset / class / attributes / style
+   * (`document.documentElement.dataset.theme = …`), directly or through a
+   * same-file function it calls? That is the one job a script must block
+   * the parser to do: run before first paint so the page never renders in
+   * the wrong theme or mode (django admin/base.html:10 → admin/js/theme.js,
+   * top-level `initTheme()` → `setTheme()`). Deferring it would cause the
+   * flash it exists to prevent.
+   *
+   * The script is resolved to its file in the repo by the path in its src
+   * (`{% static "admin/js/theme.js" %}`, `/assets/theme.js`) and READ; never
+   * judged by its name. Not found, ambiguous with a non-writer, or a writer
+   * only from a handler (a toggle button) → not exempt.
+   */
+  _isPrePaintRootWriter(projectRoot, tag) {
+    const paths = [...tag.matchAll(/([\w@.~-]+(?:\/[\w@.~-]+)*\.m?js)(?![\w.])/g)].map((m) => m[1]);
+    const wanted = paths.length ? paths[paths.length - 1].replace(/^(?:\.\/|\/)+/, '') : null;
+    if (!wanted) return false;
+    if (!this._scriptFiles || this._scriptFilesRoot !== projectRoot) {
+      this._scriptFilesRoot = projectRoot;
+      this._scriptFiles = this._collectFiles(projectRoot, ['.js', '.mjs']).map((file) => ({ file, rel: repoRelative(projectRoot, file).replace(/\\/g, '/') }));
+      this._rootWriterCache = new Map();
+    }
+    const candidates = this._scriptFiles.filter(({ rel }) => rel === wanted || rel.endsWith(`/${wanted}`));
+    if (candidates.length === 0) return false;
+    return candidates.every(({ file, rel }) => {
+      if (!this._rootWriterCache.has(file)) {
+        let verdict = false;
+        try { verdict = this._writesRootAtEvaluation(fs.readFileSync(file, 'utf-8'), rel); } catch { verdict = false; }
+        this._rootWriterCache.set(file, verdict);
+      }
+      return this._rootWriterCache.get(file);
+    });
+  }
+
+  /** Does evaluating this script write the root element (directly or via a same-file function it calls)? */
+  _writesRootAtEvaluation(raw, rel) {
+    const masked = maskSource(raw, rel);
+    const oracle = createLifetimeOracle(masked, raw);
+    const ROOT_WRITE = /\bdocument\s*\.\s*documentElement\s*\.\s*(?:(?:dataset|style)\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*=(?!=)|className\s*=(?!=)|classList\s*\.\s*(?:add|remove|toggle|replace)\s*\(|setAttribute\s*\(|style\s*\.\s*setProperty\s*\()/g;
+    const writers = new Set();
+    let m;
+    while ((m = ROOT_WRITE.exec(masked)) !== null) {
+      if (oracle.runsAtEvaluation(m.index)) return true;
+      const fn = oracle.enclosingFunction(m.index);
+      if (fn && fn.name) writers.add(fn);
+    }
+    if (writers.size === 0) return false;
+    // A method's own definition (`apply(mode) {`) is not a call of it.
+    const definitions = new Set(oracle.functions().map((fn) => fn.nameAt).filter((n) => n != null));
+    const esc = (s) => s.replace(/\$/g, '\\$');
+    // Calls of a writer: by its bare name, or qualified by the object that
+    // owns it (`theme.apply(…)`) — never by any `.apply(`.
+    const callsOf = (fn) => {
+      const owner = fn.owner && fn.owner.name ? `(?:${esc(fn.owner.name)}\\s*\\.\\s*)?` : '';
+      const re = new RegExp(`(?<![\\w$.])${owner}${esc(fn.name)}\\s*\\(`, 'g');
+      const out = [];
+      let c;
+      while ((c = re.exec(masked)) !== null) {
+        const nameAt = c.index + c[0].lastIndexOf(fn.name);
+        if (definitions.has(nameAt) || /\bfunction\s*\*?\s*$/.test(masked.slice(Math.max(0, c.index - 12), c.index))) continue;
+        out.push(c.index);
+      }
+      return out;
+    };
+    // Same-file callers of a writer write too (initTheme() → setTheme()).
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const fn of oracle.functions()) {
+        if (!fn.name || writers.has(fn)) continue;
+        if ([...writers].some((w) => callsOf(w).some((idx) => idx > fn.bodyStart && idx <= fn.bodyEnd))) {
+          writers.add(fn);
+          changed = true;
+        }
+      }
+    }
+    return [...writers].some((w) => callsOf(w).some((idx) => oracle.runsAtEvaluation(idx)));
   }
 
   _checkImageOptimization(projectRoot, result) {

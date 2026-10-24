@@ -461,8 +461,21 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
   return {
     /** True when the code at `idx` runs a bounded number of times per page load. */
     runsBoundedly(idx) { return positionBounded(idx, 0); },
+    /**
+     * True when the code at `idx` runs while the script itself is being
+     * evaluated: top level, or only inside immediately-invoked functions —
+     * before a `<head>` script returns control to the parser.
+     */
+    runsAtEvaluation(idx) {
+      for (let fn = innermost(idx); fn; fn = innermost(fn.head)) {
+        if (!isIife(text, fn)) return false;
+      }
+      return true;
+    },
     /** The innermost function containing `idx`, or null at top level. */
     enclosingFunction(idx) { return innermost(idx); },
+    /** Every function found, with its name and body offsets. */
+    functions() { return fns; },
   };
 }
 
