@@ -42,7 +42,7 @@ const REPORT_SCHEMA_VERSION = 1;
  *   NOT_CHECKED  the `--budget` ran out before ANY module started — nothing
  *                was inspected. Exit NOT_CHECKED_EXIT_CODE (3).
  *
- * Both added 2026-10-15 (move 4 gap: `--budget 0` over a blocking eval()
+ * Both added 2026-10-15 (move 4 gap: `--budget 0` over a blocking eval() gluecron:allow-static-scan — doc comment naming the fixture, not code
  * printed "GATE: PASSED" and exited 0) — additive members again, no version
  * bump. The decision lives in src/core/gate-status.js.
  */

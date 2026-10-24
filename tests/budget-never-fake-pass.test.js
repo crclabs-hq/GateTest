@@ -11,7 +11,7 @@
  *
  * and exited 0 — zero modules ran. Only --strict turned it into a failure.
  *
- * Control pair, end to end on the same fixture: WITHOUT a budget the eval()
+ * Control pair, end to end on the same fixture: WITHOUT a budget the eval() gluecron:allow-static-scan — comment, not code
  * blocks (codeQuality, exit 1) — so the fixture really is blocking; WITH
  * `--budget 0` the verdict is NOT_CHECKED, exit 3, and no surface says
  * "PASSED" or "Nothing is blocking". Every assertion marked "red on old
@@ -43,7 +43,7 @@ const FAKE_PASS_RE = /GATE: PASSED|You're good|Nothing (NEW )?is blocking/;
 const fixtures = [];
 after(() => { for (const d of fixtures) fs.rmSync(d, { recursive: true, force: true }); });
 
-/** The audited repo: one source file whose only line is a blocking eval(). */
+/** The audited repo: one source file whose only line is a blocking eval(). gluecron:allow-static-scan — comment, not code */
 function evalFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-budget-eval-'));
   fixtures.push(dir);
@@ -73,7 +73,7 @@ const okModule = (delayMs = 0) => ({
 const blockingModule = (delayMs = 0) => ({
   async run(result) {
     if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
-    result.addCheck('eval-usage', false, { severity: 'error', confidence: 1, message: 'eval() usage detected', file: 'src/index.js' });
+    result.addCheck('eval-usage', false, { severity: 'error', confidence: 1, message: 'eval() usage detected', file: 'src/index.js' }); // gluecron:allow-static-scan — finding message string in a test fixture
   },
 });
 
@@ -232,12 +232,12 @@ describe('CLI end to end — the audited command on the audited repo', () => {
 
   let controlDoc = null;
 
-  test('control: without --budget the eval() blocks (exit 1) — the fixture is really blocking (green on old code too)', () => {
+  test('control: without --budget the eval() blocks (exit 1) — the fixture is really blocking (green on old code too)', () => { // gluecron:allow-static-scan — test name string
     const res = runCli(['--project', dir, '--module', 'codeQuality', '--format', 'json']);
     controlDoc = JSON.parse(res.stdout);
     assert.equal(res.status, 1, res.stderr);
     assert.equal(controlDoc.gateStatus, 'BLOCKED');
-    assert.ok(controlDoc.issues.some((i) => i.blocking && /eval/.test(i.message)), 'the eval() is the blocking finding');
+    assert.ok(controlDoc.issues.some((i) => i.blocking && /eval/.test(i.message)), 'the eval() is the blocking finding'); // gluecron:allow-static-scan — assert message string
   });
 
   test('no budget set → `budget` is null in the JSON, never omitted', () => {

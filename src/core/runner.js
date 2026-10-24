@@ -1587,7 +1587,7 @@ class GateTestRunner extends EventEmitter {
     // `this.results`, so a blocking finding in a module that DID run still
     // blocks. What a budget cut can never be is PASSED — zero modules run is
     // NOT_CHECKED, some run is PARTIAL (src/core/gate-status.js, the one
-    // decision; 2026-10-15: `--budget 0` over a blocking eval() printed
+    // decision; 2026-10-15: `--budget 0` over a blocking eval() printed gluecron:allow-static-scan — comment naming the fixture, not code
     // "GATE: PASSED" and exited 0). Under --strict a budget cut is a USAGE
     // failure (exit 2) — src/core/json-output.js `scanExitCode`.
     const budgetDeferredCount = this._budgetDeferredModules.length;
