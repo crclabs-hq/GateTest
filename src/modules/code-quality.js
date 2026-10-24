@@ -4,6 +4,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { deliberateConsoleReason } = require('../core/console-intent');
 const { splitLines, joinLines } = require('../core/text-lines');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { isIllustrationPath, HARNESS_DIR_RE } = require('../core/scan-scope');
@@ -478,8 +479,13 @@ class CodeQualityModule extends BaseModule {
    * @param {string} rawLine
    * @returns {boolean}
    */
-  _isDeliberateLogging(rawLine) {
-    return /\bverbose\b/i.test(rawLine) || /process\.env\.DEBUG\b/.test(rawLine);
+  _isDeliberateLogging(rawLine, deliberate = null) {
+    if (/\bverbose\b/i.test(rawLine) || /process\.env\.DEBUG\b/.test(rawLine)) return true;
+    // Structure, not words on the line (src/core/console-intent.js): a call
+    // behind a debug/verbose flag or early-return guard, the default branch
+    // of a replaceable reporter, or a one-string deprecation notice. A thunk,
+    // so the file is only read structurally when the answer matters.
+    return typeof deliberate === 'function' && Boolean(deliberate());
   }
 
   /**
@@ -504,7 +510,7 @@ class CodeQualityModule extends BaseModule {
    *   file whose job is the console gets info even on a library path
    * @returns {string|undefined}
    */
-  _severityForForbidden(patternSource, relFwd, rawLine, projectRoot, fileRole = null) {
+  _severityForForbidden(patternSource, relFwd, rawLine, projectRoot, fileRole = null, deliberate = null) {
     if (!patternSource.includes('console')) return undefined;
     // Non-library path -> INFO, not warning.
     //
@@ -527,7 +533,7 @@ class CodeQualityModule extends BaseModule {
     // a build config or a logger implementation writing to the console is
     // the file doing its job. See `_fileRole`.
     if (fileRole) return 'info';
-    if (this._isDeliberateLogging(rawLine)) return 'warning';
+    if (this._isDeliberateLogging(rawLine, deliberate)) return 'warning';
     if (!this._publishesPackage(projectRoot, relFwd)) return 'warning';
     return undefined;
   }
@@ -560,12 +566,19 @@ class CodeQualityModule extends BaseModule {
           // gone and every assignment would look unparseable.
           if (safeIf && safeIf(line, lines, i)) continue;
           const lineNum = i;
-          const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole);
+          let why = null;
+          const deliberate = () => {
+            regex.lastIndex = 0;
+            const at = regex.exec(neutralised);
+            why = at ? deliberateConsoleReason(lines, neutralisedLines, i, at.index) : null;
+            return why;
+          };
+          const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole, deliberate);
           result.addCheck(`quality:${message}:${relPath}:${i + 1}`, false, {
             file: relPath,
             line: i + 1,
             ...(severity ? { severity } : {}),
-            message: `${message} at line ${i + 1}`,
+            message: `${message} at line ${i + 1}${why ? ` — deliberate output: ${why}` : ''}`,
             suggestion: 'Remove or replace this pattern before committing',
             // Only a line that is nothing but one console.log/debug/info
             // statement or `debugger;` may be deleted. eval / new Function /
