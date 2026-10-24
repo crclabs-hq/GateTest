@@ -39,7 +39,7 @@
  * text at the same offsets.
  */
 
-const { IDENT, esc, matchForward, findFunctions, enclosingCall, rawArg, isIife } = require('./js-functions');
+const { IDENT, esc, matchForward, skipWs, findFunctions, enclosingCall, rawArg, isIife } = require('./js-functions');
 
 // Methods that run a callback synchronously, once per element of a finite
 // collection, while the caller runs (`items.forEach(cb)`, `Array.from(x, cb)`,
@@ -109,6 +109,38 @@ function onceGuardCovers(text, fn, idx) {
 }
 
 /**
+ * Is offset `at` inside the body of a loop (`for`, `for await`, `while`,
+ * `do`) that lies within `start..end`? A body is a `{…}` block, or the single
+ * statement after the loop head up to its `;` or line end. A call there runs
+ * once per iteration (review of #6978, round 2:
+ * `for await (const ev of visits()) fn(ev)`).
+ */
+function insideLoop(text, start, end, at) {
+  const re = /\b(?:for|while)\s*(?:await\s*)?\(|\bdo\s*\{/g;
+  re.lastIndex = start;
+  let m;
+  while ((m = re.exec(text)) !== null && m.index < end) {
+    let bodyStart;
+    if (m[0].endsWith('{')) bodyStart = m.index + m[0].length - 1;
+    else {
+      const close = matchForward(text, m.index + m[0].length - 1);
+      if (close < 0) return true; // unreadable: not proven once
+      bodyStart = skipWs(text, close + 1);
+    }
+    let bodyEnd;
+    if (text[bodyStart] === '{') bodyEnd = matchForward(text, bodyStart);
+    else {
+      const semi = text.indexOf(';', bodyStart);
+      const nl = text.indexOf('\n', bodyStart);
+      bodyEnd = [semi, nl, end].filter((n) => n >= 0).reduce((a, b) => Math.min(a, b));
+    }
+    if (bodyEnd < 0) return true;
+    if (at >= bodyStart && at <= bodyEnd) return true;
+  }
+  return false;
+}
+
+/**
  * @param {string} masked  source with strings/comments blanked, offsets kept
  * @param {string} raw     the same source, unmasked (event names live in strings)
  * @param {object} [opts]
@@ -162,6 +194,7 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
       uses++;
       const at = g.bodyStart + m.index;
       if (innermost(at) !== g) return false;
+      if (insideLoop(text, g.bodyStart, g.bodyEnd, at)) return false;
       if (/^\s*\(/.test(text.slice(at + p.length, at + p.length + 4))) continue;
       const call = enclosingCall(text, at);
       if (call && call.argIndex === 1 && /(?:^|\.)addEventListener$/.test(call.callee || '')

@@ -375,3 +375,15 @@ describe('perf:event-cleanup — review 86715142: a guard whose flag is reset is
     assert.deepStrictEqual(run({ 'src/a.js': a, 'src/b.js': 'import {start} from "./a"; document.addEventListener("turbo:load", start);\n' }), []);
   });
 });
+
+describe('perf:event-cleanup — review 86715142: a callback called inside a loop of the helper runs per iteration', () => {
+  const LISTENERS = 'window.addEventListener("resize",a); window.addEventListener("scroll",b); document.addEventListener("keydown",c);';
+  it('POSITIVE: `for await (const ev of visits()) fn(ev)` calls the callback per event', () => {
+    const src = `async function onEach(fn){ for await (const ev of visits()) fn(ev); }\nonEach(function(){\n  ${LISTENERS}\n});\n`;
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+  it('POSITIVE: a while loop around the call', () => {
+    const src = `function pump(fn){ while (next()) { fn(); } }\npump(function(){\n  ${LISTENERS}\n});\n`;
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+});
