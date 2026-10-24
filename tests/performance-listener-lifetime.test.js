@@ -329,4 +329,24 @@ describe('perf:event-cleanup — review 913ef1e3 positive controls', () => {
     assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
   });
 
+  it('finding 4: a module-level XMLHttpRequest re-used by a polled function accumulates listeners', () => {
+    const src = 'const xhr = new XMLHttpRequest();\nfunction poll(){\n  xhr.addEventListener("load", a); xhr.addEventListener("error", b); xhr.addEventListener("timeout", c);\n  xhr.open("GET","/x"); xhr.send();\n}\nsetInterval(poll, 5000);\n';
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+
+  it('finding 4: a module-level Image re-used by an exported preload()', () => {
+    const src = 'const img = new Image();\nexport function preload(src){ img.addEventListener("load", a); img.addEventListener("error", b); img.addEventListener("abort", c); img.src = src; }\n';
+    assert.deepStrictEqual(run({ 'src/a.js': src, 'src/b.js': 'import {preload} from "./a"; items.forEach(i => preload(i));\n' }), ['perf:event-cleanup:src/a.js']);
+  });
+
+  it('finding 4: a long-lived `this.xhr` built elsewhere and listened on from a method', () => {
+    const src = 'export class Feed {\n  constructor(){ this.xhr = openStream("/events"); }\n  subscribe(){ this.xhr.addEventListener("message", a); this.xhr.addEventListener("error", b); this.xhr.addEventListener("open", c); }\n}\n';
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+
+  it('finding 4 control: `this.xhr = new XMLHttpRequest` listened on in the SAME function stays quiet (rails blob_record.js)', () => {
+    const src = 'export class BlobRecord {\n  constructor(url) {\n    this.xhr = new XMLHttpRequest\n    this.xhr.open("POST", url, true)\n    this.xhr.addEventListener("load", e => this.loaded(e))\n    this.xhr.addEventListener("error", e => this.failed(e))\n    this.xhr.addEventListener("abort", e => this.failed(e))\n  }\n}\n';
+    assert.deepStrictEqual(run({ 'app/javascript/blob_record.js': src }), []);
+  });
+
 });

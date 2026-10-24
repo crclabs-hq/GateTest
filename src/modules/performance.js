@@ -386,11 +386,16 @@ class PerformanceModule extends BaseModule {
    * activestorage direct_upload_controller.js:65-97, hono
    * cloudflare-workers/websocket.ts:16-43):
    *
-   *   5. a single-use object the file constructs — `new XMLHttpRequest`,
-   *      `new FileReader()`, `new Image()` — fires for one operation and is
-   *      garbage after it; there is nothing to close.
-   *   6. the XMLHttpRequest a caller hands over: a receiver whose own name says
-   *      it is one (`xhr`, `uploadXhr`, `this.xhr`), or its `.upload`.
+   *   5. a single-use object the REGISTERING FUNCTION constructs —
+   *      `new XMLHttpRequest`, `new FileReader()`, `new Image()`, bound to a
+   *      local or `this.x` in that same function — fires for one operation and
+   *      is garbage after it; there is nothing to close. One built anywhere
+   *      else (a module-level singleton, a constructor's `this.xhr` listened
+   *      on from a method) is re-used, and its listeners pile up (review of
+   *      #6978).
+   *   6. the XMLHttpRequest a caller hands over: a PARAMETER of the
+   *      registering function whose own name says it is one (`xhr`,
+   *      `uploadXhr`), or its `.upload`.
    *   7. an end of a `new WebSocketPair()` (indexed or destructured) — a socket
    *      like any other, so it is exempt only when the file closes it.
    *
@@ -459,13 +464,7 @@ class PerformanceModule extends BaseModule {
     const isDisposable = (fullName) => {
       if (!fullName) return false;
       if (disposableCache.has(fullName)) return disposableCache.get(fullName);
-      // `xhr.upload` is the request's own upload target: judged as `xhr`.
-      const name = fullName.replace(/\.upload$/, '');
-      // An XMLHttpRequest handed over by its caller, named for what it is.
-      if (/^(?:xhr|[\w$]*(?:Xhr|XHR))$/.test(name.split('.').pop())) {
-        disposableCache.set(fullName, true);
-        return true;
-      }
+      const name = fullName;
       const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       // The constructor may be QUALIFIED — an injected implementation
       // (`new opts.EventSource(url)`, `new globalThis.WebSocket(url)`,
@@ -478,11 +477,6 @@ class PerformanceModule extends BaseModule {
       const NEW_CTOR = `(?:await\\s+)?new\\s+(?:[A-Za-z_$][\\w$]*\\s*\\.\\s*)*(?:${CTORS})\\b`;
       const CHAIN = `\\(?\\s*(?:[A-Za-z_$][\\w$]*\\s*=\\s*)*`;
       const TYPE = '(?:\\s*:[^=;]+)?';
-      const NEW_SINGLE_USE = `new\\s+(?:${SINGLE_USE})\\b`;
-      if (new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}${TYPE}\\s*=\\s*${NEW_SINGLE_USE}`).test(content)) {
-        disposableCache.set(fullName, true);
-        return true;
-      }
       // One end of a constructed pair: `const server = pair[1]` where
       // `const pair = new WebSocketPair()`, or `const [client, server] = …`.
       const pairEnd = () => {
@@ -504,6 +498,18 @@ class PerformanceModule extends BaseModule {
       if (!name) return false;
       isDisposable(name);
       return resourceCache.get(name) === true;
+    };
+    // A per-operation receiver of THIS registration (5, 6 above): built with
+    // `new XMLHttpRequest/FileReader/Image` in the registering function, or an
+    // `xhr` handed to it as a parameter. `xhr.upload` is judged as `xhr`.
+    const isPerOperation = (fullName, idx) => {
+      if (!fullName) return false;
+      const name = fullName.replace(/\.upload$/, '');
+      const fn = lifetime.enclosingFunction(idx);
+      if (fn && !name.includes('.') && /^(?:xhr|[\w$]*(?:Xhr|XHR))$/.test(name) && fn.params.includes(name)) return true;
+      const scope = content.slice(fn ? fn.bodyStart : 0, idx);
+      const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}(?:\\s*:[^=;]+)?\\s*=\\s*new\\s+(?:${SINGLE_USE})\\b`).test(scope);
     };
     // `const el = document.createElement(…)` in the function that listens on
     // `el` (or at top level, when the listener is): a node this run created.
@@ -534,6 +540,7 @@ class PerformanceModule extends BaseModule {
       // unclosed resource.
       if (!isUndisposedResource(m[1]) && lifetime.runsBoundedly(m.index)) continue;
       if (isFreshNode(m[1], m.index)) continue;
+      if (isPerOperation(m[1], m.index)) continue;
       // A TypeScript method signature (`addEventListener(type: "open",
       // listener: () => void): void;` in an interface) declares, not calls.
       if (!m[1] && /^\s*$/.test(head)) {
