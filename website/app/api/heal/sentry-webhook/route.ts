@@ -38,6 +38,12 @@ const healStore = require("@/app/lib/heal/store") as {
   ensureHealLogTable: (sql: unknown) => Promise<void>;
   observeSentryIssue: (sql: unknown, target: HealTarget, opts?: { now?: Date }) => Promise<{ id: number; created: boolean }>;
 };
+// The ONE Sentry-frame-path → repository-path mapping, shared with the
+// surgeon (re-review of PR 6956, note 5): heal_log never holds a raw box
+// path or a webpack-internal URL, only a repo path or an honest refusal.
+const { repoPathFor } = require("@/app/lib/heal/repo-path") as {
+  repoPathFor: (file: string) => { ok: true; path: string } | { ok: false; reason: string };
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Signature verification
@@ -59,6 +65,7 @@ function verifySignature(body: string, header: string | null, secret: string): b
 interface SentryFrame {
   filename?: string;
   absPath?: string;
+  abs_path?: string;
   lineno?: number;
   colno?: number;
   function?: string;
@@ -98,7 +105,10 @@ interface HealTarget {
   errorType: string;
   message: string;
   culprit: string;
+  /** Repo-relative (website/… or src/…) or "" when the mapping refused the frame path. */
   file: string;
+  /** The mapping's refusal reason when `file` is ""; never echoes the raw path. */
+  fileRefused: string | null;
   lineno: number | null;
   functionName: string;
   frames: StoredFrame[];
@@ -128,16 +138,20 @@ function extractHealTarget(payload: Record<string, unknown>): HealTarget | null 
     frames = ((exc.stacktrace as Record<string, unknown> | undefined)?.frames as SentryFrame[]) || [];
   }
 
-  const inAppFrames = frames.filter(f => f.inApp !== false && f.filename);
+  const inAppFrames = frames.filter(f => f.inApp !== false && (f.filename || f.absPath || f.abs_path));
   const topFrame: SentryFrame = inAppFrames[inAppFrames.length - 1] || frames[frames.length - 1] || {};
 
   const projectSlug = (issue.project as Record<string, string> | undefined)?.slug || null;
+
+  const rawFile = topFrame.filename || topFrame.absPath || topFrame.abs_path || meta.filename || culprit.split(" in ")[0] || "";
+  const mapped = repoPathFor(rawFile);
 
   return {
     errorType: meta.type || title.split(":")[0] || "Error",
     message: meta.value || title,
     culprit,
-    file: topFrame.filename || topFrame.absPath || meta.filename || culprit.split(" in ")[0] || "",
+    file: mapped.ok ? mapped.path : "",
+    fileRefused: mapped.ok ? null : mapped.reason,
     lineno: topFrame.lineno || null,
     functionName: topFrame.function || meta.function || culprit.split(" in ")[1] || "",
     frames: inAppFrames.slice(-5).map(storedFrame),

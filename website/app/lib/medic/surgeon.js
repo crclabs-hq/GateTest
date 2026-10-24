@@ -23,6 +23,12 @@
  * normal gate and an independent review like any other; the invariant is
  * pinned at source level by tests/medic-surgeon.test.js.
  *
+ * Stop rules inside a sweep: a model call the usage ledger refuses to book,
+ * or a heal_log write that throws, finishes the current row honestly and
+ * skips every remaining row (`medic ledger unavailable` / `heal store
+ * unavailable`) with the action `failed`, so a human is paged and nothing
+ * more is spent against a record that is not being kept.
+ *
  * Outcome contract (repair-registry.js): `done` when every row it took is
  * now `proposed`; `skipped` when a gate refused before any row; `failed`
  * otherwise, with every row's outcome in `detail.rows`. `settled: true`
@@ -47,29 +53,9 @@ const SLUG_MAX_LENGTH = 40;
 const DRAFT_PR_SENTENCE =
   'Opened as a draft by the GateTest medic surgeon rung. It merges only through the normal gate and an independent review; the medic never merges.';
 
-/**
- * Map a Sentry frame filename to a repository path, or refuse it. Sentry
- * reports the path the server saw: a repo-relative `website/app/...` or a
- * bundle-relative `app/api/...`. Anything that is not a plain relative
- * path — a `..` segment, an absolute path, a scheme prefix such as
- * `webpack-internal:///` — is refused UP FRONT as `file path not safe`
- * (review H1, PR 6956), before any host read. A safe path is then
- * FETCHED, so a wrong guess is a recorded `failed: file not readable`,
- * never a patch against the wrong file.
- * @returns {{ ok: true, path: string } | { ok: false, reason: string }}
- */
-function repoPathFor(file) {
-  const raw = String(file || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!raw) return { ok: false, reason: 'the error carries no file path' };
-  if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return { ok: false, reason: `file path not safe: scheme prefix in ${raw}` };
-  if (raw.startsWith('/') || /^[a-z]:/i.test(raw)) return { ok: false, reason: `file path not safe: absolute path ${raw}` };
-  if (raw.split('/').some((seg) => seg === '..')) return { ok: false, reason: `file path not safe: parent segment in ${raw}` };
-  if (raw.includes('\0')) return { ok: false, reason: 'file path not safe: control character' };
-  const idx = raw.indexOf('website/');
-  if (idx >= 0) return { ok: true, path: raw.slice(idx) };
-  if (raw.startsWith('app/')) return { ok: true, path: `website/${raw}` };
-  return { ok: true, path: raw };
-}
+// Sentry frame path → repository path: ONE mapping shared with the webhook
+// (lib/heal/repo-path.js); re-exported so the registry's tests can pin it.
+const { repoPathFor } = require('../heal/repo-path');
 
 function slugFor(row) {
   const base = `${row.errorType || 'error'}-${(row.filePath || '').split('/').pop() || 'file'}`;
@@ -85,6 +71,7 @@ function targetOf(row) {
     message: typeof t.message === 'string' ? t.message : '',
     culprit: typeof t.culprit === 'string' ? t.culprit : '',
     file: row.filePath,
+    fileRefused: typeof t.fileRefused === 'string' && t.fileRefused ? t.fileRefused : null,
     lineno: Number.isInteger(t.lineno) ? t.lineno : null,
     functionName: typeof t.functionName === 'string' ? t.functionName : '',
     frames: Array.isArray(t.frames) ? t.frames : [],
@@ -196,7 +183,9 @@ async function proposeDraftPr(deps, { host, repoCfg, repoPath, row, target, diag
 /** One observed row, start to finish. Never throws; returns the row's outcome. */
 async function treatRow(deps, ctx, row, { repoCfg, host }) {
   const target = targetOf(row);
-  const mapped = repoPathFor(row.filePath);
+  // The webhook already ran the one mapping; a refusal it recorded
+  // (target_json.fileRefused) is the reason, and file_path is empty.
+  const mapped = target.fileRefused ? { ok: false, reason: target.fileRefused } : repoPathFor(row.filePath);
   const repoPath = mapped.ok ? mapped.path : '';
   const source = await readSource(host, repoCfg, mapped);
   const t0 = Date.now();
@@ -259,6 +248,21 @@ async function treatRow(deps, ctx, row, { repoCfg, host }) {
   return { ...summary, status: 'proposed', proposalUrl: proposal.url, branch: proposal.branch };
 }
 
+const REASON_STORE_UNAVAILABLE = 'heal store unavailable';
+
+/** A heal_log write threw mid-row: record the row failed if the store will still take it. */
+async function recordStoreFailure(deps, ctx, row, err) {
+  const message = err instanceof Error ? err.message : String(err);
+  let reason = `heal store write failed: ${message}`;
+  try {
+    await healStore.markFailed(deps.sql, { id: row.id, reason, medicRunId: ctx.runId });
+  } catch (second) {
+    reason += ` (and the failure could not be recorded: ${second instanceof Error ? second.message : String(second)})`;
+    return { id: row.id, status: 'failed', reason, recorded: false };
+  }
+  return { id: row.id, status: 'failed', reason };
+}
+
 /** The registry action. */
 async function executeSurgeon(deps, ctx) {
   try {
@@ -283,9 +287,20 @@ async function executeSurgeon(deps, ctx) {
     // spent is finished honestly; every remaining row is skipped, and the
     // action fails so a human is paged.
     let ledgerWriteFailed = false;
+    // Re-review note 4 (18f5cfaa): everything inside treatRow that can fail
+    // answers with a reason — except a heal_log write, which throws. A
+    // throw is therefore "the store refused": the row is recorded failed
+    // (best effort), and the rung stops for the remaining rows exactly as
+    // it does for the ledger, so a half-written row is never followed by
+    // more spend against a store that is not keeping the record.
+    let storeWriteFailed = false;
     for (const row of rows) {
       if (ledgerWriteFailed) {
         results.push({ id: row.id, status: 'skipped', reason: budget.REASON_LEDGER_UNAVAILABLE });
+        continue;
+      }
+      if (storeWriteFailed) {
+        results.push({ id: row.id, status: 'skipped', reason: REASON_STORE_UNAVAILABLE });
         continue;
       }
       if (results.length > 0) {
@@ -295,13 +310,19 @@ async function executeSurgeon(deps, ctx) {
           continue;
         }
       }
-      const result = await treatRow(deps, ctx, row, { repoCfg, host });
+      let result;
+      try {
+        result = await treatRow(deps, ctx, row, { repoCfg, host });
+      } catch (err) {
+        storeWriteFailed = true;
+        result = await recordStoreFailure(deps, ctx, row, err);
+      }
       results.push(result);
       if (result.ledgerRecorded === false) ledgerWriteFailed = true;
     }
 
     const proposed = results.filter((r) => r.status === 'proposed').length;
-    const allProposed = proposed === results.length && !ledgerWriteFailed;
+    const allProposed = proposed === results.length && !ledgerWriteFailed && !storeWriteFailed;
     // Re-probe only when every row was proposed: a failed row is no longer
     // `observed`, so a re-probe would read pass and silence the escalation
     // that must carry its diagnosis to a human. The measured red stands for
@@ -314,9 +335,14 @@ async function executeSurgeon(deps, ctx) {
       taken: results.length,
       proposed,
       ledgerWriteFailed,
+      storeWriteFailed,
       reason: allProposed
         ? `${proposed} draft PR(s) proposed`
-        : [ledgerWriteFailed ? 'spend could not be booked in the usage ledger — rung stopped' : null, ...notProposed].filter(Boolean).join('; '),
+        : [
+            ledgerWriteFailed ? 'spend could not be booked in the usage ledger — rung stopped' : null,
+            storeWriteFailed ? 'a heal_log write failed — rung stopped' : null,
+            ...notProposed,
+          ].filter(Boolean).join('; '),
       rows: results,
     };
     return { status: allProposed ? 'done' : 'failed', detail, verdict, settled: allProposed };

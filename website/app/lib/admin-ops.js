@@ -226,9 +226,10 @@ async function readDeploy({ readLastPullDeploy, now }) {
 
 // ── AI spend (server key, the metered ceiling) ──────────────────────────────
 
-function startOfUtcDay(d) {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-}
+// One definition of the UTC day boundary — usage-ledger.js's, the same one
+// server-spend-guard.js and medic/budget.js import (re-review of PR 6956,
+// note on this file's own copy; pinned by tests/usage-ledger.test.js).
+const { startOfUtcDay } = require('./usage-ledger');
 
 async function readSpend({ sql, sqlReason, checkServerSpend, summarizeUsage, serverAccountKey, now }) {
   const guard = await checkServerSpend({ sql: sql || undefined, now });

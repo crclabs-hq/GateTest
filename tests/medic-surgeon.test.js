@@ -348,7 +348,7 @@ describe('surgeon — under both budgets', () => {
   });
 
   it('H1: an unsafe file path is refused up front as "file path not safe" — nothing is read from the host', async () => {
-    const unsafe = ['../../etc/passwd', '/srv/gatetest/website/app/api/x.ts', 'webpack-internal:///(rsc)/./app/api/x.ts', 'C:/box/app/x.ts'];
+    const unsafe = ['../../etc/passwd', '/etc/passwd', 'C:\\box\\app\\x.ts', 'lib/outside.js'];
     const sql = arm(withQueue(makeMockSql(), { healLog: unsafe.map((p, i) => observedRow(i + 1, { file_path: p })) }));
     const fetch = modelFetch(reply(GOOD_PATCH));
     const gluecron = fakeGluecron();
@@ -363,13 +363,96 @@ describe('surgeon — under both budgets', () => {
 
   it('H1: repoPathFor maps the safe shapes and refuses the rest', () => {
     const { repoPathFor } = require('../website/app/lib/medic/surgeon');
+    assert.equal(repoPathFor, require('../website/app/lib/heal/repo-path').repoPathFor, 'one definition, shared with the webhook');
     assert.deepEqual(repoPathFor('app/api/x/route.ts'), { ok: true, path: 'website/app/api/x/route.ts' });
     assert.deepEqual(repoPathFor('./website/app/lib/y.js'), { ok: true, path: 'website/app/lib/y.js' });
     assert.deepEqual(repoPathFor('src/core/z.js'), { ok: true, path: 'src/core/z.js' });
     assert.equal(repoPathFor('').ok, false);
     assert.match(repoPathFor('website/app/../../.env').reason, /parent segment/);
-    assert.match(repoPathFor('/website/app/x.ts').reason, /absolute path/);
     assert.match(repoPathFor('file:///website/app/x.ts').reason, /scheme prefix/);
+    assert.match(repoPathFor('lib/pr-comment.js').reason, /outside website\/ or src\//);
+    assert.match(repoPathFor('website/app/x\0.ts').reason, /control character/);
+  });
+
+  it("H1 follow-up: Next.js server-frame shapes map to the repo path BEFORE the safety checks", () => {
+    const { repoPathFor } = require('../website/app/lib/heal/repo-path');
+    // webpack-internal:///(<layer>)/./app/x → website/app/x, for every layer Next emits
+    for (const layer of ['rsc', 'ssr', 'app-pages-browser', 'action-browser', 'middleware']) {
+      assert.deepEqual(repoPathFor(`webpack-internal:///(${layer})/./app/api/x/route.ts`), { ok: true, path: 'website/app/api/x/route.ts' }, layer);
+    }
+    // box-absolute → suffix after the LAST /website/
+    assert.deepEqual(repoPathFor('/srv/gatetest/website/app/api/x/route.ts'), { ok: true, path: 'website/app/api/x/route.ts' });
+    assert.deepEqual(repoPathFor('/srv/website/old/website/app/lib/y.js'), { ok: true, path: 'website/app/lib/y.js' }, 'twice: the last wins');
+    assert.deepEqual(repoPathFor('C:/box/website/app/lib/y.js'), { ok: true, path: 'website/app/lib/y.js' });
+    // still refused after mapping
+    assert.match(repoPathFor('../../x').reason, /parent segment/);
+    assert.match(repoPathFor('/etc/passwd').reason, /absolute path outside/);
+    assert.match(repoPathFor('C:\\x').reason, /absolute path outside/);
+    assert.match(repoPathFor('/srv/website/app/../../.env').reason, /parent segment/);
+    assert.match(repoPathFor('webpack-internal:///(rsc)/./app/../../.env').reason, /parent segment/);
+    assert.match(repoPathFor('webpack-internal:///(rsc)/../app/x.ts').reason, /scheme prefix/, 'only the ./ form is a layer prefix');
+    assert.match(repoPathFor('/srv/website/app/x\0.ts').reason, /control character/);
+    // a refusal never echoes the raw path (it is stored in heal_log)
+    assert.doesNotMatch(repoPathFor('/etc/passwd').reason, /etc/);
+  });
+
+  it('H1 follow-up: a webpack-internal frame flows through the sweep to a real fetch of the mapped path', async () => {
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1, { file_path: 'webpack-internal:///(rsc)/./app/api/example/route.ts' })] }));
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const gluecron = fakeGluecron();
+    await sweep(sql, { fetch, gluecron });
+    const blob = gluecron.calls.find((c) => c.name === 'fetchBlob');
+    assert.equal(blob.args[2], FILE_PATH);
+    assert.equal(sql.state.healLog[0].status, 'proposed');
+  });
+
+  it('note 4: a heal store write that throws records the row failed, stops the rung for the rest, and pages', async () => {
+    const inner = arm(withQueue(makeMockSql(), { healLog: [observedRow(1), observedRow(2), observedRow(3)] }));
+    let thrown = 0;
+    async function flakyStore(strings, ...values) {
+      const text = strings.join(' ').replace(/\s+/g, ' ').toLowerCase();
+      if (text.includes("set status = 'proposed'") && thrown === 0) {
+        thrown += 1;
+        throw new Error('heal_log is read-only right now');
+      }
+      return inner(strings, ...values);
+    }
+    flakyStore.state = inner.state;
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const { delivered } = await sweep(flakyStore, { fetch, gluecron: fakeGluecron(), env: surgeonEnv({ GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP: '3' }) });
+    assert.equal(fetch.calls, 1, 'the rung stops after the row whose write failed');
+    assert.deepEqual(inner.state.healLog.map((r) => r.status), ['failed', 'observed', 'observed']);
+    assert.match(inner.state.healLog[0].failure_reason, /^heal store write failed: heal_log is read-only/);
+    const [surgeon, escalate] = surgeonActions(flakyStore);
+    assert.equal(surgeon.status, 'failed');
+    assert.equal(surgeon.detail.storeWriteFailed, true);
+    assert.deepEqual(surgeon.detail.rows.map((r) => [r.status, r.reason || null]), [
+      ['failed', 'heal store write failed: heal_log is read-only right now'],
+      ['skipped', 'heal store unavailable'],
+      ['skipped', 'heal store unavailable'],
+    ]);
+    assert.equal(escalate.status, 'done');
+    assert.equal(delivered.length, 1);
+  });
+
+  it('note 4: when the best-effort failure write also throws, the row result says so and the rung still stops', async () => {
+    const inner = arm(withQueue(makeMockSql(), { healLog: [observedRow(1), observedRow(2)] }));
+    async function deadStore(strings, ...values) {
+      const text = strings.join(' ').replace(/\s+/g, ' ').toLowerCase();
+      if (text.includes("set status = 'proposed'") || text.includes("set status = 'failed'")) throw new Error('heal_log gone');
+      return inner(strings, ...values);
+    }
+    deadStore.state = inner.state;
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    await sweep(deadStore, { fetch, gluecron: fakeGluecron() });
+    assert.equal(fetch.calls, 1);
+    assert.deepEqual(inner.state.healLog.map((r) => r.status), ['diagnosed', 'observed'], 'the row stays where the store left it');
+    const [surgeon] = surgeonActions(deadStore);
+    assert.equal(surgeon.status, 'failed');
+    assert.equal(surgeon.detail.storeWriteFailed, true);
+    assert.equal(surgeon.detail.rows[0].status, 'failed');
+    assert.match(surgeon.detail.rows[0].reason, /heal store write failed: heal_log gone \(and the failure could not be recorded: heal_log gone\)/);
+    assert.equal(surgeon.detail.rows[1].reason, 'heal store unavailable');
   });
 
   it('a patch that does not apply → row failed with the reason, action failed, the page carries the diagnosis', async () => {
@@ -481,7 +564,7 @@ describe('source-level invariants — the medic never merges, never deploys, nev
 
   // Merge, auto-merge, approve/review, deploy, box access — none of it is
   // the medic's (review H3, PR 6956 widened the list).
-  const FORBIDDEN = /\/merge\b|mergePullRequest|merge_pr|mergePr\(|enableAutoMerge|\/auto-merge|set_auto_merge|auto_merge|approvePullRequest|\/reviews\b|pull-deploy|systemctl|\bssh\b/;
+  const FORBIDDEN = /\/merge\b|mergePullRequest|merge_pr|mergePr\(|enableAutoMerge|\/auto-merge|set_auto_merge|auto_merge|approvePullRequest|approvePr\(|\/approve\b|submitReview\(|\/reviews\b|child_process|execSync\(|\bspawn\(|pull-deploy|systemctl|\bssh\b/;
   for (const rel of files) {
     it(`${rel} references no merge, auto-merge, approve/review, deploy script, systemctl or ssh`, () => {
       const hits = code(rel).split('\n').filter((l) => FORBIDDEN.test(l));
@@ -503,9 +586,16 @@ describe('source-level invariants — the medic never merges, never deploys, nev
       "exec('bash scripts/deploy/pull-deploy.sh')",
       "exec('systemctl restart gatetest-web')",
       "exec('ssh deploy@box')",
+      'await approvePr(1)',
+      "post('/api/v2/repos/o/r/pulls/1/approve')",
+      'await submitReview(1, { event: "APPROVE" })',
+      "const cp = require('child_process')",
+      "execSync('git push')",
+      "spawn('bash', ['deploy.sh'])",
     ];
     for (const line of scratch) assert.match(line, FORBIDDEN, line);
     assert.doesNotMatch("const x = 'merged into the diagnosis'", FORBIDDEN, 'a plain word is not a call');
+    assert.doesNotMatch("const approved = review.approvedAt", FORBIDDEN, 'a word is not an approve call');
   });
 
   it('the surgeon opens its PR with draft: true', () => {

@@ -190,4 +190,48 @@ describe('sentry heal webhook — observes, never diagnoses', () => {
     const target = JSON.parse(json);
     assert.deepEqual(target.frames, [{ filename: 'website/app/api/example/route.ts', function: 'GET', lineno: 42, colno: 7, context_line: 'const x = user.id;' }]);
   });
+
+  it('note 5: a frame with only abs_path is mapped to the repo path through the one mapping — never a raw box path in heal_log', async () => {
+    const sql = healOnlySql();
+    const POST = load(sql);
+    const payload = sentryPayload('abs-1');
+    payload.data.issue.lastEvent.exception.values[0].stacktrace.frames = [
+      { abs_path: '/srv/gatetest/website/app/api/example/route.ts', lineno: 42, function: 'GET', inApp: true },
+    ];
+    const body = JSON.stringify(payload);
+    const res = await POST(request(body, sign(body)));
+    assert.equal(res.body.observed, true);
+    assert.equal(res.body.file, 'website/app/api/example/route.ts');
+    assert.equal(sql.state.healLog[0].file_path, 'website/app/api/example/route.ts');
+    assert.doesNotMatch(sql.state.healLog[0].target_json, /\/srv\/gatetest/);
+  });
+
+  it('note 5: a webpack-internal filename is mapped the same way', async () => {
+    const sql = healOnlySql();
+    const POST = load(sql);
+    const payload = sentryPayload('wp-1');
+    payload.data.issue.lastEvent.exception.values[0].stacktrace.frames = [
+      { filename: 'webpack-internal:///(rsc)/./app/api/example/route.ts', lineno: 42, function: 'GET', inApp: true },
+    ];
+    const body = JSON.stringify(payload);
+    const res = await POST(request(body, sign(body)));
+    assert.equal(sql.state.healLog[0].file_path, 'website/app/api/example/route.ts');
+    assert.equal(res.body.file, 'website/app/api/example/route.ts');
+  });
+
+  it('note 5: a path the mapping refuses is stored as an honest refusal, not the raw path', async () => {
+    const sql = healOnlySql();
+    const POST = load(sql);
+    const payload = sentryPayload('bad-1');
+    payload.data.issue.lastEvent.exception.values[0].stacktrace.frames = [
+      { abs_path: '/etc/passwd', lineno: 1, function: 'x', inApp: true },
+    ];
+    const body = JSON.stringify(payload);
+    const res = await POST(request(body, sign(body)));
+    assert.equal(res.body.observed, true, 'the error is still observed — the surgeon will record why it cannot patch it');
+    assert.equal(sql.state.healLog[0].file_path, '');
+    const target = JSON.parse(sql.state.healLog[0].target_json);
+    assert.match(target.fileRefused, /^file path not safe: absolute path outside/);
+    assert.doesNotMatch(sql.state.healLog[0].target_json, /etc\/passwd/);
+  });
 });
