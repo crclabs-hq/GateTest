@@ -21,6 +21,12 @@
  *      (`branch.<name>.remote`, when it is not `origin`) and `origin` each
  *      offer HEAD / main / master. Among the ones that resolve, the NEWEST
  *      merge-base with HEAD wins — the base this branch really grew from.
+ *      A detached HEAD or an untracked branch tracks nothing, so the pool is
+ *      then EVERY remote with fetched refs (`refs/remotes/<name>/…`) plus
+ *      origin, under the same newest-merge-base rule: a detached worktree on
+ *      the two-remote clone above judged against the frozen mirror again
+ *      (PR 6961's local red-first, 2026-10-24) because only the tracked
+ *      remote was ever consulted.
  *      A checkout whose `origin` is a frozen mirror and whose branches push
  *      to a second remote judged every diff against a base 377 commits
  *      behind, silently (PR 6954's review, 2026-10-24): the fake-fix and
@@ -101,6 +107,25 @@ function trackedRemote(projectRoot) {
 }
 
 /**
+ * Every remote that has at least one fetched ref (`refs/remotes/<name>/…`),
+ * except `origin`, sorted. Read from refs rather than `git remote`: a clone
+ * whose remote was added by hand but never fetched offers nothing to judge
+ * against, and a ref that exists is the only thing step 5 can resolve. A
+ * remote name git would not accept as a ref component is skipped. Used only
+ * when the checkout tracks nothing (detached HEAD, untracked branch).
+ */
+function fetchedRemotes(projectRoot) {
+  const out = git(projectRoot, ['for-each-ref', '--format=%(refname)', 'refs/remotes/']);
+  if (!out) return [];
+  const names = new Set();
+  for (const line of out.split('\n')) {
+    const m = /^refs\/remotes\/([^/]+)\//.exec(line);
+    if (m && m[1] !== 'origin' && isSafeRevision(m[1])) names.add(m[1]);
+  }
+  return [...names].sort();
+}
+
+/**
  * The merge-queue base from the Actions event payload, or null. Reads the
  * file GitHub writes (GITHUB_EVENT_PATH); never trusts a partially-shaped
  * payload.
@@ -144,12 +169,16 @@ function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = proces
   const named = resolveFirst(root, candidates);
   if (named) return named;
   // Step 5, the remote pool: the tracked remote (when not origin) and origin.
-  // Detached HEAD or an untracked branch tracks nothing.
+  // A detached HEAD or an untracked branch tracks nothing: then every remote
+  // with fetched refs joins the pool instead, and the newest merge-base rule
+  // below still decides (a fork behind origin still loses to origin).
   const pool = [];
   const tracked = trackedRemote(root);
-  if (tracked && tracked !== 'origin') {
+  const remotes = tracked ? (tracked === 'origin' ? [] : [tracked]) : fetchedRemotes(root);
+  const source = tracked ? 'upstream-remote' : 'any-remote';
+  for (const remote of remotes) {
     for (const name of ['HEAD', 'main', 'master']) {
-      pool.push({ ref: `${tracked}/${name}`, source: 'upstream-remote' });
+      pool.push({ ref: `${remote}/${name}`, source });
     }
   }
   // `origin/HEAD` before `origin/main`: it is the remote's DEFAULT branch,
@@ -212,9 +241,9 @@ function isAncestor(root, a, b) {
  */
 function isRemoteBase(projectRoot, base) {
   if (!base || !isSafeRevision(base.ref)) return false;
-  if (base.source === 'origin' || base.source === 'upstream-remote') return true;
+  if (base.source === 'origin' || base.source === 'upstream-remote' || base.source === 'any-remote') return true;
   if (base.ref.startsWith('refs/remotes/')) return refExists(projectRoot || process.cwd(), base.ref);
   return git(projectRoot || process.cwd(), ['rev-parse', '--verify', '--quiet', `refs/remotes/${base.ref}`]) !== null;
 }
 
-module.exports = { resolveDiffBase, mergeGroupBase, trackedRemote, isRemoteBase, isSafeRevision, unsafeRevisions };
+module.exports = { resolveDiffBase, mergeGroupBase, trackedRemote, fetchedRemotes, isRemoteBase, isSafeRevision, unsafeRevisions };
