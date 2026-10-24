@@ -29,6 +29,8 @@
  * @typedef {{ name: string, kind: 'precision'|'recall', floor?: number, findings: Finding[] }} RepoFindings
  */
 
+const { BLOCK_THRESHOLD, isBlockingCheck } = require('./confidence');
+
 const CANDIDATES = [0.5, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0];
 
 const round = (x) => Math.round(x * 100) / 100;
@@ -102,8 +104,17 @@ function calibrate({ repos, threshold }) {
  * registry key the result was reported under (`mod.module`, e.g. "secrets")
  * — carried through for the per-rule corpus aggregate (the Fifty, move 02),
  * which needs to prove a rule's module is a real, loaded module.
+ *
+ * `blocking` says whether the finding made up the scan's "Errors: N
+ * blocking" line: `isBlockingCheck` from src/core/confidence.js — the one
+ * definition the runner's `blockingErrorChecks` also calls — at the
+ * threshold with the default model-verdict policy, the settings the corpus
+ * scan runs with. The real-world corpus
+ * needs it to take only BLOCKING not-rule-evidence out of a blocking count
+ * (PR 6974 review b51e6448: a soft unit-tests:run hid a real finding).
  */
-function findingsFromReport(report, ruleIdentity) {
+function findingsFromReport(report, ruleIdentity, opts = {}) {
+  const threshold = typeof opts.threshold === 'number' ? opts.threshold : BLOCK_THRESHOLD;
   const out = [];
   for (const mod of (report && report.results) || []) {
     for (const check of mod.checks || []) {
@@ -112,6 +123,7 @@ function findingsFromReport(report, ruleIdentity) {
         rule: ruleIdentity(check),
         confidence: typeof check.confidence === 'number' ? check.confidence : 1,
         module: mod.module || null,
+        blocking: isBlockingCheck(check, threshold),
       });
     }
   }

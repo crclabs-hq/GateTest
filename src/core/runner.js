@@ -26,7 +26,7 @@ const {
   DEFAULT_CONFIDENCE,
   BLOCK_THRESHOLD,
   scoreFinding,
-  isBlockingFinding,
+  isBlockingCheck,
   wouldBlockFinding,
 } = require('./confidence');
 
@@ -478,7 +478,7 @@ class TestResult {
     // An active (unexpired) accepted-risk override is the one thing besides
     // suppression that keeps an otherwise-confident error off the gate — it
     // still shows up in errorChecks/findings, just never here.
-    return this.checks.filter(c => !c.suppressed && !c.overriddenBy && isBlockingFinding(c, t, this._modelVerdictsBlock));
+    return this.checks.filter(c => isBlockingCheck(c, t, this._modelVerdictsBlock));
   }
 
   /**

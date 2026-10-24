@@ -1,0 +1,230 @@
+# Precision corpus — Nightly (`.gluecron/workflows/precision.yml`)
+
+The false-positive gate (docs/DOCTRINE.md §2), run on Gluecron every night at
+05:00 UTC (after the 04:00 e2e nightly) and on demand: the known-good and
+known-bad corpus, determinism, and the real-world precision corpus — 20
+pinned third-party repositories in `reliability-corpus/real-world.json`.
+**Non-blocking:** it is not the merge gate (`ci.yml`) and no PR waits on it.
+Shape pinned by `tests/precision-nightly-workflow.test.js`; the shard
+verdict by `tests/precision-verdict.test.js`; the evidence split and the
+shards by `tests/real-world-precision-live.test.js` and
+`tests/real-world-precision-shard.test.js`.
+
+**Why it exists.** `.github/workflows/reliability-corpus.yml` ran all three
+on every push — on GitHub Actions, which stopped allocating runners on
+2026-10-08. The Gluecron merge gate runs none of them, so from 2026-10-11 a
+rule change could merge without the corpus Doctrine §2 requires
+(`off-github.md`, the row that called this "the biggest gap on this page").
+This workflow closes that gap as a nightly; whether the real-world half
+should also gate PRs is a later decision, made on a week of green nights.
+
+## What runs
+
+| Step | Command | Judged by |
+|---|---|---|
+| Runner facts | node, cores, memory, disk, tmpdir, user, and whether `go`, `python3`, `ruby`, `java` exist — **printed, never asserted** | — (validates the inputs, writes them for every later step) |
+| Install root dependencies | `npm ci --ignore-scripts` at the root only | NOT CHECKED if it fails |
+| Known-good corpus (strict) | `node bin/gatetest-reliability.js --corpus reliability-corpus --category known-good --strict` | exit code |
+| Known-bad corpus (strict) | same, `--category known-bad` | exit code |
+| Determinism | `node scripts/determinism-check.js` (the full suite twice on this tree) | exit code |
+| Real-world shard 1–4 | `node scripts/real-world-precision.js --shard k/N --write-json .gatetest-precision/shard-k.json --reports-dir .gatetest-precision/reports` (packed into `artifact/reports.tar.gz` by Collect evidence) | `scripts/ops/precision-verdict.js` |
+| Collect / Upload evidence | shard JSONs + each repo's JSON report → artifact `precision-corpus` (upload: `timeout-minutes: 3`) | — (advisory) |
+| Restore tracked files | `git diff --name-only`, then `git checkout --` each | — |
+| Verdict — what was NOT checked | every selected part's exit code, then `precision-verdict.js` over `shard-1..N.json` | **the answer** |
+
+Every step after the install runs with `if: always()`: a red known-good
+corpus does not stop determinism measuring, and a red shard does not hide
+another shard's repos.
+
+## Reading a red
+
+The verdict prints three kinds of line, and they mean different things.
+
+- **FAIL — a ceiling breach or a floor undercut.** `gin 1 ceiling 0 FAIL`:
+  a rule started firing on code we do not control. Fix the rule; never raise
+  the ceiling (`real-world.json`'s comment says why). A floor undercut on
+  NodeGoat is recall falling — a quieter scanner is not a better one. A
+  strict corpus step that exits 1 is the same kind of red.
+- **NOT CHECKED — something selected did not finish.** A shard JSON that was
+  never written, a manifest repo no shard measured (a clone failure carries
+  the shard's own reason: `repo: gin was not measured by any shard —
+  shard-2.json: could not be measured — git fetch … failed`), a repo measured
+  at a different sha than the manifest pins, a shard that wrote
+  `complete: false` (it stopped mid-corpus: its unmeasured repos say
+  `stopped before it`), a step stopped by its time limit (exit 124/137), a
+  step that started after the run deadline (`the job's time budget was
+  spent`), an install that failed. Red on purpose: a gap must never read as
+  a clean night (Doctrine #1).
+- **environment / live — printed, never judged.** Two kinds of finding are
+  not evidence about rule precision, and the table shows them in their own
+  columns (`NOT_RULE_EVIDENCE` in `scripts/real-world-precision.js`, the one
+  definition):
+  - *live* — `security:npm-audit*`: today's advisory feed. got went from 0
+    to 3 blocking on 2026-10-03 with no engine change.
+  - *environment* — `unit-tests:run`: the pinned project's **own** test
+    suite, run by this runner's toolchain as this runner's user. The rest of
+    the unitTests module (coverage, a missing test directory, a quarantined
+    flake) is about the code and stays judged.
+
+  Only a finding that **blocked** is taken out of the count. The report holds
+  every error-severity finding, soft ones too (confidence under the gate's
+  `BLOCK_THRESHOLD`), and the summary line counts only the blocking ones; a
+  soft `unit-tests:run` (0.4 for a failing test under `examples/`,
+  `fixtures/`, `mocks/`) was never in the count, so it is printed apart (`;
+  1 soft environment finding below the block threshold … not subtracted`)
+  and never subtracted — subtracting it would erase a real rule finding (PR
+  6974's review). Which findings blocked is ONE predicate,
+  `isBlockingCheck` in `src/core/confidence.js` (not suppressed, not
+  overridden by an accepted risk, `isBlockingFinding` at the threshold):
+  the runner's "Errors: N blocking" count calls it, and so does
+  `findingsFromReport`'s `blocking` flag.
+
+  Not trusted: a JSON report that could not be read, and a report whose
+  blocking findings do not number exactly the summary line's count
+  (measured on this branch: on all 20 repos the two counts agree). Then the
+  live and environment findings cannot be told apart, and the side that is
+  safe depends on the bound:
+  - a **ceiling** counts everything (`report unreadable, all counted` /
+    `report disagrees with the summary line (N blocking in the report, M in
+    the summary), all counted`) — more is never greener for a ceiling;
+  - a **floor** (NodeGoat) is **not judged**: counting NodeGoat's blocking
+    npm-audit findings toward recall would make it greener (PR 6974's
+    second review: 30 rule + 12 live against a floor of 40 read as 43, ok).
+    The repo is recorded as `could not be measured — recall floor cannot be
+    judged: …` and the verdict shows it as **NOT CHECKED**, red.
+
+A problem line (`the shard set is not one measurement of the manifest`) means
+the evidence itself is inconsistent: a repo in two shards, a shard file that
+says `2/3` when two files were given or an index outside `1..given`, a repo
+the manifest no longer has, a shard whose `complete` contradicts what it
+holds (`complete: true` with an expected repo neither measured nor failed;
+`complete: false` with every repo accounted for). Red.
+
+### Worked example: gin, 2026-10-24
+
+On main `a4056b18` the whole-corpus run said `REAL-WORLD PRECISION GATE:
+FAILED` — gin, 1 blocking against a ceiling of 0. The one finding was
+`unit-tests:run` "Unit tests failed": gin's own
+`TestSaveUploadedFileWithPermissionFailed` (`context_test.go:274`) expects a
+permission error when saving into a read-only path, and the scan ran as root,
+which never gets one (`An error is expected but got nil`). No GateTest rule
+judged gin's code; the scan environment judged gin's tests. With the split,
+the same scan prints `ok 0 blocking (ceiling 0) + 1 environment finding
+(unit-tests:run, not judged)` — measured on shard 1/3 on this branch. On a
+runner with no `go` at all the suite cannot run, and Runner facts says so in
+the log beside the count. A rule finding on gin would still be judged: the
+control in `tests/real-world-precision-shard.test.js` puts one there and
+gets the FAIL.
+
+## Dispatching
+
+| Input | Values | Default | Effect |
+|---|---|---|---|
+| `job` | `all` · `known` · `determinism` · `real-world` | `all` | Which parts run. The verdict says the others were not selected and judges only what ran. |
+| `shards` | `1`–`4` | `3` | How many shard steps the real-world corpus is split across. Validated once in Runner facts; shard steps past it print `not used` and do nothing. |
+
+A scheduled run has no inputs: Runner facts defaults them (`job=all`,
+`shards=3`), the way Gluecron hands dispatch inputs to a step
+(`INPUT_<NAME>`).
+
+## The shard rule
+
+The job has one 55-minute budget. This repo's notes on Gluecron's caps
+disagree, and neither was re-verified for this page: `fleet-crawl.yml`
+(2026-10-18) cites a hard 30-minute step and 60-minute run cap
+(`workflow-runner.ts` `STEP_BUDGET_HARD_CAP_MS`, `STUCK_RUN_MS`);
+`off-github.md:51` (2026-10-16) says `timeout-minutes` is honoured up to 480.
+The workflow is built to the stricter reading: every step limit is under 28
+minutes and the job under 60. The
+whole corpus is ~12 minutes on a 4-vCPU box, so one step would sit within
+reach of the cap on a slower executor. `shardOf(repos, k, N)` takes every
+N-th repo of the manifest starting at position k (round-robin), so:
+
+- every repo is in exactly one shard, for every N (tested for N = 1…20);
+- the split is deterministic and keeps manifest order inside a shard;
+- the heavy repos (django, rails, prisma) are spread, not stacked;
+- NodeGoat's floor is judged in whichever shard holds it, the same way.
+
+**The run deadline.** One job budget does not by itself guarantee a Verdict:
+four hung shards could spend it first. Runner facts records a deadline — the
+55-minute budget less a 10-minute reserve — and every work step wraps itself in `timeout` capped at its own
+limit or the time left, whichever is less (shards and determinism 1200 s,
+each corpus 600 s, the install 600 s; all under the 30-minute step cap). A
+hang is exit 124 inside the step and the verdict names it; a step that
+starts with under a minute left writes `<part>: the job's time budget was
+spent before this step started` and does not run. Clones go to a private
+`TMPDIR` the step removes afterwards. The shard JSON is rewritten after every
+repo, so a shard killed mid-corpus still proves the repos it did measure and
+the verdict names only the rest as NOT CHECKED. `--shard` cannot be combined
+with `--repo` (a shard is a split of the manifest, not of a filter).
+
+The clock starts in Runner facts, the first step, so the checkout before it
+(and any queueing) is **not on the clock**: the reserve covers that as well
+as Collect, Upload, Restore and the Verdict. The checkout's time on the
+runner is not measured (on the shared checkout it is a fetch of an existing
+clone). The upload has no timeout of its own, so the step carries
+`timeout-minutes: 3`, inside the reserve; step-level `timeout-minutes` is
+honoured on Gluecron per `trainer-nightly.yml`'s reading
+(`workflow-parser-ext.ts:658`), but whether it also bounds a built-in
+`uses:` step is **not verified** — the first run shows it.
+
+Measured on this branch (2026-10-24, the build container, 4 vCPU / 16 GB,
+go/python3/ruby/java/php present, root, main `a4056b18` + this branch):
+
+| Part | Wall | Result |
+|---|---|---|
+| shard 1/3 — express, got, django, gin, cleanarchitecture, nest, prisma | 310 s | 7 of 7 ok; gin 0 + 1 environment, nest 0 + 2 live |
+| shard 2/3 — flask, hono, rails, axum, ktor, trpc, NodeGoat | 249 s | 7 of 7 ok; NodeGoat 41 ≥ floor 40 + 12 live |
+| shard 3/3 — fastify, zod, spring-petclinic, laravel, vapor, apollo-server | 150 s | 6 of 6 ok; apollo-server 0 + 3 live |
+| `precision-verdict.js` over the three JSONs | <1 s | **GREEN — 20 of 20 measured**, 1 environment and 17 live printed, not judged |
+| known-good (strict) / known-bad (strict) | 11 s / 10 s | exit 0 / exit 0 |
+| determinism | 162 s | exit 0, 1269 findings identical across 2 runs |
+
+The slowest shard is 5.2 minutes, a sixth of the step cap, so the default
+stays 3. If a shard nears 15 minutes on the runner, dispatch `shards=4`.
+apollo-server's 3 live advisories appeared between the 12:00Z whole-corpus
+run (0) and this one (16:15Z) with no engine change — the live split doing
+its job.
+
+## The ratchet rule
+
+Ceilings only go down (`--ratchet`), and only on the **whole corpus on the
+merged tree**: a ceiling lowered from one shard is a ceiling nobody measured
+the other nineteen repos against. The script refuses `--ratchet --shard`
+before the first clone (exit 2), and this workflow never ratchets. The shard
+JSONs are not the public table either: `website/app/data/precision.json`
+is written only by a whole-corpus `--write-json` run (with the per-rule table
+and the calibration a shard cannot measure).
+
+## Evidence
+
+The `precision-corpus` artifact holds `shard-k.json` (per repo: name, sha,
+rule blocking, ceiling or floor, ok, `environmentFindings`, `liveAdvisories`,
+`softEnvironmentFindings`, `softLiveAdvisories`, softened; per shard: `expected`, `failures`, `complete`), `not-checked.txt`,
+and `reports.tar.gz` holding `reports/<repo>.json` — each repo's `.gatetest/reports/gatetest-report-latest.json`,
+copied by `--reports-dir .gatetest-precision/reports` so no clone is kept
+(measured: 20 reports, 25 MB raw, 1.2 MB packed). On a runner
+with its own checkout the upload is skipped with a note; the verdict prints
+everything in the log and does not depend on it.
+
+## Runner notes
+
+- **The tree is left as found.** The scans write only gitignored paths
+  (`.gatetest/`, `reliability-corpus/**/.gatetest/`, `.gatetest-precision/`);
+  measured with `git status --short` after a local run of all three shards,
+both corpora and determinism: no tracked file changed. The
+  restore step still checks out any tracked file a future scan rewrites and
+  names it.
+- **No secrets.** Nothing here needs one; the shape test fails on `secrets.`.
+- **No `|| true`.** Our own bashSafety rule (`pipe-true`) blocks it, and the
+  merge gate's quick self-scan does not run bashSafety, so the shape test
+  pins its absence.
+
+## Not checked when this page was written
+
+The workflow has never run on a Gluecron runner: this branch was built on a
+container that cannot reach one. Open until the first dispatch: the
+runner's wall time per shard; which toolchains the runner has (and so how
+many `unit-tests:run` findings are environment there); whether the runner
+user is root; the determinism step's wall time on the runner; the artifact
+upload on a shared-checkout runner.

@@ -492,9 +492,26 @@ function isBlockingFinding(check, threshold, modelVerdictsBlock = false) {
   return true;
 }
 
+/**
+ * Is this check in the gate's BLOCKING count — the "Errors: N blocking" line?
+ * One definition (PR 6974 round-2 review ab0ca7bb): not suppressed, not
+ * overridden by an active accepted risk, and `isBlockingFinding` at the
+ * threshold under the model-verdict policy. Called by the runner's
+ * `blockingErrorChecks` and by `findingsFromReport` (the real-world corpus
+ * subtracts not-rule evidence by it), so the two can never drift apart.
+ * @param {object} check
+ * @param {number} [threshold]
+ * @param {boolean} [modelVerdictsBlock=false]
+ */
+function isBlockingCheck(check, threshold, modelVerdictsBlock = false) {
+  if (!check || check.suppressed || check.overriddenBy) return false;
+  return isBlockingFinding(check, threshold, modelVerdictsBlock);
+}
+
 module.exports = {
   DEFAULT_CONFIDENCE,
   BLOCK_THRESHOLD,
+  isBlockingCheck,
   DEFAULT_RULE_OVERRIDES,
   scoreFinding,
   isBlockingFinding,
