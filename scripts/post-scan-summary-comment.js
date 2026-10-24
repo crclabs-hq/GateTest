@@ -56,6 +56,7 @@ const path = require('path');
 // whatever the gate actually ran with, which report-only inflates to
 // Infinity so nothing there ever reads as blocking).
 const { wouldBlockFinding } = require('../src/core/confidence');
+const { budgetVerdictSentence, GATE_SHAPES } = require('../src/core/gate-status');
 const { gitHostApiBase, gitHostServerUrl, repoWebUrl, API_HOST_UNKNOWN } = require('../src/core/git-host-api');
 const { ciRunUrl, runHostLabel } = require('../src/core/ci-run-url');
 // The ranked view the PR comment lists is the finding registry's (blocking
@@ -254,6 +255,8 @@ function renderFlakySection(flaky, flake) {
  * gate is the verdict. Read from the JSON report the gate wrote:
  *   blocked     — `gatetest.gateStatus` BLOCKED, or any blocking finding
  *   reportOnly  — the run did not enforce (`summary.enforcing === false`)
+ *   partial     — `gatetest.gateStatus` PARTIAL: a --budget cut left modules unrun
+ *   notChecked  — `gatetest.gateStatus` NOT_CHECKED: the budget ran out first
  *   cannotTell  — no gate status on the report, or nothing was checked
  *   passed      — `gatetest.gateStatus` PASSED with nothing blocking
  */
@@ -263,6 +266,10 @@ function gateOutcome(report) {
     || (Array.isArray(report?.findings) ? report.findings.filter((f) => f && f.blocking === true && !f.duplicateOf).length : 0);
   if (status === 'BLOCKED' || blockingCount > 0) return 'blocked';
   if (report?.summary?.enforcing === false || status === 'REPORT_ONLY') return 'reportOnly';
+  // Move 4: a --budget cut is neither a pass nor a block — it has its own
+  // verdict (src/core/gate-status.js), so the headline says what happened.
+  if (status === 'PARTIAL') return 'partial';
+  if (status === 'NOT_CHECKED') return 'notChecked';
   if (report?.summary?.nothingChecked === true) return 'cannotTell';
   if (status === 'PASSED') return 'passed';
   return 'cannotTell';
@@ -282,13 +289,15 @@ function headlineState({ gate, grade, reportOnlyWouldBlock }) {
       ? { mark: STATE_MARKS.cannotTell, word: 'Not enforced' }
       : { mark: good ? STATE_MARKS.passed : STATE_MARKS.advisory, word: 'Not enforced' };
   }
+  if (gate === 'partial') return { mark: GATE_SHAPES.PARTIAL, word: 'Partial' };
+  if (gate === 'notChecked') return { mark: GATE_SHAPES.NOT_CHECKED, word: 'Not checked' };
   if (gate === 'passed') return { mark: good ? STATE_MARKS.passed : STATE_MARKS.advisory, word: 'Passed' };
   return { mark: STATE_MARKS.cannotTell, word: 'Cannot tell' };
 }
 
 function renderBody({
   grade, runUrl, overrides, deferred, budgetLimited, rootCause,
-  enforcing, reportOnlyUntil, wouldBlock, flaky, flake, gate,
+  enforcing, reportOnlyUntil, wouldBlock, flaky, flake, gate, budgetSentence,
 }) {
   const budgetNote = budgetLimited ? ' · budget-limited' : '';
   // Move 15 (onboarding mode): a report-only(-until) run must never wear
@@ -315,6 +324,9 @@ function renderBody({
     `**${grade.passed}/${grade.total}** modules passed  |  **${grade.errors}** error(s)  |  **${grade.warnings}** warning(s)`,
     '',
   ];
+  // Move 4: a --budget cut says so in words under the headline (PARTIAL /
+  // NOT_CHECKED only — budgetVerdictSentence is null for every other verdict).
+  if (budgetSentence) lines.push(`> **${budgetSentence}**`, '');
   if (reportOnlyActive && wouldBlock) {
     lines.push(
       '> **This run did not enforce** — at least one finding below would ' +
@@ -405,6 +417,7 @@ function buildSummaryBody(report, { env, owner, repo }) {
     flake: report?.summary?.flake || null,
     deferred: report?.summary?.deferred,
     budgetLimited: report?.summary?.budgetLimited === true,
+    budgetSentence: budgetVerdictSentence({ ...(report.summary || {}), gateStatus: report?.gatetest?.gateStatus }),
     rootCause,
     enforcing,
     reportOnlyUntil,

@@ -79,6 +79,7 @@ const { readPathFilter: _readPathFilter, pathInScope: _pathInScope } = require('
 const { ScanLimits } = require('./scan-limits');
 const { ruleIdentity: _ruleIdentity } = require('./rule-identity');
 const { isOffline: _isOffline } = require('./offline');
+const { resolveGateStatus } = require('./gate-status');
 
 // Field-measured demotions (the Fifty, move 08) — a rule the field has
 // silenced past the retirement line, with enough findings to trust the
@@ -1608,14 +1609,13 @@ class GateTestRunner extends EventEmitter {
     // unconditionally (runtime exceptions, module crashes). Soft errors
     // are visible in the report but don't fail the gate.
     const nothingChecked = this._nothingChecked === true;
-    // Whole-run budget (move 4): the exit code stays whatever the modules
-    // that DID run decided — deferred modules never entered `this.results`,
-    // so they cannot flip a BLOCKED into a PASSED or vice versa. Never a
-    // fake pass. Under --strict, exceeding the budget is instead a USAGE
-    // failure (exit 2, same family as a bad --project path or an unknown
-    // flag) — the caller (bin/gatetest.js) reads `budgetLimited` +
-    // `options.strict` to make that call; the gate verdict itself is
-    // untouched here.
+    // Whole-run budget (move 4): deferred modules never entered
+    // `this.results`, so a blocking finding in a module that DID run still
+    // blocks. What a budget cut can never be is PASSED — zero modules run is
+    // NOT_CHECKED, some run is PARTIAL (src/core/gate-status.js, the one
+    // decision; 2026-10-15: `--budget 0` over a blocking eval() printed gluecron:allow-static-scan — comment naming the fixture, not code
+    // "GATE: PASSED" and exited 0). Under --strict a budget cut is a USAGE
+    // failure (exit 2) — src/core/json-output.js `scanExitCode`.
     const budgetDeferredCount = this._budgetDeferredModules.length;
     const budgetLimited = budgetDeferredCount > 0;
     const strictEmpty = nothingChecked && this.options.strict === true;
@@ -1628,7 +1628,12 @@ class GateTestRunner extends EventEmitter {
     // still BLOCKED — that is GateTest failing, not a finding.
     const reportOnlyActive = this.options.reportOnly === true || this._reportOnlyUntilActive;
     const gateOpen = failed.length === 0 && totalBlockingErrors === 0 && !strictEmpty;
-    const rawGateStatus = !gateOpen ? 'BLOCKED' : (reportOnlyActive ? 'REPORT_ONLY' : 'PASSED');
+    const rawGateStatus = resolveGateStatus({
+      gateOpen,
+      reportOnly: reportOnlyActive,
+      modulesRan: this.results.length,
+      budgetDeferred: budgetDeferredCount,
+    });
 
     // KI #107 — admin softening, opt-in only, via `GATETEST_ADMIN=1` in the
     // environment of THIS run. `.gatetest.json`'s `admin`/`owner` keys are
@@ -1641,7 +1646,14 @@ class GateTestRunner extends EventEmitter {
     if (adminOverrideActive) {
       console.error(adminOverride.notice({ totalBlockingErrors, failedModules: failed.length }));
     }
-    const gateStatus = adminOverrideActive ? 'PASSED' : rawGateStatus;
+    // Softening opens the gate; it never un-cuts a budget. The softened
+    // verdict goes through the same one decision with `gateOpen: true`, so a
+    // budget-limited run lands on PARTIAL / NOT_CHECKED, never PASSED
+    // (review of PR #6491, head 37be6efe: GATETEST_ADMIN=1 --budget 0
+    // --strict printed "GATE: PASSED (budget-limited ...)" and exited 0).
+    const gateStatus = adminOverrideActive
+      ? resolveGateStatus({ gateOpen: true, reportOnly: reportOnlyActive, modulesRan: this.results.length, budgetDeferred: budgetDeferredCount })
+      : rawGateStatus;
 
     // Finding registry: one defect = one finding across modules, ranked by
     // blocking → severity → confidence. Counts above are UNTOUCHED (the gate
@@ -1745,6 +1757,10 @@ class GateTestRunner extends EventEmitter {
       // Why, when it is not the default (no source file under the root):
       // reporters print this sentence instead of naming the root.
       nothingCheckedWhy: nothingChecked ? (this._nothingCheckedWhy || null) : null,
+      // True only when --strict on an empty tree is what closed the gate,
+      // so a surface never blames --strict for a verdict it did not decide
+      // (src/core/gate-status.js `emptyScanVerdictLine`).
+      emptyScanStrict: strictEmpty && failed.length === 0 && totalBlockingErrors === 0,
       projectRoot: this._projectRoot,
       findings,
       findingSummary,
@@ -1759,6 +1775,17 @@ class GateTestRunner extends EventEmitter {
       // banner) rather than reading identically to a full, unlimited run.
       budgetLimited,
       budgetDeferredCount,
+      // The budget cut as data, so a script never has to parse `reason`
+      // strings or tell budget deferrals from suite ones: null when no
+      // --budget was set, else the seconds, how many modules the run meant
+      // to start, how many ran, and exactly which ones never started.
+      budget: this._budgetMs === null ? null : {
+        seconds: this._budgetMs / 1000,
+        intended: this._intendedModuleCount,
+        ran: this.results.length,
+        deferredCount: budgetDeferredCount,
+        deferred: this._budgetDeferredModules.slice(),
+      },
       slowestModules,
       // KI #112 (issue #633): `.gatetest.json` keys nothing reads used to be
       // a stderr-only warning, invisible to `--format json` and the PR

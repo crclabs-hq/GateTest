@@ -10,6 +10,10 @@
  * REJECTED outright rather than trusted.
  */
 
+// The verdicts an engine may report — the engine's one enum, imported (a
+// private copy here dropped PARTIAL / NOT_CHECKED to BLOCKED, 2026-10-15).
+const { GATE_STATUSES } = require('../../../src/core/report-schema');
+
 const MAX_MODULE_LEN = 100;
 const MAX_SOURCE_LEN = 20;
 const MAX_SUITE_LEN = 30;
@@ -114,8 +118,8 @@ function sanitizeRecord(raw) {
       // Older clients send no surface; their `source` ('cli' | 'mcp' | ...) is the best answer.
       surface: surfaceOf(raw.surface) || surfaceOf(raw.source) || 'cli',
       suite: clampStr(raw.suite, MAX_SUITE_LEN) || 'unknown',
-      // PASSED / BLOCKED / REPORT_ONLY (engine src/core/report-schema.js); anything else is BLOCKED.
-      gateStatus: raw.gateStatus === 'PASSED' || raw.gateStatus === 'REPORT_ONLY' ? raw.gateStatus : 'BLOCKED',
+      // A value of the engine's GATE_STATUSES (src/core/report-schema.js); anything else is BLOCKED.
+      gateStatus: GATE_STATUSES.includes(raw.gateStatus) ? raw.gateStatus : 'BLOCKED',
       durationMs: nonNegInt(raw.durationMs),
       moduleCount: modules.length,
       totalErrors: nonNegInt(raw.totalErrors),
