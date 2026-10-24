@@ -10,47 +10,15 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
 const { createLifetimeOracle } = require('../core/listener-lifetime');
-const { WALK_EXCLUDES, RUNTIME_OUTPUT_DIRS } = require('../core/walk-excludes');
 const { matchForward, matchBackward, insideLoop } = require('../core/js-functions');
+const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
+const { createCallerIndex } = require('../core/caller-index');
 const zlib = require('zlib');
 
 // A pre-paint guard is a few lines that set the theme / mode on <html>
 // (django admin/js/theme.js is 1.7 KB); a script larger than this is doing
 // other work while it blocks the parser.
 const PRE_PAINT_GUARD_MAX_BYTES = 4096;
-// The caller index reads every text file; one larger than this is not
-// indexed, and its presence makes every export count as referenced.
-const CALLER_INDEX_MAX_BYTES = 16 * 1024 * 1024;
-// Directories the caller index does not read: WALK_EXCLUDES minus the ones
-// whose code still runs (RUNTIME_OUTPUT_DIRS — vendored, built, generated,
-// scratch). One definition: src/core/walk-excludes.js.
-const CALLER_INDEX_SKIP_DIRS = new Set(WALK_EXCLUDES.filter((d) => !RUNTIME_OUTPUT_DIRS.includes(d)));
-
-/**
- * A file's text, or null when it is binary. A UTF-8 BOM is dropped; a
- * UTF-16 or UTF-32 byte-order mark is decoded (a UTF-16 Razor layout is all
- * NUL bytes to a binary sniff). Without a BOM, a NUL in the first 8 KB means
- * binary.
- */
-function decodeText(buf) {
-  const b = buf;
-  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xfe && b[2] === 0 && b[3] === 0) return decodeUtf32(b.subarray(4), true);
-  if (b.length >= 4 && b[0] === 0 && b[1] === 0 && b[2] === 0xfe && b[3] === 0xff) return decodeUtf32(b.subarray(4), false);
-  if (b.length >= 2 && b[0] === 0xff && b[1] === 0xfe) return b.subarray(2).toString('utf16le');
-  if (b.length >= 2 && b[0] === 0xfe && b[1] === 0xff) return Buffer.from(b.subarray(2, b.length - (b.length % 2))).swap16().toString('utf16le');
-  if (b.subarray(0, 8192).includes(0)) return null;
-  return (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? b.subarray(3) : b).toString('utf-8');
-}
-
-function decodeUtf32(b, littleEndian) {
-  let out = '';
-  for (let i = 0; i + 3 < b.length; i += 4) {
-    const cp = littleEndian ? b.readUInt32LE(i) : b.readUInt32BE(i);
-    out += cp <= 0x10ffff ? String.fromCodePoint(cp) : '\ufffd';
-  }
-  return out;
-}
-
 class PerformanceModule extends BaseModule {
   constructor() {
     super('performance', 'Performance & Web Vitals Analysis');
@@ -224,162 +192,9 @@ class PerformanceModule extends BaseModule {
     });
   }
 
-  /**
-   * Does evaluating this script write the root element (directly or via a
-   * same-file function it calls)? With `guardOnly`, also: is that ALL its
-   * top-level work (see _isPrePaintRootWriter)?
-   *
-   * Every call site is indexed once; the writers are closed over their
-   * same-file callers by a worklist — each call site is visited once per
-   * writer it names, so a long same-file call chain is linear, not one
-   * promotion per pass (review of #6978: 74 s for a 400-function chain).
-   */
-  _writesRootAtEvaluation(raw, rel, { guardOnly = false } = {}) {
-    const masked = maskSource(raw, rel);
-    const oracle = createLifetimeOracle(masked, raw);
-    const ROOT_WRITE = /\bdocument\s*\.\s*documentElement\s*\.\s*(?:(?:dataset|style)\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*=(?!=)|className\s*=(?!=)|classList\s*\.\s*(?:add|remove|toggle|replace)\s*\(|setAttribute\s*\(|style\s*\.\s*setProperty\s*\()/g;
-    const rootWrites = [];
-    let m;
-    while ((m = ROOT_WRITE.exec(masked)) !== null) rootWrites.push({ start: m.index, end: m.index + m[0].length });
-    if (rootWrites.length === 0) return false;
-
-    // One pass over the file: every `name(` with its qualifier.
-    const definitions = new Set(oracle.functions().map((fn) => fn.nameAt).filter((n) => n != null));
-    const calls = [];
-    const byName = new Map();
-    const CALL = /([A-Za-z_$][\w$]*)\s*\(/g;
-    while ((m = CALL.exec(masked)) !== null) {
-      const at = m.index;
-      const before = masked.slice(Math.max(0, at - 60), at);
-      if (definitions.has(at) || /\bfunction\s*\*?\s*$/.test(before)) continue;
-      const qual = /([A-Za-z_$][\w$]*|[)\]])\s*\.\s*$/.exec(before);
-      const call = { at, name: m[1], qualifier: qual ? qual[1] : null };
-      calls.push(call);
-      if (!byName.has(call.name)) byName.set(call.name, []);
-      byName.get(call.name).push(call);
-    }
-    // Calls of a writer: by its bare name, or qualified by the object that
-    // owns it (`theme.apply(…)`) — never by any `.apply(`.
-    const callsOf = (fn) => (byName.get(fn.name) || [])
-      .filter((c) => c.qualifier == null || (fn.owner && c.qualifier === fn.owner.name));
-
-    const writers = new Set();
-    const queue = [];
-    const promote = (fn) => { if (fn && fn.name && !writers.has(fn)) { writers.add(fn); queue.push(fn); } };
-    let writesAtEvaluation = false;
-    for (const w of rootWrites) {
-      if (oracle.runsAtEvaluation(w.start)) writesAtEvaluation = true;
-      else promote(oracle.enclosingFunction(w.start));
-    }
-    const writerCalls = new Set();
-    while (queue.length) {
-      const fn = queue.shift();
-      for (const c of callsOf(fn)) {
-        writerCalls.add(c);
-        if (oracle.runsAtEvaluation(c.at)) writesAtEvaluation = true;
-        else promote(oracle.enclosingFunction(c.at));
-      }
-    }
-    if (!writesAtEvaluation) return false;
-    if (!guardOnly) return true;
-
-    // A guard does nothing but the guard — at top level AND in every
-    // function that top level runs, transitively (review of #6978, round 2:
-    // a loop or a loader inside a function the guard calls slipped). Fail
-    // closed: anything not shown to be guard work disqualifies the script.
-    const fns = oracle.functions();
-    const fnsByName = new Map();
-    for (const fn of fns) {
-      if (!fn.name) continue;
-      if (!fnsByName.has(fn.name)) fnsByName.set(fn.name, []);
-      fnsByName.get(fn.name).push(fn);
-    }
-    const inRootWrite = (at) => rootWrites.some((w) => at >= w.start && at < w.end);
-    const CONTROL = new Set(['if', 'switch', 'catch', 'return', 'typeof', 'function']);
-    // Platform lookups a guard may make — the real globals only, never a
-    // same-file function or an arbitrary object with a method of that name.
-    const isPlatformCall = (c) => {
-      if (c.name === 'addEventListener') return true;
-      if (c.name === 'matchMedia') return !fnsByName.has('matchMedia') && (c.qualifier == null || /^(?:window|globalThis|self)$/.test(c.qualifier));
-      if (/^(?:getItem|setItem|removeItem)$/.test(c.name)) return c.qualifier === 'localStorage' || c.qualifier === 'sessionStorage';
-      if (c.qualifier === 'console') return /^(?:log|info|warn|error|debug)$/.test(c.name);
-      if (c.qualifier === 'JSON') return c.name === 'parse' || c.name === 'stringify';
-      return false;
-    };
-    const targetsOf = (c) => (fnsByName.get(c.name) || [])
-      .filter((fn) => c.qualifier == null || (fn.owner && c.qualifier === fn.owner.name));
-    const reached = new Set();
-    const queue2 = [];
-    const edges = new Map(); // reached function → same-file functions it calls
-    const allowed = (c, from) => {
-      if (c.name === 'for' || c.name === 'while') return false;
-      if (CONTROL.has(c.name) || inRootWrite(c.at) || isPlatformCall(c)) return true;
-      if ((c.name === 'call' || c.name === 'apply') && c.qualifier === ')') return true;
-      const targets = targetsOf(c);
-      if (targets.length === 0) return false;
-      if (from) {
-        if (!edges.has(from)) edges.set(from, new Set());
-        for (const t of targets) edges.get(from).add(t);
-      }
-      for (const t of targets) if (!reached.has(t)) { reached.add(t); queue2.push(t); }
-      return true;
-    };
-    // A call whose callee is not a name — `(heavy)()`, `[heavy][0]()`,
-    // `tasks[k]()`, `make()()` — cannot be resolved by the index, so it is
-    // not shown to be guard work (review of #6978, round 3). An IIFE's own
-    // `(function(){…})()` is the one `)(` that is: the parenthesis closes a
-    // function expression. `if (x) (y)` is a statement, not a call.
-    const indirect = [];
-    const INDIRECT = /[)\]]\s*\(/g;
-    while ((m = INDIRECT.exec(masked)) !== null) {
-      if (masked[m.index] === ')') {
-        const open = matchBackward(masked, m.index);
-        if (open >= 0 && /\b(?:if|while|for|switch|catch|with)\s*$/.test(masked.slice(Math.max(0, open - 10), open))) continue;
-        if (open >= 0 && fns.some((fn) => fn.head > open && fn.head <= open + 20 && fn.bodyEnd < m.index)) continue;
-      }
-      indirect.push(m.index);
-    }
-    // A function handed to addEventListener runs later, not while the
-    // script is evaluated (theme.js's load handler wiring the toggle).
-    const isHandler = (fn) => /addEventListener\s*\(\s*[^,()]*,\s*(?:async\s*)?$/.test(masked.slice(Math.max(0, fn.head - 120), fn.head));
-    const deferredWithin = (at, owner) => {
-      for (let fn = oracle.enclosingFunction(at); fn && fn !== owner; fn = oracle.enclosingFunction(fn.head)) {
-        if (isHandler(fn)) return true;
-      }
-      return false;
-    };
-    const DO = /\bdo\s*\{/g;
-    for (const c of calls) {
-      if (oracle.runsAtEvaluation(c.at) && !allowed(c, null)) return false;
-    }
-    if (indirect.some((at) => oracle.runsAtEvaluation(at))) return false;
-    while ((m = DO.exec(masked)) !== null) if (oracle.runsAtEvaluation(m.index)) return false;
-    while (queue2.length) {
-      const fn = queue2.shift();
-      for (const c of calls) {
-        if (c.at <= fn.bodyStart || c.at > fn.bodyEnd || deferredWithin(c.at, fn)) continue;
-        if (!allowed(c, fn)) return false;
-      }
-      if (indirect.some((at) => at > fn.bodyStart && at <= fn.bodyEnd && !deferredWithin(at, fn))) return false;
-      DO.lastIndex = fn.bodyStart;
-      while ((m = DO.exec(masked)) !== null && m.index <= fn.bodyEnd) {
-        if (!deferredWithin(m.index, fn)) return false;
-      }
-    }
-    // Recursion — a function that reaches itself, directly or through
-    // others — runs an unbounded number of times: not guard work.
-    const state = new Map(); // 1 = on the current path, 2 = done
-    const cyclic = (fn) => {
-      state.set(fn, 1);
-      for (const t of edges.get(fn) || []) {
-        if (state.get(t) === 1) return true;
-        if (!state.has(t) && cyclic(t)) return true;
-      }
-      state.set(fn, 2);
-      return false;
-    };
-    for (const fn of reached) if (!state.has(fn) && cyclic(fn)) return false;
-    return true;
+  /** See src/core/pre-paint-guard.js. */
+  _writesRootAtEvaluation(raw, rel, opts) {
+    return writesRootAtEvaluation(raw, rel, opts);
   }
 
   _checkImageOptimization(projectRoot, result) {
@@ -784,65 +599,10 @@ class PerformanceModule extends BaseModule {
     return count;
   }
 
-  /**
-   * `(name, fromFile) => boolean`: does any non-test text file other than
-   * `fromFile` — a script, a component, a template in any language — name
-   * `name`? An export another file calls can run again
-   * whenever that file wants (django inlines.js re-runs
-   * `DateTimeShortcuts.init()` per added row); one only its own file and the
-   * test suite name runs when its own file runs it. Files are read lazily,
-   * only for names a listener's lifetime actually depends on.
-   */
+  /** See src/core/caller-index.js. */
   _externalReferenceIndex(projectRoot) {
-    let sources = null;
-    let blind = false;
-    const answers = new Map();
-    const load = () => {
-      sources = [];
-      // Fail closed (review of #6978, rounds 2–3): no list of extensions —
-      // every template language calls functions too. Every non-test TEXT
-      // file is read; a file is binary when its first 8 KB hold a NUL byte,
-      // unless it opens with a UTF-16/UTF-32 byte-order mark, which is
-      // decoded. The index walks the repo itself rather than the scan's
-      // file list: a caller outside this scan's diff or configured paths, in
-      // vendor/ or built output, or in a gitignored generated page still
-      // runs. Only version-control metadata, installed dependency trees and
-      // tool caches are skipped (CALLER_INDEX_SKIP_DIRS). A text file that
-      // cannot be read, or one too large to index, means a caller could be
-      // hiding — then every export counts as referenced.
-      const walk = (dir) => {
-        let entries;
-        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { blind = true; return; }
-        for (const entry of entries) {
-          const full = path.join(dir, entry.name);
-          if (entry.isDirectory()) {
-            if (!CALLER_INDEX_SKIP_DIRS.has(entry.name)) walk(full);
-            continue;
-          }
-          if (!entry.isFile()) continue;
-          const rel = repoRelative(projectRoot, full).replace(/\\/g, '/');
-          if (this._isTestPath(rel)) continue;
-          let buf;
-          try { buf = fs.readFileSync(full); } catch { blind = true; continue; }
-          if (buf.length > CALLER_INDEX_MAX_BYTES) { blind = true; continue; }
-          const text = decodeText(buf);
-          if (text == null) continue;
-          sources.push({ file: full, text: JS_SOURCE_EXTS.includes(path.extname(full)) ? maskSource(text, rel) : text });
-        }
-      };
-      walk(projectRoot);
-    };
-    return (name, fromFile) => {
-      const key = `${name}\0${fromFile}`;
-      if (answers.has(key)) return answers.get(key);
-      if (!sources) load();
-      const re = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
-      const hit = blind || sources.some((s) => s.file !== fromFile && re.test(s.text));
-      answers.set(key, hit);
-      return hit;
-    };
+    return createCallerIndex({ projectRoot, isTestPath: (rel) => this._isTestPath(rel) });
   }
-
 
   _runLighthouse(projectRoot, thresholds, result) {
     // Lighthouse requires a running server — check if lighthouse CLI is available
