@@ -439,3 +439,19 @@ describe('perf:event-cleanup — review 86715142: callers in any template langua
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+describe('perf:event-cleanup — review c3237121: one object built outside a loop, listened on inside it', () => {
+  const L = 'xhr.addEventListener("load",a); xhr.addEventListener("error",b); xhr.addEventListener("timeout",c);';
+  it('POSITIVE: `const xhr = new XMLHttpRequest()` before `for (;;) { … listeners … }` re-uses one object', () => {
+    const src = `export async function pollForever(url){\n  const xhr = new XMLHttpRequest();\n  for (;;) {\n    await sleep(1000);\n    ${L}\n    xhr.open("GET", url); xhr.send();\n  }\n}\n`;
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+  it('POSITIVE: the same with a while loop and an assignment', () => {
+    const src = `export async function pollForever(url){\n  let xhr;\n  xhr = new XMLHttpRequest();\n  while (true) {\n    ${L}\n    xhr.send();\n    await sleep(1000);\n  }\n}\n`;
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+  it('control: `const xhr = new XMLHttpRequest()` INSIDE the loop body is per operation', () => {
+    const src = `export function fetchAll(urls){\n  for (const u of urls) {\n    const xhr = new XMLHttpRequest();\n    ${L}\n    xhr.open("GET", u); xhr.send();\n  }\n}\n`;
+    assert.deepStrictEqual(run({ 'src/a.js': src }), []);
+  });
+});

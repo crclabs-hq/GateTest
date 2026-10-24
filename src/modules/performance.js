@@ -10,7 +10,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
 const { createLifetimeOracle } = require('../core/listener-lifetime');
-const { matchForward, matchBackward } = require('../core/js-functions');
+const { matchForward, matchBackward, insideLoop } = require('../core/js-functions');
 const zlib = require('zlib');
 
 // A pre-paint guard is a few lines that set the theme / mode on <html>
@@ -664,6 +664,10 @@ class PerformanceModule extends BaseModule {
       while ((m = re.exec(content)) !== null && m.index < idx) {
         const at = m.index + (m[1] ? m[1].length : 0);
         const block = blockOf(at, floor);
+        // No loop may start between the construction and the listener and
+        // enclose the listener: the object would be built once and listened
+        // on per iteration (review of #6978, round 3).
+        if (insideLoop(content, m.index, idx, idx)) continue;
         if (m[1]) {
           // A declaration: its block must enclose the listener.
           const close = block > floor ? matchForward(content, block) : content.length;

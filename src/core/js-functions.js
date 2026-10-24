@@ -265,7 +265,39 @@ function isIife(text, fn) {
   return /^\s*\)\s*(?:\(|\.\s*(?:call|apply)\s*\()/.test(after) || /^\s*\(/.test(after);
 }
 
+/**
+ * Is offset `at` inside the body of a loop (`for`, `for await`, `while`,
+ * `do`) that lies within `start..end`? A body is a `{…}` block, or the single
+ * statement after the loop head up to its `;` or line end. A call there runs
+ * once per iteration (review of #6978: `for await (const ev of visits()) fn(ev)`;
+ * `const xhr = new …; for (;;) { xhr.addEventListener(…) }`).
+ */
+function insideLoop(text, start, end, at) {
+  const re = /\b(?:for|while)\s*(?:await\s*)?\(|\bdo\s*\{/g;
+  re.lastIndex = start;
+  let m;
+  while ((m = re.exec(text)) !== null && m.index < end) {
+    let bodyStart;
+    if (m[0].endsWith('{')) bodyStart = m.index + m[0].length - 1;
+    else {
+      const close = matchForward(text, m.index + m[0].length - 1);
+      if (close < 0) return true; // unreadable: not proven once
+      bodyStart = skipWs(text, close + 1);
+    }
+    let bodyEnd;
+    if (text[bodyStart] === '{') bodyEnd = matchForward(text, bodyStart);
+    else {
+      const semi = text.indexOf(';', bodyStart);
+      const nl = text.indexOf('\n', bodyStart);
+      bodyEnd = [semi, nl, end].filter((n) => n >= 0).reduce((a, b) => Math.min(a, b));
+    }
+    if (bodyEnd < 0) return true;
+    if (at >= bodyStart && at <= bodyEnd) return true;
+  }
+  return false;
+}
+
 module.exports = {
   IDENT, esc, matchForward, matchBackward, skipWs, skipWsBack,
-  findFunctions, enclosingCall, rawArg, isIife,
+  findFunctions, enclosingCall, rawArg, isIife, insideLoop,
 };
