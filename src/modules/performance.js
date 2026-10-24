@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
+const { createLifetimeOracle } = require('../core/listener-lifetime');
 const zlib = require('zlib');
 
 class PerformanceModule extends BaseModule {
@@ -199,6 +200,7 @@ class PerformanceModule extends BaseModule {
     // End with (?:\/|$) so it matches both directories (/src/modules/foo.js)
     // and top-level files (/website/app/lib/multi-file-refactor.js).
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/lib\/multi-file-refactor(?:\.[a-z]+)?|website\/app\/for|tests|integrations\/infra)(?:\/|$)/;
+    const isExternallyReferenced = this._externalReferenceIndex(projectRoot, jsFiles);
     for (const file of jsFiles) {
       const relPath = repoRelative(projectRoot, file);
       const normalised = relPath.replace(/\\/g, '/');
@@ -209,7 +211,8 @@ class PerformanceModule extends BaseModule {
       // as the document it is in, and one inside a comment is prose
       // (Gluecron 2026-10-03: 33 of 35 blocking findings were one or the
       // other, plus two files under src/__tests__/).
-      const content = maskSource(fs.readFileSync(file, 'utf-8'), relPath);
+      const raw = fs.readFileSync(file, 'utf-8');
+      const content = maskSource(raw, relPath);
 
       // Check for addEventListener without removeEventListener.
       // Only listeners that can ACTUALLY outlive their scope are counted — see
@@ -217,7 +220,10 @@ class PerformanceModule extends BaseModule {
       // install / activate / fetch / push / message listeners on `self` ARE
       // the worker and live exactly as long as it does — there is no
       // unmount to remove them in (DavenRoe frontend/public/sw.js, #842 DR-5).
-      const addCount = this._isServiceWorker(content) ? 0 : this._leakyListenerCount(content);
+      const addCount = this._isServiceWorker(content) ? 0 : this._leakyListenerCount(content, {
+        raw,
+        isExternallyReferenced: (name) => isExternallyReferenced(name, file),
+      });
       const removeCount = (content.match(/removeEventListener\s*\(/g) || []).length;
 
       if (addCount > 0 && removeCount === 0 && addCount > 2) {
@@ -263,8 +269,23 @@ class PerformanceModule extends BaseModule {
    *      BOTH halves are required — a source that is opened and never closed is
    *      a genuine leak and still counts.
    *
-   * Everything else — `window`, `document`, a ref'd node, an unknown receiver —
-   * is still counted, so the rule keeps its teeth on the case it was written for.
+   * And two more, because a listener only piles up when the code that adds it
+   * can run AGAIN while its target is alive (2026-10-21 corpus: django admin
+   * actions.js, nav_sidebar.js, OLMapWidget.js, rails activestorage ujs.js):
+   *
+   *   3. a registration that runs a bounded number of times per page load —
+   *      top level, an IIFE, a DOMContentLoaded/load or `{ once: true }`
+   *      handler, a once-guarded `start()`, a function whose every caller is
+   *      one of those (src/core/listener-lifetime.js). Not for a resource the
+   *      file constructs and never disposes: there the listeners are the
+   *      symptom of the unclosed socket, wherever they are added.
+   *   4. a node the registering function itself just created
+   *      (`const el = document.createElement(…)`): no earlier run can have
+   *      listened on it, and its listeners go when it goes.
+   *
+   * Everything else — `window`, `document`, a ref'd node, an unknown receiver,
+   * any code a repeating event or another file can re-run — is still counted,
+   * so the rule keeps its teeth on the case it was written for.
    */
   /** Text between `(` at `openIdx` and its matching `)` (capped, so a stray
    *  unbalanced paren in a template literal cannot walk the whole file). */
@@ -316,10 +337,13 @@ class PerformanceModule extends BaseModule {
     return count;
   }
 
-  _leakyListenerCount(content) {
+  _leakyListenerCount(content, ctx = {}) {
     const CTORS = 'EventSource|WebSocket|Worker|SharedWorker|BroadcastChannel|MessageChannel|RTCPeerConnection|AbortController|EventTarget|Audio';
     const DISPOSERS = 'close|terminate|abort|disconnect|destroy|unsubscribe';
+    const raw = typeof ctx.raw === 'string' && ctx.raw.length === content.length ? ctx.raw : content;
+    const lifetime = createLifetimeOracle(content, raw, { isExternallyReferenced: ctx.isExternallyReferenced });
     const disposableCache = new Map();
+    const resourceCache = new Map();
     const isDisposable = (name) => {
       if (!name) return false;
       if (disposableCache.has(name)) return disposableCache.get(name);
@@ -339,7 +363,23 @@ class PerformanceModule extends BaseModule {
       const disposed = new RegExp(`\\b${n}\\s*\\.\\s*(?:${DISPOSERS})\\s*\\(`).test(content);
       const verdict = constructed && disposed;
       disposableCache.set(name, verdict);
+      resourceCache.set(name, constructed && !disposed);
       return verdict;
+    };
+    // Constructed here and never disposed: the open resource is the leak.
+    const isUndisposedResource = (name) => {
+      if (!name) return false;
+      isDisposable(name);
+      return resourceCache.get(name) === true;
+    };
+    // `const el = document.createElement(…)` in the function that listens on
+    // `el` (or at top level, when the listener is): a node this run created.
+    const isFreshNode = (name, idx) => {
+      if (!name) return false;
+      const fn = lifetime.enclosingFunction(idx);
+      const scope = content.slice(fn ? fn.bodyStart : 0, idx);
+      const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}\\s*(?::[^=;]+)?=\\s*document\\s*\\.\\s*createElement(?:NS)?\\s*\\(`).test(scope);
     };
 
     let count = 0;
@@ -353,11 +393,14 @@ class PerformanceModule extends BaseModule {
       if (isDisposable(m[1])) continue;
       const lineStart = content.lastIndexOf('\n', m.index) + 1;
       const head = content.slice(lineStart, m.index);
-      // Module top level (column 0): registered once per load, for the life
-      // of the page or process (a RUM beacon's `window.addEventListener`).
-      // Global receivers only: a top-level socket that is never closed still
-      // counts (its listeners are the symptom of the unclosed resource).
-      if (head === '' && (!m[1] || /^(?:window|document|self|globalThis)$/.test(m[1]))) continue;
+      // Registered a bounded number of times per page load — module top
+      // level (a RUM beacon's `window.addEventListener`), a DOMContentLoaded
+      // callback, a once-guarded start() — for the life of the page or
+      // process. A socket the file opens and never closes still counts
+      // wherever it is listened on: its listeners are the symptom of the
+      // unclosed resource.
+      if (!isUndisposedResource(m[1]) && lifetime.runsBoundedly(m.index)) continue;
+      if (isFreshNode(m[1], m.index)) continue;
       // A TypeScript method signature (`addEventListener(type: "open",
       // listener: () => void): void;` in an interface) declares, not calls.
       if (!m[1] && /^\s*$/.test(head)) {
@@ -368,6 +411,40 @@ class PerformanceModule extends BaseModule {
       count++;
     }
     return count;
+  }
+
+  /**
+   * `(name, fromFile) => boolean`: does a non-test source file other than
+   * `fromFile` — a script, or a template with an inline script / handler
+   * attribute — name `name`? An export another file calls can run again
+   * whenever that file wants (django inlines.js re-runs
+   * `DateTimeShortcuts.init()` per added row); one only its own file and the
+   * test suite name runs when its own file runs it. Files are read lazily,
+   * only for names a listener's lifetime actually depends on.
+   */
+  _externalReferenceIndex(projectRoot, jsFiles) {
+    let sources = null;
+    const answers = new Map();
+    const load = () => {
+      sources = [];
+      const templates = this._collectFiles(projectRoot, ['.html', '.htm']);
+      for (const file of [...jsFiles, ...templates]) {
+        const rel = repoRelative(projectRoot, file).replace(/\\/g, '/');
+        if (this._isTestPath(rel)) continue;
+        let text;
+        try { text = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+        sources.push({ file, text: JS_SOURCE_EXTS.includes(path.extname(file)) ? maskSource(text, rel) : text });
+      }
+    };
+    return (name, fromFile) => {
+      const key = `${name}\0${fromFile}`;
+      if (answers.has(key)) return answers.get(key);
+      if (!sources) load();
+      const re = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
+      const hit = sources.some((s) => s.file !== fromFile && re.test(s.text));
+      answers.set(key, hit);
+      return hit;
+    };
   }
 
   _runLighthouse(projectRoot, thresholds, result) {
