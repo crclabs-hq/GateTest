@@ -36,6 +36,20 @@
  *   node scripts/real-world-precision.js --repo express   # one repo
  *   node scripts/real-world-precision.js --update         # print measured counts
  *   node scripts/real-world-precision.js --ratchet        # lower any ceiling to this run's count (never raise; floors untouched)
+ *   node scripts/real-world-precision.js --shard 2/3 --write-json out.json --reports-dir reports/
+ *                                                         # one shard of the manifest (see shardOf); never with --ratchet or --repo
+ *
+ * SHARDS (2026-10-24). Gluecron caps a workflow step at 30 minutes and the
+ * whole corpus took ~12 min on a 4-vCPU box, so .gluecron/workflows/
+ * precision.yml runs it as N shard steps: `--shard i/N` scans the repos
+ * shardOf() assigns to shard i (round-robin by manifest position, so every
+ * repo is in exactly one shard), judges them exactly as a whole run would,
+ * and writes its evidence with --write-json for scripts/ops/
+ * precision-verdict.js, which joins the shards and calls any manifest repo
+ * that no shard measured NOT CHECKED. A shard JSON is written even when a
+ * repo could not be measured — the verdict needs to know WHICH — and never
+ * carries the per-rule table or the calibration, which only a whole-corpus
+ * run can measure. --ratchet needs the whole corpus and refuses --shard.
  */
 
 'use strict';
@@ -57,13 +71,16 @@ const { controlPairCounts } = require(path.join(ROOT, 'src', 'core', 'control-pa
 const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 
 function parseArgs(argv) {
-  const opts = { repo: null, update: false, keep: false, writeJson: null, ratchet: false };
+  const opts = { repo: null, update: false, keep: false, writeJson: null, ratchet: false, shard: null, reportsDir: null };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--repo') { opts.repo = argv[i + 1]; i += 1; }
     else if (argv[i] === '--update') opts.update = true;
     else if (argv[i] === '--ratchet') opts.ratchet = true;
     else if (argv[i] === '--keep') opts.keep = true;
     else if (argv[i] === '--write-json') { opts.writeJson = argv[i + 1]; i += 1; }
+    else if (argv[i] === '--shard') { opts.shard = argv[i + 1]; i += 1; }
+    else if (argv[i] === '--reports-dir') { opts.reportsDir = argv[i + 1]; i += 1; }
+    else throw new Error(`unknown option ${argv[i]} (an unknown flag must never start a whole-corpus run by accident)`);
   }
   return opts;
 }
@@ -83,23 +100,143 @@ function clone(repo, dest) {
 }
 
 /**
- * Findings that come from live third-party data, not from GateTest's rules
- * judging the pinned code. `npm audit` asks the advisory database as it is
- * TODAY: the corpus pins got at 687eb7dc, yet on 2026-10-03 it went from 0
- * to 3 blocking with no engine change — a high advisory published against
- * http-cache-semantics / cacheable-request (reproduced with the engine from
- * before and after the PR under test: identical). Those findings are real,
- * and printed; they are not evidence about rule precision, so the ceiling
- * and floor judge the rest. One definition, tested in
+ * Findings that are NOT evidence about rule precision, in one place. The
+ * corpus judges GateTest's rules on pinned code; these two kinds change with
+ * the day or the machine while the code does not, so they are printed per
+ * repo, written into the JSON, and left out of the ceiling/floor judgement.
+ * Never hidden: a reader sees "+ 1 environment finding" beside the count.
+ *
+ *   live — `npm audit` asks the advisory database as it is TODAY: the corpus
+ *     pins got at 687eb7dc, yet on 2026-10-03 it went from 0 to 3 blocking
+ *     with no engine change — a high advisory published against
+ *     http-cache-semantics / cacheable-request (reproduced with the engine
+ *     from before and after the PR under test: identical).
+ *
+ *   environment — `unit-tests:run` is the pinned project's OWN test suite,
+ *     run by OUR toolchain as OUR user. On 2026-10-24 (main a4056b18) gin
+ *     measured 1 blocking against a ceiling of 0: its
+ *     TestSaveUploadedFileWithPermissionFailed (context_test.go:274) expects
+ *     a permission error, and a root user never gets one. On a runner
+ *     without `go` the same check cannot run at all. Either way the scan
+ *     environment judged gin's tests; no rule judged gin's code. The
+ *     module's other checks (coverage, a missing test dir, a quarantined
+ *     flake) are rules about the code and stay judged — the pattern is the
+ *     one check name, not the module.
+ *
+ * One definition, used by `evidenceKind` only; tested in
  * tests/real-world-precision-live.test.js.
+ * @type {ReadonlyArray<{kind: 'live'|'environment', re: RegExp, source: string}>}
  */
-const LIVE_DATA_RULE_RE = /^security:npm-audit(?::|$)/;
+const NOT_RULE_EVIDENCE = Object.freeze([
+  Object.freeze({ kind: 'live', re: /^security:npm-audit(?::|$)/, source: 'npm audit' }),
+  Object.freeze({ kind: 'environment', re: /^unit-tests:run(?::|$)/, source: 'unit-tests:run' }),
+]);
 
-/** Split a repo's blocking count into rule findings and live-advisory findings. Pure. */
-function splitLiveFindings(blocking, findings) {
-  if (!Array.isArray(findings)) return { ruleBlocking: blocking, live: null };
-  const live = findings.filter((f) => LIVE_DATA_RULE_RE.test(f.rule || '')).length;
-  return { ruleBlocking: Math.max(0, blocking - live), live };
+/**
+ * Which kind of not-rule evidence a rule identity is, or null for a rule
+ * finding that the ceiling/floor judges. Pure.
+ * @param {string} rule
+ * @returns {'live'|'environment'|null}
+ */
+function evidenceKind(rule) {
+  const hit = NOT_RULE_EVIDENCE.find((e) => e.re.test(rule || ''));
+  return hit ? hit.kind : null;
+}
+
+/**
+ * Split a repo's blocking count into rule findings and the two kinds of
+ * not-rule evidence. Pure. `findings` null (the JSON report could not be
+ * read) counts everything and reports both kinds as not measured — a silent
+ * pass is the one answer this file exists to prevent.
+ * @param {number} blocking
+ * @param {Array<{rule: string}>|null} findings
+ * @returns {{ruleBlocking: number, live: number|null, environment: number|null}}
+ */
+function splitFindings(blocking, findings) {
+  if (!Array.isArray(findings)) return { ruleBlocking: blocking, live: null, environment: null };
+  let live = 0;
+  let environment = 0;
+  for (const f of findings) {
+    const kind = evidenceKind(f.rule);
+    if (kind === 'live') live += 1;
+    else if (kind === 'environment') environment += 1;
+  }
+  return { ruleBlocking: Math.max(0, blocking - live - environment), live, environment };
+}
+
+/**
+ * One repo's verdict from its measurement. Pure, so the gin case and the
+ * NodeGoat floor are tested without a clone (tests/real-world-precision-shard.test.js).
+ * `blocking` is the RULE count after the split; `note` is the text printed
+ * after the count; `failure` is the line the gate prints, or null.
+ * @param {{name: string, maxBlocking?: number, minBlocking?: number}} repo
+ * @param {{blocking: number, findings: Array<{rule: string}>|null}} m
+ * @returns {{blocking: number, live: number|null, environment: number|null, ok: boolean, failure: string|null, note: string, bound: string}}
+ */
+function judgeRepo(repo, m) {
+  const { ruleBlocking, live, environment } = splitFindings(m.blocking, m.findings);
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  let note = '';
+  if (live === null) note = ' (live advisories and environment findings: not measured — report unreadable, all counted)';
+  else {
+    if (live) note += ` + ${plural(live, 'live-advisory finding')} (npm audit, not judged)`;
+    if (environment) note += ` + ${plural(environment, 'environment finding')} (unit-tests:run, not judged)`;
+  }
+  let ok = true;
+  let failure = null;
+  let bound = '';
+  if (typeof repo.maxBlocking === 'number') {
+    bound = `ceiling ${repo.maxBlocking}`;
+    ok = ruleBlocking <= repo.maxBlocking;
+    if (!ok) {
+      failure = `${repo.name}: ${ruleBlocking} blocking findings, ceiling is ${repo.maxBlocking}. `
+        + 'Something started over-firing on code we do not control. Fix the rule — '
+        + 'do not raise the ceiling.';
+    }
+  } else if (typeof repo.minBlocking === 'number') {
+    bound = `floor ${repo.minBlocking}`;
+    ok = ruleBlocking >= repo.minBlocking;
+    if (!ok) {
+      failure = `${repo.name}: only ${ruleBlocking} blocking findings, floor is ${repo.minBlocking}. `
+        + 'Recall dropped — a deliberately vulnerable app stopped failing. A quieter '
+        + 'scanner is not a better one.';
+    }
+  }
+  return { blocking: ruleBlocking, live, environment, ok, failure, note, bound };
+}
+
+/**
+ * The repos of shard `index` of `of`: round-robin by manifest position
+ * (shard 1 of 3 is positions 1, 4, 7, …), so the split is deterministic,
+ * every repo is in exactly one shard, manifest order is kept inside a shard,
+ * and the heavy repos (django, rails, prisma sit apart in the manifest)
+ * are spread rather than stacked. Pure; a shard past the corpus size is
+ * empty and the caller says so.
+ * @template T
+ * @param {T[]} repos
+ * @param {number} index 1-based
+ * @param {number} of
+ * @returns {T[]}
+ */
+function shardOf(repos, index, of) {
+  return repos.filter((_, i) => i % of === index - 1);
+}
+
+/**
+ * Parse `--shard i/n`: two positive integers, 1 <= i <= n, nothing else.
+ * Throws with the reason — a shard that cannot be parsed must never fall
+ * back to the whole corpus, which would make a shard step do N times the
+ * work and the verdict read N copies of every repo.
+ * @param {string|undefined} text
+ * @returns {{index: number, of: number}}
+ */
+function parseShard(text) {
+  const m = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(String(text));
+  if (!m) throw new Error(`--shard wants i/n with both positive integers, got ${JSON.stringify(text)}`);
+  const index = Number(m[1]);
+  const of = Number(m[2]);
+  if (index > of) throw new Error(`--shard ${text}: shard ${index} does not exist in a split of ${of}`);
+  return { index, of };
 }
 
 /**
@@ -226,19 +363,93 @@ function aggregateRulesByCorpus(allFindings, manifest, controlPairsByRule) {
     .sort((a, b) => b.findings - a.findings);
 }
 
+/**
+ * Copy a repo's JSON report into `--reports-dir` as `<name>.json`, so the
+ * nightly's artifact carries the evidence without keeping the clone. Returns
+ * the destination or null when the scan wrote no report (said in the log;
+ * the gate's answer for that repo is still the summary line it read).
+ */
+function keepReport(dir, repo, reportsDir) {
+  const src = path.join(dir, '.gatetest', 'reports', 'gatetest-report-latest.json');
+  if (!fs.existsSync(src)) return null;
+  fs.mkdirSync(reportsDir, { recursive: true });
+  const dest = path.join(reportsDir, `${repo.name}.json`);
+  fs.copyFileSync(src, dest);
+  return dest;
+}
+
 function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
-  const repos = opts.repo ? manifest.repos.filter((r) => r.name === opts.repo) : manifest.repos;
-  if (repos.length === 0) {
-    console.error(`No repo named "${opts.repo}" in ${path.relative(ROOT, MANIFEST)}`);
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(err.message);
     process.exit(2);
   }
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
+
+  // Refusals come BEFORE the first clone: a shard that cannot be honoured
+  // must not start the whole corpus and call it a shard.
+  let shard = null;
+  if (opts.shard !== null) {
+    if (opts.ratchet) {
+      console.error('--ratchet needs the whole corpus: a ceiling lowered from one shard is a ceiling nobody measured the rest against. Run the ratchet on the merged tree without --shard.');
+      process.exit(2);
+    }
+    if (opts.repo) {
+      console.error('--shard cannot be combined with --repo: a shard is a split of the whole manifest, not of a filter.');
+      process.exit(2);
+    }
+    try {
+      shard = parseShard(opts.shard);
+    } catch (err) {
+      console.error(err.message);
+      process.exit(2);
+    }
+  }
+
+  let repos = manifest.repos;
+  if (opts.repo) repos = repos.filter((r) => r.name === opts.repo);
+  if (shard) repos = shardOf(manifest.repos, shard.index, shard.of);
+  if (repos.length === 0) {
+    if (shard) {
+      // Not a failure of the engine, but a run that measured nothing must
+      // say so where the verdict reads it: a shard JSON with no repos.
+      console.error(`Shard ${shard.index}/${shard.of} holds no repo: the manifest has ${manifest.repos.length} repos, so at most ${manifest.repos.length} shards can hold one.`);
+    } else {
+      console.error(`No repo named "${opts.repo}" in ${path.relative(ROOT, MANIFEST)}`);
+    }
+    process.exit(2);
+  }
+  if (shard) console.log(`Shard ${shard.index}/${shard.of}: ${repos.map((r) => r.name).join(', ')}`);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-realworld-'));
   const failures = [];
   const measured = [];
   const allFindings = [];
+
+  // --shard with --write-json: evidence for scripts/ops/precision-verdict.js,
+  // rewritten after EVERY repo, so a shard the 30-minute step cap kills
+  // mid-corpus still leaves the repos it did measure on disk — the verdict
+  // then names only the ones it never reached as NOT CHECKED, instead of
+  // the whole shard. `complete` is false until the last repo is in.
+  const writeShard = () => {
+    if (!opts.writeJson || !shard) return;
+    const out = {
+      generatedAt: new Date().toISOString(),
+      source: 'scripts/real-world-precision.js',
+      note: 'One shard of the real-world corpus, written for scripts/ops/precision-verdict.js. A repo absent from `repos` was NOT measured by this shard; `failures` says why. Not the public precision table.',
+      engineVersion: require(path.join(ROOT, 'package.json')).version,
+      engineCommit: engineCommit(),
+      shard: { index: shard.index, of: shard.of },
+      expected: repos.map((r) => r.name),
+      repos: measured,
+      failures,
+      complete: measured.length + failures.filter((f) => /could not be measured/.test(f)).length === repos.length,
+    };
+    fs.mkdirSync(path.dirname(opts.writeJson), { recursive: true });
+    fs.writeFileSync(opts.writeJson, `${JSON.stringify(out, null, 2)}\n`);
+  };
 
   try {
     for (const repo of repos) {
@@ -246,27 +457,34 @@ function main() {
       process.stdout.write(`\n--- ${repo.name} @ ${repo.sha.slice(0, 8)}\n    ${repo.why}\n`);
       let blocking;
       let findings;
-      let ruleBlocking;
-      let live;
       try {
         clone(repo, dest);
         ({ blocking, findings } = scan(dest));
-        // Judge rules, not today's advisory feed (see LIVE_DATA_RULE_RE).
-        ({ ruleBlocking, live } = splitLiveFindings(blocking, findings));
       } catch (err) {
         // A repo we could not measure is a failure, never a silent pass —
         // that confusion is the whole reason this file exists.
         failures.push(`${repo.name}: could not be measured — ${err.message}`);
         console.log(`    ERROR  ${err.message}`);
+        writeShard();
         continue;
       }
+      if (opts.reportsDir) {
+        const kept = keepReport(dest, repo, opts.reportsDir);
+        console.log(kept ? `    report ${path.relative(ROOT, kept)}` : '    report: none written by the scan');
+      }
 
+      // Judge rules, not today's advisory feed and not the project's own
+      // test suite under our toolchain (NOT_RULE_EVIDENCE).
+      const v = judgeRepo(repo, { blocking, findings });
       measured.push({
-        name: repo.name, url: repo.url, sha: repo.sha, why: repo.why, blocking: ruleBlocking,
+        name: repo.name, url: repo.url, sha: repo.sha, why: repo.why, blocking: v.blocking,
         // Live-advisory findings (npm audit against today's database); null = not measured.
-        liveAdvisories: live,
+        liveAdvisories: v.live,
+        // Environment findings (unit-tests:run: the project's own suite under our toolchain); null = not measured.
+        environmentFindings: v.environment,
         ...(typeof repo.maxBlocking === 'number' ? { ceiling: repo.maxBlocking } : {}),
         ...(typeof repo.minBlocking === 'number' ? { floor: repo.minBlocking } : {}),
+        ok: v.ok,
         // Error findings the confidence signals kept off the gate (null:
         // the JSON report could not be read, so not measured).
         softened: findings ? findings.length - blocking : null,
@@ -278,28 +496,9 @@ function main() {
         findings,
       });
 
-      const liveNote = live ? ` + ${live} live-advisory finding${live === 1 ? '' : 's'} (npm audit, not judged)` : (live === null ? ' (live advisories: not measured — report unreadable, all counted)' : '');
-      if (typeof repo.maxBlocking === 'number') {
-        const ok = ruleBlocking <= repo.maxBlocking;
-        console.log(`    ${ok ? 'ok  ' : 'FAIL'}   ${ruleBlocking} blocking (ceiling ${repo.maxBlocking})${liveNote}`);
-        if (!ok) {
-          failures.push(
-            `${repo.name}: ${ruleBlocking} blocking findings, ceiling is ${repo.maxBlocking}. ` +
-            'Something started over-firing on code we do not control. Fix the rule — ' +
-            'do not raise the ceiling.',
-          );
-        }
-      } else if (typeof repo.minBlocking === 'number') {
-        const ok = ruleBlocking >= repo.minBlocking;
-        console.log(`    ${ok ? 'ok  ' : 'FAIL'}   ${ruleBlocking} blocking (floor ${repo.minBlocking})${liveNote}`);
-        if (!ok) {
-          failures.push(
-            `${repo.name}: only ${ruleBlocking} blocking findings, floor is ${repo.minBlocking}. ` +
-            'Recall dropped — a deliberately vulnerable app stopped failing. A quieter ' +
-            'scanner is not a better one.',
-          );
-        }
-      }
+      console.log(`    ${v.ok ? 'ok  ' : 'FAIL'}   ${v.blocking} blocking (${v.bound})${v.note}`);
+      if (v.failure) failures.push(v.failure);
+      writeShard();
     }
   } finally {
     if (!opts.keep) removeTmp(tmp);
@@ -314,7 +513,7 @@ function main() {
   // measured every repo and breached nothing is the evidence. Lower each
   // ceiling to this run's count, never raise one, never touch a floor, and
   // write the manifest — the nightly ships it on the rolling PR so a human
-  // still names each drop before it merges.
+  // still names each drop before it merges. (Refused with --shard above.)
   if (opts.ratchet) {
     if (measured.length !== repos.length || failures.length) {
       console.log('\nNOT ratcheting: a repo could not be measured or a ceiling/floor was breached.');
@@ -331,26 +530,31 @@ function main() {
     }
   }
 
-  // --write-json <path>: the public precision table. Same contract as
-  // scripts/generate-site-stats.js — every number here is this run's own
-  // measurement, the page imports the file at build time, and nothing is
-  // typed by hand. Written only when every repo was measured: a partial
-  // table that omits a failed clone would read as "those repos were fine".
-  if (opts.writeJson) {
+  // --write-json <path>. Two contracts, one flag:
+  //   whole corpus — the public precision table. Same contract as
+  //     scripts/generate-site-stats.js: every number is this run's own
+  //     measurement, the page imports the file at build time, nothing is
+  //     typed by hand. Written only when every repo was measured: a partial
+  //     table that omits a failed clone would read as "those repos were fine".
+  //   --shard — evidence for scripts/ops/precision-verdict.js. ALWAYS
+  //     written, because the verdict must know which repos this shard
+  //     measured (absent = NOT CHECKED) and why the others were not
+  //     (`failures`). No per-rule table and no calibration: a shard cannot
+  //     measure them, so it does not pretend to.
+  if (opts.writeJson && shard) {
+    writeShard();
+    console.log(`\nWrote ${path.relative(ROOT, opts.writeJson)} (shard ${shard.index}/${shard.of}: ${measured.length} of ${repos.length} repos measured, engine ${require(path.join(ROOT, 'package.json')).version}@${engineCommit()})`);
+  } else if (opts.writeJson) {
     if (measured.length !== repos.length) {
       console.log(`\nNOT writing ${opts.writeJson}: ${repos.length - measured.length} repo(s) could not be measured.`);
     } else {
-      let engineCommit = 'unknown';
-      try {
-        engineCommit = require('child_process')
-          .execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
-      } catch { /* error-ok: a missing .git only costs the commit label on the page */ }
+      const commit = engineCommit();
       const out = {
         generatedAt: new Date().toISOString(),
         source: 'scripts/real-world-precision.js',
         note: 'Measured on every run against pinned commits of repositories we do not control. Ceilings only ratchet down. Do not hand-edit — run the script.',
         engineVersion: require(path.join(ROOT, 'package.json')).version,
-        engineCommit,
+        engineCommit: commit,
         repos: measured,
         // Per-rule aggregate (the Fifty, move 02) — same run, same findings,
         // grouped by rule instead of by repo. Empty (not omitted) when no
@@ -373,22 +577,34 @@ function main() {
       };
       fs.mkdirSync(path.dirname(opts.writeJson), { recursive: true });
       fs.writeFileSync(opts.writeJson, `${JSON.stringify(out, null, 2)}\n`);
-      console.log(`\nWrote ${path.relative(ROOT, opts.writeJson)} (${measured.length} repos, engine ${out.engineVersion}@${engineCommit})`);
+      console.log(`\nWrote ${path.relative(ROOT, opts.writeJson)} (${measured.length} repos, engine ${out.engineVersion}@${commit})`);
     }
   }
 
   console.log('');
   if (failures.length) {
-    console.log('REAL-WORLD PRECISION GATE: FAILED\n');
+    console.log(`REAL-WORLD PRECISION GATE: FAILED${shard ? ` (shard ${shard.index}/${shard.of})` : ''}\n`);
     for (const f of failures) console.log(`  - ${f}`);
     console.log('');
     process.exit(1);
   }
-  console.log(`REAL-WORLD PRECISION GATE: PASSED (${measured.length} repo(s))\n`);
+  console.log(`REAL-WORLD PRECISION GATE: PASSED (${measured.length} repo(s)${shard ? `, shard ${shard.index}/${shard.of}` : ''})\n`);
+}
+
+/** The engine's short commit, or 'unknown' — a missing .git only costs the label. */
+function engineCommit() {
+  try {
+    return require('child_process').execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+  } catch { // error-ok: the label on the page, nothing judged
+    return 'unknown';
+  }
 }
 
 if (require.main === module) main();
 
 // `clone` is shared with scripts/head-to-head.js so the comparison table is
 // measured on the same bytes as the gate — one clone routine, imported.
-module.exports = { clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, splitLiveFindings, LIVE_DATA_RULE_RE, MANIFEST };
+module.exports = {
+  clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST,
+  NOT_RULE_EVIDENCE, evidenceKind, splitFindings, judgeRepo, shardOf, parseShard,
+};
