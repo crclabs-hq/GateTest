@@ -94,7 +94,7 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
-const { resolveDiffBase, isSafeRevision, unsafeRevisions } = require('../core/diff-base');
+const { resolveDiffBase, isSafeRevision, unsafeRevisions, isRemoteBase } = require('../core/diff-base');
 
 // Default excludes: auto-generated / locked / vendored content that
 // inflates diffs without reflecting human-review effort.
@@ -499,10 +499,11 @@ class PrSizeModule extends BaseModule {
       // — or, for a pinned commit behind the base, whatever git produced:
       // axios @81df7a5 came back as "366 files, 52,447 lines — split the PR"
       // for a repo with no PR at all (#418's corpus run, 2026-09-02). Only a
-      // REMOTE base proves it; a local `main` with no remote is the developer
-      // committing directly and running the pre-push hook, where the last
-      // commit is the thing to size.
-      if (base.ref.startsWith('origin/')) {
+      // REMOTE base proves it (origin, the branch's tracked remote, or any
+      // refs/remotes/* ref — isRemoteBase, the one definition); a local `main`
+      // with no remote is the developer committing directly and running the
+      // pre-push hook, where the last commit is the thing to size.
+      if (isRemoteBase(projectRoot, base)) {
         const headRes = this._execFile('git', ['rev-parse', 'HEAD'], { cwd: projectRoot });
         if (headRes.exitCode === 0 && (headRes.stdout || '').trim() === base.mergeBase) return '';
       }

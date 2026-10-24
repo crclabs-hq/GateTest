@@ -17,14 +17,17 @@
  *   3. a merge-queue base: GITHUB_EVENT_NAME=merge_group → the payload's
  *      merge_group.base_sha (then origin/<base_ref>)
  *   4. GITHUB_BASE_REF → origin/<ref>
- *   5. the remote the checked-out branch TRACKS (`branch.<name>.remote`),
- *      when it is not `origin`: <remote>/HEAD, <remote>/main, <remote>/master.
+ *   5. the remote pool: the remote the checked-out branch TRACKS
+ *      (`branch.<name>.remote`, when it is not `origin`) and `origin` each
+ *      offer HEAD / main / master. Among the ones that resolve, the NEWEST
+ *      merge-base with HEAD wins — the base this branch really grew from.
  *      A checkout whose `origin` is a frozen mirror and whose branches push
- *      to a second remote judged every diff against a base 378 commits
+ *      to a second remote judged every diff against a base 377 commits
  *      behind, silently (PR 6954's review, 2026-10-24): the fake-fix and
  *      size modules looked at the mirror's backlog and never saw the change.
- *   6. origin/HEAD, origin/main, origin/master
- *   7. a LOCAL main / master — only when no origin/* exists at all
+ *      The other direction is guarded too: a fork one commit behind origin
+ *      (the triangular workflow) loses to origin (PR 6955's review).
+ *   6. a LOCAL main / master — only when no origin/* exists at all
  * An unfetched ref is skipped, never fatal. Nothing resolves → null, and the
  * caller decides what a change with no base means (usually: the working
  * tree, then the last commit).
@@ -134,28 +137,80 @@ function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = proces
   for (const [name, source] of PR_TARGET_ENV) {
     if (env[name]) candidates.push({ ref: `origin/${env[name]}`, source });
   }
-  // The remote this branch actually tracks, when it is not `origin` (see the
-  // header, step 5). Detached HEAD or an untracked branch has none.
+  // Steps 1–4: the first candidate that resolves wins.
+  const named = resolveFirst(root, candidates);
+  if (named) return named;
+  // Step 5, the remote pool: the tracked remote (when not origin) and origin.
+  // Detached HEAD or an untracked branch tracks nothing.
+  const pool = [];
   const tracked = trackedRemote(root);
   if (tracked && tracked !== 'origin') {
     for (const name of ['HEAD', 'main', 'master']) {
-      candidates.push({ ref: `${tracked}/${name}`, source: 'upstream-remote' });
+      pool.push({ ref: `${tracked}/${name}`, source: 'upstream-remote' });
     }
   }
-  // `origin/HEAD` first: it is the remote's DEFAULT branch, whatever it is
-  // called. axios develops on `v1.x`; against `origin/main` a pinned v1.x
-  // commit diffed as the entire branch (#418's corpus run, 2026-09-02).
-  candidates.push({ ref: 'origin/HEAD', source: 'origin' }, { ref: 'origin/main', source: 'origin' }, { ref: 'origin/master', source: 'origin' });
+  // `origin/HEAD` before `origin/main`: it is the remote's DEFAULT branch,
+  // whatever it is called. axios develops on `v1.x`; against `origin/main` a
+  // pinned v1.x commit diffed as the entire branch (#418's corpus run,
+  // 2026-09-02).
+  pool.push({ ref: 'origin/HEAD', source: 'origin' }, { ref: 'origin/main', source: 'origin' }, { ref: 'origin/master', source: 'origin' });
+  const newest = resolveNewest(root, pool);
+  if (newest) return newest;
+  // Step 6: a local main / master only when no origin/* exists at all.
   if (!refExists(root, 'origin/main') && !refExists(root, 'origin/master')) {
-    candidates.push({ ref: 'main', source: 'local' }, { ref: 'master', source: 'local' });
-  }
-  for (const c of candidates) {
-    if (!refExists(root, c.ref)) continue;
-    const mergeBase = git(root, ['merge-base', 'HEAD', c.ref]);
-    if (!mergeBase) continue;
-    return { ref: c.ref, mergeBase, source: c.source };
+    return resolveFirst(root, [{ ref: 'main', source: 'local' }, { ref: 'master', source: 'local' }]);
   }
   return null;
 }
 
-module.exports = { resolveDiffBase, mergeGroupBase, trackedRemote, isSafeRevision, unsafeRevisions };
+/** The first candidate that exists and shares history with HEAD, or null. */
+function resolveFirst(root, candidates) {
+  for (const c of candidates) {
+    const r = resolveOne(root, c);
+    if (r) return r;
+  }
+  return null;
+}
+
+/**
+ * Of the candidates that resolve, the one whose merge-base with HEAD is the
+ * newest — i.e. no other candidate's merge-base descends from it. A tie (the
+ * same merge-base) keeps the earlier candidate.
+ */
+function resolveNewest(root, candidates) {
+  let best = null;
+  for (const c of candidates) {
+    const r = resolveOne(root, c);
+    if (!r) continue;
+    if (!best) { best = r; continue; }
+    if (r.mergeBase !== best.mergeBase && isAncestor(root, best.mergeBase, r.mergeBase)) best = r;
+  }
+  return best;
+}
+
+function resolveOne(root, c) {
+  if (!refExists(root, c.ref)) return null;
+  const mergeBase = git(root, ['merge-base', 'HEAD', c.ref]);
+  if (!mergeBase) return null;
+  return { ref: c.ref, mergeBase, source: c.source };
+}
+
+/** True when commit `a` is an ancestor of (or equal to) commit `b`. */
+function isAncestor(root, a, b) {
+  return git(root, ['merge-base', '--is-ancestor', a, b]) !== null;
+}
+
+/**
+ * Is a resolved base a REMOTE ref — proof that HEAD sitting exactly on it is
+ * "nothing to size" rather than a developer's local main? ONE definition
+ * (Doctrine #4): prSize used to test `ref.startsWith('origin/')`, which
+ * missed every upstream-remote base (PR 6955's review) and would miss an
+ * explicit `<remote>/<branch>` too.
+ */
+function isRemoteBase(projectRoot, base) {
+  if (!base || !isSafeRevision(base.ref)) return false;
+  if (base.source === 'origin' || base.source === 'upstream-remote') return true;
+  return git(projectRoot || process.cwd(), ['rev-parse', '--verify', '--quiet', `refs/remotes/${base.ref}`]) !== null;
+}
+
+module.exports = { resolveDiffBase, mergeGroupBase, trackedRemote, isRemoteBase, isSafeRevision, unsafeRevisions };

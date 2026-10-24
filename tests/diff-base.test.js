@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const { resolveDiffBase, mergeGroupBase, trackedRemote } = require('../src/core/diff-base');
+const { resolveDiffBase, mergeGroupBase, trackedRemote, isRemoteBase } = require('../src/core/diff-base');
 
 describe('resolveDiffBase', () => {
   let tmp; let eventFile;
@@ -116,7 +116,7 @@ describe('resolveDiffBase', () => {
 // A dev checkout of this very repository: `origin` is the frozen GitHub
 // mirror, every branch pushes to `gluecron`. Measured 2026-10-24 (PR 6954's
 // review): the self-scan's fake-fix and size modules judged the change
-// against origin/main, 378 commits behind, and never saw the diff.
+// against origin/main, 377 commits behind, and never saw the diff.
 describe('resolveDiffBase — the remote the branch tracks beats a stale origin', () => {
   let tmp;
   const git = (...a) => execFileSync('git', a, { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -141,6 +141,30 @@ describe('resolveDiffBase — the remote the branch tracks beats a stale origin'
     const r = resolveDiffBase({ projectRoot: tmp, env: env() });
     assert.deepEqual(r, { ref: 'gluecron/main', mergeBase: shas.liveMain, source: 'upstream-remote' });
     assert.equal(trackedRemote(tmp), 'gluecron');
+  });
+
+  it('the other direction: a fork one commit behind origin loses to origin (triangular workflow)', () => {
+    // origin is the true upstream and ahead; the branch tracks a fork whose
+    // main stopped at root. The newest merge-base wins, not the tracked remote.
+    git('update-ref', 'refs/remotes/origin/main', shas.liveMain);
+    git('update-ref', 'refs/remotes/fork/main', shas.root);
+    git('config', 'branch.feature.remote', 'fork');
+    const r = resolveDiffBase({ projectRoot: tmp, env: env() });
+    assert.deepEqual(r, { ref: 'origin/main', mergeBase: shas.liveMain, source: 'origin' });
+    // Control: with origin wound back to root, the fork and origin tie at root
+    // and the tracked remote (earlier in the pool) keeps the answer.
+    git('update-ref', 'refs/remotes/origin/main', shas.root);
+    assert.deepEqual(resolveDiffBase({ projectRoot: tmp, env: env() }), { ref: 'fork/main', mergeBase: shas.root, source: 'upstream-remote' });
+    git('update-ref', '-d', 'refs/remotes/fork/main');
+  });
+
+  it('isRemoteBase: origin and the tracked remote are remote; an explicit local ref is not', () => {
+    git('config', 'branch.feature.remote', 'gluecron');
+    assert.equal(isRemoteBase(tmp, resolveDiffBase({ projectRoot: tmp, env: env() })), true);
+    assert.equal(isRemoteBase(tmp, { ref: 'origin/main', mergeBase: shas.root, source: 'explicit' }), true, 'an explicit ref under refs/remotes is remote');
+    assert.equal(isRemoteBase(tmp, { ref: 'main', mergeBase: shas.root, source: 'local' }), false);
+    assert.equal(isRemoteBase(tmp, { ref: 'main', mergeBase: shas.root, source: 'explicit' }), false, 'an explicit LOCAL ref is not remote');
+    assert.equal(isRemoteBase(tmp, null), false);
   });
 
   it('control: a branch tracking origin gets the origin answer, unchanged', () => {
