@@ -158,3 +158,24 @@ describe('perf:render-blocking — review 913ef1e3 positive controls', () => {
     assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 3000, 'writer fixpoint took too long');
   });
 });
+
+describe('perf:render-blocking — review 86715142: everything the guard runs is checked, transitively', () => {
+  const HEAD = '<html><head><script src="js/theme.js"></script></head><body><main></main></body></html>';
+  const FIRES = ['perf:render-blocking:index.html 1 render-blocking script(s) in <head>'];
+  it('POSITIVE: a loop and a loader inside a function the guard calls', () => {
+    assert.deepStrictEqual(blocking({ 'index.html': HEAD, 'js/theme.js': 'function heavy(){ for (let i=0;i<1e8;i++){} loadPolyfills(); }\nfunction init(){ heavy(); document.documentElement.classList.add("js"); }\ninit();\n' }), FIRES);
+  });
+  it('POSITIVE: a loop and document.write inside the writer itself', () => {
+    const js = 'function init(){\n  document.documentElement.dataset.theme = localStorage.getItem("t") || "light";\n  for (let i = 0; i < 1e8; i++) { window.__x = (window.__x||0) + i; }\n  document.write(\'<script src="/js/big-bundle.js"><\\/script>\');\n}\ninit();\n';
+    assert.deepStrictEqual(blocking({ 'index.html': HEAD, 'js/theme.js': js }), FIRES);
+  });
+  it('POSITIVE: getItem on an arbitrary object is not the storage lookup', () => {
+    assert.deepStrictEqual(blocking({ 'index.html': HEAD, 'js/theme.js': 'var store = { getItem: function(k){ for (var i=0;i<1e8;i++){} return "dark"; } };\ndocument.documentElement.dataset.theme = store.getItem("t");\n' }), FIRES);
+  });
+  it('POSITIVE: a same-file function named matchMedia is not the platform lookup', () => {
+    assert.deepStrictEqual(blocking({ 'index.html': HEAD, 'js/theme.js': 'function matchMedia(q){ var s=0; for (var i=0;i<1e8;i++){ s+=i; } return {matches:s>0}; }\ndocument.documentElement.dataset.dark = matchMedia("(prefers-color-scheme: dark)").matches;\n' }), FIRES);
+  });
+  it('control: setTheme/initTheme with storage reads and writes stays exempt', () => {
+    assert.deepStrictEqual(blocking({ 'index.html': HEAD, 'js/theme.js': 'function setTheme(m){ document.documentElement.dataset.theme = m; localStorage.setItem("theme", m); }\nfunction initTheme(){ setTheme(window.localStorage.getItem("theme") || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "auto")); }\ninitTheme();\n' }), []);
+  });
+});

@@ -154,10 +154,12 @@ class PerformanceModule extends BaseModule {
    * The script is resolved by its `src` attribute — that value only — to its
    * file in the repo and READ; never judged by its name. Exempt only when
    * (review of #6978) it is at most 4 KB AND everything it does while it is
-   * evaluated is the guard's work: root writes, calls into same-file
-   * functions that write the root, listener registrations (deferred work),
-   * and read-only lookups (`matchMedia`, `getItem`) — no loop, no other
-   * call. An app bundle that also removes `no-js`, or a theme script that
+   * evaluated — at top level and, transitively, inside every same-file
+   * function that runs — is the guard's work: root writes, calls into such
+   * functions, listener registrations (their handlers run later), and the
+   * platform's own lookups (`window.matchMedia` when the file defines no
+   * `matchMedia`, `localStorage`/`sessionStorage` get/set/remove,
+   * `console.*`, `JSON.parse/stringify`). No loop, no other call. An app bundle that also removes `no-js`, or a theme script that
    * then loads polyfills, blocks for its other work. Not found, ambiguous
    * with a non-guard, or a writer only from a handler → not exempt.
    */
@@ -250,20 +252,67 @@ class PerformanceModule extends BaseModule {
     if (!writesAtEvaluation) return false;
     if (!guardOnly) return true;
 
-    // A guard's top-level work is only the guard: nothing else may run while
-    // the script is evaluated (an IIFE's own `(…)()` / `.call(this)` aside).
+    // A guard does nothing but the guard — at top level AND in every
+    // function that top level runs, transitively (review of #6978, round 2:
+    // a loop or a loader inside a function the guard calls slipped). Fail
+    // closed: anything not shown to be guard work disqualifies the script.
+    const fns = oracle.functions();
+    const fnsByName = new Map();
+    for (const fn of fns) {
+      if (!fn.name) continue;
+      if (!fnsByName.has(fn.name)) fnsByName.set(fn.name, []);
+      fnsByName.get(fn.name).push(fn);
+    }
     const inRootWrite = (at) => rootWrites.some((w) => at >= w.start && at < w.end);
     const CONTROL = new Set(['if', 'switch', 'catch', 'return', 'typeof', 'function']);
-    const READ_ONLY = new Set(['addEventListener', 'matchMedia', 'getItem']);
-    for (const c of calls) {
-      if (!oracle.runsAtEvaluation(c.at)) continue;
-      if (c.name === 'for' || c.name === 'while') return false;
-      if (CONTROL.has(c.name) || writerCalls.has(c) || inRootWrite(c.at) || READ_ONLY.has(c.name)) continue;
-      if ((c.name === 'call' || c.name === 'apply') && c.qualifier === ')') continue;
+    // Platform lookups a guard may make — the real globals only, never a
+    // same-file function or an arbitrary object with a method of that name.
+    const isPlatformCall = (c) => {
+      if (c.name === 'addEventListener') return true;
+      if (c.name === 'matchMedia') return !fnsByName.has('matchMedia') && (c.qualifier == null || /^(?:window|globalThis|self)$/.test(c.qualifier));
+      if (/^(?:getItem|setItem|removeItem)$/.test(c.name)) return c.qualifier === 'localStorage' || c.qualifier === 'sessionStorage';
+      if (c.qualifier === 'console') return /^(?:log|info|warn|error|debug)$/.test(c.name);
+      if (c.qualifier === 'JSON') return c.name === 'parse' || c.name === 'stringify';
       return false;
-    }
+    };
+    const targetsOf = (c) => (fnsByName.get(c.name) || [])
+      .filter((fn) => c.qualifier == null || (fn.owner && c.qualifier === fn.owner.name));
+    const reached = new Set();
+    const queue2 = [];
+    const allowed = (c) => {
+      if (c.name === 'for' || c.name === 'while') return false;
+      if (CONTROL.has(c.name) || inRootWrite(c.at) || isPlatformCall(c)) return true;
+      if ((c.name === 'call' || c.name === 'apply') && c.qualifier === ')') return true;
+      const targets = targetsOf(c);
+      if (targets.length === 0) return false;
+      for (const t of targets) if (!reached.has(t)) { reached.add(t); queue2.push(t); }
+      return true;
+    };
+    // A function handed to addEventListener runs later, not while the
+    // script is evaluated (theme.js's load handler wiring the toggle).
+    const isHandler = (fn) => /addEventListener\s*\(\s*[^,()]*,\s*(?:async\s*)?$/.test(masked.slice(Math.max(0, fn.head - 120), fn.head));
+    const deferredWithin = (at, owner) => {
+      for (let fn = oracle.enclosingFunction(at); fn && fn !== owner; fn = oracle.enclosingFunction(fn.head)) {
+        if (isHandler(fn)) return true;
+      }
+      return false;
+    };
     const DO = /\bdo\s*\{/g;
+    for (const c of calls) {
+      if (oracle.runsAtEvaluation(c.at) && !allowed(c)) return false;
+    }
     while ((m = DO.exec(masked)) !== null) if (oracle.runsAtEvaluation(m.index)) return false;
+    while (queue2.length) {
+      const fn = queue2.shift();
+      for (const c of calls) {
+        if (c.at <= fn.bodyStart || c.at > fn.bodyEnd || deferredWithin(c.at, fn)) continue;
+        if (!allowed(c)) return false;
+      }
+      DO.lastIndex = fn.bodyStart;
+      while ((m = DO.exec(masked)) !== null && m.index <= fn.bodyEnd) {
+        if (!deferredWithin(m.index, fn)) return false;
+      }
+    }
     return true;
   }
 
