@@ -108,6 +108,21 @@ KI #119 (a) folds that spend under the medic's decision loop:
     `DEFAULT_SURGEON_MAX_PER_SWEEP` in budget.js (the one documented
     default). `GATETEST_MEDIC_SURGEON_REPO` — `owner/repo` on Gluecron;
     unset uses the code of record.
+- **Unbookable spend stops the rung** (review D1 of PR 6956): a model
+  call the usage ledger refuses to book (`recordServerSpend` →
+  `recorded: false`) is spend the daily cap can no longer see. The row
+  whose tokens are already spent is finished honestly; every remaining row
+  is skipped `medic ledger unavailable`; the action is `failed` with
+  `ledgerWriteFailed: true`, so a human is paged. A model answer without a
+  `usage` block is still booked as one call with zero tokens.
+- **Path safety and patch shape** (reviews H1/H2): a frame path with a
+  `..` segment, an absolute path or a scheme prefix
+  (`webpack-internal:///`) is refused up front as `file path not safe`;
+  the applier refuses a hunk with no context lines (a blind insertion is
+  not a verified patch) and any `+++ /dev/null` (edits only, never a
+  deletion). Stored frames are whitelisted to filename / function /
+  lineno / colno / context_line (never a raw Sentry frame, which can carry
+  `vars`).
 - **Decision table:** `errors:production` → `['surgeon', 'escalate']`.
   Escalate runs only when the surgeon did not reach `done` for every row
   it was allowed to take. With more observed rows than the per-sweep cap

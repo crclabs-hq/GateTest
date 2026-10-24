@@ -28,14 +28,16 @@ function parseUnifiedDiff(patchText) {
   let i = 0;
   while (i < lines.length && !lines[i].startsWith('--- ')) i += 1;
   if (i >= lines.length) return { ok: false, reason: 'patch has no ---/+++ file header' };
-  const oldPath = headerPath(lines[i].slice(4));
+  // The --- path is not used: the +++ path names the file an edit lands in.
   i += 1;
   if (i >= lines.length || !lines[i].startsWith('+++ ')) {
     return { ok: false, reason: 'patch has a --- header but no +++ header' };
   }
   const newPath = headerPath(lines[i].slice(4));
   i += 1;
-  const path = newPath === '/dev/null' ? oldPath : newPath;
+  // The surgeon proposes edits, never deletions (review H2, PR 6956).
+  if (newPath === '/dev/null') return { ok: false, reason: 'patch deletes the file (+++ /dev/null); only edits are proposed' };
+  const path = newPath;
   if (!path) return { ok: false, reason: 'patch header names no file' };
 
   const hunks = [];
@@ -117,7 +119,11 @@ function applyUnifiedDiff(original, patchText, { path }) {
     const pre = hunk.lines.filter((l) => l.op !== '+').map((l) => l.text);
     const post = hunk.lines.filter((l) => l.op !== '-').map((l) => l.text);
     const hint = Math.max(0, hunk.oldStart - 1 + offset);
-    const where = pre.length === 0 ? { at: hint } : locate(fileLines, pre, hint);
+    // A hunk with nothing to match (pure insertion, no context) cannot be
+    // verified against the file — a blind write at a stated line is not a
+    // patch the surgeon applies (review H2, PR 6956).
+    if (pre.length === 0) return { ok: false, reason: `hunk ${index + 1}: no context lines to verify against the file` };
+    const where = locate(fileLines, pre, hint);
     if (where.reason) return { ok: false, reason: `hunk ${index + 1}: ${where.reason}` };
     if (where.at > fileLines.length) return { ok: false, reason: `hunk ${index + 1}: starts past the end of the file` };
     fileLines.splice(where.at, pre.length, ...post);

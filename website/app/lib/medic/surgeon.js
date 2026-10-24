@@ -48,20 +48,27 @@ const DRAFT_PR_SENTENCE =
   'Opened as a draft by the GateTest medic surgeon rung. It merges only through the normal gate and an independent review; the medic never merges.';
 
 /**
- * Best-effort map from a Sentry frame filename to a repository path. Sentry
- * reports the path the server saw: a repo-relative `website/app/...`, a
- * bundle-relative `app/api/...`, or an absolute box path containing
- * `/website/`. The file is then FETCHED, so a wrong guess is a recorded
- * `failed: file not readable`, never a patch against the wrong file.
+ * Map a Sentry frame filename to a repository path, or refuse it. Sentry
+ * reports the path the server saw: a repo-relative `website/app/...` or a
+ * bundle-relative `app/api/...`. Anything that is not a plain relative
+ * path — a `..` segment, an absolute path, a scheme prefix such as
+ * `webpack-internal:///` — is refused UP FRONT as `file path not safe`
+ * (review H1, PR 6956), before any host read. A safe path is then
+ * FETCHED, so a wrong guess is a recorded `failed: file not readable`,
+ * never a patch against the wrong file.
+ * @returns {{ ok: true, path: string } | { ok: false, reason: string }}
  */
 function repoPathFor(file) {
   const raw = String(file || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!raw) return '';
+  if (!raw) return { ok: false, reason: 'the error carries no file path' };
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return { ok: false, reason: `file path not safe: scheme prefix in ${raw}` };
+  if (raw.startsWith('/') || /^[a-z]:/i.test(raw)) return { ok: false, reason: `file path not safe: absolute path ${raw}` };
+  if (raw.split('/').some((seg) => seg === '..')) return { ok: false, reason: `file path not safe: parent segment in ${raw}` };
+  if (raw.includes('\0')) return { ok: false, reason: 'file path not safe: control character' };
   const idx = raw.indexOf('website/');
-  if (idx >= 0) return raw.slice(idx);
-  const stripped = raw.replace(/^\/+/, '');
-  if (stripped.startsWith('app/')) return `website/${stripped}`;
-  return stripped;
+  if (idx >= 0) return { ok: true, path: raw.slice(idx) };
+  if (raw.startsWith('app/')) return { ok: true, path: `website/${raw}` };
+  return { ok: true, path: raw };
 }
 
 function slugFor(row) {
@@ -140,9 +147,10 @@ async function resolveHost(deps, repoCfg) {
   return { ok: true, client, token: auth.token, baseSha: base.sha, defaultBranch: base.defaultBranch || 'main' };
 }
 
-async function readSource(host, repoCfg, repoPath) {
+async function readSource(host, repoCfg, mapped) {
+  if (!mapped.ok) return { ok: false, reason: mapped.reason };
   if (!host.ok) return { ok: false, reason: host.reason };
-  if (!repoPath) return { ok: false, reason: 'the error carries no file path' };
+  const repoPath = mapped.path;
   let content = '';
   try {
     content = await host.client.fetchBlob(repoCfg.owner, repoCfg.repo, repoPath, host.defaultBranch, host.token);
@@ -188,8 +196,9 @@ async function proposeDraftPr(deps, { host, repoCfg, repoPath, row, target, diag
 /** One observed row, start to finish. Never throws; returns the row's outcome. */
 async function treatRow(deps, ctx, row, { repoCfg, host }) {
   const target = targetOf(row);
-  const repoPath = repoPathFor(row.filePath);
-  const source = await readSource(host, repoCfg, repoPath);
+  const mapped = repoPathFor(row.filePath);
+  const repoPath = mapped.ok ? mapped.path : '';
+  const source = await readSource(host, repoCfg, mapped);
   const t0 = Date.now();
 
   const diag = await diagnoseWithClaude(target, {
@@ -197,8 +206,14 @@ async function treatRow(deps, ctx, row, { repoCfg, host }) {
     env: deps.env,
     source: source.ok ? { path: repoPath, excerpt: sourceExcerpt(source.content, target.lineno) } : null,
   });
-  if (diag.inputTokens > 0 || diag.outputTokens > 0) {
-    await recordServerSpend({
+  // Book every completed call — a 200 without a `usage` block is still a
+  // call (aiCalls 1, zero tokens), never an unbooked one (review A10). The
+  // ledger's answer is kept: recordServerSpend never throws, it reports
+  // { recorded: false }, and an unbooked call is spend the daily cap can
+  // no longer see (review D1) — the caller stops the sweep on it.
+  let ledger = { recorded: true, reason: 'nothing to book' };
+  if (diag.ok || diag.inputTokens > 0 || diag.outputTokens > 0) {
+    ledger = await recordServerSpend({
       sql: deps.sql,
       route: budget.SURGEON_ROUTE,
       model: diag.model,
@@ -207,10 +222,11 @@ async function treatRow(deps, ctx, row, { repoCfg, host }) {
       now: deps.now,
     });
   }
+  const booking = { ledgerRecorded: ledger.recorded === true, ledgerReason: ledger.recorded === true ? null : ledger.reason || 'unknown' };
   if (!diag.ok) {
     const reason = `diagnosis failed: ${diag.reason}`;
     await healStore.markFailed(deps.sql, { id: row.id, reason, medicRunId: ctx.runId });
-    return { id: row.id, status: 'failed', reason };
+    return { id: row.id, status: 'failed', reason, ...booking };
   }
 
   await healStore.markDiagnosed(deps.sql, {
@@ -221,7 +237,7 @@ async function treatRow(deps, ctx, row, { repoCfg, host }) {
     medicRunId: ctx.runId,
     durationMs: Date.now() - t0,
   });
-  const summary = { id: row.id, confidence: diag.confidence, diagnosis: diag.diagnosis };
+  const summary = { id: row.id, confidence: diag.confidence, diagnosis: diag.diagnosis, ...booking };
 
   let proposal;
   if (!source.ok) proposal = { ok: false, reason: source.reason };
@@ -261,7 +277,17 @@ async function executeSurgeon(deps, ctx) {
 
     const host = await resolveHost(deps, repoCfg);
     const results = [];
+    // Review D1 (PR 6956): a call the ledger refused to book is spend the
+    // daily cap can no longer see — the gate re-check reads the ledger and
+    // would wave the next row through. The row whose tokens are already
+    // spent is finished honestly; every remaining row is skipped, and the
+    // action fails so a human is paged.
+    let ledgerWriteFailed = false;
     for (const row of rows) {
+      if (ledgerWriteFailed) {
+        results.push({ id: row.id, status: 'skipped', reason: budget.REASON_LEDGER_UNAVAILABLE });
+        continue;
+      }
       if (results.length > 0) {
         const again = await budget.aiRungGate(deps, { skipControl: true });
         if (!again.allowed) {
@@ -269,24 +295,28 @@ async function executeSurgeon(deps, ctx) {
           continue;
         }
       }
-      results.push(await treatRow(deps, ctx, row, { repoCfg, host }));
+      const result = await treatRow(deps, ctx, row, { repoCfg, host });
+      results.push(result);
+      if (result.ledgerRecorded === false) ledgerWriteFailed = true;
     }
 
     const proposed = results.filter((r) => r.status === 'proposed').length;
-    const allProposed = proposed === results.length;
+    const allProposed = proposed === results.length && !ledgerWriteFailed;
     // Re-probe only when every row was proposed: a failed row is no longer
     // `observed`, so a re-probe would read pass and silence the escalation
     // that must carry its diagnosis to a human. The measured red stands for
     // this sweep; the row keeps `failed` + failure_reason in heal_log.
     const verdict = allProposed ? await ctx.runProbe() : undefined;
+    const notProposed = results.filter((r) => r.status !== 'proposed').map((r) => `row ${r.id}: ${r.reason}`);
     const detail = {
       repo: repoCfg.slug,
       maxPerSweep: cap.value,
       taken: results.length,
       proposed,
+      ledgerWriteFailed,
       reason: allProposed
         ? `${proposed} draft PR(s) proposed`
-        : results.filter((r) => r.status !== 'proposed').map((r) => `row ${r.id}: ${r.reason}`).join('; '),
+        : [ledgerWriteFailed ? 'spend could not be booked in the usage ledger — rung stopped' : null, ...notProposed].filter(Boolean).join('; '),
       rows: results,
     };
     return { status: allProposed ? 'done' : 'failed', detail, verdict, settled: allProposed };

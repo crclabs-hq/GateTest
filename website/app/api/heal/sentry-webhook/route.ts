@@ -21,8 +21,10 @@
  * nothing and opens nothing.
  *
  * Sentry contract: 200 on our own failures (a store outage is reported in
- * the body as `observed: false`, never a 5xx that makes Sentry retry);
- * 401 on a bad or missing signature; 400 on a body that is not JSON.
+ * the body as `ok: false, observed: false, reason`, never a 5xx that makes
+ * Sentry retry); 401 on a bad or missing signature; 400 on a body that is
+ * not JSON. Stored frames are whitelisted to filename / function / lineno /
+ * colno / context_line — never a raw Sentry frame, which can carry `vars`.
  *
  * Configure in Sentry: Project Settings → Integrations → Webhooks → add URL.
  * Set SENTRY_WEBHOOK_SECRET_HEAL to the secret Sentry shows.
@@ -32,7 +34,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { createHmac } from "crypto";
 import { getDb } from "@/app/lib/db";
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const healStore = require("@/app/lib/heal/store") as {
   ensureHealLogTable: (sql: unknown) => Promise<void>;
   observeSentryIssue: (sql: unknown, target: HealTarget, opts?: { now?: Date }) => Promise<{ id: number; created: boolean }>;
@@ -59,8 +60,37 @@ interface SentryFrame {
   filename?: string;
   absPath?: string;
   lineno?: number;
+  colno?: number;
   function?: string;
   inApp?: boolean;
+  context_line?: string;
+  contextLine?: string;
+}
+
+/** What heal_log keeps of a frame — the same five fields, nothing else. */
+interface StoredFrame {
+  filename?: string;
+  function?: string;
+  lineno?: number;
+  colno?: number;
+  context_line?: string;
+}
+
+/**
+ * Whitelist a frame before it is stored (review N2, PR 6956): a Sentry frame
+ * can carry `vars` — local variables, which may hold a token or a
+ * password — and heal_log is read by the medic, the PR body and the
+ * escalation email. Only the five fields a diagnosis needs survive.
+ */
+function storedFrame(f: SentryFrame): StoredFrame {
+  const out: StoredFrame = {};
+  if (typeof f.filename === "string") out.filename = f.filename;
+  if (typeof f.function === "string") out.function = f.function;
+  if (typeof f.lineno === "number") out.lineno = f.lineno;
+  if (typeof f.colno === "number") out.colno = f.colno;
+  const ctx = typeof f.context_line === "string" ? f.context_line : f.contextLine;
+  if (typeof ctx === "string") out.context_line = ctx;
+  return out;
 }
 
 /** The shape lib/heal/store.js stores as target_json for the surgeon. */
@@ -71,7 +101,7 @@ interface HealTarget {
   file: string;
   lineno: number | null;
   functionName: string;
-  frames: SentryFrame[];
+  frames: StoredFrame[];
   issueUrl: string;
   issueTitle: string;
   repoName: string | null;
@@ -110,7 +140,7 @@ function extractHealTarget(payload: Record<string, unknown>): HealTarget | null 
     file: topFrame.filename || topFrame.absPath || meta.filename || culprit.split(" in ")[0] || "",
     lineno: topFrame.lineno || null,
     functionName: topFrame.function || meta.function || culprit.split(" in ")[1] || "",
-    frames: inAppFrames.slice(-5),
+    frames: inAppFrames.slice(-5).map(storedFrame),
     issueUrl: permalink,
     issueTitle: title,
     repoName: projectSlug,
@@ -157,7 +187,10 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error("[heal/sentry-webhook] not observed — database not configured:", message);
-    return NextResponse.json({ ok: true, observed: false, error: message, file: target.file });
+    // HTTP 200 so Sentry does not retry our own fault — but `ok: false`:
+    // nothing was observed, and a green `ok` over a lost alert is the
+    // fake-pass shape (review N1, PR 6956).
+    return NextResponse.json({ ok: false, observed: false, reason: message, file: target.file });
   }
 
   try {
@@ -173,9 +206,11 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     // Still a 200 — the signature was verified and Sentry must not retry on
-    // our failures — but say exactly what happened (Doctrine #1).
+    // our failures — but `ok: false` with the reason: the alert was NOT
+    // observed, and `ok: true` over a failed write would be the fake-pass
+    // shape (Doctrine #1; review N1, PR 6956).
     const message = err instanceof Error ? err.message : String(err);
     console.error("[heal/sentry-webhook] not observed — heal_log write failed:", message);
-    return NextResponse.json({ ok: true, observed: false, error: message, file: target.file });
+    return NextResponse.json({ ok: false, observed: false, reason: message, file: target.file });
   }
 }

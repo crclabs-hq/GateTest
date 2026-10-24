@@ -287,8 +287,89 @@ describe('surgeon — under both budgets', () => {
 
     const acts = surgeonActions(sql);
     assert.deepEqual(acts.map((a) => [a.action_id, a.status]), [['surgeon', 'done']]);
+    assert.equal(acts[0].detail.ledgerWriteFailed, false, 'control for D1: a booked call is not a ledger failure');
+    assert.equal(acts[0].detail.rows[0].ledgerRecorded, true);
     assert.equal(delivered.length, 0, 'nothing to page: the red was cleared');
     assert.equal(sql.state.board.get('errors:production').status, 'pass');
+  });
+
+  it('D1: a usage_events INSERT the ledger refuses stops the rung — ONE model call, the rest skipped "medic ledger unavailable", action failed, a human paged', async () => {
+    const inner = arm(withQueue(makeMockSql(), { healLog: [observedRow(1), observedRow(2), observedRow(3)] }));
+    async function refusingInserts(strings, ...values) {
+      if (strings.join(' ').replace(/\s+/g, ' ').toLowerCase().startsWith('insert into usage_events')) {
+        throw new Error('usage_events insert refused');
+      }
+      return inner(strings, ...values);
+    }
+    refusingInserts.state = inner.state;
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const gluecron = fakeGluecron();
+    const warn = console.warn;
+    console.warn = () => {};
+    let out;
+    try {
+      out = await sweep(refusingInserts, { fetch, gluecron, env: surgeonEnv({ GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP: '3' }) });
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(fetch.calls, 1, 'the spend that could not be booked is the last spend of the sweep');
+    assert.equal(inner.state.usage.length, 0, 'nothing booked (the INSERT is refused)');
+    // The row whose tokens are already spent is finished honestly.
+    assert.deepEqual(inner.state.healLog.map((r) => r.status), ['proposed', 'observed', 'observed']);
+    const [surgeon, escalate] = surgeonActions(refusingInserts);
+    assert.equal(surgeon.status, 'failed');
+    assert.equal(surgeon.detail.ledgerWriteFailed, true);
+    assert.deepEqual(surgeon.detail.rows.map((r) => [r.status, r.reason || null, r.ledgerRecorded ?? null]), [
+      ['proposed', null, false],
+      ['skipped', budget.REASON_LEDGER_UNAVAILABLE, null],
+      ['skipped', budget.REASON_LEDGER_UNAVAILABLE, null],
+    ]);
+    assert.match(surgeon.detail.reason, /spend could not be booked/);
+    assert.equal(escalate.status, 'done');
+    assert.equal(out.delivered.length, 1);
+    assert.match(out.delivered[0].text, /ledgerWriteFailed":true/);
+  });
+
+  it('A10: a model 200 without a `usage` block is still booked as one call with zero tokens', async () => {
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1)] }));
+    const spy = async () => {
+      spy.calls += 1;
+      return { ok: true, status: 200, json: async () => ({ content: [{ type: 'text', text: reply(GOOD_PATCH) }] }) };
+    };
+    spy.calls = 0;
+    await sweep(sql, { fetch: spy, gluecron: fakeGluecron() });
+    assert.equal(spy.calls, 1);
+    assert.equal(sql.state.usage.length, 1, 'the call is booked');
+    assert.equal(sql.state.usage[0].suite, budget.SURGEON_ROUTE);
+    assert.equal(sql.state.usage[0].ai_calls, 1);
+    assert.equal(sql.state.usage[0].tokens_in, 0);
+    assert.equal(sql.state.usage[0].tokens_out, 0);
+    assert.equal(sql.state.healLog[0].status, 'proposed');
+  });
+
+  it('H1: an unsafe file path is refused up front as "file path not safe" — nothing is read from the host', async () => {
+    const unsafe = ['../../etc/passwd', '/srv/gatetest/website/app/api/x.ts', 'webpack-internal:///(rsc)/./app/api/x.ts', 'C:/box/app/x.ts'];
+    const sql = arm(withQueue(makeMockSql(), { healLog: unsafe.map((p, i) => observedRow(i + 1, { file_path: p })) }));
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const gluecron = fakeGluecron();
+    await sweep(sql, { fetch, gluecron, env: surgeonEnv({ GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP: '4' }) });
+    for (const row of sql.state.healLog) {
+      assert.equal(row.status, 'failed', row.file_path);
+      assert.match(row.failure_reason, /^file path not safe: /, row.file_path);
+    }
+    assert.ok(!gluecron.calls.some((c) => c.name === 'fetchBlob'), 'no host read for an unsafe path');
+    assert.equal(fetch.calls, 4, 'the diagnosis still runs (without source) so the page carries it');
+  });
+
+  it('H1: repoPathFor maps the safe shapes and refuses the rest', () => {
+    const { repoPathFor } = require('../website/app/lib/medic/surgeon');
+    assert.deepEqual(repoPathFor('app/api/x/route.ts'), { ok: true, path: 'website/app/api/x/route.ts' });
+    assert.deepEqual(repoPathFor('./website/app/lib/y.js'), { ok: true, path: 'website/app/lib/y.js' });
+    assert.deepEqual(repoPathFor('src/core/z.js'), { ok: true, path: 'src/core/z.js' });
+    assert.equal(repoPathFor('').ok, false);
+    assert.match(repoPathFor('website/app/../../.env').reason, /parent segment/);
+    assert.match(repoPathFor('/website/app/x.ts').reason, /absolute path/);
+    assert.match(repoPathFor('file:///website/app/x.ts').reason, /scheme prefix/);
   });
 
   it('a patch that does not apply → row failed with the reason, action failed, the page carries the diagnosis', async () => {
@@ -398,17 +479,33 @@ describe('source-level invariants — the medic never merges, never deploys, nev
     assert.ok(files.includes('website/app/lib/heal/store.js'));
   });
 
-  const FORBIDDEN = /\/merge\b|mergePullRequest|merge_pr|pull-deploy|systemctl|\bssh\b/;
+  // Merge, auto-merge, approve/review, deploy, box access — none of it is
+  // the medic's (review H3, PR 6956 widened the list).
+  const FORBIDDEN = /\/merge\b|mergePullRequest|merge_pr|mergePr\(|enableAutoMerge|\/auto-merge|set_auto_merge|auto_merge|approvePullRequest|\/reviews\b|pull-deploy|systemctl|\bssh\b/;
   for (const rel of files) {
-    it(`${rel} references no merge endpoint, deploy script, systemctl or ssh`, () => {
+    it(`${rel} references no merge, auto-merge, approve/review, deploy script, systemctl or ssh`, () => {
       const hits = code(rel).split('\n').filter((l) => FORBIDDEN.test(l));
       assert.deepEqual(hits, []);
     });
   }
 
-  it('positive control: the forbidden pattern catches a merge call', () => {
-    assert.match("await client.mergePullRequest(owner, repo, 1)", FORBIDDEN);
-    assert.match("fetch('/api/v2/repos/o/r/pulls/1/merge')", FORBIDDEN);
+  it('positive control: the forbidden pattern catches every shape it names', () => {
+    const scratch = [
+      'await client.mergePullRequest(owner, repo, 1)',
+      "fetch('/api/v2/repos/o/r/pulls/1/merge')",
+      'bridge.mergePr(1)',
+      'await enableAutoMerge(pr)',
+      "post('/api/v2/repos/o/r/pulls/1/auto-merge')",
+      "mcp.call('set_auto_merge', { pr: 1 })",
+      'body.auto_merge = true',
+      'await approvePullRequest(1)',
+      "post('/api/v2/repos/o/r/pulls/1/reviews')",
+      "exec('bash scripts/deploy/pull-deploy.sh')",
+      "exec('systemctl restart gatetest-web')",
+      "exec('ssh deploy@box')",
+    ];
+    for (const line of scratch) assert.match(line, FORBIDDEN, line);
+    assert.doesNotMatch("const x = 'merged into the diagnosis'", FORBIDDEN, 'a plain word is not a call');
   });
 
   it('the surgeon opens its PR with draft: true', () => {

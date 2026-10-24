@@ -160,7 +160,7 @@ describe('sentry heal webhook — observes, never diagnoses', () => {
     assert.equal(sql.state.healLog.length, 0);
   });
 
-  it('a store failure is still a 200 that says observed: false — Sentry never retries our own fault', async () => {
+  it('a store failure is still HTTP 200 (Sentry never retries our own fault) but ok: false with the reason — never a green ok over a lost alert', async () => {
     async function dead() { throw new Error('db down'); }
     const POST = load(dead);
     const body = JSON.stringify(sentryPayload());
@@ -169,9 +169,25 @@ describe('sentry heal webhook — observes, never diagnoses', () => {
     let res;
     try { res = await POST(request(body, sign(body))); } finally { console.error = orig; }
     assert.equal(res.status, 200);
-    assert.equal(res.body.ok, true);
+    assert.equal(res.body.ok, false);
     assert.equal(res.body.observed, false);
-    assert.match(res.body.error, /db down/);
+    assert.match(res.body.reason, /db down/);
     assert.ok(!('healed' in res.body));
+  });
+
+  it('stored frames are whitelisted — a frame carrying `vars` (local variables, possibly a secret) never reaches heal_log', async () => {
+    const sql = healOnlySql();
+    const POST = load(sql);
+    const payload = sentryPayload('frames-1');
+    payload.data.issue.lastEvent.exception.values[0].stacktrace.frames = [
+      { filename: 'website/app/api/example/route.ts', lineno: 42, colno: 7, function: 'GET', inApp: true, context_line: 'const x = user.id;', vars: { token: 'x', password: 'y' }, absPath: '/srv/box/website/app/api/example/route.ts' },
+    ];
+    const body = JSON.stringify(payload);
+    const res = await POST(request(body, sign(body)));
+    assert.equal(res.body.observed, true);
+    const json = sql.state.healLog[0].target_json;
+    assert.doesNotMatch(json, /vars|token|password|absPath|\/srv\/box/);
+    const target = JSON.parse(json);
+    assert.deepEqual(target.frames, [{ filename: 'website/app/api/example/route.ts', function: 'GET', lineno: 42, colno: 7, context_line: 'const x = user.id;' }]);
   });
 });

@@ -59,6 +59,22 @@ describe('applyUnifiedDiff — applies exactly or refuses with the reason', () =
     assert.match(out.reason, /more than one place/);
   });
 
+  it('refuses a hunk with no context lines — a blind insertion at a stated line is not a verified patch (review H2)', () => {
+    const out = applyUnifiedDiff(FILE, patchFor(PATH, ['@@ -2,0 +3,1 @@', '+inserted']), { path: PATH });
+    assert.equal(out.ok, false);
+    assert.match(out.reason, /hunk 1: no context lines/);
+    // control: the same insertion with one context line applies
+    const ok = applyUnifiedDiff(FILE, patchFor(PATH, ['@@ -2,1 +2,2 @@', ' b', '+inserted']), { path: PATH });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.content, 'a\nb\ninserted\nc\nd\ne\nf\n');
+  });
+
+  it('refuses a deletion (+++ /dev/null) — the surgeon proposes edits only (review H2)', () => {
+    const out = applyUnifiedDiff(FILE, [`--- a/${PATH}`, '+++ /dev/null', '@@ -1,6 +0,0 @@', '-a', '-b', '-c', '-d', '-e', '-f'].join('\n'), { path: PATH });
+    assert.equal(out.ok, false);
+    assert.match(out.reason, /deletes the file/);
+  });
+
   it('refuses a patch for a different path', () => {
     const out = applyUnifiedDiff(FILE, patchFor('website/app/lib/other.js', ['@@ -2,1 +2,1 @@', '-b', '+B']), { path: PATH });
     assert.equal(out.ok, false);
