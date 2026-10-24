@@ -94,6 +94,12 @@ describe('kotlin:todo-call — an actual stub for a platform the source set excl
     assert.deepStrictEqual(await errorLines(WEB, 'internal actual fun f(): Int = TODO()\n'), [1]);
   });
 
+  it('POSITIVE CONTROL (review of #6980): a message that admits the stub is unfinished', async () => {
+    for (const msg of ['Feature X only available for JVM for now, implement for JS later', 'only available for JVM, JS not yet', 'only supported on JVM (TODO: js)']) {
+      assert.deepStrictEqual(await errorLines('lib/src/jsMain/kotlin/A.kt', `package a\nactual fun create(): Int = TODO("${msg}")\n`), [2], msg);
+    }
+  });
+
   it('POSITIVE CONTROL: a plain declaration between the actual one and the TODO breaks the proof', async () => {
     const src = 'internal actual fun a(): Int = 1\ninternal fun b(): Int =\n    TODO("only available for JVM")\n';
     assert.deepStrictEqual(await errorLines(WEB, src), [3]);

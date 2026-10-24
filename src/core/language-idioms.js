@@ -524,7 +524,8 @@ function kotlinSourceSet(relPath) {
  * The platform implementation of an `expect` declaration, on a target the
  * feature does not exist on, saying so. Proven only when ALL hold:
  *   - the message says "only available / supported / implemented (for|on|in)
- *     <platform>" and that platform is a known target family;
+ *     <platform>" and that platform is a known target family, and does not
+ *     also admit it is unfinished ("later", "yet", "for now", "implement");
  *   - the nearest declaration above the TODO (within the statement's lines)
  *     carries the `actual` modifier — a platform implementation, not
  *     ordinary code;
@@ -534,6 +535,10 @@ function kotlinSourceSet(relPath) {
  * Anything unreadable answers false and the rule fires.
  */
 function isOtherPlatformActualStub(message, ctx) {
+  // A message that admits the stub is unfinished is a placeholder, whatever
+  // platform it names: "only available for JVM for now, implement for JS
+  // later" (review of #6980).
+  if (/\b(?:later|yet|for\s+now|implement|unimplemented|not\s+implemented|todo|fixme|temporar(?:y|ily))\b/i.test(message)) return false;
   const said = /\bonly\s+(?:available|supported|implemented)\s+(?:for|on|in)\s+(?:the\s+)?([A-Za-z][\w.]*?)(?:\s+(?:platform|target)s?)?(?:[\s.,;:!)]|$)/i.exec(message);
   if (!said) return false;
   const named = kmpFamilies(said[1]);
@@ -543,8 +548,8 @@ function isOtherPlatformActualStub(message, ctx) {
   const covered = kmpFamilies(set);
   if (!covered || covered.size === KMP_FAMILIES.length) return false;
   if ([...named].some((f) => covered.has(f))) return false;
-  const head = ctx.lines[ctx.index].slice(0, ctx.col);
-  for (let i = ctx.index, text = head; i >= 0 && i > ctx.index - 4; i -= 1, text = ctx.lines[i]) {
+  const head = ctx.lines[ctx.index].slice(Math.max(0, ctx.col - 500), ctx.col);
+  for (let i = ctx.index, text = head; i >= 0 && i > ctx.index - 4; i -= 1, text = (ctx.lines[i] || '').slice(0, 500)) {
     if (i < ctx.index && /[;{}]\s*$/.test(text)) return false;
     const decl = /(?:^|\s)((?:[a-z]+\s+)*)(?:fun|val|var)\s/.exec(text);
     if (decl) return /\bactual\b/.test(decl[1]);
