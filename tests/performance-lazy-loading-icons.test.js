@@ -49,3 +49,20 @@ describe('perf:lazy-loading — icons are not lazy-loading candidates', () => {
     });
   }
 });
+
+describe('perf:lazy-loading — review 913ef1e3 (finding 7)', () => {
+  it('POSITIVE: data-width / data-height (aspect-ratio data for a lazy-load library) are not the image size', () => {
+    const imgs = [1, 2, 3, 4, 5].map((i) => `<img src="photo${i}.jpg" alt="p" data-width="16" data-height="9">`).join('');
+    assert.deepStrictEqual(lazy('index.html', `<html><head></head><body>${imgs}</body></html>`), ['perf:lazy-loading:index.html']);
+  });
+
+  it('POSITIVE: an inline style that renders the image larger than its 48px attributes is not an icon', () => {
+    const imgs = [1, 2, 3, 4, 5].map((i) => `<img src="hero${i}.jpg" alt="p" width="48" height="48" style="width:100%;height:auto">`).join('');
+    assert.deepStrictEqual(lazy('index.html', `<html><head></head><body>${imgs}</body></html>`), ['perf:lazy-loading:index.html']);
+  });
+
+  it('control: an inline style that keeps the icon at 24px is still an icon', () => {
+    const imgs = [1, 2, 3, 4].map((i) => `<img src="/i${i}.svg" alt="" width="24" height="24" style="width: 24px; height: 24px; max-width: 100%; vertical-align: middle">`).join('');
+    assert.deepStrictEqual(lazy('index.html', `<nav>${imgs}</nav>`), []);
+  });
+});

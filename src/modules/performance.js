@@ -331,15 +331,29 @@ class PerformanceModule extends BaseModule {
     }
   }
 
-  /** `<img … width="24" height="24">` / `width={16} height={16}`: both declared, both ≤ 48px. */
+  /**
+   * `<img … width="24" height="24">` / `width={16} height={16}`: both size
+   * ATTRIBUTES declared (not `data-width`, which is a lazy-load library's
+   * aspect-ratio data), both ≤ 48px, and no inline style that renders it at
+   * another size (`style="width:100%"` makes a 48px-attributed image a hero;
+   * `max-width` only shrinks it).
+   */
   _isIconImage(tag) {
     const dim = (name) => {
-      const m = new RegExp(`\\b${name}\\s*=\\s*(?:["']\\s*|\\{\\s*)?(\\d+(?:\\.\\d+)?)(?:px)?\\s*["'}]?(?=[\\s/>]|$)`, 'i').exec(tag);
+      const m = new RegExp(`(?<![\\w-])${name}\\s*=\\s*(?:["']\\s*|\\{\\s*)?(\\d+(?:\\.\\d+)?)(?:px)?\\s*["'}]?(?=[\\s/>]|$)`, 'i').exec(tag);
       return m ? Number(m[1]) : null;
     };
     const w = dim('width');
     const h = dim('height');
-    return w != null && h != null && w <= 48 && h <= 48;
+    if (w == null || h == null || w > 48 || h > 48) return false;
+    const style = /(?<![\w-])style\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    if (style) {
+      for (const d of (style[1] ?? style[2]).matchAll(/(?:^|;)\s*(?:min-)?(width|height)\s*:\s*([^;]+)/gi)) {
+        const px = /^\s*(\d+(?:\.\d+)?)px\s*(?:!important\s*)?$/i.exec(d[2]);
+        if (!px || Number(px[1]) > 48) return false;
+      }
+    }
+    return true;
   }
 
   _checkMemoryLeakPatterns(projectRoot, result) {
