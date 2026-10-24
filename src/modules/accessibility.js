@@ -890,11 +890,28 @@ class AccessibilityModule extends BaseModule {
   _checkColorContrast(projectRoot, result) {
     const cssFiles = this._collectFiles(projectRoot, ['.css', '.scss', '.less']);
     let totalChecked = 0;
+    // Findings are emitted after every stylesheet is read, so a compiled copy
+    // can be matched against its source wherever the two sit in the walk.
+    const pending = [];
+    const sourceKeys = new Set();
+    // One defect, one key: the selector (comments dropped, whitespace
+    // collapsed) and the two parsed colours.
+    const pairKey = (selector, fg, bg) => [
+      selector.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\s+/g, ' ').trim().toLowerCase(),
+      `${fg.r},${fg.g},${fg.b}`, `${bg.r},${bg.g},${bg.b}`,
+    ].join('|');
+    const addCheck = (name, passed, details, key, compiled, isSource) => {
+      if (isSource) sourceKeys.add(key);
+      pending.push({ name, passed, details, key, compiled });
+    };
 
     for (const file of cssFiles) {
       const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
       const at = lineLocator(content);
+      // Build output carries its compiler's mark: a source map reference.
+      const compiled = /\/\*[#@]\s*sourceMappingURL=/.test(content);
+      const isSource = /\.(?:scss|less)$/i.test(file);
 
       // Extract CSS rule blocks (match selector { declarations })
       const ruleRegex = /([^{}]+)\{([^{}]*)\}/g;
@@ -921,6 +938,7 @@ class AccessibilityModule extends BaseModule {
         if (!fgColor || !bgColor) continue;
 
         totalChecked++;
+        const key = pairKey(selector, fgColor, bgColor);
         const fgLum = this._relativeLuminance(fgColor.r, fgColor.g, fgColor.b);
         const bgLum = this._relativeLuminance(bgColor.r, bgColor.g, bgColor.b);
         const ratio = this._contrastRatio(fgLum, bgLum);
@@ -928,7 +946,7 @@ class AccessibilityModule extends BaseModule {
         // WCAG AAA: 4.5:1 for large text, 7:1 for normal text.
         // Flag anything below 4.5:1 (minimum even for large text under AAA).
         if (ratio < 4.5) {
-          result.addCheck(
+          addCheck(
             `a11y:contrast-static:${relPath}:${totalChecked}`,
             false,
             {
@@ -941,14 +959,15 @@ class AccessibilityModule extends BaseModule {
               message: `Low contrast ratio ${Math.round(ratio * 100) / 100}:1 (WCAG AAA requires 7:1 for normal text, 4.5:1 for large text)`,
               suggestion:
                 'Increase contrast between text color and background color',
-            }
+            },
+            key, compiled, isSource,
           );
         } else if (ratio < 7) {
           // Passes WCAG AA (4.5:1) — fails only the AAA target. AAA is an
           // aspiration, not the legal/contractual bar most teams ship to;
           // blocking a build on it (57 errors on compiled Bootstrap in the
           // 2026-08-18 audit) makes us the bottleneck. Warning.
-          result.addCheck(
+          addCheck(
             `a11y:contrast-static:${relPath}:${totalChecked}`,
             false,
             {
@@ -962,10 +981,21 @@ class AccessibilityModule extends BaseModule {
               message: `Contrast ratio ${Math.round(ratio * 100) / 100}:1 passes for large text but fails WCAG AAA for normal text (requires 7:1)`,
               suggestion:
                 'Increase contrast for normal-sized text or ensure this rule only applies to large text (18px+ or 14px+ bold)',
-            }
+            },
+            key, compiled, isSource,
           );
         }
       }
+    }
+
+    // A pair in compiled CSS that a source stylesheet in the repo declares
+    // too (same selector, same colours) is the source's defect compiled —
+    // reported once, on the source (spring-petclinic header.scss:57 →
+    // static/resources/css/petclinic.css:9493 via libsass). A compiled pair
+    // with no source here (a webjar's Bootstrap) is still reported.
+    for (const f of pending) {
+      if (f.compiled && sourceKeys.has(f.key)) continue;
+      result.addCheck(f.name, f.passed, f.details);
     }
 
     if (totalChecked === 0) {
