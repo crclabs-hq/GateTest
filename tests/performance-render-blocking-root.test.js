@@ -102,3 +102,59 @@ describe('perf:render-blocking — the root writer must actually run at evaluati
     assert.deepStrictEqual(blocking({ [TPL]: BASE([THEME_TAG]), [JS]: objJs }), []);
   });
 });
+
+// ── Adversarial review of #6978 (comment 913ef1e3, finding 1): each fixture
+// fired on main 62a44add and went silent on the branch.
+describe('perf:render-blocking — review 913ef1e3 positive controls', () => {
+  const HEAD = (tag) => `<html><head>${tag}</head><body></body></html>`;
+  const FIRES = ['perf:render-blocking:index.html 1 render-blocking script(s) in <head>'];
+
+  it('only the src attribute names the script (data-fallback="js/theme.js" does not exempt vendor.js)', () => {
+    assert.deepStrictEqual(blocking({
+      'index.html': HEAD('<script src="js/vendor.js" data-fallback="js/theme.js"></script>'),
+      'js/vendor.js': 'doHeavy();\n',
+      'js/theme.js': 'document.documentElement.dataset.theme = "dark";\n',
+    }), FIRES);
+  });
+
+  it('a root write followed by other top-level work (a loop, a polyfill loader) is not a pre-paint guard', () => {
+    assert.deepStrictEqual(blocking({
+      'index.html': HEAD('<script src="theme.js"></script>'),
+      'theme.js': 'document.documentElement.dataset.theme = localStorage.t;\nfor (let i=0;i<5e7;i++){ x+=i; }\nloadAllPolyfills();\n',
+    }), FIRES);
+  });
+
+  it('an app bundle that removes `no-js` and then boots the app is not a pre-paint guard', () => {
+    const fns = Array.from({ length: 300 }, (_, i) => `function part${i}(){ return render(${i}); }`).join('\n');
+    assert.deepStrictEqual(blocking({
+      'index.html': HEAD('<script src="js/app.js"></script>'),
+      'js/app.js': `document.documentElement.classList.remove("no-js");\n${fns}\nmount(document.getElementById("root"));\n`,
+    }), FIRES);
+  });
+
+  it('a large script whose only top-level work is the root write is still not exempt (a guard is small)', () => {
+    const fns = Array.from({ length: 300 }, (_, i) => `function unused${i}(){ return ${i}; }`).join('\n');
+    assert.deepStrictEqual(blocking({
+      'index.html': HEAD('<script src="js/theme.js"></script>'),
+      'js/theme.js': `${fns}\ndocument.documentElement.dataset.theme = localStorage.getItem("t") || "auto";\n`,
+    }), FIRES);
+  });
+
+  it('control: an inline-style no-flash guard (matchMedia + getItem + one root write) stays exempt', () => {
+    assert.deepStrictEqual(blocking({
+      'index.html': HEAD('<script src="/js/no-flash.js"></script>'),
+      'js/no-flash.js': 'const t = localStorage.getItem("theme");\nif (t === "dark" || (!t && window.matchMedia("(prefers-color-scheme: dark)").matches)) {\n  document.documentElement.classList.add("dark");\n}\n',
+    }), []);
+  });
+
+  it('the writer analysis is linear enough for a 400-function same-file call chain', { timeout: 20000 }, () => {
+    // The reviewer's shape: each function calls the NEXT one and the writer
+    // is defined last, so a pass in source order promotes one caller at a
+    // time (74 s on 24d86bd4).
+    const chain = Array.from({ length: 400 }, (_, i) => `function f${i}(){ f${i + 1}(); }`);
+    chain.push('function f400(){ document.documentElement.dataset.t = 1; }', 'f0();');
+    const started = process.hrtime.bigint();
+    assert.strictEqual(new PerformanceModule()._writesRootAtEvaluation(chain.join('\n'), 'chain.js'), true);
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 3000, 'writer fixpoint took too long');
+  });
+});

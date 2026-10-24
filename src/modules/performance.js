@@ -12,6 +12,11 @@ const { maskSource } = require('../core/source-strip');
 const { createLifetimeOracle } = require('../core/listener-lifetime');
 const zlib = require('zlib');
 
+// A pre-paint guard is a few lines that set the theme / mode on <html>
+// (django admin/js/theme.js is 1.7 KB); a script larger than this is doing
+// other work while it blocks the parser.
+const PRE_PAINT_GUARD_MAX_BYTES = 4096;
+
 class PerformanceModule extends BaseModule {
   constructor() {
     super('performance', 'Performance & Web Vitals Analysis');
@@ -133,22 +138,33 @@ class PerformanceModule extends BaseModule {
   }
 
   /**
-   * Is this `<script src>` a pre-paint root writer — a script whose own
-   * evaluation sets the root element's dataset / class / attributes / style
-   * (`document.documentElement.dataset.theme = …`), directly or through a
-   * same-file function it calls? That is the one job a script must block
-   * the parser to do: run before first paint so the page never renders in
-   * the wrong theme or mode (django admin/base.html:10 → admin/js/theme.js,
-   * top-level `initTheme()` → `setTheme()`). Deferring it would cause the
-   * flash it exists to prevent.
+   * Is this `<script src>` a pre-paint root GUARD — a small script whose
+   * top-level work is setting the root element's dataset / class /
+   * attributes / style (`document.documentElement.dataset.theme = …`),
+   * directly or through same-file functions it calls? That is the one job a
+   * script must block the parser to do: run before first paint so the page
+   * never renders in the wrong theme or mode (django admin/base.html:10 →
+   * admin/js/theme.js, 1.7 KB, top-level `initTheme()` → `setTheme()`).
+   * Deferring it would cause the flash it exists to prevent.
    *
-   * The script is resolved to its file in the repo by the path in its src
-   * (`{% static "admin/js/theme.js" %}`, `/assets/theme.js`) and READ; never
-   * judged by its name. Not found, ambiguous with a non-writer, or a writer
-   * only from a handler (a toggle button) → not exempt.
+   * The script is resolved by its `src` attribute — that value only — to its
+   * file in the repo and READ; never judged by its name. Exempt only when
+   * (review of #6978) it is at most 4 KB AND everything it does while it is
+   * evaluated is the guard's work: root writes, calls into same-file
+   * functions that write the root, listener registrations (deferred work),
+   * and read-only lookups (`matchMedia`, `getItem`) — no loop, no other
+   * call. An app bundle that also removes `no-js`, or a theme script that
+   * then loads polyfills, blocks for its other work. Not found, ambiguous
+   * with a non-guard, or a writer only from a handler → not exempt.
    */
   _isPrePaintRootWriter(projectRoot, tag) {
-    const paths = [...tag.matchAll(/([\w@.~-]+(?:\/[\w@.~-]+)*\.m?js)(?![\w.])/g)].map((m) => m[1]);
+    // The src attribute's own value: quoted (template tags inside it are read
+    // through: `src="{% static "admin/js/theme.js" %}"`) or bare. A path in
+    // any other attribute (`data-fallback="js/theme.js"`) is not the script.
+    const TPL = String.raw`\{%[^%]*(?:%(?!\})[^%]*)*%\}|\{\{[^}]*(?:\}(?!\})[^}]*)*\}\}`;
+    const src = new RegExp(String.raw`(?<![\w-])src\s*=\s*(?:"((?:[^"{]|${TPL}|\{(?![%{]))*)"|'((?:[^'{]|${TPL}|\{(?![%{]))*)'|([^\s"'>]+))`, 'i').exec(tag);
+    const value = src ? (src[1] ?? src[2] ?? src[3] ?? '') : '';
+    const paths = [...value.matchAll(/([\w@.~-]+(?:\/[\w@.~-]+)*\.m?js)(?![\w.])/g)].map((m) => m[1]);
     const wanted = paths.length ? paths[paths.length - 1].replace(/^(?:\.\/|\/)+/, '') : null;
     if (!wanted) return false;
     if (!this._scriptFiles || this._scriptFilesRoot !== projectRoot) {
@@ -161,55 +177,90 @@ class PerformanceModule extends BaseModule {
     return candidates.every(({ file, rel }) => {
       if (!this._rootWriterCache.has(file)) {
         let verdict = false;
-        try { verdict = this._writesRootAtEvaluation(fs.readFileSync(file, 'utf-8'), rel); } catch { verdict = false; }
+        try {
+          const raw = fs.readFileSync(file, 'utf-8');
+          verdict = Buffer.byteLength(raw) <= PRE_PAINT_GUARD_MAX_BYTES && this._writesRootAtEvaluation(raw, rel, { guardOnly: true });
+        } catch { verdict = false; }
         this._rootWriterCache.set(file, verdict);
       }
       return this._rootWriterCache.get(file);
     });
   }
 
-  /** Does evaluating this script write the root element (directly or via a same-file function it calls)? */
-  _writesRootAtEvaluation(raw, rel) {
+  /**
+   * Does evaluating this script write the root element (directly or via a
+   * same-file function it calls)? With `guardOnly`, also: is that ALL its
+   * top-level work (see _isPrePaintRootWriter)?
+   *
+   * Every call site is indexed once; the writers are closed over their
+   * same-file callers by a worklist — each call site is visited once per
+   * writer it names, so a long same-file call chain is linear, not one
+   * promotion per pass (review of #6978: 74 s for a 400-function chain).
+   */
+  _writesRootAtEvaluation(raw, rel, { guardOnly = false } = {}) {
     const masked = maskSource(raw, rel);
     const oracle = createLifetimeOracle(masked, raw);
     const ROOT_WRITE = /\bdocument\s*\.\s*documentElement\s*\.\s*(?:(?:dataset|style)\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*=(?!=)|className\s*=(?!=)|classList\s*\.\s*(?:add|remove|toggle|replace)\s*\(|setAttribute\s*\(|style\s*\.\s*setProperty\s*\()/g;
-    const writers = new Set();
+    const rootWrites = [];
     let m;
-    while ((m = ROOT_WRITE.exec(masked)) !== null) {
-      if (oracle.runsAtEvaluation(m.index)) return true;
-      const fn = oracle.enclosingFunction(m.index);
-      if (fn && fn.name) writers.add(fn);
-    }
-    if (writers.size === 0) return false;
-    // A method's own definition (`apply(mode) {`) is not a call of it.
+    while ((m = ROOT_WRITE.exec(masked)) !== null) rootWrites.push({ start: m.index, end: m.index + m[0].length });
+    if (rootWrites.length === 0) return false;
+
+    // One pass over the file: every `name(` with its qualifier.
     const definitions = new Set(oracle.functions().map((fn) => fn.nameAt).filter((n) => n != null));
-    const esc = (s) => s.replace(/\$/g, '\\$');
+    const calls = [];
+    const byName = new Map();
+    const CALL = /([A-Za-z_$][\w$]*)\s*\(/g;
+    while ((m = CALL.exec(masked)) !== null) {
+      const at = m.index;
+      const before = masked.slice(Math.max(0, at - 60), at);
+      if (definitions.has(at) || /\bfunction\s*\*?\s*$/.test(before)) continue;
+      const qual = /([A-Za-z_$][\w$]*|[)\]])\s*\.\s*$/.exec(before);
+      const call = { at, name: m[1], qualifier: qual ? qual[1] : null };
+      calls.push(call);
+      if (!byName.has(call.name)) byName.set(call.name, []);
+      byName.get(call.name).push(call);
+    }
     // Calls of a writer: by its bare name, or qualified by the object that
     // owns it (`theme.apply(…)`) — never by any `.apply(`.
-    const callsOf = (fn) => {
-      const owner = fn.owner && fn.owner.name ? `(?:${esc(fn.owner.name)}\\s*\\.\\s*)?` : '';
-      const re = new RegExp(`(?<![\\w$.])${owner}${esc(fn.name)}\\s*\\(`, 'g');
-      const out = [];
-      let c;
-      while ((c = re.exec(masked)) !== null) {
-        const nameAt = c.index + c[0].lastIndexOf(fn.name);
-        if (definitions.has(nameAt) || /\bfunction\s*\*?\s*$/.test(masked.slice(Math.max(0, c.index - 12), c.index))) continue;
-        out.push(c.index);
-      }
-      return out;
-    };
-    // Same-file callers of a writer write too (initTheme() → setTheme()).
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const fn of oracle.functions()) {
-        if (!fn.name || writers.has(fn)) continue;
-        if ([...writers].some((w) => callsOf(w).some((idx) => idx > fn.bodyStart && idx <= fn.bodyEnd))) {
-          writers.add(fn);
-          changed = true;
-        }
+    const callsOf = (fn) => (byName.get(fn.name) || [])
+      .filter((c) => c.qualifier == null || (fn.owner && c.qualifier === fn.owner.name));
+
+    const writers = new Set();
+    const queue = [];
+    const promote = (fn) => { if (fn && fn.name && !writers.has(fn)) { writers.add(fn); queue.push(fn); } };
+    let writesAtEvaluation = false;
+    for (const w of rootWrites) {
+      if (oracle.runsAtEvaluation(w.start)) writesAtEvaluation = true;
+      else promote(oracle.enclosingFunction(w.start));
+    }
+    const writerCalls = new Set();
+    while (queue.length) {
+      const fn = queue.shift();
+      for (const c of callsOf(fn)) {
+        writerCalls.add(c);
+        if (oracle.runsAtEvaluation(c.at)) writesAtEvaluation = true;
+        else promote(oracle.enclosingFunction(c.at));
       }
     }
-    return [...writers].some((w) => callsOf(w).some((idx) => oracle.runsAtEvaluation(idx)));
+    if (!writesAtEvaluation) return false;
+    if (!guardOnly) return true;
+
+    // A guard's top-level work is only the guard: nothing else may run while
+    // the script is evaluated (an IIFE's own `(…)()` / `.call(this)` aside).
+    const inRootWrite = (at) => rootWrites.some((w) => at >= w.start && at < w.end);
+    const CONTROL = new Set(['if', 'switch', 'catch', 'return', 'typeof', 'function']);
+    const READ_ONLY = new Set(['addEventListener', 'matchMedia', 'getItem']);
+    for (const c of calls) {
+      if (!oracle.runsAtEvaluation(c.at)) continue;
+      if (c.name === 'for' || c.name === 'while') return false;
+      if (CONTROL.has(c.name) || writerCalls.has(c) || inRootWrite(c.at) || READ_ONLY.has(c.name)) continue;
+      if ((c.name === 'call' || c.name === 'apply') && c.qualifier === ')') continue;
+      return false;
+    }
+    const DO = /\bdo\s*\{/g;
+    while ((m = DO.exec(masked)) !== null) if (oracle.runsAtEvaluation(m.index)) return false;
+    return true;
   }
 
   _checkImageOptimization(projectRoot, result) {
