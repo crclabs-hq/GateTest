@@ -28,7 +28,7 @@ should also gate PRs is a later decision, made on a week of green nights.
 | Known-bad corpus (strict) | same, `--category known-bad` | exit code |
 | Determinism | `node scripts/determinism-check.js` (the full suite twice on this tree) | exit code |
 | Real-world shard 1–4 | `node scripts/real-world-precision.js --shard k/N --write-json .gatetest-precision/shard-k.json --reports-dir .gatetest-precision/reports` (packed into `artifact/reports.tar.gz` by Collect evidence) | `scripts/ops/precision-verdict.js` |
-| Collect / Upload evidence | shard JSONs + each repo's JSON report → artifact `precision-corpus` | — (advisory) |
+| Collect / Upload evidence | shard JSONs + each repo's JSON report → artifact `precision-corpus` (upload: `timeout-minutes: 3`) | — (advisory) |
 | Restore tracked files | `git diff --name-only`, then `git checkout --` each | — |
 | Verdict — what was NOT checked | every selected part's exit code, then `precision-verdict.js` over `shard-1..N.json` | **the answer** |
 
@@ -73,16 +73,25 @@ The verdict prints three kinds of line, and they mean different things.
   `fixtures/`, `mocks/`) was never in the count, so it is printed apart (`;
   1 soft environment finding below the block threshold … not subtracted`)
   and never subtracted — subtracting it would erase a real rule finding (PR
-  6974's review). Which findings blocked is the runner's own predicate
-  (`findingsFromReport` → `blocking`: not suppressed, not overridden,
-  `isBlockingFinding`).
+  6974's review). Which findings blocked is ONE predicate,
+  `isBlockingCheck` in `src/core/confidence.js` (not suppressed, not
+  overridden by an accepted risk, `isBlockingFinding` at the threshold):
+  the runner's "Errors: N blocking" count calls it, and so does
+  `findingsFromReport`'s `blocking` flag.
 
-  Not trusted, so everything is counted and the note says why: a JSON
-  report that could not be read (`report unreadable, all counted`), and a
-  report whose blocking findings do not number exactly the summary line's
-  count (`report disagrees with the summary line (N blocking in the report,
-  M in the summary), all counted`). Measured on this branch: on all 20
-  repos the two counts agree.
+  Not trusted: a JSON report that could not be read, and a report whose
+  blocking findings do not number exactly the summary line's count
+  (measured on this branch: on all 20 repos the two counts agree). Then the
+  live and environment findings cannot be told apart, and the side that is
+  safe depends on the bound:
+  - a **ceiling** counts everything (`report unreadable, all counted` /
+    `report disagrees with the summary line (N blocking in the report, M in
+    the summary), all counted`) — more is never greener for a ceiling;
+  - a **floor** (NodeGoat) is **not judged**: counting NodeGoat's blocking
+    npm-audit findings toward recall would make it greener (PR 6974's
+    second review: 30 rule + 12 live against a floor of 40 read as 43, ok).
+    The repo is recorded as `could not be measured — recall floor cannot be
+    judged: …` and the verdict shows it as **NOT CHECKED**, red.
 
 A problem line (`the shard set is not one measurement of the manifest`) means
 the evidence itself is inconsistent: a repo in two shards, a shard file that
@@ -120,7 +129,13 @@ A scheduled run has no inputs: Runner facts defaults them (`job=all`,
 
 ## The shard rule
 
-Gluecron caps a step at 30 minutes; the job has one 55-minute budget (under the 60-minute run cap `fleet-crawl.yml` cites). The
+The job has one 55-minute budget. This repo's notes on Gluecron's caps
+disagree, and neither was re-verified for this page: `fleet-crawl.yml`
+(2026-10-18) cites a hard 30-minute step and 60-minute run cap
+(`workflow-runner.ts` `STEP_BUDGET_HARD_CAP_MS`, `STUCK_RUN_MS`);
+`off-github.md:51` (2026-10-16) says `timeout-minutes` is honoured up to 480.
+The workflow is built to the stricter reading: every step limit is under 28
+minutes and the job under 60. The
 whole corpus is ~12 minutes on a 4-vCPU box, so one step would sit within
 reach of the cap on a slower executor. `shardOf(repos, k, N)` takes every
 N-th repo of the manifest starting at position k (round-robin), so:
@@ -132,8 +147,7 @@ N-th repo of the manifest starting at position k (round-robin), so:
 
 **The run deadline.** One job budget does not by itself guarantee a Verdict:
 four hung shards could spend it first. Runner facts records a deadline — the
-55-minute budget less 5 minutes kept for Collect, Upload, Restore and the
-Verdict — and every work step wraps itself in `timeout` capped at its own
+55-minute budget less a 10-minute reserve — and every work step wraps itself in `timeout` capped at its own
 limit or the time left, whichever is less (shards and determinism 1200 s,
 each corpus 600 s, the install 600 s; all under the 30-minute step cap). A
 hang is exit 124 inside the step and the verdict names it; a step that
@@ -143,6 +157,16 @@ spent before this step started` and does not run. Clones go to a private
 repo, so a shard killed mid-corpus still proves the repos it did measure and
 the verdict names only the rest as NOT CHECKED. `--shard` cannot be combined
 with `--repo` (a shard is a split of the manifest, not of a filter).
+
+The clock starts in Runner facts, the first step, so the checkout before it
+(and any queueing) is **not on the clock**: the reserve covers that as well
+as Collect, Upload, Restore and the Verdict. The checkout's time on the
+runner is not measured (on the shared checkout it is a fetch of an existing
+clone). The upload has no timeout of its own, so the step carries
+`timeout-minutes: 3`, inside the reserve; step-level `timeout-minutes` is
+honoured on Gluecron per `trainer-nightly.yml`'s reading
+(`workflow-parser-ext.ts:658`), but whether it also bounds a built-in
+`uses:` step is **not verified** — the first run shows it.
 
 Measured on this branch (2026-10-24, the build container, 4 vCPU / 16 GB,
 go/python3/ruby/java/php present, root, main `a4056b18` + this branch):
