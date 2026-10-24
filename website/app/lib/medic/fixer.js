@@ -172,8 +172,11 @@ async function readRunLogs(host, repoCfg, run) {
   if (!parsed.ok) return { ok: false, reason: `${REASON_LOGS_UNREADABLE}: ${parsed.reason}` };
   // Redacted BEFORE the model sees it (H1): a credential the runner did not
   // mask cannot be echoed into the diagnosis, and never reaches heal_log,
-  // the PR body or the email through the failed step names either.
-  const logTail = redactSecrets(ciLog.tailOf(ciLog.stripAnsi(parsed.log)));
+  // the PR body or the email through the failed step names either. The
+  // WHOLE log is redacted and only then capped (review of PR 6967, note
+  // 3): a credential straddling the cut would otherwise lose its prefix,
+  // match nothing, and hand its tail to the model.
+  const logTail = ciLog.tailOf(redactSecrets(ciLog.stripAnsi(parsed.log)));
   if (!logTail) return { ok: false, reason: `${REASON_LOGS_UNREADABLE}: the failed jobs carry no log text` };
   return { ok: true, failedSteps: parsed.failedSteps.map((step) => redactSecrets(step)), logTail, workflow: parsed.workflow };
 }

@@ -37,8 +37,9 @@ function draftPrSentence(rung) {
   return `Opened as a draft by the GateTest medic ${rung} rung. It merges only through the normal gate and an independent review; the medic never merges.`;
 }
 
+/** `[a-z0-9-]`, at most SLUG_MAX_LENGTH, never starting or ending in a dash (the cut comes before the trim). */
 function slugify(text) {
-  return String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, SLUG_MAX_LENGTH);
+  return String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, SLUG_MAX_LENGTH).replace(/-+$/, '');
 }
 
 function httpOk(res, expected) {

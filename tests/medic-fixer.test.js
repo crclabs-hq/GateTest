@@ -1281,3 +1281,77 @@ describe('fixer follow-ups (review 04c91058)', () => {
     assert.match(doc, /unique index/i);
   });
 });
+
+// =============================================================================
+// Review of PR 6967 (comment 5e02c04d): the index decision reaches the sweep
+// summary (note 1); redaction before the tail cap (note 3); no trailing dash
+// on a slug (note 6); the doc says what the redactor covers (note 2) and
+// what a permanently unreadable run costs (note 5).
+// =============================================================================
+
+describe('fixer follow-ups, round two (review 5e02c04d)', () => {
+  const KEY = `sk-${'c3'.repeat(24)}`;
+
+  it('note 1: the sweep summary carries ensureHealLogTable\'s index decision — ensured vs skipped are both visible', async () => {
+    const clean = withQueue(makeMockSql(), { healLog: [ciRow(1), sentryRow(2)] });
+    const a = await runMedicSweep(healthyDeps(clean));
+    assert.equal(a.ran, true);
+    assert.deepEqual(a.healLog, { duplicateKeys: 0, uniqueIndex: 'ensured' });
+    const dirty = withQueue(makeMockSql(), { healLog: [ciRow(1), ciRow(1)] });
+    const b = await runMedicSweep(healthyDeps(dirty));
+    assert.equal(b.ran, true);
+    assert.equal(b.healLog.duplicateKeys, 1);
+    assert.match(b.healLog.uniqueIndex, /^skipped: 1 duplicate/);
+  });
+
+  it('note 3: a key straddling the tail cut never reaches the prompt — the whole log is redacted, then capped; a clean log keeps the identical tail', async () => {
+    const sql = arm(withQueue(makeMockSql()));
+    const logs = logsAnswer();
+    // The cut lands inside the key: `junk…` fills the log so that only the
+    // key's last 40 characters would survive a tail-then-redact order.
+    const tailAfterKey = `\n${LOG}`;
+    const keepFromKey = 40;
+    const junk = 'j'.repeat(ciLog.LOG_TAIL_MAX_CHARS * 2);
+    const padding = 'p'.repeat(ciLog.LOG_TAIL_MAX_CHARS - keepFromKey - tailAfterKey.length);
+    logs.data.jobs[0].logs = `${junk} ${KEY}${padding}${tailAfterKey}`;
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    await sweep(sql, { fetch, gluecron: fakeGluecron({ logs }) });
+    const prompt = fetch.bodies[0].messages[0].content;
+    assert.doesNotMatch(prompt, new RegExp(KEY.slice(-40)), 'no fragment of the key');
+    assert.doesNotMatch(prompt, /c3c3c3c3/);
+    const wrapped = /<untrusted_ci_log>\n([\s\S]*?)\n<\/untrusted_ci_log>/.exec(prompt);
+    assert.ok(wrapped[1].length <= ciLog.LOG_TAIL_MAX_CHARS);
+    assert.ok(wrapped[1].includes('[exit 1 in 1234ms]'));
+    // control: the same log without the key is cut at the same place
+    const sql2 = arm(withQueue(makeMockSql()));
+    const clean = logsAnswer();
+    clean.data.jobs[0].logs = `${junk} ${'k'.repeat(KEY.length)}${padding}${tailAfterKey}`;
+    const fetch2 = modelFetch(reply(GOOD_PATCH));
+    await sweep(sql2, { fetch: fetch2, gluecron: fakeGluecron({ logs: clean }) });
+    const wrapped2 = /<untrusted_ci_log>\n([\s\S]*?)\n<\/untrusted_ci_log>/.exec(fetch2.bodies[0].messages[0].content);
+    assert.equal(wrapped2[1], ciLog.tailOf(ciLog.stripAnsi(clean.data.jobs[0].logs)), 'byte-identical to the plain (ANSI-stripped) tail');
+    const src = read('website/app/lib/medic/fixer.js');
+    assert.match(src, /ciLog\.tailOf\(redactSecrets\(ciLog\.stripAnsi\(/, 'redact, then cap');
+  });
+
+  it('note 6: a slug never ends in a dash — the cut comes before the trim', () => {
+    const { slugify, SLUG_MAX_LENGTH } = require('../website/app/lib/medic/propose');
+    const label = `${'a'.repeat(SLUG_MAX_LENGTH - 1)} b`; // the cut lands on the separator
+    const slug = slugify(label);
+    assert.ok(slug.length <= SLUG_MAX_LENGTH);
+    assert.doesNotMatch(slug, /-$/);
+    assert.equal(slug, 'a'.repeat(SLUG_MAX_LENGTH - 1));
+    assert.equal(slugify('  --x--  '), 'x');
+    assert.equal(slugify(''), '');
+  });
+
+  it('notes 2 and 5: MEDIC.md says the redaction covers the scanner\'s pattern table, names PEM bodies and JWTs as not covered, and prices a permanently unreadable run', () => {
+    const doc = read('docs/ops/MEDIC.md');
+    assert.match(doc, /buildSecretPatterns/);
+    assert.match(doc, /PEM/);
+    assert.match(doc, /JWT/);
+    assert.match(doc, /not covered|NOT covered/);
+    assert.match(doc, /unbounded in time/);
+    assert.match(doc, /healLog/);
+  });
+});

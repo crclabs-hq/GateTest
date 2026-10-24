@@ -79,10 +79,13 @@ async function runMedicSweep(deps) {
   const d = { ...deps, now };
   try {
     await store.ensureMedicTables(d.sql);
-    // heal_log is the production-error intake the medic now consumes
-    // (errors:production + the surgeon); its schema has one home,
-    // lib/heal/store.js, shared with the Sentry webhook that writes it.
-    await healStore.ensureHealLogTable(d.sql);
+    // heal_log is the intake the medic consumes (errors:production + the
+    // surgeon, ci:main-red + the fixer); its schema has one home,
+    // lib/heal/store.js, shared with the Sentry webhook that writes it. Its
+    // answer — whether the (kind, source_id) unique index could exist, or
+    // how many duplicate keys stop it — rides on the sweep summary so the
+    // tick's response reports it (review of PR 6967, note 1).
+    const healSchema = await healStore.ensureHealLogTable(d.sql);
 
     const last = await store.lastRunStartedAt(d.sql);
     if (last && now.getTime() - last.getTime() < store.SWEEP_MIN_INTERVAL_MINUTES * 60_000) {
@@ -176,7 +179,7 @@ async function runMedicSweep(deps) {
       now: new Date(),
     });
 
-    return { ran: true, runId, casesTotal: MEDIC_CASES.length, reds, notChecked, autopilot, results };
+    return { ran: true, runId, casesTotal: MEDIC_CASES.length, reds, notChecked, autopilot, healLog: healSchema, results };
   } catch (err) {
     // The medic observes the platform; it must never become its outage.
     return {

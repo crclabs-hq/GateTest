@@ -215,20 +215,37 @@ control.
   a transient 404, or a logs shape the reader did not know — so the next
   sweep treats the SAME row again (`retreated: true` in the action detail;
   `failure_reason` is cleared when it is then proposed). Every other
-  `failed`, `diagnosed` or `proposed` row is final for that run id.
+  `failed`, `diagnosed` or `proposed` row is final for that run id. The
+  cost of a run that stays unreadable (review of PR 6967, note 5): one
+  zero-spend log fetch per sweep and one page per 24 h, bounded per sweep
+  and **unbounded in time** — until a new run of the gate on main
+  replaces it as the latest completed run. A host failure before the
+  logs read (`base branch sha threw …`) is zero-spend too but final, by
+  the same prefix rule; a recorded residual.
 - **Redaction** (review of PR 6965, H1 / N4): the log tail and the failed
   step names go through `redactSecrets` — `src/modules/secrets.js`, the
   secrets scanner's own pattern table, one definition — BEFORE the model
   sees them, and the `DIAGNOSIS:` text the model returns is redacted again
-  in `diagnose.js` (one site, for the surgeon's prompt too). A credential
-  the runner did not mask therefore reaches neither the prompt, heal_log,
-  the PR title or body, the commit message, the branch slug, the action
-  detail nor the escalation email; a clean log is byte-identical. The
-  step name behind the title, the commit message and the slug is one
-  helper, `stepLabel` (job prefix off, ANSI and control characters out,
-  redacted, one line, at most `STEP_LABEL_MAX_CHARS`). Not redacted: the
-  patch itself — it is the diff a reviewer reads, and the strict applier
-  only lets it change the one file.
+  in `diagnose.js` (one site, for the surgeon's prompt too). The whole
+  log is redacted and only then cut to the tail cap, so a credential
+  straddling the cut cannot lose its prefix and leak its tail. A
+  credential of a shape in the scanner's pattern table
+  (`buildSecretPatterns` in `src/modules/secrets.js`: API keys, GitHub
+  PATs, AWS access keys, Slack tokens, the `-----BEGIN … PRIVATE KEY-----`
+  header line, …) therefore reaches neither the prompt, heal_log, the PR
+  title or body, the commit message, the branch slug, the action detail
+  nor the escalation email; a clean log is byte-identical. **NOT covered**
+  (measured by the review of PR 6967, note 2): a PEM **body** — the
+  Private Key rule matches the header line only, by the scanner's design —
+  and a JWT reach the prompt, the diagnosis, the PR body, the action
+  detail and the email verbatim; the runner's own masking of registered
+  secrets (`***`) stays the first line, and widening the pattern table is
+  engine precision work with its own corpus measurement, not a medic
+  change. The step name behind the title, the commit message and the slug
+  is one helper, `stepLabel` (job prefix off, ANSI and control characters
+  out, redacted, one line, at most `STEP_LABEL_MAX_CHARS`). Not redacted:
+  the patch itself — it is the diff a reviewer reads, and the strict
+  applier only lets it change the one file.
 - **Budgets — the surgeon's, with its own switch** (`budget.js`
   `aiRungGate(deps, { control: 'fixer' })`, in this order, the control
   read BEFORE any ledger read):
@@ -267,12 +284,15 @@ control.
   only when there are none — the legacy Sentry rows were deduped by
   application code, so a duplicate pair may exist in production, and an
   index over one would throw. While duplicates exist the index is skipped
-  with the count (`uniqueIndex: skipped: N duplicate …` in the function's
-  answer); a refusal from the database is reported, never thrown; and once
+  with the count (`uniqueIndex: skipped: N duplicate …` — the answer rides
+  on the sweep summary as `healLog`, which the watchdog tick's JSON
+  response carries, so the decision is observable without a database
+  session); a refusal from the database is reported, never thrown; and once
   the index exists a second sweep racing past the `NOT EXISTS` reads the
   unique violation as "the row exists" (`observe` swallows exactly
   `23505`, nothing else). NOT CHECKED against production: whether the
-  legacy rows carry duplicates — the first sweep after deploy answers it.
+  legacy rows carry duplicates — the first sweep after deploy answers it
+  in `medic.healLog` of the tick's response.
 - **Stop rules** — the surgeon's, through the shared module
   (`website/app/lib/medic/propose.js`: `resolveHost`, `readSource`,
   `bookDiagnosis`, `proposeDraftPr`, `recordStoreFailure` — one definition
