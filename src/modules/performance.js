@@ -283,6 +283,18 @@ class PerformanceModule extends BaseModule {
    *      (`const el = document.createElement(…)`): no earlier run can have
    *      listened on it, and its listeners go when it goes.
    *
+   * And a per-operation receiver is discarded with its listeners (rails
+   * activestorage direct_upload_controller.js:65-97, hono
+   * cloudflare-workers/websocket.ts:16-43):
+   *
+   *   5. a single-use object the file constructs — `new XMLHttpRequest`,
+   *      `new FileReader()`, `new Image()` — fires for one operation and is
+   *      garbage after it; there is nothing to close.
+   *   6. the XMLHttpRequest a caller hands over: a receiver whose own name says
+   *      it is one (`xhr`, `uploadXhr`, `this.xhr`), or its `.upload`.
+   *   7. an end of a `new WebSocketPair()` (indexed or destructured) — a socket
+   *      like any other, so it is exempt only when the file closes it.
+   *
    * Everything else — `window`, `document`, a ref'd node, an unknown receiver,
    * any code a repeating event or another file can re-run — is still counted,
    * so the rule keeps its teeth on the case it was written for.
@@ -338,15 +350,23 @@ class PerformanceModule extends BaseModule {
   }
 
   _leakyListenerCount(content, ctx = {}) {
-    const CTORS = 'EventSource|WebSocket|Worker|SharedWorker|BroadcastChannel|MessageChannel|RTCPeerConnection|AbortController|EventTarget|Audio';
+    const CTORS = 'EventSource|WebSocket|WebSocketPair|Worker|SharedWorker|BroadcastChannel|MessageChannel|RTCPeerConnection|AbortController|EventTarget|Audio';
+    const SINGLE_USE = 'XMLHttpRequest|FileReader|Image';
     const DISPOSERS = 'close|terminate|abort|disconnect|destroy|unsubscribe';
     const raw = typeof ctx.raw === 'string' && ctx.raw.length === content.length ? ctx.raw : content;
     const lifetime = createLifetimeOracle(content, raw, { isExternallyReferenced: ctx.isExternallyReferenced });
     const disposableCache = new Map();
     const resourceCache = new Map();
-    const isDisposable = (name) => {
-      if (!name) return false;
-      if (disposableCache.has(name)) return disposableCache.get(name);
+    const isDisposable = (fullName) => {
+      if (!fullName) return false;
+      if (disposableCache.has(fullName)) return disposableCache.get(fullName);
+      // `xhr.upload` is the request's own upload target: judged as `xhr`.
+      const name = fullName.replace(/\.upload$/, '');
+      // An XMLHttpRequest handed over by its caller, named for what it is.
+      if (/^(?:xhr|[\w$]*(?:Xhr|XHR))$/.test(name.split('.').pop())) {
+        disposableCache.set(fullName, true);
+        return true;
+      }
       const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       // The constructor may be QUALIFIED — an injected implementation
       // (`new opts.EventSource(url)`, `new globalThis.WebSocket(url)`,
@@ -358,12 +378,26 @@ class PerformanceModule extends BaseModule {
       // did not read as `new EventSource`.
       const NEW_CTOR = `(?:await\\s+)?new\\s+(?:[A-Za-z_$][\\w$]*\\s*\\.\\s*)*(?:${CTORS})\\b`;
       const CHAIN = `\\(?\\s*(?:[A-Za-z_$][\\w$]*\\s*=\\s*)*`;
-      const constructed = new RegExp(`\\b(?:const|let|var)\\s+${n}\\s*=\\s*${CHAIN}${NEW_CTOR}`).test(content)
-        || new RegExp(`\\b${n}\\s*=\\s*${CHAIN}${NEW_CTOR}`).test(content);
+      const TYPE = '(?:\\s*:[^=;]+)?';
+      const NEW_SINGLE_USE = `new\\s+(?:${SINGLE_USE})\\b`;
+      if (new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}${TYPE}\\s*=\\s*${NEW_SINGLE_USE}`).test(content)) {
+        disposableCache.set(fullName, true);
+        return true;
+      }
+      // One end of a constructed pair: `const server = pair[1]` where
+      // `const pair = new WebSocketPair()`, or `const [client, server] = …`.
+      const pairEnd = () => {
+        const idx = new RegExp(`\\b(?:const|let|var)\\s+${n}${TYPE}\\s*=\\s*([A-Za-z_$][\\w$]*)\\s*\\[\\s*\\d\\s*\\]`).exec(content);
+        if (idx && new RegExp(`\\b(?:const|let|var)\\s+${idx[1]}${TYPE}\\s*=\\s*${NEW_CTOR}`).test(content)) return true;
+        return new RegExp(`\\b(?:const|let|var)\\s+\\[[^\\]]*(?<![\\w$])${n}(?![\\w$])[^\\]]*\\]\\s*=\\s*(?:Object\\.values\\s*\\(\\s*)?${NEW_CTOR}`).test(content);
+      };
+      const constructed = new RegExp(`\\b(?:const|let|var)\\s+${n}${TYPE}\\s*=\\s*${CHAIN}${NEW_CTOR}`).test(content)
+        || new RegExp(`\\b${n}\\s*=\\s*${CHAIN}${NEW_CTOR}`).test(content)
+        || pairEnd();
       const disposed = new RegExp(`\\b${n}\\s*\\.\\s*(?:${DISPOSERS})\\s*\\(`).test(content);
       const verdict = constructed && disposed;
-      disposableCache.set(name, verdict);
-      resourceCache.set(name, constructed && !disposed);
+      disposableCache.set(fullName, verdict);
+      resourceCache.set(fullName, constructed && !disposed);
       return verdict;
     };
     // Constructed here and never disposed: the open resource is the leak.

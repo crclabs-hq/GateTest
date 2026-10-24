@@ -223,3 +223,69 @@ describe('perf:event-cleanup — a node the registering code just created owns i
     assert.deepStrictEqual(run({ 'static/gis/js/widget.js': control('document.getElementById(options.target)') }), ['perf:event-cleanup:static/gis/js/widget.js']);
   });
 });
+
+describe('perf:event-cleanup — a per-operation receiver is discarded with its listeners', () => {
+  // rails activestorage direct_upload_controller.js:65-97 / actiontext
+  // attachment_upload.js:23-61 shape: the delegate is handed the upload's
+  // XMLHttpRequest and listens on it and on its `.upload`; the request object
+  // exists for one upload and is garbage once it ends.
+  const DELEGATE = (param) => [
+    'export class UploadController {',
+    `  directUploadWillStoreFileWithXHR(${param}) {`,
+    `    ${param}.upload.addEventListener("progress", (e) => this.progress(e))`,
+    `    ${param}.upload.addEventListener("loadend", () => this.simulate(${param}))`,
+    '  }',
+    `  simulate(${param}) {`,
+    `    ${param}.addEventListener("loadend", () => this.done())`,
+    '  }',
+    '}',
+  ].join('\n');
+
+  it('NEGATIVE: listeners on the XMLHttpRequest a delegate is handed (`xhr`, `xhr.upload`)', () => {
+    assert.deepStrictEqual(run({ 'app/javascript/upload.js': DELEGATE('xhr') }), []);
+  });
+
+  it('POSITIVE: the same listeners on a receiver that is not a request (`target`) still fire', () => {
+    assert.deepStrictEqual(run({ 'app/javascript/upload.js': DELEGATE('target') }), ['perf:event-cleanup:app/javascript/upload.js']);
+  });
+
+  it('NEGATIVE: listeners on single-use objects the file constructs (XMLHttpRequest, FileReader, Image)', () => {
+    const src = [
+      'export class BlobRecord {',
+      '  constructor(file) {',
+      '    this.xhr = new XMLHttpRequest',
+      '    this.reader = new FileReader()',
+      '    const img = new Image()',
+      '    this.xhr.addEventListener("load", (e) => this.loaded(e))',
+      '    this.xhr.addEventListener("error", (e) => this.failed(e))',
+      '    this.reader.addEventListener("load", (e) => this.read(e))',
+      '    img.addEventListener("load", () => this.sized(img))',
+      '  }',
+      '}',
+    ].join('\n');
+    assert.deepStrictEqual(run({ 'app/javascript/blob_record.js': src }), []);
+  });
+
+  // hono src/adapter/cloudflare-workers/websocket.ts:16-43 shape: the server
+  // end of a per-request `new WebSocketPair()`, closed through the context.
+  const PAIR = (close) => [
+    'export const upgrade = defineHelper(async (c, events) => {',
+    '  const pair = new WebSocketPair()',
+    '  const client: WebSocket = pair[0]',
+    '  const server: WebSocket = pair[1]',
+    `  const ctx = new Context({ close: (code, reason) => ${close}, raw: server })`,
+    "  server.addEventListener('close', (evt: CloseEvent) => events.onClose?.(evt, ctx))",
+    "  server.addEventListener('message', (evt: MessageEvent) => events.onMessage?.(evt, ctx))",
+    "  server.addEventListener('error', (evt: Event) => events.onError?.(evt, ctx))",
+    '  return new Response(null, { status: 101, webSocket: client })',
+    '})',
+  ].join('\n');
+
+  it('NEGATIVE: the server end of a WebSocketPair the file closes', () => {
+    assert.deepStrictEqual(run({ 'src/adapter/workers/websocket.ts': PAIR('server.close(code, reason)') }), []);
+  });
+
+  it('POSITIVE: the same socket never closed still fires (the open socket is the leak)', () => {
+    assert.deepStrictEqual(run({ 'src/adapter/workers/websocket.ts': PAIR('undefined') }), ['perf:event-cleanup:src/adapter/workers/websocket.ts']);
+  });
+});
