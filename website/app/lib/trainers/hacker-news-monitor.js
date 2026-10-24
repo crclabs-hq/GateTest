@@ -43,6 +43,7 @@
 
 const { SITE_URL } = require("../site-url");
 const { redactSecrets } = require("../../../../src/modules/secrets");
+const { maskForPush } = require("./push-scan-policy");
 
 const HN_ALGOLIA_BASE = "https://hn.algolia.com/api/v1/search_by_date";
 
@@ -235,18 +236,21 @@ function hitText(hit) {
 }
 
 // Scraped text is not ours and goes into the repository (the nightly's
-// docs/trainer/*-hacker-news.json). On 2026-10-24 a story carried an sk-…
-// string and Gluecron's push scan refused the rolling branch, so the whole
-// night's report was lost. Every string that came from HN passes through the
-// engine's own secret table (one definition) before it is kept.
+// docs/trainer/*-hacker-news.json). On 2026-10-24 Gluecron's push scan
+// refused the rolling branch on a story URL, so the whole night's report was
+// lost. Every string that came from HN passes through the engine's own
+// secret table (one definition: a real credential becomes its type) and then
+// through the host's push-scan policy (the host's extra shapes, named as
+// such) before it is kept.
+const keep = (value) => maskForPush(redactSecrets(value));
 function normaliseHit(hit) {
   return {
     objectId: hit.objectID || null,
-    author: redactSecrets(hit.author || "unknown"),
+    author: keep(hit.author || "unknown"),
     type: hit.comment_text ? "comment" : "story",
-    title: hit.title ? redactSecrets(stripHtml(hit.title)) : null,
-    text: redactSecrets(hitText(hit)),
-    url: redactSecrets(hit.url || (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : null)),
+    title: hit.title ? keep(stripHtml(hit.title)) : null,
+    text: keep(hitText(hit)),
+    url: keep(hit.url || (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : null)),
     points: typeof hit.points === "number" ? hit.points : null,
     numComments: typeof hit.num_comments === "number" ? hit.num_comments : null,
     storyId: hit.story_id || null,
