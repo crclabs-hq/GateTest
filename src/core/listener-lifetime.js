@@ -312,13 +312,23 @@ function isIife(text, fn) {
 }
 
 /**
- * `if (!started) { started = true; … }` / `if (started) return; started = true`
- * as the first statement of the body: whatever calls it, the body runs once.
+ * Is offset `idx` inside the part of `fn` a once-guard protects? The guard is
+ * the body's first statement, and it covers only what it guards (review of
+ * #6978: listeners AFTER the guard's `}` run on every call):
+ *   `if (!started) { started = true; … }` — offsets inside that block;
+ *   `if (started) return; started = true; …` — offsets after that prefix.
  */
-function isOnceGuarded(text, fn) {
-  const body = text.slice(fn.bodyStart + 1, Math.min(fn.bodyEnd, fn.bodyStart + 400));
-  return new RegExp(`^\\s*if\\s*\\(\\s*!\\s*(${IDENT})\\s*\\)\\s*\\{\\s*\\1\\s*=\\s*true\\b`).test(body)
-    || new RegExp(`^\\s*if\\s*\\(\\s*(${IDENT})\\s*\\)\\s*\\{?\\s*return\\b[^;}]*;?\\s*\\}?\\s*\\1\\s*=\\s*true\\b`).test(body);
+function onceGuardCovers(text, fn, idx) {
+  const start = fn.bodyStart + 1;
+  const body = text.slice(start, Math.min(fn.bodyEnd, fn.bodyStart + 400));
+  const block = new RegExp(`^\\s*if\\s*\\(\\s*!\\s*(${IDENT})\\s*\\)\\s*\\{\\s*\\1\\s*=\\s*true\\b`).exec(body);
+  if (block) {
+    const open = start + block[0].indexOf('{');
+    const close = matchForward(text, open);
+    return close > 0 && idx > open && idx < close;
+  }
+  const prefix = new RegExp(`^\\s*if\\s*\\(\\s*(${IDENT})\\s*\\)\\s*\\{?\\s*return\\b[^;}]*;?\\s*\\}?\\s*\\1\\s*=\\s*true\\b`).exec(body);
+  return Boolean(prefix) && idx >= start + prefix[0].length;
 }
 
 /**
@@ -353,7 +363,9 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
   function positionBounded(idx, depth) {
     if (depth > 12) return false;
     const fn = innermost(idx);
-    return fn ? fnBounded(fn, depth + 1) : true;
+    if (!fn) return true;
+    if (onceGuardCovers(text, fn, idx)) return true;
+    return fnBounded(fn, depth + 1);
   }
 
   // Does every use of parameter `p` inside `g` invoke it at most once per
@@ -447,8 +459,7 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
     if (memo.has(fn)) return memo.get(fn);
     memo.set(fn, false); // a cycle is "unbounded" until proven otherwise
     let verdict = false;
-    if (isOnceGuarded(text, fn)) verdict = true;
-    else if (isIife(text, fn)) verdict = positionBounded(fn.head, depth);
+    if (isIife(text, fn)) verdict = positionBounded(fn.head, depth);
     else {
       const call = enclosingCall(text, fn.head);
       if (call) verdict = argumentBounded(call, depth);

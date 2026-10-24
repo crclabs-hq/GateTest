@@ -289,3 +289,34 @@ describe('perf:event-cleanup — a per-operation receiver is discarded with its 
     assert.deepStrictEqual(run({ 'src/adapter/workers/websocket.ts': PAIR('undefined') }), ['perf:event-cleanup:src/adapter/workers/websocket.ts']);
   });
 });
+
+// ── Adversarial review of #6978 (comment 913ef1e3): each fixture fired on
+// main 62a44add and went silent on the branch. Each is a real accumulation
+// and must fire.
+describe('perf:event-cleanup — review 913ef1e3 positive controls', () => {
+  const LISTENERS = 'window.addEventListener("resize",a); window.addEventListener("scroll",b); document.addEventListener("keydown",c);';
+
+  it('finding 2: listeners AFTER a once-guard block run on every call (turbo:load re-runs start())', () => {
+    const src = [
+      'let started=false;',
+      'function start(){',
+      '  if (!started) { started = true; console.log("boot"); }',
+      `  ${LISTENERS}`,
+      '}',
+      'document.addEventListener("turbo:load", start);',
+    ].join('\n');
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+
+  it('finding 2 control: the same listeners INSIDE the guard block run once', () => {
+    const src = [
+      'let started=false;',
+      'function start(){',
+      `  if (!started) { started = true; ${LISTENERS} }`,
+      '}',
+      'document.addEventListener("turbo:load", start);',
+    ].join('\n');
+    assert.deepStrictEqual(run({ 'src/a.js': src }), []);
+  });
+
+});
