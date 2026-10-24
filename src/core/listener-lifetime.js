@@ -75,17 +75,37 @@ function isOneShotRegistration(masked, raw, callOpen, receiver) {
  *   `if (!started) { started = true; … }` — offsets inside that block;
  *   `if (started) return; started = true; …` — offsets after that prefix.
  */
+/**
+ * Is `flag` only ever set to `true` in this file (its declaration aside)? A
+ * guard whose flag is reset (`stop(){ started = false }` on
+ * turbo:before-visit) re-arms, and the guarded block runs again (review of
+ * #6978, round 2). Any other assignment, compound assignment or ++/-- means
+ * the guard is not proven.
+ */
+function flagOnlySetTrue(text, flag) {
+  const re = new RegExp(`(?<![\\w$.])${esc(flag)}\\s*(?:(\\+\\+|--)|(\\|\\|=|&&=|\\?\\?=|[-+*/%&|^]=|<<=|>>>?=|\\*\\*=)|=(?![=>]))`, 'g');
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m[1] || m[2]) return false;
+    const before = text.slice(Math.max(0, m.index - 8), m.index);
+    if (/\b(?:let|var|const)\s+$/.test(before)) continue;
+    if (!/^\s*true\b/.test(text.slice(re.lastIndex, re.lastIndex + 12))) return false;
+  }
+  return true;
+}
+
 function onceGuardCovers(text, fn, idx) {
   const start = fn.bodyStart + 1;
   const body = text.slice(start, Math.min(fn.bodyEnd, fn.bodyStart + 400));
   const block = new RegExp(`^\\s*if\\s*\\(\\s*!\\s*(${IDENT})\\s*\\)\\s*\\{\\s*\\1\\s*=\\s*true\\b`).exec(body);
   if (block) {
+    if (!flagOnlySetTrue(text, block[1])) return false;
     const open = start + block[0].indexOf('{');
     const close = matchForward(text, open);
     return close > 0 && idx > open && idx < close;
   }
   const prefix = new RegExp(`^\\s*if\\s*\\(\\s*(${IDENT})\\s*\\)\\s*\\{?\\s*return\\b[^;}]*;?\\s*\\}?\\s*\\1\\s*=\\s*true\\b`).exec(body);
-  return Boolean(prefix) && idx >= start + prefix[0].length;
+  return Boolean(prefix) && idx >= start + prefix[0].length && flagOnlySetTrue(text, prefix[1]);
 }
 
 /**

@@ -362,3 +362,16 @@ describe('perf:event-cleanup — review 913ef1e3 positive controls', () => {
     }), ['perf:event-cleanup:app/javascript/a.js']);
   });
 });
+
+describe('perf:event-cleanup — review 86715142: a guard whose flag is reset is no guard', () => {
+  const LISTENERS = 'window.addEventListener("resize",a); window.addEventListener("scroll",b); document.addEventListener("keydown",c);';
+  it('POSITIVE: `started = false` elsewhere re-arms the guard (stop() on turbo:before-visit, start() on turbo:load)', () => {
+    const a = `let started = false;\nexport function start(){\n  if (!started) { started = true;\n    ${LISTENERS}\n  }\n}\nexport function stop(){ started = false; }\nstart();\n`;
+    const b = 'import {start, stop} from "./a"; document.addEventListener("turbo:before-visit", stop); document.addEventListener("turbo:load", start);\n';
+    assert.deepStrictEqual(run({ 'src/a.js': a, 'src/b.js': b }), ['perf:event-cleanup:src/a.js']);
+  });
+  it('control: the flag only ever set to true (declared false) is a guard', () => {
+    const a = `let started = false;\nexport function start(){\n  if (!started) { started = true;\n    ${LISTENERS}\n  }\n}\nstart();\n`;
+    assert.deepStrictEqual(run({ 'src/a.js': a, 'src/b.js': 'import {start} from "./a"; document.addEventListener("turbo:load", start);\n' }), []);
+  });
+});
