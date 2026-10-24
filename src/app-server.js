@@ -31,6 +31,10 @@ const { siteUrl } = require('./core/site-url');
 // execSync, so reaching for it is a visible change rather than a one-liner.
 const { execFileSync } = require('child_process');
 const { gateExitCode } = require('./core/report-schema');
+// A budget-cut verdict (PARTIAL / NOT_CHECKED) exits 0 or 3 by contract, but
+// its commit status must never read "All clear" (gate-status.js): the same
+// sentence the console prints is the status description.
+const { budgetVerdictSentence, GATE_LABELS } = require('./core/gate-status');
 const { isolatedChildReport } = require('./core/report-paths');
 // The ONE GateTest PR comment (marker + find-and-update), shared with the
 // Action, the hosted App, the HostBridge and the Gluecron path. Until
@@ -209,14 +213,15 @@ async function handlePush(event, token) {
   await githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, {
     state: result.passed ? 'success' : 'failure',
     context: 'GateTest',
-    description: result.reportOnly
-      ? `Report only — ${result.issuesFound} issues found, gate not applied`
-      : result.passed
-        ? `All clear — ${result.checksPassed} checks passed`
-        : `${result.issuesFound} issues found (${result.checksPassed}/${result.checksTotal} passed)`,
+    description: statusDescription(result)
+      || (result.reportOnly
+        ? `Report only — ${result.issuesFound} issues found, gate not applied`
+        : result.passed
+          ? `All clear — ${result.checksPassed} checks passed`
+          : `${result.issuesFound} issues found (${result.checksPassed}/${result.checksTotal} passed)`),
   });
 
-  console.log(`[GateTest] ${owner}/${name}: ${result.passed ? 'PASSED' : 'BLOCKED'} — ${result.issuesFound} issues`);
+  console.log(`[GateTest] ${owner}/${name}: ${gateLabel(result)} — ${result.issuesFound} issues`);
 }
 
 async function handlePullRequest(event, token) {
@@ -259,10 +264,28 @@ async function handlePullRequest(event, token) {
   await githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, {
     state: result.passed ? 'success' : 'failure',
     context: 'GateTest',
-    description: result.passed
-      ? `All clear — ${result.checksPassed} checks passed`
-      : `${result.issuesFound} issues found`,
+    description: statusDescription(result)
+      || (result.passed
+        ? `All clear — ${result.checksPassed} checks passed`
+        : `${result.issuesFound} issues found`),
   });
+}
+
+/**
+ * The commit-status description for a budget-cut run, or null when the gate
+ * verdict was a full one. PARTIAL exits 0 (the modules that ran were clean),
+ * so `state` stays `success`, but the words must say what did not run —
+ * "All clear" would be a fake pass (move 4). One definition: the console's
+ * own sentence from gate-status.js.
+ */
+function statusDescription(result) {
+  if (!result.gateStatus) return null;
+  return budgetVerdictSentence({ gateStatus: result.gateStatus, budget: result.budget, modules: { total: result.modulesTotal } });
+}
+
+function gateLabel(result) {
+  if (result.gateStatus && GATE_LABELS[result.gateStatus]) return GATE_LABELS[result.gateStatus];
+  return result.passed ? 'PASSED' : 'BLOCKED';
 }
 
 async function cloneAndScan(owner, name, branch, token) {
@@ -319,6 +342,10 @@ async function cloneAndScan(owner, name, branch, token) {
         // advisory mode — but the status text must not read as clean.
         // NOT_CHECKED (nothing ran) is never a success status (gate-status.js).
         passed: gateExitCode(report.gatetest.gateStatus) === 0,
+        gateStatus: report.gatetest.gateStatus,
+        // The --budget record (json-reporter.js `summary.budget`), null when
+        // no budget was set; statusDescription() reads it for PARTIAL.
+        budget: report.summary.budget || null,
         reportOnly: report.gatetest.gateStatus === 'REPORT_ONLY',
         issuesFound: report.summary.checks.failed - infoFindings,
         checksPassed: report.summary.checks.passed,
@@ -334,7 +361,8 @@ async function cloneAndScan(owner, name, branch, token) {
     // Fallback: parse console output
     const issueMatch = output.match(/Checks:\s+(\d+)\/(\d+)/);
     return {
-      passed: !output.includes('BLOCKED'),
+      // A console that printed "GATE: ◌ NOT CHECKED" is not a pass either.
+      passed: !/BLOCKED|NOT CHECKED/.test(output),
       issuesFound: issueMatch ? (parseInt(issueMatch[2]) - parseInt(issueMatch[1])) : 0,
       checksPassed: issueMatch ? parseInt(issueMatch[1]) : 0,
       checksTotal: issueMatch ? parseInt(issueMatch[2]) : 0,
