@@ -102,6 +102,26 @@ function report(statusOf: Record<string, "ok" | "warn" | "fail"> = {}, ready = t
 }
 
 const selfTest = (page: Page) => page.locator("section.gt-selftest");
+
+/**
+ * Click "Run self-test" and wait for the run to start. Retries the click: the
+ * button is in the server-rendered HTML before React attaches its handler,
+ * and a click that lands first starts nothing — the panel stays "not-run"
+ * and the report never appears. That is the one mechanism that fits the
+ * single failure seen (2026-10-24, "not ready names the missing variable":
+ * `.gt-health-ready` not found in 15 s, under a `next dev` server a minute
+ * from being OOM-killed at 12.7 GB). NOT reproduced since: 3/3 runs pass
+ * under `next start`, and a 30× CPU throttle did not lose the plain click
+ * either — so this guards the race, it does not prove it.
+ */
+async function runSelfTest(page: Page) {
+  const panel = selfTest(page);
+  await expect(async () => {
+    if ((await panel.getAttribute("data-state")) !== "not-run") return;
+    await panel.getByRole("button", { name: "Run self-test" }).click();
+    await expect(panel).not.toHaveAttribute("data-state", "not-run", { timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
+}
 const deployPanel = (page: Page) => page.locator("section.gt-panel", { has: page.getByRole("heading", { name: "Deployed build", exact: true }) });
 const row = (page: Page, id: string) => selfTest(page).locator(`li.gt-check[data-check="${id}"]`);
 
@@ -136,7 +156,7 @@ test.describe("proof 6: health and deploy truth", () => {
   test("a failing git-host check is a ■ row, open, with its fix; the headline is not a pass", async ({ page }) => {
     await page.route(HEALTH, (r) => json(r, report({ "git-host": "fail" })));
     await page.goto("/admin/health");
-    await selfTest(page).getByRole("button", { name: "Run self-test" }).click();
+    await runSelfTest(page);
     const git = row(page, "git-host");
     await expect(git).toHaveAttribute("data-mark", "blocker");
     await expect(git).toContainText("Failing");
@@ -160,7 +180,7 @@ test.describe("proof 6: health and deploy truth", () => {
     r.checks = r.checks.filter((c) => c.id !== "scan");
     await page.route(HEALTH, (rt) => json(rt, r));
     await page.goto("/admin/health");
-    await selfTest(page).getByRole("button", { name: "Run self-test" }).click();
+    await runSelfTest(page);
     await expect(row(page, "scan")).toHaveAttribute("data-mark", "notrun");
     await expect(row(page, "scan")).toContainText("Not checked");
     await expect(selfTest(page).locator(".gt-health-verdict")).not.toHaveAttribute("data-mark", "pass");
@@ -169,7 +189,7 @@ test.describe("proof 6: health and deploy truth", () => {
   test("not ready names the missing variable beside the checks", async ({ page }) => {
     await page.route(HEALTH, (r) => json(r, report({ env: "fail" }, false)));
     await page.goto("/admin/health");
-    await selfTest(page).getByRole("button", { name: "Run self-test" }).click();
+    await runSelfTest(page);
     await expect(selfTest(page).locator(".gt-health-ready")).toContainText("Not ready — required not set: DATABASE_URL");
     await expect(selfTest(page).locator(".gt-health-ready")).toHaveAttribute("data-mark", "blocker");
   });
@@ -179,7 +199,7 @@ test.describe("proof 6: health and deploy truth", () => {
       r.fulfill({ status: 500, contentType: "application/json", headers: { "x-request-id": "req_e2e_health" }, body: '{"error":"forced by admin-health.spec"}' }),
     );
     await page.goto("/admin/health");
-    await selfTest(page).getByRole("button", { name: "Run self-test" }).click();
+    await runSelfTest(page);
     await expect(selfTest(page)).toHaveAttribute("data-state", "failed");
     await expect(selfTest(page).locator(".gt-fail")).toContainText("GET /api/admin/health → 500 · request id req_e2e_health");
     await expect(selfTest(page).locator('[data-mark="pass"]')).toHaveCount(0);
@@ -257,7 +277,7 @@ test.describe("proof 6 in White and Black, desktop and phone", () => {
         fs.mkdirSync(SCREENS, { recursive: true });
         await page.screenshot({ path: path.join(SCREENS, `health-before-${theme.name}-${vp.width}.png`), fullPage: true });
 
-        await selfTest(page).getByRole("button", { name: "Run self-test" }).click();
+        await runSelfTest(page);
         await expect(row(page, "git-host")).toHaveAttribute("data-mark", "blocker");
         await expect(row(page, "payments")).toHaveAttribute("data-mark", "high");
 
