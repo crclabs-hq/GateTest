@@ -32,7 +32,9 @@ const CONVERTED = [
   'website/app/lib/chat-system-prompt.js',
   'website/app/lib/scan-modules/ai.ts',
   'website/app/api/admin/health/route.ts',
-  'website/app/api/heal/sentry-webhook/route.ts',
+  // 2026-10-24 (KI #119 rung a): the sentry-webhook route no longer calls a
+  // model at all; its diagnosis moved to this one shared module.
+  'website/app/lib/heal/diagnose.js',
   'website/app/api/scan/guidance/route.ts',
   'website/app/api/scan/server-fix/route.ts',
   'website/app/api/watches/tick/route.ts',
