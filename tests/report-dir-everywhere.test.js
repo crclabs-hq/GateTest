@@ -139,7 +139,7 @@ async function runEveryWriter(root) {
   const Mutation = require('../src/modules/mutation');
   new Mutation()._writeReport(root, { score: 100, killed: 1, survived: 0, totalMutants: 1, threshold: 80, survivors: [] });
   // ETA history
-  require('../src/core/scan-history').recordRun(root, { fileCount: 1, results: [{ module: 'syntax', duration: 5 }] });
+  require('../src/core/scan-history').recordRun(root, { suite: 'quick', parallel: false, durationMs: 5 });
   // File-hash cache
   const { GateTestCache } = require('../src/core/cache');
   new GateTestCache(root).save();

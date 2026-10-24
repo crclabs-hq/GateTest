@@ -30,6 +30,7 @@
 
 const path = require('path');
 const { repoRelative, toPosix } = require('./repo-path');
+const { hasFixer } = require('./fixable');
 
 const PKG_VERSION = require('../../package.json').version;
 const { REPORT_SCHEMA_VERSION, gateExitCode } = require('./report-schema');
@@ -102,11 +103,11 @@ function plural(n, word) {
  * One line a status bar or output channel can show.
  * "quick scan BLOCKED — 2 errors, 3 warnings, 1 note across 12 modules (1.2s)"
  */
-function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, files, budget }) {
+function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget }) {
   const parts = [plural(counts.errors, 'error'), plural(counts.warnings, 'warning'), plural(counts.notes, 'note')];
   const where = files && files.length ? ` in ${plural(files.length, 'file')}` : '';
   const secs = typeof duration === 'number' ? ` (${(duration / 1000).toFixed(1)}s)` : '';
-  const empty = nothingChecked ? ' — no source files found under the project root' : '';
+  const empty = nothingChecked ? ` — ${nothingCheckedWhy || 'no source files found under the project root'}` : '';
   // A budget cut is said in the one line a status bar shows (move 4 gap).
   const cut = budget && budget.deferredCount > 0
     ? ` — ${budget.deferredCount} of ${plural(budget.intended, 'module')} never started (budget ${budget.seconds}s)`
@@ -156,8 +157,9 @@ function buildJsonOutput(summary, ctx) {
       // with `overriddenBy` set never has `blocking: true`.
       overriddenBy: typeof f.overriddenBy === 'string' ? f.overriddenBy : null,
       confidence: typeof f.confidence === 'number' ? f.confidence : null,
-      // A fix the engine can apply itself (`gatetest --fix` / the fix engine)
-      fixable: typeof c.autoFix === 'function' || c.fixable === true,
+      // A fixer of the finding's own module — what `gatetest --fix` applies
+      // with no key. A model attempt is not one (src/core/fixable.js).
+      fixable: hasFixer(c),
       suggestion: f.suggestion || null,
       ignoreLine: f.ignoreLine || null,
     });
@@ -167,6 +169,7 @@ function buildJsonOutput(summary, ctx) {
     warnings: issues.filter((i) => i.severity === 'warning').length,
     notes: issues.filter((i) => i.severity === 'info').length,
     blocking: issues.filter((i) => i.blocking).length,
+    fixable: issues.filter((i) => i.fixable).length,
     overridden: issues.filter((i) => i.overriddenBy !== null).length,
     total: issues.length,
     duplicatesCollapsed,
@@ -215,7 +218,7 @@ function buildJsonOutput(summary, ctx) {
     rawGateStatus: summary.rawGateStatus || gateStatus,
     exitCode: ctx.exitCode,
     nothingChecked: summary.nothingChecked === true,
-    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, files, budget: summary.budget || null }),
+    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null }),
     counts,
     modules: {
       total: modules.total || 0,

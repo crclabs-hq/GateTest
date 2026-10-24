@@ -29,6 +29,7 @@
 const fs   = require('fs');
 const path = require('path');
 const https = require('https');
+const { MODEL_FIXER } = require('./fixable');
 
 // Pure helpers — also used by the website route. Live in website/ for path-alias
 // reasons; CLI imports via relative path because the gate workflow clones the
@@ -417,7 +418,10 @@ function injectAutoFixes(results, projectRoot) {
 
       if (!fs.existsSync(absPath)) continue;
 
-      // Inject a closure that calls aiFix when the runner triggers it
+      // Inject a closure that calls aiFix when the runner triggers it. Tagged:
+      // a model attempt is not a fixer of the finding's own, so it never
+      // counts as "fixable" (src/core/fixable.js).
+      check.autoFixSource = MODEL_FIXER;
       check.autoFix = () => aiFix({
         filePath: absPath,
         issueTitle: check.name,

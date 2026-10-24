@@ -195,7 +195,7 @@ describe('buildJsonOutput', () => {
     assert.deepEqual(doc.deferred, ['mutation']);
     assert.equal(doc.duration, 1234);
     assert.equal(doc.issues.length, 3, 'the cross-module duplicate is folded');
-    assert.deepEqual(doc.counts, { errors: 1, warnings: 1, notes: 1, blocking: 1, total: 3, duplicatesCollapsed: 1, overridden: 0 });
+    assert.deepEqual(doc.counts, { errors: 1, warnings: 1, notes: 1, blocking: 1, fixable: 1, overridden: 0, total: 3, duplicatesCollapsed: 1 });
 
     const [aws, consoleLog, odd] = doc.issues;
     assert.equal(aws.file, 'src/a.js', 'absolute path made repo-relative');

@@ -9,7 +9,8 @@
  * control pair for the three pieces that fix it:
  *
  *   1. An ETA line, printed before any module runs, from a real file count
- *      and a per-module cost model (src/core/scan-eta.js + scan-history.js)
+ *      and the median of this repo's measured runs, or "not measured"
+ *      (src/core/scan-eta.js + scan-history.js, onboarding PR 11)
  *   2. `--budget <seconds>` / `GATETEST_BUDGET_S` — a whole-run wall-clock
  *      budget. Modules not yet started are DEFERRED, reported the same way
  *      SUITE_DEFERRALS already is (console, JSON `summary.deferred`, the PR
@@ -104,69 +105,38 @@ function makeFixture() {
   return dir;
 }
 
-// ─── scan-eta.js — the cost model ──────────────────────────────────────────
+// ─── scan-eta.js + scan-history.js — the measured ETA ──────────────────────
+//
+// Onboarding PR 11 replaced the per-module ms-per-file table: on a cold
+// start it printed "~0.5-1.6 s" above a 17 s run. The estimate is now the
+// median of this repository's measured runs, or "not measured"; the full
+// contract is in tests/cli-quick-speed.test.js.
 
-describe('scan-eta — range vs point estimate by history size', () => {
-  test('thin history (no samples) yields a RANGE, never a bare point value', () => {
-    const estimate = scanEta.estimateScanMs({
-      fileCount: 500,
-      modules: ['memory', 'syntax', 'lint'],
-      history: { totalRuns: 0, modules: {} },
-    });
-    assert.equal(estimate.thin, true);
-    const rendered = scanEta.formatEta(estimate);
-    assert.match(rendered, /^~[\d.]+-[\d.]+ s$/, `expected a range like "~40-90 s", got "${rendered}"`);
+describe('scan-eta — measured median or nothing', () => {
+  test('no history: no number', () => {
+    const eta = scanEta.measuredEta({ runs: {} }, { suite: 'quick', parallel: false });
+    assert.equal(eta, null);
+    assert.doesNotMatch(scanEta.formatEta(eta), /\d/);
   });
 
-  test('rich history (every module sampled 3+ times) yields a POINT estimate', () => {
-    const modules = ['memory', 'syntax', 'lint'];
-    const history = { totalRuns: 5, modules: {} };
-    for (const m of modules) history.modules[m] = { count: 5, totalMs: 5000, totalFiles: 500 };
-    const estimate = scanEta.estimateScanMs({ fileCount: 500, modules, history });
-    assert.equal(estimate.thin, false);
-    const rendered = scanEta.formatEta(estimate);
-    assert.match(rendered, /^~[\d.]+ s$/, `expected a point value like "~62 s", got "${rendered}"`);
-  });
-
-  test('a module with real history overrides the static default coefficient', () => {
-    const history = { totalRuns: 1, modules: { lint: { count: 1, totalMs: 100, totalFiles: 100 } } };
-    const c = scanEta.coefficientFor('lint', history);
-    assert.equal(c.fromHistory, true);
-    assert.equal(c.msPerFile, 1); // 100ms / 100 files
-  });
-
-  test('an unknown module falls back to the static default, not zero', () => {
-    const c = scanEta.coefficientFor('totallyMadeUpModuleName', { totalRuns: 0, modules: {} });
-    assert.equal(c.fromHistory, false);
-    assert.equal(c.msPerFile, scanEta.DEFAULT_MS_PER_FILE);
+  test('history: a point value with its sample count', () => {
+    const eta = scanEta.measuredEta({ runs: { [scanHistory.runKey('quick', false)]: [5000, 7000] } }, { suite: 'quick', parallel: false });
+    assert.equal(scanEta.formatEta(eta), 'estimated ~6.0 s (median of 2 runs here)');
   });
 });
-
-// ─── scan-history.js — the memory the ETA line reads ───────────────────────
 
 describe('scan-history — round trip', () => {
   test('a fresh project has empty history, never throws', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hist-'));
-    const h = scanHistory.loadHistory(dir);
-    assert.equal(h.totalRuns, 0);
-    assert.deepEqual(h.modules, {});
+    assert.deepEqual(scanHistory.loadHistory(dir), { runs: {} });
   });
 
-  test('recordRun persists per-module count/totalMs/totalFiles, loadHistory reads it back', () => {
+  test('recordRun persists each run under its suite and mode, loadHistory reads it back', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hist-'));
-    scanHistory.recordRun(dir, {
-      fileCount: 200,
-      results: [{ module: 'lint', duration: 400 }, { module: 'syntax', duration: 100 }],
-    });
-    scanHistory.recordRun(dir, {
-      fileCount: 200,
-      results: [{ module: 'lint', duration: 600 }, { module: 'syntax', duration: 300 }],
-    });
+    scanHistory.recordRun(dir, { suite: 'quick', parallel: true, durationMs: 400 });
+    scanHistory.recordRun(dir, { suite: 'quick', parallel: true, durationMs: 600 });
     const h = scanHistory.loadHistory(dir);
-    assert.equal(h.totalRuns, 2);
-    assert.equal(h.modules.lint.count, 2);
-    assert.equal(h.modules.lint.totalMs, 1000);
-    assert.equal(h.modules.lint.totalFiles, 400);
+    assert.deepEqual(h.runs[scanHistory.runKey('quick', true)], [400, 600]);
     assert.ok(fs.existsSync(path.join(dir, scanHistory.HISTORY_REL_PATH)));
   });
 
@@ -174,8 +144,7 @@ describe('scan-history — round trip', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hist-'));
     fs.mkdirSync(path.join(dir, '.gatetest', 'reports'), { recursive: true });
     fs.writeFileSync(path.join(dir, scanHistory.HISTORY_REL_PATH), '{ not valid json');
-    const h = scanHistory.loadHistory(dir);
-    assert.equal(h.totalRuns, 0);
+    assert.deepEqual(scanHistory.loadHistory(dir), { runs: {} });
   });
 });
 
@@ -380,7 +349,7 @@ describe('CLI — ETA line, --budget, env precedence, --strict usage failure', (
     const res = runCli(['--suite', 'quick', '--project', dir, '--budget', '0']);
     assert.match(
       res.stderr,
-      /\[GateTest] Scanning \d+ files in \d+ packages across \d+ modules \(\d+ in scope\) · suite quick · estimated .+/,
+      /\[GateTest] Scanning \d+ files in \d+ packages across \d+ modules \(\d+ in scope\) · suite quick · no estimate: not measured on this repository yet/,
     );
   });
 

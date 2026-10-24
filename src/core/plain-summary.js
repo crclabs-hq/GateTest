@@ -112,6 +112,15 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
   // An empty scan is not a clean one. No source file under the root means
   // every module passed by default; say that INSTEAD of "You're good", and
   // say what actually decided the verdict.
+  if (summary.nothingChecked && summary.nothingCheckedWhy) {
+    // Not an empty tree: every module asked for could not run here (the
+    // history checks with no history, src/core/git-history.js).
+    lines.push(`  ${c.y}${c.bold}⚠ Nothing was checked:${c.off} ${summary.nothingCheckedWhy}.`);
+    lines.push(summary.gateStatus === 'PASSED'
+      ? `  ${c.dim}The gate passed by default, not by inspection. Pass --strict to make a run that checked nothing fail.${c.off}`
+      : `  ${c.r}${c.bold}✗ Blocked under --strict:${c.off} a run that checked nothing enforces nothing.`, '');
+    return lines;
+  }
   if (summary.nothingChecked) {
     const where = summary.projectRoot || 'the project root';
     lines.push(`  ${c.y}${c.bold}⚠ Nothing was checked.${c.off} No source files found under ${where}.`);

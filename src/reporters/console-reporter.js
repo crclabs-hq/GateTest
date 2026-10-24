@@ -13,6 +13,7 @@ const { reproduceHint } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
 const { budgetBannerLines, modulesLine, emptyScanVerdictLine } = require('../core/gate-status');
+const { NEEDS_HISTORY } = require('../core/history-checks');
 
 class ConsoleReporter {
   /**
@@ -278,7 +279,13 @@ class ConsoleReporter {
     // Never let an empty scan read as a clean one: no source file under the
     // root means every module passed by default, and this is said beside
     // the verdict, not buried in a module line (src/core/scan-scope.js).
-    if (summary.nothingChecked) {
+    if (summary.nothingChecked && summary.nothingCheckedWhy) {
+      console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ Nothing was checked — ${summary.nothingCheckedWhy}.${COLORS.reset}`);
+      console.log(`  ${COLORS.yellow}${summary.gateStatus === 'PASSED'
+        ? 'The gate passed by default, not by inspection. Pass --strict to fail a run that checked nothing.'
+        : 'The gate is BLOCKED because --strict was set: a run that checked nothing enforces nothing.'}${COLORS.reset}`);
+      console.log('');
+    } else if (summary.nothingChecked) {
       const where = summary.projectRoot || 'the project root';
       console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ No source files found under ${where} — nothing was checked.${COLORS.reset}`);
       // One line per verdict, switched explicitly (src/core/gate-status.js)
@@ -334,9 +341,19 @@ class ConsoleReporter {
     // between a documented trade-off and a silent coverage cut
     // (Forbidden #16 — never silently fail). Same spirit as the Softened
     // line below: never quiet about being quiet.
-    for (const d of summary.deferred || []) {
+    const deferredAll = summary.deferred || [];
+    for (const d of deferredAll.filter((x) => x.kind !== NEEDS_HISTORY)) {
       console.log(
         `  ${COLORS.dim}Deferred: ${d.module} — ${d.reason}. Runs in: ${d.runsIn}${COLORS.reset}`,
+      );
+    }
+    // History checks that had no history to read (src/core/git-history.js):
+    // one line, because one probe decided all of them, worded as what it
+    // is — not checked — rather than as a suite choice.
+    const noHistory = deferredAll.filter((x) => x.kind === NEEDS_HISTORY);
+    if (noHistory.length > 0) {
+      console.log(
+        `  ${COLORS.dim}Not checked: ${noHistory.map((d) => d.module).join(', ')} — ${noHistory[0].reason}. Runs in: ${noHistory[0].runsIn}${COLORS.reset}`,
       );
     }
     // KI #112 (issue #633): `.gatetest.json` keys nothing reads, printed
@@ -502,6 +519,15 @@ class ConsoleReporter {
     if (errs + warns <= 0) return;
 
     console.log('');
+    // Only findings whose own module attached a fixer are counted, never
+    // every warning (src/core/fixable.js; a 2-error, 6-warning run once
+    // printed "8 fixable issues"). Zero prints nothing.
+    const fixable = summary.checks.fixable || 0;
+    if (fixable > 0) {
+      console.log(
+        `${COLORS.dim}  ${fixable} of these ${fixable === 1 ? 'has' : 'have'} a built-in fixer, no key needed: rerun with ${COLORS.reset}${COLORS.cyan}--fix${COLORS.reset}`,
+      );
+    }
     console.log(
       `${COLORS.dim}  Fix locally with your own model provider key: ${COLORS.reset}${COLORS.cyan}gatetest fix${COLORS.reset}`,
     );

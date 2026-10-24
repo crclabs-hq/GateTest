@@ -121,6 +121,27 @@ One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
 | `work-claims.yml` | **portable** | — | — | Backstop for the medic/session overlap rule. `scripts/pr-overlap-check.js:50` hard-codes `https://api.github.com`; port reads `GITHUB_API_URL` and runs on Gluecron `pull_request` with `pull-requests: read`. |
 | `wp-plugin.yml` | **portable** | — | `G-THIRD-PARTY-ACTIONS` | `php -l` over the plugin + the zip build. `php` 8.4 is on the runner; `shivammathur/setup-php` (the 7.4–8.3 matrix) is a third-party action and would be skipped, so the port lints on 8.4 only. The package pins (`tests/wp-plugin-package.test.js`) already run in the Gluecron gate via `tests/*.test.js`. |
 
+## Public Action distribution
+
+The public Action's home is the thin repo `crclabs-hq/gatetest-action` (its
+`action.yml` + `scripts/run.sh` run `npx -p @gatetest/cli gatetest …`), so
+it ships nothing of its own: a customer gets whatever `@gatetest/cli` on npm
+carries. The helper steps it needs — `gatetest grade` / `comment-summary` /
+`ci-fix` / `suggestions` / `track-non-fixable`, the step table in
+`src/core/action-steps.js` — are in the package from the release after
+1.62.0 (PR 6546 lists the scripts in package.json `files`; the helpers post
+to the host in `GITHUB_API_URL`, GitHub or Gluecron, so the thin action needs
+no host switch).
+
+**Needs the next `@gatetest/cli` release.** 1.62.0 on npm has none of the
+helper steps, so until a release carries them the thin action prints "not
+available in this version" for the grade, the PR summary comment, auto-fix,
+inline suggestions and issue tracking. Release path: `publish.yml` (above;
+waits for GitHub Actions), or the Gluecron tag-push publish workflow (PR g2)
+once Craig sets `NPM_TOKEN` in Gluecron secrets. Then the thin action calls
+the same `gatetest <step>` lines `action.yml` calls and pins
+`cli-version.txt` to that release.
+
 ## Gluecron capabilities still missing
 
 Each one is engineered on Gluecron, not routed around through GitHub.
