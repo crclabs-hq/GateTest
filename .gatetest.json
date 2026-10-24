@@ -6,7 +6,7 @@
       "maxLinesChangedError": 3000,
       "maxFilesChangedWarning": 80,
       "maxFilesChangedError": 150,
-      "excludePatterns": ["(?:^|/)docs/admin-audit/.+\\.html$", "^website/app/data/language-recall\\.json$"]
+      "excludePatterns": ["(?:^|/)docs/admin-audit/.+\\.html$", "^website/app/data/language-recall\\.json$", "^docs/trainer/\\d{4}-\\d{2}-\\d{2}-[a-z-]+\\.(?:json|md)$"]
     },
     "codeQuality": {
       "excludePaths": [
