@@ -1,0 +1,289 @@
+'use strict';
+
+// =============================================================================
+// .gluecron/workflows/e2e.yml — the website Playwright matrix, nightly, red by
+// design — and scripts/ops/e2e-summary.js, its counts
+// =============================================================================
+// The matrix was never run by any CI (ledger `watch-e2e-not-gated`): a merge
+// GREEN on the gate carried e2e pins that could not pass. This workflow runs
+// it nightly and on demand, non-blocking, with the trainer-nightly
+// discipline: anything that did not run is NOT CHECKED and the last step is
+// red on purpose. Each rule below is a predicate run on the real file AND on
+// a deliberately broken copy (Doctrine #3: a probe that reports silence needs
+// its positive control).
+// =============================================================================
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+const WORKFLOW = '.gluecron/workflows/e2e.yml';
+const { summarize, render, main, MAX_TEST_LINES } = require('../scripts/ops/e2e-summary');
+
+function loadYaml(text) {
+  let yaml;
+  try {
+    yaml = require(path.join(ROOT, 'node_modules', 'js-yaml'));
+  } catch {
+    yaml = require('js-yaml');
+  }
+  return yaml.load(text);
+}
+
+const raw = fs.readFileSync(path.join(ROOT, WORKFLOW), 'utf8').replace(/\r\n/g, '\n');
+/** Comment lines dropped: the header names the things the rules forbid. */
+const code = (text) => text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+
+const STEP_NAMES = [
+  'Runner facts',
+  'Install all workspaces',
+  'Chromium cache key',
+  'Chromium cache',
+  'Chromium install',
+  'Chromium launch probe',
+  'Build the website with the e2e env',
+  'Run Playwright',
+  'Summarise',
+  'Upload evidence',
+  'Verdict — what was NOT checked',
+];
+
+/**
+ * Every way the nightly can stop meaning what it says. Returns the problems;
+ * empty means the shape holds. `text` is the comment-stripped YAML.
+ */
+function shapeProblems(text) {
+  const problems = [];
+  let wf;
+  try {
+    wf = loadYaml(text);
+  } catch (err) {
+    return [`did not parse: ${err.message}`];
+  }
+  if (!wf || typeof wf !== 'object') return ['workflow did not parse to an object'];
+  if (wf.name !== 'Website E2E — Nightly') problems.push(`name is ${JSON.stringify(wf.name)}`);
+
+  const on = wf.on || {};
+  const crons = Array.isArray(on.schedule) ? on.schedule.map((s) => s.cron) : [];
+  if (!crons.includes('0 4 * * *')) problems.push('no nightly schedule at 04:00 UTC (after the 03:00 trainer)');
+  const inputs = (on.workflow_dispatch && on.workflow_dispatch.inputs) || null;
+  if (!inputs) problems.push('no workflow_dispatch with inputs');
+  else {
+    const subset = inputs.subset || {};
+    if (subset.type !== 'choice' || !Array.isArray(subset.options) || subset.options.join(',') !== 'full,matrix,system' || subset.default !== 'full') {
+      problems.push('subset input is not a choice of full | matrix | system defaulting to full');
+    }
+    if (!inputs.workers || String(inputs.workers.default) !== '2') problems.push('workers input does not default to "2"');
+    if (!inputs.probe_only || inputs.probe_only.type !== 'boolean' || inputs.probe_only.default !== false) problems.push('probe_only input is not a boolean defaulting to false');
+  }
+  const extra = Object.keys(on).filter((t) => !['schedule', 'workflow_dispatch'].includes(t));
+  if (extra.length) problems.push(`unexpected triggers ${extra.join(', ')} — nightly + dispatch only, never a PR gate`);
+
+  const jobs = wf.jobs || {};
+  const names = Object.keys(jobs);
+  if (names.length !== 1) problems.push(`expected one job, found ${names.length}`);
+  const job = jobs[names[0]] || {};
+  if (job['runs-on'] !== 'self') problems.push('job is not runs-on: self');
+  if (job['timeout-minutes'] !== 45) problems.push('job timeout-minutes is not 45');
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  const stepNames = steps.map((s) => s.name);
+  if (stepNames.join('|') !== STEP_NAMES.join('|')) problems.push(`step order is ${stepNames.join(' > ')}`);
+  const last = steps[steps.length - 1] || {};
+  if (!/^Verdict/.test(String(last.name))) problems.push('the verdict is not the last step');
+  if (last.if !== 'always()') problems.push('the verdict does not run after a failure');
+  const verdict = String(last.run || '');
+  // The `if [ -s "$NC" ]` block itself must end in exit 1 — not some later exit.
+  const nonEmpty = verdict.indexOf('if [ -s "$NC" ]; then');
+  const block = nonEmpty >= 0 ? verdict.slice(nonEmpty, verdict.indexOf('\nfi', nonEmpty)) : '';
+  if (!/\n\s*exit 1\s*$/.test(block)) problems.push('the verdict does not exit 1 on a non-empty not-checked file');
+  if (!/NOT CHECKED tonight\. This run is red on purpose/.test(verdict)) problems.push('the verdict does not say the red is on purpose');
+  if (!/playwright-exit[\s\S]*-ne 0[\s\S]*FAILED=1/.test(verdict)) problems.push('the verdict does not go red on a failed Playwright exit');
+
+  const byName = Object.fromEntries(steps.map((s) => [s.name, s]));
+  const pw = String((byName['Run Playwright'] || {}).run || '');
+  if (!/--reporter=line(,json)?\b/.test(pw)) problems.push('the Playwright step does not pass --reporter=line');
+  if (!/PLAYWRIGHT_JSON_OUTPUT_NAME=/.test(pw)) problems.push('the Playwright step writes no JSON results');
+  if (!/E2E_WORKERS="\$\{INPUT_WORKERS:-2\}"/.test(pw)) problems.push('the Playwright step does not read the workers input with default 2');
+  if (!/export CI=1/.test(pw)) problems.push('the Playwright step does not set CI=1');
+  if (!/--project system/.test(pw)) problems.push('the system subset is not --project system');
+  if (!/MATRIX_SPECS/.test(pw) || !/playwright\.config\.ts/.test(pw)) problems.push('the matrix subset is not read from playwright.config.ts');
+  if (!/gatetest-e2e-fake-db-/.test(pw)) problems.push('the fake-DB tmp file is not deleted before the run');
+  if (!/echo "\$RC" > \.gatetest-e2e\/playwright-exit[\s\S]*exit "\$RC"/.test(pw)) problems.push('the Playwright exit code is not recorded and returned');
+
+  for (const name of ['Chromium install', 'Chromium launch probe', 'Run Playwright']) {
+    const run = String((byName[name] || {}).run || '');
+    if (!/PLAYWRIGHT_BROWSERS_PATH="\$PWD\/website\/\.pw"/.test(run)) problems.push(`${name}: PLAYWRIGHT_BROWSERS_PATH is not the workspace-relative website/.pw`);
+  }
+  const cache = byName['Chromium cache'] || {};
+  if (!/^actions\/cache@/.test(String(cache.uses))) problems.push('Chromium cache is not actions/cache');
+  if (!cache.with || cache.with.path !== 'website/.pw') problems.push('the cache path is not website/.pw');
+  const upload = byName['Upload evidence'] || {};
+  if (!/^actions\/upload-artifact@/.test(String(upload.uses))) problems.push('Upload evidence is not actions/upload-artifact');
+  const uses = steps.map((s) => s.uses).filter(Boolean);
+  const notBuiltIn = uses.filter((u) => !/^actions\/(cache|upload-artifact)@/.test(u));
+  if (notBuiltIn.length) problems.push(`uses: outside Gluecron's built-ins: ${notBuiltIn.join(', ')}`);
+  const coe = steps.filter((s) => s['continue-on-error']).map((s) => s.name);
+  if (coe.join(',') !== 'Upload evidence') problems.push(`continue-on-error on ${coe.join(', ') || 'no step'} — only the evidence upload may be advisory`);
+
+  if (/secrets\./.test(text)) problems.push('references secrets. — this workflow needs none');
+  if (/--with-deps/.test(text)) problems.push('--with-deps runs apt as root and fails on the runner image');
+  if (/npm run dev|next dev/.test(text)) problems.push('next dev is ruled out (OOM-killed at 12.7 GB; cold compile misses the webServer timeout)');
+  if (!/npm run build/.test(text)) problems.push('the production build step is missing');
+  return problems;
+}
+
+describe(`${WORKFLOW}: shape`, () => {
+  const text = code(raw);
+
+  it('holds every rule', () => {
+    assert.deepEqual(shapeProblems(text), []);
+  });
+
+  it('every step has a one-line comment saying what it proves', () => {
+    const lines = raw.split('\n');
+    for (const name of STEP_NAMES) {
+      const i = lines.findIndex((l) => l.trim() === `- name: ${name}`);
+      assert.ok(i > 0, `step "${name}" found`);
+      // walk up over blank lines to the comment block
+      let j = i - 1;
+      while (j >= 0 && lines[j].trim() === '') j -= 1;
+      assert.match(lines[j], /^\s*#/, `step "${name}" has a comment above it`);
+      let block = '';
+      while (j >= 0 && /^\s*#/.test(lines[j])) { block = `${lines[j]}\n${block}`; j -= 1; }
+      assert.match(block, /Proves/, `step "${name}" says what it proves`);
+    }
+  });
+
+  it('the header states the three-state rule, the probe, and where the facts come from', () => {
+    const header = raw.split('\n').filter((l) => l.startsWith('#')).join('\n');
+    for (const must of ['NON-BLOCKING', 'red by design', 'probe_only', 'docs/RUNNER.md', 'SAVED ONLY AFTER A FULLY GREEN JOB', 'watch-e2e-not-gated', 'cdn.playwright.dev', 'INPUT_<NAME>']) {
+      assert.ok(header.includes(must), `header must say: ${must}`);
+    }
+  });
+
+  it('control: each predicate fires on a deliberately broken copy', () => {
+    const broken = [
+      [text.replace('name: Website E2E — Nightly', 'name: Website E2E - Nightly'), /name is/],
+      [text.replace("- cron: '0 4 * * *'", "- cron: '0 3 * * *'"), /no nightly schedule/],
+      [text.replace('          - system\n', ''), /subset input/],
+      [text.replace("default: '2'", "default: '1'"), /workers input/],
+      [text.replace('default: false', 'default: true'), /probe_only input/],
+      [text.replace('  workflow_dispatch:', '  pull_request:\n    branches: [main]\n  workflow_dispatch:'), /unexpected triggers pull_request/],
+      [text.replace('runs-on: self', 'runs-on: ubuntu-latest'), /runs-on: self/],
+      [text.replace('timeout-minutes: 45', 'timeout-minutes: 60'), /timeout-minutes/],
+      [text.replace('- name: Summarise', '- name: Summary'), /step order/],
+      [text.replace('--reporter=line,json', '--reporter=html'), /--reporter=line/],
+      [text.replace('E2E_WORKERS="${INPUT_WORKERS:-2}"', 'E2E_WORKERS=1'), /workers input with default 2/],
+      [text.replace('export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"\n          cd website', 'export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"\n          cd website'), /PLAYWRIGHT_BROWSERS_PATH is not the workspace-relative/],
+      [text.replace('path: website/.pw', 'path: ~/.cache/ms-playwright'), /cache path/],
+      [`${text}\n        env:\n          T: \${{ secrets.X }}`, /references secrets\./],
+      [text.replace('npx playwright install chromium', 'npx playwright install --with-deps chromium'), /--with-deps/],
+      [text.replace('npm run build', 'npm run dev'), /next dev is ruled out|production build step is missing/],
+      [text.replace('echo "$RC" > .gatetest-e2e/playwright-exit', 'true'), /exit code is not recorded/],
+      [text.replace('            sed \'s/^/  - /\' "$NC"\n            exit 1', '            sed \'s/^/  - /\' "$NC"\n            exit 0'), /exit 1 on a non-empty not-checked/],
+      [text.replace('      - name: Verdict — what was NOT checked\n        if: always()', '      - name: Verdict — what was NOT checked'), /run after a failure/],
+      [text.replace('        continue-on-error: true\n        uses: actions/upload-artifact@v4', '        uses: actions/upload-artifact@v4').replace('      - name: Run Playwright\n', '      - name: Run Playwright\n        continue-on-error: true\n'), /continue-on-error on Run Playwright/],
+      [text.replace('uses: actions/cache@v4', 'uses: some-org/cache@v4'), /outside Gluecron's built-ins|not actions\/cache/],
+    ];
+    for (const [mutant, expect] of broken) {
+      assert.notEqual(mutant, text, `mutation applied: ${expect}`);
+      const problems = shapeProblems(mutant);
+      assert.ok(problems.some((p) => expect.test(p)), `must flag ${expect}; got: ${problems.join(' | ') || '(none)'}`);
+    }
+  });
+});
+
+// --- the summariser -----------------------------------------------------------
+
+/** A minimal report in the real shape (`--reporter=json`, Playwright 1.60). */
+function report({ failures = [] } = {}) {
+  const test = (project, status) => ({ projectName: project, status, expectedStatus: 'passed', results: [] });
+  const specs = [
+    { title: 'og:url names the site', file: 'landing.spec.ts', line: 92, column: 3, ok: !failures.includes('landing:92'), tests: ['white-1440', 'black-1440'].map((p) => test(p, failures.includes('landing:92') ? 'unexpected' : 'expected')) },
+    { title: 'tap targets', file: 'tap-targets.spec.ts', line: 10, column: 3, ok: true, tests: [test('white-390', 'expected')] },
+  ];
+  const adminSpec = { title: 'not ready names the missing variable', file: 'admin-health.spec.ts', line: 169, column: 3, ok: !failures.includes('admin:169'), tests: [test('system', failures.includes('admin:169') ? 'unexpected' : 'expected')] };
+  const unexpected = failures.reduce((n, f) => n + (f === 'landing:92' ? 2 : 1), 0);
+  return {
+    config: {},
+    suites: [
+      { title: 'landing.spec.ts', file: 'landing.spec.ts', specs: [], suites: [{ title: 'landing', file: 'landing.spec.ts', specs: [specs[0]], suites: [] }] },
+      { title: 'tap-targets.spec.ts', file: 'tap-targets.spec.ts', specs: [specs[1]], suites: [] },
+      { title: 'admin-health.spec.ts', file: 'admin-health.spec.ts', specs: [adminSpec], suites: [] },
+    ],
+    errors: [],
+    stats: { startTime: '2026-10-24T04:00:00.000Z', duration: 765_900, expected: 4 - unexpected, skipped: 1, unexpected, flaky: 0 },
+  };
+}
+
+describe('scripts/ops/e2e-summary.js', () => {
+  it('control: a clean report has the counts and no failing file', () => {
+    const s = summarize(report());
+    assert.deepEqual(s.counts, { expected: 4, unexpected: 0, flaky: 0, skipped: 1, total: 5 });
+    assert.deepEqual(s.failingFiles, []);
+    assert.match(render(s), /^e2e: passed=4 failed=0 flaky=0 skipped=1 total=5 duration=766s\nfailing files: none$/);
+  });
+
+  it('names each failing file with its count and projects, worst first, and every failing test', () => {
+    const s = summarize(report({ failures: ['landing:92', 'admin:169'] }));
+    assert.deepEqual(s.counts, { expected: 1, unexpected: 3, flaky: 0, skipped: 1, total: 5 });
+    assert.deepEqual(s.failingFiles, [
+      { file: 'landing.spec.ts', unexpected: 2, projects: ['black-1440', 'white-1440'] },
+      { file: 'admin-health.spec.ts', unexpected: 1, projects: ['system'] },
+    ]);
+    const text = render(s);
+    assert.match(text, /failing files \(2\):\n  - landing\.spec\.ts: 2 \[black-1440, white-1440\]\n  - admin-health\.spec\.ts: 1 \[system\]/);
+    assert.match(text, /landing\.spec\.ts:92 \[white-1440\] og:url names the site/);
+    assert.match(text, /admin-health\.spec\.ts:169 \[system\] not ready names the missing variable/);
+  });
+
+  it('caps the per-test lines but never the failing-file list (control pair at the boundary)', () => {
+    const many = (n) => {
+      const r = report();
+      r.suites = Array.from({ length: n }, (_, i) => ({
+        title: `f${i}.spec.ts`, file: `f${i}.spec.ts`, suites: [],
+        specs: [{ title: `t${i}`, file: `f${i}.spec.ts`, line: 1, column: 1, ok: false, tests: [{ projectName: 'system', status: 'unexpected', results: [] }] }],
+      }));
+      r.stats = { duration: 0, expected: 0, skipped: 0, unexpected: n, flaky: 0 };
+      return render(summarize(r));
+    };
+    const at = many(MAX_TEST_LINES);
+    assert.doesNotMatch(at, /and \d+ more/);
+    assert.equal((at.match(/^  - f\d+\.spec\.ts/gm) || []).length, MAX_TEST_LINES);
+    const over = many(MAX_TEST_LINES + 1);
+    assert.match(over, /and 1 more failing test/);
+    assert.equal((over.match(/^  - f\d+\.spec\.ts/gm) || []).length, MAX_TEST_LINES + 1, 'every failing file still listed');
+  });
+
+  it('a spec file is taken from the nearest suite when the spec carries none', () => {
+    const r = report({ failures: ['admin:169'] });
+    delete r.suites[2].specs[0].file;
+    assert.equal(summarize(r).failingFiles[0].file, 'admin-health.spec.ts');
+  });
+
+  it('refuses a non-report instead of counting zero (Doctrine #1)', () => {
+    assert.throws(() => summarize({ suites: [] }), /not a Playwright JSON report/);
+    assert.throws(() => summarize(null), /not a Playwright JSON report/);
+  });
+
+  it('CLI: exit 2 with a reason for a missing or non-JSON file, 0 with the summary for a real one', () => {
+    const out = [];
+    const err = [];
+    const io = { stdout: (s) => out.push(s), stderr: (s) => err.push(s) };
+    assert.equal(main([], io), 2);
+    assert.match(err.pop(), /usage/);
+    assert.equal(main([path.join(__dirname, 'no-such-results.json')], io), 2);
+    assert.match(err.pop(), /cannot read/);
+    const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e2e-summary-'));
+    const file = path.join(tmp, 'results.json');
+    fs.writeFileSync(file, JSON.stringify(report({ failures: ['landing:92'] })));
+    assert.equal(main([file], io), 0);
+    assert.match(out.pop(), /failed=2[\s\S]*landing\.spec\.ts: 2/);
+    fs.writeFileSync(file, '{"stats":{}}');
+    assert.equal(main([file], io), 2);
+    assert.match(err.pop(), /not a Playwright JSON report/);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+});
