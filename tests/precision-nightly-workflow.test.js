@@ -116,9 +116,27 @@ function shapeProblems(text) {
   if (!/rm -rf \.gatetest-precision/.test(facts)) problems.push('Runner facts does not clear last night\'s state');
 
   const install = String((byName['Install root dependencies'] || {}).run || '');
-  if (!/if ! npm ci --ignore-scripts /.test(install)) problems.push('the install is not npm ci --ignore-scripts');
+  if (!/if ! timeout -k 30 \d+ npm ci --ignore-scripts /.test(install)) problems.push('the install is not npm ci --ignore-scripts under a timeout');
   if (/install-workspaces|cd website/.test(install)) problems.push('the install reaches beyond the root (the corpus needs the root only)');
 
+  // The run deadline (PR 6974 review b51e6448, note 6): Runner facts records
+  // it from the job budget less a reserve, and every work step caps its
+  // timeout at the time left, so no hang can spend the Verdict's minutes.
+  const budgetMin = Number((/^\s*BUDGET_MIN=(\d+)$/m.exec(facts) || [])[1]);
+  const reserveMin = Number((/^\s*RESERVE_MIN=(\d+)$/m.exec(facts) || [])[1]);
+  if (budgetMin !== job['timeout-minutes']) problems.push(`the run deadline's BUDGET_MIN (${budgetMin}) is not the job's timeout-minutes (${job['timeout-minutes']})`);
+  if (!(reserveMin >= 3)) problems.push(`the run deadline keeps ${reserveMin} minutes for the evidence and the Verdict (needs at least 3)`);
+  if (!/\(BUDGET_MIN - RESERVE_MIN\) \* 60 \)\) > \.gatetest-precision\/deadline/.test(facts)) problems.push('Runner facts does not write the run deadline');
+  const budgetProblems = (name, run) => {
+    const out = [];
+    if (!/LEFT=\$\(\( \$\(cat "\$D\/deadline"\) - \$\(date \+%s\) \)\)/.test(run)) out.push(`${name} does not read the run deadline`);
+    if (!/if \[ "\$LEFT" -lt 60 \]; then\n\s*echo "[^"]*: the job's time budget was spent before this step started[^"]*" >> "\$D\/not-checked\.txt"[\s\S]*?exit 0/.test(run)) out.push(`${name} does not record NOT CHECKED when the budget is spent`);
+    const cap = Number((/^\s*CAP=(\d+)$/m.exec(run) || [])[1]);
+    if (!(cap > 0 && cap <= 1680)) out.push(`${name}: CAP ${cap} is not a limit under the 30-minute step cap`);
+    if (!/if \[ "\$LEFT" -lt "\$CAP" \]; then CAP="\$LEFT"; fi/.test(run)) out.push(`${name} does not cap its timeout at the time left`);
+    if (!/timeout -k 30 "\$CAP" /.test(run)) out.push(`${name} is not wrapped in timeout "$CAP"`);
+    return out;
+  };
   const expectCmd = {
     'Known-good corpus (strict)': /node bin\/gatetest-reliability\.js --corpus reliability-corpus --category known-good --strict/,
     'Known-bad corpus (strict)': /node bin\/gatetest-reliability\.js --corpus reliability-corpus --category known-bad --strict/,
@@ -129,6 +147,7 @@ function shapeProblems(text) {
     if (!re.test(run)) problems.push(`${n} does not run its command`);
     const key = { 'Known-good corpus (strict)': 'known-good', 'Known-bad corpus (strict)': 'known-bad', Determinism: 'determinism' }[n];
     if (!new RegExp(`echo "\\$RC" > "\\$D/${key}\\.exit"[\\s\\S]*exit "\\$RC"`).test(run)) problems.push(`${n}: the exit code is not recorded and returned`);
+    problems.push(...budgetProblems(n, run));
   }
 
   // The shard wiring: step k runs `--shard k/N` with N read from the validated file, skips when k > N.
@@ -140,7 +159,7 @@ function shapeProblems(text) {
     if (!/if \[ "\$K" -gt "\$N" \]; then echo "shard \$K: not used/.test(run)) problems.push(`${n} does not skip when its index is past the shard count`);
     if (!/node scripts\/real-world-precision\.js --shard "\$K\/\$N" --write-json "\$D\/shard-\$K\.json" --reports-dir "\$D\/reports"/.test(run)) problems.push(`${n} does not run --shard "$K/$N" with --write-json and --reports-dir`);
     if (/--ratchet/.test(run)) problems.push(`${n} runs --ratchet (a ratchet needs the whole corpus on the merged tree)`);
-    if (!/timeout -k 30 1680 /.test(run)) problems.push(`${n} is not wrapped in timeout 1680 (under the 30-minute step cap, so a hang is exit 124 the verdict can name)`);
+    problems.push(...budgetProblems(n, run));
     if (!/TMPDIR="\$\(mktemp -d\)"[\s\S]*rm -rf "\$TMPDIR"/.test(run)) problems.push(`${n} does not clone into a private TMPDIR it removes`);
     if (!/echo "\$RC" > "\$D\/shard-\$K\.exit"[\s\S]*exit "\$RC"/.test(run)) problems.push(`${n}: the exit code is not recorded and returned`);
   });
@@ -152,7 +171,13 @@ function shapeProblems(text) {
   if (!/NOT CHECKED tonight\. This run is red on purpose/.test(verdict)) problems.push('the verdict does not say the red is on purpose');
   if (!/for K in \$\(seq 1 "\$N"\); do/.test(verdict)) problems.push('the verdict does not walk shards 1..N');
   if (!/node scripts\/ops\/precision-verdict\.js --not-checked-file "\$NC" "\$\{FILES\[@\]\}"/.test(verdict)) problems.push('the verdict does not run precision-verdict.js over the shard JSONs with --not-checked-file');
-  if (!/124\|137\) echo "\$key: stopped by the step timeout/.test(verdict)) problems.push('the verdict does not name a step timeout (exit 124/137) as NOT CHECKED');
+  if (!/124\|137\) echo "\$key: stopped by its time limit/.test(verdict)) problems.push('the verdict does not name a time limit (exit 124/137) as NOT CHECKED');
+  if (!/if grep -q "\^\$key:" "\$NC"; then return 0; fi/.test(verdict)) problems.push('the verdict counts a part twice when its step already recorded NOT CHECKED');
+  // pipefail wherever a step pipes (note 5): a pipe stage's failure must not be swallowed by the last stage.
+  for (const st of steps) {
+    const run = String(st.run || '').replace(/\|\|/g, '');
+    if (/\s\|\s/.test(run) && !/^\s*set -o pipefail$/m.test(String(st.run))) problems.push(`${st.name} pipes without set -o pipefail`);
+  }
 
   const upload = byName['Upload evidence'] || {};
   if (!/^actions\/upload-artifact@/.test(String(upload.uses))) problems.push('Upload evidence is not actions/upload-artifact');
@@ -232,13 +257,22 @@ describe(`${WORKFLOW}: shape`, () => {
       [shard2(text, 'K=2', 'K=1'), /Real-world shard 2 is not shard K=2/],
       [shard2(text, 'if [ "$K" -gt "$N" ]; then echo "shard $K: not used', 'if false; then echo "shard $K: not used'), /shard 2 does not skip/],
       [shard2(text, '--shard "$K/$N"', '--shard "1/1"'), /shard 2 does not run --shard/],
-      [shard2(text, 'timeout -k 30 1680 node scripts/real-world', 'node scripts/real-world'), /shard 2 is not wrapped in timeout/],
+      [shard2(text, 'timeout -k 30 "$CAP" node scripts/real-world', 'node scripts/real-world'), /shard 2 is not wrapped in timeout/],
+      [shard2(text, 'if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi', ''), /shard 2 does not cap its timeout at the time left/],
+      [shard2(text, 'CAP=1200', 'CAP=1800'), /shard 2: CAP 1800 is not a limit under the 30-minute step cap/],
+      [text.replace('timeout -k 30 "$CAP" node scripts/determinism-check.js', 'node scripts/determinism-check.js'), /Determinism is not wrapped in timeout/],
+      [text.replace('BUDGET_MIN=55', 'BUDGET_MIN=60'), /BUDGET_MIN \(60\) is not the job's timeout-minutes \(55\)/],
+      [text.replace('RESERVE_MIN=5', 'RESERVE_MIN=0'), /keeps 0 minutes/],
+      [text.replace('if ! timeout -k 30 600 npm ci', 'if ! npm ci'), /npm ci --ignore-scripts under a timeout/],
+      [text.replace('            if grep -q "^$key:" "$NC"; then return 0; fi\n', ''), /counts a part twice/],
+      [text.replace('      - name: Collect evidence\n        if: always()\n        run: |\n          set -o pipefail\n', '      - name: Collect evidence\n        if: always()\n        run: |\n'), /Collect evidence pipes without set -o pipefail/],
+      [text.replace('      - name: Runner facts\n        run: |\n          set -o pipefail\n', '      - name: Runner facts\n        run: |\n'), /Runner facts pipes without set -o pipefail/],
       [shard2(text, '          rm -rf "$TMPDIR"\n', ''), /shard 2 does not clone into a private TMPDIR/],
       [shard2(text, '--reports-dir "$D/reports"', '--reports-dir "$D/reports" --ratchet'), /--ratchet/],
       [text.replace('for K in $(seq 1 "$N"); do', 'for K in 1 2 3; do'), /walk shards 1\.\.N/],
       [text.replace('precision-verdict.js --not-checked-file "$NC" "${FILES[@]}"', 'precision-verdict.js "${FILES[@]}"'), /precision-verdict\.js over the shard JSONs/],
       [text.replace('            sed \'s/^/  - /\' "$NC"\n            exit 1', '            sed \'s/^/  - /\' "$NC"\n            exit 0'), /exit 1 on a non-empty not-checked/],
-      [text.replace('124|137) echo "$key: stopped by the step timeout', '137) echo "$key: stopped by the step timeout'), /exit 124\/137/],
+      [text.replace('124|137) echo "$key: stopped by its time limit', '137) echo "$key: stopped by its time limit'), /exit 124\/137/],
       [text.replace('path: .gatetest-precision/artifact', 'path: .gatetest-precision'), /upload path/],
       [text.replace('        continue-on-error: true\n        uses: actions/upload-artifact@v4', '        uses: actions/upload-artifact@v4').replace('      - name: Determinism\n        if: always()\n', '      - name: Determinism\n        if: always()\n        continue-on-error: true\n'), /continue-on-error on Determinism/],
       [text.replace('git checkout -- "$f"', 'echo "$f"'), /restore step/],
@@ -273,7 +307,7 @@ const MANIFEST = { repos: [
   { name: 'NodeGoat', sha: 'cccc', minBlocking: 40 },
 ] };
 
-function workspace({ job = 'all', shards = '2', installed = true } = {}) {
+function workspace({ job = 'all', shards = '2', installed = true, deadlineIn = 3000 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'precision-wf-'));
   const D = path.join(dir, '.gatetest-precision');
   fs.mkdirSync(path.join(D, 'artifact'), { recursive: true });
@@ -281,6 +315,7 @@ function workspace({ job = 'all', shards = '2', installed = true } = {}) {
   if (job !== null) fs.writeFileSync(path.join(D, 'job'), `${job}\n`);
   if (shards !== null) fs.writeFileSync(path.join(D, 'shards'), `${shards}\n`);
   if (installed) fs.writeFileSync(path.join(D, 'installed'), '');
+  fs.writeFileSync(path.join(D, 'deadline'), `${Math.floor(Date.now() / 1000) + deadlineIn}\n`);
   // The real verdict script, reading a fixture manifest through the default path.
   fs.mkdirSync(path.join(dir, 'scripts', 'ops'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'reliability-corpus'), { recursive: true });
@@ -324,6 +359,31 @@ describe(`${WORKFLOW}: the shard steps`, () => {
     const tmp = /tmp=(\S+)/.exec(log)[1];
     assert.ok(!fs.existsSync(tmp), 'the private TMPDIR was removed');
     assert.equal(fs.readFileSync(P(dir, 'shard-2.exit'), 'utf8').trim(), '1');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it('a shard step that starts with the budget spent records NOT CHECKED, runs nothing, and the verdict names it once', () => {
+    const dir = workspace({ shards: '2', deadlineIn: 30 });
+    const s = runStep('Real-world shard 2', dir);
+    assert.equal(s.code, 0, s.out);
+    assert.match(s.out, /NOT CHECKED: no time left in the job budget for shard-2/);
+    assert.ok(!fs.existsSync(path.join(dir, 'fake.log')), 'the scan never started');
+    assert.equal(fs.readFileSync(P(dir, 'not-checked.txt'), 'utf8'), "shard-2: the job's time budget was spent before this step started, so what shard 2/2 would have measured is unknown\n");
+    write(dir, 'shard-1.json', shardJson(1, 2, [r('express', 'aaaa', 0, { ceiling: 0 }), r('NodeGoat', 'cccc', 41, { floor: 40 })], ['express', 'NodeGoat']));
+    for (const k of ['known-good', 'known-bad', 'determinism', 'shard-1']) write(dir, `${k}.exit`, '0\n');
+    const v = runStep('Verdict — what was NOT checked', dir);
+    assert.equal(v.code, 1);
+    assert.match(v.out, /red on purpose[\s\S]*- shard-2: the job's time budget was spent/);
+    assert.equal((v.out.match(/^\s+- shard-2:/gm) || []).length, 1, 'named once, not also as "never finished"');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it('a step with less time left than its limit gets only the time left', () => {
+    const dir = workspace({ shards: '1', deadlineIn: 200 });
+    fs.mkdirSync(path.join(dir, 'shim'));
+    fs.writeFileSync(path.join(dir, 'shim', 'timeout'), '#!/bin/sh\necho "timeout $*" >> "$FAKE_LOG"\nshift 3\nexec "$@"\n', { mode: 0o755 });
+    const s = runStep('Real-world shard 1', dir, { PATH: `${path.join(dir, 'shim')}:${process.env.PATH}` });
+    assert.equal(s.code, 0, s.out);
+    const cap = Number(/^timeout -k 30 (\d+) node/m.exec(fs.readFileSync(path.join(dir, 'fake.log'), 'utf8'))[1]);
+    assert.ok(cap <= 200 && cap >= 190, `capped at the time left, got ${cap}`);
     fs.rmSync(dir, { recursive: true, force: true });
   });
   it('a shard step past the shard count does nothing and is green', () => {
@@ -375,7 +435,7 @@ describe(`${WORKFLOW}: the verdict on synthetic states`, () => {
     write(dir, 'shard-2.exit', '124\n');
     const v = runStep(VERDICT, dir);
     assert.equal(v.code, 1);
-    assert.match(v.out, /- shard-2: stopped by the step timeout \(exit 124\)/);
+    assert.match(v.out, /- shard-2: stopped by its time limit \(exit 124: the step.s timeout or the run deadline\)/);
     assert.doesNotMatch(v.out, /shard-2: FAILED/);
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -425,7 +485,7 @@ describe(`${WORKFLOW}: Runner facts validates the inputs once`, () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'precision-facts-'));
     const res = runStep('Runner facts', dir, env);
     const read = (f) => (fs.existsSync(path.join(dir, '.gatetest-precision', f)) ? fs.readFileSync(path.join(dir, '.gatetest-precision', f), 'utf8').trim() : null);
-    const out = { ...res, job: read('job'), shards: read('shards') };
+    const out = { ...res, job: read('job'), shards: read('shards'), deadline: Number(read('deadline')) };
     fs.rmSync(dir, { recursive: true, force: true });
     return out;
   };
@@ -434,6 +494,8 @@ describe(`${WORKFLOW}: Runner facts validates the inputs once`, () => {
     assert.equal(f.code, 0, f.out);
     assert.equal(f.job, 'all');
     assert.equal(f.shards, '3');
+    const left = f.deadline - Math.floor(Date.now() / 1000);
+    assert.ok(left > 49 * 60 && left <= 50 * 60, `deadline is the 55-minute budget less 5, got ${left} s`);
     for (const t of ['go', 'python3', 'ruby', 'java']) assert.match(f.out, new RegExp(`toolchain ${t}: `));
   });
   it('a bad job or a shard count outside 1-4 is red and writes nothing for the later steps', () => {
@@ -442,6 +504,7 @@ describe(`${WORKFLOW}: Runner facts validates the inputs once`, () => {
       assert.equal(f.code, 1, JSON.stringify(env));
       assert.equal(f.job, null);
       assert.equal(f.shards, null);
+      assert.equal(f.deadline, 0, 'no deadline either');
     }
   });
 });

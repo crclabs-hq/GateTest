@@ -20,9 +20,16 @@ name: Precision corpus — Nightly
 #     so it runs as SHARD STEPS: `--shard k/N` scans every N-th repo of the
 #     manifest (scripts/real-world-precision.js shardOf), so each repo is in
 #     exactly one shard. The `shards` input picks N (1-4, default 3); there are
-#     four shard steps and a step whose k > N says so and does nothing. Each
-#     shard wraps itself in `timeout 1680` so a hung scan is exit 124 inside
-#     the step and the verdict can name it, not the step reaper.
+#     four shard steps and a step whose k > N says so and does nothing.
+#   - THE RUN DEADLINE. One job budget is not enough on its own: four hung
+#     shards could spend it before the Verdict runs. Runner facts records a
+#     deadline (the 55-minute budget less 5 minutes kept for the evidence and
+#     the Verdict), and every work step wraps itself in `timeout` capped at
+#     its own limit (shard and determinism 1200 s, each corpus 600 s, the
+#     install 600 s — all under the 30-minute step cap) or the time left,
+#     whichever is less. A hang is exit 124 inside the step, which the verdict
+#     names; a step that starts with under a minute left writes its own NOT
+#     CHECKED line and does not run.
 #   - With `timeout-minutes` the job gets one budget (src/lib/run-timeouts.ts);
 #     55, under the 60-minute run cap fleet-crawl.yml cites. Measured on a
 #     4-vCPU box (2026-10-24): shards 310 / 249 / 150 s, known-good 11 s,
@@ -85,6 +92,7 @@ jobs:
       # later step; clears last night's state from a shared checkout.
       - name: Runner facts
         run: |
+          set -o pipefail
           echo "node=$(node --version 2>/dev/null || echo none) npm=$(npm --version 2>/dev/null || echo none)"
           echo "git=$(git --version)"
           if [ -r /proc/meminfo ]; then grep -E "MemTotal|MemAvailable" /proc/meminfo; fi
@@ -116,6 +124,14 @@ jobs:
           esac
           echo "$JOB" > .gatetest-precision/job
           echo "$SHARDS" > .gatetest-precision/shards
+          # The run deadline: the job budget (timeout-minutes, below) less a
+          # reserve for Collect, Upload, Restore and the Verdict. Every work
+          # step caps its own timeout at the time left, so no hang can spend
+          # the budget the Verdict needs.
+          BUDGET_MIN=55
+          RESERVE_MIN=5
+          echo $(( $(date +%s) + (BUDGET_MIN - RESERVE_MIN) * 60 )) > .gatetest-precision/deadline
+          echo "deadline: work must end by $(date -u -d "@$(cat .gatetest-precision/deadline)" +%H:%M:%SZ) (${BUDGET_MIN}-minute budget, ${RESERVE_MIN} kept for the verdict)"
 
       # Proves: the root lockfile installs on this runner. Root only: the
       # corpus, the determinism check and the scanner need nothing from
@@ -123,7 +139,7 @@ jobs:
       - name: Install root dependencies
         run: |
           if [ ! -f .gatetest-precision/job ]; then echo "skipped: Runner facts did not validate the inputs"; exit 1; fi
-          if ! npm ci --ignore-scripts --no-audit --no-fund; then
+          if ! timeout -k 30 600 npm ci --ignore-scripts --no-audit --no-fund; then
             echo "install: npm ci --ignore-scripts failed at the root, so no corpus ran" >> .gatetest-precision/not-checked.txt
             echo "NOT CHECKED: the root dependencies did not install"
             exit 1
@@ -139,10 +155,18 @@ jobs:
           if [ ! -f "$D/job" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
           case "$(cat "$D/job")" in all|known) ;; *) echo "not selected (job=$(cat "$D/job"))"; exit 0 ;; esac
           if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then
+            echo "known-good: the job's time budget was spent before this step started, so whether clean code stays clean is unknown" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: no time left in the job budget for known-good"
+            exit 0
+          fi
+          CAP=600
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
           export GATETEST_NO_TELEMETRY=1
           START=$(date +%s)
           RC=0
-          timeout -k 30 1680 node bin/gatetest-reliability.js --corpus reliability-corpus --category known-good --strict || RC=$?
+          timeout -k 30 "$CAP" node bin/gatetest-reliability.js --corpus reliability-corpus --category known-good --strict || RC=$?
           echo "$RC" > "$D/known-good.exit"
           echo "known-good: exit $RC after $(( $(date +%s) - START )) s"
           exit "$RC"
@@ -156,10 +180,18 @@ jobs:
           if [ ! -f "$D/job" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
           case "$(cat "$D/job")" in all|known) ;; *) echo "not selected (job=$(cat "$D/job"))"; exit 0 ;; esac
           if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then
+            echo "known-bad: the job's time budget was spent before this step started, so whether planted bugs are still caught is unknown" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: no time left in the job budget for known-bad"
+            exit 0
+          fi
+          CAP=600
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
           export GATETEST_NO_TELEMETRY=1
           START=$(date +%s)
           RC=0
-          timeout -k 30 1680 node bin/gatetest-reliability.js --corpus reliability-corpus --category known-bad --strict || RC=$?
+          timeout -k 30 "$CAP" node bin/gatetest-reliability.js --corpus reliability-corpus --category known-bad --strict || RC=$?
           echo "$RC" > "$D/known-bad.exit"
           echo "known-bad: exit $RC after $(( $(date +%s) - START )) s"
           exit "$RC"
@@ -173,10 +205,18 @@ jobs:
           if [ ! -f "$D/job" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
           case "$(cat "$D/job")" in all|determinism) ;; *) echo "not selected (job=$(cat "$D/job"))"; exit 0 ;; esac
           if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then
+            echo "determinism: the job's time budget was spent before this step started, so whether the same tree gives the same findings is unknown" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: no time left in the job budget for determinism"
+            exit 0
+          fi
+          CAP=1200
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
           export GATETEST_NO_TELEMETRY=1
           START=$(date +%s)
           RC=0
-          timeout -k 30 1680 node scripts/determinism-check.js || RC=$?
+          timeout -k 30 "$CAP" node scripts/determinism-check.js || RC=$?
           echo "$RC" > "$D/determinism.exit"
           echo "determinism: exit $RC after $(( $(date +%s) - START )) s"
           exit "$RC"
@@ -195,12 +235,20 @@ jobs:
           N="$(cat "$D/shards")"
           if [ "$K" -gt "$N" ]; then echo "shard $K: not used (shards=$N)"; exit 0; fi
           if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then
+            echo "shard-$K: the job's time budget was spent before this step started, so what shard $K/$N would have measured is unknown" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: no time left in the job budget for shard-$K"
+            exit 0
+          fi
+          CAP=1200
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
           export GATETEST_NO_TELEMETRY=1
           TMPDIR="$(mktemp -d)"
           export TMPDIR
           START=$(date +%s)
           RC=0
-          timeout -k 30 1680 node scripts/real-world-precision.js --shard "$K/$N" --write-json "$D/shard-$K.json" --reports-dir "$D/reports" || RC=$?
+          timeout -k 30 "$CAP" node scripts/real-world-precision.js --shard "$K/$N" --write-json "$D/shard-$K.json" --reports-dir "$D/reports" || RC=$?
           echo "$RC" > "$D/shard-$K.exit"
           echo "shard $K/$N: exit $RC after $(( $(date +%s) - START )) s"
           rm -rf "$TMPDIR"
@@ -218,12 +266,20 @@ jobs:
           N="$(cat "$D/shards")"
           if [ "$K" -gt "$N" ]; then echo "shard $K: not used (shards=$N)"; exit 0; fi
           if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then
+            echo "shard-$K: the job's time budget was spent before this step started, so what shard $K/$N would have measured is unknown" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: no time left in the job budget for shard-$K"
+            exit 0
+          fi
+          CAP=1200
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
           export GATETEST_NO_TELEMETRY=1
           TMPDIR="$(mktemp -d)"
           export TMPDIR
           START=$(date +%s)
           RC=0
-          timeout -k 30 1680 node scripts/real-world-precision.js --shard "$K/$N" --write-json "$D/shard-$K.json" --reports-dir "$D/reports" || RC=$?
+          timeout -k 30 "$CAP" node scripts/real-world-precision.js --shard "$K/$N" --write-json "$D/shard-$K.json" --reports-dir "$D/reports" || RC=$?
           echo "$RC" > "$D/shard-$K.exit"
           echo "shard $K/$N: exit $RC after $(( $(date +%s) - START )) s"
           rm -rf "$TMPDIR"
@@ -240,12 +296,20 @@ jobs:
           N="$(cat "$D/shards")"
           if [ "$K" -gt "$N" ]; then echo "shard $K: not used (shards=$N)"; exit 0; fi
           if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then
+            echo "shard-$K: the job's time budget was spent before this step started, so what shard $K/$N would have measured is unknown" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: no time left in the job budget for shard-$K"
+            exit 0
+          fi
+          CAP=1200
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
           export GATETEST_NO_TELEMETRY=1
           TMPDIR="$(mktemp -d)"
           export TMPDIR
           START=$(date +%s)
           RC=0
-          timeout -k 30 1680 node scripts/real-world-precision.js --shard "$K/$N" --write-json "$D/shard-$K.json" --reports-dir "$D/reports" || RC=$?
+          timeout -k 30 "$CAP" node scripts/real-world-precision.js --shard "$K/$N" --write-json "$D/shard-$K.json" --reports-dir "$D/reports" || RC=$?
           echo "$RC" > "$D/shard-$K.exit"
           echo "shard $K/$N: exit $RC after $(( $(date +%s) - START )) s"
           rm -rf "$TMPDIR"
@@ -263,12 +327,20 @@ jobs:
           N="$(cat "$D/shards")"
           if [ "$K" -gt "$N" ]; then echo "shard $K: not used (shards=$N)"; exit 0; fi
           if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then
+            echo "shard-$K: the job's time budget was spent before this step started, so what shard $K/$N would have measured is unknown" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: no time left in the job budget for shard-$K"
+            exit 0
+          fi
+          CAP=1200
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
           export GATETEST_NO_TELEMETRY=1
           TMPDIR="$(mktemp -d)"
           export TMPDIR
           START=$(date +%s)
           RC=0
-          timeout -k 30 1680 node scripts/real-world-precision.js --shard "$K/$N" --write-json "$D/shard-$K.json" --reports-dir "$D/reports" || RC=$?
+          timeout -k 30 "$CAP" node scripts/real-world-precision.js --shard "$K/$N" --write-json "$D/shard-$K.json" --reports-dir "$D/reports" || RC=$?
           echo "$RC" > "$D/shard-$K.exit"
           echo "shard $K/$N: exit $RC after $(( $(date +%s) - START )) s"
           rm -rf "$TMPDIR"
@@ -281,6 +353,7 @@ jobs:
       - name: Collect evidence
         if: always()
         run: |
+          set -o pipefail
           D=.gatetest-precision
           mkdir -p "$D/artifact"
           for f in "$D"/shard-*.json "$D"/not-checked.txt; do
@@ -317,11 +390,12 @@ jobs:
         if: always()
         run: |
           if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo "not a git checkout; nothing to restore"; exit 0; fi
-          CHANGED="$(git diff --name-only)"
-          if [ -z "$CHANGED" ]; then echo "no tracked file changed"; exit 0; fi
+          mapfile -t CHANGED < <(git diff --name-only)
+          if [ "${#CHANGED[@]}" -eq 0 ]; then echo "no tracked file changed"; exit 0; fi
           echo "tracked files the run rewrote (checked out again):"
-          printf '%s\n' "$CHANGED" | sed 's/^/  - /'
-          printf '%s\n' "$CHANGED" | while IFS= read -r f; do git checkout -- "$f"; done
+          for f in "${CHANGED[@]}"; do
+            if git checkout -- "$f"; then echo "  - $f"; else echo "  - $f (could NOT be checked out; the next job sees it changed)"; fi
+          done
           git status --short --untracked-files=no
 
       # Proves: the three states. Red on purpose when a selected part did not
@@ -346,6 +420,8 @@ jobs:
           fi
           part() {
             local key="$1" what="$2" rc
+            # A step that recorded its own NOT CHECKED line (the budget was spent) is not counted twice.
+            if grep -q "^$key:" "$NC"; then return 0; fi
             if [ ! -f "$D/$key.exit" ]; then
               echo "$key: the step never finished, so $what is unknown" >> "$NC"
               return 0
@@ -353,7 +429,7 @@ jobs:
             rc="$(cat "$D/$key.exit")"
             case "$rc" in
               0) echo "$key: passed" ;;
-              124|137) echo "$key: stopped by the step timeout (exit $rc), so $what is unknown" >> "$NC" ;;
+              124|137) echo "$key: stopped by its time limit (exit $rc: the step's timeout or the run deadline), so $what is unknown" >> "$NC" ;;
               *) echo "$key: FAILED (exit $rc)"; FAILED=1 ;;
             esac
           }
