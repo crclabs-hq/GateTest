@@ -82,3 +82,15 @@ export const NAV_ACTIONS = {
   install: { label: "Install Gluecron", href: GLUECRON_DOOR_PATH },
   primary: { label: "Scan free", href: "/playground" },
 } as const;
+
+/**
+ * The header's "Scan free" action. Everywhere but the home page it is the
+ * filled primary button to /playground. On "/" the hero's scan box is the
+ * page's one primary action (onboarding audit 2026-10-08, §3), so the header
+ * points at that box and steps down to an outline: two filled buttons would
+ * leave the visitor choosing between identical promises. The landing spec
+ * asserts this definition, never its own copy of it.
+ */
+export function scanAction(pathname: string | null): { href: string; filled: boolean } {
+  return pathname === "/" ? { href: "#scan", filled: false } : { href: NAV_ACTIONS.primary.href, filled: true };
+}

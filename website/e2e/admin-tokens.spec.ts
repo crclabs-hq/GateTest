@@ -431,8 +431,10 @@ test.describe("admin tokens: theme contract, rail, Geist, theme control", () => 
         const cs = getComputedStyle(document.documentElement);
         return Object.fromEntries(names.map((n) => [n, cs.getPropertyValue(n).trim().toLowerCase()]));
       }, Object.keys(hue.ADMIN_THEME_TOKENS));
+      // Compared as colours, not strings: a production build's minified CSS
+      // writes `#fff` for `#ffffff` (3 failures under `next start`, 2026-10-24).
       for (const [name, values] of Object.entries(hue.ADMIN_THEME_TOKENS)) {
-        expect(computed[name], name).toBe(values[theme.index]);
+        expect(hue.parseColor(computed[name]), `${name} = ${JSON.stringify(computed[name])}`).toEqual(hue.parseColor(values[theme.index]));
       }
 
       const shell = await page.evaluate(() => {
@@ -471,7 +473,7 @@ test.describe("admin tokens: theme contract, rail, Geist, theme control", () => 
     await expect(radios.nth(0)).toHaveAttribute("aria-checked", "true");
     await expect(page.locator("html")).not.toHaveAttribute("data-theme", /.*/);
     const sysBg = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--gt-admin-bg").trim());
-    expect(sysBg).toBe("#000000");
+    expect(hue.parseColor(sysBg), `--gt-admin-bg = ${JSON.stringify(sysBg)}`).toEqual(hue.parseColor(hue.ADMIN_THEME_TOKENS["--gt-admin-bg"][1]));
     await expect(radios.nth(0)).toHaveAttribute("tabindex", "0");
     await expect(radios.nth(1)).toHaveAttribute("tabindex", "-1");
 
