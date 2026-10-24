@@ -846,9 +846,12 @@ class SecurityModule extends BaseModule {
         message: `Scanned ${files.length} source files for SQL injection — none found`,
       });
     } else {
+      // Severity and confidence come from the strongest live constituent
+      // (`_strongestLiveConstituent`): a count never blocks on its own.
       result.addCheck('security:sql-injection-scan', false, {
         message: `Found ${reported} potential SQL injection pattern(s)`,
         suggestion: 'Use parameterised queries (placeholders + a values array) or a tagged-template SQL builder instead of concatenating/interpolating identifiers into SQL text',
+        ...this._rollupStrength(result, 'security:sql-injection:'),
       });
     }
   }
@@ -880,20 +883,48 @@ class SecurityModule extends BaseModule {
   }
 
   /**
-   * Highest confidence among the live (unsuppressed, failing) checks under
-   * `prefix`, or null when none carries a scored confidence — a rollup must
-   * not block harder than the findings it counts. See the secrets rollup.
+   * The strongest live (unsuppressed, failing) constituent under `prefix`,
+   * as `{ severity, confidence }`, or null when there is none — the ONE
+   * definition both pathless rollups (`security:secrets-scan`,
+   * `security:sql-injection-scan`) take their severity and confidence from.
+   *
+   * A rollup is a count, not new evidence. With no file it was scored 1.0
+   * and defaulted to `error`, so it blocked on constituents the gate had
+   * already judged too weak to block: prisma @HEAD (2026-10-24 verdicts,
+   * #93) BLOCKED on "Found 7 potential SQL injection pattern(s)" where six
+   * were test-file hits at 0.6, and django's secrets rollup took
+   * confidence 1.0 from one finding while 17 were test-file warnings.
+   *
+   * "Strongest" is ONE constituent, chosen by severity first (error, then
+   * warning, then info) and confidence second — never the maximum of each
+   * taken separately, which would build an error at 1.0 out of an error at
+   * 0.6 and a warning at 1.0, a rollup stronger than anything it counts.
+   * The rollup therefore blocks exactly when at least one constituent
+   * blocks, and is never more severe or more confident than that one.
+   * `confidence` is null when the chosen constituent carries none (a bare
+   * stub result in unit tests); the caller then leaves the default.
    */
-  _maxLiveConfidence(result, prefix) {
+  _strongestLiveConstituent(result, prefix) {
     if (!result || !Array.isArray(result.checks)) return null;
-    let max = null;
+    const RANK = { error: 0, warning: 1, info: 2 };
+    const rank = (c) => (RANK[c.severity] === undefined ? RANK.error : RANK[c.severity]);
+    const conf = (c) => (typeof c.confidence === 'number' ? c.confidence : null);
+    let best = null;
     for (const c of result.checks) {
       if (!c || c.passed !== false || c.suppressed) continue;
       if (typeof c.name !== 'string' || !c.name.startsWith(prefix)) continue;
-      if (typeof c.confidence !== 'number') continue;
-      if (max === null || c.confidence > max) max = c.confidence;
+      if (!best || rank(c) < rank(best)
+        || (rank(c) === rank(best) && (conf(c) ?? -1) > (conf(best) ?? -1))) best = c;
     }
-    return max;
+    if (!best) return null;
+    return { severity: Object.keys(RANK)[rank(best)], confidence: conf(best) };
+  }
+
+  /** `addCheck` details a rollup inherits from `_strongestLiveConstituent`. */
+  _rollupStrength(result, prefix) {
+    const s = this._strongestLiveConstituent(result, prefix);
+    if (!s) return {};
+    return { severity: s.severity, ...(s.confidence === null ? {} : { confidence: s.confidence }) };
   }
 
   _reportSqlInjection(result, relPath, lineNo) {
@@ -1452,15 +1483,16 @@ class SecurityModule extends BaseModule {
       // which let it BLOCK on findings the same layer had already judged
       // too weak to block (one soft 0.40 finding in src/modules/ took the
       // full suite red, 2026-09-14). The rollup is a count, not new
-      // evidence: it inherits the confidence of its most confident live
-      // constituent, so it can never block harder than the findings it
-      // summarises. (A bare stub result in unit tests carries no
-      // confidence; then the default stands, as before.)
-      const inherited = this._maxLiveConfidence(result, 'security:secret:');
+      // evidence: it takes severity AND confidence from its strongest live
+      // constituent (`_strongestLiveConstituent`), so it can never block
+      // harder than the findings it summarises. Until 2026-10-24 it took
+      // the confidence only, and stayed `error` over warning-only findings.
+      // (A bare stub result in unit tests carries neither; then the
+      // defaults stand, as before.)
       result.addCheck('security:secrets-scan', false, {
         message: `Found ${reported} potential secret(s) across scanned files`,
         suggestion: 'Review all findings and move secrets to environment variables or a secrets manager',
-        ...(typeof inherited === 'number' ? { confidence: inherited } : {}),
+        ...this._rollupStrength(result, 'security:secret:'),
       });
     }
   }
