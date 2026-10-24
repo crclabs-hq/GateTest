@@ -278,9 +278,14 @@ class LinksModule extends BaseModule {
       message: `${externalLinks.size} external links found — use "gatetest --check-external" to validate`,
     });
 
-    // Check for javascript: links (security issue) across ALL file types
+    // Check for javascript: links (security issue) across ALL file types.
+    // Markdown is judged on what it renders, as the dead-link pass above is:
+    // an href inside a code fence or a backtick span is an illustration —
+    // the XSS example in a security guide (rails guides/source/security.md:1184)
+    // — while raw HTML in markdown prose renders as a real link and counts.
     for (const file of allFiles) {
-      const content = fs.readFileSync(file, 'utf-8');
+      const raw = fs.readFileSync(file, 'utf-8');
+      const content = ['.md', '.mdx'].includes(path.extname(file)) ? stripMarkdownCode(raw) : raw;
       if (/href\s*=\s*["']javascript:(?!void|;)/i.test(content)) {
         result.addCheck(`links:javascript-href:${repoRelative(projectRoot, file)}`, false, {
           file: repoRelative(projectRoot, file),
