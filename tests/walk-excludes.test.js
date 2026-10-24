@@ -60,3 +60,10 @@ test('no file under src/ declares a private exclude list (the shape, not the nam
   walk(root);
   assert.deepEqual(offenders, [], `private walk-exclude lists: ${offenders.join(', ')} — import src/core/walk-excludes.js`);
 });
+
+test('RUNTIME_OUTPUT_DIRS is a frozen subset of WALK_EXCLUDES (the caller index reads exactly these)', () => {
+  const { RUNTIME_OUTPUT_DIRS } = require('../src/core/walk-excludes');
+  assert.ok(Object.isFrozen(RUNTIME_OUTPUT_DIRS));
+  for (const name of RUNTIME_OUTPUT_DIRS) assert.ok(WALK_EXCLUDES.includes(name), `${name} is not in WALK_EXCLUDES`);
+  for (const dep of ['node_modules', '.git', '.venv', 'Pods']) assert.ok(!RUNTIME_OUTPUT_DIRS.includes(dep), `${dep} holds no page of the project`);
+});

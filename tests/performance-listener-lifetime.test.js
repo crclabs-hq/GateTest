@@ -480,3 +480,38 @@ describe('perf:event-cleanup — reading a classic script stays linear', () => {
     assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 3000, 'took too long');
   });
 });
+
+describe('perf:event-cleanup — review c3237121: callers the index used not to read', () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const SETUP = 'window.Setup = function(){\n  window.addEventListener("resize",a); window.addEventListener("scroll",b); document.addEventListener("keydown",c);\n};\nSetup();\n';
+  const CALLER = '<script>document.addEventListener("turbo:load", function(){ Setup(); });</script>\n';
+  const runBuf = (files) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-perf-idx-'));
+    try {
+      for (const [rel, body] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        fs.writeFileSync(path.join(root, rel), body);
+      }
+      const checks = [];
+      new PerformanceModule()._checkMemoryLeakPatterns(root, { addCheck(n, p) { checks.push({ n, p }); } });
+      return checks.filter((c) => !c.p && c.n.startsWith('perf:event-cleanup:')).map((c) => c.n);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  };
+  const utf16le = (s) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(s, 'utf16le')]);
+  const utf16be = (s) => { const le = Buffer.from(s, 'utf16le'); const be = Buffer.alloc(le.length); for (let i = 0; i < le.length; i += 2) { be[i] = le[i + 1]; be[i + 1] = le[i]; } return Buffer.concat([Buffer.from([0xfe, 0xff]), be]); };
+  const utf32le = (s) => { const out = [0xff, 0xfe, 0, 0]; for (const ch of s) { const c = ch.codePointAt(0); out.push(c & 255, (c >> 8) & 255, (c >> 16) & 255, 0); } return Buffer.from(out); };
+  for (const [label, enc] of [['UTF-16LE', utf16le], ['UTF-16BE', utf16be], ['UTF-32LE', utf32le]]) {
+    it(`POSITIVE: a ${label} template with a BOM is text, and its caller counts`, () => {
+      assert.deepStrictEqual(runBuf({ 'wwwroot/js/a.js': SETUP, 'Views/Shared/_Layout.cshtml': enc(CALLER) }), ['perf:event-cleanup:wwwroot/js/a.js']);
+    });
+  }
+  it('POSITIVE: a caller under vendor/', () => {
+    assert.deepStrictEqual(runBuf({ 'app/javascript/a.js': SETUP, 'vendor/theme/layout.html': CALLER }), ['perf:event-cleanup:app/javascript/a.js']);
+  });
+  it('POSITIVE: a caller in a gitignored generated page', () => {
+    assert.deepStrictEqual(runBuf({ '.gitignore': 'generated/\n', 'src/a.js': SETUP, 'generated/index.html': CALLER }), ['perf:event-cleanup:src/a.js']);
+  });
+  it('POSITIVE: a caller in built output (dist/)', () => {
+    assert.deepStrictEqual(runBuf({ 'src/a.js': SETUP, 'dist/index.html': CALLER }), ['perf:event-cleanup:src/a.js']);
+  });
+});
