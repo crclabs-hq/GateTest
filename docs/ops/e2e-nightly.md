@@ -79,10 +79,36 @@ values are inlined at build time.
 ## Evidence
 
 `actions/upload-artifact` (Gluecron built-in) uploads `website-e2e`:
-`results.json`, `summary.txt` (from `scripts/ops/e2e-summary.js`),
-`playwright.log`, `not-checked.txt` and `test-results/` (traces on first
-retry, screenshots). The verdict prints the summary again, so the log tail
-names the failing files without opening anything.
+`results.json` (the JSON report **without** `config.webServer.env` — the
+reporter serialises the whole config, and until `fix/e2e-ci-ready` keeps it
+out that block holds the throwaway admin password), `summary.txt` (from
+`scripts/ops/e2e-summary.js`), `playwright.log`, `not-checked.txt` and
+`test-results/` with screenshots and error context — **never `trace.zip`**.
+A trace records request bodies, and a retried admin sign-in carries the
+admin password in the `/api/admin/auth` POST (measured in PR 6969's review);
+the Summarise step deletes every `trace.zip` from the artifact copy and
+prints how many it left out. Traces stay on the runner; the summary names
+the failing files and lines, which is what a red run needs. The verdict
+prints the summary again, so the log tail names the failing files without
+opening anything.
+
+## Runner notes
+
+- **The build rewrites tracked files.** `npm run build` (its `prebuild`)
+  rewrites `website/app/data/build-info.json` and `changelog.json`, and
+  Next 16.3.1's `next build`/`next start` rewrite `website/AGENTS.md`
+  (`generate-agent-files`; measured in PR 6969's review, N4). On a shared
+  checkout that would leave the tree dirty for the next job, so the
+  workflow's last step before the verdict, "Restore files the build rewrote
+  (shared checkout)", runs `git checkout --` on those three paths with
+  `if: always()` and prints `git status --short` for them.
+- **Own-checkout runners.** Gluecron `docs/RUNNER.md` says the
+  workspace-bound built-ins (`actions/cache`, the artifact actions) are
+  skipped with a note on a runner that fetched its own checkout; two of the
+  three shared executors are that kind. The verdict is unaffected (the
+  summary is printed in the log); the browser is then downloaded each night
+  and no artifact is kept. Which runner a night lands on: not checked until
+  the first run.
 
 ## Not checked when this page was written
 

@@ -335,18 +335,36 @@ jobs:
             echo "results: no results.json was written, so the pass/fail/skip counts are unknown" >> "$NC"
           fi
           cp "$NC" "$D/artifact/"
-          for f in results.json summary.txt playwright.log config.err; do
+          for f in summary.txt playwright.log config.err; do
             [ -f "$D/$f" ] && cp "$D/$f" "$D/artifact/"
           done
+          # The JSON reporter serialises the whole config, webServer.env
+          # included (the throwaway admin password lives there until
+          # fix/e2e-ci-ready keeps it out); the artifact copy drops that
+          # block — the counts and the failing files need none of it.
+          if [ -f "$D/results.json" ]; then
+            node -e '
+              const fs = require("fs");
+              const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              if (r.config && r.config.webServer) delete r.config.webServer.env;
+              fs.writeFileSync(process.argv[2], JSON.stringify(r));
+            ' "$D/results.json" "$D/artifact/results.json" || echo "results.json: not copied into the artifact (not JSON)"
+          fi
           if [ -d website/test-results ]; then
             cp -R website/test-results "$D/artifact/test-results"
-            echo "test-results: $(du -sh website/test-results | cut -f1)"
+            # trace.zip records request bodies — a retried admin sign-in
+            # carries the admin password (PR 6969's review, N1). Screenshots
+            # and error context stay; traces stay on the runner.
+            TRACES="$(find "$D/artifact/test-results" -name 'trace.zip' -print | wc -l)"
+            find "$D/artifact/test-results" -name 'trace.zip' -delete
+            echo "test-results: $(du -sh website/test-results | cut -f1), $TRACES trace.zip left out of the artifact"
           fi
           echo "artifact: $(du -sh "$D/artifact" | cut -f1)"
           if [ -s "$NC" ]; then echo "NOT CHECKED so far:"; sed 's/^/  - /' "$NC"; fi
 
-      # Proves nothing about the code: keeps the evidence (results JSON,
-      # summary, the Playwright log, traces/screenshots under test-results)
+      # Proves nothing about the code: keeps the evidence (results JSON
+      # without webServer.env, summary, the Playwright log, screenshots and
+      # error context under test-results — never trace.zip, see Summarise)
       # for the human reading a red run. Gluecron's built-in upload
       # (fleet-crawl.yml uses it on this runner). continue-on-error because
       # an evidence upload that fails must not turn the verdict's answer
@@ -358,6 +376,23 @@ jobs:
         with:
           name: website-e2e
           path: .gatetest-e2e/artifact
+
+      # Proves nothing about the code: leaves the shared checkout as found.
+      # `npm run build` (prebuild) rewrites app/data/build-info.json and
+      # changelog.json, and Next 16.3.1's build/start rewrite website/AGENTS.md
+      # (generate-agent-files; measured in PR 6969's review, N4), so without
+      # this a nightly leaves the shared checkout dirty for the next job.
+      - name: Restore files the build rewrote (shared checkout)
+        if: always()
+        run: |
+          for f in website/AGENTS.md website/app/data/build-info.json website/app/data/changelog.json; do
+            if git checkout -- "$f" 2>/dev/null; then
+              echo "checked out $f"
+            else
+              echo "could not check out $f (not tracked here?)"
+            fi
+          done
+          git status --short -- website/AGENTS.md website/app/data/ || true
 
       # Proves: the three states. Red on purpose when anything was NOT
       # CHECKED, red when Playwright failed (with the counts and the failing

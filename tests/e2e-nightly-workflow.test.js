@@ -47,6 +47,7 @@ const STEP_NAMES = [
   'Run Playwright',
   'Summarise',
   'Upload evidence',
+  'Restore files the build rewrote (shared checkout)',
   'Verdict — what was NOT checked',
 ];
 
@@ -121,6 +122,24 @@ function shapeProblems(text) {
   if (!cache.with || cache.with.path !== 'website/.pw') problems.push('the cache path is not website/.pw');
   const upload = byName['Upload evidence'] || {};
   if (!/^actions\/upload-artifact@/.test(String(upload.uses))) problems.push('Upload evidence is not actions/upload-artifact');
+  // trace.zip records request bodies (a retried admin sign-in carries the
+  // admin password): it is deleted from the artifact copy and the uploaded
+  // path never names it. The JSON report goes up without webServer.env.
+  const uploadPath = String((upload.with || {}).path || '');
+  if (uploadPath !== '.gatetest-e2e/artifact') problems.push(`the upload path is ${JSON.stringify(uploadPath)}, not the assembled artifact dir`);
+  if (/trace\.zip/.test(uploadPath)) problems.push('the upload path names trace.zip');
+  const summarise = String((byName.Summarise || {}).run || '');
+  if (!/find "\$D\/artifact\/test-results" -name 'trace\.zip' -delete/.test(summarise)) problems.push('Summarise does not exclude trace.zip from the artifact');
+  if (!/delete r\.config\.webServer\.env/.test(summarise)) problems.push('the artifact copy of results.json keeps webServer.env');
+  const restore = byName['Restore files the build rewrote (shared checkout)'] || {};
+  if (restore.if !== 'always()') problems.push('the restore step does not run after a failure');
+  const restoreRun = String(restore.run || '');
+  // The loop header is what gets checked out; the status line after it is a report only.
+  const forLine = (/^\s*for f in (.*); do$/m.exec(restoreRun) || [])[1] || '';
+  for (const f of ['website/AGENTS.md', 'website/app/data/build-info.json', 'website/app/data/changelog.json']) {
+    if (!forLine.split(/\s+/).includes(f)) problems.push(`the restore step does not check out ${f}`);
+  }
+  if (!/git checkout -- "\$f"/.test(restoreRun)) problems.push('the restore step does not git checkout the rewritten files');
   const uses = steps.map((s) => s.uses).filter(Boolean);
   const notBuiltIn = uses.filter((u) => !/^actions\/(cache|upload-artifact)@/.test(u));
   if (notBuiltIn.length) problems.push(`uses: outside Gluecron's built-ins: ${notBuiltIn.join(', ')}`);
@@ -198,6 +217,11 @@ describe(`${WORKFLOW}: shape`, () => {
       [text.replace(' || echo "results: results.json is not a Playwright JSON report, so the pass/fail/skip counts are unknown" >> "$NC"', ''), /non-report results\.json/],
       [text.replace("grep -Eq '\\bdev\\b'", "grep -Eq 'never-matches'"), /refuse a config whose CI server is next dev/],
       [text.replace('if [ -f .gatetest-e2e/dev-config ]; then echo "skipped', 'if false; then echo "skipped'), /skip on the dev-config marker/],
+      [text.replace("            find \"$D/artifact/test-results\" -name 'trace.zip' -delete\n", ''), /exclude trace\.zip/],
+      [text.replace('          path: .gatetest-e2e/artifact', '          path: |\n            .gatetest-e2e/artifact\n            website/test-results/**/trace.zip'), /upload path/],
+      [text.replace('if (r.config && r.config.webServer) delete r.config.webServer.env;', ''), /keeps webServer\.env/],
+      [text.replace('      - name: Restore files the build rewrote (shared checkout)\n        if: always()', '      - name: Restore files the build rewrote (shared checkout)'), /restore step does not run after a failure/],
+      [text.replace('for f in website/AGENTS.md website/app/data/build-info.json', 'for f in website/app/data/build-info.json'), /does not check out website\/AGENTS\.md/],
     ];
     for (const [mutant, expect] of broken) {
       assert.notEqual(mutant, text, `mutation applied: ${expect}`);
@@ -275,6 +299,66 @@ describe(`${WORKFLOW}: the Summarise and Verdict scripts on synthetic states`, (
     const v = runStep('Verdict — what was NOT checked', dir);
     assert.equal(v.code, 1);
     assert.match(v.out, /red on purpose[\s\S]*not a Playwright JSON report/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe(`${WORKFLOW}: the artifact never carries the admin password (PR 6969 review, N1)`, () => {
+  it('trace.zip is left out of the artifact copy, screenshots and error context stay, results.json loses webServer.env', () => {
+    const dir = workspace();
+    marks(dir, ['chromium-installed', 'chromium-launched', 'build-ok']);
+    fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'playwright-exit'), '1\n');
+    const r = report({ failures: ['admin:169'] });
+    r.config = { webServer: { command: 'npm run start -- --port 3999', env: { GATETEST_ADMIN_PASSWORD: 'throwaway-probe-value-7f3a', NEXT_PUBLIC_BASE_URL: 'http://localhost:3999' } } };
+    fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'results.json'), JSON.stringify(r));
+    const tr = path.join(dir, 'website', 'test-results', 'admin-health-not-ready-system-retry1');
+    fs.mkdirSync(tr, { recursive: true });
+    fs.writeFileSync(path.join(tr, 'trace.zip'), 'PK\u0003\u0004 {"password":"throwaway-probe-value-7f3a"}');
+    fs.writeFileSync(path.join(tr, 'test-failed-1.png'), 'png');
+    fs.writeFileSync(path.join(tr, 'error-context.md'), '# snapshot');
+    const s = runStep('Summarise', dir);
+    assert.equal(s.code, 0, s.out);
+    assert.match(s.out, /1 trace\.zip left out of the artifact/);
+    const art = path.join(dir, '.gatetest-e2e', 'artifact');
+    assert.ok(!fs.existsSync(path.join(art, 'test-results', 'admin-health-not-ready-system-retry1', 'trace.zip')), 'no trace.zip in the artifact');
+    assert.ok(fs.existsSync(path.join(art, 'test-results', 'admin-health-not-ready-system-retry1', 'test-failed-1.png')), 'screenshot kept');
+    assert.ok(fs.existsSync(path.join(art, 'test-results', 'admin-health-not-ready-system-retry1', 'error-context.md')), 'error context kept');
+    const copied = JSON.parse(fs.readFileSync(path.join(art, 'results.json'), 'utf8'));
+    assert.equal(copied.config.webServer.env, undefined, 'webServer.env dropped');
+    assert.equal(copied.config.webServer.command, 'npm run start -- --port 3999', 'the rest of the config stays');
+    assert.equal(copied.stats.unexpected, 1);
+    // Nothing under the artifact dir holds the value, whatever the file.
+    const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+    for (const f of walk(art)) assert.doesNotMatch(fs.readFileSync(f, 'latin1'), /throwaway-probe-value-7f3a/, `${path.relative(art, f)} carries the password`);
+    // The original on the runner still has it: this is an artifact rule, not a scrub of the run.
+    assert.match(fs.readFileSync(path.join(tr, 'trace.zip'), 'latin1'), /throwaway-probe-value-7f3a/);
+    assert.match(fs.readFileSync(path.join(art, 'summary.txt'), 'utf8'), /admin-health\.spec\.ts: 1/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe(`${WORKFLOW}: the restore step leaves a shared checkout as found (PR 6969 review, N4)`, () => {
+  it('a rewritten AGENTS.md, build-info.json and changelog.json are checked out again; an untracked path does not fail the step', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-wf-git-'));
+    const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    git('init', '-q');
+    git('config', 'user.email', 't@example.invalid');
+    git('config', 'user.name', 't');
+    fs.mkdirSync(path.join(dir, 'website', 'app', 'data'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'website', 'AGENTS.md'), 'committed\n');
+    fs.writeFileSync(path.join(dir, 'website', 'app', 'data', 'build-info.json'), '{"commit":"committed"}\n');
+    // changelog.json deliberately NOT committed: the step must say so and go on.
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    fs.writeFileSync(path.join(dir, 'website', 'AGENTS.md'), 'rewritten by next build\n');
+    fs.writeFileSync(path.join(dir, 'website', 'app', 'data', 'build-info.json'), '{"commit":"rewritten by prebuild"}\n');
+    assert.match(git('status', '--short'), /AGENTS\.md[\s\S]*build-info\.json/);
+    const r = runStep('Restore files the build rewrote (shared checkout)', dir);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /checked out website\/AGENTS\.md[\s\S]*checked out website\/app\/data\/build-info\.json[\s\S]*could not check out website\/app\/data\/changelog\.json/);
+    assert.equal(fs.readFileSync(path.join(dir, 'website', 'AGENTS.md'), 'utf8'), 'committed\n');
+    assert.equal(fs.readFileSync(path.join(dir, 'website', 'app', 'data', 'build-info.json'), 'utf8'), '{"commit":"committed"}\n');
+    assert.equal(git('status', '--short'), '');
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
