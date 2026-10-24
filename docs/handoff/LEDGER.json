@@ -14,6 +14,16 @@
       "owner": "any session"
     },
     {
+      "id": "pr-diff-base-upstream-remote",
+      "kind": "pr",
+      "title": "fix(engine): the diff base is the remote the branch tracks, not a hard-coded origin",
+      "ref": "Gluecron ccantynz/gatetest PR 6955, branch fix/diff-base-upstream-remote; src/core/diff-base.js step 5; found by PR 6954's independent review 2026-10-24",
+      "head": "set at push",
+      "state": "Measured defect: on a dev checkout whose origin is the frozen GitHub mirror (9b42cb60) and whose branches track gluecron, resolveDiffBase answered origin/HEAD, 377 commits behind, so the quick self-scan's fakeFixDetector/prSize judged main's own backlog and never saw the change under test (PR 6954's cited self-scan). Fix: candidates from branch.<name>.remote (<remote>/HEAD, main, master) precede origin/*; origin-tracked, untracked-remote and detached-HEAD controls keep the old answer. Red first measured: the new case returns origin/main on the old resolver. The PR's final head is pinned by its merge record. Review of 8393b236 (f6382e8e) found two more defects, fixed on the next head: prSize's nothing-to-size guard tested ref.startsWith('origin/') and sized HEAD~1..HEAD on an upstream-remote base (now isRemoteBase, one definition); and a fork one commit behind origin would have won silently (now the remote pool picks the NEWEST merge-base).",
+      "nextAction": "Open the PR; CI — merge gate GREEN on the exact head + independent review; then the gate's dogfood self-scan on Gluecron runners is unaffected (their origin IS Gluecron) and every dev checkout judges the right base.",
+      "owner": "any session"
+    },
+    {
       "id": "decision-adr-001-host-order",
       "kind": "decision",
       "title": "ADR-001 production architecture — stage 1a needs Craig's host order",
