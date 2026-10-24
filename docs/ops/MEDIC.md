@@ -114,10 +114,24 @@ KI #119 (a) folds that spend under the medic's decision loop:
   whose tokens are already spent is finished honestly; every remaining row
   is skipped `medic ledger unavailable`; the action is `failed` with
   `ledgerWriteFailed: true`, so a human is paged. A model answer without a
-  `usage` block is still booked as one call with zero tokens.
-- **Path safety and patch shape** (reviews H1/H2): a frame path with a
-  `..` segment, an absolute path or a scheme prefix
-  (`webpack-internal:///`) is refused up front as `file path not safe`;
+  `usage` block is still booked as one call with zero tokens. Residual:
+  while the usage ledger refuses writes, the rung spends at most one
+  diagnosis per sweep and pages once per 24 h, then stops. A `heal_log`
+  write that throws mid-row follows the same rule: the row is recorded
+  `failed` (`heal store write failed: …`, best effort), the remaining rows
+  are skipped `heal store unavailable`, and the action is `failed` with
+  `storeWriteFailed: true`.
+- **Path mapping and safety** (reviews H1 and note 5; one definition,
+  `website/app/lib/heal/repo-path.js`, used by the webhook when it stores
+  the row and by the surgeon when it fetches the file): a Next.js server
+  frame `webpack-internal:///(<layer>)/./app/x` maps to `website/app/x`;
+  a box-absolute `/…/website/app/x` takes the suffix after the LAST
+  `/website/`; a relative `app/x` becomes `website/app/x`. The result must
+  start with `website/` or `src/`, carry no `..` segment and no control
+  character — anything else (`../x`, `/etc/passwd`, `C:\x`, `file://`,
+  `lib/x`) is refused up front as `file path not safe: …`, stored on the
+  row as `target_json.fileRefused` with `file_path` empty, and the reason
+  never echoes the raw path. **Patch shape** (review H2):
   the applier refuses a hunk with no context lines (a blind insertion is
   not a verified patch) and any `+++ /dev/null` (edits only, never a
   deletion). Stored frames are whitelisted to filename / function /
