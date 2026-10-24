@@ -15,7 +15,8 @@
  * We run exactly what matters.
  */
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
+const { isSafeRevision } = require('./diff-base');
 
 // ── Affinity rules ────────────────────────────────────────────────────────────
 // Each rule: { test: RegExp, modules: string[], weight: number }
@@ -212,17 +213,22 @@ function selectModules(changedFiles, opts = {}) {
  * @returns {string[]}
  */
 function getChangedFiles(projectRoot, base) {
+  // An option-shaped base (`--output=…`) is a ref that does not resolve, and a
+  // named base that does not resolve never falls back to the other strategies.
+  if (base && !isSafeRevision(base)) return [];
+  // argv, not a shell string: `base` is a ref name from a flag or the
+  // environment and may legally hold `$(` or a backtick.
   const strategies = base
-    ? [`git diff --name-only ${base}...HEAD`]
+    ? [['diff', '--name-only', `${base}...HEAD`]]
     : [
-        'git diff --cached --name-only',      // staged (pre-push check)
-        'git diff --name-only HEAD~1..HEAD',  // last commit
-        'git diff --name-only HEAD',          // working tree vs HEAD
+        ['diff', '--cached', '--name-only'],      // staged (pre-push check)
+        ['diff', '--name-only', 'HEAD~1..HEAD'],  // last commit
+        ['diff', '--name-only', 'HEAD'],          // working tree vs HEAD
       ];
 
-  for (const cmd of strategies) {
+  for (const args of strategies) {
     try {
-      const out = execSync(cmd, {
+      const out = execFileSync('git', args, {
         cwd: projectRoot,
         timeout: 10_000,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -263,11 +269,13 @@ function computeSmartSuite(opts = {}) {
     : getChangedFiles(projectRoot, base);
 
   if (changedFiles.length === 0) {
-    // No diff detected — signal caller to fall back
+    // No diff detected — signal caller to fall back. An unsafe base never
+    // reached git, so say that rather than claim there was no diff.
+    const unsafeBase = !(files && files.length > 0) && base && !isSafeRevision(base);
     return {
       modules:         null,
       changedFiles:    [],
-      selectionReason: 'no-diff-detected',
+      selectionReason: unsafeBase ? 'unsafe-base-ignored' : 'no-diff-detected',
       scores:          {},
     };
   }

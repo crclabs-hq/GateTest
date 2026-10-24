@@ -1562,7 +1562,9 @@ async function handleVerifyFix(args) {
     } else {
       result = await runPreservingExitCode(() => gt.runSuite('quick'));
       modulesRan = null;
-      selectionNote = 'no diff detected (no files passed, git found no changes) — ran the quick suite as fallback';
+      selectionNote = smart.selectionReason === 'unsafe-base-ignored'
+        ? `base ${JSON.stringify(String(base))} ignored: git would read it as an option or range, not a ref — ran the quick suite as fallback`
+        : 'no diff detected (no files passed, git found no changes) — ran the quick suite as fallback';
     }
 
     lastScanResult = { source: 'verify_fix', path: projectPath, data: result, at: new Date().toISOString() };

@@ -222,8 +222,18 @@ function selectImpactedTests({ projectRoot, changedFiles, allTests = false, test
   };
 }
 
+// File names come from the scanned repository, and the command built from them
+// is a shell string (the repo's own test script has to stay one). Inside POSIX
+// double quotes a shell still expands `$(`, `${`, a backtick and `\`, so each of
+// those is backslash-escaped: `a$(touch x).test.js` reaches the runner as that
+// literal name. cmd.exe has no command substitution and does not read `\` as an
+// escape, so on win32 only the closing quote is removed (as before).
+function quoteOne(f, win = process.platform === 'win32') {
+  return win ? `"${f.replace(/"/g, '')}"` : `"${f.replace(/[\\"$`]/g, '\\$&')}"`;
+}
+
 function quote(files) {
-  return files.map((f) => `"${f.replace(/"/g, '')}"`).join(' ');
+  return files.map((f) => quoteOne(f)).join(' ');
 }
 
 /** `spec` in a mocha config makes positional files ADD to the run, never narrow it. */
@@ -339,6 +349,7 @@ function planTestRun({ projectRoot, runnerOptions, testCommand, scope }) {
 }
 
 module.exports = {
+  quoteOne,
   selectImpactedTests,
   planTestRun,
   commandForFiles,

@@ -444,9 +444,11 @@ class UnitTestsModule extends BaseModule {
 
   _binaryAvailable(bin) {
     try {
-      const { execSync } = require('child_process');
-      const probe = process.platform === 'win32' ? `where ${bin}` : `command -v ${bin}`;
-      execSync(probe, { stdio: 'ignore', timeout: 5000, shell: true });
+      const { execFileSync } = require('child_process');
+      // argv, no shell: `bin` is never parsed as syntax. POSIX `command -v` is
+      // a shell builtin, so it runs inside a fixed `sh -c` with `bin` as $1.
+      if (process.platform === 'win32') execFileSync('where', [bin], { stdio: 'ignore', timeout: 5000 });
+      else execFileSync('sh', ['-c', 'command -v "$1"', 'sh', bin], { stdio: 'ignore', timeout: 5000 });
       return true;
     } catch {
       return false;
