@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { PROJECT_NAMES, THEMES, VIEWPORTS, themeStorageState, type Theme, type Width } from "./e2e/helpers/onboarding";
-import { e2eRunEnv } from "./e2e/fixtures/e2e-env";
+import { e2eRunEnv, serverEnvOf } from "./e2e/fixtures/e2e-env";
 import { reporterFrom, serverCommand, serverModeFrom, serverTimeoutMs, workersFrom } from "./e2e/fixtures/ci-config";
 
 // Own port by default (PLAYWRIGHT_PORT), so a run never silently reuses a
@@ -17,7 +17,10 @@ const SERVER_MODE = serverModeFrom(process.env);
 // two values the specs read. Set on this process so every worker (which
 // re-reads this file and inherits the environment) sees the same admin
 // password and session secret; a worker finds them set and uses them
-// verbatim. With BASE_URL the server is yours, and so are both values.
+// verbatim. The server inherits them the same way (Playwright spawns it
+// with {...process.env, ...webServer.env}), so they stay OUT of
+// webServer.env, which the JSON reporter writes into results.json. With
+// BASE_URL the server is yours, and so are both values.
 const RUN_ENV = process.env.BASE_URL ? undefined : e2eRunEnv(BASE_URL, PORT);
 if (RUN_ENV) {
   if (RUN_ENV.GATETEST_ADMIN_PASSWORD) process.env.GATETEST_ADMIN_PASSWORD = RUN_ENV.GATETEST_ADMIN_PASSWORD;
@@ -113,6 +116,7 @@ export default defineConfig({
         // Fixtures, never live hosts (05-synthesis.md §7): GitHub OAuth and the
         // database are answered by e2e/fixtures/upstream-fakes.cjs. A server you
         // start yourself for reuse needs the same env (e2e/fixtures/e2e-env.ts).
-        env: RUN_ENV,
+        // Never the admin password or session secret: see RUN_ENV above.
+        env: serverEnvOf(RUN_ENV),
       },
 });

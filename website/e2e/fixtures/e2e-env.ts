@@ -16,7 +16,10 @@
  *   whatever the checkout happens to be (onboarding PR 13).
  *
  * Two values the SPECS read, which playwright.config.ts sets on its own
- * process so every worker inherits them (e2eRunEnv):
+ * process so every worker — and the server it spawns, which inherits that
+ * process's environment — sees them (e2eRunEnv). They are kept OUT of
+ * `webServer.env` (serverEnvOf), because Playwright's JSON reporter writes
+ * the whole config, `webServer.env` included, into results.json:
  *
  * - GATETEST_ADMIN_PASSWORD: the admin-*.spec.ts files sign in with it and
  *   fail (never skip) when it is unset. One exported by the caller is used
@@ -24,7 +27,12 @@
  *   is exported AND the server env is the fixture environment
  *   (fixture-server.cjs: localhost site, `.invalid` database), a throwaway
  *   value is generated once per run, so a CI job needs no stored secret. It
- *   is random, never the fixture constant, and never printed or logged.
+ *   is random and never the fixture constant. It is never printed to the
+ *   console or written to the reporter output (measured: stdout, the line
+ *   log, results.json and test-results/ of a clean run hold no copy). The
+ *   Playwright trace of a RETRIED admin test (trace: on-first-retry) does
+ *   record the sign-in POST body, as any trace of that request must; the
+ *   nightly does not upload trace.zip.
  * - E2E_SESSION_SECRET: the specs that mint a session cookie need the
  *   server's SESSION_SECRET, which is the fixture constant below.
  *
@@ -78,6 +86,8 @@ export function throwawayAdminPassword(): string {
  * when set; otherwise, only when the server env is the fixture environment,
  * a throwaway value. E2E_SESSION_SECRET is the server's SESSION_SECRET.
  */
+export const SPEC_ONLY_KEYS = ["GATETEST_ADMIN_PASSWORD", "E2E_SESSION_SECRET"] as const;
+
 export function e2eRunEnv(baseUrl: string, port: number, inherited: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const server = e2eServerEnv(baseUrl, port, inherited);
   const exported = inherited.GATETEST_ADMIN_PASSWORD;
@@ -87,4 +97,15 @@ export function e2eRunEnv(baseUrl: string, port: number, inherited: NodeJS.Proce
     ...(password === undefined ? {} : { GATETEST_ADMIN_PASSWORD: password }),
     E2E_SESSION_SECRET: server.SESSION_SECRET,
   };
+}
+
+/**
+ * The run env without the spec-facing values: what goes into
+ * `webServer.env`. The server still sees both, because Playwright spawns it
+ * with `{...process.env, ...webServer.env}` and the config has set them on
+ * process.env — but the JSON reporter, which serialises `webServer.env`
+ * into results.json, never gets them.
+ */
+export function serverEnvOf(runEnv: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(runEnv).filter(([key]) => !(SPEC_ONLY_KEYS as readonly string[]).includes(key)));
 }

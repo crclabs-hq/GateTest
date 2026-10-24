@@ -154,6 +154,16 @@ describe('e2e-env: the run env (what the specs read)', () => {
     assert.equal(env.throwawayAdminPassword() === env.throwawayAdminPassword(), false);
   });
 
+  it('control: a server env that is NOT the fixture environment mints nothing', () => {
+    // Unreachable from the config (e2eServerEnv always builds the fixture pair) —
+    // defence in depth, and the "always mint" mutant must fail here.
+    const real = env.e2eRunEnv('https://gatetest.io', 3000, {});
+    assert.equal(real.GATETEST_ADMIN_PASSWORD, undefined);
+    assert.equal('GATETEST_ADMIN_PASSWORD' in real, false);
+    assert.equal(real.E2E_SESSION_SECRET, env.E2E_SESSION_SECRET, 'the session secret is still the fixture constant');
+    assert.equal(env.e2eRunEnv('https://gatetest.io', 3000, { GATETEST_ADMIN_PASSWORD: 'exported' }).GATETEST_ADMIN_PASSWORD, 'exported', 'an export is still verbatim');
+  });
+
   it('an empty export counts as none (an `export GATETEST_ADMIN_PASSWORD=` in a job must not sign in with "")', () => {
     const r = env.e2eRunEnv('http://localhost:3123', 3123, { GATETEST_ADMIN_PASSWORD: '' });
     assert.ok(r.GATETEST_ADMIN_PASSWORD.length >= 20);
@@ -169,6 +179,45 @@ describe('e2e-env: the run env (what the specs read)', () => {
     const r = env.e2eRunEnv('http://localhost:3123', 3123, { GATETEST_ADMIN_PASSWORD: 'x' });
     const server = env.e2eServerEnv('http://localhost:3123', 3123, { GATETEST_ADMIN_PASSWORD: 'x' });
     for (const [k, v] of Object.entries(server)) assert.equal(r[k], v, k);
+  });
+});
+
+describe('e2e-env: serverEnvOf — what webServer.env may carry', () => {
+  it('control pair: strips exactly the two spec-facing keys and keeps every server variable', () => {
+    const run = env.e2eRunEnv('http://localhost:3123', 3123, { GATETEST_ADMIN_PASSWORD: 'probe-password' });
+    const server = env.serverEnvOf(run);
+    assert.deepEqual(env.SPEC_ONLY_KEYS, ['GATETEST_ADMIN_PASSWORD', 'E2E_SESSION_SECRET']);
+    for (const key of env.SPEC_ONLY_KEYS) assert.equal(key in server, false, key);
+    assert.deepEqual(server, env.e2eServerEnv('http://localhost:3123', 3123, {}));
+    assert.doesNotMatch(JSON.stringify(server), /probe-password/);
+  });
+});
+
+describe('playwright.config.ts: the JSON reporter never sees the admin password', () => {
+  // Playwright serialises the whole config, webServer.env included, into
+  // results.json. Measured on 29ca0d12: the minted password was there (N1 of
+  // the PR 6969 review). `--list --reporter=json` is the same serialisation.
+  const probe = 'probe-admin-password-must-not-appear';
+  const listed = spawnSync(process.execPath, [path.join(WEBSITE, 'node_modules', '@playwright', 'test', 'cli.js'), 'test', '--list', '--reporter=json'], {
+    cwd: WEBSITE,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: '1', PLAYWRIGHT_PORT: '3789', GATETEST_ADMIN_PASSWORD: probe },
+  });
+
+  it('control: the listing loads the config in CI shape (next start on the port, the preload in NODE_OPTIONS)', () => {
+    assert.equal(listed.status, 0, listed.stderr);
+    const report = JSON.parse(listed.stdout);
+    assert.equal(report.config.webServer.command, 'npm run start -- --port 3789');
+    assert.match(report.config.webServer.env.NODE_OPTIONS, /--require ".*upstream-fakes\.cjs"/);
+    assert.equal(report.config.webServer.env.NEXT_PUBLIC_BASE_URL, 'http://localhost:3789');
+  });
+
+  it('webServer.env carries neither GATETEST_ADMIN_PASSWORD nor E2E_SESSION_SECRET, and the exported value is nowhere in the output', () => {
+    const report = JSON.parse(listed.stdout);
+    for (const key of env.SPEC_ONLY_KEYS) assert.equal(key in report.config.webServer.env, false, key);
+    assert.doesNotMatch(listed.stdout, new RegExp(probe));
+    assert.doesNotMatch(listed.stdout, /GATETEST_ADMIN_PASSWORD/);
   });
 });
 
@@ -207,6 +256,11 @@ describe('playwright.config.ts imports these decisions rather than spelling its 
     for (const helper of ['serverCommand(', 'serverTimeoutMs(', 'workersFrom(process.env)', 'reporterFrom(process.env)', 'e2eRunEnv(BASE_URL, PORT)']) {
       assert.ok(src.includes(helper), helper);
     }
+  });
+
+  it('webServer.env is serverEnvOf(RUN_ENV), never RUN_ENV itself', () => {
+    assert.match(src, /env: serverEnvOf\(RUN_ENV\)/);
+    assert.doesNotMatch(src, /env: RUN_ENV,/);
   });
 
   it('control: no private copy of those decisions remains in the config', () => {
