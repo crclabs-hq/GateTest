@@ -388,6 +388,12 @@ class AccessibilityModule extends BaseModule {
 
       if (hasLabel) continue;
       const where = at ? at(pos) : {};
+      // Hidden at render (`class="hidden"`, `hidden`, `display:none`): not in
+      // the accessibility tree, so the missing name is not met by anyone —
+      // until a script shows it, which is why it stays on record as a warning
+      // (django admin change_password.html:26, a password-manager username
+      // hint under admin base.css:342 `.hidden { display: none }`).
+      const hiddenAtRender = !isComponent && this._hiddenAtRender(this._openingTag(contentNoComments, pos));
 
       // A component the REPO defines, whose definition file renders the
       // actual <input>, is one root cause however many times it is used
@@ -415,12 +421,13 @@ class AccessibilityModule extends BaseModule {
         // unchanged code the day the engine learns to read them.
         // …and an input whose only "label" is an id nothing points at, which
         // the check accepted until 2026-10-04.
-        ...(isComponent || tagName !== 'input' || idUnreferenced || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
+        ...(isComponent || tagName !== 'input' || idUnreferenced || hiddenAtRender || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
         file: relPath,
         ...where,
-        message: isComponent
+        message: (isComponent
           ? `<${startMatch[0].slice(1)} /> has no label, aria-label or aria-labelledby prop — cannot verify that this component labels itself (unknown component)`
-          : (tagName === 'input' ? `Input (type="${type}") missing accessible label` : `<${tagName}> missing accessible label`),
+          : (tagName === 'input' ? `Input (type="${type}") missing accessible label` : `<${tagName}> missing accessible label`))
+          + (hiddenAtRender ? ' — hidden at render (display:none), so not in the accessibility tree until a script shows it' : ''),
         suggestion: isComponent
           ? 'Pass label=, aria-label= or aria-labelledby= to the component, or wrap it in a <label>'
           : 'Add aria-label, aria-labelledby, or an associated <label> element',
@@ -435,6 +442,49 @@ class AccessibilityModule extends BaseModule {
       }
       result.addCheck(`a11y:input-label:${relPath}`, false, details);
     }
+  }
+
+  /**
+   * The opening tag that starts at `pos`, to its own `>`, matched by the
+   * attribute grammar — a name, an optional `=` value (quoted, `{…}` or
+   * bare), or a template tag (`{% … %}`, `{{ … }}`) — so a `>` inside a
+   * value cannot end it early and the next element's attributes are never
+   * part of it. A tag the grammar cannot read (JSX with nested braces)
+   * answers '' — no evidence, so nothing it would have proven is assumed.
+   */
+  _openingTag(content, pos) {
+    // Every token ends at a boundary it cannot share with the next one, so
+    // there is one parse per position and a failed match is linear.
+    // A name is a word or a template output (`{{ name }}="…"` inside an
+    // attrs loop); a value is quoted, `{…}` or a bare word.
+    const VALUE = String.raw`(?:\s*=\s*(?:"[^"]*"|'[^']*'|\{[^{}]*\}|[^\s"'\x60<>{}=]+(?=[\s>/{]|$)))?`;
+    const TAG = new RegExp(String.raw`^<[\w-]+(?:\s*(?:\{%[^%]*(?:%(?!\})[^%]*)*%\}|\{\{[^}]*(?:\}(?!\})[^}]*)*\}\}${VALUE}|[^\s"'\x60<>{}=/]+(?=[\s=>/{]|$)${VALUE}))*\s*\/?>`);
+    const m = TAG.exec(content.slice(pos, pos + 2000));
+    return m ? m[0] : '';
+  }
+
+  /**
+   * Is this control hidden when the page renders? `display:none` takes it
+   * out of the accessibility tree: the boolean `hidden` attribute, an inline
+   * `display: none`, or the display:none class every CSS framework names the
+   * same way — `hidden` (Tailwind, Bootstrap 3, django admin base.css:342),
+   * `d-none` (Bootstrap 4+), `is-hidden` (Bulma). A responsive class that
+   * shows it again at a breakpoint (`hidden md:block`, `d-md-inline`) means
+   * it is visible somewhere, and the screen-reader-only classes (`sr-only`,
+   * `visually-hidden`) keep it IN the tree on purpose — neither counts.
+   */
+  _hiddenAtRender(openTag) {
+    const attrs = openTag.replace(/^<[\w-]+/, '');
+    const value = (re) => { const m = re.exec(attrs); return m ? (m[1] ?? m[2] ?? '') : null; };
+    const tokens = (value(/(?:^|\s)class(?:Name)?\s*=\s*(?:"([^"]*)"|'([^']*)')/i) || '').split(/\s+/).filter(Boolean);
+    const revealed = tokens.some((t) => /^[\w-]+:(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table|table-cell|contents|flow-root)$/.test(t)
+      || /^d-(?:sm|md|lg|xl|xxl)-(?!none\b)[\w-]+$/.test(t));
+    if (revealed) return false;
+    if (tokens.some((t) => t === 'hidden' || t === 'd-none' || t === 'is-hidden')) return true;
+    // The boolean attribute itself — never a quoted value that says "hidden".
+    if (/(?:^|\s)hidden(?=\s|=|\/?>|$)/i.test(attrs.replace(/"[^"]*"|'[^']*'/g, '""'))) return true;
+    const style = value(/(?:^|\s)style\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    return style != null && /(?:^|;)\s*display\s*:\s*none\b/i.test(style);
   }
 
   /**
