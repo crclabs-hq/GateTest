@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { NAV_GROUPS, NAV_LINKS, NAV_ACTIONS, type NavItem } from "./site-nav";
+import { NAV_GROUPS, NAV_LINKS, NAV_ACTIONS, scanAction, type NavItem } from "./site-nav";
 import { ThemeToggle } from "./ThemeToggle";
 import { useSalesStatus } from "./useSalesStatus";
 import { AccountLink, useAccount } from "./AccountLink";
@@ -24,17 +24,6 @@ import { AccountLink, useAccount } from "./AccountLink";
 // where the desktop-only bar already has room); min-h-11 = 44px (the AAA
 // target, used anywhere the phone drawer renders the same element).
 const LINK = "text-sm text-muted hover:text-foreground transition-colors inline-flex items-center min-h-6";
-
-/**
- * The header's "Scan free" action. Everywhere but the home page it is the
- * filled primary button to /playground. On "/" the hero's scan box is the
- * page's one primary action (onboarding audit 2026-10-08, §3), so the header
- * points at that box and steps down to an outline: two filled buttons would
- * leave the visitor choosing between identical promises.
- */
-export function scanAction(pathname: string | null): { href: string; filled: boolean } {
-  return pathname === "/" ? { href: "#scan", filled: false } : { href: NAV_ACTIONS.primary.href, filled: true };
-}
 
 function ItemLink({
   item,
