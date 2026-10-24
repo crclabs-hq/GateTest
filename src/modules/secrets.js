@@ -435,48 +435,77 @@ function envFileHasAssignment(file) {
   return text.split(/\r?\n/).some((l) => ENV_ASSIGNMENT_RE.test(l));
 }
 
+/**
+ * The pattern table — built fresh per caller so the /g regexes never share a
+ * lastIndex. ONE definition (Doctrine #4): the scanner (SecretsModule) and
+ * redactSecrets() below read the same list, so whatever the scanner would
+ * block is exactly what redaction removes.
+ */
+function buildSecretPatterns() {
+  return [
+    { regex: identifierKeyed('api[_-]?key|apikey'), type: 'API Key' },
+    // `(?:[_-]?key)?` so the compound name is seen: `SECRET_KEY = "…"`
+    // (Django settings.py) and `const secretKey = "…"` were quiet while
+    // `SECRET = "…"` fired. No `token` suffix: `secret_token` already
+    // matches the Token rule, and a second rule on the same name would
+    // count one value twice.
+    { regex: identifierKeyed('(?:secret|password|passwd|pwd)(?:[_-]?key)?'), type: 'Password/Secret' },
+    { regex: identifierKeyed('token|bearer'), type: 'Token' },
+    { regex: /(?:aws|amazon).{0,20}(?:key|secret|token).{0,20}['"][A-Za-z0-9/+=]{20,}/gi, type: 'AWS Credential' },
+    // The header ALONE is not a key. A setup runbook writes
+    // `-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END...` in a table to
+    // tell an operator what to paste, and docs/ops/GO_LIVE_RUNBOOK.md was
+    // reported as a committed private key at ERROR severity for exactly
+    // that line. The comment above this list says "nobody writes one to
+    // illustrate a concept" — a runbook does, and so does every customer's.
+    //
+    // The header has to keep matching on its own, because a real .pem has
+    // it alone on line one and this scanner reads a line at a time — so
+    // "require key material" cannot be the test. What separates a key from
+    // a mention is ELISION: `MIIE...` cannot authenticate, and neither a
+    // .pem on disk nor a key inlined in source ever carries an ellipsis.
+    // `illustrationIfElided` applies that to the LINE, since the ellipsis
+    // sits beside the header rather than inside the match.
+    { regex: /-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP) )?PRIVATE KEY(?: BLOCK)?-----/g, type: 'Private Key', illustrationIfElided: true },
+    { regex: /ghp_[A-Za-z0-9_]{36,}/g, type: 'GitHub PAT' },
+    { regex: /gho_[A-Za-z0-9_]{36,}/g, type: 'GitHub OAuth Token' },
+    { regex: /github_pat_[A-Za-z0-9_]{22,}/g, type: 'GitHub Fine-Grained Token' },
+    { regex: /sk-[A-Za-z0-9]{32,}/g, type: 'OpenAI/Stripe Key' },
+    { regex: /sk_live_[A-Za-z0-9]{24,}/g, type: 'Stripe Live Key' },
+    { regex: /xox[bprs]-[A-Za-z0-9-]{10,}/g, type: 'Slack Token' },
+    // A backtick closes a template literal or a Markdown code span the same
+    // way a quote closes a string; without it `mongodb://localhost` in a
+    // sentence of docs/HISTORY.md read as `localhost\`` — a host that no
+    // loopback test could recognise (2026-09-13).
+    { regex: /(?:mongodb|postgres|mysql|redis):\/\/[^'"`\s]{10,}/gi, type: 'Database URL' },
+    { regex: /AKIA[A-Z0-9]{16}/g, type: 'AWS Access Key ID' },
+    { regex: /(?:sendgrid|mailgun|twilio).{0,20}['"][A-Za-z0-9.]{20,}/gi, type: 'Service API Key' },
+  ];
+}
+
+/**
+ * Replace every credential-shaped match of the pattern table with
+ * `[REDACTED <type>]`. For text the repository did not write — the flywheel's
+ * Hacker News trainer stores scraped stories and comments, and on 2026-10-24
+ * a report carried an sk-… string from a story, so Gluecron's push scan
+ * refused the rolling branch and the nightly went red. Over-redaction of an
+ * identifier-keyed assignment (`api_key = "x"`) is accepted: nothing in
+ * scraped prose is load-bearing. Non-strings pass through unchanged.
+ */
+function redactSecrets(text) {
+  if (typeof text !== 'string' || text.length === 0) return text;
+  let out = text;
+  for (const p of buildSecretPatterns()) {
+    const flags = p.regex.flags.includes('g') ? p.regex.flags : `${p.regex.flags}g`;
+    out = out.replace(new RegExp(p.regex.source, flags), `[REDACTED ${p.type}]`);
+  }
+  return out;
+}
+
 class SecretsModule extends BaseModule {
   constructor() {
     super('secrets', 'Secret & Credential Detection');
-    this.patterns = [
-      { regex: identifierKeyed('api[_-]?key|apikey'), type: 'API Key' },
-      // `(?:[_-]?key)?` so the compound name is seen: `SECRET_KEY = "…"`
-      // (Django settings.py) and `const secretKey = "…"` were quiet while
-      // `SECRET = "…"` fired. No `token` suffix: `secret_token` already
-      // matches the Token rule, and a second rule on the same name would
-      // count one value twice.
-      { regex: identifierKeyed('(?:secret|password|passwd|pwd)(?:[_-]?key)?'), type: 'Password/Secret' },
-      { regex: identifierKeyed('token|bearer'), type: 'Token' },
-      { regex: /(?:aws|amazon).{0,20}(?:key|secret|token).{0,20}['"][A-Za-z0-9/+=]{20,}/gi, type: 'AWS Credential' },
-      // The header ALONE is not a key. A setup runbook writes
-      // `-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END...` in a table to
-      // tell an operator what to paste, and docs/ops/GO_LIVE_RUNBOOK.md was
-      // reported as a committed private key at ERROR severity for exactly
-      // that line. The comment above this list says "nobody writes one to
-      // illustrate a concept" — a runbook does, and so does every customer's.
-      //
-      // The header has to keep matching on its own, because a real .pem has
-      // it alone on line one and this scanner reads a line at a time — so
-      // "require key material" cannot be the test. What separates a key from
-      // a mention is ELISION: `MIIE...` cannot authenticate, and neither a
-      // .pem on disk nor a key inlined in source ever carries an ellipsis.
-      // `illustrationIfElided` applies that to the LINE, since the ellipsis
-      // sits beside the header rather than inside the match.
-      { regex: /-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP) )?PRIVATE KEY(?: BLOCK)?-----/g, type: 'Private Key', illustrationIfElided: true },
-      { regex: /ghp_[A-Za-z0-9_]{36,}/g, type: 'GitHub PAT' },
-      { regex: /gho_[A-Za-z0-9_]{36,}/g, type: 'GitHub OAuth Token' },
-      { regex: /github_pat_[A-Za-z0-9_]{22,}/g, type: 'GitHub Fine-Grained Token' },
-      { regex: /sk-[A-Za-z0-9]{32,}/g, type: 'OpenAI/Stripe Key' },
-      { regex: /sk_live_[A-Za-z0-9]{24,}/g, type: 'Stripe Live Key' },
-      { regex: /xox[bprs]-[A-Za-z0-9-]{10,}/g, type: 'Slack Token' },
-      // A backtick closes a template literal or a Markdown code span the same
-      // way a quote closes a string; without it `mongodb://localhost` in a
-      // sentence of docs/HISTORY.md read as `localhost\`` — a host that no
-      // loopback test could recognise (2026-09-13).
-      { regex: /(?:mongodb|postgres|mysql|redis):\/\/[^'"`\s]{10,}/gi, type: 'Database URL' },
-      { regex: /AKIA[A-Z0-9]{16}/g, type: 'AWS Access Key ID' },
-      { regex: /(?:sendgrid|mailgun|twilio).{0,20}['"][A-Za-z0-9.]{20,}/gi, type: 'Service API Key' },
-    ];
+    this.patterns = buildSecretPatterns();
   }
 
   /**
@@ -1475,3 +1504,5 @@ module.exports = SecretsModule;
 // reported it as "Potential AWS Access Key" in src/modules/secrets.js:166,
 // which blocked the full suite on this repository (2026-09-14).
 module.exports.PUBLISHED_EXAMPLE_CREDENTIALS = PUBLISHED_EXAMPLE_CREDENTIALS;
+module.exports.buildSecretPatterns = buildSecretPatterns;
+module.exports.redactSecrets = redactSecrets;
