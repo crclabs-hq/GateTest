@@ -37,7 +37,7 @@ const row = (name, sha, blocking, bound, extra = {}) => ({
 function shards({ gin = row('gin', 'bbbb2222', 0, { ceiling: 0 }, { environmentFindings: 1 }), nest = row('nest', 'dddd4444', 0, { ceiling: 7 }, { liveAdvisories: 2 }) } = {}) {
   return [
     { file: 'shard-1.json', json: { shard: { index: 1, of: 2 }, expected: ['express', 'hono', 'NodeGoat'], repos: [row('express', 'aaaa1111', 0, { ceiling: 0 }), row('hono', 'cccc3333', 8, { ceiling: 14 }), row('NodeGoat', 'eeee5555', 41, { floor: 40 }, { liveAdvisories: 12 })], failures: [], complete: true } },
-    { file: 'shard-2.json', json: { shard: { index: 2, of: 2 }, expected: ['gin', 'nest'], repos: [gin, nest].filter(Boolean), failures: [], complete: Boolean(gin && nest) } },
+    { file: 'shard-2.json', json: { shard: { index: 2, of: 2 }, expected: ['gin', 'nest'], repos: [gin, nest].filter(Boolean), failures: [], complete: true } },
   ];
 }
 
@@ -96,6 +96,7 @@ describe('precision-verdict: red on NOT CHECKED', () => {
     assert.match(render(v), /^gin\s+-\s+ceiling 0\s+NOT CHECKED\s+-\s+-$/m);
     assert.match(render(v), /NOT CHECKED \(1\): repos no shard measured — not a pass\n  - repo: gin was not measured/);
     assert.match(render(v), /PRECISION VERDICT: RED — 0 FAIL, 1 NOT CHECKED/);
+    assert.deepEqual(v.problems, [], 'a recorded clone failure is accounted for: complete: true is consistent');
   });
   it('a repo in no shard and in no shard\'s expected list says so (the shard wiring, not a clone)', () => {
     const s = shards({ gin: null });
@@ -116,7 +117,7 @@ describe('precision-verdict: red on NOT CHECKED', () => {
     const s = shards();
     s[0] = { file: 'shard-1.json', json: { stats: {} } };
     const v = verdict({ manifest: manifest(), shards: s });
-    assert.ok(v.notChecked.some((l) => /^shard: shard-1\.json is not a shard JSON \(no shard\/expected\/repos\)/.test(l)), v.notChecked.join('\n'));
+    assert.ok(v.notChecked.some((l) => /^shard: shard-1\.json is not a shard JSON \(no shard\/expected\/repos\/complete\)/.test(l)), v.notChecked.join('\n'));
     assert.equal(v.rows[0].state, 'NOT CHECKED');
   });
   it('a repo measured at a different commit than the manifest pins is NOT CHECKED (stale shard)', () => {
@@ -128,6 +129,52 @@ describe('precision-verdict: red on NOT CHECKED', () => {
     const v = verdict({ manifest: manifest(), shards: shards({ gin: row('gin', 'bbbb2222', null, { ceiling: 0 }) }) });
     assert.equal(v.rows[1].state, 'NOT CHECKED');
     assert.match(v.notChecked[0], /gin: shard-2\.json carries no blocking count/);
+  });
+});
+
+// PR 6974 review b51e6448, notes 1-2: `complete` is read, and a shard index
+// outside 1..given is flagged, not only a repeated one.
+describe('precision-verdict: the shard\'s own `complete` flag', () => {
+  it('complete:false names the shard as stopped mid-corpus in each unmeasured repo\'s NOT CHECKED line', () => {
+    const s = shards({ nest: null });
+    s[1].json.complete = false;
+    const v = verdict({ manifest: manifest(), shards: s });
+    assert.equal(v.ok, false);
+    assert.deepEqual(v.notChecked, ['repo: nest was not measured by any shard — shard-2.json stopped before it (complete: false — the step timed out or crashed mid-corpus)']);
+    assert.deepEqual(v.problems, []);
+  });
+  it('complete:true with an expected repo neither measured nor failed is a problem (the shard contradicts itself)', () => {
+    const s = shards({ nest: null });
+    s[1].json.complete = true;
+    const v = verdict({ manifest: manifest(), shards: s });
+    assert.equal(v.rows[3].state, 'NOT CHECKED');
+    assert.ok(v.problems.some((p) => /shard-2\.json says complete: true but nest, which it expected, is neither measured nor in its failures/.test(p)), v.problems.join('\n'));
+  });
+  it('complete:false while every expected repo is measured or failed is a problem', () => {
+    const s = shards();
+    s[0].json.complete = false;
+    const v = verdict({ manifest: manifest(), shards: s });
+    assert.equal(v.ok, false);
+    assert.ok(v.problems.some((p) => /shard-1\.json says complete: false but every repo it expected was measured or failed/.test(p)), v.problems.join('\n'));
+  });
+  it('a shard JSON without a boolean `complete` is not a shard JSON (NOT CHECKED)', () => {
+    const s = shards();
+    delete s[0].json.complete;
+    const v = verdict({ manifest: manifest(), shards: s });
+    assert.ok(v.notChecked.some((l) => /^shard: shard-1\.json is not a shard JSON/.test(l)), v.notChecked.join('\n'));
+  });
+});
+
+describe('precision-verdict: shard indices', () => {
+  it('an index outside 1..given is a problem even when no index repeats', () => {
+    const s = shards();
+    s[1].json.shard = { index: 7, of: 2 };
+    const v = verdict({ manifest: manifest(), shards: s });
+    assert.equal(v.ok, false);
+    assert.ok(v.problems.some((p) => /shard-2\.json says shard 7\/2 — index 7 is outside 1\.\.2/.test(p)), v.problems.join('\n'));
+    const z = shards();
+    z[0].json.shard = { index: 0, of: 2 };
+    assert.ok(verdict({ manifest: manifest(), shards: z }).problems.some((p) => /index 0 is outside 1\.\.2/.test(p)));
   });
 });
 

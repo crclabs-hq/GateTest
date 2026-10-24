@@ -61,10 +61,10 @@ function boundOf(repo) {
   return { kind: null, value: null, text: '-' };
 }
 
-/** A shard JSON as real-world-precision.js writes it: shard {index, of}, expected[], repos[]. */
+/** A shard JSON as real-world-precision.js writes it: shard {index, of}, expected[], repos[], complete. */
 function isShardJson(json) {
   return Boolean(json && typeof json === 'object' && json.shard && Number.isInteger(json.shard.index) && Number.isInteger(json.shard.of)
-    && Array.isArray(json.expected) && Array.isArray(json.repos));
+    && Array.isArray(json.expected) && Array.isArray(json.repos) && typeof json.complete === 'boolean');
 }
 
 /**
@@ -95,7 +95,7 @@ function verdict({ manifest, shards }) {
       continue;
     }
     if (!isShardJson(s.json)) {
-      notChecked.push(`shard: ${base} is not a shard JSON (no shard/expected/repos), so nothing it would have measured is known`);
+      notChecked.push(`shard: ${base} is not a shard JSON (no shard/expected/repos/complete), so nothing it would have measured is known`);
       continue;
     }
     usable.push({ base, json: s.json });
@@ -109,6 +109,7 @@ function verdict({ manifest, shards }) {
   for (const s of usable) {
     const { index, of } = s.json.shard;
     if (of !== given) problems.push(`shard: ${s.base} says shard ${index}/${of} but ${given} shard files were given`);
+    if (index < 1 || index > given) problems.push(`shard: ${s.base} says shard ${index}/${of} — index ${index} is outside 1..${given}`);
     if (!byIndex.has(index)) byIndex.set(index, []);
     byIndex.get(index).push(s.base);
   }
@@ -124,6 +125,7 @@ function verdict({ manifest, shards }) {
   const measuredIn = new Map();
   const expectedIn = new Map();
   const reasons = new Map();
+  const stoppedBefore = new Map();
   const manifestNames = new Set(repos.map((r) => r.name));
   for (const s of usable) {
     for (const r of s.json.repos) {
@@ -136,9 +138,23 @@ function verdict({ manifest, shards }) {
       if (!expectedIn.has(name)) expectedIn.set(name, []);
       expectedIn.get(name).push(s.base);
     }
+    const failedHere = new Set();
     for (const f of Array.isArray(s.json.failures) ? s.json.failures : []) {
       const m = /^([^:]+): (.*)$/.exec(String(f));
-      if (m && !reasons.has(m[1])) reasons.set(m[1], `${s.base}: ${m[2]}`);
+      if (!m) continue;
+      if (/^could not be measured/.test(m[2])) failedHere.add(m[1]);
+      if (!reasons.has(m[1])) reasons.set(m[1], `${s.base}: ${m[2]}`);
+    }
+    // `complete` (the writer: every expected repo measured or recorded as
+    // not measurable) is read, and held to what the shard itself shows.
+    const measuredHere = new Set(s.json.repos.map((r) => r && r.name));
+    const unaccounted = s.json.expected.filter((n) => !measuredHere.has(n) && !failedHere.has(n));
+    if (s.json.complete && unaccounted.length) {
+      problems.push(`shard: ${s.base} says complete: true but ${unaccounted.join(', ')}, which it expected, ${unaccounted.length === 1 ? 'is' : 'are'} neither measured nor in its failures`);
+    }
+    if (!s.json.complete) {
+      if (unaccounted.length === 0) problems.push(`shard: ${s.base} says complete: false but every repo it expected was measured or failed`);
+      for (const n of unaccounted) if (!stoppedBefore.has(n)) stoppedBefore.set(n, s.base);
     }
   }
 
@@ -153,6 +169,9 @@ function verdict({ manifest, shards }) {
     };
     if (hits.length === 0) {
       const why = reasons.get(repo.name)
+        || (stoppedBefore.has(repo.name)
+          ? `${stoppedBefore.get(repo.name)} stopped before it (complete: false — the step timed out or crashed mid-corpus)`
+          : null)
         || (expectedIn.has(repo.name)
           ? `${expectedIn.get(repo.name).join(', ')} expected it and recorded no reason (the shard stopped before it: a step timeout, or a JSON written early)`
           : (unreadable.length
