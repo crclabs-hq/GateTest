@@ -178,18 +178,34 @@ class PerformanceModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
 
-      // Count images without loading="lazy"
-      const allImgs = (content.match(/<img\b/gi) || []).length;
+      // Count images without loading="lazy". An icon — declared width AND
+      // height both ≤ 48px — is not a candidate: lazy loading saves bytes on
+      // offscreen media, and an inline icon sits beside the control it labels
+      // (django admin widgets/related_widget_wrapper.html: four 24x24 action
+      // icons next to a form field).
+      const tags = content.match(/<img\b[^>]*>/gi) || [];
+      const contentImgs = tags.filter((tag) => !this._isIconImage(tag)).length;
       const lazyImgs = (content.match(/loading\s*=\s*["']lazy["']/gi) || []).length;
 
-      if (allImgs > 3 && lazyImgs === 0) {
+      if (contentImgs > 3 && lazyImgs === 0) {
         result.addCheck(`perf:lazy-loading:${relPath}`, false, {
           file: relPath,
-          message: `${allImgs} images without lazy loading`,
+          message: `${contentImgs} images without lazy loading`,
           suggestion: 'Add loading="lazy" to below-the-fold images',
         });
       }
     }
+  }
+
+  /** `<img … width="24" height="24">` / `width={16} height={16}`: both declared, both ≤ 48px. */
+  _isIconImage(tag) {
+    const dim = (name) => {
+      const m = new RegExp(`\\b${name}\\s*=\\s*(?:["']\\s*|\\{\\s*)?(\\d+(?:\\.\\d+)?)(?:px)?\\s*["'}]?(?=[\\s/>]|$)`, 'i').exec(tag);
+      return m ? Number(m[1]) : null;
+    };
+    const w = dim('width');
+    const h = dim('height');
+    return w != null && h != null && w <= 48 && h <= 48;
   }
 
   _checkMemoryLeakPatterns(projectRoot, result) {
