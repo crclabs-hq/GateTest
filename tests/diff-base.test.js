@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const { resolveDiffBase, mergeGroupBase, trackedRemote, isRemoteBase } = require('../src/core/diff-base');
+const { resolveDiffBase, mergeGroupBase, trackedRemote, isRemoteBase, fetchedRemotes } = require('../src/core/diff-base');
 
 describe('resolveDiffBase', () => {
   let tmp; let eventFile;
@@ -181,11 +181,43 @@ describe('resolveDiffBase — the remote the branch tracks beats a stale origin'
     assert.equal(resolveDiffBase({ projectRoot: tmp, env: env() }).ref, 'origin/main');
   });
 
-  it('control: a detached HEAD tracks nothing, so origin/main still wins', () => {
+  it('a detached HEAD tracks nothing, so EVERY fetched remote joins the pool and the live one wins', () => {
     git('config', 'branch.feature.remote', 'gluecron');
     git('checkout', '-q', '--detach', 'HEAD');
     assert.equal(trackedRemote(tmp), null);
-    assert.equal(resolveDiffBase({ projectRoot: tmp, env: env() }).ref, 'origin/main');
+    assert.deepEqual(fetchedRemotes(tmp), ['gluecron']);
+    const r = resolveDiffBase({ projectRoot: tmp, env: env() });
+    assert.deepEqual(r, { ref: 'gluecron/main', mergeBase: shas.liveMain, source: 'any-remote' });
+    assert.equal(isRemoteBase(tmp, r), true, 'a pool base is a remote base: HEAD on it is "nothing to size"');
+  });
+
+  it('an untracked branch is the same case as a detached HEAD', () => {
+    git('checkout', '-q', '-b', 'untracked');
+    assert.equal(trackedRemote(tmp), null);
+    assert.equal(resolveDiffBase({ projectRoot: tmp, env: env() }).ref, 'gluecron/main');
+    git('checkout', '-q', 'feature');
+    git('branch', '-q', '-D', 'untracked');
+  });
+
+  it('detached HEAD, the other direction: a fetched fork BEHIND origin still loses to origin', () => {
+    git('update-ref', 'refs/remotes/origin/main', shas.liveMain);
+    git('update-ref', 'refs/remotes/fork/main', shas.root);
+    git('update-ref', '-d', 'refs/remotes/gluecron/main');
+    git('checkout', '-q', '--detach', 'HEAD');
+    assert.deepEqual(fetchedRemotes(tmp), ['fork']);
+    assert.deepEqual(resolveDiffBase({ projectRoot: tmp, env: env() }), { ref: 'origin/main', mergeBase: shas.liveMain, source: 'origin' });
+    git('update-ref', 'refs/remotes/gluecron/main', shas.liveMain);
+    git('update-ref', 'refs/remotes/origin/main', shas.root);
+    git('update-ref', '-d', 'refs/remotes/fork/main');
+    git('checkout', '-q', 'feature');
+  });
+
+  it('fetchedRemotes: origin is never listed; a remote name git would refuse as a ref component is skipped', () => {
+    assert.deepEqual(fetchedRemotes(tmp), ['gluecron']);
+    git('update-ref', 'refs/remotes/zeta/main', shas.root);
+    assert.deepEqual(fetchedRemotes(tmp), ['gluecron', 'zeta']);
+    git('update-ref', '-d', 'refs/remotes/zeta/main');
+    assert.deepEqual(fetchedRemotes(path.join(os.tmpdir(), 'gt-no-such-repo-' + process.pid)), [], 'no repo → empty, never a throw');
   });
 
   it('an explicit ref and the PR-target env still beat the tracked remote', () => {
