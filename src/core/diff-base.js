@@ -17,8 +17,14 @@
  *   3. a merge-queue base: GITHUB_EVENT_NAME=merge_group → the payload's
  *      merge_group.base_sha (then origin/<base_ref>)
  *   4. GITHUB_BASE_REF → origin/<ref>
- *   5. origin/main, origin/master
- *   6. a LOCAL main / master — only when no origin/* exists at all
+ *   5. the remote the checked-out branch TRACKS (`branch.<name>.remote`),
+ *      when it is not `origin`: <remote>/HEAD, <remote>/main, <remote>/master.
+ *      A checkout whose `origin` is a frozen mirror and whose branches push
+ *      to a second remote judged every diff against a base 378 commits
+ *      behind, silently (PR 6954's review, 2026-10-24): the fake-fix and
+ *      size modules looked at the mirror's backlog and never saw the change.
+ *   6. origin/HEAD, origin/main, origin/master
+ *   7. a LOCAL main / master — only when no origin/* exists at all
  * An unfetched ref is skipped, never fatal. Nothing resolves → null, and the
  * caller decides what a change with no base means (usually: the working
  * tree, then the last commit).
@@ -74,6 +80,21 @@ function refExists(projectRoot, ref) {
 }
 
 /**
+ * The remote the checked-out branch tracks (`branch.<name>.remote`), or null
+ * on a detached HEAD, an untracked branch, or a remote name git itself would
+ * not accept as a ref component. Read from config, not from `@{upstream}`,
+ * so a tracked branch whose remote ref was never fetched still names its
+ * remote.
+ */
+function trackedRemote(projectRoot) {
+  const branch = git(projectRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  if (!branch) return null;
+  const remote = git(projectRoot, ['config', '--get', `branch.${branch}.remote`]);
+  if (!remote || remote === '.' || !isSafeRevision(remote)) return null;
+  return remote;
+}
+
+/**
  * The merge-queue base from the Actions event payload, or null. Reads the
  * file GitHub writes (GITHUB_EVENT_PATH); never trusts a partially-shaped
  * payload.
@@ -113,6 +134,14 @@ function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = proces
   for (const [name, source] of PR_TARGET_ENV) {
     if (env[name]) candidates.push({ ref: `origin/${env[name]}`, source });
   }
+  // The remote this branch actually tracks, when it is not `origin` (see the
+  // header, step 5). Detached HEAD or an untracked branch has none.
+  const tracked = trackedRemote(root);
+  if (tracked && tracked !== 'origin') {
+    for (const name of ['HEAD', 'main', 'master']) {
+      candidates.push({ ref: `${tracked}/${name}`, source: 'upstream-remote' });
+    }
+  }
   // `origin/HEAD` first: it is the remote's DEFAULT branch, whatever it is
   // called. axios develops on `v1.x`; against `origin/main` a pinned v1.x
   // commit diffed as the entire branch (#418's corpus run, 2026-09-02).
@@ -129,4 +158,4 @@ function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = proces
   return null;
 }
 
-module.exports = { resolveDiffBase, mergeGroupBase, isSafeRevision, unsafeRevisions };
+module.exports = { resolveDiffBase, mergeGroupBase, trackedRemote, isSafeRevision, unsafeRevisions };
