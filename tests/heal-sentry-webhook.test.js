@@ -234,4 +234,71 @@ describe('sentry heal webhook — observes, never diagnoses', () => {
     assert.match(target.fileRefused, /^file path not safe: absolute path outside/);
     assert.doesNotMatch(sql.state.healLog[0].target_json, /etc\/passwd/);
   });
+
+  // Review of PR 6958 (88bfe753, D1): target.file went through the mapping
+  // but every stored frame filename and the culprit were copied verbatim —
+  // raw box paths reached heal_log, the PR body, the email and the prompt.
+  it('D1: every stored frame filename and the culprit go through the mapping — the row carries no box path and no webpack-internal URL', async () => {
+    const sql = healOnlySql();
+    const POST = load(sql);
+    const payload = sentryPayload('d1-a');
+    payload.data.issue.culprit = '/srv/gatetest/website/app/x.ts in GET';
+    payload.data.issue.lastEvent.exception.values[0].stacktrace.frames = [
+      { filename: 'webpack-internal:///(rsc)/./app/lib/deep.ts', lineno: 3, function: 'helper', inApp: true },
+      { filename: '/srv/gatetest/website/app/f1.ts', lineno: 1, function: 'a', inApp: true },
+      { filename: '/srv/gatetest/website/app/f2.ts', lineno: 2, function: 'b', inApp: true },
+      { filename: '/srv/gatetest/website/app/x.ts', lineno: 9, function: 'GET', inApp: true },
+    ];
+    const body = JSON.stringify(payload);
+    const res = await POST(request(body, sign(body)));
+    assert.equal(res.body.observed, true);
+    const rowJson = JSON.stringify(sql.state.healLog[0]);
+    assert.doesNotMatch(rowJson, /srv\/gatetest/);
+    assert.doesNotMatch(rowJson, /webpack-internal/);
+    const target = JSON.parse(sql.state.healLog[0].target_json);
+    assert.equal(target.file, 'website/app/x.ts');
+    assert.equal(target.culprit, 'website/app/x.ts in GET');
+    assert.deepEqual(target.frames.map((f) => f.filename), ['website/app/lib/deep.ts', 'website/app/f1.ts', 'website/app/f2.ts', 'website/app/x.ts']);
+    // and the model prompt built from that target carries no raw path either
+    const { buildPrompt } = require('../website/app/lib/heal/diagnose');
+    const prompt = buildPrompt(target, null);
+    assert.doesNotMatch(prompt, /srv\/gatetest|webpack-internal/);
+    assert.match(prompt, /website\/app\/f1\.ts:1  in a/);
+  });
+
+  it('D1: a frame whose path is refused loses its filename (function/lineno kept) and a refused culprit keeps only its function half', async () => {
+    const sql = healOnlySql();
+    const POST = load(sql);
+    const payload = sentryPayload('d1-b');
+    payload.data.issue.culprit = '/etc/passwd in readIt';
+    payload.data.issue.lastEvent.exception.values[0].stacktrace.frames = [
+      { filename: '/etc/passwd', lineno: 1, colno: 2, function: 'readIt', inApp: true, context_line: 'root:x' },
+    ];
+    const body = JSON.stringify(payload);
+    const res = await POST(request(body, sign(body)));
+    assert.equal(res.body.observed, true);
+    const rowJson = JSON.stringify(sql.state.healLog[0]);
+    assert.doesNotMatch(rowJson, /passwd/);
+    const target = JSON.parse(sql.state.healLog[0].target_json);
+    assert.equal(target.file, '');
+    assert.match(target.fileRefused, /^file path not safe: /);
+    assert.deepEqual(target.frames, [{ function: 'readIt', lineno: 1, colno: 2, context_line: 'root:x' }]);
+    assert.ok(!('filename' in target.frames[0]));
+    assert.equal(target.culprit, 'readIt');
+    const { buildPrompt } = require('../website/app/lib/heal/diagnose');
+    assert.doesNotMatch(buildPrompt(target, null), /passwd/);
+  });
+
+  it('N4: a non-array `frames` is treated as no frames, never a 500', async () => {
+    const sql = healOnlySql();
+    const POST = load(sql);
+    const payload = sentryPayload('n4');
+    payload.data.issue.lastEvent.exception.values[0].stacktrace.frames = 'nope';
+    const body = JSON.stringify(payload);
+    const res = await POST(request(body, sign(body)));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.observed, true);
+    const target = JSON.parse(sql.state.healLog[0].target_json);
+    assert.deepEqual(target.frames, []);
+  });
 });

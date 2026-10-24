@@ -181,7 +181,7 @@ async function proposeDraftPr(deps, { host, repoCfg, repoPath, row, target, diag
 }
 
 /** One observed row, start to finish. Never throws; returns the row's outcome. */
-async function treatRow(deps, ctx, row, { repoCfg, host }) {
+async function treatRow(deps, ctx, row, { repoCfg, host, booking }) {
   const target = targetOf(row);
   // The webhook already ran the one mapping; a refusal it recorded
   // (target_json.fileRefused) is the reason, and file_path is empty.
@@ -211,7 +211,11 @@ async function treatRow(deps, ctx, row, { repoCfg, host }) {
       now: deps.now,
     });
   }
-  const booking = { ledgerRecorded: ledger.recorded === true, ledgerReason: ledger.recorded === true ? null : ledger.reason || 'unknown' };
+  // Written onto the caller's object the moment it is known, so a heal_log
+  // write that throws later in this row cannot drop the booking fact
+  // (review of PR 6958, N3).
+  booking.ledgerRecorded = ledger.recorded === true;
+  booking.ledgerReason = ledger.recorded === true ? null : ledger.reason || 'unknown';
   if (!diag.ok) {
     const reason = `diagnosis failed: ${diag.reason}`;
     await healStore.markFailed(deps.sql, { id: row.id, reason, medicRunId: ctx.runId });
@@ -311,11 +315,12 @@ async function executeSurgeon(deps, ctx) {
         }
       }
       let result;
+      const booking = {};
       try {
-        result = await treatRow(deps, ctx, row, { repoCfg, host });
+        result = await treatRow(deps, ctx, row, { repoCfg, host, booking });
       } catch (err) {
         storeWriteFailed = true;
-        result = await recordStoreFailure(deps, ctx, row, err);
+        result = { ...(await recordStoreFailure(deps, ctx, row, err)), ...booking };
       }
       results.push(result);
       if (result.ledgerRecorded === false) ledgerWriteFailed = true;

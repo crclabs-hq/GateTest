@@ -14,8 +14,11 @@
  *   4. A relative path: a leading `./` is dropped, `app/…` becomes
  *      `website/app/…`, a `…/website/…` infix takes the suffix after the
  *      last `/website/`.
- * Then the safety checks on the RESULT: no `..` segment, no NUL, and it must
- * start with `website/` or `src/` — the only trees the surgeon may touch.
+ * Then the safety checks on the RESULT: no `..` segment, no control
+ * character anywhere in the input, and it must start with `website/` or
+ * `src/` — the only trees the surgeon may touch. Then DENYLIST (review of
+ * PR 6958, N1): trees and files the surgeon must never propose edits to,
+ * each with its reason, refused as `file path not allowed: <reason>`.
  *
  * A refusal never echoes the raw path: the reason is stored in heal_log
  * (target_json.fileRefused) and read by the PR body and the escalation
@@ -29,8 +32,33 @@ const ABSOLUTE = /^(?:\/|[a-z]:\/)/i;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const WEBSITE_INFIX = '/website/';
 
+/** ASCII control characters (NUL … US, DEL) — none belongs in a repo path. */
+const CONTROL_CHARACTER = /[\0-\x1f\x7f]/;
+
+/**
+ * The ONE denylist on the MAPPED path — one entry per rule, each with the
+ * reason the refusal carries. `test` sees the path and its `/`-split
+ * segments.
+ */
+const DENYLIST = Object.freeze([
+  { reason: 'dependency tree (website/node_modules/)', test: (p) => p.startsWith('website/node_modules/') },
+  { reason: 'build output (website/.next/)', test: (p) => p.startsWith('website/.next/') },
+  { reason: 'git metadata (.git/)', test: (p, segs) => segs.includes('.git') },
+  { reason: 'CI workflow definitions (.gluecron/)', test: (p, segs) => segs.includes('.gluecron') },
+  { reason: 'environment file (.env*)', test: (p, segs) => segs.some((seg) => /^\.env(?:\..+)?$/.test(seg)) },
+  { reason: 'package manifest (package.json / package-lock.json)', test: (p, segs) => ['package.json', 'package-lock.json'].includes(segs[segs.length - 1]) },
+  {
+    reason: 'the code that opens the surgeon\'s own PRs (gluecron-bridge.js / gluecron-client.ts)',
+    test: (p) => p === 'src/core/gluecron-bridge.js' || p === 'website/app/lib/gluecron-client.ts',
+  },
+]);
+
 function refuse(what) {
   return { ok: false, reason: `file path not safe: ${what}` };
+}
+
+function disallow(what) {
+  return { ok: false, reason: `file path not allowed: ${what}` };
 }
 
 function afterLastWebsite(raw) {
@@ -41,7 +69,7 @@ function afterLastWebsite(raw) {
 function repoPathFor(file) {
   const raw = String(file || '').trim().replace(/\\/g, '/');
   if (!raw) return { ok: false, reason: 'the error carries no file path' };
-  if (raw.includes('\0')) return refuse('control character');
+  if (CONTROL_CHARACTER.test(raw)) return refuse('control character');
 
   let candidate;
   const layered = WEBPACK_LAYER.exec(raw);
@@ -61,7 +89,9 @@ function repoPathFor(file) {
   if (segments.some((seg) => seg === '..')) return refuse('parent segment');
   if (segments.some((seg) => seg === '' || seg === '.')) return refuse('empty or dot segment');
   if (!candidate.startsWith('website/') && !candidate.startsWith('src/')) return refuse('outside website/ or src/');
+  const denied = DENYLIST.find((d) => d.test(candidate, segments));
+  if (denied) return disallow(denied.reason);
   return { ok: true, path: candidate };
 }
 
-module.exports = { repoPathFor };
+module.exports = { repoPathFor, DENYLIST };

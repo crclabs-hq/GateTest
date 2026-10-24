@@ -396,6 +396,71 @@ describe('surgeon — under both budgets', () => {
     assert.doesNotMatch(repoPathFor('/etc/passwd').reason, /etc/);
   });
 
+  it('D2 (88bfe753): every control character is refused, not only NUL', () => {
+    const { repoPathFor } = require('../website/app/lib/heal/repo-path');
+    for (const bad of ['website/app/x\n.ts', 'website/app/x\r.ts', 'website/app/x\t.ts', 'website/app/x\x7f.ts', 'website/app/x\x1b.ts']) {
+      assert.match(repoPathFor(bad).reason, /control character/, JSON.stringify(bad));
+    }
+    assert.equal(repoPathFor('website/app/x y.ts').ok, true, 'a space is not a control character');
+  });
+
+  it('N1 (88bfe753): the denylist refuses the trees and files the surgeon must never propose edits to', () => {
+    const { repoPathFor, DENYLIST } = require('../website/app/lib/heal/repo-path');
+    const refused = [
+      ['website/node_modules/left-pad/index.js', /dependency/],
+      ['website/.next/server/app/x.js', /build output/],
+      ['website/.git/config', /git metadata/],
+      ['/srv/gatetest/website/.git/HEAD', /git metadata/],
+      ['website/.gluecron/workflows/ci.yml', /workflow/],
+      ['website/.env', /environment file/],
+      ['website/app/.env.local', /environment file/],
+      ['src/.env.production', /environment file/],
+      ['website/package.json', /package manifest/],
+      ['website/app/package-lock.json', /package manifest/],
+      ['src/core/gluecron-bridge.js', /opens the surgeon/],
+      ['website/app/lib/gluecron-client.ts', /opens the surgeon/],
+      ['webpack-internal:///(rsc)/./app/lib/gluecron-client.ts', /opens the surgeon/],
+    ];
+    for (const [p, why] of refused) {
+      const out = repoPathFor(p);
+      assert.equal(out.ok, false, p);
+      assert.match(out.reason, /^file path not allowed: /, p);
+      assert.match(out.reason, why, p);
+    }
+    assert.deepEqual(repoPathFor('website/app/api/x/route.ts'), { ok: true, path: 'website/app/api/x/route.ts' });
+    assert.deepEqual(repoPathFor('src/core/x.js'), { ok: true, path: 'src/core/x.js' });
+    assert.deepEqual(repoPathFor('website/app/lib/env-catalogue.js'), { ok: true, path: 'website/app/lib/env-catalogue.js' }, 'env in a name is not an env file');
+    assert.ok(Array.isArray(DENYLIST) && DENYLIST.every((d) => typeof d.reason === 'string' && d.reason), 'one list, a reason per entry');
+  });
+
+  it('N3 (88bfe753): a ledger INSERT failure AND a store throw on the same row carry both flags', async () => {
+    const inner = arm(withQueue(makeMockSql(), { healLog: [observedRow(1), observedRow(2)] }));
+    async function doubleFault(strings, ...values) {
+      const text = strings.join(' ').replace(/\s+/g, ' ').toLowerCase();
+      if (text.startsWith('insert into usage_events')) throw new Error('usage_events insert refused');
+      if (text.includes("set status = 'proposed'")) throw new Error('heal_log is read-only right now');
+      return inner(strings, ...values);
+    }
+    doubleFault.state = inner.state;
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      await sweep(doubleFault, { fetch, gluecron: fakeGluecron() });
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(fetch.calls, 1);
+    const [surgeon] = surgeonActions(doubleFault);
+    assert.equal(surgeon.status, 'failed');
+    assert.equal(surgeon.detail.storeWriteFailed, true);
+    assert.equal(surgeon.detail.ledgerWriteFailed, true, 'the booking fact is not dropped by the store throw');
+    assert.equal(surgeon.detail.rows[0].ledgerRecorded, false);
+    assert.match(surgeon.detail.rows[0].reason, /heal store write failed/);
+    assert.match(surgeon.detail.reason, /spend could not be booked/);
+    assert.match(surgeon.detail.reason, /heal_log write failed/);
+  });
+
   it('H1 follow-up: a webpack-internal frame flows through the sweep to a real fetch of the mapped path', async () => {
     const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1, { file_path: 'webpack-internal:///(rsc)/./app/api/example/route.ts' })] }));
     const fetch = modelFetch(reply(GOOD_PATCH));

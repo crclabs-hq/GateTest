@@ -24,7 +24,8 @@
  * the body as `ok: false, observed: false, reason`, never a 5xx that makes
  * Sentry retry); 401 on a bad or missing signature; 400 on a body that is
  * not JSON. Stored frames are whitelisted to filename / function / lineno /
- * colno / context_line — never a raw Sentry frame, which can carry `vars`.
+ * colno / context_line — never a raw Sentry frame, which can carry `vars` —
+ * and every filename is the mapped repo path or absent.
  *
  * Configure in Sentry: Project Settings → Integrations → Webhooks → add URL.
  * Set SENTRY_WEBHOOK_SECRET_HEAL to the secret Sentry shows.
@@ -39,8 +40,12 @@ const healStore = require("@/app/lib/heal/store") as {
   observeSentryIssue: (sql: unknown, target: HealTarget, opts?: { now?: Date }) => Promise<{ id: number; created: boolean }>;
 };
 // The ONE Sentry-frame-path → repository-path mapping, shared with the
-// surgeon (re-review of PR 6956, note 5): heal_log never holds a raw box
-// path or a webpack-internal URL, only a repo path or an honest refusal.
+// surgeon (re-review of PR 6956, note 5; review of PR 6958, D1): target.file,
+// EVERY stored frame filename and the culprit's file half go through it, so
+// heal_log holds a repo path or an honest refusal — a refused frame loses
+// its filename, a refused culprit keeps only its function half — and never
+// a raw box path or a webpack-internal URL (they would otherwise reach the
+// PR body, the escalation email and the model prompt).
 const { repoPathFor } = require("@/app/lib/heal/repo-path") as {
   repoPathFor: (file: string) => { ok: true; path: string } | { ok: false; reason: string };
 };
@@ -91,13 +96,30 @@ interface StoredFrame {
  */
 function storedFrame(f: SentryFrame): StoredFrame {
   const out: StoredFrame = {};
-  if (typeof f.filename === "string") out.filename = f.filename;
+  const rawName = typeof f.filename === "string" ? f.filename : (typeof f.absPath === "string" ? f.absPath : f.abs_path);
+  if (typeof rawName === "string") {
+    const mapped = repoPathFor(rawName);
+    if (mapped.ok) out.filename = mapped.path; // refused → no filename at all
+  }
   if (typeof f.function === "string") out.function = f.function;
   if (typeof f.lineno === "number") out.lineno = f.lineno;
   if (typeof f.colno === "number") out.colno = f.colno;
   const ctx = typeof f.context_line === "string" ? f.context_line : f.contextLine;
   if (typeof ctx === "string") out.context_line = ctx;
   return out;
+}
+
+/**
+ * Sentry's culprit is "<file> in <function>" (or just a transaction name).
+ * The file half goes through the mapping; refused, only the function half
+ * is kept, so the stored culprit never carries a box path.
+ */
+function safeCulprit(raw: string): string {
+  const [filePart, ...rest] = raw.split(" in ");
+  const fn = rest.join(" in ").trim();
+  const mapped = repoPathFor(filePart.trim());
+  if (mapped.ok) return fn ? `${mapped.path} in ${fn}` : mapped.path;
+  return fn;
 }
 
 /** The shape lib/heal/store.js stores as target_json for the surgeon. */
@@ -135,7 +157,10 @@ function extractHealTarget(payload: Record<string, unknown>): HealTarget | null 
   let frames: SentryFrame[] = [];
   if (exception && exception.length > 0) {
     const exc = exception[exception.length - 1] as Record<string, unknown>;
-    frames = ((exc.stacktrace as Record<string, unknown> | undefined)?.frames as SentryFrame[]) || [];
+    const rawFrames = (exc.stacktrace as Record<string, unknown> | undefined)?.frames;
+    // A payload whose frames is not an array is "no frames", not a 500
+    // (review of PR 6958, N4: `frames: "nope"` threw at .filter).
+    frames = Array.isArray(rawFrames) ? (rawFrames.filter((f) => f && typeof f === "object") as SentryFrame[]) : [];
   }
 
   const inAppFrames = frames.filter(f => f.inApp !== false && (f.filename || f.absPath || f.abs_path));
@@ -149,7 +174,7 @@ function extractHealTarget(payload: Record<string, unknown>): HealTarget | null 
   return {
     errorType: meta.type || title.split(":")[0] || "Error",
     message: meta.value || title,
-    culprit,
+    culprit: safeCulprit(culprit),
     file: mapped.ok ? mapped.path : "",
     fileRefused: mapped.ok ? null : mapped.reason,
     lineno: topFrame.lineno || null,

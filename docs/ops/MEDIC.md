@@ -127,11 +127,23 @@ KI #119 (a) folds that spend under the medic's decision loop:
   frame `webpack-internal:///(<layer>)/./app/x` maps to `website/app/x`;
   a box-absolute `/…/website/app/x` takes the suffix after the LAST
   `/website/`; a relative `app/x` becomes `website/app/x`. The result must
-  start with `website/` or `src/`, carry no `..` segment and no control
-  character — anything else (`../x`, `/etc/passwd`, `C:\x`, `file://`,
-  `lib/x`) is refused up front as `file path not safe: …`, stored on the
-  row as `target_json.fileRefused` with `file_path` empty, and the reason
-  never echoes the raw path. **Patch shape** (review H2):
+  start with `website/` or `src/`, carry no `..` segment and no ASCII
+  control character (NUL … US, DEL — NUL, LF, CR, TAB all refuse) —
+  anything else (`../x`, `/etc/passwd`, `C:\x`, `file://`, `lib/x`) is
+  refused up front as `file path not safe: …`, stored on the row as
+  `target_json.fileRefused` with `file_path` empty, and the reason never
+  echoes the raw path. The same mapping runs on EVERY stored frame
+  filename (a refused frame loses its filename, keeping function / lineno
+  / colno / context_line) and on the culprit's file half (refused, only
+  the function half is kept), so neither heal_log, the PR body, the
+  escalation email nor the model prompt ever carries a raw box path.
+  **Denylist** (one list, `DENYLIST` in repo-path.js, a reason per entry,
+  refused as `file path not allowed: <reason>`): `website/node_modules/`,
+  `website/.next/`, any `.git/` or `.gluecron/` segment, any `.env*` file,
+  `package.json` / `package-lock.json` anywhere, and
+  `src/core/gluecron-bridge.js` + `website/app/lib/gluecron-client.ts` —
+  the surgeon never proposes edits to the code that opens its own PRs.
+  **Patch shape** (review H2):
   the applier refuses a hunk with no context lines (a blind insertion is
   not a verified patch) and any `+++ /dev/null` (edits only, never a
   deletion). Stored frames are whitelisted to filename / function /
