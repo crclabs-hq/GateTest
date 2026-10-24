@@ -64,7 +64,7 @@ const MANIFEST = path.join(ROOT, 'reliability-corpus', 'real-world.json');
 const GATETEST = path.join(ROOT, 'bin', 'gatetest.js');
 const { calibrate, findingsFromReport } = require(path.join(ROOT, 'src', 'core', 'confidence-calibration'));
 const { ruleIdentity } = require(path.join(ROOT, 'src', 'core', 'rule-identity'));
-const { BLOCK_THRESHOLD } = require(path.join(ROOT, 'src', 'core', 'confidence'));
+const { BLOCK_THRESHOLD, wouldBlockFinding } = require(path.join(ROOT, 'src', 'core', 'confidence'));
 const { controlPairCounts } = require(path.join(ROOT, 'src', 'core', 'control-pairs'));
 
 // Strip SGR colour sequences before parsing the summary line.
@@ -144,24 +144,56 @@ function evidenceKind(rule) {
 }
 
 /**
+ * Did this finding block? The report's own `blocking` flag when it carries
+ * one (findingsFromReport computes it with the runner's predicate:
+ * not suppressed, not overridden, isBlockingFinding at BLOCK_THRESHOLD);
+ * otherwise the gate's confidence rule on its own. One threshold, imported.
+ */
+function blocked(f) {
+  if (typeof f.blocking === 'boolean') return f.blocking;
+  return wouldBlockFinding({ severity: 'error', confidence: typeof f.confidence === 'number' ? f.confidence : 1 }, BLOCK_THRESHOLD);
+}
+
+/**
  * Split a repo's blocking count into rule findings and the two kinds of
- * not-rule evidence. Pure. `findings` null (the JSON report could not be
- * read) counts everything and reports both kinds as not measured — a silent
- * pass is the one answer this file exists to prevent.
+ * not-rule evidence. Pure.
+ *
+ * `findings` is every error-severity finding of the report, SOFT ones
+ * included (confidence under the block threshold), while `blocking` counts
+ * only the ones that blocked. So only a not-rule finding that BLOCKED is
+ * taken out of the count; a soft one never was in it and is counted apart
+ * (softLive / softEnvironment), reported, never subtracted. PR 6974 review
+ * (b51e6448): subtracting a soft unit-tests:run (0.4, a test file under
+ * examples/) from `blocking` erased a real blocking rule finding.
+ *
+ * Not trusted, so nothing is subtracted and everything is counted (kinds
+ * null = not measured — a silent pass is the one answer this file exists to
+ * prevent): `findings` null (the JSON report could not be read), or a report
+ * whose blocking findings do not number exactly `blocking` (the report and
+ * the summary line disagree, so which findings the count is made of is
+ * unknown). `mismatch` carries the report's count for the note.
  * @param {number} blocking
- * @param {Array<{rule: string}>|null} findings
- * @returns {{ruleBlocking: number, live: number|null, environment: number|null}}
+ * @param {Array<{rule: string, confidence?: number, blocking?: boolean}>|null} findings
+ * @returns {{ruleBlocking: number, live: number|null, environment: number|null,
+ *   softLive: number|null, softEnvironment: number|null, mismatch?: number}}
  */
 function splitFindings(blocking, findings) {
-  if (!Array.isArray(findings)) return { ruleBlocking: blocking, live: null, environment: null };
-  let live = 0;
-  let environment = 0;
+  const untrusted = { ruleBlocking: blocking, live: null, environment: null, softLive: null, softEnvironment: null };
+  if (!Array.isArray(findings)) return untrusted;
+  const inReport = findings.filter(blocked).length;
+  if (inReport !== blocking) return { ...untrusted, mismatch: inReport };
+  const out = { ruleBlocking: blocking, live: 0, environment: 0, softLive: 0, softEnvironment: 0 };
   for (const f of findings) {
     const kind = evidenceKind(f.rule);
-    if (kind === 'live') live += 1;
-    else if (kind === 'environment') environment += 1;
+    if (!kind) continue;
+    if (blocked(f)) {
+      out[kind] += 1;
+      out.ruleBlocking -= 1;
+    } else {
+      out[kind === 'live' ? 'softLive' : 'softEnvironment'] += 1;
+    }
   }
-  return { ruleBlocking: Math.max(0, blocking - live - environment), live, environment };
+  return out;
 }
 
 /**
@@ -171,16 +203,23 @@ function splitFindings(blocking, findings) {
  * after the count; `failure` is the line the gate prints, or null.
  * @param {{name: string, maxBlocking?: number, minBlocking?: number}} repo
  * @param {{blocking: number, findings: Array<{rule: string}>|null}} m
- * @returns {{blocking: number, live: number|null, environment: number|null, ok: boolean, failure: string|null, note: string, bound: string}}
+ * @returns {{blocking: number, live: number|null, environment: number|null, softLive: number|null,
+ *   softEnvironment: number|null, ok: boolean, failure: string|null, note: string, bound: string}}
  */
 function judgeRepo(repo, m) {
-  const { ruleBlocking, live, environment } = splitFindings(m.blocking, m.findings);
+  const split = splitFindings(m.blocking, m.findings);
+  const { ruleBlocking, live, environment, softLive, softEnvironment } = split;
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   let note = '';
-  if (live === null) note = ' (live advisories and environment findings: not measured — report unreadable, all counted)';
-  else {
+  if (typeof split.mismatch === 'number') {
+    note = ` (live advisories and environment findings: not measured — report disagrees with the summary line (${split.mismatch} blocking in the report, ${m.blocking} in the summary), all counted)`;
+  } else if (live === null) {
+    note = ' (live advisories and environment findings: not measured — report unreadable, all counted)';
+  } else {
     if (live) note += ` + ${plural(live, 'live-advisory finding')} (npm audit, not judged)`;
     if (environment) note += ` + ${plural(environment, 'environment finding')} (unit-tests:run, not judged)`;
+    if (softLive) note += `; ${plural(softLive, 'soft live-advisory finding')} below the block threshold (npm audit, not blocking, not subtracted)`;
+    if (softEnvironment) note += `; ${plural(softEnvironment, 'soft environment finding')} below the block threshold (unit-tests:run, not blocking, not subtracted)`;
   }
   let ok = true;
   let failure = null;
@@ -202,7 +241,7 @@ function judgeRepo(repo, m) {
         + 'scanner is not a better one.';
     }
   }
-  return { blocking: ruleBlocking, live, environment, ok, failure, note, bound };
+  return { blocking: ruleBlocking, live, environment, softLive, softEnvironment, ok, failure, note, bound };
 }
 
 /**
@@ -482,6 +521,9 @@ function main() {
         liveAdvisories: v.live,
         // Environment findings (unit-tests:run: the project's own suite under our toolchain); null = not measured.
         environmentFindings: v.environment,
+        // Soft (below the block threshold) not-rule findings: never in the blocking count, so never subtracted; null = not measured.
+        softLiveAdvisories: v.softLive,
+        softEnvironmentFindings: v.softEnvironment,
         ...(typeof repo.maxBlocking === 'number' ? { ceiling: repo.maxBlocking } : {}),
         ...(typeof repo.minBlocking === 'number' ? { floor: repo.minBlocking } : {}),
         ok: v.ok,
