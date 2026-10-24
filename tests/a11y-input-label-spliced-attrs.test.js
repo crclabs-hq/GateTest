@@ -48,3 +48,13 @@ describe('a11y:input-label — an attribute set spliced in by the template engin
     assert.deepStrictEqual(judge('src/pages/signup.tsx', "export const F = () => <form><input {...register('email')} /></form>;"), { blocking: 1, warning: 0 });
   });
 });
+
+describe('a11y:input-label — review 913ef1e3 (non-blocking note: Jinja expressions)', () => {
+  it('POSITIVE: a conditional Jinja expression writes one attribute, it does not splice the set', () => {
+    assert.deepStrictEqual(judge('templates/page.html', '<input type="checkbox" name="agree" {{ \'checked\' if agreed }}>'), { blocking: 1, warning: 0 });
+  });
+
+  it('control: a dotted attrs expression with a filter is still a splice', () => {
+    assert.deepStrictEqual(judge(WIDGET, '<input type="text" {{ widget.attrs|xmlattr }}>'), { blocking: 0, warning: 1 });
+  });
+});

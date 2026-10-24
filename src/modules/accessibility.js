@@ -498,8 +498,8 @@ class AccessibilityModule extends BaseModule {
 
   /**
    * Does the template engine splice this tag's ATTRIBUTE SET in — a
-   * `{% include %}` or `{% for %}` inside the tag, or a `{{ … }}` standing
-   * where an attribute name goes? Template values inside quoted attribute
+   * `{% include %}` or `{% for %}` inside the tag, or a `{{ name }}` (an
+   * identifier, optionally filtered) standing where an attribute name goes? Template values inside quoted attribute
    * values (`name="{{ field.name }}"`) and conditional boolean attributes
    * (`{% if x %} required{% endif %}`) are not: every attribute is still
    * written out here. A JSX `{...spread}` is deliberately not counted
@@ -507,7 +507,13 @@ class AccessibilityModule extends BaseModule {
    */
   _splicesAttributes(openTag) {
     const outsideValues = openTag.replace(/"[^"]*"|'[^']*'/g, '""');
-    return /\{%-?\s*(?:include|for)\b/.test(outsideValues) || /\{\{/.test(outsideValues);
+    if (/\{%-?\s*(?:include|for)\b/.test(outsideValues)) return true;
+    // A bare `{{ … }}` splices the set only when it names one: a (dotted)
+    // identifier with optional filters — `{{ attrs|xmlattr }}`,
+    // `{{ widget.attrs }}`. `{{ 'checked' if agreed }}` writes one attribute
+    // (review of #6978).
+    return [...outsideValues.matchAll(/\{\{([^}]*)\}\}/g)]
+      .some((m) => /^\s*[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\s*\|\s*[A-Za-z_]\w*(?:\([^()]*\))?)*\s*$/.test(m[1]));
   }
 
   /**
