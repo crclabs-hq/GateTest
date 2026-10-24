@@ -444,15 +444,99 @@ function isInsideQuoteMacro(line, ctx) {
 function isUnsupportedFeatureTodo(line, ctx) {
   const m = /^TODO\s*\(\s*"((?:[^"\\]|\\.)+)"\s*\)$/.exec(ctx.m[0]);
   if (!m) return false;
-  return /\bunsupported\b|\bnot\s+supported\b|\b(?:does|do|did)(?:n't|\s+not)\s+support\b|\bnot\s+available\b/i.test(m[1]);
+  if (/\bunsupported\b|\bnot\s+supported\b|\b(?:does|do|did)(?:n't|\s+not)\s+support\b|\bnot\s+available\b/i.test(m[1])) return true;
+  return isOtherPlatformActualStub(m[1], ctx);
+}
+
+// Kotlin Multiplatform target families. A source-set name (`jvm`, `jsMain`,
+// `web`, `nonJvm`, `jvmAndPosix`, ktor's `<module>/<set>/src` or the Gradle
+// `src/<set>Main/kotlin` layout) and a platform named in prose both map here.
+const KMP_FAMILIES = ['jvm', 'android', 'js', 'wasm', 'native'];
+const KMP_ATOMS = [
+  [/^(?:jvm|java)$/, ['jvm']],
+  [/^android$/, ['android']],
+  [/^(?:js|javascript|browser|node(?:\.?js)?)$/, ['js']],
+  [/^(?:wasm|wasmjs|wasmwasi|webassembly)$/, ['wasm']],
+  [/^web$/, ['js', 'wasm']],
+  [/^(?:native|posix|nix|unix|darwin|apple|ios|macos|tvos|watchos|linux|mingw|windows)(?:x64|x86|arm64|arm32|simulatorarm64)?$/, ['native']],
+  [/^androidnative(?:x64|x86|arm64|arm32)?$/, ['native']],
+];
+
+/** The target families a source-set or platform name covers, or null when it is not one. */
+function kmpFamilies(name) {
+  const n = String(name).toLowerCase();
+  if (n === 'common') return new Set(KMP_FAMILIES);
+  if (/^non[a-z]/.test(n)) {
+    const excluded = kmpFamilies(n.slice(3));
+    return excluded ? new Set(KMP_FAMILIES.filter((f) => !excluded.has(f))) : null;
+  }
+  const parts = String(name).split(/And(?=[A-Z])/);
+  if (parts.length > 1) {
+    const sets = parts.map(kmpFamilies);
+    return sets.every(Boolean) ? new Set(sets.flatMap((x) => [...x])) : null;
+  }
+  for (const [re, fam] of KMP_ATOMS) if (re.test(n)) return new Set(fam);
+  return null;
+}
+
+/**
+ * The source set a Kotlin file belongs to, from its repo-relative path: the
+ * Gradle `src/<set>Main/` segment, else the segment right before a `src/`
+ * (ktor's `<module>/<set>/src/` layout). Null when neither names a set.
+ */
+function kotlinSourceSet(relPath) {
+  const segs = String(relPath || '').split('/');
+  const main = segs.find((s) => /^[a-z]\w*Main$/.test(s));
+  if (main) return main.slice(0, -'Main'.length);
+  const at = segs.indexOf('src');
+  return at > 0 ? segs[at - 1] : null;
+}
+
+/**
+ * ktor ktor-server-sessions/web/src/.../SessionDeferral.web.kt:11-12
+ * (verdict #48, 2026-10-24):
+ *
+ *     internal actual fun isDeferredSessionsEnabled(): Boolean = false
+ *     internal actual fun createDeferredSession(...): StatefulSession =
+ *         TODO("Deferred session retrieval is currently only available for JVM")
+ *
+ * The platform implementation of an `expect` declaration, on a target the
+ * feature does not exist on, saying so. Proven only when ALL hold:
+ *   - the message says "only available / supported / implemented (for|on|in)
+ *     <platform>" and that platform is a known target family;
+ *   - the nearest declaration above the TODO (within the statement's lines)
+ *     carries the `actual` modifier — a platform implementation, not
+ *     ordinary code;
+ *   - the file's source set is known, is not `common`, and covers NONE of
+ *     the named platform's families (a JVM source set saying "only on JVM"
+ *     is a contradiction, so it fires).
+ * Anything unreadable answers false and the rule fires.
+ */
+function isOtherPlatformActualStub(message, ctx) {
+  const said = /\bonly\s+(?:available|supported|implemented)\s+(?:for|on|in)\s+(?:the\s+)?([A-Za-z][\w.]*?)(?:\s+(?:platform|target)s?)?(?:[\s.,;:!)]|$)/i.exec(message);
+  if (!said) return false;
+  const named = kmpFamilies(said[1]);
+  if (!named) return false;
+  const set = kotlinSourceSet(ctx.relPath);
+  if (!set) return false;
+  const covered = kmpFamilies(set);
+  if (!covered || covered.size === KMP_FAMILIES.length) return false;
+  if ([...named].some((f) => covered.has(f))) return false;
+  const head = ctx.lines[ctx.index].slice(0, ctx.col);
+  for (let i = ctx.index, text = head; i >= 0 && i > ctx.index - 4; i -= 1, text = ctx.lines[i]) {
+    if (i < ctx.index && /[;{}]\s*$/.test(text)) return false;
+    const decl = /(?:^|\s)((?:[a-z]+\s+)*)(?:fun|val|var)\s/.exec(text);
+    if (decl) return /\bactual\b/.test(decl[1]);
+  }
+  return false;
 }
 
 /**
  * Adapt an idiom proof `(line, ctx)` to the checker's hook shape
- * `(line, lines, index, match, content)` — the same leading arguments every
+ * `(line, lines, index, match, content, relPath)` — the same leading arguments every
  * other `exempt` takes, so proofs from different batches are interchangeable.
  */
-const withCtx = (fn) => (line, lines, index, m, content) => fn(line, { lines, index, col: m.index, content, m });
+const withCtx = (fn) => (line, lines, index, m, content, relPath) => fn(line, { lines, index, col: m.index, content, m, relPath });
 
 module.exports = {
   isPythonStartupFileExec: withCtx(isPythonStartupFileExec),

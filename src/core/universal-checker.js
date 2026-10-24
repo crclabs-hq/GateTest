@@ -201,8 +201,11 @@ const LANGUAGE_SPECS = {
         message: 'println in source — use a logger',
         suggestion: 'Use SLF4J or a Kotlin logging library.' },
       // `exempt` — TODO("<message> is not supported …") is the deliberate
-      // throw for an option a platform does not offer (ktor MediaDevices.kt).
-      // A bare TODO() or a "not yet implemented" message is still a stub.
+      // throw for an option a platform does not offer (ktor MediaDevices.kt),
+      // and so is TODO("… only available for <platform>") as the body of an
+      // `actual` declaration in a source set that excludes that platform
+      // (ktor SessionDeferral.web.kt). A bare TODO() or a "not yet
+      // implemented" message is still a stub.
       { name: 'todo-call', pattern: /\bTODO\s*\([^)]*\)/, severity: 'error',
         exempt: idioms.isUnsupportedFeatureTodo,
         message: 'TODO() placeholder left in code — throws NotImplementedError at runtime',
@@ -233,11 +236,12 @@ const LANGUAGE_SPECS = {
 };
 
 /**
- * A rule may carry an `exempt(line, lines, i, match, content)` PROOF that a
+ * A rule may carry an `exempt(line, lines, i, match, content, relPath)` PROOF that a
  * matched occurrence is the legitimate form of the shape
  * (src/core/language-idioms.js). The hook shape `(line, lines, i)` is shared
  * with every other proof (python sql-concat); the extra arguments are for
- * proofs that need the match position or the whole file. `line` and
+ * proofs that need the match position, the whole file, or the file's
+ * repo-relative path (a Kotlin source set, 2026-10-24). `line` and
  * `lines` are the RAW text — a proof reads the operator's own words
  * (`"exec"`, a TODO message) — and the match is re-anchored on the raw line
  * at the column where the rule matched, so its text is the real one too.
@@ -255,7 +259,7 @@ const LANGUAGE_SPECS = {
 function lineIsExempt(p, ctx, content) {
   if (typeof p.exempt !== 'function') return false;
   const judge = (m) => {
-    try { return Boolean(p.exempt(ctx.raw, ctx.rawLines, ctx.index, m, content)); } catch { return false; }
+    try { return Boolean(p.exempt(ctx.raw, ctx.rawLines, ctx.index, m, content, ctx.relPath)); } catch { return false; }
   };
   if (!(p.pattern instanceof RegExp)) return judge(null);
   const flags = p.pattern.flags.replace(/[gy]/g, '');
