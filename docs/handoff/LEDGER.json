@@ -1,6 +1,6 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-24T01:20:00Z",
+  "asOf": "2026-10-24T01:22:00Z",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced. Production deploys from Gluecron main by pull-deploy within ~2 minutes of every merge (measured 2026-10-23T23:14Z: gatetest.io/api/platform-status commit 304e8c27 = the PR 6541 merge, builtAt 23:12:46Z, healthy). Every merge to main is therefore a production deploy.",
   "mergeContract": "The PR is opened on Gluecron (ccantynz/gatetest), never on GitHub. Gate: a GREEN run of .gluecron/workflows/ci.yml, workflow name exactly \"CI — merge gate\" (scripts/ops/required-checks.js GLUECRON_MERGE_GATE), on the PR's exact head; Gluecron fires pull_request for PRs opened by MCP, REST or web and on every push to the head, and its required check counts any green run of that name on the head sha. Plus an independent review by an agent that did not write the change, posted as a comment on the Gluecron PR naming the sha it reviewed. A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR. Then merge_pr on Gluecron. GitHub main (crclabs-hq/GateTest) was the box's mirror and is FROZEN at 9b42cb60 (2026-10-12), no longer synced; see codeOfRecord.",
   "entries": [
@@ -95,7 +95,7 @@
       "title": "feat(admin): #3 Overview honest, rule zero, Next actions",
       "ref": "Gluecron ccantynz/gatetest PR 6490, branch feat/admin-w1-3-overview",
       "head": "deb1f2086eb16cdc8fd5520cfaeacae4635f1cee",
-      "state": "MERGED 2026-10-23T19:08Z by another session (the ledger still read 'waiting in the CI queue'); Gluecron shows it merged; this pass did not touch it.",
+      "state": "MERGED 2026-10-23T19:08Z by another session (the ledger still read 'waiting in the CI queue'); Gluecron shows it merged; this pass did not touch it. The 2026-10-16 review findings (Integrations sub-reads counted in the verdict, stuck-running reads cannot tell, /api/status names secrets by catalogueId, replay-notice test pins GITHUB_SERVER_URL) were fixed on the branch before the merge.",
       "nextAction": "None here — proof after deploy per its PR body.",
       "owner": "any session"
     },
@@ -317,7 +317,7 @@
       "kind": "decision",
       "title": "tallrig-01 ufw deny of 66.42.121.161 — deliberate isolation or stale rule?",
       "ref": "schedule .gluecron/workflows/empire-smoke.yml (cron */30, ufw rationale in its header)",
-      "state": "Possibly deliberate platform isolation; no allowlist proposed until ruled. MEASURED (Gluecron session, 2026-10-12T00:07Z, via the paged REST listing): the empire-smoke schedule fires every 30 min and EVERY run fails on the tallrig probes (platform-home/api-health/status fetch-failed, cert timeout) — the documented expected-red. An earlier \"schedule stopped\" reading was a tool artifact (runs listing ignores offset).",
+      "state": "Possibly deliberate platform isolation; no allowlist proposed until ruled. MEASURED (Gluecron session, 2026-10-12T00:07Z, via the paged REST listing): the empire-smoke schedule fires every 30 min and EVERY run fails on the tallrig probes (platform-home/api-health/status fetch-failed, cert timeout) — the documented expected-red. An earlier \"schedule stopped\" reading was a tool artifact: the runs listing is ordered by per-workflow runNumber, so the 5-minute cron-ticks pushed empire-smoke off page 1; offset paging itself works (re-measured 2026-10-24: offsets 3900/5300/5400 give distinct pages) — see watch-runs-listing-pagination.",
       "nextAction": "Craig rules: deliberate (then switch the probe to a neutral vantage) or allow 443 from 161",
       "owner": "Craig"
     },
@@ -344,7 +344,7 @@
       "kind": "watch",
       "title": "Quiet estate check, roughly every 4 hours",
       "ref": "Probe gatetest.io/api/platform-status + tallrig.com/api/version; list Gluecron workflow runs on branch main",
-      "state": "Runs as an account-bound scheduled reminder — it DIES with the account (see docs/handoff/ACCOUNT_HANDOFF.md) MEASURED 2026-10-23T02:37Z: gatetest.io/api/platform-status commit 51a4bf08 = Gluecron main (built 2026-10-22T19:07Z), healthy — the box now deploys from Gluecron (decision-box-origin-flip resolved). npm @gatetest/cli 1.62.0, mcp-server 1.2.1.",
+      "state": "Runs as an account-bound scheduled reminder — it DIES with the account (see docs/handoff/ACCOUNT_HANDOFF.md) MEASURED 2026-10-23T02:37Z: gatetest.io/api/platform-status commit 51a4bf08 = Gluecron main (built 2026-10-22T19:07Z), healthy — the box now deploys from Gluecron (the origin flip is done; see codeOfRecord). npm @gatetest/cli 1.62.0, mcp-server 1.2.1.",
       "nextAction": "The active account recreates the reminder after any handover; expected reds documented on entries decision-cron-secret and decision-ufw-tallrig01",
       "owner": "active session account"
     },
@@ -419,8 +419,8 @@
       "title": "feat(ops-app): admin API for the GateTest Ops iPhone/iPad app",
       "ref": "gluecron.com ccantynz/gatetest PR 6903, branch feat/ops-app-api",
       "head": "c13c0237b0af4a77749e2c397e4d1b107e915c94",
-      "state": "Adversarial security review running; Gluecron size-risk 5/10 (45 files, +3567). Split into 4 PRs proposed to Craig, awaiting his answer.",
-      "nextAction": "Act on the security review; split if Craig agrees; merge on GREEN + APPROVE"
+      "state": "Open. CI — merge gate run 252 on c13c0237 is RED: step 14 'GateTest full scan' blocked on 5 authBypass findings (the device-auth routes under /api/admin/app are allowlisted past the admin cookie guard, which our own scanner reads as an auth bypass); steps 1-13 green (13977 tests pass). Gluecron size-risk 5/10 (45 files, +3567). Split into 4 PRs proposed to Craig, awaiting his answer. Not touched by the 2026-10-23/24 merge pass: needs Craig's split decision and the adversarial security review's verdict first.",
+      "nextAction": "Craig: answer the split proposal. Then: resolve or justify the 5 authBypass findings (device-signature auth is the intended gate; the scanner needs either a recognised guard or an accept-risk entry), re-gate GREEN on the exact head, independent adversarial review APPROVE, merge."
     },
     {
       "owner": "Craig's Mac session (build), any session (review/merge), Craig (Apple steps)",
@@ -448,16 +448,6 @@
       "ref": "gluecron.com ccantynz/gatetest PRs 6803 and 6795; question sent to the Gluecron session 2026-10-22",
       "state": "Unknown actor; Gluecron auto-merge on green CI or another session's merge pass suspected. Agents in this environment act with the owner's Gluecron token via the proxy, so briefs must forbid merge calls.",
       "nextAction": "Identify the actor; require an APPROVE on the exact head before any automated merge"
-    },
-    {
-      "id": "admin-w1-3-overview",
-      "kind": "pr",
-      "title": "feat(admin): #3 Overview honest, rule zero, Next actions",
-      "ref": "gluecron ccantynz/gatetest#6490, branch feat/admin-w1-3-overview",
-      "head": "set at push",
-      "state": "Open, not merged. Review findings of 2026-10-16 fixed on the branch: Integrations sub-reads now count in the verdict, the log and the panel chrome; a job held in running past the queue store's STUCK_RUNNING_MINUTES reads not running / cannot tell; /api/status names secrets by catalogueId; replay-notice test pins GITHUB_SERVER_URL (same commit as on feat/onboarding-1a and fix/move-m17). Targeted unit 973/973 plain and under the Actions env, tsc 0, Playwright admin-overview 13/14 locally (the AI-key focus case timed out on the loaded PC under next dev --webpack; secrets code untouched)",
-      "nextAction": "Gluecron ci.yml GREEN on the new head + independent re-review of the four findings, then merge; re-run the AI-key Playwright case and tests/heavy/admin-signed-in-smoke.test.js where the machine is not overloaded; after deploy record the proof command from the PR body",
-      "owner": "any session"
     },
     {
       "id": "workflow-gluecron-native-build",
