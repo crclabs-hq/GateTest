@@ -85,6 +85,14 @@ const HELP = `
                                      subcommand). Useful for unambiguous
                                      scripts.
     gatetest verify-report <file>    Check a report's signature + findings digest
+    gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable
+                                     The CI Action's helper steps (grade, PR
+                                     summary comment, AI auto-repair, inline
+                                     suggestions, issue tracking). They read
+                                     the job's env and post to the git host
+                                     named by GITHUB_API_URL (GitHub or
+                                     Gluecron); each exits 0 and says why when
+                                     it posts nothing.
     gatetest replay <run-url>        Reproduce a failing CI run locally
                                      (run 'gatetest replay --help' for detail)
     gatetest fix --apply [options]   Run AI fix engine and apply changes directly
@@ -510,7 +518,15 @@ async function main() {
   //                            every existing invocation keeps working.
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline']);
+  const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', ...Object.keys(ACTION_STEPS)]);
+  if (isActionStep(first)) {
+    // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable
+    // — the Action's helper steps, defined once in src/core/action-steps.js
+    // so action.yml and the public thin action run the same entry point.
+    const code = await runActionStep(first, rawArgs.slice(1));
+    process.exit(code);
+  }
   if (first === 'verify-report') {
     // gatetest verify-report <report.json> [--key <key>]
     // Checks the HMAC signature over the provenance block and that the

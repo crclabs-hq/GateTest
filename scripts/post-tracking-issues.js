@@ -37,7 +37,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const GITHUB_API = 'https://api.github.com';
+// The REST base is the caller's: the entry script reads it from the job's
+// GITHUB_API_URL / GITHUB_SERVER_URL (src/core/git-host-api.js), so the same
+// code posts to GitHub or to Gluecron. There is deliberately no default host.
 const USER_AGENT = 'GateTest-Issue-Tracker/1.0';
 // Signature marker shape — repeats across PR comments, review comments,
 // and now issues. The `:finding:<sha>` suffix gives each issue a unique
@@ -166,12 +168,13 @@ async function upsertTrackingIssues(opts) {
     findings,
     owner, repo,
     token,
-    repoUrl = `https://github.com/${opts.owner}/${opts.repo}`,
-    githubApi = GITHUB_API,
+    repoUrl = null,
+    githubApi,
     fetchImpl,
     labels = ['gatetest', 'bot'],
   } = opts;
   if (!fetchImpl) throw new Error('upsertTrackingIssues: fetchImpl required');
+  if (!githubApi) throw new Error('upsertTrackingIssues: githubApi required (gitHostApiBase in src/core/git-host-api.js)');
 
   const result = { opened: 0, skipped: 0, errors: 0, total: 0, details: [] };
 
@@ -254,6 +257,22 @@ async function upsertTrackingIssues(opts) {
 }
 
 /**
+ * The gate report to read: `gatetest-report-latest.json`, which the engine's
+ * JSON reporter writes on EVERY run (src/reporters/json-reporter.js). Until
+ * 2026-10-16 this read only `gatetest-results.json` — a name the engine never
+ * writes — so `track-non-fixable: true` logged "no gate report" on every run
+ * and never filed an issue. The old name is still read when it is the only
+ * one present (a caller that wrote it by hand).
+ */
+function gateReportPathIn(workspace) {
+  for (const name of ['gatetest-report-latest.json', 'gatetest-results.json']) {
+    const p = path.join(workspace, '.gatetest', 'reports', name);
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+/**
  * Top-level: read inputs from disk, compute findings, post issues.
  * Never throws.
  */
@@ -263,13 +282,16 @@ async function runIssueTracker(opts) {
     owner, repo, token,
     repoUrl,
     fetchImpl,
-    githubApi = GITHUB_API,
+    githubApi,
     maxIssues = 20,
   } = opts;
+  if (!githubApi) {
+    return { opened: 0, skipped: 0, errors: 1, total: 0, details: [{ reason: 'no-git-host-api', message: 'githubApi not given — nothing filed' }] };
+  }
 
-  const gateReportPath = path.join(workspace, '.gatetest', 'reports', 'gatetest-results.json');
-  if (!fs.existsSync(gateReportPath)) {
-    log(`no gate report at ${gateReportPath} — skipping`);
+  const gateReportPath = gateReportPathIn(workspace);
+  if (!gateReportPath) {
+    log(`no gate report in ${path.join(workspace, '.gatetest', 'reports')} — skipping`);
     return { opened: 0, skipped: 0, errors: 0, total: 0, details: [{ reason: 'no-gate-report' }] };
   }
   let gateReport;
@@ -320,4 +342,5 @@ module.exports = {
   renderTrackingIssue,
   upsertTrackingIssues,
   runIssueTracker,
+  gateReportPathIn,
 };

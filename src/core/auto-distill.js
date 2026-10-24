@@ -401,7 +401,12 @@ function distillClaudeFix({ issue, originalContent, patchedContent, recipeStoreP
     saveStore(recipeStorePath, store);
 
     // Best-effort: also push to the remote store if one is configured.
-    // Fire-and-forget — the local write is the authoritative success signal.
+    // The local write is the authoritative success signal. The push itself is
+    // returned as `remoteSync` (a promise that never rejects, resolving to
+    // whether the store accepted it) so a short-lived caller — `gatetest
+    // ci-fix` calls process.exit right after it finishes — can wait for the
+    // PUT instead of killing it mid-flight. Callers that do not care ignore it.
+    let remoteSync = null;
     try {
       const remote = getRemote();
       const sourceEnv = (arguments[0] && arguments[0].env) || process.env;
@@ -415,13 +420,13 @@ function distillClaudeFix({ issue, originalContent, patchedContent, recipeStoreP
           transport: arguments[0] && arguments[0].transport,
           env: sourceEnv,
         });
-        if (p && typeof p.catch === 'function') {
-          p.catch(() => { /* error-ok — remote push is fire-and-forget; the local write above is the authoritative success signal */ });
+        if (p && typeof p.then === 'function') {
+          remoteSync = p.then((ok) => ok === true, () => false); // error-ok — remote push is best-effort; a rejection resolves to false, the local write above is the authoritative success signal
         }
       }
     } catch { /* error-ok — the remote store is optional; the local recipe is already saved and returned */ }
 
-    return { written: true, recipe };
+    return remoteSync ? { written: true, recipe, remoteSync } : { written: true, recipe };
   } catch (err) {
     return { written: false, reason: `error:${err && err.message ? err.message : 'unknown'}` };
   }

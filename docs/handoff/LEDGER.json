@@ -374,6 +374,15 @@
       "owner": "any session"
     },
     {
+      "id": "thin-action-needs-cli-release",
+      "kind": "decision",
+      "title": "Public thin action reaches full parity only with the next @gatetest/cli release",
+      "ref": "Gluecron ccantynz/gatetest branch feat/cli-ships-action-scripts (gatetest grade / comment-summary / ci-fix / suggestions / track-non-fixable, defined in src/core/action-steps.js); thin action repo crclabs-hq/gatetest-action; the PR itself is entry pr-6546",
+      "state": "Merged code ships the helper steps in the package, but npm still serves 1.62.0, which has none of them; the thin action keeps printing 'not available in this version' until a release carries them",
+      "nextAction": "Craig sets NPM_TOKEN in Gluecron secrets so the tag-push publish workflow (PR g2) can release; then bump the version, tag, and switch the thin action's run.sh to call `gatetest <step>` exactly as action.yml does, pinning cli-version.txt to that release",
+      "owner": "Craig"
+    },
+    {
       "id": "pr-move-11-language-recall",
       "kind": "pr",
       "title": "fix(move 11): language recall measured (Go/Python/Java/Rust planted-bug corpus, /precision Languages table)",

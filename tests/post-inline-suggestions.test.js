@@ -18,6 +18,10 @@ const {
   postInlineSuggestionsForPatches,
 } = require('../scripts/post-inline-suggestions');
 
+// The REST base is always the caller's (src/core/git-host-api.js reads it from
+// the job); a neutral host here proves nothing is hard-wired to one provider.
+const API = 'https://git.host.test/api/v3';
+
 // ─── computeSingleHunk ─────────────────────────────────────────────────────
 describe('computeSingleHunk', () => {
   it('returns null for identical content', () => {
@@ -133,7 +137,7 @@ describe('postOneInlineSuggestion', () => {
     const r = await postOneInlineSuggestion({
       owner: 'o', repo: 'r', prNumber: 1, headSha: 'a'.repeat(40),
       filePath: 'x.ts', startLine: 1, endLine: 1, body: 'hi',
-      token: 't', fetchImpl,
+      token: 't', fetchImpl, githubApi: API,
     });
     assert.deepStrictEqual(r, { ok: true, status: 201 });
     assert.match(calls[0].url, /\/repos\/o\/r\/pulls\/1\/comments$/);
@@ -151,7 +155,7 @@ describe('postOneInlineSuggestion', () => {
     await postOneInlineSuggestion({
       owner: 'o', repo: 'r', prNumber: 1, headSha: 'a'.repeat(40),
       filePath: 'x.ts', startLine: 5, endLine: 8, body: 'hi',
-      token: 't', fetchImpl,
+      token: 't', fetchImpl, githubApi: API,
     });
     const sent = JSON.parse(calls[0].init.body);
     assert.strictEqual(sent.start_line, 5);
@@ -164,7 +168,7 @@ describe('postOneInlineSuggestion', () => {
     const r = await postOneInlineSuggestion({
       owner: 'o', repo: 'r', prNumber: 1, headSha: 'a'.repeat(40),
       filePath: 'x.ts', startLine: 1, endLine: 1, body: 'hi',
-      token: 't', fetchImpl,
+      token: 't', fetchImpl, githubApi: API,
     });
     assert.deepStrictEqual(r, { ok: false, status: 422 });
   });
@@ -180,7 +184,7 @@ describe('postInlineSuggestionsForPatches', () => {
     const r = await postInlineSuggestionsForPatches({
       workspace: tmp,
       owner: 'o', repo: 'r', prNumber: 1, headSha: 'a',
-      token: 't', fetchImpl,
+      token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.posted, 0);
     assert.strictEqual(r.errors, 0);
@@ -207,7 +211,7 @@ describe('postInlineSuggestionsForPatches', () => {
       patches,
       workspace: tmp,
       owner: 'o', repo: 'r', prNumber: 5, headSha: 'b'.repeat(40),
-      token: 't', fetchImpl,
+      token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.posted, 1, JSON.stringify(r));
     assert.strictEqual(r.errors, 0);
@@ -223,7 +227,7 @@ describe('postInlineSuggestionsForPatches', () => {
     const r = await postInlineSuggestionsForPatches({
       patches, workspace: tmp,
       owner: 'o', repo: 'r', prNumber: 1, headSha: 'a',
-      token: 't', fetchImpl,
+      token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.skipped, 1);
     assert.strictEqual(r.details[0].reason, 'file-not-on-disk');
@@ -237,7 +241,7 @@ describe('postInlineSuggestionsForPatches', () => {
     const r = await postInlineSuggestionsForPatches({
       patches, workspace: tmp,
       owner: 'o', repo: 'r', prNumber: 1, headSha: 'a',
-      token: 't', fetchImpl,
+      token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.skipped, 1);
     assert.strictEqual(r.details[0].reason, 'no-diff');
@@ -259,7 +263,7 @@ describe('postInlineSuggestionsForPatches', () => {
     const r = await postInlineSuggestionsForPatches({
       patches, workspace: tmp,
       owner: 'o', repo: 'r', prNumber: 5, headSha: 'b'.repeat(40),
-      token: 't', fetchImpl,
+      token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.posted, 1, JSON.stringify(r));
     const sent = JSON.parse(calls[0].init.body);
@@ -280,7 +284,7 @@ describe('postInlineSuggestionsForPatches', () => {
     const r = await postInlineSuggestionsForPatches({
       patches, workspace: tmp,
       owner: 'o', repo: 'r', prNumber: 1, headSha: 'a',
-      token: 't', fetchImpl,
+      token: 't', fetchImpl, githubApi: API,
     });
     assert.strictEqual(r.posted, 2);
     assert.strictEqual(r.skipped, 1);
