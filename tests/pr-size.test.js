@@ -153,6 +153,30 @@ describe('PrSizeModule — the repo config excludes generated recall data, not c
       assert.ok(!mod._isExcluded(p, patterns), p);
     }
   });
+
+  // The nightly flywheel trainer (.gluecron/workflows/trainer-nightly.yml)
+  // writes one dated JSON + markdown report per trainer per night into
+  // docs/trainer/ and carries every unmerged night on one rolling PR. Three
+  // nights (+3364 lines) crossed the 3000-line hard ceiling on 2026-10-24
+  // (PR 6676, gate run 347) with content the reviewer had passed as safe
+  // data. Generated data is excluded the way the recall JSON is; a
+  // hand-written file under docs/trainer/ still counts.
+  it('NEGATIVE: the dated, generated trainer reports are excluded', () => {
+    for (const p of ['docs/trainer/2026-10-24-hacker-news.json', 'docs/trainer/2026-10-24-hacker-news.md', 'docs/trainer/2026-10-22-regression-test-generator.json']) {
+      assert.ok(mod._isExcluded(p, patterns), p);
+    }
+  });
+
+  it('POSITIVE: a hand-written doc under docs/trainer/, the trainer code and the workflow still count', () => {
+    for (const p of ['docs/trainer/README.md', 'docs/trainer/2026-10-24-notes.txt', 'website/app/lib/trainers/hacker-news-monitor.js', '.gluecron/workflows/trainer-nightly.yml', 'tests/auto-generated/coverage-holes.json']) {
+      assert.ok(!mod._isExcluded(p, patterns), p);
+    }
+  });
+
+  it('the generator of the excluded reports exists and names the directory', () => {
+    const wf = fs.readFileSync(path.join(root, '.gluecron/workflows/trainer-nightly.yml'), 'utf8');
+    assert.match(wf, /docs\/trainer\//);
+  });
 });
 
 // PR 6955's review (2026-10-24): HEAD exactly on the TRACKED remote's main
