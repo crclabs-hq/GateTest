@@ -1,6 +1,6 @@
 name: Website E2E — Nightly
 
-# The website's Playwright matrix (website/e2e/*.spec.ts, 515 tests in 21
+# The website's Playwright matrix (website/e2e/*.spec.ts, 512 tests in 21
 # files on 2026-10-24: 14 MATRIX_SPECS × 4 themed projects + the `system`
 # project), run on Gluecron every night and on demand. NON-BLOCKING: this is
 # not the merge gate (.gluecron/workflows/ci.yml) and no PR waits on it.
@@ -56,17 +56,23 @@ name: Website E2E — Nightly
 # Anything that did not run is written to .gatetest-e2e/not-checked.txt,
 # printed as "NOT CHECKED", and turns the final step RED: Chromium not
 # installed or not launching, the build failing, `next start` never
-# answering, the run timing out, no results JSON. A failed Playwright run is
+# answering, the run timing out, no results JSON — and a HOST GAP a spec
+# reports from inside the run: a failure whose first line is one of
+# scripts/ops/e2e-not-checked.js's messages (no colour emoji font on the
+# runner, so admin-tokens.spec.ts's glyph pixel checks cannot see colour —
+# nightly run 2, 2026-10-24) is printed as NOT CHECKED (fonts:) with the fix,
+# by scripts/ops/e2e-summary.js. A failed Playwright run is
 # red too, with the counts and the failing files printed by the verdict. A
 # green run therefore means: the browser launched on this runner, the
 # production build served, every selected test passed.
 #
-# Subsets (workflow_dispatch `subset`): full = all 515 tests (the default, the
+# Subsets (workflow_dispatch `subset`): full = all 512 tests (the default, the
 # nightly); matrix = the MATRIX_SPECS files (356 tests, 14 files — the list
 # is READ from playwright.config.ts at run time); system = `--project system`
-# (159 tests, 7 files: admin-*, onboarding-landing-scan-box,
+# (156 tests, 7 files: admin-*, onboarding-landing-scan-box,
 # onboarding-sales-pause-single-gate). Counts measured with `--list` on
-# 2026-10-24.
+# 2026-10-24 (after the quickstart view left the sales-pause journey and the
+# colour-emoji probe control joined admin-tokens: 515 → 512, 159 → 156).
 
 on:
   schedule:
@@ -108,6 +114,17 @@ jobs:
           echo "nproc=$(nproc)"; df -h . | tail -1
           echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
           echo "inputs: subset=${INPUT_SUBSET:-full} workers=${INPUT_WORKERS:-2} probe_only=${INPUT_PROBE_ONLY:-false} event=${GITHUB_EVENT_NAME:-unknown}"
+          # Colour emoji font: without one, ❌ 🧠 ⚠️ paint as monochrome
+          # fallback and admin-tokens.spec.ts's glyph pixel checks cannot see
+          # colour (nightly run 2, 2026-10-24: its GLYPH CONTROL PAIR failed
+          # that way). The spec then fails with its probe's message and the
+          # Summarise step records the gap as NOT CHECKED (fonts:). Three
+          # answers here, never a masked one: the families, NONE, or no fc-list.
+          if command -v fc-list >/dev/null 2>&1; then
+            fc-list : family | grep -i emoji | sort -u | sed 's/^/emoji font: /' | grep . || echo "emoji font: NONE on this runner (the glyph pixel checks will be NOT CHECKED)"
+          else
+            echo "fc-list: not installed (fontconfig missing, so the emoji fonts cannot be listed here)"
+          fi
           rm -rf .gatetest-e2e
           mkdir -p .gatetest-e2e
           : > .gatetest-e2e/not-checked.txt
@@ -330,7 +347,11 @@ jobs:
             # pipefail above: the summariser's exit 2 on a non-report is not
             # swallowed by tee — a garbage results.json with Playwright exit 0
             # goes red with this line instead of green with an empty box.
-            node scripts/ops/e2e-summary.js "$D/results.json" | tee "$D/summary.txt" || echo "results: results.json is not a Playwright JSON report, so the pass/fail/skip counts are unknown" >> "$NC"
+            # --not-checked-file: a failure whose first line is a host-gap
+            # message from scripts/ops/e2e-not-checked.js (no colour emoji
+            # font) is appended to not-checked.txt as `fonts: …`, so the
+            # verdict names the runner gap instead of reading it as the code's.
+            node scripts/ops/e2e-summary.js "$D/results.json" --not-checked-file "$NC" | tee "$D/summary.txt" || echo "results: results.json is not a Playwright JSON report, so the pass/fail/skip counts are unknown" >> "$NC"
           else
             echo "results: no results.json was written, so the pass/fail/skip counts are unknown" >> "$NC"
           fi

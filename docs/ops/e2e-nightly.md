@@ -33,7 +33,64 @@ config's CI server command is still `next dev` (the build and the tests are
 skipped: a production build cannot be proven behind a dev server — the
 guard for a nightly that fires before `fix/e2e-ci-ready` merges) · the
 build failed · `results.json` is not a Playwright report · `next start` never answered on the test port · the run hit
-the 30-minute step timeout (exit 124/137) · no `results.json` was written.
+the 30-minute step timeout (exit 124/137) · no `results.json` was written ·
+**the runner has no colour emoji font** (`fonts:`, below).
+
+### The runner-font state (`fonts:`)
+
+Nightly run 2 (id `52e7fc3e`, `subset=system`, 2026-10-24) was 150 pass /
+9 fail; one failure was `admin-tokens.spec.ts:341` GLYPH CONTROL PAIR on
+all three `pixels warm` assertions, a test that passes 14/14 on two
+developer boxes. The runner image has no colour emoji font: ❌ 🧠 ⚠️ paint
+as monochrome fallback and the walk's pixel check sees no colour. The
+consequence is Doctrine #1's shape — on that host the six route walks were
+green over a glyph check that could not have seen a real colour-emoji
+breach either — so the spec now measures the host before it trusts its
+pixels:
+
+- `colourEmojiAvailable(page)` (admin-tokens.spec.ts) plants ❌ offscreen,
+  draws it with the walk's own glyph painter, and answers true only when a
+  solid pixel is warm by the walk's own hue law (a monochrome fallback
+  paints in the ink, which never is); `measure()` records a false answer in
+  `unreadable`. Every glyph-dependent test (the six walks, the glyph pair,
+  the probe's own control) then fails with ONE first line — the message in
+  `scripts/ops/e2e-not-checked.js` (`COLOUR_EMOJI_NOT_CHECKED`): *no colour
+  emoji font on this host: glyph pixel checks cannot see colour — cannot tell
+  is not a pass* — instead of a `toMatch` mismatch that reads as the code's.
+  Its control pair launches a second Chromium under a fontconfig that
+  rejects every emoji face (measured: ❌ paints 571 solid pixels, none
+  warm; with Noto Color Emoji, 1334 of 1334 warm) and proves the false side
+  for real; the true side is the worker's own browser.
+- `scripts/ops/e2e-summary.js` reads the first line of every failure's error
+  from `results.json`, lists a match under `NOT CHECKED (n)` in
+  `summary.txt`, and — called with `--not-checked-file not-checked.txt` by
+  the Summarise step — appends `fonts: <message> (n test(s) in
+  admin-tokens.spec.ts …; install a colour emoji font on the runner image
+  (fonts-noto-color-emoji) and re-run)`, so the verdict's red names the
+  runner gap, not a regression.
+- Runner facts prints the emoji fonts in three states: `emoji font: <family>`
+  per family from `fc-list : family | grep -i emoji`, `emoji font: NONE on
+  this runner …`, or `fc-list: not installed`. Never `|| true` (bashSafety
+  pipe-true).
+
+**Expected counts.** Full matrix 512 tests (measured with `--list` on
+2026-10-24: 515 − 8 quickstart views + 4 ungated quickstart checks + 1 probe
+control; `system` is 156). On a runner WITH a colour emoji font: 0 failed /
+4 skipped (onboarding-private-links-hidden:163, `/connect` not built). On
+the runner as it is tonight: 3 failed / 5 skipped more, all
+`admin-tokens.spec.ts` — the first route walk, the glyph pair and the
+probe control fail with the `fonts:` line, and the serial walk group skips
+its other five walks after the first fails (measured 2026-10-24 under the
+no-emoji fontconfig: 7 passed / 3 failed / 5 skipped in 31 s, summariser
+`NOT CHECKED (1) … 3 test(s) in admin-tokens.spec.ts`). Printed as NOT
+CHECKED: the glyph checks are not checked there until the image gains a
+colour emoji font; nothing else is expected to fail. The 8 quickstart failures of runs 1–2 (`onboarding-sales-pause-
+single-gate.spec.ts:324`, "Config & suppression" not attached) were the
+spec's: onboarding PR 8 (`985c69a4`, PR #997, 2026-10-08) rewrote
+`/quickstart` and removed its SalesGate and "See pricing →" prompt along
+with the link's wording, so the page has no paid prompt to gate; the view
+is now an ungated check (sells nothing, no gate region) — 0 failed / 76
+passed under `--project system` after, 8 failed / 72 before.
 
 ## What the first dispatch proves (the runner probe)
 
@@ -48,14 +105,14 @@ stops green. The log carries the download wall time and `du -sh` of
 cache — Gluecron saves `actions/cache` paths **only after a fully green
 job**, so a red-by-design matrix run never saves it; the probe does.
 
-Then dispatch with `subset=system` (159 tests, no themed projects, ~3 min of
+Then dispatch with `subset=system` (156 tests, no themed projects, ~3 min of
 test time) before the first `full`.
 
 ## Inputs (`workflow_dispatch`)
 
 | Input | Values | Default | Effect |
 |---|---|---|---|
-| `subset` | `full` · `matrix` · `system` | `full` | `full`: every project (515 tests). `matrix`: the `MATRIX_SPECS` files in the four themed projects (356 tests, 14 files) — the list is read from `website/playwright.config.ts` at run time, the workflow holds no copy. `system`: `--project system` (159 tests, 7 files: `admin-*`, `onboarding-landing-scan-box`, `onboarding-sales-pause-single-gate`). |
+| `subset` | `full` · `matrix` · `system` | `full` | `full`: every project (512 tests). `matrix`: the `MATRIX_SPECS` files in the four themed projects (356 tests, 14 files) — the list is read from `website/playwright.config.ts` at run time, the workflow holds no copy. `system`: `--project system` (156 tests, 7 files: `admin-*`, `onboarding-landing-scan-box`, `onboarding-sales-pause-single-gate`). |
 | `workers` | a number | `2` | `E2E_WORKERS`. The config's CI default is 1, at which the full matrix is ~25 min; 2 is ~13 min on a 4-vCPU box. |
 | `probe_only` | boolean | `false` | Steps 1–6 only (the runner probe above); the build and the tests do not run and the verdict says so. |
 
@@ -82,7 +139,8 @@ values are inlined at build time.
 `results.json` (the JSON report **without** `config.webServer.env` — the
 reporter serialises the whole config, and until `fix/e2e-ci-ready` keeps it
 out that block holds the throwaway admin password), `summary.txt` (from
-`scripts/ops/e2e-summary.js`), `playwright.log`, `not-checked.txt` and
+`scripts/ops/e2e-summary.js`: counts, failing files, and the `NOT CHECKED`
+host gaps it read from the failures' first lines), `playwright.log`, `not-checked.txt` and
 `test-results/` with screenshots and error context — **never `trace.zip`**.
 A trace records request bodies, and a retried admin sign-in carries the
 admin password in the `/api/admin/auth` POST (measured in PR 6969's review);
