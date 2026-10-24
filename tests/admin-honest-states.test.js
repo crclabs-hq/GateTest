@@ -132,6 +132,18 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
         recordServerSpend: async () => ({ recorded: false }),
       },
       '@/app/lib/watchdog-intelligence': { detectAnomalies: () => [], diagnoseWatchEvent: async () => ({ ok: false }) },
+      // The medic surgeon rung's git-host client (KI 119 rung a) — a double
+      // that can never write: the tick under test has no medic work to do.
+      '@/app/lib/gluecron-client': {
+        resolveRepoAuth: async () => ({ token: null, source: 'none', error: 'test double' }),
+        resolveBaseBranchSha: async () => ({ sha: null, defaultBranch: 'main', source: 'none', reason: 'test double' }),
+        fetchBlob: async () => '',
+        fetchFileSha: async () => '',
+        createBranch: async () => ({ status: 500, data: {} }),
+        upsertFile: async () => ({ status: 500, data: {} }),
+        openPullRequest: async () => ({ status: 500, data: {} }),
+        gluecronWebBase: () => 'https://gluecron.example',
+      },
     });
   });
 
