@@ -294,14 +294,16 @@ class LinksModule extends BaseModule {
       // names what it offers as a bookmarklet. Any other javascript: href on
       // the same page still fires.
       // The word must be on the page a reader sees — not in an HTML or
-      // template comment, not inside an href — or in the file's own path
-      // within the repo (review of #6978).
+      // template comment, not in a <script>/<style> body, not inside an
+      // href — or in the file's own NAME (review of #6978: an ancestor
+      // `bookmarklets/` directory says nothing about a settings page).
       const pageText = content
+        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
         .replace(/<!--[\s\S]*?-->/g, ' ')
         .replace(/\{#[\s\S]*?#\}/g, ' ')
         .replace(/\{%-?\s*comment\s*-?%\}[\s\S]*?\{%-?\s*endcomment\s*-?%\}/g, ' ')
         .replace(/href\s*=\s*(?:"[^"]*"|'[^']*')/gi, ' ');
-      const offersBookmarklets = /bookmarklet/i.test(pageText) || /bookmarklet/i.test(repoRelative(projectRoot, file));
+      const offersBookmarklets = /bookmarklet/i.test(pageText) || /bookmarklet/i.test(path.basename(file));
       const isBookmarklet = (value) => offersBookmarklets
         && /^javascript:\s*(?:void\s*)?\(\s*(?:function\s*\w*\s*\(|\([^()]*\)\s*=>|[\w$]+\s*=>)/i.test(value)
         && /\)\s*\(\s*[^()]*\)\s*\)?\s*;?\s*$/.test(value);
