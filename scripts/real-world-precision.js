@@ -452,8 +452,9 @@ function main() {
   if (shard) repos = shardOf(manifest.repos, shard.index, shard.of);
   if (repos.length === 0) {
     if (shard) {
-      // Not a failure of the engine, but a run that measured nothing must
-      // say so where the verdict reads it: a shard JSON with no repos.
+      // A shard past the corpus size measures nothing, so it exits 2 and
+      // writes NO JSON: the verdict then reads that shard file as missing
+      // (NOT CHECKED) — the workflow caps shards at 4, far under the corpus.
       console.error(`Shard ${shard.index}/${shard.of} holds no repo: the manifest has ${manifest.repos.length} repos, so at most ${manifest.repos.length} shards can hold one.`);
     } else {
       console.error(`No repo named "${opts.repo}" in ${path.relative(ROOT, MANIFEST)}`);

@@ -27,7 +27,7 @@ should also gate PRs is a later decision, made on a week of green nights.
 | Known-good corpus (strict) | `node bin/gatetest-reliability.js --corpus reliability-corpus --category known-good --strict` | exit code |
 | Known-bad corpus (strict) | same, `--category known-bad` | exit code |
 | Determinism | `node scripts/determinism-check.js` (the full suite twice on this tree) | exit code |
-| Real-world shard 1–4 | `node scripts/real-world-precision.js --shard k/N --write-json shard-k.json --reports-dir artifact/reports` | `scripts/ops/precision-verdict.js` |
+| Real-world shard 1–4 | `node scripts/real-world-precision.js --shard k/N --write-json .gatetest-precision/shard-k.json --reports-dir .gatetest-precision/reports` (packed into `artifact/reports.tar.gz` by Collect evidence) | `scripts/ops/precision-verdict.js` |
 | Collect / Upload evidence | shard JSONs + each repo's JSON report → artifact `precision-corpus` | — (advisory) |
 | Restore tracked files | `git diff --name-only`, then `git checkout --` each | — |
 | Verdict — what was NOT checked | every selected part's exit code, then `precision-verdict.js` over `shard-1..N.json` | **the answer** |
@@ -49,9 +49,12 @@ The verdict prints three kinds of line, and they mean different things.
   never written, a manifest repo no shard measured (a clone failure carries
   the shard's own reason: `repo: gin was not measured by any shard —
   shard-2.json: could not be measured — git fetch … failed`), a repo measured
-  at a different sha than the manifest pins, a step stopped by the timeout
-  (exit 124/137), an install that failed. Red on purpose: a gap must never
-  read as a clean night (Doctrine #1).
+  at a different sha than the manifest pins, a shard that wrote
+  `complete: false` (it stopped mid-corpus: its unmeasured repos say
+  `stopped before it`), a step stopped by its time limit (exit 124/137), a
+  step that started after the run deadline (`the job's time budget was
+  spent`), an install that failed. Red on purpose: a gap must never read as
+  a clean night (Doctrine #1).
 - **environment / live — printed, never judged.** Two kinds of finding are
   not evidence about rule precision, and the table shows them in their own
   columns (`NOT_RULE_EVIDENCE` in `scripts/real-world-precision.js`, the one
@@ -63,12 +66,30 @@ The verdict prints three kinds of line, and they mean different things.
     the unitTests module (coverage, a missing test directory, a quarantined
     flake) is about the code and stays judged.
 
-  A repo whose JSON report could not be read counts every finding against
-  its bound and says so (`not measured — report unreadable, all counted`).
+  Only a finding that **blocked** is taken out of the count. The report holds
+  every error-severity finding, soft ones too (confidence under the gate's
+  `BLOCK_THRESHOLD`), and the summary line counts only the blocking ones; a
+  soft `unit-tests:run` (0.4 for a failing test under `examples/`,
+  `fixtures/`, `mocks/`) was never in the count, so it is printed apart (`;
+  1 soft environment finding below the block threshold … not subtracted`)
+  and never subtracted — subtracting it would erase a real rule finding (PR
+  6974's review). Which findings blocked is the runner's own predicate
+  (`findingsFromReport` → `blocking`: not suppressed, not overridden,
+  `isBlockingFinding`).
+
+  Not trusted, so everything is counted and the note says why: a JSON
+  report that could not be read (`report unreadable, all counted`), and a
+  report whose blocking findings do not number exactly the summary line's
+  count (`report disagrees with the summary line (N blocking in the report,
+  M in the summary), all counted`). Measured on this branch: on all 20
+  repos the two counts agree.
 
 A problem line (`the shard set is not one measurement of the manifest`) means
 the evidence itself is inconsistent: a repo in two shards, a shard file that
-says `2/3` when two files were given, a repo the manifest no longer has. Red.
+says `2/3` when two files were given or an index outside `1..given`, a repo
+the manifest no longer has, a shard whose `complete` contradicts what it
+holds (`complete: true` with an expected repo neither measured nor failed;
+`complete: false` with every repo accounted for). Red.
 
 ### Worked example: gin, 2026-10-24
 
@@ -109,8 +130,15 @@ N-th repo of the manifest starting at position k (round-robin), so:
 - the heavy repos (django, rails, prisma) are spread, not stacked;
 - NodeGoat's floor is judged in whichever shard holds it, the same way.
 
-Each shard step wraps the scan in `timeout 1680` (28 minutes) so a hang is
-exit 124 inside the step and the verdict names it; clones go to a private
+**The run deadline.** One job budget does not by itself guarantee a Verdict:
+four hung shards could spend it first. Runner facts records a deadline — the
+55-minute budget less 5 minutes kept for Collect, Upload, Restore and the
+Verdict — and every work step wraps itself in `timeout` capped at its own
+limit or the time left, whichever is less (shards and determinism 1200 s,
+each corpus 600 s, the install 600 s; all under the 30-minute step cap). A
+hang is exit 124 inside the step and the verdict names it; a step that
+starts with under a minute left writes `<part>: the job's time budget was
+spent before this step started` and does not run. Clones go to a private
 `TMPDIR` the step removes afterwards. The shard JSON is rewritten after every
 repo, so a shard killed mid-corpus still proves the repos it did measure and
 the verdict names only the rest as NOT CHECKED. `--shard` cannot be combined
@@ -148,10 +176,10 @@ and the calibration a shard cannot measure).
 
 The `precision-corpus` artifact holds `shard-k.json` (per repo: name, sha,
 rule blocking, ceiling or floor, ok, `environmentFindings`, `liveAdvisories`,
-softened; per shard: `expected`, `failures`, `complete`), `not-checked.txt`,
-and `reports/<repo>.json` — each repo's `.gatetest/reports/gatetest-report-latest.json`,
-copied by `--reports-dir` so no clone is kept, packed as
-`reports.tar.gz` (measured: 20 reports, 25 MB raw, 1.2 MB packed). On a runner
+`softEnvironmentFindings`, `softLiveAdvisories`, softened; per shard: `expected`, `failures`, `complete`), `not-checked.txt`,
+and `reports.tar.gz` holding `reports/<repo>.json` — each repo's `.gatetest/reports/gatetest-report-latest.json`,
+copied by `--reports-dir .gatetest-precision/reports` so no clone is kept
+(measured: 20 reports, 25 MB raw, 1.2 MB packed). On a runner
 with its own checkout the upload is skipped with a note; the verdict prints
 everything in the log and does not depend on it.
 
