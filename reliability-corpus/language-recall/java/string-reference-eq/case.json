@@ -1,0 +1,15 @@
+{
+  "title": "String compared with ==",
+  "source": {
+    "title": "SpotBugs — ES_COMPARING_STRINGS_WITH_EQ",
+    "url": "https://spotbugs.readthedocs.io/en/stable/bugDescriptions.html#es-comparison-of-string-objects-using-or-es-comparing-strings-with-eq"
+  },
+  "cwe": "CWE-597",
+  "bad": [
+    "bad.java"
+  ],
+  "quiet": [
+    "quiet.java"
+  ],
+  "quietIdiom": "\"admin\".equals(role), a char compared with a quote character, a null check, and == inside a log message"
+}

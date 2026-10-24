@@ -1,0 +1,15 @@
+{
+  "title": "bare except: that swallows everything",
+  "source": {
+    "title": "PEP 8 — Programming Recommendations",
+    "url": "https://peps.python.org/pep-0008/#programming-recommendations"
+  },
+  "cwe": "CWE-396",
+  "bad": [
+    "bad.py"
+  ],
+  "quiet": [
+    "quiet.py"
+  ],
+  "quietIdiom": "a bare except: that cleans up and re-raises, the form PEP 8 allows"
+}

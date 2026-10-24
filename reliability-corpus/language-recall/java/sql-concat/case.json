@@ -1,0 +1,15 @@
+{
+  "title": "SQL concatenated into executeQuery",
+  "source": {
+    "title": "OWASP SQL Injection Prevention Cheat Sheet",
+    "url": "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
+  },
+  "cwe": "CWE-89",
+  "bad": [
+    "bad.java"
+  ],
+  "quiet": [
+    "quiet.java"
+  ],
+  "quietIdiom": "a PreparedStatement with a ? placeholder, and a query that concatenates only a compile-time constant"
+}

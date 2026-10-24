@@ -1,0 +1,15 @@
+{
+  "title": "TLS certificate verification switched off",
+  "source": {
+    "title": "gosec G402 — TLS InsecureSkipVerify set true",
+    "url": "https://github.com/securego/gosec"
+  },
+  "cwe": "CWE-295",
+  "bad": [
+    "bad.go"
+  ],
+  "quiet": [
+    "quiet.go"
+  ],
+  "quietIdiom": "InsecureSkipVerify bound to an operator's config flag rather than the literal true"
+}

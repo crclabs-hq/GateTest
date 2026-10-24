@@ -1,0 +1,14 @@
+{
+  "title": "mutable default argument built with set()",
+  "source": {
+    "title": "The Hitchhiker's Guide to Python — Mutable Default Arguments",
+    "url": "https://docs.python-guide.org/writing/gotchas/#mutable-default-arguments"
+  },
+  "bad": [
+    "bad.py"
+  ],
+  "quiet": [
+    "quiet.py"
+  ],
+  "quietIdiom": "None as the default with the set built inside, and an immutable tuple default"
+}
