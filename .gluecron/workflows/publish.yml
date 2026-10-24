@@ -30,8 +30,8 @@ name: Publish to npm
 #     publish steps are idempotent, so a re-run publishes only what is
 #     missing.
 #
-# Gluecron facts this file relies on (docs/ops/off-github.md, "Gluecron
-# workflow facts"): a tag push fires a workflow whose `on.push.tags` glob
+# Gluecron facts this file relies on (docs/ops/off-github.md, "What changed
+# on Gluecron since 2026-10-11"): a tag push fires a workflow whose `on.push.tags` glob
 # matches and whose filter names no branches; only `run:` steps execute;
 # `${{ secrets.NAME }}` is substituted in a STEP's `env:` only (job- and
 # workflow-level env are dropped) and stays literal text when unset;

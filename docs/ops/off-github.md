@@ -70,19 +70,37 @@ the tag's shape itself (`src/lib/workflow-dag.ts:41` (`refGlobMatch`), `:78`
 (`selectPushWorkflow`), `src/lib/push-workflow-sync.ts:285`; checked
 2026-10-16).
 
-## Public Action distribution (PR 6535, decided 2026-10-16)
+## Public Action distribution (PR 6535, decided 2026-10-16; PR 6546)
 
 The public Action `uses: crclabs-hq/GateTest@v1` and the `v1` tag move:
-**decided 2026-10-16 (Craig); Not live yet.** The published action is to be
-a thin public repository on Gluecron (`action.yml` + a wrapper running
-`@gatetest/cli` from npm; no engine), named in
-`vendor/thin-action/SOURCE.json`, tagged `v1` there, then mirrored to GitHub
-for the Marketplace. `https://gluecron.com/crclabs-hq/GateTest` returned
-HTTP 404 on 2026-10-20: it is built locally and has never been pushed, and
-`@v1` is served as before. `tests/thin-action-sync.test.js` keeps its inputs
-in step with the root `action.yml`. `publish.yml` still moves `v1` on this
-repository until the GitHub mirror sequence in
-`docs/marketplace/THIN-ACTION.md` is done.
+**decided 2026-10-16 (Craig); Not live yet.** The published action is a thin
+public repository on Gluecron (`action.yml` + `scripts/run.sh` running
+`npx -p @gatetest/cli gatetest …`; no engine), named in
+`vendor/thin-action/SOURCE.json` (`https://gluecron.com/crclabs-hq/GateTest`,
+tag `v1`), then mirrored to GitHub for the Marketplace. It is built locally
+(directory `gatetest-action`) and has never been pushed: Gluecron cannot yet
+create an org-owned repository, `https://gluecron.com/crclabs-hq/GateTest`
+returned HTTP 404 on 2026-10-20, and `@v1` is served as before.
+`tests/thin-action-sync.test.js` keeps its inputs in step with the root
+`action.yml`. `publish.yml` still moves `v1` on this repository until the
+GitHub mirror sequence in `docs/marketplace/THIN-ACTION.md` is done.
+
+The thin action ships nothing of its own: a customer gets whatever
+`@gatetest/cli` on npm carries. The helper steps it needs — `gatetest grade` /
+`comment-summary` / `ci-fix` / `suggestions` / `track-non-fixable`, the step
+table in `src/core/action-steps.js` — are in the package from the release
+after 1.62.0 (PR 6546 lists the scripts in package.json `files`; the helpers
+post to the host in `GITHUB_API_URL`, GitHub or Gluecron, so the thin action
+needs no host switch).
+
+**Needs the next `@gatetest/cli` release.** 1.62.0 on npm has none of the
+helper steps, so until a release carries them the thin action prints "not
+available in this version" for the grade, the PR summary comment, auto-fix,
+inline suggestions and issue tracking. Release path: `publish.yml` (above;
+waits for GitHub Actions), or the Gluecron tag-push publish workflow (PR g2)
+once Craig sets `NPM_TOKEN` in Gluecron secrets. Then the thin action calls
+the same `gatetest <step>` lines `action.yml` calls and pins
+`cli-version.txt` to that release.
 
 ## Workflow inventory
 
@@ -120,27 +138,6 @@ One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
 | `trainer-nightly.yml` | **moved** | `.gluecron/workflows/trainer-nightly.yml` | — | Nightly 03:00 UTC and manual: ingest 30 days of git history, run the trainers (pattern-miner, recipe-promoter, regression-test-generator, adversarial-mutator, recipe-auto-promoter, cross-repo-promoter, confidence-calibrator, hacker-news-monitor), then open or update one rolling PR over the REST API (branch pushed with the job token, in a fresh clone under `$RUNNER_TEMP`) and dispatch `ci.yml` on it. **No auto-merge** (the merge contract needs a green gate run and an independent review) and no artifact upload (the reports are committed under `docs/trainer/` in the PR). Reads `DATABASE_URL` from Gluecron secrets — Craig's call, since it is production's credential; unset, the calibrator report is empty and the run goes red with `NOT CHECKED`. The GitHub original stays beside it until this one is proven. |
 | `work-claims.yml` | **portable** | — | — | Backstop for the medic/session overlap rule. `scripts/pr-overlap-check.js:50` hard-codes `https://api.github.com`; port reads `GITHUB_API_URL` and runs on Gluecron `pull_request` with `pull-requests: read`. |
 | `wp-plugin.yml` | **portable** | — | `G-THIRD-PARTY-ACTIONS` | `php -l` over the plugin + the zip build. `php` 8.4 is on the runner; `shivammathur/setup-php` (the 7.4–8.3 matrix) is a third-party action and would be skipped, so the port lints on 8.4 only. The package pins (`tests/wp-plugin-package.test.js`) already run in the Gluecron gate via `tests/*.test.js`. |
-
-## Public Action distribution
-
-The public Action's home is the thin repo `crclabs-hq/gatetest-action` (its
-`action.yml` + `scripts/run.sh` run `npx -p @gatetest/cli gatetest …`), so
-it ships nothing of its own: a customer gets whatever `@gatetest/cli` on npm
-carries. The helper steps it needs — `gatetest grade` / `comment-summary` /
-`ci-fix` / `suggestions` / `track-non-fixable`, the step table in
-`src/core/action-steps.js` — are in the package from the release after
-1.62.0 (PR 6546 lists the scripts in package.json `files`; the helpers post
-to the host in `GITHUB_API_URL`, GitHub or Gluecron, so the thin action needs
-no host switch).
-
-**Needs the next `@gatetest/cli` release.** 1.62.0 on npm has none of the
-helper steps, so until a release carries them the thin action prints "not
-available in this version" for the grade, the PR summary comment, auto-fix,
-inline suggestions and issue tracking. Release path: `publish.yml` (above;
-waits for GitHub Actions), or the Gluecron tag-push publish workflow (PR g2)
-once Craig sets `NPM_TOKEN` in Gluecron secrets. Then the thin action calls
-the same `gatetest <step>` lines `action.yml` calls and pins
-`cli-version.txt` to that release.
 
 ## Gluecron capabilities still missing
 
