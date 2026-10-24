@@ -8,8 +8,10 @@
 // GitHub Actions / GitLab CI, and GitHub Actions has allocated no runners to
 // this repo since 2026-10-08 (docs/ops/off-github.md). This file pins the
 // Gluecron port's contract, each against the way it would silently go wrong
-// on Gluecron's runner (facts: docs/ops/off-github.md "What changed on
-// Gluecron since 2026-10-11", Gluecron src/lib/workflow-runner.ts and workflow-dag.ts):
+// on Gluecron's runner (facts: the tag-glob rule in docs/ops/off-github.md
+// "What changed on Gluecron since 2026-10-11"; the step-level-env rule in
+// Gluecron src/lib/workflow-runner.ts `declaredStepEnv` and
+// src/lib/workflow-secrets.ts; the ref glob in workflow-dag.ts):
 //   - it fires on a tag push only, with a pattern Gluecron's ref glob can
 //     actually match (no `[0-9]+` classes — they are escaped literally there);
 //   - the npm secret appears ONLY in a step's own `env:` (job/workflow env is
