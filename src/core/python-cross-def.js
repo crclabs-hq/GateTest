@@ -91,6 +91,164 @@ function isDecorated(masked, lineStart) {
   return false;
 }
 
+const OPEN_PAREN_RE = /\s*\(/y;
+
+/**
+ * The repo files that mention `name` as a whole word. The first few names
+ * of a run are found with a plain substring scan (a few ms each on django);
+ * past FIRST_SCANS names the run builds one identifier index instead, so a
+ * repo with hundreds of `_private` sinks pays one tokenising pass, not
+ * hundreds of whole-repo scans (review of #6980: ~14 ms per name before).
+ */
+const FIRST_SCANS = 32;
+function filesNaming(repo, name) {
+  const { sources } = repo.texts();
+  repo._pyScans = (repo._pyScans || 0) + 1;
+  if (repo._pyScans > FIRST_SCANS || repo._pyIndex) return (identifierIndex(repo).get(name) || []).map((k) => sources[k]);
+  const word = new RegExp(`(?<![\\w])${escapeRe(name)}(?![\\w])`);
+  return sources.filter((src) => src.text.includes(name) && word.test(src.text));
+}
+
+/** Which files of the repo view mention each identifier: one tokenising pass per run. */
+function identifierIndex(repo) {
+  if (repo._pyIndex) return repo._pyIndex;
+  const index = new Map();
+  const { sources } = repo.texts();
+  sources.forEach((src, k) => {
+    const seen = new Set();
+    for (const m of src.text.matchAll(/[A-Za-z_]\w*/g)) {
+      if (seen.has(m[0])) continue;
+      seen.add(m[0]);
+      const list = index.get(m[0]);
+      if (list) list.push(k); else index.set(m[0], [k]);
+    }
+  });
+  repo._pyIndex = index;
+  return index;
+}
+
+const DYNAMIC_RE = /\b(?:getattr|hasattr|setattr|delattr|methodcaller|attrgetter|__getattribute__)\s*\(|\b__dict__\s*\[/g;
+
+/**
+ * Every place repo Python code names an attribute by a value computed at run
+ * time: `getattr(x, <expr>)`, `hasattr`, `operator.methodcaller(<expr>, …)`,
+ * `attrgetter(<expr>)`, `x.__getattribute__(<expr>)`, `x.__dict__[<expr>]`,
+ * where <expr> is not one string literal. Each record keeps the literal
+ * FRAGMENTS of the expression (format holes split them) and whether the
+ * result is called on the spot. One pass per run.
+ */
+function dynamicLookups(repo) {
+  if (repo._pyDynamic) return repo._pyDynamic;
+  const out = [];
+  for (const src of repo.texts().sources) {
+    if (!/\.pyi?$/.test(src.rel) || !/getattr|hasattr|setattr|delattr|methodcaller|attrgetter|__getattribute__|__dict__/.test(src.text)) continue;
+    const masked = maskedOf(repo, src);
+    for (const m of masked.matchAll(DYNAMIC_RE)) {
+      const open = m.index + m[0].length - 1;
+      const close = closing(masked, open);
+      if (close === -1) { out.push({ src, fragments: [], called: true }); continue; }
+      const args = splitArgs(masked.slice(open + 1, close), src.text.slice(open + 1, close));
+      const isSubscript = masked[open] === '[';
+      const nameArg = isSubscript || /methodcaller|attrgetter|__getattribute__/.test(m[0]) ? args[0] : args[1];
+      if (!nameArg || STRING_LITERAL_RE.test(nameArg.raw)) continue;
+      const fragments = [];
+      for (const lit of nameArg.raw.matchAll(/[rRbBuUfF]{0,2}(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')/g)) {
+        // A %-format or {} hole splits a literal into separate fragments.
+        for (const piece of (lit[1] ?? lit[2]).split(/%(?:\([^)]*\))?[-#0 +]*\d*(?:\.\d+)?[sdrifeEgGxXoc%]|\{[^{}]*\}/)) if (piece) fragments.push(piece);
+      }
+      const after = masked.slice(close + 1, close + 40);
+      // The object looked up on: getattr's first argument, the `x` of
+      // `x.__getattribute__(` / `x.__dict__[`; none for methodcaller/attrgetter.
+      let receiver = null;
+      if (/getattr|hasattr|setattr|delattr/.test(m[0]) && args[0]) receiver = args[0].masked;
+      else if (/__getattribute__|__dict__/.test(m[0])) receiver = (/([A-Za-z_]\w*)\s*\.\s*$/.exec(masked.slice(Math.max(0, m.index - 80), m.index)) || [])[1] || null;
+      const lineStart = masked.lastIndexOf('\n', m.index) + 1;
+      out.push({ src, fragments, receiver, inClass: enclosingClass(masked, lineStart), called: /^\s*\(/.test(after) || /methodcaller|attrgetter/.test(m[0]) });
+    }
+  }
+  repo._pyDynamic = out;
+  return out;
+}
+
+/**
+ * Could a computed attribute name reach `name`, defined in `defSrc` by
+ * class `className`? Yes when (a) anywhere in the repo, every string
+ * fragment of a computed name is a piece of `name` (`getattr(self, "_get_" +
+ * kind)`, `methodcaller("_get" + "_func", x)`), or (b) a computed name is
+ * called on the spot (`getattr(obj, request.GET["m"])(…)`, any
+ * methodcaller/attrgetter of one) in the defining file or in any file that
+ * names the class or imports the defining module — the files that can hold
+ * an instance by name. Review of #6980: the literal-only proof could not see
+ * a call that never spells the name.
+ */
+function dynamicallyReachable(repo, name, defSrc, className) {
+  const moduleName = defSrc.rel.replace(/\.pyi?$/, '').split('/').pop();
+  const classRe = className ? new RegExp(`(?<![\\w])${escapeRe(className)}(?![\\w])`) : null;
+  const importRe = new RegExp(`\\bimport\\b[^\\n]*(?<![\\w])${escapeRe(moduleName)}(?![\\w])|(?<![\\w])${escapeRe(moduleName)}\\s+import\\b`);
+  // One answer per FILE, not per lookup: a file can hold thousands of them.
+  const answers = new Map();
+  const holder = (src) => {
+    if (!answers.has(src)) answers.set(src, src === defSrc || (classRe !== null && classRe.test(src.text)) || importRe.test(src.text));
+    return answers.get(src);
+  };
+  return computedNameCouldBe(repo, name, className) || dynamicLookups(repo).some((d) => d.called && holder(d.src));
+}
+
+/**
+ * (a) alone: does any computed attribute name in the repo — including a
+ * `setattr`/`delattr` that could REPLACE the function — consist only of
+ * pieces of `name`?
+ */
+function computedNameCouldBe(repo, name, className = null) {
+  return dynamicLookups(repo).some((d) => d.fragments.length > 0 && d.fragments.every((f) => name.includes(f))
+    && !selfLookupCannotReach(repo, d, className));
+}
+
+/**
+ * A lookup on `self`/`cls` inside class C reaches only objects of C's
+ * hierarchy: it cannot reach a method of class D unless C is D, one
+ * inherits from the other, or some class in the repo inherits from both (a
+ * mixin). Every other receiver, an unknown class, or an unknown D: it can.
+ * (django forms/widgets.py:233 `getattr(self, "_" + name)` in `Media` cannot
+ * reach `PostGISOperations._get_postgis_func`.)
+ */
+function selfLookupCannotReach(repo, lookup, className) {
+  if (!className || !lookup.inClass || !/^\s*(?:self|cls)\s*$/.test(lookup.receiver || '')) return false;
+  const c = lookup.inClass;
+  if (c === className) return false;
+  const anc = classAncestry(repo);
+  if (anc.get(c)?.has(className) || anc.get(className)?.has(c)) return false;
+  for (const set of anc.values()) if (set.has(c) && set.has(className)) return false;
+  return true;
+}
+
+/** Every class name in the repo's Python → itself plus all its ancestors (simple names, merged by name). One pass per run. */
+function classAncestry(repo) {
+  if (repo._pyAncestry) return repo._pyAncestry;
+  const bases = new Map();
+  for (const src of repo.texts().sources) {
+    if (!/\.pyi?$/.test(src.rel) || !/\bclass\b/.test(src.text)) continue;
+    for (const m of maskedOf(repo, src).matchAll(/^[^\S\n]*class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:/gm)) {
+      const list = (m[2] || '').split(',').map((b) => b.trim()).filter((b) => b && !b.includes('=')).map((b) => b.split('.').pop().replace(/\[.*$/, ''));
+      if (!bases.has(m[1])) bases.set(m[1], new Set());
+      for (const b of list) bases.get(m[1]).add(b);
+    }
+  }
+  const anc = new Map();
+  const visit = (n, seen) => {
+    if (anc.has(n)) return anc.get(n);
+    const out = new Set([n]);
+    seen.add(n);
+    for (const b of bases.get(n) || []) if (!seen.has(b)) for (const a of visit(b, seen)) out.add(a);
+    seen.delete(n);
+    anc.set(n, out);
+    return out;
+  };
+  for (const n of bases.keys()) visit(n, new Set());
+  repo._pyAncestry = anc;
+  return anc;
+}
+
 /**
  * Every occurrence of `name` in the repo, classified, or null when any
  * occurrence is not a plain definition or call in Python code.
@@ -100,12 +258,10 @@ function nameSites(repo, name) {
   if (!repo || typeof repo.texts !== 'function') return null;
   if (!repo._pySites) repo._pySites = new Map();
   if (repo._pySites.has(name)) return repo._pySites.get(name);
-  const { sources, blind } = repo.texts();
+  const { blind } = repo.texts();
   let answer = blind ? null : { defs: [], calls: [] };
   const word = new RegExp(`(?<![\\w])${escapeRe(name)}(?![\\w])`, 'g');
-  for (const src of blind ? [] : sources) {
-    word.lastIndex = 0;
-    if (!word.test(src.text)) continue;
+  for (const src of blind ? [] : filesNaming(repo, name)) {
     if (!/\.pyi?$/.test(src.rel)) { answer = null; break; }
     const masked = maskedOf(repo, src);
     word.lastIndex = 0;
@@ -114,16 +270,14 @@ function nameSites(repo, name) {
       const at = m.index;
       if (masked.slice(at, at + name.length) !== name) { answer = null; break; }
       const before = masked.slice(Math.max(0, at - 200), at);
-      const after = masked.slice(at + name.length);
+      OPEN_PAREN_RE.lastIndex = at + name.length;
+      const call = OPEN_PAREN_RE.exec(masked);
       if (/(?:^|[^\w.])def\s+$/.test(before)) {
         const lineStart = masked.lastIndexOf('\n', at) + 1;
-        if (isDecorated(masked, lineStart)) { answer = null; break; }
-        const open = at + name.length + (/^\s*/.exec(after)[0].length);
-        if (masked[open] !== '(') { answer = null; break; }
-        answer.defs.push({ src, masked, at: lineStart, open });
+        if (isDecorated(masked, lineStart) || !call) { answer = null; break; }
+        answer.defs.push({ src, masked, at: lineStart, open: at + name.length + call[0].length - 1 });
         continue;
       }
-      const call = /^\s*\(/.exec(after);
       if (!call) { answer = null; break; }
       const recv = /(?:(\bsuper\s*\(\s*\))|([A-Za-z_][\w]*(?:\s*\.\s*[A-Za-z_]\w*)*))\s*\.\s*$/.exec(before);
       if (!recv && /\.\s*$/.test(before)) { answer = null; break; }
@@ -137,6 +291,26 @@ function nameSites(repo, name) {
   }
   repo._pySites.set(name, answer);
   return answer;
+}
+
+/**
+ * The name of the innermost class whose body holds the line starting at
+ * `lineStart` (through any enclosing defs), or null at module level. Reads
+ * upward from that line only, never past the first enclosing class header.
+ */
+function enclosingClass(masked, lineStart) {
+  let indent = indentOf(masked.slice(lineStart, lineStart + 200));
+  let end = lineStart - 1;
+  while (end > 0 && indent > 0) {
+    const start = masked.lastIndexOf('\n', end - 1) + 1;
+    const line = masked.slice(start, end);
+    end = start - 1;
+    if (!line.trim() || indentOf(line) >= indent) continue;
+    const c = /^\s*class\s+([A-Za-z_]\w*)/.exec(line);
+    if (c) return c[1];
+    indent = indentOf(line);
+  }
+  return null;
 }
 
 /** Parameters of the def whose `(` is at `open` in `masked`: [{name, default, kind}] or null. */
@@ -200,6 +374,7 @@ function paramIsAlwaysLiteral(repo, fnName, param) {
     if (index === null) { index = k; bound = b; } else if (index !== k || bound !== b) return false;
   }
   if (index === null) return false;
+  if (sites.defs.some((d) => dynamicallyReachable(repo, fnName, d.src, enclosingClass(d.masked, d.at)))) return false;
   return sites.calls.every((c) => {
     const args = argumentFor(c, param, index, bound);
     return Boolean(args) && args.every((a) => STRING_LITERAL_RE.test(a));
@@ -229,9 +404,9 @@ function defBody(masked, lineStart) {
  * attribute (`p.update`), a bare pass to another call, an alias — and the
  * answer is no.
  */
-function methodNeverMutatesArg(repo, method, argIndex) {
+function methodNeverMutatesArg(repo, method, argIndex, className = null) {
   const sites = nameSites(repo, method);
-  if (!sites || sites.defs.length === 0) return false;
+  if (!sites || sites.defs.length === 0 || computedNameCouldBe(repo, method, className)) return false;
   for (const d of sites.defs) {
     const params = defParams(d.masked, d.open);
     if (!params || !params[0] || (params[0].name !== 'self' && params[0].name !== 'cls')) return false;
@@ -260,4 +435,4 @@ function methodNeverMutatesArg(repo, method, argIndex) {
   return true;
 }
 
-module.exports = { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, defParams, closingBracket: closing, STRING_LITERAL_RE, IDENT_RE };
+module.exports = { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, dynamicLookups, enclosingClass, defParams, closingBracket: closing, STRING_LITERAL_RE, IDENT_RE };

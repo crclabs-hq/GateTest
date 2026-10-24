@@ -37,7 +37,7 @@
  * default answer is "not safe".
  */
 const { splitTopLevel, stripPythonStringsAndComments } = require('./source-strip');
-const { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, closingBracket } = require('./python-cross-def');
+const { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, enclosingClass, closingBracket } = require('./python-cross-def');
 
 // Named, not "anything with quote in it" (Doctrine §5: tokens). The names the
 // DB-API backends actually use for identifier quoting.
@@ -205,6 +205,13 @@ function literalOnlyParameter(lines, at, o, repo) {
   return paramIsAlwaysLiteral(repo, def[1], o);
 }
 
+/** The name of the class enclosing the def on masked line `defLine`, or null. */
+function classOf(masked, defLine) {
+  if (defLine < 0) return null;
+  const at = masked.slice(0, defLine).reduce((n, l) => n + l.length + 1, 0);
+  return enclosingClass(masked.join('\n'), at);
+}
+
 /**
  * Does the class enclosing the def on masked line `defLine` define method
  * `name` itself? `self.<name>(…)` then resolves to that definition or to an
@@ -235,7 +242,7 @@ function isQuoteWrapperCall(expr, repo, masked, defLine) {
   if (!m || !repo || closingParen(expr.trim(), m[0].length - 1) !== expr.trim().length - 1) return false;
   if (!classDefines(masked, defLine, m[1])) return false;
   const sites = nameSites(repo, m[1]);
-  if (!sites || sites.defs.length === 0) return false;
+  if (!sites || sites.defs.length === 0 || computedNameCouldBe(repo, m[1], classOf(masked, defLine))) return false;
   return sites.defs.every((d) => {
     const after = d.masked.slice(d.at).split('\n');
     const head = /^\s*/.exec(after[0])[0].length;
@@ -306,7 +313,7 @@ function quotedDictOperand(lines, at, ident, keys, repo) {
       if (!call) return false;
       const argIndex = splitTopLevel(call[2], ',').length - 1;
       if (/=/.test(call[2].split(',').pop())) return false;
-      if (!classDefines(masked, scope.defLine, call[1]) || !methodNeverMutatesArg(repo, call[1], argIndex)) return false;
+      if (!classDefines(masked, scope.defLine, call[1]) || !methodNeverMutatesArg(repo, call[1], argIndex, classOf(masked, scope.defLine))) return false;
     }
   }
   return true;

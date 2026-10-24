@@ -107,6 +107,69 @@ describe('python:sql-concat — a _private parameter every repo caller gives a l
   });
 });
 
+// Review of #6980 (comment a3e8a807): a call that never spells the name.
+const OPS = [
+  'class Ops:',
+  '    def _get_func(self, func):',
+  '        cursor = self.connection.cursor()',
+  '        cursor.execute("SELECT %s()" % func)',
+  '        return cursor.fetchone()',
+  '',
+  '    def version(self):',
+  '        return self._get_func("postgis_lib_version")',
+  '',
+].join('\n');
+const OPS_SINK = 'app/ops.py:4';
+
+describe('python:sql-concat — a computed attribute name can reach the helper (review of #6980)', () => {
+  it('silent: the literal-only helper with no computed lookups', () => {
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS }), []);
+  });
+
+  it('py1: getattr(self, "_get_" + "func")(request.GET["f"]) in the same class', () => {
+    const src = OPS + '    def dispatch(self, request):\n        return getattr(self, "_get_" + "func")(request.GET["f"])\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': src }), [OPS_SINK]);
+  });
+
+  it('py2: getattr(self, request.GET["method"])(…) — a fully computed name called on the spot in the defining file', () => {
+    const src = OPS + '    def run(self, request):\n        name = request.GET["method"]\n        return getattr(self, name)(request.GET["arg"])\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': src }), [OPS_SINK]);
+  });
+
+  it('py6: operator.methodcaller("_get" + "_func", x)(ops) in another module', () => {
+    const v = 'import operator\ndef view(ops, request):\n    return operator.methodcaller("_get" + "_func", request.GET["f"])(ops)\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'app/v.py': v }), [OPS_SINK]);
+  });
+
+  it('a %-format name, a computed name called in a module that imports the class, a setattr that could replace it', () => {
+    const fmt = 'def view(ops, kind, request):\n    return getattr(ops, "_get_%s" % kind)(request.GET["f"])\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'app/v.py': fmt }), [OPS_SINK]);
+    const imp = 'from app.ops import Ops\ndef view(request):\n    return getattr(Ops(), request.GET["m"])(request.GET["f"])\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'app/v.py': imp }), [OPS_SINK]);
+    const set = 'def patch(cls, part, fn):\n    setattr(cls, "_get_" + part, fn)\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'app/p.py': set }), [OPS_SINK]);
+  });
+
+  it('a self-lookup in a MIXIN that a repo class combines with the defining class can reach it', () => {
+    const mixin = 'class Dispatch:\n    def go(self, part, request):\n        return getattr(self, "_" + part)(request.GET["f"])\n\nclass Both(Dispatch, Ops):\n    pass\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'app/mix.py': 'from app.ops import Ops\n' + mixin }), [OPS_SINK]);
+  });
+
+  it('silent: a self-lookup in an unrelated class (django forms/widgets.py:233 `getattr(self, "_" + name)` in Media) cannot reach it', () => {
+    const media = 'class Media:\n    def __getitem__(self, name):\n        return getattr(self, "_" + name)\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'forms/widgets.py': media }), []);
+  });
+
+  it('past 32 names the run switches to one identifier index — same answers', () => {
+    let many = 'class Many:\n';
+    for (let k = 0; k < 40; k++) many += `    def _f${k}(self, name):\n        self.cursor.execute("SELECT %s()" % name)\n\n    def use${k}(self):\n        return self._f${k}("x${k}")\n\n`;
+    many += '    def bad(self, request):\n        return self._f39(request.GET["n"])\n';
+    const lines = many.split('\n');
+    const sink39 = lines.findIndex((l) => l.includes('def _f39')) + 2;
+    assert.deepStrictEqual(errorsIn({ 'app/many.py': many }), [`app/many.py:${sink39}`]);
+  });
+});
+
 const BASE = [
   'class BaseDatabaseCreation:',
   '    def _execute_create_test_db(self, cursor, parameters, keepdb=False):',
