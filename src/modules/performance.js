@@ -17,6 +17,9 @@ const zlib = require('zlib');
 // (django admin/js/theme.js is 1.7 KB); a script larger than this is doing
 // other work while it blocks the parser.
 const PRE_PAINT_GUARD_MAX_BYTES = 4096;
+// The caller index reads every text file; one larger than this is not
+// indexed, and its presence makes every export count as referenced.
+const CALLER_INDEX_MAX_BYTES = 16 * 1024 * 1024;
 
 class PerformanceModule extends BaseModule {
   constructor() {
@@ -365,7 +368,7 @@ class PerformanceModule extends BaseModule {
     // End with (?:\/|$) so it matches both directories (/src/modules/foo.js)
     // and top-level files (/website/app/lib/multi-file-refactor.js).
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/lib\/multi-file-refactor(?:\.[a-z]+)?|website\/app\/for|tests|integrations\/infra)(?:\/|$)/;
-    const isExternallyReferenced = this._externalReferenceIndex(projectRoot, jsFiles);
+    const isExternallyReferenced = this._externalReferenceIndex(projectRoot);
     for (const file of jsFiles) {
       const relPath = repoRelative(projectRoot, file);
       const normalised = relPath.replace(/\\/g, '/');
@@ -663,29 +666,46 @@ class PerformanceModule extends BaseModule {
   }
 
   /**
-   * `(name, fromFile) => boolean`: does a non-test source file other than
-   * `fromFile` — a script, a component (.vue/.svelte/.astro), or a template
-   * (html, erb, php, hbs, njk, ejs, twig, liquid, jinja) with an inline script
-   * or handler attribute — name `name`? An export another file calls can run again
+   * `(name, fromFile) => boolean`: does any non-test text file other than
+   * `fromFile` — a script, a component, a template in any language — name
+   * `name`? An export another file calls can run again
    * whenever that file wants (django inlines.js re-runs
    * `DateTimeShortcuts.init()` per added row); one only its own file and the
    * test suite name runs when its own file runs it. Files are read lazily,
    * only for names a listener's lifetime actually depends on.
    */
-  _externalReferenceIndex(projectRoot, jsFiles) {
+  _externalReferenceIndex(projectRoot) {
     let sources = null;
+    let blind = false;
     const answers = new Map();
     const load = () => {
       sources = [];
-      // Callers live in components and server templates as well as scripts
-      // (review of #6978: `mounted(){ Setup(); }` in App.vue, a turbo:load
-      // handler in application.html.erb) — read them as written.
-      const templates = this._collectFiles(projectRoot, ['.html', '.htm', '.vue', '.svelte', '.astro', '.erb', '.php', '.hbs', '.handlebars', '.mustache', '.njk', '.ejs', '.twig', '.liquid', '.jinja', '.j2']);
-      for (const file of [...jsFiles, ...templates]) {
+      // Fail closed (review of #6978, round 2): no list of extensions —
+      // HAML, Slim, Pug, Razor, JSP and every other template language call
+      // functions too. Every non-test TEXT file is read; a file is binary
+      // when its first 8 KB hold a NUL byte. The walk ignores this scan's
+      // incremental diff and configured paths: a caller outside them still
+      // runs. A text file that cannot be read, or one too large to index,
+      // means a caller could be hiding — then every export counts as
+      // referenced.
+      const saved = { incremental: this._respectsIncremental, paths: this._scanPathFilter };
+      let files;
+      try {
+        this._respectsIncremental = false;
+        this._scanPathFilter = null;
+        files = this._collectFiles(projectRoot, ['*']);
+      } finally {
+        this._respectsIncremental = saved.incremental;
+        this._scanPathFilter = saved.paths;
+      }
+      for (const file of files) {
         const rel = repoRelative(projectRoot, file).replace(/\\/g, '/');
         if (this._isTestPath(rel)) continue;
-        let text;
-        try { text = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+        let buf;
+        try { buf = fs.readFileSync(file); } catch { blind = true; continue; }
+        if (buf.subarray(0, 8192).includes(0)) continue;
+        if (buf.length > CALLER_INDEX_MAX_BYTES) { blind = true; continue; }
+        const text = buf.toString('utf-8');
         sources.push({ file, text: JS_SOURCE_EXTS.includes(path.extname(file)) ? maskSource(text, rel) : text });
       }
     };
@@ -694,11 +714,12 @@ class PerformanceModule extends BaseModule {
       if (answers.has(key)) return answers.get(key);
       if (!sources) load();
       const re = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
-      const hit = sources.some((s) => s.file !== fromFile && re.test(s.text));
+      const hit = blind || sources.some((s) => s.file !== fromFile && re.test(s.text));
       answers.set(key, hit);
       return hit;
     };
   }
+
 
   _runLighthouse(projectRoot, thresholds, result) {
     // Lighthouse requires a running server — check if lighthouse CLI is available

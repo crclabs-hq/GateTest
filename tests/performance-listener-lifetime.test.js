@@ -410,3 +410,32 @@ describe('perf:event-cleanup — review 86715142: a lazily initialised request o
     assert.deepStrictEqual(run({ 'app/javascript/blob_upload.js': src }), []);
   });
 });
+
+describe('perf:event-cleanup — review 86715142: callers in any template language re-run an export', () => {
+  const SETUP = 'window.Setup = function(){\n  window.addEventListener("resize",a); window.addEventListener("scroll",b); document.addEventListener("keydown",c);\n};\nSetup();\n';
+  const TURBO = 'document.addEventListener("turbo:load", function(){ Setup(); });';
+  for (const [label, js, file, body] of [
+    ['HAML :javascript filter', 'app/javascript/a.js', 'app/views/layouts/application.html.haml', `%html\n  %body\n    :javascript\n      ${TURBO}\n`],
+    ['Slim javascript: block', 'app/javascript/a.js', 'app/views/layouts/application.html.slim', `html\n  body\n    javascript:\n      ${TURBO}\n`],
+    ['Pug script. block', 'public/a.js', 'views/layout.pug', `html\n  body\n    script.\n      ${TURBO}\n`],
+    ['Razor _Layout.cshtml', 'wwwroot/js/a.js', 'Views/Shared/_Layout.cshtml', `<script>${TURBO}</script>\n`],
+    ['JSP layout', 'webapp/js/a.js', 'webapp/WEB-INF/layout.jsp', `<script>${TURBO}</script>\n`],
+    ['a template language nobody has heard of', 'static/a.js', 'templates/base.zzz', `<script>${TURBO}</script>\n`],
+  ]) {
+    it(`POSITIVE: ${label}`, () => {
+      assert.deepStrictEqual(run({ [js]: SETUP, [file]: body }), [`perf:event-cleanup:${js}`]);
+    });
+  }
+  it('control: a binary file that happens to contain the bytes is not a caller', () => {
+    const fs = require('fs'); const os = require('os'); const path = require('path');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-perf-bin-'));
+    try {
+      fs.mkdirSync(path.join(root, 'static'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'static', 'a.js'), SETUP);
+      fs.writeFileSync(path.join(root, 'static', 'blob.dat'), Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from('Setup()')]));
+      const checks = [];
+      new PerformanceModule()._checkMemoryLeakPatterns(root, { addCheck(n, p, d = {}) { checks.push({ n, p }); } });
+      assert.deepStrictEqual(checks.filter((c) => !c.p && c.n.startsWith('perf:event-cleanup:')).map((c) => c.n), []);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+});
