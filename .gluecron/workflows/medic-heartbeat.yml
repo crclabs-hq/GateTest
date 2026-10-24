@@ -14,11 +14,12 @@ name: Medic Heartbeat
 #
 # EXPECTED STATES, so a red here is never a mystery:
 #   - fresh (green): a sweep ran within HEARTBEAT_STALE_MINUTES (90).
-#   - HTTP 404 (an HTML page in the body): the route is not deployed —
-#     production still serves the frozen GitHub main (ledger entry
-#     decision-box-origin-flip), so this is the state the monitor shows
-#     from its FIRST run until the box deploys from Gluecron main. Owner:
-#     Craig/box. Red-by-design: it makes the undeployed state visible.
+#   - HTTP 404 (an HTML page in the body): the route is not deployed on
+#     the host answering gatetest.io. Production follows Gluecron main by
+#     pull-deploy (measured 2026-10-23: the FIRST dispatch of this
+#     workflow answered 200 fresh, age 24 min), so a 404 now means a
+#     deploy regression or a host swap (ledger decision-adr-001-host-order
+#     cutover). Owner: Craig/box. Red-by-design: never silent.
 #   - not_checked "no medic sweep has ever been recorded": the route is
 #     live but no sweep has ever been written — the sweep is carried by
 #     the watchdog tick (/api/watches/tick, POSTed by cron-ticks.yml every
