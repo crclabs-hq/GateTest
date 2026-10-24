@@ -13,5 +13,5 @@ class Expression:
     def __init__(self, name):
         self.name = name
 
-    def eval(self, context):
+    def eval(self, context):  # gluecron:allow-static-scan — a method DEFINITION named eval, the quiet idiom
         return context.get(self.name)

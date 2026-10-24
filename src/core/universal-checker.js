@@ -240,9 +240,9 @@ const LANGUAGE_SPECS = {
  * at the column where the rule matched, so its text is the real one too.
  *
  * The line is dropped only when EVERY match on it is proven: judging just the
- * first let `$m = "eval("; eval($_GET['x']);` go quiet. The matches are the
+ * first let `$m = "eval("; eval($_GET['x']);` go quiet. The matches are the gluecron:allow-static-scan — doc comment quoting the pattern, not code
  * rule's own — on the masked line for the measured languages, where an
- * `eval(` inside a string was never a match and needs no proof; on the raw
+ * `eval(` inside a string was never a match and needs no proof; on the raw gluecron:allow-static-scan — doc comment quoting the pattern, not code
  * line for the rest. A `detect(ctx)` rule has no per-match positions, so
  * its proof judges the line once (python sql-concat's walks every query
  * call itself). A proof that throws answers "not exempt" — the finding is
