@@ -39,6 +39,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
+const { valueNamesSomething } = require('../core/secret-value-shape');
 const http = require('http');
 const https = require('https');
 
@@ -1332,9 +1333,19 @@ class SecurityModule extends BaseModule {
     const CREDENTIAL_WORD = 'password|passwd|secret|token|api[_-]?key|credential';
     const LABEL_RE = new RegExp(
       `^(?:${CREDENTIAL_WORD})$|^[a-z]*[_.-][a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*$|^[a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*[_.-][a-z_.-]*$`, 'i');
+    // A value that names a FILE (`token = "make.bat"`, django
+    // docs/_ext/djangodocs.py:287 — the loop variable of a command-line
+    // rewriter) or a credential slot is a name, not a credential. The one
+    // definition is src/core/secret-value-shape.js, shared with secrets.js,
+    // whose own comment cites this exact line; this rule never applied it,
+    // so the line blocked here (and took the rollup with it) after secrets:
+    // had learned to let it through (verdicts #90/#91, 2026-10-24). Its
+    // entropy guard means no credential-shaped value is ever quieted.
+    // LABEL_RE stays this rule's own: it also accepts the bare word
+    // (`password = "secret"`), which secrets.js deliberately keeps firing.
     const labelValue = (matched) => {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
-      return q ? LABEL_RE.test(q[1]) : false;
+      return q ? LABEL_RE.test(q[1]) || valueNamesSomething(q[1]) : false;
     };
 
     let totalFindings = 0;
