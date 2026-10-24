@@ -142,6 +142,40 @@ describe('vendored bundle — every piece of evidence is required (each control 
   });
 });
 
+// Review of #6980 (comment a3e8a807): the product was cut to its first word,
+// so a repo's own `acme-dashboard` bundle passed as "a vendored copy of Acme".
+describe('vendored bundle — the repo\'s own product is never someone else\'s (review of #6980)', () => {
+  const ACME = (banner) => `/*!\n * ${banner}\n * Copyright (c) 2024 Acme Labs\n */\nexport function show(q) {\n  document.getElementById('out').innerHTML = q.get('msg');\n  eval(q.get('expr'));\n}\n`;
+  const blocking = (f, file) => f.filter((x) => x.file === file && x.m !== 'errorSwallow').map((x) => `${x.m}:${x.line}:${x.sev}`).sort();
+
+  it('v4: `Acme Dashboard 2.1.0` in src/acme-dashboard.js of package acme-dashboard 2.1.0', async () => {
+    const f = await scan({ 'package.json': '{"name":"acme-dashboard","version":"2.1.0","private":true}', LICENSE: 'MIT License\n\nCopyright (c) 2021-2024 Jane Doe\n', 'src/acme-dashboard.js': ACME('Acme Dashboard 2.1.0') });
+    assert.deepStrictEqual(blocking(f, 'src/acme-dashboard.js'), ['codeQuality:6:error', 'security:6:error']);
+  });
+
+  it('v1: `Acme 2.1.0` in public/js/acme.js of package acme-dashboard-web (the product inside an own name)', async () => {
+    const f = await scan({ 'package.json': '{"name":"acme-dashboard-web","version":"9.9.9","private":true}', LICENSE: 'Copyright (c) 2024 Jane Doe\n', 'public/js/acme.js': ACME('Acme 2.1.0') });
+    assert.deepStrictEqual(blocking(f, 'public/js/acme.js'), ['codeQuality:6:error', 'security:6:error']);
+  });
+
+  it('the banner version is an own manifest version', async () => {
+    const f = await scan({ 'package.json': '{"name":"portal","version":"2.1.0","private":true}', LICENSE: 'Copyright (c) 2024 Jane Doe\n', 'src/widgets.js': ACME('Widgets 2.1.0') });
+    assert.deepStrictEqual(blocking(f, 'src/widgets.js'), ['codeQuality:6:error', 'security:6:error']);
+  });
+
+  it('v3: an app file named turbo-setup.js that opens with the Turbo banner is not the copy', async () => {
+    const body = "export function setup(params) {\n  document.body.innerHTML = params.get('msg');\n}\n";
+    const f = await scan({ 'package.json': '{"name":"myapp","version":"1.0.0","private":true}', LICENSE: 'Copyright (c) 2024 Me Myself\n', 'src/turbo-setup.js': TURBO_BANNER + body });
+    assert.deepStrictEqual(blocking(f, 'src/turbo-setup.js'), ['codeQuality:6:error', 'security:6:error']);
+  });
+
+  it('still vendored: `jquery-1.8.3.js` opening `jQuery JavaScript Library v1.8.3` in an unrelated app', async () => {
+    const jq = '/*!\n * jQuery JavaScript Library v1.8.3\n * Copyright 2012 jQuery Foundation and other contributors\n */\n(function(){ var d = document.createElement("div"); d.innerHTML = window.name; })();\n';
+    const f = await scan({ 'package.json': '{"name":"shop","version":"3.0.0","private":true}', LICENSE: 'Copyright (c) 2024 Jane Doe\n', 'static/js/jquery-1.8.3.js': jq });
+    assert.deepStrictEqual(blocking(f, 'static/js/jquery-1.8.3.js'), ['codeQuality:5:warning', 'security:5:warning']);
+  });
+});
+
 describe('vendoredBundle — banner shapes', () => {
   it('reads a one-line /*! jQuery v3.7.1 | (c) OpenJS Foundation */ banner', () => {
     const { vendoredBundle } = require('../src/core/vendored');

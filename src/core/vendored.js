@@ -40,14 +40,18 @@
  *      above the file, and the banner's holder shares no word with it (an
  *      unreadable licence, or one without a holder line, answers "not
  *      vendored");
- *   3. the product is not one of the repo's own packages (a `name` in any
+ *   3. the product is not one of the repo's own packages: no `name` in any
  *      package.json, gemspec, Cargo.toml, pyproject.toml, composer.json, or
- *      the last segment of a go.mod module, outside the walk's excluded
- *      trees) — a project's own built bundle carries its own banner; a
- *      directory or manifest the walk cannot read answers "not vendored";
- *   4. the file's name names the product (`@hotwired--turbo.js` for Turbo):
- *      the copy is the product, not an app file that happens to start with
- *      a licence block.
+ *      go.mod module (outside the walk's excluded trees) contains the
+ *      product — whole phrase or first word — or is contained in it, and no
+ *      own manifest's `version` equals the banner's (review of #6980); a
+ *      project's own built bundle carries its own banner; a directory or
+ *      manifest the walk cannot read answers "not vendored";
+ *   4. the file's bare name (no extension, `.min`, version suffix) IS the
+ *      product, or ends with it as a separated segment
+ *      (`@hotwired--turbo.js` for Turbo, `jquery-1.8.3.js` for jQuery): the
+ *      copy is the product, not an app file like `turbo-setup.js` that
+ *      happens to open with the banner.
  * Accepted by design: a file that falsely declares itself another
  * project's versioned, copyrighted product is believed. Every other
  * shortfall keeps the finding at full severity.
@@ -105,7 +109,10 @@ const YEARS_RE = /^(?:\d{4}\s*(?:[-–,]\s*(?:\d{4}|present)\s*)*,?\s*)?(?:by\s+
  * (`/*! jQuery v3.7.1 | (c) OpenJS Foundation … *\/`).
  */
 function holderOf(line, { inBanner = false } = {}) {
-  const pieces = inBanner ? String(line).split('|') : [line];
+  // Whitespace runs collapse first, so no pattern below can backtrack over a
+  // long run of spaces (review of #6980: every added regex audited).
+  const flat = String(line).replace(/\s+/g, ' ');
+  const pieces = inBanner ? flat.split('|') : [flat];
   for (const piece of pieces) {
     const m = STATEMENT_RE.exec(piece) || (inBanner ? BANNER_MARK_RE.exec(piece) : null);
     if (!m) continue;
@@ -137,7 +144,7 @@ function leadingBanner(content) {
   } else {
     return null;
   }
-  return body.split('\n').map((l) => l.replace(/^\s*\*?!?\s*/, '').replace(/^@(?:license|preserve|module)\b\s*/i, '').trim()).filter(Boolean);
+  return body.split('\n').map((l) => l.replace(/\s+/g, ' ').replace(/^ ?\*?!? ?/, '').replace(/^@(?:license|preserve|module)\b ?/i, '').trim()).filter(Boolean);
 }
 
 const PRODUCT_LINE_RE = /^(@?[A-Za-z][\w.@/+-]*(?:[ \t]+[A-Za-z][\w.+-]*){0,3})[ \t]+v?(\d+\.\d+\.\d+(?:-[\w.]+)?)(?![\w.])/;
@@ -149,7 +156,7 @@ function parseBanner(lines) {
   for (const l of lines) {
     if (!product) {
       const m = PRODUCT_LINE_RE.exec(l);
-      if (m && !/^copyright\b/i.test(m[1])) product = { name: m[1].split(/\s+/)[0], version: m[2] };
+      if (m && !/^copyright\b/i.test(m[1])) product = { name: m[1].trim(), version: m[2] };
     }
     if (!holder) holder = holderOf(l, { inBanner: true });
   }
@@ -181,15 +188,20 @@ function ownHolderWords(projectRoot, relDir) {
 const MANIFEST_NAMES = new Set(['package.json', 'Cargo.toml', 'pyproject.toml', 'composer.json', 'go.mod']);
 
 /**
- * Normalised names of every package this repo declares as its own, walked
- * once per root; null when the walk could not read a directory or a
- * manifest (an unread manifest might name the product — fail closed).
+ * The repo's own packages, walked once per root: `{ names, versions }`, both
+ * normalised — every `name` (its last path segment) and `version` in any
+ * package.json, composer.json, gemspec, Cargo.toml, pyproject.toml and the
+ * last segment of a go.mod module. Null when the walk could not read a
+ * directory or a manifest (an unread manifest might name the product — fail
+ * closed).
  */
-function ownPackageNames(projectRoot) {
+function ownPackages(projectRoot) {
   if (repoCache.has(projectRoot)) return repoCache.get(projectRoot);
   const names = new Set();
+  const versions = new Set();
   let blind = false;
   const add = (n) => { if (n) { const last = String(n).split('/').pop(); if (norm(last)) names.add(norm(last)); } };
+  const ver = (v) => { if (v && /^v?\d+\.\d+/.test(String(v).trim())) versions.add(String(v).trim().replace(/^v/, '')); };
   const walk = (dir, depth) => {
     if (depth > 12) { blind = true; return; }
     let entries;
@@ -201,20 +213,30 @@ function ownPackageNames(projectRoot) {
       let text;
       try { text = fs.readFileSync(full, 'utf8').slice(0, 256 * 1024); } catch { blind = true; continue; }
       if (e.name === 'package.json' || e.name === 'composer.json') {
-        try { add(JSON.parse(text).name); } catch { /* a malformed manifest names nothing */ }
+        try { const j = JSON.parse(text); add(j.name); ver(j.version); } catch { /* a malformed manifest names nothing */ }
       } else if (e.name.endsWith('.gemspec')) {
         for (const m of text.matchAll(/\.name\s*=\s*["']([^"']+)["']/g)) add(m[1]);
+        for (const m of text.matchAll(/\.version\s*=\s*["']([^"']+)["']/g)) ver(m[1]);
       } else if (e.name === 'go.mod') {
         const m = /^module\s+(\S+)/m.exec(text);
         if (m) add(m[1]);
       } else {
         for (const m of text.matchAll(/^\s*name\s*=\s*["']([^"']+)["']/gm)) add(m[1]);
+        for (const m of text.matchAll(/^\s*version\s*=\s*["']([^"']+)["']/gm)) ver(m[1]);
       }
     }
   };
   walk(projectRoot, 0);
-  repoCache.set(projectRoot, blind ? null : names);
-  return blind ? null : names;
+  const out = blind ? null : { names, versions };
+  repoCache.set(projectRoot, out);
+  return out;
+}
+
+/** The basename a vendored copy carries: extension, `.min`/`.umd`/`.esm`/… and a trailing version removed. */
+function bareName(relPath) {
+  let b = path.posix.basename(relPath).toLowerCase().replace(/\.(?:[cm]?js|css|ts)$/, '');
+  for (let k = 0; k < 4; k++) b = b.replace(/[.-](?:min|umd|esm|cjs|prod|production|dev|development|bundle|dist)$/, '');
+  return b.replace(/[-_.@]v?\d+(?:\.\d+)*(?:-[a-z0-9.]+)?$/, '');
 }
 
 /**
@@ -229,13 +251,32 @@ function vendoredBundle(projectRoot, relPath, content) {
   if (!lines) return null;
   const banner = parseBanner(lines);
   if (!banner) return null;
-  const product = norm(banner.product.split('/').pop());
-  if (product.length < 2 || !norm(path.posix.basename(relPath)).includes(product)) return null;
+  // The product as the banner names it, whole and by its first word
+  // (`Acme Dashboard 2.1.0` is acmedashboard AND acme): review of #6980 —
+  // cutting it to the first word let the repo's own `acme-dashboard`
+  // package pass as someone else's.
+  const words = banner.product.split(/\s+/);
+  const phrase = norm(banner.product.split('/').pop());
+  const first = norm(words[0].split('/').pop());
+  if (first.length < 2) return null;
+  // The FILE is the product: its bare name equals the product, or ends
+  // with it as a separated segment (`@hotwired--turbo` → turbo); an app file
+  // like `turbo-setup.js` that opens with the banner is not the copy.
+  const bare = bareName(relPath);
+  const lastSeg = norm(bare.split(/[^a-z0-9]+/).filter(Boolean).pop() || '');
+  if (![phrase, first].some((p) => norm(bare) === p || lastSeg === p)) return null;
   const own = ownHolderWords(projectRoot, path.posix.dirname(relPath));
   if (!own) return null;
   for (const w of holderWords(banner.holder)) if (own.has(w)) return null;
-  const ownNames = ownPackageNames(projectRoot);
-  if (!ownNames || ownNames.has(product)) return null;
+  const pkgs = ownPackages(projectRoot);
+  if (!pkgs) return null;
+  // Not the repo's own product: no own package name and the product (whole
+  // or first word) contain one another, either way; and no own manifest
+  // carries the banner's version.
+  for (const n of pkgs.names) {
+    if ([phrase, first].some((p) => n.includes(p) || p.includes(n))) return null;
+  }
+  if (pkgs.versions.has(banner.version)) return null;
   return banner;
 }
 
