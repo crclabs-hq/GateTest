@@ -40,6 +40,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
 const { valueNamesSomething } = require('../core/secret-value-shape');
+const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
 
@@ -677,6 +678,9 @@ class SecurityModule extends BaseModule {
       // per-line quote counter this replaced (2026-09-05) could not see a
       // template or a block comment that spans lines.
       const masked = this._maskedLines(content);
+      // Another project's build copied into the repo (src/core/vendored.js):
+      // its source-pattern findings are warnings that say whose code it is.
+      const bundle = vendoredBundle(projectRoot, normalisedPath, content);
 
       // Test files don't wire the app — and their fixtures legitimately
       // contain the keywords (a ZAP test with `_csrf` URL-encoded in a
@@ -738,7 +742,7 @@ class SecurityModule extends BaseModule {
             // tests/security-innerhtml-escaping.test.js — a suppression with
             // no positive control is indistinguishable from a broken rule.
             if (pattern.safeIf && pattern.safeIf(line, lines, i)) continue;
-            result.addCheck(`security:${pattern.name}:${relPath}:${i + 1}`, false, {
+            result.addCheck(`security:${pattern.name}:${relPath}:${i + 1}`, false, asVendoredFinding({
               file: relPath,
               line: i + 1,
               ...(pattern.identifierKeyed && this._isTestPath(normalisedPath) ? { severity: 'warning' } : {}),
@@ -753,7 +757,7 @@ class SecurityModule extends BaseModule {
               impact: pattern.severity,
               message: `${pattern.severity.toUpperCase()}: ${pattern.name} detected`,
               suggestion: `Review and replace ${pattern.name} with a safe alternative`,
-            });
+            }, bundle));
           }
         }
       }

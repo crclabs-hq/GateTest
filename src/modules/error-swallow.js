@@ -114,6 +114,7 @@ const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
+const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { classifyEmptyCatch, enclosingContext, isTeardownName, nameWords, tryBlockBefore } = require('../core/guarded-catch');
 const { createNeverRejects } = require('../core/never-rejects');
 
@@ -354,6 +355,9 @@ class ErrorSwallowModule extends BaseModule {
 
     const rel = repoRelative(projectRoot, file);
     const relPosix = rel.replace(/\\/g, '/');
+    // Another project's build copied into the repo (src/core/vendored.js):
+    // every finding in this file is a warning that says whose code it is.
+    this._vendored = { rel, bundle: vendoredBundle(projectRoot, relPosix, content) };
     // A benchmark is the same KIND of code as a test: a harness, not something
     // that ships. `HARNESS_DIR_RE` is the engine's single definition of that
     // (src/core/scan-scope.js) — this module used to know only about tests, so
@@ -1102,7 +1106,8 @@ class ErrorSwallowModule extends BaseModule {
   }
 
   _flag(result, name, details) {
-    result.addCheck(name, false, details);
+    const v = this._vendored;
+    result.addCheck(name, false, v && v.bundle && details && details.file === v.rel ? asVendoredFinding(details, v.bundle) : details);
     return 1;
   }
 }

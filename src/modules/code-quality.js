@@ -5,6 +5,7 @@
 
 const BaseModule = require('./base-module');
 const { deliberateConsoleReason } = require('../core/console-intent');
+const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { splitLines, joinLines } = require('../core/text-lines');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { isIllustrationPath, HARNESS_DIR_RE } = require('../core/scan-scope');
@@ -542,6 +543,9 @@ class CodeQualityModule extends BaseModule {
     const patterns = moduleConfig.forbiddenPatterns || [];
     const relFwd = relPath.replace(/\\/g, '/');
     const fileRole = this._fileRole(relFwd, neutralisedLines);
+    // Another project's build copied into the repo (src/core/vendored.js):
+    // its findings are reported as warnings that say whose code it is.
+    const bundle = projectRoot ? vendoredBundle(projectRoot, relFwd, content) : null;
     for (const { pattern, message, safeIf } of patterns) {
       const regex = new RegExp(pattern.source, pattern.flags);
       for (let i = 0; i < lines.length; i++) {
@@ -574,7 +578,7 @@ class CodeQualityModule extends BaseModule {
             return why;
           };
           const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole, deliberate);
-          result.addCheck(`quality:${message}:${relPath}:${i + 1}`, false, {
+          result.addCheck(`quality:${message}:${relPath}:${i + 1}`, false, asVendoredFinding({
             file: relPath,
             line: i + 1,
             ...(severity ? { severity } : {}),
@@ -589,7 +593,7 @@ class CodeQualityModule extends BaseModule {
             ...(isRemovableStatementLine(neutralised)
               ? { autoFix: () => this._removeLineFromFile(absPath, lineNum, relPath, message) }
               : {}),
-          });
+          }, bundle));
         }
       }
     }

@@ -1,0 +1,162 @@
+'use strict';
+// =============================================================================
+// VENDORED BUNDLES — another project's build, copied in, declares its author
+// =============================================================================
+// rails guides/assets/javascripts/@hotwired--turbo.js opens with
+//
+//     /*
+//     Turbo 7.2.5
+//     Copyright © 2023 37signals LLC
+//      */
+//
+// and was four blocking findings on code rails did not write (verdicts #39,
+// #46, #88 on main a4056b18, 2026-10-24; #40 was the `==` read, fixed on its
+// own). src/core/vendored.js decides "vendored" on evidence the file and the
+// repo carry — a banner naming a product, a version and a holder; the repo's
+// own licence naming a different holder; no own package by that name; the
+// file named for the product — and the three code rules report its findings
+// as warnings that say whose code it is. Each positive control removes one
+// piece of that evidence and must keep the finding blocking.
+// =============================================================================
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const CodeQualityModule = require('../src/modules/code-quality');
+const SecurityModule = require('../src/modules/security');
+const ErrorSwallowModule = require('../src/modules/error-swallow');
+const { GateTestConfig } = require('../src/core/config');
+const { TestResult } = require('../src/core/runner');
+
+const TURBO_BANNER = '/*\nTurbo 7.2.5\nCopyright © 2023 37signals LLC\n */\n';
+const BODY = [
+  '(function (global) {',
+  '  function createDocumentFragment(html) {',
+  '    const template = document.createElement("template");',
+  '    template.innerHTML = html;',
+  '    return template.content;',
+  '  }',
+  '  async function prefetch(url) {',
+  '    try {',
+  '      await fetch(url);',
+  '    } catch (_) { }',
+  '  }',
+  '  global.Turbo = { createDocumentFragment, prefetch };',
+  '})(this);',
+  '',
+].join('\n');
+const MIT = 'Copyright (c) Jane Maintainer\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\n';
+const FIRST_PARTY = 'export function show(el, data) {\n  el.innerHTML = data;\n}\n';
+
+/** Every failing finding of the three code rules, as `module file:line severity`. */
+async function scan(files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vendored-'));
+  try {
+    for (const [rel, body] of Object.entries(files)) {
+      const abs = path.join(root, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, body);
+    }
+    const out = [];
+    const q = [];
+    await new CodeQualityModule().run({ addCheck(id, passed, meta) { q.push({ id, passed, meta: meta || {} }); }, addInfo() {} }, new GateTestConfig(root));
+    for (const c of q) if (!c.passed && /innerHTML|console/.test(c.id)) out.push({ m: 'codeQuality', file: c.meta.file, line: c.meta.line, sev: c.meta.severity || 'error', msg: c.meta.message });
+    for (const [name, Mod] of [['security', SecurityModule], ['errorSwallow', ErrorSwallowModule]]) {
+      const r = new TestResult(name, { projectRoot: root });
+      r.start();
+      await new Mod().run(r, { projectRoot: root });
+      for (const c of r.checks) {
+        if (c.passed || !c.file || !/^(?:security:innerHTML|error-swallow:empty-catch)/.test(c.name)) continue;
+        out.push({ m: name, file: c.file, line: c.line, sev: c.severity, msg: c.message });
+      }
+    }
+    return out;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const TURBO = 'guides/assets/javascripts/@hotwired--turbo.js';
+const sevOf = (findings, file) => findings.filter((f) => f.file === file).map((f) => `${f.m}:${f.line}:${f.sev}`).sort();
+const BLOCKING = [`codeQuality:${4 + 4}:error`, `errorSwallow:${10 + 4}:error`, `security:${4 + 4}:error`];
+
+describe('vendored bundle — the rails Turbo copy', () => {
+  it('warning, saying whose code it is: innerHTML (both modules) and the empty catch', async () => {
+    const f = await scan({ 'MIT-LICENSE': MIT, 'package.json': '{"private":true}', [TURBO]: TURBO_BANNER + BODY, 'guides/assets/javascripts/guides.js': FIRST_PARTY });
+    assert.deepStrictEqual(sevOf(f, TURBO), ['codeQuality:8:warning', 'errorSwallow:14:warning', 'security:8:warning']);
+    for (const x of f.filter((y) => y.file === TURBO)) assert.match(x.msg, /vendored copy of Turbo 7\.2\.5 \(© 37signals LLC\)/);
+  });
+
+  it('POSITIVE CONTROL: the first-party file beside it keeps blocking', async () => {
+    const f = await scan({ 'MIT-LICENSE': MIT, 'package.json': '{"private":true}', [TURBO]: TURBO_BANNER + BODY, 'guides/assets/javascripts/guides.js': FIRST_PARTY });
+    assert.deepStrictEqual(sevOf(f, 'guides/assets/javascripts/guides.js'), ['codeQuality:2:error', 'security:2:error']);
+  });
+});
+
+describe('vendored bundle — every piece of evidence is required (each control keeps the findings blocking)', () => {
+  const base = { 'package.json': '{"private":true}', [TURBO]: TURBO_BANNER + BODY };
+
+  it('the banner holder is the repo\'s own licence holder', async () => {
+    const f = await scan({ ...base, 'MIT-LICENSE': 'Copyright (c) 2023 37signals LLC\n' });
+    assert.deepStrictEqual(sevOf(f, TURBO), BLOCKING);
+  });
+
+  it('the product is one of the repo\'s own packages', async () => {
+    const f = await scan({ ...base, 'MIT-LICENSE': MIT, 'packages/turbo/package.json': '{"name":"@hotwired/turbo","version":"7.2.5"}' });
+    assert.deepStrictEqual(sevOf(f, TURBO), BLOCKING);
+  });
+
+  it('the repo states no holder: no licence file, or only the Apache template line', async () => {
+    assert.deepStrictEqual(sevOf(await scan(base), TURBO), BLOCKING);
+    // Apache-2.0's body: prose about copyright and an unfilled template, no holder.
+    const apache = [
+      '      "Licensor" shall mean the copyright owner or entity authorized by',
+      '      copyright notice that is included in or attached to the work',
+      '      (c) You must retain, in the Source form of any Derivative Works',
+      '   Copyright [yyyy] [name of copyright owner]',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(sevOf(await scan({ ...base, LICENSE: apache }), TURBO), BLOCKING);
+  });
+
+  it('the banner names no version, or no holder', async () => {
+    const noVersion = await scan({ 'MIT-LICENSE': MIT, 'package.json': '{"private":true}', [TURBO]: '/*\nTurbo\nCopyright © 2023 37signals LLC\n */\n' + BODY });
+    assert.deepStrictEqual(sevOf(noVersion, TURBO), BLOCKING);
+    const noHolder = await scan({ 'MIT-LICENSE': MIT, 'package.json': '{"private":true}', [TURBO]: '/*\nTurbo 7.2.5\n */\n' + BODY });
+    assert.deepStrictEqual(sevOf(noHolder, TURBO), [`codeQuality:${8 - 1}:error`, `errorSwallow:${14 - 1}:error`, `security:${8 - 1}:error`]);
+  });
+
+  it('code comes before the banner', async () => {
+    const f = await scan({ 'MIT-LICENSE': MIT, 'package.json': '{"private":true}', [TURBO]: '"use strict";\n' + TURBO_BANNER + BODY });
+    const shifted = [`codeQuality:${8 + 1}:error`, `errorSwallow:${14 + 1}:error`, `security:${8 + 1}:error`];
+    assert.deepStrictEqual(sevOf(f, TURBO), shifted);
+  });
+
+  it('the file is not named for the product (an app file that opens with someone\'s banner)', async () => {
+    const app = 'guides/assets/javascripts/application.js';
+    const f = await scan({ 'MIT-LICENSE': MIT, 'package.json': '{"private":true}', [app]: TURBO_BANNER + BODY });
+    assert.deepStrictEqual(sevOf(f, app), BLOCKING);
+  });
+});
+
+describe('vendoredBundle — banner shapes', () => {
+  it('reads a one-line /*! jQuery v3.7.1 | (c) OpenJS Foundation */ banner', () => {
+    const { vendoredBundle } = require('../src/core/vendored');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vendored-unit-'));
+    try {
+      fs.writeFileSync(path.join(root, 'LICENSE'), 'Copyright (c) 2024 Acme Widgets Ltd\n');
+      const b = vendoredBundle(root, 'public/js/jquery.min.js', '/*! jQuery v3.7.1 | (c) OpenJS Foundation and other contributors | jquery.org/license */\n!function(e){}(this);\n');
+      assert.deepStrictEqual(b, { product: 'jQuery', version: '3.7.1', holder: 'OpenJS Foundation and other contributors' });
+      assert.strictEqual(vendoredBundle(root, 'public/js/app.min.js', '/*! jQuery v3.7.1 | (c) OpenJS Foundation */\n'), null, 'not named for the product');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('isVendoredWrapper has one home (shell-files re-exports it)', () => {
+    assert.strictEqual(require('../src/core/shell-files').isVendoredWrapper, require('../src/core/vendored').isVendoredWrapper);
+  });
+});
