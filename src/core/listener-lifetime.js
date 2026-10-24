@@ -43,13 +43,17 @@ const IDENT = '[A-Za-z_$][\\w$]*';
 const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function', 'return', 'typeof', 'new', 'do', 'else', 'await', 'yield', 'delete', 'void', 'in', 'of', 'instanceof', 'super', 'import']);
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// Callbacks a call runs synchronously, once per element of a finite
-// collection, while the caller runs: bounded exactly when the caller is.
-const SYNC_ITERATORS = new Set(['forEach', 'map', 'filter', 'some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce', 'reduceRight', 'flatMap', 'each', 'from']);
-// Callbacks run at most once per call: a promise settling, one timer tick,
-// one frame. Bounded exactly when the call is. (`setInterval` repeats and is
+// Methods that run a callback synchronously, once per element of a finite
+// collection, while the caller runs (`items.forEach(cb)`, `Array.from(x, cb)`,
+// jQuery's `$(sel).each(cb)`): bounded exactly when the caller is. Only as a
+// METHOD — a bare `every(cb)` is some function of the file's own, judged as one.
+const SYNC_ITERATOR_METHODS = new Set(['forEach', 'map', 'filter', 'some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce', 'reduceRight', 'flatMap', 'each', 'from']);
+// Callbacks run at most once per call: a promise settling (methods), one
+// timer tick or frame (platform globals, bare or on window/globalThis/self).
+// Bounded exactly when the call is. (`setInterval` repeats and is
 // deliberately absent.)
-const ONCE_PER_CALL = new Set(['then', 'catch', 'finally', 'setTimeout', 'requestAnimationFrame', 'queueMicrotask', 'requestIdleCallback']);
+const ONCE_PER_CALL_METHODS = new Set(['then', 'catch', 'finally']);
+const ONCE_PER_CALL_GLOBALS = new Set(['setTimeout', 'requestAnimationFrame', 'queueMicrotask', 'requestIdleCallback']);
 // Events the platform fires once per document.
 const ONE_SHOT_EVENTS = new Set(['DOMContentLoaded', 'load']);
 const GLOBAL_RECEIVER_RE = /^(?:window|document|self|globalThis)$/;
@@ -355,7 +359,10 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
   const innermost = (idx) => {
     let best = null;
     for (const fn of fns) {
-      if (fn.bodyStart < idx && idx <= fn.bodyEnd && (!best || fn.bodyStart > best.bodyStart)) best = fn;
+      // A block body starts at its `{`; an expression body (`() => fn()`)
+      // starts at its first token, which is inside it.
+      const inside = (fn.expression ? fn.bodyStart <= idx : fn.bodyStart < idx) && idx <= fn.bodyEnd;
+      if (inside && (!best || fn.bodyStart > best.bodyStart)) best = fn;
     }
     return best;
   };
@@ -369,7 +376,9 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
   }
 
   // Does every use of parameter `p` inside `g` invoke it at most once per
-  // call of `g` — a direct call, or a one-shot event registration?
+  // call of `g` — a direct call, or a one-shot event registration, made by
+  // `g` ITSELF? A use inside a function nested in `g` (a turbo:load arrow, a
+  // setInterval callback) runs whenever that function runs (review of #6978).
   function paramInvokedOnce(g, p) {
     if (!p) return false;
     const body = text.slice(g.bodyStart, g.bodyEnd + 1);
@@ -379,6 +388,7 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
     while ((m = re.exec(body)) !== null) {
       uses++;
       const at = g.bodyStart + m.index;
+      if (innermost(at) !== g) return false;
       if (/^\s*\(/.test(text.slice(at + p.length, at + p.length + 4))) continue;
       const call = enclosingCall(text, at);
       if (call && call.argIndex === 1 && /(?:^|\.)addEventListener$/.test(call.callee || '')
@@ -402,7 +412,12 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
       const recv = text.slice(Math.max(0, call.calleeEnd - 5 - 40), call.calleeEnd - 4);
       if (/(?:\$|jQuery)\s*\(\s*document\s*\)\s*\.\s*$/.test(recv)) return true;
     }
-    if (SYNC_ITERATORS.has(last) || ONCE_PER_CALL.has(last)) return positionBounded(call.callOpen, depth);
+    // `a.b.forEach(` or `$(sel).each(` / `fetch(u).then(`: a method call.
+    const calleeStart = call.calleeEnd - callee.length + 1;
+    const isMethod = callee.includes('.') || /[)\]]\s*\.\s*$/.test(text.slice(Math.max(0, calleeStart - 40), calleeStart));
+    const globalCall = !callee.includes('.') || /^(?:window|globalThis|self)\.[\w$]+$/.test(callee);
+    if (isMethod && (SYNC_ITERATOR_METHODS.has(last) || ONCE_PER_CALL_METHODS.has(last))) return positionBounded(call.callOpen, depth);
+    if (globalCall && ONCE_PER_CALL_GLOBALS.has(last)) return positionBounded(call.callOpen, depth);
     // A same-file helper that calls its callback at most once per call
     // (actions.js `ready(fn)`): bounded when this call is.
     if (callee && !callee.includes('.')) {

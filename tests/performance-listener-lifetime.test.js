@@ -319,4 +319,14 @@ describe('perf:event-cleanup — review 913ef1e3 positive controls', () => {
     assert.deepStrictEqual(run({ 'src/a.js': src }), []);
   });
 
+  it('finding 3: a helper that calls its callback from a turbo:load arrow re-runs it on every visit', () => {
+    const src = `function onVisit(fn){ document.addEventListener("turbo:load", () => fn()); }\nonVisit(function(){\n  ${LISTENERS}\n});\n`;
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+
+  it('finding 3: a helper that calls its callback from a setInterval callback re-runs it every tick', () => {
+    const src = `function every(fn){ setInterval(function(){ fn(); }, 1000); }\nevery(function(){\n  ${LISTENERS}\n});\n`;
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+
 });
