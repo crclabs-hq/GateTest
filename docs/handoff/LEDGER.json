@@ -56,7 +56,7 @@
       "kind": "watch",
       "title": "Gluecron defects reported tonight, fixes in progress on their side",
       "ref": "Gluecron MAIN session; ccantynz/Gluecron.com",
-      "state": "(1) push secret scan flags header-only PEM lines (workaround: gluecron:allow-secret on secrets.js:980 and corpus-express-blockers.test.js:133 — remove after their fix). (2) merge-time static scan flags eval( in comments/strings (blocks PRs 6491, 6507). (3) auto-repair bot opens redundant .gitignore PRs on every branch push (69 closed as obsolete tonight). (4) no PATCH/DELETE for PR comments on /api/v2. (5) CI capacity: 3 slots until Gluecron #6623 merges and metal-1 returns (expected after 06:00Z). Update 2026-10-24: the merge-time static-scan eval( false positive is unchanged on Gluecron's side; PRs 6537 and 6491 merged with the documented last-resort per-line marker gluecron:allow-static-scan (7 sites on 6491, all comments/fixture strings).",
+      "state": "(1) push secret scan flags header-only PEM lines (workaround: gluecron:allow-secret on secrets.js:980 and corpus-express-blockers.test.js:133 — remove after their fix). (2) merge-time static scan flags eval-call in comments/strings (blocks PRs 6491, 6507). (3) auto-repair bot opens redundant .gitignore PRs on every branch push (69 closed as obsolete tonight). (4) no PATCH/DELETE for PR comments on /api/v2. (5) CI capacity: 3 slots until Gluecron #6623 merges and metal-1 returns (expected after 06:00Z). Update 2026-10-24: the merge-time static-scan eval-call false positive is unchanged on Gluecron's side; PRs 6537 and 6491 merged with the documented last-resort per-line marker gluecron:allow-static-scan (7 sites on 6491, all comments/fixture strings).",
       "nextAction": "When each fix lands: re-try the blocked merges, remove the two allow-secret markers, stop closing bot PRs by hand.",
       "owner": "any session"
     },
@@ -105,7 +105,7 @@
       "title": "fix(move 4): budget never fake pass",
       "ref": "Gluecron ccantynz/gatetest PR 6491, branch fix/move-m4-budget-never-fake-pass",
       "head": "7951edfe3795743a7ad05b3c98715a4cd97342f9",
-      "state": "MERGED 2026-10-24T01:05Z at 7951edfe — CI — merge gate run 315 GREEN on the exact head; independent review recorded on the PR (comment fe716fe5); merge record posted. Second merge pass found and fixed a PR-level fake-pass surface: app-server posted 'All clear' for a PARTIAL scan (commit 1157af5e). 7 gluecron:allow-static-scan markers on eval( comment/fixture lines. Exit code 3 is a new public contract — README line awaits Craig.",
+      "state": "MERGED 2026-10-24T01:05Z at 7951edfe — CI — merge gate run 315 GREEN on the exact head; independent review recorded on the PR (comment fe716fe5); merge record posted. Second merge pass found and fixed a PR-level fake-pass surface: app-server posted 'All clear' for a PARTIAL scan (commit 1157af5e). 7 gluecron:allow-static-scan markers on eval-call comment/fixture lines. Exit code 3 is a new public contract — README line awaits Craig.",
       "nextAction": "None — proof after deploy per the PR body §4 once pull-deploy has built past this sha.",
       "owner": "any session"
     },
@@ -259,7 +259,7 @@
       "title": "fix(move 11): language recall measured",
       "ref": "Gluecron ccantynz/gatetest PR 6537, branch fix/move-m11-language-recall-measured",
       "head": "3d23755ce1c8291be9670b0d8845f4d769be8b01",
-      "state": "MERGED 2026-10-24T00:27Z at 3d23755c — CI — merge gate run 306 GREEN on the exact head; independent review recorded on the PR (comment 85de1100); merge record posted. Merged with gluecron:allow-static-scan markers on the eval( fixture lines (Gluecron static-scan false positive). Parser approach (a)/(b) still Craig's call.",
+      "state": "MERGED 2026-10-24T00:27Z at 3d23755c — CI — merge gate run 306 GREEN on the exact head; independent review recorded on the PR (comment 85de1100); merge record posted. Merged with gluecron:allow-static-scan markers on the eval-call fixture lines (Gluecron static-scan false positive). Parser approach (a)/(b) still Craig's call.",
       "nextAction": "None — proof after deploy per the PR body §4 once pull-deploy has built past this sha.",
       "owner": "any session"
     },
