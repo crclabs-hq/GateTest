@@ -101,7 +101,7 @@ describe('the outside monitor workflow — fail-closed shape', () => {
   });
 
   it('documents the expected states so a red is never a mystery', () => {
-    for (const must of ['fresh', 'stale', 'no medic sweep has ever been recorded', 'could not read medic_runs', 'HTTP 404', 'decision-box-origin-flip', 'Red-by-design']) {
+    for (const must of ['fresh', 'stale', 'no medic sweep has ever been recorded', 'could not read medic_runs', 'HTTP 404', 'decision-adr-001-host-order', 'Red-by-design']) {
       assert.ok(wf.includes(must), `workflow header must document: ${must}`);
     }
   });

@@ -37,11 +37,12 @@ biggest risk and its next action. Sent to the merge steward the same day.
   30 minutes all evening (16:05 … 23:31Z), every run red on the probed
   tallrig estate (the known ufw expected-red). The earlier "zero runs
   since 16:05Z" reading — made twice, independently — was a measurement
-  artifact: the runs-listing API ignores its offset parameter, so every
-  page returns the same newest 30 and the 5-minute cron-ticks crowds the
-  30-minute empire-smoke off it. The real finding is the listing
-  pagination defect (reported to Gluecron) plus the case for their
-  schedule-health alerting; the ufw ruling remains Craig's.
+  artifact: the runs listing is ordered by per-workflow runNumber, not by
+  time (re-measured 2026-10-23 by an independent reviewer: offset and page
+  both work), so the 5-minute cron-ticks crowds the 30-minute empire-smoke
+  off page 1. The earlier "offset ignored" wording here was wrong. The
+  real finding is the listing ORDER (reported to Gluecron) plus the case
+  for their schedule-health alerting; the ufw ruling remains Craig's.
 - **Gluecron build-out** (from GateTest's 13-item requirements list,
   code-verified by their session first): drafts up same-day — #6341 auto
   commit statuses, #6342 env fix + RUNNER.md, #6346 runner-reachable
@@ -53,11 +54,12 @@ biggest risk and its next action. Sent to the merge steward the same day.
   (Craig); box origin flip (Craig); npm release path decision (Craig —
   GitHub OIDC is dead under the billing outage, token-on-Gluecron is the
   alternative); tallrig-01 ufw ruling (Craig).
-- **Biggest risk:** unchanged — the box deploys from GitHub main until
-  Craig's origin flip; mains stay content-synced after every merge so the
-  flip can happen any time. New secondary: schedule registrations on
-  Gluecron can die silently (empire-smoke) — their health-alerting item
-  is the fix, our ledger watch is the interim.
+- **Biggest risk (as written that day; superseded):** the box deployed
+  from GitHub main until the origin flip — done: production follows
+  Gluecron main (measured 2026-10-23). The "schedule registrations can die
+  silently" secondary was not measured true: empire-smoke never stopped;
+  the listing's runNumber order hid it (ledger
+  watch-runs-listing-pagination). Their health-alerting item stays useful.
 
 ### Original morning tally (kept as the dated record)
 
