@@ -3,9 +3,11 @@
  *
  * The one place an operator (or an OUTSIDE monitor with the admin token)
  * reads the platform self-test board: every case's three-state verdict
- * with evidence, how long a red has been red, the last sweep, and the
- * autopilot switch. When the box cron dies nothing inside can page, so
- * `medic:heartbeat` going stale HERE is the externally visible alarm.
+ * with evidence, how long a red has been red, the last sweep, and the two
+ * controls — `autopilot` (on by default) and `surgeon` (off by default; the
+ * AI-spending rung of KI #119 rung a, armed only by a deliberate controls
+ * row — docs/ops/MEDIC.md). When the box cron dies nothing inside can page,
+ * so `medic:heartbeat` going stale HERE is the externally visible alarm.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -17,6 +19,7 @@ const medicStore = require("@/app/lib/medic/store") as {
   readBoard: (sql: unknown) => Promise<unknown[]>;
   lastRunStartedAt: (sql: unknown) => Promise<Date | null>;
   autopilotEnabled: (sql: unknown) => Promise<boolean>;
+  surgeonEnabled: (sql: unknown) => Promise<boolean>;
 };
 
 export async function GET(req: NextRequest) {
@@ -25,10 +28,11 @@ export async function GET(req: NextRequest) {
 
   const sql = getDb();
   await medicStore.ensureMedicTables(sql);
-  const [board, lastRunAt, autopilot] = await Promise.all([
+  const [board, lastRunAt, autopilot, surgeon] = await Promise.all([
     medicStore.readBoard(sql),
     medicStore.lastRunStartedAt(sql),
     medicStore.autopilotEnabled(sql),
+    medicStore.surgeonEnabled(sql),
   ]);
 
   return NextResponse.json(
@@ -36,6 +40,7 @@ export async function GET(req: NextRequest) {
       board,
       lastRunAt: lastRunAt ? lastRunAt.toISOString() : null,
       autopilot,
+      surgeon,
       timestamp: new Date().toISOString(),
     },
     { headers: { "Cache-Control": "no-store" } },

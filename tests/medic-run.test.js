@@ -14,10 +14,10 @@ const assert = require('node:assert/strict');
 const { runMedicSweep } = require('../website/app/lib/medic/run');
 const { MEDIC_CASES } = require('../website/app/lib/medic/cases');
 const { makeMockSql } = require('./medic-store.test');
-const { withQueue, healthyDeps } = require('./helpers/medic-deps');
+const { withQueue, withHealLog, healthyDeps } = require('./helpers/medic-deps');
 
 describe('medic sweep — healthy platform', () => {
-  it('all five cases pass, no actions fire, the run is recorded', async () => {
+  it('every case passes, no actions fire, the run is recorded', async () => {
     const sql = withQueue(makeMockSql(), { queued: 0 });
     const summary = await runMedicSweep(healthyDeps(sql));
     assert.equal(summary.ran, true);
@@ -150,12 +150,14 @@ describe('medic sweep — autopilot off still observes', () => {
 describe('medic sweep — honesty of the third state', () => {
   it('an unreadable scan_queue reports not_checked, never pass, and does not page', async () => {
     const base = makeMockSql();
-    async function broken(strings, ...values) {
+    async function brokenQueue(strings, ...values) {
       const text = strings.join(' ').toLowerCase();
       if (text.includes('from scan_queue')) throw new Error('relation scan_queue is gone');
       return base(strings, ...values);
     }
-    broken.state = base.state;
+    brokenQueue.state = base.state;
+    // heal_log (errors:production) is healthy — only scan_queue is gone.
+    const broken = withHealLog(brokenQueue);
     let paged = false;
     const summary = await runMedicSweep(
       healthyDeps(broken, {

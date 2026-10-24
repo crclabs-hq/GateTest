@@ -1,0 +1,445 @@
+// =============================================================================
+// MEDIC SURGEON RUNG — KI #119 phase 2 rung (a) part 1
+// =============================================================================
+// The errors:production case + the surgeon action, run through the REAL
+// sweep (website/app/lib/medic/run.js) with injected deps: the in-memory
+// heal_log / usage_events fakes from tests/helpers/medic-deps.js, a counted
+// model `fetch`, and a recording git-host client. Control pairs:
+//   control off          → skipped 'surgeon off', no model call, a human paged
+//   budget unset         → skipped 'medic AI budget not configured', no call
+//   Meter 3 exhausted    → skipped with the guard's reason, no call
+//   under both budgets   → ONE call per row, spend under medic:surgeon,
+//                          draft PR (draft: true), row `proposed`, no merge
+//   patch does not apply → row `failed` with the reason; the page carries
+//                          the diagnosis
+//   3 rows, cap 2        → 2 diagnosed, the third stays observed, no page
+//   cap reached mid-sweep→ the remaining row skipped 'medic daily cap'
+//   autopilot off        → surgeon recorded skipped 'autopilot off'
+// plus the source-level invariants: no merge / deploy reference anywhere
+// under lib/medic or lib/heal, `draft: true` on the surgeon's PR, the model
+// is CHEAP_MODEL, no USD literal in budget.js.
+// =============================================================================
+
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { runMedicSweep } = require('../website/app/lib/medic/run');
+const { MEDIC_CASES } = require('../website/app/lib/medic/cases');
+const { actionsForCase, REPAIR_ACTIONS } = require('../website/app/lib/medic/repair-registry');
+const budget = require('../website/app/lib/medic/budget');
+const { SERVER_ACCOUNT_KEY } = require('../website/app/lib/server-spend-guard');
+const { CHEAP_MODEL } = require('../website/app/lib/engine-models');
+const { usdFor } = require('../src/core/budget-tracker');
+const { makeMockSql } = require('./medic-store.test');
+const { withQueue, healthyDeps } = require('./helpers/medic-deps');
+
+const ROOT = path.resolve(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+const FILE_PATH = 'website/app/api/example/route.ts';
+const FILE = 'line1\nline2\nconst x = user.id;\nline4\nline5\n';
+const GOOD_PATCH = [
+  `--- a/${FILE_PATH}`,
+  `+++ b/${FILE_PATH}`,
+  '@@ -2,3 +2,3 @@',
+  ' line2',
+  '-const x = user.id;',
+  '+const x = user?.id;',
+  ' line4',
+].join('\n');
+const BAD_PATCH = GOOD_PATCH.replace('-const x = user.id;', '-const x = account.id;');
+const DIAGNOSIS = 'user is undefined when the session has expired, so reading .id throws.';
+
+function reply(patch) {
+  return `DIAGNOSIS: ${DIAGNOSIS}\nPATCH:\n\`\`\`diff\n${patch}\n\`\`\`\nCONFIDENCE: HIGH`;
+}
+
+function observedRow(n, overrides = {}) {
+  return {
+    sentry_id: `sentry-${n}`,
+    repo_name: 'gatetest',
+    error_type: 'TypeError',
+    file_path: FILE_PATH,
+    observed_at: new Date(`2026-10-09T1${n}:00:00Z`),
+    target: { message: "Cannot read properties of undefined (reading 'id')", lineno: 3, functionName: 'GET', frames: [], issueUrl: `https://sentry.example/issues/${n}` },
+    ...overrides,
+  };
+}
+
+/** A counted model fetch answering `text`. */
+function modelFetch(text, { inputTokens = 1000, outputTokens = 500 } = {}) {
+  const spy = async () => {
+    spy.calls += 1;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ content: [{ type: 'text', text }], usage: { input_tokens: inputTokens, output_tokens: outputTokens } }),
+    };
+  };
+  spy.calls = 0;
+  return spy;
+}
+
+/** A recording git-host client with everything the surgeon may call — and a merge it must never touch. */
+function fakeGluecron() {
+  const calls = [];
+  const record = (name, ...args) => { calls.push({ name, args }); };
+  return {
+    calls,
+    webBase: 'https://gluecron.com',
+    resolveRepoAuth: async (...a) => { record('resolveRepoAuth', ...a); return { token: 'glc_fixture_not_a_token', source: 'gluecron' }; }, // gluecron:allow-secret
+    resolveBaseBranchSha: async (...a) => { record('resolveBaseBranchSha', ...a); return { sha: 'base-sha-1', defaultBranch: 'main', source: 'gluecron' }; },
+    fetchBlob: async (...a) => { record('fetchBlob', ...a); return FILE; },
+    fetchFileSha: async (...a) => { record('fetchFileSha', ...a); return 'blob-sha-1'; },
+    createBranch: async (...a) => { record('createBranch', ...a); return { status: 201, data: {} }; },
+    upsertFile: async (...a) => { record('upsertFile', ...a); return { status: 200, data: {} }; },
+    openPullRequest: async (...a) => {
+      record('openPullRequest', ...a);
+      return { status: 201, data: { number: 77, html_url: 'https://gluecron.com/ccantynz/gatetest/pulls/77' } };
+    },
+    mergePullRequest: async (...a) => { record('mergePullRequest', ...a); throw new Error('the medic must never merge'); },
+  };
+}
+
+const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL'];
+let savedEnv;
+beforeEach(() => {
+  savedEnv = {};
+  for (const k of ENV_KEYS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
+});
+afterEach(() => {
+  for (const k of ENV_KEYS) {
+    if (savedEnv[k] === undefined) delete process.env[k];
+    else process.env[k] = savedEnv[k];
+  }
+});
+
+function surgeonEnv(extra = {}) {
+  return {
+    MAIL_PROVIDER: 'resend',
+    RESEND_API_KEY: 're_test_fixture_not_a_key', // gluecron:allow-secret
+    ANTHROPIC_API_KEY: 'sk-ant-fixture-not-a-key', // gluecron:allow-secret
+    GATETEST_MEDIC_DAILY_AI_BUDGET_USD: '1',
+    ...extra,
+  };
+}
+
+function arm(sql) {
+  sql.state.controls.set('surgeon', 'on');
+  return sql;
+}
+
+function surgeonActions(sql) {
+  return sql.state.actions.filter((a) => a.case_id === 'errors:production').map((a) => ({ ...a, detail: JSON.parse(a.detail_json) }));
+}
+
+async function sweep(sql, { fetch, gluecron, env, deliver } = {}) {
+  const delivered = [];
+  const deps = healthyDeps(sql, {
+    env: env || surgeonEnv(),
+    fetch,
+    gluecron,
+    deliver: deliver || (async (msg) => { delivered.push(msg); return { ok: true, id: 'receipt-s', provider: 'resend' }; }),
+  });
+  const summary = await runMedicSweep(deps);
+  return { summary, delivered };
+}
+
+describe('errors:production — the case', () => {
+  const probe = MEDIC_CASES.find((c) => c.id === 'errors:production').probe;
+
+  it('is registered with the surgeon first and escalation second', () => {
+    assert.deepEqual(actionsForCase('errors:production'), ['surgeon', 'escalate']);
+    assert.equal(REPAIR_ACTIONS.surgeon.id, 'surgeon');
+  });
+
+  it('observed rows → fail with count, oldest and the capped sample', async () => {
+    const sql = withQueue(makeMockSql(), { healLog: [observedRow(1), observedRow(2)] });
+    const v = await probe(healthyDeps(sql));
+    assert.equal(v.status, 'fail');
+    assert.match(v.reason, /2 observed production error/);
+    assert.equal(v.evidence.observed, 2);
+    assert.equal(v.evidence.oldestObservedAt, '2026-10-09T11:00:00.000Z');
+    assert.deepEqual(v.evidence.rows.map((r) => r.sentryId), ['sentry-1', 'sentry-2']);
+    assert.equal(v.evidence.rows[0].file, FILE_PATH);
+  });
+
+  it('no observed rows → pass; a proposed or failed row is not observed', async () => {
+    const sql = withQueue(makeMockSql(), { healLog: [observedRow(1, { status: 'proposed' }), observedRow(2, { status: 'failed' })] });
+    const v = await probe(healthyDeps(sql));
+    assert.equal(v.status, 'pass');
+  });
+
+  it('an unreadable heal_log → not_checked, never pass', async () => {
+    async function dead() { throw new Error('relation heal_log is gone'); }
+    const v = await probe(healthyDeps(dead));
+    assert.equal(v.status, 'not_checked');
+    assert.match(v.reason, /could not read heal_log/);
+  });
+});
+
+describe('surgeon — the gates (each refusal is the recorded skipped reason, and spends nothing)', () => {
+  it('control off (the default) → skipped "surgeon off"; escalate still pages a human', async () => {
+    const sql = withQueue(makeMockSql(), { healLog: [observedRow(1)] });
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const { delivered } = await sweep(sql, { fetch, gluecron: fakeGluecron() });
+    const acts = surgeonActions(sql);
+    assert.deepEqual(acts.map((a) => [a.action_id, a.status]), [['surgeon', 'skipped'], ['escalate', 'done']]);
+    assert.equal(acts[0].detail.reason, budget.REASON_SURGEON_OFF);
+    assert.equal(fetch.calls, 0);
+    assert.equal(delivered.length, 1);
+    assert.match(delivered[0].subject, /errors:production/);
+    assert.equal(sql.state.healLog[0].status, 'observed');
+  });
+
+  it('control on, medic budget unset → skipped "medic AI budget not configured", no call', async () => {
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1)] }));
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    await sweep(sql, { fetch, gluecron: fakeGluecron(), env: surgeonEnv({ GATETEST_MEDIC_DAILY_AI_BUDGET_USD: '' }) });
+    const [surgeon] = surgeonActions(sql);
+    assert.equal(surgeon.status, 'skipped');
+    assert.equal(surgeon.detail.reason, budget.REASON_BUDGET_NOT_CONFIGURED);
+    assert.equal(fetch.calls, 0);
+  });
+
+  it('a medic budget that is not a positive number → skipped misconfigured, no call', async () => {
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1)] }));
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    await sweep(sql, { fetch, gluecron: fakeGluecron(), env: surgeonEnv({ GATETEST_MEDIC_DAILY_AI_BUDGET_USD: 'ten' }) });
+    const [surgeon] = surgeonActions(sql);
+    assert.equal(surgeon.status, 'skipped');
+    assert.match(surgeon.detail.reason, /misconfigured/);
+    assert.equal(fetch.calls, 0);
+  });
+
+  it('Meter 3 platform ceiling exhausted → skipped with the guard\'s reason, no call', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '0.5';
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1)] }));
+    sql.state.usage.push({
+      id: 1, occurred_at: new Date('2026-10-09T10:00:00Z'), account_key: SERVER_ACCOUNT_KEY, surface: 'api',
+      suite: '/api/chat', ai_calls: 1, tokens_in: 0, tokens_out: 0, usd_estimated: 0.5, key_owner: 'gatetest',
+    });
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    await sweep(sql, { fetch, gluecron: fakeGluecron() });
+    const [surgeon] = surgeonActions(sql);
+    assert.equal(surgeon.status, 'skipped');
+    assert.match(surgeon.detail.reason, /daily-budget-reached/);
+    assert.equal(surgeon.detail.guard, 'daily-budget-reached');
+    assert.equal(fetch.calls, 0);
+  });
+
+  it('autopilot off → the surgeon is recorded skipped "autopilot off" like every action, and the board still updates', async () => {
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1)] }));
+    sql.state.controls.set('autopilot', 'off');
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    await sweep(sql, { fetch, gluecron: fakeGluecron() });
+    const acts = surgeonActions(sql);
+    assert.deepEqual(acts.map((a) => [a.action_id, a.status, a.detail.reason]), [
+      ['surgeon', 'skipped', 'autopilot off'],
+      ['escalate', 'skipped', 'autopilot off'],
+    ]);
+    assert.equal(fetch.calls, 0);
+    assert.equal(sql.state.board.get('errors:production').status, 'fail');
+  });
+});
+
+describe('surgeon — under both budgets', () => {
+  it('diagnoses once per row, books the spend under medic:surgeon, proposes a DRAFT PR and never merges', async () => {
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1)] }));
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const gluecron = fakeGluecron();
+    const { summary, delivered } = await sweep(sql, { fetch, gluecron });
+    assert.equal(summary.ran, true);
+    assert.equal(fetch.calls, 1, 'exactly one diagnosis');
+
+    const spend = sql.state.usage;
+    assert.equal(spend.length, 1);
+    assert.equal(spend[0].suite, budget.SURGEON_ROUTE);
+    assert.equal(spend[0].account_key, SERVER_ACCOUNT_KEY);
+    assert.equal(spend[0].usd_estimated, Number(usdFor(CHEAP_MODEL, 1000, 500).toFixed(6)));
+
+    const row = sql.state.healLog[0];
+    assert.equal(row.status, 'proposed');
+    assert.equal(row.proposal_url, 'https://gluecron.com/ccantynz/gatetest/pulls/77');
+    assert.equal(row.diagnosis, DIAGNOSIS);
+    assert.equal(row.confidence, 'HIGH');
+    assert.equal(row.medic_run_id, summary.runId);
+
+    const names = gluecron.calls.map((c) => c.name);
+    assert.deepEqual(names, ['resolveRepoAuth', 'resolveBaseBranchSha', 'fetchBlob', 'createBranch', 'fetchFileSha', 'upsertFile', 'openPullRequest']);
+    assert.ok(!names.some((n) => /merge/i.test(n)), 'no merge call');
+    const branch = gluecron.calls.find((c) => c.name === 'createBranch').args[2];
+    assert.match(branch, /^medic\/surgeon\/1-typeerror-route-ts$/);
+    const upsert = gluecron.calls.find((c) => c.name === 'upsertFile');
+    assert.equal(upsert.args[2], FILE_PATH);
+    assert.equal(upsert.args[3], FILE.replace('user.id', 'user?.id'), 'the strictly applied patch is what is committed');
+    const pr = gluecron.calls.find((c) => c.name === 'openPullRequest');
+    assert.equal(pr.args[2], `medic(surgeon): TypeError in ${FILE_PATH}`);
+    assert.deepEqual(pr.args[7], { draft: true });
+    assert.match(pr.args[3], /sentry-1/);
+    assert.match(pr.args[3], new RegExp(DIAGNOSIS.slice(0, 20)));
+    assert.match(pr.args[3], /Confidence: HIGH/);
+    assert.match(pr.args[3], /the medic never merges/);
+    assert.match(pr.args[3], new RegExp(`Medic run: ${summary.runId}`));
+    assert.equal(pr.args[5], 'main');
+
+    const acts = surgeonActions(sql);
+    assert.deepEqual(acts.map((a) => [a.action_id, a.status]), [['surgeon', 'done']]);
+    assert.equal(delivered.length, 0, 'nothing to page: the red was cleared');
+    assert.equal(sql.state.board.get('errors:production').status, 'pass');
+  });
+
+  it('a patch that does not apply → row failed with the reason, action failed, the page carries the diagnosis', async () => {
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1)] }));
+    const fetch = modelFetch(reply(BAD_PATCH));
+    const gluecron = fakeGluecron();
+    const { delivered } = await sweep(sql, { fetch, gluecron });
+    assert.equal(fetch.calls, 1);
+    const row = sql.state.healLog[0];
+    assert.equal(row.status, 'failed');
+    assert.match(row.failure_reason, /patch did not apply: hunk 1: context does not match/);
+    assert.equal(row.diagnosis, DIAGNOSIS, 'the diagnosis stays on the row');
+    assert.equal(sql.state.usage.length, 1, 'the spend is still booked');
+    const names = gluecron.calls.map((c) => c.name);
+    assert.ok(!names.includes('createBranch') && !names.includes('openPullRequest'), 'nothing written to the host');
+    const acts = surgeonActions(sql);
+    assert.deepEqual(acts.map((a) => [a.action_id, a.status]), [['surgeon', 'failed'], ['escalate', 'done']]);
+    assert.equal(delivered.length, 1);
+    assert.match(delivered[0].text, /patch did not apply/);
+    assert.ok(delivered[0].text.includes(DIAGNOSIS), 'the email carries the diagnosis text');
+  });
+
+  it('no git host client → diagnosed, then failed with that reason, and a human is paged', async () => {
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1)] }));
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const { delivered } = await sweep(sql, { fetch, gluecron: undefined });
+    assert.equal(fetch.calls, 1);
+    assert.equal(sql.state.healLog[0].status, 'failed');
+    assert.match(sql.state.healLog[0].failure_reason, /no git host client/);
+    assert.equal(delivered.length, 1);
+  });
+
+  it('3 observed rows with a per-sweep cap of 2 → exactly 2 diagnosed, the third stays observed, no page', async () => {
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1), observedRow(2), observedRow(3)] }));
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const gluecron = fakeGluecron();
+    const { delivered } = await sweep(sql, { fetch, gluecron, env: surgeonEnv({ GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP: '2' }) });
+    assert.equal(fetch.calls, 2);
+    assert.deepEqual(sql.state.healLog.map((r) => r.status), ['proposed', 'proposed', 'observed']);
+    const acts = surgeonActions(sql);
+    assert.deepEqual(acts.map((a) => [a.action_id, a.status]), [['surgeon', 'done']], 'settled: the backlog is the rung\'s own next sweep');
+    assert.equal(acts[0].detail.maxPerSweep, 2);
+    assert.equal(delivered.length, 0);
+    const board = sql.state.board.get('errors:production');
+    assert.equal(board.status, 'fail');
+    assert.match(board.reason, /1 observed production error/);
+  });
+
+  it('the medic daily cap reached mid-sweep → the remaining row is skipped "medic daily cap"', async () => {
+    const sql = arm(withQueue(makeMockSql(), { healLog: [observedRow(1), observedRow(2)] }));
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const perCall = usdFor(CHEAP_MODEL, 1000, 500);
+    const gluecron = fakeGluecron();
+    await sweep(sql, { fetch, gluecron, env: surgeonEnv({ GATETEST_MEDIC_DAILY_AI_BUDGET_USD: String(perCall * 0.9) }) });
+    assert.equal(fetch.calls, 1, 'the second row is never diagnosed');
+    assert.deepEqual(sql.state.healLog.map((r) => r.status), ['proposed', 'observed']);
+    const [surgeon] = surgeonActions(sql);
+    assert.equal(surgeon.status, 'failed');
+    assert.deepEqual(surgeon.detail.rows.map((r) => [r.status, r.reason || null]), [['proposed', null], ['skipped', budget.REASON_DAILY_CAP]]);
+  });
+
+  it('medic spend is read from the one ledger by the medic: prefix — other server-key spend does not count against the medic cap', async () => {
+    const sql = withQueue(makeMockSql());
+    sql.state.usage.push(
+      { id: 1, occurred_at: new Date('2026-10-09T10:00:00Z'), account_key: SERVER_ACCOUNT_KEY, surface: 'api', suite: '/api/chat', ai_calls: 1, tokens_in: 0, tokens_out: 0, usd_estimated: 5, key_owner: 'gatetest' },
+      { id: 2, occurred_at: new Date('2026-10-09T10:30:00Z'), account_key: SERVER_ACCOUNT_KEY, surface: 'api', suite: 'medic:surgeon', ai_calls: 1, tokens_in: 0, tokens_out: 0, usd_estimated: 0.25, key_owner: 'gatetest' },
+      { id: 3, occurred_at: new Date('2026-10-08T10:30:00Z'), account_key: SERVER_ACCOUNT_KEY, surface: 'api', suite: 'medic:surgeon', ai_calls: 1, tokens_in: 0, tokens_out: 0, usd_estimated: 9, key_owner: 'gatetest' },
+    );
+    const spent = await budget.medicSpentTodayUsd(sql, new Date('2026-10-09T12:00:00Z'));
+    assert.equal(spent, 0.25, 'only today, only medic routes');
+  });
+});
+
+describe('budget.js — configuration parsing', () => {
+  it('daily cap: unset is not configured, non-number is invalid, a positive number is the cap', () => {
+    assert.deepEqual(budget.medicDailyBudgetUsd({}), { configured: false, valid: false, usd: null });
+    assert.deepEqual(budget.medicDailyBudgetUsd({ GATETEST_MEDIC_DAILY_AI_BUDGET_USD: '0' }), { configured: true, valid: false, usd: null });
+    assert.deepEqual(budget.medicDailyBudgetUsd({ GATETEST_MEDIC_DAILY_AI_BUDGET_USD: ' 2.5 ' }), { configured: true, valid: true, usd: 2.5 });
+  });
+
+  it('per-sweep cap: unset uses the documented default; a non-positive-integer refuses', () => {
+    assert.deepEqual(budget.surgeonMaxPerSweep({}), { ok: true, value: budget.DEFAULT_SURGEON_MAX_PER_SWEEP, source: 'default' });
+    assert.equal(budget.surgeonMaxPerSweep({ GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP: '5' }).value, 5);
+    assert.equal(budget.surgeonMaxPerSweep({ GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP: '1.5' }).ok, false);
+    assert.equal(budget.surgeonMaxPerSweep({ GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP: '0' }).ok, false);
+  });
+
+  it('repo: the code of record by default, owner/repo when set, refused otherwise', () => {
+    assert.equal(budget.surgeonRepo({}).slug, budget.DEFAULT_SURGEON_REPO);
+    assert.deepEqual(budget.surgeonRepo({ GATETEST_MEDIC_SURGEON_REPO: 'o/r' }), { ok: true, owner: 'o', repo: 'r', slug: 'o/r' });
+    assert.equal(budget.surgeonRepo({ GATETEST_MEDIC_SURGEON_REPO: 'nope' }).ok, false);
+  });
+});
+
+describe('source-level invariants — the medic never merges, never deploys, never names a model or a price', () => {
+  const DIRS = ['website/app/lib/medic', 'website/app/lib/heal'];
+  const files = DIRS.flatMap((d) => fs.readdirSync(path.join(ROOT, d)).filter((f) => f.endsWith('.js')).map((f) => `${d}/${f}`));
+  const code = (rel) => read(rel)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*\/\//.test(l))
+    .join('\n');
+
+  it('control: the walk sees the surgeon and the budget', () => {
+    assert.ok(files.includes('website/app/lib/medic/surgeon.js'));
+    assert.ok(files.includes('website/app/lib/medic/budget.js'));
+    assert.ok(files.includes('website/app/lib/heal/store.js'));
+  });
+
+  const FORBIDDEN = /\/merge\b|mergePullRequest|merge_pr|pull-deploy|systemctl|\bssh\b/;
+  for (const rel of files) {
+    it(`${rel} references no merge endpoint, deploy script, systemctl or ssh`, () => {
+      const hits = code(rel).split('\n').filter((l) => FORBIDDEN.test(l));
+      assert.deepEqual(hits, []);
+    });
+  }
+
+  it('positive control: the forbidden pattern catches a merge call', () => {
+    assert.match("await client.mergePullRequest(owner, repo, 1)", FORBIDDEN);
+    assert.match("fetch('/api/v2/repos/o/r/pulls/1/merge')", FORBIDDEN);
+  });
+
+  it('the surgeon opens its PR with draft: true', () => {
+    const src = code('website/app/lib/medic/surgeon.js');
+    assert.match(src, /openPullRequest\([\s\S]*?\{ draft: true \}/);
+  });
+
+  it('the diagnosis module takes its model from engine-models and never a literal', () => {
+    const src = code('website/app/lib/heal/diagnose.js');
+    assert.match(src, /CHEAP_MODEL\s*\}\s*=\s*require\(/);
+    assert.doesNotMatch(src, /["']claude-[a-z0-9.-]+["']/);
+  });
+
+  it('budget.js carries no USD literal — the only numeric literals are 0 and the documented per-sweep default', () => {
+    const src = code('website/app/lib/medic/budget.js');
+    const defaultLine = src.split('\n').find((l) => /^const DEFAULT_SURGEON_MAX_PER_SWEEP = \d+;/.test(l));
+    assert.ok(defaultLine, 'the per-sweep default is one named constant');
+    const rest = src.replace(defaultLine, '');
+    const numbers = [...rest.matchAll(/(?<![\w.])\d+(?:\.\d+)?(?![\w.])/g)].map((m) => m[0]).filter((n) => n !== '0');
+    assert.deepEqual(numbers, [], 'every other number is configuration read from env');
+  });
+
+  it('the status route exposes the surgeon control beside autopilot', () => {
+    const src = read('website/app/api/medic/status/route.ts');
+    assert.match(src, /surgeonEnabled\(sql\)/);
+    assert.match(src, /\bsurgeon,\n/);
+  });
+
+  it('the webhook route reads no GitHub token and calls no model', () => {
+    const src = code('website/app/api/heal/sentry-webhook/route.ts');
+    assert.doesNotMatch(src, /GITHUB_TOKEN|api\.github\.com|anthropic|x-api-key|CHEAP_MODEL/);
+    assert.match(src, /observeSentryIssue/);
+  });
+});

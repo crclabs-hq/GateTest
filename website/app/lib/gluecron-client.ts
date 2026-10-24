@@ -1313,7 +1313,12 @@ export async function upsertFile(
  * NOTE: Gluecron takes `baseBranch` / `headBranch` in the body (NOT
  * GitHub's `base` / `head`). The GitHub fallback here translates to
  * GitHub's `head` / `base` shape transparently.
-
+ *
+ * `options.draft` opens the PR as a draft. Both hosts accept the same
+ * `draft` body field (Gluecron: src/core/gluecron-bridge.js
+ * createPullRequest sends it the same way); it is sent only when given, so
+ * every existing caller's request body is unchanged. Added 2026-10-24 for
+ * the medic surgeon rung, which may only ever propose a draft.
  */
 export async function openPullRequest(
   owner: string,
@@ -1322,8 +1327,10 @@ export async function openPullRequest(
   body: string,
   headBranch: string,
   baseBranch: string,
-  token: string
+  token: string,
+  options: { draft?: boolean } = {}
 ): Promise<GluecronApiResponse> {
+  const draftField: Record<string, unknown> = options.draft === undefined ? {} : { draft: options.draft };
   if (isGitHubToken(token)) {
     try {
       const ghRes = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}/pulls`, {
@@ -1334,7 +1341,7 @@ export async function openPullRequest(
           Accept: "application/vnd.github.v3+json",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ title, body, head: headBranch, base: baseBranch }),
+        body: JSON.stringify({ title, body, head: headBranch, base: baseBranch, ...draftField }),
       });
       const data = await ghRes.json().catch(() => ({}));
       return { status: ghRes.status, data: data as Record<string, unknown> };
@@ -1349,6 +1356,7 @@ export async function openPullRequest(
       body,
       headBranch,
       baseBranch,
+      ...draftField,
     }
   );
 }

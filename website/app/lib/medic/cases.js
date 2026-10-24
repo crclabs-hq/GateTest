@@ -3,7 +3,8 @@
  * Medic case registry — the platform self-test board's probes.
  *
  * Each case watches a GATETEST-OWN surface (the queue, the readiness route,
- * the medic's own liveness, the escalation path) — never a customer target;
+ * the medic's own liveness, the escalation path, the production-error
+ * intake) — never a customer target;
  * customer targets already have the watchdog (/api/watches/tick). Every
  * probe answers three-state (pass | fail | not_checked) with the reason and
  * machine evidence, is time-boxed by the runner, and never throws: a probe
@@ -400,6 +401,45 @@ function syncVerdict(sync, stored, envPath) {
 }
 
 /**
+ * errors:production — production errors the Sentry webhook has observed and
+ * nobody has yet acted on (heal_log status `observed`; lib/heal/store.js is
+ * the one definition of that table). KI #119 rung (a), 2026-10-24: the
+ * webhook used to diagnose synchronously on the platform key and open a
+ * GitHub issue on a frozen repository; it now only observes, and this red
+ * is what hands the row to the surgeon rung (lib/medic/surgeon.js) under
+ * the medic's budgets — or, when that rung is off or capped, to a human.
+ * Evidence is the count, the oldest observation and a capped sample of
+ * rows (id, file, error type, Sentry id). A heal_log that cannot be read is
+ * not_checked, never pass.
+ */
+async function probeProductionErrors(deps) {
+  const healStore = require('../heal/store');
+  let summary;
+  try {
+    summary = await healStore.observedSummary(deps.sql, { sample: healStore.OBSERVED_EVIDENCE_CAP });
+  } catch (err) {
+    return verdict('not_checked', 'could not read heal_log', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  if (summary.observed === 0) return verdict('pass', 'no observed production errors');
+  const nowMs = deps.now instanceof Date ? deps.now.getTime() : Date.now();
+  const oldestMinutes = summary.oldestObservedAt
+    ? Math.max(0, Math.round((nowMs - summary.oldestObservedAt.getTime()) / 60000))
+    : null;
+  return verdict(
+    'fail',
+    `${summary.observed} observed production error(s) awaiting the surgeon${oldestMinutes === null ? '' : `, oldest ${oldestMinutes} min ago`}`,
+    {
+      observed: summary.observed,
+      oldestObservedAt: summary.oldestObservedAt ? summary.oldestObservedAt.toISOString() : null,
+      sampleCap: healStore.OBSERVED_EVIDENCE_CAP,
+      rows: summary.rows.map((r) => ({ id: r.id, file: r.filePath, errorType: r.errorType, sentryId: r.sentryId })),
+    },
+  );
+}
+
+/**
  * The board — ORDER IS THE ID LIST the status route and tests pin.
  * Adding a case here is the whole registration.
  */
@@ -410,6 +450,7 @@ const MEDIC_CASES = Object.freeze([
   Object.freeze({ id: 'medic:heartbeat', title: 'Medic sweep cadence', probe: probeHeartbeat }),
   Object.freeze({ id: 'escalation:path', title: 'Escalation channel live', probe: probeEscalationPath }),
   Object.freeze({ id: 'secrets:apply-chain', title: 'Secrets panel delivery chain', probe: probeSecretsApplyChain }),
+  Object.freeze({ id: 'errors:production', title: 'Observed production errors', probe: probeProductionErrors }),
 ]);
 
 module.exports = {

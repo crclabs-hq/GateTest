@@ -14,6 +14,16 @@ import { getDb } from "../../../lib/db";
 import { deriveAdminToken } from "../../../lib/admin-auth";
 import { requireAdminRoute } from "@/app/lib/admin-guard";
 import { SITE_URL } from "@/app/lib/site-url";
+import {
+  resolveRepoAuth,
+  resolveBaseBranchSha,
+  fetchBlob,
+  fetchFileSha,
+  createBranch,
+  upsertFile,
+  openPullRequest,
+  gluecronWebBase,
+} from "@/app/lib/gluecron-client";
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
 // route — it was an inline literal, invisible to the override (KI #78).
@@ -530,9 +540,11 @@ export async function GET(req: NextRequest) {
 
   // ── Platform medic sweep (docs/ops/MEDIC.md) ────────────────────────
   // Carried by this tick so the medic needs NO new cron entry (KI #41:
-  // only the two ticks fire scheduled work). It self-gates to ~30 min,
-  // spends no AI tokens in phase 1, and must never take the watchdog
-  // down — a sweep error is reported in the response, not thrown.
+  // only the two ticks fire scheduled work). It self-gates to ~30 min and
+  // must never take the watchdog down — a sweep error is reported in the
+  // response, not thrown. Its only AI spend is the surgeon rung (KI #119
+  // rung a), gated by lib/medic/budget.js; `fetch` and the git-host client
+  // are handed in here so the rung is pure and its tests count the calls.
   let medic: unknown = null;
   try {
     const { runMedicSweep } = require("@/app/lib/medic/run") as {
@@ -547,6 +559,17 @@ export async function GET(req: NextRequest) {
       now: new Date(),
       mailTransport,
       deliver: mailTransport.deliver,
+      fetch: globalThis.fetch,
+      gluecron: {
+        resolveRepoAuth,
+        resolveBaseBranchSha,
+        fetchBlob,
+        fetchFileSha,
+        createBranch,
+        upsertFile,
+        openPullRequest,
+        webBase: gluecronWebBase(),
+      },
       fetchJson: async (path: string) => {
         const res = await fetch(`${baseUrl}${path}`, { cache: "no-store" });
         return res.json();
