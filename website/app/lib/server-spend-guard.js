@@ -4,8 +4,10 @@
  * Server-key daily spend guard — Usage Doctrine (CLAUDE.md), Meter 3, rule 9.
  *
  * Every automatic caller that spends OUR Anthropic key (as opposed to a
- * customer's BYOK key) — `/api/heal/sentry-webhook`, `/api/watches/tick`,
- * `/api/chat`, `/api/scan/guidance`, `/api/scan/server-fix` — sits under one
+ * customer's BYOK key) — the medic surgeon rung (`medic:surgeon`, which
+ * replaced the synchronous `/api/heal/sentry-webhook` diagnosis on
+ * 2026-10-24), `/api/watches/tick`, `/api/chat`, `/api/scan/guidance`,
+ * `/api/scan/server-fix` — sits under one
  * daily USD ceiling read from `GATETEST_DAILY_API_BUDGET_USD`. This module is
  * the one definition of that ceiling (Doctrine #4): callers ask
  * `checkServerSpend` before spending and call `recordServerSpend` after a
@@ -42,6 +44,7 @@ const {
   recordUsage,
   summarizeUsage,
   modelTierFor,
+  startOfUtcDay,
 } = require('./usage-ledger');
 
 // src/core/budget-tracker.js is the engine-side pricing twin — same
@@ -70,10 +73,6 @@ const SERVER_SURFACE = 'api';
 function toMicros(usd) {
   const n = Number(usd);
   return Number.isFinite(n) && n > 0 ? Math.round(n * 1e6) : 0;
-}
-
-function startOfUtcDay(d) {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 }
 
 /** Parse GATETEST_DAILY_API_BUDGET_USD. Empty/unset is "off", not zero. */

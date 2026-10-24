@@ -109,6 +109,10 @@ const OPTIONAL = [
   "TALLRIG_PUSH_KEY_ID", "TALLRIG_API_KEY", "MAIL_PROVIDER", "MAIL_FROM",
   "GATETEST_HMAC_SECRET", "GATETEST_ADMIN_ORGS",
   "SENTRY_ORG", "SENTRY_PROJECT", "DATADOG_APP_KEY", "DD_SITE", "DD_SERVICE",
+  // The medic surgeon rung's own caps (KI #119 rung a, lib/medic/budget.js).
+  // Read through the medic's injected `env`; listed here, not in IGNORED,
+  // so the secrets panel can show and set them: unset DISABLES the rung.
+  "GATETEST_MEDIC_DAILY_AI_BUDGET_USD", "GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP", "GATETEST_MEDIC_SURGEON_REPO",
 ];
 
 // One `why` per OPTIONAL name — the secrets panel shows it next to the row.
@@ -142,7 +146,10 @@ const OPTIONAL_WHY_LIST = [
   { name: "GITHUB_WEBHOOK_SECRET", why: "GitHub App webhook deliveries (/api/webhook) are refused with 503 — no push/PR scans from GitHub" },
   { name: "GITHUB_MARKETPLACE_WEBHOOK_SECRET", why: "GitHub Marketplace purchase webhook fails closed with 503" },
   { name: "GITHUB_TOKEN", why: "server GitHub token for fleet scans, build status and the watch tick (GATETEST_GITHUB_TOKEN is tried first in some routes)" },
-  { name: "GATETEST_GITHUB_TOKEN", why: "preferred server GitHub token for fleet/heal routes — falls back to GITHUB_TOKEN" },
+  { name: "GATETEST_GITHUB_TOKEN", why: "preferred server GitHub token for the fleet routes and gluecron-client's GitHub fallback — falls back to GITHUB_TOKEN (the Sentry heal webhook stopped reading it on 2026-10-24: it observes, the medic acts)" },
+  { name: "GATETEST_MEDIC_DAILY_AI_BUDGET_USD", why: "the medic's OWN daily AI cap in USD for the surgeon rung (KI 119 rung a) — unset means the rung is disabled with reason 'medic AI budget not configured'; it sits under GATETEST_DAILY_API_BUDGET_USD, never beside it" },
+  { name: "GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP", why: "observed production errors the surgeon rung diagnoses per sweep — unset uses the default in website/app/lib/medic/budget.js (DEFAULT_SURGEON_MAX_PER_SWEEP)" },
+  { name: "GATETEST_MEDIC_SURGEON_REPO", why: "owner/repo on Gluecron the surgeon rung opens draft PRs against — unset uses the code of record (DEFAULT_SURGEON_REPO in website/app/lib/medic/budget.js)" },
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
   { name: "GLUECRON_CALLBACK_SECRET", why: "bearer for the scan-result callback to Gluecron — without it (or GLUECRON_CALLBACK_URL) the callback is skipped" },
   { name: "GLUECRON_CALLBACK_URL", why: "where scan results are posted back to Gluecron — unset skips the callback" },
