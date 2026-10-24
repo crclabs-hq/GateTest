@@ -35,11 +35,13 @@ repository is the one codebase on which its false-positive rate *cannot* be
 measured. On 2026-09-04 the self-scan was green while express, flask, fastify,
 got, zod and hono were all blocked.
 
-**Method.** `reliability-corpus/real-world.json` pins eleven third-party
+**Method.** `reliability-corpus/real-world.json` pins nineteen third-party
 repositories at exact commits, each with a blocking ceiling that only ratchets
 down, plus OWASP NodeGoat held to a *floor* so precision cannot be bought with
-silence. `node scripts/real-world-precision.js` runs them; CI runs it on every
-push; `/precision` renders it. **Any change to a rule's recall or scope is
+silence. `node scripts/real-world-precision.js` runs them; the Gluecron
+nightly runs it in shards (`.gluecron/workflows/precision.yml`,
+`docs/ops/precision-nightly.md` — GitHub CI ran it on every push until
+Actions stopped on 2026-10-08); `/precision` renders it. **Any change to a rule's recall or scope is
 unvalidated until the corpus says otherwise** — a first fix for Ruby backticks
 took Rails from 56 to 127 and the corpus was the only thing that noticed.
 
