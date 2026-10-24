@@ -55,3 +55,38 @@ describe('links:javascript-href — a code sample in markdown is not a link', ()
     }), ['links:javascript-href:app/templates/nav.html', 'links:javascript-href:app/views/home.html']);
   });
 });
+
+// django admindocs templates/admin_doc/bookmarklets.html:15-22 shape: a page
+// that offers a bookmarklet ("drag the link to your bookmarks toolbar") as a
+// self-invoking `javascript:(function(){…})()` href. A bookmarklet IS a
+// javascript: URL by definition — it exists to be saved as a bookmark, and
+// "replace it with an event handler" is not a fix that can exist.
+const bookmarkletPage = (href, copy = 'To install bookmarklets, drag the link to your bookmarks toolbar.') => [
+  '{% extends "admin/base_site.html" %}',
+  '{% block content %}',
+  `<p class="quiet">${copy}</p>`,
+  '<div id="content-main">',
+  `  <h3><a href="${href}">{% translate "Documentation for this page" %}</a></h3>`,
+  '</div>',
+  '{% endblock %}',
+].join('\n');
+const IIFE = "javascript:(function(){if(typeof XMLHttpRequest!='undefined'){x=new XMLHttpRequest()}else{return;}x.open('HEAD',location.href,false);x.send(null);document.location='/admindocs/views/'+x.getResponseHeader('x-view')+'/';})()";
+
+describe('links:javascript-href — a bookmarklet is a javascript: URL by definition', () => {
+  it('NEGATIVE: a self-invoking href on a page that offers it as a bookmarklet (django bookmarklets.html:22)', async () => {
+    assert.deepStrictEqual(await jsHref({ 'admindocs/templates/admin_doc/bookmarklets.html': bookmarkletPage(IIFE) }), []);
+  });
+
+  it('POSITIVE: the same self-invoking href on a page that says nothing about bookmarklets still fires', async () => {
+    assert.deepStrictEqual(await jsHref({ 'templates/docs.html': bookmarkletPage(IIFE, 'Jump to the docs for this page.') }), ['links:javascript-href:templates/docs.html']);
+  });
+
+  it('POSITIVE: a javascript: call into page code on a bookmarklet page still fires (not self-contained)', async () => {
+    assert.deepStrictEqual(await jsHref({ 'templates/bookmarklets.html': bookmarkletPage('javascript:showDocs()') }), ['links:javascript-href:templates/bookmarklets.html']);
+  });
+
+  it('POSITIVE: a bookmarklet page that ALSO has a javascript: nav link still fires', async () => {
+    const page = bookmarkletPage(IIFE).replace('</div>', '  <a href="javascript:openMenu()">Menu</a>\n</div>');
+    assert.deepStrictEqual(await jsHref({ 'templates/bookmarklets.html': page }), ['links:javascript-href:templates/bookmarklets.html']);
+  });
+});

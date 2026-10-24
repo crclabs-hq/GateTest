@@ -286,7 +286,21 @@ class LinksModule extends BaseModule {
     for (const file of allFiles) {
       const raw = fs.readFileSync(file, 'utf-8');
       const content = ['.md', '.mdx'].includes(path.extname(file)) ? stripMarkdownCode(raw) : raw;
-      if (/href\s*=\s*["']javascript:(?!void|;)/i.test(content)) {
+      // A bookmarklet IS a javascript: URL — it exists to be dragged to the
+      // bookmarks bar, and no event handler can replace it (django admindocs
+      // admin_doc/bookmarklets.html:22). Recognised only as a SELF-INVOKING
+      // function (`javascript:(function(){…})()`, `(() => …)()`), which
+      // carries its own code and calls nothing on this page, on a page that
+      // names what it offers as a bookmarklet. Any other javascript: href on
+      // the same page still fires.
+      const offersBookmarklets = /bookmarklet/i.test(content) || /bookmarklet/i.test(file);
+      const isBookmarklet = (value) => offersBookmarklets
+        && /^javascript:\s*(?:void\s*)?\(\s*(?:function\s*\w*\s*\(|\([^()]*\)\s*=>|[\w$]+\s*=>)/i.test(value)
+        && /\)\s*\(\s*[^()]*\)\s*\)?\s*;?\s*$/.test(value);
+      const jsHrefs = [...content.matchAll(/href\s*=\s*(?:"(javascript:[^"]*)"|'(javascript:[^']*)')/gi)]
+        .map((m) => m[1] ?? m[2])
+        .filter((value) => !/^javascript:\s*(?:void|;)/i.test(value) && !isBookmarklet(value));
+      if (jsHrefs.length > 0) {
         result.addCheck(`links:javascript-href:${repoRelative(projectRoot, file)}`, false, {
           file: repoRelative(projectRoot, file),
           message: 'javascript: protocol in href — security risk',
