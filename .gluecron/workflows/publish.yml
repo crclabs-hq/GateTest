@@ -30,13 +30,18 @@ name: Publish to npm
 #     publish steps are idempotent, so a re-run publishes only what is
 #     missing.
 #
-# Gluecron facts this file relies on (docs/ops/off-github.md, "Gluecron
-# workflow facts"): a tag push fires a workflow whose `on.push.tags` glob
-# matches and whose filter names no branches; only `run:` steps execute;
-# `${{ secrets.NAME }}` is substituted in a STEP's `env:` only (job- and
-# workflow-level env are dropped) and stays literal text when unset;
-# dispatch inputs arrive as INPUT_<NAME>; there is no GITHUB_OUTPUT, so each
-# step recomputes the mode from GITHUB_EVENT_NAME / GITHUB_REF / INPUT_DRY_RUN.
+# Gluecron facts this file relies on. Tag push: a workflow whose `on.push.tags`
+# glob matches and whose filter names no branches fires; the glob knows `*`,
+# `**` and `?` only (docs/ops/off-github.md, "What changed on Gluecron since
+# 2026-10-11", last paragraph). Secrets: `${{ secrets.NAME }}` is substituted
+# in a STEP's `env:` only — job- and workflow-level env are dropped — and
+# stays literal text when unset (Gluecron src/lib/workflow-runner.ts
+# `declaredStepEnv`, src/lib/workflow-secrets.ts; measured on run 75,
+# 2026-10-16). Only `run:` steps execute. Dispatch inputs arrive as
+# INPUT_<NAME>. GITHUB_OUTPUT was absent when this file was written and
+# off-github.md now records it as working; this file never depended on it:
+# each step recomputes the mode from GITHUB_EVENT_NAME / GITHUB_REF /
+# INPUT_DRY_RUN, which stays correct either way.
 #
 # Secret (Gluecron -> ccantynz/gatetest -> Settings -> Secrets):
 #   NPM_TOKEN — an npm granular access token that may publish both packages.

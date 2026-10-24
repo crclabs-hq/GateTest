@@ -20,7 +20,8 @@
  *               for this website (runtime-injected, the engine reading a
  *               CUSTOMER's environment, tunables). Only the drift test reads
  *               it: a `process.env.X` in website/app or src that is in none
- *               of these lists fails tests/env-catalogue-drift.test.js.
+ *               of these lists fails the 'env catalogue drift' block in
+ *               tests/admin-secrets-wiring.test.js.
  */
 
 const { inspectEnvValue } = require('./env-placeholder');
@@ -195,7 +196,8 @@ const ALIASES = {
 
 /**
  * Names the code reads that are deliberately NOT in the catalogue, grouped by
- * reason. Read only by tests/env-catalogue-drift.test.js.
+ * reason. Read only by the 'env catalogue drift' block in
+ * tests/admin-secrets-wiring.test.js.
  */
 const IGNORED = [
   {
