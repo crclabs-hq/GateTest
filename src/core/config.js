@@ -5,7 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { innerHtmlAssignmentIsSafe } = require('./inner-html-safety');
+const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe } = require('./inner-html-safety');
 const { everyEvalIsFixedLiteral } = require('./static-literal');
 const { ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR } = require('./report-paths');
 
@@ -664,8 +664,10 @@ const DEFAULT_CONFIG = {
         // the gate on `el.innerHTML = ''` and on correctly-escaped output —
         // measured 2026-09-01, after the security module had already been
         // guarded and this second copy went on reporting the same line.
+        // The sink is one definition too (INNER_HTML_ASSIGN_RE): this copy
+        // read `a.innerHTML == b.innerHTML` as an assignment (2026-10-24).
         {
-          pattern: /\.innerHTML\s*=/g,
+          pattern: INNER_HTML_ASSIGN_RE,
           message: 'innerHTML assignment detected — use textContent or sanitize',
           safeIf: innerHtmlAssignmentIsSafe,
         },

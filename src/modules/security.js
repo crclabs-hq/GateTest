@@ -21,7 +21,7 @@ const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 const BaseModule = require('./base-module');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
-const { innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
+const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
 const { bindingIsInert } = require('../core/inert-binding');
 const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
@@ -542,7 +542,7 @@ class SecurityModule extends BaseModule {
       // because `b` is unescaped. A static literal cannot carry user input
       // at all. Everything else still reports.
       {
-        regex: /\.innerHTML\s*=(?!=)/g,
+        regex: new RegExp(INNER_HTML_ASSIGN_RE.source, 'g'),
         name: 'innerHTML assignment',
         severity: 'high',
         safeIf: (line, allLines, at) => this._innerHtmlAssignmentIsSafe(line, allLines, at),
