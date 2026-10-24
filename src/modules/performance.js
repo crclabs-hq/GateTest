@@ -10,6 +10,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
 const { createLifetimeOracle } = require('../core/listener-lifetime');
+const { matchForward, matchBackward } = require('../core/js-functions');
 const zlib = require('zlib');
 
 // A pre-paint guard is a few lines that set the theme / mode on <html>
@@ -564,17 +565,60 @@ class PerformanceModule extends BaseModule {
       isDisposable(name);
       return resourceCache.get(name) === true;
     };
-    // A per-operation receiver of THIS registration (5, 6 above): built with
-    // `new XMLHttpRequest/FileReader/Image` in the registering function, or an
-    // `xhr` handed to it as a parameter. `xhr.upload` is judged as `xhr`.
+    // A per-operation receiver of THIS registration (5, 6 above): an `xhr`
+    // handed to the registering function as a parameter, or an object built
+    // with `new XMLHttpRequest/FileReader/Image` by a statement that runs
+    // every time the listener's statement runs — a `const/let/var` in a block
+    // enclosing the listener, or an assignment at statement level of the
+    // listener's own block. A lazy `if (!xhr) xhr = new …`, `xhr = xhr ||
+    // new …` or a construction in another block may re-use an older object
+    // (review of #6978, round 2), so it is not proven per operation.
+    // `xhr.upload` is judged as `xhr`.
+    const blockOf = (idx, floor) => {
+      let depth = 0;
+      for (let i = idx - 1; i > floor; i--) {
+        const ch = content[i];
+        if (ch === '}') depth++;
+        else if (ch === '{') { if (depth === 0) return i; depth--; }
+      }
+      return floor;
+    };
+    const startsStatement = (at, blockOpen) => {
+      let i = at - 1;
+      while (i > blockOpen && /\s/.test(content[i])) i--;
+      if (i <= blockOpen) return true;
+      const ch = content[i];
+      if (ch === ';' || ch === '{' || ch === '}') return true;
+      if (!content.slice(i + 1, at).includes('\n')) return false;
+      if (/[=&|?:,(+\-*/<>!%^~[.]/.test(ch)) return false;
+      if (/\belse$/.test(content.slice(Math.max(0, i - 4), i + 1))) return false;
+      if (ch === ')') {
+        const open = matchBackward(content, i);
+        if (open < 0 || /\b(?:if|while|for|with)\s*$/.test(content.slice(Math.max(0, open - 8), open))) return false;
+      }
+      return true;
+    };
     const isPerOperation = (fullName, idx) => {
       if (!fullName) return false;
       const name = fullName.replace(/\.upload$/, '');
       const fn = lifetime.enclosingFunction(idx);
       if (fn && !name.includes('.') && /^(?:xhr|[\w$]*(?:Xhr|XHR))$/.test(name) && fn.params.includes(name)) return true;
-      const scope = content.slice(fn ? fn.bodyStart : 0, idx);
+      const floor = fn ? fn.bodyStart : -1;
+      const listenerBlock = blockOf(idx, floor);
       const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}(?:\\s*:[^=;]+)?\\s*=\\s*new\\s+(?:${SINGLE_USE})\\b`).test(scope);
+      const re = new RegExp(`(\\b(?:const|let|var)\\s+)?(?<![\\w$.])${n}(?:\\s*:[^=;]+)?\\s*=\\s*new\\s+(?:${SINGLE_USE})\\b`, 'g');
+      re.lastIndex = Math.max(0, floor);
+      let m;
+      while ((m = re.exec(content)) !== null && m.index < idx) {
+        const at = m.index + (m[1] ? m[1].length : 0);
+        const block = blockOf(at, floor);
+        if (m[1]) {
+          // A declaration: its block must enclose the listener.
+          const close = block > floor ? matchForward(content, block) : content.length;
+          if (block <= listenerBlock && close >= idx && startsStatement(m.index, block)) return true;
+        } else if (block === listenerBlock && startsStatement(at, block)) return true;
+      }
+      return false;
     };
     // `const el = document.createElement(…)` in the function that listens on
     // `el` (or at top level, when the listener is): a node this run created.

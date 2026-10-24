@@ -387,3 +387,26 @@ describe('perf:event-cleanup — review 86715142: a callback called inside a loo
     assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
   });
 });
+
+describe('perf:event-cleanup — review 86715142: a lazily initialised request object is re-used', () => {
+  it('POSITIVE: `if (!xhr) xhr = new XMLHttpRequest()` on a module-level binding, polled', () => {
+    const src = 'let xhr;\nfunction poll(){\n  if (!xhr) xhr = new XMLHttpRequest();\n  xhr.addEventListener("load", a); xhr.addEventListener("error", b); xhr.addEventListener("timeout", c);\n  xhr.open("GET","/x"); xhr.send();\n}\nsetInterval(poll, 5000);\n';
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+  it('POSITIVE: `if (!this.xhr) this.xhr = new XMLHttpRequest()` in a re-run method', () => {
+    const src = 'export class Poller {\n  poll(){\n    if (!this.xhr) this.xhr = new XMLHttpRequest();\n    this.xhr.addEventListener("load", a); this.xhr.addEventListener("error", b); this.xhr.addEventListener("timeout", c);\n  }\n}\n';
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+  it('POSITIVE: `xhr = xhr || new XMLHttpRequest()`', () => {
+    const src = 'let xhr;\nexport function poll(){\n  xhr = xhr || new XMLHttpRequest();\n  xhr.addEventListener("load", a); xhr.addEventListener("error", b); xhr.addEventListener("timeout", c);\n}\n';
+    assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
+  });
+  it('control: built and listened on in the same block (rails file_checksum.js create())', () => {
+    const src = 'export class FileChecksum {\n  create(callback) {\n    if (config) {\n      this.fileReader = new FileReader\n      this.fileReader.addEventListener("load", e => this.loaded(e))\n      this.fileReader.addEventListener("error", e => this.failed(e))\n      this.fileReader.addEventListener("abort", e => this.failed(e))\n      this.readNextChunk()\n    } else {\n      callback("unsupported")\n    }\n  }\n}\n';
+    assert.deepStrictEqual(run({ 'app/javascript/file_checksum.js': src }), []);
+  });
+  it('control: an ASI statement after a destructuring line (rails blob_upload.js constructor)', () => {
+    const src = 'export class BlobUpload {\n  constructor(blob) {\n    const { url, headers } = blob.directUploadData\n\n    this.xhr = new XMLHttpRequest\n    this.xhr.addEventListener("load", e => this.loaded(e))\n    this.xhr.addEventListener("error", e => this.failed(e))\n    this.xhr.addEventListener("abort", e => this.failed(e))\n  }\n}\n';
+    assert.deepStrictEqual(run({ 'app/javascript/blob_upload.js': src }), []);
+  });
+});
