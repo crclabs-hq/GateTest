@@ -127,9 +127,17 @@ function shapeProblems(text) {
   const coe = steps.filter((s) => s['continue-on-error']).map((s) => s.name);
   if (coe.join(',') !== 'Upload evidence') problems.push(`continue-on-error on ${coe.join(', ') || 'no step'} — only the evidence upload may be advisory`);
 
+  const sum = String((byName.Summarise || {}).run || '');
+  if (!/^\s*set -o pipefail/m.test(sum)) problems.push('Summarise has no pipefail, so the summariser exit is swallowed by tee');
+  if (!/e2e-summary\.js[^\n]*\|\| echo "results: results\.json is not a Playwright JSON report[^\n]*>> "\$NC"/.test(sum)) problems.push('a non-report results.json does not become NOT CHECKED');
+  const build = String((byName['Build the website with the e2e env'] || {}).run || '');
+  if (!/webServer\.command/.test(build) || !/grep -Eq '\\bdev\\b'/.test(build) || !/touch \.gatetest-e2e\/dev-config/.test(build)) problems.push('the build step does not refuse a config whose CI server is next dev');
+  if (!/dev-config/.test(pw)) problems.push('the Playwright step does not skip on the dev-config marker');
+
   if (/secrets\./.test(text)) problems.push('references secrets. — this workflow needs none');
   if (/--with-deps/.test(text)) problems.push('--with-deps runs apt as root and fails on the runner image');
-  if (/npm run dev|next dev/.test(text)) problems.push('next dev is ruled out (OOM-killed at 12.7 GB; cold compile misses the webServer timeout)');
+  // The command, not the words: the N3 guard's own NOT CHECKED line names "next dev".
+  if (/\bnpm run dev\b/.test(text)) problems.push('next dev is ruled out (OOM-killed at 12.7 GB; cold compile misses the webServer timeout)');
   if (!/npm run build/.test(text)) problems.push('the production build step is missing');
   return problems;
 }
@@ -186,12 +194,126 @@ describe(`${WORKFLOW}: shape`, () => {
       [text.replace('      - name: Verdict — what was NOT checked\n        if: always()', '      - name: Verdict — what was NOT checked'), /run after a failure/],
       [text.replace('        continue-on-error: true\n        uses: actions/upload-artifact@v4', '        uses: actions/upload-artifact@v4').replace('      - name: Run Playwright\n', '      - name: Run Playwright\n        continue-on-error: true\n'), /continue-on-error on Run Playwright/],
       [text.replace('uses: actions/cache@v4', 'uses: some-org/cache@v4'), /outside Gluecron's built-ins|not actions\/cache/],
+      [text.replace('          set -o pipefail\n          D=.gatetest-e2e', '          D=.gatetest-e2e'), /no pipefail/],
+      [text.replace(' || echo "results: results.json is not a Playwright JSON report, so the pass/fail/skip counts are unknown" >> "$NC"', ''), /non-report results\.json/],
+      [text.replace("grep -Eq '\\bdev\\b'", "grep -Eq 'never-matches'"), /refuse a config whose CI server is next dev/],
+      [text.replace('if [ -f .gatetest-e2e/dev-config ]; then echo "skipped', 'if false; then echo "skipped'), /skip on the dev-config marker/],
     ];
     for (const [mutant, expect] of broken) {
       assert.notEqual(mutant, text, `mutation applied: ${expect}`);
       const problems = shapeProblems(mutant);
       assert.ok(problems.some((p) => expect.test(p)), `must flag ${expect}; got: ${problems.join(' | ') || '(none)'}`);
     }
+  });
+});
+
+// --- the step scripts, run with bash in a scratch workspace ------------------
+// The Summarise, Verdict and Build scripts are plain bash; running them on a
+// synthetic .gatetest-e2e/ state is the only way to prove the verdict they
+// give, short of a runner. `npx` and `npm` are shimmed on PATH so the build
+// step reads a canned `--list` JSON and records, instead of running, `npm run
+// build`; node is real.
+
+const { execFileSync } = require('node:child_process');
+const os = require('node:os');
+
+const STEP_RUN = (() => {
+  const wf = loadYaml(raw);
+  return Object.fromEntries(wf.jobs.e2e.steps.filter((s) => s.run).map((s) => [s.name, s.run]));
+})();
+
+function workspace() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-wf-'));
+  fs.mkdirSync(path.join(dir, '.gatetest-e2e'));
+  fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'not-checked.txt'), '');
+  fs.mkdirSync(path.join(dir, 'scripts', 'ops'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'scripts', 'ops', 'e2e-summary.js'), path.join(dir, 'scripts', 'ops', 'e2e-summary.js'));
+  fs.mkdirSync(path.join(dir, 'website'));
+  fs.mkdirSync(path.join(dir, 'bin'));
+  // npx: the `--list --reporter=json` output is the canned config at $FAKE_CONFIG.
+  fs.writeFileSync(path.join(dir, 'bin', 'npx'), '#!/bin/sh\ncat "$FAKE_CONFIG"\n', { mode: 0o755 });
+  // npm: records the call instead of building.
+  fs.writeFileSync(path.join(dir, 'bin', 'npm'), '#!/bin/sh\necho "npm $*" >> "$FAKE_NPM_LOG"\n', { mode: 0o755 });
+  return dir;
+}
+
+function runStep(name, dir, env = {}) {
+  assert.ok(STEP_RUN[name], `step "${name}" has a run: script`);
+  const opts = { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, FAKE_NPM_LOG: path.join(dir, 'npm.log'), ...env } };
+  try {
+    return { code: 0, out: execFileSync('bash', ['-c', STEP_RUN[name]], opts) };
+  } catch (err) {
+    return { code: err.status, out: `${err.stdout || ''}${err.stderr || ''}` };
+  }
+}
+
+const marks = (dir, names) => { for (const n of names) fs.writeFileSync(path.join(dir, '.gatetest-e2e', n), ''); };
+const notChecked = (dir) => fs.readFileSync(path.join(dir, '.gatetest-e2e', 'not-checked.txt'), 'utf8');
+
+describe(`${WORKFLOW}: the Summarise and Verdict scripts on synthetic states`, () => {
+  it('control: Playwright exit 0 with a real report is green with the counts', () => {
+    const dir = workspace();
+    marks(dir, ['chromium-installed', 'chromium-launched', 'build-ok']);
+    fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'playwright-exit'), '0\n');
+    fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'results.json'), JSON.stringify(report()));
+    assert.equal(runStep('Summarise', dir).code, 0);
+    assert.equal(notChecked(dir), '');
+    assert.match(fs.readFileSync(path.join(dir, '.gatetest-e2e', 'summary.txt'), 'utf8'), /passed=4/);
+    const v = runStep('Verdict — what was NOT checked', dir);
+    assert.equal(v.code, 0, v.out);
+    assert.match(v.out, /passed=4[\s\S]*no input gaps/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('Playwright exit 0 with a results.json that is not a report is NOT CHECKED, red (reviewer note N1)', () => {
+    const dir = workspace();
+    marks(dir, ['chromium-installed', 'chromium-launched', 'build-ok']);
+    fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'playwright-exit'), '0\n');
+    fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'results.json'), '{}');
+    assert.equal(runStep('Summarise', dir).code, 0);
+    assert.match(notChecked(dir), /^results: results\.json is not a Playwright JSON report, so the pass\/fail\/skip counts are unknown$/m);
+    const v = runStep('Verdict — what was NOT checked', dir);
+    assert.equal(v.code, 1);
+    assert.match(v.out, /red on purpose[\s\S]*not a Playwright JSON report/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe(`${WORKFLOW}: the build step refuses a config whose CI server is next dev (reviewer note N3)`, () => {
+  const config = (command) => JSON.stringify({ config: { webServer: { command, url: 'http://localhost:3999', env: { NEXT_PUBLIC_BASE_URL: 'http://localhost:3999', GIT_COMMIT: 'e2e0b1d5'.padEnd(40, '0'), APP_VERSION: '0.0.0-e2e', NODE_OPTIONS: '--require x' } } } });
+
+  it('a `next dev` command writes the NOT CHECKED line, skips the build, and the Playwright step then skips too', () => {
+    const dir = workspace();
+    fs.writeFileSync(path.join(dir, 'config.json'), config('npm run dev -- --port 3999'));
+    const b = runStep('Build the website with the e2e env', dir, { FAKE_CONFIG: path.join(dir, 'config.json') });
+    assert.equal(b.code, 0, b.out);
+    assert.match(notChecked(dir), /^server: the Playwright config serves next dev under CI \(npm run dev -- --port 3999\); this run cannot prove the production build, so the build and the tests were skipped$/m);
+    assert.ok(fs.existsSync(path.join(dir, '.gatetest-e2e', 'dev-config')), 'dev-config marker written');
+    assert.ok(!fs.existsSync(path.join(dir, '.gatetest-e2e', 'build-ok')), 'no build-ok marker');
+    assert.ok(!fs.existsSync(path.join(dir, 'npm.log')), 'npm run build was never called');
+    const p = runStep('Run Playwright', dir);
+    assert.equal(p.code, 0);
+    assert.match(p.out, /skipped: the config serves next dev/);
+    assert.equal(runStep('Summarise', dir).code, 0);
+    const v = runStep('Verdict — what was NOT checked', dir);
+    assert.equal(v.code, 1);
+    assert.match(v.out, /serves next dev under CI/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('control: a `next start` command writes no line and runs the build with the config env', () => {
+    const dir = workspace();
+    fs.writeFileSync(path.join(dir, 'config.json'), config('npm run start -- --port 3999'));
+    const b = runStep('Build the website with the e2e env', dir, { FAKE_CONFIG: path.join(dir, 'config.json') });
+    assert.equal(b.code, 0, b.out);
+    assert.equal(notChecked(dir), '');
+    assert.ok(!fs.existsSync(path.join(dir, '.gatetest-e2e', 'dev-config')), 'no dev-config marker');
+    assert.ok(fs.existsSync(path.join(dir, '.gatetest-e2e', 'build-ok')), 'build-ok marker written');
+    assert.match(fs.readFileSync(path.join(dir, 'npm.log'), 'utf8'), /^npm run build$/m);
+    assert.match(b.out, /NEXT_PUBLIC_BASE_URL=http:\/\/localhost:3999 GIT_COMMIT=e2e0b1d5/);
+    const env = fs.readFileSync(path.join(dir, '.gatetest-e2e', 'build-env.sh'), 'utf8');
+    assert.doesNotMatch(env, /NODE_OPTIONS/, 'the preload is for the server, not the build');
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
 

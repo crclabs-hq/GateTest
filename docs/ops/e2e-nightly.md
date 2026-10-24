@@ -29,7 +29,10 @@ is `continue-on-error` except the evidence upload, which judges nothing.
 What becomes NOT CHECKED: Chromium did not install (egress to
 `cdn.playwright.dev`, or the unpack) · Chromium did not launch headless ·
 the Playwright config did not load or exposes no `webServer.env` · the
-build failed · `next start` never answered on the test port · the run hit
+config's CI server command is still `next dev` (the build and the tests are
+skipped: a production build cannot be proven behind a dev server — the
+guard for a nightly that fires before `fix/e2e-ci-ready` merges) · the
+build failed · `results.json` is not a Playwright report · `next start` never answered on the test port · the run hit
 the 30-minute step timeout (exit 124/137) · no `results.json` was written.
 
 ## What the first dispatch proves (the runner probe)
@@ -38,7 +41,7 @@ Nothing in this repo has ever installed a browser on a Gluecron runner.
 `docs/RUNNER.md` (Gluecron) says `npx playwright install chromium` works
 without root and headless Chromium launches; `--with-deps` fails (apt as
 root). The first dispatch, with **`probe_only=true`**, is that measurement:
-steps 1–4 run (facts, install, cache key, cache, `playwright install
+steps 1–6 run (facts, install, cache key, cache, `playwright install
 chromium`, a headless launch printing the Chromium version) and the job
 stops green. The log carries the download wall time and `du -sh` of
 `website/.pw`, which answers the egress question and seeds the browser
@@ -54,7 +57,7 @@ test time) before the first `full`.
 |---|---|---|---|
 | `subset` | `full` · `matrix` · `system` | `full` | `full`: every project (515 tests). `matrix`: the `MATRIX_SPECS` files in the four themed projects (356 tests, 14 files) — the list is read from `website/playwright.config.ts` at run time, the workflow holds no copy. `system`: `--project system` (159 tests, 7 files: `admin-*`, `onboarding-landing-scan-box`, `onboarding-sales-pause-single-gate`). |
 | `workers` | a number | `2` | `E2E_WORKERS`. The config's CI default is 1, at which the full matrix is ~25 min; 2 is ~13 min on a 4-vCPU box. |
-| `probe_only` | boolean | `false` | Steps 1–4 only (the runner probe above); the build and the tests do not run and the verdict says so. |
+| `probe_only` | boolean | `false` | Steps 1–6 only (the runner probe above); the build and the tests do not run and the verdict says so. |
 
 A scheduled run has no inputs: every step defaults them in bash
 (`INPUT_<NAME>`, the way Gluecron hands dispatch inputs to a step).

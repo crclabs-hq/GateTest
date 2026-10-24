@@ -86,7 +86,7 @@ on:
         type: string
         default: '2'
       probe_only:
-        description: 'Only install and launch Chromium (steps 1-4), to measure the download and the launch on this runner; the matrix does not run'
+        description: 'Only install and launch Chromium (steps 1-6: facts, install, cache key, cache, install, launch probe), to measure the download and the launch on this runner; the matrix does not run'
         type: boolean
         default: false
 
@@ -216,6 +216,18 @@ jobs:
             echo "NOT CHECKED: no webServer env in the Playwright config"
             exit 1
           fi
+          # The merge order "after fix/e2e-ci-ready" is kept by people only.
+          # On a config whose CI server is still `next dev`, a production
+          # build proves nothing (the tests would run behind the dev server:
+          # OOM-killed at 12.7 GB, measured), so say so and skip the rest.
+          SERVER_CMD="$(node -e 'const r=JSON.parse(require("fs").readFileSync(".gatetest-e2e/config.json","utf8"));process.stdout.write(String((r.config&&r.config.webServer&&r.config.webServer.command)||""))')"
+          echo "config webServer.command: ${SERVER_CMD:-(none)}"
+          if printf '%s' "$SERVER_CMD" | grep -Eq '\bdev\b'; then
+            echo "server: the Playwright config serves next dev under CI (${SERVER_CMD}); this run cannot prove the production build, so the build and the tests were skipped" >> .gatetest-e2e/not-checked.txt
+            echo "NOT CHECKED: the Playwright config serves next dev under CI; build and tests skipped"
+            touch .gatetest-e2e/dev-config
+            exit 0
+          fi
           # shellcheck disable=SC1091
           . .gatetest-e2e/build-env.sh
           echo "NEXT_PUBLIC_BASE_URL=$NEXT_PUBLIC_BASE_URL GIT_COMMIT=$GIT_COMMIT APP_VERSION=$APP_VERSION"
@@ -239,6 +251,7 @@ jobs:
         run: |
           set -o pipefail
           if [ -f .gatetest-e2e/probe-only ]; then echo "probe_only: Playwright not run by request"; exit 0; fi
+          if [ -f .gatetest-e2e/dev-config ]; then echo "skipped: the config serves next dev under CI (NOT CHECKED recorded by the build step)"; exit 0; fi
           PORT="$(cat .gatetest-e2e/port)"
           export CI=1 PLAYWRIGHT_PORT="$PORT" E2E_WORKERS="${INPUT_WORKERS:-2}"
           export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"
@@ -282,6 +295,7 @@ jobs:
       - name: Summarise
         if: always()
         run: |
+          set -o pipefail
           D=.gatetest-e2e
           NC="$D/not-checked.txt"
           if [ ! -f "$NC" ]; then echo "the Runner facts step never ran"; exit 1; fi
@@ -293,6 +307,13 @@ jobs:
           fi
           [ -f "$D/chromium-installed" ] || grep -q '^chromium:' "$NC" || echo "chromium: the install step never finished, so no browser test ran" >> "$NC"
           [ -f "$D/chromium-launched" ] || grep -q '^chromium:' "$NC" || echo "chromium: the launch probe never finished, so no browser test ran" >> "$NC"
+          if [ -f "$D/dev-config" ]; then
+            # The build step already wrote why nothing after it ran.
+            echo "the config serves next dev under CI; build and tests were skipped (NOT CHECKED below)"
+            cp "$NC" "$D/artifact/"
+            sed 's/^/  - /' "$NC"
+            exit 0
+          fi
           [ -f "$D/build-ok" ] || grep -q '^build:' "$NC" || echo "build: the build step never finished, so no server ran and no test ran" >> "$NC"
           if [ ! -f "$D/playwright-exit" ]; then
             echo "playwright: the test step never started, so no test ran" >> "$NC"
@@ -306,7 +327,10 @@ jobs:
             fi
           fi
           if [ -f "$D/results.json" ]; then
-            node scripts/ops/e2e-summary.js "$D/results.json" | tee "$D/summary.txt"
+            # pipefail above: the summariser's exit 2 on a non-report is not
+            # swallowed by tee — a garbage results.json with Playwright exit 0
+            # goes red with this line instead of green with an empty box.
+            node scripts/ops/e2e-summary.js "$D/results.json" | tee "$D/summary.txt" || echo "results: results.json is not a Playwright JSON report, so the pass/fail/skip counts are unknown" >> "$NC"
           else
             echo "results: no results.json was written, so the pass/fail/skip counts are unknown" >> "$NC"
           fi
