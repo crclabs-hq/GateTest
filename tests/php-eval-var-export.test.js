@@ -81,4 +81,34 @@ describe('php:eval — var_export round-trip', () => {
   it('POSITIVE CONTROL: a call that does not close on the line is not proven', () => {
     assert.deepStrictEqual(evalLines('    eval(var_export(\n      $value, true));'), [1]);
   });
+
+  // Review of #6980 (comment a3e8a807): an unqualified call resolves to the
+  // current namespace's function first.
+  it('POSITIVE CONTROL: a namespaced file that declares its own var_export (RCE through the "round trip")', () => {
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'A.php'), "<?php\nnamespace App;\nfunction var_export($v, $r) { return $v; }\nclass C { public function run() { eval(var_export($_GET['code'], true).';'); } }\n");
+    const result = makeResult();
+    runLanguageChecks('php', tmp, result);
+    assert.deepStrictEqual(result.checks.filter((c) => !c.passed && c.severity === 'error' && c.name.startsWith('php:eval:')).map((c) => c.line), [4]);
+  });
+
+  it('POSITIVE CONTROL: another file of the repo declares or imports a var_export', () => {
+    for (const decl of ['<?php\nnamespace Lib;\nfunction var_export($v, $r = false) { return $v; }\n', '<?php\nnamespace App;\nuse function Lib\\Util\\dump as var_export;\n']) {
+      fs.rmSync(path.join(tmp, 'src'), { recursive: true, force: true });
+      assert.deepStrictEqual(evalLinesWith({ 'src/Helpers.php': decl }, "    eval(var_export($value, true).';');"), [1], decl);
+    }
+  });
+
+  it('silent: `\\var_export` is the global one whatever the repo declares', () => {
+    assert.deepStrictEqual(evalLinesWith({ 'src/Helpers.php': '<?php\nnamespace Lib;\nfunction var_export($v, $r = false) { return $v; }\n' }, "    eval(\\var_export($value, true).';');"), []);
+  });
+
+  /** evalLines with extra files in the repo. */
+  function evalLinesWith(files, body) {
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
+      fs.writeFileSync(path.join(tmp, rel), text);
+    }
+    return evalLines(body);
+  }
 });

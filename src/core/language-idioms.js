@@ -249,6 +249,21 @@ function closingBracket(masked, open) {
 }
 
 /**
+ * Does no PHP file in the repo declare `function var_export` or import one
+ * (`use function Foo\\var_export;`, `use function x as var_export;`)? Read
+ * through the run's repo view; no view, or a view that could not read
+ * everything, answers no. Cached on the repo object.
+ */
+function noLocalVarExport(repo) {
+  if (!repo || typeof repo.texts !== 'function') return false;
+  if (repo._phpNoVarExport !== undefined) return repo._phpNoVarExport;
+  const { sources, blind } = repo.texts();
+  const declares = (t) => /\bfunction\s+&?\s*var_export\s*\(/i.test(t) || /\buse\s+function\b[^;]*\bvar_export\b/i.test(t);
+  repo._phpNoVarExport = !blind && !sources.some((src) => /\.(?:php\d?|phtml|inc)$/i.test(src.rel) && /var_export/i.test(src.text) && declares(src.text));
+  return repo._phpNoVarExport;
+}
+
+/**
  * laravel Foundation/Console/ConfigCacheCommand.php:75 —
  * `eval(var_export($value, true).';');`, a serialisability probe over the
  * app's own config values (verdict #68, 2026-10-24).
@@ -263,7 +278,8 @@ function closingBracket(masked, open) {
  * about where the value came from.
  *
  * Proven, for the eval at the matched column: its whole argument is one call
- * to the global `var_export` (bare or `\var_export`, never a method) with
+ * to the global `var_export` (`\var_export`, or bare when no PHP file of the
+ * repo declares or imports its own `var_export`; never a method) with
  * exactly two arguments, the second the literal `true`, optionally
  * concatenated with ONE string literal holding only `;` and whitespace.
  * Anything else — a second operand, a prefix, a method named var_export, a
@@ -281,6 +297,11 @@ function isVarExportRoundTrip(line, ctx) {
   const argAt = open + 1 + lead;
   const ve = /^\\?var_export\s*\(/.exec(masked.slice(argAt, close));
   if (!ve) return false;
+  // An unqualified call resolves to the CURRENT namespace's var_export first
+  // (review of #6980: `namespace App; function var_export($v,$r){return $v;}`
+  // turns the "round trip" into eval of input). Bare is accepted only when
+  // no PHP file of the repo declares or imports a var_export of its own.
+  if (!ve[0].startsWith('\\') && !noLocalVarExport(ctx.repo)) return false;
   const veOpen = argAt + ve[0].length - 1;
   const veClose = closingBracket(masked, veOpen);
   if (veClose === -1 || veClose > close) return false;
@@ -533,10 +554,10 @@ function isOtherPlatformActualStub(message, ctx) {
 
 /**
  * Adapt an idiom proof `(line, ctx)` to the checker's hook shape
- * `(line, lines, index, match, content, relPath)` — the same leading arguments every
+ * `(line, lines, index, match, content, relPath, repo)` — the same leading arguments every
  * other `exempt` takes, so proofs from different batches are interchangeable.
  */
-const withCtx = (fn) => (line, lines, index, m, content, relPath) => fn(line, { lines, index, col: m.index, content, m, relPath });
+const withCtx = (fn) => (line, lines, index, m, content, relPath, repo) => fn(line, { lines, index, col: m.index, content, m, relPath, repo });
 
 module.exports = {
   isPythonStartupFileExec: withCtx(isPythonStartupFileExec),
