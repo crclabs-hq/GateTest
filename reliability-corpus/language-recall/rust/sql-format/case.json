@@ -1,0 +1,15 @@
+{
+  "title": "SQL built with format!",
+  "source": {
+    "title": "sqlx — query() and SQL injection",
+    "url": "https://docs.rs/sqlx/latest/sqlx/fn.query.html"
+  },
+  "cwe": "CWE-89",
+  "bad": [
+    "bad.rs"
+  ],
+  "quiet": [
+    "quiet.rs"
+  ],
+  "quietIdiom": "a $1 placeholder with .bind(), and prose that begins with \"Select\""
+}

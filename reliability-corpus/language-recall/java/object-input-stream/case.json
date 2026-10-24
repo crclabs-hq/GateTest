@@ -1,0 +1,15 @@
+{
+  "title": "Java native deserialization of untrusted bytes",
+  "source": {
+    "title": "OWASP Deserialization Cheat Sheet",
+    "url": "https://cheatsheetseries.owasp.org/cheatsheets/Deserialization_Cheat_Sheet.html"
+  },
+  "cwe": "CWE-502",
+  "bad": [
+    "bad.java"
+  ],
+  "quiet": [
+    "quiet.java"
+  ],
+  "quietIdiom": "ObjectOutputStream (writing, not reading), and a JSON mapper reading a declared type"
+}

@@ -126,3 +126,31 @@ describe('PrSizeModule — a whole-file deletion is reviewed by its header, not 
     assert.deepEqual(failing(c, 'pr-size:file-too-large').map((x) => x.name), ['pr-size:file-too-large:gone.txt']);
   });
 });
+
+// PR #6537 (move 11): website/app/data/language-recall.json is written by
+// `node scripts/language-recall.js --write-json` — a measurement, read for
+// shape, like a lockfile. Its 513 generated lines tripped the 500-line
+// per-file ceiling in the repo's own self-scan. The repo config excludes
+// that one generated file; the hand-written code beside it still counts.
+describe('PrSizeModule — the repo config excludes generated recall data, not code beside it', () => {
+  const root = path.join(__dirname, '..');
+  const cfg = JSON.parse(fs.readFileSync(path.join(root, '.gatetest.json'), 'utf8'));
+  const patterns = (cfg.modules.prSize.excludePatterns || []).map((p) => new RegExp(p));
+  const mod = new PrSizeModule();
+
+  it('the generated file names its generator, and that generator exists', () => {
+    const data = JSON.parse(fs.readFileSync(path.join(root, 'website/app/data/language-recall.json'), 'utf8'));
+    assert.equal(data.source, 'scripts/language-recall.js');
+    assert.ok(fs.existsSync(path.join(root, data.source)));
+  });
+
+  it('NEGATIVE: website/app/data/language-recall.json is excluded', () => {
+    assert.ok(mod._isExcluded('website/app/data/language-recall.json', patterns));
+  });
+
+  it('POSITIVE: the hand-written reader and another data file still count', () => {
+    for (const p of ['website/app/lib/language-recall.js', 'website/app/data/site-stats.json', 'reliability-corpus/language-recall.json', 'src/core/reliability/language-recall.js']) {
+      assert.ok(!mod._isExcluded(p, patterns), p);
+    }
+  });
+});

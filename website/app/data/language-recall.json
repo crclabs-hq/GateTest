@@ -1,0 +1,513 @@
+{
+  "schemaVersion": 1,
+  "source": "scripts/language-recall.js",
+  "corpus": "reliability-corpus/language-recall",
+  "generatedAt": "2026-10-16T14:53:32.838Z",
+  "engineVersion": "1.62.0",
+  "languages": [
+    {
+      "language": "go",
+      "displayName": "Go",
+      "cases": 7,
+      "expected": 8,
+      "caught": 7,
+      "falsePositives": 0,
+      "quietCases": 7,
+      "quietCasesClean": 7,
+      "caseRows": [
+        {
+          "id": "go/defer-in-loop",
+          "title": "defer inside a loop",
+          "source": {
+            "title": "staticcheck SA9001 — defers in range loops may not run when you expect them to",
+            "url": "https://staticcheck.dev/docs/checks/#SA9001"
+          },
+          "cwe": "CWE-772",
+          "quietIdiom": "the loop body wrapped in a closure, and a helper function per resource",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "go/http-no-timeout",
+          "title": "HTTP server with no timeouts",
+          "source": {
+            "title": "Cloudflare — The complete guide to Go net/http timeouts",
+            "url": "https://blog.cloudflare.com/the-complete-guide-to-golang-net-http-timeouts/"
+          },
+          "cwe": "CWE-400",
+          "quietIdiom": "an http.Server value with read and write timeouts, then its own ListenAndServe",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "go/ignored-error",
+          "title": "Error return discarded with _",
+          "source": {
+            "title": "errcheck — checks that you checked errors",
+            "url": "https://github.com/kisielk/errcheck"
+          },
+          "cwe": "CWE-252",
+          "quietIdiom": "the comma-ok form of a type assertion, which discards a bool and not an error",
+          "lineRuleLimit": null,
+          "expected": 2,
+          "caught": 2,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "go/nil-map-write",
+          "title": "write to a nil map",
+          "source": {
+            "title": "The Go Blog — Go maps in action",
+            "url": "https://go.dev/blog/maps"
+          },
+          "cwe": "CWE-476",
+          "quietIdiom": "the map allocated on first use",
+          "lineRuleLimit": "Whether c.hits can be nil depends on every constructor of Counter and every path to Hit: type and data-flow knowledge that a per-line rule does not have.",
+          "expected": 1,
+          "caught": 0,
+          "missedRules": [
+            "nil-map-write"
+          ],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "go/panic-in-library",
+          "title": "panic on bad input in library code",
+          "source": {
+            "title": "Effective Go — Panic",
+            "url": "https://go.dev/doc/effective_go#panic"
+          },
+          "cwe": "CWE-248",
+          "quietIdiom": "panic in func init(), a Must* helper, and the word panic inside a log message",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "go/sql-sprintf",
+          "title": "SQL built with fmt.Sprintf",
+          "source": {
+            "title": "OWASP SQL Injection Prevention Cheat Sheet",
+            "url": "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
+          },
+          "cwe": "CWE-89",
+          "quietIdiom": "a $1 placeholder with the value as an argument, an integer %d, and prose that begins with \"select\"",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "go/tls-insecure-skip-verify",
+          "title": "TLS certificate verification switched off",
+          "source": {
+            "title": "gosec G402 — TLS InsecureSkipVerify set true",
+            "url": "https://github.com/securego/gosec"
+          },
+          "cwe": "CWE-295",
+          "quietIdiom": "InsecureSkipVerify bound to an operator's config flag rather than the literal true",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        }
+      ]
+    },
+    {
+      "language": "python",
+      "displayName": "Python",
+      "cases": 8,
+      "expected": 9,
+      "caught": 8,
+      "falsePositives": 0,
+      "quietCases": 8,
+      "quietCasesClean": 8,
+      "caseRows": [
+        {
+          "id": "python/bare-except",
+          "title": "bare except: that swallows everything",
+          "source": {
+            "title": "PEP 8 — Programming Recommendations",
+            "url": "https://peps.python.org/pep-0008/#programming-recommendations"
+          },
+          "cwe": "CWE-396",
+          "quietIdiom": "a bare except: that cleans up and re-raises, the form PEP 8 allows",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "python/eval-of-input",
+          "title": "eval() of request input",
+          "source": {
+            "title": "Python documentation — eval() and ast.literal_eval()",
+            "url": "https://docs.python.org/3/library/functions.html#eval"
+          },
+          "cwe": "CWE-95",
+          "quietIdiom": "ast.literal_eval, a method named eval, and the word eval() inside an error message",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "python/mutable-default-set",
+          "title": "mutable default argument built with set()",
+          "source": {
+            "title": "The Hitchhiker's Guide to Python — Mutable Default Arguments",
+            "url": "https://docs.python-guide.org/writing/gotchas/#mutable-default-arguments"
+          },
+          "cwe": null,
+          "quietIdiom": "None as the default with the set built inside, and an immutable tuple default",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "python/shell-injection",
+          "title": "formatted command string run through a shell",
+          "source": {
+            "title": "Python documentation — subprocess security considerations",
+            "url": "https://docs.python.org/3/library/subprocess.html#security-considerations"
+          },
+          "cwe": "CWE-78",
+          "quietIdiom": "an argument list without shell=True, and a constant command with shell=True",
+          "lineRuleLimit": null,
+          "expected": 2,
+          "caught": 2,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "python/sql-built-before-execute",
+          "title": "SQL concatenated on one line, executed on the next",
+          "source": {
+            "title": "OWASP SQL Injection Prevention Cheat Sheet",
+            "url": "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
+          },
+          "cwe": "CWE-89",
+          "quietIdiom": "the query held in a variable with a %s placeholder and the value passed separately",
+          "lineRuleLimit": "The string is built on one line and reaches execute() through a variable on another; joining the two is data flow, which a per-line rule cannot do.",
+          "expected": 1,
+          "caught": 0,
+          "missedRules": [
+            "sql-concat"
+          ],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "python/sql-fstring",
+          "title": "SQL built with an f-string",
+          "source": {
+            "title": "psycopg — the problem with the query parameters",
+            "url": "https://www.psycopg.org/docs/usage.html#the-problem-with-the-query-parameters"
+          },
+          "cwe": "CWE-89",
+          "quietIdiom": "a %s placeholder with a parameter tuple, and an f-string with no hole",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "python/sql-percent-format",
+          "title": "SQL interpolated with the % operator",
+          "source": {
+            "title": "psycopg — the problem with the query parameters",
+            "url": "https://www.psycopg.org/docs/usage.html#the-problem-with-the-query-parameters"
+          },
+          "cwe": "CWE-89",
+          "quietIdiom": "the driver's own %s placeholder with a parameter tuple, which the old rule flagged as injection",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "python/yaml-unsafe-load",
+          "title": "yaml.load with the full loader",
+          "source": {
+            "title": "PyYAML — yaml.load(input) deprecation",
+            "url": "https://github.com/yaml/pyyaml/wiki/PyYAML-yaml.load(input)-Deprecation"
+          },
+          "cwe": "CWE-502",
+          "quietIdiom": "yaml.safe_load, and yaml.load with Loader=yaml.SafeLoader",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        }
+      ]
+    },
+    {
+      "language": "java",
+      "displayName": "Java",
+      "cases": 7,
+      "expected": 7,
+      "caught": 6,
+      "falsePositives": 0,
+      "quietCases": 7,
+      "quietCasesClean": 7,
+      "caseRows": [
+        {
+          "id": "java/cipher-ecb",
+          "title": "AES requested without a mode (ECB by default)",
+          "source": {
+            "title": "Find Security Bugs — ECB_MODE",
+            "url": "https://find-sec-bugs.github.io/bugs.htm#ECB_MODE"
+          },
+          "cwe": "CWE-327",
+          "quietIdiom": "AES/GCM/NoPadding, and RSA/ECB/OAEP, where \"ECB\" names no block mode",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "java/empty-catch",
+          "title": "empty catch block over two lines",
+          "source": {
+            "title": "Checkstyle — EmptyCatchBlock",
+            "url": "https://checkstyle.org/checks/blocks/emptycatchblock.html"
+          },
+          "cwe": "CWE-390",
+          "quietIdiom": "a catch whose parameter is named ignored, one whose body is a comment saying why, and one that restores the interrupt flag",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "java/object-input-stream",
+          "title": "Java native deserialization of untrusted bytes",
+          "source": {
+            "title": "OWASP Deserialization Cheat Sheet",
+            "url": "https://cheatsheetseries.owasp.org/cheatsheets/Deserialization_Cheat_Sheet.html"
+          },
+          "cwe": "CWE-502",
+          "quietIdiom": "ObjectOutputStream (writing, not reading), and a JSON mapper reading a declared type",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "java/print-stack-trace",
+          "title": "printStackTrace() instead of logging",
+          "source": {
+            "title": "CWE-209 — Generation of Error Message Containing Sensitive Information",
+            "url": "https://cwe.mitre.org/data/definitions/209.html"
+          },
+          "cwe": "CWE-209",
+          "quietIdiom": "a logger call with the exception, and printStackTrace(PrintWriter) used to capture a trace as text",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "java/sql-built-before-execute",
+          "title": "OWASP's own example: SQL concatenated, then executed",
+          "source": {
+            "title": "OWASP SQL Injection Prevention Cheat Sheet",
+            "url": "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
+          },
+          "cwe": "CWE-89",
+          "quietIdiom": "the same query as a PreparedStatement",
+          "lineRuleLimit": "The query string is built on one line and executed through a variable on another; joining the two is data flow, which a per-line rule cannot do.",
+          "expected": 1,
+          "caught": 0,
+          "missedRules": [
+            "sql-concat"
+          ],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "java/sql-concat",
+          "title": "SQL concatenated into executeQuery",
+          "source": {
+            "title": "OWASP SQL Injection Prevention Cheat Sheet",
+            "url": "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
+          },
+          "cwe": "CWE-89",
+          "quietIdiom": "a PreparedStatement with a ? placeholder, and a query that concatenates only a compile-time constant",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "java/string-reference-eq",
+          "title": "String compared with ==",
+          "source": {
+            "title": "SpotBugs — ES_COMPARING_STRINGS_WITH_EQ",
+            "url": "https://spotbugs.readthedocs.io/en/stable/bugDescriptions.html#es-comparison-of-string-objects-using-or-es-comparing-strings-with-eq"
+          },
+          "cwe": "CWE-597",
+          "quietIdiom": "\"admin\".equals(role), a char compared with a quote character, a null check, and == inside a log message",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        }
+      ]
+    },
+    {
+      "language": "rust",
+      "displayName": "Rust",
+      "cases": 6,
+      "expected": 8,
+      "caught": 7,
+      "falsePositives": 0,
+      "quietCases": 6,
+      "quietCasesClean": 6,
+      "caseRows": [
+        {
+          "id": "rust/panic-in-library",
+          "title": "panic! on bad input in a library",
+          "source": {
+            "title": "The Rust Programming Language — To panic! or Not to panic!",
+            "url": "https://doc.rust-lang.org/book/ch09-03-to-panic-or-not-to-panic.html"
+          },
+          "cwe": "CWE-248",
+          "quietIdiom": "returning a Result, std::panic::set_hook, and the word panic!( inside a string",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "rust/placeholder-macro",
+          "title": "todo!() and unimplemented!() with a message",
+          "source": {
+            "title": "Rust standard library — macro todo!",
+            "url": "https://doc.rust-lang.org/std/macro.todo.html"
+          },
+          "cwe": "CWE-248",
+          "quietIdiom": "a TODO comment and a function whose name starts with todo",
+          "lineRuleLimit": null,
+          "expected": 2,
+          "caught": 2,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "rust/refcell-double-borrow",
+          "title": "two live borrow_mut() on one RefCell",
+          "source": {
+            "title": "The Rust Programming Language — RefCell<T> and the interior mutability pattern",
+            "url": "https://doc.rust-lang.org/book/ch15-05-interior-mutability.html"
+          },
+          "cwe": "CWE-248",
+          "quietIdiom": "the first borrow dropped in its own scope before the second",
+          "lineRuleLimit": "The panic needs both borrows alive at once; knowing the first guard is still in scope on the second line is ownership analysis, which a per-line rule cannot do.",
+          "expected": 1,
+          "caught": 0,
+          "missedRules": [
+            "refcell-double-borrow"
+          ],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "rust/sql-format",
+          "title": "SQL built with format!",
+          "source": {
+            "title": "sqlx — query() and SQL injection",
+            "url": "https://docs.rs/sqlx/latest/sqlx/fn.query.html"
+          },
+          "cwe": "CWE-89",
+          "quietIdiom": "a $1 placeholder with .bind(), and prose that begins with \"Select\"",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "rust/unsafe-undocumented",
+          "title": "unsafe block with no SAFETY comment",
+          "source": {
+            "title": "Clippy — undocumented_unsafe_blocks",
+            "url": "https://rust-lang.github.io/rust-clippy/master/index.html#undocumented_unsafe_blocks"
+          },
+          "cwe": null,
+          "quietIdiom": "the same block under a // SAFETY: comment that states the invariant",
+          "lineRuleLimit": null,
+          "expected": 1,
+          "caught": 1,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        },
+        {
+          "id": "rust/unwrap-on-hot-path",
+          "title": ".unwrap() on a Result in the request path",
+          "source": {
+            "title": "Cloudflare — outage on 18 November 2025",
+            "url": "https://blog.cloudflare.com/18-november-2025-outage/"
+          },
+          "cwe": "CWE-248",
+          "quietIdiom": "a Mutex or RwLock guard's unwrap (the standard library's own idiom), unwrap_or, and a lifetime-annotated signature",
+          "lineRuleLimit": null,
+          "expected": 2,
+          "caught": 2,
+          "missedRules": [],
+          "falsePositives": [],
+          "quietClean": true
+        }
+      ]
+    }
+  ]
+}

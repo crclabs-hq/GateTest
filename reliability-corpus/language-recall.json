@@ -1,0 +1,25 @@
+{
+  "_comment": [
+    "Floors for the per-language recall corpus in reliability-corpus/language-recall/.",
+    "",
+    "WHY THIS FILE EXISTS. Until 2026-10-15 the Go, Python, Java and Rust rules had one",
+    "planted bug between them (known-bad/go-ignored-error) and were otherwise held only to",
+    "a blocking CEILING on real repositories — which a scanner that finds nothing passes.",
+    "Measured on the engine before that date: Go caught 3 of 8 planted bugs with 5 false",
+    "positives, Python 3 of 9 with 5, Java 1 of 7 with 1, Rust 3 of 8 with 3.",
+    "",
+    "minCaught is a FLOOR: it only rises. maxFalsePositives is a CEILING: it only falls.",
+    "`node scripts/language-recall.js --ratchet` moves both toward the current run and",
+    "never the other way. Lowering a floor to make a build pass is how a rule silently",
+    "stops catching what it claims; treat it as the finding it is.",
+    "",
+    "The bugs a per-line rule cannot see (each case's lineRuleLimit) are counted as misses",
+    "on purpose — they are what the parser proposal in the move-11 PR is for."
+  ],
+  "languages": {
+    "go": { "minCaught": 7, "maxFalsePositives": 0 },
+    "python": { "minCaught": 8, "maxFalsePositives": 0 },
+    "java": { "minCaught": 6, "maxFalsePositives": 0 },
+    "rust": { "minCaught": 7, "maxFalsePositives": 0 }
+  }
+}

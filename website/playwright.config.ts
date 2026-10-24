@@ -31,6 +31,7 @@ const MATRIX_SPECS = [
   "**/onboarding-private-links-hidden.spec.ts",
   "**/onboarding-scanner-progress-and-errors.spec.ts",
   "**/onboarding-signin-saves-the-scan.spec.ts",
+  "**/precision-language-recall.spec.ts",
   "**/tap-targets.spec.ts",
   "**/trust-fp-counter.spec.ts",
 ];

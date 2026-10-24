@@ -1,0 +1,16 @@
+{
+  "title": "OWASP's own example: SQL concatenated, then executed",
+  "source": {
+    "title": "OWASP SQL Injection Prevention Cheat Sheet",
+    "url": "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
+  },
+  "cwe": "CWE-89",
+  "bad": [
+    "bad.java"
+  ],
+  "quiet": [
+    "quiet.java"
+  ],
+  "quietIdiom": "the same query as a PreparedStatement",
+  "lineRuleLimit": "The query string is built on one line and executed through a variable on another; joining the two is data flow, which a per-line rule cannot do."
+}

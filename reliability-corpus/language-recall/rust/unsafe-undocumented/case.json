@@ -1,0 +1,14 @@
+{
+  "title": "unsafe block with no SAFETY comment",
+  "source": {
+    "title": "Clippy — undocumented_unsafe_blocks",
+    "url": "https://rust-lang.github.io/rust-clippy/master/index.html#undocumented_unsafe_blocks"
+  },
+  "bad": [
+    "bad.rs"
+  ],
+  "quiet": [
+    "quiet.rs"
+  ],
+  "quietIdiom": "the same block under a // SAFETY: comment that states the invariant"
+}

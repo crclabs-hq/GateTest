@@ -1,0 +1,15 @@
+{
+  "title": "formatted command string run through a shell",
+  "source": {
+    "title": "Python documentation — subprocess security considerations",
+    "url": "https://docs.python.org/3/library/subprocess.html#security-considerations"
+  },
+  "cwe": "CWE-78",
+  "bad": [
+    "bad.py"
+  ],
+  "quiet": [
+    "quiet.py"
+  ],
+  "quietIdiom": "an argument list without shell=True, and a constant command with shell=True"
+}
