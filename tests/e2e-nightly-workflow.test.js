@@ -158,6 +158,8 @@ function shapeProblems(text) {
   // The command, not the words: the N3 guard's own NOT CHECKED line names "next dev".
   if (/\bnpm run dev\b/.test(text)) problems.push('next dev is ruled out (OOM-killed at 12.7 GB; cold compile misses the webServer timeout)');
   if (!/npm run build/.test(text)) problems.push('the production build step is missing');
+  // Our own bashSafety rule (pipe-true) blocks a `|| true` in the full scan — gate run 376 measured it.
+  if (/\|\|\s*true\b/.test(text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'))) problems.push('a `|| true` masks a failure (bashSafety pipe-true blocks the gate)');
   return problems;
 }
 
@@ -213,6 +215,7 @@ describe(`${WORKFLOW}: shape`, () => {
       [text.replace('      - name: Verdict — what was NOT checked\n        if: always()', '      - name: Verdict — what was NOT checked'), /run after a failure/],
       [text.replace('        continue-on-error: true\n        uses: actions/upload-artifact@v4', '        uses: actions/upload-artifact@v4').replace('      - name: Run Playwright\n', '      - name: Run Playwright\n        continue-on-error: true\n'), /continue-on-error on Run Playwright/],
       [text.replace('uses: actions/cache@v4', 'uses: some-org/cache@v4'), /outside Gluecron's built-ins|not actions\/cache/],
+      [text.replace('git status --short -- website/AGENTS.md website/app/data/\n', 'git status --short -- website/AGENTS.md website/app/data/ || true\n'), /\|\| true/],
       [text.replace('          set -o pipefail\n          D=.gatetest-e2e', '          D=.gatetest-e2e'), /no pipefail/],
       [text.replace(' || echo "results: results.json is not a Playwright JSON report, so the pass/fail/skip counts are unknown" >> "$NC"', ''), /non-report results\.json/],
       [text.replace("grep -Eq '\\bdev\\b'", "grep -Eq 'never-matches'"), /refuse a config whose CI server is next dev/],

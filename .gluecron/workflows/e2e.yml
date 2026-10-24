@@ -103,7 +103,7 @@ jobs:
         run: |
           echo "node=$(node --version 2>/dev/null || echo none) npm=$(npm --version 2>/dev/null || echo none) bun=$(bun --version 2>/dev/null || echo none)"
           echo "git=$(git --version)"
-          grep -E "MemTotal|MemAvailable" /proc/meminfo || true
+          if [ -r /proc/meminfo ]; then grep -E "MemTotal|MemAvailable" /proc/meminfo; fi
           echo "cgroup memory.max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo unreadable)"
           echo "nproc=$(nproc)"; df -h . | tail -1
           echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -392,7 +392,12 @@ jobs:
               echo "could not check out $f (not tracked here?)"
             fi
           done
-          git status --short -- website/AGENTS.md website/app/data/ || true
+          # No pipe-to-true here: our own bashSafety rule (pipe-true) blocks it, and
+          # the only way `git status` fails is outside a repository, which the
+          # loop above has already reported.
+          if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            git status --short -- website/AGENTS.md website/app/data/
+          fi
 
       # Proves: the three states. Red on purpose when anything was NOT
       # CHECKED, red when Playwright failed (with the counts and the failing
