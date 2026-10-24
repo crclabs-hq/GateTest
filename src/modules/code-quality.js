@@ -481,11 +481,15 @@ class CodeQualityModule extends BaseModule {
    * @returns {boolean}
    */
   _isDeliberateLogging(rawLine, deliberate = null) {
-    if (/\bverbose\b/i.test(rawLine) || /process\.env\.DEBUG\b/.test(rawLine)) return true;
     // Structure, not words on the line (src/core/console-intent.js): a call
-    // behind a debug/verbose flag or early-return guard, the default branch
-    // of a replaceable reporter, or a one-string deprecation notice. A thunk,
-    // so the file is only read structurally when the answer matters.
+    // behind a debug/verbose flag the caller or the environment controls, or
+    // behind an early-return guard on one; the default branch of a
+    // replaceable reporter; a one-string deprecation notice. A thunk, so the
+    // file is only read structurally when the answer matters. The word
+    // `verbose` (or `process.env.DEBUG`) anywhere on the line used to be
+    // enough; that judged `if (verbose)` deliberate however `verbose` was set
+    // — `{ verbose = !false } = {}` included (review of #6980) — so the
+    // structural proof is now the only one.
     return typeof deliberate === 'function' && Boolean(deliberate());
   }
 

@@ -18,7 +18,7 @@
 //           console.log("DEPRECATION: action_cable.js has been renamed …")
 //
 // Each is read from structure (src/core/console-intent.js) and drops to a
-// WARNING — still reported, as the existing `verbose`-on-the-line rule does.
+// WARNING — still reported.
 // The positive controls are the half that matters: the same shapes with the
 // guard negated, widened, misplaced or doing more, and hono's real
 // src/jsx/streaming.ts:186 leftover, all stay blocking errors.
@@ -35,19 +35,20 @@ const { GateTestConfig } = require('../src/core/config');
 
 const PKG = JSON.stringify({ name: 'lib', version: '1.0.0', main: 'src/index.js' });
 
-/** { line: severity } for console findings in src/a.js of a published package. */
-async function consoleSeverities(source) {
+/** { line: severity } for console findings in src/a.js of a published package (plus any `extra` files). */
+async function consoleSeverities(source, extra = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-clog-deliberate-'));
   try {
     fs.writeFileSync(path.join(root, 'package.json'), PKG);
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(path.join(root, 'src', 'a.js'), source);
+    for (const [rel, body] of Object.entries(extra)) fs.writeFileSync(path.join(root, rel), body);
     const checks = [];
     const result = { addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); }, addInfo() {} };
     await new CodeQualityModule().run(result, new GateTestConfig(root));
     const out = {};
     for (const c of checks) {
-      if (c.passed || !/console\.log/.test(c.id)) continue;
+      if (c.passed || !/console\.log/.test(c.id) || c.meta.file !== 'src/a.js') continue;
       out[c.meta.line] = c.meta.severity || 'error';
     }
     return out;
@@ -62,8 +63,23 @@ describe('console — opt-in diagnostics behind a debug/verbose flag', () => {
     assert.deepStrictEqual(await consoleSeverities(src), { 3: 'warning' });
   });
 
-  it('warning: braceless `if (this.isDebug && ready) console.log(x)`', async () => {
-    assert.deepStrictEqual(await consoleSeverities('export function f(ready, x) {\n  if (this.isDebug && ready) console.log(x)\n}\n'), { 2: 'warning' });
+  it('warning: braceless `if (opts.isDebug && ready) console.log(x)` on a parameter', async () => {
+    assert.deepStrictEqual(await consoleSeverities('export function f(opts, ready, x) {\n  if (opts.isDebug && ready) console.log(x)\n}\n'), { 2: 'warning' });
+  });
+
+  it('warning: `opts.verbose && console.log(x)` on a parameter; POSITIVE CONTROL: the same on a module-level `verbose`', async () => {
+    assert.deepStrictEqual(await consoleSeverities('export function f(opts, x) {\n  opts.verbose && console.log(x)\n}\n'), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities('let verbose = load()\nexport function f(x) {\n  verbose && console.log(x)\n}\n'), { 3: 'error' });
+  });
+
+  it('warning: TypeScript return types between the parameters and the body (hono `(c, options): string => {`)', async () => {
+    assert.deepStrictEqual(await consoleSeverities('export const detect = (c: Context, options: Opts): string => {\n  if (options.debug) {\n    console.log(c)\n  }\n  return c\n}\n'), { 3: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities('export function f(opts: Opts, x: number): Promise<void> {\n  if (opts.verbose) console.log(x)\n}\n'), { 2: 'warning' });
+  });
+
+  it('warning: a flag destructured from a parameter, in the signature or at the top of the body', async () => {
+    assert.deepStrictEqual(await consoleSeverities('export function f(x, { debug }) {\n  if (debug) console.log(x)\n}\n'), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities('export function f(x, opts) {\n  const { verbose } = opts\n  if (verbose) console.log(x)\n}\n'), { 3: 'warning' });
   });
 
   it('warning: hono dev/index.ts — after `if (!opts?.verbose) { return }`; the line BEFORE the guard stays an error', async () => {
@@ -129,6 +145,115 @@ describe('console — opt-in diagnostics behind a debug/verbose flag', () => {
   it('POSITIVE CONTROL: hono streaming.ts:186 — console.log(err) in a runtime .catch stays an error', async () => {
     const src = "export function render(p, onError) {\n  return p.catch((err) => {\n    console.log(err)\n    onError(err)\n    return ''\n  })\n}\n";
     assert.deepStrictEqual(await consoleSeverities(src), { 3: 'error' });
+  });
+});
+
+// Review of #6980 (comment a3e8a807): the "never switched on" proof read one
+// file and two write forms. A flag now counts only when its ROOT is a
+// parameter (or destructured from one) or process.env, and no write of any
+// form turns it on. Each reviewer fixture blocked on 8f88de4f and was a
+// warning on 701c6d14; each must stay an error.
+describe('console — the flag must be the caller\'s switch (review of #6980)', () => {
+  it('c1: a flag imported from another module (`export const DEBUG = true` there)', async () => {
+    const src = "import { DEBUG } from './config';\nexport function charge(card) {\n  if (DEBUG) console.log('charging', card.number, card.cvv);\n  return card;\n}\n";
+    assert.deepStrictEqual(await consoleSeverities(src, { 'src/config.js': 'export const DEBUG = true;\n' }), { 3: 'error' });
+  });
+
+  it('c2: a module-level flag computed `|| true`', async () => {
+    const src = "const debug = process.env.NODE_ENV !== 'production' || true;\nexport function charge(card) {\n  if (debug) { console.log('charging', card); }\n  return card;\n}\n";
+    assert.deepStrictEqual(await consoleSeverities(src), { 3: 'error' });
+  });
+
+  it('c3: an options object assembled with Object.assign from a required defaults module', async () => {
+    const src = "const defaults = require('./defaults');\nmodule.exports = function charge(card, opts) {\n  const options = Object.assign({}, defaults, opts);\n  if (options.debug) console.log('charging', card);\n  return card;\n};\n";
+    assert.deepStrictEqual(await consoleSeverities(src, { 'src/defaults.js': 'module.exports = { debug: true };\n' }), { 4: 'error' });
+  });
+
+  it('c4: a bracket write `options[\'debug\'] = true`', async () => {
+    const src = "const options = {};\noptions['debug'] = true;\nmodule.exports = function charge(card) {\n  if (options.debug) console.log('charging', card);\n  return card;\n};\n";
+    assert.deepStrictEqual(await consoleSeverities(src), { 4: 'error' });
+  });
+
+  it('c4b: a bracket write on a PARAMETER flag still turns it on', async () => {
+    const src = "module.exports = function charge(card, options) {\n  options['debug'] = true;\n  if (options.debug) console.log('charging', card);\n  return card;\n};\n";
+    assert.deepStrictEqual(await consoleSeverities(src), { 3: 'error' });
+  });
+
+  it('c5: a destructured parameter defaulting to a truthy value', async () => {
+    const src = "module.exports = function charge(card, { verbose = !false } = {}) {\n  if (verbose) console.log('charging', card);\n  return card;\n};\n";
+    assert.deepStrictEqual(await consoleSeverities(src), { 2: 'error' });
+  });
+
+  it('c8: a module flag switched on by `debug = !!1`', async () => {
+    const src = "let debug = false;\nfunction enable() { debug = !!1; }\nenable();\nmodule.exports = function charge(card) {\n  if (debug) console.log('charging', card);\n  return card;\n};\n";
+    assert.deepStrictEqual(await consoleSeverities(src), { 5: 'error' });
+  });
+
+  it('a `this.` flag, a parameter rebound in the function, Object.assign into the parameter', async () => {
+    assert.deepStrictEqual(await consoleSeverities('export class A {\n  f(x) { if (this.isDebug) console.log(x) }\n}\n'), { 2: 'error' });
+    assert.deepStrictEqual(await consoleSeverities('export function f(x, opts) {\n  opts = opts || { debug: true }\n  if (opts.debug) console.log(x)\n}\n'), { 3: 'error' });
+    assert.deepStrictEqual(await consoleSeverities('export function f(x, opts) {\n  Object.assign(opts, load())\n  if (opts.debug) console.log(x)\n}\n'), { 3: 'error' });
+  });
+
+  it('an early-return guard on an imported flag is no guard', async () => {
+    const src = "import { VERBOSE } from './config';\nexport function f(x) {\n  if (!VERBOSE) return\n  console.log(x)\n}\n";
+    assert.deepStrictEqual(await consoleSeverities(src, { 'src/config.js': 'export const VERBOSE = true;\n' }), { 4: 'error' });
+  });
+
+  it('still a warning: a falsy-literal default in the file (hono language.ts: `debug: false` in DEFAULT_OPTIONS)', async () => {
+    const src = 'export const DEFAULT_OPTIONS = { debug: false }\nexport const detect = (c, options) => {\n  if (options.debug) {\n    console.log(c)\n  }\n}\n';
+    assert.deepStrictEqual(await consoleSeverities(src), { 4: 'warning' });
+  });
+});
+
+describe('console-intent — linear on large and deeply nested files (review of #6980)', () => {
+  const { deliberateConsoleReason } = require('../src/core/console-intent');
+  const { maskSource } = require('../src/core/source-strip');
+  const timed = (src) => {
+    const raw = src.split('\n');
+    const masked = maskSource(src, 'a.js').split('\n');
+    const t = Date.now();
+    raw.forEach((l, i) => { const k = l.indexOf('console.log'); if (k >= 0) deliberateConsoleReason(raw, masked, i, k); });
+    return Date.now() - t;
+  };
+
+  it('a 600 KB block with one call (16 s before the fix) stays under 2 s', () => {
+    let b = 'export function init(root) {\n  if (typeof window !== "undefined") {\n';
+    for (let i = 0; i < 16000; i++) b += `    var v${i} = compute(${i}, root);\n`;
+    b += '    console.log("ready");\n  }\n  return root;\n}\n';
+    assert.ok(b.length > 590000);
+    const ms = timed(b);
+    assert.ok(ms < 2000, `${ms} ms`);
+  });
+
+  it('3 000 nested ifs around one call (186 s before) stay under 2 s', () => {
+    let b = 'export function g(x) {\n';
+    for (let i = 0; i < 3000; i++) b += 'if (x) {\n';
+    b += 'console.log(x);\n';
+    for (let i = 0; i < 3000; i++) b += '}\n';
+    b += '}\n';
+    const ms = timed(b);
+    assert.ok(ms < 2000, `${ms} ms`);
+  });
+
+  it('4 000 calls under 20 nested ifs (14 s before) stay under 2 s', () => {
+    let b = 'export function g(x) {\n';
+    for (let i = 0; i < 20; i++) b += 'if (x) {\n';
+    for (let k = 0; k < 4000; k++) b += `console.log(x, ${k}); y${k}();\n`;
+    for (let i = 0; i < 20; i++) b += '}\n';
+    b += '}\n';
+    const ms = timed(b);
+    assert.ok(ms < 2000, `${ms} ms`);
+  });
+
+  it('4 000 calls in one else block of a reporter, and 4 000 debug-guarded calls, stay under 2 s', () => {
+    let b = 'export function g(cb, opts, x) {\n  if (cb) { cb(x) } else {\n';
+    for (let k = 0; k < 4000; k++) b += `    console.log(x);\n`;
+    b += '  }\n';
+    for (let k = 0; k < 4000; k++) b += `  if (opts.debug) console.log(x, ${k});\n`;
+    b += '}\n';
+    const ms = timed(b);
+    assert.ok(ms < 2000, `${ms} ms`);
   });
 });
 

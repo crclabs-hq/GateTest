@@ -88,10 +88,15 @@ describe('codeQuality: console.* severity by context', () => {
     assert.strictEqual(sev('src/__tests__/a.test.js', "console.log(err);", tmp), 'info');
   });
 
-  it('warns when the log is guarded by a verbose flag', () => {
+  // REVISED 2026-10-24 (review of #6980): the word `verbose` on the line no
+  // longer decides. Whether a flag is the caller's switch is read from the
+  // file's structure (src/core/console-intent.js), which a bare line cannot
+  // show — so a line alone keeps the default. The structural cases, both
+  // ways, are pinned in tests/code-quality-console-deliberate.test.js.
+  it('a verbose-looking line ALONE is not proof of an opt-in flag', () => {
     scaffold(tmp, PUBLISHED, {});
-    assert.strictEqual(sev('lib/boot.js', "  verbose && console.log('mounted');", tmp), 'warning');
-    assert.strictEqual(sev('lib/boot.js', "  if (options.verbose) console.log('x');", tmp), 'warning');
+    assert.strictEqual(sev('lib/boot.js', "  verbose && console.log('mounted');", tmp), undefined);
+    assert.strictEqual(sev('lib/boot.js', "  if (options.verbose) console.log('x');", tmp), undefined);
   });
 
   it('warns in an application repo — console.log in an app is not a defect', () => {
