@@ -48,7 +48,16 @@ function withHealLog(inner, initialRows = []) {
   async function routed(strings, ...values) {
     const text = statementText(strings);
     if (!text.includes('heal_log')) return inner(strings, ...values);
-    if (text.startsWith('create table') || text.startsWith('alter table') || text.startsWith('create index')) return [];
+    if (text.startsWith('create table') || text.startsWith('alter table') || text.startsWith('create index') || text.startsWith('create unique index')) return [];
+    if (text.includes('as duplicates from')) {
+      const seen = new Map();
+      for (const r of rows) {
+        if (r.source_id == null) continue;
+        const k = `${r.kind}\u0000${r.source_id}`;
+        seen.set(k, (seen.get(k) || 0) + 1);
+      }
+      return [{ duplicates: [...seen.values()].filter((n) => n > 1).length }];
+    }
     if (text.startsWith("update heal_log set status = 'legacy'")) {
       for (const r of rows) if (r.status === 'observed' && r.diagnosis !== null) r.status = 'legacy';
       return [];
@@ -92,7 +101,7 @@ function withHealLog(inner, initialRows = []) {
     if (text.includes("set status = 'proposed'")) {
       const [proposalUrl, id] = values;
       const r = rows.find((x) => x.id === id);
-      if (r) Object.assign(r, { status: 'proposed', proposal_url: proposalUrl });
+      if (r) Object.assign(r, { status: 'proposed', proposal_url: proposalUrl, failure_reason: null });
       return [];
     }
     if (text.includes("set status = 'failed'")) {

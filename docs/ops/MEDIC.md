@@ -167,7 +167,7 @@ KI #119 (a) folds that spend under the medic's decision loop:
   recorded `skipped: autopilot off` and the board updates.
 - **Rungs (b) and (c)** are unchanged; the fixer rung is next.
 
-## The fixer rung (phase 2, rung a part 2 — shipped 2026-10-24)
+## The fixer rung (phase 2, rung a part 2 — merged 2026-10-24, PR 6965)
 
 The AI CI fixer, folded under the same decision loop. The GitHub-era
 `scripts/ai-ci-fixer.js` is a CLI step for customer repositories and is
@@ -208,7 +208,27 @@ control.
   not readable as JSON — nothing is spent then —, the diagnosis names no
   file or a refused path, the file not readable, the patch does not apply,
   the API refused): the row is `failed` with the exact reason, the
-  diagnosis stays on it, and `escalate` pages with it.
+  diagnosis stays on it, and `escalate` pages with it. **One failure is
+  re-treatable** (review of PR 6965, H3): a row whose `failure_reason`
+  starts with `run logs not readable` (the one constant
+  `REASON_LOGS_UNREADABLE` in fixer.js) read nothing and spent nothing —
+  a transient 404, or a logs shape the reader did not know — so the next
+  sweep treats the SAME row again (`retreated: true` in the action detail;
+  `failure_reason` is cleared when it is then proposed). Every other
+  `failed`, `diagnosed` or `proposed` row is final for that run id.
+- **Redaction** (review of PR 6965, H1 / N4): the log tail and the failed
+  step names go through `redactSecrets` — `src/modules/secrets.js`, the
+  secrets scanner's own pattern table, one definition — BEFORE the model
+  sees them, and the `DIAGNOSIS:` text the model returns is redacted again
+  in `diagnose.js` (one site, for the surgeon's prompt too). A credential
+  the runner did not mask therefore reaches neither the prompt, heal_log,
+  the PR title or body, the commit message, the branch slug, the action
+  detail nor the escalation email; a clean log is byte-identical. The
+  step name behind the title, the commit message and the slug is one
+  helper, `stepLabel` (job prefix off, ANSI and control characters out,
+  redacted, one line, at most `STEP_LABEL_MAX_CHARS`). Not redacted: the
+  patch itself — it is the diff a reviewer reads, and the strict applier
+  only lets it change the one file.
 - **Budgets — the surgeon's, with its own switch** (`budget.js`
   `aiRungGate(deps, { control: 'fixer' })`, in this order, the control
   read BEFORE any ledger read):
@@ -240,7 +260,19 @@ control.
   (with the proposal URL) or `… failed (<reason>)`, nothing is spent
   again, and `escalate` pages (once per 24 h) with that URL — a red main
   with a draft PR waiting is a human's to review. A NEW failing run (a
-  new id) gets its own row and its own proposal.
+  new id) gets its own row and its own proposal. **The unique index**
+  (review of PR 6965, H2): `ensureHealLogTable` measures the duplicate
+  `(kind, source_id)` keys among the rows every sweep and creates
+  `idx_heal_log_kind_source_unique` (partial, `source_id IS NOT NULL`)
+  only when there are none — the legacy Sentry rows were deduped by
+  application code, so a duplicate pair may exist in production, and an
+  index over one would throw. While duplicates exist the index is skipped
+  with the count (`uniqueIndex: skipped: N duplicate …` in the function's
+  answer); a refusal from the database is reported, never thrown; and once
+  the index exists a second sweep racing past the `NOT EXISTS` reads the
+  unique violation as "the row exists" (`observe` swallows exactly
+  `23505`, nothing else). NOT CHECKED against production: whether the
+  legacy rows carry duplicates — the first sweep after deploy answers it.
 - **Stop rules** — the surgeon's, through the shared module
   (`website/app/lib/medic/propose.js`: `resolveHost`, `readSource`,
   `bookDiagnosis`, `proposeDraftPr`, `recordStoreFailure` — one definition

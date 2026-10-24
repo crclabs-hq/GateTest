@@ -29,6 +29,11 @@
 const { CHEAP_MODEL } = require('../engine-models');
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('../anthropic-config');
 const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('../prompt-injection-guard');
+// The secrets scanner's own redaction — one pattern table (review of PR
+// 6965, H1): whatever the model says in DIAGNOSIS is written to heal_log,
+// a PR body and an escalation email, so a credential it echoes or invents
+// is redacted here, the one place both prompts' answers are parsed.
+const { redactSecrets } = require('../../../../src/modules/secrets');
 
 const DIAGNOSE_MAX_TOKENS = 1024;
 const DIAGNOSE_TIMEOUT_MS = 45_000;
@@ -231,7 +236,8 @@ async function askModel(prompt, { fetch: fetchImpl, env }) {
 function parsedOrRefused(answer) {
   if (!answer.ok) return answer;
   const { text, ...rest } = answer;
-  return { ...rest, ...parseDiagnosis(text) };
+  const parsed = parseDiagnosis(text);
+  return { ...rest, ...parsed, diagnosis: redactSecrets(parsed.diagnosis) };
 }
 
 /**

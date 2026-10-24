@@ -1052,3 +1052,232 @@ describe('source-level invariants — the fixer never merges, never dispatches, 
     assert.doesNotMatch(doc, /fixer rung[^\n]*not built yet|Not built yet:\*\* the fixer/);
   });
 });
+
+// =============================================================================
+// Follow-ups from the adversarial review of PR 6965 (comment 04c91058):
+//   H1  redaction — a secret in the log tail, in a failed step's name, or
+//       echoed by the model never lands in heal_log, the PR, the commit, the
+//       branch, medic_actions or the email; a clean log is byte-identical
+//   N4  one step-label helper for the title / commit / branch slug
+//   H3  `run logs not readable` is re-treatable; every other failure is final
+//   H2  the (kind, source_id) unique index, created only when the legacy rows
+//       carry no duplicate key; a unique-violation race reads as "exists"
+// =============================================================================
+
+describe('fixer follow-ups (review 04c91058)', () => {
+  const KEY = `sk-${'a1'.repeat(24)}`; // built at run time: never a literal credential in the tree
+  const PAT = `ghp_${'B2c3'.repeat(9)}`;
+  const SECRET_RE = new RegExp(`${KEY}|${PAT}|${KEY.slice(0, 20)}|${PAT.slice(0, 12)}`);
+  const SECRET_LOG = `${LOG}\nAuthorization: Bearer ${KEY}\nusing token ${PAT}\n[exit 1 in 1234ms]`;
+
+  function secretLogs() {
+    const logs = logsAnswer();
+    logs.data.jobs[0].logs = SECRET_LOG;
+    logs.data.failedSteps = [`gate / Deploy with ${PAT}`];
+    logs.data.jobs[0].steps[1].name = `Deploy with ${PAT}`;
+    return logs;
+  }
+
+  it('H1: a secret in the log, in the step name and echoed by the model reaches neither the prompt, heal_log, the PR, the commit, the branch, the action detail nor the email', async () => {
+    const echo = `DIAGNOSIS: the key ${KEY} is hardcoded and the token ${PAT} is stale.\nFILE: ${FILE_PATH}\nPATCH:\n\`\`\`diff\n${BAD_PATCH}\n\`\`\`\nCONFIDENCE: HIGH`;
+    const sql = arm(withQueue(makeMockSql()));
+    const fetch = modelFetch(echo);
+    const gluecron = fakeGluecron({ logs: secretLogs() });
+    const { delivered } = await sweep(sql, { fetch, gluecron });
+    assert.equal(fetch.calls, 1);
+    const prompt = fetch.bodies[0].messages[0].content;
+    assert.doesNotMatch(prompt, SECRET_RE, 'redacted BEFORE the model sees the log');
+    assert.match(prompt, /\[REDACTED /);
+    assert.doesNotMatch(JSON.stringify(sql.state.healLog), SECRET_RE, 'heal_log');
+    assert.match(sql.state.healLog[0].diagnosis, /\[REDACTED /);
+    assert.doesNotMatch(JSON.stringify(sql.state.actions), SECRET_RE, 'medic_actions');
+    assert.equal(delivered.length, 1, 'the bad patch pages');
+    assert.doesNotMatch(delivered[0].text + delivered[0].subject, SECRET_RE, 'email');
+    assert.match(delivered[0].text, /\[REDACTED /);
+  });
+
+  it('H1 + N4: with a good patch the PR title, body, commit message and branch carry no secret, one line, capped', async () => {
+    const sql = arm(withQueue(makeMockSql()));
+    const logs = secretLogs();
+    const longStep = `Deploy with ${PAT}\nthen ${'x'.repeat(200)}`;
+    logs.data.failedSteps = [`gate / ${longStep}`];
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const gluecron = fakeGluecron({ logs });
+    await sweep(sql, { fetch, gluecron });
+    const pr = gluecron.calls.find((c) => c.name === 'openPullRequest');
+    assert.ok(pr, 'proposed');
+    for (const [what, text] of [['title', pr.args[2]], ['body', pr.args[3]], ['branch', pr.args[4]], ['commit', gluecron.calls.find((c) => c.name === 'upsertFile').args[4]]]) {
+      assert.doesNotMatch(text, SECRET_RE, what);
+    }
+    assert.doesNotMatch(pr.args[2], /\n/, 'the title is one line');
+    assert.ok(pr.args[2].length <= 120, `title ${pr.args[2].length} chars`);
+    assert.match(pr.args[2], /^medic\(fixer\): Deploy with \[REDACTED GitHub PAT\]/);
+    assert.match(pr.args[4], /^medic\/fixer\/2782-deploy-with-redacted-github-pat/);
+    assert.ok(pr.args[4].length <= 'medic/fixer/2782-'.length + 40);
+    assert.doesNotMatch(JSON.stringify(sql.state.healLog), SECRET_RE);
+  });
+
+  it('H1 control: a clean log reaches the model byte-identical and the title is the plain step name', async () => {
+    const sql = arm(withQueue(makeMockSql()));
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const gluecron = fakeGluecron();
+    await sweep(sql, { fetch, gluecron });
+    const prompt = fetch.bodies[0].messages[0].content;
+    const wrapped = /<untrusted_ci_log>\n([\s\S]*?)\n<\/untrusted_ci_log>/.exec(prompt);
+    assert.equal(wrapped[1], ciLog.stripAnsi(LOG), 'nothing but ANSI removed');
+    assert.doesNotMatch(prompt, /\[REDACTED /);
+    const pr = gluecron.calls.find((c) => c.name === 'openPullRequest');
+    assert.equal(pr.args[2], 'medic(fixer): All tests pass red on main (run 2782)');
+    assert.equal(sql.state.healLog[0].diagnosis, DIAGNOSIS);
+  });
+
+  it('N4: stepLabel is the one helper — strips the job prefix, control characters and newlines, redacts, caps', () => {
+    const { stepLabel, STEP_LABEL_MAX_CHARS } = require('../website/app/lib/medic/fixer');
+    assert.equal(stepLabel('gate / All tests pass'), 'All tests pass');
+    assert.equal(stepLabel('All tests pass'), 'All tests pass');
+    assert.equal(stepLabel('gate / a\nb\t c\x1b[31m d'), 'a b c d');
+    assert.equal(stepLabel(`gate / Deploy with ${PAT}`), 'Deploy with [REDACTED GitHub PAT]');
+    assert.equal(stepLabel('gate / ' + 'y'.repeat(300)).length, STEP_LABEL_MAX_CHARS);
+    assert.equal(stepLabel(''), 'merge gate');
+    assert.equal(stepLabel(undefined), 'merge gate');
+    const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/medic/fixer.js'), 'utf8');
+    assert.equal((src.match(/replace\(\/\^\[\^\/\]\*\\\/\\s\*\/, ''\)/g) || []).length, 1, 'the job-prefix strip lives once, inside stepLabel');
+  });
+
+  it('H1: diagnoseCiFailure and diagnoseWithClaude both redact the diagnosis the model returns (one parsedOrRefused)', async () => {
+    const echo = `DIAGNOSIS: leaked ${KEY}\nFILE: ${FILE_PATH}\nPATCH:\n\`\`\`diff\n${GOOD_PATCH}\n\`\`\`\nCONFIDENCE: LOW`;
+    const env = { ANTHROPIC_API_KEY: 'sk-ant-fixture-not-a-key' }; // gluecron:allow-secret
+    const ci = await diagnose.diagnoseCiFailure({ workflow: 'x', runNumber: 1, sha: SHA, failedSteps: [], logTail: 'boom' }, { fetch: modelFetch(echo), env });
+    assert.equal(ci.ok, true);
+    assert.doesNotMatch(ci.diagnosis, SECRET_RE);
+    assert.match(ci.diagnosis, /\[REDACTED OpenAI\/Stripe Key\]/);
+    const sentry = await diagnose.diagnoseWithClaude({ errorType: 'E', message: 'm', file: FILE_PATH, functionName: 'f', frames: [] }, { fetch: modelFetch(echo), env });
+    assert.doesNotMatch(sentry.diagnosis, SECRET_RE);
+    const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/heal/diagnose.js'), 'utf8');
+    assert.equal((src.match(/redactSecrets\(/g) || []).length, 1, 'one redaction site in diagnose.js, in parsedOrRefused');
+  });
+
+  it('H3: a row failed "run logs not readable" is re-treated on the next sweep — readable logs then → proposed, same row, one call in all', async () => {
+    const sql = arm(withQueue(makeMockSql()));
+    const fetch = modelFetch(reply(GOOD_PATCH));
+    const first = fakeGluecron({ logs: { status: 404, data: { error: 'no such run' } } });
+    const { delivered } = await sweep(sql, { fetch, gluecron: first });
+    assert.equal(fetch.calls, 0);
+    assert.equal(sql.state.healLog[0].status, 'failed');
+    assert.match(sql.state.healLog[0].failure_reason, /^run logs not readable: HTTP 404/);
+    const second = fakeGluecron();
+    const retry = await sweep(sql, { fetch, gluecron: second, now: new Date('2026-10-09T12:40:00Z') });
+    assert.equal(fetch.calls, 1, 'the retry is the first and only spend');
+    assert.equal(sql.state.healLog.length, 1, 'the same row');
+    assert.equal(sql.state.healLog[0].status, 'proposed');
+    assert.equal(sql.state.healLog[0].proposal_url, 'https://gluecron.com/ccantynz/gatetest/pulls/78');
+    const acts = actionsOf(sql);
+    assert.deepEqual(acts.map((a) => [a.action_id, a.status]), [['fixer', 'failed'], ['escalate', 'done'], ['fixer', 'done']]);
+    assert.match(acts[2].detail.reason, /draft PR proposed/);
+    assert.equal(acts[2].detail.retreated, true);
+    assert.equal(acts[0].detail.retreated, false, 'control: the first treatment is not a retry');
+    assert.equal(delivered.length, 1, 'paged once, for the unreadable logs');
+    assert.equal(retry.delivered.length, 0, 'the retry proposed, so it did not page');
+  });
+
+  it('H3 control: a failed row with any other reason stays final — skipped "already treated", no second call', async () => {
+    const sql = arm(withQueue(makeMockSql()));
+    const bad = modelFetch(reply(BAD_PATCH));
+    await sweep(sql, { fetch: bad, gluecron: fakeGluecron() });
+    assert.match(sql.state.healLog[0].failure_reason, /^patch did not apply/);
+    const good = modelFetch(reply(GOOD_PATCH));
+    await sweep(sql, { fetch: good, gluecron: fakeGluecron(), now: new Date('2026-10-09T12:40:00Z') });
+    assert.equal(good.calls, 0);
+    assert.equal(sql.state.healLog[0].status, 'failed');
+    const acts = actionsOf(sql);
+    assert.deepEqual(acts.map((a) => [a.action_id, a.status]), [['fixer', 'failed'], ['escalate', 'done'], ['fixer', 'skipped'], ['escalate', 'skipped']]);
+    assert.match(acts[2].detail.reason, /already treated: failed \(patch did not apply/);
+    assert.equal(acts[3].detail.reason, 'cooldown');
+  });
+
+  it('H3: the re-treatable prefix is one constant, used by the reasons and by the retry rule', () => {
+    const { REASON_LOGS_UNREADABLE } = require('../website/app/lib/medic/fixer');
+    assert.equal(REASON_LOGS_UNREADABLE, 'run logs not readable');
+    const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/medic/fixer.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+    assert.equal((src.match(/'run logs not readable'/g) || []).length, 1, 'the literal appears once');
+  });
+
+  it('H2: the (kind, source_id) unique index is created only when no duplicate key exists among the rows', async () => {
+    async function recorderWith(duplicates) {
+      const statements = [];
+      async function sql(strings) {
+        const text = strings.join('$').replace(/\s+/g, ' ').trim();
+        statements.push(text);
+        if (/AS duplicates FROM/.test(text)) return [{ duplicates }];
+        return [];
+      }
+      const out = await healStore.ensureHealLogTable(sql);
+      return { statements, out };
+    }
+    const clean = await recorderWith(0);
+    const unique = clean.statements.filter((s) => /CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON heal_log \(kind, source_id\) WHERE source_id IS NOT NULL/.test(s));
+    assert.equal(unique.length, 1, clean.statements.join('\n'));
+    assert.equal(clean.out.duplicateKeys, 0);
+    assert.equal(clean.out.uniqueIndex, 'ensured');
+    const dirty = await recorderWith(2);
+    assert.equal(dirty.statements.filter((s) => /CREATE UNIQUE INDEX/.test(s)).length, 0, 'never created over duplicates');
+    assert.equal(dirty.out.duplicateKeys, 2);
+    assert.match(dirty.out.uniqueIndex, /^skipped: 2 duplicate/);
+    // the duplicates query is answered from the rows, not guessed
+    assert.ok(clean.statements.some((s) => /SELECT COUNT\(\*\)::int AS duplicates FROM \(SELECT kind, source_id FROM heal_log WHERE source_id IS NOT NULL GROUP BY kind, source_id HAVING COUNT\(\*\) > 1\)/.test(s)));
+  });
+
+  it('H2: a CREATE UNIQUE INDEX the database refuses (a race) never takes the sweep down — reported, not thrown', async () => {
+    async function sql(strings) {
+      const text = strings.join('$').replace(/\s+/g, ' ');
+      if (/AS duplicates FROM/.test(text)) return [{ duplicates: 0 }];
+      if (/CREATE UNIQUE INDEX/.test(text)) throw new Error('could not create unique index "idx_heal_log_kind_source_unique"');
+      return [];
+    }
+    const out = await healStore.ensureHealLogTable(sql);
+    assert.match(out.uniqueIndex, /^refused: could not create unique index/);
+    const sweepSql = withQueue(makeMockSql());
+    const summary = await runMedicSweep(healthyDeps(sweepSql));
+    assert.equal(summary.ran, true, 'the sweep still runs over the fake (which answers 0 duplicates)');
+  });
+
+  it('H2: a unique-violation on the insert (two sweeps racing) reads as the existing row, never a crash and never a second row', async () => {
+    const inner = withQueue(makeMockSql(), { healLog: [ciRow(1)] });
+    async function racing(strings, ...values) {
+      const text = strings.join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (text.startsWith('insert into heal_log')) {
+        const err = new Error('duplicate key value violates unique constraint');
+        err.code = '23505';
+        throw err;
+      }
+      return inner(strings, ...values);
+    }
+    racing.state = inner.state;
+    const out = await healStore.observeCiRun(racing, { runId: 'older-run-1', repoName: 'o/r', target: {} }, { now: new Date('2026-10-09T12:00:00Z') });
+    assert.deepEqual([out.id, out.created, out.status], [1, false, 'observed']);
+    assert.equal(inner.state.healLog.length, 1);
+    const other = new Error('connection reset');
+    async function broken(strings, ...values) {
+      if (strings.join(' ').toLowerCase().includes('insert into heal_log')) throw other;
+      return inner(strings, ...values);
+    }
+    await assert.rejects(healStore.observeCiRun(broken, { runId: 'x', repoName: 'o/r', target: {} }), /connection reset/, 'only a unique violation is swallowed');
+  });
+
+  it('the medic-deps fake answers the duplicates query from its rows (control for the index tests)', async () => {
+    const sql = withQueue(makeMockSql(), { healLog: [ciRow(1), ciRow(1), sentryRow(2)] });
+    const out = await healStore.ensureHealLogTable(sql);
+    assert.equal(out.duplicateKeys, 1);
+    assert.match(out.uniqueIndex, /^skipped/);
+    const clean = withQueue(makeMockSql(), { healLog: [ciRow(1), sentryRow(2)] });
+    assert.equal((await healStore.ensureHealLogTable(clean)).uniqueIndex, 'ensured');
+  });
+
+  it('MEDIC.md documents the redaction rule, the re-treatable reason and the unique index', () => {
+    const doc = read('docs/ops/MEDIC.md');
+    assert.match(doc, /redactSecrets/);
+    assert.match(doc, /run logs not readable/);
+    assert.match(doc, /re-treat/);
+    assert.match(doc, /unique index/i);
+  });
+});

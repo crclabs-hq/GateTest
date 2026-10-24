@@ -100,7 +100,43 @@ async function ensureHealLogTable(sql) {
   await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS source_id TEXT`;
   await sql`UPDATE heal_log SET source_id = sentry_id WHERE source_id IS NULL AND sentry_id IS NOT NULL`;
   await sql`CREATE INDEX IF NOT EXISTS idx_heal_log_kind_source ON heal_log (kind, source_id)`;
+  return ensureUniqueSourceIndex(sql);
 }
+
+/**
+ * The (kind, source_id) UNIQUE index that makes `observe`'s idempotence a
+ * database fact (review of PR 6965, H2) — created only when the rows carry
+ * no duplicate key: the legacy Sentry rows were deduped by application
+ * code, so a duplicate pair may exist, and CREATE UNIQUE INDEX over one
+ * would throw and take the sweep down with it. Measured first, every run;
+ * skipped (with the count) while duplicates exist; a refusal from the
+ * database is reported, never thrown. The answer is informational: the
+ * medic keeps running either way.
+ * @returns {Promise<{ duplicateKeys: number|null, uniqueIndex: string }>}
+ */
+async function ensureUniqueSourceIndex(sql) {
+  let duplicateKeys;
+  try {
+    const rows = await sql`
+      SELECT COUNT(*)::int AS duplicates FROM (SELECT kind, source_id FROM heal_log WHERE source_id IS NOT NULL GROUP BY kind, source_id HAVING COUNT(*) > 1) d
+    `;
+    duplicateKeys = rows.length > 0 ? Number(rows[0].duplicates) || 0 : 0;
+  } catch (err) {
+    return { duplicateKeys: null, uniqueIndex: `refused: duplicates not measurable: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (duplicateKeys > 0) {
+    return { duplicateKeys, uniqueIndex: `skipped: ${duplicateKeys} duplicate (kind, source_id) key(s) among the rows — review them before the index can exist` };
+  }
+  try {
+    await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_heal_log_kind_source_unique ON heal_log (kind, source_id) WHERE source_id IS NOT NULL`;
+  } catch (err) {
+    return { duplicateKeys, uniqueIndex: `refused: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  return { duplicateKeys, uniqueIndex: 'ensured' };
+}
+
+/** Postgres unique_violation — the one error `observe` reads as "the row exists". */
+const UNIQUE_VIOLATION = '23505';
 
 /**
  * The extracted Sentry target as the surgeon needs it later. Stored whole
@@ -126,13 +162,21 @@ async function observe(sql, { kind, sourceId, sentryId = null, repoName, errorTy
   assertKind(kind);
   const key = typeof sourceId === 'string' ? sourceId.trim() : '';
   if (!key) throw new Error(`a source id is required to observe a ${kind} intake`);
-  const inserted = await sql`
-    INSERT INTO heal_log (kind, source_id, sentry_id, repo_name, error_type, file_path, target_json, status, observed_at, created_at)
-    SELECT ${kind}, ${key}, ${sentryId}, ${repoName || null}, ${errorType || 'Error'}, ${filePath || ''},
-           ${JSON.stringify(target ?? null)}, 'observed', ${now}, ${now}
-    WHERE NOT EXISTS (SELECT 1 FROM heal_log WHERE kind = ${kind} AND source_id = ${key})
-    RETURNING id
-  `;
+  let inserted = [];
+  try {
+    inserted = await sql`
+      INSERT INTO heal_log (kind, source_id, sentry_id, repo_name, error_type, file_path, target_json, status, observed_at, created_at)
+      SELECT ${kind}, ${key}, ${sentryId}, ${repoName || null}, ${errorType || 'Error'}, ${filePath || ''},
+             ${JSON.stringify(target ?? null)}, 'observed', ${now}, ${now}
+      WHERE NOT EXISTS (SELECT 1 FROM heal_log WHERE kind = ${kind} AND source_id = ${key})
+      RETURNING id
+    `;
+  } catch (err) {
+    // Two sweeps racing past the NOT EXISTS: the unique index (H2) refuses
+    // the second insert, and that refusal means "the row exists" — read it.
+    // Any other error is the database's and is not swallowed.
+    if (!err || err.code !== UNIQUE_VIOLATION) throw err;
+  }
   if (inserted.length > 0) return { id: Number(inserted[0].id), created: true, status: 'observed', proposalUrl: null, failureReason: null };
   const existing = await sql`
     SELECT id, status, proposal_url, failure_reason FROM heal_log
@@ -229,9 +273,10 @@ async function markDiagnosed(sql, { id, diagnosis, patch, confidence, medicRunId
   `;
 }
 
+/** The draft PR exists; a failure reason left by an earlier, re-treated attempt (H3) is cleared. */
 async function markProposed(sql, { id, proposalUrl }) {
   await sql`
-    UPDATE heal_log SET status = 'proposed', proposal_url = ${proposalUrl} WHERE id = ${id}
+    UPDATE heal_log SET status = 'proposed', proposal_url = ${proposalUrl}, failure_reason = NULL WHERE id = ${id}
   `;
 }
 

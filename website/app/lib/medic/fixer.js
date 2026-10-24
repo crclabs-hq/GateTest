@@ -58,6 +58,20 @@
  * before anything was read or spent; `failed` otherwise, with the row's
  * outcome in `detail.rows`.
  *
+ * Follow-ups from the review of PR 6965 (comment 04c91058):
+ *   H1  the log tail and the failed step names are passed through
+ *       `redactSecrets` (src/modules/secrets.js, the scanner's own pattern
+ *       table — one definition) BEFORE the model sees them, so a known
+ *       credential shape can neither be echoed nor reach heal_log, the
+ *       PR, the commit, the branch or the email; the model's own text is
+ *       redacted again in lib/heal/diagnose.js.
+ *   N4  `stepLabel` is the one helper behind the PR title, the commit
+ *       message and the branch slug: job prefix off, ANSI and control
+ *       characters out, redacted, one line, capped.
+ *   H3  a row that failed `run logs not readable` cost nothing and may be
+ *       a transient 404: it is re-treated on the next sweep (same row,
+ *       `retreated: true` in the detail). Every other failure is final.
+ *
  * Pure + DI: deps = { sql, env, now, fetch, gluecron, spendGuard? }.
  */
 
@@ -68,6 +82,10 @@ const ciLog = require('../heal/ci-log');
 const { logsFromAnswer } = require('../heal/ci-run');
 const budget = require('./budget');
 const { CONTROL_FIXER } = require('./store');
+// The secrets scanner's own redaction (one pattern table for the scanner
+// and for everything the medic writes down) — the same relative require
+// lib/trainers/hacker-news-monitor.js uses to reach the engine.
+const { redactSecrets } = require('../../../../src/modules/secrets');
 const {
   draftPrSentence, slugify,
   resolveHost, readSource, bookDiagnosis, proposeDraftPr, recordStoreFailure,
@@ -75,6 +93,26 @@ const {
 
 const FIXER_BRANCH_PREFIX = 'medic/fixer/';
 const DRAFT_PR_SENTENCE = draftPrSentence('fixer');
+
+/** The failure-reason prefix of "nothing could be read, nothing was spent" — the ONE re-treatable failure (H3). */
+const REASON_LOGS_UNREADABLE = 'run logs not readable';
+
+/** The most of a step name the title, the commit message and the slug carry. */
+const STEP_LABEL_MAX_CHARS = 60;
+
+/**
+ * The failed step as a label: `job / step` → `step`, ANSI and control
+ * characters out, credentials redacted, whitespace collapsed to one line,
+ * capped. The ONE helper behind the PR title, the commit message and the
+ * branch slug (N4); empty → 'merge gate'.
+ */
+function stepLabel(raw) {
+  const text = redactSecrets(ciLog.stripAnsi(String(raw || '')).replace(/^[^/]*\/\s*/, ''))
+    .replace(/[\0-\x1f\x7f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (text || 'merge gate').slice(0, STEP_LABEL_MAX_CHARS).trim();
+}
 
 /** The run the probe named, from the case evidence; null when the evidence carries none. */
 function runFromEvidence(evidence) {
@@ -93,8 +131,7 @@ function runFromEvidence(evidence) {
 }
 
 function summaryOf(run, failedSteps) {
-  const step = failedSteps.length > 0 ? failedSteps[0].replace(/^[^/]*\/\s*/, '') : 'merge gate';
-  return `${step} red on main (run ${run.runNumber ?? '?'})`;
+  return `${stepLabel(failedSteps[0])} red on main (run ${run.runNumber ?? '?'})`;
 }
 
 function prBody({ run, failedSteps, diag, evidence, runId, repoPath, healLogId }) {
@@ -128,14 +165,17 @@ async function readRunLogs(host, repoCfg, run) {
   try {
     res = await host.client.fetchWorkflowRunLogs(repoCfg.owner, repoCfg.repo, run.runId, { tailLines: ciLog.LOG_TAIL_LINES_HINT });
   } catch (err) {
-    return { ok: false, reason: `run logs not readable: request threw: ${err instanceof Error ? err.message : String(err)}` };
+    return { ok: false, reason: `${REASON_LOGS_UNREADABLE}: request threw: ${err instanceof Error ? err.message : String(err)}` };
   }
-  if (!res || res.status !== 200) return { ok: false, reason: `run logs not readable: HTTP ${res && res.status}` };
+  if (!res || res.status !== 200) return { ok: false, reason: `${REASON_LOGS_UNREADABLE}: HTTP ${res && res.status}` };
   const parsed = logsFromAnswer(res.data);
-  if (!parsed.ok) return { ok: false, reason: `run logs not readable: ${parsed.reason}` };
-  const logTail = ciLog.tailOf(ciLog.stripAnsi(parsed.log));
-  if (!logTail) return { ok: false, reason: 'run logs not readable: the failed jobs carry no log text' };
-  return { ok: true, failedSteps: parsed.failedSteps, logTail, workflow: parsed.workflow };
+  if (!parsed.ok) return { ok: false, reason: `${REASON_LOGS_UNREADABLE}: ${parsed.reason}` };
+  // Redacted BEFORE the model sees it (H1): a credential the runner did not
+  // mask cannot be echoed into the diagnosis, and never reaches heal_log,
+  // the PR body or the email through the failed step names either.
+  const logTail = redactSecrets(ciLog.tailOf(ciLog.stripAnsi(parsed.log)));
+  if (!logTail) return { ok: false, reason: `${REASON_LOGS_UNREADABLE}: the failed jobs carry no log text` };
+  return { ok: true, failedSteps: parsed.failedSteps.map((step) => redactSecrets(step)), logTail, workflow: parsed.workflow };
 }
 
 /** The first log-named file the mapping accepts and the host can read (reads only). */
@@ -202,7 +242,7 @@ async function treatRun(deps, ctx, row, { repoCfg, host, booking, run }) {
           repoPath,
           content: source.content,
           patch: diag.patch,
-          branch: `${FIXER_BRANCH_PREFIX}${run.runNumber ?? row.id}-${slugify(logs.failedSteps.length > 0 ? logs.failedSteps[0].replace(/^[^/]*\/\s*/, '') : 'merge-gate') || 'merge-gate'}`,
+          branch: `${FIXER_BRANCH_PREFIX}${run.runNumber ?? row.id}-${slugify(stepLabel(logs.failedSteps[0])) || 'merge-gate'}`,
           title,
           commitMessage: `${title}\n\nGluecron run ${run.runId}${run.sha ? ` on ${run.sha}` : ''}; heal_log row ${row.id}; medic run ${ctx.runId ?? 'n/a'}.`,
           body: prBody({ run, failedSteps: logs.failedSteps, diag, evidence: ctx.evidence, runId: ctx.runId, repoPath, healLogId: row.id }),
@@ -234,7 +274,12 @@ async function executeFixer(deps, ctx) {
 
     // One row per run id, written before anything is read or spent.
     const observed = await healStore.observeCiRun(deps.sql, { runId: run.runId, repoName: repoCfg.slug, target: run }, { now: deps.now });
-    if (!observed.created && observed.status !== 'observed') {
+    // H3: a failure that read nothing and spent nothing (a transient 404, a
+    // logs shape the reader did not know) is re-treated; any other failed,
+    // diagnosed or proposed row is final for this run id.
+    const retreated = !observed.created && observed.status === 'failed'
+      && typeof observed.failureReason === 'string' && observed.failureReason.startsWith(REASON_LOGS_UNREADABLE);
+    if (!observed.created && observed.status !== 'observed' && !retreated) {
       return {
         status: 'skipped',
         detail: {
@@ -268,6 +313,7 @@ async function executeFixer(deps, ctx) {
       sha: run.sha,
       maxPerSweep: budget.FIXER_MAX_PER_SWEEP,
       taken: 1,
+      retreated,
       proposed: proposed ? 1 : 0,
       ledgerWriteFailed,
       storeWriteFailed,
@@ -291,6 +337,9 @@ async function executeFixer(deps, ctx) {
 module.exports = {
   FIXER_BRANCH_PREFIX,
   DRAFT_PR_SENTENCE,
+  REASON_LOGS_UNREADABLE,
+  STEP_LABEL_MAX_CHARS,
+  stepLabel,
   runFromEvidence,
   executeFixer,
 };
