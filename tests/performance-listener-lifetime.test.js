@@ -349,4 +349,16 @@ describe('perf:event-cleanup — review 913ef1e3 positive controls', () => {
     assert.deepStrictEqual(run({ 'app/javascript/blob_record.js': src }), []);
   });
 
+  it('finding 5: an export re-run from a Vue component', () => {
+    const src = `window.Setup = function(){\n  ${LISTENERS}\n};\nSetup();\n`;
+    assert.deepStrictEqual(run({ 'src/a.js': src, 'src/App.vue': '<script>export default { mounted(){ Setup(); } }</script>\n' }), ['perf:event-cleanup:src/a.js']);
+  });
+
+  it('finding 5: an export re-run from an ERB layout on turbo:load', () => {
+    const src = `window.Setup = function(){\n  ${LISTENERS}\n};\nSetup();\n`;
+    assert.deepStrictEqual(run({
+      'app/javascript/a.js': src,
+      'app/views/layouts/application.html.erb': '<script>document.addEventListener("turbo:load", function(){ Setup(); });</script>\n',
+    }), ['perf:event-cleanup:app/javascript/a.js']);
+  });
 });

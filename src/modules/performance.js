@@ -555,8 +555,9 @@ class PerformanceModule extends BaseModule {
 
   /**
    * `(name, fromFile) => boolean`: does a non-test source file other than
-   * `fromFile` — a script, or a template with an inline script / handler
-   * attribute — name `name`? An export another file calls can run again
+   * `fromFile` — a script, a component (.vue/.svelte/.astro), or a template
+   * (html, erb, php, hbs, njk, ejs, twig, liquid, jinja) with an inline script
+   * or handler attribute — name `name`? An export another file calls can run again
    * whenever that file wants (django inlines.js re-runs
    * `DateTimeShortcuts.init()` per added row); one only its own file and the
    * test suite name runs when its own file runs it. Files are read lazily,
@@ -567,7 +568,10 @@ class PerformanceModule extends BaseModule {
     const answers = new Map();
     const load = () => {
       sources = [];
-      const templates = this._collectFiles(projectRoot, ['.html', '.htm']);
+      // Callers live in components and server templates as well as scripts
+      // (review of #6978: `mounted(){ Setup(); }` in App.vue, a turbo:load
+      // handler in application.html.erb) — read them as written.
+      const templates = this._collectFiles(projectRoot, ['.html', '.htm', '.vue', '.svelte', '.astro', '.erb', '.php', '.hbs', '.handlebars', '.mustache', '.njk', '.ejs', '.twig', '.liquid', '.jinja', '.j2']);
       for (const file of [...jsFiles, ...templates]) {
         const rel = repoRelative(projectRoot, file).replace(/\\/g, '/');
         if (this._isTestPath(rel)) continue;
