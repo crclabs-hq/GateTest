@@ -48,6 +48,10 @@ describe('line endings — the index is LF unless .gitattributes opts a file out
     assert.equal(isDrift(parseEolRow('i/lf w/lf attr/text eol=lf\ttemplates/ci/a.yml')), false, 'LF never drifts');
     assert.equal(isDrift(parseEolRow('i/-text w/-text attr/\timg.png')), false, 'binary never drifts');
     assert.equal(parseEolRow('not a row'), null);
+    // The unparsed-row check below depends on this: a row shape git does not
+    // emit today must come back null, never a half-parsed object.
+    assert.equal(parseEolRow('i/lf w/lf attr/ no-tab-before-path'), null);
+    assert.equal(parseEolRow(''), null);
   });
 
   it('no tracked file holds CRLF in the index without a .gitattributes declaration', () => {
@@ -59,6 +63,11 @@ describe('line endings — the index is LF unless .gitattributes opts a file out
     }
     const rows = out.split('\0').filter(Boolean);
     assert.ok(rows.length > 100, `expected a real listing, got ${rows.length} rows`);
+    // Every row must parse. A row the parser cannot read would otherwise be
+    // dropped silently, and a change in git's output format could turn this
+    // guard green while it judged nothing (PR 6954's review).
+    const unparsed = rows.filter((row) => parseEolRow(row) === null);
+    assert.deepEqual(unparsed, [], `rows the parser could not read (git output format changed?):\n  ${unparsed.join('\n  ')}`);
     const drift = rows.map(parseEolRow).filter(isDrift).map((r) => `${r.file} (i/${r.index})`);
     assert.deepEqual(drift, [], `CRLF in the index without a -text / eol=crlf attribute:\n  ${drift.join('\n  ')}\nConvert to LF, or declare the file in .gitattributes with the reason.`);
   });

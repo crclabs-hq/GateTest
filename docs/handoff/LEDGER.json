@@ -14,6 +14,15 @@
       "owner": "any session"
     },
     {
+      "id": "watch-flywheel-nightly",
+      "kind": "watch",
+      "title": "Flywheel Trainer — Nightly must push its rolling branch every night; PR 6676 is the proof",
+      "ref": ".gluecron/workflows/trainer-nightly.yml (cron 03:00Z); rolling PR 6676 on branch flywheel/trainer-report; run 5 of 2026-10-24 (id 59e04bb9)",
+      "state": "MEASURED 2026-10-24T03:04Z: run 5 ran all eight trainers green, then Gluecron's push scan refused the rolling branch ('possible OpenAI API Key' at line 392 of the 2026-10-24 hacker-news report, a file that never reached the repository) — a scraped Hacker News story carried a credential-shaped string and the night's report was lost; PR 6676 still shows the 2026-10-23 head bb726a01. Cause and fix: PR 6957 (the trainer redacts every scraped field through the secrets scanner's own pattern table, one definition). The run's verdict step is also red by design every night until DATABASE_URL is in Gluecron's secrets (confidence-calibrator NOT CHECKED). Earlier listing lesson re-held: the runs listing is ordered by per-workflow runNumber, so a daily workflow's run is found through the main commit it ran on (gluecron_get_pr_checks on a PR whose head is that commit), not from page 1.",
+      "nextAction": "After PR 6957 merges: workflow_dispatch trainer-nightly.yml on main; expect PR 6676's head to move to a 2026-10-24/25 commit with its own 'CI — merge gate' dispatch, then review and merge 6676 under the contract. Craig: DATABASE_URL into Gluecron secrets to turn the calibrator's nightly NOT CHECKED into a measurement.",
+      "owner": "any session"
+    },
+    {
       "id": "pr-diff-base-upstream-remote",
       "kind": "pr",
       "title": "fix(engine): the diff base is the remote the branch tracks, not a hard-coded origin",
