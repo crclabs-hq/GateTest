@@ -168,8 +168,11 @@ describe('bin wiring', () => {
 
   it('runAutoPr opens the PR only through openPullRequest (gh lives behind runGh)', () => {
     assert.match(src, /require\('\.\.\/src\/core\/auto-pr-host'\)/);
-    assert.equal((src.match(/gh pr create/g) || []).length, 1);
-    assert.match(src, /runGh: \(base, head, title, body\) => sh\(`gh pr create/);
+    // One `gh pr create` site, and it is an argv (PR #6639: no value is ever
+    // interpolated into a shell string — the body quotes finding text).
+    assert.equal((src.match(/\['pr', 'create'/g) || []).length, 1);
+    assert.match(src, /runGh: \(base, head, title, body\) => sh\('gh', \['pr', 'create', '--base', base, '--head', head, '--title', title, '--body', body\]\)/);
+    assert.doesNotMatch(src, /gh pr create/, 'gh is never built as a shell string');
     assert.match(src, /PR not opened: \$\{pr\.reason\}/);
   });
 });

@@ -26,6 +26,7 @@
  */
 
 const { siteUrl, normaliseOrigin } = require('./site-url');
+const { isSafeRevision } = require('./diff-base');
 
 const EXIT = Object.freeze({ IN_SYNC: 0, LAGGING: 1, UNREACHABLE: 2 });
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -105,6 +106,15 @@ function shaMatches(a, b) {
 function compare({ deployed, expected, git }) {
   const inSync = { state: 'in-sync', behind: 0, exitCode: EXIT.IN_SYNC, message: `in sync — production is on ${short(expected)}` };
   if (shaMatches(deployed, expected)) return inSync;
+
+  // Both values reach git as arguments, and one comes from a live site: a value
+  // git would read as an option (`--output=…`) is never passed. Not checked.
+  if (!isSafeRevision(deployed) || !isSafeRevision(expected)) {
+    return {
+      state: 'unreachable', behind: null, exitCode: EXIT.UNREACHABLE,
+      message: `NOT CHECKED — unsafe ref ignored: ${JSON.stringify(short(!isSafeRevision(deployed) ? deployed : expected))} is not a plain commit reference, so it was not handed to git`,
+    };
+  }
 
   // A sha the repository has never seen cannot be counted against anything —
   // but it is still not what we shipped, so the verdict is a lag, not "unknown".
@@ -207,6 +217,10 @@ async function verify(opts, deps = {}) {
   }
   report.deployed = commit;
 
+  if (expected.sha && !isSafeRevision(expected.sha)) {
+    report.message = `NOT CHECKED — unsafe ref ignored: expected commit ${JSON.stringify(short(expected.sha))} (${expected.source}) is not a plain commit reference`;
+    return report;
+  }
   if (!expected.sha) {
     report.message = 'no expected commit — pass --expect <sha>, set GITHUB_SHA, or run inside a checkout with origin/main';
     return report;

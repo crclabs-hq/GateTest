@@ -64,7 +64,7 @@
  * never blocks, but appears in every paid scan).
  */
 
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const BaseModule = require('./base-module');
@@ -264,7 +264,7 @@ class PrQualityModule extends BaseModule {
   _listCommits(root, mergeBase) {
     try {
       // %H = full SHA, %s = subject; null-separated subject to handle newlines safely.
-      const out = execSync(`git log --format=%H%x09%s ${mergeBase}..HEAD`, {
+      const out = execFileSync('git', ['log', '--format=%H%x09%s', `${mergeBase}..HEAD`], {
         cwd: root,
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -290,7 +290,7 @@ class PrQualityModule extends BaseModule {
    */
   _listChangedFiles(root, mergeBase) {
     try {
-      const out = execSync(`git diff --name-only ${mergeBase}..HEAD`, {
+      const out = execFileSync('git', ['diff', '--name-only', `${mergeBase}..HEAD`], {
         cwd: root,
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],

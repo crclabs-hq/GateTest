@@ -94,7 +94,7 @@
 const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
-const { resolveDiffBase } = require('../core/diff-base');
+const { resolveDiffBase, isSafeRevision, unsafeRevisions } = require('../core/diff-base');
 
 // Default excludes: auto-generated / locked / vendored content that
 // inflates diffs without reflecting human-review effort.
@@ -178,6 +178,20 @@ class PrSizeModule extends BaseModule {
         message: 'Not a git repository — PR-size check skipped',
       });
       return;
+    }
+
+    // A base ref from config or a flag that is not a plain revision (it starts
+    // with `-`, holds a space or `$(`) is never handed to git: git would read
+    // `--output=…` as an option. It is treated as a ref that does not resolve,
+    // and said out loud.
+    const unsafeRefs = unsafeRevisions(
+      moduleConfig.against, runnerOptions.against, moduleConfig.baseBranch, runnerOptions.baseBranch,
+    );
+    if (unsafeRefs.length) {
+      result.addCheck('pr-size:unsafe-ref', true, {
+        severity: 'info',
+        message: `unsafe ref ignored (${unsafeRefs.map((r) => JSON.stringify(String(r).slice(0, 60))).join(', ')}) — a base ref must be a plain branch, tag or sha; sized against the automatic base instead`,
+      });
     }
 
     const diff = this._getDiff(projectRoot, runnerOptions, moduleConfig);
@@ -412,6 +426,8 @@ class PrSizeModule extends BaseModule {
         || (runnerOptions && runnerOptions.against)
         || (resolved && resolved.ref)
         || 'origin/main';
+      // An option-shaped base (`--output=…`) is "does not resolve": no bypass.
+      if (!isSafeRevision(base)) return false;
       const { execFileSync } = require('child_process');
       // git does the search and prints at most one hash. Reading every commit
       // body (`--format=%B`) overflowed execSync's 1 MB buffer on a long range
@@ -487,18 +503,18 @@ class PrSizeModule extends BaseModule {
       // committing directly and running the pre-push hook, where the last
       // commit is the thing to size.
       if (base.ref.startsWith('origin/')) {
-        const headRes = this._exec('git rev-parse HEAD', { cwd: projectRoot });
+        const headRes = this._execFile('git', ['rev-parse', 'HEAD'], { cwd: projectRoot });
         if (headRes.exitCode === 0 && (headRes.stdout || '').trim() === base.mergeBase) return '';
       }
-      const diffRes = this._exec(`git diff --numstat -C ${base.mergeBase}..HEAD`, { cwd: projectRoot });
+      const diffRes = this._execFile('git', ['diff', '--numstat', '-C', `${base.mergeBase}..HEAD`], { cwd: projectRoot });
       if (diffRes.exitCode === 0 && diffRes.stdout && diffRes.stdout.trim()) return diffRes.stdout;
     }
     // 3. Legacy `against` ref (three-dot range, equivalent to
     //    merge-base..HEAD).
     const against = moduleConfig.against || runnerOptions.against;
-    if (against) {
-      const { stdout, exitCode } = this._exec(
-        `git diff --numstat -C ${against}...HEAD`,
+    if (against && isSafeRevision(against)) {
+      const { stdout, exitCode } = this._execFile(
+        'git', ['diff', '--numstat', '-C', `${against}...HEAD`],
         { cwd: projectRoot },
       );
       if (exitCode === 0 && stdout && stdout.trim()) return stdout;
@@ -506,12 +522,12 @@ class PrSizeModule extends BaseModule {
     }
 
     const fallbackCommands = [
-      'git diff --numstat -C --cached',
-      'git diff --numstat -C',
-      'git diff --numstat -C HEAD~1 HEAD',
+      ['diff', '--numstat', '-C', '--cached'],
+      ['diff', '--numstat', '-C'],
+      ['diff', '--numstat', '-C', 'HEAD~1', 'HEAD'],
     ];
-    for (const cmd of fallbackCommands) {
-      const { stdout, exitCode } = this._exec(cmd, { cwd: projectRoot });
+    for (const args of fallbackCommands) {
+      const { stdout, exitCode } = this._execFile('git', args, { cwd: projectRoot });
       if (exitCode === 0 && stdout && stdout.trim()) {
         return stdout;
       }
