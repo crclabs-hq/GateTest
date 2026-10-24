@@ -42,6 +42,7 @@
 "use strict";
 
 const { SITE_URL } = require("../site-url");
+const { redactSecrets } = require("../../../../src/modules/secrets");
 
 const HN_ALGOLIA_BASE = "https://hn.algolia.com/api/v1/search_by_date";
 
@@ -233,14 +234,19 @@ function hitText(hit) {
   return stripHtml(raw);
 }
 
+// Scraped text is not ours and goes into the repository (the nightly's
+// docs/trainer/*-hacker-news.json). On 2026-10-24 a story carried an sk-…
+// string and Gluecron's push scan refused the rolling branch, so the whole
+// night's report was lost. Every string that came from HN passes through the
+// engine's own secret table (one definition) before it is kept.
 function normaliseHit(hit) {
   return {
     objectId: hit.objectID || null,
-    author: hit.author || "unknown",
+    author: redactSecrets(hit.author || "unknown"),
     type: hit.comment_text ? "comment" : "story",
-    title: hit.title ? stripHtml(hit.title) : null,
-    text: hitText(hit),
-    url: hit.url || (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : null),
+    title: hit.title ? redactSecrets(stripHtml(hit.title)) : null,
+    text: redactSecrets(hitText(hit)),
+    url: redactSecrets(hit.url || (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : null)),
     points: typeof hit.points === "number" ? hit.points : null,
     numComments: typeof hit.num_comments === "number" ? hit.num_comments : null,
     storyId: hit.story_id || null,

@@ -363,3 +363,33 @@ test("monitor: never auto-posts — draftResponse banner is on every mention", a
     assert.match(m.draftResponse, /DO NOT POST/);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Scraped text never carries a credential into docs/trainer/ (2026-10-24: a
+// story's sk-… string made Gluecron's push scan refuse the rolling branch).
+// ---------------------------------------------------------------------------
+
+test("normaliseHit redacts credential-shaped strings in text, title and url", () => {
+  const key = "sk-" + "Q".repeat(40);   // gluecron:allow-secret — synthetic, built at runtime
+  const pat = "ghp_" + "r".repeat(40);  // gluecron:allow-secret — synthetic, built at runtime
+  const n = normaliseHit({
+    objectID: "77",
+    author: "bob",
+    comment_text: `found this in a gist: ${key} — anyone else?`,
+    title: `leaked ${pat}`,
+    url: `https://example.test/?token=${key}`,
+  });
+  assert.equal(n.text.includes("sk-Q"), false);
+  assert.match(n.text, /\[REDACTED OpenAI\/Stripe Key\]/);
+  assert.equal(n.title.includes("ghp_"), false);
+  assert.match(n.title, /\[REDACTED GitHub PAT\]/);
+  assert.equal(n.url.includes("sk-Q"), false);
+  assert.equal(JSON.stringify(n).includes("sk-Q"), false, "nothing in the stored object carries the value");
+});
+
+test("control: a clean hit normalises byte-identically to before", () => {
+  const n = normaliseHit({ objectID: "78", author: "alice", comment_text: "Tried GateTest, got a false positive on line 42", url: "https://example.test/post" });
+  assert.equal(n.text, "Tried GateTest, got a false positive on line 42");
+  assert.equal(n.url, "https://example.test/post");
+  assert.equal(n.author, "alice");
+});
