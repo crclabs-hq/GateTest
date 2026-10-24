@@ -293,7 +293,15 @@ class LinksModule extends BaseModule {
       // carries its own code and calls nothing on this page, on a page that
       // names what it offers as a bookmarklet. Any other javascript: href on
       // the same page still fires.
-      const offersBookmarklets = /bookmarklet/i.test(content) || /bookmarklet/i.test(file);
+      // The word must be on the page a reader sees — not in an HTML or
+      // template comment, not inside an href — or in the file's own path
+      // within the repo (review of #6978).
+      const pageText = content
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/\{#[\s\S]*?#\}/g, ' ')
+        .replace(/\{%-?\s*comment\s*-?%\}[\s\S]*?\{%-?\s*endcomment\s*-?%\}/g, ' ')
+        .replace(/href\s*=\s*(?:"[^"]*"|'[^']*')/gi, ' ');
+      const offersBookmarklets = /bookmarklet/i.test(pageText) || /bookmarklet/i.test(repoRelative(projectRoot, file));
       const isBookmarklet = (value) => offersBookmarklets
         && /^javascript:\s*(?:void\s*)?\(\s*(?:function\s*\w*\s*\(|\([^()]*\)\s*=>|[\w$]+\s*=>)/i.test(value)
         && /\)\s*\(\s*[^()]*\)\s*\)?\s*;?\s*$/.test(value);

