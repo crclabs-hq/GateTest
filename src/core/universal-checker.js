@@ -37,6 +37,7 @@ const path = require('path');
 const { repoRelative } = require('./repo-path');
 const { isTestPath } = require('./test-paths');
 const { maskSource } = require('./source-strip');
+const { readProjectTexts } = require('./caller-index');
 const { neutraliseRustLifetimes } = require('./language-rules/shared');
 const { GO_SPEC } = require('./language-rules/go');
 const { PYTHON_SPEC } = require('./language-rules/python');
@@ -236,12 +237,16 @@ const LANGUAGE_SPECS = {
 };
 
 /**
- * A rule may carry an `exempt(line, lines, i, match, content, relPath)` PROOF that a
+ * A rule may carry an `exempt(line, lines, i, match, content, relPath, repo)` PROOF that a
  * matched occurrence is the legitimate form of the shape
  * (src/core/language-idioms.js). The hook shape `(line, lines, i)` is shared
  * with every other proof (python sql-concat); the extra arguments are for
- * proofs that need the match position, the whole file, or the file's
- * repo-relative path (a Kotlin source set, 2026-10-24). `line` and
+ * proofs that need the match position, the whole file, the file's
+ * repo-relative path (a Kotlin source set, 2026-10-24), or the REPO — `repo`
+ * is `{ projectRoot, texts() }`, where `texts()` reads every non-test text
+ * file of the project once per run (src/core/caller-index.js
+ * `readProjectTexts`, fail closed through its `blind` flag) for a proof
+ * about who calls a function (Python cross-definition proofs, 2026-10-24). `line` and
  * `lines` are the RAW text — a proof reads the operator's own words
  * (`"exec"`, a TODO message) — and the match is re-anchored on the raw line
  * at the column where the rule matched, so its text is the real one too.
@@ -259,7 +264,7 @@ const LANGUAGE_SPECS = {
 function lineIsExempt(p, ctx, content) {
   if (typeof p.exempt !== 'function') return false;
   const judge = (m) => {
-    try { return Boolean(p.exempt(ctx.raw, ctx.rawLines, ctx.index, m, content, ctx.relPath)); } catch { return false; }
+    try { return Boolean(p.exempt(ctx.raw, ctx.rawLines, ctx.index, m, content, ctx.relPath, ctx.repo)); } catch { return false; }
   };
   if (!(p.pattern instanceof RegExp)) return judge(null);
   const flags = p.pattern.flags.replace(/[gy]/g, '');
@@ -309,6 +314,14 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
   let issuesFound = 0;
   let filesScanned = 0;
   let quieted = 0;
+  // One lazily-read view of the whole repo per run, for proofs that must see
+  // every caller (never filtered by the incremental file set). Test code is
+  // left out, as the perf:event-cleanup caller index leaves it out: a test
+  // that patches or calls a function runs under the test runner, not in
+  // what ships (django tests/backends/*/test_creation.py patch
+  // `_execute_create_test_db` by name with mock.patch.object).
+  let texts = null;
+  const repo = { projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => isTestFile(spec, rel)))) };
 
   for (const file of files) {
     let content;
@@ -318,7 +331,7 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
       continue;
     }
     filesScanned += 1;
-    const tally = scanFile(spec, projectRoot, file, content, result);
+    const tally = scanFile(spec, projectRoot, file, content, result, repo);
     issuesFound += tally.issues;
     quieted += tally.quieted;
   }
@@ -361,7 +374,7 @@ function ruleMatches(p, ctx) {
   return p.pattern.test(ctx.masked);
 }
 
-function scanFile(spec, projectRoot, file, content, result) {
+function scanFile(spec, projectRoot, file, content, result, repo = null) {
   const relPath = repoRelative(projectRoot, file);
   const rawLines = content.split('\n');
   const maskedLines = maskedLinesFor(spec, content, relPath);
@@ -380,7 +393,7 @@ function scanFile(spec, projectRoot, file, content, result) {
     // lines). The raw-line specs keep the old heuristic: we prefer missing a
     // genuine issue to burning trust on a bad warning.
     if (maskedLines ? !maskedLines[i].trim() : isLikelyCommentOrFixture(line, spec)) continue;
-    const ctx = { raw: line, masked: maskedLines ? maskedLines[i] : line, rawLines, maskedLines: maskedLines || rawLines, index: i, relPath };
+    const ctx = { raw: line, masked: maskedLines ? maskedLines[i] : line, rawLines, maskedLines: maskedLines || rawLines, index: i, relPath, repo };
 
     for (const p of spec.patterns) {
       let severity = p.severity;

@@ -16,11 +16,28 @@
  *      (django/core/cache/backends/db.py:136, :302). Identifiers cannot be
  *      bound as parameters; quoting them IS the sanctioned way.
  *
+ * Two more, which need the whole repo (src/core/python-cross-def.js;
+ * verdicts on main a4056b18, 2026-10-24):
+ *   3. The operand is a parameter of a `_private` function and EVERY call
+ *      to that function anywhere in the repo passes a string literal for it
+ *      (django gis postgis/operations.py:341 `"SELECT %s()" % func`, every
+ *      caller `self._get_postgis_func("postgis_lib_version")`).
+ *   4. A `%(key)s` format over a dict bound once, in the same function, to a
+ *      literal whose value for every key the format uses is a quote_name()
+ *      call (or a call to a method every definition of which only returns
+ *      one), where every other use of the dict is another `%` operand or a
+ *      positional argument to a method no definition of which can change it
+ *      (django db/backends/{base,mysql,postgresql}/creation.py `"DROP DATABASE %(dbname)s" %
+ *      test_db_params`, after `self._execute_create_test_db(cursor,
+ *      test_db_params, keepdb)`).
+ *
  * Everything else — `+`, `.format`, an f-string, a bare name nobody assigned
- * from the quoter, a literal that runs past the line — is not judged here and
- * the rule fires as before. The default answer is "not safe".
+ * from the quoter, a literal that runs past the line, a repo the proofs
+ * cannot fully read — is not judged here and the rule fires as before. The
+ * default answer is "not safe".
  */
 const { splitTopLevel, stripPythonStringsAndComments } = require('./source-strip');
+const { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, closingBracket } = require('./python-cross-def');
 
 // Named, not "anything with quote in it" (Doctrine §5: tokens). The names the
 // DB-API backends actually use for identifier quoting.
@@ -163,16 +180,140 @@ function assignedFromEscaper(lines, at, ident) {
   return Boolean(m) && isEscaperCall(m[1]);
 }
 
-function operandIsSafe(lines, at, operand) {
+function operandIsSafe(lines, at, operand, repo) {
   const o = operand.trim();
   if (!o) return false;
   if (isEscaperCall(o)) return true;
   if (/^\d+$/.test(o) || /^(["'])(?:(?!\1).)*\1$/.test(o)) return true;
-  return IDENT_RE.test(o) && assignedFromEscaper(lines, at, o);
+  if (!IDENT_RE.test(o)) return false;
+  return assignedFromEscaper(lines, at, o) || literalOnlyParameter(lines, at, o, repo);
+}
+
+/**
+ * Shape 3: `o` is a parameter of the enclosing `_private` def, never rebound
+ * in it, and every call in the repo passes a string literal for it.
+ */
+function literalOnlyParameter(lines, at, o, repo) {
+  if (!repo) return false;
+  const masked = maskedLinesOf(lines);
+  const scope = scopeOf(masked, at);
+  if (scope.defLine < 0) return false;
+  const def = /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/.exec(masked[scope.defLine]);
+  if (!def) return false;
+  const sites = bindingSites(masked, scope, o);
+  if (sites.length !== 1 || sites[0] !== scope.defLine) return false;
+  return paramIsAlwaysLiteral(repo, def[1], o);
+}
+
+/**
+ * Does the class enclosing the def on masked line `defLine` define method
+ * `name` itself? `self.<name>(…)` then resolves to that definition or to an
+ * override in a subclass — every one of which the repo-wide proof reads —
+ * and never to a base class outside the repo that the proof cannot see.
+ */
+function classDefines(masked, defLine, name) {
+  if (defLine < 0) return false;
+  const methodIndent = indentOf(masked[defLine]);
+  let cls = -1;
+  for (let i = defLine - 1; i >= 0; i -= 1) {
+    if (!masked[i].trim() || indentOf(masked[i]) >= methodIndent) continue;
+    if (/^\s*class\s+\w+/.test(masked[i])) cls = i;
+    break;
+  }
+  if (cls < 0) return false;
+  const def = new RegExp(`^\\s*(?:async\\s+)?def\\s+${escapeRe(name)}\\s*\\(`);
+  for (let i = cls + 1; i < masked.length; i += 1) {
+    if (masked[i].trim() && indentOf(masked[i]) <= indentOf(masked[cls])) break;
+    if (indentOf(masked[i]) === methodIndent && def.test(masked[i])) return true;
+  }
+  return false;
+}
+
+/** `self.<m>(<one arg>)` where every definition of `<m>` in the repo is `return <quote_name(...)>`. */
+function isQuoteWrapperCall(expr, repo, masked, defLine) {
+  const m = /^self\s*\.\s*([A-Za-z_]\w*)\s*\(/.exec(expr.trim());
+  if (!m || !repo || closingParen(expr.trim(), m[0].length - 1) !== expr.trim().length - 1) return false;
+  if (!classDefines(masked, defLine, m[1])) return false;
+  const sites = nameSites(repo, m[1]);
+  if (!sites || sites.defs.length === 0) return false;
+  return sites.defs.every((d) => {
+    const after = d.masked.slice(d.at).split('\n');
+    const head = /^\s*/.exec(after[0])[0].length;
+    let k = 0;
+    while (k < after.length && !/:\s*$/.test(after[k])) k += 1;
+    const body = [];
+    for (let j = k + 1; j < after.length; j += 1) {
+      if (after[j].trim() && /^\s*/.exec(after[j])[0].length <= head) break;
+      if (after[j].trim()) body.push(after[j].trim());
+    }
+    if (body.length !== 1) return false;
+    const ret = /^return\s+(.+)$/.exec(body[0]);
+    return Boolean(ret) && isEscaperCall(ret[1]);
+  });
+}
+
+/**
+ * Shape 4: `"…%(k)s…" % ident` where `ident` is bound once in this function
+ * to a dict literal whose value for every used key is quoted, and is
+ * otherwise only read.
+ */
+function quotedDictOperand(lines, at, ident, keys, repo) {
+  if (!repo || keys.length === 0) return false;
+  const masked = maskedLinesOf(lines);
+  const scope = scopeOf(masked, at);
+  const sites = bindingSites(masked, scope, ident);
+  if (sites.length !== 1 || sites[0] >= at) return false;
+  const site = sites[0];
+  const bind = new RegExp(`^(\\s*${escapeRe(ident)}\\s*=\\s*)\\{`).exec(masked[site]);
+  if (!bind) return false;
+  const text = masked.slice(site, scope.end + 1).join('\n');
+  const raw = lines.slice(site, scope.end + 1).map((l) => l.replace(/\r$/, '')).join('\n');
+  const open = bind[1].length;
+  const close = closingBracket(text, open);
+  if (close === -1) return false;
+  if (text.slice(close + 1, text.indexOf('\n', close) === -1 ? undefined : text.indexOf('\n', close)).trim()) return false;
+  const values = new Map();
+  let offset = open + 1;
+  for (const piece of splitTopLevel(text.slice(open + 1, close), ',')) {
+    const start = text.indexOf(piece, offset);
+    offset = start + piece.length;
+    if (!piece.trim()) continue;
+    const kv = /^\s*(["'])\s*\1\s*:\s*/.exec(piece);
+    if (!kv) return false; // a `**spread`, a computed key: not proven
+    const keyRaw = raw.slice(start, start + piece.length);
+    const key = /^\s*(["'])([^"'\\]*)\1\s*:/.exec(keyRaw);
+    if (!key) return false;
+    const value = keyRaw.slice(kv[0].length).trim();
+    if (!values.has(key[2])) values.set(key[2], []);
+    values.get(key[2]).push(value);
+  }
+  for (const k of keys) {
+    const vs = values.get(k);
+    if (!vs || !vs.every((v) => isEscaperCall(v) || isQuoteWrapperCall(v, repo, masked, scope.defLine))) return false;
+  }
+  // Every other use of the dict in the function only reads it.
+  const word = new RegExp(`(?<![.\\w])${escapeRe(ident)}(?!\\w)`, 'g');
+  for (let i = site + 1; i <= scope.end; i += 1) {
+    const line = masked[i];
+    let m;
+    word.lastIndex = 0;
+    while ((m = word.exec(line)) !== null) {
+      const before = line.slice(0, m.index);
+      const after = line.slice(m.index + ident.length);
+      if (/["']\s*%\s*$/.test(before) && /^\s*(?:\)|,|$)/.test(after)) continue;
+      if (!/^\s*(?:,|\))/.test(after)) return false;
+      const call = /self\s*\.\s*([A-Za-z_]\w*)\s*\(([^()]*)$/.exec(before);
+      if (!call) return false;
+      const argIndex = splitTopLevel(call[2], ',').length - 1;
+      if (/=/.test(call[2].split(',').pop())) return false;
+      if (!classDefines(masked, scope.defLine, call[1]) || !methodNeverMutatesArg(repo, call[1], argIndex)) return false;
+    }
+  }
+  return true;
 }
 
 /** Is the one query call whose `(` is at `open` provably bound or quoted? */
-function callIsSafe(lines, at, line, code, open) {
+function callIsSafe(lines, at, line, code, open, repo) {
   const q = /^\s*(["'])/.exec(code.slice(open + 1));
   if (!q) return false; // an f-string, a name, a concatenation: not judged here
   const start = open + 1 + q[0].length - 1;
@@ -185,22 +326,27 @@ function callIsSafe(lines, at, line, code, open) {
   const close = closingParen(code, open);
   if (close === -1) return false; // the call continues on another line
   let operand = line.slice(end + 1 + rest.indexOf('%') + 1, close).trim();
+  // A mapping format (`%(dbname)s`) takes ONE dict operand: shape 4.
+  const keys = [...line.slice(start, end + 1).matchAll(/%\((\w+)\)/g)].map((k) => k[1]);
+  if (keys.length > 0) return IDENT_RE.test(operand) && quotedDictOperand(lines, at, operand, keys, repo);
   if (operand.startsWith('(') && closingParen(operand, 0) === operand.length - 1) operand = operand.slice(1, -1);
   const parts = splitTopLevel(operand, ',').map((p) => p.trim()).filter(Boolean);
-  return parts.length > 0 && parts.every((p) => operandIsSafe(lines, at, p));
+  return parts.length > 0 && parts.every((p) => operandIsSafe(lines, at, p, repo));
 }
 
 /**
  * @param {string[]} lines  the file's lines
  * @param {number} at       index of the line the sql-concat pattern matched
+ * @param {{texts: Function}|null} [repo]  the run's repo view (universal-checker);
+ *   without it shapes 3 and 4 are not judged
  * @returns {boolean} true only when EVERY query call on the line provably
  *   builds no SQL from input (and there is at least one)
  */
-function pythonSqlIsBoundOrQuoted(lines, at) {
+function pythonSqlIsBoundOrQuoted(lines, at, repo = null) {
   const line = lines[at].replace(/\r$/, '');
   const code = maskedLinesOf(lines)[at].replace(/\r$/, '');
   const opens = [...code.matchAll(CALL_OPEN_RE)].map((m) => m.index + m[0].length - 1);
-  return opens.length > 0 && opens.every((open) => callIsSafe(lines, at, line, code, open));
+  return opens.length > 0 && opens.every((open) => callIsSafe(lines, at, line, code, open, repo));
 }
 
 module.exports = { pythonSqlIsBoundOrQuoted };
