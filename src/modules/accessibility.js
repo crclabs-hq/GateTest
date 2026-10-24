@@ -7,7 +7,7 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { isNonUserFacingPage, isSpaShell, isImageRenderer } = require('../core/scan-scope');
+const { isNonUserFacingPage, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
@@ -710,6 +710,10 @@ class AccessibilityModule extends BaseModule {
     // live in a child page component, not the layout wrapper.
     if (!/<html[\s>]/i.test(content) || !/<head[\s>]/i.test(content)) return;
     if (/\.(tsx?|jsx?|vue|svelte)$/i.test(relPath)) return;
+    // A body with no static content — only a <script> (django admin
+    // popup_response.html closes itself) — has no landmarks in the file to
+    // audit; whatever it shows is rendered at runtime (as an SPA shell's).
+    if (isScriptCarrier(content)) return;
 
     const landmarks = ['<main', 'role="main"', '<nav', 'role="navigation"'];
     const hasMain = landmarks.slice(0, 2).some(l => content.includes(l));

@@ -120,6 +120,40 @@ function isSpaShell(content) {
 }
 
 /**
+ * A full document whose <body> holds no STATIC content: once scripts,
+ * noscript, <template>, <style> and comments are removed, no element and no
+ * text is left. django admin/templates/admin/popup_response.html is this
+ * shape — a <script> that hands its data to the opener and closes the window.
+ * Whatever such a page shows (if anything) is rendered at runtime, so its
+ * body structure cannot be audited from the file — the reason isSpaShell's
+ * bodies are skipped, with the live probe covering the rendered page.
+ *
+ * Body-structure checks only (landmark-main). Its <head> is still the file's
+ * own: lang, title — and viewport, because a script-only body may be an app
+ * that renders its whole UI at runtime and still needs one.
+ *
+ * Template placeholders ARE content: `{{ … }}` prints text, and a
+ * `{% block %}` / `{% include %}` / `{% extends %}` (or embed/macro/call)
+ * brings markup in from another template — a layout whose body is only
+ * blocks is the page everything renders through. Only control tags
+ * (`{% if %}`, `{% csp_nonce_attr %}`, `{# … #}`, ERB `<% … %>`) are removed.
+ * @param {string} content
+ */
+function isScriptCarrier(content) {
+  const html = String(content || '');
+  if (!/<html[\s>]/i.test(html) || !/<head[\s>]/i.test(html)) return false;
+  const m = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  if (!m) return false;
+  const body = m[1]
+    .replace(/<(script|noscript|template|style)\b[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  if (/\{\{|\{%-?\s*(?:block|include|extends|embed|macro|call)\b|<%=/.test(body)) return false;
+  const rest = body
+    .replace(/\{%[\s\S]*?%\}|\{#[\s\S]*?#\}|<%[\s\S]*?%>/g, '');
+  return !/<[a-zA-Z]/.test(rest) && rest.trim() === '';
+}
+
+/**
  * JSX that is RASTERISED, not served: `new ImageResponse(<div>…</div>)` from
  * `@vercel/og` / `next/og`, or a satori / workers-og render. The markup
  * becomes a PNG — no screen reader, no keyboard, no DOM, no links. An
@@ -255,6 +289,7 @@ module.exports = {
   isIllustrationPath,
   isNonUserFacingPage,
   isSpaShell,
+  isScriptCarrier,
   isImageRenderer,
   hasSourceFiles,
   scanInventory,
