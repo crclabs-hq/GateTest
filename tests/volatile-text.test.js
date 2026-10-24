@@ -35,9 +35,11 @@ function makeResult() {
 /** Run the real _runEslint with a fake child that fails with `stderr`. */
 function lintFinding(stderr, projectRoot = '/work/app') {
   const mod = new LintModule();
-  mod._resolveEslintBin = () => 'eslint';
+  // The argv class (PR 6639): _runEslint calls _execFile(eslintBin.file, argv),
+  // so the stub returns the bin descriptor and doubles _execFile.
+  mod._resolveEslintBin = () => ({ file: 'eslint', shell: false });
   mod._ignoredDirPatterns = () => [];
-  mod._exec = () => ({ exitCode: 2, stdout: '', stderr, timedOut: false });
+  mod._execFile = () => ({ exitCode: 2, stdout: '', stderr, timedOut: false });
   const result = makeResult();
   mod._runEslint(projectRoot, result);
   return result.checks.find((c) => c.name === 'lint:eslint');

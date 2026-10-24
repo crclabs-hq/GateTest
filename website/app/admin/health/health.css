@@ -1,0 +1,78 @@
+/*
+ * /admin/health — tokens only (tokens.css). No colour literal, no hue: a
+ * row's state is its mark and word; a failing row also carries the 2 px ink
+ * bar of a blocker (docs/admin-audit/05-synthesis.md §2 "Marks").
+ */
+
+.gt-health { max-width: 960px; color: var(--gt-admin-ink-1); }
+.gt-health-grid { display: grid; gap: 16px; }
+.gt-health a { color: var(--gt-admin-ink-1); text-decoration: underline; text-underline-offset: 2px; }
+
+/* ---- deployed build ----------------------------------------------------- */
+.gt-readiness { margin: 0 0 12px; font-size: 14px; line-height: 20px; }
+.gt-readiness .gt-sev { flex-wrap: wrap; }
+.gt-readiness[data-mark="pass"] .gt-sev { font-weight: 500; }
+
+/* ---- self-test ----------------------------------------------------------- */
+.gt-selftest-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+.gt-health-verdict { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; min-width: 0; }
+.gt-health-verdict[data-mark="pass"] .gt-sev { color: var(--gt-admin-ink-1); }
+.gt-selftest-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gt-selftest-acts .gt-admin-btn { min-height: 32px; }
+.gt-health-ready { margin: 0 0 10px; font-size: 13px; line-height: 18px; }
+.gt-health-meta { margin: 10px 0 0; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-3); }
+.gt-selftest .gt-loading { margin: 0 0 10px; }
+.gt-selftest .gt-fail { margin-bottom: 12px; }
+.gt-selftest > .gt-panel-b > .gt-cannot { margin: 0 0 12px; }
+
+.gt-checks { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--gt-admin-line); }
+.gt-check { border-bottom: 1px solid var(--gt-admin-line); }
+.gt-check[data-mark="blocker"] { box-shadow: inset 2px 0 0 var(--gt-admin-ink-1); }
+.gt-check-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 8px 8px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+}
+button.gt-check-h { cursor: pointer; }
+button.gt-check-h:hover { background: var(--gt-admin-surface-2); }
+button.gt-check-h:focus-visible { outline-offset: -2px; } /* the ring itself is tokens.css :focus-visible */
+.gt-check-w { flex: 0 0 116px; }
+.gt-check-l { flex: 1 1 160px; min-width: 0; font-weight: 500; }
+.gt-check-d {
+  flex: 1 1 100%;
+  order: 4;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 12px/16px var(--gt-admin-mono);
+  color: var(--gt-admin-ink-2);
+}
+.gt-check-t { margin-left: auto; font: 400 12px/18px var(--gt-admin-mono); font-variant-numeric: tabular-nums; color: var(--gt-admin-ink-3); }
+.gt-check-b { padding: 0 10px 12px 10px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.gt-check-b h3 { margin: 8px 0 2px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--gt-admin-ink-3); }
+.gt-check-b p { margin: 0; color: var(--gt-admin-ink-1); }
+.gt-check-b p.gt-mono { font-size: 12px; white-space: pre-wrap; }
+.gt-check-b .gt-copy-btn { margin-top: 6px; margin-left: -4px; }
+
+@media (max-width: 600px) {
+  .gt-check-w { flex-basis: 100%; }
+}

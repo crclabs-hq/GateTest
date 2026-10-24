@@ -125,10 +125,15 @@ class LintModule extends BaseModule {
       path.join(projectRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'eslint.cmd' : 'eslint'),
       path.join(projectRoot, '..', 'node_modules', '.bin', process.platform === 'win32' ? 'eslint.cmd' : 'eslint'),
     ];
+    // An argv (see _execFile), never a shell string: the path is built from
+    // the scanned repo's directory names. The Windows `.cmd` shim runs through
+    // cmd.exe (Node refuses to spawn it directly), so there the path is quoted
+    // and `shell` is set; a Windows path cannot hold a double quote.
+    const win = process.platform === 'win32';
     for (const bin of candidates) {
-      if (fs.existsSync(bin)) return `"${bin}"`;
+      if (fs.existsSync(bin)) return { file: win ? `"${bin}"` : bin, shell: win };
     }
-    return 'npx eslint';
+    return { file: win ? 'npx.cmd' : 'npx', prefix: ['eslint'], shell: win };
   }
 
   /**
@@ -171,15 +176,16 @@ class LintModule extends BaseModule {
   }
 
   /**
-   * ESLint's `--cache` flags for this run: the cache file under the artifact
-   * root, or none at all when artifacts are off (a cold lint, never a write
-   * into the checkout).
+   * ESLint's `--cache` argv elements for this run: the cache file under the
+   * artifact root, or none at all when artifacts are off (a cold lint, never
+   * a write into the checkout). `quote` wraps the path for the Windows
+   * cmd.exe shim (see _runEslint); the default leaves it as one argument.
    */
-  _eslintCacheFlags(projectRoot) {
-    if (artifactsDisabled()) return '';
+  _eslintCacheFlags(projectRoot, quote = (s) => s) {
+    if (artifactsDisabled()) return [];
     const cacheLocation = path.join(resolveMemoryRoot(projectRoot), '.eslintcache');
     try { fs.mkdirSync(path.dirname(cacheLocation), { recursive: true }); } catch { /* error-ok — best-effort — eslint still runs without a cache dir */ }
-    return ` --cache --cache-location "${cacheLocation}"`;
+    return ['--cache', '--cache-location', quote(cacheLocation)];
   }
 
   _runEslint(projectRoot, result) {
@@ -195,15 +201,20 @@ class LintModule extends BaseModule {
     // not used at all under --no-artifacts — until 2026-10-15 it was written
     // into the checkout under both flags (move 17 audit).
     const eslintBin = this._resolveEslintBin(projectRoot);
-    const cacheFlags = this._eslintCacheFlags(projectRoot);
+    // Every value is its own argv element (the cache path follows the report
+    // dir; each ignored directory name comes from the scanned repo). Under the
+    // Windows cmd.exe shim an element is quoted.
+    const q = (s) => (eslintBin.shell ? `"${s}"` : s);
+    const cacheFlags = this._eslintCacheFlags(projectRoot, q);
     // GT-14a (#771): exclude gitignored / build-output directories so ESLint
     // never counts errors it can find only because a bundler wrote them —
     // the same scope `_collectFiles` already honours (issue #767 / #776).
     const ignoreFlags = this._ignoredDirPatterns(projectRoot)
-      .map((rel) => `--ignore-pattern "${rel}/**"`).join(' ');
-    const { exitCode, stdout, stderr, timedOut } = this._exec(
-      `${eslintBin} . --format json${cacheFlags}${ignoreFlags ? ' ' + ignoreFlags : ''}`,
-      { cwd: projectRoot, timeout: 180000 }
+      .flatMap((rel) => ['--ignore-pattern', q(`${rel}/**`)]);
+    const { exitCode, stdout, stderr, timedOut } = this._execFile(
+      eslintBin.file,
+      [...(eslintBin.prefix || []), '.', '--format', 'json', ...cacheFlags, ...ignoreFlags],
+      { cwd: projectRoot, timeout: 180000, shell: eslintBin.shell }
     );
 
     if (timedOut) {

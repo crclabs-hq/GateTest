@@ -29,6 +29,16 @@
  * value. The winner is named `app-env-file` when the runtime value equals the
  * raw line in the app env file, `process-env` otherwise.
  *
+ * The first cause has a fingerprint of its own: after a rotation the process
+ * still holds the store's EARLIER value. When the caller passes the store's
+ * history (`priorFingerprints`, from the audited sets) and the runtime value
+ * is one of those, it is not a shadow — nothing outside the store answers,
+ * the restart is missing — so the answer is `shadowed:false, live:false`
+ * (pending). Review of #6541, 2026-10-16: without this a rotation waiting for
+ * its restart read "a value from outside the store wins". An earlier value
+ * that is ALSO the raw .env.local line stays `app-env-file`: a unit without
+ * the platform.env line shows exactly that, and the stricter answer stands.
+ *
  * Comparison is by fingerprint only — no value leaves this function.
  */
 
@@ -57,7 +67,7 @@ function fp(v) {
 }
 
 /**
- * @param {{ name:string, storedFingerprint:string|null,
+ * @param {{ name:string, storedFingerprint:string|null, priorFingerprints?:Set<string>,
  *           runtimeEnv: Record<string,string|undefined>, appEnv: Map<string,string>|null }} a
  * @returns {{ shadowed:boolean, shadowWinner?:'app-env-file'|'process-env',
  *             source:'store'|'env'|'both'|'none', live:boolean }}
@@ -66,7 +76,9 @@ function detectShadow(a) {
   const runtimeFp = fp(a.runtimeEnv[a.name]);
   const appFp = a.appEnv && a.appEnv.has(a.name) ? fp(a.appEnv.get(a.name)) : null;
   const stored = Boolean(a.storedFingerprint);
-  const envHasOwn = Boolean(appFp) || Boolean(runtimeFp && (!stored || runtimeFp !== a.storedFingerprint));
+  const earlierStored = Boolean(stored && runtimeFp && runtimeFp !== a.storedFingerprint && runtimeFp !== appFp
+    && a.priorFingerprints && a.priorFingerprints.has(runtimeFp));
+  const envHasOwn = Boolean(appFp) || Boolean(runtimeFp && !earlierStored && (!stored || runtimeFp !== a.storedFingerprint));
   const source = stored && envHasOwn ? 'both' : stored ? 'store' : envHasOwn ? 'env' : 'none';
   if (!stored) return { shadowed: false, source, live: Boolean(runtimeFp) };
   if (!runtimeFp) {
@@ -75,6 +87,8 @@ function detectShadow(a) {
     return { shadowed: false, source, live: false };
   }
   if (runtimeFp === a.storedFingerprint) return { shadowed: false, source, live: true };
+  // The store's own earlier value — the restart after the last apply is missing.
+  if (earlierStored) return { shadowed: false, source, live: false };
   return {
     shadowed: true,
     shadowWinner: appFp && appFp === runtimeFp ? 'app-env-file' : 'process-env',

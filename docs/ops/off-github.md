@@ -62,6 +62,28 @@ must read `GITHUB_API_URL` instead. An unknown third-party `uses:` is
 **skipped, not failed** (`src/lib/uses-dispatch.ts:20`), so a port must never
 rely on one — it would pass having done nothing.
 
+A tag push fires a workflow whose `on.push.tags` glob matches; a filter
+naming only `tags` never fires on a branch push. The glob knows `*`, `**`
+and `?` only — `[0-9]` and `+` are literal, so GitHub's
+`v[0-9]+.[0-9]+.[0-9]+` never matches: a port filters on `v*` and checks
+the tag's shape itself (`src/lib/workflow-dag.ts:41` (`refGlobMatch`), `:78`
+(`selectPushWorkflow`), `src/lib/push-workflow-sync.ts:285`; checked
+2026-10-16).
+
+## Public Action distribution (PR 6535, decided 2026-10-16)
+
+The public Action `uses: crclabs-hq/GateTest@v1` and the `v1` tag move:
+**decided 2026-10-16 (Craig); Not live yet.** The published action is to be
+a thin public repository on Gluecron (`action.yml` + a wrapper running
+`@gatetest/cli` from npm; no engine), named in
+`vendor/thin-action/SOURCE.json`, tagged `v1` there, then mirrored to GitHub
+for the Marketplace. `https://gluecron.com/crclabs-hq/GateTest` returned
+HTTP 404 on 2026-10-20: it is built locally and has never been pushed, and
+`@v1` is served as before. `tests/thin-action-sync.test.js` keeps its inputs
+in step with the root `action.yml`. `publish.yml` still moves `v1` on this
+repository until the GitHub mirror sequence in
+`docs/marketplace/THIN-ACTION.md` is done.
+
 ## Workflow inventory
 
 One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
@@ -89,10 +111,10 @@ One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
 | `medic-heartbeat.yml` | **native** | `.gluecron/workflows/medic-heartbeat.yml` | — | The medic's OUTSIDE monitor (docs/ROADMAP.md KI #119 phase 2 rung d): reads `GET gatetest.io/api/medic/heartbeat` at :13 and :43 and goes red unless the last medic sweep is fresh. Born on Gluecron 2026-10-23 — never had a GitHub file. |
 | `mutation-nightly.yml` | **portable** | — | — | 330-min mutation run, fits 480. Artifacts upload; the "mutation score dropped" issue via the workflow token. |
 | `nightly-quarantine.yml` | **moved** | `.gluecron/workflows/nightly-quarantine.yml` | — | Goes red naming a quarantined test that now passes. |
-| `post-publish-smoke.yml` | **portable** | — | `G-WORKFLOW-RUN-TRIGGER` | Installs every published artifact anonymously (npm, VS Code, ghcr, Action listing) every 6 h. The schedule half is portable (anonymous, plain Node; issue via token). The "right after publish" half needs `on: workflow_run`. |
+| `post-publish-smoke.yml` | **portable** | — | `G-WORKFLOW-RUN-TRIGGER` | Installs every published artifact anonymously (npm, VS Code, ghcr, Action listing) every 6 h. The schedule half is portable (anonymous, plain Node; issue via token). The "right after publish" half needs `on: workflow_run`; partly covered meanwhile: the Gluecron `publish.yml` checks after each publish that npm serves exactly the tagged version, not the fresh-install smoke of every channel (`scripts/ops/smoke-published.js`) or its issue. |
 | `pre-listing-chase.yml` | **stays** | — | — | Chases GitHub Marketplace pre-listing items on GitHub issue 627. Every item is a GitHub item; retire it with the listing work. |
 | `publish-vscode.yml` | **portable** | — | — | Manual `vsce` / `ovsx` publish of `vscode-extension/`; plain Node, secrets `VSCE_PAT`, `OVSX_PAT`. Not needed until the next extension release. |
-| `publish.yml` | **stays** | — | `G-THIRD-PARTY-ACTIONS` | npm publish with OIDC trusted publishing + provenance (tied to GitHub Actions' OIDC), the `v1` tag for the public Action, GitHub release assets (`softprops/action-gh-release`). **No npm release can ship while GitHub Actions is down.** Fallback: a Gluecron tag workflow with an npm automation token (`NPM_TOKEN`), losing provenance — Craig's trade. Not written. |
+| `publish.yml` | **moved** | `.gluecron/workflows/publish.yml` | `G-THIRD-PARTY-ACTIONS` | npm publish of `@gatetest/cli` and `@gatetest/mcp-server` on a release tag pushed to Gluecron (`v*` filter; the preflight admits only `vX.Y.Z[-pre]`): the GitHub file's pre-publish checks, then `npm publish --access public` per package (skipped when npm already has that version) and after each publish a check that npm serves exactly the tagged version (`scripts/release/npm-release.js`; pinned by `tests/gluecron-publish-workflow.test.js`, `tests/npm-release.test.js`). Authenticates with an npm token, so **no provenance** — npm's OIDC trusted publishing accepts GitHub Actions and GitLab CI only; Craig's trade. A pre-release goes to the `next` dist-tag. **Needs Craig:** `NPM_TOKEN` in Gluecron secrets ([npm releases from Gluecron](#npm-releases-from-gluecron)); until it is set every run, dry or tag, is red at the publish step and no release can ship — the GitHub file needs Actions. **Not carried over:** the `v1` tag move for the public Action (a manual push to the GitHub mirror after each stable release, step 6 there), the GitHub Release and its assets (`softprops/action-gh-release`), the WordPress zip asset and the customer release e-mail — each lives on GitHub or needs a GitHub token. The GitHub original stays until GitHub is retired; if the same tag reaches both hosts with Actions alive, the second run finds the version on npm and skips it. |
 | `readiness-probe.yml` | **moved** | `.gluecron/workflows/readiness-probe.yml` | — | Production probe + deploy drift every 30 min. The GitHub "deploy stalled" issue step is portable with the workflow token. |
 | `reliability-corpus.yml` | **portable** | — | — | **The false-positive gate, and the biggest gap on this page.** Known-good / known-bad corpus, determinism (same tree → same findings) and real-world precision (20 pinned third-party repos, 45 min). Plain Node + git; fits the cap. The Gluecron merge gate runs none of the three, so since 2026-10-11 a rule change can merge on Gluecron without the corpus that Doctrine §2 requires. |
 | `trainer-nightly.yml` | **moved** | `.gluecron/workflows/trainer-nightly.yml` | — | Nightly 03:00 UTC and manual: ingest 30 days of git history, run the trainers (pattern-miner, recipe-promoter, regression-test-generator, adversarial-mutator, recipe-auto-promoter, cross-repo-promoter, confidence-calibrator, hacker-news-monitor), then open or update one rolling PR over the REST API (branch pushed with the job token, in a fresh clone under `$RUNNER_TEMP`) and dispatch `ci.yml` on it. **No auto-merge** (the merge contract needs a green gate run and an independent review) and no artifact upload (the reports are committed under `docs/trainer/` in the PR). Reads `DATABASE_URL` from Gluecron secrets — Craig's call, since it is production's credential; unset, the calibrator report is empty and the run goes red with `NOT CHECKED`. The GitHub original stays beside it until this one is proven. |
@@ -127,7 +149,7 @@ Each one is engineered on Gluecron, not routed around through GitHub.
 | Id | Capability | Evidence (Gluecron repo / live) | Rows it blocks |
 |---|---|---|---|
 | `G-DOCKER` | Docker (`docker build`, `docker compose`) inside a job | `docs/RUNNER.md:69` ("Not installed: Docker"); live `/api/version` tools list has no docker (2026-10-16). Since 2026-10-18 (#6551) rootless docker steps exist but only for a job on a runner labelled `docker`; none is registered, and `docker compose` is unsupported (`.gluecron/workflows/docker-build.yml` header, 2026-10-19) | docker-build, docker-publish |
-| `G-THIRD-PARTY-ACTIONS` | Running third-party JavaScript / Docker actions (`docker/*`, `softprops/action-gh-release`, `github/codeql-action/*`, `actions/create-github-app-token`, `shivammathur/setup-php`) | `docs/RUNNER.md:77` ("no third-party action code runs"); `src/lib/local-composite-actions.ts:99` refuses JavaScript and Docker actions; unknown `uses:` are skipped (`src/lib/uses-dispatch.ts:20`). Gluecron's 2026-10-15 handoff lists "run `.github/workflows` unmodified, including third-party actions, pinned by content hash" as a direction Craig agreed to explore | docker-build, docker-publish (if moved), publish, ai-ci-fixer-remote, wp-plugin (PHP matrix) |
+| `G-THIRD-PARTY-ACTIONS` | Running third-party JavaScript / Docker actions (`docker/*`, `softprops/action-gh-release`, `github/codeql-action/*`, `actions/create-github-app-token`, `shivammathur/setup-php`) | `docs/RUNNER.md:77` ("no third-party action code runs"); `src/lib/local-composite-actions.ts:99` refuses JavaScript and Docker actions; unknown `uses:` are skipped (`src/lib/uses-dispatch.ts:20`). Gluecron's 2026-10-15 handoff lists "run `.github/workflows` unmodified, including third-party actions, pinned by content hash" as a direction Craig agreed to explore | docker-build, docker-publish (if moved), publish (the GitHub Release and its assets only — the npm publish moved), ai-ci-fixer-remote, wp-plugin (PHP matrix) |
 | `G-WORKFLOW-RUN-TRIGGER` | `on: workflow_run` (start a workflow when another finishes) | Not on Gluecron `main`: PR #6365 ("workflow_run, issues and other triggers") awaits the owner (`docs/handoff/2026-10-14-gluecron-overnight.md:45`). Only an outgoing `workflow_run` webhook exists (`src/lib/workflow-run-webhook.ts`) | ai-ci-fixer, post-publish-smoke (after-publish half) |
 | `G-ISSUE-PIN` | Pinning an issue (GitHub `gh issue pin`) | No pin route or table on Gluecron `main` (code search `pinIssue` / `issues/:number/pin` / `pinned_issues`: 0 matches, 2026-10-16) | blocking-on-craig (the pin only) |
 
@@ -157,7 +179,101 @@ session's own initiative: each is a Craig-sequenced migration.
 
 **Secrets to set in Gluecron** (`https://gluecron.com/ccantynz/gatetest/settings/secrets`, names only):
 `CRON_SECRET` (same value as production — cron-ticks is red every 5 min
-without it), `GATETEST_ADMIN_PASSWORD` (same value as production).
+without it), `GATETEST_ADMIN_PASSWORD` (same value as production),
+`NPM_TOKEN` (npm releases, below).
+
+## npm releases from Gluecron
+
+`.gluecron/workflows/publish.yml` publishes `@gatetest/cli` and
+`@gatetest/mcp-server` when a release tag (`vX.Y.Z` or `vX.Y.Z-pre`) is
+pushed to `ccantynz/gatetest` on Gluecron. The steps are those of the GitHub
+`publish.yml`: the tag must equal `package.json`'s version, then install,
+`--list`, the full fast suite, then `npm publish --access public` for each
+package (skipped when npm already has that version), and after each publish
+a check that npm serves exactly that version
+(`scripts/release/npm-release.js`).
+
+**What it does not do, and why**
+
+- **No provenance.** The GitHub workflow publishes with `--provenance` through
+  npm's OIDC trusted publishing. npm accepts OIDC (and so provenance) only
+  from GitHub Actions and GitLab CI, so a Gluecron run authenticates with a
+  token and the npm page shows no provenance badge for those versions.
+- **No `v1` move, GitHub Release, WordPress zip asset or customer release
+  e-mail.** Each lives on GitHub or needs a GitHub token. The `v1` move is
+  step 6 below.
+- **A pre-release goes to the `next` dist-tag**, not `latest` (the GitHub file
+  let npm point `latest` at it).
+
+**Craig's steps (once)**
+
+1. npmjs.com, signed in as the owner of both packages → avatar → **Access
+   Tokens** → **Generate New Token** → **Granular Access Token**. Name it
+   `gluecron-gatetest-release`. **Packages and scopes:** *Read and write*,
+   *Only select packages*: `@gatetest/cli` and `@gatetest/mcp-server`. Tick
+   **Bypass two-factor authentication** — without it every publish fails
+   `EOTP`, as the token attempts of 2026-07-24 did. Expiration: the longest
+   npm offers for a write token, with a reminder to renew before it lapses.
+   (npm retired classic "automation" tokens in late 2025; the granular token
+   with 2FA bypass is the replacement. Labels are from npm's docs as of then —
+   follow the page if they differ.)
+2. On each package → **Settings** → **Publishing access**: anything except
+   "Require two-factor authentication and disallow tokens". The trusted
+   publisher entry for GitHub can stay — it does not block token publishes.
+3. Gluecron → `https://gluecron.com/ccantynz/gatetest/settings/secrets` → new
+   secret **`NPM_TOKEN`**, value pasted from npm. Keyboard to settings page
+   only; never through chat, a file or a commit.
+4. **Proof the secret works, before any release:** Gluecron → ccantynz/gatetest
+   → Actions → **Publish to npm** → the **Run** button. It queues the run
+   on `main` with no inputs (Gluecron event name `manual`), and a `manual` run
+   is always a dry run — it cannot publish, and the page has no `dry_run`
+   field to set. Green means: both publish steps print `auth: ok — the token
+   publishes as <npm user>` and pack the tarball; both smoke steps print
+   `NOT CHECKED — a dry run published nothing`. Red at a publish step names
+   the cause (`NPM_TOKEN is not set`, `EOTP`, `E401`, `E403`) and what fixes
+   it. Red at **Run test suite** means no publish step ran at all: Gluecron
+   skips every step after a failed one, so a red suite blocks the release as
+   surely as a bad token. The suite has to pass on Gluecron's runner, which
+   exports `GITHUB_SERVER_URL=https://gluecron.com` and `GITHUB_ACTIONS=true`
+   into every step — a test that reads a `GITHUB_*` variable without setting
+   it turns every release red (PR #6543 fixed the one that did).
+
+**Each release**
+
+5. Bump `package.json` (and `packages/mcp-server/package.json` if the proxy
+   changed), add `docs/releases/vX.Y.Z.md`, merge. Then tag the merged commit
+   and push the tag to Gluecron:
+   `git tag vX.Y.Z <sha> && git push gcom vX.Y.Z`.
+   The run is done when both smoke steps print `ok — npm serves …`; confirm by
+   hand with `npm view @gatetest/cli version`.
+   **Finishing a release that stopped part-way** (for example one that failed
+   `E403` on the MCP package, or ran before `NPM_TOKEN` existed): press
+   **Re-run** on that tag's run. A re-run keeps the original ref and has no
+   inputs, so on a release tag it publishes only what npm is missing (both
+   publish steps are idempotent). A re-run of the **Run button's** dry run (on
+   `main`) stays a dry run, and a re-run of a dispatch that passed
+   `dry_run: true` keeps that input and stays a dry run. **Caution:** a re-run of
+   a dispatch that passed *no* inputs carries none, and Gluecron does not tell it
+   from a re-run of a tag push, so Re-run on an API/MCP dispatch *with `dry_run`
+   omitted whose ref was a release tag* publishes. It only publishes a real release tag whose version matches
+   `package.json`, and what npm already has is skipped, but it is a publish —
+   do not press Re-run on a tag-ref dry run expecting another dry run.
+   **A real publish without pushing a tag** (rare): the Run button cannot do
+   it — it has no ref and no inputs. Dispatch through the API/MCP with the
+   full ref and the input, e.g. the `gluecron_trigger_workflow` tool with
+   `filename: "publish.yml"`, `ref: "refs/tags/vX.Y.Z"` (the full form: a bare
+   `vX.Y.Z` is read as the branch `refs/heads/vX.Y.Z`) and
+   `inputs: {"dry_run": false}`; the same body to
+   `POST /api/v2/repos/ccantynz/gatetest/actions/workflows/publish.yml/dispatches`.
+6. **Stable releases only — advance the Action tag on the GitHub mirror**
+   (after the mirror has the commit):
+   `git tag -f v1 vX.Y.Z && git push -f origin refs/tags/v1`.
+   Never push `v1` to Gluecron: the workflow's `v*` filter admits it and the
+   preflight refuses it (`not a release tag`), leaving a red run.
+
+The GitHub `publish.yml` stays until GitHub is retired. If the same tag ever
+reaches both hosts with Actions alive, the second run finds the version on
+npm and skips it.
 
 ## The 2026-10-11 stale-registration note, re-measured
 

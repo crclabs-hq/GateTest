@@ -5,6 +5,7 @@
  * secret, a shadow callout under a shadowed row. Presentational only.
  */
 
+import { StatusLabel } from "../_ui";
 import type { SecretItem } from "./api";
 import {
   livenessDetail,
@@ -17,6 +18,7 @@ import {
   type groupByTier,
 } from "./logic";
 import { Mark } from "./PanelHeader";
+import { runningMark } from "./running-logic";
 
 const COLUMNS = 7;
 
@@ -119,6 +121,7 @@ function SecretRow({
   const fp = shortFingerprint(item.fingerprint);
   const inStore = item.source === "store" || item.source === "both";
   const updated = item.updatedAt ? relativeTime(item.updatedAt, now) : "";
+  const running = runningMark(item.running);
 
   return (
     <>
@@ -139,7 +142,14 @@ function SecretRow({
             {mark.label}
           </span>
         </td>
-        <td data-label="Source">{sourceLabel(item.source)}</td>
+        <td data-label="Source">
+          {sourceLabel(item.source)}
+          {running ? (
+            <div className="gs-small gs-running" data-running={item.running ?? "unknown"}>
+              <StatusLabel kind={running.kind}>{running.label}</StatusLabel>
+            </div>
+          ) : null}
+        </td>
         <td data-label="Fingerprint">
           {fp ? (
             <span>

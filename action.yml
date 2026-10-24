@@ -4,6 +4,15 @@
 # Lets any repo run the GateTest gate (122-module engine) with a single
 # `uses: crclabs-hq/GateTest@v1` line in their workflow.
 #
+# PLANNED HOME (decided 2026-10-16) — Not live yet: customers'
+# `uses: crclabs-hq/GateTest@v1` is to resolve to a thin public repository
+# that runs @gatetest/cli from npm, named once in vendor/thin-action/SOURCE.json.
+# That repository was built locally and never pushed (HTTP 404 on 2026-10-20),
+# so today this file is what `@v1` serves. It is also the full-source action
+# this repository dogfoods. Add or change an input here
+# and tests/thin-action-sync.test.js fails until the thin repository has it
+# too (docs/marketplace/THIN-ACTION.md).
+#
 # Optional AI auto-repair: when `auto-fix: true` AND the gate blocks AND
 # the workflow exposes ANTHROPIC_API_KEY, the action invokes the AI
 # CI-fixer (`gatetest ci-fix`) to propose a patch.

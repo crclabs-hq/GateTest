@@ -817,7 +817,7 @@ class SecretsModule extends BaseModule {
    * @returns {boolean}
    */
   _isGitIgnored(projectRoot, relUnix) {
-    const { exitCode } = this._exec(`git check-ignore -q -- "${relUnix.replace(/"/g, '\\"')}"`, {
+    const { exitCode } = this._execFile('git', ['check-ignore', '-q', '--', relUnix], {
       cwd: projectRoot,
       timeout: 5000,
     });
@@ -1269,7 +1269,7 @@ class SecretsModule extends BaseModule {
         // folder) that concurrent probes then fight over — "being used by
         // another process", exit 1, read as "not tracked" (2026-09-14: the
         // .env / .npmrc controls flaked exactly this way under the full suite).
-        const probe = this._exec(`git ls-files --error-unmatch "${filename}"`, {
+        const probe = this._execFile('git', ['ls-files', '--error-unmatch', '--', filename], {
           cwd: projectRoot,
           timeout: 5000,
         });

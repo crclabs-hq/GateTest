@@ -197,7 +197,7 @@ describe('every writer — default / --report-dir / --no-artifacts', () => {
         ({ sbomResult, lintFlags } = await runEveryWriter(root));
       }));
       assert.deepEqual(files, [], `written under --no-artifacts: ${files.join(', ')}`);
-      assert.equal(lintFlags, '', 'no eslint --cache under --no-artifacts');
+      assert.deepEqual(lintFlags, [], 'no eslint --cache under --no-artifacts');
       const gen = sbomResult.checks.find((c) => c.name === 'sbom:generated');
       assert.match(gen.message, /not written to disk/);
     } finally { rm(root); }

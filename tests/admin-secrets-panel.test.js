@@ -28,6 +28,7 @@ const rel = (p) => path.join(DIR, p);
 const read = (p) => fs.readFileSync(p, 'utf8');
 
 const logic = require('../website/app/admin/secrets/logic.js');
+const running = require('../website/app/admin/secrets/running-logic.js');
 
 function panelFiles() {
   return fs
@@ -275,8 +276,10 @@ describe('logic.js', () => {
     assert.match(logic.errorCopy(null, 401), /Not signed in/);
   });
 
-  it('apply copy: applied says the service restarts itself; not applied says why', () => {
-    assert.equal(logic.applyResultCopy({ applied: true }).text, 'Applied — the service restarts automatically when the env file changes.');
+  it('apply copy: applied says the file was written and the restart is awaited — never that it happened; not applied says why', () => {
+    // 2026-10-16: the restart sends nothing back, so the copy may not promise it.
+    assert.equal(logic.applyResultCopy({ applied: true }).text, 'Env file written — waiting for the restart.');
+    assert.doesNotMatch(logic.applyResultCopy({ applied: true }).text, /restarts automatically/);
     const no = logic.applyResultCopy({ applied: false, reason: 'target-missing' });
     assert.equal(no.ok, false);
     assert.match(no.text, /does not exist/);
@@ -287,9 +290,79 @@ describe('logic.js', () => {
     assert.equal(logic.warningCopy('same_value_as:OTHER_NAME'), 'This value is also stored as OTHER_NAME.');
   });
 
-  it('shadow copy names the winner', () => {
-    assert.equal(logic.shadowCopy('env'), 'Shadowed: the env file value wins at runtime');
-    assert.equal(logic.shadowCopy('store'), 'Shadowed: the store value wins at runtime');
+  it('shadow copy names the winner the SERVER sends (lib/secrets/shadow.js: app-env-file | process-env)', () => {
+    // Red on the old code: it mapped 'env'/'store', which the server never
+    // sends, and rendered "Shadowed: the app-env-file value wins at runtime".
+    assert.equal(logic.shadowCopy('app-env-file'), 'Shadowed: the .env.local line wins at runtime');
+    // 'process-env' names NO origin (review of #6541): the server only knows
+    // the runtime value is neither the stored one, an earlier stored one, nor
+    // the .env.local line — "from outside the store" claimed more than that.
+    assert.equal(logic.shadowCopy('process-env'), 'Shadowed: a different value wins at runtime');
+    assert.doesNotMatch(logic.shadowCopy('process-env'), /outside|store/);
+    // Control: anything else is named generically, the raw string never echoed.
+    assert.equal(logic.shadowCopy('<b>x</b>'), 'Shadowed: another value wins at runtime');
+    assert.equal(logic.shadowCopy(undefined), 'Shadowed: another value wins at runtime');
+  });
+
+  it('the shadow winners the copy maps are exactly the ones detectShadow can return (one contract, pinned at the source)', () => {
+    const shadowSrc = read(path.join(ROOT, 'website', 'app', 'lib', 'secrets', 'shadow.js'));
+    const declared = /shadowWinner\?:\s*'([^']+)'\|'([^']+)'/.exec(shadowSrc);
+    assert.ok(declared, 'shadow.js documents its shadowWinner union');
+    for (const w of declared.slice(1)) assert.doesNotMatch(logic.shadowCopy(w), /another value|app-env-file|process-env/, w);
+    const apiSrc = read(rel('api.ts'));
+    assert.match(apiSrc, /type ShadowWinner = "app-env-file" \| "process-env";/);
+    assert.match(apiSrc, /shadowWinner\?: ShadowWinner;/);
+  });
+
+  it('running mark per row: live is the only pass; unknown or missing is cannot tell, never a pass', () => {
+    assert.deepEqual(running.RUNNING_STATES, ['live', 'pending_restart', 'shadowed', 'not_stored']);
+    assert.equal(running.runningMark('live').kind, 'pass');
+    assert.deepEqual(running.runningMark('pending_restart'), { kind: 'medium', label: 'Waiting for the restart' });
+    assert.equal(running.runningMark('shadowed').kind, 'high');
+    assert.equal(running.runningMark('not_stored'), null);
+    for (const v of [undefined, '', 'yes', 'LIVE']) assert.equal(running.runningMark(v).kind, 'notrun', String(v));
+  });
+
+  it('running summary: N of M stored values in three states — ok, waiting, cannot tell', () => {
+    const items = (...rs) => rs.map((running, i) => ({ name: `N${i}`, running }));
+    const ok = running.runningSummary({ storeReady: true, items: items('live', 'live', 'not_stored') });
+    assert.deepEqual([ok.state, ok.kind, ok.text], ['ok', 'pass', '2 of 2 stored values are in the running process']);
+    const wait = running.runningSummary({ storeReady: true, items: items('live', 'pending_restart', 'shadowed', 'not_stored') });
+    assert.deepEqual([wait.state, wait.kind, wait.text], ['waiting', 'medium', '1 of 3 stored values are in the running process']);
+    assert.equal(wait.detail, '1 waiting for the restart · 1 shadowed by another value');
+    assert.equal(running.runningSummary({ storeReady: true, items: items('pending_restart') }).text, '0 of 1 stored value is in the running process');
+    // Zero stored is not dressed as a pass: hollow mark, says why.
+    const none = running.runningSummary({ storeReady: true, items: items('not_stored') });
+    assert.deepEqual([none.state, none.kind, none.detail], ['ok', 'low', 'nothing is stored here yet']);
+    // Cannot tell: store down, no items, or a server that predates the field.
+    assert.equal(running.runningSummary({ storeReady: false, items: items('not_stored') }).state, 'cannot_tell');
+    assert.equal(running.runningSummary(undefined).state, 'cannot_tell');
+    const old = running.runningSummary({ storeReady: true, items: [{ name: 'A' }, { name: 'B', running: 'live' }] });
+    assert.deepEqual([old.state, old.kind], ['cannot_tell', 'notrun']);
+    assert.match(old.detail, /did not report/);
+  });
+
+  it('no panel copy promises a restart the server never confirms', () => {
+    for (const f of [...PANEL_TSX, 'logic.js', 'running-logic.js']) {
+      assert.doesNotMatch(code(read(rel(f))), /restarts (automatically|itself)|then restarts/, f);
+    }
+    // Positive control: the matcher catches the sentence that used to ship.
+    assert.match('Applied — the service restarts automatically when the env file changes.', /restarts (automatically|itself)|then restarts/);
+  });
+
+  it('the header and the table render the running state (wiring, not just logic)', () => {
+    const header = read(rel('PanelHeader.tsx'));
+    assert.match(header, /runningSummary\(data\)/);
+    assert.match(header, /data-running-state=\{r\.state\}/);
+    const table = read(rel('SecretsTable.tsx'));
+    assert.match(table, /runningMark\(item\.running\)/);
+    // api.ts's union is the same list as the one definition the server and the panel require.
+    const { RUNNING_STATES } = require('../website/app/lib/secrets/running-states.js');
+    const union = /type RunningState = ([^;]+);/.exec(read(rel('api.ts')));
+    assert.ok(union, 'api.ts declares RunningState');
+    assert.deepEqual(union[1].split('|').map((x) => x.trim().replace(/"/g, '')), [...RUNNING_STATES]);
+    assert.match(read(path.join(ROOT, 'website', 'app', 'lib', 'secrets', 'panel.js')), /require\('\.\/running-states'\)/);
+    assert.match(read(rel('running-logic.js')), /require\('\.\.\/\.\.\/lib\/secrets\/running-states\.js'\)/);
   });
 
   it('fingerprints render as 8 hex chars and anything non-hex renders as nothing', () => {

@@ -31,8 +31,7 @@ const FREE_SCAN_ROUTES = [
 
 const {
   computeScanGrade,
-  countFindingsBySeverity,
-  severityForModule,
+  normaliseCounts,
   describeScanScope,
   formatResultHeader,
   computeCoverage,
@@ -41,21 +40,27 @@ const {
   NON_FAILING_SCORE,
   WARNING_PENALTY_CAP,
 } = GRADE;
+const { countBands } = require('../website/app/lib/severity-map.js');
 
-/** The express shape: syntax + secrets clean, lint + codeQuality warning-only. */
-function expressLikeModules() {
-  return [
-    { name: 'syntax', status: 'passed', checks: 50, issues: 0, duration: 10 },
-    { name: 'secrets', status: 'passed', checks: 50, issues: 0, duration: 10 },
-    { name: 'lint', status: 'failed', checks: 50, issues: 40, duration: 10 },
-    { name: 'codeQuality', status: 'failed', checks: 50, issues: 31, duration: 10 },
-  ];
+/** The modules a free run reports: all ran. */
+const RAN = [
+  { name: 'syntax', status: 'passed' },
+  { name: 'secrets', status: 'passed' },
+  { name: 'codeQuality', status: 'failed' },
+];
+
+/** The grade from band counts (the severity map's answer), as both routes call it. */
+function grade(counts, modules = RAN) {
+  return computeScanGrade({ modules, counts });
 }
+
+/** The express shape: 71 findings, every one a warning, none blocking. */
+const EXPRESS_LIKE = { blocking: 0, held: 0, warning: 71, info: 0 };
 
 describe('free-scan grade — blocking findings set the grade', () => {
   it('control pair: 0 blocking + 71 warnings stays in the non-failing band; 1 blocking drops below it', () => {
-    const warningsOnly = computeScanGrade(expressLikeModules());
-    assert.strictEqual(warningsOnly.blocking, 0, 'express-like modules have no blocking findings');
+    const warningsOnly = grade(EXPRESS_LIKE);
+    assert.strictEqual(warningsOnly.blocking, 0, 'express-like results have no blocking findings');
     assert.strictEqual(warningsOnly.warnings, 71, 'all 71 findings are warnings');
     assert.ok(
       warningsOnly.score >= NON_FAILING_SCORE,
@@ -66,13 +71,8 @@ describe('free-scan grade — blocking findings set the grade', () => {
       `expected B or better with no blocking findings, got ${warningsOnly.grade}`
     );
 
-    // The positive control: one error-severity module firing once.
-    const oneBlocking = computeScanGrade([
-      { name: 'secrets', status: 'failed', checks: 50, issues: 1, duration: 10 },
-      { name: 'syntax', status: 'passed', checks: 50, issues: 0, duration: 10 },
-      { name: 'lint', status: 'passed', checks: 50, issues: 0, duration: 10 },
-      { name: 'codeQuality', status: 'passed', checks: 50, issues: 0, duration: 10 },
-    ]);
+    // The positive control: one blocking finding.
+    const oneBlocking = grade({ blocking: 1, held: 0, warning: 0, info: 0 });
     assert.strictEqual(oneBlocking.blocking, 1);
     assert.ok(
       oneBlocking.score < NON_FAILING_SCORE,
@@ -84,12 +84,18 @@ describe('free-scan grade — blocking findings set the grade', () => {
     );
   });
 
+  it('control pair: a held error (shown, not enforced) never fails the grade; the same error enforced does', () => {
+    const held = grade({ blocking: 0, held: 1, warning: 0, info: 0 });
+    const enforced = grade({ blocking: 1, held: 0, warning: 0, info: 0 });
+    assert.ok(held.score >= NON_FAILING_SCORE, `a held error must not fail: ${held.score}/100`);
+    assert.ok(enforced.score < NON_FAILING_SCORE, `an enforced error must fail: ${enforced.score}/100`);
+    assert.strictEqual(held.held, 1);
+    assert.match(held.countLabel, /1 error not blocking/, 'the held error is named, never folded into "warnings"');
+  });
+
   it('warnings alone can never reach the failing band, at any count', () => {
     for (const count of [1, 10, 71, 500, 100000]) {
-      const v = computeScanGrade([
-        { name: 'lint', status: 'failed', checks: 1, issues: count, duration: 1 },
-        { name: 'syntax', status: 'passed', checks: 1, issues: 0, duration: 1 },
-      ]);
+      const v = grade({ blocking: 0, held: 0, warning: count, info: 0 });
       assert.strictEqual(v.blocking, 0, `${count} warnings produced a blocking count`);
       assert.ok(
         v.score >= 100 - WARNING_PENALTY_CAP,
@@ -100,40 +106,43 @@ describe('free-scan grade — blocking findings set the grade', () => {
   });
 
   it('both numbers are always in the label a reader sees', () => {
-    assert.strictEqual(computeScanGrade(expressLikeModules()).countLabel, '0 blocking · 71 warnings');
-    assert.strictEqual(
-      computeScanGrade([{ name: 'secrets', status: 'failed', checks: 1, issues: 1, duration: 1 }]).countLabel,
-      '1 blocking · 0 warnings'
-    );
+    assert.strictEqual(grade(EXPRESS_LIKE).countLabel, '0 blocking · 71 warnings');
+    assert.strictEqual(grade({ blocking: 1, held: 0, warning: 0, info: 0 }).countLabel, '1 blocking · 0 warnings');
+    assert.strictEqual(grade({ blocking: 0, held: 0, warning: 2, info: 3 }).countLabel, '0 blocking · 2 warnings · 3 info');
   });
 
-  it('severity comes from one map: secrets/syntax block, lint/codeQuality warn', () => {
-    assert.strictEqual(severityForModule('secrets'), 'error');
-    assert.strictEqual(severityForModule('syntax'), 'error');
-    assert.strictEqual(severityForModule('lint'), 'warning');
-    assert.strictEqual(severityForModule('codeQuality'), 'warning');
-    // An unclassified module is a warning, never a surprise blocker.
-    assert.strictEqual(severityForModule('somethingNew'), 'warning');
-    assert.strictEqual(severityForModule('constructor'), 'warning');
+  it('severity is the severity map\'s, per finding — the grade keeps no table of module severities', () => {
+    // Before 2026-10-15 this file exported `severityForModule` (codeQuality →
+    // warning, secrets → error): one console.log was a warning on /playground,
+    // info on the preview and an error in the CLI.
+    assert.strictEqual(GRADE.severityForModule, undefined, 'the per-module severity table is gone');
+    assert.strictEqual(GRADE.SEVERITY_BY_MODULE, undefined, 'the per-module severity table is gone');
+    const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/scan-grade.js'), 'utf8');
+    assert.doesNotMatch(src, /codeQuality:\s*'warning'|secrets:\s*'error'/, 'no module-name → severity literal');
+    // The counts the grade reads come from countBands over engine findings.
+    const counts = countBands([
+      { severity: 'error', blocking: true },
+      { severity: 'error', blocking: false },
+      { severity: 'warning' },
+      { severity: 'info' },
+    ]);
+    const v = grade(counts);
+    assert.deepStrictEqual([v.blocking, v.held, v.warnings, v.info], [1, 1, 1, 1]);
   });
 
   it('skipped modules contribute nothing, and a scan with no module result is "not checked"', () => {
-    const skipped = computeScanGrade([
-      { name: 'lint', status: 'skipped', checks: 0, issues: 0, duration: 0 },
-    ]);
+    const skipped = grade({ blocking: 0, held: 0, warning: 0, info: 0 }, [{ name: 'lint', status: 'skipped' }]);
     assert.strictEqual(skipped.notChecked, true, 'an all-skipped scan is the third state');
     assert.strictEqual(skipped.score, null, 'not-checked has no score');
     assert.notStrictEqual(skipped.grade, 'F', 'not checked must never print as F');
-    assert.strictEqual(computeScanGrade([]).notChecked, true);
+    assert.strictEqual(grade(EXPRESS_LIKE, []).notChecked, true);
+    assert.strictEqual(computeScanGrade(undefined).notChecked, true, 'no input is not checked, never a crash');
   });
 
   it('the letter scale is health-score.js, not a second copy', () => {
     for (const warnings of [0, 3, 71, 900]) {
       for (const blocking of [0, 1, 4, 20]) {
-        const v = computeScanGrade([
-          { name: 'lint', status: warnings ? 'failed' : 'passed', checks: 1, issues: warnings, duration: 1 },
-          { name: 'secrets', status: blocking ? 'failed' : 'passed', checks: 1, issues: blocking, duration: 1 },
-        ]);
+        const v = grade({ blocking, held: 0, warning: warnings, info: 0 });
         assert.strictEqual(
           v.grade,
           scoreToGrade(v.score),
@@ -144,9 +153,9 @@ describe('free-scan grade — blocking findings set the grade', () => {
   });
 
   it('counts sum to the total findings reported', () => {
-    const counts = countFindingsBySeverity(expressLikeModules());
-    assert.strictEqual(counts.total, 71);
-    assert.strictEqual(counts.blocking + counts.warnings + counts.info, counts.total);
+    const counts = normaliseCounts({ blocking: 2, held: 1, warning: 71, info: 4 });
+    assert.strictEqual(counts.total, 78);
+    assert.strictEqual(counts.blocking + counts.held + counts.warnings + counts.info, counts.total);
   });
 });
 
@@ -236,13 +245,12 @@ describe('one definition, imported (Doctrine #4)', () => {
     }
   });
 
-  it('neither free-scan route carries its own severity map', () => {
+  it('neither free-scan route carries its own severity map, or asks a module for one', () => {
     for (const rel of ROUTES) {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-      assert.ok(
-        !/const MODULE_SEVERITY\b/.test(src),
-        `${rel} still defines a second severity map`
-      );
+      assert.ok(!/const MODULE_SEVERITY\b/.test(src), `${rel} still defines a second severity map`);
+      assert.ok(!/severityForModule/.test(src), `${rel} still stamps a per-module severity on findings`);
+      assert.ok(/freeSuiteResultFindings\(/.test(src), `${rel} must shape findings through the one free-suite entry point`);
     }
   });
 

@@ -21,7 +21,7 @@
  */
 
 const BaseModule = require('./base-module');
-const { resolveDiffBase } = require('../core/diff-base');
+const { resolveDiffBase, unsafeRevisions } = require('../core/diff-base');
 const https = require('https');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
@@ -531,7 +531,16 @@ class FakeFixDetectorModule extends BaseModule {
     const tier = moduleConfig.tier || runnerOptions.tier || 'full';
     const ledger = initCostLedger(scanId, tier);
 
-    // Figure out what diff to analyse.
+    // Figure out what diff to analyse. A base ref that is not a plain revision
+    // (`--output=…`, a space, `$(`) is never handed to git: resolveDiffBase
+    // treats it as a ref that does not resolve, and it is said here.
+    const unsafeRefs = unsafeRevisions(moduleConfig.against, runnerOptions.against);
+    if (unsafeRefs.length) {
+      result.addCheck('fake-fix:unsafe-ref', true, {
+        severity: 'info',
+        message: `unsafe ref ignored (${unsafeRefs.map((r) => JSON.stringify(String(r).slice(0, 60))).join(', ')}) — a base ref must be a plain branch, tag or sha; the automatic base was used instead`,
+      });
+    }
     const diff = this._getDiff(projectRoot, runnerOptions, moduleConfig);
 
     if (!diff || !diff.trim()) {
@@ -639,18 +648,18 @@ class FakeFixDetectorModule extends BaseModule {
     // before; one that does not resolve falls through instead of reporting
     // nothing.
     const base = resolveDiffBase({ projectRoot, explicit: against, incrementalSince: runnerOptions.incrementalSince });
-    const ranged = (b) => ({ cmd: `git diff --unified=3 ${b.mergeBase}..HEAD -- .`, range: `${b.mergeBase}..HEAD` });
+    const ranged = (b) => ({ args: ['diff', '--unified=3', `${b.mergeBase}..HEAD`, '--', '.'], range: `${b.mergeBase}..HEAD` });
     const commands = base && base.source === 'explicit'
       ? [ranged(base)]
       : [
           ...(base ? [ranged(base)] : []),
-          { cmd: 'git diff --unified=3 --cached -- .', range: null },     // staged
-          { cmd: 'git diff --unified=3 -- .', range: null },              // working tree
-          { cmd: 'git diff --unified=3 HEAD~1 HEAD -- .', range: 'HEAD~1..HEAD' }, // last commit
+          { args: ['diff', '--unified=3', '--cached', '--', '.'], range: null },     // staged
+          { args: ['diff', '--unified=3', '--', '.'], range: null },              // working tree
+          { args: ['diff', '--unified=3', 'HEAD~1', 'HEAD', '--', '.'], range: 'HEAD~1..HEAD' }, // last commit
         ];
 
-    for (const { cmd, range } of commands) {
-      const { stdout, exitCode } = this._exec(cmd, { cwd: projectRoot });
+    for (const { args, range } of commands) {
+      const { stdout, exitCode } = this._execFile('git', args, { cwd: projectRoot });
       if (exitCode === 0 && stdout && stdout.trim()) {
         this._diffSource = range ? { kind: 'range', range } : { kind: 'uncommitted' };
         return stdout;
@@ -666,7 +675,7 @@ class FakeFixDetectorModule extends BaseModule {
    * keeps its declared severity there.
    */
   _fixCommitTouching(projectRoot, range, file) {
-    const { stdout, exitCode } = this._exec(`git log --format=%s ${range} -- "${file}"`, { cwd: projectRoot });
+    const { stdout, exitCode } = this._execFile('git', ['log', '--format=%s', range, '--', file], { cwd: projectRoot });
     if (exitCode !== 0 || !stdout) return null;
     for (const subject of stdout.split(/\r?\n/)) {
       if (subject && FIX_SUBJECT_RE.test(subject)) return subject.trim();
