@@ -179,3 +179,23 @@ describe('perf:render-blocking — review 86715142: everything the guard runs is
     assert.deepStrictEqual(blocking({ 'index.html': HEAD, 'js/theme.js': 'function setTheme(m){ document.documentElement.dataset.theme = m; localStorage.setItem("theme", m); }\nfunction initTheme(){ setTheme(window.localStorage.getItem("theme") || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "auto")); }\ninitTheme();\n' }), []);
   });
 });
+
+describe('perf:render-blocking — review c3237121: recursion and calls the index cannot resolve', () => {
+  const HEAD = '<html><head><script src="js/theme.js"></script></head><body><main></main></body></html>';
+  const FIRES = ['perf:render-blocking:index.html 1 render-blocking script(s) in <head>'];
+  for (const [label, js] of [
+    ['direct recursion', 'function fib(n){ if (n < 2) return n; return fib(n-1) + fib(n-2); }\nfunction init(){ window.__seed = fib(38); document.documentElement.dataset.theme = "dark"; }\ninit();\n'],
+    ['mutual recursion', 'function a(n){ return n ? b(n - 1) : 0; }\nfunction b(n){ return n ? a(n - 1) : 0; }\nfunction init(){ a(1e6); document.documentElement.dataset.theme = "dark"; }\ninit();\n'],
+    ['an indexed call `[heavy][0]()`', 'function heavy(){ for (let i=0;i<1e8;i++){} }\ndocument.documentElement.dataset.theme = "dark";\n[heavy][0]();\n'],
+    ['a parenthesised callee `(heavy)()`', 'function heavy(){ for (let i=0;i<1e8;i++){} }\ndocument.documentElement.dataset.theme = "dark";\n(heavy)();\n'],
+    ['a computed member call', 'const tasks = { run: function(){ loadPolyfills(); } };\nconst k = "run";\ndocument.documentElement.dataset.theme = "dark";\ntasks[k]();\n'],
+    ['a curried call', 'function make(){ return function(){ loadPolyfills(); }; }\ndocument.documentElement.dataset.theme = "dark";\nmake()();\n'],
+  ]) {
+    it(`POSITIVE: ${label} disqualifies the guard`, () => {
+      assert.deepStrictEqual(blocking({ 'index.html': HEAD, 'js/theme.js': js }), FIRES);
+    });
+  }
+  it('control: an owner-qualified writer method and an IIFE wrapper stay exempt', () => {
+    assert.deepStrictEqual(blocking({ 'index.html': HEAD, 'js/theme.js': '(function(){\n  const theme = { apply(m){ document.documentElement.dataset.theme = m; } };\n  theme.apply(localStorage.getItem("t") || "light");\n})();\n' }), []);
+  });
+});

@@ -159,7 +159,8 @@ class PerformanceModule extends BaseModule {
    * functions, listener registrations (their handlers run later), and the
    * platform's own lookups (`window.matchMedia` when the file defines no
    * `matchMedia`, `localStorage`/`sessionStorage` get/set/remove,
-   * `console.*`, `JSON.parse/stringify`). No loop, no other call. An app bundle that also removes `no-js`, or a theme script that
+   * `console.*`, `JSON.parse/stringify`). No loop, no recursion, no call the
+   * index cannot resolve (`(f)()`, `a[k]()`), no other call. An app bundle that also removes `no-js`, or a theme script that
    * then loads polyfills, blocks for its other work. Not found, ambiguous
    * with a non-guard, or a writer only from a handler → not exempt.
    */
@@ -279,15 +280,35 @@ class PerformanceModule extends BaseModule {
       .filter((fn) => c.qualifier == null || (fn.owner && c.qualifier === fn.owner.name));
     const reached = new Set();
     const queue2 = [];
-    const allowed = (c) => {
+    const edges = new Map(); // reached function → same-file functions it calls
+    const allowed = (c, from) => {
       if (c.name === 'for' || c.name === 'while') return false;
       if (CONTROL.has(c.name) || inRootWrite(c.at) || isPlatformCall(c)) return true;
       if ((c.name === 'call' || c.name === 'apply') && c.qualifier === ')') return true;
       const targets = targetsOf(c);
       if (targets.length === 0) return false;
+      if (from) {
+        if (!edges.has(from)) edges.set(from, new Set());
+        for (const t of targets) edges.get(from).add(t);
+      }
       for (const t of targets) if (!reached.has(t)) { reached.add(t); queue2.push(t); }
       return true;
     };
+    // A call whose callee is not a name — `(heavy)()`, `[heavy][0]()`,
+    // `tasks[k]()`, `make()()` — cannot be resolved by the index, so it is
+    // not shown to be guard work (review of #6978, round 3). An IIFE's own
+    // `(function(){…})()` is the one `)(` that is: the parenthesis closes a
+    // function expression. `if (x) (y)` is a statement, not a call.
+    const indirect = [];
+    const INDIRECT = /[)\]]\s*\(/g;
+    while ((m = INDIRECT.exec(masked)) !== null) {
+      if (masked[m.index] === ')') {
+        const open = matchBackward(masked, m.index);
+        if (open >= 0 && /\b(?:if|while|for|switch|catch|with)\s*$/.test(masked.slice(Math.max(0, open - 10), open))) continue;
+        if (open >= 0 && fns.some((fn) => fn.head > open && fn.head <= open + 20 && fn.bodyEnd < m.index)) continue;
+      }
+      indirect.push(m.index);
+    }
     // A function handed to addEventListener runs later, not while the
     // script is evaluated (theme.js's load handler wiring the toggle).
     const isHandler = (fn) => /addEventListener\s*\(\s*[^,()]*,\s*(?:async\s*)?$/.test(masked.slice(Math.max(0, fn.head - 120), fn.head));
@@ -299,20 +320,35 @@ class PerformanceModule extends BaseModule {
     };
     const DO = /\bdo\s*\{/g;
     for (const c of calls) {
-      if (oracle.runsAtEvaluation(c.at) && !allowed(c)) return false;
+      if (oracle.runsAtEvaluation(c.at) && !allowed(c, null)) return false;
     }
+    if (indirect.some((at) => oracle.runsAtEvaluation(at))) return false;
     while ((m = DO.exec(masked)) !== null) if (oracle.runsAtEvaluation(m.index)) return false;
     while (queue2.length) {
       const fn = queue2.shift();
       for (const c of calls) {
         if (c.at <= fn.bodyStart || c.at > fn.bodyEnd || deferredWithin(c.at, fn)) continue;
-        if (!allowed(c)) return false;
+        if (!allowed(c, fn)) return false;
       }
+      if (indirect.some((at) => at > fn.bodyStart && at <= fn.bodyEnd && !deferredWithin(at, fn))) return false;
       DO.lastIndex = fn.bodyStart;
       while ((m = DO.exec(masked)) !== null && m.index <= fn.bodyEnd) {
         if (!deferredWithin(m.index, fn)) return false;
       }
     }
+    // Recursion — a function that reaches itself, directly or through
+    // others — runs an unbounded number of times: not guard work.
+    const state = new Map(); // 1 = on the current path, 2 = done
+    const cyclic = (fn) => {
+      state.set(fn, 1);
+      for (const t of edges.get(fn) || []) {
+        if (state.get(t) === 1) return true;
+        if (!state.has(t) && cyclic(t)) return true;
+      }
+      state.set(fn, 2);
+      return false;
+    };
+    for (const fn of reached) if (!state.has(fn) && cyclic(fn)) return false;
     return true;
   }
 
