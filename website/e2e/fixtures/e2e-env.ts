@@ -1,5 +1,5 @@
 /**
- * The environment the Playwright dev server runs with: fixtures, never live
+ * The environment the Playwright server runs with: fixtures, never live
  * hosts (docs/onboarding-audit/05-synthesis.md §7).
  *
  * - GitHub sign-in is "configured" with test-only client values, and
@@ -15,26 +15,47 @@
  *   journey can assert the exact commit every surface names instead of
  *   whatever the checkout happens to be (onboarding PR 13).
  *
+ * Two values the SPECS read, which playwright.config.ts sets on its own
+ * process so every worker inherits them (e2eRunEnv):
+ *
+ * - GATETEST_ADMIN_PASSWORD: the admin-*.spec.ts files sign in with it and
+ *   fail (never skip) when it is unset. One exported by the caller is used
+ *   verbatim — a server you start yourself needs the same value. When none
+ *   is exported AND the server env is the fixture environment
+ *   (fixture-server.cjs: localhost site, `.invalid` database), a throwaway
+ *   value is generated once per run, so a CI job needs no stored secret. It
+ *   is random, never the fixture constant, and never printed or logged.
+ * - E2E_SESSION_SECRET: the specs that mint a session cookie need the
+ *   server's SESSION_SECRET, which is the fixture constant below.
+ *
+ * `next start` serves a production build, and NEXT_PUBLIC_* values are
+ * inlined at build time: the build that precedes it must see the same
+ * server env (print-e2e-env.cjs prints it for that step; it never prints
+ * the admin password).
+ *
  * None of these values is real; none is ever sent off this machine.
  */
+import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import { FIXTURES_DIR, isFixtureServer } from "./fixture-server.cjs";
 
 export const E2E_SESSION_SECRET = "e2e-only-session-secret-not-a-credential-7f3a";
 
-/** The fixture build the dev server reports: a full-length SHA and a semver. */
+/** The fixture build the server reports: a full-length SHA and a semver. */
 export const E2E_BUILD = { commit: "e2e0b1d5".padEnd(40, "0"), version: "0.0.0-e2e" };
 
 export function e2eFakeDbFile(port: number): string {
   return path.join(os.tmpdir(), `gatetest-e2e-fake-db-${port}.json`);
 }
 
-export function e2eServerEnv(baseUrl: string, port: number): Record<string, string> {
-  const preload = path.join(__dirname, "upstream-fakes.cjs").replace(/\\/g, "/");
+/** The server's env: the fixture upstreams, build stamp and secrets. Pure — the same input gives the same answer. */
+export function e2eServerEnv(baseUrl: string, port: number, inherited: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const preload = path.join(FIXTURES_DIR, "upstream-fakes.cjs").replace(/\\/g, "/");
   return {
     GATETEST_E2E_FAKE_UPSTREAMS: "1",
     GATETEST_E2E_FAKE_DB_FILE: e2eFakeDbFile(port),
-    NODE_OPTIONS: `${process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : ""}--require "${preload}"`,
+    NODE_OPTIONS: `${inherited.NODE_OPTIONS ? `${inherited.NODE_OPTIONS} ` : ""}--require "${preload}"`,
     NEXT_PUBLIC_BASE_URL: baseUrl,
     SESSION_SECRET: E2E_SESSION_SECRET,
     GIT_COMMIT: E2E_BUILD.commit,
@@ -43,5 +64,27 @@ export function e2eServerEnv(baseUrl: string, port: number): Record<string, stri
     GITHUB_CLIENT_SECRET: "e2e-github-client-secret",
     DATABASE_URL: "postgresql://e2e:e2e@db.e2e.invalid/gatetest",
     GATETEST_SHARE_SIGNING_KEY: "",
+  };
+}
+
+/** A throwaway admin password for one run: 24 URL-safe characters from the CSPRNG. */
+export function throwawayAdminPassword(): string {
+  return crypto.randomBytes(18).toString("base64url");
+}
+
+/**
+ * The env for a run the config starts itself: the server env plus the two
+ * values the specs read. GATETEST_ADMIN_PASSWORD is `inherited`'s verbatim
+ * when set; otherwise, only when the server env is the fixture environment,
+ * a throwaway value. E2E_SESSION_SECRET is the server's SESSION_SECRET.
+ */
+export function e2eRunEnv(baseUrl: string, port: number, inherited: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const server = e2eServerEnv(baseUrl, port, inherited);
+  const exported = inherited.GATETEST_ADMIN_PASSWORD;
+  const password = exported ? exported : isFixtureServer(server) ? throwawayAdminPassword() : undefined;
+  return {
+    ...server,
+    ...(password === undefined ? {} : { GATETEST_ADMIN_PASSWORD: password }),
+    E2E_SESSION_SECRET: server.SESSION_SECRET,
   };
 }

@@ -1,11 +1,28 @@
 import { defineConfig, devices } from "@playwright/test";
 import { PROJECT_NAMES, THEMES, VIEWPORTS, themeStorageState, type Theme, type Width } from "./e2e/helpers/onboarding";
-import { e2eServerEnv } from "./e2e/fixtures/e2e-env";
+import { e2eRunEnv } from "./e2e/fixtures/e2e-env";
+import { reporterFrom, serverCommand, serverModeFrom, serverTimeoutMs, workersFrom } from "./e2e/fixtures/ci-config";
 
 // Own port by default (PLAYWRIGHT_PORT), so a run never silently reuses a
 // dev server some other checkout left on :3000 and tests the wrong code.
 const PORT = Number(process.env.PLAYWRIGHT_PORT || 3000);
 const BASE_URL = process.env.BASE_URL || `http://localhost:${PORT}`;
+
+// Locally `next dev`; on CI (or E2E_SERVER=start) `next start` of the
+// production build the job made beforehand with the same env
+// (e2e/fixtures/ci-config.ts says why: `next dev` was OOM-killed mid-matrix).
+const SERVER_MODE = serverModeFrom(process.env);
+
+// The env for a server this config starts: the fixture upstreams plus the
+// two values the specs read. Set on this process so every worker (which
+// re-reads this file and inherits the environment) sees the same admin
+// password and session secret; a worker finds them set and uses them
+// verbatim. With BASE_URL the server is yours, and so are both values.
+const RUN_ENV = process.env.BASE_URL ? undefined : e2eRunEnv(BASE_URL, PORT);
+if (RUN_ENV) {
+  if (RUN_ENV.GATETEST_ADMIN_PASSWORD) process.env.GATETEST_ADMIN_PASSWORD = RUN_ENV.GATETEST_ADMIN_PASSWORD;
+  process.env.E2E_SESSION_SECRET = RUN_ENV.E2E_SESSION_SECRET;
+}
 
 /**
  * The onboarding matrix (docs/onboarding-audit/05-synthesis.md §8): every
@@ -61,8 +78,10 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
-  reporter: "html",
+  // 1 on CI unless the job says E2E_WORKERS (the e2e.yml job passes 2);
+  // `line` on CI, plus `html` only on E2E_HTML_REPORT=1 (ci-config.ts).
+  workers: workersFrom(process.env),
+  reporter: reporterFrom(process.env),
   use: {
     baseURL: BASE_URL,
     trace: "on-first-retry",
@@ -82,18 +101,18 @@ export default defineConfig({
   // BASE_URL means "a server is already running there" (e.g. a production
   // build started with a local test admin password) — do not start, or
   // silently reuse, a different one.
-  webServer: process.env.BASE_URL
+  webServer: RUN_ENV === undefined
     ? undefined
     : {
-        command: `npm run dev -- --port ${PORT}`,
+        command: serverCommand(SERVER_MODE, PORT),
         url: `http://localhost:${PORT}`,
         reuseExistingServer: !process.env.CI,
-        // A cold `next dev` compiles the first page on request; 30 s was not
-        // enough on a loaded machine.
-        timeout: 120_000,
+        // A cold `next dev` compiles the first page on request (120 s); a
+        // `next start` answered in 1.8 s and gets 60 s (ci-config.ts).
+        timeout: serverTimeoutMs(SERVER_MODE),
         // Fixtures, never live hosts (05-synthesis.md §7): GitHub OAuth and the
         // database are answered by e2e/fixtures/upstream-fakes.cjs. A server you
         // start yourself for reuse needs the same env (e2e/fixtures/e2e-env.ts).
-        env: e2eServerEnv(BASE_URL, PORT),
+        env: RUN_ENV,
       },
 });
