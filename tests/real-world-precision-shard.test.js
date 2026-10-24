@@ -123,3 +123,41 @@ describe('the CLI refuses a shard it cannot honour, before any clone', () => {
     assert.match(r.stderr, /--shard/);
   });
 });
+
+// PR 6974 round-3 review (6f6766f3): keepReport checked existsSync then
+// copied — the TOCTOU shape (CWE-367) GateTest's own raceCondition rule
+// blocks, which failed the merge gate's quick self-scan. The copy is now the
+// check: ENOENT means the scan wrote no report (null, said in the log); any
+// other error is thrown, never read as "no report".
+describe('keepReport — copy the scan\'s JSON report, no check-then-act', () => {
+  const { keepReport } = require('../scripts/real-world-precision');
+  const os = require('node:os');
+  const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gt-keep-'));
+  it('copies an existing report to <reportsDir>/<repo>.json and returns the path', () => {
+    const clone = tmp();
+    const out = path.join(tmp(), 'reports');
+    fs.mkdirSync(path.join(clone, '.gatetest', 'reports'), { recursive: true });
+    fs.writeFileSync(path.join(clone, '.gatetest', 'reports', 'gatetest-report-latest.json'), '{"ok":1}');
+    const dest = keepReport(clone, { name: 'gin' }, out);
+    assert.equal(dest, path.join(out, 'gin.json'));
+    assert.equal(fs.readFileSync(dest, 'utf8'), '{"ok":1}');
+  });
+  it('a scan that wrote no report returns null and copies nothing', () => {
+    const out = path.join(tmp(), 'reports');
+    assert.equal(keepReport(tmp(), { name: 'gin' }, out), null);
+    assert.ok(!fs.existsSync(path.join(out, 'gin.json')));
+  });
+  it('any other failure is thrown, never read as "no report"', () => {
+    const clone = tmp();
+    fs.mkdirSync(path.join(clone, '.gatetest', 'reports'), { recursive: true });
+    fs.writeFileSync(path.join(clone, '.gatetest', 'reports', 'gatetest-report-latest.json'), '{}');
+    const out = path.join(tmp(), 'reports');
+    fs.mkdirSync(path.join(out, 'gin.json'), { recursive: true }); // the destination is a directory
+    assert.throws(() => keepReport(clone, { name: 'gin' }, out), (err) => err.code !== 'ENOENT');
+  });
+  it('the source holds no existsSync-then-act on the report (the gate\'s raceCondition rule)', () => {
+    const src = fs.readFileSync(SCRIPT, 'utf8');
+    const body = src.slice(src.indexOf('function keepReport('), src.indexOf('\n}\n', src.indexOf('function keepReport(')));
+    assert.doesNotMatch(body, /existsSync/);
+  });
+});

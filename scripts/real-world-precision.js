@@ -427,10 +427,18 @@ function aggregateRulesByCorpus(allFindings, manifest, controlPairsByRule) {
  */
 function keepReport(dir, repo, reportsDir) {
   const src = path.join(dir, '.gatetest', 'reports', 'gatetest-report-latest.json');
-  if (!fs.existsSync(src)) return null;
   fs.mkdirSync(reportsDir, { recursive: true });
   const dest = path.join(reportsDir, `${repo.name}.json`);
-  fs.copyFileSync(src, dest);
+  // The copy IS the check (no existence test first: that check-then-act is
+  // the TOCTOU shape, CWE-367, our own raceCondition rule blocks). The
+  // destination directory was just made, so ENOENT means the scan wrote no
+  // report; anything else is a real failure and is thrown.
+  try {
+    fs.copyFileSync(src, dest);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
   return dest;
 }
 
@@ -675,5 +683,5 @@ if (require.main === module) main();
 // measured on the same bytes as the gate — one clone routine, imported.
 module.exports = {
   clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST,
-  NOT_RULE_EVIDENCE, evidenceKind, splitFindings, judgeRepo, shardOf, parseShard,
+  NOT_RULE_EVIDENCE, evidenceKind, splitFindings, judgeRepo, shardOf, parseShard, keepReport,
 };
