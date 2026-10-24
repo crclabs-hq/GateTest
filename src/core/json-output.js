@@ -34,6 +34,7 @@ const { hasFixer } = require('./fixable');
 
 const PKG_VERSION = require('../../package.json').version;
 const { REPORT_SCHEMA_VERSION, blocksGate } = require('./report-schema');
+const { bandOf } = require('./severity-map');
 
 /** The severities an issue may carry — pinned so a consumer can switch on them. */
 const SEVERITIES = ['error', 'warning', 'info'];
@@ -137,6 +138,14 @@ function buildJsonOutput(summary, ctx) {
       line: intOrNull(f.line),
       column,
       blocking: f.blocking === true,
+      // The severity map's one answer (src/core/severity-map.js): blocking,
+      // held (an error the gate does not enforce), warning or info — the
+      // same band the hosted free suite and the PR comment print.
+      band: bandOf(f),
+      // The accepted-risk record keeping this issue off the gate (its own
+      // id, or the one covering its duplicate group), or null. An issue
+      // with `overriddenBy` set never has `blocking: true`.
+      overriddenBy: typeof f.overriddenBy === 'string' ? f.overriddenBy : null,
       confidence: typeof f.confidence === 'number' ? f.confidence : null,
       // A fixer of the finding's own module — what `gatetest --fix` applies
       // with no key. A model attempt is not one (src/core/fixable.js).
@@ -151,6 +160,7 @@ function buildJsonOutput(summary, ctx) {
     notes: issues.filter((i) => i.severity === 'info').length,
     blocking: issues.filter((i) => i.blocking).length,
     fixable: issues.filter((i) => i.fixable).length,
+    overridden: issues.filter((i) => i.overriddenBy !== null).length,
     total: issues.length,
     duplicatesCollapsed,
   };
@@ -241,6 +251,13 @@ function buildJsonOutput(summary, ctx) {
     // statements, an absent key is a silence (Forbidden #16).
     flaky: Array.isArray(summary.flaky) ? summary.flaky : [],
     flake: summary.flake || null,
+    // Ignore lines that parsed to no valid pattern and suppress nothing
+    // (`{file, line, text, reason}`). Always an array (Doctrine #1).
+    ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+    // Files the size ceiling kept out of the scan, `{path, bytes, limitBytes,
+    // message}` each — always an array, so an empty list says "none".
+    notChecked: Array.isArray(summary.notChecked) ? summary.notChecked : [],
+    fileSizeLimit: summary.fileSizeLimit || null,
   };
 }
 

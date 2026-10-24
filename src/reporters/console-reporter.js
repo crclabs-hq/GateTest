@@ -7,7 +7,8 @@
 const COLORS = require('../core/color').palette();
 
 const { triageFindings, countFoldedDuplicates } = require('../core/finding-triage');
-const { suggestLine } = require('../core/ignore-file');
+const { suggestLine, formatWarning: formatIgnoreWarning } = require('../core/ignore-file');
+const { describeNotChecked } = require('../core/scan-limits');
 const { reproduceHint } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
@@ -358,6 +359,15 @@ class ConsoleReporter {
     // exactly once per run (config.js already warns to stderr at load time;
     // this is the same finding surfacing where a customer actually reads
     // their scan result — console, and via json-output.js the JSON report).
+    if (summary.fileSizeLimit && summary.fileSizeLimit.warning) {
+      console.log(`  ${COLORS.yellow}Warning: ${summary.fileSizeLimit.warning}${COLORS.reset}`);
+    }
+    for (const l of describeNotChecked(summary)) {
+      console.log(`  ${COLORS.dim}${l}${COLORS.reset}`);
+    }
+    for (const w of summary.ignoreWarnings || []) {
+      console.log(`  ${COLORS.yellow}Warning: ${formatIgnoreWarning(w)}${COLORS.reset}`);
+    }
     if (summary.configCheck) {
       console.log(`  ${COLORS.dim}Config: ${summary.configCheck.message}${COLORS.reset}`);
     }

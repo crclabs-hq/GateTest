@@ -17,6 +17,7 @@ const { parseEnvFile, readHeader } = require('./render-env');
 const { materialize, accessReason } = require('./materialize');
 const { detectShadow } = require('./shadow');
 const { probeLiveness } = require('./liveness');
+const { RUNNING_STATES } = require('./running-states');
 
 const PROOF_ON_SAVE_TIMEOUT_MS = 6000;
 
@@ -24,7 +25,28 @@ function errReason(err) {
   return (err && (err.reason || err.code || err.name)) || 'error';
 }
 
-/** Is the store reflected in the rendered file? Reads fingerprints only. */
+/**
+ * Names whose rendered line does not match the store: stored but absent from
+ * the file, in the file but no longer stored, or present with a different
+ * fingerprint. Sorted, names only — a value never leaves this function.
+ */
+function driftingNames(rows, parsed) {
+  const drifting = new Set();
+  const storedNames = new Set();
+  for (const r of rows) {
+    storedNames.add(r.name);
+    if (!parsed.has(r.name) || fingerprint(parsed.get(r.name)) !== r.fingerprint) drifting.add(r.name);
+  }
+  for (const name of parsed.keys()) if (!storedNames.has(name)) drifting.add(name);
+  return [...drifting].sort();
+}
+
+/**
+ * Is the store reflected in the rendered file? Reads fingerprints only.
+ * The listing route and the medic's secrets:apply-chain case both read sync
+ * through this one function; `drifting` (names only) rides along when the
+ * answer is out_of_sync so the medic can name what drifted.
+ */
 function applyStateOf(rows, unitEnvFile, fs) {
   let text;
   try {
@@ -37,11 +59,12 @@ function applyStateOf(rows, unitEnvFile, fs) {
   }
   const header = readHeader(text);
   const parsed = parseEnvFile(text);
-  const inSync = parsed.size === rows.length && rows.every((r) => parsed.has(r.name) && fingerprint(parsed.get(r.name)) === r.fingerprint);
+  const drifting = driftingNames(rows, parsed);
+  const inSync = drifting.length === 0;
   return {
     lastAppliedAt: header ? header.renderedAt : null,
     applied: inSync,
-    ...(inSync ? {} : { reason: 'out_of_sync' }),
+    ...(inSync ? {} : { reason: 'out_of_sync', drifting }),
   };
 }
 
@@ -57,6 +80,55 @@ function envState(name, env) {
   if (catalogue.isSet(name, env)) return 'set';
   const aliases = [name, ...(catalogue.ALIASES[name] || [])];
   return aliases.some((n) => typeof env[n] === 'string' && env[n].trim()) ? 'placeholder' : 'missing';
+}
+
+/**
+ * Is the STORED value the one the running process holds? One of:
+ *   'live'            — process.env[name] has the stored value (fingerprint match)
+ *   'pending_restart' — stored, but the running process has no value for it,
+ *                       or still holds an EARLIER stored value (a rotation):
+ *                       the env file has not been applied, or the service has
+ *                       not restarted since (nothing else answers in its place)
+ *   'shadowed'        — stored, but a value the store's history does not
+ *                       account for is in the process
+ *   'not_stored'      — the panel's store holds no row for this name
+ * Before 2026-10-16 the listing dropped detectShadow's `live` flag, so a
+ * stored value that never reached the process read as a plain stored row
+ * with shadowed:false — indistinguishable from one that is running.
+ *
+ * @param {object|null} row  the store's row for this name
+ * @param {{ shadowed:boolean, live:boolean }} shadow  detectShadow's answer
+ * @returns {'live'|'pending_restart'|'shadowed'|'not_stored'}  one of ./running-states.js
+ */
+function runningStateOf(row, shadow) {
+  const [LIVE, PENDING, SHADOWED, NOT_STORED] = RUNNING_STATES;
+  if (!row) return NOT_STORED;
+  if (shadow.shadowed) return SHADOWED;
+  return shadow.live ? LIVE : PENDING;
+}
+
+const SET_DETAIL_RE = /^(?:created fingerprint ([0-9a-f]{8})|fingerprint ([0-9a-f]{8})->([0-9a-f]{8}))$/;
+
+/**
+ * name → every fingerprint the store has held for it, read from the audited
+ * sets (store.js writes 'created fingerprint Y' / 'fingerprint X->Y'). Lets
+ * detectShadow tell a rotation waiting for its restart from a real shadow
+ * (review of #6541, 2026-10-16). Fingerprints only, never a value. When the
+ * audit cannot be read the map is empty: such a row stays 'shadowed' — "not
+ * running" — which is never a pass.
+ */
+async function storedFingerprintHistory(store) {
+  const out = new Map();
+  let rows;
+  try { rows = await store.allAudit(); } catch { return out; }
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || r.action !== 'set' || r.outcome !== 'ok' || !r.name) continue;
+    const m = SET_DETAIL_RE.exec(r.detail || '');
+    if (!m) continue;
+    if (!out.has(r.name)) out.set(r.name, new Set());
+    for (const f of m.slice(1)) if (f) out.get(r.name).add(f);
+  }
+  return out;
 }
 
 async function storedValue(store, name) {
@@ -99,6 +171,7 @@ async function buildListing(d) {
     entries.push({ name, tier: 'custom', why: 'set in the server env file — not in the catalogue', fromServerFile: true });
   }
 
+  const history = rows.length ? await storedFingerprintHistory(d.store) : new Map();
   const items = [];
   for (const e of entries) {
     const row = byName.get(e.name) || null;
@@ -109,10 +182,14 @@ async function buildListing(d) {
       const sv = status.storeReady ? await storedValue(d.store, e.name) : { error: storeError };
       if (sv.error) { state = 'set'; error = sv.error; } else { state = stateOf(e.name, sv.value); }
     }
-    const shadow = detectShadow({ name: e.name, storedFingerprint: row ? row.fingerprint : null, runtimeEnv: d.runtimeEnv, appEnv: d.appEnv });
+    const shadow = detectShadow({
+      name: e.name, storedFingerprint: row ? row.fingerprint : null, priorFingerprints: history.get(e.name),
+      runtimeEnv: d.runtimeEnv, appEnv: d.appEnv,
+    });
     items.push({
       name: e.name, tier: e.tier, why: e.why, state, source: shadow.source,
       shadowed: shadow.shadowed, ...(shadow.shadowWinner ? { shadowWinner: shadow.shadowWinner } : {}),
+      running: runningStateOf(row, shadow),
       ...(row ? { fingerprint: row.fingerprint, updatedAt: row.updatedAt, updatedBy: row.updatedBy } : {}),
       liveness: (row && row.liveness) || 'unchecked',
       ...(row && row.lastVerifiedAt ? { lastVerifiedAt: row.lastVerifiedAt } : {}),
@@ -225,4 +302,4 @@ function unavailableStore(reason) {
   };
 }
 
-module.exports = { PROOF_ON_SAVE_TIMEOUT_MS, buildListing, applyNow, verifyOne, applyStateOf, unavailableStore };
+module.exports = { PROOF_ON_SAVE_TIMEOUT_MS, buildListing, applyNow, verifyOne, applyStateOf, runningStateOf, unavailableStore };

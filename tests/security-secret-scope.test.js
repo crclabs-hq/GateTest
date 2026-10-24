@@ -175,3 +175,36 @@ describe('security:secret — the Algolia DocSearch search-only key', () => {
     assert.strictEqual(found.length, 1);
   });
 });
+
+// rails actionpack/lib/action_controller/metal/request_forgery_protection.rb:72
+// (2026-10-21, corpus):
+//     CSRF_TOKEN = "action_controller.csrf_token"
+// A dotted, namespaced KEY NAME (the env/session slot the token lives in), not
+// the token. The label shape already skipped `_password_reset_token` and
+// `set-password`; the dot is one more separator. Same rule as before: no
+// digits, and the credential word is a whole word with a separator or an end
+// beside it, so `mysecretkey2024` and a random value still fire.
+describe('security:secret — a dotted key name is a label', () => {
+  it('silent: namespaced key names (rails request_forgery_protection.rb:72)', async () => {
+    for (const line of [
+      'CSRF_TOKEN = "action_controller.csrf_token"',
+      'SESSION_TOKEN_KEY = "rack.session.token"',
+      'password_field = "user.password"',
+    ]) {
+      assert.deepStrictEqual(await secretsIn('lib/csrf.rb', `${line}\n`), [], line);
+    }
+  });
+
+  it('still fires: a dotted value with digits, a bare high-entropy value, a credential word fused to letters', async () => {
+    for (const line of [
+      'CSRF_TOKEN = "action_controller.csrf_token9"',
+      'SECRET_KEY = "9f2b7c1d4e6a8b0c2d4e6f8a1b3c5d7e"',
+      'api_token = "k8f2Ls9qPzX1mN4v.abcdEFGH"',
+      'password = "mysecretkey.abcdefgh2024"',
+      'token = "zqxjkvwpmbtoken"',
+    ]) {
+      const found = await secretsIn('lib/csrf.rb', `${line}\n`);
+      assert.ok(found.length > 0, `${line} must still be reported`);
+    }
+  });
+});

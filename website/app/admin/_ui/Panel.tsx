@@ -18,6 +18,11 @@
  * "Still loading (Ns)"; adminFetch fails the read at 10 s. A refresh that
  * fails keeps the last ok data visible BELOW the failure, labelled with its
  * age — provenance, not a current reading.
+ *
+ * `partial`: a panel made of several reads (the Overview's Integrations) is
+ * failed or cannot tell as a whole when any part is; the parts that DID read
+ * are passed here and shown below the state, labelled as parts — the header
+ * never says "Read Xs ago" over a part that failed.
  */
 
 import { useId, type ReactNode } from "react";
@@ -157,10 +162,12 @@ export interface PanelProps<T> {
   /** What would fill an empty panel. */
   emptyFill?: ReactNode;
   cannotTell?: Omit<CannotTellStateProps, "reason" | "meta">;
+  /** The parts that did read, when the panel is failed or cannot tell as a whole. Ignored on an ok panel. */
+  partial?: ReactNode;
   children: (data: T) => ReactNode;
 }
 
-export function Panel<T>({ title, view, what, consequence, definition, isEmpty, emptyFill, cannotTell, children }: PanelProps<T>) {
+export function Panel<T>({ title, view, what, consequence, definition, isEmpty, emptyFill, cannotTell, partial, children }: PanelProps<T>) {
   const headingId = useId();
   const state = panelStateOf(view);
   const cur = view.current;
@@ -187,6 +194,12 @@ export function Panel<T>({ title, view, what, consequence, definition, isEmpty, 
           />
         )}
         {cur?.state === "cannot-tell" && <CannotTellState reason={cur.reason} meta={cur.meta} {...cannotTell} />}
+        {partial && (cur?.state === "failed" || cur?.state === "cannot-tell") && (
+          <div className="gt-lastknown gt-partread" role="group" aria-label="Parts that did read">
+            <div className="gt-lastknown-h">Parts of this panel that did read — current, but the panel is not ok as a whole</div>
+            {partial}
+          </div>
+        )}
         {lastOk && (
           <div className="gt-lastknown" role="group" aria-label="Last known value">
             <div className="gt-lastknown-h">

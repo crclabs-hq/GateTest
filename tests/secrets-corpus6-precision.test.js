@@ -28,14 +28,14 @@ const PUBLISHABLE_KEY = ['pk', 'live', '9f2b7c1d4e6a8b0c2d4e6f8a1b3c5d7e9f0a2b4c
 // A real-shaped PKCS#1 header plus a few base64 lines. The body is not a
 // valid key (the classifier only reads the header) but the shape is exact.
 const RSA_KEY_FILE = [
-  '-----BEGIN RSA PRIVATE KEY-----',
+  '-----BEGIN RSA PRIVATE KEY-----', // gluecron:allow-secret — scanner fixture, not a key
   'MIICXgIBAAKBgQCfn8uP4FuHaaAPrMkcl1fNMQM5EGMT4nnNxxxxxxxxxxxxxxxxxxxx',
   'AAAAB3NzaC1yc2EAAAADAQABAAABAQC7vbqajDw4o6gJy8UtmIbkcpnkO3Kwc4qkQ5w',
   '-----END RSA PRIVATE KEY-----',
   '',
 ].join('\n');
-const PKCS8_KEY_FILE = '-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n';
-const OPENSSH_KEY_FILE = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABlwAAAAdzc2gtcn\n-----END OPENSSH PRIVATE KEY-----\n';
+const PKCS8_KEY_FILE = '-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n'; // gluecron:allow-secret — scanner fixture, not a key
+const OPENSSH_KEY_FILE = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABlwAAAAdzc2gtcn\n-----END OPENSSH PRIVATE KEY-----\n'; // gluecron:allow-secret — scanner fixture, not a key
 const CERT_FILE = '-----BEGIN CERTIFICATE-----\nMIICpDCCAYwCCQCyP27z3r0PFjANBgkqhkiG9w0BAQsFADAUMRIwEAYDVQQDDAlsb2Nh\n-----END CERTIFICATE-----\n';
 const CA_BUNDLE_FILE = '##\n## Bundle of CA Root Certificates\n##\n\n' + CERT_FILE;
 
@@ -277,7 +277,7 @@ describe('secrets — corpus6: private key files are read, not inferred from .gi
 
   it('the inline PEM pattern learned the OpenSSH and PGP forms too', async () => {
     const found = fileFindings(await scan({
-      'src/keys.ts': 'const k = `-----BEGIN OPENSSH PRIVATE KEY-----\nconst p = `-----BEGIN PGP PRIVATE KEY BLOCK-----\n',
+      'src/keys.ts': 'const k = `-----BEGIN OPENSSH PRIVATE KEY-----\nconst p = `-----BEGIN PGP PRIVATE KEY BLOCK-----\n', // gluecron:allow-secret — scanner fixture, not a key
     }));
     assert.strictEqual(found.length, 1);
     assert.strictEqual(found[0].details.length, 2);
@@ -298,6 +298,85 @@ describe('secrets — fixture/example/mock paths are matched by segment and toke
   it('POSITIVE CONTROL: a longer word containing the token is application code and is scanned', () => {
     for (const p of ['src/mockingbird.ts', 'packages/counterexample-search/index.ts', 'src/examplesearch/x.js', 'lib/fixturesque.js', 'src/app.js']) {
       assert.ok(!re.test(p), p);
+    }
+  });
+});
+
+// -----------------------------------------------------------------------------
+// A .env with no assignment holds nothing to leak (2026-10-21)
+// -----------------------------------------------------------------------------
+// jasontaylordev/CleanArchitecture src/Web/ClientApp-React/.env:
+//   # Vite environment variables
+//   # Variables must be prefixed with VITE_ to be exposed to client code
+// The file is committed as documentation of where the variables go. "A matching
+// file exists in the tree" turned the missing `.env` .gitignore line into a
+// blocking error on the strength of its NAME. The error needs a file that can
+// leak: at least one KEY=value line. A real assignment, an `export`, a file we
+// cannot read, and `.env.local` with a value all still escalate.
+describe('secrets — a comments-only .env does not make the missing .gitignore line an error', () => {
+  const sev = (found) => byId(found, 'secrets:gitignore-.env').severity;
+
+  it('warning: a .env that is only comments and blank lines (CleanArchitecture ClientApp-React/.env)', async () => {
+    const found = await scan({
+      'src/Web/ClientApp-React/.env': '# Vite environment variables\n# Variables must be prefixed with VITE_ to be exposed to client code\n\n',
+      'src/index.ts': 'export {};\n',
+    });
+    assert.strictEqual(sev(found), 'warning');
+  });
+
+  it('warning: an empty .env', async () => {
+    assert.strictEqual(sev(await scan({ '.env': '' })), 'warning');
+  });
+
+  it('error: a .env with a real KEY=value, an export, or a value after a comment', async () => {
+    for (const body of ['VITE_API_URL=https://api.example.test\n', 'export DEBUG=1\n', '# local settings\nPORT = 3000\n']) {
+      assert.strictEqual(sev(await scan({ 'app/.env': body })), 'error', body);
+    }
+  });
+
+  it('error: .env.local with a value escalates the same way; a commented-out assignment does not', async () => {
+    assert.strictEqual(sev(await scan({ '.env.local': 'SECRET_THING=abc\n' })), 'error');
+    assert.strictEqual(sev(await scan({ '.env.local': '# SECRET_THING=abc\n' })), 'warning');
+  });
+
+  it('error: one commented .env does not hide a second, real one elsewhere in the tree', async () => {
+    const found = await scan({ 'a/.env': '# nothing here\n', 'b/.env': 'TOKEN_SOURCE=vault\n' });
+    assert.strictEqual(sev(found), 'error');
+  });
+});
+
+// Review of Gluecron #6803, defect 6: the bare word `integration/` was a test
+// path, so a live key in an app's root integration/ dropped error -> warning.
+// The directory is a harness only when the project proves it
+// (src/core/test-paths.js harnessRootDirs).
+describe('secrets — a root integration/ directory is a harness only by evidence', () => {
+  const sevOf = async (files) => (await scan(files)).filter((c) => /billing\.js/.test(c.file || c.id)).map((c) => `${c.severity || 'error'}:${c.file}`);
+  const KEY_SRC = `const stripe = '${REAL_KEY}';\n`;
+
+  it('a live key in a root integration/ with no runner files or test script is still an error', async () => {
+    assert.deepStrictEqual(await sevOf({ 'integration/billing.js': KEY_SRC }), ['error:integration/billing.js']);
+  });
+  it('the same key under src/integration/ is still an error, even beside a root harness', async () => {
+    assert.deepStrictEqual(await sevOf({ 'src/integration/billing.js': KEY_SRC, 'integration/test.sh': 'x' }), ['error:src/integration/billing.js']);
+  });
+  it('CONTROL: the same key in a proven root harness (runner script beside it) is test severity', async () => {
+    assert.deepStrictEqual(await sevOf({ 'integration/billing.js': KEY_SRC, 'integration/test.sh': 'x' }), ['warning:integration/billing.js']);
+  });
+});
+
+// Review of Gluecron #6803, defect 7: `API_KEY: value` is an assignment too.
+describe('secrets — a `KEY: value` .env line is an assignment', () => {
+  const sev = (found) => byId(found, 'secrets:gitignore-.env').severity;
+
+  it('error: a .env with API_KEY: value and no .gitignore line', async () => {
+    for (const body of ['API_KEY: abc123\n', '# creds\nDB_PASSWORD:   hunter2\n', 'export TOKEN: xyz\n']) {
+      assert.strictEqual(sev(await scan({ '.env': body }, { gitignore: 'node_modules/\n' })), 'error', body);
+    }
+  });
+
+  it('control: a bare `KEY:` header, prose after a comment marker, and a commented-out line stay warnings', async () => {
+    for (const body of ['SECTION:\n', '# API_KEY: abc123\n', 'API_KEY: # fill me in\n']) {
+      assert.strictEqual(sev(await scan({ '.env': body })), 'warning', body);
     }
   });
 });

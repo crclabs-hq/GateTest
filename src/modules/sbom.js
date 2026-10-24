@@ -22,6 +22,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const BaseModule = require('./base-module');
+const { repoRelative } = require('../core/repo-path');
+const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
 
 class SbomModule extends BaseModule {
   constructor() {
@@ -92,19 +94,33 @@ class SbomModule extends BaseModule {
     }
 
     // ── Emit the SBOM as a JSON artifact ─────────────────────────────────────
+    // Move 17: the artifact root (`<project>/.gatetest/` by default, the
+    // --report-dir otherwise); under --no-artifacts the inventory above still
+    // ran and is reported, but no file is written — and the check says so
+    // rather than claiming a file exists. Until 2026-10-15 it was written into
+    // the checkout under both flags.
     const sbom = this._buildCycloneDxSbom(root, components);
-    const sbomPath = path.join(root, '.gatetest', 'sbom.cyclonedx.json');
-    try {
-      fs.mkdirSync(path.dirname(sbomPath), { recursive: true });
-      fs.writeFileSync(sbomPath, JSON.stringify(sbom, null, 2));
+    if (artifactsDisabled(config)) {
       result.addCheck('sbom:generated', true, {
-        message: `SBOM generated: ${components.length} components → .gatetest/sbom.cyclonedx.json`,
+        severity: 'info',
+        message: `SBOM built: ${components.length} components — not written to disk (--no-artifacts)`,
       });
-    } catch {
-      result.addCheck('sbom:write-failed', false, {
-        severity: 'warning',
-        message: 'Could not write SBOM file — check write permissions on .gatetest/',
-      });
+    } else {
+      const sbomPath = path.join(resolveMemoryRoot(root), 'sbom.cyclonedx.json');
+      const rel = path.relative(root, sbomPath);
+      const shown = rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) ? repoRelative(root, sbomPath) : sbomPath;
+      try {
+        fs.mkdirSync(path.dirname(sbomPath), { recursive: true });
+        fs.writeFileSync(sbomPath, JSON.stringify(sbom, null, 2));
+        result.addCheck('sbom:generated', true, {
+          message: `SBOM generated: ${components.length} components → ${shown}`,
+        });
+      } catch {
+        result.addCheck('sbom:write-failed', false, {
+          severity: 'warning',
+          message: `Could not write SBOM file — check write permissions on ${path.dirname(shown)}/`,
+        });
+      }
     }
 
     // Summary info check

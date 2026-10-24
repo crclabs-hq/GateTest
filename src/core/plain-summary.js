@@ -17,6 +17,8 @@
 const fs = require('fs');
 const { baselinePath } = require('./baseline');
 const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
+const { formatWarning: formatIgnoreWarning } = require('./ignore-file');
+const { describeNotChecked } = require('./scan-limits');
 
 const ANSI = { g: '\x1b[32m', y: '\x1b[33m', r: '\x1b[31m', b: '\x1b[36m', bold: '\x1b[1m', dim: '\x1b[2m', off: '\x1b[0m' };
 const PLAIN = { g: '', y: '', r: '', b: '', bold: '', dim: '', off: '' };
@@ -91,6 +93,20 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
   if (ignoreSuppressed > 0) {
     lines.push(`  ${c.dim}${ignoreSuppressed} findings suppressed by ignore (config + .gatetestignore)${c.off}`);
   }
+
+  // A dead ignore line must not look like a live one: it suppresses nothing,
+  // and the user who wrote it believes otherwise.
+  for (const w of summary.ignoreWarnings || []) {
+    lines.push(`  ${c.y}Warning: ${formatIgnoreWarning(w)}${c.off}`);
+  }
+
+  // Files the size ceiling kept out of the scan: a file that was not read must
+  // not read as a file that was clean (Doctrine #6).
+  if (summary.fileSizeLimit && summary.fileSizeLimit.warning) {
+    lines.push(`  ${c.y}Warning: ${summary.fileSizeLimit.warning}${c.off}`);
+  }
+  // Header only: the per-file lines are in the report above (and the JSON).
+  for (const l of describeNotChecked(summary, 0).slice(0, 1)) lines.push(`  ${c.y}${l}${c.off}`);
 
   // An empty scan is not a clean one. No source file under the root means
   // every module passed by default; say that INSTEAD of "You're good", and

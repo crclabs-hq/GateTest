@@ -33,8 +33,9 @@ const {
 const { buildJsonOutput, scanExitCode } = require('../src/core/json-output');
 const { crawlReportPaths, crawlExitCode, crawlResultLabel, buildCrawlFindings, crawlFindingIds } = require('../src/modules/live-crawler-report');
 const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('../src/core/convergence-guard');
-const { resolveReportDir, ENV_REPORT_DIR, ENV_NO_ARTIFACTS } = require('../src/core/report-paths');
+const { resolveReportDir, resolveMemoryRoot, ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR, DEFAULT_ROOT_DIR } = require('../src/core/report-paths');
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
+const { CI_HOST_IDS } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
 
 /** The usage error for a --module / --suite name that does not exist, or null. */
@@ -162,8 +163,12 @@ const HELP = `
     --stop-first       Stop on first module failure
     --fix              Auto-fix safe issues (formatting, imports, etc.)
     --auto-pr          After a failed gate, AI-fix every finding with a file path
-                       and open a pull request with the fixes. Requires gh CLI
-                       authenticated (or GH_TOKEN env var) AND ANTHROPIC_API_KEY.
+                       and open a pull request on your git host with the fixes.
+                       Needs ANTHROPIC_API_KEY plus the host's credentials:
+                       GitHub remote -> gh CLI authenticated (or GH_TOKEN);
+                       Gluecron remote -> GLUECRON_API_TOKEN. Any other host:
+                       the fix branch is pushed and the PR is left for you
+                       ("PR not opened: <reason>" is printed).
                        Use this in CI to turn "gate blocked" into "gate blocked
                        BUT here is a PR to merge."
     --auto-pr-base <ref>    Base branch for the auto-PR (default: current branch)
@@ -247,7 +252,10 @@ const HELP = `
                        loud warning (exit 2 under --strict/CI) and is not
                        applied. --until expires it: past that date the
                        finding blocks again, with a message naming the
-                       expired override. Without --persist an override
+                       expired override. Without --until it expires 90
+                       days from today (printed); nothing is accepted
+                       forever. One defect reported by several modules is
+                       covered by one override. Without --persist an override
                        applies to this run only; --persist also writes it to
                        .gatetest/accepted-risks.json, reviewed in PRs like
                        any other file.
@@ -299,7 +307,7 @@ const HELP = `
     --compliance       Write the compliance evidence pack: findings filed
                        under OWASP Top 10 2021 / CIS Controls v8, control by
                        control, with the raw results and the signed
-                       provenance (.gatetest/reports/gatetest-compliance-*).
+                       provenance (${DEFAULT_REPORT_DIR}/gatetest-compliance-*).
                        A control is PASS only when a mapped module ran and
                        found nothing; "not checked" is printed, never hidden.
     --github-annotations
@@ -309,23 +317,28 @@ const HELP = `
                        GITHUB_ACTIONS env var is set, so CI workflows
                        get this for free. Pass explicitly to force it
                        on outside Actions (e.g. local debugging).
-    --ci-init <type>   Generate CI config: github, gitlab, circleci
+    --ci-init <type>   Generate CI config: ${CI_HOST_IDS.join(', ')}.
+                       Never overwrites a different existing file.
     --project <path>   Set project root (default: cwd)
     --report-dir <path>
-                       Redirect every report (JSON/HTML/SARIF/JUnit/
-                       compliance) and the two memory stores away from the
-                       default .gatetest/ inside the scanned checkout.
+                       Redirect everything a scan writes — every report
+                       (JSON/HTML/SARIF/JUnit/compliance/mutation/crawl),
+                       scan history, the memory stores, the lint cache,
+                       the SBOM — into this one flat directory, away from
+                       the default .gatetest/ inside the scanned checkout.
                        Absolute, or relative to --project. Same as
                        GATETEST_REPORT_DIR; this flag wins when both are
-                       set. Default: .gatetest/reports (reports) and
-                       .gatetest/ (memory), inside the scanned checkout —
+                       set. Default: ${DEFAULT_REPORT_DIR} (reports) and
+                       ${DEFAULT_ROOT_DIR}/ (memory, caches), inside the scanned checkout —
                        add ".gatetest/" to that repo's .gitignore, or use
                        this flag / --no-artifacts, so "git status" stays
                        clean on a CI runner, a monorepo, or a read-only tree.
     --no-artifacts     Write nothing to disk — no reports, no scan history,
-                       no memory. The console summary still prints and
-                       --format json still emits its document on stdout;
-                       exit codes are unchanged. Same as
+                       no memory, no lint cache, no SBOM file. The console
+                       summary still prints and --format json still emits
+                       its document on stdout; exit codes are unchanged.
+                       (--crawl keeps its own report in the OS temp dir: its
+                       exit code is read back from it.) Same as
                        GATETEST_NO_ARTIFACTS=1.
     --no-quarantine    Block on every failing test. By default a test the
                        engine has measured as flaky (passed and failed on
@@ -749,9 +762,17 @@ async function main() {
   // CI config generation
   if (args.ciInit) {
     const { CiGenerator } = require('../src/core/ci-generator');
-    const gen = new CiGenerator(projectRoot);
-    const outPath = gen.generate(args.ciInit);
-    console.log(`\n[GateTest] CI config generated: ${outPath}\n`);
+    let result;
+    try {
+      result = new CiGenerator(projectRoot).generate(args.ciInit);
+    } catch (err) {
+      // An unknown host, or a different pipeline file already there: nothing
+      // was written, and the operator decides what happens next.
+      console.error(`\n[GateTest] ${err.message}\n`);
+      process.exit(USAGE_EXIT_CODE);
+    }
+    const verb = result.status === 'written' ? 'generated' : 'already up to date';
+    console.log(`\n[GateTest] CI config ${verb}: ${result.outPath}\n`);
     return;
   }
 
@@ -813,9 +834,12 @@ async function main() {
   // merged set back to the file; without it, CLI overrides apply to this
   // run only. A group with no reason was already reported above and is
   // dropped here rather than silently applied.
-  const { loadAcceptedRisks, saveAcceptedRisks, mergeOverrides } = require('../src/core/accept-risk');
-  const validAcceptRisk = acceptRiskParse.overrides.filter((o) => o.reason);
+  const { loadAcceptedRisks, saveAcceptedRisks, mergeOverrides, expiryNotices } = require('../src/core/accept-risk');
+  const validAcceptRisk = acceptRiskParse.overrides.filter((o) => o.reason && !o.untilInvalid);
   const acceptRiskOverrides = mergeOverrides(loadAcceptedRisks(projectRoot), validAcceptRisk);
+  // Every expiry nobody chose is printed (stderr — `--format json` keeps
+  // stdout to the one document; the same facts ride in `overrides[].untilSource`).
+  for (const line of expiryNotices(acceptRiskOverrides)) console.error(`[GateTest] Notice: ${line}`);
   if (acceptRiskParse.persist && validAcceptRisk.length > 0) {
     const written = saveAcceptedRisks(projectRoot, acceptRiskOverrides);
     console.error(`[GateTest] ${validAcceptRisk.length} accepted risk(s) written to ${written}`);
@@ -923,7 +947,7 @@ async function main() {
   }
 
   if (args.report) {
-    showLatestReport(projectRoot);
+    showLatestReport(gatetest.config);
     return;
   }
 
@@ -1292,8 +1316,42 @@ function maybeNoticeGitignore(projectRoot) {
 }
 
 /**
+ * Print what the fix engine proved about one accepted fix (MOVE 8): the
+ * failing-test verdict, then the before/after of the same test command,
+ * with the after-output tail when it is still red — the re-run output the
+ * PR body carries, surfaced in the terminal too.
+ */
+function printFixProof(fix) {
+  if (fix.result?.testName) {
+    console.log(fix.result.verified
+      ? `      failing test ${fix.result.testName} → fixed and re-verified`
+      : `      failing test ${fix.result.testName} → fix applied but re-verification failed (test still red)`);
+  }
+  const proof = fix.result?.testProof;
+  if (!proof) {
+    console.log('      tests: not run for this change');
+    return;
+  }
+  const before = proof.before ? (proof.before.passed ? 'passed' : 'failed') : 'not run';
+  const after = proof.after.passed ? 'passed' : 'FAILED';
+  console.log(`      ${proof.command}: before ${before} → after ${after}`);
+  if (!proof.after.passed && proof.after.output) {
+    for (const line of proof.after.output.split(/\r?\n/).slice(-12)) console.log(`        | ${line}`);
+  }
+}
+
+/** Print each change the symptom-patch check withheld, with the reason. */
+function printWithheld(orchestration) {
+  for (const w of orchestration.withheld || []) {
+    console.log(`  [■] ${w.file} withheld — ${w.reason}`);
+  }
+}
+
+/**
  * Auto-PR runner — applies AI-driven fixes to every finding that has a file
- * path, then opens a pull request via the `gh` CLI.
+ * path, then opens a pull request on the git host
+ * `origin` points at (src/core/auto-pr-host.js: GitHub via `gh`, Gluecron via
+ * GluecronBridge).
  *
  * Uses the full production fix pipeline (iterative retry loop, syntax gate,
  * regression test generation, rich PR body) — same pipeline as /api/scan/fix.
@@ -1303,7 +1361,9 @@ function maybeNoticeGitignore(projectRoot) {
  *
  * Pre-conditions checked at runtime:
  *   - We're inside a git repository
- *   - `gh` CLI is on PATH and authenticated (or GH_TOKEN is set)
+ *   - GitHub remote: `gh` CLI is on PATH and authenticated (or GH_TOKEN is set)
+ *   - Gluecron remote: GLUECRON_API_TOKEN is set (else the PR is not opened and
+ *     the pushed branch is reported)
  *   - ANTHROPIC_API_KEY is set
  */
 async function runAutoPr(summary, projectRoot, args) {
@@ -1329,8 +1389,16 @@ async function runAutoPr(summary, projectRoot, args) {
   try { sh('git rev-parse --git-dir'); }
   catch { return { error: 'Not a git repository — auto-PR skipped' }; }
 
-  try { sh('gh --version'); }
-  catch { return { error: 'gh CLI not found on PATH. Install: https://cli.github.com/' }; }
+  // Which git host does `origin` point at? Only the GitHub path needs `gh`
+  // (src/core/auto-pr-host.js is the one remote-URL parser).
+  const { classifyRemote, parseGitRemote, openPullRequest, describeRemote } = require('../src/core/auto-pr-host');
+  let remoteUrl = '';
+  try { remoteUrl = sh('git remote get-url origin').trim(); }
+  catch { return { error: 'No `origin` remote — auto-PR needs one to push the fix branch to' }; }
+  if (classifyRemote(parseGitRemote(remoteUrl)) === 'github') {
+    try { sh('gh --version'); }
+    catch { return { error: 'gh CLI not found on PATH. Install: https://cli.github.com/' }; }
+  }
 
   // BYOK: this is the user's own Anthropic key — calls go straight from this
   // machine to api.anthropic.com; the user controls the spend.
@@ -1395,9 +1463,13 @@ async function runAutoPr(summary, projectRoot, args) {
   }
 
   const { accepted, testFiles, allFixes, prBody } = orchestration;
+  printWithheld(orchestration);
 
   if (accepted.length === 0) {
-    return { error: `No fixes passed the syntax gate — nothing to commit${abandonFixBranch()}` };
+    const why = (orchestration.withheld || []).length > 0
+      ? 'Every fix was withheld by the symptom-patch check'
+      : 'No fixes passed the syntax gate';
+    return { error: `${why} — nothing to commit${abandonFixBranch()}` };
   }
 
   // Write accepted fixes to disk
@@ -1406,11 +1478,7 @@ async function runAutoPr(summary, projectRoot, args) {
     const absPath = require_path.isAbsolute(fix.file) ? fix.file : require_path.join(projectRoot, fix.file);
     require('fs').writeFileSync(absPath, fix.fixed, 'utf-8');
     console.log(`  [\x1b[32m✓\x1b[0m] ${fix.file} (${fix.issues.length} issue${fix.issues.length !== 1 ? 's' : ''})`);
-    if (fix.result?.testName) {
-      console.log(fix.result.verified
-        ? `      failing test ${fix.result.testName} → fixed and re-verified`
-        : `      failing test ${fix.result.testName} → fix applied but re-verification failed (test still red)`);
-    }
+    printFixProof(fix);
   }
 
   // Write generated test files
@@ -1449,10 +1517,24 @@ async function runAutoPr(summary, projectRoot, args) {
     }
 
     const prTitle = `GateTest auto-fix — ${allFixes.length} fix${allFixes.length !== 1 ? 'es' : ''} (${totalActionable} findings total)`;
-    const prResult = sh(`gh pr create --base ${JSON.stringify(baseBranch)} --head ${JSON.stringify(fixBranch)} --title ${JSON.stringify(prTitle)} --body ${JSON.stringify(fullPrBody)}`);
-    const prUrl = prResult.trim().split('\n').filter((l) => l.startsWith('https://')).pop();
+    const pr = await openPullRequest({
+      remoteUrl,
+      base: baseBranch,
+      head: fixBranch,
+      title: prTitle,
+      body: fullPrBody,
+      runGh: (base, head, title, body) => sh(`gh pr create --base ${JSON.stringify(base)} --head ${JSON.stringify(head)} --title ${JSON.stringify(title)} --body ${JSON.stringify(body)}`),
+    });
+    if (!pr.opened) {
+      // Three-state: the branch IS pushed; say exactly where and why no PR.
+      return {
+        error: `PR not opened: ${pr.reason}. Branch ${fixBranch} was pushed to origin (${describeRemote(remoteUrl)}).`,
+        branch: fixBranch,
+        fixesApplied: accepted.length,
+      };
+    }
 
-    return { prUrl, fixesApplied: accepted.length, fixesAttempted: fixable.length };
+    return { prUrl: pr.prUrl, fixesApplied: accepted.length, fixesAttempted: fixable.length };
   } catch (err) {
     return { error: `Commit/push/PR step failed: ${err.message?.slice(0, 200) || err}`, fixesApplied: accepted.length };
   }
@@ -1583,11 +1665,14 @@ ${Object.entries(ALLOWED_FIX_MODELS)
   }
 
   const { accepted, testFiles } = orchestration;
+  printWithheld(orchestration);
 
   if (accepted.length === 0) {
     const testChangeProposed = (orchestration.failed || []).find((f) => f.reason === 'test-change proposed');
     if (testChangeProposed) {
       console.log(`\n  \x1b[33m[GateTest fix]\x1b[0m Refused: the model proposed changing the test, not the implementation (${testChangeProposed.file}) — nothing applied.\n`);
+    } else if ((orchestration.withheld || []).length > 0) {
+      console.log('\n  \x1b[33m[GateTest fix]\x1b[0m Every fix was withheld by the symptom-patch check — nothing applied.\n');
     } else {
       console.log('\n  \x1b[33m[GateTest fix]\x1b[0m No fixes passed the syntax gate.\n');
     }
@@ -1607,11 +1692,7 @@ ${Object.entries(ALLOWED_FIX_MODELS)
     const absPath = path.isAbsolute(fix.file) ? fix.file : path.join(rootDir, fix.file);
     fs.writeFileSync(absPath, fix.fixed, 'utf-8');
     console.log(`  [\x1b[32m✓\x1b[0m] ${fix.file} (${fix.issues.length} issue${fix.issues.length !== 1 ? 's' : ''} fixed)`);
-    if (fix.result?.testName) {
-      console.log(fix.result.verified
-        ? `      failing test ${fix.result.testName} → fixed and re-verified`
-        : `      failing test ${fix.result.testName} → fix applied but re-verification failed (test still red)`);
-    }
+    printFixProof(fix);
   }
 
   // Write regression tests
@@ -1673,7 +1754,9 @@ function showNoiseReport(projectRoot) {
   }
 
   console.log('\n  \x1b[1mGateTest — module noise report\x1b[0m');
-  console.log('  \x1b[2m(learned from this repo\'s scan history: .gatetest/memory.json)\x1b[0m\n');
+  // The file it actually read (move 17: this printed the default even under --report-dir).
+  const memoryFile = path.relative(projectRoot, path.join(resolveMemoryRoot(projectRoot), 'memory.json')).split(path.sep).join('/');
+  console.log(`  \x1b[2m(learned from this repo's scan history: ${memoryFile})\x1b[0m\n`);
 
   const withHistory = rows.filter((r) => r.runs > 0 || r.dismissals > 0);
   if (withHistory.length === 0) {
@@ -1710,8 +1793,10 @@ function showNoiseReport(projectRoot) {
   }
 }
 
-function showLatestReport(projectRoot) {
-  const reportPath = path.join(projectRoot, '.gatetest/reports/gatetest-report-latest.json');
+// Reads where the scan wrote (move 17: this hardcoded the default, so
+// `gatetest --report --report-dir OUT` said "No reports found" over a report).
+function showLatestReport(config) {
+  const reportPath = path.join(resolveReportDir(config), 'gatetest-report-latest.json');
   if (!fs.existsSync(reportPath)) {
     console.log('\nNo reports found. Run "gatetest" first.\n');
     process.exit(1);
@@ -2052,7 +2137,8 @@ async function runCrawlLoop(gatetest, url, maxPages, authConfig = {}) {
 }
 
 function showCrawlFeedback(projectRoot) {
-  const feedbackPath = path.join(projectRoot, '.gatetest/reports/crawl-feedback.md');
+  // The writer's own path definition (move 17: this hardcoded the default).
+  const feedbackPath = crawlReportPaths(projectRoot, '').latestMdPath;
   if (!fs.existsSync(feedbackPath)) {
     console.log('\nNo crawl feedback found. Run "gatetest --crawl <url>" first.\n');
     process.exit(1);

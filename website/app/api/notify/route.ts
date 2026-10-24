@@ -1,15 +1,16 @@
 /**
  * POST /api/notify — "email me when it launches" signup.
  *
- * Body: { email: string, topic: "pentest" }
+ * Body: { email: string, topic: string }  (VALID_TOPICS in lib/notify-store.js)
  *
  *   200 { ok: true }                      — recorded (idempotent on repeat)
  *   400 { ok: false, error }              — invalid email or unknown topic
  *   429                                    — rate limited (5/min per IP)
  *   503 { ok: false, error }              — persistence unavailable
  *
- * First consumer: the "Penetration Testing — coming soon" section
- * (Craig 2026-07-14). Emails land in notify_signups (Neon Postgres).
+ * Consumer: /connect/gluecron (onboarding PR 9, topic "gluecron"). Emails
+ * land in notify_signups; DELETE /api/admin/notify removes one (the "reply
+ * to remove" promise under the form).
  */
 
 import { NextRequest, NextResponse } from "next/server";

@@ -29,6 +29,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
+const { bandCountsOfResult } = require('./severity-map');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
@@ -100,6 +101,33 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
   return { filesWritten, filesSkipped, bytesWritten };
 }
 
+/**
+ * The engine's root cause (src/core/root-cause.js), made true for a hosted
+ * scan. Two of its three fields describe the scanner's temp workspace, not
+ * the customer's repository: `since` blames into the one synthetic
+ * "scan seed" commit below (it would name that commit as the culprit), and
+ * the local replay command carries the temp path. `since` becomes an honest
+ * "not checked"; the replay runs from the customer's checkout root.
+ * `why` is the engine's own classification and passes through unchanged.
+ *
+ * @param {object|null|undefined} rootCause
+ * @param {string} workspaceRoot
+ * @returns {{why: string, since: object, sinceText: string, replay: string}|null}
+ */
+function hostedRootCause(rootCause, workspaceRoot) {
+  if (!rootCause || typeof rootCause !== 'object' || !rootCause.why) return null;
+  const notChecked = 'not checked — a hosted scan reads a snapshot of the files, not the repository history';
+  const replay = typeof rootCause.replay === 'string'
+    ? rootCause.replay.split(workspaceRoot).join('.')
+    : null;
+  return {
+    why: String(rootCause.why),
+    since: { sha: null, subject: notChecked, author: null, date: null },
+    sinceText: notChecked,
+    replay: replay || 'gatetest --suite full --project .',
+  };
+}
+
 function seedGitRepo(workspaceRoot) {
   // Lightweight git seed so modules that need `HEAD~1` or `origin/main` have
   // something to diff against. Failure is non-fatal — git-dependent modules
@@ -141,54 +169,79 @@ function translateSummary(summary) {
   const modules = [];
   let totalIssues = 0;
   for (const r of summary.results || []) {
-    const errors = r.errors || 0;
-    const warnings = r.warnings || 0;
-    const info = r.info || 0;
-    const passedChecks = r.passed || 0;
-    const totalChecksForModule = errors + warnings + info + passedChecks;
-    const issues = errors + warnings;
-    totalIssues += issues;
-
-    let status;
-    if (r.skipped) status = 'skipped';
-    else if (errors > 0) status = 'failed';
-    else if (totalChecksForModule === 0) status = 'skipped';
-    else if (warnings > 0) status = 'passed'; // warnings don't block
-    else status = 'passed';
-
-    // Convert failed checks → human-readable details for the website UI
-    const failedChecks = Array.isArray(r.checks)
-      ? r.checks.filter((c) => c && c.passed === false)
-      : [];
-    let details;
-    if (failedChecks.length > 0) {
-      const lines = failedChecks.slice(0, DETAIL_CAP_PER_MODULE).map((c) => {
-        const sev = (c.severity || 'info').toLowerCase();
-        const where = c.details && c.details.file
-          ? ` (${c.details.file}${c.details.line ? `:${c.details.line}` : ''})`
-          : '';
-        const msg = (c.details && c.details.message) || c.name || '(no message)';
-        return `[${sev}] ${msg}${where}`;
-      });
-      if (failedChecks.length > DETAIL_CAP_PER_MODULE) {
-        lines.push(
-          `info: ${failedChecks.length - DETAIL_CAP_PER_MODULE} more finding(s) not shown — re-scan with the CLI for the full list (gatetest --module ${r.module} --reporter json)`
-        );
-      }
-      details = lines;
-    }
-
-    modules.push({
-      name: r.module || r.name || 'unknown',
-      status,
-      checks: totalChecksForModule,
-      issues,
-      duration: r.duration || 0,
-      details,
-      ...(r.skipped ? { skipped: r.skipped } : {}),
-    });
+    const mod = translateResult(r);
+    totalIssues += mod.issues;
+    modules.push(mod);
   }
   return { modules, totalIssues };
+}
+
+/** A non-negative integer count, or 0. */
+function count(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+}
+
+/**
+ * One engine module result (`TestResult.toJSON()`) → one website envelope.
+ *
+ * The engine names its clean and info counts `passedChecks` and
+ * `infoFindings` (src/core/runner.js `toJSON`). Until 2026-10-15 this read
+ * `r.passed` and `r.info`, which the engine never sets, so every module that
+ * ran and found nothing had 0 checks and was reported `skipped`: a clean
+ * `syntax` run read as "not run" on every hosted result (measured on a
+ * five-file fixture: syntax `skipped`, 0 checks). The old names are still
+ * read as a fallback for callers that hand-build the shape.
+ *
+ * `bands` is the severity map's count of this module's findings
+ * (src/core/severity-map.js), so a module card can say "1 blocking" or
+ * "3 warnings" from the same answer the finding list uses.
+ */
+function translateResult(r) {
+  const errors = count(r.errors);
+  const warnings = count(r.warnings);
+  const info = count(r.infoFindings !== undefined ? r.infoFindings : r.info);
+  const passedChecks = count(r.passedChecks !== undefined ? r.passedChecks : r.passed);
+  const totalChecksForModule = errors + warnings + info + passedChecks;
+  const issues = errors + warnings;
+
+  let status;
+  if (r.skipped) status = 'skipped';
+  else if (errors > 0) status = 'failed';
+  else if (totalChecksForModule === 0) status = 'skipped';
+  else status = 'passed'; // warnings don't block
+
+  // Convert failed checks → human-readable details for the website UI
+  const failedChecks = Array.isArray(r.checks)
+    ? r.checks.filter((c) => c && c.passed === false)
+    : [];
+  let details;
+  if (failedChecks.length > 0) {
+    const lines = failedChecks.slice(0, DETAIL_CAP_PER_MODULE).map((c) => {
+      const sev = (c.severity || 'info').toLowerCase();
+      const where = c.details && c.details.file
+        ? ` (${c.details.file}${c.details.line ? `:${c.details.line}` : ''})`
+        : '';
+      const msg = (c.details && c.details.message) || c.name || '(no message)';
+      return `[${sev}] ${msg}${where}`;
+    });
+    if (failedChecks.length > DETAIL_CAP_PER_MODULE) {
+      lines.push(
+        `info: ${failedChecks.length - DETAIL_CAP_PER_MODULE} more finding(s) not shown — re-scan with the CLI for the full list (gatetest --module ${r.module} --reporter json)`
+      );
+    }
+    details = lines;
+  }
+
+  return {
+    name: r.module || r.name || 'unknown',
+    status,
+    checks: totalChecksForModule,
+    issues,
+    duration: r.duration || 0,
+    details,
+    bands: bandCountsOfResult(r),
+    ...(r.skipped ? { skipped: r.skipped } : {}),
+  };
 }
 
 /**
@@ -203,9 +256,13 @@ function translateSummary(summary) {
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
+ * @param {(module: ModuleResultEnvelope) => void} [opts.onModuleEnd]  called as each
+ *   module finishes, with the same envelope the result will carry — for a
+ *   streaming caller (the /playground SSE route). A throwing callback never
+ *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [] }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -262,6 +319,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       silent: true,
       // Pass-through hooks for budgets when the runner supports them.
       ...(deadlineMs ? { deadlineMs, timeBudgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
+      ...(typeof onModuleEnd === 'function' ? { onProgress: progressHook(onModuleEnd) } : {}),
     };
 
     // Save process.exitCode around the run — the CLI engine sets exitCode=1
@@ -308,6 +366,10 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // above lose all of that). Consumers render THIS when present.
       findings: Array.isArray(summary.findings) ? summary.findings.slice(0, 500) : [],
       findingSummary: summary.findingSummary || null,
+      // Root cause of a BLOCKED run (move 12), so the hosted PR comment can
+      // say why — until 2026-10-15 it was dropped here and only the Action
+      // comment ever carried one. Null on a passed run.
+      rootCause: hostedRootCause(summary.rootCause, workspaceRoot),
       duration: Date.now() - started,
       engine: 'cli',
       engineMeta: {
@@ -331,12 +393,27 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
   }
 }
 
+/**
+ * The engine's `onProgress(event, payload)` → `onModuleEnd(envelope)`.
+ * `module:end` carries the live TestResult; its toJSON() is the same shape
+ * `summary.results` holds, so the streamed envelope and the final one match.
+ */
+function progressHook(onModuleEnd) {
+  return (event, payload) => {
+    if (event !== 'module:end' || !payload) return;
+    const json = typeof payload.toJSON === 'function' ? payload.toJSON() : payload;
+    onModuleEnd(translateResult(json));
+  };
+}
+
 module.exports = {
   runFullEngine,
+  translateResult,
   // Exposed for tests
   translateSummary,
   writeFilesToWorkspace,
   isPathSafe,
+  hostedRootCause,
   DEFAULT_SUITE,
   MAX_WORKSPACE_BYTES,
   DETAIL_CAP_PER_MODULE, HOSTED_UNSAFE_MODULES };

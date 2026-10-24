@@ -8,3 +8,8 @@
 #
 # -text disables all EOL conversion so the bytes on disk are the bytes in git.
 reliability-corpus/**/.env.example -text
+
+# templates/ci/ is compared byte-for-byte with what `gatetest --ci-init`
+# writes (tests/ci-templates.test.js); a CRLF checkout would fail that
+# comparison on Windows while the files are correct.
+templates/ci/** text eol=lf
