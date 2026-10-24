@@ -69,7 +69,7 @@ function isOneShotRegistration(masked, raw, callOpen, receiver) {
 }
 
 /**
- * Is offset `idx` inside the part of `fn` a once-guard protects? The guard is
+ * The flag of the once-guard that protects offset `idx` in `fn`, or null. The guard is
  * the body's first statement, and it covers only what it guards (review of
  * #6978: listeners AFTER the guard's `}` run on every call):
  *   `if (!started) { started = true; … }` — offsets inside that block;
@@ -99,13 +99,28 @@ function onceGuardCovers(text, fn, idx) {
   const body = text.slice(start, Math.min(fn.bodyEnd, fn.bodyStart + 400));
   const block = new RegExp(`^\\s*if\\s*\\(\\s*!\\s*(${IDENT})\\s*\\)\\s*\\{\\s*\\1\\s*=\\s*true\\b`).exec(body);
   if (block) {
-    if (!flagOnlySetTrue(text, block[1])) return false;
+    if (!flagOnlySetTrue(text, block[1])) return null;
     const open = start + block[0].indexOf('{');
     const close = matchForward(text, open);
-    return close > 0 && idx > open && idx < close;
+    return close > 0 && idx > open && idx < close ? block[1] : null;
   }
   const prefix = new RegExp(`^\\s*if\\s*\\(\\s*(${IDENT})\\s*\\)\\s*\\{?\\s*return\\b[^;}]*;?\\s*\\}?\\s*\\1\\s*=\\s*true\\b`).exec(body);
-  return Boolean(prefix) && idx >= start + prefix[0].length && flagOnlySetTrue(text, prefix[1]);
+  return prefix && idx >= start + prefix[0].length && flagOnlySetTrue(text, prefix[1]) ? prefix[1] : null;
+}
+
+/**
+ * Does the script open with a "use strict" directive (after whitespace and
+ * comments)? A linear scan: a regex over leading comments backtracks
+ * across every later `*\/` in a file full of doc comments.
+ */
+function startsWithUseStrict(raw) {
+  let i = 0;
+  for (;;) {
+    while (i < raw.length && /\s/.test(raw[i])) i++;
+    if (raw.startsWith('//', i)) { const nl = raw.indexOf('\n', i); if (nl < 0) return false; i = nl + 1; continue; }
+    if (raw.startsWith('/*', i)) { const end = raw.indexOf('*/', i + 2); if (end < 0) return false; i = end + 2; continue; }
+    return /^["']use strict["']/.test(raw.slice(i, i + 13));
+  }
 }
 
 /**
@@ -140,11 +155,60 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
     return best;
   };
 
+  // A classic (non-module) script shares its top-level bindings with every
+  // other script on the page: a flag declared there with var/let/const — or
+  // never declared — is a page global another file can reset (review of
+  // #6978, round 3). Such a guard holds only when no other file names the
+  // flag. A module's or a CommonJS file's bindings are private to it.
+  const isModule = /(?:^|[;\n{}])\s*(?:import\s*[\w{*]|import\s*\(|export\s)|\bmodule\.exports\b|\bexports\.[\w$]+\s*=|\brequire\s*\(/.test(text);
+  const strict = startsWithUseStrict(rawText);
+  let depthPrefix = null;
+  const braceDepth = (idx) => {
+    if (!depthPrefix) {
+      depthPrefix = new Int32Array(text.length + 1);
+      let d = 0;
+      for (let i = 0; i < text.length; i++) {
+        depthPrefix[i] = d;
+        if (text[i] === '{') d++;
+        else if (text[i] === '}') d--;
+      }
+      depthPrefix[text.length] = d;
+    }
+    return depthPrefix[idx];
+  };
+  // The declaration of `name` in this file: { kind, at }, or kind 'undeclared'.
+  const declarations = new Map();
+  const declarationOf = (name) => {
+    if (!declarations.has(name)) {
+      const d = new RegExp(`\\b(var|let|const|class|function)\\s+${esc(name)}\\b`).exec(text);
+      declarations.set(name, d ? { kind: d[1], at: d.index } : { kind: 'undeclared', at: -1 });
+    }
+    return declarations.get(name);
+  };
+  // Is this binding shared with every other classic script on the page? A
+  // `var` outside any function, a top-level let/const/class/function, a
+  // function declared in a block of a sloppy-mode script (Annex B hoists
+  // it), and an undeclared name all are; a module's bindings never are.
+  function isPageGlobal(kind, at) {
+    if (isModule) return false;
+    if (kind === 'undeclared') return true;
+    if (innermost(at)) return false;
+    if (kind === 'var') return true;
+    if (kind === 'function') return braceDepth(at) === 0 || !strict;
+    return braceDepth(at) === 0;
+  }
+  function flagIsPrivate(flag) {
+    if (isModule) return true;
+    const decl = declarationOf(flag);
+    return !isPageGlobal(decl.kind, decl.at) || !externallyReferenced(flag);
+  }
+
   function positionBounded(idx, depth) {
     if (depth > 12) return false;
     const fn = innermost(idx);
     if (!fn) return true;
-    if (onceGuardCovers(text, fn, idx)) return true;
+    const flag = onceGuardCovers(text, fn, idx);
+    if (flag && flagIsPrivate(flag)) return true;
     return fnBounded(fn, depth + 1);
   }
 
@@ -205,7 +269,13 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
     const owner = fn.owner;
     const isCtor = owner && owner.isClass && fn.name === 'constructor';
     const refName = isCtor ? owner.name : fn.name;
-    const exportName = fn.exportName || (owner && owner.exportName) || null;
+    let exportName = fn.exportName || (owner && owner.exportName) || null;
+    // A function bound to a page global of a classic script can be called by
+    // any other script, exactly like a `window.X =` export (round 3).
+    if (!exportName && fn.declKind && !isModule) {
+      const decl = fn.declKind === 'assign' ? declarationOf(fn.name) : { kind: fn.declKind, at: fn.declAt };
+      if (isPageGlobal(decl.kind, decl.at)) exportName = fn.name;
+    }
     if (exportName && externallyReferenced(exportName)) return false;
     // A method of a container exported to the page under a name another file uses.
     if (owner && !owner.isClass && owner.exportName == null) {

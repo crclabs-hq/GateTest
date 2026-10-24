@@ -455,3 +455,28 @@ describe('perf:event-cleanup — review c3237121: one object built outside a loo
     assert.deepStrictEqual(run({ 'src/a.js': src }), []);
   });
 });
+
+describe('perf:event-cleanup — review c3237121: a classic script\'s top-level guard flag is a page global', () => {
+  const LISTENERS = 'window.addEventListener("resize",a); window.addEventListener("scroll",b); document.addEventListener("keydown",c);';
+  const A = `var booted = false;\nfunction boot(){\n  if (!booted) { booted = true;\n    ${LISTENERS}\n  }\n}\nboot();\n`;
+  it('POSITIVE: another classic script resets the flag and re-boots on turbo:load', () => {
+    assert.deepStrictEqual(run({ 'js/a.js': A, 'js/b.js': 'document.addEventListener("turbo:load", function(){ booted = false; boot(); });\n' }), ['perf:event-cleanup:js/a.js']);
+  });
+  it('control: the same classic script whose flag no other file names is a guard', () => {
+    assert.deepStrictEqual(run({ 'js/a.js': A }), []);
+  });
+  it('control: a module-scoped flag is private to the module (rails ujs.js shape)', () => {
+    const mod = `let booted = false\nexport function boot(){\n  if (!booted) { booted = true\n    ${LISTENERS}\n  }\n}\n`;
+    assert.deepStrictEqual(run({ 'js/a.js': mod, 'js/b.js': 'document.addEventListener("turbo:load", function(){ booted = false; boot(); });\nimport { boot } from "./a"\n' }), []);
+  });
+});
+
+describe('perf:event-cleanup — reading a classic script stays linear', () => {
+  it('thousands of leading doc comments and no "use strict" directive do not backtrack', () => {
+    const docs = Array.from({ length: 3000 }, (_, i) => `/** doc ${i} */\nvar v${i} = ${i};`).join('\n');
+    const src = `${docs}\nfunction boot(){ window.addEventListener("a", f); window.addEventListener("b", g); document.addEventListener("c", h); }\nboot();\n`;
+    const started = process.hrtime.bigint();
+    new PerformanceModule()._leakyListenerCount(src, { raw: src, isExternallyReferenced: () => true });
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 3000, 'took too long');
+  });
+});

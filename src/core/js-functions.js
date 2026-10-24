@@ -145,6 +145,12 @@ function describeBinding(text, fn) {
     fn.name = fn.declName;
     fn.nameAt = text.indexOf(fn.declName, fn.head);
     if (/\bexport\s+(?:default\s+)?(?:async\s+)?$/.test(before)) fn.exportName = fn.declName;
+    // A declaration binds its name in the enclosing scope; a named function
+    // EXPRESSION (`x = function name(){}`) binds it only inside itself.
+    if (/(?:^|[;{}\n])\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?$/.test(before)) {
+      fn.declKind = 'function';
+      fn.declAt = fn.head;
+    }
     return;
   }
   if (fn.methodName) {
@@ -152,8 +158,12 @@ function describeBinding(text, fn) {
     fn.owner = enclosingOwner(text, fn.head);
     return;
   }
-  let b = new RegExp(`\\b(?:const|let|var)\\s+(${IDENT})\\s*(?::[^=;]+)?=\\s*(?:async\\s*)?$`).exec(before);
+  let b = new RegExp(`\\b(const|let|var)\\s+(${IDENT})\\s*(?::[^=;]+)?=\\s*(?:async\\s*)?$`).exec(before);
   if (b) {
+    fn.declKind = b[1];
+    fn.declAt = fn.head - before.length + b.index;
+    b = [b[0], b[2]].concat([]);
+    b.index = fn.declAt - (fn.head - before.length);
     fn.name = b[1];
     fn.nameAt = fn.head - before.length + b.index + b[0].indexOf(b[1]);
     if (/\bexport\s+$/.test(before.slice(0, b.index))) fn.exportName = b[1];
@@ -163,6 +173,8 @@ function describeBinding(text, fn) {
   if (b) {
     const target = b[1].replace(/\s+/g, '');
     const last = target.split('.').pop();
+    // `name = function(){}` with no object: binds whatever `name` already is.
+    if (!target.includes('.')) fn.declKind = 'assign';
     fn.name = last;
     fn.nameAt = fn.head - before.length + b.index + b[0].lastIndexOf(last);
     const exp = EXPORT_TARGET_RE.exec(target);
