@@ -125,7 +125,12 @@ function shapeProblems(text) {
   const budgetMin = Number((/^\s*BUDGET_MIN=(\d+)$/m.exec(facts) || [])[1]);
   const reserveMin = Number((/^\s*RESERVE_MIN=(\d+)$/m.exec(facts) || [])[1]);
   if (budgetMin !== job['timeout-minutes']) problems.push(`the run deadline's BUDGET_MIN (${budgetMin}) is not the job's timeout-minutes (${job['timeout-minutes']})`);
-  if (!(reserveMin >= 3)) problems.push(`the run deadline keeps ${reserveMin} minutes for the evidence and the Verdict (needs at least 3)`);
+  // The reserve holds what is off the clock (the checkout before Runner
+  // facts) and the steps after the work: the bounded upload plus at least
+  // two minutes for Collect, Restore and the Verdict.
+  const uploadMin = (steps.find((st) => st.name === 'Upload evidence') || {})['timeout-minutes'];
+  if (typeof uploadMin !== 'number') problems.push('Upload evidence has no timeout-minutes (the built-in has no timeout of its own)');
+  else if (!(reserveMin >= uploadMin + 2)) problems.push(`the run deadline keeps ${reserveMin} minutes, less than the upload's ${uploadMin} plus 2 for Collect, Restore and the Verdict`);
   if (!/\(BUDGET_MIN - RESERVE_MIN\) \* 60 \)\) > \.gatetest-precision\/deadline/.test(facts)) problems.push('Runner facts does not write the run deadline');
   const budgetProblems = (name, run) => {
     const out = [];
@@ -223,9 +228,15 @@ describe(`${WORKFLOW}: shape`, () => {
 
   it('the header states the rules a reader needs', () => {
     const header = raw.split('\n').filter((l) => l.startsWith('#')).join('\n');
-    for (const must of ['NON-BLOCKING', 'Doctrine §2', 'reliability-corpus.yml', '30 minutes', 'SHARD STEPS', 'INPUT_<NAME>', 'THREE STATES', 'NOT_RULE_EVIDENCE', 'unit-tests:run', 'NEVER runs here']) {
+    for (const must of ['NOT on the', 'disagree and neither was', 'STEP_BUDGET_HARD_CAP_MS', 'off-github.md:51', 'NON-BLOCKING', 'Doctrine §2', 'reliability-corpus.yml', '30 minutes', 'SHARD STEPS', 'INPUT_<NAME>', 'THREE STATES', 'NOT_RULE_EVIDENCE', 'unit-tests:run', 'NEVER runs here']) {
       assert.ok(header.includes(must), `header must say: ${must}`);
     }
+  });
+
+  it('the upload step says its step timeout is not verified for a built-in', () => {
+    const lines = raw.split('\n');
+    const i = lines.findIndex((l) => l.trim() === '- name: Upload evidence');
+    assert.match(lines.slice(i - 8, i).join('\n'), /whether it also bounds a built-in\n\s*# `uses:` step is NOT verified/);
   });
 
   it('control: each predicate fires on a deliberately broken copy', () => {
@@ -262,7 +273,8 @@ describe(`${WORKFLOW}: shape`, () => {
       [shard2(text, 'CAP=1200', 'CAP=1800'), /shard 2: CAP 1800 is not a limit under the 30-minute step cap/],
       [text.replace('timeout -k 30 "$CAP" node scripts/determinism-check.js', 'node scripts/determinism-check.js'), /Determinism is not wrapped in timeout/],
       [text.replace('BUDGET_MIN=55', 'BUDGET_MIN=60'), /BUDGET_MIN \(60\) is not the job's timeout-minutes \(55\)/],
-      [text.replace('RESERVE_MIN=5', 'RESERVE_MIN=0'), /keeps 0 minutes/],
+      [text.replace('RESERVE_MIN=10', 'RESERVE_MIN=4'), /keeps 4 minutes, less than the upload's 3 plus 2/],
+      [text.replace('        timeout-minutes: 3\n        uses: actions/upload-artifact@v4', '        uses: actions/upload-artifact@v4'), /Upload evidence has no timeout-minutes/],
       [text.replace('if ! timeout -k 30 600 npm ci', 'if ! npm ci'), /npm ci --ignore-scripts under a timeout/],
       [text.replace('            if grep -q "^$key:" "$NC"; then return 0; fi\n', ''), /counts a part twice/],
       [text.replace('      - name: Collect evidence\n        if: always()\n        run: |\n          set -o pipefail\n', '      - name: Collect evidence\n        if: always()\n        run: |\n'), /Collect evidence pipes without set -o pipefail/],
@@ -495,7 +507,7 @@ describe(`${WORKFLOW}: Runner facts validates the inputs once`, () => {
     assert.equal(f.job, 'all');
     assert.equal(f.shards, '3');
     const left = f.deadline - Math.floor(Date.now() / 1000);
-    assert.ok(left > 49 * 60 && left <= 50 * 60, `deadline is the 55-minute budget less 5, got ${left} s`);
+    assert.ok(left > 44 * 60 && left <= 45 * 60, `deadline is the 55-minute budget less 10, got ${left} s`);
     for (const t of ['go', 'python3', 'ruby', 'java']) assert.match(f.out, new RegExp(`toolchain ${t}: `));
   });
   it('a bad job or a shard count outside 1-4 is red and writes nothing for the later steps', () => {

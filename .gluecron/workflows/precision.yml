@@ -23,15 +23,26 @@ name: Precision corpus — Nightly
 #     four shard steps and a step whose k > N says so and does nothing.
 #   - THE RUN DEADLINE. One job budget is not enough on its own: four hung
 #     shards could spend it before the Verdict runs. Runner facts records a
-#     deadline (the 55-minute budget less 5 minutes kept for the evidence and
-#     the Verdict), and every work step wraps itself in `timeout` capped at
+#     deadline (the 55-minute budget less a 10-minute reserve), and every
+#     work step wraps itself in `timeout` capped at
 #     its own limit (shard and determinism 1200 s, each corpus 600 s, the
 #     install 600 s — all under the 30-minute step cap) or the time left,
 #     whichever is less. A hang is exit 124 inside the step, which the verdict
 #     names; a step that starts with under a minute left writes its own NOT
-#     CHECKED line and does not run.
-#   - With `timeout-minutes` the job gets one budget (src/lib/run-timeouts.ts);
-#     55, under the 60-minute run cap fleet-crawl.yml cites. Measured on a
+#     CHECKED line and does not run. The clock starts in Runner facts, the
+#     first step: the checkout before it (and any queueing) is NOT on the
+#     clock, so the reserve covers it as well as Collect, Upload (bounded by
+#     its own step timeout-minutes), Restore and the Verdict. Checkout time
+#     on the runner is not measured; on the shared checkout it is a fetch of
+#     an existing clone.
+#   - With `timeout-minutes` the job gets one budget (src/lib/run-timeouts.ts).
+#     This repo's notes on Gluecron's caps disagree and neither was
+#     re-verified for this file: fleet-crawl.yml (2026-10-18) cites a hard
+#     30-minute step / 60-minute run cap (workflow-runner.ts
+#     STEP_BUDGET_HARD_CAP_MS, STUCK_RUN_MS); docs/ops/off-github.md:51
+#     (2026-10-16) says timeout-minutes is honoured up to 480. Built to the
+#     stricter reading: 55 for the job, every step limit under 28 minutes.
+#     Measured on a
 #     4-vCPU box (2026-10-24): shards 310 / 249 / 150 s, known-good 11 s,
 #     known-bad 10 s, determinism 162 s — ~16 min of work with the install.
 #   - Dispatch inputs arrive as INPUT_<NAME> in a step's environment. A
@@ -125,11 +136,12 @@ jobs:
           echo "$JOB" > .gatetest-precision/job
           echo "$SHARDS" > .gatetest-precision/shards
           # The run deadline: the job budget (timeout-minutes, below) less a
-          # reserve for Collect, Upload, Restore and the Verdict. Every work
-          # step caps its own timeout at the time left, so no hang can spend
-          # the budget the Verdict needs.
+          # reserve for what is NOT on this clock — the checkout before this
+          # step — and for Collect, Upload (its own timeout-minutes, below),
+          # Restore and the Verdict. Every work step caps its own timeout at
+          # the time left, so no hang can spend the budget the Verdict needs.
           BUDGET_MIN=55
-          RESERVE_MIN=5
+          RESERVE_MIN=10
           echo $(( $(date +%s) + (BUDGET_MIN - RESERVE_MIN) * 60 )) > .gatetest-precision/deadline
           echo "deadline: work must end by $(date -u -d "@$(cat .gatetest-precision/deadline)" +%H:%M:%SZ) (${BUDGET_MIN}-minute budget, ${RESERVE_MIN} kept for the verdict)"
 
@@ -373,9 +385,15 @@ jobs:
       # Proves nothing about the code: keeps the evidence for the human
       # reading a red run. continue-on-error because an upload that fails
       # must not change the verdict's answer — the verdict step is the judge.
+      # timeout-minutes because the built-in has no timeout of its own and
+      # sits inside the deadline's reserve. Step-level timeout-minutes is
+      # honoured on Gluecron per trainer-nightly.yml's reading
+      # (workflow-parser-ext.ts:658); whether it also bounds a built-in
+      # `uses:` step is NOT verified — the first run shows it.
       - name: Upload evidence
         if: always()
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
           name: precision-corpus
