@@ -58,3 +58,10 @@ describe('a11y:landmark-main — a script carrier has no content to structure', 
     assert.deepStrictEqual(checks.filter((c) => !c.p).map((c) => c.n), ['a11y:html-lang:admin/popup_response.html']);
   });
 });
+
+describe('a11y:landmark-main — review 913ef1e3 (finding 6)', () => {
+  it('POSITIVE: an Express/EJS layout whose body is unescaped output (<%- include %><%- body %>) still fires', () => {
+    const layout = '<!doctype html><html lang="en"><head><title>x</title><meta name="viewport" content="width=device-width"></head><body><%- include(\'header\') %><%- body %></body></html>';
+    assert.deepStrictEqual(landmark('views/layout.html', layout), ['a11y:landmark-main:views/layout.html']);
+  });
+});

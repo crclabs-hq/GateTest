@@ -134,7 +134,8 @@ function isSpaShell(content) {
  *
  * Template placeholders ARE content: `{{ … }}` prints text, and a
  * `{% block %}` / `{% include %}` / `{% extends %}` (or embed/macro/call)
- * brings markup in from another template — a layout whose body is only
+ * or an EJS / ERB output tag (`<%= … %>`, unescaped `<%- … %>`) brings
+ * markup in from another template — a layout whose body is only
  * blocks is the page everything renders through. Only control tags
  * (`{% if %}`, `{% csp_nonce_attr %}`, `{# … #}`, ERB `<% … %>`) are removed.
  * @param {string} content
@@ -147,7 +148,7 @@ function isScriptCarrier(content) {
   const body = m[1]
     .replace(/<(script|noscript|template|style)\b[\s\S]*?<\/\1\s*>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '');
-  if (/\{\{|\{%-?\s*(?:block|include|extends|embed|macro|call)\b|<%=/.test(body)) return false;
+  if (/\{\{|\{%-?\s*(?:block|include|extends|embed|macro|call)\b|<%[-=]/.test(body)) return false;
   const rest = body
     .replace(/\{%[\s\S]*?%\}|\{#[\s\S]*?#\}|<%[\s\S]*?%>/g, '');
   return !/<[a-zA-Z]/.test(rest) && rest.trim() === '';
