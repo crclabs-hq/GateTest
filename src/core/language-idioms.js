@@ -18,7 +18,7 @@
 
 'use strict';
 
-const { stripLineLiterals, stripPythonStringsAndComments, maskSource } = require('./source-strip');
+const { stripLineLiterals, stripPythonStringsAndComments, maskSource, splitTopLevel } = require('./source-strip');
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -238,6 +238,59 @@ function isInsideStringLiteral(line, ctx) {
   return stripLineLiterals(line)[ctx.col] !== line[ctx.col];
 }
 
+/** Index of the bracket closing the one opened at `open` in `masked`, or -1. */
+function closingBracket(masked, open) {
+  let depth = 0;
+  for (let k = open; k < masked.length; k += 1) {
+    if ('([{'.includes(masked[k])) depth += 1;
+    else if (')]}'.includes(masked[k]) && --depth === 0) return k;
+  }
+  return -1;
+}
+
+/**
+ * laravel Foundation/Console/ConfigCacheCommand.php:75 —
+ * `eval(var_export($value, true).';');`, a serialisability probe over the
+ * app's own config values (verdict #68, 2026-10-24).
+ *
+ * `var_export($v, true)` RETURNS PHP source that PHP itself generated from an
+ * in-process value: string contents are escaped inside single quotes, array
+ * keys likewise, numbers are numerals, and an object is rebuilt through its
+ * own class's `__set_state` (an enum through its case, stdClass through an
+ * `(object)` cast). Nothing in that text came from the value's bytes as code,
+ * so evaluating it runs no code the value could choose — whatever the value
+ * is, user input included. That is a statement about PHP's serialiser, not
+ * about where the value came from.
+ *
+ * Proven, for the eval at the matched column: its whole argument is one call
+ * to the global `var_export` (bare or `\var_export`, never a method) with
+ * exactly two arguments, the second the literal `true`, optionally
+ * concatenated with ONE string literal holding only `;` and whitespace.
+ * Anything else — a second operand, a prefix, a method named var_export, a
+ * one-argument var_export, a call that does not close on the line — fires.
+ */
+function isVarExportRoundTrip(line, ctx) {
+  const masked = stripLineLiterals(line);
+  const call = /^eval\s*\(/.exec(masked.slice(ctx.col));
+  if (!call) return false;
+  const open = ctx.col + call[0].length - 1;
+  const close = closingBracket(masked, open);
+  if (close === -1) return false;
+  const lead = masked.slice(open + 1, close).search(/\S/);
+  if (lead === -1) return false;
+  const argAt = open + 1 + lead;
+  const ve = /^\\?var_export\s*\(/.exec(masked.slice(argAt, close));
+  if (!ve) return false;
+  const veOpen = argAt + ve[0].length - 1;
+  const veClose = closingBracket(masked, veOpen);
+  if (veClose === -1 || veClose > close) return false;
+  const args = splitTopLevel(masked.slice(veOpen + 1, veClose), ',');
+  if (args.length !== 2 || !args[0].trim()) return false;
+  if (!/^true$/i.test(line.slice(veClose - args[1].length, veClose).trim())) return false;
+  const tail = line.slice(veClose + 1, close).trim();
+  return tail === '' || /^\.\s*(['"])[\s;]*;[\s;]*\1$/.test(tail);
+}
+
 // ---------------------------------------------------------------------------
 // Ruby
 // ---------------------------------------------------------------------------
@@ -405,6 +458,7 @@ module.exports = {
   isPythonStartupFileExec: withCtx(isPythonStartupFileExec),
   isInteractivePromptEval: withCtx(isInteractivePromptEval),
   isInsideStringLiteral: withCtx(isInsideStringLiteral),
+  isVarExportRoundTrip: withCtx(isVarExportRoundTrip),
   isLiteralOnlyCommandWrapper: withCtx(isLiteralOnlyCommandWrapper),
   isInsideQuoteMacro: withCtx(isInsideQuoteMacro),
   isUnsupportedFeatureTodo: withCtx(isUnsupportedFeatureTodo),
