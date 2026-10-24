@@ -161,12 +161,20 @@ describe('PrSizeModule — the repo config excludes generated recall data, not c
 // guard tested `ref.startsWith('origin/')`. It now asks isRemoteBase.
 describe('PrSizeModule — HEAD on the tracked remote\'s main is nothing to size', () => {
   let tmp;
+  // PrSizeModule.run resolves with the real process.env. The gate exports
+  // GITHUB_BASE_REF=main for pull_request runs, which (correctly) beats the
+  // remote pool and sized this fixture's 1200-line commit on the runner while
+  // it passed locally (PR 6955's re-review). Scrub every PR-target variable
+  // for the duration of each test and restore it after.
+  const PR_TARGET_VARS = ['GITHUB_BASE_REF', 'CI_MERGE_REQUEST_TARGET_BRANCH_NAME', 'BITBUCKET_PR_DESTINATION_BRANCH', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH'];
+  const savedEnv = {};
   const git = (...args) => execFileSync('git', args, { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   const commitLines = (file, n, msg) => {
     fs.writeFileSync(path.join(tmp, file), Array.from({ length: n }, (_, i) => `line ${i} of ${file}`).join('\n') + '\n');
     git('add', file); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', msg);
   };
   beforeEach(() => {
+    for (const k of PR_TARGET_VARS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-prsize-tracked-'));
     git('init', '-q', '-b', 'main');
     commitLines('base.txt', 3, 'base');
@@ -177,7 +185,10 @@ describe('PrSizeModule — HEAD on the tracked remote\'s main is nothing to size
     git('config', 'branch.main.merge', 'refs/heads/main');
     fs.appendFileSync(path.join(tmp, 'base.txt'), 'one more line\n'); // the actual uncommitted work
   });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    for (const k of PR_TARGET_VARS) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
+  });
   const run = async () => { const r = makeResult(); await new PrSizeModule().run(r, { projectRoot: tmp, getModuleConfig() { return {}; }, get() { return null; } }); return r.checks; };
   const tooManyLines = (c) => c.some((x) => !x.passed && x.name === 'pr-size:too-many-lines');
 

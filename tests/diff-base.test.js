@@ -162,6 +162,7 @@ describe('resolveDiffBase — the remote the branch tracks beats a stale origin'
     git('config', 'branch.feature.remote', 'gluecron');
     assert.equal(isRemoteBase(tmp, resolveDiffBase({ projectRoot: tmp, env: env() })), true);
     assert.equal(isRemoteBase(tmp, { ref: 'origin/main', mergeBase: shas.root, source: 'explicit' }), true, 'an explicit ref under refs/remotes is remote');
+    assert.equal(isRemoteBase(tmp, { ref: 'refs/remotes/origin/main', mergeBase: shas.root, source: 'explicit' }), true, 'a full refname is remote too');
     assert.equal(isRemoteBase(tmp, { ref: 'main', mergeBase: shas.root, source: 'local' }), false);
     assert.equal(isRemoteBase(tmp, { ref: 'main', mergeBase: shas.root, source: 'explicit' }), false, 'an explicit LOCAL ref is not remote');
     assert.equal(isRemoteBase(tmp, null), false);

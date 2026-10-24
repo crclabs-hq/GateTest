@@ -26,7 +26,10 @@
  *      behind, silently (PR 6954's review, 2026-10-24): the fake-fix and
  *      size modules looked at the mirror's backlog and never saw the change.
  *      The other direction is guarded too: a fork one commit behind origin
- *      (the triangular workflow) loses to origin (PR 6955's review).
+ *      (the triangular workflow) loses to origin (PR 6955's review). On an
+ *      origin-only checkout the same rule orders origin/HEAD against
+ *      origin/main by merge-base instead of origin/HEAD first; #418's axios
+ *      case still holds (HEAD on v1.x: its merge-base with v1.x IS HEAD).
  *   6. a LOCAL main / master — only when no origin/* exists at all
  * An unfetched ref is skipped, never fatal. Nothing resolves → null, and the
  * caller decides what a change with no base means (usually: the working
@@ -210,6 +213,7 @@ function isAncestor(root, a, b) {
 function isRemoteBase(projectRoot, base) {
   if (!base || !isSafeRevision(base.ref)) return false;
   if (base.source === 'origin' || base.source === 'upstream-remote') return true;
+  if (base.ref.startsWith('refs/remotes/')) return refExists(projectRoot || process.cwd(), base.ref);
   return git(projectRoot || process.cwd(), ['rev-parse', '--verify', '--quiet', `refs/remotes/${base.ref}`]) !== null;
 }
 
