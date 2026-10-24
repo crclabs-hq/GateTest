@@ -9,7 +9,9 @@
  *   1. `webpack-internal:///(<layer>)/./<rest>` (Next.js server frames; the
  *      layer is `rsc`, `ssr`, `app-pages-browser`, …) → `website/<rest>`.
  *   2. An absolute path (`/…` or `C:/…`) → `website/` + the suffix after the
- *      LAST `/website/`; an absolute path without `/website/` is refused.
+ *      LAST `/website/`, else `src/` + the suffix after the LAST `/src/`
+ *      (a CI runner prints engine frames as `/…/checkout/src/core/x.js`;
+ *      rung a part 2) — an absolute path with neither infix is refused.
  *   3. Any other scheme prefix (`file://`, `node:`) is refused.
  *   4. A relative path: a leading `./` is dropped, `app/…` becomes
  *      `website/app/…`, a `…/website/…` infix takes the suffix after the
@@ -31,6 +33,7 @@ const WEBPACK_LAYER = /^webpack-internal:\/\/\/\([a-z0-9-]+\)\/\.\/(.+)$/i;
 const ABSOLUTE = /^(?:\/|[a-z]:\/)/i;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const WEBSITE_INFIX = '/website/';
+const SRC_INFIX = '/src/';
 
 /** ASCII control characters (NUL … US, DEL) — none belongs in a repo path. */
 const CONTROL_CHARACTER = /[\0-\x1f\x7f]/;
@@ -66,6 +69,11 @@ function afterLastWebsite(raw) {
   return idx < 0 ? null : `website/${raw.slice(idx + WEBSITE_INFIX.length)}`;
 }
 
+function afterLastSrc(raw) {
+  const idx = raw.lastIndexOf(SRC_INFIX);
+  return idx < 0 ? null : `src/${raw.slice(idx + SRC_INFIX.length)}`;
+}
+
 function repoPathFor(file) {
   const raw = String(file || '').trim().replace(/\\/g, '/');
   if (!raw) return { ok: false, reason: 'the error carries no file path' };
@@ -76,8 +84,8 @@ function repoPathFor(file) {
   if (layered) {
     candidate = `website/${layered[1]}`;
   } else if (ABSOLUTE.test(raw)) {
-    candidate = afterLastWebsite(raw);
-    if (candidate === null) return refuse('absolute path outside the website tree');
+    candidate = afterLastWebsite(raw) || afterLastSrc(raw);
+    if (candidate === null) return refuse('absolute path outside the website and src trees');
   } else if (SCHEME.test(raw)) {
     return refuse('scheme prefix');
   } else {

@@ -22,6 +22,14 @@
  *                  (control `surgeon` off by default, the Meter 3 ceiling,
  *                  the medic's own daily cap, a per-sweep row cap). Never
  *                  merges, never deploys — lib/medic/surgeon.js.
+ *   fixer        — KI #119 rung (a) part 2, 2026-10-24: for the merge gate
+ *                  red on main (ci:main-red), read the failing run's logs,
+ *                  diagnose on the platform key under the SAME budgets
+ *                  (its own control `fixer`, off by default; the same daily
+ *                  cap; one run per sweep) and propose a DRAFT pull request
+ *                  through the gate. Idempotent per run id (heal_log kind
+ *                  'ci'). Never merges, never dispatches, never touches
+ *                  main — lib/medic/fixer.js.
  *
  * The queue and the customer watchdog already repair their own failure
  * classes (reclaimStuck, heal_history) — inventing medic actions for
@@ -41,6 +49,7 @@
 const { ESCALATE_COOLDOWN_HOURS, lastActionAt } = require('./store');
 const { SUPPORT_EMAIL } = require('../site-url');
 const { executeSurgeon } = require('./surgeon');
+const { executeFixer } = require('./fixer');
 
 /** The escalation email quotes at most this much of each prior action's detail. */
 const PRIOR_ACTION_DETAIL_MAX_CHARS = 2000;
@@ -118,6 +127,11 @@ const REPAIR_ACTIONS = Object.freeze({
     title: 'Diagnose observed production errors under the medic budgets and propose a draft PR (never merges)',
     execute: executeSurgeon,
   }),
+  fixer: Object.freeze({
+    id: 'fixer',
+    title: 'Diagnose the red merge gate on main under the medic budgets and propose a draft PR (never merges)',
+    execute: executeFixer,
+  }),
 });
 
 /**
@@ -131,10 +145,16 @@ const REPAIR_ACTIONS = Object.freeze({
  *                     every row it was allowed to take (skipped by a gate,
  *                     or a row it could not propose), so a human is paged
  *                     exactly when the rung cannot clear the red.
+ *   ci:main-red       the fixer takes the red run first, with the same
+ *                     rule: escalate runs only when the fixer did not reach
+ *                     `done` (a gate refused, the run was already treated,
+ *                     or it could not propose), so a red main pages a human
+ *                     unless a draft PR was opened this very sweep.
  */
 function actionsForCase(caseId) {
   if (caseId === 'escalation:path') return ['rerun-probe'];
   if (caseId === 'errors:production') return ['surgeon', 'escalate'];
+  if (caseId === 'ci:main-red') return ['fixer', 'escalate'];
   return ['rerun-probe', 'escalate'];
 }
 

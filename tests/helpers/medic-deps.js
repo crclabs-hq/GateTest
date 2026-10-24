@@ -23,12 +23,16 @@ function stateOf(inner) {
 /**
  * In-memory heal_log over any tagged-template fake. Every statement
  * lib/heal/store.js issues is answered from `sql.state.healLog` (an array of
- * rows in column names); anything else goes to `inner`.
+ * rows in column names); anything else goes to `inner`. A seeded row is a
+ * Sentry row unless it says `kind: 'ci'`; its source_id defaults to its
+ * sentry_id (the production backfill).
  */
 function withHealLog(inner, initialRows = []) {
   const state = stateOf(inner);
   state.healLog = initialRows.map((r, i) => ({
     id: i + 1,
+    kind: 'sentry',
+    source_id: r.source_id === undefined ? r.sentry_id || null : r.source_id,
     status: 'observed',
     diagnosis: null,
     patch: null,
@@ -49,36 +53,40 @@ function withHealLog(inner, initialRows = []) {
       for (const r of rows) if (r.status === 'observed' && r.diagnosis !== null) r.status = 'legacy';
       return [];
     }
+    if (text.startsWith('update heal_log set source_id = sentry_id')) {
+      for (const r of rows) if (r.source_id == null && r.sentry_id != null) r.source_id = r.sentry_id;
+      return [];
+    }
     if (text.startsWith('insert into heal_log')) {
-      const [sentryId, repoName, errorType, filePath, targetJson, observedAt, createdAt, existsId] = values;
-      if (rows.some((r) => r.sentry_id === existsId)) return [];
+      const [kind, sourceId, sentryId, repoName, errorType, filePath, targetJson, observedAt, createdAt, existsKind, existsId] = values;
+      if (rows.some((r) => r.kind === existsKind && r.source_id === existsId)) return [];
       const id = rows.length + 1;
       rows.push({
-        id, sentry_id: sentryId, repo_name: repoName, error_type: errorType, file_path: filePath,
+        id, kind, source_id: sourceId, sentry_id: sentryId, repo_name: repoName, error_type: errorType, file_path: filePath,
         target_json: targetJson, status: 'observed', observed_at: observedAt, created_at: createdAt,
         diagnosis: null, patch: null, confidence: null, proposal_url: null, failure_reason: null, medic_run_id: null,
       });
       return [{ id }];
     }
-    if (text.startsWith('select id from heal_log where sentry_id')) {
-      const hit = rows.find((r) => r.sentry_id === values[0]);
-      return hit ? [{ id: hit.id }] : [];
+    if (text.startsWith('select id, status, proposal_url, failure_reason from heal_log where kind')) {
+      const hit = rows.find((r) => r.kind === values[0] && r.source_id === values[1]);
+      return hit ? [{ id: hit.id, status: hit.status, proposal_url: hit.proposal_url, failure_reason: hit.failure_reason }] : [];
     }
     if (text.includes('count(*)::int as observed')) {
-      const observed = rows.filter((r) => r.status === 'observed');
+      const observed = rows.filter((r) => r.status === 'observed' && r.kind === values[0]);
       const oldest = observed.reduce((min, r) => (!min || r.observed_at < min ? r.observed_at : min), null);
       return [{ observed: observed.length, oldest_observed_at: oldest }];
     }
-    if (text.includes("from heal_log where status = 'observed' order by observed_at")) {
+    if (text.includes("from heal_log where status = 'observed' and kind = $ order by observed_at")) {
       return rows
-        .filter((r) => r.status === 'observed')
+        .filter((r) => r.status === 'observed' && r.kind === values[0])
         .sort((a, b) => a.observed_at - b.observed_at || a.id - b.id)
-        .slice(0, values[0]);
+        .slice(0, values[1]);
     }
     if (text.includes("set status = 'diagnosed'")) {
-      const [diagnosis, patch, confidence, medicRunId, durationMs, id] = values;
+      const [diagnosis, patch, confidence, medicRunId, durationMs, filePath, id] = values;
       const r = rows.find((x) => x.id === id);
-      if (r) Object.assign(r, { status: 'diagnosed', diagnosis, patch, confidence, medic_run_id: medicRunId, duration_ms: durationMs });
+      if (r) Object.assign(r, { status: 'diagnosed', diagnosis, patch, confidence, medic_run_id: medicRunId, duration_ms: durationMs, file_path: filePath ?? r.file_path });
       return [];
     }
     if (text.includes("set status = 'proposed'")) {
@@ -160,9 +168,26 @@ function withQueue(sql, { queued = 0, oldestSeconds = null, lastClaimSeconds = 5
   return withUsageLedger(withHealLog(routed, healLog));
 }
 
+/**
+ * A git-host client whose merge gate on main is GREEN — the ci:main-red
+ * case's healthy answer. Tests of the fixer bring their own recording
+ * client; every other medic test gets this one so a healthy platform reads
+ * pass, not not_checked.
+ */
+function greenGluecron() {
+  return {
+    resolveRepoAuth: async () => ({ token: 'glc_fixture_not_a_token', source: 'gluecron' }), // gluecron:allow-secret
+    listWorkflowRuns: async () => ({
+      status: 200,
+      data: { total_count: 1, workflow_runs: [{ id: 'green-run-1', run_number: 1, head_sha: 'a'.repeat(40), head_branch: 'main', status: 'success', conclusion: 'success' }] },
+    }),
+  };
+}
+
 function healthyDeps(sql, overrides = {}) {
   return {
     sql,
+    gluecron: greenGluecron(),
     env: { MAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_test_fixture_not_a_key' }, // gluecron:allow-secret
     now: new Date('2026-10-09T12:00:00Z'),
     mailTransport,
@@ -177,4 +202,4 @@ function healthyDeps(sql, overrides = {}) {
   };
 }
 
-module.exports = { withQueue, withHealLog, withUsageLedger, healthyDeps };
+module.exports = { withQueue, withHealLog, withUsageLedger, healthyDeps, greenGluecron };

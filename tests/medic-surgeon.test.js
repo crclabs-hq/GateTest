@@ -621,8 +621,10 @@ describe('source-level invariants — the medic never merges, never deploys, nev
     .filter((l) => !/^\s*\/\//.test(l))
     .join('\n');
 
-  it('control: the walk sees the surgeon and the budget', () => {
+  it('control: the walk sees the surgeon, the fixer, the shared proposer and the budget', () => {
     assert.ok(files.includes('website/app/lib/medic/surgeon.js'));
+    assert.ok(files.includes('website/app/lib/medic/fixer.js'));
+    assert.ok(files.includes('website/app/lib/medic/propose.js'));
     assert.ok(files.includes('website/app/lib/medic/budget.js'));
     assert.ok(files.includes('website/app/lib/heal/store.js'));
   });
@@ -663,9 +665,11 @@ describe('source-level invariants — the medic never merges, never deploys, nev
     assert.doesNotMatch("const approved = review.approvedAt", FORBIDDEN, 'a word is not an approve call');
   });
 
-  it('the surgeon opens its PR with draft: true', () => {
-    const src = code('website/app/lib/medic/surgeon.js');
+  it('the surgeon opens its PR with draft: true — through lib/medic/propose.js, the one place a PR is opened (rung a part 2 moved it there)', () => {
+    const src = code('website/app/lib/medic/propose.js');
     assert.match(src, /openPullRequest\([\s\S]*?\{ draft: true \}/);
+    assert.match(code('website/app/lib/medic/surgeon.js'), /proposeDraftPr\(/);
+    assert.doesNotMatch(code('website/app/lib/medic/surgeon.js'), /openPullRequest\(/);
   });
 
   it('the diagnosis module takes its model from engine-models and never a literal', () => {
@@ -674,11 +678,13 @@ describe('source-level invariants — the medic never merges, never deploys, nev
     assert.doesNotMatch(src, /["']claude-[a-z0-9.-]+["']/);
   });
 
-  it('budget.js carries no USD literal — the only numeric literals are 0 and the documented per-sweep default', () => {
+  it('budget.js carries no USD literal — the only numeric literals are 0 and the two documented per-sweep counts', () => {
     const src = code('website/app/lib/medic/budget.js');
     const defaultLine = src.split('\n').find((l) => /^const DEFAULT_SURGEON_MAX_PER_SWEEP = \d+;/.test(l));
-    assert.ok(defaultLine, 'the per-sweep default is one named constant');
-    const rest = src.replace(defaultLine, '');
+    assert.ok(defaultLine, 'the surgeon per-sweep default is one named constant');
+    const fixerLine = src.split('\n').find((l) => /^const FIXER_MAX_PER_SWEEP = \d+;/.test(l));
+    assert.ok(fixerLine, 'the fixer per-sweep cap is one named constant');
+    const rest = src.replace(defaultLine, '').replace(fixerLine, '');
     const numbers = [...rest.matchAll(/(?<![\w.])\d+(?:\.\d+)?(?![\w.])/g)].map((m) => m[0]).filter((n) => n !== '0');
     assert.deepEqual(numbers, [], 'every other number is configuration read from env');
   });

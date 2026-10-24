@@ -23,6 +23,8 @@ import {
   upsertFile,
   openPullRequest,
   gluecronWebBase,
+  listWorkflowRuns,
+  fetchWorkflowRunLogs,
 } from "@/app/lib/gluecron-client";
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
@@ -542,9 +544,11 @@ export async function GET(req: NextRequest) {
   // Carried by this tick so the medic needs NO new cron entry (KI #41:
   // only the two ticks fire scheduled work). It self-gates to ~30 min and
   // must never take the watchdog down — a sweep error is reported in the
-  // response, not thrown. Its only AI spend is the surgeon rung (KI #119
-  // rung a), gated by lib/medic/budget.js; `fetch` and the git-host client
-  // are handed in here so the rung is pure and its tests count the calls.
+  // response, not thrown. Its only AI spend is the surgeon and fixer rungs
+  // (KI #119 rung a), gated by lib/medic/budget.js; `fetch` and the
+  // git-host client are handed in here so the rungs are pure and their
+  // tests count the calls. listWorkflowRuns / fetchWorkflowRunLogs are the
+  // read-only pair the ci:main-red probe and the fixer read runs through.
   let medic: unknown = null;
   try {
     const { runMedicSweep } = require("@/app/lib/medic/run") as {
@@ -568,6 +572,8 @@ export async function GET(req: NextRequest) {
         createBranch,
         upsertFile,
         openPullRequest,
+        listWorkflowRuns,
+        fetchWorkflowRunLogs,
         webBase: gluecronWebBase(),
       },
       fetchJson: async (path: string) => {

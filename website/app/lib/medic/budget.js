@@ -15,13 +15,21 @@
  *       default (config-with-default, one named constant, not a literal
  *       scattered through the rung).
  *   GATETEST_MEDIC_SURGEON_REPO           `owner/repo` on Gluecron the
- *       surgeon proposes to. Optional; DEFAULT_SURGEON_REPO is the code of
- *       record (docs/handoff/LEDGER.json `codeOfRecord`).
+ *       surgeon AND the fixer propose to (one medic, one target; the env
+ *       name predates the fixer). Optional; DEFAULT_SURGEON_REPO is the
+ *       code of record (docs/handoff/LEDGER.json `codeOfRecord`).
+ *   FIXER_MAX_PER_SWEEP                  the fixer takes exactly ONE red
+ *       run per sweep — the one the ci:main-red probe named — so a sweep
+ *       can never drain a backlog of red runs on the key. A constant, not
+ *       an env: there is one latest completed run of the merge gate on
+ *       main, and the rung is idempotent on its id (lib/heal/store.js).
  *
  * The gates, in the order the rung records them as its `skipped` reason:
- *   1. medic_controls key `surgeon` must be 'on' (default OFF — an
- *      AI-spending rung that opens PRs starts disarmed; lib/medic/store.js
- *      is the one definition of that control)
+ *   1. the rung's medic_controls key (`surgeon` or `fixer`, each its own
+ *      row, AI_RUNG_CONTROLS in lib/medic/store.js — the one definition)
+ *      must be 'on' (default OFF — an AI-spending rung that opens PRs
+ *      starts disarmed). Read BEFORE the ledger: a disarmed rung touches
+ *      nothing.
  *   2. checkServerSpend — the platform-wide Meter 3 ceiling
  *      (GATETEST_DAILY_API_BUDGET_USD, lib/server-spend-guard.js) must allow
  *   3. the medic's own daily cap above, measured against today's medic
@@ -30,7 +38,7 @@
  *      is no second ledger
  */
 
-const { surgeonEnabled } = require('./store');
+const { aiRungEnabled, CONTROL_SURGEON, CONTROL_FIXER } = require('./store');
 const { SERVER_ACCOUNT_KEY, checkServerSpend } = require('../server-spend-guard');
 const { summarizeUsage, startOfUtcDay } = require('../usage-ledger');
 
@@ -44,12 +52,18 @@ const DEFAULT_SURGEON_MAX_PER_SWEEP = 2;
 /** The code of record on Gluecron; GATETEST_MEDIC_SURGEON_REPO overrides it. */
 const DEFAULT_SURGEON_REPO = 'ccantynz/gatetest';
 
+/** The fixer's per-sweep cap: one red run per sweep (a count of runs, not money). */
+const FIXER_MAX_PER_SWEEP = 1;
+
 /** Every medic rung records its spend under a route starting with this. */
 const MEDIC_ROUTE_PREFIX = 'medic:';
-const SURGEON_ROUTE = `${MEDIC_ROUTE_PREFIX}surgeon`;
+const SURGEON_ROUTE = `${MEDIC_ROUTE_PREFIX}${CONTROL_SURGEON}`;
+const FIXER_ROUTE = `${MEDIC_ROUTE_PREFIX}${CONTROL_FIXER}`;
 
 /** Reason strings the board shows — one definition, pinned by tests. */
-const REASON_SURGEON_OFF = 'surgeon off';
+const REASON_CONTROL_OFF = (control) => `${control} off`;
+const REASON_SURGEON_OFF = REASON_CONTROL_OFF(CONTROL_SURGEON);
+const REASON_FIXER_OFF = REASON_CONTROL_OFF(CONTROL_FIXER);
 const REASON_BUDGET_NOT_CONFIGURED = 'medic AI budget not configured';
 const REASON_BUDGET_MISCONFIGURED = 'medic AI budget misconfigured';
 const REASON_DAILY_CAP = 'medic daily cap';
@@ -79,8 +93,8 @@ function surgeonMaxPerSweep(env) {
   return { ok: true, value: n, source: 'env' };
 }
 
-/** `{ owner, repo }` the surgeon proposes to. */
-function surgeonRepo(env) {
+/** `{ owner, repo }` the medic's AI rungs propose to (`surgeonRepo` is the same function under its first name). */
+function medicRepo(env) {
   const raw = envString(env, SURGEON_REPO_ENV) || DEFAULT_SURGEON_REPO;
   const [owner, repo, ...rest] = raw.split('/');
   if (!owner || !repo || rest.length > 0) return { ok: false, reason: `${SURGEON_REPO_ENV} must be owner/repo, got ${raw}` };
@@ -102,13 +116,15 @@ async function medicSpentTodayUsd(sql, now) {
  * first refusal is the answer, with the reason the board shows.
  *
  * @param {{ sql: Function, env: object, now: Date, spendGuard?: { checkServerSpend: Function } }} deps
- * @param {{ skipControl?: boolean }} [opts]  re-checks inside a sweep skip the control read
+ * @param {{ skipControl?: boolean, control?: string }} [opts]
+ *   `control` names the rung's switch (default the surgeon's); re-checks
+ *   inside a sweep pass `skipControl` to skip the control read
  * @returns {Promise<{ allowed: true, spentTodayUsd: number, capUsd: number } | { allowed: false, reason: string, detail?: object }>}
  */
-async function aiRungGate(deps, { skipControl = false } = {}) {
+async function aiRungGate(deps, { skipControl = false, control = CONTROL_SURGEON } = {}) {
   if (!skipControl) {
-    const on = await surgeonEnabled(deps.sql);
-    if (!on) return { allowed: false, reason: REASON_SURGEON_OFF };
+    const on = await aiRungEnabled(deps.sql, control);
+    if (!on) return { allowed: false, reason: REASON_CONTROL_OFF(control) };
   }
 
   const guard = deps.spendGuard && typeof deps.spendGuard.checkServerSpend === 'function'
@@ -150,9 +166,13 @@ module.exports = {
   SURGEON_REPO_ENV,
   DEFAULT_SURGEON_MAX_PER_SWEEP,
   DEFAULT_SURGEON_REPO,
+  FIXER_MAX_PER_SWEEP,
   MEDIC_ROUTE_PREFIX,
   SURGEON_ROUTE,
+  FIXER_ROUTE,
+  REASON_CONTROL_OFF,
   REASON_SURGEON_OFF,
+  REASON_FIXER_OFF,
   REASON_BUDGET_NOT_CONFIGURED,
   REASON_BUDGET_MISCONFIGURED,
   REASON_DAILY_CAP,
@@ -160,7 +180,8 @@ module.exports = {
   REASON_PER_SWEEP_MISCONFIGURED,
   medicDailyBudgetUsd,
   surgeonMaxPerSweep,
-  surgeonRepo,
+  medicRepo,
+  surgeonRepo: medicRepo,
   medicSpentTodayUsd,
   aiRungGate,
 };

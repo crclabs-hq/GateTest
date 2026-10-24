@@ -13,17 +13,18 @@
  * operator sees exactly what the medic wanted to do.
  *
  * Budget: probes are reads; rerun-probe and escalate spend nothing. The
- * ONLY AI-spending rung is the surgeon (KI #119 rung a, 2026-10-24), and
- * it runs under lib/medic/budget.js: the `surgeon` control (off by
- * default), the Meter 3 platform ceiling, the medic's own daily cap
- * (GATETEST_MEDIC_DAILY_AI_BUDGET_USD — unset means the rung is disabled)
- * and a per-sweep row cap. The fixer rung (the AI CI fixer) is rung (a)
- * part 2 and is not built yet.
+ * AI-spending rungs are the surgeon (KI #119 rung a part 1, 2026-10-24)
+ * and the fixer (rung a part 2, same day), and both run under
+ * lib/medic/budget.js: each rung's own control (`surgeon`, `fixer` — off
+ * by default), the Meter 3 platform ceiling, the medic's ONE daily cap
+ * (GATETEST_MEDIC_DAILY_AI_BUDGET_USD — unset means both rungs are
+ * disabled) and a per-sweep cap (rows for the surgeon, one run for the
+ * fixer).
  *
  * deps: { sql, fetchJson, deliver, env, now, mailTransport, fetch, gluecron }
  * — `fetch` and `gluecron` (lib/gluecron-client.ts, built by the host tick)
- * are what the surgeon spends and proposes through; absent, it records
- * why and escalates.
+ * are what the rungs read, spend and propose through; absent, each records
+ * why and escalates (and ci:main-red is not_checked).
  */
 
 const store = require('./store');

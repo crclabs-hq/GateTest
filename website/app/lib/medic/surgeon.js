@@ -40,26 +40,29 @@
  * `gluecron` is the git-host client the host tick builds from
  * lib/gluecron-client.ts (resolveRepoAuth, resolveBaseBranchSha, fetchBlob,
  * fetchFileSha, createBranch, upsertFile, openPullRequest, webBase).
+ *
+ * The host resolution, the source read, the spend booking, the draft PR
+ * and the store-failure record are shared with the fixer rung (rung a
+ * part 2) through lib/medic/propose.js — one definition each.
  */
 
 const healStore = require('../heal/store');
 const { diagnoseWithClaude, sourceExcerpt } = require('../heal/diagnose');
-const { applyUnifiedDiff } = require('../heal/unified-diff');
-const { recordServerSpend } = require('../server-spend-guard');
 const budget = require('./budget');
+const {
+  REASON_STORE_UNAVAILABLE, draftPrSentence, slugify,
+  resolveHost, readSource, bookDiagnosis, proposeDraftPr, recordStoreFailure,
+} = require('./propose');
 
 const SURGEON_BRANCH_PREFIX = 'medic/surgeon/';
-const SLUG_MAX_LENGTH = 40;
-const DRAFT_PR_SENTENCE =
-  'Opened as a draft by the GateTest medic surgeon rung. It merges only through the normal gate and an independent review; the medic never merges.';
+const DRAFT_PR_SENTENCE = draftPrSentence('surgeon');
 
 // Sentry frame path → repository path: ONE mapping shared with the webhook
 // (lib/heal/repo-path.js); re-exported so the registry's tests can pin it.
 const { repoPathFor } = require('../heal/repo-path');
 
 function slugFor(row) {
-  const base = `${row.errorType || 'error'}-${(row.filePath || '').split('/').pop() || 'file'}`;
-  return base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, SLUG_MAX_LENGTH) || 'error';
+  return slugify(`${row.errorType || 'error'}-${(row.filePath || '').split('/').pop() || 'file'}`) || 'error';
 }
 
 function targetOf(row) {
@@ -102,84 +105,6 @@ function prBody({ row, target, diag, evidence, runId, repoPath }) {
   ].join('\n');
 }
 
-function httpOk(res, expected) {
-  return res && expected.includes(res.status);
-}
-
-/** Resolve git-host auth + base ref once per sweep; every refusal is a reason. */
-async function resolveHost(deps, repoCfg) {
-  const client = deps.gluecron;
-  if (!client || typeof client.resolveRepoAuth !== 'function') {
-    return { ok: false, reason: 'no git host client wired into the medic' };
-  }
-  let auth;
-  try {
-    auth = await client.resolveRepoAuth(repoCfg.owner, repoCfg.repo);
-  } catch (err) {
-    return { ok: false, reason: `git host auth threw: ${err instanceof Error ? err.message : String(err)}` };
-  }
-  if (!auth || !auth.token) return { ok: false, reason: `no git host auth: ${(auth && auth.error) || 'unknown'}` };
-  if (auth.source !== 'gluecron') {
-    // GitHub main is frozen (docs/handoff/LEDGER.json codeOfRecord); a draft
-    // PR there reaches nobody, so the GitHub fallback is refused, not used.
-    return { ok: false, reason: `git host auth resolved to ${auth.source}; the surgeon proposes only to Gluecron` };
-  }
-  let base;
-  try {
-    base = await client.resolveBaseBranchSha(repoCfg.owner, repoCfg.repo, '', auth.token);
-  } catch (err) {
-    return { ok: false, reason: `base branch sha threw: ${err instanceof Error ? err.message : String(err)}` };
-  }
-  if (!base || !base.sha) return { ok: false, reason: `base branch sha not resolved: ${(base && base.reason) || 'unknown'}` };
-  return { ok: true, client, token: auth.token, baseSha: base.sha, defaultBranch: base.defaultBranch || 'main' };
-}
-
-async function readSource(host, repoCfg, mapped) {
-  if (!mapped.ok) return { ok: false, reason: mapped.reason };
-  if (!host.ok) return { ok: false, reason: host.reason };
-  const repoPath = mapped.path;
-  let content = '';
-  try {
-    content = await host.client.fetchBlob(repoCfg.owner, repoCfg.repo, repoPath, host.defaultBranch, host.token);
-  } catch (err) {
-    return { ok: false, reason: `file read threw: ${err instanceof Error ? err.message : String(err)}` };
-  }
-  if (!content) return { ok: false, reason: `file not readable at ${repoPath} on ${host.defaultBranch}` };
-  return { ok: true, content };
-}
-
-async function proposeDraftPr(deps, { host, repoCfg, repoPath, row, target, diag, evidence, runId, content }) {
-  const applied = applyUnifiedDiff(content, diag.patch, { path: repoPath });
-  if (!applied.ok) return { ok: false, reason: `patch did not apply: ${applied.reason}` };
-
-  const branch = `${SURGEON_BRANCH_PREFIX}${row.id}-${slugFor(row)}`;
-  const { client, token } = host;
-  const created = await client.createBranch(repoCfg.owner, repoCfg.repo, branch, host.baseSha, token);
-  if (!httpOk(created, [200, 201])) return { ok: false, reason: `branch create refused: HTTP ${created && created.status}` };
-
-  const existingSha = await client.fetchFileSha(repoCfg.owner, repoCfg.repo, repoPath, branch, token);
-  const title = `medic(surgeon): ${row.errorType} in ${repoPath}`;
-  const committed = await client.upsertFile(
-    repoCfg.owner, repoCfg.repo, repoPath, applied.content,
-    `${title}\n\nSentry issue ${row.sentryId}; heal_log row ${row.id}; medic run ${runId ?? 'n/a'}.`,
-    branch, existingSha || null, token,
-  );
-  if (!httpOk(committed, [200, 201])) return { ok: false, reason: `file commit refused: HTTP ${committed && committed.status}` };
-
-  const pr = await client.openPullRequest(
-    repoCfg.owner, repoCfg.repo, title,
-    prBody({ row, target, diag, evidence, runId, repoPath }),
-    branch, host.defaultBranch, token,
-    { draft: true },
-  );
-  if (!httpOk(pr, [200, 201])) return { ok: false, reason: `draft PR refused: HTTP ${pr && pr.status}` };
-  const data = pr.data || {};
-  const url = data.html_url || data.url
-    || (data.number && client.webBase ? `${client.webBase}/${repoCfg.slug}/pulls/${data.number}` : null);
-  if (!url) return { ok: false, reason: 'draft PR opened but the host returned no URL' };
-  return { ok: true, url, branch };
-}
-
 /** One observed row, start to finish. Never throws; returns the row's outcome. */
 async function treatRow(deps, ctx, row, { repoCfg, host, booking }) {
   const target = targetOf(row);
@@ -195,27 +120,9 @@ async function treatRow(deps, ctx, row, { repoCfg, host, booking }) {
     env: deps.env,
     source: source.ok ? { path: repoPath, excerpt: sourceExcerpt(source.content, target.lineno) } : null,
   });
-  // Book every completed call — a 200 without a `usage` block is still a
-  // call (aiCalls 1, zero tokens), never an unbooked one (review A10). The
-  // ledger's answer is kept: recordServerSpend never throws, it reports
-  // { recorded: false }, and an unbooked call is spend the daily cap can
-  // no longer see (review D1) — the caller stops the sweep on it.
-  let ledger = { recorded: true, reason: 'nothing to book' };
-  if (diag.ok || diag.inputTokens > 0 || diag.outputTokens > 0) {
-    ledger = await recordServerSpend({
-      sql: deps.sql,
-      route: budget.SURGEON_ROUTE,
-      model: diag.model,
-      inputTokens: diag.inputTokens,
-      outputTokens: diag.outputTokens,
-      now: deps.now,
-    });
-  }
-  // Written onto the caller's object the moment it is known, so a heal_log
-  // write that throws later in this row cannot drop the booking fact
-  // (review of PR 6958, N3).
-  booking.ledgerRecorded = ledger.recorded === true;
-  booking.ledgerReason = ledger.recorded === true ? null : ledger.reason || 'unknown';
+  // Booked onto the caller's object the moment it is known (reviews A10,
+  // D1, N3 — lib/medic/propose.js bookDiagnosis is the one definition).
+  await bookDiagnosis(deps, { route: budget.SURGEON_ROUTE, diag, booking });
   if (!diag.ok) {
     const reason = `diagnosis failed: ${diag.reason}`;
     await healStore.markFailed(deps.sql, { id: row.id, reason, medicRunId: ctx.runId });
@@ -237,8 +144,15 @@ async function treatRow(deps, ctx, row, { repoCfg, host, booking }) {
   else if (!diag.patch) proposal = { ok: false, reason: 'the diagnosis carries no patch' };
   else {
     try {
-      proposal = await proposeDraftPr(deps, {
-        host, repoCfg, repoPath, row, target, diag, evidence: ctx.evidence, runId: ctx.runId, content: source.content,
+      const title = `medic(surgeon): ${row.errorType} in ${repoPath}`;
+      proposal = await proposeDraftPr(host, repoCfg, {
+        repoPath,
+        content: source.content,
+        patch: diag.patch,
+        branch: `${SURGEON_BRANCH_PREFIX}${row.id}-${slugFor(row)}`,
+        title,
+        commitMessage: `${title}\n\nSentry issue ${row.sentryId}; heal_log row ${row.id}; medic run ${ctx.runId ?? 'n/a'}.`,
+        body: prBody({ row, target, diag, evidence: ctx.evidence, runId: ctx.runId, repoPath }),
       });
     } catch (err) {
       proposal = { ok: false, reason: `proposal threw: ${err instanceof Error ? err.message : String(err)}` };
@@ -252,21 +166,6 @@ async function treatRow(deps, ctx, row, { repoCfg, host, booking }) {
   return { ...summary, status: 'proposed', proposalUrl: proposal.url, branch: proposal.branch };
 }
 
-const REASON_STORE_UNAVAILABLE = 'heal store unavailable';
-
-/** A heal_log write threw mid-row: record the row failed if the store will still take it. */
-async function recordStoreFailure(deps, ctx, row, err) {
-  const message = err instanceof Error ? err.message : String(err);
-  let reason = `heal store write failed: ${message}`;
-  try {
-    await healStore.markFailed(deps.sql, { id: row.id, reason, medicRunId: ctx.runId });
-  } catch (second) {
-    reason += ` (and the failure could not be recorded: ${second instanceof Error ? second.message : String(second)})`;
-    return { id: row.id, status: 'failed', reason, recorded: false };
-  }
-  return { id: row.id, status: 'failed', reason };
-}
-
 /** The registry action. */
 async function executeSurgeon(deps, ctx) {
   try {
@@ -275,10 +174,11 @@ async function executeSurgeon(deps, ctx) {
 
     const cap = budget.surgeonMaxPerSweep(deps.env);
     if (!cap.ok) return { status: 'skipped', detail: { reason: cap.reason, raw: cap.raw } };
-    const repoCfg = budget.surgeonRepo(deps.env);
+    const repoCfg = budget.medicRepo(deps.env);
     if (!repoCfg.ok) return { status: 'skipped', detail: { reason: repoCfg.reason } };
 
-    const rows = await healStore.listObserved(deps.sql, { limit: cap.value });
+    // Sentry rows only: the fixer's ci rows are its own work list.
+    const rows = await healStore.listObserved(deps.sql, { limit: cap.value, kind: healStore.HEAL_KIND_SENTRY });
     if (rows.length === 0) {
       return { status: 'done', detail: { rows: [], reason: 'nothing observed' }, verdict: await ctx.runProbe(), settled: true };
     }

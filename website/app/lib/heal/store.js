@@ -1,10 +1,21 @@
 'use strict';
 /**
- * heal_log — the ONE definition of the production-error intake table
- * (Doctrine #4). Required by both writers: the Sentry webhook
- * (website/app/api/heal/sentry-webhook/route.ts), which OBSERVES an error,
- * and the medic surgeon rung (website/app/lib/medic/surgeon.js), which
- * diagnoses it under the medic's budgets and proposes a draft PR.
+ * heal_log — the ONE definition of the medic's intake table (Doctrine #4).
+ * Required by every writer: the Sentry webhook
+ * (website/app/api/heal/sentry-webhook/route.ts), which OBSERVES a
+ * production error; the medic surgeon rung (website/app/lib/medic/
+ * surgeon.js), which diagnoses it under the medic's budgets and proposes a
+ * draft PR; and the medic fixer rung (website/app/lib/medic/fixer.js),
+ * which observes AND treats a red merge-gate run on main the same way.
+ *
+ * Two kinds of row, one table (KI #119 rung a part 2, HEAL_KINDS):
+ *   kind 'sentry'  source_id = the Sentry issue id (sentry_id keeps it too,
+ *                  for the old readers)
+ *   kind 'ci'      source_id = the Gluecron workflow-run id
+ * `kind` + `source_id` is the dedupe key: an intake is observed ONCE per
+ * source, whatever its later status. Every reader filters on `kind`, so
+ * the surgeon never takes a ci row and the fixer never takes a sentry row
+ * — one table, two work lists, no second definition of the lifecycle.
  *
  * KI #119 rung (a), 2026-10-24: until this module the webhook spent the
  * platform's AI key synchronously on every Sentry alert and opened a GitHub
@@ -27,15 +38,25 @@
  *               and were never observed by the medic); the surgeon never
  *               takes them, and the backfill below is what names them
  *
- * Idempotent on sentry_id: a Sentry issue is observed ONCE, whatever its
- * later status — a repeated alert for the same issue never creates a second
- * row, so a flapping error cannot spend twice.
+ * Idempotent on (kind, source_id): a source is observed ONCE, whatever its
+ * later status — a repeated alert for the same issue, or the same red run
+ * on the next sweep, never creates a second row, so nothing spends twice.
  *
  * Serverless rules: no module state; every helper takes the `sql`
  * tagged-template (same DI as lib/medic/store.js).
  */
 
 const HEAL_STATUSES = Object.freeze(['observed', 'diagnosed', 'proposed', 'failed', 'legacy']);
+
+/** Row kinds — ONE definition; every work-list read names one. */
+const HEAL_KIND_SENTRY = 'sentry';
+const HEAL_KIND_CI = 'ci';
+const HEAL_KINDS = Object.freeze([HEAL_KIND_SENTRY, HEAL_KIND_CI]);
+
+function assertKind(kind) {
+  if (!HEAL_KINDS.includes(kind)) throw new Error(`heal_log kind is required and must be one of ${HEAL_KINDS.join(', ')}, got ${kind}`);
+  return kind;
+}
 
 /** The case evidence lists at most this many observed rows. */
 const OBSERVED_EVIDENCE_CAP = 10;
@@ -71,6 +92,14 @@ async function ensureHealLogTable(sql) {
   // statement is a no-op on every run after the first.
   await sql`UPDATE heal_log SET status = 'legacy' WHERE status = 'observed' AND diagnosis IS NOT NULL`;
   await sql`CREATE INDEX IF NOT EXISTS idx_heal_log_status_observed ON heal_log (status, observed_at)`;
+  // Rung a part 2: the kind of the row and its dedupe key. Every row before
+  // this column is a Sentry row (the only writer until now), so the default
+  // names them; source_id is backfilled from sentry_id once and the
+  // statement is a no-op on every later run.
+  await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'sentry'`;
+  await sql`ALTER TABLE heal_log ADD COLUMN IF NOT EXISTS source_id TEXT`;
+  await sql`UPDATE heal_log SET source_id = sentry_id WHERE source_id IS NULL AND sentry_id IS NOT NULL`;
+  await sql`CREATE INDEX IF NOT EXISTS idx_heal_log_kind_source ON heal_log (kind, source_id)`;
 }
 
 /**
@@ -87,59 +116,115 @@ async function ensureHealLogTable(sql) {
  */
 
 /**
+ * Record an intake once per (kind, source_id) — the ONE insert. Returns the
+ * row id, whether this call created it, and the existing row's state when
+ * it did not (the caller decides whether an already-treated source is
+ * anything to act on).
+ * @returns {Promise<{ id: number, created: boolean, status: string, proposalUrl: string|null, failureReason: string|null }>}
+ */
+async function observe(sql, { kind, sourceId, sentryId = null, repoName, errorType, filePath, target }, { now = new Date() } = {}) {
+  assertKind(kind);
+  const key = typeof sourceId === 'string' ? sourceId.trim() : '';
+  if (!key) throw new Error(`a source id is required to observe a ${kind} intake`);
+  const inserted = await sql`
+    INSERT INTO heal_log (kind, source_id, sentry_id, repo_name, error_type, file_path, target_json, status, observed_at, created_at)
+    SELECT ${kind}, ${key}, ${sentryId}, ${repoName || null}, ${errorType || 'Error'}, ${filePath || ''},
+           ${JSON.stringify(target ?? null)}, 'observed', ${now}, ${now}
+    WHERE NOT EXISTS (SELECT 1 FROM heal_log WHERE kind = ${kind} AND source_id = ${key})
+    RETURNING id
+  `;
+  if (inserted.length > 0) return { id: Number(inserted[0].id), created: true, status: 'observed', proposalUrl: null, failureReason: null };
+  const existing = await sql`
+    SELECT id, status, proposal_url, failure_reason FROM heal_log
+    WHERE kind = ${kind} AND source_id = ${key} ORDER BY id ASC LIMIT 1
+  `;
+  if (existing.length === 0) throw new Error('heal_log insert matched nothing and no row exists');
+  return {
+    id: Number(existing[0].id),
+    created: false,
+    status: existing[0].status || 'observed',
+    proposalUrl: existing[0].proposal_url || null,
+    failureReason: existing[0].failure_reason || null,
+  };
+}
+
+/**
  * Record an observed production error, once per Sentry issue.
  * @param {Function} sql
  * @param {HealTarget} target
  * @param {{ now?: Date }} [opts]
  * @returns {Promise<{ id: number, created: boolean }>}
  */
-async function observeSentryIssue(sql, target, { now = new Date() } = {}) {
+async function observeSentryIssue(sql, target, opts = {}) {
   const sentryId = typeof target.sentryIssueId === 'string' ? target.sentryIssueId.trim() : '';
   if (!sentryId) throw new Error('a Sentry issue id is required to observe an error');
-  const inserted = await sql`
-    INSERT INTO heal_log (sentry_id, repo_name, error_type, file_path, target_json, status, observed_at, created_at)
-    SELECT ${sentryId}, ${target.repoName || null}, ${target.errorType || 'Error'}, ${target.file || ''},
-           ${JSON.stringify(target)}, 'observed', ${now}, ${now}
-    WHERE NOT EXISTS (SELECT 1 FROM heal_log WHERE sentry_id = ${sentryId})
-    RETURNING id
-  `;
-  if (inserted.length > 0) return { id: Number(inserted[0].id), created: true };
-  const existing = await sql`
-    SELECT id FROM heal_log WHERE sentry_id = ${sentryId} ORDER BY id ASC LIMIT 1
-  `;
-  if (existing.length === 0) throw new Error('heal_log insert matched nothing and no row exists');
-  return { id: Number(existing[0].id), created: false };
+  const { id, created } = await observe(sql, {
+    kind: HEAL_KIND_SENTRY,
+    sourceId: sentryId,
+    sentryId,
+    repoName: target.repoName,
+    errorType: target.errorType,
+    filePath: target.file,
+    target,
+  }, opts);
+  return { id, created };
 }
 
-/** Observed rows, oldest first, capped — the surgeon's work list. */
-async function listObserved(sql, { limit }) {
+/**
+ * Record a red merge-gate run, once per Gluecron run id (the fixer rung's
+ * intake — the probe found it, the fixer records it before spending).
+ * @param {Function} sql
+ * @param {{ runId: string, runNumber: number|null, repoName: string, target: object }} run
+ * @param {{ now?: Date }} [opts]
+ */
+function observeCiRun(sql, { runId, repoName, target }, opts = {}) {
+  return observe(sql, {
+    kind: HEAL_KIND_CI,
+    sourceId: runId,
+    repoName,
+    errorType: 'merge gate red',
+    filePath: '',
+    target,
+  }, opts);
+}
+
+/** Observed rows of one kind, oldest first, capped — a rung's work list. */
+async function listObserved(sql, { limit, kind } = {}) {
+  assertKind(kind);
   const n = Number.isInteger(limit) && limit > 0 ? limit : OBSERVED_EVIDENCE_CAP;
   const rows = await sql`
-    SELECT id, sentry_id, repo_name, error_type, file_path, target_json, observed_at
-    FROM heal_log WHERE status = 'observed'
+    SELECT id, kind, source_id, sentry_id, repo_name, error_type, file_path, target_json, observed_at
+    FROM heal_log WHERE status = 'observed' AND kind = ${kind}
     ORDER BY observed_at ASC, id ASC LIMIT ${n}
   `;
   return rows.map(publicObservedRow);
 }
 
-/** Count + oldest + a capped sample: the errors:production case's evidence. */
-async function observedSummary(sql, { sample = OBSERVED_EVIDENCE_CAP } = {}) {
+/** Count + oldest + a capped sample of one kind: a case's evidence. */
+async function observedSummary(sql, { sample = OBSERVED_EVIDENCE_CAP, kind } = {}) {
+  assertKind(kind);
   const totals = await sql`
     SELECT COUNT(*)::int AS observed, MIN(observed_at) AS oldest_observed_at
-    FROM heal_log WHERE status = 'observed'
+    FROM heal_log WHERE status = 'observed' AND kind = ${kind}
   `;
   const observed = totals.length > 0 ? Number(totals[0].observed) || 0 : 0;
   const oldest = totals.length > 0 && totals[0].oldest_observed_at ? new Date(totals[0].oldest_observed_at) : null;
-  const rows = observed > 0 ? await listObserved(sql, { limit: sample }) : [];
+  const rows = observed > 0 ? await listObserved(sql, { limit: sample, kind }) : [];
   return { observed, oldestObservedAt: oldest, rows };
 }
 
-async function markDiagnosed(sql, { id, diagnosis, patch, confidence, medicRunId, durationMs }) {
+/**
+ * The diagnosis onto the row. `filePath`, when given, is the repository
+ * path the diagnosis targets (a ci row is observed before its file is
+ * known); absent, the stored path stays.
+ */
+async function markDiagnosed(sql, { id, diagnosis, patch, confidence, medicRunId, durationMs, filePath }) {
   await sql`
     UPDATE heal_log
     SET status = 'diagnosed', diagnosis = ${diagnosis}, patch = ${patch || ''},
         confidence = ${confidence || 'LOW'}, medic_run_id = ${medicRunId ?? null},
-        duration_ms = ${Number.isFinite(durationMs) ? Math.round(durationMs) : null}
+        duration_ms = ${Number.isFinite(durationMs) ? Math.round(durationMs) : null},
+        file_path = COALESCE(${typeof filePath === 'string' && filePath ? filePath : null}, file_path)
     WHERE id = ${id}
   `;
 }
@@ -171,6 +256,8 @@ function publicObservedRow(r) {
   }
   return {
     id: Number(r.id),
+    kind: r.kind || HEAL_KIND_SENTRY,
+    sourceId: r.source_id || r.sentry_id || '',
     sentryId: r.sentry_id || '',
     repoName: r.repo_name || null,
     errorType: r.error_type || 'Error',
@@ -182,9 +269,14 @@ function publicObservedRow(r) {
 
 module.exports = {
   HEAL_STATUSES,
+  HEAL_KINDS,
+  HEAL_KIND_SENTRY,
+  HEAL_KIND_CI,
   OBSERVED_EVIDENCE_CAP,
   ensureHealLogTable,
+  observe,
   observeSentryIssue,
+  observeCiRun,
   listObserved,
   observedSummary,
   markDiagnosed,
