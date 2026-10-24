@@ -393,7 +393,15 @@ class AccessibilityModule extends BaseModule {
       // until a script shows it, which is why it stays on record as a warning
       // (django admin change_password.html:26, a password-manager username
       // hint under admin base.css:342 `.hidden { display: none }`).
-      const hiddenAtRender = !isComponent && this._hiddenAtRender(this._openingTag(contentNoComments, pos));
+      const openTag = this._openingTag(contentNoComments, pos);
+      const hiddenAtRender = !isComponent && this._hiddenAtRender(openTag);
+      // Attributes spliced in by the template engine (`{% include
+      // "…attrs.html" %}`, a `{% for %}` over an attrs dict, a bare
+      // `{{ attrs }}`): a parametrised partial whose id / aria-* arrive with
+      // the splice from the template that renders it, which owns the
+      // <label for> — a fragment by construction (django
+      // forms/widgets/input.html:1). A warning, like any fragment.
+      const splicedAttrs = !isComponent && this._splicesAttributes(openTag);
 
       // A component the REPO defines, whose definition file renders the
       // actual <input>, is one root cause however many times it is used
@@ -421,13 +429,14 @@ class AccessibilityModule extends BaseModule {
         // unchanged code the day the engine learns to read them.
         // …and an input whose only "label" is an id nothing points at, which
         // the check accepted until 2026-10-04.
-        ...(isComponent || tagName !== 'input' || idUnreferenced || hiddenAtRender || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
+        ...(isComponent || tagName !== 'input' || idUnreferenced || hiddenAtRender || splicedAttrs || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
         file: relPath,
         ...where,
         message: (isComponent
           ? `<${startMatch[0].slice(1)} /> has no label, aria-label or aria-labelledby prop — cannot verify that this component labels itself (unknown component)`
           : (tagName === 'input' ? `Input (type="${type}") missing accessible label` : `<${tagName}> missing accessible label`))
-          + (hiddenAtRender ? ' — hidden at render (display:none), so not in the accessibility tree until a script shows it' : ''),
+          + (hiddenAtRender ? ' — hidden at render (display:none), so not in the accessibility tree until a script shows it' : '')
+          + (splicedAttrs ? ' — its attributes are spliced in by the template engine, so its id and label come from the template that renders it' : ''),
         suggestion: isComponent
           ? 'Pass label=, aria-label= or aria-labelledby= to the component, or wrap it in a <label>'
           : 'Add aria-label, aria-labelledby, or an associated <label> element',
@@ -485,6 +494,20 @@ class AccessibilityModule extends BaseModule {
     if (/(?:^|\s)hidden(?=\s|=|\/?>|$)/i.test(attrs.replace(/"[^"]*"|'[^']*'/g, '""'))) return true;
     const style = value(/(?:^|\s)style\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
     return style != null && /(?:^|;)\s*display\s*:\s*none\b/i.test(style);
+  }
+
+  /**
+   * Does the template engine splice this tag's ATTRIBUTE SET in — a
+   * `{% include %}` or `{% for %}` inside the tag, or a `{{ … }}` standing
+   * where an attribute name goes? Template values inside quoted attribute
+   * values (`name="{{ field.name }}"`) and conditional boolean attributes
+   * (`{% if x %} required{% endif %}`) are not: every attribute is still
+   * written out here. A JSX `{...spread}` is deliberately not counted
+   * (`{...register('email')}` spreads name/onChange, never a label).
+   */
+  _splicesAttributes(openTag) {
+    const outsideValues = openTag.replace(/"[^"]*"|'[^']*'/g, '""');
+    return /\{%-?\s*(?:include|for)\b/.test(outsideValues) || /\{\{/.test(outsideValues);
   }
 
   /**
