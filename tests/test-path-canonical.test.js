@@ -222,7 +222,7 @@ describe('KI #77 — the drift cannot come back', () => {
     // The whole bug was call sites forgetting to normalise. Keep that
     // responsibility in one place.
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'test-paths.js'), 'utf8');
-    assert.match(src, /function isTestPath\(relPath\)\s*\{[\s\S]*?replace\(\/\\\\\/g, '\/'\)/);
+    assert.match(src, /function isTestPath\(relPath(?:, harnessDirs)?\)\s*\{[\s\S]*?replace\(\/\\\\\/g, '\/'\)/);
   });
 });
 

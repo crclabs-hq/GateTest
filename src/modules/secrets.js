@@ -418,6 +418,23 @@ function hasSequentialRun(value, n = SEQUENTIAL_RUN) {
   return false;
 }
 
+// Does this env file carry at least one `KEY=value` / `KEY: value` line (optionally
+// `export KEY=value`)? Comments and blank lines are not assignments. A file we
+// cannot read answers yes — an unreadable `.env` is not evidence of safety, the
+// module fails toward detection.
+// `KEY: value` (YAML-style, read by docker/compose env files and several
+// dotenv loaders) is an assignment too; a bare `KEY:` with nothing after it is not.
+const ENV_ASSIGNMENT_RE = /^\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*(?:=|:\s*[^\s#])/;
+function envFileHasAssignment(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf-8');
+  } catch {
+    return true;
+  }
+  return text.split(/\r?\n/).some((l) => ENV_ASSIGNMENT_RE.test(l));
+}
+
 class SecretsModule extends BaseModule {
   constructor() {
     super('secrets', 'Secret & Credential Detection');
@@ -800,7 +817,7 @@ class SecretsModule extends BaseModule {
    * @returns {boolean}
    */
   _isGitIgnored(projectRoot, relUnix) {
-    const { exitCode } = this._exec(`git check-ignore -q -- "${relUnix.replace(/"/g, '\\"')}"`, {
+    const { exitCode } = this._execFile('git', ['check-ignore', '-q', '--', relUnix], {
       cwd: projectRoot,
       timeout: 5000,
     });
@@ -977,7 +994,7 @@ class SecretsModule extends BaseModule {
         const line = lines[i];
         // `// secrets-ok` on this line or the previous line suppresses — and
         // so does `gitleaks:allow` (AlecRae generate-oidc-signing-key.ts:24:
-        // `"-----BEGIN PRIVATE KEY-----", // gitleaks:allow — PEM scaffold`),
+        // `"-----BEGIN PRIVATE KEY-----", // gitleaks:allow — PEM scaffold`), gluecron:allow-secret — scanner fixture, not a key
         // the same marker gitleaks itself honours inline. One line owns both
         // spellings rather than teaching the PEM rule its own private one.
         const prevLine = i > 0 ? lines[i - 1] : '';
@@ -1252,7 +1269,7 @@ class SecretsModule extends BaseModule {
         // folder) that concurrent probes then fight over — "being used by
         // another process", exit 1, read as "not tracked" (2026-09-14: the
         // .env / .npmrc controls flaked exactly this way under the full suite).
-        const probe = this._exec(`git ls-files --error-unmatch "${filename}"`, {
+        const probe = this._execFile('git', ['ls-files', '--error-unmatch', '--', filename], {
           cwd: projectRoot,
           timeout: 5000,
         });
@@ -1375,6 +1392,9 @@ class SecretsModule extends BaseModule {
         } else if (matches(entry.name) && !/\.(example|sample|template|dist)$/.test(entry.name)) {
           const rel = repoRelative(projectRoot, path.join(dir, entry.name));
           if (vouched.has(rel)) continue;
+          // A `.env` with no assignment is documentation, not a leak
+          // (CleanArchitecture ClientApp-React/.env: two comment lines).
+          if (pattern === '.env' && !envFileHasAssignment(path.join(dir, entry.name))) continue;
           return true;
         }
       }

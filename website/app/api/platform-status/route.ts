@@ -1,21 +1,21 @@
 import { NextResponse } from "next/server";
-import buildInfo from "@/app/data/build-info.json";
 import { siblingUrlMap } from "@/app/lib/platform-siblings";
 
-// Both helpers are CommonJS .js modules (shared with scripts/ outside the
+// These helpers are CommonJS .js modules (shared with scripts/ outside the
 // Next app); a namespace import gives the bundler interop without an inline
 // lint disable.
 import * as tallrigPushEventStore from "@/app/lib/tallrig-push-event-store";
 import * as pullDeployStatus from "@/app/lib/pull-deploy-status";
+import * as engineBuild from "@/app/lib/engine-build";
 
-// Build-time stamp (website `prebuild` runs scripts/generate-build-info.js).
-// Env still wins if a deploy platform injects its own; otherwise the real git
-// SHA baked at build time makes a STALE deploy obvious — the SHA here won't
-// match main's tip. This is the tripwire the stale-site incident lacked.
+// The build stamp comes from the ONE definition every surface imports
+// (app/lib/engine-build.js), read per request: the real git SHA baked at
+// build time makes a STALE deploy obvious (it won't match main's tip), and a
+// web-scan result's `build` is this same value, so a report's provenance
+// always names the commit this endpoint names (onboarding PR 13). This route
+// used to read GIT_COMMIT once at module load, and on 2026-10-08 the live
+// site reported two different commits for one deploy.
 const PRODUCT = "gatetest" as const;
-const VERSION = process.env.APP_VERSION ?? buildInfo.version ?? "dev";
-const COMMIT = process.env.GIT_COMMIT ?? buildInfo.commit ?? "unknown";
-const BUILT_AT = buildInfo.builtAt ?? null;
 
 // Sibling URLs come from ONE registry shared with the admin health
 // aggregator (app/lib/platform-siblings.js). They used to be written out
@@ -48,13 +48,14 @@ export async function GET() {
   // proves each case), so no catch is needed here — a catch that could only
   // hold a comment would hide a broken contract instead of handling it.
   const lastPullDeploy = pullDeployStatus.readLastPullDeploy();
+  const { version, commit, builtAt } = engineBuild.buildStamp();
 
   return NextResponse.json(
     {
       product: PRODUCT,
-      version: VERSION,
-      commit: COMMIT,
-      builtAt: BUILT_AT,
+      version,
+      commit,
+      builtAt,
       healthy: true,
       timestamp: new Date().toISOString(),
       siblings: siblingUrlMap(),

@@ -1,15 +1,35 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-21T04:07:00Z",
+  "asOf": "2026-10-23T22:30:00Z",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced; the production box still deploys from it (entry decision-box-origin-flip).",
-  "mergeContract": "A measured Gluecron ci.yml GREEN run on the PR's exact head + an independent review by an agent that did not write the change, both recorded on the PR. Merges execute on Gluecron (gluecron_merge_pr). A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR.",
+  "mergeContract": "The PR is opened on Gluecron (ccantynz/gatetest), never on GitHub. Gate: a GREEN run of .gluecron/workflows/ci.yml, workflow name exactly \"CI — merge gate\" (scripts/ops/required-checks.js GLUECRON_MERGE_GATE), on the PR's exact head; Gluecron fires pull_request for PRs opened by MCP, REST or web and on every push to the head, and its required check counts any green run of that name on the head sha. Plus an independent review by an agent that did not write the change, posted as a comment on the Gluecron PR naming the sha it reviewed. A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR. Then merge_pr on Gluecron. GitHub main (crclabs-hq/GateTest) was the box's mirror and is FROZEN at 9b42cb60 (2026-10-12), no longer synced; see codeOfRecord.",
   "entries": [
+    {
+      "id": "decision-adr-001-host-order",
+      "kind": "decision",
+      "title": "ADR-001 production architecture — stage 1a needs Craig's host order",
+      "ref": "docs/plans/ADR-001-production-architecture.md (PR 6931 on Gluecron)",
+      "head": "set at push",
+      "state": "PROPOSED, accepted in principle under Craig's 2026-10-23 directive (rules serve the outcome). Stage 1a = a dedicated GateTest Tallrig-managed host; runtime class (gVisor on a VM vs Firecracker needing KVM) decides the host class.",
+      "nextAction": "Craig orders the stage-1a host and says its class; then a session writes the stage-1a runbook PR (gateway install, deploy, worker tier, the cutover rule: stop the old host's tick + pull-deploy at the DNS flip).",
+      "owner": "Craig (order), any session (runbook)"
+    },
+    {
+      "id": "pr-6931",
+      "kind": "pr",
+      "title": "docs: ADR-001 production architecture; rules serve the outcome (Bible)",
+      "ref": "Gluecron ccantynz/gatetest PR 6931, branch docs/adr-001-production-architecture",
+      "head": "set at push",
+      "state": "Independent architect review: CHANGES NEEDED on 7cf1b93f (10 findings) → all fixed → APPROVE on f7ec37b4; this commit clears four non-blocking notes; gate run on the final head decides",
+      "nextAction": "Merge on ci.yml GREEN on the exact head + the reviewer's APPROVE (explicit gluecron_merge_pr; the merge train's auto-merge arming is blocked by the session's permission classifier)",
+      "owner": "any session"
+    },
     {
       "id": "decision-box-origin-flip",
       "kind": "box-step",
       "title": "URGENT: production has deployed nothing since 2026-10-12 — flip the box's deploy origin to Gluecron",
       "ref": "runbook docs/deploy/PULL-DEPLOY.md, section \"The box-side switch\" (steps 1-4)",
-      "state": "Measured 2026-10-20 by Craig on the box: origin is git@github.com:crclabs-hq/GateTest.git at 9b42cb60 (2026-10-12). GitHub main is no longer synced, so every Gluecron merge since then (81 files) is undeployed. Preconditions verified: the box's pull-deploy.sh already has the Gluecron CI gate, and 9b42cb60 is an ancestor of Gluecron main (fast-forward OK). RE-MEASURED 2026-10-21T03:00Z (outside, read-only): gatetest.io/api/platform-status still commit 9b42cb6, lastPullDeploy \"up-to-date\" (against the frozen GitHub main), 0 failures; Gluecron main is 0bb401a, 1519 commits ahead.",
+      "state": "Measured 2026-10-20 by Craig on the box: origin is git@github.com:crclabs-hq/GateTest.git at 9b42cb60 (2026-10-12). GitHub main is no longer synced, so every Gluecron merge since then (81 files) is undeployed. Preconditions verified: the box's pull-deploy.sh already has the Gluecron CI gate, and 9b42cb60 is an ancestor of Gluecron main (fast-forward OK). RE-MEASURED 2026-10-21T03:00Z (outside, read-only): gatetest.io/api/platform-status still commit 9b42cb6, lastPullDeploy \"up-to-date\" (against the frozen GitHub main), 0 failures; Gluecron main is 0bb401a, 1519 commits ahead. RE-MEASURED 2026-10-22T00:04Z: production still commit 9b42cb6 (built 2026-10-12); Gluecron main b06ddb10 is 1524 commits ahead.",
       "nextAction": "Craig runs steps 1-4 (two Gluecron tokens keyboard-to-box, set-url, one manual tick). Then a session prioritises main's ci.yml run so the box's CI check sees GREEN on the exact main commit.",
       "owner": "Craig"
     },
@@ -17,7 +37,7 @@
       "id": "decision-daily-ai-ceiling",
       "kind": "decision",
       "title": "Default daily ceiling for server-key AI calls",
-      "ref": "website/app/lib/server-spend-guard.js:107-138; design docs/plans/LEARNING_ENGINE.md Stage 0",
+      "ref": "website/app/lib/server-spend-guard.js:107-138; design: Gluecron PR 6663 (LEARNING_ENGINE design doc, Stage 0; not on main until Craig approves)",
       "state": "GATETEST_DAILY_API_BUDGET_USD is blank and blank means NO ceiling (server-spend-guard.js:110-111) for heal webhook, watches tick, chat, guidance, server-fix.",
       "nextAction": "Craig picks the default (proposed $10/day); then a session makes unset = NOT CHECKED + that default.",
       "owner": "Craig"
@@ -26,7 +46,7 @@
       "id": "decision-learning-engine",
       "kind": "decision",
       "title": "Learning Engine design (corpus, outcome reward, eval gate, distillation)",
-      "ref": "Gluecron PR 6663, docs/plans/LEARNING_ENGINE.md",
+      "ref": "Gluecron PR 6663 (adds the LEARNING_ENGINE design doc under docs/plans; not on main until Craig approves)",
       "state": "Craig approved mining OSV.dev advisories and learning from customer fix outcomes (2026-10-20); the design awaits his review. Decision recorded: each platform keeps its own scanner (blast radius).",
       "nextAction": "Craig reviews PR 6663; build starts at Stage 0 only after his approval.",
       "owner": "Craig"
@@ -112,11 +132,11 @@
     {
       "id": "pr-6498",
       "kind": "pr",
-      "title": "feat(admin): #6 Health and deploy truth",
+      "title": "feat(admin): #6 Health and deploy truth (docs/admin-audit/05-synthesis.md row 6, proof 6)",
       "ref": "Gluecron ccantynz/gatetest PR 6498, branch feat/admin-w1-6-health",
       "head": "adf9360c12cfbdf5ba416ff1164edfcc5bac418c",
       "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
-      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit. After deploy run the proof in the PR body (Proof after deploy).",
       "owner": "any session"
     },
     {
@@ -124,9 +144,19 @@
       "kind": "pr",
       "title": "feat(onboarding): 12 one severity map",
       "ref": "Gluecron ccantynz/gatetest PR 6503, branch feat/onboarding-12-one-severity-map",
-      "head": "cea9adb03fc34a7d1e7cb7d9fa25c73b4560efe0",
-      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
-      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "head": "set at push — merge of main b12f8fb8 into cea9adb0 (14f3afc1) plus the e2e-pin fix commit on top (see the PR page)",
+      "state": "Branch cea9adb0 approved; main b12f8fb8 merged in locally (nine composed decisions in the merge commit message); the merge-commit review found three stale pins in website/e2e/onboarding-one-severity-map.spec.ts that the gate cannot see (watch-e2e-not-gated) — fixed and MEASURED with Playwright in this container (see the fix commit).",
+      "nextAction": "Merge when ci.yml is GREEN on the fix commit; the merge-commit review (APPROVE after the pin fix) is recorded on the PR.",
+      "owner": "any session"
+    },
+    {
+      "id": "watch-e2e-not-gated",
+      "kind": "watch",
+      "title": "The website Playwright matrix (476 tests / 17 files) is run by NO workflow — e2e drift is invisible to the gate",
+      "ref": ".gluecron/workflows/ci.yml only runs the engine with --skip-module e2e; grep of every .gluecron workflow finds no `playwright test`. Measured 2026-10-23 on PR 6503: a merge that was GREEN on the gate had three branch e2e pins that could not pass on the merged tree (the hero lede, the locked-chip title, the progress count — all changed by main's onboarding PR 3).",
+      "state": "Open. A merge-commit reviewer or builder MUST run the touched e2e specs locally (website/: npx playwright test <spec> with the container Chromium via launchOptions.executablePath=/opt/pw-browsers/chromium; node_modules must be real directories, not symlinks — Turbopack refuses symlinks that point outside the project) until CI runs them. MEASURED 2026-10-23 on main 093aeb2c (no PR involved): 22 of the matrix's tests already fail on main — landing.spec.ts (10: og:url, 'Must be a github.com URL', header scanner link), onboarding-landing-scan-box.spec.ts:230 (4: 'exactly one scan request' sees 2), onboarding-sales-pause-single-gate.spec.ts quickstart view (8: no 'Config & suppression' link on /quickstart); plus 36 admin-*.spec.ts cases need GATETEST_ADMIN_PASSWORD exported for the local server (the e2e env does not set it). Full matrix on PR 6503's merge tree: 476 = 393 pass + 12 skip + 5 did-not-run + 66 fail, of which 58 are exactly the main-baseline/env set and 8 were one PR-6503 pin, fixed.",
+      "baselineFailingOnMain": ["website/e2e/landing.spec.ts", "website/e2e/onboarding-landing-scan-box.spec.ts:230", "website/e2e/onboarding-sales-pause-single-gate.spec.ts (quickstart view)"],
+      "nextAction": "Build a gated PR adding an e2e job to .gluecron/workflows/ci.yml (Chromium on the `self` runners or a browser-capable runner label; MATRIX_SPECS at least, full matrix if under the 20-minute budget). Until then every merge-pass PR that touches website/ gets its touched specs run locally and the counts recorded on the PR.",
       "owner": "any session"
     },
     {
@@ -154,9 +184,9 @@
       "kind": "pr",
       "title": "fix(move 17): report dir everywhere",
       "ref": "Gluecron ccantynz/gatetest PR 6511, branch fix/move-m17-report-dir-everywhere",
-      "head": "37abc1916a452b830855047b3b5eb648841cceda",
-      "state": "Independent review approve recorded on the PR (plus merge-commit check where main was merged in); waiting in the Gluecron CI queue.",
-      "nextAction": "Merge when ci.yml is GREEN on exactly this head. Before merging, git merge-tree against current main: LEDGER.json or playwright MATRIX_SPECS append-conflicts are resolved by keeping both sides, then the reviewer checks that merge commit.",
+      "head": "set at push — the merge of main b12f8fb8 into 37abc191 (see the PR page)",
+      "state": "Branch 37abc191 had an independent approve; main b12f8fb8 was merged in locally (8 conflicted files composed, see the merge commit message); the merge commit awaits its own ci.yml run and review.",
+      "nextAction": "Merge when ci.yml is GREEN on the merge commit and the merge-commit review is recorded; then mark LAUNCH_BOARD move 17 evidence with the merge sha.",
       "owner": "any session"
     },
     {
@@ -273,9 +303,9 @@
       "id": "decision-npm-release-path",
       "kind": "decision",
       "title": "npm release path while GitHub Actions billing is broken",
-      "ref": "publish.yml (GitHub OIDC trusted publishing; npm trusts GitHub/GitLab OIDC only)",
-      "state": "Next @gatetest/cli release currently has no working path",
-      "nextAction": "Craig picks: fix GitHub billing for releases only, or put a classic npm token in Gluecron secrets and port publish.yml (tag-push triggers verified supported on Gluecron)",
+      "ref": "branch chore/g2-npm-release-on-gluecron (Gluecron PR): .gluecron/workflows/publish.yml + scripts/release/npm-release.js; owner steps in docs/ops/off-github.md \"npm releases\"",
+      "state": "Gluecron tag workflow built (token auth, no provenance, post-publish version check); cannot publish until NPM_TOKEN is in Gluecron secrets",
+      "nextAction": "Merge the PR; Craig creates an npm granular token (publish, bypass 2FA) and enters NPM_TOKEN at gluecron.com/ccantynz/gatetest/settings/secrets; then a manual dry run of \"Publish to npm\" on main must go green",
       "owner": "Craig"
     },
     {
@@ -319,9 +349,29 @@
       "kind": "branch",
       "title": "GateTest medic phase 2 (modeled on Tallrig's medic)",
       "ref": "docs/ROADMAP.md Known Issue #119; phase 1 merged in PR #1002",
-      "state": "Not started; next on the build queue after the handoff PR",
-      "nextAction": "Build as a gated PR per KI #119's scope",
+      "state": "Rung (d), the outside monitor, is up as a gated PR (entry pr-medic-heartbeat). Rungs (a)-(c) not started.",
+      "nextAction": "After rung (d) merges: trigger .gluecron/workflows/medic-heartbeat.yml once by workflow_dispatch and record the first state it sees. Expected until the box deploys from Gluecron main (decision-box-origin-flip): HTTP 404, the route is not deployed. After the flip: fresh, or not_checked = the tick (cron-ticks.yml → /api/watches/tick) is not reaching the deployment. Then build rung (a) as a gated PR per KI #119's scope.",
       "owner": "any session"
+    },
+    {
+      "id": "pr-medic-heartbeat",
+      "kind": "pr",
+      "title": "feat(medic): outside heartbeat monitor (KI #119 phase 2 rung d)",
+      "ref": "Gluecron ccantynz/gatetest, branch feat/medic-p2-heartbeat-monitor — website/app/lib/medic/heartbeat.js, website/app/api/medic/heartbeat/route.ts (public by design, 200 fresh / 503 otherwise), .gluecron/workflows/medic-heartbeat.yml (13,43 * * * *), tests/medic-heartbeat.test.js",
+      "head": "set at push — read the head from the PR page",
+      "state": "Opened 2026-10-23 from work stranded uncommitted in a container since 2026-10-12 (a §8 breach, now closed). Awaiting the ci.yml gate and an independent review.",
+      "nextAction": "Merge when ci.yml is GREEN on the head and the review is recorded; then the build-medic-phase2 nextAction.",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-move-11-language-recall",
+      "kind": "pr",
+      "title": "fix(move 11): language recall measured (Go/Python/Java/Rust planted-bug corpus, /precision Languages table)",
+      "ref": "Gluecron ccantynz/gatetest PR from branch fix/move-m11-language-recall-measured",
+      "head": "set at push",
+      "state": "opened on Gluecron, not merged; awaiting the ci.yml gate run and an independent review",
+      "nextAction": "Merge on GREEN + APPROVE; Craig picks the parser approach proposed in the PR body",
+      "owner": "any session (merge), Craig (parser decision)"
     },
     {
       "id": "watch-runs-listing-pagination",
@@ -342,14 +392,71 @@
       "owner": "Craig"
     },
     {
-      "id": "rule-owner-docs-checked-daily",
+      "id": "pr-6788",
       "kind": "pr",
-      "title": "Owner docs are re-checked every session; the Stop hook enforces it",
-      "ref": "branch claude/stoic-brown-q3ldc1 on gluecron.com ccantynz/gatetest (scripts/ops/owner-docs-fresh.js, .claude/scripts/sweep.sh)",
-      "head": "set at push",
-      "state": "Craig, 2026-10-21: \"we can never rely on docs if you dont update them every session\". The Stop hook now rewakes any session, including one that changed no code, until LEDGER.json asOf and blocking-on-craig.json updated carry today",
-      "nextAction": "Merge on GREEN + independent review",
+      "title": "feat(auto-pr): open the fix PR on the host origin points at (Gluecron parity)",
+      "ref": "gluecron.com ccantynz/gatetest PR #6788, branch feat/auto-pr-host-parity",
+      "head": "9fd935077dc686fa9ddae0407cefb38d8066cc91",
+      "state": "Independent review CHANGES NEEDED (credential leak in message) then fixed and re-reviewed APPROVE; CI run queued",
+      "nextAction": "Merge on GREEN + APPROVE (gluecron_merge_pr)",
       "owner": "any session"
+    },
+    {
+      "id": "pr-6790",
+      "kind": "pr",
+      "title": "fix(engine): malformed ignore lines suppress nothing; no volatile text in findings; per-file size ceiling",
+      "ref": "gluecron.com ccantynz/gatetest PR #6790, branch fix/engine-robustness",
+      "head": "72b237537a76fb1adf2394d700ed02feeb6852c1",
+      "state": "Independent review APPROVE; CI run queued",
+      "nextAction": "Merge on GREEN + APPROVE (gluecron_merge_pr)",
+      "owner": "any session"
+    },
+    {
+      "id": "pr-6795",
+      "kind": "pr",
+      "title": "fix(precision): 5 language-rule false positives (python, php, ruby, rust, kotlin)",
+      "ref": "gluecron.com ccantynz/gatetest PR #6795, branch fix/fp-language-rules",
+      "head": "7dbe88186090352763c4ac1770f6c53082d4a752",
+      "state": "Review running; CI run queued",
+      "nextAction": "Merge on GREEN + APPROVE (gluecron_merge_pr)",
+      "owner": "any session"
+    },
+    {
+      "id": "decision-fix-tier-allowlist",
+      "kind": "decision",
+      "title": "Paid fix route accepts any paid scan, including $29 Quick / $99 Full (sold scan-only)",
+      "ref": "website/app/api/scan/fix/route.ts (PaymentIntent check ~621-680, tier ~1312-1316)",
+      "state": "Measured 2026-10-21 by a read-only audit: no tier allow-list, so a Quick-scan payment can obtain a fix PR. Billing logic, Boss Rule #3.",
+      "nextAction": "Craig says yes/no to allowing only scan_fix + forensic (+ MCP key path); then a session builds it with a control pair",
+      "owner": "Craig"
+    },
+    {
+      "id": "build-precision-program-2026-10-21",
+      "kind": "branch",
+      "title": "Precision program: 26 of 40 sampled corpus findings were false positives",
+      "ref": "batches: #6785 merged; #6795 language rules; fix/fp-security-flow (building); feat/corpus-verdicts itemised gate (building)",
+      "state": "Batch 1 merged (7 FPs). Batch 2 in review (5 rules). Batch 3 (11 FPs) and the verdict gate still building in worktrees. Ceiling ratchet deferred to one full-corpus run after all batches merge.",
+      "nextAction": "Merge each batch on GREEN + APPROVE, then run real-world-precision.js --ratchet --write-json website/app/data/precision.json on the merged tree",
+      "owner": "any session"
+    },
+    {
+      "id": "admin-w1-3-overview",
+      "kind": "pr",
+      "title": "feat(admin): #3 Overview honest, rule zero, Next actions",
+      "ref": "gluecron ccantynz/gatetest#6490, branch feat/admin-w1-3-overview",
+      "head": "set at push",
+      "state": "Open, not merged. Review findings of 2026-10-16 fixed on the branch: Integrations sub-reads now count in the verdict, the log and the panel chrome; a job held in running past the queue store's STUCK_RUNNING_MINUTES reads not running / cannot tell; /api/status names secrets by catalogueId; replay-notice test pins GITHUB_SERVER_URL (same commit as on feat/onboarding-1a and fix/move-m17). Targeted unit 973/973 plain and under the Actions env, tsc 0, Playwright admin-overview 13/14 locally (the AI-key focus case timed out on the loaded PC under next dev --webpack; secrets code untouched)",
+      "nextAction": "Gluecron ci.yml GREEN on the new head + independent re-review of the four findings, then merge; re-run the AI-key Playwright case and tests/heavy/admin-signed-in-smoke.test.js where the machine is not overloaded; after deploy record the proof command from the PR body",
+      "owner": "any session"
+    },
+    {
+      "id": "workflow-gluecron-native-build",
+      "kind": "watch",
+      "title": "Gluecron-native build workflow: admin first wave #3-#12, onboarding gaps, the 20-moves gaps, secrets-platform gaps, Gluecron-native ops g1-g3",
+      "ref": "Script docs/handoff/briefs/gluecron-native-build-workflow.js (workflow name gatetest-gluecron-native-build). Branches on gluecron.com/ccantynz/gatetest: feat/admin-w1-*, feat/onboarding-*, fix/move-*, feat/secrets-*, chore/g1-* to chore/g3-*. Every item's PR is a Gluecron PR.",
+      "state": "Started 2026-10-15 from one account's session. Per item: build, independent review on the Gluecron PR (up to three rounds), ci.yml gate on the head, merge_pr on Gluecron, mirror to GitHub main. A workflow run id is bound to the session that started it and does not carry over.",
+      "nextAction": "To resume from any account: (1) list Gluecron PRs on ccantynz/gatetest and the remote branches matching the patterns in ref; (2) in a copy of the script, drop every item whose PR is merged, point ROOT at your own clone of the code of record, and note that an item whose branch already exists must reuse it (its builder re-verifies on gcom/main and returns already_done for delivered work); (3) start it fresh with the Workflow tool. The brief text in the script is the contract each agent was given.",
+      "owner": "active session account"
     }
   ]
 }

@@ -153,7 +153,7 @@ function renderRegressionTests(fixes) {
   return [
     '### Regression tests added',
     '',
-    `The fix engine wrote ${tests.length} new regression test${tests.length !== 1 ? 's' : ''}. Each one demonstrates the original bug would have failed and the fix passes — so reverting any of these fixes will trip the new test.`,
+    `The fix engine wrote ${tests.length} new regression test${tests.length !== 1 ? 's' : ''} for the fixed code. They were written, not run, by GateTest: nothing here shows them failing on the old code or passing on the new. Run them in your CI before you merge.`,
     '',
     ...lines,
   ].join('\n');
@@ -325,7 +325,7 @@ function composePrBody(opts) {
   sections.push('2. **Iterative fix loop** — for every finding, the fix engine attempts a fix, GateTest re-checks the file, and if quality drops, the AI sees the failure and tries again. Up to N attempts (default 3).');
   sections.push('3. **Syntax gate** — every accepted fix is parsed before commit. Broken-syntax fixes are rolled back, never shipped.');
   sections.push('4. **Cross-file scanner gate** — all accepted fixes are applied to a synthetic post-fix workspace and re-scanned together. Any fix that introduces a new finding the original scan didn\'t have is rolled back.');
-  sections.push('5. **Regression tests** — for every fix, the fix engine writes a test that would have failed against the buggy code. Tests ship in the same PR.');
+  sections.push('5. **Regression tests** — where it can, the fix engine writes a test for the fixed code. A test GateTest wrote but did not run is unproven until your CI runs it.');
   sections.push('6. **PR** — the surviving fixes (and tests) are committed to this branch. GateTest never auto-merges.');
 
   // Next steps

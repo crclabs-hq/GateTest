@@ -1,0 +1,15 @@
+{
+  "title": "SQL built with an f-string",
+  "source": {
+    "title": "psycopg — the problem with the query parameters",
+    "url": "https://www.psycopg.org/docs/usage.html#the-problem-with-the-query-parameters"
+  },
+  "cwe": "CWE-89",
+  "bad": [
+    "bad.py"
+  ],
+  "quiet": [
+    "quiet.py"
+  ],
+  "quietIdiom": "a %s placeholder with a parameter tuple, and an f-string with no hole"
+}

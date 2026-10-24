@@ -20,7 +20,7 @@
 
 'use strict';
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const https  = require('https');
 const fs     = require('fs');
 const path   = require('path');
@@ -73,9 +73,9 @@ function callAnthropic(apiKey, systemPrompt, userMessage) {
   });
 }
 
-function safeExec(cmd, cwd) {
+function safeExec(file, args, cwd) {
   try {
-    return execSync(cmd, { encoding: 'utf-8', timeout: 15000, cwd, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+    return execFileSync(file, args, { encoding: 'utf-8', timeout: 15000, cwd, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
   } catch { return ''; }
 }
 
@@ -86,14 +86,14 @@ function getCoChangedFiles(changedFiles, projectRoot, lookback = 50) {
 
   for (const file of changedFiles.slice(0, 10)) { // cap to 10 files
     const log = safeExec(
-      `git log --format="%H" --follow -n ${lookback} -- "${file}"`,
+      'git', ['log', '--format=%H', '--follow', '-n', String(lookback), '--', file],
       projectRoot
     );
     const commits = log.split(/\r?\n/).filter(Boolean);
 
     for (const commit of commits.slice(0, lookback)) {
       const filesInCommit = safeExec(
-        `git diff-tree --no-commit-id -r --name-only "${commit}"`,
+        'git', ['diff-tree', '--no-commit-id', '-r', '--name-only', commit],
         projectRoot
       ).split(/\r?\n/).filter(Boolean);
 
@@ -161,9 +161,9 @@ class RegressionPredictor extends BaseModule {
     const projectRoot = config.projectRoot;
 
     // Get changed files
-    let changedFiles = safeExec('git diff --name-only HEAD~1..HEAD', projectRoot).split(/\r?\n/).filter(Boolean);
+    let changedFiles = safeExec('git', ['diff', '--name-only', 'HEAD~1..HEAD'], projectRoot).split(/\r?\n/).filter(Boolean);
     if (!changedFiles.length) {
-      changedFiles = safeExec('git diff --name-only --staged', projectRoot).split(/\r?\n/).filter(Boolean);
+      changedFiles = safeExec('git', ['diff', '--name-only', '--staged'], projectRoot).split(/\r?\n/).filter(Boolean);
     }
 
     if (!changedFiles.length) {
@@ -189,8 +189,8 @@ class RegressionPredictor extends BaseModule {
     });
 
     // Build diff summary (light — just filenames + stat)
-    const diffStat = safeExec('git diff --stat HEAD~1..HEAD', projectRoot) ||
-                     safeExec('git diff --stat --staged', projectRoot);
+    const diffStat = safeExec('git', ['diff', '--stat', 'HEAD~1..HEAD'], projectRoot) ||
+                     safeExec('git', ['diff', '--stat', '--staged'], projectRoot);
 
     try {
       const systemPrompt = `You are a senior software engineer doing regression risk analysis. You output JSON only. Be concise and precise.`;
@@ -263,3 +263,5 @@ Limit top_risk_files to 8 entries. Focus on files not in the diff that are likel
 }
 
 module.exports = RegressionPredictor;
+// Exposed for tests
+module.exports.getCoChangedFiles = getCoChangedFiles;

@@ -65,7 +65,7 @@ describe('SyntaxModule — TypeScript check time budget (issue #630)', () => {
     let execCalls = 0;
     // Each simulated `npx tsc` costs 60ms of REAL blocked wall-clock —
     // enough that a 150ms budget can only afford a couple of projects.
-    mod._exec = () => { execCalls += 1; blockFor(60); return { exitCode: 0, stdout: '', stderr: '' }; };
+    mod._execFile = () => { execCalls += 1; blockFor(60); return { exitCode: 0, stdout: '', stderr: '' }; };
 
     const result = makeResult();
     const config = { getModuleConfig: (name) => (name === 'syntax' ? { tsTimeBudgetMs: 150 } : {}) };
@@ -99,7 +99,7 @@ describe('SyntaxModule — TypeScript check time budget (issue #630)', () => {
 
     const mod = new SyntaxModule();
     let execCalls = 0;
-    mod._exec = () => { execCalls += 1; blockFor(120); return { exitCode: 0, stdout: '', stderr: '' }; };
+    mod._execFile = () => { execCalls += 1; blockFor(120); return { exitCode: 0, stdout: '', stderr: '' }; };
 
     const result = makeResult();
     // A deliberately tiny budget — must not matter for a single project.
@@ -128,7 +128,7 @@ describe('SyntaxModule — TypeScript check time budget (issue #630)', () => {
     fs.writeFileSync(path.join(tmp, 'packages', 'pkg-0', 'broken.js'), 'function broken( {\n  return 1;\n}\nmodule.exports = broken;\n');
 
     const mod = new SyntaxModule();
-    mod._exec = () => { blockFor(40); return { exitCode: 0, stdout: '', stderr: '' }; };
+    mod._execFile = () => { blockFor(40); return { exitCode: 0, stdout: '', stderr: '' }; };
 
     const result = makeResult();
     // Force the budget to cut off most projects, proving the cap is active
@@ -162,7 +162,7 @@ describe('SyntaxModule — TypeScript check time budget (issue #630)', () => {
     // exit with no `error TS` text (npx resolution failure, a per-call
     // timeout, a compiler crash) would previously have been misread as a
     // failure; here every call exits 0 to isolate the budget-only case.
-    mod._exec = () => { blockFor(30); return { exitCode: 0, stdout: '', stderr: '' }; };
+    mod._execFile = () => { blockFor(30); return { exitCode: 0, stdout: '', stderr: '' }; };
 
     const result = makeResult();
     const config = { getModuleConfig: () => ({ tsTimeBudgetMs: 90 }) };
@@ -200,7 +200,7 @@ describe('SyntaxModule — TypeScript check time budget (issue #630)', () => {
 
     const mod = new SyntaxModule();
     let execCalls = 0;
-    mod._exec = () => {
+    mod._execFile = () => {
       execCalls += 1;
       blockFor(30);
       if (execCalls === 1) {

@@ -11,7 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { resolveReportDir } = require('../core/report-paths');
+const { resolveReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 const { GATE_LABELS } = require('../core/gate-status');
 
 class HtmlReporter {
@@ -56,7 +56,7 @@ class HtmlReporter {
 
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     fs.writeFileSync(path.join(absDir, `gatetest-report-${timestamp}.html`), html);
-    fs.writeFileSync(path.join(absDir, 'gatetest-report-latest.html'), html);
+    fs.writeFileSync(path.join(absDir, REPORT_FILE_NAMES.latestHtml), html);
   }
 
   _generateHtml(summary, history) {

@@ -25,19 +25,23 @@
 
 const fs = require('fs');
 const path = require('path');
-const { resolveMemoryRoot, artifactsDisabled } = require('./report-paths');
+const { resolveReportDir, artifactsDisabled, DEFAULT_REPORT_DIR } = require('./report-paths');
 
-const HISTORY_REL_PATH = path.join('.gatetest', 'reports', 'scan-eta-history.json');
+const HISTORY_FILE = 'scan-eta-history.json';
+/** Default location, relative to the project root (no --report-dir). */
+const HISTORY_REL_PATH = path.join(DEFAULT_REPORT_DIR, HISTORY_FILE);
 
 // A module that gets renamed or removed should not accumulate forever —
 // bound the number of distinct module keys the file can hold.
 const MAX_MODULES = 200;
 
-// Lives under the memory root (move 17, `report-paths.js`): `<project>/.gatetest`
-// by default, or the directory `--report-dir` / GATETEST_REPORT_DIR named —
-// never a second write location inside the customer's checkout.
+// Lives in the report dir (`report-paths.js`): `<project>/.gatetest/reports`
+// by default, or flat in the directory `--report-dir` / GATETEST_REPORT_DIR
+// named. Until 2026-10-15 it joined `reports/` onto the memory root, so under
+// --report-dir OUT it alone landed in `OUT/reports/` while every other file
+// sat flat in `OUT/` (move 17 audit).
 function historyPath(projectRoot) {
-  return path.join(resolveMemoryRoot(projectRoot), 'reports', path.basename(HISTORY_REL_PATH));
+  return path.join(resolveReportDir(projectRoot), HISTORY_FILE);
 }
 
 function emptyHistory() {

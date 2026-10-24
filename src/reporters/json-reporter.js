@@ -10,7 +10,7 @@ const path = require('path');
 // so deriving it makes it meaningful rather than decorative.
 const PKG_VERSION = require('../../package.json').version;
 const { buildProvenance, signatureFor } = require('../core/report-provenance');
-const { resolveReportDir } = require('../core/report-paths');
+const { resolveReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 const { REPORT_SCHEMA_VERSION, REPORT_DEPRECATED } = require('../core/report-schema');
 
 class JsonReporter {
@@ -81,6 +81,12 @@ class JsonReporter {
         enforcing: summary.reportOnly !== true,
         reportOnlyUntil: summary.reportOnlyUntil || null,
         flake: summary.flake || null,
+        // Ignore lines that suppress nothing (always an array) — see runner.js.
+        ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+        // Files the size ceiling kept out of the scan (always an array) and
+        // the ceiling that applied — see src/core/scan-limits.js.
+        notChecked: Array.isArray(summary.notChecked) ? summary.notChecked : [],
+        fileSizeLimit: summary.fileSizeLimit || null,
       },
       results: summary.results,
       failures: summary.failedModules,
@@ -119,7 +125,7 @@ class JsonReporter {
     fs.writeFileSync(filepath, JSON.stringify(report, null, 2));
 
     // Also write a "latest" symlink / copy
-    const latestPath = path.join(absDir, 'gatetest-report-latest.json');
+    const latestPath = path.join(absDir, REPORT_FILE_NAMES.latestJson);
     fs.writeFileSync(latestPath, JSON.stringify(report, null, 2));
   }
 }

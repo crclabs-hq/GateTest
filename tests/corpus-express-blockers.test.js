@@ -71,7 +71,7 @@ describe('secrets — a tracked .npmrc is judged by its contents', () => {
       fs.writeFileSync(path.join(root, '.npmrc'), NPMRC);
       try {
         const mod = new SecretsModule();
-        mod._exec = () => ({ stdout: '', stderr: '', signal: null, timedOut: false, spawnError: null, ...probeResult });
+        mod._execFile = () => ({ stdout: '', stderr: '', signal: null, timedOut: false, spawnError: null, ...probeResult });
         const r = { checks: [], addCheck(n, p, m) { this.checks.push({ name: n, passed: p, ...(m || {}) }); }, addInfo() {} };
         mod._checkEnvFiles(root, r);
         return r.checks.find((c) => c.name === 'secrets:tracked-.npmrc') || null;
@@ -130,7 +130,7 @@ describe('secrets — a tracked .npmrc is judged by its contents', () => {
     // The verdict is by FILENAME, so the body can be elided — and an elided
     // body is what keeps our own line scanner (which reads this test as source)
     // from reporting the fixture as a committed key (Code Scanning 4308).
-    const f = trackedFinding({ 'id_rsa': '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA...\n', 'index.js': '' }, 'id_rsa');
+    const f = trackedFinding({ 'id_rsa': '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA...\n', 'index.js': '' }, 'id_rsa'); // gluecron:allow-secret — header-only PEM, no key material
     assert.ok(f && f.severity === 'error');
   });
 });

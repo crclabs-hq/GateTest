@@ -23,14 +23,16 @@ import AdminLogin from "./AdminLogin";
 export default async function AdminPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; tab?: string | string[] }>;
 }) {
   const cookieStore = await cookies();
   const params = await searchParams;
 
   const adminLogin = getAdminLoginFromCookies(cookieStore);
   if (adminLogin) {
-    return <AdminPanel adminLogin={adminLogin} />;
+    // `?tab=` is how the Overview's numbers link to their lists until PR 4 routes them.
+    const tab = Array.isArray(params.tab) ? params.tab[0] : params.tab;
+    return <AdminPanel adminLogin={adminLogin} initialTab={tab} />;
   }
 
   // --- Not authenticated — show login UI ---

@@ -1,0 +1,15 @@
+{
+  "title": "yaml.load with the full loader",
+  "source": {
+    "title": "PyYAML — yaml.load(input) deprecation",
+    "url": "https://github.com/yaml/pyyaml/wiki/PyYAML-yaml.load(input)-Deprecation"
+  },
+  "cwe": "CWE-502",
+  "bad": [
+    "bad.py"
+  ],
+  "quiet": [
+    "quiet.py"
+  ],
+  "quietIdiom": "yaml.safe_load, and yaml.load with Loader=yaml.SafeLoader"
+}

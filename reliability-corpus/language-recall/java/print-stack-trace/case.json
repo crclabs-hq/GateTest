@@ -1,0 +1,15 @@
+{
+  "title": "printStackTrace() instead of logging",
+  "source": {
+    "title": "CWE-209 — Generation of Error Message Containing Sensitive Information",
+    "url": "https://cwe.mitre.org/data/definitions/209.html"
+  },
+  "cwe": "CWE-209",
+  "bad": [
+    "bad.java"
+  ],
+  "quiet": [
+    "quiet.java"
+  ],
+  "quietIdiom": "a logger call with the exception, and printStackTrace(PrintWriter) used to capture a trace as text"
+}

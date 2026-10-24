@@ -37,6 +37,8 @@
  * a network.
  */
 
+const { isSafeRevision } = require('./diff-base');
+
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 /** Severity of a failed step. `critical` fails the probe. */
@@ -122,6 +124,7 @@ function formatDuration(minutes) {
  * caller must not treat that as "zero commits behind".
  */
 function unshippedCommits(adapter, live, main) {
+  if (!isSafeRevision(live) || !isSafeRevision(main)) return null; // never handed to git
   const raw = tryAdapter(adapter, ['log', '--reverse', '--format=%H%x1f%s%x1f%cI', `${live}..${main}`]);
   if (raw === null) return null;
   const trimmed = raw.trim();
@@ -144,6 +147,7 @@ function unshippedCommits(adapter, live, main) {
  */
 function checkDeployDrift(adapter, liveCommit) {
   if (typeof adapter !== 'function') return null;
+  if (!isSafeRevision(String(liveCommit))) return null; // never handed to git: see checkDeployFreshness
   tryAdapter(adapter, ['fetch', '--quiet', 'origin', 'main']);
   const mainSha = tryAdapter(adapter, ['rev-parse', 'origin/main']);
   if (!mainSha) return null;
@@ -243,6 +247,14 @@ async function checkDeployFreshness(fetchFn, base, expectedCommit, deployAdapter
       'deploy/fresh', `live commit ${commit.slice(0, 12)} != expected ${expectedCommit.slice(0, 12)}`, CRITICAL,
       'The deploy did not take. Redeploy before trusting anything else in this report — every check below is measuring the OLD build.',
       { commit, expectedCommit },
+    );
+  }
+  // The stamp comes from the live site and is later an argument to git: a value
+  // git would read as an option (`--output=…`) is never passed. Not checked.
+  if (!isSafeRevision(commit)) {
+    return notChecked(
+      'deploy/fresh', `live commit stamp ${JSON.stringify(commit.slice(0, 40))} — NOT CHECKED: unsafe ref ignored (not a plain commit reference, so it was not handed to git)`,
+      'Rebuild with `npm run build` so prebuild stamps a real git sha.', { commit: commit.slice(0, 40) },
     );
   }
   const expectedMatched = Boolean(expectedCommit);

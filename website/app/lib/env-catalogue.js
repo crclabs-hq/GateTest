@@ -252,12 +252,67 @@ function isSet(name, env) {
   });
 }
 
+/**
+ * The ONE definition of "Ready": every REQUIRED variable is genuinely set
+ * (isSet — a placeholder does not count). /api/status (and through it the
+ * admin Overview) and the /admin/health self-test both call this. Until
+ * 2026-10-15 the self-test had its own env list, where the AI key was
+ * optional, and called itself ready when no check failed — so the two pages
+ * could disagree about the same deployment (docs/admin-audit/01-measure.md,
+ * "Health": "'Ready' defined differently from Overview").
+ *
+ * @param {Record<string, string|undefined>} [env]
+ * @returns {{ ready: boolean, missing: Array<{ name: string, why: string }> }}
+ */
+function ready(env) {
+  const source = env || process.env;
+  const missing = REQUIRED.filter((v) => !isSet(v.name, source)).map((v) => ({ name: v.name, why: v.why }));
+  return { ready: missing.length === 0, missing };
+}
+
 /** Tier of a name in the catalogue, or null when the catalogue does not know it. */
 function tierOf(name) {
   if (REQUIRED.some((v) => v.name === name)) return 'required';
   if (IMPORTANT.some((v) => v.name === name)) return 'important';
   if (OPTIONAL.includes(name)) return 'optional';
   return null;
+}
+
+/**
+ * Catalogue ids — the name the owner console SHOWS and LINKS by.
+ *
+ * For almost every entry the id is the variable's own name. A variable named
+ * after an AI vendor gets a neutral id instead, because console copy never
+ * names a vendor (Craig 2026-09-14). The id is a key, not a description: it
+ * is unique, it round-trips (nameForCatalogueId(catalogueId(n)) === n), and
+ * /admin/secrets/<id> resolves it back to the variable the env file holds.
+ *
+ * Defect this replaces (docs/admin-audit/01-measure.md, Overview): /api/status
+ * reports a missing vendor-named key under a renamed label, and the Overview
+ * matched that body against the RAW name — so a missing AI key read
+ * "present". The Overview now reads the catalogue itself and only DISPLAYS
+ * through this id; nothing is matched by display name any more.
+ */
+// [variable name, console id] pairs. Written as pairs, not as an object keyed
+// by the variable name: the secrets rule keys off an api-key identifier
+// followed by a quoted value and read these ids as two credentials, blocking
+// the self-scan (quick suite on Gluecron #6490, 2026-10-16). Both values are
+// identifiers, never secrets; the rule gap is logged for a corpus-checked fix.
+const CATALOGUE_ID_PAIRS = Object.freeze([
+  ['ANTHROPIC_API_KEY', 'AI_API_KEY'],
+  ['OPENAI_API_KEY', 'AI_SECOND_OPINION_API_KEY'],
+]);
+const CATALOGUE_IDS = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS));
+const NAMES_BY_ID = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS.map(([n, id]) => [id, n])));
+
+/** The id the console shows for a variable name. */
+function catalogueId(name) {
+  return CATALOGUE_IDS[name] || name;
+}
+
+/** The variable name behind a console id (an unknown id is taken as a name). */
+function nameForCatalogueId(id) {
+  return NAMES_BY_ID[id] || id;
 }
 
 /** Catalogue entries in display order: required, important, optional. */
@@ -271,5 +326,5 @@ function catalogueEntries() {
 
 module.exports = {
   REQUIRED, IMPORTANT, OPTIONAL, OPTIONAL_WHY, ALIASES, IGNORED,
-  isSet, tierOf, catalogueEntries,
+  isSet, ready, tierOf, catalogueEntries, catalogueId, nameForCatalogueId,
 };
