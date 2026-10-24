@@ -130,3 +130,43 @@ describe('real-world precision: only findings that BLOCKED are taken out of the 
     assert.match(v.note, /report disagrees with the summary line \(1 blocking in the report, 2 in the summary\), all counted/);
   });
 });
+
+// PR 6974 round-2 review (ab0ca7bb), blocking: an untrusted split counts
+// every live/environment finding. That is the safe side for a CEILING and the
+// unsafe side for a recall FLOOR — NodeGoat's 12 blocking npm-audit findings
+// would count toward recall. 30 rule findings + 12 live, floor 40: the
+// consistent summary (42) fails at 30; a mismatched one (43) read 43, ok.
+// An untrusted split on a floor is therefore NOT judgeable: not ok, and the
+// gate records it as "could not be measured" so the verdict shows NOT CHECKED.
+describe('real-world precision: a recall floor is never judged on an untrusted split', () => {
+  const goat = { name: 'NodeGoat', minBlocking: 40 };
+  const ng = [...Array(30).fill({ rule: 'security:eval', confidence: 1 }), ...Array(12).fill({ rule: 'security:npm-audit:x', confidence: 1 })];
+  it('control: the consistent summary splits and FAILS the floor at 30', () => {
+    const v = judgeRepo(goat, { blocking: 42, findings: ng });
+    assert.equal(v.blocking, 30);
+    assert.equal(v.ok, false);
+    assert.equal(v.unjudged, false);
+    assert.match(v.failure, /only 30 blocking findings, floor is 40/);
+  });
+  it('a mismatched summary cannot pass the floor: not ok, unjudged, the reason named', () => {
+    const v = judgeRepo(goat, { blocking: 43, findings: ng });
+    assert.equal(v.ok, false);
+    assert.equal(v.unjudged, true);
+    assert.match(v.failure, /^NodeGoat: could not be measured — recall floor cannot be judged: the report disagrees with the summary line \(42 blocking in the report, 43 in the summary\), so its live and environment findings cannot be separated$/);
+  });
+  it('an unreadable report cannot pass the floor either', () => {
+    const v = judgeRepo(goat, { blocking: 42, findings: null });
+    assert.equal(v.ok, false);
+    assert.equal(v.unjudged, true);
+    assert.match(v.failure, /^NodeGoat: could not be measured — recall floor cannot be judged: the JSON report could not be read, so its live and environment findings cannot be separated$/);
+  });
+  it('control: a ceiling keeps counting everything on an untrusted split (the safe side), and is judged', () => {
+    const v = judgeRepo({ name: 'gin', maxBlocking: 0 }, { blocking: 1, findings: null });
+    assert.equal(v.unjudged, false);
+    assert.equal(v.ok, false);
+    assert.equal(v.blocking, 1);
+    const ok = judgeRepo({ name: 'hono', maxBlocking: 14 }, { blocking: 9, findings: [{ rule: 'x:y' }] });
+    assert.equal(ok.unjudged, false);
+    assert.equal(ok.ok, true, 'a mismatch under the ceiling is still under it');
+  });
+});

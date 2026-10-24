@@ -203,8 +203,10 @@ function splitFindings(blocking, findings) {
  * after the count; `failure` is the line the gate prints, or null.
  * @param {{name: string, maxBlocking?: number, minBlocking?: number}} repo
  * @param {{blocking: number, findings: Array<{rule: string}>|null}} m
+ * `unjudged` is true when the repo cannot be judged at all (a floor on an
+ * untrusted split): the caller records it as not measured, never as a row.
  * @returns {{blocking: number, live: number|null, environment: number|null, softLive: number|null,
- *   softEnvironment: number|null, ok: boolean, failure: string|null, note: string, bound: string}}
+ *   softEnvironment: number|null, ok: boolean, unjudged: boolean, failure: string|null, note: string, bound: string}}
  */
 function judgeRepo(repo, m) {
   const split = splitFindings(m.blocking, m.findings);
@@ -234,6 +236,21 @@ function judgeRepo(repo, m) {
     }
   } else if (typeof repo.minBlocking === 'number') {
     bound = `floor ${repo.minBlocking}`;
+    // An untrusted split counts every live/environment finding: the safe
+    // side for a ceiling, the UNSAFE side for a floor — NodeGoat's blocking
+    // npm-audit findings would count toward recall (PR 6974 round-2 review
+    // ab0ca7bb: 30 rule + 12 live, floor 40, a mismatched summary of 43 read
+    // as ok). So a floor is never judged on an untrusted split: the repo is
+    // recorded as not measurable, which the verdict shows as NOT CHECKED.
+    if (live === null) {
+      const why = typeof split.mismatch === 'number'
+        ? `the report disagrees with the summary line (${split.mismatch} blocking in the report, ${m.blocking} in the summary)`
+        : 'the JSON report could not be read';
+      return {
+        blocking: ruleBlocking, live, environment, softLive, softEnvironment, ok: false, unjudged: true, note, bound,
+        failure: `${repo.name}: could not be measured — recall floor cannot be judged: ${why}, so its live and environment findings cannot be separated`,
+      };
+    }
     ok = ruleBlocking >= repo.minBlocking;
     if (!ok) {
       failure = `${repo.name}: only ${ruleBlocking} blocking findings, floor is ${repo.minBlocking}. `
@@ -241,7 +258,7 @@ function judgeRepo(repo, m) {
         + 'scanner is not a better one.';
     }
   }
-  return { blocking: ruleBlocking, live, environment, softLive, softEnvironment, ok, failure, note, bound };
+  return { blocking: ruleBlocking, live, environment, softLive, softEnvironment, ok, unjudged: false, failure, note, bound };
 }
 
 /**
@@ -516,6 +533,15 @@ function main() {
       // Judge rules, not today's advisory feed and not the project's own
       // test suite under our toolchain (NOT_RULE_EVIDENCE).
       const v = judgeRepo(repo, { blocking, findings });
+      if (v.unjudged) {
+        // Same path as a failed clone: not a row, a "could not be measured"
+        // failure — so the shard JSON stays complete, the verdict shows NOT
+        // CHECKED, and no ratchet or public table is written from it.
+        failures.push(v.failure);
+        console.log(`    NOT CHECKED  ${v.blocking} blocking (${v.bound})${v.note} — the floor cannot be judged`);
+        writeShard();
+        continue;
+      }
       measured.push({
         name: repo.name, url: repo.url, sha: repo.sha, why: repo.why, blocking: v.blocking,
         // Live-advisory findings (npm audit against today's database); null = not measured.

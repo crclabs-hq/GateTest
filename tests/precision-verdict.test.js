@@ -165,6 +165,19 @@ describe('precision-verdict: the shard\'s own `complete` flag', () => {
   });
 });
 
+describe('precision-verdict: a floor the shard could not judge', () => {
+  it('NodeGoat recorded as "could not be measured — recall floor cannot be judged" is NOT CHECKED with that reason, red', () => {
+    const s = shards();
+    s[0].json.repos = s[0].json.repos.filter((r) => r.name !== 'NodeGoat');
+    s[0].json.failures = ['NodeGoat: could not be measured — recall floor cannot be judged: the JSON report could not be read, so its live and environment findings cannot be separated'];
+    const v = verdict({ manifest: manifest(), shards: s });
+    assert.equal(v.ok, false);
+    assert.equal(v.rows[4].state, 'NOT CHECKED');
+    assert.deepEqual(v.notChecked, ['repo: NodeGoat was not measured by any shard — shard-1.json: could not be measured — recall floor cannot be judged: the JSON report could not be read, so its live and environment findings cannot be separated']);
+    assert.deepEqual(v.problems, [], 'complete: true stays consistent — the repo is accounted for in failures');
+  });
+});
+
 describe('precision-verdict: shard indices', () => {
   it('an index outside 1..given is a problem even when no index repeats', () => {
     const s = shards();
