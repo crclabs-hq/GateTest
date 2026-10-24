@@ -161,13 +161,6 @@ const VIEWS: View[] = [
     note: false,
   },
   {
-    name: "quickstart",
-    url: () => "/quickstart",
-    ready: async (page) => { await expect(page.getByRole("link", { name: "Config & suppression" })).toBeAttached(); },
-    openProof: async (page) => { await expect(page.getByRole("link", { name: /See pricing/ })).toBeAttached(); },
-    note: true,
-  },
-  {
     name: "dashboard",
     url: () => "/dashboard",
     stub: async (page) => {
@@ -204,6 +197,38 @@ const VIEWS: View[] = [
     openProof: async (page) => { await expect(page.getByText(/charged upfront at checkout/)).toBeVisible(); },
     note: false,
     selling: ["charged upfront"],
+  },
+];
+
+// ─── pages that carry no paid prompt ─────────────────────────────────────
+//
+// /quickstart was a VIEW here when this spec landed (onboarding PR 5,
+// 8b17a4ff, 2026-10-08): it rendered a SalesGate with "See pricing →" and a
+// "Config & suppression" link, and the view pinned both. The same day,
+// onboarding PR 8 (985c69a4, GitHub PR #997) rewrote the page on purpose —
+// first result, connect, baseline, first PR, the key as an optional last
+// step — and that rewrite removed the SalesGate and its paid prompt and
+// renders the next-step link as "Config and suppression". The view then
+// failed 8× (every combo × paused/open) on main from 2026-10-23 until this
+// change: its `ready` waited for a link that no longer exists, and its
+// `openProof` for a prompt the product no longer makes. A page without a
+// paid prompt is not a sales-pause view, so it is not pinned as one. What
+// it IS pinned to: it sells nothing, even with sales open, and no gate
+// region is rendered. If a paid prompt returns to /quickstart it must be
+// gated — this test fails, and the page moves back into VIEWS.
+
+interface UngatedPage {
+  name: string;
+  url: string;
+  /** Something the page always renders once it has: the steps list by its own label (also pinned by onboarding-one-baseline-vocabulary). */
+  ready: (page: Page) => Promise<void>;
+}
+
+const UNGATED: UngatedPage[] = [
+  {
+    name: "quickstart",
+    url: "/quickstart",
+    ready: async (page) => { await expect(page.getByRole("list", { name: "Quickstart steps" })).toBeVisible(); },
   },
 ];
 
@@ -355,6 +380,27 @@ for (const { theme, width } of COMBOS) {
           await saveScreen(page, testInfo, `${combo}-${view.name}-${answer}`);
         });
       }
+    }
+
+    // No paid prompt at all: nothing to pause, nothing sold while open.
+    for (const view of UNGATED) {
+      test(`${view.name} · no paid prompt (ungated since onboarding PR 8, 985c69a4)`, async ({ page }, testInfo) => {
+        await stubSales(page, "open");
+        const checkoutPosts: string[] = [];
+        page.on("request", (r) => { if (r.url().includes("/api/checkout")) checkoutPosts.push(r.url()); });
+        await openThemed(page, view.url, theme);
+        await view.ready(page);
+        await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+        const text = await visibleText(page);
+        for (const s of SELLING) {
+          const hit = text.match(s.re);
+          expect(hit, `${view.name} (${combo}) shows ${s.label} without a sales gate: "${hit?.[0]}"`).toBeNull();
+        }
+        expect(checkoutPosts, "an ungated page must not start a checkout").toEqual([]);
+        await expect(page.locator("[data-sales-gate]"), "no gate region on a page with no paid prompt").toHaveCount(0);
+        await expectNoHorizontalScroll(page, `${view.name} ${combo}`);
+        await saveScreen(page, testInfo, `${combo}-${view.name}-ungated`);
+      });
     }
 
     // Cannot tell: the status read fails. Still nothing paid, and the line says so.

@@ -20,7 +20,8 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const WORKFLOW = '.gluecron/workflows/e2e.yml';
-const { summarize, render, main, MAX_TEST_LINES } = require('../scripts/ops/e2e-summary');
+const { summarize, render, main, errorFirstLine, notCheckedLines, MAX_TEST_LINES } = require('../scripts/ops/e2e-summary');
+const { COLOUR_EMOJI_NOT_CHECKED, HOST_GAPS } = require('../scripts/ops/e2e-not-checked');
 
 function loadYaml(text) {
   let yaml;
@@ -149,6 +150,14 @@ function shapeProblems(text) {
   const sum = String((byName.Summarise || {}).run || '');
   if (!/^\s*set -o pipefail/m.test(sum)) problems.push('Summarise has no pipefail, so the summariser exit is swallowed by tee');
   if (!/e2e-summary\.js[^\n]*\|\| echo "results: results\.json is not a Playwright JSON report[^\n]*>> "\$NC"/.test(sum)) problems.push('a non-report results.json does not become NOT CHECKED');
+  // A spec's own host-gap failure (no colour emoji font, nightly run 2) reaches
+  // not-checked.txt through the summariser, on the same call that prints the counts.
+  if (!/e2e-summary\.js "\$D\/results\.json" --not-checked-file "\$NC"/.test(sum)) problems.push('the summariser is not asked to append host gaps to not-checked.txt (--not-checked-file "$NC")');
+  // Runner facts names the colour emoji fonts in three states: listed, NONE, or no fc-list.
+  const facts = String((byName['Runner facts'] || {}).run || '');
+  if (!/if command -v fc-list >\/dev\/null 2>&1; then/.test(facts) || !/fc-list : family \| grep -i emoji/.test(facts)) problems.push('Runner facts does not list the emoji fonts with fc-list');
+  if (!/fc-list: not installed/.test(facts)) problems.push('Runner facts does not say when fc-list is missing');
+  if (!/emoji font: NONE/.test(facts)) problems.push('Runner facts does not say when no emoji font is installed');
   const build = String((byName['Build the website with the e2e env'] || {}).run || '');
   if (!/webServer\.command/.test(build) || !/grep -Eq '\\bdev\\b'/.test(build) || !/touch \.gatetest-e2e\/dev-config/.test(build)) problems.push('the build step does not refuse a config whose CI server is next dev');
   if (!/dev-config/.test(pw)) problems.push('the Playwright step does not skip on the dev-config marker');
@@ -225,6 +234,11 @@ describe(`${WORKFLOW}: shape`, () => {
       [text.replace('if (r.config && r.config.webServer) delete r.config.webServer.env;', ''), /keeps webServer\.env/],
       [text.replace('      - name: Restore files the build rewrote (shared checkout)\n        if: always()', '      - name: Restore files the build rewrote (shared checkout)'), /restore step does not run after a failure/],
       [text.replace('for f in website/AGENTS.md website/app/data/build-info.json', 'for f in website/app/data/build-info.json'), /does not check out website\/AGENTS\.md/],
+      [text.replace(' --not-checked-file "$NC" | tee', ' | tee'), /--not-checked-file/],
+      [text.replace('fc-list : family | grep -i emoji', 'fc-list : family | grep -i serif'), /list the emoji fonts/],
+      [text.replace('echo "fc-list: not installed', 'echo "fontconfig missing'), /fc-list is missing/],
+      [text.replace('echo "emoji font: NONE on this runner', 'echo "emoji font: none found'), /no emoji font is installed/],
+      [text.replace("sed 's/^/emoji font: /' | grep . || echo", "sed 's/^/emoji font: /' | grep . || true; echo"), /\|\| true/],
     ];
     for (const [mutant, expect] of broken) {
       assert.notEqual(mutant, text, `mutation applied: ${expect}`);
@@ -254,7 +268,9 @@ function workspace() {
   fs.mkdirSync(path.join(dir, '.gatetest-e2e'));
   fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'not-checked.txt'), '');
   fs.mkdirSync(path.join(dir, 'scripts', 'ops'), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, 'scripts', 'ops', 'e2e-summary.js'), path.join(dir, 'scripts', 'ops', 'e2e-summary.js'));
+  for (const f of ['e2e-summary.js', 'e2e-not-checked.js']) {
+    fs.copyFileSync(path.join(ROOT, 'scripts', 'ops', f), path.join(dir, 'scripts', 'ops', f));
+  }
   fs.mkdirSync(path.join(dir, 'website'));
   fs.mkdirSync(path.join(dir, 'bin'));
   // npx: the `--list --reporter=json` output is the canned config at $FAKE_CONFIG.
@@ -285,10 +301,40 @@ describe(`${WORKFLOW}: the Summarise and Verdict scripts on synthetic states`, (
     fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'results.json'), JSON.stringify(report()));
     assert.equal(runStep('Summarise', dir).code, 0);
     assert.equal(notChecked(dir), '');
-    assert.match(fs.readFileSync(path.join(dir, '.gatetest-e2e', 'summary.txt'), 'utf8'), /passed=4/);
+    assert.match(fs.readFileSync(path.join(dir, '.gatetest-e2e', 'summary.txt'), 'utf8'), /passed=5/);
     const v = runStep('Verdict — what was NOT checked', dir);
     assert.equal(v.code, 0, v.out);
-    assert.match(v.out, /passed=4[\s\S]*no input gaps/);
+    assert.match(v.out, /passed=5[\s\S]*no input gaps/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a failure whose first line is the colour-emoji probe message becomes a `fonts:` NOT CHECKED line and the verdict names the runner gap', () => {
+    const dir = workspace();
+    marks(dir, ['chromium-installed', 'chromium-launched', 'build-ok']);
+    fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'playwright-exit'), '1\n');
+    fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'results.json'), JSON.stringify(report({ failures: ['glyphs:341'] })));
+    const s = runStep('Summarise', dir);
+    assert.equal(s.code, 0, s.out);
+    assert.match(s.out, /NOT CHECKED \(1\): failures that say this runner could not measure/);
+    const nc = notChecked(dir);
+    assert.match(nc, /^fonts: no colour emoji font on this host: glyph pixel checks cannot see colour — cannot tell is not a pass \(1 test\(s\) in admin-tokens\.spec\.ts failed with this message, so what they measure is unknown on this runner; install a colour emoji font on the runner image \(fonts-noto-color-emoji\) and re-run\)$/m);
+    assert.equal(nc.split('\n').filter(Boolean).length, 1, 'one line, nothing else not checked');
+    const v = runStep('Verdict — what was NOT checked', dir);
+    assert.equal(v.code, 1);
+    assert.match(v.out, /Playwright exited 1[\s\S]*red on purpose[\s\S]*- fonts: no colour emoji font on this host/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('control: an ordinary failure writes no `fonts:` line (the failure stays the code\'s)', () => {
+    const dir = workspace();
+    marks(dir, ['chromium-installed', 'chromium-launched', 'build-ok']);
+    fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'playwright-exit'), '1\n');
+    fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'results.json'), JSON.stringify(report({ failures: ['admin:169'] })));
+    assert.equal(runStep('Summarise', dir).code, 0);
+    assert.equal(notChecked(dir), '');
+    const v = runStep('Verdict — what was NOT checked', dir);
+    assert.equal(v.code, 1);
+    assert.doesNotMatch(v.out, /NOT CHECKED tonight|fonts:/);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -406,14 +452,31 @@ describe(`${WORKFLOW}: the build step refuses a config whose CI server is next d
 
 // --- the summariser -----------------------------------------------------------
 
-/** A minimal report in the real shape (`--reporter=json`, Playwright 1.60). */
+/**
+ * The JSON reporter's error.message as written (Playwright 1.60, measured
+ * 2026-10-24 on admin-tokens.spec.ts under a no-emoji fontconfig): a plain
+ * `Error: ` prefix, the custom message as the first line, a blank line, then
+ * the colour-coded expect lines.
+ */
+const ansiError = (firstLine) => `Error: ${firstLine}\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32mtrue\u001b[39m\nReceived: \u001b[31mfalse\u001b[39m`;
+
+/**
+ * A minimal report in the real shape (`--reporter=json`, Playwright 1.60).
+ * `failures`: 'landing:92' (two projects), 'admin:169' (an ordinary failure
+ * with an error), 'glyphs:341' (the admin-tokens glyph pair failing with the
+ * colour-emoji probe's message as its first line, retried twice as CI does).
+ */
 function report({ failures = [] } = {}) {
-  const test = (project, status) => ({ projectName: project, status, expectedStatus: 'passed', results: [] });
+  const test = (project, status, results = []) => ({ projectName: project, status, expectedStatus: 'passed', results });
+  const attempt = (message) => ({ status: 'failed', error: { message, stack: message }, errors: [{ message }] });
   const specs = [
     { title: 'og:url names the site', file: 'landing.spec.ts', line: 92, column: 3, ok: !failures.includes('landing:92'), tests: ['white-1440', 'black-1440'].map((p) => test(p, failures.includes('landing:92') ? 'unexpected' : 'expected')) },
     { title: 'tap targets', file: 'tap-targets.spec.ts', line: 10, column: 3, ok: true, tests: [test('white-390', 'expected')] },
   ];
-  const adminSpec = { title: 'not ready names the missing variable', file: 'admin-health.spec.ts', line: 169, column: 3, ok: !failures.includes('admin:169'), tests: [test('system', failures.includes('admin:169') ? 'unexpected' : 'expected')] };
+  const adminFails = failures.includes('admin:169');
+  const adminSpec = { title: 'not ready names the missing variable', file: 'admin-health.spec.ts', line: 169, column: 3, ok: !adminFails, tests: [test('system', adminFails ? 'unexpected' : 'expected', adminFails ? [attempt(ansiError('expect(locator).toBeVisible() failed'))] : [])] };
+  const glyphFails = failures.includes('glyphs:341');
+  const glyphSpec = { title: 'GLYPH CONTROL PAIR: colour emoji in ink text are caught by their pixels; the design-law marks are not', file: 'admin-tokens.spec.ts', line: 341, column: 3, ok: !glyphFails, tests: [test('system', glyphFails ? 'unexpected' : 'expected', glyphFails ? [1, 2, 3].map(() => attempt(ansiError(COLOUR_EMOJI_NOT_CHECKED))) : [])] };
   const unexpected = failures.reduce((n, f) => n + (f === 'landing:92' ? 2 : 1), 0);
   return {
     config: {},
@@ -421,23 +484,28 @@ function report({ failures = [] } = {}) {
       { title: 'landing.spec.ts', file: 'landing.spec.ts', specs: [], suites: [{ title: 'landing', file: 'landing.spec.ts', specs: [specs[0]], suites: [] }] },
       { title: 'tap-targets.spec.ts', file: 'tap-targets.spec.ts', specs: [specs[1]], suites: [] },
       { title: 'admin-health.spec.ts', file: 'admin-health.spec.ts', specs: [adminSpec], suites: [] },
+      { title: 'admin-tokens.spec.ts', file: 'admin-tokens.spec.ts', specs: [glyphSpec], suites: [] },
     ],
     errors: [],
-    stats: { startTime: '2026-10-24T04:00:00.000Z', duration: 765_900, expected: 4 - unexpected, skipped: 1, unexpected, flaky: 0 },
+    stats: { startTime: '2026-10-24T04:00:00.000Z', duration: 765_900, expected: 5 - unexpected, skipped: 1, unexpected, flaky: 0 },
   };
 }
+
+/** One failed attempt carrying this message, in the reporter's shape. */
+const attemptWith = (message) => ({ status: 'failed', error: { message: `\u001b[31mError: \u001b[39m${message}` }, errors: [{ message }] });
 
 describe('scripts/ops/e2e-summary.js', () => {
   it('control: a clean report has the counts and no failing file', () => {
     const s = summarize(report());
-    assert.deepEqual(s.counts, { expected: 4, unexpected: 0, flaky: 0, skipped: 1, total: 5 });
+    assert.deepEqual(s.counts, { expected: 5, unexpected: 0, flaky: 0, skipped: 1, total: 6 });
     assert.deepEqual(s.failingFiles, []);
-    assert.match(render(s), /^e2e: passed=4 failed=0 flaky=0 skipped=1 total=5 duration=766s\nfailing files: none$/);
+    assert.deepEqual(s.notChecked, []);
+    assert.match(render(s), /^e2e: passed=5 failed=0 flaky=0 skipped=1 total=6 duration=766s\nfailing files: none$/);
   });
 
   it('names each failing file with its count and projects, worst first, and every failing test', () => {
     const s = summarize(report({ failures: ['landing:92', 'admin:169'] }));
-    assert.deepEqual(s.counts, { expected: 1, unexpected: 3, flaky: 0, skipped: 1, total: 5 });
+    assert.deepEqual(s.counts, { expected: 2, unexpected: 3, flaky: 0, skipped: 1, total: 6 });
     assert.deepEqual(s.failingFiles, [
       { file: 'landing.spec.ts', unexpected: 2, projects: ['black-1440', 'white-1440'] },
       { file: 'admin-health.spec.ts', unexpected: 1, projects: ['system'] },
@@ -446,6 +514,58 @@ describe('scripts/ops/e2e-summary.js', () => {
     assert.match(text, /failing files \(2\):\n  - landing\.spec\.ts: 2 \[black-1440, white-1440\]\n  - admin-health\.spec\.ts: 1 \[system\]/);
     assert.match(text, /landing\.spec\.ts:92 \[white-1440\] og:url names the site/);
     assert.match(text, /admin-health\.spec\.ts:169 \[system\] not ready names the missing variable/);
+    assert.doesNotMatch(text, /NOT CHECKED/, 'ordinary failures are the code\'s');
+    assert.deepEqual(s.notChecked, []);
+    assert.deepEqual(notCheckedLines(s), []);
+    assert.equal(s.failingTests.find((t) => t.file === 'admin-health.spec.ts').error, 'expect(locator).toBeVisible() failed');
+    assert.equal(s.failingTests.find((t) => t.file === 'landing.spec.ts').error, '', 'no recorded error is an empty line, never a guessed one');
+  });
+
+  it('errorFirstLine: last attempt with an error, colour codes and the Error: prefix stripped, blank lines skipped', () => {
+    assert.equal(errorFirstLine({ results: [] }), '');
+    assert.equal(errorFirstLine({ results: [{ status: 'failed' }] }), '');
+    assert.equal(errorFirstLine({ results: [{ error: { message: ansiError('first attempt') } }, { error: { message: ansiError('last attempt') } }] }), 'last attempt');
+    assert.equal(errorFirstLine({ results: [{ error: { message: '\n\n  TimeoutError: locator.click: Timeout 15000ms exceeded.\nCall log:' } }] }), 'locator.click: Timeout 15000ms exceeded.');
+    assert.equal(errorFirstLine({ results: [{ errors: [{ message: 'from errors[] only' }] }] }), 'from errors[] only');
+  });
+
+  it('host gap (control pair): the probe message as the FIRST line is NOT CHECKED with the fix; the same text later in a line is a code failure', () => {
+    const s = summarize(report({ failures: ['glyphs:341', 'admin:169'] }));
+    assert.equal(s.notChecked.length, 1);
+    const gap = s.notChecked[0];
+    assert.equal(gap.key, 'fonts');
+    assert.equal(gap.message, COLOUR_EMOJI_NOT_CHECKED);
+    assert.equal(gap.fix, HOST_GAPS[0].fix);
+    assert.deepEqual(gap.tests.map((t) => `${t.file}:${t.line} [${t.project}]`), ['admin-tokens.spec.ts:341 [system]']);
+    const text = render(s);
+    assert.match(text, /failing files \(2\):/);
+    assert.match(text, /\nNOT CHECKED \(1\): failures that say this runner could not measure, not that the code is wrong\n  - fonts: no colour emoji font on this host: glyph pixel checks cannot see colour — cannot tell is not a pass \(1 test\(s\) in admin-tokens\.spec\.ts failed with this message, so what they measure is unknown on this runner; install a colour emoji font on the runner image \(fonts-noto-color-emoji\) and re-run\)$/);
+    assert.equal(notCheckedLines(s).length, 1);
+    // The generic walk assertion quotes the message inside its array diff — that is still a failure of the walk, not a host gap.
+    const quoted = report({ failures: ['glyphs:341'] });
+    quoted.suites[3].specs[0].tests[0].results = [attemptWith(`colours or glyphs the walk could not read (cannot tell is not a pass)\n\nExpected: []\nReceived: ["${COLOUR_EMOJI_NOT_CHECKED}"]`)];
+    const q = summarize(quoted);
+    assert.deepEqual(q.notChecked, []);
+    assert.equal(q.failingTests[0].error, 'colours or glyphs the walk could not read (cannot tell is not a pass)');
+    assert.doesNotMatch(render(q), /NOT CHECKED/);
+  });
+
+  it('CLI: --not-checked-file appends one line per host gap and nothing when there is none', () => {
+    const io = { stdout: () => {}, stderr: () => {} };
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-summary-nc-'));
+    const file = path.join(tmp, 'results.json');
+    const nc = path.join(tmp, 'not-checked.txt');
+    fs.writeFileSync(nc, 'chromium: earlier line\n');
+    fs.writeFileSync(file, JSON.stringify(report({ failures: ['admin:169'] })));
+    assert.equal(main([file, '--not-checked-file', nc], io), 0);
+    assert.equal(fs.readFileSync(nc, 'utf8'), 'chromium: earlier line\n', 'an ordinary failure appends nothing');
+    fs.writeFileSync(file, JSON.stringify(report({ failures: ['glyphs:341'] })));
+    assert.equal(main(['--not-checked-file', nc, file], io), 0, 'the option may come first');
+    assert.match(fs.readFileSync(nc, 'utf8'), /^chromium: earlier line\nfonts: no colour emoji font on this host[^\n]*\n$/);
+    const err = [];
+    assert.equal(main([file, '--not-checked-file'], { stdout: () => {}, stderr: (s) => err.push(s) }), 2);
+    assert.match(err.pop(), /usage/);
+    fs.rmSync(tmp, { recursive: true, force: true });
   });
 
   it('caps the per-test lines but never the failing-file list (control pair at the boundary)', () => {

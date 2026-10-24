@@ -1,8 +1,9 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, chromium, type Browser, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import hue from "../app/lib/admin-hue.js";
 import { CONTROL_SELECTOR, walkControlContrast, lowContrast, unmeasuredControls } from "./admin-contrast";
+import { COLOUR_EMOJI_NOT_CHECKED } from "../../scripts/ops/e2e-not-checked.js";
 
 // Admin PR #1 — "Tokens, Geist, hue ratchet" (docs/admin-audit/05-synthesis.md
 // §6, proof 1): no hue in 0–65° or 330–360° on ANY /admin route, in either
@@ -49,7 +50,15 @@ type RGBA = { r: number; g: number; b: number; a: number };
 type Sample = { color: RGBA; prop: string; element: string };
 /** One pictographic glyph as painted: its distinct pixel colours with counts. */
 type Glyph = { glyph: string; element: string; pixels: Array<[number, number, number, number, number]> };
-type Walk = { samples: Sample[]; glyphs: Glyph[]; unreadable: string[]; elements: number };
+/** What the in-page walk returns. */
+type PageWalk = { samples: Sample[]; glyphs: Glyph[]; unreadable: string[]; elements: number };
+/**
+ * A measurement: the page walk plus whether this browser can paint a colour
+ * emoji at all (`colourEmoji`, from `colourEmojiAvailable`). When it cannot,
+ * `unreadable` also carries COLOUR_EMOJI_NOT_CHECKED, so no walk reads as
+ * clean on a host where the glyph pixels could not show a breach.
+ */
+type Walk = PageWalk & { colourEmoji: boolean };
 
 /**
  * Runs in the page. Every visible element's painted colours — text, fill,
@@ -60,11 +69,14 @@ type Walk = { samples: Sample[]; glyphs: Glyph[]; unreadable: string[]; elements
  *
  * Colour-font glyphs (❌ 🧠 ⚡ …) take their colour from the font, not from
  * `color`, so computed style cannot see them: every visible grapheme matching
- * `pictographicSource` (admin-hue.js PICTOGRAPHIC_RE, passed in — one
+ * `pictographic` (admin-hue.js PICTOGRAPHIC_RE, passed in — one
  * definition) is drawn onto a canvas in its element's own font and colour,
  * and its pixels come back for the hue law to judge.
+ *
+ * `selector` is the set of elements walked: "body *" for a page, the probe
+ * element alone for `colourEmojiAvailable` — the same painter either way.
  */
-function walkColours(pictographicSource: string): Walk {
+function walkColours({ pictographic, selector }: { pictographic: string; selector: string }): PageWalk {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1;
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
@@ -124,7 +136,7 @@ function walkColours(pictographicSource: string): Walk {
 
   // Glyph painter: 48px on a 96×64 canvas, the element's font stack and text
   // colour, pixels at alpha ≥ 50% only (anti-aliased edges carry no hue).
-  const PICTO = new RegExp(pictographicSource, "u");
+  const PICTO = new RegExp(pictographic, "u");
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   const gCanvas = document.createElement("canvas");
   gCanvas.width = 96;
@@ -154,7 +166,7 @@ function walkColours(pictographicSource: string): Walk {
   };
 
   let elements = 0;
-  for (const el of document.querySelectorAll("body *")) {
+  for (const el of document.querySelectorAll(selector)) {
     if (el.getClientRects().length === 0) continue;
     const cs = getComputedStyle(el);
     if (cs.visibility === "hidden" || cs.opacity === "0") continue;
@@ -186,7 +198,74 @@ async function settle(page: Page) {
   await page.waitForTimeout(1500);
 }
 
-const measure = (page: Page) => page.evaluate(walkColours, hue.PICTOGRAPHIC_RE.source);
+const PROBE_ID = "gt-e2e-colour-emoji-probe";
+/** U+274C: red in every colour emoji face — the reviewer's PlatformsTab glyph, and the control pair's first plant. */
+const PROBE_GLYPH = "❌";
+/** A browser either has a colour emoji face or it does not; measured once per browser process. */
+const PROBE_RESULTS = new WeakMap<Browser, boolean>();
+
+/**
+ * Can this browser paint a colour emoji? The probe glyph is planted
+ * offscreen in the page's own font stack, drawn by the walk's own glyph
+ * painter (`walkColours` scoped to the probe element — one sampler, one
+ * definition), and judged by the walk's own law: true when any solid pixel
+ * is warm (`hue.breaksHueLaw`), false when every one is the element's ink.
+ * A monochrome fallback paints in `color`, and the admin's ink never breaks
+ * the law, so a warm pixel can only have come from the font — and a warm
+ * pixel is exactly what the walk needs to be able to see. (Not "any
+ * chroma": #111827 ink measures 0.086 of chroma at 221°, above MIN_CHROMA,
+ * and read as colour in the first cut of this probe.)
+ *
+ * Why (nightly run 2, Gluecron runner, 2026-10-24): the runner image has no
+ * colour emoji font, so ❌ 🧠 ⚠️ painted as monochrome fallback, the GLYPH
+ * CONTROL PAIR failed its three `pixels warm` assertions, and — the part
+ * that matters — the six walks were green over glyph checks that could not
+ * have seen a real colour emoji either. Measured here with Chromium under a
+ * fontconfig that rejects Noto Color Emoji: ❌ paints 571 solid pixels in
+ * the ink, none warm; with the font, 1334 solid, 1334 warm.
+ */
+async function colourEmojiAvailable(page: Page): Promise<boolean> {
+  const browser = page.context().browser();
+  const known = browser ? PROBE_RESULTS.get(browser) : undefined;
+  if (known !== undefined) return known;
+  await page.evaluate(
+    ({ id, glyph }) => {
+      document.getElementById(id)?.remove();
+      const span = document.createElement("span");
+      span.id = id;
+      span.textContent = glyph;
+      span.style.cssText = "position:absolute;left:-9999px;top:0";
+      document.body.appendChild(span);
+    },
+    { id: PROBE_ID, glyph: PROBE_GLYPH },
+  );
+  const walk = await page.evaluate(walkColours, { pictographic: hue.PICTOGRAPHIC_RE.source, selector: `#${PROBE_ID}` });
+  await page.evaluate((id) => document.getElementById(id)?.remove(), PROBE_ID);
+  const probe = walk.glyphs.find((gl) => gl.glyph === PROBE_GLYPH);
+  // The probe's own control: a sampler that drew nothing is a broken probe, never "no font".
+  expect(probe && probe.pixels.length > 0, `colour-emoji probe: the glyph painter drew no solid pixel for ${PROBE_GLYPH} — the probe is broken, which says nothing about the host`).toBe(true);
+  const available = probe!.pixels.some(([r, g, b, a]) => hue.breaksHueLaw({ r: r / 255, g: g / 255, b: b / 255, a: a / 255 }) === true);
+  if (browser) PROBE_RESULTS.set(browser, available);
+  return available;
+}
+
+/** The page walk plus the colour-emoji probe; a blind host is recorded as unreadable, never silent. */
+async function measure(page: Page): Promise<Walk> {
+  const walk = await page.evaluate(walkColours, { pictographic: hue.PICTOGRAPHIC_RE.source, selector: "body *" });
+  const colourEmoji = await colourEmojiAvailable(page);
+  if (!colourEmoji) walk.unreadable.push(COLOUR_EMOJI_NOT_CHECKED);
+  return { ...walk, colourEmoji };
+}
+
+/**
+ * The one precise failure for a host without a colour emoji font, raised
+ * before any generic mismatch can stand in for it: its first line is
+ * COLOUR_EMOJI_NOT_CHECKED, which the nightly's summariser
+ * (scripts/ops/e2e-summary.js) reports as NOT CHECKED rather than as a
+ * failure of the code.
+ */
+const requireColourEmoji = (walk: Walk) => expect(walk.colourEmoji, COLOUR_EMOJI_NOT_CHECKED).toBe(true);
+
 const measureControls = (page: Page) => page.evaluate(walkControlContrast, CONTROL_SELECTOR);
 
 const allowed = (route: string, element: string) => HUE_ALLOWLIST.some((a) => a.route === route && a.element.test(element));
@@ -243,6 +322,7 @@ async function walkAdmin(page: Page, theme: (typeof THEMES)[number], width: numb
   const faint: string[] = [];
   let controls = 0;
   const take = async (where: string, walk: Walk) => {
+    requireColourEmoji(walk);
     breaches.push(...warmBreaches(where, walk));
     unreadable.push(...walk.unreadable.map((u) => `${where} ${u}`), ...blankGlyphs(where, walk));
     // Hue alone let ink-on-ink through (PR #991 review): judge every label's contrast too.
@@ -338,12 +418,14 @@ test.describe("admin tokens: the walk's own controls", () => {
     expect(found).toMatch(/background-image hue \d+° on p "planted"/);
   });
 
-  test("GLYPH CONTROL PAIR: colour emoji in ink text are caught by their pixels; the design-law marks are not", async ({ page }) => {
-    await signIn(page);
-    await page.goto("/admin/health");
-    await settle(page);
-    // The page itself carries no glyph breach before planting.
-    expect(warmBreaches("/admin/health", await measure(page)).filter((b) => b.includes(" glyph "))).toEqual([]);
+  /** The glyph control pair's body, shared with the no-font control below. `page` is signed in and on /admin/health. */
+  async function glyphControlPair(page: Page) {
+    // The page itself carries no glyph breach before planting — and this
+    // host can see colour at all (else the pixel assertions below would be
+    // a generic mismatch where the cause is the runner's fonts).
+    const before = await measure(page);
+    requireColourEmoji(before);
+    expect(warmBreaches("/admin/health", before).filter((b) => b.includes(" glyph "))).toEqual([]);
     await page.evaluate(() => {
       const host = document.querySelector(".gt-admin-page")!;
       const plant = (id: string, text: string) => {
@@ -367,6 +449,66 @@ test.describe("admin tokens: the walk's own controls", () => {
     expect(found).not.toMatch(/p#marks/);
     expect(walk.glyphs.some((gl) => gl.element.startsWith("p#marks")), "marks are shapes, not pictographs — never drawn").toBe(false);
     expect(blankGlyphs("/admin/health", walk)).toEqual([]);
+  }
+
+  test("GLYPH CONTROL PAIR: colour emoji in ink text are caught by their pixels; the design-law marks are not", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    await glyphControlPair(page);
+  });
+
+  // The runner gap itself, reproduced for real rather than stubbed: a second
+  // Chromium (the project's own executable) launched under a fontconfig that
+  // rejects every emoji face is the Gluecron runner's image. On it the probe
+  // must answer false, `measure` must record the gap, and both the glyph
+  // pair and a route walk must fail with COLOUR_EMOJI_NOT_CHECKED as their
+  // first line — the line scripts/ops/e2e-summary.js turns into NOT CHECKED.
+  // The first half runs on this worker's browser: a host that has no colour
+  // emoji font fails right here with the same message, never past it.
+  test("GLYPH PROBE CONTROL PAIR: this browser sees colour emoji; one whose fontconfig hides the emoji font fails every glyph check with the one NOT CHECKED line", async ({ page }) => {
+    test.setTimeout(120_000);
+    await signIn(page);
+    await page.goto("/admin/health");
+    await settle(page);
+    requireColourEmoji(await measure(page));
+    expect(await colourEmojiAvailable(page)).toBe(true);
+
+    const conf = test.info().outputPath("no-colour-emoji-fonts.conf");
+    fs.writeFileSync(conf, [
+      '<?xml version="1.0"?>',
+      '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">',
+      "<fontconfig>",
+      '  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>',
+      "  <selectfont><rejectfont>",
+      "    <glob>*[Ee]moji*</glob>",
+      '    <pattern><patelt name="family"><string>Noto Color Emoji</string></patelt></pattern>',
+      "  </rejectfont></selectfont>",
+      "</fontconfig>",
+      "",
+    ].join("\n"));
+    const use = test.info().project.use;
+    const exe = use.launchOptions?.executablePath;
+    const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string"));
+    const blindBrowser = await chromium.launch({ headless: true, ...(exe ? { executablePath: exe } : {}), env: { ...env, FONTCONFIG_FILE: conf } });
+    try {
+      const blind = await (await blindBrowser.newContext({ baseURL: use.baseURL })).newPage();
+      // The same stored theme the walk tests seed, so the walk's own
+      // data-theme pin is met and the only thing it can fail on is the font.
+      await blind.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), THEMES[0].stored);
+      await signIn(blind);
+      await blind.goto("/admin/health");
+      await settle(blind);
+      expect(await colourEmojiAvailable(blind), "the no-emoji fontconfig did not take: the probe still sees colour in the second browser").toBe(false);
+      const walk = await measure(blind);
+      expect(walk.colourEmoji).toBe(false);
+      expect(walk.unreadable, "measure() records the gap so no walk reads as clean").toContain(COLOUR_EMOJI_NOT_CHECKED);
+      const firstLine = (run: Promise<unknown>) => run.then(() => "(did not fail)", (err: Error) => err.message.split("\n")[0]);
+      expect(await firstLine(glyphControlPair(blind)), "the glyph pair names the cause, not a toMatch mismatch").toBe(COLOUR_EMOJI_NOT_CHECKED);
+      expect(await firstLine(walkAdmin(blind, THEMES[0], 1440, "-no-emoji")), "a route walk names the cause before walking blind").toBe(COLOUR_EMOJI_NOT_CHECKED);
+    } finally {
+      await blindBrowser.close();
+    }
   });
 
   test("NEGATIVE CONTROL: a legacy warm utility inside the admin renders as ink (the neutraliser is load-bearing)", async ({ page }) => {
