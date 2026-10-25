@@ -43,8 +43,10 @@
  *
  * The caller scan reads calls written as code. A file that can call the
  * function some other way proves nothing (review of #6980 round 5, c33/c34):
- * code built from a string — `eval` in any form (direct, aliased, `(0, eval)`,
- * `globalThis.eval`), `Function(…)` / `new Function`, a string handed to
+ * code built from a string — the eval forms this file matches (direct, aliased,
+ * `(0, eval)`, `globalThis.eval`; NOT computed names such as
+ * `globalThis["eval"]`, see the backlog note on PR 6991), the Function
+ * constructor (called or constructed), a string handed to
  * `setTimeout` / `setInterval` / `setImmediate` — names the function inside a
  * literal the mask blanks; `arguments.callee` (or `arguments["callee"]`)
  * calls the running function with no name at all; `with (…)` resolves names
