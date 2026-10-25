@@ -148,14 +148,14 @@ describe('the reservation is the binding check (support part 2)', () => {
   });
 
   it('every sent call is settled with what it actually cost, and the hold is released', async () => {
-    const deps = armedDeps({ script: [reply('Maybe.', { confidence: 'low' }), reply('A Quick Scan costs US$29 as a one-time payment [fact:price.quick].')] });
+    const deps = armedDeps({ script: [choose(['tier.full'], { confidence: 'low' }), choose(['price.quick'])] });
     await answerQuestion({ ...INPUT, message: 'Price of Quick?' }, deps);
     assert.equal(deps.counters.state.settled, 2);
     assert.equal(deps.counters.state.heldMicros, 0);
   });
 
   it('reserve is handed the gate\'s caps, spend, cap and this call\'s priced worst case', async () => {
-    const deps = armedDeps({ script: [reply('A Quick Scan costs US$29 as a one-time payment [fact:price.quick].')] });
+    const deps = armedDeps({ script: [choose(['price.quick'])] });
     const seen = [];
     const realReserve = deps.counters.reserve;
     deps.counters.reserve = async (k) => { seen.push(k); return realReserve(k); };

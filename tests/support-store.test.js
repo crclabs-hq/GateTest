@@ -32,7 +32,7 @@ const budget = require('../website/app/lib/support/budget');
 const { SUPPORT_EMAIL } = require('../website/app/lib/site-url');
 const { recordServerSpend } = require('../website/app/lib/server-spend-guard');
 const { supportSql } = require('./helpers/support-sql');
-const { scriptedFetch, reply } = require('./helpers/support-deps');
+const { scriptedFetch, choose } = require('./helpers/support-deps');
 
 const ROOT = path.join(__dirname, '..');
 const NOW = new Date('2026-10-25T09:00:00Z');
@@ -83,7 +83,7 @@ describe('own account only — an identifier in the input never reads', () => {
     const sql = supportSql({ scans: SCANS, subscriptions: SUBS });
     await store.ensureSupportSchema(sql);
     await store.setModelControl(sql, { on: true, by: 'test', now: NOW });
-    const fetch = scriptedFetch([reply('Your account has 1 hosted scan on record [fact:own.scan_count].')]);
+    const fetch = scriptedFetch([choose(['own.scan_count'])]);
     const r = await turn(sql, { session: { email: ALICE }, e: armedEnv(), fetch, body: { message: 'How many scans do I have?', accountEmail: BOB } });
     assert.equal(r.body.state, 'answered', JSON.stringify(r.body));
     const wire = JSON.stringify(fetch.requests[0].body);
@@ -126,8 +126,8 @@ describe('conversations: history from the store, ownership enforced', () => {
     await store.ensureSupportSchema(sql);
     await store.setModelControl(sql, { on: true, by: 'test', now: NOW });
     const fetch = scriptedFetch([
-      reply('A Quick Scan costs US$29 as a one-time payment [fact:price.quick].'),
-      reply('The Full Scan costs US$99 as a one-time payment [fact:price.full].'),
+      choose(['price.quick']),
+      choose(['price.full']),
     ]);
     const first = await turn(sql, { e: armedEnv(), fetch, body: { message: 'How much is a Quick Scan?' } });
     await turn(sql, {
