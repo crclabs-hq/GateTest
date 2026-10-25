@@ -109,7 +109,11 @@ const PYTHON_SPEC = {
     // input, its declared option or its piped stdin (`manage.py shell -c` /
     // `| manage.py shell`, django shell.py:262/:272): the operator running
     // their own code (decision 2026-10-25). Reported as a warning, not
-    // silenced; see src/core/operator-cli-python.js for the proof.
+    // silenced; see src/core/operator-cli-python.js for the proof. Its
+    // caller step fails closed on tokens (operator-cli-tokens.js): on django
+    // itself it does not hold today — docs/conf.py, docs/_ext/djangodocs.py
+    // and extras/django_bash_completion name the program — so shell.py's
+    // two stay errors there until that is decided (PR #6991).
     { name: 'eval', pattern: /(?<![.\w])(?<!def\s)eval\s*\(/, severity: 'error',
       exempt: (...args) => isPythonStartupFileExec(...args) || isInteractivePromptEval(...args),
       downgradeEach: djangoCommandOwnInput,

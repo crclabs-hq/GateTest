@@ -98,6 +98,12 @@ const LANGUAGE_SPECS = {
       // loader the old comment named with them (actionpack mapper.rb:1840,
       // `instance_eval(File.read(route_path), route_path.to_s)`) is a file
       // loader, not a command's operator input, and is not this rule's.
+      // The caller step fails closed on tokens (operator-cli-tokens.js): on
+      // rails itself it does not hold today — railties test_unit/runner.rb
+      // spawns `system("rails", test_command, …)` with a computed command,
+      // and command/base.rb, generators.rb, the guides' highlighter, the
+      // releaser and app_base.rb name the program — so #84–#86 stay errors
+      // there (PR #6991).
       { name: 'eval', pattern: /(?<![.\w])(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"])[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error',
         downgradeEach: railsCommandOwnInput,
         message: 'eval() of a non-literal expression — arbitrary code execution risk',
