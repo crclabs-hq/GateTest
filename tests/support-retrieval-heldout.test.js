@@ -21,9 +21,14 @@ const { SET, HELDOUT, scoreSet } = require('./helpers/support-retrieval-score');
 // unchanged). Held-out: raised from the main baseline (answered 65, exact
 // 58, route 87) to what fix/support-heldout measured, so its own gains are
 // protected (the review of PR 7015, comment 8f386748).
+// Held-out route 94 → 93 (review round 6, 7bd0665a): "please refind my last
+// report" is labelled a question (written before any code), but GateTest
+// sells reports and "refind" is one edit from "refund", so the review ruled
+// it must go to a person — ambiguous money stays money. The label was not
+// changed to match the code; the floor records the deliberate trade.
 const FLOORS = {
   tuning: { set: SET, answered: 74, exact: 67, route: 95 },
-  heldout: { set: HELDOUT, answered: 68, exact: 61, route: 94 },
+  heldout: { set: HELDOUT, answered: 68, exact: 61, route: 93 },
 };
 
 describe('the held-out set is a separate, realistic labelled set', () => {

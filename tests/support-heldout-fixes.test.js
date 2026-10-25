@@ -74,7 +74,6 @@ describe('(2) money routing: a money word needs money', () => {
   const notMoney = [
     // one edit from a money stem, with no money in the message
     'I refound the bug',
-    'please refind my last report',
     // a money verb acting on something not paid for
     'can you cancel the scheduled scan?',
     'cancel the nightly scan',
@@ -212,6 +211,14 @@ describe('(2) money routing: a money word needs money', () => {
     'upgrade my plugin',
     'upgrade my cli',
     'cancel my nightly scan',
+    // round 6 (comment 7bd0665a): GateTest sells reports, so "refind" or
+    // "refound" a report may be a refund request
+    'please refind my last report',
+    'please refind the report',
+    'refind my report',
+    'i refound the report',
+    'we refound my last report',
+    'refind my last report please',
   );
   for (const q of regressed2) it(`must route to a person: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
 
@@ -228,6 +235,11 @@ describe('(2) money routing: a money word needs money', () => {
     'upgrade the gatetest package',
     'upgrade the @gatetest/cli package',
     'upgrade the cli to v2.1',
+    // round 6: refound/refind of something GateTest does not sell
+    'i refound the bug',
+    'i refound the file',
+    'i refound the page',
+    'i refound the link',
     'upgrade the cli to the latest',
     'upgrade the cli to the newest version',
     'upgrade the cli to v2',

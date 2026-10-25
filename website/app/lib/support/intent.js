@@ -256,8 +256,10 @@ const NOT_MONEY_TEMPLATES = Object.freeze({
   sortOrder: new RegExp(String.raw`^${FRAME}reverse\s+the\s+(?:sort\s+)?order\s+of\s+(?:the\s+)?(?:findings|results|issues|errors|warnings|checks)${END}`, 'i'),
   // "cancel the scheduled scan"
   cancelScan: new RegExp(String.raw`^${FRAME}cancel\s+(?:the|this|a)\s+(?:scheduled|nightly|queued|running|pending|current)\s+scan${END}`, 'i'),
-  // "I refound the bug", "please refind my last report": one edit from "refund"
-  refoundRefind: new RegExp(String.raw`^${FRAME}(?:i\s+|we\s+)?(?:refound|refind)\s+(?:the|my|a|this)\s+(?:last\s+)?(?:bug|issue|error|problem|report|finding|file|page|link)${END}`, 'i'),
+  // "I refound the bug": one edit from "refund". Never a report — GateTest
+  // sells reports, so "refind my report" may be a refund request (review
+  // round 6, 7bd0665a).
+  refoundRefind: new RegExp(String.raw`^${FRAME}(?:i\s+|we\s+)?(?:refound|refind)\s+(?:the|my|a|this)\s+(?:last\s+)?(?:bug|issue|error|problem|finding|file|page|link)${END}`, 'i'),
 });
 
 /** The name of the not-money template the whole message matches, or null. */

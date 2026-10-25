@@ -70,7 +70,10 @@ const INTENDED_QUESTIONS = new Map([
   ['cancel the nightly scan', 'cancelScan'],
   ['can you cancel the scheduled scan?', 'cancelScan'],
   ['I refound the bug', 'refoundRefind'],
-  ['please refind my last report', 'refoundRefind'],
+  ['i refound the bug', 'refoundRefind'],
+  ['i refound the file', 'refoundRefind'],
+  ['i refound the page', 'refoundRefind'],
+  ['i refound the link', 'refoundRefind'],
 ]);
 
 const CURRENCY = /[$€£¥₹]|\b(?:dollars?|euros?|pounds?|usd|eur|gbp|cents?|bucks)\b/i;
@@ -82,9 +85,21 @@ const VERSION_DIGITS = /\bv\d+(?:\.(?:\d+|x))*(?![\d.])|\b\d+\.x\b|\b\d+\.\d+\.\
 // Templates whose object could be something paid for: a possessive there
 // ("upgrade my plugin", "cancel my nightly scan") stays money. The other
 // templates name a person (creditInDocs: "credit my colleague in the
-// docs"), a report or a bug (refoundRefind: "refind my last report"), or
+// docs"), a bug or a file (refoundRefind: never a product, see below), or
 // the newsletter, and keep their possessive.
 const NO_POSSESSIVE = new Set(['toolVersion', 'nodeVersion', 'cancelScan', 'sortOrder']);
+// What GateTest sells, derived from the fact sheet rather than listed: every
+// word of the paid tiers' names and titles and of the price facts' text
+// ("report", "scan", "subscription", "payment", "wordpress", …).
+const PRODUCT_WORDS = (() => {
+  const words = new Set();
+  for (const f of require('../website/app/data/support-facts.json').facts) {
+    if (!/^(?:price|tier)\./.test(f.id)) continue;
+    const text = [f.title, ...f.names, f.id.startsWith('price.') ? f.text : ''].join(' ').toLowerCase();
+    for (const w of text.split(/[^a-z]+/)) if (w.length >= 4) { words.add(w); words.add(`${w}s`); }
+  }
+  return words;
+})();
 const SECOND_CLAUSE = /[,;:—]|\s-\s|\b(?:and|then|so|but|also|or|because|if)\b/i;
 
 describe('every message main routed to a person still goes to a person', () => {
@@ -123,6 +138,15 @@ describe('every message main routed to a person still goes to a person', () => {
     for (const [q, template] of INTENDED_QUESTIONS) {
       if (NO_POSSESSIVE.has(template)) assert.ok(!/\b(?:my|our|your)\b/i.test(q), `possessive: ${q}`);
       assert.ok(!/(?<![v\d.])\d+\.\d+(?![\d.x])/i.test(q) || /\b\d+\.\d+\.\d+/.test(q), `two-part number without v: ${q}`);
+    }
+  });
+
+  it('no allow-listed refound/refind message names a product GateTest sells (derived from the fact sheet)', () => {
+    for (const w of ['report', 'scan', 'subscription', 'payment']) assert.ok(PRODUCT_WORDS.has(w), `fact sheet lost ${w}`);
+    for (const [q, template] of INTENDED_QUESTIONS) {
+      if (template !== 'refoundRefind') continue;
+      const named = q.toLowerCase().split(/[^a-z]+/).filter((w) => PRODUCT_WORDS.has(w));
+      assert.deepEqual(named, [], `${q} names a product`);
     }
   });
 
