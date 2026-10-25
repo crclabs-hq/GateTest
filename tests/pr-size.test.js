@@ -225,3 +225,69 @@ describe('PrSizeModule — HEAD on the tracked remote\'s main is nothing to size
     assert.equal(tooManyLines(await run()), true);
   });
 });
+
+// PR 7014's review (2026-10-25): website/app/data/precision.json is written by
+// `node scripts/real-world-precision.js --write-json` (the same run that
+// ratchets the manifest; "Do not hand-edit — run the script"). The post-fold
+// ratchet regenerated it, 922 changed lines, and CI run 475 went red at
+// "Self-scan green" on pr-size:file-too-large. It is excluded in the repo
+// config beside language-recall.json, the one place generated data is named.
+// A hand-written file of the same size beside it still blocks.
+describe('PrSizeModule — the generated precision page data is excluded; a hand-written file of its size is not', () => {
+  const root = path.join(__dirname, '..');
+  const cfg = JSON.parse(fs.readFileSync(path.join(root, '.gatetest.json'), 'utf8'));
+  const excludePatterns = cfg.modules.prSize.excludePatterns;
+  const PR_TARGET_VARS = ['GITHUB_BASE_REF', 'CI_MERGE_REQUEST_TARGET_BRANCH_NAME', 'BITBUCKET_PR_DESTINATION_BRANCH', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH'];
+  const savedEnv = {};
+  let tmp;
+  const git = (...args) => execFileSync('git', args, { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const write = (file, n) => {
+    fs.mkdirSync(path.dirname(path.join(tmp, file)), { recursive: true });
+    fs.writeFileSync(path.join(tmp, file), Array.from({ length: n }, (_, i) => `  "line ${i} of ${file}",`).join('\n') + '\n');
+  };
+  beforeEach(() => {
+    for (const k of PR_TARGET_VARS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-prsize-precision-'));
+    git('init', '-q', '-b', 'main');
+    write('README.md', 2); git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'base');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git('checkout', '-q', '-b', 'ratchet');
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    for (const k of PR_TARGET_VARS) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
+  });
+  const runWith = async (files) => {
+    for (const f of files) write(f, 922);
+    git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'change');
+    const r = makeResult();
+    await new PrSizeModule().run(r, { projectRoot: tmp, getModuleConfig() { return { excludePatterns }; }, get() { return null; } });
+    return r.checks.filter((c) => !c.passed && c.name.startsWith('pr-size:file-too-large')).map((c) => c.name);
+  };
+
+  it('the excluded file names its generator, and that generator exists', () => {
+    const data = JSON.parse(fs.readFileSync(path.join(root, 'website/app/data/precision.json'), 'utf8'));
+    assert.equal(data.source, 'scripts/real-world-precision.js');
+    assert.ok(fs.existsSync(path.join(root, data.source)));
+  });
+
+  it('NEGATIVE: 922 generated lines in website/app/data/precision.json do not trip the per-file ceiling', async () => {
+    assert.deepEqual(await runWith(['website/app/data/precision.json']), []);
+  });
+
+  it('POSITIVE CONTROL: 922 hand-written lines of the same shape beside it still block', async () => {
+    assert.deepEqual(
+      await runWith(['website/app/data/precision.json', 'website/app/data/precision-notes.json', 'website/app/lib/precision.js']),
+      ['pr-size:file-too-large:website/app/data/precision-notes.json', 'pr-size:file-too-large:website/app/lib/precision.js'],
+    );
+  });
+
+  it('the exclusion is exactly that one file: the manifest it mirrors, and look-alike paths, still count', () => {
+    const patterns = excludePatterns.map((p) => new RegExp(p));
+    const mod = new PrSizeModule();
+    assert.ok(mod._isExcluded('website/app/data/precision.json', patterns));
+    for (const p of ['reliability-corpus/real-world.json', 'website/app/data/precision.json.bak', 'other/website/app/data/precision.json', 'website/app/data/precision-v2.json', 'scripts/real-world-precision.js']) {
+      assert.ok(!mod._isExcluded(p, patterns), p);
+    }
+  });
+});

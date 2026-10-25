@@ -62,4 +62,25 @@ describe('real-world-precision — ratchetManifest', () => {
     assert.equal(m.repos[2].minBlocking, 40);
     assert.equal(m.repos[2].maxBlocking, undefined);
   });
+  it('with a stamp, records why each LOWERED ceiling has its value — and only those', () => {
+    const m = manifest();
+    ratchetManifest(m, [{ name: 'express', blocking: 1 }, { name: 'hono', blocking: 27 }], '2026-10-25, run 6');
+    assert.equal(m.repos[0].ceilingReason, '2026-10-25, run 6: ratcheted 3 -> 1, the measured blocking count (ceiling = count; never raised).');
+    assert.equal(m.repos[1].ceilingReason, undefined, 'an unchanged ceiling keeps whatever reason it had');
+    assert.equal(m.repos[2].ceilingReason, undefined, 'a floor is never stamped as a ceiling');
+  });
+});
+
+// The 2026-10-25 ratchet: every ceiling in the shipped manifest says when and
+// from which run it was set, the way NodeGoat's floorReason does.
+describe('reliability-corpus/real-world.json — every ceiling is traceable', () => {
+  const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'reliability-corpus', 'real-world.json'), 'utf8'));
+  for (const r of shipped.repos.filter((x) => typeof x.maxBlocking === 'number')) {
+    it(`${r.name}: ceilingReason names a date and a measurement`, () => {
+      assert.equal(typeof r.ceilingReason, 'string', `${r.name} has a ceiling with no recorded reason`);
+      assert.match(r.ceilingReason, /^\d{4}-\d{2}-\d{2}/, 'starts with the date it was set');
+      assert.match(r.ceilingReason, new RegExp(`(?:->|→) ${r.maxBlocking}\\b`), 'names the value it was set to');
+      assert.match(r.ceilingReason, /run|measured/i, 'names the measurement it came from');
+    });
+  }
 });

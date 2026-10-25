@@ -97,11 +97,13 @@ describe('judgeRepo — one repo\'s verdict from its blocking count and findings
     assert.equal(dropped.ok, false);
     assert.match(dropped.failure, /only 39 blocking findings, floor is 40/);
   });
-  it('unreadable report: everything is counted and the note says so', () => {
+  it('unreadable report: not judged (NOT CHECKED), never read as a rule over-firing (PR 7014 review)', () => {
     const v = judgeRepo(gin, { blocking: 1, findings: null });
     assert.equal(v.ok, false);
+    assert.equal(v.unjudged, true);
     assert.equal(v.environment, null);
-    assert.match(v.note, /not measured — report unreadable, all counted/);
+    assert.match(v.note, /not measured — report unreadable\)/);
+    assert.match(v.failure, /^gin: could not be measured — NOT CHECKED: report unreadable/);
   });
 });
 
