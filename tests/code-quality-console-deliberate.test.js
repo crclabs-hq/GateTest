@@ -61,33 +61,37 @@ async function consoleSeverities(source, extra = {}) {
 }
 
 describe('console — opt-in diagnostics behind a debug/verbose flag', () => {
-  it('warning: hono language.ts — inside `if (options.debug) { … }`', async () => {
-    const src = 'export function detect(options, name, lang) {\n  if (options.debug) {\n    console.log(`Language detected from ${name}: ${lang}`)\n  }\n}\n';
-    assert.deepStrictEqual(await consoleSeverities(src), { 3: 'warning' });
+  // Round 4 decision: only a function whose every caller is a direct call in
+  // its own module can have a parameter flag proven off. Each warning below
+  // is such a function; the exported form of the same code is an error.
+  it('warning: inside `if (options.debug) { … }` of a module-private function its callers leave off; the exported form is an error', async () => {
+    const body = 'function detect(options, name, lang) {\n  if (options.debug) {\n    console.log(`Language detected from ${name}: ${lang}`)\n  }\n}\n';
+    assert.deepStrictEqual(await consoleSeverities(`${body}export const run = (n, l) => detect({}, n, l);\n`), { 3: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities(`export ${body}`), { 3: 'error' });
   });
 
   it('warning: braceless `if (opts.isDebug && ready) console.log(x)` on a parameter', async () => {
-    assert.deepStrictEqual(await consoleSeverities('export function f(opts, ready, x) {\n  if (opts.isDebug && ready) console.log(x)\n}\n'), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities('function f(opts, ready, x) {\n  if (opts.isDebug && ready) console.log(x)\n}\nexport const run = (x) => f({ isDebug: false }, true, x);\n'), { 2: 'warning' });
   });
 
   it('warning: `opts.verbose && console.log(x)` on a parameter; POSITIVE CONTROL: the same on a module-level `verbose`', async () => {
-    assert.deepStrictEqual(await consoleSeverities('export function f(opts, x) {\n  opts.verbose && console.log(x)\n}\n'), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities('function f(opts, x) {\n  opts.verbose && console.log(x)\n}\nexport const run = (x) => f({}, x);\n'), { 2: 'warning' });
     assert.deepStrictEqual(await consoleSeverities('let verbose = load()\nexport function f(x) {\n  verbose && console.log(x)\n}\n'), { 3: 'error' });
   });
 
   it('warning: TypeScript return types between the parameters and the body (hono `(c, options): string => {`)', async () => {
-    assert.deepStrictEqual(await consoleSeverities('export const detect = (c: Context, options: Opts): string => {\n  if (options.debug) {\n    console.log(c)\n  }\n  return c\n}\n'), { 3: 'warning' });
-    assert.deepStrictEqual(await consoleSeverities('export function f(opts: Opts, x: number): Promise<void> {\n  if (opts.verbose) console.log(x)\n}\n'), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities('const detect = (c: Context, options: Opts): string => {\n  if (options.debug) {\n    console.log(c)\n  }\n  return c\n}\nexport const run = (c) => detect(c, { debug: false });\n'), { 3: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities('function f(opts: Opts, x: number): Promise<void> {\n  if (opts.verbose) console.log(x)\n}\nexport const run = (x) => f({}, x);\n'), { 2: 'warning' });
   });
 
   it('warning: a flag destructured from a parameter, in the signature or at the top of the body', async () => {
-    assert.deepStrictEqual(await consoleSeverities('export function f(x, { debug }) {\n  if (debug) console.log(x)\n}\n'), { 2: 'warning' });
-    assert.deepStrictEqual(await consoleSeverities('export function f(x, opts) {\n  const { verbose } = opts\n  if (verbose) console.log(x)\n}\n'), { 3: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities('function f(x, { debug }) {\n  if (debug) console.log(x)\n}\nexport const run = (x) => f(x, {});\n'), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities('function f(x, opts) {\n  const { verbose } = opts\n  if (verbose) console.log(x)\n}\nexport const run = (x) => f(x, { verbose: false });\n'), { 3: 'warning' });
   });
 
-  it('warning: hono dev/index.ts — after `if (!opts?.verbose) { return }`; the line BEFORE the guard stays an error', async () => {
+  it('after `if (!opts?.verbose) { return }` of a module-private function: a warning; hono dev/index.ts exports it, so there it is an error (round 4)', async () => {
     const src = [
-      'export const showRoutes = (routes, opts) => {',
+      'const showRoutes = (routes, opts) => {',
       '  routes.forEach((data) => {',
       '    console.log(`${data.method} ${data.path}`)',
       '    if (!opts?.verbose) {',
@@ -98,9 +102,11 @@ describe('console — opt-in diagnostics behind a debug/verbose flag', () => {
       '    })',
       '  })',
       '}',
+      'export const show = (routes) => showRoutes(routes);',
       '',
     ].join('\n');
     assert.deepStrictEqual(await consoleSeverities(src), { 3: 'error', 8: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities(`export ${src.replace('export const show = (routes) => showRoutes(routes);\n', '')}`), { 3: 'error', 8: 'error' });
   });
 
   it('POSITIVE CONTROL: a negated flag, an `||`, a comparison and a non-flag name stay errors', async () => {
@@ -203,8 +209,8 @@ describe('console — the flag must be the caller\'s switch (review of #6980)', 
     assert.deepStrictEqual(await consoleSeverities(src, { 'src/config.js': 'export const VERBOSE = true;\n' }), { 4: 'error' });
   });
 
-  it('still a warning: a falsy-literal default in the file (hono language.ts: `debug: false` in DEFAULT_OPTIONS)', async () => {
-    const src = 'export const DEFAULT_OPTIONS = { debug: false }\nexport const detect = (c, options) => {\n  if (options.debug) {\n    console.log(c)\n  }\n}\n';
+  it('still a warning: a module-private falsy-literal default passed by the only caller', async () => {
+    const src = 'const DEFAULT_OPTIONS = { debug: false }\nconst detect = (c, options) => {\n  if (options.debug) {\n    console.log(c)\n  }\n}\nexport const run = (c) => detect(c, DEFAULT_OPTIONS);\n';
     assert.deepStrictEqual(await consoleSeverities(src), { 4: 'warning' });
   });
 });
@@ -232,16 +238,19 @@ describe('console — the callers of a parameter flag must leave it off (review 
   });
 
   it('a pass-through of the caller\'s own parameter inherits that parameter\'s proof', async () => {
-    const off = "function charge(card, debug) {\n  if (debug) console.log(card);\n}\nexport function pay(card, debug) { return charge(card, debug); }\n";
+    const off = "function charge(card, debug) {\n  if (debug) console.log(card);\n}\nfunction pay(card, debug) { return charge(card, debug); }\nexport const run = (card) => pay(card);\n";
+    const exportedPay = "function charge(card, debug) {\n  if (debug) console.log(card);\n}\nexport function pay(card, debug) { return charge(card, debug); }\n";
+    assert.deepStrictEqual(await consoleSeverities(exportedPay), { 2: 'error' });
     const on = "function charge(card, debug) {\n  if (debug) console.log(card);\n}\nfunction pay(card, debug) { return charge(card, debug); }\nexport const run = (card) => pay(card, 1);\n";
     assert.deepStrictEqual(await consoleSeverities(off), { 2: 'warning' });
     assert.deepStrictEqual(await consoleSeverities(on), { 2: 'error' });
   });
 
-  it('an exported function called with `true` from another file of the repo', async () => {
+  it('c17: an exported function called with `true` from another file; an exported function is never proven, whatever the repo shows (round 4)', async () => {
     const src = 'export function charge(card, debug) {\n  if (debug) console.log(card);\n}\n';
     assert.deepStrictEqual(await consoleSeverities(src, { 'src/b.js': "import { charge } from './a';\nexport const go = (c) => charge(c, true);\n" }), { 2: 'error' });
-    assert.deepStrictEqual(await consoleSeverities(src, { 'src/b.js': "import { charge } from './a';\nexport const go = (c) => charge(c, false);\n" }), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities(src, { 'src/b.js': "import { charge } from './a';\nexport const go = (c) => charge(c, false);\n" }), { 2: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(src), { 2: 'error' });
   });
 
   it('c10: a committed .env that sets the process.env flag', async () => {
@@ -250,7 +259,7 @@ describe('console — the callers of a parameter flag must leave it off (review 
     assert.deepStrictEqual(await consoleSeverities(src, { '.env.example': 'DEBUG=\n' }), { 2: 'warning' });
   });
 
-  it('still a warning: hono language.ts — an options object assembled from a falsy-default constant and the exported caller\'s parameter', async () => {
+  it('hono language.ts — an options object assembled from a falsy default and the EXPORTED caller\'s parameter: an error since round 4', async () => {
     const src = [
       'export const DEFAULT_OPTIONS = { order: ["q"], debug: false }',
       'const detectLanguage = (c, options) => {',
@@ -267,53 +276,73 @@ describe('console — the callers of a parameter flag must leave it off (review 
       '}',
       '',
     ].join('\n');
-    assert.deepStrictEqual(await consoleSeverities(src), { 4: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities(src), { 4: 'error' });
     assert.deepStrictEqual(await consoleSeverities(src.replace('debug: false', 'debug: true')), { 4: 'error' });
     assert.deepStrictEqual(await consoleSeverities(src, { 'src/b.js': "import { DEFAULT_OPTIONS } from './a';\nDEFAULT_OPTIONS.debug = true;\n" }), { 4: 'error' });
   });
 });
 
-// Review of #6980 round 3 (comment 3ab0b21d): "every call the repo shows"
-// has no extension list. A page, a template or a component calls too.
-describe('console — callers in any text file of the repo (review of #6980, round 3)', () => {
+// Review of #6980 rounds 3–4 (comments 3ab0b21d, 80ed2a69). Each round found
+// another way to call an exported function. Decision: an exported (or
+// otherwise reachable-by-reference) function's parameter is never proven.
+describe('console — a parameter flag is proven only for a module-private function called directly (review of #6980, round 4)', () => {
   const SRC = "export function charge(card, debug) {\n  if (debug) console.log('charging', card.number);\n  return card;\n}\n";
 
-  it('c18: an inline `<script type="module">` in public/index.html passes `true`', async () => {
-    const page = "<!doctype html>\n<script type=\"module\">import { charge } from '../src/a.js'; charge({ number: 1 }, true);</script>\n";
-    assert.deepStrictEqual(await consoleSeverities(SRC, { 'public/index.html': page }), { 2: 'error' });
-  });
-
-  it('a call outside any script the file can be read as: onclick (true, computed, a quoted value, a reference), a non-JS script type, a Vue template, Astro frontmatter, a Markdown fence, an .ejs template', async () => {
+  it('c18, c25–c28 and markup: every way another file calls the export, with `true` — all errors', async () => {
     const cases = {
-      'public/a.html': '<button onclick="charge({}, true)">pay</button>\n',
-      'public/a2.html': '<button onclick="charge(card, isDev())">pay</button>\n',
-      'public/a3.html': '<button onclick="charge(card, \'on\')">pay</button>\n',
-      'public/a4.html': '<button onclick="[card].forEach(charge)">pay</button>\n',
-      'public/b.html': '<script type="text/template">charge({}, true)</script>\n',
-      'src/C.vue': '<template><button @click="charge(card, true)">pay</button></template>\n<script setup>\nimport { charge } from "./a.js";\n</script>\n',
-      'src/p.astro': '---\nimport { charge } from "./a.js";\ncharge(card, true);\n---\n<p>paid</p>\n',
+      'public/index.html': "<script type=\"module\">import { charge } from '../src/a.js'; charge({ number: 1 }, true);</script>\n", // c18
+      'src/c25.js': "import * as lib from './a';\nlib.charge({ number: 1 }, true);\n", // c25
+      'src/c26.js': "const lib = require('./a');\nlib.charge({ number: 1 }, true);\n", // c26
+      'public/c27.html': '<button onclick="window.lib.charge({number: 1}, true)">Pay</button>\n', // c27
+      'src/c28.js': "import { charge as pay } from './a';\npay({ number: 1 }, true);\n", // c28
+      'src/C.vue': '<template><button @click="charge(card, true)">pay</button></template>\n',
       'docs/use.md': '```js\ncharge(card, true)\n```\n',
-      'views/pay.ejs': '<% charge(card, true) %>\n',
     };
     for (const [rel, body] of Object.entries(cases)) {
       assert.deepStrictEqual(await consoleSeverities(SRC, { [rel]: body }), { 2: 'error' }, rel);
     }
   });
 
-  it('still a warning: an inline script that leaves it off, prose that only names the function, and markup calls that pass nothing or false', async () => {
-    const page = "<script type=\"module\">\nimport { charge } from '../src/a.js';\ncharge({ number: 1 });\ncharge({ number: 2 }, false);\n</script>\n<p>charge is the payment helper</p>\n";
-    assert.deepStrictEqual(await consoleSeverities(SRC, { 'public/index.html': page }), { 2: 'warning' });
-    assert.deepStrictEqual(await consoleSeverities(SRC, { 'README.md': 'Call charge with a card.\n' }), { 2: 'warning' });
-    // hono docs/MIGRATION.md: "Use `showRoutes()` in `hono/dev` instead."
-    assert.deepStrictEqual(await consoleSeverities(SRC, { 'docs/MIGRATION.md': 'Use `charge()` in `lib/pay` instead.\n' }), { 2: 'warning' });
-    assert.deepStrictEqual(await consoleSeverities(SRC, { 'public/a.html': '<button onclick="charge({ number: 1 }, false)">pay</button>\n' }), { 2: 'warning' });
+  it('c9: the module-private function\'s own caller passes `true`; with `false` it is a warning', async () => {
+    const priv = "function charge(card, debug) {\n  if (debug) console.log('charging', card.number);\n  return card;\n}\n";
+    assert.deepStrictEqual(await consoleSeverities(`${priv}export const pay = (card) => charge(card, true);\n`), { 2: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(`${priv}export const pay = (card) => charge(card, false);\n`), { 2: 'warning' });
   });
 
-  it('a write of an exported options constant from an inline script or a page attribute', async () => {
-    const src = 'export const DEFAULTS = { debug: false }\nexport function charge(card, opts) {\n  if (opts.debug) console.log(card);\n}\nexport const pay = (card) => charge(card, DEFAULTS);\n';
-    assert.deepStrictEqual(await consoleSeverities(src, { 'public/h.html': '<p>DEFAULTS are documented here.</p>\n' }), { 3: 'warning' });
-    assert.deepStrictEqual(await consoleSeverities(src, { 'public/i.html': '<script>DEFAULTS.debug = true;</script>\n' }), { 3: 'error' });
-    assert.deepStrictEqual(await consoleSeverities(src, { 'public/j.html': '<body onload="DEFAULTS.debug = true">\n' }), { 3: 'error' });
+  it('every export form, an object it is put on, a reference handed on — all errors', async () => {
+    const priv = "function charge(card, debug) {\n  if (debug) console.log('charging', card.number);\n  return card;\n}\n";
+    for (const tail of [
+      'export { charge };\n',
+      'export { charge as pay };\n',
+      'export default charge;\n',
+      'module.exports = charge;\n',
+      'module.exports = { charge };\n',
+      'exports.pay = charge;\n',
+      'const lib = { charge };\nexport default lib;\n',
+      'export const lib = {};\nlib.charge = charge;\n',
+      'window.charge = charge;\nexport {};\n',
+      'globalThis.charge = charge;\nexport {};\n',
+      'export const all = (cards) => cards.map(charge);\n',
+      'const pay = charge;\nexport { pay };\n',
+    ]) {
+      assert.deepStrictEqual(await consoleSeverities(priv + tail), { 2: 'error' }, tail);
+    }
+  });
+
+  it('a classic script\'s top-level function is a global any page can call — an error; the same function nested, or in a module, is a warning', async () => {
+    const fn = "function charge(card, debug) {\n  if (debug) console.log('charging', card.number);\n}\ncharge({ number: 1 });\n";
+    assert.deepStrictEqual(await consoleSeverities(fn), { 2: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(`${fn}export {};\n`), { 2: 'warning' });
+    const nested = "(function () {\n  function charge(card, debug) {\n    if (debug) console.log('charging', card.number);\n  }\n  charge({ number: 1 });\n})();\n";
+    assert.deepStrictEqual(await consoleSeverities(nested), { 3: 'warning' });
+  });
+
+  it('an options const: exported, or handed bare to another call, is an error; module-private and passed only to the judged call, a warning', async () => {
+    const body = 'function charge(card, opts) {\n  if (opts.debug) console.log(card);\n}\n';
+    assert.deepStrictEqual(await consoleSeverities(`const DEFAULTS = { debug: false };\n${body}export const pay = (card) => charge(card, DEFAULTS);\n`), { 3: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities(`export const DEFAULTS = { debug: false };\n${body}export const pay = (card) => charge(card, DEFAULTS);\n`), { 3: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(`const DEFAULTS = { debug: false };\nexport { DEFAULTS };\n${body}export const pay = (card) => charge(card, DEFAULTS);\n`), { 4: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(`const DEFAULTS = { debug: false };\nconfigure(DEFAULTS);\n${body}export const pay = (card) => charge(card, DEFAULTS);\n`), { 4: 'error' });
   });
 });
 

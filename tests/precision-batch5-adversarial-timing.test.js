@@ -41,41 +41,18 @@ describe('batch 5 analyses on ~600 KB adversarial input', () => {
     assert.ok(ms < BOUND_MS, `${ms} ms`);
   });
 
-  it('console flag callers: 4 000 guarded calls in an exported function, 60 importing files (round 2)', async () => {
+  it('console flag callers: 4 000 guarded calls in a module-private function and 4 000 direct calls of it (rounds 2–4)', async () => {
     const CodeQualityModule = require('../src/modules/code-quality');
     const { GateTestConfig } = require('../src/core/config');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-b5-timing-cq-'));
     try {
       fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'lib', version: '1.0.0', main: 'src/a.js' }));
       fs.mkdirSync(path.join(root, 'src'));
-      let a = 'export function g(opts, x) {\n';
+      let a = 'function g(opts, x) {\n';
       for (let k = 0; k < 4000; k++) a += `  if (opts.debug) console.log(x, ${k}); helper${k}(x);\n`;
-      fs.writeFileSync(path.join(root, 'src', 'a.js'), `${a}}\n`);
-      for (let k = 0; k < 60; k++) fs.writeFileSync(path.join(root, 'src', `b${k}.js`), `import { g } from './a';\nexport const f${k} = (x) => g({ debug: false }, x);\n`.repeat(20));
-      const t = Date.now();
-      await new CodeQualityModule().run({ addCheck() {}, addInfo() {} }, new GateTestConfig(root));
-      const ms = Date.now() - t;
-      assert.ok(ms < BOUND_MS, `${ms} ms`);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it('console flag callers: ~600 KB of pages calling the exported function in markup and inline scripts (round 3)', async () => {
-    const CodeQualityModule = require('../src/modules/code-quality');
-    const { GateTestConfig } = require('../src/core/config');
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-b5-timing-html-'));
-    try {
-      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'lib', version: '1.0.0', main: 'src/a.js' }));
-      fs.mkdirSync(path.join(root, 'src'));
-      fs.mkdirSync(path.join(root, 'public'));
-      fs.writeFileSync(path.join(root, 'src', 'a.js'), 'export function g(opts, x) {\n  if (opts.debug) console.log(x);\n}\n');
-      let page = '';
-      // Every markup call is one the reader must judge in full (all leave it
-      // off), then 600 KB of unclosed brackets after an unclosed <script.
-      while (page.length < SIZE / 2) page += '<p>g({ debug: false, n: [1, (2), {}] }, 1) and g() then g(0)</p>\n';
-      page += '<script>\n' + 'g({ debug: 0 }, 1);\n'.repeat(15000) + '</script>\n<script' + ' ['.repeat(20000) + '\n';
-      fs.writeFileSync(path.join(root, 'public', 'index.html'), page);
+      a += '}\n';
+      for (let k = 0; k < 4000; k++) a += `export const f${k} = (x) => g({ debug: false, n: [${k}, (1), {}] }, x);\n`;
+      fs.writeFileSync(path.join(root, 'src', 'a.js'), a);
       const checks = [];
       const t = Date.now();
       await new CodeQualityModule().run({ addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); }, addInfo() {} }, new GateTestConfig(root));
