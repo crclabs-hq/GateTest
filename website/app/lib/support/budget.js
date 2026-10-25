@@ -72,11 +72,34 @@ const MAX_TICKETS_PER_IP_ENV = 'GATETEST_SUPPORT_MAX_TICKETS_PER_IP_PER_DAY';
 const DEFAULT_MAX_TICKETS_PER_DAY = 100;
 const DEFAULT_MAX_TICKETS_PER_IP_PER_DAY = 3;
 
-/** Both ticket caps; a nonsense value counts as 0 (no automatic tickets). */
-function supportTicketCaps(env) {
+/**
+ * Hand-off reasons with their OWN daily ticket sub-cap, taken in the same
+ * atomic statement as the shared caps (store.takeTicketSlot). A message in a
+ * script the agent cannot read (unsupported_language) may be a greeting, so
+ * it must not use up the tickets that money requests share (the review of
+ * PR 7020, a8c5a4b8). One definition: reason → env names and defaults.
+ */
+const MAX_UNSUPPORTED_TICKETS_PER_DAY_ENV = 'GATETEST_SUPPORT_MAX_UNSUPPORTED_TICKETS_PER_DAY';
+const MAX_UNSUPPORTED_TICKETS_PER_IP_ENV = 'GATETEST_SUPPORT_MAX_UNSUPPORTED_TICKETS_PER_IP_PER_DAY';
+const TICKET_SUB_CAPS = Object.freeze({
+  unsupported_language: Object.freeze({ globalEnv: MAX_UNSUPPORTED_TICKETS_PER_DAY_ENV, perIpEnv: MAX_UNSUPPORTED_TICKETS_PER_IP_ENV, global: 20, perIp: 1 }),
+});
+
+/**
+ * The ticket caps for a hand-off reason; a nonsense value counts as 0 (no
+ * automatic tickets). `sub` is that reason's own sub-cap, or null.
+ */
+function supportTicketCaps(env, reason = null) {
   const g = positiveIntEnv(env, MAX_TICKETS_PER_DAY_ENV, DEFAULT_MAX_TICKETS_PER_DAY);
   const ip = positiveIntEnv(env, MAX_TICKETS_PER_IP_ENV, DEFAULT_MAX_TICKETS_PER_IP_PER_DAY);
-  return { global: g.ok ? g.value : 0, perIp: ip.ok ? ip.value : 0 };
+  const def = reason && Object.prototype.hasOwnProperty.call(TICKET_SUB_CAPS, reason) ? TICKET_SUB_CAPS[reason] : null;
+  let sub = null;
+  if (def) {
+    const sg = positiveIntEnv(env, def.globalEnv, def.global);
+    const sip = positiveIntEnv(env, def.perIpEnv, def.perIp);
+    sub = { scope: reason, global: sg.ok ? sg.value : 0, perIp: sip.ok ? sip.value : 0 };
+  }
+  return { global: g.ok ? g.value : 0, perIp: ip.ok ? ip.value : 0, sub };
 }
 
 /** Every support model call books its spend under a route starting with this. */
@@ -311,6 +334,9 @@ module.exports = {
   DEFAULT_MAX_TICKETS_PER_DAY,
   DEFAULT_MAX_TICKETS_PER_IP_PER_DAY,
   supportTicketCaps,
+  TICKET_SUB_CAPS,
+  MAX_UNSUPPORTED_TICKETS_PER_DAY_ENV,
+  MAX_UNSUPPORTED_TICKETS_PER_IP_ENV,
   DEFAULT_MAX_CALLS_PER_CONVERSATION,
   DEFAULT_MAX_CALLS_PER_IP_PER_DAY,
   SUPPORT_ROUTE_PREFIX,

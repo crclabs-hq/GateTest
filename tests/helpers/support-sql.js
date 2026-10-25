@@ -166,8 +166,17 @@ function supportSql({ scans = [], subscriptions = [] } = {}) {
       if (r && r.calls > 0) { r.calls -= 1; r.escalations -= esc; state.ipCalls.set(k, r.calls); }
       return [];
     }
-    if (t.startsWith('with ip as ( insert into support_ticket_day')) {
-      const [ipKey, day, perIp, perIp2, day2, global, global2] = values;
+    if (t.startsWith('with sub_ip as ( insert into support_ticket_day')) {
+      const [subIp, day, subIp2, subPerIp, subPerIp2, subGlobal, , subGlobalCap, subGlobalCap2, ipKey, , perIp, subIp3, perIp2, , global, global2] = values;
+      if (subIp !== null) {
+        const si = state.ticketDay.get(`${subIp}|${day}`) || 0;
+        if (!(subPerIp > 0) || !(si < subPerIp2)) return [{ ip_n: null, global_n: null }];
+        state.ticketDay.set(`${subIp}|${day}`, si + 1);
+        const sg = state.ticketDay.get(`${subGlobal}|${day}`) || 0;
+        if (!(subGlobalCap > 0) || !(sg < subGlobalCap2)) return [{ ip_n: null, global_n: null }];
+        state.ticketDay.set(`${subGlobal}|${day}`, sg + 1);
+      }
+      void subIp2; void subIp3;
       const ip = state.ticketDay.get(`${ipKey}|${day}`) || 0;
       if (!(perIp > 0) || !(ip < perIp2)) return [{ ip_n: null, global_n: null }];
       state.ticketDay.set(`${ipKey}|${day}`, ip + 1);

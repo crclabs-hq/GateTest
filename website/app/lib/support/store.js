@@ -266,13 +266,36 @@ async function takeMessageSlot(sql, { ipKey, max, now = new Date() }) {
  * by concurrent requests (tests/heavy/support-store-pg.test.js). The global
  * row is taken only when the client row was; when the global cap refuses,
  * the client's slot stays spent — that errs toward fewer tickets, never more.
+ *
+ * `sub` (budget.supportTicketCaps: a reason's own sub-cap, or null) adds two
+ * rows taken FIRST in the same statement — `<reason>:<client>` and
+ * `<reason>:global` — and the shared rows are taken only when both were.
+ * Without `sub` those two inserts select nothing.
+ * @param {{ ipKey: string, now?: Date, perIp: number, global: number,
+ *   sub?: { scope: string, perIp: number, global: number } | null }} k
  * @returns {Promise<boolean>}
  */
-async function takeTicketSlot(sql, { ipKey, now = new Date(), perIp, global }) {
+async function takeTicketSlot(sql, { ipKey, now = new Date(), perIp, global, sub = null }) {
   const day = dayOf(now);
-  const rows = await sql`WITH ip AS (
+  const subIp = sub ? `${sub.scope}:${ipKey}` : null;
+  const subGlobal = sub ? `${sub.scope}:global` : null;
+  const subPerIp = sub ? sub.perIp : 0;
+  const subGlobalCap = sub ? sub.global : 0;
+  const rows = await sql`WITH sub_ip AS (
       INSERT INTO support_ticket_day (scope, day, n)
-      SELECT ${ipKey}, ${day}::date, 1 WHERE ${perIp}::int > 0
+      SELECT ${subIp}::text, ${day}::date, 1 WHERE ${subIp}::text IS NOT NULL AND ${subPerIp}::int > 0
+      ON CONFLICT (scope, day) DO UPDATE SET n = support_ticket_day.n + 1
+      WHERE support_ticket_day.n < ${subPerIp}::int
+      RETURNING n
+    ), sub_g AS (
+      INSERT INTO support_ticket_day (scope, day, n)
+      SELECT ${subGlobal}::text, ${day}::date, 1 FROM sub_ip WHERE ${subGlobalCap}::int > 0
+      ON CONFLICT (scope, day) DO UPDATE SET n = support_ticket_day.n + 1
+      WHERE support_ticket_day.n < ${subGlobalCap}::int
+      RETURNING n
+    ), ip AS (
+      INSERT INTO support_ticket_day (scope, day, n)
+      SELECT ${ipKey}, ${day}::date, 1 WHERE ${perIp}::int > 0 AND (${subIp}::text IS NULL OR EXISTS (SELECT 1 FROM sub_g))
       ON CONFLICT (scope, day) DO UPDATE SET n = support_ticket_day.n + 1
       WHERE support_ticket_day.n < ${perIp}::int
       RETURNING n

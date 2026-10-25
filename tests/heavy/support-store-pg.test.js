@@ -115,6 +115,18 @@ describe('support store on a real PostgreSQL', { skip }, () => {
     assert.equal(ipRows.total, 20);
   });
 
+  it('a reason sub-cap (unsupported_language) holds under concurrency and leaves the shared cap for others', async () => {
+    const day = new Date('2026-10-29T08:00:00Z');
+    const sub = { scope: 'unsupported_language', perIp: 1, global: 4 };
+    const one = await Promise.all(Array.from({ length: 10 }, () => store.takeTicketSlot(sql, { ipKey: 'ip-ul', now: day, perIp: 3, global: 100, sub })));
+    assert.equal(one.filter(Boolean).length, 1, 'one per client');
+    const many = await Promise.all(Array.from({ length: 20 }, (_, i) => store.takeTicketSlot(sql, { ipKey: `ip-ul-${i}`, now: day, perIp: 3, global: 100, sub })));
+    assert.equal(many.filter(Boolean).length, 3, 'the sub-cap global row (4) holds: 1 + 3');
+    const [g] = await sql`SELECT n FROM support_ticket_day WHERE scope = 'global' AND day = '2026-10-29'`;
+    assert.equal(g.n, 4, 'only sub-cap winners spent the shared global row');
+    assert.equal(await store.takeTicketSlot(sql, { ipKey: 'ip-ul', now: day, perIp: 3, global: 100 }), true, 'a money ticket from the same client still files');
+  });
+
   it('20 concurrent escalations on one conversation: exactly the escalation sub-cap, the refused rolled back', async () => {
     const id = await store.createConversation(sql, { channel: 'web', now: NOW });
     const c = store.supportCounters(sql);

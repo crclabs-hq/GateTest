@@ -198,8 +198,22 @@ const FOREIGN_MONEY_LATIN = new RegExp(String.raw`\b(?:` + [
   String.raw`hoan\s+(?:lai\s+)?tien|huy\s+(?:dang\s+k[yi]|goi|thue\s+bao|dich\s+vu)|(?:tra|lay)\s+lai\s+tien`,
   // Indonesian / Malay: refund, cancel, unsubscribe, give the money back
   String.raw`pengembalian\w*|kembalikan\s+(?:uang|dana)|uang\s+(?:saya\s+)?kembali|batalkan\w*|pembatalan\w*|batal\s+(?:langganan|berlangganan)|berhenti\s+berlangganan|bayaran\s+balik`,
+  // Indonesian with the English word: "saya mau refund", "minta refund dong"
+  String.raw`(?:mau|ingin|minta|butuh|perlu|tolong)\s+(?:\w+\s+){0,2}?(?:di)?refund\w*|refund\w*\s+(?:dong|ya|saya|uang|dana)`,
 ].join('|') + ')', 'i');
 
+/**
+ * Cancelling a scan moves no money (review a8c5a4b8: "jak anulować skan?",
+ * "taramayı nasıl iptal ederim?"). Removed before the rules above run, but
+ * only when the message names no subscription, plan, money or card at all
+ * — "anuluj subskrypcję i skan" stays money.
+ */
+const FOREIGN_CANCEL_SCAN = /\b(?:(?:anuluj\w*|anulowa\w*|batalkan\w*)\s+(?:(?:ten|to|ta|nasz\w*|moj\w*)\s+)?(?:skan\w*|scan\w*|analiz\w*|zadani\w*|pemindaian|pindaian|build\w*|job\w*)|(?:tarama\w*|scan\w*|analiz\w*|build\w*|job\w*)\s+(?:(?:nasil|nasl|hemen|simdi)\s+)?iptal\w*)\b/g;
+const FOREIGN_SUBSCRIPTION_OR_MONEY = /\b(?:abone\w*|uyelik\w*|subskrypc\w*|abonament\w*|langganan|berlangganan|dang\s+k[yi]|goi|thue\s+bao|plan\w*|para\w*|ucret\w*|pieni\w*|oplat\w*|kwot\w*|kart\w*|uang|dana|biaya|tien|pro|team)\b/;
+
+// Review a8c5a4b8: charge verbs and "twice" in TR/PL/VI/ID, and the money nouns one needs beside it.
+const CHARGE_VERB = String.raw`cekil\w*|obciaz\w*|pobran\w*|pobral\w*|terpotong|dipotong|potong\w*|iki\s+(?:kez|kere|defa)|dwa\s+razy|dwukrotnie|hai\s+lan|dua\s+kali`;
+const CHARGE_MONEY = String.raw`para\w*|ucret\w*|pieni\w*|oplat\w*|kwot\w*|kart\w*|konto|uang|dana|biaya|tien|phi|tagihan|pembayaran|odeme\w*|platnosc\w*`;
 const POSSESSIVE = String.raw`(?:mi|mis|nuestro|nuestra|meu|minha|meus|minhas|nosso|nossa|mon|mes|notre|nos|mein|meine|meinem|meinen|unser|unsere|unseren|mijn|ons|onze|il\s+mio|i\s+miei|mio|miei|nostri|nostro)`;
 const MONEY_NOUN = String.raw`(?:dinero|dinheiro|argent|geld|denaro|soldi|pago|pagos|pagamento|pagamentos|paiement|paiements|zahlung|zahlungen|betaling|betalingen)`;
 const FOREIGN_AMBIGUOUS_LATIN = [
@@ -207,9 +221,14 @@ const FOREIGN_AMBIGUOUS_LATIN = [
   // A charge or debit, in any form: "me cobraron", "prélèvement", "abgebucht", "addebito", "afgeschreven"
   /\b(?:(?:me|nos|lhe|te)\s+(?:(?:han|ha|foi|fue|fueron)\s+)?cobr\w*|cobrad[oa]s?|prelev\w*|abbuch\w*|abgebucht|addebit\w*|afschrijving\w*|afgeschreven)\b/i,
   // Paid or billed twice
-  /\b(?:dos\s+veces|duas\s+vezes|deux\s+fois|zweimal|doppelt|due\s+volte|twee\s+keer|en\s+double|em\s+dobro|in\s+doppio|iki\s+(?:kez|kere|defa)|dwa\s+razy|dwukrotnie|hai\s+lan|dua\s+kali)\b/i,
-  // Turkish, Polish, Vietnamese, Indonesian: my money; money taken or charged
-  /\b(?:moje\s+pieniadze|moich\s+pieniedzy|uang\s+(?:saya|kami)|tien\s+cua\s+(?:toi|chung\s+toi)|parami|paramizi|cekildi|obciaz\w*|pobrano|pobrali|terpotong|dipotong|ditagih|tru\s+tien)\b/i,
+  /\b(?:dos\s+veces|duas\s+vezes|deux\s+fois|zweimal|doppelt|due\s+volte|twee\s+keer|en\s+double|em\s+dobro|in\s+doppio)\b/i,
+  // Turkish, Polish, Vietnamese, Indonesian: my money; billed; money deducted
+  /\b(?:moje\s+pieniadze|moich\s+pieniedzy|uang\s+(?:saya|kami)|tien\s+cua\s+(?:toi|chung\s+toi)|parami|paramizi|ditagih|tru\s+tien)\b/i,
+  // A verb that is a charge only beside money (review a8c5a4b8): Polish
+  // "obciążenie"/"pobrano" are also load/downloaded, Indonesian "dipotong"
+  // truncated, Turkish "çekildi" fetched, and "dua kali", "hai lần" are only
+  // "twice". So each needs a money noun within four words, either side.
+  new RegExp(String.raw`\b(?:${CHARGE_VERB})\b(?:\W+\w+){0,4}?\W+(?:${CHARGE_MONEY})\b|\b(?:${CHARGE_MONEY})\b(?:\W+\w+){0,4}?\W+(?:${CHARGE_VERB})\b`, 'i'),
 ];
 // A billing noun (invoice, payment, charge): a person unless a price question.
 const FOREIGN_BILLING_LATIN = /\b(?:factur\w*|fatura\w*|rechnung\w*|fattur\w*|factuur\w*|cobranca\w*|cobro|cobros|faktur\w*|platnosc\w*|odeme\w*|tagihan\w*|pembayaran\w*|hoa\s+don|thanh\s+toan)\b/i;
@@ -267,29 +286,139 @@ function foldForMatch(message) {
  * a question (measured in the review of PR 7019, cb7b582d). Such a message
  * goes to a person (fail-safe), whatever it says.
  *
- * "Mostly" is the share of LETTERS (\p{L}) whose Unicode script is neither
- * covered nor Common/Inherited (digits, punctuation, emoji, the kana
- * prolonged sound mark), out of the letters that have a script. Measured on
- * 37 hand-written messages (the PR has the table): every message in an
- * uncovered script, even with brand names beside it ("GateTest ใช้กับ
- * GitHub ได้ไหม", 0.39), reached 0.39 or more; every covered message with
- * an uncovered word or name ("Can I name my project Проект?", 0.26) stayed
- * at 0.26 or less. The threshold is set inside that gap, on the
- * fail-safe side: one third.
+ * Two triggers:
+ *   1. uncoveredShare ≥ 1/3: the share of LETTERS (\p{L}) whose Unicode
+ *      script is neither covered nor Common/Inherited, out of the letters
+ *      that have a script — counted AFTER removing what is not language:
+ *      any token holding / . : @ or a digit (URLs, repo paths, e-mail
+ *      addresses, order numbers, versions), code in backticks, and product and brand names (the
+ *      fact sheet's capitalised `names` and BRAND_NAMES). The review of
+ *      PR 7020 (a8c5a4b8) showed that context counted as Latin letters
+ *      hid real refund requests ("хочу возврат, invoice INV-1234, order
+ *      ORDER-5678, repo github.com/acme/app" was 0.15).
+ *   2. uncoveredRun: two or more consecutive words in an uncovered script,
+ *      when the message would otherwise be answered as a question. A run of
+ *      capitalised words in a cased script is a name ("Дмитрий Иванов") and
+ *      does not count; nor do one-letter words (maths: "α β") or code in
+ *      backticks.
+ * The measurement behind 1/3 is in the PR.
  */
 const COVERED_SCRIPT = /[\p{Script=Latin}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const NO_SCRIPT = /[\p{Script=Common}\p{Script=Inherited}]/u;
 const UNSUPPORTED_SHARE = 1 / 3;
 
-/** The share (0–1) of the message's letters that are in a script the classifier does not cover. */
-function uncoveredShare(message) {
+// Brand and product names that are not the customer's language. The fact
+// sheet's names with a capital letter are product names ("Full Scan",
+// "WordPress Health Check"); its lower-case names are topic words and stay.
+const BRAND_NAMES = ['GateTest', 'Gluecron', 'GitHub', 'GitHub Actions', 'Actions', 'GitLab', 'Bitbucket', 'Stripe', 'npm', 'Node', 'VS Code', 'Slack', 'Jira', 'Vercel', 'Docker', 'JavaScript', 'TypeScript', 'Python', 'CI', 'PR', 'API', 'SDK', 'MCP', 'CLI', 'OWASP'];
+const SHEET_NAMES = require('../../data/support-facts.json').facts.flatMap((f) => f.names || []).filter((n) => /[A-Z]/.test(n));
+const escapeRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const BRAND_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:` + [...new Set([...BRAND_NAMES, ...SHEET_NAMES])]
+  .sort((a, b) => b.length - a.length)
+  .map((n) => n.trim().split(/\s+/).map(escapeRe).join(String.raw`\s+`))
+  .join('|') + String.raw`)(?![\p{L}\p{N}])`, 'giu');
+// A token that is an address, a path, a number or a version, not a word.
+const NOT_LANGUAGE_TOKEN = /[/.:@\d]/u;
+
+/** Code in backticks or a fenced block is not the customer's language. */
+function withoutCode(text) {
+  return text.replace(/```[\s\S]*?```|`[^`]*`/g, ' . ');
+}
+
+/** The message without what is not language: URL/path/number/e-mail tokens and product names. */
+function languageOnly(message) {
+  return withoutCode(String(message || '').normalize('NFKC'))
+    .split(/\s+/)
+    .map((t) => t.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, ''))
+    .filter((t) => t && !NOT_LANGUAGE_TOKEN.test(t))
+    .join(' ')
+    .replace(BRAND_RE, ' ');
+}
+
+const isUncoveredLetter = (ch) => !COVERED_SCRIPT.test(ch) && !NO_SCRIPT.test(ch);
+
+function letterCounts(text) {
   let covered = 0;
   let uncovered = 0;
-  for (const ch of String(message || '').normalize('NFKC').match(/\p{L}/gu) || []) {
+  for (const ch of text.match(/\p{L}/gu) || []) {
     if (COVERED_SCRIPT.test(ch)) covered += 1;
     else if (!NO_SCRIPT.test(ch)) uncovered += 1;
   }
-  return uncovered === 0 ? 0 : uncovered / (covered + uncovered);
+  return { covered, uncovered };
+}
+
+/**
+ * The share (0–1) of the message's language letters that are in a script
+ * the classifier does not cover. In a message that also has covered words,
+ * a run of capitalised words in a cased script is a name ("my colleague
+ * Дмитрий Иванов") and is not counted; a message with nothing else, or a
+ * phrase in that script ("Как настроить"), is.
+ */
+function uncoveredShare(message) {
+  const text = languageOnly(message);
+  const all = letterCounts(text);
+  if (all.uncovered === 0) return 0;
+  let { covered, uncovered } = all;
+  if (covered > 0) {
+    for (const run of uncoveredRunsOf(text)) {
+      if (run.every(isNameWord)) uncovered -= letterCounts(run.join(' ')).uncovered;
+    }
+  }
+  return uncovered <= 0 ? 0 : uncovered / (covered + uncovered);
+}
+
+const WORDS = typeof Intl === 'object' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('und', { granularity: 'word' }) : null;
+
+/** The message's segments: { segment, isWordLike }. Thai and other unspaced scripts are split into words. */
+function segmentsOf(text) {
+  if (WORDS) return [...WORDS.segment(text)];
+  return text.split(/(\s+)/).filter(Boolean).map((segment) => ({ segment, isWordLike: /\p{L}/u.test(segment) }));
+}
+
+/** How many words the message has (Intl.Segmenter, so unspaced scripts count properly). */
+function wordCount(message) {
+  return segmentsOf(String(message || '').normalize('NFKC')).filter((s) => s.isWordLike).length;
+}
+
+/**
+ * True when the message holds two or more consecutive words in an uncovered
+ * script (trigger 2): words separated only by spaces (or nothing, in an
+ * unspaced script), each with 2+ letters, all of them uncovered. Code in
+ * backticks is ignored; a run whose words are all capitalised in a cased
+ * script is a name.
+ */
+function uncoveredRun(message) {
+  const text = withoutCode(String(message || '').normalize('NFKC'));
+  return uncoveredRunsOf(text, 2).some((run) => run.length >= 2 && !run.every(isNameWord));
+}
+
+/** A capitalised word in a cased script ("Иван"; not "ИВАН", not Thai). */
+function isNameWord(w) {
+  const first = w[0];
+  const rest = w.slice(1);
+  return first !== first.toLowerCase() && rest === rest.toLowerCase();
+}
+
+/**
+ * Runs of consecutive words written wholly in uncovered scripts, with at
+ * least `minLetters` letters each, separated only by spaces (or nothing,
+ * in an unspaced script).
+ */
+function uncoveredRunsOf(text, minLetters = 1) {
+  const runs = [];
+  let run = [];
+  const end = () => { if (run.length) runs.push(run); run = []; };
+  for (const { segment, isWordLike } of segmentsOf(text)) {
+    if (isWordLike) {
+      const letters = segment.match(/\p{L}/gu) || [];
+      if (letters.length >= minLetters && letters.length > 0 && letters.every(isUncoveredLetter)) { run.push(segment); continue; }
+      end();
+    } else if (!/^\s+$/u.test(segment)) {
+      end();
+    }
+  }
+  end();
+  return runs;
 }
 
 /** The foreign money stem `word` (folded, a-z) is within one edit of, or null. */
@@ -311,7 +440,8 @@ function foreignStemOf(word) {
  * ambiguous about money in one (fail-safe). The English rules run after it.
  */
 function foreignMoney(message) {
-  const f = foldForMatch(message);
+  const folded = foldForMatch(message);
+  const f = FOREIGN_SUBSCRIPTION_OR_MONEY.test(folded) ? folded : folded.replace(FOREIGN_CANCEL_SCAN, ' ');
   if (FOREIGN_MONEY.test(f) || FOREIGN_MONEY_LATIN.test(f)) return true;
   if (CJK_MONEY.some((stem) => f.includes(stem))) return true;
   if ((f.match(/[a-z]+/g) || []).some((w) => foreignStemOf(w))) return true;
@@ -474,7 +604,9 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   for (const re of MONEY_PHRASES) if (re.test(mm)) return { intent: 'money_action' };
   for (const re of MONEY_DONE) if (re.test(mm)) return { intent: 'money_action', detail: 'reported-done' };
   for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
+  // Trigger 2: a question with a phrase in a script none of the rules read.
+  if (uncoveredRun(m)) return { intent: 'unsupported_language', detail: 'uncovered-run' };
   return { intent: 'question' };
 }
 
-module.exports = { classify, moneyStemOf, foreignMoney, foreignStemOf, foldForMatch, uncoveredShare, UNSUPPORTED_SHARE, notMoneyTemplate, NOT_MONEY_TEMPLATES, MAX_MESSAGE_CHARS };
+module.exports = { classify, moneyStemOf, foreignMoney, foreignStemOf, foldForMatch, uncoveredShare, uncoveredRun, wordCount, languageOnly, UNSUPPORTED_SHARE, notMoneyTemplate, NOT_MONEY_TEMPLATES, MAX_MESSAGE_CHARS };

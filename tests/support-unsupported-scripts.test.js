@@ -21,7 +21,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { classify, uncoveredShare, UNSUPPORTED_SHARE } = require('../website/app/lib/support/intent');
+const { classify, uncoveredShare, uncoveredRun, wordCount, UNSUPPORTED_SHARE } = require('../website/app/lib/support/intent');
 const { handleStatelessMessage, TICKET_REASONS } = require('../website/app/lib/support/chat-handler');
 const { answerQuestion } = require('../website/app/lib/support/engine');
 const { COPY, compose } = require('../website/app/lib/support/copy');
@@ -180,4 +180,147 @@ describe('covered languages are unchanged', () => {
   for (const [m, intent] of UNCHANGED) {
     it(`${intent}: ${JSON.stringify(m)}`, () => assert.equal(classify(m).intent, intent));
   }
+});
+
+// =============================================================================
+// Review of PR 7020 at bf966a6d (comment a8c5a4b8). Written red first.
+// =============================================================================
+
+// Ordinary context (URLs, repo paths, order numbers, product names) counted
+// as Latin letters and kept these real refund requests under 1/3 (share on
+// bf966a6d in brackets). Each must reach a person.
+const CONTEXT_PADDED = [
+  'верните деньги https://gatetest.io/pricing GateTest GitHub', // 0.27
+  'верните деньги за GateTest Full Scan on github.com/acme/app please', // 0.27
+  'хочу возврат, invoice INV-1234, order ORDER-5678, repo github.com/acme/app', // 0.15
+  'верните деньги GateTest GitHub Actions continuous integration', // 0.24
+  'मेरा पैसा वापस करो GateTest GitHub Actions pricing', // 0.24
+  'ขอเงินคืน GateTest GitHub Actions workflow', // 0.19
+  'επιστροφή χρημάτων please for GateTest Full Scan on GitHub repository acme', // 0.27
+];
+
+// Over-routing pins: these stay as they were on main.
+const NOT_OVER_ROUTED = [
+  'what is α β in the formula', 'is the σ μ ratio in the report the standard deviation?', 'does sin θ cos φ work in the maths check',
+  'the 🚀 emoji 🙂 breaks my build', 'why does console.log("привет") print ??? in the CI log',
+  'my test has `assert.equal(greet(), "привет мир")` and it fails', 'my colleague Дмитрий Иванов cannot log in to GateTest',
+  'Ivan Petrov here — Иван Петров — how do I add a repo?', 'Can I name my project Проект?',
+];
+
+// TR/PL/VI/ID words that are not money: a charge verb or "twice" needs a money noun.
+const NOT_MONEY_LATIN = [
+  'obciążenie serwera jest wysokie', // Polish: server load
+  'pobrano 3 pliki', 'pobrali repozytorium', // Polish: downloaded
+  'log dipotong setelah 100 baris', 'output terpotong', // Indonesian: truncated
+  'veriler çekildi', // Turkish: fetched
+  'dua kali scan per hari?', // Indonesian: twice a day
+  'Hai Lan is my colleague',
+  'jak anulować skan?', 'anuluj skanowanie', // Polish: cancel a scan
+  'taramayı nasıl iptal ederim?', 'tarama iptal', // Turkish: cancel a scan
+];
+
+// …and with a money noun they are money.
+const MONEY_LATIN_WITH_NOUN = [
+  'pobrano pieniądze dwa razy', 'obciążono moją kartę dwukrotnie', 'uang saya dipotong dua kali',
+  'param iki kez çekildi', 'bị trừ tiền hai lần', 'saya mau refund', 'saya ditagih dua kali', 'anuluj subskrypcję i skan',
+];
+
+describe('review a8c5a4b8: context does not hide an uncovered-script message', () => {
+  for (const m of CONTEXT_PADDED) {
+    it(`unsupported_language: ${JSON.stringify(m)}`, async () => {
+      assert.equal(classify(m).intent, 'unsupported_language');
+      assert.equal((await statelessReply(m)).handoff.reason, 'unsupported_language');
+    });
+  }
+
+  it('with context removed, every padded request reaches 1/3 and no pin does', () => {
+    for (const m of CONTEXT_PADDED) assert.ok(uncoveredShare(m) >= UNSUPPORTED_SHARE, `${m}: ${uncoveredShare(m)}`);
+    for (const m of NOT_OVER_ROUTED) assert.ok(uncoveredShare(m) < UNSUPPORTED_SHARE, `${m}: ${uncoveredShare(m)}`);
+  });
+
+  it('URLs, paths, numbers, e-mail addresses and product names are not counted', () => {
+    assert.equal(uncoveredShare('верните деньги https://gatetest.io/pricing GateTest GitHub'), 1);
+    assert.equal(uncoveredShare('деньги a@b.example INV-1234 v2 GitLab Bitbucket Quick Scan'), 1);
+    assert.equal(uncoveredShare('https://gatetest.io GateTest'), 0, 'nothing left');
+  });
+
+  it('two consecutive words in an uncovered script go to a person when the message would be a question', () => {
+    assert.equal(uncoveredRun('please help верните деньги for my repo and the docs and the pricing page'), true);
+    assert.equal(classify('please help верните деньги for my repo and the docs and the pricing page').intent, 'unsupported_language');
+    assert.equal(uncoveredRun('my colleague Дмитрий Иванов'), false, 'a capitalised name');
+    assert.equal(uncoveredRun('what is α β'), false, 'single letters');
+    assert.equal(uncoveredRun('`print("привет мир")`'), false, 'code span');
+  });
+
+  for (const m of NOT_OVER_ROUTED) {
+    it(`not unsupported_language: ${JSON.stringify(m)}`, () => assert.notEqual(classify(m).intent, 'unsupported_language'));
+  }
+});
+
+describe('review a8c5a4b8: TR/PL/VI/ID charge and cancel words need money', () => {
+  for (const m of NOT_MONEY_LATIN) it(`question: ${JSON.stringify(m)}`, () => assert.equal(classify(m).intent, 'question'));
+  for (const m of MONEY_LATIN_WITH_NOUN) it(`money_action: ${JSON.stringify(m)}`, () => assert.equal(classify(m).intent, 'money_action'));
+});
+
+describe('review a8c5a4b8: unsupported_language tickets have their own cap', () => {
+  const { handleChat, AGENT_ENABLED_ENV } = require('../website/app/lib/support/chat-handler');
+  const budget = require('../website/app/lib/support/budget');
+  const { supportSql } = require('./helpers/support-sql');
+  const { scriptedFetch } = require('./helpers/support-deps');
+  const { RateLimiter, PRESETS } = require('../lib/rate-limit');
+  const NOW = new Date('2026-10-25T09:00:00Z');
+  const env = (extra = {}) => ({ SESSION_SECRET: 'test-session-secret-not-real', GATETEST_SALES_PAUSED: '0', [AGENT_ENABLED_ENV]: '1', ...extra }); // gluecron:allow-secret
+  function mail() { const sent = []; const d = async (m) => { sent.push(m); return { ok: true, id: `m${sent.length}` }; }; d.sent = sent; return d; }
+  const turn = (sql, { message, ip, deliver, e = env(), i = 0 }) => handleChat({
+    body: { message, contactEmail: `c${i}@example.com` }, session: null, clientIp: () => ip, env: e, getSql: () => sql, deliver,
+    statelessLimiter: new RateLimiter({ ...PRESETS.chat, now: () => NOW.getTime() }), fetch: scriptedFetch([]), now: new Date(NOW.getTime() + i * 61_000),
+  });
+  const LONG = 'здравствуйте, я хочу вернуть деньги за подписку';
+
+  it('one definition: 20 a day in all and 1 per client by default, beside the shared cap', () => {
+    const caps = budget.supportTicketCaps({}, 'unsupported_language');
+    assert.deepEqual(caps.sub, { scope: 'unsupported_language', global: 20, perIp: 1 });
+    assert.equal(budget.supportTicketCaps({}, 'money_action').sub, null);
+    assert.equal(caps.global, budget.DEFAULT_MAX_TICKETS_PER_DAY);
+  });
+
+  it('a client files one unsupported_language ticket a day; a money ticket after it still files', async () => {
+    const sql = supportSql(); const deliver = mail();
+    const a = await turn(sql, { message: LONG, ip: '198.51.100.1', deliver, i: 0 });
+    const b = await turn(sql, { message: `${LONG} пожалуйста`, ip: '198.51.100.1', deliver, i: 1 });
+    assert.equal(a.body.handoff.ticket, 'filed');
+    assert.equal(b.body.handoff.ticket, 'none');
+    assert.ok(b.body.text.includes(SUPPORT_EMAIL));
+    const c = await turn(sql, { message: 'I want a refund', ip: '198.51.100.1', deliver, i: 2 });
+    assert.equal(c.body.handoff.ticket, 'filed');
+    assert.equal(deliver.sent.length, 2);
+  });
+
+  it('the global sub-cap holds across clients and does not use up the shared cap', async () => {
+    const sql = supportSql(); const deliver = mail();
+    const e = env({ [budget.MAX_UNSUPPORTED_TICKETS_PER_DAY_ENV]: '2' });
+    for (let i = 0; i < 4; i += 1) await turn(sql, { message: LONG, ip: `198.51.100.${i}`, deliver, e, i });
+    assert.equal(deliver.sent.length, 2);
+    const r = await turn(sql, { message: 'I want a refund', ip: '198.51.100.9', deliver, e, i: 9 });
+    assert.equal(r.body.handoff.ticket, 'filed');
+  });
+
+  it('fewer than 3 words: a person is named, no ticket is filed', async () => {
+    for (const m of ['Привет', 'верните деньги', 'ขอเงิน']) {
+      assert.ok(wordCount(m) < 3, m);
+      const sql = supportSql(); const deliver = mail();
+      const r = await turn(sql, { message: m, ip: '198.51.100.20', deliver });
+      assert.equal(r.body.handoff.reason, 'unsupported_language');
+      assert.equal(r.body.handoff.ticket, 'none');
+      assert.ok(r.body.text.includes(SUPPORT_EMAIL));
+      assert.equal(deliver.sent.length, 0);
+    }
+    assert.ok(wordCount('ขอเงินคืน GateTest') >= 3, 'Thai is segmented into words');
+  });
+
+  it('takeTicketSlot is still one statement', () => {
+    const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'website/app/lib/support/store.js'), 'utf8');
+    const fn = src.slice(src.indexOf('async function takeTicketSlot('), src.indexOf('\n}\n', src.indexOf('async function takeTicketSlot(')));
+    assert.equal((fn.match(/await sql`/g) || []).length, 1);
+  });
 });
