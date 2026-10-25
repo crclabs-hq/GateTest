@@ -91,6 +91,10 @@ SERVING="$(if_shaped "$(last_field serving)" "$SHA_RE")"
 BUILT="$(if_shaped "$(last_field built)" "$SHA_RE")"
 DEPLOY_NODE="$(if_shaped "$(last_field deployNode)" '^v?[0-9]+\.[0-9]+\.[0-9]+$')"
 DEPLOY_NPM="$(if_shaped "$(last_field deployNpm)" '^v?[0-9]+\.[0-9]+\.[0-9]+$')"
+# A count is decimal (bash would read a leading 0 as octal, and "08" would
+# end this script before it appended) and at most 9 digits; anything else is
+# unreadable, i.e. absent.
+if [[ "$PREV_COUNT" =~ ^[0-9]{1,9}$ ]]; then PREV_COUNT=$((10#$PREV_COUNT)); else PREV_COUNT=""; fi
 if [ -z "$PREV_COUNT" ]; then
   # No integer count: an older OnFailure line (null) was itself a failure,
   # exactly as pull-deploy.sh counts it; anything else starts from zero.

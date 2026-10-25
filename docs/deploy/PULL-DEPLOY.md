@@ -583,7 +583,8 @@ The appended line carries the record forward like every other non-success
 line (review of PR 6994): `consecutiveFailures` is the previous line's + 1
 (the killed run is one more failure) with `firstFailedAt` kept, and
 `serving`, `built`, `deployNode` and `deployNpm` are copied from the previous
-line — each only in its own well-formed shape, otherwise empty. `built` is
+line — each only in its own well-formed shape, otherwise empty (a count is
+read as decimal, at most 9 digits). `built` is
 copied, not measured (the unit has no app dir); the next tick measures it.
 
 **Logs** — everything `pull-deploy.sh` and (when it runs)

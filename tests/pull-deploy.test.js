@@ -25,163 +25,36 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
-const ROOT = path.resolve(__dirname, '..');
-const SCRIPT_PATH = path.join(ROOT, 'scripts', 'deploy', 'pull-deploy.sh');
-const bashCheck = spawnSync('bash', ['--version'], { encoding: 'utf8' });
-const HAVE_BASH = bashCheck.status === 0;
-// flock (util-linux) is what pull-deploy.sh uses to serialize ticks — real on
-// every Linux box and on GitHub's ubuntu-latest runners, but absent from Git
-// for Windows, which this repo is also authored and tested on. Skip with a
-// reason rather than pass vacuously: without flock, `flock -n 200` itself
-// fails with "command not found", which pull-deploy.sh's `if ! flock -n 200`
-// guard cannot tell apart from a real held lock — every test would silently
-// exercise the wrong branch instead of the deploy path it is supposed to.
-const flockCheck = HAVE_BASH ? spawnSync('bash', ['-c', 'command -v flock'], { encoding: 'utf8' }) : { status: 1 };
-const HAVE_FLOCK = flockCheck.status === 0;
-const SKIP_REAL_RUN = !HAVE_BASH ? 'bash not available' : (!HAVE_FLOCK ? 'flock not available (Linux/util-linux only — this box cannot exercise the real deploy path)' : false);
-
-const NEW_STUB = `#!/usr/bin/env bash
-set -euo pipefail
-: "\${STUB_RECORD_FILE:?STUB_RECORD_FILE not set}"
-{
-  echo "GATETEST_APP_DIR=\${GATETEST_APP_DIR:-}"
-  echo "DEPLOY_RECOVER=\${DEPLOY_RECOVER:-<unset>}"
-  echo "ARGS=$*"
-} > "$STUB_RECORD_FILE"
-if [ "\${STUB_EXIT:-0}" != "0" ]; then
-  exit "\${STUB_EXIT}"
-fi
-git fetch origin main
-git reset --hard origin/main
-exit 0
-`;
-
-const OLD_STUB = `#!/usr/bin/env bash
-# The box's OWN stale copy — pull-deploy.sh must never run this one. If it
-# ever does, the marker file below proves it.
-echo "OLD STUB RAN — pull-deploy used the box's stale copy, not origin/main" > "\${OLD_STUB_MARKER:?}"
-exit 42
-`;
-
-function git(cwd, ...args) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
-  assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
-  return r.stdout.trim();
-}
-
-/**
- * origin (bare) at v1 with OLD_STUB, box cloned from it (so the box's own
- * on-disk copy of deploy-on-box.sh is OLD_STUB). Returns paths + helpers;
- * `advance()` pushes v2 with NEW_STUB onto origin so the box is one commit
- * behind with a fast-forward available.
- */
-function makeBoxAtV1() {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-pull-deploy-'));
-  const origin = path.join(tmp, 'origin.git');
-  const box = path.join(tmp, 'box');
-  git(tmp, 'init', '-q', '--bare', '-b', 'main', origin);
-  git(tmp, 'clone', '-q', origin, box);
-  git(box, 'config', 'user.email', 't@example.invalid');
-  git(box, 'config', 'user.name', 't');
-  fs.mkdirSync(path.join(box, 'scripts', 'deploy'), { recursive: true });
-  fs.writeFileSync(path.join(box, 'app.txt'), 'v1\n');
-  fs.writeFileSync(path.join(box, 'scripts', 'deploy', 'deploy-on-box.sh'), OLD_STUB);
-  git(box, 'add', '-A');
-  git(box, 'commit', '-q', '-m', 'v1');
-  git(box, 'push', '-q', 'origin', 'main');
-  const originUrl = git(box, 'remote', 'get-url', 'origin');
-  return { tmp, box, origin, originUrl };
-}
-
-/** Push a v2 commit onto origin: app.txt changes, deploy-on-box.sh becomes NEW_STUB. Fast-forward from v1. */
-function advanceOriginLinear(tmp, origin) {
-  const up = path.join(tmp, 'up-linear');
-  git(tmp, 'clone', '-q', origin, up);
-  git(up, 'config', 'user.email', 't@example.invalid');
-  git(up, 'config', 'user.name', 't');
-  fs.mkdirSync(path.join(up, 'scripts', 'deploy'), { recursive: true });
-  fs.writeFileSync(path.join(up, 'app.txt'), 'v2\n');
-  fs.writeFileSync(path.join(up, 'scripts', 'deploy', 'deploy-on-box.sh'), NEW_STUB);
-  git(up, 'add', '-A');
-  git(up, 'commit', '-q', '-m', 'v2');
-  git(up, 'push', '-q', 'origin', 'main');
-  return git(up, 'rev-parse', 'HEAD');
-}
-
-/** Rewrite origin's history so the box's v1 is NOT an ancestor of the new tip (force-push simulation). */
-function rewriteOriginHistory(tmp, origin) {
-  const up = path.join(tmp, 'up-rewrite');
-  git(tmp, 'clone', '-q', origin, up);
-  git(up, 'config', 'user.email', 't@example.invalid');
-  git(up, 'config', 'user.name', 't');
-  // Amending the sole (root) commit produces an unrelated SHA — no ancestry
-  // link to the box's v1, exactly like a force-pushed / rebased main.
-  fs.writeFileSync(path.join(up, 'app.txt'), 'v1-rewritten\n');
-  git(up, 'add', '-A');
-  git(up, 'commit', '-q', '--amend', '-m', 'v1 rewritten (force-push simulation)');
-  git(up, 'push', '-q', '--force', 'origin', 'main');
-  return git(up, 'rev-parse', 'HEAD');
-}
-
-function envFor(box, tmp, extra) {
-  const statusFile = path.join(tmp, 'status.json');
-  const lockFile = path.join(tmp, 'pull-deploy.lock');
-  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
-  return {
-    env: {
-      ...process.env,
-      GATETEST_APP_DIR: box,
-      PULL_DEPLOY_STATUS_FILE: statusFile,
-      PULL_DEPLOY_LOCK: lockFile,
-      ...extra,
-    },
-    statusFile,
-    lockFile,
-  };
-}
-
-function run(box, tmp, extra = {}) {
-  const { env, statusFile, lockFile } = envFor(box, tmp, extra);
-  const r = spawnSync('bash', [SCRIPT_PATH], { cwd: box, encoding: 'utf8', env });
-  return { r, statusFile, lockFile };
-}
-
-// The status file is one JSON object per line, written fresh each tick — but
-// pull-deploy-onfailure.sh appends rather than replaces, so a killed run
-// between two ordinary ticks can leave more than one line behind. Read the
-// LAST non-empty line only, same as pull-deploy-status.js and pull-deploy.sh's
-// own `tail -n1` — parsing the whole file broke on exactly that appended shape
-// ("Unexpected non-whitespace character after JSON at position ... line 2").
-function readStatus(statusFile) {
-  const raw = fs.readFileSync(statusFile, 'utf8');
-  const lastLine = raw
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .pop();
-  return JSON.parse(lastLine);
-}
-
-// "up-to-date" needs the build ON DISK and the commit a deploy verified
-// SERVING to be the target, not just the checkout (2026-10-25). These two
-// helpers stand the box up in that state: a build marked with `sha` (outside
-// the repo, through PULL_DEPLOY_BUILT_COMMIT_FILE) and a previous status line
-// saying a deploy verified `sha` serving.
-function markBuilt(tmp, sha) {
-  const dir = path.join(tmp, 'build');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'BUILD_ID'), 'test-build\n');
-  const marker = path.join(dir, 'GATETEST_BUILT_COMMIT');
-  fs.writeFileSync(marker, `${sha}\n`);
-  return marker;
-}
-function seedStatus(tmp, fields) {
-  const line = {
-    at: '2026-10-25T06:00:00Z', before: '', after: '', result: 'deployed', reason: '',
-    consecutiveFailures: 0, firstFailedAt: '', run: '', ...fields,
-  };
-  fs.writeFileSync(path.join(tmp, 'status.json'), `${JSON.stringify(line)}\n`);
-}
+// The shared harness (throwaway origin + box, the stubs, the fakes): one
+// definition for this file and tests/pull-deploy-followups.test.js.
+const {
+  ROOT,
+  SCRIPT_PATH,
+  HAVE_BASH,
+  SKIP_REAL_RUN,
+  git,
+  makeBoxAtV1,
+  advanceOriginLinear,
+  rewriteOriginHistory,
+  envFor,
+  run,
+  readStatus,
+  markBuilt,
+  seedStatus,
+  ONFAILURE_PATH,
+  runOnFailure,
+  olderRunLine,
+  lastLineOf,
+  makeIncidentBox,
+  linkParserDeps,
+  T0,
+  tick,
+  deployCalls,
+  ON_BOX_TEXT,
+  onBoxEnv,
+  attemptRecord,
+  runToolchainStep,
+} = require('./helpers/pull-deploy-harness');
 
 // ── up to date: one fetch, no build ─────────────────────────────────────────
 
@@ -619,41 +492,6 @@ test('gatetest-pull-deploy-onfailure.service is a tiny oneshot that runs the onf
 // wrong cause for three days. The script now compares the failed unit's systemd
 // InvocationID with the "run" pull-deploy.sh wrote. `systemctl` is faked on
 // PATH (the real one has no unit to show on a test machine, and Windows has none).
-const ONFAILURE_PATH = path.join(ROOT, 'scripts', 'deploy', 'pull-deploy-onfailure.sh');
-const FAKE_SYSTEMCTL = `#!/usr/bin/env bash
-# fake: systemctl show -p PROPERTY --value UNIT
-case "\${3:-}" in
-  InvocationID) printf '%s\\n' "\${FAKE_INVOCATION_ID:-}" ;;
-  Result) printf '%s\\n' "\${FAKE_RESULT:-}" ;;
-esac
-`;
-
-function fakeSystemctlDir(tmp) {
-  const dir = path.join(tmp, 'fakebin');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'systemctl'), FAKE_SYSTEMCTL, { mode: 0o755 });
-  return dir;
-}
-
-/** Run the OnFailure script as systemd would, with the failed unit reporting `invocationId` / `result`. */
-function runOnFailure(tmp, statusFile, { invocationId = '', result = '' } = {}) {
-  const binDir = fakeSystemctlDir(tmp);
-  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH';
-  const env = { ...process.env, PULL_DEPLOY_STATUS_FILE: statusFile, FAKE_INVOCATION_ID: invocationId, FAKE_RESULT: result };
-  env[pathKey] = binDir + path.delimiter + (process.env[pathKey] || '');
-  return spawnSync('bash', [ONFAILURE_PATH], { encoding: 'utf8', env });
-}
-
-const olderRunLine = (run) => JSON.stringify({
-  at: '2026-01-01T00:00:00Z', before: 'a', after: 'a', result: 'up-to-date', reason: '',
-  consecutiveFailures: 0, firstFailedAt: '', run,
-});
-
-function lastLineOf(statusFile) {
-  const lines = fs.readFileSync(statusFile, 'utf8').split('\n').filter((l) => l.trim());
-  return { lines, last: JSON.parse(lines[lines.length - 1]) };
-}
-
 test('pull-deploy.sh and pull-deploy-onfailure.sh pass `bash -n`', { skip: !HAVE_BASH && 'bash not available' }, () => {
   for (const script of [SCRIPT_PATH, ONFAILURE_PATH]) {
     const r = spawnSync('bash', ['-n', script], { encoding: 'utf8' });
@@ -823,102 +661,6 @@ test('deploy-box.yml poll-pull-deploy job reports to the "Production deploy stal
 // build only when the build succeeds. It fails at its build step while
 // STUB_FAIL_FLAG exists, after printing output that includes a credential
 // shape and more lines than the tail keeps.
-const INCIDENT_STUB = `#!/usr/bin/env bash
-set -euo pipefail
-step() { echo "[deploy] step: $1"; }
-step sync
-git fetch -q origin main
-git reset -q --hard "\${PULL_DEPLOY_TARGET_COMMIT:-origin/main}"
-AFTER="$(git rev-parse HEAD)"
-echo "ARGS=$*" >> "\${STUB_RECORD_FILE:?}"
-step toolchain
-echo "[deploy] toolchain: node \${STUB_NODE:-v22.22.0}, npm \${STUB_NPM:-10.9.4}"
-if [ -n "\${STUB_TOOLCHAIN_FAIL:-}" ]; then
-  echo "[deploy] ERROR: toolchain: this box builds with Node \${STUB_NODE:-v22.22.0} but website/package.json requires Node >=20.9.0" >&2
-  exit 17
-fi
-if [ -n "\${STUB_NO_ENGINES:-}" ]; then
-  echo "[deploy] toolchain: no engines.node in this commit — floor not checked"
-else
-  echo "[deploy] toolchain: Node \${STUB_NODE:-v22.22.0} meets the build's floor >=20.9.0"
-fi
-step npm-install-root
-echo "install-line: added 812 packages"
-step build
-for i in $(seq 1 30); do echo "build-noise-line-$i"; done
-echo "GLUECRON_TOKEN=gcdt_box_secret_must_not_leak_1234"
-echo "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123"
-if [ -e "\${STUB_FAIL_FLAG:?}" ]; then
-  echo "npm ERR! code ELIFECYCLE"
-  exit 1
-fi
-mkdir -p website/.next
-echo built > website/.next/BUILD_ID
-printf '%s\\n' "$AFTER" > website/.next/GATETEST_BUILT_COMMIT
-printf 'node=%s\\nnpm=%s\\n' "\${STUB_NODE:-v22.22.0}" "\${STUB_NPM:-10.9.4}" > website/.next/GATETEST_BUILT_TOOLCHAIN
-step restart
-step health
-echo "[deploy] health: reports $AFTER"
-`;
-
-/** Origin moves to v2, whose deploy-on-box.sh is INCIDENT_STUB. */
-function advanceOriginWithIncidentStub(tmp, origin) {
-  const up = path.join(tmp, 'up-incident');
-  git(tmp, 'clone', '-q', origin, up);
-  git(up, 'config', 'user.email', 't@example.invalid');
-  git(up, 'config', 'user.name', 't');
-  fs.writeFileSync(path.join(up, 'app.txt'), 'v2\n');
-  fs.writeFileSync(path.join(up, 'scripts', 'deploy', 'deploy-on-box.sh'), INCIDENT_STUB);
-  // The box runs ITS OWN checkout's copy of the tail parser, as on the real box.
-  fs.copyFileSync(path.join(ROOT, 'scripts', 'deploy', 'deploy-log-tail.js'), path.join(up, 'scripts', 'deploy', 'deploy-log-tail.js'));
-  git(up, 'add', '-A');
-  git(up, 'commit', '-q', '-m', 'v2');
-  git(up, 'push', '-q', 'origin', 'main');
-  return git(up, 'rev-parse', 'HEAD');
-}
-
-/**
- * The box at v1, built and verified serving (marker in its own
- * website/.next, the default path), origin at v2. The parser's own
- * dependencies are reached from the checkout's scripts/deploy — link the
- * real repo's in so the box's copy of deploy-log-tail.js resolves them.
- */
-function makeIncidentBox() {
-  const b = makeBoxAtV1();
-  const v1 = git(b.box, 'rev-parse', 'HEAD');
-  fs.mkdirSync(path.join(b.box, 'website', '.next'), { recursive: true });
-  fs.writeFileSync(path.join(b.box, 'website', '.next', 'BUILD_ID'), 'v1-build\n');
-  fs.writeFileSync(path.join(b.box, 'website', '.next', 'GATETEST_BUILT_COMMIT'), `${v1}\n`);
-  fs.writeFileSync(path.join(b.box, 'website', '.next', 'GATETEST_BUILT_TOOLCHAIN'), 'node=v20.18.0\nnpm=10.8.2\n');
-  seedStatus(b.tmp, { before: v1, after: v1, result: 'deployed', serving: v1 });
-  const v2 = advanceOriginWithIncidentStub(b.tmp, b.origin);
-  return { ...b, v1, v2, failFlag: path.join(b.tmp, 'fail-build'), recordFile: path.join(b.tmp, 'stub-record.txt') };
-}
-
-/** Links the parser's dependencies (outside scripts/deploy) into the box checkout. */
-function linkParserDeps(box) {
-  for (const rel of ['src', path.join('scripts', 'lib'), 'website/app/lib']) {
-    const dest = path.join(box, rel);
-    if (fs.existsSync(dest)) continue;
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.symlinkSync(path.join(ROOT, rel), dest);
-  }
-}
-
-// The backoff's clock (PULL_DEPLOY_CLOCK_EPOCH). Every tick of a test names
-// its moment, so "the next timer tick" is T0 + 300, not however fast the test
-// machine is.
-const T0 = 1_800_000_000;
-
-function tick(b, clock = T0, extra = {}) {
-  linkParserDeps(b.box);
-  return run(b.box, b.tmp, {
-    PULL_DEPLOY_EXPECTED_ORIGIN: b.originUrl, STUB_RECORD_FILE: b.recordFile, STUB_FAIL_FLAG: b.failFlag,
-    PULL_DEPLOY_CLOCK_EPOCH: String(clock), ...extra,
-  });
-}
-const deployCalls = (b) => (fs.existsSync(b.recordFile) ? fs.readFileSync(b.recordFile, 'utf8').trim().split('\n') : []);
-
 test('2026-10-25 sequence: failed build -> failed/1; checkout current but build stale -> rebuild, failed/2; then deployed/0; then up-to-date/0', { skip: SKIP_REAL_RUN }, () => {
   const b = makeIncidentBox();
   try {
@@ -1128,22 +870,6 @@ test('deploy-log-tail CLI: line 1 the step, line 2 one JSON string literal', { s
 // ── deploy-on-box.sh: its own "nothing to do" and its health step ───────────
 // Run for real, cut at the line that starts the work, with curl faked on PATH:
 // a body for /api/platform-status, 200 for the smoke probes.
-const ON_BOX_TEXT = fs.readFileSync(path.join(ROOT, 'scripts', 'deploy', 'deploy-on-box.sh'), 'utf8').replace(/\r\n/g, '\n');
-const FAKE_HEALTH_CURL = `#!/usr/bin/env bash
-if [ -n "\${FAKE_CURL_ARGV_LOG:-}" ]; then printf '%s\\n' "$*" >> "$FAKE_CURL_ARGV_LOG"; fi
-for a in "$@"; do
-  if [ "$a" = "%{http_code}" ]; then printf '200'; exit 0; fi
-done
-printf '%s' "\${FAKE_PLATFORM_STATUS:-}"
-`;
-
-function onBoxEnv(tmp, extra) {
-  const bin = path.join(tmp, 'fakecurl');
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'curl'), FAKE_HEALTH_CURL, { mode: 0o755 });
-  return { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, ...extra };
-}
-
 test('deploy-on-box.sh at the target commit: "nothing to do" only when the build on disk AND the live site are that commit', { skip: !HAVE_BASH && 'bash not available' }, () => {
   const { tmp, box } = makeBoxAtV1();
   try {
@@ -1233,12 +959,6 @@ test('deploy-on-box.sh health step: exit 0 only when the public site reports the
 // Without it, "rebuild until built and serving" turns a deterministic build
 // failure into npm install + next build on the production box every five
 // minutes, and a failing health check into a restart every five minutes.
-
-const attemptRecord = (b) => {
-  const f = path.join(b.tmp, 'status.json.attempt');
-  if (!fs.existsSync(f)) return null;
-  return Object.fromEntries(fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => l.split('=')));
-};
 
 test('BACKOFF: three failing ticks on the same commit run deploy-on-box.sh fewer than three times; held ticks are "backoff", never healthy', { skip: SKIP_REAL_RUN }, () => {
   const b = makeIncidentBox();
@@ -1373,39 +1093,6 @@ test('deploy-log-tail: the two redactors leave no debris ("STRIPE_SECRET_KEY=[re
 // engines.node before installing anything, and marks the build with them;
 // pull-deploy.sh carries both into the status file.
 
-/** deploy-on-box.sh's toolchain step, run for real, with `node --version` faked on PATH. */
-function runToolchainStep(tmp, { nodeVersion, npmVersion = '10.9.4', engines, noNode = false, pkg }) {
-  const fnOf = (name) => {
-    const m = ON_BOX_TEXT.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'));
-    assert.ok(m, `deploy-on-box.sh defines ${name}()`);
-    return m[0];
-  };
-  // The whole step: from its marker to the next one.
-  const start = ON_BOX_TEXT.indexOf('step toolchain');
-  const end = ON_BOX_TEXT.indexOf('step build-lock', start);
-  assert.ok(start > 0 && end > start, 'the toolchain step is in deploy-on-box.sh');
-  const work = fs.mkdtempSync(path.join(tmp, 'tc-'));
-  fs.mkdirSync(path.join(work, 'website'));
-  // pkg: the raw website/package.json text (null: no file at all).
-  const pkgText = pkg !== undefined ? pkg : JSON.stringify(engines === undefined ? { name: 'website' } : { name: 'website', engines: { node: engines } });
-  if (pkgText !== null) fs.writeFileSync(path.join(work, 'website', 'package.json'), pkgText);
-  const bin = path.join(work, 'bin');
-  fs.mkdirSync(bin);
-  // `node --version` is the box's; every other node call (the floor reader) is
-  // real. noNode: a node that cannot run at all (127 for everything) — the
-  // runner's own node may sit anywhere on PATH, so it is shadowed, not removed.
-  const fakeNode = noNode
-    ? '#!/usr/bin/env bash\nexit 127\n'
-    : `#!/usr/bin/env bash\nif [ "\${1:-}" = "--version" ]; then echo "${nodeVersion}"; exit 0; fi\nexec "${process.execPath}" "$@"\n`;
-  fs.writeFileSync(path.join(bin, 'node'), fakeNode, { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, 'npm'), `#!/usr/bin/env bash\necho "${npmVersion}"\n`, { mode: 0o755 });
-  const script = [
-    'set -euo pipefail', fnOf('step'), fnOf('is_version'), fnOf('version_at_least'), fnOf('node_floor'),
-    ON_BOX_TEXT.slice(start, end),
-  ].join('\n');
-  return spawnSync('bash', ['-s'], { input: script, cwd: work, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
-}
-
 test('toolchain step: prints the box\'s Node and npm, and refuses (exit 17) below website/package.json engines.node — compared as numbers', { skip: !HAVE_BASH && 'bash not available' }, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-toolchain-'));
   try {
@@ -1527,252 +1214,4 @@ test('toolchain in the status file: anything but a bare version is dropped, neve
     assert.equal(s.deployNpm, '10.1.0');
     assert.equal('x' in s || 'evil' in s, false);
   } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
-});
-
-// ── E (review of PR 7013): a commit with NO engines.node still deploys ─────
-// Every commit before PR 7013 has no engines field in website/package.json.
-// Refusing those (exit 17) blocked a rollback to any of them — a revert of
-// 7013 on main, or a deploy pinned to an older commit. A MISSING floor now
-// warns and continues; a PRESENT but malformed one still exits 17.
-
-const NO_FLOOR_LINE = '[deploy] toolchain: no engines.node in this commit — floor not checked';
-
-test('E: toolchain step with no engines.node warns and continues; a present but malformed one (or an unreadable package.json) still exits 17', { skip: !HAVE_BASH && 'bash not available' }, () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-toolchain-e-'));
-  try {
-    for (const [label, pkg] of [
-      ['no engines field', JSON.stringify({ name: 'website' })],
-      ['engines without node', JSON.stringify({ name: 'website', engines: {} })],
-      ['engines naming only npm', JSON.stringify({ name: 'website', engines: { npm: '>=10' } })],
-    ]) {
-      const r = runToolchainStep(tmp, { nodeVersion: 'v22.22.2', pkg });
-      assert.equal(r.status, 0, `${label}: ${r.stdout}${r.stderr}`);
-      assert.ok(r.stdout.split('\n').includes(NO_FLOOR_LINE), `${label}: prints the exact warning line\n${r.stdout}`);
-      assert.match(r.stdout, /^\[deploy\] toolchain: node v22\.22\.2, npm 10\.9\.4$/m, `${label}: still names the box's Node`);
-      assert.doesNotMatch(r.stdout, /meets the build's floor/, label);
-    }
-    // Fail-closed for real config errors: present but malformed, or no readable package.json.
-    for (const [label, pkg] of [
-      ['engines.node null', JSON.stringify({ name: 'website', engines: { node: null } })],
-      ['engines.node a caret range', JSON.stringify({ name: 'website', engines: { node: '^20' } })],
-      ['engines a string', JSON.stringify({ name: 'website', engines: '>=20.9.0' })],
-      ['engines an array', JSON.stringify({ name: 'website', engines: ['>=20.9.0'] })],
-      ['package.json not JSON', '{ "name": "website", '],
-      ['package.json an array', '[]'],
-      ['no package.json', null],
-    ]) {
-      const r = runToolchainStep(tmp, { nodeVersion: 'v22.22.2', pkg });
-      assert.equal(r.status, 17, `${label}: ${r.stdout}${r.stderr}`);
-      assert.match(r.stderr, /declares no engines\.node of the form ">=X\.Y\.Z"/, label);
-      assert.doesNotMatch(r.stdout, /no engines\.node in this commit/, label);
-    }
-    // A missing floor never excuses an unreadable Node.
-    const garbled = runToolchainStep(tmp, { nodeVersion: 'not-a-version', pkg: JSON.stringify({ name: 'website' }) });
-    assert.equal(garbled.status, 17, garbled.stdout + garbled.stderr);
-    assert.match(garbled.stderr, /cannot read this box's Node version/);
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-});
-
-test('E: the status file records the floor the last attempt checked — "unchecked" when the commit declared none — and carries it', { skip: SKIP_REAL_RUN }, () => {
-  const b = makeIncidentBox();
-  try {
-    const t1 = tick(b, T0);
-    assert.equal(t1.r.status, 0, t1.r.stdout + t1.r.stderr);
-    const s1 = readStatus(t1.statusFile);
-    assert.equal(s1.result, 'deployed');
-    assert.equal(s1.nodeFloor, '20.9.0');
-
-    // origin/main moves to a commit with no engines.node (a revert of PR 7013).
-    const up = path.join(b.tmp, 'up-incident');
-    git(up, 'pull', '-q', 'origin', 'main');
-    fs.writeFileSync(path.join(up, 'app.txt'), 'v3\n');
-    git(up, 'add', '-A');
-    git(up, 'commit', '-q', '-m', 'v3');
-    git(up, 'push', '-q', 'origin', 'main');
-    const t2 = tick(b, T0 + 300, { STUB_NO_ENGINES: '1' });
-    assert.equal(t2.r.status, 0, t2.r.stdout + t2.r.stderr);
-    const s2 = readStatus(t2.statusFile);
-    assert.equal(s2.result, 'deployed');
-    assert.equal(s2.nodeFloor, 'unchecked');
-    const { readLastPullDeploy } = require('../website/app/lib/pull-deploy-status');
-    assert.equal(readLastPullDeploy({ filePath: t2.statusFile }).nodeFloor, 'unchecked');
-
-    // Nothing to do: no attempt ran, the last attempt's floor is carried.
-    const t3 = tick(b, T0 + 600);
-    assert.equal(t3.r.status, 0, t3.r.stdout + t3.r.stderr);
-    const s3 = readStatus(t3.statusFile);
-    assert.equal(s3.result, 'up-to-date');
-    assert.equal(s3.nodeFloor, 'unchecked');
-  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
-});
-
-// ── N2 (review of PR 6994): the OnFailure line carries the streak forward ───
-// The safety net's line was {consecutiveFailures:null, no serving, no built}:
-// a killed run made the status forget which commit production serves and
-// how long deploys had been failing.
-
-const onFailureSeed = (fields) => JSON.stringify({
-  at: '2026-10-25T06:00:00Z', before: 'a'.repeat(40), after: 'b'.repeat(40), result: 'failed', reason: 'x',
-  consecutiveFailures: 0, firstFailedAt: '', run: 'older-run', built: '', serving: '', ...fields,
-});
-
-test('N2: the OnFailure line extends the failure streak and carries serving, built and the deploy toolchain from the previous line', { skip: !HAVE_BASH && 'bash not available' }, () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-onfailure-n2-'));
-  try {
-    const statusFile = path.join(tmp, 'status.json');
-    const S = 'c'.repeat(40);
-    const B = 'd'.repeat(40);
-    const cases = [
-      // [label, previous line fields, expected count, expected firstFailedAt ('now' = this append's own "at")]
-      ['after two failures', { result: 'failed', consecutiveFailures: 2, firstFailedAt: '2026-10-25T05:00:00Z' }, 3, '2026-10-25T05:00:00Z'],
-      ['after a held tick', { result: 'backoff', consecutiveFailures: 1, firstFailedAt: '2026-10-25T05:30:00Z' }, 2, '2026-10-25T05:30:00Z'],
-      ['after a success', { result: 'deployed', consecutiveFailures: 0, firstFailedAt: '' }, 1, 'now'],
-      ['after an older OnFailure line (count null)', { result: 'failed', consecutiveFailures: null, firstFailedAt: '2026-10-25T04:00:00Z' }, 2, '2026-10-25T04:00:00Z'],
-      ['after a line with no count at all', { result: 'up-to-date', consecutiveFailures: undefined, firstFailedAt: undefined }, 1, 'now'],
-    ];
-    for (const [label, prev, count, first] of cases) {
-      fs.writeFileSync(statusFile, onFailureSeed({ serving: S, built: B, deployNode: 'v22.22.2', deployNpm: '10.9.7', ...prev }) + '\n');
-      const r = runOnFailure(tmp, statusFile, { invocationId: 'killed-run', result: 'timeout' });
-      assert.equal(r.status, 0, `${label}: ${r.stdout}${r.stderr}`);
-      const { lines, last } = lastLineOf(statusFile);
-      assert.equal(lines.length, 2, `${label}: appended`);
-      assert.equal(last.result, 'failed', label);
-      assert.match(last.reason, /killed before it could record its own status/, label);
-      assert.equal(last.consecutiveFailures, count, label);
-      assert.equal(last.firstFailedAt, first === 'now' ? last.at : first, label);
-      assert.equal(last.serving, S, `${label}: production is still on the last verified commit`);
-      assert.equal(last.built, B, label);
-      assert.equal(last.deployNode, 'v22.22.2', label);
-      assert.equal(last.deployNpm, '10.9.7', label);
-      // The readers see it too.
-      const { readLastPullDeploy } = require('../website/app/lib/pull-deploy-status');
-      const pub = readLastPullDeploy({ filePath: statusFile });
-      assert.equal(pub.consecutiveFailures, count, label);
-      assert.equal(pub.servingCommit, S, label);
-      assert.equal(pub.builtCommit, B, label);
-    }
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-});
-
-test('N2: the OnFailure line carries only well-formed values — never splices the previous line\'s text into its JSON', { skip: !HAVE_BASH && 'bash not available' }, () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-onfailure-n2-'));
-  try {
-    const statusFile = path.join(tmp, 'status.json');
-    fs.writeFileSync(statusFile, onFailureSeed({
-      result: 'failed', consecutiveFailures: 4, firstFailedAt: '2026-10-25T05:00:00Z\\","evil":"1',
-      serving: 'not-a-sha\\","evil":"2', built: 'abc', deployNode: 'v22", "evil":"3', deployNpm: '10.9.7 PATH=/x',
-    }) + '\n');
-    const r = runOnFailure(tmp, statusFile, { invocationId: 'killed-run', result: 'signal' });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    const { last } = lastLineOf(statusFile); // parses: nothing was spliced in
-    assert.equal('evil' in last, false);
-    assert.equal(last.consecutiveFailures, 5);
-    assert.equal(last.firstFailedAt, last.at, 'an unreadable first-failure time restarts at this one, never copied');
-    assert.equal(last.serving, '');
-    assert.equal(last.built, '');
-    assert.equal(last.deployNode, '');
-    assert.equal(last.deployNpm, '');
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-});
-
-test('N2: a tick after a killed run continues the streak the OnFailure line carried, and still knows what is serving', { skip: SKIP_REAL_RUN }, () => {
-  const b = makeIncidentBox();
-  try {
-    fs.writeFileSync(b.failFlag, 'deterministic failure\n');
-    const t1 = tick(b, T0, { INVOCATION_ID: 'run-1' });
-    assert.equal(t1.r.status, 1, t1.r.stdout + t1.r.stderr);
-    // Run 2 is killed mid-build: it never writes; systemd runs the safety net.
-    const of = runOnFailure(b.tmp, t1.statusFile, { invocationId: 'run-2', result: 'timeout' });
-    assert.equal(of.status, 0, of.stdout + of.stderr);
-    const killed = readStatus(t1.statusFile);
-    assert.equal(killed.consecutiveFailures, 2);
-    assert.equal(killed.serving, b.v1);
-    // Run 3 (held: one attempt recorded, its retry not yet due).
-    const t3 = tick(b, T0 + 10, { INVOCATION_ID: 'run-3' });
-    assert.equal(t3.r.status, 75, t3.r.stdout + t3.r.stderr);
-    const s3 = readStatus(t3.statusFile);
-    assert.equal(s3.result, 'backoff');
-    assert.equal(s3.consecutiveFailures, 2);
-    assert.equal(s3.firstFailedAt, readStatus(t1.statusFile).firstFailedAt);
-    assert.equal(s3.serving, b.v1, 'the kill did not make the status forget what production serves');
-  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
-});
-
-// ── N1 (review of PR 6994): a held tick does the cheap check ────────────────
-// A held tick ran nothing, so after a manual deploy or a fix the status read
-// "backoff" for up to an hour while production served the target. A held
-// tick now reads the build marker and, only when that is the target, asks
-// the public /api/platform-status (one request). Both the target: "deployed"
-// (verified), the attempt record cleared, no rebuild. Anything else: held.
-
-/** A tick whose `curl` is FAKE_HEALTH_CURL answering `{"commit": live}` (null: an empty body). */
-function heldTick(b, clock, live, extra = {}) {
-  const env = onBoxEnv(b.tmp, {});
-  return tick(b, clock, {
-    PATH: env.PATH,
-    FAKE_PLATFORM_STATUS: live === null ? '' : JSON.stringify({ product: 'gatetest', commit: live, lastPullDeploy: { result: 'backoff' } }),
-    FAKE_CURL_ARGV_LOG: path.join(b.tmp, 'curl-argv'),
-    ...extra,
-  });
-}
-const curlCalls = (b) => (fs.existsSync(path.join(b.tmp, 'curl-argv')) ? fs.readFileSync(path.join(b.tmp, 'curl-argv'), 'utf8').trim().split('\n') : []);
-
-test('N1: a held tick whose build marker AND public commit are the target records "deployed" (verified), clears the attempt record, and rebuilds nothing', { skip: SKIP_REAL_RUN }, () => {
-  const b = makeIncidentBox();
-  try {
-    fs.writeFileSync(b.failFlag, 'deterministic failure\n');
-    const t1 = tick(b, T0);
-    assert.equal(t1.r.status, 1, t1.r.stdout + t1.r.stderr);
-    assert.notEqual(attemptRecord(b), null);
-    // An operator deploys v2 by hand: the build on disk is v2 and the site serves it.
-    fs.writeFileSync(path.join(b.box, 'website', '.next', 'GATETEST_BUILT_COMMIT'), `${b.v2}\n`);
-    const t2 = heldTick(b, T0 + 10, b.v2, { PULL_DEPLOY_PUBLIC_HOST: 'staging.example.invalid' });
-    assert.equal(t2.r.status, 0, t2.r.stdout + t2.r.stderr);
-    assert.equal(deployCalls(b).length, 1, 'no rebuild, no deploy-on-box.sh');
-    const s2 = readStatus(t2.statusFile);
-    assert.equal(s2.result, 'deployed');
-    assert.match(s2.reason, /^verified while held: /);
-    assert.equal(s2.serving, b.v2);
-    assert.equal(s2.built, b.v2);
-    assert.equal(s2.consecutiveFailures, 0);
-    assert.equal(s2.firstFailedAt, '');
-    assert.equal(s2.attempts, 0);
-    assert.equal(s2.nextRetryAt, '');
-    assert.equal(s2.step, '');
-    assert.equal(s2.logTail, '');
-    assert.equal(attemptRecord(b), null, 'the attempt record is cleared');
-    assert.deepEqual(curlCalls(b).length, 1, 'one request');
-    assert.match(curlCalls(b)[0], /https:\/\/staging\.example\.invalid\/api\/platform-status/, 'the same public host deploy-on-box.sh probes');
-    // The next tick: up to date, nothing run.
-    const t3 = tick(b, T0 + 20);
-    assert.equal(t3.r.status, 0, t3.r.stdout + t3.r.stderr);
-    assert.equal(readStatus(t3.statusFile).result, 'up-to-date');
-    assert.equal(deployCalls(b).length, 1);
-  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
-});
-
-test('N1 controls: a held tick stays held when the public site reports another commit, cannot be read, or the build marker is not the target (then the site is not even asked)', { skip: SKIP_REAL_RUN }, () => {
-  for (const [label, marker, live, asks] of [
-    ['site serves the old commit', 'v2', 'v1', true],
-    ['site unreadable', 'v2', null, true],
-    ['build on disk is the old commit', 'v1', 'v2', false],
-  ]) {
-    const b = makeIncidentBox();
-    try {
-      fs.writeFileSync(b.failFlag, 'deterministic failure\n');
-      assert.equal(tick(b, T0).r.status, 1, label);
-      const before = attemptRecord(b);
-      fs.writeFileSync(path.join(b.box, 'website', '.next', 'GATETEST_BUILT_COMMIT'), `${b[marker]}\n`);
-      const t = heldTick(b, T0 + 10, live === null ? null : b[live]);
-      assert.equal(t.r.status, 75, `${label}: ${t.r.stdout}${t.r.stderr}`);
-      const s = readStatus(t.statusFile);
-      assert.equal(s.result, 'backoff', label);
-      assert.equal(s.consecutiveFailures, 1, label);
-      assert.equal(s.serving, b.v1, label);
-      assert.match(s.reason, /^holding: 1 failed deploy attempt\(s\) at /, label);
-      assert.deepEqual(attemptRecord(b), before, `${label}: the attempt record is untouched`);
-      assert.equal(deployCalls(b).length, 1, label);
-      assert.equal(curlCalls(b).length, asks ? 1 : 0, label);
-    } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
-  }
 });
