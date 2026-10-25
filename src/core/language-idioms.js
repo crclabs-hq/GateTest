@@ -636,6 +636,9 @@ function isOtherPlatformActualStub(message, ctx) {
 const withCtx = (fn) => (line, lines, index, m, content, relPath, repo) => fn(line, { lines, index, col: m.index, content, m, relPath, repo });
 
 module.exports = {
+  // The Python scope readers, for proofs kept in their own modules
+  // (src/core/operator-cli-python.js).
+  pythonScope: { pyMaskedLines, pyScope, pyParams, pyBindingSites },
   isPythonStartupFileExec: withCtx(isPythonStartupFileExec),
   isInteractivePromptEval: withCtx(isInteractivePromptEval),
   isInsideStringLiteral: withCtx(isInsideStringLiteral),

@@ -263,18 +263,48 @@ const LANGUAGE_SPECS = {
  */
 function lineIsExempt(p, ctx, content) {
   if (typeof p.exempt !== 'function') return false;
-  const judge = (m) => {
-    try { return Boolean(p.exempt(ctx.raw, ctx.rawLines, ctx.index, m, content, ctx.relPath, ctx.repo)); } catch { return false; }
-  };
-  if (!(p.pattern instanceof RegExp)) return judge(null);
+  return everyMatch(p, ctx, (m) => Boolean(p.exempt(ctx.raw, ctx.rawLines, ctx.index, m, content, ctx.relPath, ctx.repo)));
+}
+
+/**
+ * Run `judge(match)` on every match of rule `p` on the line (see
+ * lineIsExempt for how matches are found and re-anchored); true only when
+ * there is at least one and every one answers truthy. A judge that throws
+ * answers false.
+ */
+function everyMatch(p, ctx, judge) {
+  const safe = (m) => { try { return judge(m); } catch { return false; } };
+  if (!(p.pattern instanceof RegExp)) return safe(null);
   const flags = p.pattern.flags.replace(/[gy]/g, '');
   const matches = [...ctx.masked.matchAll(new RegExp(p.pattern.source, `${flags}g`))];
   if (matches.length === 0) return false;
   const atColumn = new RegExp(p.pattern.source, `${flags}y`);
   return matches.every((m) => {
     atColumn.lastIndex = m.index;
-    return judge(atColumn.exec(ctx.raw) || m);
+    return safe(atColumn.exec(ctx.raw) || m);
   });
+}
+
+/**
+ * A rule may also carry `downgradeEach(line, lines, i, match, content,
+ * relPath, repo)`: a per-match proof, in the exempt hook's shape, that the
+ * matched occurrence is the rule's shape in a context where it is not the
+ * defect — and so stays REPORTED as a warning with the returned reason
+ * instead of blocking (the operator-run CLI eval decision, 2026-10-25:
+ * src/core/operator-cli-python.js, src/core/operator-cli-ruby.js). Like
+ * exempt, it holds only when EVERY match on the line is proven; the reason
+ * of the first is reported.
+ */
+function lineDowngradeReason(p, ctx, content) {
+  if (typeof p.downgradeEach !== 'function') return null;
+  let reason = null;
+  const all = everyMatch(p, ctx, (m) => {
+    const r = p.downgradeEach(ctx.raw, ctx.rawLines, ctx.index, m, content, ctx.relPath, ctx.repo);
+    if (typeof r !== 'string' || !r) return false;
+    if (reason === null) reason = r;
+    return true;
+  });
+  return all ? reason : null;
 }
 
 /**
@@ -421,6 +451,10 @@ function scanFile(spec, projectRoot, file, content, result, repo = null) {
       let downgradeNote = '';
       if (severity === 'error' && typeof p.downgrade === 'function') {
         const reason = p.downgrade(line, content);
+        if (reason) { severity = 'warning'; downgradeNote = ` — ${reason}`; }
+      }
+      if (severity === 'error') {
+        const reason = lineDowngradeReason(p, ctx, content);
         if (reason) { severity = 'warning'; downgradeNote = ` — ${reason}`; }
       }
 
