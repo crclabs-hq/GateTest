@@ -229,18 +229,9 @@ export async function statsByRule(sinceDays = 90, ruleLimit = 200): Promise<Rule
   }
 }
 
-// ---------------------------------------------------------------------------
-// IP helpers (re-used from admin-lockout pattern)
-// ---------------------------------------------------------------------------
-
-export function clientIp(headers: Headers): string {
-  const fwd = headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  const real = headers.get("x-real-ip");
-  if (real) return real.trim();
-  const cf = headers.get("cf-connecting-ip");
-  if (cf) return cf.trim();
-  return "unknown";
-}
+// The IP recorded with each dismissal comes from lib/client-ip.js clientIp()
+// at the route — the one definition of the client address (this file's own
+// reader, which believed the client-written first forwarding entry, was
+// removed 2026-10-25).
 
 export { VALID_REASONS };

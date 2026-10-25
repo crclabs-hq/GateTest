@@ -22,7 +22,6 @@ import { getDb } from "./db";
 // imports session-gate.js (allowJs; Next handles the interop).
 import { siteUrl } from "./site-url.js";
 import { deliver, mailConfigured } from "./mail-transport.js";
-import { extractClientIp } from "@lib/rate-limit";
 
 type Fields = Record<string, string>;
 
@@ -95,10 +94,6 @@ export function csrfOk(req: NextRequest): boolean {
     },
     siteUrl()
   ).ok;
-}
-
-export function clientIp(req: NextRequest): string {
-  return extractClientIp(req);
 }
 
 /** The exact Set-Cookie the GitHub / Google callbacks issue. */

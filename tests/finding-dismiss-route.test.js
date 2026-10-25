@@ -69,7 +69,10 @@ describe('finding-feedback-store — shape', () => {
     const src = fs.readFileSync(STORE_PATH, 'utf8');
     assert.match(src, /export\s+async\s+function\s+recordDismissal/);
     assert.match(src, /export\s+async\s+function\s+statsByRule/);
-    assert.match(src, /export\s+function\s+clientIp/);
+    // The IP comes from lib/client-ip.js (2026-10-25): the store's own reader
+    // believed the client-written first X-Forwarded-For entry.
+    assert.doesNotMatch(src, /function\s+clientIp/);
+    assert.match(fs.readFileSync(ROUTE_PATH, 'utf8'), /import\s*\{\s*clientIp\s*\}\s*from\s*["']@lib\/client-ip["']/);
   });
 
   it('store has documented VALID_REASONS set', () => {

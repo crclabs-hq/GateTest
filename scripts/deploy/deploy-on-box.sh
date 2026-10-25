@@ -174,7 +174,7 @@ if [ "$BRANCH" != "main" ]; then
   echo "[deploy]        then: cd $APP_DIR && git checkout main && re-run the Deploy workflow." >&2
   exit 10
 fi
-SELF_DIRTIED='package-lock.json website/app/data/build-info.json website/app/data/changelog.json website/app/data/fp-ledger-stats.json website/app/data/support-facts.json website/package-lock.json'
+SELF_DIRTIED='package-lock.json website/app/data/build-info.json website/app/data/changelog.json website/app/data/fp-ledger-stats.json website/package-lock.json'
 UNEXPECTED="$(git status --porcelain --untracked-files=no | awk '{print $2}' | while read -r f; do
   case " $SELF_DIRTIED " in *" $f "*) ;; *) echo "$f" ;; esac
 done)"
