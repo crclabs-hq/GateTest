@@ -46,8 +46,12 @@ Leases match on the exact string, so a change claims every file it edits.
    what you took and back off. `scripts/work-claims.js` does this.
 2. **Three answers, never a false "free".** `acquired` (go), `held` (do not
    start — someone else has it), `not_checked` (no token / no session / API
-   down — do not start, say why). A medic that cannot reach Gluecron skips
-   its sweep; it never assumes the coast is clear.
+   down — never read as free). A medic that gets `not_checked` skips its
+   sweep; it never assumes the coast is clear. A **session** that gets
+   `not_checked` says so and runs the hand check (below) instead of stopping.
+   (Until 2026-10-25 a session also had to stop; with the agent sessions
+   not yet created, every acquire answers `not_checked`, so that rule
+   stopped all session work.)
 3. **Duration covers the PR's life** (default 3 hours). A lease cannot be
    renewed while active — if the work runs longer, release and re-acquire
    between steps. Release on merge or close.
@@ -57,11 +61,30 @@ Leases match on the exact string, so a change claims every file it edits.
 5. **One owner for red main.** Whoever holds `repo-main-red` fixes it; the
    other actor does not open a second fix PR.
 
+### The hand check — a session on `not_checked`
+
+It **detects a collision after the fact; it does not replace the lease.**
+Once `work-claims-agent-sessions` is done (`docs/ops/blocking-on-craig.json`),
+the lease comes first and this check is only the fallback for an outage.
+
+1. **Draft PR first, before any edit:** open the PR as a draft on the
+   repo's host with every file you will edit listed in its body. The draft
+   is the claim other actors can see.
+2. **Then compare:** list every open PR, drafts included, and compare their
+   changed-file lists (and the file lists in their bodies) with yours.
+3. **The earlier PR wins:** if a PR opened before yours touches any of the
+   same files, yours yields — close it, or narrow it to files nobody else
+   touches.
+4. **Record it in the PR body:** the check time (UTC), the PR numbers
+   compared, and "no overlap" — or the overlap and how it was resolved.
+5. **Re-check before asking for review**, and record the second check the
+   same way.
+
 ## Commands
 
 ```bash
 # before starting (exit 0 acquired · 3 held · 2 not checked)
-node scripts/work-claims.js acquire --repo crclabs-hq/GateTest \
+node scripts/work-claims.js acquire --host gluecron --repo ccantynz/gatetest \
   --files website/app/lib/a.js,website/app/lib/b.js [--main-red] [--hours 3]
 
 # after the PR merges or closes
@@ -73,15 +96,20 @@ Env: `GLUECRON_API_TOKEN` (repo scope, never printed), `WORK_CLAIM_AGENT_SESSION
 
 ## The CI backstop
 
-`.github/workflows/work-claims.yml` runs `scripts/pr-overlap-check.js` on every
-pull request. It compares this PR's files with every other open PR:
+**Runs nowhere today (2026-10-25).** `.github/workflows/work-claims.yml` ran
+`scripts/pr-overlap-check.js` on every GitHub pull request; GitHub Actions
+has not run since 2026-10-08 and PRs are on Gluecron. Its port is
+**portable** (`docs/ops/off-github.md`, row `work-claims.yml`: read
+`GITHUB_API_URL` instead of the hard-coded GitHub API). What it did, and
+will do once ported — it compares this PR's files with every other open PR:
 
 - a **medic** PR that overlaps an open **session** PR **fails** (the medic yields);
 - any other overlap **passes with a warning** naming the other PR;
 - an unreadable GitHub API is reported as **not checked** and passes — the
   backstop must never block merges on an API blip (Forbidden #25).
 
-It holds even if an actor forgets to take leases.
+Once ported it holds even if an actor forgets to take leases. Until then
+the hand check (above) is the backstop.
 
 ## One-time setup (Craig)
 
@@ -98,5 +126,6 @@ It holds even if an actor forgets to take leases.
    `scripts/work-claims.js acquire` (or the same two MCP calls) before each fix,
    skipping anything `held` or `not_checked`.
 
-Until step 1–2 are done, `work-claims.js` answers `not_checked` and the CI
-backstop is the only protection.
+Until steps 1–2 are done, `work-claims.js` answers `not_checked`
+(`docs/ops/blocking-on-craig.json` `work-claims-agent-sessions`); with the
+CI backstop not ported, the hand check is the only protection.

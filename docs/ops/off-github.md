@@ -5,9 +5,11 @@ at about 05:20Z on 2026-10-08. Craig's call (2026-10-11): GateTest's CI,
 deploy source and bots run on Gluecron (`gluecron.com`, our own git host),
 repository `ccantynz/gatetest`. Craig, 2026-10-15: "stop focusing on GitHub
 — we run on Gluecron for repo and Tallrig for anything else". GitHub
-(`crclabs-hq/GateTest`) is a mirror the production box still pulls until its
-origin is flipped (`docs/deploy/PULL-DEPLOY.md`), plus the customer
-distribution channel (App, Marketplace, public Action, npm provenance).
+(`crclabs-hq/GateTest`) main is FROZEN at `9b42cb60` (2026-10-12) and no
+longer synced; the production box pull-deploys Gluecron main since its
+origin flip (`docs/deploy/PULL-DEPLOY.md`; measured 2026-10-23, ledger
+`codeOfRecord`). GitHub stays the customer distribution channel (App,
+Marketplace, public Action, npm provenance).
 
 **Refreshed 2026-10-16 from code, not from the 2026-10-11 version of this
 page.** Gluecron facts are read from Gluecron's own `main`
@@ -171,8 +173,8 @@ session's own initiative: each is a Craig-sequenced migration.
 
 | What | Status |
 |---|---|
-| Merge gate ("CI — merge gate", `.gluecron/workflows/ci.yml`) | **moved.** Merge contract: a recorded green run of this workflow on the exact head + an independent review. **Needs Craig:** protect `main` on Gluecron with "CI — merge gate" as a required check (Gluecron now has branch protection over REST with `require_pr_run`). |
-| Production deploy source (`scripts/deploy/pull-deploy.sh`) | **ready to switch** — deploys from `https://gluecron.com/ccantynz/gatetest` only a commit whose "CI — merge gate" run succeeded (`tests/pull-deploy-gluecron.test.js`). **Needs Craig:** the box flip in `docs/deploy/PULL-DEPLOY.md` "Deploying from Gluecron". The runs-API credential no longer needs a separate read-collaborator user: a fine-grained repository token (`gcft_`, `actions: read`, `ccantynz/gatetest` only) fits — not yet tried on the box. |
+| Merge gate ("CI — merge gate", `.gluecron/workflows/ci.yml`) | **moved.** Merge contract: a recorded green run of this workflow on the exact head + an independent review recorded on the PR; the orchestrator arms auto-merge on the reviewed head; see `docs/handoff/LEDGER.json` `mergeContract`. **Needs Craig:** protect `main` on Gluecron with "CI — merge gate" as a required check (Gluecron has branch protection over REST with `require_pr_run`); read 2026-10-25: `protected: false`. |
+| Production deploy source (`scripts/deploy/pull-deploy.sh`) | **moved** — the box deploys from `https://gluecron.com/ccantynz/gatetest` only a commit whose "CI — merge gate" run succeeded (`tests/pull-deploy-gluecron.test.js`). Measured 2026-10-23T23:14Z: `/api/platform-status` commit `304e8c27` (the PR 6541 merge) within ~2 minutes of the merge, healthy. Every merge to main is a production deploy. |
 | Commit status back on GitHub PRs | Not built; only worth it while PRs are reviewed on GitHub, which they no longer are. |
 
 **Secrets to set in Gluecron** (`https://gluecron.com/ccantynz/gatetest/settings/secrets`, names only):
@@ -288,8 +290,10 @@ box's systemd timer is the primary — and failing for the missing `CRON_SECRET`
 The 2026-10-11 page left Craig a choice: Gluecron primary, or GitHub
 primary with Gluecron CI. Since 2026-10-15 sessions are told Gluecron's
 `main` is the code of record ("stop focusing on GitHub"), which is option 1;
-Craig confirms it on this PR. GitHub's `crclabs-hq/GateTest` is synced from
-Gluecron and stays the distribution channel for the App, Marketplace
-listing, public Action and npm provenance. Until the box flip runs,
-production still deploys from GitHub `main`, so a merge on Gluecron reaches
-production only after the sync.
+Craig confirms it on this PR. GitHub's `crclabs-hq/GateTest` stays the
+distribution channel for the App, Marketplace listing, public Action and
+npm provenance; its `main` is frozen at `9b42cb60` (2026-10-12) and no
+longer synced. The box flip has run: production deploys from Gluecron
+`main`, so a merge on Gluecron reaches production within minutes (measured
+2026-10-23, above). *Until the flip, this paragraph said production deployed
+from GitHub `main` after a sync.*
