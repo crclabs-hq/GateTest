@@ -37,9 +37,11 @@ goes to **draft**:
    Bible sweep: `node scripts/run-tests.js --timeout 60000 tests/*.test.js`
    plain AND under `GITHUB_ACTIONS=true`, eslint, `cd website && npx tsc
    --noEmit && npx next build` when the site is touched, `--list`, and the
-   quick self-scan LAST — plus `scripts/real-world-precision.js` on any
-   rule-scope change and `scripts/determinism-check.js` on module/runner
-   changes. Pre-existing failures are named as pre-existing with proof main
+   quick self-scan LAST — plus the real-world corpus on any rule-scope
+   change (`scripts/real-world-precision.js` locally, or a dispatch of
+   `.gluecron/workflows/precision.yml` on the branch with its run number;
+   a precision batch is dispatched before merge) and
+   `scripts/determinism-check.js` on module/runner changes. Pre-existing failures are named as pre-existing with proof main
    has them too.
 4. **Proof after deploy** — the exact production command and the output
    that means "done". The PR is not done until that output is recorded.
@@ -80,9 +82,12 @@ to Craig from file existence; the truth was merged-never-verified-on-box.
   reading the diff against this page. Findings are fixed or answered with
   evidence.
 - Automation never merges past a review hold; a PR under CHANGES NEEDED
-  goes to draft at once. (GateTest's auto-merge arms only AFTER review on
-  non-trivial PRs; the scanner's own PR comments count as one reviewer but
-  never the only one.)
+  goes to draft at once. (GateTest, on Gluecron: the gate green on the
+  exact head plus the independent review recorded on the PR, then the
+  orchestrator arms auto-merge — on every PR; until 2026-10-25 this said
+  "non-trivial PRs", and no one could say which those were. The scanner's
+  own findings count as one reviewer but never the only one. The contract's
+  one statement: `docs/handoff/LEDGER.json` `mergeContract`.)
 
 ## 6. The code floor
 
