@@ -1,0 +1,174 @@
+{
+  "generatedAt": "2026-10-25T03:03:41.537Z",
+  "inputs": {
+    "sessionFixCount": 241,
+    "fixAttemptCount": 1596,
+    "mcpEventCount": 57
+  },
+  "topModulesByFixCount": [
+    {
+      "module": "perf:event-cleanup",
+      "count": 13
+    },
+    {
+      "module": "security",
+      "count": 12
+    },
+    {
+      "module": "admin",
+      "count": 9
+    },
+    {
+      "module": "medic",
+      "count": 7
+    },
+    {
+      "module": "engine",
+      "count": 7
+    },
+    {
+      "module": "onboarding",
+      "count": 6
+    },
+    {
+      "module": "php:eval",
+      "count": 5
+    },
+    {
+      "module": "quality:console",
+      "count": 5
+    },
+    {
+      "module": "vendored",
+      "count": 4
+    },
+    {
+      "module": "perf:render-blocking",
+      "count": 4
+    }
+  ],
+  "topRuleKeysByAttempts": [
+    {
+      "ruleKey": "totally-novel-rule",
+      "attempts": 532
+    },
+    {
+      "ruleKey": "js-reject-unauthorized",
+      "attempts": 95
+    },
+    {
+      "ruleKey": "missing-header",
+      "attempts": 95
+    },
+    {
+      "ruleKey": "rule-A",
+      "attempts": 95
+    },
+    {
+      "ruleKey": "novel-rule-x",
+      "attempts": 95
+    },
+    {
+      "ruleKey": "no-such-rule",
+      "attempts": 95
+    },
+    {
+      "ruleKey": "test-rule-key",
+      "attempts": 95
+    },
+    {
+      "ruleKey": "(unspecified)",
+      "attempts": 76
+    },
+    {
+      "ruleKey": "py-float-cast",
+      "attempts": 76
+    },
+    {
+      "ruleKey": "logic:throws — parse throws",
+      "attempts": 57
+    }
+  ],
+  "recurringSubjects": [],
+  "underTestedModules": [],
+  "layerStats": {
+    "layers": {
+      "ast": {
+        "attempts": 171,
+        "successes": 0
+      },
+      "rule": {
+        "attempts": 171,
+        "successes": 0
+      },
+      "recipe": {
+        "attempts": 171,
+        "successes": 0
+      },
+      "claude": {
+        "attempts": 912,
+        "successes": 684
+      },
+      "null": {
+        "attempts": 171,
+        "successes": 0
+      }
+    },
+    "total": 1596,
+    "claudeShare": 0.571,
+    "deterministicShare": 0.321
+  },
+  "mcpUsage": {
+    "totalCalls": 57,
+    "tools": [
+      {
+        "tool": "scan_local",
+        "calls": 38,
+        "successRate": 1,
+        "avgLatencyMs": 377,
+        "gatedDenials": 0
+      },
+      {
+        "tool": "run_module",
+        "calls": 19,
+        "successRate": 1,
+        "avgLatencyMs": 8,
+        "gatedDenials": 0
+      }
+    ],
+    "neverCalled": [
+      "scan_url",
+      "check_health",
+      "list_modules",
+      "get_badge"
+    ],
+    "highFailTools": []
+  },
+  "recommendations": [
+    {
+      "kind": "investigate-module",
+      "module": "perf:event-cleanup",
+      "reason": "13 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "security",
+      "reason": "12 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "admin",
+      "reason": "9 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "mcp-never-called",
+      "tools": [
+        "scan_url",
+        "check_health",
+        "list_modules",
+        "get_badge"
+      ],
+      "reason": "Free MCP tools never invoked: scan_url, check_health, list_modules, get_badge — improve discoverability (prompts endpoint, description, /mcp page)"
+    }
+  ]
+}

@@ -210,7 +210,7 @@ describe('the message rate limit is durable (Postgres), not per process', () => 
     await assert.rejects(handleSupportMessage({ body: { message: 'hi' }, session: null, env: env(), sql: supportSql(), deliver: recordingMail() }), /clientIp\(\) function is required/);
     const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/support/chat-handler.js'), 'utf8');
     assert.doesNotMatch(src, /x-forwarded-for|headers\.get/i);
-    assert.match(fs.readFileSync(path.join(ROOT, 'website/app/api/chat/route.ts'), 'utf8'), /clientIp: \(\) => extractClientIp\(req\)/);
+    assert.match(fs.readFileSync(path.join(ROOT, 'website/app/api/chat/route.ts'), 'utf8'), /clientIp: \(\) => clientKey\(req\)/);
   });
 
   it('no SESSION_SECRET → 503, not an unkeyed limiter', async () => {

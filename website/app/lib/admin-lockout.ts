@@ -81,19 +81,14 @@ async function ensureSchema(): Promise<void> {
   return _initPromise;
 }
 
-// ---------------------------------------------------------------------------
-// IP extraction — Vercel passes Cloudflare/X-Forwarded-For headers
-// ---------------------------------------------------------------------------
-
-export function clientIp(headers: Headers): string {
-  const fwd = headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  const real = headers.get("x-real-ip");
-  if (real) return real.trim();
-  const cf = headers.get("cf-connecting-ip");
-  if (cf) return cf.trim();
-  return "unknown";
-}
+// The lockout is keyed on lib/client-ip.js clientKey() (the IPv4 address or
+// the IPv6 /64 — one subscriber's whole allocation), and the audit rows carry
+// clientIp() (the full address). Both come from the call site: the one
+// definition of the client address. (Until 2026-10-25 this file had its own
+// reader that took the FIRST forwarding-header entry, which the client
+// writes: anyone could dodge the lockout, or lock an admin's address out,
+// with one typed header.) The `ip` column of admin_auth_attempts therefore
+// holds a key — `2001:db8:1:2::/64` for IPv6 — not always an address.
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -143,7 +138,7 @@ export async function checkLockout(ip: string): Promise<LockoutState> {
  *
  * @returns the new lockout state after the failure is recorded.
  */
-export async function recordFailure(ip: string, userAgent: string | null): Promise<LockoutState> {
+export async function recordFailure(ip: string, userAgent: string | null, auditIp: string = ip): Promise<LockoutState> {
   if (!process.env.DATABASE_URL) {
     return { locked: false, lockedUntil: null, failedCount: 0 };
   }
@@ -186,7 +181,7 @@ export async function recordFailure(ip: string, userAgent: string | null): Promi
 
     await sql`
       INSERT INTO admin_auth_audit (ip, result, user_agent)
-      VALUES (${ip}, 'fail', ${userAgent})
+      VALUES (${auditIp}, 'fail', ${userAgent})
     `;
 
     if (rows.length === 0) {
@@ -207,7 +202,7 @@ export async function recordFailure(ip: string, userAgent: string | null): Promi
  * Record a successful login. Clears the failure counter for the IP and
  * adds an audit row.
  */
-export async function recordSuccess(ip: string, userAgent: string | null): Promise<void> {
+export async function recordSuccess(ip: string, userAgent: string | null, auditIp: string = ip): Promise<void> {
   if (!process.env.DATABASE_URL) return;
   try {
     await ensureSchema();
@@ -215,7 +210,7 @@ export async function recordSuccess(ip: string, userAgent: string | null): Promi
     await sql`DELETE FROM admin_auth_attempts WHERE ip = ${ip}`;
     await sql`
       INSERT INTO admin_auth_audit (ip, result, user_agent)
-      VALUES (${ip}, 'success', ${userAgent})
+      VALUES (${auditIp}, 'success', ${userAgent})
     `;
   } catch (err) { // error-ok — log-and-continue is intentional; failure here must not block the caller
     // eslint-disable-next-line no-console

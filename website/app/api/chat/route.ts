@@ -8,7 +8,8 @@
  *   - reads the verified customer session (cookie → SESSION_SECRET), the
  *     SAME identity /api/dashboard uses; nothing in the body can name an
  *     account;
- *   - reads the client IP with the one helper (lib/rate-limit extractClientIp);
+ *   - reads the client key with the one helper (lib/client-ip clientKey: the
+ *     trusted-hop client address, IPv6 folded to its /64);
  *   - hands both to the handler with the DB and the mail transport;
  *   - answers in the event-stream shape the widget already reads
  *     (`event: token` with the text, then `event: meta`, then `event: done`).
@@ -31,6 +32,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
+import { clientKey } from "@lib/client-ip";
 
 const { handleChat, supportAgentEnabled } = require("@/app/lib/support/chat-handler") as {
   handleChat: (req: {
@@ -39,8 +41,7 @@ const { handleChat, supportAgentEnabled } = require("@/app/lib/support/chat-hand
   }) => Promise<{ status: number; body: Record<string, unknown> }>;
   supportAgentEnabled: (env: Record<string, string | undefined>) => boolean;
 };
-const { extractClientIp, RateLimiter, PRESETS } = require("@lib/rate-limit") as {
-  extractClientIp: (req: NextRequest) => string;
+const { RateLimiter, PRESETS } = require("@lib/rate-limit") as {
   RateLimiter: new (opts: { windowMs: number; maxRequests: number }) => { check: (key: string) => Promise<{ allowed: boolean }> };
   PRESETS: { chat: { windowMs: number; maxRequests: number } };
 };
@@ -101,7 +102,7 @@ export async function POST(req: NextRequest) {
     const result = await handleChat({
       body,
       session: sessionOf(req),
-      clientIp: () => extractClientIp(req),
+      clientIp: () => clientKey(req),
       env: process.env,
       getSql: () => getDb(),
       deliver,
