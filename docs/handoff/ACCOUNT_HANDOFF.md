@@ -70,7 +70,7 @@ Design: `docs/plans/HANDOFF_CHATLOG_DESIGN_2026-10-19.md`.
    `docs/ROADMAP.md` — the Bible's own session protocol.
 2. Read `docs/handoff/LEDGER.json` and act on `nextAction`s in order of
    the merge contract (gates first, then builds).
-3. `git fetch gcom main` (the code of record; `origin` is the GitHub mirror) and verify production:
+3. `git fetch gcom main` (the code of record; `origin`, where it is GitHub, is frozen at `9b42cb60` since 2026-10-12) and verify production:
    `curl -s https://gatetest.io/api/platform-status` — the served commit
    should be on main's history.
 
@@ -78,7 +78,7 @@ Design: `docs/plans/HANDOFF_CHATLOG_DESIGN_2026-10-19.md`.
 
 | Credential | Lives at | Needed for |
 |---|---|---|
-| GitHub access | claude.ai connector (per account) | the mirror push of Gluecron main to GitHub main (the box still pulls it until the origin flip); never PRs, merges or Actions (Craig 2026-10-15) |
+| GitHub access | claude.ai connector (per account) | customer-distribution surfaces only (App, Marketplace, public Action) — no mirror push: GitHub main is frozen at `9b42cb60` and the box pulls Gluecron main since the origin flip (ledger `codeOfRecord`); never PRs, merges or Actions (Craig 2026-10-15) |
 | Gluecron git + API | Gluecron MCP server attachment (per environment) | pushes to the code of record, PRs, review comments, gate runs and `merge_pr` (the merge contract, `docs/handoff/LEDGER.json`) |
 | CRON_SECRET | box env + (pending) gluecron.com/ccantynz/gatetest/settings/secrets | cron-ticks schedule |
 | GATETEST_ADMIN token | box env only | admin-route proofs (FP-rate, medic board) |
