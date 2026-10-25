@@ -29,11 +29,61 @@
 #   12  a `next build` is still running after the wait
 #   13  `systemctl list-unit-files` failed — restart unit unknown
 #   14  PULL_DEPLOY_TARGET_COMMIT is not on origin/main (pinned-commit refusal)
+#   15  the build stamped a different commit into build-info.json than the
+#       checkout it built (the server would report the wrong commit) — not swapped
+#   16  health: after the restart the public /api/platform-status still does not
+#       report the deployed commit — the old process is serving
 #   other  the failing command's own status (git 128, npm/next build 1, …)
+#
+# Step markers. An exit code says THAT a step failed, not WHICH one: on
+# 2026-10-25 the box reported only "deploy-on-box.sh exited 1" for a build
+# that succeeds everywhere else, and nobody outside the box could tell npm
+# install from next build. Every phase below starts with `step <name>`, which
+# prints one line, `[deploy] step: <name>`. pull-deploy.sh captures this
+# script's output, takes the LAST marker as the failing step and the lines
+# after it as that step's output (scripts/deploy/deploy-log-tail.js — the step
+# names are an allowlist there; tests/pull-deploy.test.js
+# keeps the two lists equal).
+#
+# The built-commit marker. A successful build writes the commit it built to
+# GATETEST_BUILT_COMMIT inside the build directory, so the marker moves with
+# the build through the swap: website/.next/GATETEST_BUILT_COMMIT names the
+# commit of the build that is ON DISK to serve, which the checkout does not
+# (the sync phase below resets the checkout BEFORE building, so a failed build
+# leaves the checkout at the new commit and the old build in place).
 set -euo pipefail
 
 APP_DIR="${GATETEST_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 cd "$APP_DIR"
+
+step() { echo "[deploy] step: $1"; }
+
+# The commit the build in directory $1 was built from ("" when the build has
+# no marker — a build from before the marker existed, or no build at all).
+built_commit_of() {
+  local v=""
+  if [ -r "$1/GATETEST_BUILT_COMMIT" ]; then
+    if ! v="$(head -n1 "$1/GATETEST_BUILT_COMMIT")"; then v=""; fi
+  fi
+  printf '%s' "$v"
+}
+
+# The commit the public site reports serving ("" when it cannot be read).
+# The same field, from the same endpoint, blue-green-restart.sh and
+# switch-proxy.sh verify a cutover with.
+HEALTH_URL="${GATETEST_HEALTH_URL:-https://gatetest.io/api/platform-status}"
+# The FIRST "commit" key, as blue-green-restart.sh reads it — the top-level
+# build stamp, never a nested object's. Parameter expansion, not a grep
+# pipeline: a missing key must be "", never a pipefail exit.
+served_commit() {
+  local body="" rest=""
+  if ! body="$(curl -s --max-time 15 "$HEALTH_URL")"; then body=""; fi
+  rest="${body#*\"commit\":\"}"
+  [ "$rest" != "$body" ] || return 0
+  printf '%s' "${rest%%\"*}"
+}
+
+step sync
 
 echo "[deploy] $(date -u +%FT%TZ) — deploying $(git rev-parse --abbrev-ref HEAD) in $APP_DIR"
 
@@ -153,15 +203,25 @@ git reset --hard "$DEPLOY_TARGET"
 AFTER=$(git rev-parse HEAD)
 # --- end of sync phase --- (tests/deploy-recover.test.js runs the script up to this line)
 
+# "Already at $AFTER" is a fact about the checkout, not about what serves.
+# Nothing to do only when the build on disk AND the live site are both
+# $AFTER. 2026-10-25: the sync above moved the checkout to 0a6a5327, the build
+# failed, and every later tick read checkout == target as "up to date" while
+# production kept serving 4f023df4.
 if [ "$BEFORE" = "$AFTER" ]; then
+  ON_DISK="$(built_commit_of website/.next)"
   if [ "${1:-}" = "--force-build" ]; then
     echo "[deploy] already at $AFTER — rebuilding on request (--force-build)"
   elif [ ! -f website/.next/BUILD_ID ]; then
     # #723: a current checkout with no build on disk is not "nothing to do" —
     # the running process is serving without its files.
     echo "[deploy] already at $AFTER but no production build on disk (website/.next/BUILD_ID missing) — rebuilding"
+  elif [ "$ON_DISK" != "$AFTER" ]; then
+    echo "[deploy] checkout is at $AFTER but the build on disk is from ${ON_DISK:-an unmarked older build} — rebuilding"
+  elif [ "$(served_commit)" != "$AFTER" ]; then
+    echo "[deploy] the build on disk is $AFTER but $HEALTH_URL does not report it — rebuilding and restarting"
   else
-    echo "[deploy] already at $AFTER — nothing to do (use --force-build to rebuild anyway)"
+    echo "[deploy] already at $AFTER, built and serving — nothing to do (use --force-build to rebuild anyway)"
     exit 0
   fi
 fi
@@ -177,6 +237,7 @@ echo "[deploy] $BEFORE -> $AFTER"
 # (1b1ad5db, 3a831a84). Policy: a build younger than BUILD_GRACE_S is a real
 # concurrent build → wait for it; older than that it is hung → kill it and
 # proceed. Deploy builds on this box finish in well under ten minutes.
+step build-lock
 BUILD_GRACE_S="${GATETEST_BUILD_GRACE_S:-900}"
 for _ in $(seq 1 60); do
   hung=0; young=0
@@ -202,13 +263,17 @@ if pgrep -f "next build" >/dev/null 2>&1; then
   exit 12
 fi
 
+step npm-install-root
 npm install --no-audit --no-fund
-# `npm run build`, NOT `npx next build` — the `prebuild` script stamps the real
-# git SHA into build-info.json, which is what /api/platform-status reports. A
-# bare `next build` skips prebuild, so the site would serve NEW code while
-# still reporting the OLD commit: the deploy looks like it never happened, and
-# the production-drift check in deploy-box.yml is reading that same field.
-# (CLAUDE.md quality bar #12; docs/deploy/VAPRON-DEPLOY.md §1.)
+# The `prebuild` script MUST run — it stamps the real git SHA into
+# build-info.json, which is what /api/platform-status reports. A bare
+# `next build` skips it, so the site would serve NEW code while still
+# reporting the OLD commit: the deploy looks like it never happened, and the
+# production-drift check in deploy-box.yml is reading that same field.
+# (CLAUDE.md quality bar #12; docs/deploy/VAPRON-DEPLOY.md §1.) It runs as its
+# own step (`npm run prebuild`) so a failing generator is reported as
+# "prebuild", not "build"; the build then runs with --ignore-scripts, which
+# for `npm run` skips only the pre/post hooks, so prebuild runs exactly once.
 # Stale dev-server output breaks the production build's type check: a
 # `next dev` run on the box leaves .next/dev/types/validator.ts naming routes
 # that may no longer exist (2026-09-23: app/preview/* after #719), and
@@ -223,11 +288,28 @@ npm install --no-audit --no-fund
 # reproduced locally, 58 of 60 seconds of an in-place build). The swap below
 # is two renames; the restart follows immediately.
 rm -rf website/.next/dev website/.next/types website/.next-staging
-(cd website && npm install --no-audit --no-fund && NEXT_DIST_DIR=.next-staging npm run build)
+step npm-install-website
+(cd website && npm install --no-audit --no-fund)
+step prebuild
+(cd website && npm run prebuild)
+step build
+(cd website && NEXT_DIST_DIR=.next-staging npm run build --ignore-scripts)
 if [ ! -f website/.next-staging/BUILD_ID ]; then
   echo "[deploy] ERROR: the build reported success but wrote no website/.next-staging/BUILD_ID — not swapping" >&2
   exit 1
 fi
+# Mark the build with the commit it was built from — the commit the server
+# will REPORT, read from the build-info.json this build's prebuild just
+# stamped (the one definition, app/lib/engine-build.js), and refused unless it
+# is the checkout's own commit. Written only now, after a successful build, so
+# a build that failed never carries a marker.
+STAMPED="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).commit || ""))' website/app/data/build-info.json)"
+if [ "$STAMPED" != "$AFTER" ]; then
+  echo "[deploy] ERROR: the build stamped commit '${STAMPED}' into website/app/data/build-info.json but the checkout is $AFTER — the server would report the wrong commit; not swapping" >&2
+  exit 15
+fi
+printf '%s\n' "$AFTER" > website/.next-staging/GATETEST_BUILT_COMMIT
+step swap
 # Keep the previous build's hashed static files in the new one: a page the
 # old process rendered (or a tab left open across the deploy) still asks for
 # its own chunk names, and hashed names never collide. -n never overwrites.
@@ -249,6 +331,7 @@ if [ -d website/.next ]; then mv website/.next website/.next-prev; fi
 mv website/.next-staging website/.next
 
 # Restart the service.
+step restart
 if [ -n "${GATETEST_RESTART_CMD:-}" ]; then
   echo "[deploy] restarting via GATETEST_RESTART_CMD"
   bash -c "$GATETEST_RESTART_CMD"
@@ -301,6 +384,7 @@ else
 fi
 
 # Post-deploy smoke: the endpoints that burned us when the box served a stale build.
+step health
 sleep 3
 SMOKE_FAILED=0
 for probe in "https://gatetest.io/" "https://gatetest.io/pricing" "https://gatetest.io/api/status" "https://gatetest.io/icon.png"; do
@@ -314,4 +398,23 @@ if [ "$SMOKE_FAILED" = "1" ]; then
   echo "[deploy] ERROR: post-deploy smoke failed — a probed route did not return 200 (see the lines above)" >&2
   exit 3
 fi
+# 200s prove a process answers, not WHICH build it is. A restart that did not
+# happen (the "no restart mechanism found" warning above) or a process that
+# came back on the old build answers 200 too. The deploy is done only when
+# the public site reports the commit just built — the same check blue/green
+# makes before its cutover, here for every restart path.
+HEALTH_TIMEOUT_S="${GATETEST_HEALTH_TIMEOUT_S:-120}"
+HEALTH_INTERVAL_S="${GATETEST_HEALTH_INTERVAL_S:-5}"
+HEALTH_DEADLINE=$((SECONDS + HEALTH_TIMEOUT_S))
+SERVED=""
+while :; do
+  SERVED="$(served_commit)"
+  [ "$SERVED" = "$AFTER" ] && break
+  if [ "$SECONDS" -ge "$HEALTH_DEADLINE" ]; then
+    echo "[deploy] ERROR: $HEALTH_URL reports commit '${SERVED:-none}', not $AFTER, ${HEALTH_TIMEOUT_S}s after the restart — the new build is on disk but the old process is serving" >&2
+    exit 16
+  fi
+  sleep "$HEALTH_INTERVAL_S"
+done
+echo "[deploy] health: $HEALTH_URL reports $AFTER"
 echo "[deploy] done — verify /api/status shows ready:true"

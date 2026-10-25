@@ -51,6 +51,34 @@
 #                                scripts/deploy/blue-green-restart.sh — see
 #                                docs/deploy/PULL-DEPLOY.md "Blue/green" for
 #                                the rest of that script's env vars.
+#   PULL_DEPLOY_BUILT_COMMIT_FILE  the marker a successful build leaves inside
+#                                the build it made, naming the commit it was
+#                                built from (default: $APP_DIR/website/.next/
+#                                GATETEST_BUILT_COMMIT; deploy-on-box.sh writes
+#                                it). Tests point it at a throwaway build.
+#
+# WHAT "up-to-date" MEANS (2026-10-25). Not "the checkout is at origin/main":
+# deploy-on-box.sh resets the checkout to the target BEFORE it builds, so a
+# failed build leaves the checkout current and the old build serving. That
+# day PR 6987's build failed on the box ("deploy-on-box.sh exited 1",
+# consecutiveFailures 1) and the very next tick reported "up-to-date",
+# consecutiveFailures 0, because the checkout matched and the OLD build's
+# BUILD_ID was still on disk — while /api/platform-status kept reporting the
+# old commit. "up-to-date" now needs all three: the checkout at origin/main,
+# the build on disk marked with that commit, and that commit verified
+# serving by a deploy that exited 0 (deploy-on-box.sh's health step checks the
+# public /api/platform-status commit). Anything less rebuilds, and a rebuild
+# that fails extends the failure streak instead of resetting it.
+#
+# Status line fields beyond at/before/after/result/reason/run:
+#   built    the commit of the build on disk (the marker), "" when unmarked
+#   serving  the last commit a deploy verified serving — carried from line to
+#            line, so a failed tick still names what production is on
+#   step     the deploy-on-box.sh step that failed (scripts/deploy/
+#            deploy-log-tail.js STEPS), "" unless deploy-on-box.sh failed
+#   logTail  that step's last lines, redacted and capped by the same script.
+#            Admin-only: website/app/lib/pull-deploy-status.js never hands it
+#            to the public /api/platform-status.
 set -euo pipefail
 
 APP_DIR="${GATETEST_APP_DIR:-/opt/gatetest}"
@@ -92,6 +120,13 @@ prev_status_int_field() {
 PREV_RESULT="$(prev_status_field result)"
 PREV_CONSECUTIVE_FAILURES="$(prev_status_int_field consecutiveFailures)"
 PREV_FIRST_FAILED_AT="$(prev_status_field firstFailedAt)"
+# The last commit a deploy verified serving. A line written before "serving"
+# existed carries it only as a "deployed" result's "after" (that deploy exited
+# 0); any other old line is unknown, and unknown is never "up-to-date".
+PREV_SERVING="$(prev_status_field serving)"
+if [ -z "$PREV_SERVING" ] && [ "$PREV_RESULT" = "deployed" ]; then
+  PREV_SERVING="$(prev_status_field after)"
+fi
 if [ -z "$PREV_CONSECUTIVE_FAILURES" ]; then
   # No integer count on the last line. A "failed" line without one is the
   # OnFailure append (consecutiveFailures:null): that killed run WAS a
@@ -119,6 +154,25 @@ BEFORE=""
 AFTER=""
 RESULT="failed"
 REASON=""
+SERVING="$PREV_SERVING"
+FAILED_STEP=""
+LOG_TAIL_JSON='""'
+BUILT_COMMIT_FILE="${PULL_DEPLOY_BUILT_COMMIT_FILE:-$APP_DIR/website/.next/GATETEST_BUILT_COMMIT}"
+
+# The commit of the build on disk: the marker's first line when it is a full
+# sha AND the build beside it has its BUILD_ID (the file `next build` writes
+# last); "" otherwise. Same marker deploy-on-box.sh's built_commit_of reads.
+built_commit() {
+  local v=""
+  [ -r "$BUILT_COMMIT_FILE" ] || return 0
+  [ -f "$(dirname "$BUILT_COMMIT_FILE")/BUILD_ID" ] || return 0
+  if ! v="$(head -n1 "$BUILT_COMMIT_FILE")"; then return 0; fi
+  case "$v" in
+    *[!0-9a-f]*) return 0 ;;
+  esac
+  [ "${#v}" -eq 40 ] || return 0
+  printf '%s' "$v"
+}
 
 # The systemd invocation this run belongs to ($INVOCATION_ID is set by systemd
 # for every service start; empty for a manual run). It is written into the
@@ -178,25 +232,50 @@ write_status() {
   escaped_reason="$(redact_urls "$REASON" | sed 's/\\/\\\\/g; s/"/\\"/g')"
 
   # issue #706 part 3: consecutiveFailures / firstFailedAt. A failure extends
-  # the streak the PREVIOUS status file recorded (only when that run was ALSO
-  # a failure — any success resets it); a non-failure result always resets
-  # both to zero/empty, so a single good tick clears a run of prior trouble.
+  # the streak the PREVIOUS status line recorded. Only a SUCCESS resets it —
+  # "deployed", or "up-to-date", which since 2026-10-25 means the target
+  # commit is built and verified serving. "waiting-for-ci" is neither: a new
+  # commit waiting for its CI says nothing about the failed deploy before it,
+  # so it carries the streak unchanged rather than hiding it.
   local consecutive_failures="" first_failed_at=""
-  if [ "$RESULT" = "failed" ]; then
-    if [ "$PREV_RESULT" = "failed" ] && [ -n "$PREV_FIRST_FAILED_AT" ]; then
-      consecutive_failures=$((PREV_CONSECUTIVE_FAILURES + 1))
+  case "$RESULT" in
+    failed)
+      if [ "$PREV_CONSECUTIVE_FAILURES" -gt 0 ] && [ -n "$PREV_FIRST_FAILED_AT" ]; then
+        consecutive_failures=$((PREV_CONSECUTIVE_FAILURES + 1))
+        first_failed_at="$PREV_FIRST_FAILED_AT"
+      else
+        consecutive_failures=1
+        first_failed_at="$(date -u +%FT%TZ)"
+      fi
+      ;;
+    deployed|up-to-date)
+      consecutive_failures=0
+      first_failed_at=""
+      ;;
+    *)
+      consecutive_failures="$PREV_CONSECUTIVE_FAILURES"
       first_failed_at="$PREV_FIRST_FAILED_AT"
-    else
-      consecutive_failures=1
-      first_failed_at="$(date -u +%FT%TZ)"
-    fi
-  else
-    consecutive_failures=0
-    first_failed_at=""
-  fi
+      ;;
+  esac
 
-  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s"}\n' \
-    "$(date -u +%FT%TZ)" "$BEFORE" "$AFTER" "$RESULT" "$escaped_reason" "$consecutive_failures" "$first_failed_at" "$RUN_ID" > "$tmp" 2>/dev/null; then
+  # The tail arrives as one JSON string literal from deploy-log-tail.js;
+  # anything else is replaced, never spliced in.
+  local tail_json="$LOG_TAIL_JSON"
+  case "$tail_json" in
+    \"*\") ;;
+    *) tail_json='""' ;;
+  esac
+  case "$tail_json" in
+    *$'\n'*) tail_json='""' ;;
+  esac
+  local step="$FAILED_STEP"
+  case "$step" in
+    *[!a-z-]*) step="" ;;
+  esac
+
+  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s}\n' \
+    "$(date -u +%FT%TZ)" "$BEFORE" "$AFTER" "$RESULT" "$escaped_reason" "$consecutive_failures" "$first_failed_at" "$RUN_ID" \
+    "$(built_commit)" "$SERVING" "$step" "$tail_json" > "$tmp" 2>/dev/null; then
     echo "[pull-deploy] WARNING: could not write $tmp — status not recorded" >&2
     rm -f "$tmp" 2>/dev/null
     return 0
@@ -365,22 +444,34 @@ BEFORE="$(git rev-parse HEAD)"
 AFTER="$(git rev-parse origin/main)"
 CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 
-# "Up to date" means up to date AND built. On 2026-09-23 a wiped .next left
-# the box serving a bare 500 on every static route for 36 hours while this
-# branch reported nothing to do on every tick (#723). The build marker is the
-# one file `next build` writes last; its absence means no usable build.
-BUILD_MARKER="${PULL_DEPLOY_BUILD_MARKER:-$APP_DIR/website/.next/BUILD_ID}"
+# "Up to date" means the checkout, the build on disk AND the verified
+# serving commit are all $AFTER (the header, "WHAT up-to-date MEANS"). On
+# 2026-09-23 a wiped .next left the box serving a bare 500 for 36 hours while
+# this branch reported nothing to do (#723: no build on disk); on 2026-10-25 a
+# failed build left the checkout current and the old build serving, and this
+# branch reported "up-to-date" with the failure count reset to 0.
 REBUILT=0
+REBUILD_WHY=""
 FORCE_BUILD_ARGS=()
 if [ "$BEFORE" = "$AFTER" ] && [ "$CURRENT_BRANCH" = "main" ]; then
-  if [ -f "$BUILD_MARKER" ]; then
+  ON_DISK="$(built_commit)"
+  if [ "$ON_DISK" = "$AFTER" ] && [ "$SERVING" = "$AFTER" ]; then
     RESULT="up-to-date"
     REASON=""
-    echo "[pull-deploy] up to date at $AFTER"
+    echo "[pull-deploy] up to date at $AFTER (built and serving)"
     write_status
     exit 0
   fi
-  echo "[pull-deploy] up to date at $AFTER but no production build on disk ($BUILD_MARKER missing) — rebuilding"
+  if [ "$ON_DISK" != "$AFTER" ]; then
+    ON_DISK_TEXT="missing or unmarked"
+    [ -z "$ON_DISK" ] || ON_DISK_TEXT="from ${ON_DISK:0:12}"
+    REBUILD_WHY="the checkout is at ${AFTER:0:12} but the build on disk is $ON_DISK_TEXT ($BUILT_COMMIT_FILE)"
+  else
+    SERVING_TEXT="none recorded"
+    [ -z "$SERVING" ] || SERVING_TEXT="${SERVING:0:12}"
+    REBUILD_WHY="the build on disk is ${AFTER:0:12} but no deploy has verified it serving (last verified serving: $SERVING_TEXT)"
+  fi
+  echo "[pull-deploy] $REBUILD_WHY — rebuilding"
   REBUILT=1
   FORCE_BUILD_ARGS=(--force-build)
 fi
@@ -406,11 +497,14 @@ echo "[pull-deploy] $BEFORE -> $AFTER"
 # no such guarantee the box can rely on, so the box asks Gluecron's runs API
 # whether "CI — merge gate" succeeded on exactly $AFTER, and then deploys
 # exactly $AFTER (PULL_DEPLOY_TARGET_COMMIT), never whatever main has moved to
-# since. A rebuild of the commit already deployed ($REBUILT) is not a new
-# commit and is not re-checked.
+# since. A rebuild of the commit already checked out ($REBUILT) is not
+# re-checked — the checkout only ever reaches a Gluecron commit through a
+# deploy this gate already passed — but it is still pinned: without the pin,
+# deploy-on-box.sh's own fetch would build whatever main had moved to in
+# between, a commit nobody checked.
 DEPLOY_PIN_ENV=()
-if [ "$CI_SOURCE" = "gluecron" ] && [ "$REBUILT" = "0" ]; then
-  gluecron_ci_gate
+if [ "$CI_SOURCE" = "gluecron" ]; then
+  if [ "$REBUILT" = "0" ]; then gluecron_ci_gate; fi
   DEPLOY_PIN_ENV=(PULL_DEPLOY_TARGET_COMMIT="$AFTER")
 fi
 
@@ -450,27 +544,62 @@ elif [ ! -r "${PULL_DEPLOY_ACTIVE_PORT_FILE:-/var/lib/gatetest/pull-deploy-activ
   echo "[pull-deploy] WARNING: blue/green installed but no active-port file at ${PULL_DEPLOY_ACTIVE_PORT_FILE:-/var/lib/gatetest/pull-deploy-active-port} — deploying in place; finish the bootstrap step in docs/deploy/PULL-DEPLOY.md"
 fi
 
+# deploy-on-box.sh's output goes to the journal as before AND to DEPLOY_LOG,
+# so a failure can be named by its step (see deploy-log-tail.js). The log is
+# the raw output — the same text the journal holds — so it is created
+# owner-only; only its redacted tail ever reaches the status file.
+DEPLOY_LOG="$STATUS_FILE.deploy.log"
+if ! mkdir -p "$(dirname "$DEPLOY_LOG")" || ! (umask 077 && : > "$DEPLOY_LOG" && chmod 600 "$DEPLOY_LOG"); then
+  echo "[pull-deploy] WARNING: could not create $DEPLOY_LOG — a failure will be reported without its step" >&2
+fi
 set +e
 if [ "$RESTART_MODE" = "in-place" ]; then
-  git show origin/main:scripts/deploy/deploy-on-box.sh | env ${DEPLOY_PIN_ENV[@]+"${DEPLOY_PIN_ENV[@]}"} GATETEST_APP_DIR="$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"}
+  git show origin/main:scripts/deploy/deploy-on-box.sh | env ${DEPLOY_PIN_ENV[@]+"${DEPLOY_PIN_ENV[@]}"} GATETEST_APP_DIR="$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"} 2>&1 | tee "$DEPLOY_LOG"
 else
   git show origin/main:scripts/deploy/deploy-on-box.sh | \
     env ${DEPLOY_PIN_ENV[@]+"${DEPLOY_PIN_ENV[@]}"} \
     GATETEST_APP_DIR="$APP_DIR" \
     GATETEST_RESTART_CMD="$APP_DIR/scripts/deploy/blue-green-restart.sh" \
     PULL_DEPLOY_EXPECTED_COMMIT="$AFTER" \
-    bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"}
+    bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"} 2>&1 | tee "$DEPLOY_LOG"
 fi
-DEPLOY_RC=$?
+PIPE_RC=("${PIPESTATUS[@]}")
 set -e
+# The deploy's verdict is bash's (the middle of the pipeline). git show
+# failing means bash ran an empty or cut-off script; tee failing is only the
+# copy, never the deploy.
+SHOW_RC="${PIPE_RC[0]}"
+DEPLOY_RC="${PIPE_RC[1]}"
+if [ "$DEPLOY_RC" -eq 0 ] && [ "$SHOW_RC" -ne 0 ]; then DEPLOY_RC="$SHOW_RC"; fi
 
 if [ "$DEPLOY_RC" -eq 0 ]; then
   RESULT="deployed"
   REASON=""
-  [ "$REBUILT" = "1" ] && REASON="rebuilt: build output was missing at $BUILD_MARKER"
+  # Exit 0 includes deploy-on-box.sh's health step: the public site reports $AFTER.
+  SERVING="$AFTER"
+  [ "$REBUILT" = "1" ] && REASON="rebuilt: $REBUILD_WHY"
 else
   RESULT="failed"
-  REASON="deploy-on-box.sh exited $DEPLOY_RC"
+  if [ "$SHOW_RC" -ne 0 ]; then
+    REASON="could not read scripts/deploy/deploy-on-box.sh from origin/main (git show exited $SHOW_RC)"
+  else
+    # Step and tail from the one parser. If it cannot run, the failure is
+    # still recorded — with the step unknown and no tail, never an
+    # unredacted one.
+    TAIL_OUT=""
+    if [ -r "$DEPLOY_LOG" ] && TAIL_OUT="$(node "$APP_DIR/scripts/deploy/deploy-log-tail.js" < "$DEPLOY_LOG")"; then
+      FAILED_STEP="${TAIL_OUT%%$'\n'*}"
+      LOG_TAIL_JSON="${TAIL_OUT#*$'\n'}"
+    else
+      FAILED_STEP=""
+      LOG_TAIL_JSON='"(no log tail: scripts/deploy/deploy-log-tail.js could not read the deploy log)"'
+    fi
+    if [ -n "$FAILED_STEP" ]; then
+      REASON="deploy-on-box.sh exited $DEPLOY_RC at step $FAILED_STEP"
+    else
+      REASON="deploy-on-box.sh exited $DEPLOY_RC (no step recorded)"
+    fi
+  fi
 fi
 write_status
 exit "$DEPLOY_RC"

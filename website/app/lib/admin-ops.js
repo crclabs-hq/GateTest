@@ -209,6 +209,12 @@ async function readDeploy({ readLastPullDeploy, now }) {
     to: d.to || null,
     consecutiveFailures: d.consecutiveFailures ?? null,
     firstFailedAt: d.firstFailedAt || null,
+    builtCommit: d.builtCommit || null,
+    servingCommit: d.servingCommit || null,
+    failedStep: d.failedStep || null,
+    // The failing step's redacted output — admin only (pull-deploy-status.js
+    // never returns it to the public endpoint).
+    logTail: d.logTail || null,
   };
   const ageS = body.at ? Math.max(0, Math.floor((now.getTime() - Date.parse(body.at)) / 1000)) : null;
   const findings = [];
@@ -326,7 +332,10 @@ async function buildOpsSnapshot(deps) {
 function defaultDeps() {
   const { getQueueStats } = require('./scan-queue-store');
   const { getLaunchMetrics } = require('./launch-metrics');
-  const { readLastPullDeploy } = require('./pull-deploy-status');
+  const pullDeployStatus = require('./pull-deploy-status');
+  // This snapshot is admin-only (/api/admin/ops), so it is the one reader
+  // that asks for the failing step's log tail.
+  const readLastPullDeploy = () => pullDeployStatus.readLastPullDeploy({ includeLogTail: true });
   const { checkServerSpend, SERVER_ACCOUNT_KEY } = require('./server-spend-guard');
   const { summarizeUsage } = require('./usage-ledger');
   return {

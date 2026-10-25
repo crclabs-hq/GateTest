@@ -413,7 +413,32 @@ a script that runs unattended every 5 minutes.
 
 **Status file** — one line of JSON, `at` / `before` / `after` / `result`
 (`up-to-date` | `deployed` | `failed` | `waiting-for-ci`, the last only on a
-Gluecron origin) / `reason`:
+Gluecron origin) / `reason`, plus (2026-10-25) `built` (the commit of the
+build on disk, from the `website/.next/GATETEST_BUILT_COMMIT` marker a
+successful build leaves), `serving` (the last commit a deploy verified the
+public site reporting, carried from line to line), `step` and `logTail` (when
+`deploy-on-box.sh` failed: the failing step and its last 20 lines, redacted):
+
+**`up-to-date` means built and serving, not checked out.** `deploy-on-box.sh`
+resets the checkout to the target before it builds, so a failed build leaves
+the checkout current and the old build serving. On 2026-10-25 that read as
+`up-to-date` with the failure count reset to 0 while production stayed on the
+old commit. A tick now reports `up-to-date` only when the checkout, `built`
+and `serving` are all `origin/main`; otherwise it rebuilds (`--force-build`)
+and a failed rebuild extends `consecutiveFailures`. Only `deployed` and
+`up-to-date` reset the count; `waiting-for-ci` carries it unchanged.
+
+**Which step failed** — `reason` reads `deploy-on-box.sh exited N at step S`,
+where S is one of `sync`, `build-lock`, `npm-install-root`,
+`npm-install-website`, `prebuild`, `build`, `swap`, `restart`, `health`
+(`deploy-on-box.sh` prints `[deploy] step: S` at each; the list lives in
+`scripts/deploy/deploy-log-tail.js`). The public `/api/platform-status`
+shows `lastPullDeploy.failedStep` / `builtCommit` / `servingCommit` but never
+the log tail: build output can carry paths and hosts no redaction pattern
+knows. The tail is on the admin surface only — `/api/admin/ops` →
+`deploy.logTail`, shown under "Last deploy failure" in the admin Live
+operations panel. The full raw output of the last deploy is on the box at
+`/var/lib/gatetest/pull-deploy-status.json.deploy.log` (owner-only).
 
 ```bash
 cat /var/lib/gatetest/pull-deploy-status.json
@@ -431,8 +456,10 @@ exit code, so each refusal has its own:
 | 12 | a `next build` is still running after the wait | `pgrep -af "next build"` |
 | 13 | `systemctl list-unit-files` failed | systemd health |
 | 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Gluecron origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
+| 15 | the build stamped a different commit into `build-info.json` than the checkout it built | `GIT_COMMIT` / `VERCEL_GIT_COMMIT_SHA` set in the deploy's environment |
+| 16 | after the restart the public `/api/platform-status` does not report the deployed commit | the restart did not take, or no restart mechanism was found — `systemctl status gatetest-web*` |
 | 128 | a git command failed | the journal names it |
-| 1 | the install or build failed (npm / next) | the journal |
+| 1 | the install or build failed (npm / next) | the step in the reason and `logTail` on `/api/admin/ops`; the journal |
 
 **The OnFailure safety net** (`gatetest-pull-deploy-onfailure.service`,
 `scripts/deploy/pull-deploy-onfailure.sh`) appends its "killed before it could

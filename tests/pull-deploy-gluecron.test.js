@@ -256,6 +256,39 @@ test('a running merge gate waits: status "waiting-for-ci", exit 0, deploy never 
   } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
 });
 
+// 2026-10-25: a commit waiting for CI says nothing about the failed deploy
+// before it. Resetting the streak there hid a box stuck on an old build.
+test('waiting-for-ci carries an open failure streak unchanged — it neither resets nor extends it', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeBox();
+  try {
+    fs.writeFileSync(path.join(b.tmp, 'status.json'), `${JSON.stringify({
+      at: '2026-10-25T06:43:26Z', before: 'x', after: 'x', result: 'failed', reason: 'deploy-on-box.sh exited 1 at step build',
+      consecutiveFailures: 2, firstFailedAt: '2026-10-25T06:38:32Z', run: '', serving: SHA_A,
+    })}\n`);
+    const out = runDeploy(b, { runs: [{ ...greenRun(b.after)[0], status: 'running', conclusion: null }] });
+    assert.equal(out.r.status, 0, out.r.stdout + out.r.stderr);
+    assert.equal(out.status.result, 'waiting-for-ci');
+    assert.equal(out.status.consecutiveFailures, 2);
+    assert.equal(out.status.firstFailedAt, '2026-10-25T06:38:32Z');
+    assert.equal(out.status.serving, SHA_A, 'still names what production was last verified serving');
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
+test('a rebuild of the checked-out commit is not re-gated but IS pinned to that commit', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeBox();
+  try {
+    // The checkout already reached b.after through a gated deploy; its build
+    // never landed (no marker), so this tick rebuilds.
+    git(b.box, 'fetch', '-q', 'origin');
+    git(b.box, 'reset', '-q', '--hard', 'origin/main');
+    const out = runDeploy(b, { runs: [], extra: { PULL_DEPLOY_BUILT_COMMIT_FILE: path.join(b.tmp, 'no-build', 'GATETEST_BUILT_COMMIT') } });
+    assert.equal(out.r.status, 0, out.r.stdout + out.r.stderr);
+    assert.equal(out.curlArgv, null, 'the gate already passed this commit; it is not asked again');
+    assert.match(out.stubRecord, new RegExp(`^PULL_DEPLOY_TARGET_COMMIT=${b.after}$`, 'm'), 'pinned: never whatever main moved to since');
+    assert.match(out.stubRecord, /^ARGS=--force-build$/m);
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
 test('no verdict past the wait limit is a failure, not an endless quiet wait', { skip: SKIP_REAL_RUN }, () => {
   const b = makeBox();
   try {

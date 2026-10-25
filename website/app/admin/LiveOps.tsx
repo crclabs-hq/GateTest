@@ -35,7 +35,15 @@ interface OpsSnapshot {
     recentDead?: DeadLetter[] | null;
   };
   deadLetters: Section & { total?: number; last24h?: number; recent?: DeadLetter[] };
-  deploy: Section & { result?: string; at?: string | null; to?: string | null; consecutiveFailures?: number | null };
+  deploy: Section & {
+    result?: string;
+    at?: string | null;
+    to?: string | null;
+    consecutiveFailures?: number | null;
+    servingCommit?: string | null;
+    failedStep?: string | null;
+    logTail?: string | null;
+  };
   spend: Section & { todayUsd?: number; ceilingUsd?: number | null; pctOfCeiling?: number | null };
 }
 
@@ -80,7 +88,13 @@ function values(s: OpsSnapshot) {
     queue: q.queued !== undefined ? `${q.queued} queued · ${q.running ?? 0} running` : null,
     latency: l.p95TotalSec !== undefined && l.p95TotalSec !== null ? `p95 ${dur(l.p95TotalSec)}` : null,
     dead: d.last24h !== undefined ? `${d.last24h} in 24h · ${d.total ?? 0} total` : null,
-    deploy: dep.result ? `${dep.result}${dep.to ? ` · ${dep.to.slice(0, 7)}` : ""}` : null,
+    // "serving" only when it differs from the target: the checkout can be
+    // current while the build that serves is not (2026-10-25).
+    deploy: dep.result
+      ? `${dep.result}${dep.to ? ` · ${dep.to.slice(0, 7)}` : ""}${
+          dep.servingCommit && dep.servingCommit !== dep.to ? ` · serving ${dep.servingCommit.slice(0, 7)}` : ""
+        }`
+      : null,
     spend:
       sp.todayUsd !== undefined
         ? `$${sp.todayUsd.toFixed(2)}${sp.ceilingUsd ? ` / $${sp.ceilingUsd.toFixed(2)}` : " / no ceiling"}`
@@ -120,6 +134,14 @@ export function LiveOps() {
             <Tile title="Deploy (box)" section={snap.deploy} value={v ? v.deploy : null} />
             <Tile title="AI spend today" section={snap.spend} value={v ? v.spend : null} />
           </div>
+          {snap.deploy.logTail && (
+            <div className="gt-admin-ops-dead">
+              <h3>Last deploy failure — step {snap.deploy.failedStep ?? "not recorded"}</h3>
+              <pre className="gt-admin-note" style={{ whiteSpace: "pre-wrap", overflowX: "auto" }}>
+                {snap.deploy.logTail}
+              </pre>
+            </div>
+          )}
           {dead.length > 0 && (
             <div className="gt-admin-ops-dead">
               <h3>Recent dead letters</h3>
