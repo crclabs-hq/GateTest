@@ -24,15 +24,13 @@
  */
 
 const path = require('node:path');
+const { requiredFlag } = require('./required-in-ci');
 
 const REQUIRE_ENV = 'GATETEST_REQUIRE_BROWSER';
 
-/** True when this run must exercise the real browser. */
+/** True when this run must exercise the real browser (parser: required-in-ci.js). */
 function browserRequired(env = process.env) {
-  const v = env[REQUIRE_ENV];
-  if (v === undefined || v === '' || v === '0') return false;
-  if (v === '1') return true;
-  throw new Error(`${REQUIRE_ENV} must be 1 (browser tests must run) or 0/unset (they may skip), got ${JSON.stringify(v)}`);
+  return requiredFlag(REQUIRE_ENV, env, { required: 'browser tests must run', optional: 'they may skip' });
 }
 
 /**

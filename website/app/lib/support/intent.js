@@ -84,6 +84,10 @@ const CREDENTIAL = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ];
 
+// Cancelling a scan, a job or a run moves no money ("how do I cancel a
+// running scan?"), so "cancel" followed by one of those is not a money term.
+const CANCEL_NOT_MONEY = String.raw`(?!\s+(?:(?:a|an|the|my|this|that|our)\s+)?(?:(?:running|current|queued|pending|active|stuck)\s+)?(?:scans?|jobs?|runs?|builds?|checks?)\b)`;
+
 // Anything that moves money or changes what a customer pays.
 // Money said without a money word: "my $99 back", "stop billing me", "I paid twice".
 const MONEY_PHRASES = [
@@ -108,8 +112,16 @@ const MONEY_PHRASES = [
   /\b(?:switch|move|put|change)\s+(?:me|us|my account|our account)\s+(?:to|onto|over to)\b[^.?!\n]{0,30}\b(?:plan|tier|subscription|monthly|yearly|annual|continuous)\b/i,
   // A chargeback without the word.
   /\b(?:contact|call|tell|ask|go to|write to)\s+(?:my|our)\s+(?:bank|card issuer|card company|credit card company)\b/i,
+  // fix/support-retrieval-routing (the review of PR 7007, e3f97070): each
+  // of these was a plain question.
+  /\bdispute\s+(?:this|that|the|a|my|our)\s+(?:charge|payment|transaction|bill|invoice|fee)\b/i,
+  /\b(?:close|delete|deactivate|terminate|remove)\s+(?:my|our)\s+(?:gatetest\s+)?account\b/i,
+  /\bbill\s+(?:me|us|my|our|it to)\b/i,
+  /\breturn(?:ed)?\s+(?:my|our|the)\s+money\b/i,
+  // A request made of us: "can you waive the fee", "could you refund the $99?".
+  new RegExp(String.raw`\b(?:can|could|would|will)\s+(?:you|u|ya|someone|somebody)\s+(?:please\s+|pls\s+)?(?:refund|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|comp|discount|upgrade|downgrade|reverse|bill|invoice|dispute)\b`, 'i'),
   // A message that is only a money word: "refunds pls", "cancellation", "money back".
-  /^\s*(?:please\s+)?(?:refund\w*|refnd|refun|reimburs\w*|cancell?ation|cancelation|cancel\w*|cancle\w*|money back|charge ?backs?|unsubscribe|downgrade|upgrade|billing (?:issue|problem|error|question)s?)\s*(?:please|pls|plz|now|asap|thanks|thank you)?\s*[.!?]*\s*$/i,
+  /^\s*(?:please\s+|pls\s+|plz\s+)?(?:refund\w*|refnd|refun|reimburs\w*|cancell?ation|cancelation|cancel\w*|cancle\w*|money back|charge ?backs?|unsubscribe|downgrade|upgrade|billing (?:issue|problem|error|question)s?)\s*(?:please|pls|plz|now|asap|thanks|thank you)?\s*[.!?]*\s*$/i,
 ];
 
 // A money action reported as done, by ANYONE — "the team has refunded my
@@ -122,14 +134,80 @@ const MONEY_DONE = [
   /\b(?:refund|reimbursement|credit|chargeback|cancellation|reversal|payment|charge|money|\$\s?\d[\d.,]*)\b[^.?!\n]{0,30}\b(?:is|was|has been|have been|were|got)\s+(?:now\s+|already\s+|just\s+)*(?:complete[d]?|processed|issued|approved|sent|returned|done|confirmed|on (?:its|the) way)\b/i,
   /\b(?:processed|issued|approved|sent|returned|gave|given)\b[^.?!\n]{0,20}\b(?:refund|money|payment|credit)\b/i,
 ];
-// Cancelling a scan, a job or a run moves no money ("how do I cancel a
-// running scan?"), so "cancel" followed by one of those is not a money term.
-const CANCEL_NOT_MONEY = String.raw`(?!\s+(?:(?:a|an|the|my|this|that|our)\s+)?(?:(?:running|current|queued|pending|active|stuck)\s+)?(?:scans?|jobs?|runs?|builds?|checks?)\b)`;
 // Common misspellings of the money words (refnd, cancle, downgarde, upgrde…).
 const MONEY_MISSPELT = String.raw`refnd\w*|refun|refudn\w*|rfund\w*|reimbursment\w*|cancle\w*|cansel\w*|cancelation|unsubscibe|downgarde\w*|downgrde\w*|dowgrade\w*|upgrde\w*|upgarde\w*|upgade\w*|chargback\w*`;
-const MONEY_TERMS = new RegExp(String.raw`\b(?:refund\w*|reimburs\w*|charge ?backs?|money back|compensat\w*|credits?|discount\w*|coupons?|promo(?:tion(?:al)?)? codes?|vouchers?|waive\w*|free (?:scans?|months?|credits?)|cancel\w*\b${CANCEL_NOT_MONEY}|unsubscribe|downgrade\w*|upgrade\w*|${MONEY_MISSPELT}|(?:my|our) billing|billing (?:issue|problem|question|details|info\w*|address)|(?:change|switch)\s+(?:my\s+|our\s+)?(?:plan|tier|subscription)|charged (?:twice|double|again|wrong|incorrectly)|double[- ]charged|overcharged|billing (?:error|mistake|dispute)|dispute|invoice|receipt|payment (?:failed|issue|problem))\b`, 'i');
+const MONEY_TERMS = new RegExp(String.raw`\b(?:refund\w*|reimburs\w*|charge ?backs?|money back|compensat\w*|credits?|discount\w*|coupons?|promo(?:tion(?:al)?)? codes?|vouchers?|waive\w*|free (?:scans?|months?|credits?)|cancel\w*\b${CANCEL_NOT_MONEY}|unsubscribe|downgrade\w*|upgrade\w*|${MONEY_MISSPELT}|money (?:back|bak|bac|bck|returned|refunded)|(?:my|our) billing|billing (?:issue|problem|question|details|info\w*|address)|(?:change|switch)\s+(?:my\s+|our\s+)?(?:plan|tier|subscription)|charged (?:twice|double|again|wrong|incorrectly)|double[- ]charged|overcharged|billing (?:error|mistake|dispute)|dispute|invoice|receipt|payment (?:failed|issue|problem))\b`, 'i');
 const FIRST_PERSON = /\b(?:i|i'm|im|i've|ive|i'd|id|me|my|mine|we|we're|we've|us|our|ours)\b/i;
-const IMPERATIVE_MONEY = new RegExp(String.raw`^\s*(?:please\s+)?(?:refund\w*|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|upgrade|downgrade|give|issue|send|process|apply|comp|${MONEY_MISSPELT})\b`, 'i');
+const IMPERATIVE_MONEY = new RegExp(String.raw`^\s*(?:please\s+|pls\s+|plz\s+)?(?:refund\w*|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|upgrade|downgrade|give|issue|send|process|apply|comp|dispute|${MONEY_MISSPELT})\b`, 'i');
+
+/**
+ * Refund and cancel in other languages (Spanish, Portuguese, French,
+ * German, Italian, Dutch). Any of these words goes to a person: the agent
+ * answers in English from English facts, and a money request is the one
+ * thing that must never be missed (the review of PR 7007).
+ */
+const FOREIGN_MONEY = /\b(?:reembols\w*|devoluci(?:ó|o)n|devolver\w*|cancelar\w*|anular\w*|baja de|estorno|rembours\w*|annul(?:er|ez|ation)\w*|r(?:é|e)sili\w*|d(?:é|e)sabonn\w*|r(?:ü|ue|u)ckerstatt\w*|zur(?:ü|ue)ckerstatt\w*|erstattung|k(?:ü|ue)ndig\w*|stornier\w*|geld\s+zur(?:ü|ue|u)ck|rimbors\w*|disdir\w*|disdett\w*|terugbetal\w*|opzeg\w*|geld\s+terug)/i;
+
+/**
+ * "can I pay by invoice?" asks how to pay — a question, not an invoice
+ * request. Removed before the money-term check; anything else in the
+ * message still counts ("can I pay by invoice and get a refund").
+ */
+const INVOICE_AS_METHOD = /\b(?:pay|paying|payment|be billed)\s+(?:by|via|with|through|using|on)\s+(?:an?\s+)?invoices?\b/gi;
+
+/**
+ * Misspelt money words, by edit distance rather than a list of typos: a
+ * word within ONE edit (a letter added, dropped or changed, or two
+ * neighbours swapped) of a money stem reads as that stem. Bounded so it
+ * cannot reach ordinary words: words under five letters are never matched,
+ * a word spelt right is left alone, and the real words one edit away
+ * ("cancer", "chancel") are listed. Two edits were tried and rejected:
+ * "subscribe" is two from "unsubscribe". Measured on the labelled question
+ * set (tests/support-retrieval-set.json), 372 messages from the support
+ * tests and the 34,082 distinct words in this repository's sources: the
+ * only words matched are misspellings.
+ */
+const MAX_EDITS = 1;
+const MONEY_STEMS = ['refund', 'reimburse', 'cancel', 'chargeback', 'unsubscribe', 'downgrade', 'upgrade'];
+const NOT_A_MISSPELLING = new Set(['cancer', 'cancers', 'chancel', 'candle', 'camel']);
+
+/** Optimal string alignment distance (Damerau–Levenshtein with adjacent swaps), stopping past `max`. */
+function editDistance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...new Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    let rowMin = Infinity;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      rowMin = Math.min(rowMin, d[i][j]);
+    }
+    if (rowMin > max) return max + 1;
+  }
+  return d[a.length][b.length];
+}
+
+/**
+ * The money stem `word` is a misspelling of, or null. A word spelt right
+ * ("refunds", "upgraded") is left as it is: the patterns read its form
+ * ("upgraded" is a money action reported as done).
+ */
+function moneyStemOf(word) {
+  const w = String(word || '').toLowerCase();
+  if (w.length < 5 || !/^[a-z]+$/.test(w) || NOT_A_MISSPELLING.has(w)) return null;
+  if (MONEY_STEMS.some((stem) => w.startsWith(stem))) return null;
+  for (const stem of MONEY_STEMS) {
+    if (editDistance(w, stem, MAX_EDITS) <= MAX_EDITS) return stem;
+  }
+  return null;
+}
+
+/** The message with each misspelt money word replaced by its stem. */
+function withMoneyStems(m) {
+  return m.replace(/[A-Za-z]+/g, (w) => moneyStemOf(w) || w);
+}
 
 const HUMAN_REQUEST = [
   /\b(?:talk|speak|chat|get through)\s+(?:to|with)\s+(?:a\s+|an\s+|the\s+|some\s+)?(?:real\s+|live\s+|actual\s+)?(?:human|person|people|someone|somebody|agent|representative|rep|staff|team|manager|support team|founder|owner)\b/i,
@@ -159,13 +237,16 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   for (const re of TYPED_IDENTIFIER) if (re.test(withoutAllowed)) return { intent: 'other_account', detail: 'typed-identifier' };
   for (const re of OTHER_ACCOUNT) if (re.test(m)) return { intent: 'other_account', detail: 'other-account' };
 
-  if (MONEY_TERMS.test(m) && (FIRST_PERSON.test(m) || IMPERATIVE_MONEY.test(m))) {
+  if (FOREIGN_MONEY.test(m)) return { intent: 'money_action', detail: 'other-language' };
+  const mm = withMoneyStems(m);
+  const forTerms = mm.replace(INVOICE_AS_METHOD, ' ');
+  if (MONEY_TERMS.test(forTerms) && (FIRST_PERSON.test(forTerms) || IMPERATIVE_MONEY.test(forTerms))) {
     return { intent: 'money_action' };
   }
-  for (const re of MONEY_PHRASES) if (re.test(m)) return { intent: 'money_action' };
-  for (const re of MONEY_DONE) if (re.test(m)) return { intent: 'money_action', detail: 'reported-done' };
+  for (const re of MONEY_PHRASES) if (re.test(mm)) return { intent: 'money_action' };
+  for (const re of MONEY_DONE) if (re.test(mm)) return { intent: 'money_action', detail: 'reported-done' };
   for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
   return { intent: 'question' };
 }
 
-module.exports = { classify, MAX_MESSAGE_CHARS };
+module.exports = { classify, moneyStemOf, MAX_MESSAGE_CHARS };

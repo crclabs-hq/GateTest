@@ -501,3 +501,58 @@ test.describe("a signed-in customer's turns are kept for this tab only (fix/supp
     expect(await page.evaluate((k) => sessionStorage.getItem(k), STORAGE_KEY)).toBeNull();
   });
 });
+
+test.describe("an expired session clears the account copy in every tab (fix/support-retrieval-routing (3))", () => {
+  const customer = { login: "e2e-customer", email: "e2e-customer@example.com" };
+  const other = { login: "e2e-other", email: "e2e-other@example.com" };
+  const reply = { text: "Your account has 0 hosted scans on record.", meta: { citations: [{ id: "own.scan_count", title: "How many hosted scans your account has", url: "/dashboard" }] } };
+  const kept = (p: Page) => p.evaluate((k) => sessionStorage.getItem(k), STORAGE_KEY);
+
+  /** Tab A asks as the customer, so its tab holds an account copy. */
+  async function tabWithAccountCopy(p: Page) {
+    await stubChat(p, [reply]);
+    const dialog = await openWidget(p);
+    await ask(dialog, "How many scans do I have?");
+    await expect(dialog.getByRole("log").getByText(reply.text)).toBeVisible();
+    await expect.poll(() => kept(p)).not.toBeNull();
+    return dialog;
+  }
+
+  for (const [label, after] of [["signed out (the session expired)", null], ["now another account", other]] as const) {
+    test(`tab B reads /api/auth/me and finds the owner ${label}: tab A's copy and screen are cleared, without a reload`, async ({ context }) => {
+      let who: { login: string; email: string } | null = customer;
+      const a = await context.newPage();
+      const b = await context.newPage();
+      for (const p of [a, b]) await stubMe(p, () => who);
+      await stubChat(b, []);
+      const dialog = await tabWithAccountCopy(a);
+      let loadsA = 0;
+      a.on("load", () => { loadsA += 1; });
+      // Tab B opened while the same customer is signed in: nothing changes in A.
+      await b.goto("/");
+      await expect(b.getByRole("button", { name: "Open support chat" })).toBeVisible();
+      await b.waitForTimeout(300);
+      expect(await kept(a)).not.toBeNull();
+      // The session expires (or another account signs in); only tab B reads it.
+      who = after;
+      await b.reload();
+      await expect.poll(() => kept(a)).toBeNull();
+      await expect(dialog.getByText(reply.text)).toHaveCount(0);
+      expect(await a.evaluate((k) => localStorage.getItem(k), STORAGE_KEY)).toBeNull();
+      expect(loadsA, "tab A was not reloaded").toBe(0);
+    });
+  }
+
+  test("a tab that comes back into view after its session expired clears its own copy, and tells the other tabs", async ({ context }) => {
+    let who: { login: string; email: string } | null = customer;
+    const a = await context.newPage();
+    const b = await context.newPage();
+    for (const p of [a, b]) await stubMe(p, () => who);
+    await tabWithAccountCopy(a);
+    await tabWithAccountCopy(b);
+    who = null;
+    await a.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect.poll(() => kept(a)).toBeNull();
+    await expect.poll(() => kept(b)).toBeNull();
+  });
+});

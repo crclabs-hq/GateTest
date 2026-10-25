@@ -103,10 +103,14 @@ jobs:
       # with its browser coverage skipped. No cache step: this file runs only
       # plain `run:` steps, and a release is rare (a full download measured
       # 6-14 s on the E2E nightly). The browsers path stays inside this step.
+      # GATETEST_REQUIRE_BABEL=1: the AST fixer's @babel/* (website/
+      # dependencies, installed above) must load, so its tests run or fail
+      # instead of skipping (tests/helpers/babel.js).
       - name: Run test suite
         run: |
           set -euo pipefail
           export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw" GATETEST_REQUIRE_BROWSER=1
+          export GATETEST_REQUIRE_BABEL=1
           bash scripts/ops/playwright-chromium.sh install
           bash scripts/ops/playwright-chromium.sh probe
           node scripts/run-tests.js --timeout 120000 tests/*.test.js

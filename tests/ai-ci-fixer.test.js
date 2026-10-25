@@ -1011,7 +1011,7 @@ test('flywheel: distill silently skips when no original captured', () => {
   assert.equal(distilled.length, 0);
 });
 
-test('flywheel: REGRESSION — real AST fixer fires on CI log content (Agent G bug)', () => {
+test('flywheel: REGRESSION — real AST fixer fires on CI log content (Agent G bug)', (t) => {
   // Agent G's proof doc surfaced that scripts/ai-ci-fixer.js was passing []
   // as the issues array to tryAstFix/tryRuleBasedFix. Both return null on
   // empty issues, so even rejectUnauthorized: false (an AST recipe) paid
@@ -1020,15 +1020,13 @@ test('flywheel: REGRESSION — real AST fixer fires on CI log content (Agent G b
   const realFixer = require('../scripts/ai-ci-fixer');
   // The shipped script no longer loads website/ itself (KI #74); a caller
   // that has the layers injects them, which is what this test does.
-  let flywheel;
-  try {
-    const lib = (n) => require(path.join(__dirname, '..', 'website', 'app', 'lib', n));
-    require.resolve('@babel/parser', { paths: [path.join(__dirname, '..', 'website')] });
-    flywheel = { available: true, astFixer: lib('ast-fixer'), ruleFixer: lib('rule-based-fixer'), distill: lib('auto-distill'), telemetry: lib('fix-telemetry') };
-  } catch {
-    // Test environment without website/node_modules — skip rather than fail.
-    return;
-  }
+  // Babel missing used to `return` here, which node:test counts as a PASS.
+  // Now it skips with the reason, or fails under GATETEST_REQUIRE_BABEL=1.
+  const babel = require('./helpers/babel');
+  const status = babel.babelStatus();
+  if (!status.available) return babel.babelUnavailable(t, status.reason);
+  const lib = (n) => require(path.join(__dirname, '..', 'website', 'app', 'lib', n));
+  const flywheel = { available: true, astFixer: lib('ast-fixer'), ruleFixer: lib('rule-based-fixer'), distill: lib('auto-distill'), telemetry: lib('fix-telemetry') };
   const ciLog = [
     'Error: tls-security:js-reject-unauthorized:src/server.js:42',
     '    rejectUnauthorized: false disables TLS cert validation',
