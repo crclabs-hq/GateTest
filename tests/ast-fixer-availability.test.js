@@ -196,6 +196,11 @@ describe('GATETEST_REQUIRE_BABEL: a missing Babel fails CI instead of skipping',
         const flag = run.search(new RegExp(`^\\s*export [^\\n]*\\b${f}=1\\b`, 'm'));
         if (flag < 0 || flag > at) problems.push(`"${st.name}" does not export ${f}=1 before the suite`);
       }
+      // The log says which flags the suite ran under (review of PR 7008,
+      // 635e5168): one echo line before the suite names every flag.
+      const echo = run.split('\n').find((l, i, all) => /^\s*echo /.test(l) && all.slice(0, i).join('\n').length < at
+        && FLAGS.some((f) => l.includes(`${f}=1`)));
+      if (!echo || FLAGS.some((f) => !echo.includes(`${f}=1`))) problems.push(`"${st.name}" does not echo ${FLAGS.map((f) => `${f}=1`).join(' and ')} before the suite`);
     }
     return problems;
   }
@@ -204,6 +209,15 @@ describe('GATETEST_REQUIRE_BABEL: a missing Babel fails CI instead of skipping',
     for (const wf of ['ci.yml', 'publish.yml']) {
       const text = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', wf), 'utf8');
       assert.deepEqual(suiteFlagProblems(text), [], wf);
+    }
+  });
+
+  it('control: a suite step whose echo names only the browser flag is flagged', () => {
+    for (const wf of ['ci.yml', 'publish.yml']) {
+      const text = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', wf), 'utf8');
+      const mutant = text.split('echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1').join('echo "browser: GATETEST_REQUIRE_BROWSER=1');
+      assert.notEqual(mutant, text, `${wf}: mutation applied`);
+      assert.ok(suiteFlagProblems(mutant).some((p) => /does not echo GATETEST_REQUIRE_BABEL=1/.test(p)), wf);
     }
   });
 

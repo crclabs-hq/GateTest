@@ -106,13 +106,22 @@ jobs:
       # GATETEST_REQUIRE_BABEL=1: the AST fixer's @babel/* (website/
       # dependencies, installed above) must load, so its tests run or fail
       # instead of skipping (tests/helpers/babel.js).
+      # The install is retried ONCE, after 10 s, so one transient CDN error
+      # does not fail a release (review of PR 7006, e7152c09); the retry is
+      # the last command of the `then` branch under `set -e`, so a second
+      # failure still fails the step before the probe or the suite runs.
       - name: Run test suite
         run: |
           set -euo pipefail
           export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw" GATETEST_REQUIRE_BROWSER=1
           export GATETEST_REQUIRE_BABEL=1
-          bash scripts/ops/playwright-chromium.sh install
+          if ! bash scripts/ops/playwright-chromium.sh install; then
+            echo "chromium: install failed; retrying once in 10 s"
+            sleep 10
+            bash scripts/ops/playwright-chromium.sh install
+          fi
           bash scripts/ops/playwright-chromium.sh probe
+          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
           node scripts/run-tests.js --timeout 120000 tests/*.test.js
 
       - name: npm publish @gatetest/cli

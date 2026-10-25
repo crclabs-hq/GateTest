@@ -147,13 +147,15 @@ jobs:
       # Proves: Gluecron's built-in cache restores a workspace-relative path
       # (scope note §6 item 3 — never used in this repo before). A miss or a
       # cache error is not a step failure; the install step below says which.
+      # Exact key only (no `restore-keys`: a prefix restore grew the cache by
+      # a stale browser revision per Playwright upgrade). It does not hit on
+      # Gluecron today — see the same step in ci.yml for the two causes on
+      # Gluecron's side (raw `${{ }}` key at save; 279 MB over the 100 MiB cap).
       - name: Chromium cache
         uses: actions/cache@v4
         with:
           path: website/.pw
           key: ${{ env.PW_CACHE_KEY }}
-          restore-keys: |
-            pw-chromium-
 
       # Proves: the runner can fetch Playwright's Chromium (egress to
       # cdn.playwright.dev) and unpack it without root. NOT `--with-deps`:
