@@ -5,6 +5,7 @@ import Link from "next/link";
 import FindingsPanel from "@/app/components/FindingsPanel";
 import SiblingProducts from "@/app/components/SiblingProducts";
 import { useSalesGate } from "@/app/components/useSalesStatus";
+import { SupportConversation } from "@/app/components/support/SupportConversation";
 
 interface ModuleSummary {
   name: string;
@@ -356,6 +357,15 @@ export default function Dashboard() {
             })}
           </div>
         )}
+
+        {/* The support agent, with this account's own scans and
+            subscriptions as its account facts (lib/support/account.js). */}
+        <section aria-labelledby="dashboard-support-heading" className="mt-10 space-y-3">
+          <h2 id="dashboard-support-heading" className="text-lg font-bold">Questions about your account</h2>
+          <div className="card p-0 overflow-hidden">
+            <SupportConversation variant="panel" />
+          </div>
+        </section>
       </div>
     </div>
   );
