@@ -219,6 +219,7 @@ equivalence (old walk vs new, file set vs file set) rather than asserting it.
 run, the control they must show, and "do not commit". The orchestrator runs
 the full suite, the self-scan and the corpus once everything lands, and
 commits in coherent units. Never let two agents edit the same file.
+A brief for a PR that may be armed also says: never push to an armed PR's head — the orchestrator disarms first, because Gluecron does not disarm on a push (`docs/handoff/LEDGER.json` `mergeContract`).
 
 **Proven again 2026-10-21/22 (three lessons, each paid for):**
 - *An exemption is a new way for a real bug to go quiet.* Two false-positive batches passed CI and their own tests, then an adversarial reviewer found 9 and 15 real vulnerabilities that fired on the base and went quiet on the head. The cause each time: the proof judged only the FIRST match on a line, or was not anchored to the use site. The method: every exemption judges every match on the line, is anchored at the match column, masks comments and strings via the one source-strip definition, and a proof that throws keeps the finding. The reviewer writes probes that try to sneak a real bug past the fix, run on base AND head.
