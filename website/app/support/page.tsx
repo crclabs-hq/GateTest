@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 export default function SupportPage() {
   return (
     <main className="max-w-3xl mx-auto px-4 sm:px-6 py-12 space-y-6">
-      <header className="space-y-2">
+      <div className="space-y-2">
         <h1 className="text-3xl font-bold">Support</h1>
         <p className="text-muted">
           Ask the AI support assistant below. It answers from GateTest&apos;s published prices, policies and product
@@ -28,7 +28,7 @@ export default function SupportPage() {
         <p className="text-muted">
           You can also e-mail <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
         </p>
-      </header>
+      </div>
       <section aria-label="Support assistant" className="card p-0 overflow-hidden">
         <SupportConversation variant="page" />
       </section>
