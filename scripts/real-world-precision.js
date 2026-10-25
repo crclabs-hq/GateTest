@@ -294,7 +294,7 @@ function judgeRepo(repo, m) {
   if (typeof split.mismatch === 'number') {
     note = ` (live advisories and environment findings: not measured — report disagrees with the summary line (${split.mismatch} blocking in the report, ${m.blocking} in the summary), all counted)`;
   } else if (live === null) {
-    note = ' (live advisories and environment findings: not measured — report unreadable, all counted)';
+    note = ' (live advisories and environment findings: not measured — report unreadable)';
   } else {
     if (live) note += ` + ${plural(live, 'live-advisory finding')} (npm audit, not judged)`;
     if (environment) note += ` + ${plural(environment, 'environment finding')} (unit-tests:run, not judged)`;
@@ -306,6 +306,20 @@ function judgeRepo(repo, m) {
   let bound = '';
   if (typeof repo.maxBlocking === 'number') {
     bound = `ceiling ${repo.maxBlocking}`;
+    // No readable report, no ceiling verdict (PR 7014 review). Ceilings are
+    // the measured count with no headroom, so "count every blocking finding"
+    // would read nest's 2 live advisories, apollo-server's 3 or gin's
+    // environment finding as a rule over-firing and print "Fix the rule".
+    // Like a floor, the repo is recorded as not measurable, which the
+    // verdict shows as NOT CHECKED: still red, without a wrong count. (A
+    // report that disagrees with the summary is still judged on everything
+    // counted — the report was read; its disagreement is the failure.)
+    if (!Array.isArray(m.findings)) {
+      return {
+        blocking: ruleBlocking, live, environment, softLive, softEnvironment, ok: false, unjudged: true, note, bound,
+        failure: `${repo.name}: could not be measured — NOT CHECKED: report unreadable — the ceiling cannot be judged: the JSON report could not be read, so its live advisories and environment findings cannot be told from rule findings`,
+      };
+    }
     ok = ruleBlocking <= repo.maxBlocking;
     if (!ok) {
       failure = `${repo.name}: ${ruleBlocking} blocking findings, ceiling is ${repo.maxBlocking}. `
@@ -458,10 +472,16 @@ function removeTmp(dir) {
  * ceiling (a higher count is a FAIL the caller must not have swallowed),
  * never touches a floor (recall is a floor, not a target).
  * @param {{repos: Array<{name:string, maxBlocking?:number, minBlocking?:number}>}} manifest
+ *
+ * `stamp` (optional) records WHY each lowered ceiling has its value, the way
+ * NodeGoat's `floorReason` records its floor: every lowered repo gets
+ * `ceilingReason` = `<stamp>: <from> -> <to> …`. A ceiling with no reason is
+ * a number nobody can trace back to a run (the 2026-10-25 ratchet).
  * @param {Array<{name:string, blocking:number}>} measured
+ * @param {string} [stamp] e.g. "2026-10-25, engine 1a2b3c4d, whole corpus"
  * @returns {Array<{name:string, from:number, to:number}>}
  */
-function ratchetManifest(manifest, measured) {
+function ratchetManifest(manifest, measured, stamp) {
   const byName = new Map(measured.map((m) => [m.name, m.blocking]));
   const changes = [];
   for (const repo of manifest.repos) {
@@ -469,6 +489,9 @@ function ratchetManifest(manifest, measured) {
     const count = byName.get(repo.name);
     if (typeof count !== 'number' || count >= repo.maxBlocking) continue;
     changes.push({ name: repo.name, from: repo.maxBlocking, to: count });
+    if (stamp) {
+      repo.ceilingReason = `${stamp}: ratcheted ${repo.maxBlocking} -> ${count}, the measured blocking count (ceiling = count; never raised).`;
+    }
     repo.maxBlocking = count;
   }
   return changes;
@@ -646,7 +669,7 @@ function main() {
         // failure — so the shard JSON stays complete, the verdict shows NOT
         // CHECKED, and no ratchet or public table is written from it.
         failures.push(v.failure);
-        console.log(`    NOT CHECKED  ${v.blocking} blocking (${v.bound})${v.note} — the floor cannot be judged`);
+        console.log(`    NOT CHECKED  ${v.blocking} blocking (${v.bound})${v.note} — the ${v.bound.split(' ')[0]} cannot be judged`);
         writeShard();
         continue;
       }
@@ -706,7 +729,7 @@ function main() {
     if (measured.length !== repos.length || failures.length) {
       console.log('\nNOT ratcheting: a repo could not be measured or a ceiling/floor was breached.');
     } else {
-      const changes = ratchetManifest(manifest, measured);
+      const changes = ratchetManifest(manifest, measured, `${new Date().toISOString().slice(0, 10)}, scripts/real-world-precision.js --ratchet, whole corpus, engine ${engineCommit()}`);
       if (changes.length === 0) {
         console.log('\nRatchet: every ceiling already equals its measured count.');
       } else {
@@ -795,5 +818,5 @@ if (require.main === module) main();
 module.exports = {
   clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST,
   NOT_RULE_EVIDENCE, evidenceKind, splitFindings, judgeRepo, shardOf, parseShard, keepReport,
-  foldsOf, plantedPresence, loadPlanted,
+  foldsOf, plantedPresence, loadPlanted, readFindings,
 };

@@ -84,9 +84,17 @@ The verdict prints three kinds of line, and they mean different things.
   (measured on this branch: on all 20 repos the two counts agree). Then the
   live and environment findings cannot be told apart, and the side that is
   safe depends on the bound:
-  - a **ceiling** counts everything (`report unreadable, all counted` /
-    `report disagrees with the summary line (N blocking in the report, M in
-    the summary), all counted`) — more is never greener for a ceiling;
+  - a **ceiling** on a report that was read but disagrees with the summary
+    counts everything (`report disagrees with the summary line (N blocking
+    in the report, M in the summary), all counted`) — more is never greener
+    for a ceiling;
+  - a **ceiling** on a report that could **not be read** is **not judged**
+    (PR 7014's review). Ceilings are the measured count with no headroom,
+    so counting everything would read nest's live advisories or gin's
+    environment finding as a rule over-firing and print "Fix the rule". The
+    repo is recorded as `could not be measured — NOT CHECKED: report
+    unreadable — the ceiling cannot be judged: …` and the verdict shows it
+    as **NOT CHECKED**, red;
   - a **floor** (NodeGoat) is **not judged**: counting NodeGoat's blocking
     npm-audit findings toward recall would make it greener (PR 6974's
     second review: 30 rule + 12 live against a floor of 40 read as 43, ok).
@@ -226,6 +234,31 @@ before the first clone (exit 2), and this workflow never ratchets. The shard
 JSONs are not the public table either: `website/app/data/precision.json`
 is written only by a whole-corpus `--write-json` run (with the per-rule table
 and the calibration a shard cannot measure).
+
+**Ceiling = count, and every ceiling says why.** There is no headroom:
+`ratchetManifest` lowers a ceiling to exactly the measured count, and the
+corpus is deterministic per repo (the determinism step, and three agreeing
+measurements below). `--ratchet` stamps each ceiling it lowers with
+`ceilingReason` (date, engine commit, `from -> to`), the way NodeGoat's
+`floorReason` records its floor; `tests/real-world-precision.test.js` fails
+any ceiling without one.
+
+### The post-fold ratchet (2026-10-25)
+
+Ceilings were frozen through precision batches 1–6 and the duplicate fold
+(PR 7010), then ratcheted once on the merged tree, main `2a05929e`. Three
+measurements agreed on every repo: run #6 (`job=real-world`, GREEN 20/20),
+a local `--repo` run per repo, and the whole-corpus `--ratchet --write-json
+website/app/data/precision.json` run that wrote the numbers. 14 ceilings
+came down (flask 1, fastify 0, hono 6, zod 0, django 19, rails 9,
+spring-petclinic 7, axum 4, laravel 0, cleanarchitecture 3, ktor 1, nest 0,
+trpc 6, prisma 5); express, got, gin, vapor and apollo-server were already 0.
+One local reading of axum said 5, with `report unreadable, all counted`:
+axum's own `cargo test` grows the clone to 1.4 GB, the build disk had
+1.8 GB free, the JSON report could not be read, and the fail-safe counted
+the environment finding. On tmpfs it is 4 rule findings and the report parses.
+(That reading would now be `NOT CHECKED: report unreadable`, not a count.)
+If a local run disagrees with the nightly, check `df` before the engine.
 
 ## Evidence
 
