@@ -193,6 +193,8 @@ async function answerQuestion(input, deps) {
     case 'other_account': return result('refused', { text: COPY.otherAccount, intent: triage.intent });
     case 'money_action': return result('handoff', { ...moneyBody(), handoff: { reason: 'money_action' }, intent: triage.intent });
     case 'human_request': return result('handoff', { text: COPY.humanRequest, handoff: { reason: 'requested' }, intent: triage.intent });
+    // A script triage cannot read: one fixed line, no facts, no model.
+    case 'unsupported_language': return result('handoff', { text: COPY.unsupportedLanguage, handoff: { reason: 'unsupported_language' }, intent: triage.intent });
     default: break;
   }
 

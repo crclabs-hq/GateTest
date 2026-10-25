@@ -51,8 +51,8 @@ function supportAgentEnabled(env) {
   return Boolean(env) && env[AGENT_ENABLED_ENV] === '1';
 }
 
-/** Hand-offs that file a ticket by themselves: the customer asked for a person, or for something only a person can do. */
-const TICKET_REASONS = Object.freeze(['requested', 'money_action']);
+/** Hand-offs that file a ticket by themselves: the customer asked for a person, for something only a person can do, or wrote in a script only a person can read. */
+const TICKET_REASONS = Object.freeze(['requested', 'money_action', 'unsupported_language']);
 
 const CONTACT_EMAIL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 

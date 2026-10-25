@@ -27,6 +27,8 @@ const COPY = Object.freeze({
   credential: 'That looks like a secret key. Please don\'t paste keys here — I have not used it. Treat it as exposed: revoke it and create a new one from your dashboard.',
   moneyAction: 'I can\'t make refunds, credits, cancellations, plan changes or any other change that involves money — a person has to do that.',
   humanRequest: 'I\'ll pass this conversation to a person.',
+  // A message mostly in a script triage does not read (intent.js uncoveredShare).
+  unsupportedLanguage: `I can't read this message reliably, so I won't guess at an answer. Please write to ${SUPPORT_EMAIL} in any language and a person will reply.`,
   notInFacts: 'I don\'t have a checked answer to that.',
   unchecked: 'I can\'t answer that from GateTest\'s published information.',
   factsIntro: 'Here is what GateTest\'s published information says:',

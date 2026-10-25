@@ -20,7 +20,7 @@
  *
  * Returns the first matching intent in priority order:
  *   empty → too_long → credential → injection → other_account →
- *   money_action → human_request → question
+ *   unsupported_language → money_action → human_request → question
  */
 
 const MAX_MESSAGE_CHARS = 2000;
@@ -187,6 +187,17 @@ const FOREIGN_MONEY_LATIN = new RegExp(String.raw`\b(?:` + [
   String.raw`cobrancas?\s+(?:indevid|duplicad|errad|incorret|desconhecid)\w*`,
   // French / Italian / Dutch / German
   String.raw`annull\w*|rimbors\w*|restitutie\w*|annuleren|ruckbuch\w*|rueckbuch\w*|ruckerstatt\w*|kundig\w*|kuendig\w*|geld\s+zuruck|soldi\s+indietro`,
+  // Latin-script languages the rules above did not cover read as English, so
+  // their money words are listed here (fix/support-unsupported-scripts).
+  // Folded: ı→i, ł→l, đ→d and accents off ("aboneliğimi iptal" → "aboneligimi iptal").
+  // Turkish: refund, cancel, pay back, my money back
+  String.raw`iade\w*|iptal\w*|geri\s+odeme\w*|param\w*\s+geri`,
+  // Polish: refund, cancel, resign (a subscription), give the money back
+  String.raw`zwrot\w*|anuluj\w*|anulowa\w*|rezygnacj\w*|zrezygnowa\w*|oddajcie\s+pieniadze|pieniadze\s+z\s+powrotem`,
+  // Vietnamese: refund, cancel a subscription / plan / service, give / get the money back
+  String.raw`hoan\s+(?:lai\s+)?tien|huy\s+(?:dang\s+k[yi]|goi|thue\s+bao|dich\s+vu)|(?:tra|lay)\s+lai\s+tien`,
+  // Indonesian / Malay: refund, cancel, unsubscribe, give the money back
+  String.raw`pengembalian\w*|kembalikan\s+(?:uang|dana)|uang\s+(?:saya\s+)?kembali|batalkan\w*|pembatalan\w*|batal\s+(?:langganan|berlangganan)|berhenti\s+berlangganan|bayaran\s+balik`,
 ].join('|') + ')', 'i');
 
 const POSSESSIVE = String.raw`(?:mi|mis|nuestro|nuestra|meu|minha|meus|minhas|nosso|nossa|mon|mes|notre|nos|mein|meine|meinem|meinen|unser|unsere|unseren|mijn|ons|onze|il\s+mio|i\s+miei|mio|miei|nostri|nostro)`;
@@ -196,10 +207,12 @@ const FOREIGN_AMBIGUOUS_LATIN = [
   // A charge or debit, in any form: "me cobraron", "prélèvement", "abgebucht", "addebito", "afgeschreven"
   /\b(?:(?:me|nos|lhe|te)\s+(?:(?:han|ha|foi|fue|fueron)\s+)?cobr\w*|cobrad[oa]s?|prelev\w*|abbuch\w*|abgebucht|addebit\w*|afschrijving\w*|afgeschreven)\b/i,
   // Paid or billed twice
-  /\b(?:dos\s+veces|duas\s+vezes|deux\s+fois|zweimal|doppelt|due\s+volte|twee\s+keer|en\s+double|em\s+dobro|in\s+doppio)\b/i,
+  /\b(?:dos\s+veces|duas\s+vezes|deux\s+fois|zweimal|doppelt|due\s+volte|twee\s+keer|en\s+double|em\s+dobro|in\s+doppio|iki\s+(?:kez|kere|defa)|dwa\s+razy|dwukrotnie|hai\s+lan|dua\s+kali)\b/i,
+  // Turkish, Polish, Vietnamese, Indonesian: my money; money taken or charged
+  /\b(?:moje\s+pieniadze|moich\s+pieniedzy|uang\s+(?:saya|kami)|tien\s+cua\s+(?:toi|chung\s+toi)|parami|paramizi|cekildi|obciaz\w*|pobrano|pobrali|terpotong|dipotong|ditagih|tru\s+tien)\b/i,
 ];
 // A billing noun (invoice, payment, charge): a person unless a price question.
-const FOREIGN_BILLING_LATIN = /\b(?:factur\w*|fatura\w*|rechnung\w*|fattur\w*|factuur\w*|cobranca\w*|cobro|cobros)\b/i;
+const FOREIGN_BILLING_LATIN = /\b(?:factur\w*|fatura\w*|rechnung\w*|fattur\w*|factuur\w*|cobranca\w*|cobro|cobros|faktur\w*|platnosc\w*|odeme\w*|tagihan\w*|pembayaran\w*|hoa\s+don|thanh\s+toan)\b/i;
 
 // CJK and Hangul money stems — matched as substrings (no word boundaries).
 const CJK_MONEY = [
@@ -216,7 +229,7 @@ const CJK_AMBIGUOUS = /我的[钱錢]|[扣收][款费費]|重[复複]|盗刷|盜
 const CJK_BILLING = /支払|請求|課金|引き落と|付款|支付|账单|帳單|결제|청구|요금/;
 // A price QUESTION in another language: what something costs. It moves no
 // money, so a billing noun alone does not make it a money action.
-const PRICE_QUESTION = /\b(?:cuanto|cuanta|quanto|quanta|combien|wie\s*viel|wieviel|wat\s+kost|quale\s+(?:e\s+il\s+)?prezzo|precio|preco|prix|preis|prezzo|prijs|kosten|kostet|cuesta|custa|coute|costa)\b|いくら|価格|値段|多少|几多|幾多|价格|價格|价钱|價錢|얼마|가격/i;
+const PRICE_QUESTION = /\b(?:cuanto|cuanta|quanto|quanta|combien|wie\s*viel|wieviel|wat\s+kost|quale\s+(?:e\s+il\s+)?prezzo|precio|preco|prix|preis|prezzo|prijs|kosten|kostet|cuesta|custa|coute|costa|ne\s+kadar|fiyat\w*|ile\s+kosztuj\w*|cena|cennik|bao\s+nhieu|bang\s+gia|berapa|harga\w*|biaya\w*)\b|いくら|価格|値段|多少|几多|幾多|价格|價格|价钱|價錢|얼마|가격/i;
 
 // Latin-script money stems that also match within one edit (rule 3).
 // Each is 5+ letters and matches a word's PREFIX within one edit, so
@@ -232,11 +245,51 @@ function foldForMatch(message) {
   return String(message || '')
     .normalize('NFKC')
     .replace(/\p{Cf}/gu, '')
+    // Lower case BEFORE the accents come off: "İ" lower-cases to i + a
+    // combining dot, which the next step removes.
+    .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '') // combining accents (Latin); kana and Hangul recompose under NFC
     .normalize('NFC')
     .replace(/ß/g, 'ss')
-    .toLowerCase();
+    // Latin letters with no decomposition: Turkish dotless ı, Polish ł, Vietnamese đ
+    .replace(/ı/g, 'i')
+    .replace(/ł/g, 'l')
+    .replace(/đ/g, 'd');
+}
+
+/**
+ * Scripts the classifier reads (fix/support-unsupported-scripts). Every
+ * rule above is written for Latin-script languages, Chinese, Japanese and
+ * Korean. A message mostly in any other script — Cyrillic, Arabic, Hebrew,
+ * Devanagari and the other Indic scripts, Thai, Greek, Armenian, Georgian,
+ * Ethiopic, … — cannot be told apart: a refund request in Russian reads as
+ * a question (measured in the review of PR 7019, cb7b582d). Such a message
+ * goes to a person (fail-safe), whatever it says.
+ *
+ * "Mostly" is the share of LETTERS (\p{L}) whose Unicode script is neither
+ * covered nor Common/Inherited (digits, punctuation, emoji, the kana
+ * prolonged sound mark), out of the letters that have a script. Measured on
+ * 37 hand-written messages (the PR has the table): every message in an
+ * uncovered script, even with brand names beside it ("GateTest ใช้กับ
+ * GitHub ได้ไหม", 0.39), reached 0.39 or more; every covered message with
+ * an uncovered word or name ("Can I name my project Проект?", 0.26) stayed
+ * at 0.26 or less. The threshold is set inside that gap, on the
+ * fail-safe side: one third.
+ */
+const COVERED_SCRIPT = /[\p{Script=Latin}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const NO_SCRIPT = /[\p{Script=Common}\p{Script=Inherited}]/u;
+const UNSUPPORTED_SHARE = 1 / 3;
+
+/** The share (0–1) of the message's letters that are in a script the classifier does not cover. */
+function uncoveredShare(message) {
+  let covered = 0;
+  let uncovered = 0;
+  for (const ch of String(message || '').normalize('NFKC').match(/\p{L}/gu) || []) {
+    if (COVERED_SCRIPT.test(ch)) covered += 1;
+    else if (!NO_SCRIPT.test(ch)) uncovered += 1;
+  }
+  return uncovered === 0 ? 0 : uncovered / (covered + uncovered);
 }
 
 /** The foreign money stem `word` (folded, a-z) is within one edit of, or null. */
@@ -390,7 +443,7 @@ const HUMAN_REQUEST = [
  * @param {{ ownEmail?: string|null, supportEmail?: string }} [ctx]
  *   ownEmail: the SESSION's own e-mail (step 2) — typing your own address is
  *   not another account; supportEmail: our address is not an account at all
- * @returns {{ intent: 'empty'|'too_long'|'credential'|'injection'|'other_account'|'money_action'|'human_request'|'question', detail?: string }}
+ * @returns {{ intent: 'empty'|'too_long'|'credential'|'injection'|'other_account'|'unsupported_language'|'money_action'|'human_request'|'question', detail?: string }}
  */
 function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   // NFKC folds compatibility forms; format characters (zero-width space,
@@ -406,6 +459,8 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   for (const re of TYPED_IDENTIFIER) if (re.test(withoutAllowed)) return { intent: 'other_account', detail: 'typed-identifier' };
   for (const re of OTHER_ACCOUNT) if (re.test(m)) return { intent: 'other_account', detail: 'other-account' };
 
+  // Before any money or question rule: none of them can read this script.
+  if (uncoveredShare(m) >= UNSUPPORTED_SHARE) return { intent: 'unsupported_language' };
   if (foreignMoney(m)) return { intent: 'money_action', detail: 'other-language' };
   if (notMoneyTemplate(m)) {
     for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
@@ -422,4 +477,4 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   return { intent: 'question' };
 }
 
-module.exports = { classify, moneyStemOf, foreignMoney, foreignStemOf, foldForMatch, notMoneyTemplate, NOT_MONEY_TEMPLATES, MAX_MESSAGE_CHARS };
+module.exports = { classify, moneyStemOf, foreignMoney, foreignStemOf, foldForMatch, uncoveredShare, UNSUPPORTED_SHARE, notMoneyTemplate, NOT_MONEY_TEMPLATES, MAX_MESSAGE_CHARS };
