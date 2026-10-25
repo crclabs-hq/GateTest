@@ -1,0 +1,313 @@
+'use strict';
+/**
+ * Support agent AI budget — the ONE module that says whether the support
+ * agent may call a model right now, and books what each call cost.
+ *
+ * Same shape as the medic's (lib/medic/budget.js: a daily USD cap of its own
+ * from an env var, unset means DISABLED, a control that defaults OFF, spend
+ * measured in the one ledger under a route prefix), with its own names — the
+ * medic's code paths are not reused (Craig 2026-10-25 brief: "reuse its
+ * shape, not its code path names").
+ *
+ * Configuration (names only; the values are Craig's — the proposed daily
+ * ceiling is the ledger's decision-daily-ai-ceiling entry):
+ *   GATETEST_SUPPORT_DAILY_AI_BUDGET_USD   the support agent's own daily cap
+ *       on the platform key, USD. UNSET → no model call at all; the agent
+ *       answers from fact-sheet retrieval only and hands the conversation to
+ *       a person. Not a positive number → misconfigured, which also refuses.
+ *   GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION  optional; default
+ *       DEFAULT_MAX_CALLS_PER_CONVERSATION.
+ *   GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY    optional; default
+ *       DEFAULT_MAX_CALLS_PER_IP_PER_DAY.
+ *
+ * The gates, in order; the first refusal is the answer and its reason is
+ * what /admin/support shows:
+ *   1. the cap is configured and valid                       (no I/O)
+ *   2. a platform API key exists                             (no I/O)
+ *   3. the support control is 'on' — default OFF, read through the injected
+ *      `isModelEnabled` (the control row lives in the support store, step 2);
+ *      no reader means off
+ *   4. the per-conversation and per-IP call counts are under their caps —
+ *      read through the injected `counters`; no counters means the caps
+ *      cannot be proven, which refuses (never an unmetered conversation)
+ *   5. checkServerSpend — the platform-wide Meter 3 ceiling allows
+ *   6. today's support spend PLUS this call's worst case fits under the cap.
+ *      The worst case is priced from the request itself (prompt size,
+ *      max_tokens, and a fallback attempt priced at the dearest known rate),
+ *      so one call can never carry the day past the cap.
+ *
+ * Money is integer micro-dollars throughout; no float is compared to a cap.
+ */
+
+const { SERVER_ACCOUNT_KEY, checkServerSpend, recordServerSpend } = require('../server-spend-guard');
+const { summarizeUsage, startOfUtcDay } = require('../usage-ledger');
+const { priceFor, CHARS_PER_TOKEN, MODEL_PRICING } = require('../../../../src/core/budget-tracker');
+
+const SUPPORT_DAILY_AI_BUDGET_ENV = 'GATETEST_SUPPORT_DAILY_AI_BUDGET_USD';
+const MAX_CALLS_PER_CONVERSATION_ENV = 'GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION';
+const MAX_CALLS_PER_IP_ENV = 'GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY';
+const MAX_ESCALATIONS_PER_CONVERSATION_ENV = 'GATETEST_SUPPORT_MAX_ESCALATIONS_PER_CONVERSATION';
+const MAX_ESCALATIONS_PER_IP_ENV = 'GATETEST_SUPPORT_MAX_ESCALATIONS_PER_IP_PER_DAY';
+
+/** Model calls one conversation may make (a turn makes one, or two when it escalates). */
+const DEFAULT_MAX_CALLS_PER_CONVERSATION = 16;
+/** Model calls one client IP may cause per UTC day, across all its conversations. */
+const DEFAULT_MAX_CALLS_PER_IP_PER_DAY = 60;
+/**
+ * Escalation sub-caps (adversarial review of #6987): a client can force the
+ * escalation tier on every turn (a low-confidence or truncated first tier),
+ * and each escalation's worst case is ~300x a first-tier call. Without these,
+ * ~13 escalated holds could take the model offline for the day for everyone.
+ */
+const DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION = 3;
+const DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY = 10;
+
+/** Every support model call books its spend under a route starting with this. */
+const SUPPORT_ROUTE_PREFIX = 'support:';
+const ROUTE_ANSWER = `${SUPPORT_ROUTE_PREFIX}answer`;
+const ROUTE_ESCALATE = `${SUPPORT_ROUTE_PREFIX}escalate`;
+
+/** Reasons — one definition, pinned by tests, shown on /admin/support. */
+const REASON_NOT_CONFIGURED = 'support AI budget not configured';
+const REASON_MISCONFIGURED = 'support AI budget misconfigured';
+const REASON_NO_API_KEY = 'no platform API key';
+const REASON_CONTROL_OFF = 'support model off';
+const REASON_COUNTERS_UNAVAILABLE = 'support call counters unavailable';
+const REASON_CAPS_MISCONFIGURED = 'support call caps misconfigured';
+const REASON_CONVERSATION_CAP = 'conversation cap';
+const REASON_IP_CAP = 'per-IP daily cap';
+const REASON_ESCALATION_CAP = 'conversation escalation cap';
+const REASON_ESCALATION_IP_CAP = 'per-IP daily escalation cap';
+const REASON_DAILY_CAP = 'support daily cap';
+const REASON_LEDGER_UNAVAILABLE = 'support ledger unavailable';
+const REASON_PLATFORM_PREFIX = 'platform ceiling: ';
+
+/**
+ * What a refusal means to a customer — the UI's honest state (step 3):
+ *   off          the agent runs without a model by configuration
+ *   capped       a limit was reached; it lifts by itself
+ *   unavailable  something the gate needs could not be read
+ */
+function modelStateFor(reason) {
+  if ([REASON_NOT_CONFIGURED, REASON_MISCONFIGURED, REASON_NO_API_KEY, REASON_CONTROL_OFF, REASON_CAPS_MISCONFIGURED].includes(reason)) return 'off';
+  if ([REASON_CONVERSATION_CAP, REASON_IP_CAP, REASON_DAILY_CAP, REASON_ESCALATION_CAP, REASON_ESCALATION_IP_CAP].includes(reason) || String(reason).startsWith(REASON_PLATFORM_PREFIX)) return 'capped';
+  return 'unavailable';
+}
+
+function envString(env, name) {
+  return env && typeof env[name] === 'string' ? env[name].trim() : '';
+}
+
+/** The daily cap in micro-dollars. Unset is "not configured", never zero. */
+function supportDailyCap(env) {
+  const raw = envString(env, SUPPORT_DAILY_AI_BUDGET_ENV);
+  if (!raw) return { configured: false, valid: false, micros: null };
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return { configured: true, valid: false, micros: null };
+  return { configured: true, valid: true, micros: Math.round(n * 1e6) };
+}
+
+function positiveIntEnv(env, name, fallback) {
+  const raw = envString(env, name);
+  if (!raw) return { ok: true, value: fallback, source: 'default' };
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) return { ok: false, raw };
+  return { ok: true, value: n, source: 'env' };
+}
+
+/** Both call caps, or `{ ok: false }` when either env is set to nonsense. */
+function supportCallCaps(env) {
+  const conversation = positiveIntEnv(env, MAX_CALLS_PER_CONVERSATION_ENV, DEFAULT_MAX_CALLS_PER_CONVERSATION);
+  const ip = positiveIntEnv(env, MAX_CALLS_PER_IP_ENV, DEFAULT_MAX_CALLS_PER_IP_PER_DAY);
+  const escConversation = positiveIntEnv(env, MAX_ESCALATIONS_PER_CONVERSATION_ENV, DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION);
+  const escIp = positiveIntEnv(env, MAX_ESCALATIONS_PER_IP_ENV, DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY);
+  if (!conversation.ok || !ip.ok || !escConversation.ok || !escIp.ok) return { ok: false };
+  return {
+    ok: true,
+    perConversation: conversation.value,
+    perIpPerDay: ip.value,
+    escalationsPerConversation: escConversation.value,
+    escalationsPerIpPerDay: escIp.value,
+  };
+}
+
+/** The dearest rate in the price table — what an unnamed fallback attempt is priced at. */
+const DEAREST_RATE = Object.values(MODEL_PRICING).reduce(
+  (worst, r) => (r.output > worst.output ? r : worst),
+  { input: 0, output: 0 },
+);
+
+/** Micro-dollars for `tokens` at `usdPerMTok` — USD per million tokens is micro-dollars per token. */
+function micros(tokens, usdPerMTok) {
+  return Math.ceil(Math.max(0, Number(tokens) || 0) * usdPerMTok);
+}
+
+/**
+ * The most a request can cost: its prompt (over-counted at CHARS_PER_TOKEN,
+ * which errs high), every output token it allows, and — when it asks for a
+ * server-side fallback — one more attempt at the dearest known rate.
+ *
+ * @param {{ model: string, promptChars: number, maxTokens: number, withFallback?: boolean }} req
+ */
+function worstCaseMicros({ model, promptChars, maxTokens, withFallback = false }) {
+  const inTok = Math.ceil((Number(promptChars) || 0) / CHARS_PER_TOKEN);
+  // A cache write bills at 1.25x input; assume every prompt token is one.
+  const writeIn = Math.ceil(inTok * 1.25);
+  const rate = priceFor(model);
+  let total = micros(writeIn, rate.input) + micros(maxTokens, rate.output);
+  if (withFallback) total += micros(writeIn, DEAREST_RATE.input) + micros(maxTokens, DEAREST_RATE.output);
+  return total;
+}
+
+/** Today's support spend (UTC day) in micro-dollars, from the one ledger. */
+async function supportSpentTodayMicros(sql, now) {
+  const summary = await summarizeUsage(sql, SERVER_ACCOUNT_KEY, {
+    from: startOfUtcDay(now),
+    to: now,
+    suitePrefix: SUPPORT_ROUTE_PREFIX,
+  });
+  return Math.round((Number(summary.totals.usdEstimated) || 0) * 1e6);
+}
+
+/**
+ * May the support agent make this model call?
+ *
+ * @param {{
+ *   env: object, sql?: Function, now: Date, apiKey?: string,
+ *   isModelEnabled?: () => Promise<boolean>,
+ *   counters?: { read: (k: { conversationId: string, ipKey: string, now: Date }) => Promise<{ conversationCalls: number, ipCallsToday: number }> },
+ *   spendGuard?: { checkServerSpend: Function },
+ * }} deps
+ * @param {{ conversationId: string, ipKey: string, worstCaseMicros: number, tier?: 'answer'|'escalate' }} call
+ * @returns {Promise<{ allowed: true, spentMicros: number, capMicros: number } | { allowed: false, reason: string, state: string, detail?: object }>}
+ */
+async function supportModelGate(deps, call) {
+  const refuse = (reason, detail) => ({ allowed: false, reason, state: modelStateFor(reason), ...(detail ? { detail } : {}) });
+  const cap = supportDailyCap(deps.env);
+  if (!cap.configured) return refuse(REASON_NOT_CONFIGURED);
+  if (!cap.valid) return refuse(REASON_MISCONFIGURED);
+  if (!deps.apiKey) return refuse(REASON_NO_API_KEY);
+  const caps = supportCallCaps(deps.env);
+  if (!caps.ok) return refuse(REASON_CAPS_MISCONFIGURED);
+
+  let on = false;
+  try {
+    on = typeof deps.isModelEnabled === 'function' ? (await deps.isModelEnabled()) === true : false;
+  } catch {
+    on = false; // error-ok — an unreadable control is an OFF control, never an armed one
+  }
+  if (!on) return refuse(REASON_CONTROL_OFF);
+
+  if (!deps.counters || typeof deps.counters.read !== 'function') return refuse(REASON_COUNTERS_UNAVAILABLE);
+  let counts;
+  try {
+    counts = await deps.counters.read({ conversationId: call.conversationId, ipKey: call.ipKey, now: deps.now });
+  } catch (err) {
+    return refuse(REASON_COUNTERS_UNAVAILABLE, { error: err instanceof Error ? err.message : String(err) });
+  }
+  if (!counts || !Number.isInteger(counts.conversationCalls) || !Number.isInteger(counts.ipCallsToday)) {
+    return refuse(REASON_COUNTERS_UNAVAILABLE);
+  }
+  if (counts.conversationCalls >= caps.perConversation) return refuse(REASON_CONVERSATION_CAP, { calls: counts.conversationCalls, cap: caps.perConversation });
+  if (counts.ipCallsToday >= caps.perIpPerDay) return refuse(REASON_IP_CAP, { calls: counts.ipCallsToday, cap: caps.perIpPerDay });
+  if (call.tier === 'escalate') {
+    if (!Number.isInteger(counts.conversationEscalations) || !Number.isInteger(counts.ipEscalationsToday)) return refuse(REASON_COUNTERS_UNAVAILABLE);
+    if (counts.conversationEscalations >= caps.escalationsPerConversation) return refuse(REASON_ESCALATION_CAP, { escalations: counts.conversationEscalations, cap: caps.escalationsPerConversation });
+    if (counts.ipEscalationsToday >= caps.escalationsPerIpPerDay) return refuse(REASON_ESCALATION_IP_CAP, { escalations: counts.ipEscalationsToday, cap: caps.escalationsPerIpPerDay });
+  }
+
+  const guard = deps.spendGuard && typeof deps.spendGuard.checkServerSpend === 'function' ? deps.spendGuard.checkServerSpend : checkServerSpend;
+  const platform = await guard({ sql: deps.sql, now: deps.now });
+  if (!platform.allowed) return refuse(`${REASON_PLATFORM_PREFIX}${platform.reason}`);
+
+  if (!deps.sql) return refuse(REASON_LEDGER_UNAVAILABLE);
+  let spentMicros;
+  try {
+    spentMicros = await supportSpentTodayMicros(deps.sql, deps.now);
+  } catch (err) {
+    // Cannot prove we are under the cap — fail closed, never spend blind.
+    return refuse(REASON_LEDGER_UNAVAILABLE, { error: err instanceof Error ? err.message : String(err) });
+  }
+  const worst = Math.max(0, Math.ceil(Number(call.worstCaseMicros) || 0));
+  if (spentMicros + worst > cap.micros) return refuse(REASON_DAILY_CAP, { spentMicros, worstCaseMicros: worst, capMicros: cap.micros });
+  return { allowed: true, spentMicros, capMicros: cap.micros };
+}
+
+/**
+ * The per-attempt token counts of one response: `usage.iterations` when the
+ * server ran a fallback (it is the per-attempt source of truth; top-level
+ * usage covers only the attempt that answered), else the top-level usage.
+ * Cache tokens become input-equivalent tokens at their billed weight —
+ * writes 1.25x, reads 0.1x (the highest read rate any priced model has) —
+ * so the ledger's one price table prices them without a second table.
+ *
+ * @returns {Array<{ model: string, inputTokens: number, outputTokens: number }>}
+ */
+function attemptsFromResponse(response, requestedModel) {
+  const usage = response && response.usage ? response.usage : null;
+  const servedModel = (response && typeof response.model === 'string' && response.model) || requestedModel;
+  const one = (u, model) => ({
+    model,
+    inputTokens: (Number(u.input_tokens) || 0)
+      + Math.ceil((Number(u.cache_creation_input_tokens) || 0) * 1.25)
+      + Math.ceil((Number(u.cache_read_input_tokens) || 0) * 0.1),
+    outputTokens: Number(u.output_tokens) || 0,
+  });
+  if (!usage) return [];
+  if (Array.isArray(usage.iterations) && usage.iterations.length > 0) {
+    return usage.iterations.map((it) => one(it, (typeof it.model === 'string' && it.model) || servedModel));
+  }
+  return [one(usage, servedModel)];
+}
+
+/**
+ * Book one support model call in the ledger — one row per attempt, each at
+ * the rate of the model that ran it. Never throws (recordServerSpend's
+ * contract); returns what it booked so the caller can show it.
+ */
+async function recordSupportSpend({ sql, route, response, requestedModel, now }) {
+  const attempts = attemptsFromResponse(response, requestedModel);
+  const booked = [];
+  for (const a of attempts) {
+    // eslint-disable-next-line no-await-in-loop
+    const r = await recordServerSpend({ sql, route, model: a.model, inputTokens: a.inputTokens, outputTokens: a.outputTokens, now });
+    booked.push({ ...a, recorded: r.recorded, usdMicros: Math.round((Number(r.usdEstimated) || 0) * 1e6) });
+  }
+  return booked;
+}
+
+module.exports = {
+  SUPPORT_DAILY_AI_BUDGET_ENV,
+  MAX_CALLS_PER_CONVERSATION_ENV,
+  MAX_CALLS_PER_IP_ENV,
+  MAX_ESCALATIONS_PER_CONVERSATION_ENV,
+  MAX_ESCALATIONS_PER_IP_ENV,
+  DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION,
+  DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY,
+  REASON_ESCALATION_CAP,
+  REASON_ESCALATION_IP_CAP,
+  DEFAULT_MAX_CALLS_PER_CONVERSATION,
+  DEFAULT_MAX_CALLS_PER_IP_PER_DAY,
+  SUPPORT_ROUTE_PREFIX,
+  ROUTE_ANSWER,
+  ROUTE_ESCALATE,
+  REASON_NOT_CONFIGURED,
+  REASON_MISCONFIGURED,
+  REASON_NO_API_KEY,
+  REASON_CONTROL_OFF,
+  REASON_COUNTERS_UNAVAILABLE,
+  REASON_CAPS_MISCONFIGURED,
+  REASON_CONVERSATION_CAP,
+  REASON_IP_CAP,
+  REASON_DAILY_CAP,
+  REASON_LEDGER_UNAVAILABLE,
+  REASON_PLATFORM_PREFIX,
+  modelStateFor,
+  supportDailyCap,
+  supportCallCaps,
+  worstCaseMicros,
+  supportSpentTodayMicros,
+  supportModelGate,
+  attemptsFromResponse,
+  recordSupportSpend,
+};

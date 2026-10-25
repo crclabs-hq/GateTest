@@ -44,7 +44,7 @@ RUN cd website && npm ci
 # tests/docker-builder-prebuild.test.js runs the real prebuild against
 # exactly these COPY lines, so a prebuild input missing here fails the suite.
 COPY package.json CLAUDE.md ./
-COPY scripts/generate-build-info.js scripts/generate-changelog.js scripts/generate-fp-ledger-stats.js ./scripts/
+COPY scripts/generate-build-info.js scripts/generate-changelog.js scripts/generate-fp-ledger-stats.js scripts/generate-support-facts.js ./scripts/
 COPY docs/precision/retractions.json ./docs/precision/
 COPY src ./src
 COPY lib ./lib
