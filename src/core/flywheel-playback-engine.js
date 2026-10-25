@@ -36,13 +36,15 @@
 
 const fs       = require('fs');
 const path     = require('path');
-const os       = require('os');
+const { telemetryDir } = require('./telemetry-home');
 const crypto   = require('crypto');
 const readline = require('readline');
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const EVENTS_FILE       = path.join(os.homedir(), '.gatetest', 'telemetry', 'fix-events.jsonl');
+// Resolved per call, through telemetryDir(): ~/.gatetest in production, a
+// temp dir inside a test run (src/core/telemetry-home.js).
+const eventsFile        = () => path.join(telemetryDir(), 'telemetry', 'fix-events.jsonl');
 const MAX_RULE_KEY_LEN  = 200;
 const MAX_MODULE_LEN    = 100;
 const CLUSTER_MIN_COUNT = 3;
@@ -134,7 +136,7 @@ function recordFixEvent(opts) {
       hypothesisName         = null,
       lineDelta   = 0,
       attempt     = 1,
-      eventsPath  = EVENTS_FILE,
+      eventsPath  = eventsFile(),
     } = opts || {};
 
     // ── 1. Forward standard fields to fix-telemetry for admin dashboard ──────
@@ -206,7 +208,7 @@ function recordFixEvent(opts) {
  */
 async function clusterBugLineages(opts) {
   try {
-    const { eventsPath = EVENTS_FILE, since } = opts || {};
+    const { eventsPath = eventsFile(), since } = opts || {};
     const sinceMs = since instanceof Date ? since.getTime() : -Infinity;
 
     const byFingerprint = new Map();

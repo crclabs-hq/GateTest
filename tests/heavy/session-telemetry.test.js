@@ -48,9 +48,11 @@ describe('session-telemetry — module shape', () => {
     assert.strictEqual(typeof ST.defaultSessionFixPath, 'function');
   });
 
-  it('defaultSessionFixPath returns ~/.gatetest/session-fixes.jsonl', () => {
+  it('defaultSessionFixPath returns <telemetry dir>/session-fixes.jsonl (~/.gatetest in production)', () => {
+    const { telemetryDir } = require('../../src/core/telemetry-home');
     const p = ST.defaultSessionFixPath();
-    assert.ok(p.endsWith(path.join('.gatetest', 'session-fixes.jsonl')));
+    assert.strictEqual(p, path.join(telemetryDir(), 'session-fixes.jsonl'));
+    assert.strictEqual(telemetryDir({}), path.join(require('node:os').homedir(), '.gatetest'));
   });
 });
 
