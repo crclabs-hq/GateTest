@@ -150,9 +150,14 @@ on it. "It passed for me" is only evidence about the environment it ran in and
 the moment it ran.
 
 **Method.** The sweep in the Bible runs the fast suite twice — plain and under
-the Actions environment — and runs the quick self-scan **last**. A rule change
-also runs the real-world corpus. A module change also runs
-`scripts/determinism-check.js`. Reproduce a CI failure locally *first*, then
+the Actions environment (the Gluecron merge gate's runner exports
+`GITHUB_ACTIONS=true` into every step, so that is still the environment that
+decides) — and runs the quick self-scan **last**, before every push. A rule
+change also runs the real-world corpus: locally, or by dispatching the
+Gluecron "Precision corpus — Nightly" (`.gluecron/workflows/precision.yml`)
+on the branch before merge and citing the run — the merge gate does not run
+the corpus, so a rule change merged without one is unvalidated. A module
+change also runs `scripts/determinism-check.js`. Reproduce a CI failure locally *first*, then
 show the same command passing; one validated push beats three speculative
 ones.
 
@@ -175,8 +180,9 @@ compare the test-name sets, not the pass line.
 
 ## 9. Our own scanner reviewing our own PR is the best bug report we get
 
-GitHub Code Scanning runs GateTest on every PR to this repository. On
-2026-09-05 five of its findings on one PR were the scanner's, not the code's:
+The merge gate runs GateTest's own quick self-scan and full scan on every PR
+to this repository (`.gluecron/workflows/ci.yml`; GitHub Code Scanning did
+it until Actions stopped on 2026-10-08). On 2026-09-05 five of its findings on one PR were the scanner's, not the code's:
 a regex that matched inside `===`, an orphan rule blind to `@/` aliases, a
 catch-that-exits counted as a swallow, prose in a docs table read as fake
 fixes, a line-ending rewrite read as a 510-line change. Each one was fixed the
@@ -234,13 +240,17 @@ whose change count is far larger than the edit.
 ## 13. Commit as coherent units; push and merge without being asked
 
 **The merge is automatic (Craig 2026-09-05: "we need to automatically push
-and merge").** A PR is opened, marked ready, and has GitHub auto-merge
-enabled (merge method: merge commit) in the same breath; it merges itself the
-moment every required check is green. Nobody waits on CI, and a red PR is
-still never "waiting on review" — a red check means reproduce, fix, push, and
-auto-merge fires on the next green head. The subscription and the check-in
-exist to catch the red case and our own scanner's findings, not to press the
-button.
+and merge") — behind the contract.** On Gluecron (since 2026-10-15; the one
+statement is `docs/handoff/LEDGER.json` `mergeContract`): the gate
+("CI — merge gate") green on the PR's exact head, an independent review by
+an agent that did not write it recorded on the PR, then the orchestrator
+arms auto-merge and Gluecron merges on the next green gate. Nobody waits on
+Craig, and a red PR is still never "waiting on review" — a red check means
+reproduce, fix, push. The review is the one thing that is waited for; §11
+says why (green CI is not a review). *Until 2026-10-25 this read: GitHub
+auto-merge armed at open, merging the moment checks were green. GitHub
+Actions has not run since 2026-10-08, and "green checks alone" is the shape
+that let PR 6803 land at an unreviewed head (§11; actor still unidentified).*
 
 Craig's standing instruction: *always push and merge our PRs.* A branch that
 sits unmerged is work the customer cannot use and a merge conflict waiting to
@@ -248,10 +258,12 @@ happen. The unit of a commit is one cause — one bug, one move — with the
 measurement in the message; the PR body is a reviewer's map, not a diary.
 
 **Method.** Per commit: what changed, why (with the line that exposed it), how
-it was measured, what was deliberately not done. Per PR: open as draft, CI
-green on the current head, merge with a merge commit, unsubscribe, restart
-the branch from `main` under the same name. A red PR is never "waiting on
-review".
+it was measured, what was deliberately not done. Per PR: open on Gluecron as
+draft, gate green on the current head, independent review recorded on that
+head, the orchestrator arms auto-merge (builders never merge), unsubscribe,
+restart the branch from `main` under the same name. Every merge is a
+production deploy (the box pull-deploys Gluecron main). A red PR is never
+"waiting on review".
 
 ## 14. Speed is a precision feature
 
