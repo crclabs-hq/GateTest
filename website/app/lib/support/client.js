@@ -28,7 +28,11 @@
  *      left in localStorage is moved to sessionStorage when it is this
  *      customer's and removed either way (planLoad). Sign-out clears both
  *      areas, tells every mounted conversation (CLEARED_EVENT) and, through
- *      a localStorage event, every other tab.
+ *      a localStorage event, every other tab. So does an expired session:
+ *      whenever a tab reads /api/auth/me (load, coming back into view, a
+ *      clear) it tells the other tabs who it found (OWNER_CHANNEL), and a
+ *      tab holding an account copy whose owner has signed out or changed
+ *      runs the same clear (ownerChanged → clearSupportCopy).
  *
  *   3. LABELS — the text that says what happened to each reply. "Checked"
  *      only for an answer the server checked (state "answered", which the
@@ -45,6 +49,12 @@ const STORAGE_KEY = 'gatetest-chat-history-v1';
 const COPY_VERSION = 2;
 const CLEARED_EVENT = 'gatetest:support-copy-cleared';
 const OWNER_SALT = 'gatetest-support-owner:';
+/**
+ * The BroadcastChannel a tab announces each /api/auth/me result on. It
+ * carries only the owner tag ("anon" or "u:<hash>", never an address) and
+ * stores nothing.
+ */
+const OWNER_CHANNEL = 'gatetest-support-owner';
 
 /**
  * What the contact form and the "ask a person" button send. Pinned by the
@@ -151,6 +161,24 @@ function storageAreaFor(owner) {
   if (isAccountOwner(owner)) return 'session';
   if (owner === 'anon') return 'local';
   return null;
+}
+
+/**
+ * Has the account a tab held signed out, or become someone else? Only an
+ * account owner can "change": an anonymous copy is left to the load rules,
+ * and with the owner unknown (a failed read) nothing is decided.
+ * @param {string|null|undefined} previous the owner this tab held, or its copy's tag
+ * @param {string|null} seen the owner an /api/auth/me read just found, here or in another tab
+ */
+function ownerChanged(previous, seen) {
+  return isAccountOwner(previous) && (seen === 'anon' || isAccountOwner(seen)) && seen !== previous;
+}
+
+/** The owner tag of a stored copy, or null. */
+function copyOwner(raw) {
+  if (typeof raw !== 'string') return null;
+  const tag = ownerTagOf(raw);
+  return typeof tag === 'string' ? tag : null;
 }
 
 function ownerTagOf(raw) {
@@ -270,7 +298,7 @@ function stateLabel(t) {
 }
 
 module.exports = {
-  STORAGE_KEY, COPY_VERSION, CLEARED_EVENT, PERSON_REQUEST_MESSAGE, LABELS, INTRO, PAGE_SCOPE, ANNOUNCE_MAX_CHARS,
+  STORAGE_KEY, COPY_VERSION, CLEARED_EVENT, OWNER_CHANNEL, PERSON_REQUEST_MESSAGE, LABELS, INTRO, PAGE_SCOPE, ANNOUNCE_MAX_CHARS,
   modeOf, pageScope, ownerFromMe, browserDigest, restoreCopy, shouldRemoveCopy, storageAreaFor, planLoad, serialiseCopy,
-  clearSupportCopy, stateLabel, announcement, isTurn,
+  clearSupportCopy, ownerChanged, copyOwner, stateLabel, announcement, isTurn,
 };

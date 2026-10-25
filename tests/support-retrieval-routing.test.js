@@ -229,3 +229,39 @@ describe('(2) money actions in other words go to a person', () => {
   });
 });
 
+describe('(3) an expired session clears the account copy in every tab', () => {
+  const client = require('../website/app/lib/support/client');
+  const U = `u:${'a'.repeat(32)}`;
+  const OTHER = `u:${'b'.repeat(32)}`;
+
+  it('ownerChanged: an account owner that is now signed out or someone else', () => {
+    assert.equal(client.ownerChanged(U, 'anon'), true, 'signed out (an expired session)');
+    assert.equal(client.ownerChanged(U, OTHER), true, 'another account');
+    assert.equal(client.ownerChanged(U, U), false);
+    assert.equal(client.ownerChanged(U, null), false, 'owner unknown: nothing is decided');
+    assert.equal(client.ownerChanged('anon', U), false, 'signing in leaves an anonymous copy to the load rules');
+    assert.equal(client.ownerChanged(null, 'anon'), false);
+    assert.equal(client.ownerChanged(undefined, 'anon'), false);
+  });
+
+  it('copyOwner reads the owner tag of a stored copy', () => {
+    assert.equal(client.copyOwner(client.serialiseCopy({ owner: U, conversationId: 'sc_1', turns: [], rated: null })), U);
+    assert.equal(client.copyOwner('not json'), null);
+    assert.equal(client.copyOwner(null), null);
+  });
+
+  it('every /api/auth/me read is reported, and a changed owner runs the dashboard sign-out\'s own clear', () => {
+    const read = (rel) => fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'components', rel), 'utf8');
+    const watch = read('support/ownerWatch.ts');
+    assert.match(watch, /ownerChanged\(storedOwner\(\), seen\)/);
+    assert.match(watch, /clearSupportCopy\(window, \(type\) => new Event\(type\)\)/, 'the same clear and event as the dashboard sign-out');
+    assert.match(watch, /new BroadcastChannel\(OWNER_CHANNEL\)/);
+    assert.match(watch, /visibilitychange/);
+    assert.match(read('AccountLink.tsx'), /meSeen\(body\)/, 'the header\'s read, every page, no second request');
+    assert.match(read('ChatWidget.tsx'), /watchSupportOwner\(\)/, 'the listener is on every page');
+    const hook = read('support/useSupportChat.ts');
+    assert.equal((hook.match(/ownerSeen\(o\)/g) || []).length, 3, 'load, this tab\'s clear, another tab\'s clear');
+    const dashboard = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'dashboard', 'page.tsx'), 'utf8');
+    assert.match(dashboard, /clearSupportCopy\(window, \(type\) => new Event\(type\)\)/);
+  });
+});

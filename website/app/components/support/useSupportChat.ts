@@ -21,7 +21,9 @@
  * of anyone else's is removed unread, and an account copy an older build
  * left in localStorage is moved or removed (client.planLoad, which asks
  * client.shouldRemoveCopy for each area). It is cleared on sign-out
- * (CLEARED_EVENT) and when another tab clears it. The server never reads
+ * (CLEARED_EVENT) and when another tab clears it — and when any tab's
+ * /api/auth/me read finds its account signed out or changed (ownerWatch.ts:
+ * each read here is reported with ownerSeen). The server never reads
  * it — it keeps its own history (lib/support/store.js) and only ever
  * continues a conversation the same owner holds.
  *
@@ -35,6 +37,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ownerSeen } from "./ownerWatch";
 
 // CommonJS interop — the rules are plain functions the unit tests run.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -244,6 +247,8 @@ export function useSupportChat() {
         setRated(copy.rated);
       }
       ready.current = true;
+      // Told to the other tabs once this tab's own copies are settled.
+      ownerSeen(o);
     });
     return () => { cancelled = true; };
   }, []);
@@ -255,7 +260,7 @@ export function useSupportChat() {
       clearInMemory();
       setOwner(null);
       // Signed out: from here on this browser's copy belongs to "anon".
-      void fetchOwner().then(setOwner);
+      void fetchOwner().then((o) => { setOwner(o); ownerSeen(o); });
     };
     // Another tab signed out (client.clearSupportCopy writes and removes the
     // key in localStorage so this fires): this tab's sessionStorage copy and
@@ -264,7 +269,7 @@ export function useSupportChat() {
       if (e.storageArea !== window.localStorage || e.key !== STORAGE_KEY || e.newValue !== null) return;
       clearInMemory();
       removeCopy("session");
-      void fetchOwner().then(setOwner);
+      void fetchOwner().then((o) => { setOwner(o); ownerSeen(o); });
     };
     window.addEventListener(CLEARED_EVENT, onCleared);
     window.addEventListener("storage", onStorage);
