@@ -20,10 +20,23 @@
  * support address instead.
  * The agent is introduced as an AI before the first message, every time.
  *
- * Accessibility: the transcript is a role="log" live region (polite); the
- * labels above are text, never colour alone; every control has a visible
- * label or an aria-label; the e-mail field has a real <label>; Enter sends,
+ * Accessibility: the transcript is a role="log" a screen reader can move
+ * through (and focus, to scroll it by keyboard), but it is NOT live — a
+ * 6,000-character reply read out whole buries the answer. Each reply is
+ * announced through a separate polite status instead: its fixed lead and
+ * how many sources it has (lib/support/client.js announcement). The labels
+ * above are text, never colour alone; every control has a visible label or
+ * an aria-label; the e-mail field has a real <label>; Enter sends,
  * Shift+Enter is a newline.
+ *
+ * Narrow screens: a textarea's or an input's intrinsic width (cols=20 /
+ * size=20, ~200px) is its min-content contribution, so the composer row
+ * could not be narrower than 270px. /support's <main> is mx-auto inside a
+ * flex column, which sizes it fit-content — never below its min-content —
+ * so at 320px it came out 328px wide and the page scrolled 8px sideways.
+ * The fields are w-0 + flex-1 (they still fill the row, but no longer set a
+ * minimum) and min-w-0. Replies and source titles wrap anywhere, so an
+ * unbroken URL in a long reply cannot widen the page or the log either.
  */
 
 import { useEffect, useId, useRef, useState } from "react";
@@ -60,10 +73,10 @@ function Reply({ turn }: { turn: Turn }) {
         data-state={turn.state || (turn.failed ? "failed" : undefined)}
       >
         <span className="sr-only">{isUser ? "You said:" : "Support agent:"}</span>
-        <p className="whitespace-pre-wrap">{turn.content}</p>
+        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.content}</p>
         {label && <p className="mt-2 text-[11px] font-semibold text-muted" data-testid="support-state">{label}</p>}
         {turn.citations && turn.citations.length > 0 && (
-          <ul className="mt-1 space-y-0.5 text-[11px]" aria-label="Sources">
+          <ul className="mt-1 space-y-0.5 text-[11px] [overflow-wrap:anywhere]" aria-label="Sources">
             {turn.citations.map((c) => (
               <li key={c.id}><a className="underline" href={c.url}>{c.title}</a></li>
             ))}
@@ -90,7 +103,7 @@ function ContactForm({ onSubmit, busy }: { onSubmit: (email: string) => void; bu
       }}
     >
       <label htmlFor={`${id}-email`} className="block text-xs font-semibold">Where should a person reply?</label>
-      <div className="flex gap-2">
+      <div className="flex gap-2 min-w-0">
         <input
           id={`${id}-email`}
           type="email"
@@ -99,9 +112,9 @@ function ContactForm({ onSubmit, busy }: { onSubmit: (email: string) => void; bu
           onChange={(e) => setEmail(e.target.value)}
           aria-describedby={error ? `${id}-error` : undefined}
           aria-invalid={error ? true : undefined}
-          className="flex-1 px-3 py-2 rounded-lg border border-border bg-background text-sm"
+          className="flex-1 w-0 min-w-0 px-3 py-2 rounded-lg border border-border bg-background text-sm"
         />
-        <button type="submit" disabled={busy} className="btn-primary px-3 py-2 text-xs">Send to a person</button>
+        <button type="submit" disabled={busy} className="shrink-0 btn-primary px-3 py-2 text-xs">Send to a person</button>
       </div>
       {error && <p id={`${id}-error`} className="text-xs font-semibold">{error}</p>}
       <p className="text-[11px] text-muted">Used only to reply to this conversation. It is not used to look up any account.</p>
@@ -110,7 +123,7 @@ function ContactForm({ onSubmit, busy }: { onSubmit: (email: string) => void; bu
 }
 
 export function SupportConversation({ variant, autoFocus = false }: { variant: "widget" | "page" | "panel"; autoFocus?: boolean }) {
-  const { mode, turns, busy, rated, send, rate, reset, conversationId } = useSupportChat();
+  const { mode, turns, busy, rated, announce, send, rate, reset, conversationId } = useSupportChat();
   const [draft, setDraft] = useState("");
   const [rateNote, setRateNote] = useState<string | null>(null);
   const endRef = useRef<HTMLLIElement | null>(null);
@@ -140,12 +153,15 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
   }
 
   return (
-    <div className={`flex flex-col ${variant === "widget" ? "h-full" : ""}`}>
+    <div className={`flex flex-col min-w-0 ${variant === "widget" ? "h-full" : ""}`}>
+      {/* The reply, summarised, for a screen reader (the log is not live). */}
+      <p role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="support-announcement">{announce}</p>
       <ul
         role="log"
-        aria-live="polite"
+        aria-live="off"
         aria-label="Support conversation"
-        className={`flex-1 overflow-y-auto px-4 py-4 space-y-4 ${variant === "panel" ? "max-h-96" : variant === "page" ? "min-h-[16rem] max-h-[60vh]" : ""}`}
+        tabIndex={0}
+        className={`flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/30 ${variant === "panel" ? "max-h-96" : variant === "page" ? "min-h-[16rem] max-h-[60vh]" : ""}`}
       >
         {turns.length === 0 && (
           <li className="space-y-3 list-none">
@@ -194,7 +210,7 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
             {rateNote && <span role="status">{rateNote}</span>}
           </div>
         )}
-        <div className="flex items-end gap-2">
+        <div className="flex items-end gap-2 min-w-0">
           <label htmlFor={inputId} className="sr-only">Your question</label>
           <textarea
             id={inputId}
@@ -206,13 +222,13 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
             maxLength={2000}
             placeholder="Ask about GateTest…"
             disabled={busy}
-            className="flex-1 resize-none px-3 py-2 rounded-lg border border-border bg-background text-foreground placeholder:text-muted text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 disabled:opacity-50 max-h-32"
+            className="flex-1 w-0 min-w-0 resize-none px-3 py-2 rounded-lg border border-border bg-background text-foreground placeholder:text-muted text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 disabled:opacity-50 max-h-32"
           />
           <button type="button" onClick={submit} disabled={!draft.trim() || busy} className="shrink-0 btn-primary px-3 py-2 text-sm" aria-label="Send message">Send</button>
         </div>
-        <div className="flex items-center justify-between text-[10px] text-muted">
-          <span>AI assistant — prices and policies are quoted from the <a className="underline" href="/legal/refunds">published pages</a>.</span>
-          {turns.length > 0 && <button type="button" onClick={reset} className="underline">Start over</button>}
+        <div className="flex items-center justify-between gap-2 text-[10px] text-muted">
+          <span className="min-w-0">AI assistant — prices and policies are quoted from the <a className="underline" href="/legal/refunds">published pages</a>.</span>
+          {turns.length > 0 && <button type="button" onClick={reset} className="shrink-0 underline">Start over</button>}
         </div>
       </div>
     </div>

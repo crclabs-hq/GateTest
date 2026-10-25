@@ -24,17 +24,42 @@ const STOPWORDS = new Set((
   'a an and are as at be but by can could do does did for from get got had has have how i if in into is it its ' +
   'me my of on or our please so that the their them then there these they this to us was we were what when ' +
   'where which who why will with would you your yours about any also just much many more most some than very ' +
-  'tell know want need like gatetest'
+  'tell know want need like gatetest ' +
+  // Conversational filler: a greeting is not part of what is asked, and
+  // would otherwise count against a fact under the coverage rule below.
+  'hi hello hey hiya thanks thank cheers wondering wonder question there ' +
+  // "Does it work with X?": no fact is ABOUT working, but one says "work"
+  // in passing, and "Does the scan work offline?" quoted it.
+  'work works working worked'
 ).split(' '));
 
-/** Lower-case word stems: "refunds" → "refund", "scanning" → "scan". */
+/**
+ * Ways of asking the price, folded to the one term "price" — the word the
+ * price facts' titles use. The one definition: terms() applies it to the
+ * question AND to every fact and topic hint, so both sides agree.
+ * "How much does it cost?", "pricing?" and "what are your fees" each had no
+ * term a price fact matched ("much" is a stopword, "cost"/"fee" only topic
+ * hints), and retrieved nothing. Phrases are folded before the split; words
+ * after stemming. "charge" alone is NOT folded: chargebacks and disputed
+ * charges are refund facts, not prices.
+ */
+const PRICE_PHRASES = /\b(?:how much|charge for|charges for)\b/g;
+const SYNONYMS = Object.freeze({ cost: 'price', pric: 'price', fee: 'price', pay: 'price' });
+
+function canonical(stemmed) {
+  return Object.prototype.hasOwnProperty.call(SYNONYMS, stemmed) ? SYNONYMS[stemmed] : stemmed;
+}
+
+/** Lower-case word stems: "refunds" → "refund", "scanning" → "scan"; price synonyms → "price". */
 function terms(text) {
   return String(text || '')
     .toLowerCase()
+    .replace(PRICE_PHRASES, ' price ')
     .replace(/[^a-z0-9+$]+/g, ' ')
     .split(' ')
-    .filter((w) => w && !STOPWORDS.has(w))
-    .map(stem);
+    // A lone letter ("what's" → "what", "s") says nothing about the question.
+    .filter((w) => w && (w.length > 1 || w === '$') && !STOPWORDS.has(w))
+    .map((w) => canonical(stem(w)));
 }
 
 function stem(w) {
@@ -61,7 +86,7 @@ const TOPIC_HINTS = Object.freeze({
 function indexFact(f) {
   const strong = new Set([...terms(f.title), ...f.names.flatMap(terms)]);
   const weak = new Set(terms(f.text));
-  const hints = new Set((TOPIC_HINTS[f.topic] || []).map(stem));
+  const hints = new Set((TOPIC_HINTS[f.topic] || []).map((w) => canonical(stem(w))));
   return { fact: f, strong, weak, hints };
 }
 
@@ -75,6 +100,16 @@ function index() {
 const MIN_SCORE = 3;
 
 /**
+ * Minimum number of the question's distinct terms a fact must match (or
+ * every term, when the question has fewer). One shared word is not an
+ * answer: "Does GateTest scan COBOL?" matched every fact with "scan" in its
+ * title, and "Do you support GitLab?" the support address — weakly related
+ * facts quoted as if they answered. With none left, the reply says it
+ * cannot answer and gives the address (engine.js factsOnlyBody).
+ */
+const MIN_TERMS_MATCHED = 2;
+
+/**
  * The facts most relevant to `question`, best first, each with its score.
  *
  * @param {string} question
@@ -85,15 +120,18 @@ function retrieve(question, { limit = 4, extra = [] } = {}) {
   const q = terms(question);
   if (q.length === 0) return [];
   const pool = [...index(), ...extra.map(indexFact)];
+  const needed = Math.min(MIN_TERMS_MATCHED, new Set(q).size);
   const scored = [];
   for (const entry of pool) {
     let score = 0;
+    const matched = new Set();
     for (const t of q) {
       if (entry.strong.has(t)) score += 3;
       else if (entry.weak.has(t)) score += 1;
       if (entry.hints.has(t)) score += 1;
+      if (entry.strong.has(t) || entry.weak.has(t) || entry.hints.has(t)) matched.add(t);
     }
-    if (score >= MIN_SCORE) scored.push({ fact: entry.fact, score });
+    if (score >= MIN_SCORE && matched.size >= needed) scored.push({ fact: entry.fact, score });
   }
   return scored
     .sort((a, b) => b.score - a.score || a.fact.id.localeCompare(b.fact.id))
@@ -143,6 +181,7 @@ function factMap(extra = []) {
 module.exports = {
   SHEET,
   MIN_SCORE,
+  MIN_TERMS_MATCHED,
   terms,
   retrieve,
   allFacts,
