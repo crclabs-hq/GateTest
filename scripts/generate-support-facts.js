@@ -87,7 +87,6 @@ function installTsResolve() {
 
 function load(absPath) {
   installTsResolve();
-  // eslint-disable-next-line global-require, import/no-dynamic-require
   return require(absPath);
 }
 

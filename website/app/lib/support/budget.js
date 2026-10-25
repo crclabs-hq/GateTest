@@ -179,9 +179,13 @@ async function supportSpentTodayMicros(sql, now) {
  *   spendGuard?: { checkServerSpend: Function },
  * }} deps
  * @param {{ conversationId: string, ipKey: string, worstCaseMicros: number, tier?: 'answer'|'escalate' }} call
- * @returns {Promise<{ allowed: true, spentMicros: number, capMicros: number } | { allowed: false, reason: string, state: string, detail?: object }>}
+ * @returns {Promise<{ allowed: true, spentMicros: number, capMicros: number, caps: object } | { allowed: false, reason: string, state: string, detail?: object }>}
  */
 async function supportModelGate(deps, call) {
+  // The read here is the cheap early answer. The binding check is the
+  // counters' atomic reserve() (support store), which re-tests every cap in
+  // the same statement that takes the slot — two requests that both pass
+  // this read cannot both take the last slot.
   const refuse = (reason, detail) => ({ allowed: false, reason, state: modelStateFor(reason), ...(detail ? { detail } : {}) });
   const cap = supportDailyCap(deps.env);
   if (!cap.configured) return refuse(REASON_NOT_CONFIGURED);
@@ -230,7 +234,7 @@ async function supportModelGate(deps, call) {
   }
   const worst = Math.max(0, Math.ceil(Number(call.worstCaseMicros) || 0));
   if (spentMicros + worst > cap.micros) return refuse(REASON_DAILY_CAP, { spentMicros, worstCaseMicros: worst, capMicros: cap.micros });
-  return { allowed: true, spentMicros, capMicros: cap.micros };
+  return { allowed: true, spentMicros, capMicros: cap.micros, caps: { perConversation: caps.perConversation, perIpPerDay: caps.perIpPerDay } };
 }
 
 /**
@@ -269,7 +273,6 @@ async function recordSupportSpend({ sql, route, response, requestedModel, now })
   const attempts = attemptsFromResponse(response, requestedModel);
   const booked = [];
   for (const a of attempts) {
-    // eslint-disable-next-line no-await-in-loop
     const r = await recordServerSpend({ sql, route, model: a.model, inputTokens: a.inputTokens, outputTokens: a.outputTokens, now });
     booked.push({ ...a, recorded: r.recorded, usdMicros: Math.round((Number(r.usdEstimated) || 0) * 1e6) });
   }

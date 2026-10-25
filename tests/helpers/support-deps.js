@@ -75,9 +75,13 @@ function scriptedFetch(script = []) {
   return fakeFetch;
 }
 
-/** In-memory per-conversation / per-IP call counters with the store's interface. */
+/**
+ * In-memory counters with the support store's contract (lib/support/store.js
+ * supportCounters): read, an atomic-in-spirit reserve that re-checks every
+ * cap and holds the worst case, and settle that releases the hold.
+ */
 function memoryCounters({ conversationCalls = 0, ipCallsToday = 0, failRead = false, failReserve = false } = {}) {
-  const state = { conversationCalls, ipCallsToday, conversationEscalations: 0, ipEscalationsToday: 0, reserved: [] };
+  const state = { conversationCalls, ipCallsToday, conversationEscalations: 0, ipEscalationsToday: 0, reserved: [], heldMicros: 0, settled: 0 };
   return {
     state,
     async read() {
@@ -86,10 +90,21 @@ function memoryCounters({ conversationCalls = 0, ipCallsToday = 0, failRead = fa
     },
     async reserve(k) {
       if (failReserve) throw new Error('counters down');
+      if (state.conversationCalls >= k.caps.perConversation) return { ok: false, reason: 'conversation cap' };
+      if (state.ipCallsToday >= k.caps.perIpPerDay) return { ok: false, reason: 'per-IP daily cap' };
+      if (k.tier === 'escalate' && state.conversationEscalations >= k.caps.escalationsPerConversation) return { ok: false, reason: 'conversation escalation cap' };
+      if (k.tier === 'escalate' && state.ipEscalationsToday >= k.caps.escalationsPerIpPerDay) return { ok: false, reason: 'per-IP daily escalation cap' };
+      if (k.spentMicros + state.heldMicros + k.worstCaseMicros > k.capMicros) return { ok: false, reason: 'support daily cap' };
       state.conversationCalls += 1;
       state.ipCallsToday += 1;
       if (k.tier === 'escalate') { state.conversationEscalations += 1; state.ipEscalationsToday += 1; }
+      state.heldMicros += k.worstCaseMicros;
       state.reserved.push(k.tier);
+      return { ok: true, worstCaseMicros: k.worstCaseMicros };
+    },
+    async settle({ hold }) {
+      state.heldMicros -= hold.worstCaseMicros;
+      state.settled += 1;
     },
   };
 }

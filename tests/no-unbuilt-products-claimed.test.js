@@ -75,10 +75,6 @@ const ALLOWLIST = {
   'website/app/regulation/catalog.ts': [
     { includes: 'Penetration testing (Req. 11.4) — human red-team work.', reason: 'PCI DSS outOfScopeForGateTest list: pen testing is human work GateTest does NOT do' },
   ],
-  'website/app/lib/chat-system-prompt.js': [
-    { includes: '- No SOC2 / HIPAA certification yet.', reason: 'support bot "what we don\'t have" list: no SOC 2 certification' },
-    { includes: '- No penetration testing and no SOC 2 compliance scan or SOC 2 mapping in', reason: 'support bot is told neither product exists and never to offer them' },
-  ],
   'website/app/lib/hn-reply-assistant/drafter.js': [
     { includes: 'Penetration testing and SOC 2 compliance scanning are separate future products — not built, not sold today.', reason: 'honest-limitations line fed to the HN reply drafter' },
   ],

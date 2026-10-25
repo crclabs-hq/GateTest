@@ -1,0 +1,56 @@
+/**
+ * POST /api/chat/rating — the customer's satisfaction with a support
+ * conversation: { conversationId, rating: "up" | "down" }.
+ *
+ * The rating lands only on a conversation the requester may continue
+ * (lib/support/store.js rateConversation: an owned conversation needs the
+ * same verified session; an anonymous one needs its 128-bit id). Read by
+ * /admin/support.
+ *
+ *   204           recorded
+ *   400 / 404     bad body / no such conversation for this requester
+ *   503           persistence unavailable
+ */
+
+import { NextRequest, NextResponse } from "next/server";
+import { getDb } from "@/app/lib/db";
+import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const store = require("@/app/lib/support/store") as {
+  ensureSupportSchema: (sql: unknown) => Promise<void>;
+  ownerKeyFor: (email: string | null) => string | null;
+  rateConversation: (sql: unknown, r: { id: string; ownerKey: string | null; rating: string }) => Promise<boolean>;
+  RATINGS: readonly string[];
+};
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+export async function POST(req: NextRequest) {
+  let body: { conversationId?: unknown; rating?: unknown };
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  const id = typeof body.conversationId === "string" ? body.conversationId : "";
+  const rating = typeof body.rating === "string" ? body.rating : "";
+  if (!id || !store.RATINGS.includes(rating)) {
+    return NextResponse.json({ error: "conversationId and rating (up | down) are required" }, { status: 400 });
+  }
+  if (!process.env.DATABASE_URL) return NextResponse.json({ error: "persistence unavailable" }, { status: 503 });
+  const secret = process.env.SESSION_SECRET || "";
+  const session = secret ? verifyCustomerSession(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, secret) : null;
+  const email = session && typeof session.e === "string" && session.e.includes("@") ? session.e.trim().toLowerCase() : null;
+  try {
+    const sql = getDb();
+    await store.ensureSupportSchema(sql);
+    const ok = await store.rateConversation(sql, { id, ownerKey: store.ownerKeyFor(email), rating });
+    if (!ok) return NextResponse.json({ error: "no such conversation" }, { status: 404 });
+    return new Response(null, { status: 204 });
+  } catch (err) {
+    console.warn("[api/chat/rating] failed:", err instanceof Error ? err.message : String(err));
+    return NextResponse.json({ error: "could not record the rating" }, { status: 500 });
+  }
+}

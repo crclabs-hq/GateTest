@@ -136,6 +136,37 @@ describe('the escalation gate is re-checked: an escalation that would bust the c
   });
 });
 
+describe('the reservation is the binding check (support part 2)', () => {
+  it('a reserve that loses the race refuses the call: nothing is sent, the state is honest', async () => {
+    const deps = armedDeps({ script: [] });
+    deps.counters.reserve = async () => ({ ok: false, reason: budget.REASON_DAILY_CAP });
+    const r = await answerQuestion({ ...INPUT, message: 'How much is a Quick Scan?' }, deps);
+    assert.equal(deps.fetch.requests.length, 0);
+    assert.equal(r.state, 'facts_only');
+    assert.equal(r.modelState, 'capped');
+    assert.equal(r.notChecked, budget.REASON_DAILY_CAP);
+  });
+
+  it('every sent call is settled with what it actually cost, and the hold is released', async () => {
+    const deps = armedDeps({ script: [reply('Maybe.', { confidence: 'low' }), reply('A Quick Scan costs US$29 as a one-time payment [fact:price.quick].')] });
+    await answerQuestion({ ...INPUT, message: 'Price of Quick?' }, deps);
+    assert.equal(deps.counters.state.settled, 2);
+    assert.equal(deps.counters.state.heldMicros, 0);
+  });
+
+  it('reserve is handed the gate\'s caps, spend, cap and this call\'s priced worst case', async () => {
+    const deps = armedDeps({ script: [reply('A Quick Scan costs US$29 as a one-time payment [fact:price.quick].')] });
+    const seen = [];
+    const realReserve = deps.counters.reserve;
+    deps.counters.reserve = async (k) => { seen.push(k); return realReserve(k); };
+    await answerQuestion({ ...INPUT, message: 'How much is a Quick Scan?' }, deps);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0].caps, { perConversation: budget.DEFAULT_MAX_CALLS_PER_CONVERSATION, perIpPerDay: budget.DEFAULT_MAX_CALLS_PER_IP_PER_DAY });
+    assert.equal(seen[0].capMicros, 10_000_000);
+    assert.ok(seen[0].worstCaseMicros > 0);
+  });
+});
+
 describe('the request contract (claude-api reference, 2026-10-25)', () => {
   async function requestsFor(script, message = 'Which tier suits a monorepo?', input = {}) {
     const deps = armedDeps({ script });

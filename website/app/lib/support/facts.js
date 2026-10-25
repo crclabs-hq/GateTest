@@ -18,6 +18,7 @@
 
 const SHEET = require('../../data/support-facts.json');
 const { factClaims } = require('./numbers');
+const { salesPaused, SALES_PAUSED_MESSAGE, SALES_OPEN_LINE } = require('../sales-pause');
 
 const STOPWORDS = new Set((
   'a an and are as at be but by can could do does did for from get got had has have how i if in into is it its ' +
@@ -111,8 +112,6 @@ function allFacts() {
  * @param {{ env?: object }} [opts]
  */
 function runtimeFacts({ env = process.env } = {}) {
-  // eslint-disable-next-line global-require
-  const { salesPaused, SALES_PAUSED_MESSAGE, SALES_OPEN_LINE } = require('../sales-pause');
   const text = salesPaused(env) ? SALES_PAUSED_MESSAGE : SALES_OPEN_LINE;
   const sales = {
     id: 'runtime.sales',

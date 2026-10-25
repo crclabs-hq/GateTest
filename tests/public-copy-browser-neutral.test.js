@@ -66,7 +66,7 @@ const EXCLUDE = [
 // descriptions and the fix-PR/forensic renderers are exactly where
 // browser-library positioning could return unguarded.
 const SCOPE_FILES = [
-  'website/app/lib/chat-system-prompt.js',
+  'website/app/lib/support/copy.js',
   'website/app/lib/checkout-tiers.ts',
   'website/app/lib/mcp-remote-core.cjs',
   'website/app/lib/mcp-remote-modules.json',
@@ -92,12 +92,6 @@ const GLOBAL_ALLOW = [];
 const PER_FILE_ALLOW = {
   // The customer's own e2e stack, named as what we ingest — not our plumbing.
   'website/app/components/HomeKills.tsx': ['Cypress/Playwright suites'],
-  // The chat FAQ quotes the EXACT report string a customer pastes when asking
-  // for help ("Playwright not available" is what the engine's runtime-errors
-  // module prints when no browser is installed). Support content must
-  // recognise the message verbatim; rewording the quote here would break the
-  // match while the engine still prints it.
-  'website/app/lib/chat-system-prompt.js': ['"Playwright not available"'],
   // A dated measurement record: the comment documents HOW the 44-dropped-
   // frames number was measured (iPad Pro 11 emulation, 2.5s scroll). Naming
   // the instrument is part of the record; rewriting it falsifies evidence
@@ -135,7 +129,7 @@ describe('website copy is browser-tooling-neutral', () => {
       'website/app/components/HomeKills.tsx',
       'website/app/preview/_components/LiveRun.tsx',
       'website/app/web/page.tsx',
-      'website/app/lib/chat-system-prompt.js',
+      'website/app/lib/support/copy.js',
       'website/app/lib/mcp-remote-core.cjs',
       'website/app/lib/pr-composer.js',
     ]) {
