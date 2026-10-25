@@ -128,6 +128,24 @@ describe('php:eval — var_export round-trip', () => {
     }
   });
 
+  // Round 3 (comment 3ab0b21d).
+  it('POSITIVE CONTROL: php13 — a comment of any length between `function` and the name; a comment between the name and `(`', () => {
+    const long = `/* ${'x'.repeat(400)} */`;
+    for (const decl of [`function ${long} var_export($v, $r) { return $v; }`, `function &${long}\n// more\n# and more\nvar_export($v, $r) { return $v; }`, 'function var_export /* c */ ($v, $r) { return $v; }', "$s = \"/* not a comment\"; $t = <<<EOT\nit's # still text\nEOT;\nfunction /* z */ var_export($v, $r) { return $v; }", '#[Pure] function /* a */ var_export($v, $r) { return $v; }']) {
+      fs.rmSync(path.join(tmp, 'src'), { recursive: true, force: true });
+      assert.deepStrictEqual(evalLinesWith({ 'src/Helpers.php': `<?php\nnamespace App;\n${decl}\n` }, "    eval(var_export($value, true).';');"), [1], decl.slice(0, 60));
+    }
+  });
+
+  it('silent: a `function` word in a comment or string before a var_export CALL; fails closed: a declaration that exists only in a comment', () => {
+    const calls = { 'src/B.php': "<?php\n# old: function\n$s = 'function'; $x = var_export($y, true);\n" };
+    assert.deepStrictEqual(evalLinesWith(calls, "    eval(var_export($value, true).';');"), []);
+    fs.rmSync(path.join(tmp, 'src'), { recursive: true, force: true });
+    // The raw text is matched too, so a commented-out declaration still costs the exemption.
+    const commented = { 'src/A.php': '<?php\n/* function var_export($v) */\n' };
+    assert.deepStrictEqual(evalLinesWith(commented, "    eval(var_export($value, true).';');"), [1]);
+  });
+
   it('silent: a repo that only CALLS var_export elsewhere, in any file type', () => {
     assert.deepStrictEqual(evalLinesWith({ 'src/notes.md': 'We use var_export($x, true) to cache config.\n', 'src/B.php': '<?php\n$s = var_export($cfg, true);\n' }, "    eval(var_export($value, true).';');"), []);
   });

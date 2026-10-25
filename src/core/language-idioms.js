@@ -267,25 +267,66 @@ function noLocalVarExport(repo) {
 }
 
 /**
- * Is a `var_export` in `text` declared as a function? For each occurrence,
- * the nearest `function` keyword before it (within 300
- * characters) must be separated from it only by whitespace, `&` and
- * comments (`/* … *\/`, `//`, `#`): `function /* x *\/ var_export(` is a
- * declaration (php10). Each check reads a bounded window, so a file is
- * read in linear time. Any doubt answers yes.
+ * `text` with every PHP comment (`/* … *\/`, `//`, `#` but not a `#[`
+ * attribute; a line comment ends at a newline or `?>`) replaced by one
+ * space. Single- and double-quoted strings and heredoc/nowdoc bodies are
+ * kept as written and skipped, so a `#` or `/*` inside one starts no
+ * comment. One linear pass; an unterminated string or comment runs to the
+ * end of the text.
+ */
+function stripPhpComments(text) {
+  let out = '';
+  let from = 0;
+  let k = 0;
+  const n = text.length;
+  while (k < n) {
+    const ch = text[k];
+    if (ch === "'" || ch === '"') {
+      k += 1;
+      while (k < n && text[k] !== ch) k += text[k] === '\\' ? 2 : 1;
+      k += 1;
+      continue;
+    }
+    if (ch === '<' && text.startsWith('<<<', k)) {
+      const head = /^<<<[ \t]*(['"]?)([A-Za-z_]\w*)\1\r?\n/.exec(text.slice(k, k + 200));
+      if (head) {
+        const endRe = new RegExp(`\\n[ \\t]*${head[2]}\\b`, 'g');
+        endRe.lastIndex = k + head[0].length - 1;
+        const m = endRe.exec(text);
+        k = m ? m.index + m[0].length : n;
+        continue;
+      }
+    }
+    let end = -1;
+    if (ch === '/' && text[k + 1] === '*') {
+      const close = text.indexOf('*/', k + 2);
+      end = close === -1 ? n : close + 2;
+    } else if ((ch === '#' && text[k + 1] !== '[') || (ch === '/' && text[k + 1] === '/')) {
+      end = k + 1;
+      while (end < n && text[end] !== '\n' && !(text[end] === '?' && text[end + 1] === '>')) end += 1;
+    }
+    if (end === -1) { k += 1; continue; }
+    out += `${text.slice(from, k)} `;
+    from = end;
+    k = end;
+  }
+  return out + text.slice(from);
+}
+
+/**
+ * Is a `var_export` in `text` declared as a function? Every comment of the
+ * file is stripped first (`stripPhpComments`, string- and heredoc-aware),
+ * then `function`, an optional `&` and `var_export(` must meet with only
+ * whitespace between: `function /* any length *\/ var_export(` is a
+ * declaration (php10; php13, a comment longer than the old 300-character
+ * window, review of #6980 round 3). The raw text is matched the same way
+ * too, so a stripper misreading a string can only add a declaration.
+ * Linear. Any doubt answers yes.
  */
 function declaresVarExport(text) {
   if (/\buse\s+function\b[^;]*\bvar_export\b/i.test(text)) return true;
-  for (const m of text.matchAll(/var_export/gi)) {
-    const window = text.slice(Math.max(0, m.index - 300), m.index);
-    const kw = [...window.matchAll(/\bfunction\b/gi)].pop();
-    if (!kw) continue;
-    const tail = window.slice(kw.index + kw[0].length)
-      .replace(/\/\*[^]*?\*\//g, ' ')
-      .replace(/(?:\/\/|#)[^\n]*/g, ' ');
-    if (/^[\s&]*$/.test(tail)) return true;
-  }
-  return false;
+  const DECL_RE = /\bfunction\s*(?:&\s*)?var_export\s*\(/i;
+  return DECL_RE.test(text) || DECL_RE.test(stripPhpComments(text));
 }
 
 /**

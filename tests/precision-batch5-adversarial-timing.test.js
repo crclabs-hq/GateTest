@@ -146,4 +146,14 @@ describe('batch 5 analyses on ~600 KB adversarial input', () => {
     const ms = time(() => isVarExportRoundTrip(line, [line], 0, { index: 0 }, line, 'a.php', repo));
     assert.ok(ms < BOUND_MS, `${ms} ms`);
   });
+
+  it('php: the whole-file comment strip over 600 KB of `function` + spaces, unclosed heredocs, quotes and `#` (round 3)', () => {
+    const { isVarExportRoundTrip } = require('../src/core/language-idioms');
+    let big = `function${' '.repeat(SIZE / 4)}&${' '.repeat(SIZE / 4)}var_expor\n`;
+    while (big.length < SIZE) big += "<<<EOT\n' # /* \" var_export <<<A\n";
+    const repo = { texts: () => ({ sources: [{ rel: 'a.php', text: big }], blind: false }) };
+    const line = "eval(var_export($v, true).';');";
+    const ms = time(() => isVarExportRoundTrip(line, [line], 0, { index: 0 }, line, 'a.php', repo));
+    assert.ok(ms < BOUND_MS, `${ms} ms`);
+  });
 });
