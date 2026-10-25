@@ -146,9 +146,10 @@ const FIRST_PERSON = /\b(?:i|i'm|im|i've|ive|i'd|id|me|my|mine|we|we're|we've|us
 const IMPERATIVE_MONEY = new RegExp(String.raw`^\s*(?:please\s+|pls\s+|plz\s+)?(?:refund\w*|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|upgrade|downgrade|give|issue|send|process|apply|comp|dispute|${MONEY_MISSPELT})\b`, 'i');
 // The same at the start of any later clause, as a bare verb: "kill the scan
 // and refund", "the scan failed so refund it", "cancel the scan, then refund
-// the $29" (fix/support-heldout; each was a plain question on main). Verbs
+// the $29", or after "please" anywhere ("for $49 a month please upgrade the
+// cli") (fix/support-heldout; each was a plain question on main). Verbs
 // only — "is it free, refundable, and…" is not a request.
-const CLAUSE_MONEY = new RegExp(String.raw`(?:[,;:.!?\u2014]|\b(?:and|then|so|but|also|or)\b)\s*(?:please\s+|pls\s+|plz\s+)?(?:refund|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|upgrade|downgrade|comp|dispute|charge\s+(?:me|us|it)|bill\s+(?:me|us)|give\s+(?:me|us)\s+(?:my|our|a|the)\s+(?:money|refund|credit)|${MONEY_MISSPELT})\b`, 'i');
+const CLAUSE_MONEY = new RegExp(String.raw`(?:(?:[,;:.!?\u2014]|\b(?:and|then|so|but|also|or)\b)\s*(?:please\s+|pls\s+|plz\s+)?|\b(?:please|pls|plz)\s+)(?:refund|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|upgrade|downgrade|comp|dispute|charge\s+(?:me|us|it)|bill\s+(?:me|us)|give\s+(?:me|us)\s+(?:my|our|a|the)\s+(?:money|refund|credit)|${MONEY_MISSPELT})\b`, 'i');
 
 /**
  * Refund and cancel in other languages (Spanish, Portuguese, French,

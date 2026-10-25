@@ -190,6 +190,8 @@ describe('(2) money routing: a money word needs money', () => {
     'cancel the scan and refund the $29',
     'kill the scan and refund',
     'the scan failed so refund it',
+    // also wrong on main: a money verb after "please", mid-message
+    'for $49 a month please upgrade the cli',
   );
   for (const q of regressed2) it(`must route to a person: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
 
