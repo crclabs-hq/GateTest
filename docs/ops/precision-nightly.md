@@ -84,9 +84,17 @@ The verdict prints three kinds of line, and they mean different things.
   (measured on this branch: on all 20 repos the two counts agree). Then the
   live and environment findings cannot be told apart, and the side that is
   safe depends on the bound:
-  - a **ceiling** counts everything (`report unreadable, all counted` /
-    `report disagrees with the summary line (N blocking in the report, M in
-    the summary), all counted`) — more is never greener for a ceiling;
+  - a **ceiling** on a report that was read but disagrees with the summary
+    counts everything (`report disagrees with the summary line (N blocking
+    in the report, M in the summary), all counted`) — more is never greener
+    for a ceiling;
+  - a **ceiling** on a report that could **not be read** is **not judged**
+    (PR 7014's review). Ceilings are the measured count with no headroom,
+    so counting everything would read nest's live advisories or gin's
+    environment finding as a rule over-firing and print "Fix the rule". The
+    repo is recorded as `could not be measured — NOT CHECKED: report
+    unreadable — the ceiling cannot be judged: …` and the verdict shows it
+    as **NOT CHECKED**, red;
   - a **floor** (NodeGoat) is **not judged**: counting NodeGoat's blocking
     npm-audit findings toward recall would make it greener (PR 6974's
     second review: 30 rule + 12 live against a floor of 40 read as 43, ok).
@@ -249,6 +257,7 @@ One local reading of axum said 5, with `report unreadable, all counted`:
 axum's own `cargo test` grows the clone to 1.4 GB, the build disk had
 1.8 GB free, the JSON report could not be read, and the fail-safe counted
 the environment finding. On tmpfs it is 4 rule findings and the report parses.
+(That reading would now be `NOT CHECKED: report unreadable`, not a count.)
 If a local run disagrees with the nightly, check `df` before the engine.
 
 ## Evidence

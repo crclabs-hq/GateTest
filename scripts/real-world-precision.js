@@ -294,7 +294,7 @@ function judgeRepo(repo, m) {
   if (typeof split.mismatch === 'number') {
     note = ` (live advisories and environment findings: not measured — report disagrees with the summary line (${split.mismatch} blocking in the report, ${m.blocking} in the summary), all counted)`;
   } else if (live === null) {
-    note = ' (live advisories and environment findings: not measured — report unreadable, all counted)';
+    note = ' (live advisories and environment findings: not measured — report unreadable)';
   } else {
     if (live) note += ` + ${plural(live, 'live-advisory finding')} (npm audit, not judged)`;
     if (environment) note += ` + ${plural(environment, 'environment finding')} (unit-tests:run, not judged)`;
@@ -306,6 +306,20 @@ function judgeRepo(repo, m) {
   let bound = '';
   if (typeof repo.maxBlocking === 'number') {
     bound = `ceiling ${repo.maxBlocking}`;
+    // No readable report, no ceiling verdict (PR 7014 review). Ceilings are
+    // the measured count with no headroom, so "count every blocking finding"
+    // would read nest's 2 live advisories, apollo-server's 3 or gin's
+    // environment finding as a rule over-firing and print "Fix the rule".
+    // Like a floor, the repo is recorded as not measurable, which the
+    // verdict shows as NOT CHECKED: still red, without a wrong count. (A
+    // report that disagrees with the summary is still judged on everything
+    // counted — the report was read; its disagreement is the failure.)
+    if (!Array.isArray(m.findings)) {
+      return {
+        blocking: ruleBlocking, live, environment, softLive, softEnvironment, ok: false, unjudged: true, note, bound,
+        failure: `${repo.name}: could not be measured — NOT CHECKED: report unreadable — the ceiling cannot be judged: the JSON report could not be read, so its live advisories and environment findings cannot be told from rule findings`,
+      };
+    }
     ok = ruleBlocking <= repo.maxBlocking;
     if (!ok) {
       failure = `${repo.name}: ${ruleBlocking} blocking findings, ceiling is ${repo.maxBlocking}. `
@@ -655,7 +669,7 @@ function main() {
         // failure — so the shard JSON stays complete, the verdict shows NOT
         // CHECKED, and no ratchet or public table is written from it.
         failures.push(v.failure);
-        console.log(`    NOT CHECKED  ${v.blocking} blocking (${v.bound})${v.note} — the floor cannot be judged`);
+        console.log(`    NOT CHECKED  ${v.blocking} blocking (${v.bound})${v.note} — the ${v.bound.split(' ')[0]} cannot be judged`);
         writeShard();
         continue;
       }
@@ -804,5 +818,5 @@ if (require.main === module) main();
 module.exports = {
   clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST,
   NOT_RULE_EVIDENCE, evidenceKind, splitFindings, judgeRepo, shardOf, parseShard, keepReport,
-  foldsOf, plantedPresence, loadPlanted,
+  foldsOf, plantedPresence, loadPlanted, readFindings,
 };

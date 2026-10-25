@@ -160,11 +160,17 @@ describe('real-world precision: a recall floor is never judged on an untrusted s
     assert.equal(v.unjudged, true);
     assert.match(v.failure, /^NodeGoat: could not be measured — recall floor cannot be judged: the JSON report could not be read, so its live and environment findings cannot be separated$/);
   });
-  it('control: a ceiling keeps counting everything on an untrusted split (the safe side), and is judged', () => {
-    const v = judgeRepo({ name: 'gin', maxBlocking: 0 }, { blocking: 1, findings: null });
+  it('control: a ceiling on a MISMATCHED (read) report keeps counting everything and is judged; an unreadable one is NOT CHECKED', () => {
+    // PR 7014 review: with ceiling = count, counting live/environment findings
+    // on an unreadable report read them as a rule over-firing. That case is
+    // now NOT CHECKED (tests/real-world-precision-unreadable.test.js).
+    const unread = judgeRepo({ name: 'gin', maxBlocking: 0 }, { blocking: 1, findings: null });
+    assert.equal(unread.unjudged, true);
+    assert.equal(unread.ok, false);
+    const v = judgeRepo({ name: 'gin', maxBlocking: 0 }, { blocking: 2, findings: [{ rule: 'unit-tests:run' }] });
     assert.equal(v.unjudged, false);
     assert.equal(v.ok, false);
-    assert.equal(v.blocking, 1);
+    assert.equal(v.blocking, 2);
     const ok = judgeRepo({ name: 'hono', maxBlocking: 14 }, { blocking: 9, findings: [{ rule: 'x:y' }] });
     assert.equal(ok.unjudged, false);
     assert.equal(ok.ok, true, 'a mismatch under the ceiling is still under it');
