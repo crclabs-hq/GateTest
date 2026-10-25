@@ -206,6 +206,9 @@ function isDefaultReporter(state, blockOpen, pos, consoleArgs, consoleClose) {
  * @param {string[]} maskedLines  same lines, strings/templates/comments blanked
  * @param {number} index          zero-based line of the call
  * @param {number} col            column of `console` on that line
+ * @param {{repo?: {texts: Function}, file?: string}} [ctx]  the repo view and
+ *   this file's path; without a repo view, a flag whose proof needs other
+ *   files (an exported function, process.env) is not proven
  * @returns {string|null}
  */
 let joined = { masked: null };
@@ -223,8 +226,12 @@ function fileText(rawLines, maskedLines) {
 
 const CONSOLE_CALL_RE = /console\s*\.\s*(?:log|debug|info)\s*\(/y;
 
-function deliberateConsoleReason(rawLines, maskedLines, index, col) {
+function deliberateConsoleReason(rawLines, maskedLines, index, col, { repo = null, file = null } = {}) {
   const state = fileText(rawLines, maskedLines);
+  // The run's repo view (every non-test text file) and this file's absolute
+  // path: the flag proof reads callers and committed .env files with them.
+  state.repo = repo;
+  state.file = file ? require('path').resolve(file) : null;
   const { code, raw, starts, blocks: idx } = state;
   if (code.length !== raw.length || index >= starts.length) return null;
   const pos = starts[index] + col;

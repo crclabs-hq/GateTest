@@ -5,6 +5,7 @@
 
 const BaseModule = require('./base-module');
 const { deliberateConsoleReason } = require('../core/console-intent');
+const { readProjectTexts } = require('../core/caller-index');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { splitLines, joinLines } = require('../core/text-lines');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
@@ -543,6 +544,20 @@ class CodeQualityModule extends BaseModule {
     return undefined;
   }
 
+  /**
+   * The repo as the console flag proof reads it: every non-test text file
+   * (src/core/caller-index.js `readProjectTexts`, fail closed on `blind`),
+   * read once per scan root and only when a console call needs it.
+   */
+  _repoView(projectRoot) {
+    if (!projectRoot) return null;
+    if (!this._repo || this._repo.root !== projectRoot) {
+      let texts = null;
+      this._repo = { root: projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel)))) };
+    }
+    return this._repo;
+  }
+
   _checkForbiddenPatterns(absPath, relPath, content, lines, neutralisedLines, moduleConfig, result, projectRoot) {
     const patterns = moduleConfig.forbiddenPatterns || [];
     const relFwd = relPath.replace(/\\/g, '/');
@@ -578,7 +593,7 @@ class CodeQualityModule extends BaseModule {
           const deliberate = () => {
             regex.lastIndex = 0;
             const at = regex.exec(neutralised);
-            why = at ? deliberateConsoleReason(lines, neutralisedLines, i, at.index) : null;
+            why = at ? deliberateConsoleReason(lines, neutralisedLines, i, at.index, { repo: this._repoView(projectRoot), file: absPath }) : null;
             return why;
           };
           const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole, deliberate);

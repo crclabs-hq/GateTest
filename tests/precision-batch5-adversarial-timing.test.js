@@ -41,6 +41,26 @@ describe('batch 5 analyses on ~600 KB adversarial input', () => {
     assert.ok(ms < BOUND_MS, `${ms} ms`);
   });
 
+  it('console flag callers: 4 000 guarded calls in an exported function, 60 importing files (round 2)', async () => {
+    const CodeQualityModule = require('../src/modules/code-quality');
+    const { GateTestConfig } = require('../src/core/config');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-b5-timing-cq-'));
+    try {
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'lib', version: '1.0.0', main: 'src/a.js' }));
+      fs.mkdirSync(path.join(root, 'src'));
+      let a = 'export function g(opts, x) {\n';
+      for (let k = 0; k < 4000; k++) a += `  if (opts.debug) console.log(x, ${k}); helper${k}(x);\n`;
+      fs.writeFileSync(path.join(root, 'src', 'a.js'), `${a}}\n`);
+      for (let k = 0; k < 60; k++) fs.writeFileSync(path.join(root, 'src', `b${k}.js`), `import { g } from './a';\nexport const f${k} = (x) => g({ debug: false }, x);\n`.repeat(20));
+      const t = Date.now();
+      await new CodeQualityModule().run({ addCheck() {}, addInfo() {} }, new GateTestConfig(root));
+      const ms = Date.now() - t;
+      assert.ok(ms < BOUND_MS, `${ms} ms`);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('vendored: a licence line of "Copyright" and 600 KB of spaces; a banner of spaces', () => {
     const { vendoredBundle, _test } = require('../src/core/vendored');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-b5-timing-'));

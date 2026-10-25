@@ -206,6 +206,70 @@ describe('console — the flag must be the caller\'s switch (review of #6980)', 
   });
 });
 
+// Review of #6980 round 2 (comment 49ad9017): a parameter is the CALLER's
+// switch only if every caller the repo can show leaves it off.
+describe('console — the callers of a parameter flag must leave it off (review of #6980, round 2)', () => {
+  it('c9: the file\'s own caller passes `true`', async () => {
+    const src = "function charge(card, debug) {\n  if (debug) console.log('charging', card.number, card.cvv);\n  return card;\n}\nmodule.exports = function pay(card) { return charge(card, true); };\n";
+    assert.deepStrictEqual(await consoleSeverities(src), { 2: 'error' });
+  });
+
+  it('c11: the caller passes `{ ...defaults, debug: !0 }`', async () => {
+    const src = "function charge(card, opts) {\n  if (opts.debug) console.log('charging', card.number);\n  return card;\n}\nmodule.exports = (card) => charge(card, { ...defaults, debug: !0 });\n";
+    assert.deepStrictEqual(await consoleSeverities(src), { 2: 'error' });
+  });
+
+  it('a caller passing a computed value, a reference handed elsewhere, a let-bound function', async () => {
+    const computed = "function charge(card, debug) {\n  if (debug) console.log(card);\n}\nexport function pay(card) { return charge(card, isDev()); }\n";
+    const reference = "function charge(card, debug) {\n  if (debug) console.log(card);\n}\nexport const all = (cards) => cards.map(charge);\n";
+    const letBound = "let charge = function (card, debug) {\n  if (debug) console.log(card);\n};\nexport { charge };\n";
+    assert.deepStrictEqual(await consoleSeverities(computed), { 2: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(reference), { 2: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(letBound), { 2: 'error' });
+  });
+
+  it('a pass-through of the caller\'s own parameter inherits that parameter\'s proof', async () => {
+    const off = "function charge(card, debug) {\n  if (debug) console.log(card);\n}\nexport function pay(card, debug) { return charge(card, debug); }\n";
+    const on = "function charge(card, debug) {\n  if (debug) console.log(card);\n}\nfunction pay(card, debug) { return charge(card, debug); }\nexport const run = (card) => pay(card, 1);\n";
+    assert.deepStrictEqual(await consoleSeverities(off), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities(on), { 2: 'error' });
+  });
+
+  it('an exported function called with `true` from another file of the repo', async () => {
+    const src = 'export function charge(card, debug) {\n  if (debug) console.log(card);\n}\n';
+    assert.deepStrictEqual(await consoleSeverities(src, { 'src/b.js': "import { charge } from './a';\nexport const go = (c) => charge(c, true);\n" }), { 2: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(src, { 'src/b.js': "import { charge } from './a';\nexport const go = (c) => charge(c, false);\n" }), { 2: 'warning' });
+  });
+
+  it('c10: a committed .env that sets the process.env flag', async () => {
+    const src = 'export function charge(card) {\n  if (process.env.DEBUG) console.log(card.number);\n}\n';
+    assert.deepStrictEqual(await consoleSeverities(src, { '.env': 'DEBUG=1\n' }), { 2: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(src, { '.env.example': 'DEBUG=\n' }), { 2: 'warning' });
+  });
+
+  it('still a warning: hono language.ts — an options object assembled from a falsy-default constant and the exported caller\'s parameter', async () => {
+    const src = [
+      'export const DEFAULT_OPTIONS = { order: ["q"], debug: false }',
+      'const detectLanguage = (c, options) => {',
+      '  if (options.debug) {',
+      '    console.log(c)',
+      '  }',
+      '}',
+      'export const languageDetector = (userOptions) => {',
+      '  const options = { ...DEFAULT_OPTIONS, ...userOptions, cookieOptions: { ...userOptions.cookieOptions } }',
+      '  return async function languageDetector(ctx, next) {',
+      '    detectLanguage(ctx, options)',
+      '    await next()',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(await consoleSeverities(src), { 4: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities(src.replace('debug: false', 'debug: true')), { 4: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(src, { 'src/b.js': "import { DEFAULT_OPTIONS } from './a';\nDEFAULT_OPTIONS.debug = true;\n" }), { 4: 'error' });
+  });
+});
+
 describe('console-intent — linear on large and deeply nested files (review of #6980)', () => {
   const { deliberateConsoleReason } = require('../src/core/console-intent');
   const { maskSource } = require('../src/core/source-strip');

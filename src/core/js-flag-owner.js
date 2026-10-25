@@ -92,7 +92,10 @@ function flagWrittenOn(state, root, seg) {
   const { code, raw } = state;
   const s = esc(seg);
   const r = esc(root);
-  let on = new RegExp(`(?<![\\w$.])${r}\\s*${ASSIGN_OP}`).test(code) || new RegExp(`\\bObject\\s*\\.\\s*assign\\s*\\(\\s*${r}\\b`).test(code);
+  // A `const`/`let` declaration of the same name is another binding (a
+  // shadowing `let` of a parameter in its own scope is a SyntaxError); `var`
+  // and every bare assignment count as writes.
+  let on = new RegExp(`(?<![\\w$.])(?<!\\b(?:const|let)\\s+)${r}\\s*${ASSIGN_OP}`).test(code) || new RegExp(`\\bObject\\s*\\.\\s*assign\\s*\\(\\s*${r}\\b`).test(code);
   const sites = [
     new RegExp(`\\.\\s*${s}\\s*${ASSIGN_OP}`, 'g'), // .seg = v, .seg ||= v
     new RegExp(`(?<![\\w$.?])${s}\\s*:(?!:)`, 'g'), // { seg: v }
@@ -121,9 +124,10 @@ function flagWrittenOn(state, root, seg) {
  * not bindings.
  */
 function boundNames(list) {
-  const out = new Set();
-  const pattern = (text) => {
-    let t = text.trim().replace(/^\.\.\./, '').trim();
+  const out = new Map();
+  const pattern = (text, index, path) => {
+    let t = text.trim();
+    if (t.startsWith('...')) { t = t.slice(3).trim(); path = null; }
     if (!t) return;
     // Strip a default value at depth 0.
     let depth = 0;
@@ -138,18 +142,19 @@ function boundNames(list) {
       if (close < 0) return;
       for (const part of splitDepth0(t.slice(1, close))) {
         if (t[0] === '{') {
-          const kv = /^\s*(?:\.\.\.)?\s*([A-Za-z_$][\w$]*)\s*(\??\s*:)?/.exec(part);
+          const kv = /^\s*(\.\.\.)?\s*([A-Za-z_$][\w$]*)\s*(\??\s*:)?/.exec(part);
           if (!kv) continue;
-          if (kv[2] && !kv[2].includes('?')) pattern(part.slice(kv[0].length));
-          else out.add(kv[1]);
-        } else pattern(part);
+          const sub = path && !kv[1] ? path.concat(kv[2]) : null;
+          if (kv[3] && !kv[3].includes('?')) pattern(part.slice(kv[0].length), index, sub);
+          else out.set(kv[2], { index, path: sub });
+        } else pattern(part, index, null); // an array element: no key path
       }
       return;
     }
     const id = /^([A-Za-z_$][\w$]*)/.exec(t);
-    if (id) out.add(id[1]);
+    if (id) out.set(id[1], { index, path });
   };
-  for (const p of splitDepth0(list)) pattern(p);
+  splitDepth0(list).forEach((p, i) => pattern(p, i, []));
   return out;
 }
 
@@ -206,6 +211,7 @@ function functionParams(state, open) {
       if (p >= 0 && !isCase && (!word || !NOT_A_FUNCTION.has(word[1]))) list = code.slice(p + 1, at);
     }
   }
+  let info = null;
   if (list !== null) {
     names = boundNames(list);
     // Only the top of the body (its first 4 KB) is read for `const { x } =
@@ -216,11 +222,35 @@ function functionParams(state, open) {
     const destructure = /(?:^|[;{}\n])[^\S\n]*(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*([A-Za-z_$][\w$]*)\s*(?:[;\n]|$)/g;
     let m;
     while ((m = destructure.exec(body)) !== null) {
-      if (names.has(m[2])) for (const n of boundNames(`{${m[1]}}`)) names.add(n);
+      const from = names.get(m[2]);
+      if (!from) continue;
+      for (const [n, e] of boundNames(`{${m[1]}}`)) names.set(n, { index: from.index, path: from.path && e.path ? from.path.concat(e.path) : null });
     }
+    info = { names, open, ...functionBinding(code, list, open) };
   }
-  state.params.set(open, names);
-  return names;
+  state.params.set(open, info);
+  return info;
+}
+
+/**
+ * The name a function's callers use, and whether it leaves the module:
+ * `function NAME(`, `const NAME = (…) =>` / `const NAME = function (`,
+ * optionally `export`ed. `let`/`var`-bound and anonymous functions (a
+ * callback, a method) have no callers this file can enumerate: name null.
+ */
+function functionBinding(code, list, open) {
+  const listAt = code.lastIndexOf(list, open);
+  const before = code.slice(Math.max(0, listAt - 260), Math.max(0, listAt - 1));
+  const decl = /\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*(?:<[^()]*>\s*)?$/d.exec(before);
+  const arrow = /\bconst\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]{0,160})?=\s*(?:async\s*)?(?:function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*)?(?:<[^()]*>\s*)?$/d.exec(before);
+  const m = decl || arrow;
+  if (!m) return { fnName: null, nameAt: -1, exported: false };
+  const startAt = before.length - m[0].length;
+  const prefix = before.slice(Math.max(0, startAt - 40), startAt);
+  // A named function EXPRESSION (`x = function name(){}`) is not callable by its name outside itself.
+  if (decl && !/(?:^|[;{}\n]|\bexport\s+(?:default\s+)?|\basync\s+)\s*$/.test(prefix)) return { fnName: null, nameAt: -1, exported: false };
+  const exported = /\bexport\s+(?:default\s+)?(?:async\s+)?$/.test(prefix);
+  return { fnName: m[1], nameAt: Math.max(0, listAt - 1) - before.length + m.indices[1][0], exported };
 }
 
 /**
@@ -236,8 +266,36 @@ function flagIsOptIn(state, pos, blocks, flag) {
   const root = parts[0];
   const seg = parts[parts.length - 1];
   const env = parts.length === 3 && root === 'process' && parts[1] === 'env';
-  if (!env && !blocks.some((open) => { const n = functionParams(state, open); return n && n.has(root); })) return false;
-  return !flagWrittenOn(state, env ? 'process.env' : root, seg);
+  if (env) return !flagWrittenOn(state, 'process.env', seg) && !envFileSetsOn(state, seg);
+  // The innermost function that binds the root is the one whose callers
+  // decide it (review of #6980 round 2: `charge(card, true)` in the same file).
+  for (const open of blocks) {
+    const info = functionParams(state, open);
+    const entry = info && info.names.get(root);
+    if (!entry) continue;
+    if (!entry.path || flagWrittenOn(state, root, seg)) return false;
+    // Required here, not at the top: js-flag-callers reads this module's exports.
+    return require('./js-flag-callers').callersLeaveOff(state, info, entry.index, entry.path.concat(parts.slice(1)), 0, new Set());
+  }
+  return false;
 }
 
-module.exports = { flagIsOptIn, blockIndex, enclosingBlocks, blockClose };
+/**
+ * Does a committed environment file (`.env`, `.env.local`, `.env.example`,
+ * …) anywhere in the repo set the variable to anything but an empty or
+ * falsy value (`DEBUG=1` in a checked-in `.env` turns the "opt-in" on for
+ * everyone who runs it)? No repo view → yes (not proven).
+ */
+function envFileSetsOn(state, name) {
+  if (!state.repo || typeof state.repo.texts !== 'function') return true;
+  const { sources, blind } = state.repo.texts();
+  if (blind) return true;
+  const re = new RegExp(`^[^\\S\\n]*(?:export[^\\S\\n]+)?${esc(name)}[^\\S\\n]*=[^\\S\\n]*(.*)$`, 'm');
+  return sources.some((src) => {
+    if (!/(?:^|\/)\.env(?:\.[^/]*)?$/.test(src.rel)) return false;
+    const m = re.exec(src.text);
+    return Boolean(m) && !/^(?:|''|""|0|false|no|off)\s*(?:#.*)?$/i.test(m[1].trim());
+  });
+}
+
+module.exports = { flagIsOptIn, blockIndex, enclosingBlocks, blockClose, functionParams, flagWrittenOn, valueAt, FALSY_LITERAL_RE, ASSIGN_OP, esc };
