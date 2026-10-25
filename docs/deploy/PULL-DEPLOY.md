@@ -410,6 +410,15 @@ Now:
   exactly `>=X.Y.Z`; any other shape, or an unreadable Node, is also 17). The
   floor is read from the checkout it just synced to, so the commit being
   built declares what it needs.
+- A commit with **no** `engines.node` (every commit before PR 7013) is not
+  refused: the step prints `[deploy] toolchain: no engines.node in this
+  commit — floor not checked` and builds, and the status line records
+  `nodeFloor: "unchecked"`. Refusing those blocked every rollback to them
+  (review of PR 7013). Only a *missing* field is waved through — no
+  `engines`, or an `engines` object without `node`. A *present* but malformed
+  one (`"^20"`, `null`, an `engines` that is not an object) or a
+  `package.json` that cannot be read is still exit 17: a real config error,
+  so the step stays fail-closed.
 - A successful build writes `GATETEST_BUILT_TOOLCHAIN` (`node=`, `npm=`)
   beside `GATETEST_BUILT_COMMIT`; it moves with the build through the swap.
 - `pull-deploy.sh` adds four fields to the status line, and
@@ -417,7 +426,9 @@ Now:
   or null, nothing else from the environment): `buildNode` / `buildNpm` (what
   made the build on disk) and `deployNode` / `deployNpm` (what the last
   deploy attempt ran with, carried from tick to tick, so a refused or failed
-  build still names the box's Node).
+  build still names the box's Node). Plus `nodeFloor`: the floor the last
+  attempt checked its Node against (`"20.9.0"`), `"unchecked"` when that
+  commit declared none, or null when no attempt has said.
 
 **Why the floor is `>=20.9.0`** (`website/package.json`, private — the
 published CLI's root `engines` stays `>=20.0.0`, since the CLI does not run
@@ -513,6 +524,18 @@ moving ends the backoff at once. After fixing the box by hand,
 `sudo PULL_DEPLOY_RETRY_NOW=1 /opt/gatetest/scripts/deploy/pull-deploy.sh`
 retries immediately.
 
+**A held tick still looks** (review of PR 6994). Holding runs no deploy, but
+it does the cheap check: when the checkout is `main` at the target and the
+build marker (`built`) is the target, it makes one request to the public
+`/api/platform-status` (the same host and field `deploy-on-box.sh`'s health
+step reads). If that reports the target too — a manual deploy, or a fix on
+the box that brought the site up — the tick records `result: "deployed"`
+with reason `verified while held: …`, sets `serving`, resets
+`consecutiveFailures` and deletes the attempt record; nothing is rebuilt. If
+either check fails it stays `backoff`, and the reason adds what the site
+reported. Before this, the status read `backoff` for up to an hour after a
+good manual deploy.
+
 **Which step failed** — `reason` reads `deploy-on-box.sh exited N at step S`,
 where S is one of `sync`, `toolchain`, `build-lock`, `npm-install-root`,
 `npm-install-website`, `prebuild`, `build`, `swap`, `restart`, `health`
@@ -543,7 +566,7 @@ exit code, so each refusal has its own:
 | 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Gluecron origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
 | 15 | the build stamped a different commit into `build-info.json` than the checkout it built | `GIT_COMMIT` / `VERCEL_GIT_COMMIT_SHA` set in the deploy's environment |
 | 16 | after the restart the public `/api/platform-status` does not report the deployed commit | the restart did not take, or no restart mechanism was found — `systemctl status gatetest-web*`. If the message names `.env.local` or `platform.env`, a non-blank `GIT_COMMIT` there overrides the commit the build stamped (`app/lib/engine-build.js`): remove it |
-| 17 | step `toolchain`: the box's Node is older than `website/package.json` `engines.node`, or either cannot be read; nothing was installed or built | `lastPullDeploy.deployNode` on `/api/platform-status` names the box's Node; install a Node at or above the floor (see "The build's Node floor") |
+| 17 | step `toolchain`: the box's Node is older than `website/package.json` `engines.node`, or the Node, the `package.json` or a present `engines.node` cannot be read; nothing was installed or built. (A *missing* `engines.node` is not 17: it warns and builds.) | `lastPullDeploy.deployNode` on `/api/platform-status` names the box's Node; install a Node at or above the floor (see "The build's Node floor") |
 | 128 | a git command failed | the journal names it |
 | 1 | the install or build failed (npm / next) | the step in the reason and `logTail` on `/api/admin/ops`; the journal |
 
@@ -556,6 +579,12 @@ line, and the safety net appends only if that is not the failed unit's
 refusal or failure that `pull-deploy.sh` already explained (such as "not a
 fast-forward") is left exactly as written; if systemd cannot say which
 invocation failed, the appended line says so instead of guessing a cause.
+The appended line carries the record forward like every other non-success
+line (review of PR 6994): `consecutiveFailures` is the previous line's + 1
+(the killed run is one more failure) with `firstFailedAt` kept, and
+`serving`, `built`, `deployNode` and `deployNpm` are copied from the previous
+line — each only in its own well-formed shape, otherwise empty. `built` is
+copied, not measured (the unit has no app dir); the next tick measures it.
 
 **Logs** — everything `pull-deploy.sh` and (when it runs)
 `deploy-on-box.sh` printed:
@@ -606,6 +635,34 @@ sudo systemctl disable --now gatetest-pull-deploy.timer
 
 Re-enable with `sudo systemctl enable --now gatetest-pull-deploy.timer`, or
 re-run `install-pull-deploy.sh`.
+
+**Rolling back to an older commit.** The timer always moves the box to
+`origin/main`, so a rollback that should last is a revert on `main` (a
+reviewed PR); the next tick deploys it. To put an older commit on the box by
+hand, stop the timer first (or the next tick moves it back to `main`), then
+run `main`'s deploy script pinned to that commit, with the same environment
+`pull-deploy.sh` gives it for a blue/green deploy (its `git show
+origin/main:scripts/deploy/deploy-on-box.sh | env … bash -s` call). The
+commit must be on `origin/main`, or the script exits 14:
+
+```bash
+sudo systemctl disable --now gatetest-pull-deploy.timer
+sudo git -C /opt/gatetest fetch origin main
+sudo git -C /opt/gatetest show origin/main:scripts/deploy/deploy-on-box.sh | \
+  sudo PULL_DEPLOY_TARGET_COMMIT=<sha> GATETEST_APP_DIR=/opt/gatetest \
+    GATETEST_RESTART_CMD=/opt/gatetest/scripts/deploy/blue-green-restart.sh \
+    PULL_DEPLOY_EXPECTED_COMMIT=<sha> bash -s
+```
+
+When the timer is re-enabled, its next tick deploys `origin/main` again.
+
+**Commits from before PR 7013 deploy too.** Their `website/package.json` has
+no `engines` field, so the `toolchain` step prints `[deploy] toolchain: no
+engines.node in this commit — floor not checked` and builds without a Node
+floor check (the status line records `nodeFloor: "unchecked"` when the timer
+deploys one). Check the box's Node by hand first: such a commit still needs
+Node ≥ 20.9.0 for Next 16 (see "The build's Node floor"). A commit whose
+`engines.node` is present but malformed is still refused (exit 17).
 
 ## Why `deploy-box.yml` no longer turns red on every push
 

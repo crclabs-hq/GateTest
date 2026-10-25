@@ -29,6 +29,18 @@
 # nothing. Different or absent id = that run never wrote, append the record.
 # If systemd cannot say which invocation failed, the record says so instead of
 # guessing a cause (never report the wrong reason; say what was not checked).
+#
+# WHAT THE APPENDED LINE CARRIES (review of PR 6994, N2). It used to be
+# {consecutiveFailures:null, no serving, no built}: a killed run made the
+# status forget how long deploys had been failing and which commit production
+# serves. Like every other non-success line pull-deploy.sh writes, it now
+# carries them forward from the previous line: the killed run is one more
+# failure (consecutiveFailures = previous + 1, firstFailedAt kept — or 1 and
+# now after a success), and serving, built and deployNode/deployNpm are
+# copied. Each is copied only in its own well-formed shape (a 40-hex sha, an
+# ISO-8601 UTC time, a bare version) and otherwise dropped, because this
+# script splices them into JSON. "built" is the previous line's, not
+# re-measured (this unit has no app dir); the next tick measures it again.
 set -euo pipefail
 
 STATUS_FILE="${PULL_DEPLOY_STATUS_FILE:-/var/lib/gatetest/pull-deploy-status.json}"
@@ -57,6 +69,34 @@ if [ -r "$STATUS_FILE" ]; then
   if ! LAST_RUN="$(grep -v '^[[:space:]]*$' "$STATUS_FILE" | tail -n1 | grep -o '"run":"[^"]*"' | head -n1 | sed -E 's/.*:"([^"]*)"/\1/')"; then LAST_RUN=""; fi
 fi
 
+# A field of the LAST non-empty line: a quoted string ("" when absent), or,
+# with `int`, an unquoted integer ("" when absent or null). Same grep+sed
+# shape as pull-deploy.sh's prev_status_field; inside an `if`, so an absent
+# key is "", never a pipefail exit.
+last_field() {
+  local v="" pat="\"$1\":\"[^\"]*\"" val='.*:"([^"]*)"'
+  if [ "${2:-}" = "int" ]; then pat="\"$1\":[0-9]+"; val='.*:([0-9]+)'; fi
+  [ -r "$STATUS_FILE" ] || return 0
+  if v="$(grep -v '^[[:space:]]*$' "$STATUS_FILE" | tail -n1 | grep -oE "$pat" | head -n1 | sed -E "s/$val/\1/")"; then printf '%s' "$v"; fi
+}
+# $1 when it matches the extended regex $2 in full, else "".
+if_shaped() {
+  if [[ "$1" =~ $2 ]]; then printf '%s' "$1"; fi
+}
+SHA_RE='^[0-9a-f]{40}$'
+PREV_RESULT="$(last_field result)"
+PREV_COUNT="$(last_field consecutiveFailures int)"
+PREV_FIRST="$(if_shaped "$(last_field firstFailedAt)" '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')"
+SERVING="$(if_shaped "$(last_field serving)" "$SHA_RE")"
+BUILT="$(if_shaped "$(last_field built)" "$SHA_RE")"
+DEPLOY_NODE="$(if_shaped "$(last_field deployNode)" '^v?[0-9]+\.[0-9]+\.[0-9]+$')"
+DEPLOY_NPM="$(if_shaped "$(last_field deployNpm)" '^v?[0-9]+\.[0-9]+\.[0-9]+$')"
+if [ -z "$PREV_COUNT" ]; then
+  # No integer count: an older OnFailure line (null) was itself a failure,
+  # exactly as pull-deploy.sh counts it; anything else starts from zero.
+  if [ "$PREV_RESULT" = "failed" ]; then PREV_COUNT=1; else PREV_COUNT=0; fi
+fi
+
 if [ -n "$UNIT_INVOCATION" ] && [ "$LAST_RUN" = "$UNIT_INVOCATION" ]; then
   echo "[pull-deploy-onfailure] $UNIT_NAME failed but recorded its own status (run $UNIT_INVOCATION) — leaving it as written"
   exit 0
@@ -72,6 +112,12 @@ else
   REASON="$REASON)"
 fi
 NOW="$(date -u +%FT%TZ)"
+# The killed run extends the streak (pull-deploy.sh write_status, "failed").
+# The first failure keeps its time; a streak that starts here, or whose
+# first-failure time is unreadable, is dated now.
+COUNT=$((PREV_COUNT + 1))
+FIRST="$NOW"
+if [ "$PREV_COUNT" -gt 0 ] && [ -n "$PREV_FIRST" ]; then FIRST="$PREV_FIRST"; fi
 
 # Append, never overwrite — the normal write_status() in pull-deploy.sh
 # replaces the file atomically each tick; this is the one path that adds a
@@ -80,5 +126,5 @@ NOW="$(date -u +%FT%TZ)"
 # website/app/lib/pull-deploy-status.js) already read the LAST non-empty
 # line, so an appended file behaves exactly like a replaced one. The run id is
 # written too, so a second OnFailure for the same invocation finds it recorded.
-printf '{"at":"%s","before":"","after":"","result":"failed","reason":"%s","consecutiveFailures":null,"firstFailedAt":"%s","run":"%s"}\n' \
-  "$NOW" "$REASON" "$NOW" "$UNIT_INVOCATION" >> "$STATUS_FILE" 2>/dev/null || exit 0
+printf '{"at":"%s","before":"","after":"","result":"failed","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","deployNode":"%s","deployNpm":"%s"}\n' \
+  "$NOW" "$REASON" "$COUNT" "$FIRST" "$UNIT_INVOCATION" "$BUILT" "$SERVING" "$DEPLOY_NODE" "$DEPLOY_NPM" >> "$STATUS_FILE" 2>/dev/null || exit 0
