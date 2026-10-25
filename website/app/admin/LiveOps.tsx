@@ -43,6 +43,8 @@ interface OpsSnapshot {
     servingCommit?: string | null;
     failedStep?: string | null;
     logTail?: string | null;
+    failedAttempts?: number | null;
+    nextRetryAt?: string | null;
   };
   spend: Section & { todayUsd?: number; ceilingUsd?: number | null; pctOfCeiling?: number | null };
 }

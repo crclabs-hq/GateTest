@@ -98,6 +98,10 @@ function readLastPullDeploy(opts = {}) {
     builtCommit: textOrNull(data.built),
     servingCommit: textOrNull(data.serving),
     failedStep: typeof data.step === 'string' && /^[a-z-]+$/.test(data.step) ? data.step : null,
+    // The backoff (result "backoff"): failed attempts at `to`, and when the
+    // next one is allowed. null on a line from before the backoff existed.
+    failedAttempts: Number.isInteger(data.attempts) ? data.attempts : null,
+    nextRetryAt: textOrNull(data.nextRetryAt),
     ...(includeLogTail ? { logTail: textOrNull(data.logTail) } : {}),
   };
 }

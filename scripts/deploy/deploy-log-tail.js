@@ -21,14 +21,22 @@
  *
  * Redaction: the log is output this repository did not write (npm, next, git,
  * systemd). Both of the repository's redaction definitions are applied, in
- * order, and nothing here adds a pattern of its own:
+ * this order, and nothing here adds a pattern of its own:
+ *   - scripts/lib/chatlog.js `redactSecrets` — the transcript redactor, which
+ *     knows a Gluecron deploy token (gcdt_…, the box's one credential), URL
+ *     userinfo, `Authorization:` headers and NAME=value assignments whose
+ *     name says credential (an env value is never written);
  *   - src/modules/secrets.js `redactSecrets` — the secret scanner's own
  *     pattern table, the one the medic fixer applies to a CI log tail
- *     (website/app/lib/medic/fixer.js);
- *   - scripts/lib/chatlog.js `redactSecrets` — the transcript redactor, which
- *     also knows a Gluecron deploy token (gcdt_…, the box's one credential),
- *     URL userinfo, `Authorization:` headers and NAME=value assignments whose
- *     name says credential (an env value is never written).
+ *     (website/app/lib/medic/fixer.js), for whatever the first missed.
+ * Transcript redactor first: it recognises its own `[redacted:` markers, so
+ * the scanner's pass leaves them alone. The other order left debris such as
+ * `STRIPE_SECRET_KEY=[redacted:env-value] Stripe Live Key]` (review of PR
+ * 6994) — nothing leaked, but the line no longer said what it was.
+ *
+ * `--carry <status file>` prints the same two lines for the step and tail the
+ * LAST status line already holds — what pull-deploy.sh repeats on a tick
+ * held by its backoff, so the reason stays visible while it waits.
  * The tail is still not public: the status file is served by
  * /api/platform-status (CORS *), and a build log can carry absolute paths,
  * internal hosts and file contents no pattern recognises. pull-deploy.sh
@@ -90,16 +98,46 @@ function failingStep(text) {
     .join('\n');
   // Redact BEFORE any cut: a cut through the middle of a credential could
   // leave a fragment too short for any pattern to recognise.
-  const kept = redactLogShapes(redactScannerShapes(stepText))
+  const kept = redactScannerShapes(redactLogShapes(stepText))
     .split('\n')
     .slice(-TAIL_MAX_LINES)
     .map((l) => (l.length > TAIL_MAX_LINE_CHARS ? `${l.slice(0, TAIL_MAX_LINE_CHARS)} …` : l));
   return { step, tail: tailOf(kept.join('\n'), TAIL_MAX_CHARS) };
 }
 
-module.exports = { STEPS, TAIL_MAX_LINES, TAIL_MAX_LINE_CHARS, TAIL_MAX_CHARS, failingStep };
+/**
+ * The step and tail recorded on the last non-empty line of a status file
+ * (`step` only if it is a known step; anything unreadable is empty).
+ * @param {string} raw  the status file's contents
+ * @returns {{ step: string, tail: string }}
+ */
+function carried(raw) {
+  const last = String(raw || '').split('\n').map((l) => l.trim()).filter(Boolean).pop();
+  let line = null;
+  try {
+    line = last ? JSON.parse(last) : null;
+  } catch {
+    line = null;
+  }
+  if (!line || typeof line !== 'object') return { step: '', tail: '' };
+  return {
+    step: typeof line.step === 'string' && STEPS.includes(line.step) ? line.step : '',
+    tail: typeof line.logTail === 'string' ? line.logTail : '',
+  };
+}
 
-if (require.main === module) {
+module.exports = { STEPS, TAIL_MAX_LINES, TAIL_MAX_LINE_CHARS, TAIL_MAX_CHARS, failingStep, carried };
+
+if (require.main === module && process.argv[2] === '--carry') {
+  let raw = '';
+  try {
+    raw = require('fs').readFileSync(process.argv[3], 'utf8');
+  } catch {
+    raw = '';
+  }
+  const { step, tail } = carried(raw);
+  process.stdout.write(`${step}\n${JSON.stringify(tail)}\n`);
+} else if (require.main === module) {
   const chunks = [];
   process.stdin.on('data', (c) => chunks.push(c));
   process.stdin.on('end', () => {

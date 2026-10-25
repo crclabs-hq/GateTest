@@ -77,6 +77,8 @@ describe('pull-deploy-status', () => {
       builtCommit: null,
       servingCommit: null,
       failedStep: null,
+      failedAttempts: null,
+      nextRetryAt: null,
     });
   });
 
@@ -123,7 +125,7 @@ describe('pull-deploy-status', () => {
     });
     const _fs = makeFakeFs(new Map([[file, fixture]]));
     const out = readLastPullDeploy({ _fs, filePath: file });
-    assert.deepEqual(Object.keys(out).sort(), ['at', 'builtCommit', 'consecutiveFailures', 'failedStep', 'firstFailedAt', 'from', 'reason', 'result', 'servingCommit', 'to']);
+    assert.deepEqual(Object.keys(out).sort(), ['at', 'builtCommit', 'consecutiveFailures', 'failedAttempts', 'failedStep', 'firstFailedAt', 'from', 'nextRetryAt', 'reason', 'result', 'servingCommit', 'to']);
     assert.equal(out.result, 'failed');
     assert.match(out.reason, /not a fast-forward/);
     assert.equal(out.consecutiveFailures, 2);
@@ -180,6 +182,22 @@ describe('pull-deploy-status', () => {
     const out = readLastPullDeploy({ _fs: makeFakeFs(new Map([[file, FAILED_AT_BUILD]])), filePath: file, includeLogTail: true });
     assert.equal(out.failedStep, 'build');
     assert.match(out.logTail, /npm ERR! code ELIFECYCLE/);
+  });
+
+  it('a held retry ("backoff") reads as itself, with its attempts and next retry — never as a success', () => {
+    const file = '/var/lib/gatetest/pull-deploy-status.json';
+    const line = JSON.stringify({
+      at: '2026-10-25T07:00:00Z', before: 'a', after: 'a', result: 'backoff',
+      reason: 'holding: 2 failed deploy attempt(s) at aaaaaaaaaaaa, last at step build; next retry at 2026-10-25T07:10:00Z, or as soon as origin/main moves (PULL_DEPLOY_RETRY_NOW=1 retries now)',
+      consecutiveFailures: 2, firstFailedAt: '2026-10-25T06:38:32Z', step: 'build', logTail: 'npm ERR!', attempts: 2, nextRetryAt: '2026-10-25T07:10:00Z',
+    });
+    const out = readLastPullDeploy({ _fs: makeFakeFs(new Map([[file, line]])), filePath: file });
+    assert.equal(out.result, 'backoff');
+    assert.equal(out.consecutiveFailures, 2);
+    assert.equal(out.failedStep, 'build');
+    assert.equal(out.failedAttempts, 2);
+    assert.equal(out.nextRetryAt, '2026-10-25T07:10:00Z');
+    assert.equal('logTail' in out, false);
   });
 
   it('a step that is not a plain step word is not echoed', () => {

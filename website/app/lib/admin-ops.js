@@ -212,13 +212,17 @@ async function readDeploy({ readLastPullDeploy, now }) {
     builtCommit: d.builtCommit || null,
     servingCommit: d.servingCommit || null,
     failedStep: d.failedStep || null,
+    failedAttempts: d.failedAttempts ?? null,
+    nextRetryAt: d.nextRetryAt || null,
     // The failing step's redacted output — admin only (pull-deploy-status.js
     // never returns it to the public endpoint).
     logTail: d.logTail || null,
   };
   const ageS = body.at ? Math.max(0, Math.floor((now.getTime() - Date.parse(body.at)) / 1000)) : null;
   const findings = [];
-  if (body.result === 'failed' || (body.consecutiveFailures != null && body.consecutiveFailures > 0)) {
+  // "backoff" is a held retry after failed deploys — never healthy, whatever
+  // the count says.
+  if (body.result === 'failed' || body.result === 'backoff' || (body.consecutiveFailures != null && body.consecutiveFailures > 0)) {
     const n = body.consecutiveFailures != null ? body.consecutiveFailures : 1;
     const since = body.firstFailedAt ? ` since ${body.firstFailedAt}` : '';
     findings.push({ state: 'fail', reason: `${n} consecutive failed deploy(s)${since}: ${body.detail || 'no reason recorded'}` });

@@ -70,8 +70,20 @@ built_commit_of() {
 
 # The commit the public site reports serving ("" when it cannot be read).
 # The same field, from the same endpoint, blue-green-restart.sh and
-# switch-proxy.sh verify a cutover with.
-HEALTH_URL="${GATETEST_HEALTH_URL:-https://gatetest.io/api/platform-status}"
+# switch-proxy.sh verify a cutover with — and the same public host they use
+# (PULL_DEPLOY_PUBLIC_HOST), so the smoke below probes it too.
+#
+# What that field is: website/app/lib/engine-build.js reports GIT_COMMIT from
+# the RUNNING process's environment when it is set and non-blank, else the
+# commit the build's prebuild stamped into build-info.json. The web unit
+# (scripts/deploy/systemd/gatetest-web@.service) loads website/.env.local and
+# the admin secrets store's platform.env, so a non-blank GIT_COMMIT in either
+# makes the site report that value whatever build it runs. Blue/green already
+# refuses a cutover on that (it waits for the deployed commit on the new
+# port), and so does the health step below; when it fails,
+# runtime_commit_override names which of those files sets it (never the value).
+PUBLIC_HOST="${PULL_DEPLOY_PUBLIC_HOST:-gatetest.io}"
+HEALTH_URL="${GATETEST_HEALTH_URL:-https://${PUBLIC_HOST}/api/platform-status}"
 # The FIRST "commit" key, as blue-green-restart.sh reads it — the top-level
 # build stamp, never a nested object's. Parameter expansion, not a grep
 # pipeline: a missing key must be "", never a pipefail exit.
@@ -81,6 +93,16 @@ served_commit() {
   rest="${body#*\"commit\":\"}"
   [ "$rest" != "$body" ] || return 0
   printf '%s' "${rest%%\"*}"
+}
+
+# The web unit's env files that assign a non-blank GIT_COMMIT (paths only).
+runtime_commit_override() {
+  local f found=""
+  for f in website/.env.local "${GATETEST_UNIT_ENV_FILE:-/var/lib/gatetest/unit-env/platform.env}"; do
+    [ -r "$f" ] || continue
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?GIT_COMMIT=[^[:space:]]' "$f"; then found="$found $f"; fi
+  done
+  printf '%s' "${found# }"
 }
 
 step sync
@@ -387,7 +409,7 @@ fi
 step health
 sleep 3
 SMOKE_FAILED=0
-for probe in "https://gatetest.io/" "https://gatetest.io/pricing" "https://gatetest.io/api/status" "https://gatetest.io/icon.png"; do
+for probe in "https://${PUBLIC_HOST}/" "https://${PUBLIC_HOST}/pricing" "https://${PUBLIC_HOST}/api/status" "https://${PUBLIC_HOST}/icon.png"; do
   code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "$probe" || echo 000)
   echo "[deploy] smoke $probe -> $code"
   [ "$code" = "200" ] || SMOKE_FAILED=1
@@ -411,7 +433,12 @@ while :; do
   SERVED="$(served_commit)"
   [ "$SERVED" = "$AFTER" ] && break
   if [ "$SECONDS" -ge "$HEALTH_DEADLINE" ]; then
-    echo "[deploy] ERROR: $HEALTH_URL reports commit '${SERVED:-none}', not $AFTER, ${HEALTH_TIMEOUT_S}s after the restart — the new build is on disk but the old process is serving" >&2
+    OVERRIDE="$(runtime_commit_override)"
+    if [ -n "$OVERRIDE" ]; then
+      echo "[deploy] ERROR: $HEALTH_URL reports commit '${SERVED:-none}', not $AFTER — GIT_COMMIT is set in the web unit's environment ($OVERRIDE) and overrides the commit the build stamped; remove that line" >&2
+    else
+      echo "[deploy] ERROR: $HEALTH_URL reports commit '${SERVED:-none}', not $AFTER, ${HEALTH_TIMEOUT_S}s after the restart — the new build is on disk but the old process is serving" >&2
+    fi
     exit 16
   fi
   sleep "$HEALTH_INTERVAL_S"

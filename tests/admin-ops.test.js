@@ -167,6 +167,31 @@ describe('buildOpsSnapshot', () => {
     assert.equal(s.deploy.builtCommit, 'a'.repeat(40));
   });
 
+  it('a held retry ("backoff") is fail, names the hold and the next retry, and carries the step and tail', async () => {
+    const s = await buildOpsSnapshot(deps({
+      readLastPullDeploy: () => ({
+        at: '2026-10-01T11:58:00Z', result: 'backoff', from: 'b', to: 'b',
+        reason: 'holding: 3 failed deploy attempt(s) at bbbbbbbbbbbb, last at step build; next retry at 2026-10-01T12:15:00Z, or as soon as origin/main moves (PULL_DEPLOY_RETRY_NOW=1 retries now)',
+        consecutiveFailures: 3, firstFailedAt: '2026-10-01T11:30:00Z', failedStep: 'build', logTail: 'npm ERR!',
+        failedAttempts: 3, nextRetryAt: '2026-10-01T12:15:00Z',
+      }),
+    }));
+    assert.equal(s.deploy.state, 'fail');
+    assert.equal(s.deploy.result, 'backoff');
+    assert.match(s.deploy.reason, /3 consecutive failed deploy\(s\).*holding: 3 failed deploy attempt\(s\).*next retry at 2026-10-01T12:15:00Z/);
+    assert.equal(s.deploy.failedAttempts, 3);
+    assert.equal(s.deploy.nextRetryAt, '2026-10-01T12:15:00Z');
+    assert.equal(s.deploy.failedStep, 'build');
+    assert.equal(s.overall, 'fail');
+  });
+
+  it('control: "backoff" is fail even on a line that carries no failure count', async () => {
+    const s = await buildOpsSnapshot(deps({
+      readLastPullDeploy: () => ({ at: '2026-10-01T11:58:00Z', result: 'backoff', reason: 'holding', from: 'b', to: 'b', consecutiveFailures: null, firstFailedAt: null }),
+    }));
+    assert.equal(s.deploy.state, 'fail');
+  });
+
   it('a newer commit waiting for CI does not hide an open failure streak', async () => {
     const s = await buildOpsSnapshot(deps({
       readLastPullDeploy: () => ({

@@ -56,6 +56,14 @@
 #                                built from (default: $APP_DIR/website/.next/
 #                                GATETEST_BUILT_COMMIT; deploy-on-box.sh writes
 #                                it). Tests point it at a throwaway build.
+#   PULL_DEPLOY_BACKOFF_BASE_S   first wait after a failed deploy of a commit
+#                                (default: 300, one timer interval); doubles
+#                                per further failure of the SAME commit
+#   PULL_DEPLOY_BACKOFF_MAX_S    the longest wait (default: 3600)
+#   PULL_DEPLOY_RETRY_NOW        1 = ignore a running backoff for this one run
+#                                (an operator who has just fixed the box)
+#   PULL_DEPLOY_CLOCK_EPOCH      the backoff's "now", in epoch seconds — tests
+#                                only; unset, it is the real clock
 #
 # WHAT "up-to-date" MEANS (2026-10-25). Not "the checkout is at origin/main":
 # deploy-on-box.sh resets the checkout to the target BEFORE it builds, so a
@@ -70,6 +78,20 @@
 # public /api/platform-status commit). Anything less rebuilds, and a rebuild
 # that fails extends the failure streak instead of resetting it.
 #
+# BACKOFF (review of PR 6994). Rebuilding whenever the target is not built and
+# serving must not turn a failure that repeats into npm install + next build +
+# a restart on the production box every five minutes. A deploy attempt is
+# recorded in $STATUS_FILE.attempt BEFORE deploy-on-box.sh runs (so a run
+# killed mid-build counts too): target commit, attempt number, next retry.
+# After the n-th failed attempt at the same commit the next attempt waits
+# BASE * 2^(n-1) seconds, capped at MAX — with the 5-minute timer, a retry
+# after 1, 2, 4, 8 ticks, then hourly. A tick inside that window does not run
+# deploy-on-box.sh; it writes result "backoff" (never a success: the failure
+# streak, the failing step and its tail are carried, and nextRetryAt says
+# when) and exits 75. origin/main moving to another commit ends the backoff
+# at once — the attempt record names the commit it is about. A success
+# deletes the record.
+#
 # Status line fields beyond at/before/after/result/reason/run:
 #   built    the commit of the build on disk (the marker), "" when unmarked
 #   serving  the last commit a deploy verified serving — carried from line to
@@ -79,6 +101,9 @@
 #   logTail  that step's last lines, redacted and capped by the same script.
 #            Admin-only: website/app/lib/pull-deploy-status.js never hands it
 #            to the public /api/platform-status.
+#   attempts     failed (or still-running) deploy attempts at "after"; 0 once
+#                one succeeds
+#   nextRetryAt  when a backoff ends ("" when none is running)
 set -euo pipefail
 
 APP_DIR="${GATETEST_APP_DIR:-/opt/gatetest}"
@@ -173,6 +198,33 @@ built_commit() {
   [ "${#v}" -eq 40 ] || return 0
   printf '%s' "$v"
 }
+
+# --- the attempt record (BACKOFF, header) — one key=value per line.
+ATTEMPT_FILE="$STATUS_FILE.attempt"
+attempt_field() {
+  local v=""
+  [ -r "$ATTEMPT_FILE" ] || return 0
+  if v="$(sed -n "s/^$1=\([0-9A-Za-z:-]*\)$/\1/p" "$ATTEMPT_FILE" | head -n1)"; then printf '%s' "$v"; fi
+}
+# A non-negative integer, or the default.
+int_or() {
+  case "$1" in
+    ''|*[!0-9]*) printf '%s' "$2" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+# Epoch seconds as UTC ISO-8601 (GNU date, as on the box — flock above is
+# Linux-only already); "" if date cannot say.
+iso_at() {
+  local v=""
+  if v="$(date -u -d "@$1" +%FT%TZ)"; then printf '%s' "$v"; fi
+}
+ATTEMPT_TARGET="$(attempt_field target)"
+ATTEMPTS="$(int_or "$(attempt_field attempts)" 0)"
+NEXT_RETRY_EPOCH="$(int_or "$(attempt_field next)" 0)"
+NEXT_RETRY_AT="$(attempt_field nextAt)"
+BACKOFF_BASE_S="$(int_or "${PULL_DEPLOY_BACKOFF_BASE_S:-}" 300)"
+BACKOFF_MAX_S="$(int_or "${PULL_DEPLOY_BACKOFF_MAX_S:-}" 3600)"
 
 # The systemd invocation this run belongs to ($INVOCATION_ID is set by systemd
 # for every service start; empty for a manual run). It is written into the
@@ -273,9 +325,9 @@ write_status() {
     *[!a-z-]*) step="" ;;
   esac
 
-  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s}\n' \
+  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s,"attempts":%s,"nextRetryAt":"%s"}\n' \
     "$(date -u +%FT%TZ)" "$BEFORE" "$AFTER" "$RESULT" "$escaped_reason" "$consecutive_failures" "$first_failed_at" "$RUN_ID" \
-    "$(built_commit)" "$SERVING" "$step" "$tail_json" > "$tmp" 2>/dev/null; then
+    "$(built_commit)" "$SERVING" "$step" "$tail_json" "$(int_or "$ATTEMPTS" 0)" "$NEXT_RETRY_AT" > "$tmp" 2>/dev/null; then
     echo "[pull-deploy] WARNING: could not write $tmp — status not recorded" >&2
     rm -f "$tmp" 2>/dev/null
     return 0
@@ -444,6 +496,14 @@ BEFORE="$(git rev-parse HEAD)"
 AFTER="$(git rev-parse origin/main)"
 CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 
+# The attempt record speaks only for the commit it names: main moving to
+# another commit ends any backoff here.
+if [ "$ATTEMPT_TARGET" != "$AFTER" ]; then
+  ATTEMPTS=0
+  NEXT_RETRY_EPOCH=0
+  NEXT_RETRY_AT=""
+fi
+
 # "Up to date" means the checkout, the build on disk AND the verified
 # serving commit are all $AFTER (the header, "WHAT up-to-date MEANS"). On
 # 2026-09-23 a wiped .next left the box serving a bare 500 for 36 hours while
@@ -458,22 +518,30 @@ if [ "$BEFORE" = "$AFTER" ] && [ "$CURRENT_BRANCH" = "main" ]; then
   if [ "$ON_DISK" = "$AFTER" ] && [ "$SERVING" = "$AFTER" ]; then
     RESULT="up-to-date"
     REASON=""
+    ATTEMPTS=0
+    NEXT_RETRY_AT=""
     echo "[pull-deploy] up to date at $AFTER (built and serving)"
     write_status
     exit 0
   fi
+  REBUILT=1
   if [ "$ON_DISK" != "$AFTER" ]; then
     ON_DISK_TEXT="missing or unmarked"
     [ -z "$ON_DISK" ] || ON_DISK_TEXT="from ${ON_DISK:0:12}"
     REBUILD_WHY="the checkout is at ${AFTER:0:12} but the build on disk is $ON_DISK_TEXT ($BUILT_COMMIT_FILE)"
+    echo "[pull-deploy] $REBUILD_WHY — rebuilding"
+    FORCE_BUILD_ARGS=(--force-build)
   else
+    # The build is already the target; only "serving" is unverified (a
+    # failed health check, a killed run, a status line from before "serving"
+    # existed). No --force-build: deploy-on-box.sh's own up-to-date branch
+    # checks the marker and asks the public site — one request — and rebuilds
+    # only if the site does not report the commit.
     SERVING_TEXT="none recorded"
     [ -z "$SERVING" ] || SERVING_TEXT="${SERVING:0:12}"
     REBUILD_WHY="the build on disk is ${AFTER:0:12} but no deploy has verified it serving (last verified serving: $SERVING_TEXT)"
+    echo "[pull-deploy] $REBUILD_WHY — verifying"
   fi
-  echo "[pull-deploy] $REBUILD_WHY — rebuilding"
-  REBUILT=1
-  FORCE_BUILD_ARGS=(--force-build)
 fi
 
 # --- Provenance check (b): origin/main must be a fast-forward of what is ---
@@ -490,6 +558,27 @@ if ! git merge-base --is-ancestor "$BEFORE" "$AFTER"; then
 fi
 
 echo "[pull-deploy] $BEFORE -> $AFTER"
+
+# --- BACKOFF (header): a commit whose deploy keeps failing is retried on a
+# --- doubling schedule, not every tick. Checked before the CI gate, so a
+# --- held tick costs nothing but this file read.
+NOW_EPOCH="$(int_or "${PULL_DEPLOY_CLOCK_EPOCH:-}" "$(date +%s)")"
+if [ "$ATTEMPTS" -gt 0 ] && [ "$NOW_EPOCH" -lt "$NEXT_RETRY_EPOCH" ] && [ "${PULL_DEPLOY_RETRY_NOW:-0}" != "1" ]; then
+  RESULT="backoff"
+  # Carry the last failure's step and tail, so the reason stays visible on
+  # every held tick (one parser: deploy-log-tail.js --carry).
+  CARRY_OUT=""
+  if CARRY_OUT="$(node "$APP_DIR/scripts/deploy/deploy-log-tail.js" --carry "$STATUS_FILE")"; then
+    FAILED_STEP="${CARRY_OUT%%$'\n'*}"
+    LOG_TAIL_JSON="${CARRY_OUT#*$'\n'}"
+  fi
+  STEP_TEXT=""
+  [ -z "$FAILED_STEP" ] || STEP_TEXT=", last at step $FAILED_STEP"
+  REASON="holding: $ATTEMPTS failed deploy attempt(s) at ${AFTER:0:12}$STEP_TEXT; next retry at ${NEXT_RETRY_AT:-epoch $NEXT_RETRY_EPOCH}, or as soon as origin/main moves (PULL_DEPLOY_RETRY_NOW=1 retries now)"
+  echo "[pull-deploy] $REASON"
+  write_status
+  exit 75
+fi
 
 # --- Gluecron origin: the commit must have passed Gluecron's merge gate. ---
 # GitHub's main can only hold commits whose four required checks passed
@@ -544,6 +633,25 @@ elif [ ! -r "${PULL_DEPLOY_ACTIVE_PORT_FILE:-/var/lib/gatetest/pull-deploy-activ
   echo "[pull-deploy] WARNING: blue/green installed but no active-port file at ${PULL_DEPLOY_ACTIVE_PORT_FILE:-/var/lib/gatetest/pull-deploy-active-port} — deploying in place; finish the bootstrap step in docs/deploy/PULL-DEPLOY.md"
 fi
 
+# Record this attempt BEFORE it runs: a run killed mid-build (TimeoutStartSec,
+# OOM) never reaches the code below, and must still count toward the backoff.
+ATTEMPTS=$((ATTEMPTS + 1))
+BACKOFF_WAIT_S="$BACKOFF_BASE_S"
+i=1
+while [ "$i" -lt "$ATTEMPTS" ] && [ "$BACKOFF_WAIT_S" -lt "$BACKOFF_MAX_S" ]; do
+  BACKOFF_WAIT_S=$((BACKOFF_WAIT_S * 2))
+  i=$((i + 1))
+done
+[ "$BACKOFF_WAIT_S" -le "$BACKOFF_MAX_S" ] || BACKOFF_WAIT_S="$BACKOFF_MAX_S"
+# A tenth of the wait is slack, so a timer that fires a few seconds early
+# still lands on the tick the schedule means.
+NEXT_RETRY_EPOCH=$((NOW_EPOCH + BACKOFF_WAIT_S - BACKOFF_WAIT_S / 10))
+NEXT_RETRY_AT="$(iso_at "$NEXT_RETRY_EPOCH")"
+ATTEMPT_TMP="$ATTEMPT_FILE.tmp.$$"
+if ! printf 'target=%s\nattempts=%s\nnext=%s\nnextAt=%s\n' "$AFTER" "$ATTEMPTS" "$NEXT_RETRY_EPOCH" "$NEXT_RETRY_AT" > "$ATTEMPT_TMP" || ! mv "$ATTEMPT_TMP" "$ATTEMPT_FILE"; then
+  echo "[pull-deploy] WARNING: could not record this attempt in $ATTEMPT_FILE — a repeated failure will not back off" >&2
+fi
+
 # deploy-on-box.sh's output goes to the journal as before AND to DEPLOY_LOG,
 # so a failure can be named by its step (see deploy-log-tail.js). The log is
 # the raw output — the same text the journal holds — so it is created
@@ -575,9 +683,19 @@ if [ "$DEPLOY_RC" -eq 0 ] && [ "$SHOW_RC" -ne 0 ]; then DEPLOY_RC="$SHOW_RC"; fi
 if [ "$DEPLOY_RC" -eq 0 ]; then
   RESULT="deployed"
   REASON=""
-  # Exit 0 includes deploy-on-box.sh's health step: the public site reports $AFTER.
+  # Exit 0 includes deploy-on-box.sh's health check (its up-to-date branch or
+  # its health step): the public site reports $AFTER.
   SERVING="$AFTER"
-  [ "$REBUILT" = "1" ] && REASON="rebuilt: $REBUILD_WHY"
+  ATTEMPTS=0
+  NEXT_RETRY_AT=""
+  if ! rm -f "$ATTEMPT_FILE"; then
+    echo "[pull-deploy] WARNING: could not remove $ATTEMPT_FILE" >&2
+  fi
+  if [ "$REBUILT" = "1" ] && [ "${#FORCE_BUILD_ARGS[@]}" -gt 0 ]; then
+    REASON="rebuilt: $REBUILD_WHY"
+  elif [ "$REBUILT" = "1" ]; then
+    REASON="verified: $REBUILD_WHY; deploy-on-box.sh confirmed the public site reports it"
+  fi
 else
   RESULT="failed"
   if [ "$SHOW_RC" -ne 0 ]; then
