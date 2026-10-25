@@ -134,6 +134,37 @@ describe('(2) money routing: a money word needs money', () => {
     'upgrade our workspace',
   ];
   for (const q of regressed) it(`must route to a person: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
+
+  // The review of PR 7015 again (comment e9333712): each reached a person on
+  // main and was lost when a non-money object ("the cli") made the verb safe
+  // whatever followed it. Now only nothing, or a version ("to the latest",
+  // "to v2", "to node 20"), may follow; ambiguous money stays money.
+  const regressed2 = [
+    'upgrade the cli to the full suite',
+    'upgrade the cli to full',
+    'downgrade the cli to quick',
+    'upgrade the cli to scan+fix',
+    'downgrade the cli to the free version',
+    'upgrade the cli to the business version',
+    'upgrade the sdk to the team edition',
+    'downgrade npm to the starter',
+    'upgrade the plugin to wp health',
+    'reverse the order of the charges',
+    // open items wrong on main, closed by the same reverse-a-charge rule
+    'reverse the refund',
+    'reverse my $29 purchase',
+  ];
+  for (const q of regressed2) it(`must route to a person: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
+
+  const versions = [
+    'upgrade the cli to the latest',
+    'upgrade the cli to the newest version',
+    'upgrade the cli to v2',
+    'upgrade the sdk to 2.x',
+    'upgrade to node 20',
+    'downgrade node to 20',
+  ];
+  for (const q of versions) it(`question (a version): ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'question'));
 });
 
 describe('(3) "refundable" is a refund question', () => {

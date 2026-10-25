@@ -97,6 +97,9 @@ const MONEY_PHRASES = [
   /\bstop\s+(?:billing|charging|taking)\b/i,
   // "order" is a purchase, not "the order of findings".
   /\b(?:return|reverse|undo|cancel)\s+(?:my|the|our|this|that)\s+(?:payment|charge|transaction|purchase|order(?!\s+of\b))\b/i,
+  // Reversing anything to do with a charge: "reverse the order of the
+  // charges" is ambiguous, and ambiguous money stays money (e9333712).
+  /\b(?:reverse|undo)\b[^.?!\n]{0,40}\b(?:charges?|payments?|transactions?|purchases?|refunds?)\b/i,
   /\b(?:paid|charged|billed)\s+(?:me\s+)?(?:twice|double|two times|again|too much)\b/i,
   /\b(?:get|give|make|have|want|need|deserve|let)\b[^.?!\n]{0,40}\b(?:for free|free of charge|at no (?:cost|charge))\b/i,
   /\b(?:make|give|let)\b[^.?!\n]{0,30}\bfree\b/i,
@@ -242,30 +245,39 @@ function withMoneyStems(m) {
  * A money verb acting on something that is known NOT to be paid for:
  * "upgrade the cli", "downgrade node", "unsubscribe from the newsletter",
  * "credit my team in the docs", "reverse the order of findings". Fail-safe
- * by design (the review of PR 7015, comment 8f386748): only an object on
- * these short, explicit lists makes the verb a plain question. Anything
- * else — "reverse the transaction", "credit the difference", "upgrade to
- * enterprise", "upgrade our workspace", or an object never seen before —
- * stays a money action and goes to a person.
+ * by design (the reviews of PR 7015, comments 8f386748 and e9333712):
+ *   - only an object on these short, explicit lists makes the verb a plain
+ *     question — "reverse the transaction", "credit the difference",
+ *     "upgrade our workspace", or an object never seen before, stays a
+ *     money action and goes to a person;
+ *   - and only when NOTHING follows the object, or (upgrade/downgrade) a
+ *     version does: "to the latest", "to v2", "to 2.x", "to node 20".
+ *     Any other "to <X>" — "upgrade the cli to full", "downgrade npm to the
+ *     starter", "upgrade the sdk to the team edition" — may name a tier,
+ *     and ambiguous money stays money.
  */
+const VERSION = String.raw`(?:(?:the|a)\s+)?(?:(?:latest|newest|newer|older|previous|current|stable|lts|next|last)(?:\s+(?:stable|lts))?(?:\s+(?:version|release|major|minor))?|(?:(?:node(?:\.?js)?|version|release)\s+)?v?\d+(?:\.(?:\d+|x))*(?:\s+(?:version|release))?)`;
 const NOT_PAID_FOR = {
-  upgrade: /^\s+(?:to\s+)?(?:(?:the|my|our|your|a|an)\s+)?(?:(?:latest|newest|new|old|older|previous|current)\s+)?(?:gatetest\s+)?(?:cli|node(?:\.?js)?|npm|yarn|pnpm|dependenc(?:y|ies)|deps|packages?|librar(?:y|ies)|plugins?|sdk|typescript|eslint|python|ruby|java)\b/i,
-  unsubscribe: /^\s+(?:me\s+)?from\s+(?:(?:the|your|all|marketing)\s+)*(?:newsletters?|mailing\s+lists?|marketing|e-?mails?|notifications?|product\s+updates)\b/i,
+  upgrade: new RegExp(String.raw`^\s+(?:to\s+)?(?:(?:the|my|our|your|a|an)\s+)?(?:(?:latest|newest|new|old|older|previous|current)\s+)?(?:gatetest\s+)?(?:cli|node(?:\.?js)?|npm|yarn|pnpm|dependenc(?:y|ies)|deps|packages?|librar(?:y|ies)|plugins?|sdk|typescript|eslint|python|ruby|java)\b(?:\s+v?\d+(?:\.(?:\d+|x))*)?`, 'i'),
+  unsubscribe: /^\s+(?:me\s+)?from\s+(?:(?:the|your|all|marketing)\s+)*(?:newsletters?|mailing\s+lists?|marketing(?:\s+e-?mails?)?|e-?mails?|notifications?|product\s+updates)\b/i,
   credit: /^\s+(?:(?:my|our|the|a|an|his|her|their)\s+)?(?:[a-z'-]+\s+){1,2}?in\s+(?:the\s+)?(?:docs|documentation|readme|changelog|release\s+notes|credits|contributors)\b/i,
-  reverse: /^\s+(?:the\s+)?(?:sort(?:ing)?\s+)?order\s+of\b/i,
+  reverse: /^\s+(?:the\s+)?(?:sort(?:ing)?\s+)?order\s+of\s+(?:the\s+)?(?:findings|results|issues|errors|warnings|checks|modules|rows|columns|items|list|lines|output)\b/i,
 };
 NOT_PAID_FOR.downgrade = NOT_PAID_FOR.upgrade;
+const NOTHING_AFTER = new RegExp(String.raw`^${FILLER}$`, 'i');
+const VERSION_AFTER = new RegExp(String.raw`^\s+to\s+${VERSION}${FILLER}$`, 'i');
 const OBJECT_VERBS = /\b(upgrade|downgrade|unsubscribe|credit|reverse)\b(?=([\s\S]*))/gi;
-const CLAUSE_END = /\b(?:and|but|because|so|since|while|when|if)\b/i;
-// Even after a non-money object, money said anywhere after the verb wins:
-// "upgrade the cli to the pro plan" is a plan change, and so is "upgrade
-// the cli and my plan".
-const PAID_FOR = /(?:^|\s)(?:me|us|subscriptions?|plans?|tiers?|accounts?|cards?|charges?|payments?|transactions?|orders?(?!\s+of\b)|purchases?|billing|bills?|invoices?|fees?|money|refunds?|membership|seats?|licen[cs]es?|continuous|mcp|forensic|nuclear|pro|premium|enterprise|paid|monthly|annual|yearly|amount|difference|\$\s?\d[\d.,]*)(?=\s|$)/i;
+// Money said anywhere after the verb wins, tier names included.
+const PAID_FOR = /(?:^|\s)(?:me|us|subscriptions?|plans?|tiers?|accounts?|cards?|charges?|payments?|transactions?|orders?(?!\s+of\b)|purchases?|billing|bills?|invoices?|fees?|money|refunds?|membership|seats?|licen[cs]es?|continuous|mcp|forensic|nuclear|quick|full|fix|scan\+fix|scans?|suite|free|trial|pro|premium|enterprise|paid|monthly|annual|yearly|amount|difference|\$\s?\d[\d.,]*)(?=\s|$)/i;
 
 function withoutUnpaidObjects(m) {
   return m.replace(OBJECT_VERBS, (verb, _v, rest) => {
-    const clause = rest.split(/[.?!;,\n]/)[0].split(CLAUSE_END)[0];
-    if (!NOT_PAID_FOR[verb.toLowerCase()].test(clause)) return verb;
+    const v = verb.toLowerCase();
+    const object = rest.match(NOT_PAID_FOR[v]);
+    if (!object) return verb;
+    const after = rest.slice(object[0].length);
+    const versioned = (v === 'upgrade' || v === 'downgrade') && VERSION_AFTER.test(after);
+    if (!NOTHING_AFTER.test(after) && !versioned) return verb;
     return PAID_FOR.test(` ${rest.toLowerCase().replace(/[^a-z0-9$+.\s-]/g, ' ')}`) ? verb : 'do';
   });
 }
