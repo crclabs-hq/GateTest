@@ -1,7 +1,7 @@
 const { describe, it, beforeEach } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const { tryFix, _resetShippedRulesCache } = require('../website/app/lib/try-fix');
@@ -12,8 +12,8 @@ const { tryFix, _resetShippedRulesCache } = require('../website/app/lib/try-fix'
 
 function tmpPath(ext = '.jsonl') {
   return path.join(
-    os.tmpdir(),
-    `gatetest-tryfix-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}${ext}`
+    makeTempDir('gatetest-tryfix-'),
+    `tryfix${ext}`
   );
 }
 
@@ -360,7 +360,7 @@ describe('try-fix orchestrator', () => {
     beforeEach(() => { if (_resetShippedRulesCache) _resetShippedRulesCache(); });
 
     function shippedRulesDir() {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-tryfix-shipped-'));
+      const dir = makeTempDir('gatetest-tryfix-shipped-');
       fs.writeFileSync(path.join(dir, 'rule.json'), JSON.stringify({
         id: 'test-shipped-rule',
         ruleKey: 'test-rule-key',

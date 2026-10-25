@@ -14,6 +14,7 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -131,8 +132,7 @@ describe('the CLI refuses a shard it cannot honour, before any clone', () => {
 // other error is thrown, never read as "no report".
 describe('keepReport — copy the scan\'s JSON report, no check-then-act', () => {
   const { keepReport } = require('../scripts/real-world-precision');
-  const os = require('node:os');
-  const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gt-keep-'));
+  const tmp = () => makeTempDir('gt-keep-');
   it('copies an existing report to <reportsDir>/<repo>.json and returns the path', () => {
     const clone = tmp();
     const out = path.join(tmp(), 'reports');

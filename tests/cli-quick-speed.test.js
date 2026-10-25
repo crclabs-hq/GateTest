@@ -18,9 +18,9 @@
  */
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
@@ -51,7 +51,7 @@ function git(dir, ...args) {
  * module attaches a fixer), no lockfile and no ESLint config (no fixer).
  */
 function makeRepo(commits) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-quick-speed-'));
+  const dir = makeTempDir('gt-quick-speed-');
   fs.mkdirSync(path.join(dir, 'src'));
   fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"fx","version":"1.0.0","main":"src/index.js"}\n');
   fs.writeFileSync(path.join(dir, 'src', 'index.js'), `const key = "${FIXTURE_KEY}";\nfunction run() { return 1; }\nconsole.log(run());\nmodule.exports = { key };\n`);
@@ -166,7 +166,7 @@ const COMMIT_ONLY = HISTORY_CHECKS.filter((c) => !c.readsUncommitted).map((c) =>
 
 /** A one-commit repository, then (optionally) a staged edit that swallows the error. */
 function makeFakeFixRepo({ stage }) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-quick-fakefix-'));
+  const dir = makeTempDir('gt-quick-fakefix-');
   fs.mkdirSync(path.join(dir, 'src'));
   fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"fx","version":"1.0.0","main":"src/index.js"}\n');
   fs.writeFileSync(path.join(dir, 'src', 'index.js'), 'function run(input) {\n  return JSON.parse(input);\n}\nmodule.exports = { run };\n');
@@ -305,7 +305,7 @@ describe('fixable: findings with a fixer of their own module, never every warnin
 
 describe('ETA: the median of measured runs, or not measured', () => {
   it('no measured run of this suite: no number is printed', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-eta-'));
+    const dir = makeTempDir('gt-eta-');
     const eta = scanEta.measuredEta(scanHistory.loadHistory(dir), { suite: 'quick', parallel: true });
     assert.equal(eta, null);
     assert.equal(scanEta.formatEta(eta), 'no estimate: not measured on this repository yet');
@@ -313,7 +313,7 @@ describe('ETA: the median of measured runs, or not measured', () => {
   });
 
   it('recorded runs: the median of this suite and mode only', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-eta-'));
+    const dir = makeTempDir('gt-eta-');
     for (const ms of [3000, 17000, 4000]) scanHistory.recordRun(dir, { suite: 'quick', parallel: true, durationMs: ms });
     scanHistory.recordRun(dir, { suite: 'quick', parallel: false, durationMs: 90000 });
     scanHistory.recordRun(dir, { suite: 'standard', parallel: true, durationMs: 60000 });
@@ -323,7 +323,7 @@ describe('ETA: the median of measured runs, or not measured', () => {
   });
 
   it('keeps only the most recent runs per suite', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-eta-'));
+    const dir = makeTempDir('gt-eta-');
     for (let i = 0; i < scanHistory.MAX_RUNS_PER_KEY + 5; i++) scanHistory.recordRun(dir, { suite: 'quick', parallel: true, durationMs: i });
     const runs = scanHistory.loadHistory(dir).runs[scanHistory.runKey('quick', true)];
     assert.equal(runs.length, scanHistory.MAX_RUNS_PER_KEY);
@@ -331,7 +331,7 @@ describe('ETA: the median of measured runs, or not measured', () => {
   });
 
   it('a history file in the old per-module shape reads as not measured, never as a guess', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-eta-'));
+    const dir = makeTempDir('gt-eta-');
     fs.mkdirSync(path.dirname(scanHistory.historyPath(dir)), { recursive: true });
     fs.writeFileSync(scanHistory.historyPath(dir), JSON.stringify({ totalRuns: 4, modules: { lint: { count: 4, totalMs: 400, totalFiles: 40 } } }));
     assert.equal(scanEta.measuredEta(scanHistory.loadHistory(dir), { suite: 'quick', parallel: true }), null);

@@ -25,10 +25,10 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
-const os = require('node:os');
 const path = require('node:path');
 
 const rel = require('../scripts/release/npm-release');
@@ -39,7 +39,7 @@ const FAKE_TOKEN = 'npm_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE'; // gluecron:allow
 
 /** A package dir with a package.json, in the OS temp dir. */
 function pkgDir(name, version) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-npm-release-'));
+  const dir = makeTempDir('gt-npm-release-');
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version }));
   return dir;
 }

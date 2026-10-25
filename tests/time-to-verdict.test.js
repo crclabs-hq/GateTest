@@ -26,10 +26,10 @@
  */
 
 const { test, describe } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('events');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -99,7 +99,7 @@ function runCli(args, extraEnv = {}) {
 
 /** A minimal scannable fixture — just enough for scan-scope to find files. */
 function makeFixture() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ttv-'));
+  const dir = makeTempDir('gt-ttv-');
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'fx', version: '1.0.0', private: true }));
   fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = 1;\n');
   return dir;
@@ -127,12 +127,12 @@ describe('scan-eta — measured median or nothing', () => {
 
 describe('scan-history — round trip', () => {
   test('a fresh project has empty history, never throws', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hist-'));
+    const dir = makeTempDir('gt-hist-');
     assert.deepEqual(scanHistory.loadHistory(dir), { runs: {} });
   });
 
   test('recordRun persists each run under its suite and mode, loadHistory reads it back', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hist-'));
+    const dir = makeTempDir('gt-hist-');
     scanHistory.recordRun(dir, { suite: 'quick', parallel: true, durationMs: 400 });
     scanHistory.recordRun(dir, { suite: 'quick', parallel: true, durationMs: 600 });
     const h = scanHistory.loadHistory(dir);
@@ -141,7 +141,7 @@ describe('scan-history — round trip', () => {
   });
 
   test('a corrupt history file falls back to empty rather than throwing', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hist-'));
+    const dir = makeTempDir('gt-hist-');
     fs.mkdirSync(path.join(dir, '.gatetest', 'reports'), { recursive: true });
     fs.writeFileSync(path.join(dir, scanHistory.HISTORY_REL_PATH), '{ not valid json');
     assert.deepEqual(scanHistory.loadHistory(dir), { runs: {} });

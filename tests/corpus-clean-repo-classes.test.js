@@ -15,14 +15,14 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
 
 function repo(files) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-clean-classes-'));
+  const root = makeTempDir('gt-clean-classes-');
   for (const [rel, body] of Object.entries(files)) {
     const full = path.join(root, rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });
@@ -100,7 +100,7 @@ describe('prSize — a commit already on the base branch is not a pull request',
     git('add -A'); git('commit -qm two');
     // A remote whose default branch carries these commits — the corpus
     // shape (pinned checkout of a pushed commit), and any CI scan of main.
-    const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-clean-classes-remote-'));
+    const remote = makeTempDir('gt-clean-classes-remote-');
     execSync('git init -q --bare -b main', { cwd: remote, stdio: 'pipe' });
     git(`remote add origin ${remote}`); git('push -q origin main'); git('remote set-head origin main');
     return { root, git, remote };

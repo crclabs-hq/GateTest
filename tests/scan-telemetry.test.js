@@ -6,6 +6,7 @@
 // =============================================================================
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -811,7 +812,7 @@ describe('local surfaces — vscode call site (control pair: on records one vsco
   it('telemetry on -> exactly one record, surface vscode, through the engine recorder', () => {
     const fp = tmpFile();
     try {
-      const out = bridge.recordEditorScan({ entry, root: os.tmpdir(), suite: 'quick', summary: makeSummary(), filePath: fp, flush: false });
+      const out = bridge.recordEditorScan({ entry, root: makeTempDir('gt-editor-root-'), suite: 'quick', summary: makeSummary(), filePath: fp, flush: false });
       assert.equal(out.state, 'recorded');
       const rows = lines(fp);
       assert.equal(rows.length, 1);
@@ -826,14 +827,14 @@ describe('local surfaces — vscode call site (control pair: on records one vsco
     const fp = tmpFile();
     process.env.GATETEST_NO_TELEMETRY = '1';
     try {
-      const out = bridge.recordEditorScan({ entry, root: os.tmpdir(), suite: 'quick', summary: makeSummary(), filePath: fp, flush: false });
+      const out = bridge.recordEditorScan({ entry, root: makeTempDir('gt-editor-root-'), suite: 'quick', summary: makeSummary(), filePath: fp, flush: false });
       assert.equal(out.state, 'opted-out');
       assert.deepEqual(lines(fp), []);
     } finally { fs.rmSync(fp, { force: true }); }
   });
 
   it('an engine that cannot record says not_checked instead of reporting success', () => {
-    const out = bridge.recordEditorScan({ entry: path.join(os.tmpdir(), 'nowhere', 'index.js'), root: os.tmpdir(), summary: makeSummary(), flush: false });
+    const out = bridge.recordEditorScan({ entry: path.join(os.tmpdir(), 'nowhere', 'index.js'), root: makeTempDir('gt-editor-root-'), summary: makeSummary(), flush: false });
     assert.equal(out.state, 'not_checked');
     assert.match(out.reason, /@gatetest\/cli/);
   });

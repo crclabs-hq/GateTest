@@ -7,15 +7,15 @@
  */
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
 const baseline = require('../src/core/baseline');
 
 function tmpRoot() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'gt-baseline-'));
+  return makeTempDir('gt-baseline-');
 }
 
 describe('baseline — fingerprint', () => {

@@ -17,8 +17,8 @@ const { spawnSync } = require('child_process');
 const RUNNER = path.join(__dirname, '..', 'scripts', 'run-tests.js');
 let root;
 function write(rel, body) { const f = path.join(root, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); return f; }
-function run(files, extra = []) {
-  const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...extra, ...files], { cwd: root, encoding: 'utf-8' });
+function run(files, extra = [], env = process.env) {
+  const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...extra, ...files], { cwd: root, encoding: 'utf-8', env });
   return { code: r.status, out: r.stdout + r.stderr };
 }
 const line = (out, key) => { const m = new RegExp(`^# ${key} (\\d+)$`, 'm').exec(out); return m ? Number(m[1]) : null; };
@@ -102,5 +102,59 @@ describe('scripts/run-tests.js — every file must report its summary', () => {
     const { code, out } = run([empty]);
     assert.strictEqual(code, 1, out);
     assert.match(out, /reported zero tests/);
+  });
+});
+
+// The temp-dir guard (2026-10-25: one full run left 307 entries in a fresh
+// TMPDIR; ~55,000 had piled up in /tmp and once filled the disk). Each file
+// runs with its own TMPDIR; what it leaves there fails the file, and the
+// runner removes it either way. Measured with the runner's own TMPDIR set to
+// a fresh dir: after the run it must be EMPTY, leak or no leak.
+describe('scripts/run-tests.js — a file that leaves temp entries behind fails, and /tmp stays clean', () => {
+  let outer, tidy, leaky, cached;
+  const fresh = () => fs.mkdtempSync(path.join(outer, 't'));
+  const envWithTmp = (dir) => ({ ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir });
+  before(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-tmp-'));
+    outer = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-outer-'));
+    const head = "const { test } = require('node:test'); const fs = require('fs'); const os = require('os'); const path = require('path');\n";
+    tidy = write('t/tidy.test.js', `${head}test('cleans up', () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-tidy-')); fs.rmSync(d, { recursive: true }); });\n`);
+    leaky = write('t/leaky.test.js', `${head}test('forgets', () => { fs.mkdtempSync(path.join(os.tmpdir(), 'gt-leaky-')); fs.writeFileSync(path.join(os.tmpdir(), 'gt-stray.json'), '{}'); });\n`);
+    cached = write('t/cached.test.js', `${head}test('a shared cache', () => { fs.mkdirSync(path.join(os.tmpdir(), 'node-compile-cache')); });\n`);
+  });
+  after(() => { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(outer, { recursive: true, force: true }); });
+
+  it('POSITIVE CONTROL — a file that removes its temp dir passes, and the TMPDIR is empty afterwards', () => {
+    const tmp = fresh();
+    const { code, out } = run([tidy], [], envWithTmp(tmp));
+    assert.strictEqual(code, 0, out);
+    assert.strictEqual(line(out, 'files that left temp entries'), 0, out);
+    assert.deepStrictEqual(fs.readdirSync(tmp), [], 'the runner removed its own per-file temp dirs');
+  });
+
+  it('NEGATIVE CONTROL — a file that leaves a dir and a file in os.tmpdir() fails with both named, and they do not reach the real TMPDIR', () => {
+    const tmp = fresh();
+    const { code, out } = run([tidy, leaky], [], envWithTmp(tmp));
+    assert.strictEqual(code, 1, out);
+    assert.match(out, /leaky\.test\.js: left 2 entries in its temp dir \(gt-leaky-\w{6}, gt-stray\.json\)/);
+    assert.doesNotMatch(out, /tidy\.test\.js:/);
+    assert.strictEqual(line(out, 'files that left temp entries'), 1);
+    assert.strictEqual(line(out, 'pass'), 2, 'the leak is the failure, not the tests');
+    assert.deepStrictEqual(fs.readdirSync(tmp), [], 'removed by the runner even though the file leaked');
+  });
+
+  it('an allow-listed name (node-compile-cache) is not a leak, and is still removed', () => {
+    const tmp = fresh();
+    const { code, out } = run([cached], [], envWithTmp(tmp));
+    assert.strictEqual(code, 0, out);
+    assert.deepStrictEqual(fs.readdirSync(tmp), []);
+  });
+
+  it('--shared-tmp turns isolation and the check off: the file sees the caller TMPDIR', () => {
+    const tmp = fresh();
+    const { code, out } = run([leaky], ['--shared-tmp'], envWithTmp(tmp));
+    assert.strictEqual(code, 0, out);
+    assert.strictEqual(line(out, 'files that left temp entries'), null);
+    assert.ok(fs.readdirSync(tmp).includes('gt-stray.json'), 'the leak landed where the caller pointed TMPDIR');
   });
 });

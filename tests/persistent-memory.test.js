@@ -1,9 +1,9 @@
 'use strict';
 
 const { test } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert   = require('node:assert/strict');
 const fs       = require('fs');
-const os       = require('os');
 const path     = require('path');
 
 const {
@@ -20,7 +20,7 @@ const {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function tmpRoot() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'gt-mem-'));
+  return makeTempDir('gt-mem-');
 }
 
 // ── load / save ───────────────────────────────────────────────────────────────

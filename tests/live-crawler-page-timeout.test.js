@@ -1,9 +1,9 @@
 'use strict';
 
 const { describe, it, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const http = require('node:http');
-const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -59,7 +59,7 @@ describe('live-crawler — per-page timeout budget', () => {
     const mod = new LiveCrawlerModule();
     const checks = [];
     const result = { addCheck: (name, passed, details) => checks.push({ name, passed, details }) };
-    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-pagetimeout-'));
+    const projectRoot = makeTempDir('gt-crawl-pagetimeout-');
     const config = {
       projectRoot,
       getModuleConfig: () => ({

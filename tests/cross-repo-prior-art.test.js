@@ -8,6 +8,7 @@
 'use strict';
 
 const { test } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -17,7 +18,7 @@ const PriorArt = require('../website/app/lib/cross-repo-prior-art');
 const CrossRepoPromoter = require('../website/app/lib/trainers/cross-repo-promoter');
 
 function tmpCorpus() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-prior-art-'));
+  return makeTempDir('gatetest-prior-art-');
 }
 
 // A 1-line token-swap fix: added=1, removed=1 → operatorClass 'token-swap'.

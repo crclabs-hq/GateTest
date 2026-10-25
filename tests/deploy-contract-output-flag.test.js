@@ -16,15 +16,15 @@
 // =============================================================================
 
 const { test, describe } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 
 const DeployContract = require('../src/modules/deploy-contract');
 
 function makeTmp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'gt-deploy-output-flag-'));
+  return makeTempDir('gt-deploy-output-flag-');
 }
 
 function makeResult() {

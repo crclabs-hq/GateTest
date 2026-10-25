@@ -20,9 +20,9 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -129,7 +129,7 @@ const QUICK_SUITE = (loadSuites() || {}).quick || [];
 const QUICK_TIER_SKIP = QUICK_SUITE.filter((m) => !QUICK_TIER_MODULES.includes(m));
 
 describe('quick suite on a hosted workspace — .npmrc is judged by its contents', () => {
-  const workspaceParent = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-preview-engine-'));
+  const workspaceParent = makeTempDir('gatetest-preview-engine-');
 
   it('the engine quick suite is wider than the tier, and the tier modules are all in it', () => {
     assert.ok(QUICK_SUITE.length > QUICK_TIER_MODULES.length, `suite ${QUICK_SUITE.length} vs tier ${QUICK_TIER_MODULES.length}`);

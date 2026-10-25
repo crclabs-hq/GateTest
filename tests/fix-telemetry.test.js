@@ -1,7 +1,7 @@
 const { describe, it, beforeEach } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const {
@@ -13,8 +13,8 @@ const {
 
 function tmpJsonl() {
   return path.join(
-    os.tmpdir(),
-    `gatetest-telemetry-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`
+    makeTempDir('gatetest-telemetry-'),
+    'fix-attempts.jsonl'
   );
 }
 

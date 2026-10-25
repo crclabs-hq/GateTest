@@ -10,9 +10,9 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
@@ -38,7 +38,7 @@ describe('the component carries no hand-typed date', () => {
 
 describe('generate-build-info dates every comparison slug', () => {
   it('writes pageUpdated with an ISO date per slug (history permitting)', () => {
-    const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-build-info-')), 'build-info.json');
+    const out = path.join(makeTempDir('gt-build-info-'), 'build-info.json');
     execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'generate-build-info.js')], {
       cwd: ROOT, env: { ...process.env, BUILD_INFO_OUT: out }, stdio: 'pipe',
     });

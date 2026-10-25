@@ -31,8 +31,19 @@
  * result it had, and the runner reads that summary before ending it. Only
  * a parent that still prints nothing is killed outright, as "did not finish".
  *
+ * Every file also runs with its OWN temp dir (TMPDIR / TMP / TEMP point at a
+ * fresh directory under one runner-owned root). When the file is done, that
+ * directory must be empty: anything left in it is a temp dir or file the
+ * test (or a CLI it spawned) never removed, and the file FAILS with the
+ * names listed. The runner then deletes the directory either way, so a
+ * leaking test cannot pile entries up in the real /tmp. Measured 2026-10-25:
+ * one full run left 307 entries in a fresh TMPDIR, and ~55,000 had piled up
+ * in /tmp across runs and once filled the disk. TMP_ALLOW lists the names a
+ * file may legitimately leave, each with its reason. `--shared-tmp` turns
+ * the isolation and the check off (the files then share the caller's TMPDIR).
+ *
  * Usage: node scripts/run-tests.js [--timeout ms] [--file-timeout ms]
- *          [--concurrency n] [--out path] <files or globs…>
+ *          [--concurrency n] [--out path] [--shared-tmp] <files or globs…>
  * Globs are expanded here: cmd.exe hands `tests/*.test.js` to node as a
  * literal, and Node's own `--test` then ran all 486 files as ONE file of
  * this runner (`# files 1`) — every per-file verdict gone on Windows.
@@ -48,6 +59,16 @@ const RESULT_RE = /^\s*(not )?ok \d+ - (.*)$/;
 const GLOB_RE = /[*?]/;
 const WIN = process.platform === 'win32';
 const SUMMARY_GRACE_MS = 5000;
+
+/**
+ * Names a test file may leave in its temp dir without failing. Each entry is
+ * something that is meant to outlive the process that made it — never a
+ * scratch dir a test forgot. The runner still deletes them with the file's
+ * temp dir.
+ */
+const TMP_ALLOW = new Map([
+  ['node-compile-cache', "Node's module.enableCompileCache() default location (TypeScript's tsc turns it on): a shared cache keyed by content, reused across processes by design"],
+]);
 
 /**
  * A literal path is kept as it is. A pattern with `*` / `?` in its last
@@ -74,13 +95,14 @@ function expandGlob(arg) {
 }
 
 function parseArgs(argv) {
-  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, files: [] };
+  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, files: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--timeout') opts.timeout = Number(argv[++i]);
     else if (a === '--file-timeout') opts.fileTimeout = Number(argv[++i]);
     else if (a === '--concurrency') opts.concurrency = Number(argv[++i]);
     else if (a === '--out') opts.out = argv[++i];
+    else if (a === '--shared-tmp') opts.sharedTmp = true;
     else opts.files.push(...expandGlob(a));
   }
   if (!opts.files.length) opts.files = fs.readdirSync('tests').filter((f) => f.endsWith('.test.js')).map((f) => path.join('tests', f));
@@ -146,12 +168,13 @@ function endTestProcess(child) {
 }
 
 /** Spawn one plain `node --test` for a file, TAP on stdout. */
-function spawnTestFile(file, opts) {
+function spawnTestFile(file, opts, tmpDir) {
   // NODE_TEST_CONTEXT is what a `node --test` parent stamps on its children;
   // inherited here it makes the child refuse to run ("called recursively").
   // Dropping it lets this runner be invoked from inside a test.
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
+  if (tmpDir) { env.TMPDIR = tmpDir; env.TMP = tmpDir; env.TEMP = tmpDir; }
   return spawn(process.execPath, ['--test', `--test-timeout=${opts.timeout}`, '--test-reporter=tap', file], {
     stdio: ['ignore', 'pipe', 'pipe'], env, detached: !WIN,
   });
@@ -160,15 +183,30 @@ function spawnTestFile(file, opts) {
 // Children in flight — an interrupted runner takes them down with it, since
 // a detached process group would otherwise outlive it.
 const live = new Set();
+// The runner-owned root every file's temp dir lives under (null with
+// --shared-tmp). Removed when the runner ends, however it ends.
+let tmpRoot = null;
+function removeTmp(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* error-ok — a handle still open on Windows; the root sweep at exit retries */ }
+}
+process.on('exit', () => { if (tmpRoot) removeTmp(tmpRoot); });
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => { for (const c of live) killTree(c); process.exit(sig === 'SIGINT' ? 130 : 143); });
+}
+
+/** What a file left in its temp dir, minus TMP_ALLOW. */
+function tmpLeftovers(dir) {
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  return names.filter((n) => !TMP_ALLOW.has(n)).sort();
 }
 
 /** Run one file; resolve with its parsed result. Never rejects. */
 function runFile(file, opts) {
   return new Promise((resolve) => {
-    const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, finished: false, exitCode: null, lines: [], selfKey: pathKey(file) };
-    const child = spawnTestFile(file, opts);
+    const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, finished: false, exitCode: null, lines: [], selfKey: pathKey(file), tmpLeft: [] };
+    const tmpDir = tmpRoot ? fs.mkdtempSync(path.join(tmpRoot, 'f')) : null;
+    const child = spawnTestFile(file, opts, tmpDir);
     live.add(child);
     let buf = '';
     let done = false;
@@ -180,6 +218,7 @@ function runFile(file, opts) {
       clearTimeout(timer);
       clearTimeout(grace);
       res.why = why;
+      if (tmpDir) { res.tmpLeft = tmpLeftovers(tmpDir); removeTmp(tmpDir); }
       resolve(res);
     };
     const timer = setTimeout(() => {
@@ -207,6 +246,14 @@ function runFile(file, opts) {
 const LEAK = 'a leaked timer, socket or child kept its event loop alive';
 
 function verdict(r) {
+  const reason = testVerdict(r);
+  if (!r.tmpLeft.length) return reason;
+  const shown = r.tmpLeft.slice(0, 8).join(', ') + (r.tmpLeft.length > 8 ? `, … ${r.tmpLeft.length - 8} more` : '');
+  const leak = `left ${r.tmpLeft.length} entr${r.tmpLeft.length === 1 ? 'y' : 'ies'} in its temp dir (${shown}) — remove them in after()/t.after() or a finally, e.g. with makeTempDir() from tests/helpers/tmp-dir.js`;
+  return reason ? `${reason}; also ${leak}` : leak;
+}
+
+function testVerdict(r) {
   if (!r.finished) return r.timedOut ? `did not finish within the file timeout` : `ended before its summary (exit ${r.exitCode}${r.signal ? `, ${r.signal}` : ''}) — its tests are NOT counted`;
   if (r.timedOut) return `${r.fail} failing, ${r.cancelled} cancelled — still running at the file timeout, so its test process was ended and the results it had are counted (${LEAK}, or a test never ended — run it alone to tell which)`;
   if (r.fail > 0 || r.cancelled > 0) return `${r.fail} failing, ${r.cancelled} cancelled${r.cancelled ? ` (Node cancels a file when --test-timeout elapses for the file itself: ${LEAK}, or its tests took longer than the timeout — run it alone to tell which)` : ''}`;
@@ -238,18 +285,20 @@ async function pool(items, n, fn) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
+  if (!opts.sharedTmp) tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rt-'));
   const results = await pool(opts.files, opts.concurrency, (f) => runFile(f, opts));
-  const totals = { files: results.length, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, unfinished: 0, failedFiles: 0 };
+  const totals = { files: results.length, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, unfinished: 0, failedFiles: 0, tmpLeaking: 0 };
   let bad = 0;
   for (const r of results) {
     for (const k of ['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo']) totals[k] += r[k];
     if (!r.finished) totals.unfinished += 1;
+    if (r.tmpLeft.length) totals.tmpLeaking += 1;
     const reason = verdict(r);
     if (reason) { bad += 1; totals.failedFiles += 1; printFailure(r, reason); }
   }
   if (opts.out) fs.writeFileSync(opts.out, results.map((r) => `# ${r.file}\n${r.lines.join('\n')}\n`).join('\n'));
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
-  process.stdout.write(`\n# files ${totals.files}\n# tests ${totals.tests}\n# pass ${totals.pass}\n# fail ${totals.fail}\n# cancelled ${totals.cancelled}\n# skipped ${totals.skipped}\n# todo ${totals.todo}\n# files that did not finish ${totals.unfinished}\n# duration_s ${secs}\n`);
+  process.stdout.write(`\n# files ${totals.files}\n# tests ${totals.tests}\n# pass ${totals.pass}\n# fail ${totals.fail}\n# cancelled ${totals.cancelled}\n# skipped ${totals.skipped}\n# todo ${totals.todo}\n# files that did not finish ${totals.unfinished}\n${opts.sharedTmp ? '' : `# files that left temp entries ${totals.tmpLeaking}\n`}# duration_s ${secs}\n`);
   if (bad) {
     process.stdout.write(`\nSUITE: FAILED — ${bad} of ${totals.files} file(s) failed or did not finish\n`);
     process.exitCode = 1;

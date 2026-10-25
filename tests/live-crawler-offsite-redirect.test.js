@@ -1,10 +1,9 @@
 'use strict';
 
 const { describe, it, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const http = require('node:http');
-const os = require('node:os');
-const fs = require('node:fs');
 const path = require('node:path');
 
 const LiveCrawlerModule = require('../src/modules/live-crawler');
@@ -77,7 +76,7 @@ describe('live-crawler — off-site redirect chain control pair (#634)', () => {
     const mod = new LiveCrawlerModule();
     const checks = [];
     const result = { addCheck: (name, passed, details) => checks.push({ name, passed, details }) };
-    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-offsite-'));
+    const projectRoot = makeTempDir('gt-crawl-offsite-');
     const config = {
       projectRoot,
       getModuleConfig: () => ({
