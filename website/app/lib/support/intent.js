@@ -233,12 +233,16 @@ function withMoneyStems(m) {
  */
 const FRAME = String.raw`(?:(?:how\s+(?:do|can|would|should)\s+(?:i|we)|can\s+(?:i|we|you)|could\s+(?:i|we|you)|please|pls|is\s+it\s+possible\s+to|i\s+want\s+to|i'?d\s+like\s+to|we\s+want\s+to)\s+)?`;
 const END = String.raw`(?:\s+(?:please|pls))?\s*[?.!]*\s*$`;
-// A clear version: a named one, v<digits>, three parts ("1.62.0"), a
-// one-digit major ("2.x", "1.62"), or node <major>. NOT a bare integer
-// ("to 99") nor what reads as an amount, a multi-digit whole with exactly
-// two decimals ("to 49.00"): either may be a price.
-const VERSION = String.raw`(?:(?:the\s+)?(?:(?:latest|newest|current|stable)(?:\s+(?:version|release))?|lts|next\s+major)|v\d+(?:\.(?:\d+|x))*|\d+\.(?:\d+|x)(?:\.(?:\d+|x))+|\d\.(?:\d+|x)|\d{2,}\.(?:\d|\d{3,}|x)|node(?:\.?js)?\s+\d+)(?![\d.])`;
-const TOOL = String.raw`(?:(?:the|my|our)\s+)?(?:gatetest\s+)?(?:cli|sdk|npm|yarn|pnpm|plugins?|deps|dependencies|packages?|library|libraries|eslint|typescript)`;
+// A clear version (review round 5, 98903f7a): a named one, a v prefix
+// ("v2", "v2.1"), <digits>.x, three parts or more ("1.62.0"), or
+// node <digits>. A bare number or a two-part number without "v" is NOT a
+// version — "to 99", "to 9.99", "to 49.5" may be a price — so "upgrade the
+// cli to 1.62" stays money: ambiguous money stays money.
+const VERSION = String.raw`(?:(?:the\s+)?(?:(?:latest|newest|current|stable)(?:\s+(?:version|release))?|lts|next\s+major)|v\d+(?:\.(?:\d+|x))*|\d+\.x|\d+\.\d+\.\d+(?:\.\d+)*|node(?:\.?js)?\s+\d+)(?![\d.])`;
+// A free tool, with "the" or no article — never "my", "our" or "your"
+// ("upgrade my plugin" may mean a plan). A bare "package" is everyday
+// wording for a pricing plan; only a qualified one is a tool.
+const TOOL = String.raw`(?:the\s+)?(?:(?:gatetest\s+)?(?:cli|sdk|npm|yarn|pnpm|plugins?|deps|dependencies|library|libraries|eslint|typescript)|(?:npm|gatetest|@gatetest\/cli)\s+package)`;
 const NOT_MONEY_TEMPLATES = Object.freeze({
   // "upgrade the cli", "how do i upgrade the cli to the latest version?", "upgrade the sdk to 2.x"
   toolVersion: new RegExp(String.raw`^${FRAME}(?:upgrade|downgrade|update)\s+${TOOL}(?:\s+to\s+${VERSION})?${END}`, 'i'),
@@ -251,7 +255,7 @@ const NOT_MONEY_TEMPLATES = Object.freeze({
   // "reverse the order of findings please"
   sortOrder: new RegExp(String.raw`^${FRAME}reverse\s+the\s+(?:sort\s+)?order\s+of\s+(?:the\s+)?(?:findings|results|issues|errors|warnings|checks)${END}`, 'i'),
   // "cancel the scheduled scan"
-  cancelScan: new RegExp(String.raw`^${FRAME}cancel\s+(?:the|this|my|a)\s+(?:scheduled|nightly|queued|running|pending|current)\s+scan${END}`, 'i'),
+  cancelScan: new RegExp(String.raw`^${FRAME}cancel\s+(?:the|this|a)\s+(?:scheduled|nightly|queued|running|pending|current)\s+scan${END}`, 'i'),
   // "I refound the bug", "please refind my last report": one edit from "refund"
   refoundRefind: new RegExp(String.raw`^${FRAME}(?:i\s+|we\s+)?(?:refound|refind)\s+(?:the|my|a|this)\s+(?:last\s+)?(?:bug|issue|error|problem|report|finding|file|page|link)${END}`, 'i'),
 });

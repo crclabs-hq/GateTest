@@ -192,6 +192,26 @@ describe('(2) money routing: a money word needs money', () => {
     'the scan failed so refund it',
     // also wrong on main: a money verb after "please", mid-message
     'for $49 a month please upgrade the cli',
+    // round 5 (comment 98903f7a): a price read as a version
+    'upgrade the cli to 9.99',
+    'upgrade the cli to 1.99',
+    'upgrade the cli to 2.49',
+    'upgrade the cli to 4.9',
+    'upgrade the cli to 49.5',
+    'upgrade the cli to 49.0',
+    'upgrade the sdk to 0.99',
+    // a two-part number without "v" is ambiguous, and ambiguous money stays money
+    'upgrade the cli to 1.62',
+    // "package" is everyday wording for a pricing plan
+    'upgrade my package',
+    'upgrade our package',
+    'can i upgrade my package?',
+    'downgrade my package please',
+    'upgrade the package',
+    // a possessive object may be what is paid for
+    'upgrade my plugin',
+    'upgrade my cli',
+    'cancel my nightly scan',
   );
   for (const q of regressed2) it(`must route to a person: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
 
@@ -203,6 +223,11 @@ describe('(2) money routing: a money word needs money', () => {
     'credit my colleague in the docs please',
     'reverse the order of findings please',
     'cancel the scheduled scan',
+    // round 5: qualified packages and v-prefixed versions
+    'upgrade the npm package',
+    'upgrade the gatetest package',
+    'upgrade the @gatetest/cli package',
+    'upgrade the cli to v2.1',
     'upgrade the cli to the latest',
     'upgrade the cli to the newest version',
     'upgrade the cli to v2',

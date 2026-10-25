@@ -37,7 +37,6 @@ const INTENDED_QUESTIONS = new Map([
   ['how do i upgrade the cli?', 'toolVersion'],
   ['how do i upgrade the cli to the latest version?', 'toolVersion'],
   ['upgrade gatetest cli to 1.62.0', 'toolVersion'],
-  ['upgrade our deps to the latest', 'toolVersion'],
   ['upgrade the cli to 2.x', 'toolVersion'],
   ['upgrade the cli to lts', 'toolVersion'],
   ['upgrade the cli to node 20', 'toolVersion'],
@@ -49,6 +48,10 @@ const INTENDED_QUESTIONS = new Map([
   ['upgrade the cli to the stable release', 'toolVersion'],
   ['upgrade the cli to v2', 'toolVersion'],
   ['upgrade the sdk to 2.x', 'toolVersion'],
+  ['upgrade the cli to v2.1', 'toolVersion'],
+  ['upgrade the npm package', 'toolVersion'],
+  ['upgrade the gatetest package', 'toolVersion'],
+  ['upgrade the @gatetest/cli package', 'toolVersion'],
   ['downgrade node', 'nodeVersion'],
   ['downgrade node to 18', 'nodeVersion'],
   ['downgrade node to 20', 'nodeVersion'],
@@ -71,8 +74,17 @@ const INTENDED_QUESTIONS = new Map([
 ]);
 
 const CURRENCY = /[$€£¥₹]|\b(?:dollars?|euros?|pounds?|usd|eur|gbp|cents?|bucks)\b/i;
-// What counts as a version where digits are allowed (mirrors the templates).
-const VERSION_DIGITS = /\bv\d+(?:\.(?:\d+|x))*|\b\d+\.(?:\d+|x)(?:\.(?:\d+|x))*|\bnode(?:\.?js)?(?:\s+to)?\s+\d+/gi;
+// What counts as a version where digits are allowed — the round-5 rule
+// (98903f7a): v<digits>[.<digits>|.x]…, <digits>.x, three or more parts,
+// or a Node.js major ("node 20", "node to 18"). A bare number or a
+// two-part number without "v" is not a version.
+const VERSION_DIGITS = /\bv\d+(?:\.(?:\d+|x))*(?![\d.])|\b\d+\.x\b|\b\d+\.\d+\.\d+(?:\.\d+)*(?![\d.])|\bnode(?:\.?js)?(?:\s+to)?\s+\d+(?![\d.])/gi;
+// Templates whose object could be something paid for: a possessive there
+// ("upgrade my plugin", "cancel my nightly scan") stays money. The other
+// templates name a person (creditInDocs: "credit my colleague in the
+// docs"), a report or a bug (refoundRefind: "refind my last report"), or
+// the newsletter, and keep their possessive.
+const NO_POSSESSIVE = new Set(['toolVersion', 'nodeVersion', 'cancelScan', 'sortOrder']);
 const SECOND_CLAUSE = /[,;:—]|\s-\s|\b(?:and|then|so|but|also|or|because|if)\b/i;
 
 describe('every message main routed to a person still goes to a person', () => {
@@ -104,6 +116,13 @@ describe('every message main routed to a person still goes to a person', () => {
       assert.ok(!CURRENCY.test(q), `currency: ${q}`);
       assert.ok(!/\d/.test(q.replace(VERSION_DIGITS, ' ')), `digits that are not a version: ${q}`);
       assert.ok(!SECOND_CLAUSE.test(q), `second clause: ${q}`);
+    }
+  });
+
+  it('no allow-listed tool, node, scan or sort-order message has my/our/your before its object, nor a two-part or bare number', () => {
+    for (const [q, template] of INTENDED_QUESTIONS) {
+      if (NO_POSSESSIVE.has(template)) assert.ok(!/\b(?:my|our|your)\b/i.test(q), `possessive: ${q}`);
+      assert.ok(!/(?<![v\d.])\d+\.\d+(?![\d.x])/i.test(q) || /\b\d+\.\d+\.\d+/.test(q), `two-part number without v: ${q}`);
     }
   });
 
