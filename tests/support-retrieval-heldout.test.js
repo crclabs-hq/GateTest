@@ -17,10 +17,13 @@ const assert = require('node:assert/strict');
 
 const { SET, HELDOUT, scoreSet } = require('./helpers/support-retrieval-score');
 
-// Measured on gluecron/main 679850a3 (the baseline, before this branch).
+// Tuning: the baseline on gluecron/main 679850a3 (this branch leaves it
+// unchanged). Held-out: raised from the main baseline (answered 65, exact
+// 58, route 87) to what fix/support-heldout measured, so its own gains are
+// protected (the review of PR 7015, comment 8f386748).
 const FLOORS = {
   tuning: { set: SET, answered: 74, exact: 67, route: 95 },
-  heldout: { set: HELDOUT, answered: 65, exact: 58, route: 87 },
+  heldout: { set: HELDOUT, answered: 68, exact: 61, route: 94 },
 };
 
 describe('the held-out set is a separate, realistic labelled set', () => {

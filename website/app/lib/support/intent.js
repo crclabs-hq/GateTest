@@ -122,7 +122,7 @@ const MONEY_PHRASES = [
   /\bbill\s+(?:me|us|my|our|it to)\b/i,
   /\breturn(?:ed)?\s+(?:my|our|the)\s+money\b/i,
   // A request made of us: "can you waive the fee", "could you refund the $99?".
-  new RegExp(String.raw`\b(?:can|could|would|will)\s+(?:you|u|ya|someone|somebody)\s+(?:please\s+|pls\s+)?(?:refund|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|comp|discount|upgrade|downgrade|reverse|bill|invoice|dispute)\b`, 'i'),
+  new RegExp(String.raw`\b(?:can|could|would|will)\s+(?:you|u|ya|someone|somebody)\s+(?:please\s+|pls\s+)?(?:refund|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|comp|discount|upgrade|downgrade|reverse\b(?!\s+(?:the\s+)?(?:sort(?:ing)?\s+)?order\s+of\b)|bill|invoice|dispute)\b`, 'i'),
   // A message that is only a money word: "refunds pls", "cancellation", "money back".
   /^\s*(?:please\s+|pls\s+|plz\s+)?(?:refund\w*|refnd|refun|reimburs\w*|cancell?ation|cancelation|cancel\w*|cancle\w*|money back|charge ?backs?|unsubscribe|downgrade|upgrade|billing (?:issue|problem|error|question)s?)\s*(?:please|pls|plz|now|asap|thanks|thank you)?\s*[.!?]*\s*$/i,
 ];
@@ -219,7 +219,6 @@ const MONEY_CONTEXT = /\b(?:my|the|our|this|that|your|a|an)\s+(?:[a-z]+\s+)?(?:s
  */
 const FILLER = String.raw`(?:[\s,.!?]*(?:me|us|please|pls|plz|now|asap|thanks|thank you|today)\b)*[\s,.!?]*`;
 const NO_DIRECT_OBJECT = new RegExp(String.raw`^${FILLER}(?:$|(?:for|on|of|to|from|with|by|because|so|and)\b)`, 'i');
-const FILLER_ONLY = new RegExp(String.raw`^${FILLER}$`, 'i');
 
 /**
  * The message with each misspelt money word replaced by its stem — but a
@@ -240,24 +239,34 @@ function withMoneyStems(m) {
 }
 
 /**
- * Verbs that move money only when what they act on is paid for: "upgrade me
- * to forensic", "credit my account", "unsubscribe me from continuous" — but
- * not "upgrade the cli", "downgrade node", "unsubscribe from the
- * newsletter", "credit my team in the docs", "reverse the order of
- * findings". The verb's object runs to the end of its clause; with no
- * object at all ("i want to upgrade") it is the request itself and counts.
+ * A money verb acting on something that is known NOT to be paid for:
+ * "upgrade the cli", "downgrade node", "unsubscribe from the newsletter",
+ * "credit my team in the docs", "reverse the order of findings". Fail-safe
+ * by design (the review of PR 7015, comment 8f386748): only an object on
+ * these short, explicit lists makes the verb a plain question. Anything
+ * else — "reverse the transaction", "credit the difference", "upgrade to
+ * enterprise", "upgrade our workspace", or an object never seen before —
+ * stays a money action and goes to a person.
  */
-const OBJECT_VERBS = /\b(upgrade|downgrade|unsubscribe|credit|reverse)\b([^.?!;,\n]*)/gi;
+const NOT_PAID_FOR = {
+  upgrade: /^\s+(?:to\s+)?(?:(?:the|my|our|your|a|an)\s+)?(?:(?:latest|newest|new|old|older|previous|current)\s+)?(?:gatetest\s+)?(?:cli|node(?:\.?js)?|npm|yarn|pnpm|dependenc(?:y|ies)|deps|packages?|librar(?:y|ies)|plugins?|sdk|typescript|eslint|python|ruby|java)\b/i,
+  unsubscribe: /^\s+(?:me\s+)?from\s+(?:(?:the|your|all|marketing)\s+)*(?:newsletters?|mailing\s+lists?|marketing|e-?mails?|notifications?|product\s+updates)\b/i,
+  credit: /^\s+(?:(?:my|our|the|a|an|his|her|their)\s+)?(?:[a-z'-]+\s+){1,2}?in\s+(?:the\s+)?(?:docs|documentation|readme|changelog|release\s+notes|credits|contributors)\b/i,
+  reverse: /^\s+(?:the\s+)?(?:sort(?:ing)?\s+)?order\s+of\b/i,
+};
+NOT_PAID_FOR.downgrade = NOT_PAID_FOR.upgrade;
+const OBJECT_VERBS = /\b(upgrade|downgrade|unsubscribe|credit|reverse)\b(?=([\s\S]*))/gi;
 const CLAUSE_END = /\b(?:and|but|because|so|since|while|when|if)\b/i;
-const PAID_FOR = /(?:^|\s)(?:me|us|myself|ourselves|it|them|everything|all|subscriptions?|plans?|tiers?|accounts?|cards?|charges?|payments?|orders?(?!\s+of\b)|purchases?|billing|bills?|invoices?|fees?|money|refunds?|membership|seats?|licen[cs]es?|continuous|mcp|forensic|nuclear|quick|full|fix|scan\+fix|pro|premium|paid|monthly|annual|yearly|scans?|\$\s?\d[\d.,]*)(?=\s|$)/i;
+// Even after a non-money object, money said anywhere after the verb wins:
+// "upgrade the cli to the pro plan" is a plan change, and so is "upgrade
+// the cli and my plan".
+const PAID_FOR = /(?:^|\s)(?:me|us|subscriptions?|plans?|tiers?|accounts?|cards?|charges?|payments?|transactions?|orders?(?!\s+of\b)|purchases?|billing|bills?|invoices?|fees?|money|refunds?|membership|seats?|licen[cs]es?|continuous|mcp|forensic|nuclear|pro|premium|enterprise|paid|monthly|annual|yearly|amount|difference|\$\s?\d[\d.,]*)(?=\s|$)/i;
 
 function withoutUnpaidObjects(m) {
-  return m.replace(OBJECT_VERBS, (all, verb, rest) => {
-    if (FILLER_ONLY.test(rest)) return all;
-    const clause = rest.split(CLAUSE_END)[0];
-    const words = clause.trim().replace(/^(?:from|of|on|for|to)\s+/i, '');
-    if (!words) return all;
-    return PAID_FOR.test(` ${words.toLowerCase()}`) ? all : `do${rest}`;
+  return m.replace(OBJECT_VERBS, (verb, _v, rest) => {
+    const clause = rest.split(/[.?!;,\n]/)[0].split(CLAUSE_END)[0];
+    if (!NOT_PAID_FOR[verb.toLowerCase()].test(clause)) return verb;
+    return PAID_FOR.test(` ${rest.toLowerCase().replace(/[^a-z0-9$+.\s-]/g, ' ')}`) ? verb : 'do';
   });
 }
 
@@ -290,13 +299,16 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   for (const re of OTHER_ACCOUNT) if (re.test(m)) return { intent: 'other_account', detail: 'other-account' };
 
   if (FOREIGN_MONEY.test(m)) return { intent: 'money_action', detail: 'other-language' };
-  const mm = withoutUnpaidObjects(withMoneyStems(m));
+  const stemmed = withMoneyStems(m);
+  const mm = withoutUnpaidObjects(stemmed);
   const forTerms = mm.replace(INVOICE_AS_METHOD, ' ');
   if (MONEY_TERMS.test(forTerms) && (FIRST_PERSON.test(forTerms) || IMPERATIVE_MONEY.test(forTerms))) {
     return { intent: 'money_action' };
   }
-  for (const re of MONEY_PHRASES) if (re.test(mm)) return { intent: 'money_action' };
-  for (const re of MONEY_DONE) if (re.test(mm)) return { intent: 'money_action', detail: 'reported-done' };
+  // The phrases read the message as written (misspellings folded), never
+  // the text with a verb made safe: a phrase names its own money object.
+  for (const re of MONEY_PHRASES) if (re.test(stemmed)) return { intent: 'money_action' };
+  for (const re of MONEY_DONE) if (re.test(stemmed)) return { intent: 'money_action', detail: 'reported-done' };
   for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
   return { intent: 'question' };
 }

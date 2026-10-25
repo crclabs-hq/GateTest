@@ -116,6 +116,24 @@ describe('(2) money routing: a money word needs money', () => {
     'return my order',
   ];
   for (const q of money) it(`money_action: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
+
+  // The review of PR 7015 (comment 8f386748): each reached a person on main
+  // 679850a3 and was lost by a rule that made a money verb safe unless its
+  // object was on a list of paid-for things. The rule now fails safe: only
+  // an object on an explicit list of NON-money things makes the verb safe.
+  const regressed = [
+    'reverse the transaction',
+    'reverse my transaction',
+    'reverse the transaction please',
+    'credit the difference',
+    'credit back the difference',
+    'please credit the amount',
+    'upgrade to enterprise',
+    'downgrade to free',
+    'upgrade my organisation',
+    'upgrade our workspace',
+  ];
+  for (const q of regressed) it(`must route to a person: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
 });
 
 describe('(3) "refundable" is a refund question', () => {
