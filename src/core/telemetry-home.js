@@ -25,13 +25,25 @@
 const os = require('os');
 const path = require('path');
 
-const TEST_DIR_NAME = 'gatetest-test-telemetry';
+/**
+ * The test-process fallback directory's name: per user, so two accounts on
+ * one machine (a shared /tmp) never write into each other's directory, and
+ * one account cannot pre-create another's (review of PR 7018).
+ */
+function testDirName() {
+  let who = null;
+  if (typeof process.getuid === 'function') who = String(process.getuid());
+  else {
+    try { who = os.userInfo().username; } catch { /* error-ok — no passwd entry; fall back below */ }
+  }
+  return `gatetest-test-telemetry-${String(who || 'unknown').replace(/[^A-Za-z0-9_.-]/g, '_')}`;
+}
 
 function telemetryDir(env = process.env) {
   const explicit = env && typeof env.GATETEST_TELEMETRY_DIR === 'string' ? env.GATETEST_TELEMETRY_DIR.trim() : '';
   if (explicit) return path.resolve(explicit);
-  if (env && env.NODE_TEST_CONTEXT) return path.join(os.tmpdir(), TEST_DIR_NAME, '.gatetest');
+  if (env && env.NODE_TEST_CONTEXT) return path.join(os.tmpdir(), testDirName(), '.gatetest');
   return path.join(os.homedir(), '.gatetest');
 }
 
-module.exports = { telemetryDir, TEST_DIR_NAME };
+module.exports = { telemetryDir, testDirName };

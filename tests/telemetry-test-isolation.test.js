@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { testDirName } = require('../src/core/telemetry-home');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -49,8 +50,8 @@ for (const [name, w] of Object.entries(WRITERS)) {
     const { home, tmp } = runWriter(w.code, { NODE_TEST_CONTEXT: 'child-v8' });
     assert.ok(!fs.existsSync(path.join(home, '.gatetest', w.rel)),
       `${name} was written into the home store the trainer reads`);
-    assert.ok(fs.existsSync(path.join(tmp, 'gatetest-test-telemetry', '.gatetest', w.rel)),
-      `${name} should land in the test process's temp telemetry dir`);
+    assert.ok(fs.existsSync(path.join(tmp, testDirName(), '.gatetest', w.rel)),
+      `${name} should land in the test process's per-user temp telemetry dir`);
   });
 
   test(`${name}: GATETEST_TELEMETRY_DIR wins over everything`, () => {
@@ -76,4 +77,10 @@ test('the stdio MCP server resolves its tool log through the same telemetry dir'
 test('scripts/run-tests.js gives every test file its own GATETEST_TELEMETRY_DIR', () => {
   const src = fs.readFileSync(path.join(ROOT, 'scripts', 'run-tests.js'), 'utf8');
   assert.match(src, /env\.GATETEST_TELEMETRY_DIR\s*=/);
+});
+
+test('the test-process fallback dir is per user, not one shared name', () => {
+  const name = testDirName();
+  assert.notStrictEqual(name, 'gatetest-test-telemetry');
+  if (typeof process.getuid === 'function') assert.strictEqual(name, `gatetest-test-telemetry-${process.getuid()}`);
 });
