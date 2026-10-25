@@ -97,17 +97,23 @@ function assembleAnswer(ids, facts, runtime) {
   };
 }
 
-/** The answer of last resort: retrieved facts, verbatim, each with its page. */
-function factsOnlyBody(retrieved, lead) {
-  const lines = [];
-  if (lead) lines.push(lead);
+/**
+ * The answer of last resort: retrieved facts, verbatim, each with its page.
+ * With no fact to quote, the reply is the fixed "can't answer" line (the
+ * caller's hand-off line then gives the address) — never a model-state
+ * lead alone, which reads as if an answer were coming. `cannotAnswer:
+ * false` keeps the lead as given (the money hand-off, whose lead already
+ * says what happens next).
+ */
+function factsOnlyBody(retrieved, lead, { cannotAnswer = true } = {}) {
   // Runtime facts (the sales status) ride along without taking a slot.
   const runtime = retrieved.filter(({ fact }) => fact.id.startsWith('runtime.'));
   const picked = [...runtime, ...retrieved.filter(({ fact }) => !fact.id.startsWith('runtime.')).slice(0, FACTS_ONLY_LIMIT)];
-  if (picked.length > 0) {
-    lines.push(COPY.factsIntro);
-    for (const { fact } of picked) lines.push(factLine(fact));
-  }
+  if (picked.length === 0) return { text: cannotAnswer ? COPY.unchecked : (lead || ''), citations: [] };
+  const lines = [];
+  if (lead) lines.push(lead);
+  lines.push(COPY.factsIntro);
+  for (const { fact } of picked) lines.push(factLine(fact));
   return { text: lines.join('\n'), citations: picked.map(({ fact }) => citationOf(fact)) };
 }
 
@@ -177,7 +183,7 @@ async function answerQuestion(input, deps) {
     : [];
 
   // The policy facts beside any money hand-off (triage's or the model's).
-  const moneyBody = () => factsOnlyBody(retrieved.filter(({ fact }) => fact.topic === 'refunds' || fact.topic === 'pricing'), COPY.moneyAction);
+  const moneyBody = () => factsOnlyBody(retrieved.filter(({ fact }) => fact.topic === 'refunds' || fact.topic === 'pricing'), COPY.moneyAction, { cannotAnswer: false });
 
   switch (triage.intent) {
     case 'empty': return result('invalid', { text: COPY.empty, intent: triage.intent });

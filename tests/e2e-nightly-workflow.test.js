@@ -118,6 +118,12 @@ function shapeProblems(text) {
     const run = String((byName[name] || {}).run || '');
     if (!/PLAYWRIGHT_BROWSERS_PATH="\$PWD\/website\/\.pw"/.test(run)) problems.push(`${name}: PLAYWRIGHT_BROWSERS_PATH is not the workspace-relative website/.pw`);
   }
+  // One definition of the browser install, shared with the merge gate and
+  // the npm publish (scripts/ops/playwright-chromium.sh) — never a private copy.
+  for (const [name, sub] of [['Chromium cache key', 'key'], ['Chromium install', 'install'], ['Chromium launch probe', 'probe']]) {
+    const run = String((byName[name] || {}).run || '');
+    if (!new RegExp(`bash scripts/ops/playwright-chromium\\.sh ${sub}\\b`).test(run)) problems.push(`${name} does not use the shared scripts/ops/playwright-chromium.sh ${sub}`);
+  }
   const cache = byName['Chromium cache'] || {};
   if (!/^actions\/cache@/.test(String(cache.uses))) problems.push('Chromium cache is not actions/cache');
   if (!cache.with || cache.with.path !== 'website/.pw') problems.push('the cache path is not website/.pw');
@@ -214,10 +220,12 @@ describe(`${WORKFLOW}: shape`, () => {
       [text.replace('- name: Summarise', '- name: Summary'), /step order/],
       [text.replace('--reporter=line,json', '--reporter=html'), /--reporter=line/],
       [text.replace('E2E_WORKERS="${INPUT_WORKERS:-2}"', 'E2E_WORKERS=1'), /workers input with default 2/],
-      [text.replace('export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"\n          cd website', 'export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"\n          cd website'), /PLAYWRIGHT_BROWSERS_PATH is not the workspace-relative/],
+      [text.replace('export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"\n          if ! bash scripts/ops/playwright-chromium.sh probe', 'export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"\n          if ! bash scripts/ops/playwright-chromium.sh probe'), /PLAYWRIGHT_BROWSERS_PATH is not the workspace-relative/],
+      [text.replace('if ! bash scripts/ops/playwright-chromium.sh install; then', 'if ! (cd website && npx playwright install chromium); then'), /Chromium install does not use the shared/],
+      [text.replace('run: bash scripts/ops/playwright-chromium.sh key', 'run: echo "PW_CACHE_KEY=pw-chromium-x" >> "$GITHUB_ENV"'), /Chromium cache key does not use the shared/],
       [text.replace('path: website/.pw', 'path: ~/.cache/ms-playwright'), /cache path/],
       [`${text}\n        env:\n          T: \${{ secrets.X }}`, /references secrets\./],
-      [text.replace('npx playwright install chromium', 'npx playwright install --with-deps chromium'), /--with-deps/],
+      [text.replace('bash scripts/ops/playwright-chromium.sh install', 'bash scripts/ops/playwright-chromium.sh install --with-deps'), /--with-deps/],
       [text.replace('npm run build', 'npm run dev'), /next dev is ruled out|production build step is missing/],
       [text.replace('echo "$RC" > .gatetest-e2e/playwright-exit', 'true'), /exit code is not recorded/],
       [text.replace('            sed \'s/^/  - /\' "$NC"\n            exit 1', '            sed \'s/^/  - /\' "$NC"\n            exit 0'), /exit 1 on a non-empty not-checked/],

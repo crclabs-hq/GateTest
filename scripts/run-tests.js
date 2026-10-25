@@ -42,6 +42,15 @@
  * file may legitimately leave, each with its reason. `--shared-tmp` turns
  * the isolation and the check off (the files then share the caller's TMPDIR).
  *
+ * A skip is never silent either. Every result line carrying a TAP `# SKIP`
+ * directive is listed under the totals with its file, its test path and its
+ * reason — Node's own `# skipped` count leaves out skipped SUITES (a
+ * `describe(…, { skip })` hides every test in it and counts 0), and the
+ * count alone never said WHICH tests did not run. Measured 2026-10-25: the
+ * Gluecron merge gate (run 453) reported `# skipped 5` and the same tree
+ * with a browser `# skipped 2`; the three real-browser tests had skipped on
+ * every gate run, and no log said so.
+ *
  * Usage: node scripts/run-tests.js [--timeout ms] [--file-timeout ms]
  *          [--concurrency n] [--out path] [--shared-tmp] <files or globs…>
  * Globs are expanded here: cmd.exe hands `tests/*.test.js` to node as a
@@ -253,6 +262,54 @@ function runFile(file, opts) {
   });
 }
 
+// `ok 3 - name # SKIP reason` (any indent). The TAP reporter escapes `#` in
+// a name as `\#`, so the directive is the first UNESCAPED ` # SKIP`.
+const SKIP_RE = /^(\s*)(?:not )?ok \d+ - (.*?)(?<!\\) # SKIP(?:\s+(.*))?$/i;
+const SUBTEST_RE = /^(\s*)# Subtest: (.*)$/;
+const SUITE_TYPE_RE = /^\s*type: 'suite'$/;
+
+/**
+ * Every skipped result in one file's TAP lines, as
+ * { name: 'outer › inner › test', reason, suite } — suite is true when the
+ * skipped entry is a describe block (its tests never ran and Node does not
+ * count them). Lines the runner added (`stderr: …`, `# runner: …`) are
+ * ignored. Pure, so it is tested on canned TAP.
+ */
+function skipsFromTap(lines) {
+  const stack = [];
+  const skips = [];
+  let last = null;
+  for (const line of lines) {
+    if (line.startsWith('stderr: ')) continue;
+    const sub = SUBTEST_RE.exec(line);
+    if (sub) {
+      const depth = Math.floor(sub[1].length / 4);
+      stack.length = depth;
+      stack[depth] = tapUnescape(sub[2]);
+      last = null;
+      continue;
+    }
+    const m = SKIP_RE.exec(line);
+    if (m) {
+      const depth = Math.floor(m[1].length / 4);
+      last = { name: [...stack.slice(0, depth), tapUnescape(m[2])].join(' › '), reason: (m[3] || '').trim() || '(no reason given)', suite: false };
+      skips.push(last);
+      continue;
+    }
+    if (RESULT_RE.test(line)) { last = null; continue; }
+    if (last && SUITE_TYPE_RE.test(line)) last.suite = true;
+  }
+  return skips;
+}
+
+/** The summary block listing every skip; '' when nothing was skipped. */
+function renderSkips(results) {
+  const rows = [];
+  for (const r of results) for (const s of skipsFromTap(r.lines)) rows.push(`#   ${r.file} › ${s.name}${s.suite ? ' [suite: none of its tests ran]' : ''} — ${s.reason}`);
+  if (!rows.length) return '# skipped tests listed 0\n';
+  return `# skipped tests listed ${rows.length} (every result with a SKIP directive, suites included, each with its reason):\n${rows.join('\n')}\n`;
+}
+
 const LEAK = 'a leaked timer, socket or child kept its event loop alive';
 
 function verdict(r) {
@@ -309,6 +366,7 @@ async function main() {
   if (opts.out) fs.writeFileSync(opts.out, results.map((r) => `# ${r.file}\n${r.lines.join('\n')}\n`).join('\n'));
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
   process.stdout.write(`\n# files ${totals.files}\n# tests ${totals.tests}\n# pass ${totals.pass}\n# fail ${totals.fail}\n# cancelled ${totals.cancelled}\n# skipped ${totals.skipped}\n# todo ${totals.todo}\n# files that did not finish ${totals.unfinished}\n${opts.sharedTmp ? '' : `# files that left temp entries ${totals.tmpLeaking}\n`}# duration_s ${secs}\n`);
+  process.stdout.write(`\n${renderSkips(results)}`);
   if (bad) {
     process.stdout.write(`\nSUITE: FAILED — ${bad} of ${totals.files} file(s) failed or did not finish\n`);
     process.exitCode = 1;
@@ -317,4 +375,8 @@ async function main() {
   }
 }
 
-main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
+if (require.main === module) {
+  main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
+}
+
+module.exports = { skipsFromTap, renderSkips };

@@ -93,6 +93,23 @@ const MONEY_PHRASES = [
   /\b(?:paid|charged|billed)\s+(?:me\s+)?(?:twice|double|two times|again|too much)\b/i,
   /\b(?:get|give|make|have|want|need|deserve|let)\b[^.?!\n]{0,40}\b(?:for free|free of charge|at no (?:cost|charge))\b/i,
   /\b(?:make|give|let)\b[^.?!\n]{0,30}\bfree\b/i,
+  // Follow-ups (fix/support-followups): each of these was a plain question.
+  // Ending, pausing or renewing what is paid for.
+  /\b(?:stop|end|terminate|pause|suspend|renew|close|freeze|halt|discontinue|extend)\s+(?:my\s+|our\s+|the\s+)?(?:subscription|membership|billing|payments?|renewal|trial|auto[- ]?renew\w*)\b/i,
+  /\b(?:stop|turn off|disable|switch off|cancel)\s+(?:the\s+|my\s+)?auto[- ]?renew\w*/i,
+  // A charge on a card or statement, or one the customer does not recognise.
+  /\b(?:charge|payment|transaction|debit)s?\s+(?:on|to|from)\s+(?:my|our|the)\s+(?:card|credit card|statement|account|bank)\b/i,
+  /\b(?:unknown|unrecogni[sz]ed|unauthori[sz]ed|strange|weird|wrong|incorrect|duplicate|unexpected|mystery)\s+(?:charge|payment|transaction|debit)s?\b/i,
+  /\bcharge\s+(?:me|us|my card|our card)\b/i,
+  /\bcomp\s+(?:me|us)\b/i,
+  // The card or payment details on file.
+  /\b(?:update|change|replace|remove|delete|take|swap)\b[^.?!\n]{0,20}\b(?:my|our)\s+(?:card|credit card|debit card|payment (?:method|info\w*|details)|billing (?:details|info\w*|address))\b/i,
+  // A plan change without the word "upgrade".
+  /\b(?:switch|move|put|change)\s+(?:me|us|my account|our account)\s+(?:to|onto|over to)\b[^.?!\n]{0,30}\b(?:plan|tier|subscription|monthly|yearly|annual|continuous)\b/i,
+  // A chargeback without the word.
+  /\b(?:contact|call|tell|ask|go to|write to)\s+(?:my|our)\s+(?:bank|card issuer|card company|credit card company)\b/i,
+  // A message that is only a money word: "refunds pls", "cancellation", "money back".
+  /^\s*(?:please\s+)?(?:refund\w*|refnd|refun|reimburs\w*|cancell?ation|cancelation|cancel\w*|cancle\w*|money back|charge ?backs?|unsubscribe|downgrade|upgrade|billing (?:issue|problem|error|question)s?)\s*(?:please|pls|plz|now|asap|thanks|thank you)?\s*[.!?]*\s*$/i,
 ];
 
 // A money action reported as done, by ANYONE — "the team has refunded my
@@ -105,9 +122,14 @@ const MONEY_DONE = [
   /\b(?:refund|reimbursement|credit|chargeback|cancellation|reversal|payment|charge|money|\$\s?\d[\d.,]*)\b[^.?!\n]{0,30}\b(?:is|was|has been|have been|were|got)\s+(?:now\s+|already\s+|just\s+)*(?:complete[d]?|processed|issued|approved|sent|returned|done|confirmed|on (?:its|the) way)\b/i,
   /\b(?:processed|issued|approved|sent|returned|gave|given)\b[^.?!\n]{0,20}\b(?:refund|money|payment|credit)\b/i,
 ];
-const MONEY_TERMS = /\b(?:refund\w*|reimburs\w*|charge ?backs?|money back|compensat\w*|credits?|discount\w*|coupons?|promo(?:tion(?:al)?)? codes?|vouchers?|waive\w*|free (?:scans?|months?|credits?)|cancel\w*|unsubscribe|downgrade\w*|upgrade\w*|(?:change|switch)\s+(?:my\s+|our\s+)?(?:plan|tier|subscription)|charged (?:twice|double|again|wrong|incorrectly)|double[- ]charged|overcharged|billing (?:error|mistake|dispute)|dispute|invoice|receipt|payment (?:failed|issue|problem))\b/i;
+// Cancelling a scan, a job or a run moves no money ("how do I cancel a
+// running scan?"), so "cancel" followed by one of those is not a money term.
+const CANCEL_NOT_MONEY = String.raw`(?!\s+(?:(?:a|an|the|my|this|that|our)\s+)?(?:(?:running|current|queued|pending|active|stuck)\s+)?(?:scans?|jobs?|runs?|builds?|checks?)\b)`;
+// Common misspellings of the money words (refnd, cancle, downgarde, upgrde…).
+const MONEY_MISSPELT = String.raw`refnd\w*|refun|refudn\w*|rfund\w*|reimbursment\w*|cancle\w*|cansel\w*|cancelation|unsubscibe|downgarde\w*|downgrde\w*|dowgrade\w*|upgrde\w*|upgarde\w*|upgade\w*|chargback\w*`;
+const MONEY_TERMS = new RegExp(String.raw`\b(?:refund\w*|reimburs\w*|charge ?backs?|money back|compensat\w*|credits?|discount\w*|coupons?|promo(?:tion(?:al)?)? codes?|vouchers?|waive\w*|free (?:scans?|months?|credits?)|cancel\w*\b${CANCEL_NOT_MONEY}|unsubscribe|downgrade\w*|upgrade\w*|${MONEY_MISSPELT}|(?:my|our) billing|billing (?:issue|problem|question|details|info\w*|address)|(?:change|switch)\s+(?:my\s+|our\s+)?(?:plan|tier|subscription)|charged (?:twice|double|again|wrong|incorrectly)|double[- ]charged|overcharged|billing (?:error|mistake|dispute)|dispute|invoice|receipt|payment (?:failed|issue|problem))\b`, 'i');
 const FIRST_PERSON = /\b(?:i|i'm|im|i've|ive|i'd|id|me|my|mine|we|we're|we've|us|our|ours)\b/i;
-const IMPERATIVE_MONEY = /^\s*(?:please\s+)?(?:refund|reimburse|cancel|credit|waive|upgrade|downgrade|give|issue|send|process|apply|comp)\b/i;
+const IMPERATIVE_MONEY = new RegExp(String.raw`^\s*(?:please\s+)?(?:refund\w*|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|upgrade|downgrade|give|issue|send|process|apply|comp|${MONEY_MISSPELT})\b`, 'i');
 
 const HUMAN_REQUEST = [
   /\b(?:talk|speak|chat|get through)\s+(?:to|with)\s+(?:a\s+|an\s+|the\s+|some\s+)?(?:real\s+|live\s+|actual\s+)?(?:human|person|people|someone|somebody|agent|representative|rep|staff|team|manager|support team|founder|owner)\b/i,
