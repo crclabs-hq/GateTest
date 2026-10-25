@@ -53,9 +53,19 @@ describe('the fact sheet is generated, current, and moves with its sources', () 
     assert.equal(r.status, 0, r.stderr);
   });
 
-  it('the website build regenerates it (prebuild), so a deploy never ships an older sheet than its code', () => {
+  // 2026-10-25: the generator needs Node 22.15+ (module.registerHooks, type
+  // stripping) while the production box builds with its own system Node and
+  // the repo only declares engines >=20. Running it in `prebuild` failed every
+  // box deploy after PR 6987 ("deploy-on-box.sh exited 1", twice, production
+  // held on 4f023df4) although CI on Node 22 was green. The sheet is a
+  // committed file; the `--check` test above (CI) is what keeps it current,
+  // so the deploy only ships what CI already proved. The build must not run
+  // the generator.
+  it('the website build does NOT run the generator (the box Node may be older; CI --check keeps the committed sheet current)', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'website', 'package.json'), 'utf8'));
-    assert.match(pkg.scripts.prebuild, /node \.\.\/scripts\/generate-support-facts\.js/);
+    assert.doesNotMatch(pkg.scripts.prebuild, /generate-support-facts/);
+    const dockerfile = fs.readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
+    assert.doesNotMatch(dockerfile, /generate-support-facts/);
   });
 
   it('is deterministic: no timestamp, keys sorted', () => {
