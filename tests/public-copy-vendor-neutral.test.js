@@ -84,7 +84,8 @@ const SCOPE_FILES = [
   'vscode-extension/package.json',
   'bin/gatetest.js',
   'bin/gatetest-mcp.mjs',
-  'website/app/lib/chat-system-prompt.js', // the chat widget's self-description reaches the customer
+  'website/app/lib/support/copy.js',       // the support agent's fixed replies reach the customer
+  'website/app/lib/support/ticket.js',     // the hand-off ticket a person reads
   'website/app/lib/checkout-tiers.ts',     // tier descriptions render on /checkout and on the Stripe receipt
   'website/app/lib/mcp-remote-core.cjs',   // hosted MCP tool descriptions + server instructions, shown by every MCP client
   // Engine output — what the engine writes for a customer (see the header).

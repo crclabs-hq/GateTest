@@ -1,245 +1,66 @@
 /**
- * On-site chat agent endpoint.
+ * POST /api/chat — the on-site support agent (Craig 2026-10-22 decisions;
+ * "rebuild" 2026-10-25).
  *
- * Customer-service chat powered by Claude, scoped strictly to GateTest
- * product knowledge via a system prompt + agent rules. No phone, no
- * human agent — this is the support channel.
+ * Thin by design: everything that decides anything is in
+ * lib/support/chat-handler.js (tests/support-store.test.js runs it), and the
+ * engine behind it is lib/support/engine.js. This file only:
+ *   - reads the verified customer session (cookie → SESSION_SECRET), the
+ *     SAME identity /api/dashboard uses; nothing in the body can name an
+ *     account;
+ *   - reads the client key with the one helper (lib/client-ip clientKey: the
+ *     trusted-hop client address, IPv6 folded to its /64);
+ *   - hands both to the handler with the DB and the mail transport;
+ *   - answers in the event-stream shape the widget already reads
+ *     (`event: token` with the text, then `event: meta`, then `event: done`).
  *
- * Request:
- *   POST /api/chat
- *   Body: { messages: [{ role: 'user'|'assistant', content: string }] }
+ * Privacy gate: unless GATETEST_SUPPORT_AGENT_ENABLED is exactly "1", the
+ * answer is stateless (fact sheet only; no database, ticket or model),
+ * limited per IP by an in-process limiter (PRESETS.chat).
  *
- * Response: streaming Server-Sent Events:
- *   event: token   { text: string }
- *   event: done    { totalTokens?: number }
- *   event: error   { error: string }
+ * Request:  { message: string, conversationId?: string, contactEmail?: string }
+ *           (the old widget's { messages: [...] } is still accepted: its last
+ *           user turn is the message; its other turns are ignored — history
+ *           comes from the server's store only)
+ * Response: text/event-stream, or JSON { error } with 400 / 413 / 429 / 503.
  *
- * The client (ChatWidget) consumes via fetch + ReadableStream reader.
- *
- * Cost control:
- *   - Quick-filter blocks obvious prompt-injection attempts before any
- *     Claude call (free).
- *   - System prompt is cached on Anthropic's side via prompt-caching
- *     headers when supported.
- *   - History truncated to last 20 turns.
- *   - Max output cap 1024 tokens per turn.
- *   - Simple per-IP rate limit (10 messages per minute) via existing
- *     rate-limit helper.
+ * Rate limit: agent on, durable (Postgres, lib/support/store.js
+ * takeMessageSlot); agent off, in-process per instance, because the gate
+ * forbids any chat write (statelessLimiter below).
  */
 
 import { NextRequest, NextResponse } from "next/server";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter: _createChatLimiter, PRESETS: _CHAT_PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (preset: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; body?: unknown; status?: number; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
-const _chatLimiter = _createChatLimiter(_CHAT_PRESETS.chat || { windowMs: 60_000, maxRequests: 10 });
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
+import { getDb } from "@/app/lib/db";
+import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
+import { clientKey } from "@lib/client-ip";
 
-// Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — chat runs on OUR
-// Anthropic key with no per-request payment. One daily ceiling shared by
-// every automatic caller; see website/app/lib/server-spend-guard.js.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { checkServerSpend, recordServerSpend } = require("@/app/lib/server-spend-guard") as {
-  checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string }>;
-  recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
+const { handleChat, supportAgentEnabled } = require("@/app/lib/support/chat-handler") as {
+  handleChat: (req: {
+    body: unknown; session: { email: string } | null; clientIp: () => string; env: Record<string, string | undefined>;
+    getSql: () => unknown; deliver: unknown; statelessLimiter: { check: (key: string) => Promise<{ allowed: boolean }> };
+  }) => Promise<{ status: number; body: Record<string, unknown> }>;
+  supportAgentEnabled: (env: Record<string, string | undefined>) => boolean;
 };
+const { RateLimiter, PRESETS } = require("@lib/rate-limit") as {
+  RateLimiter: new (opts: { windowMs: number; maxRequests: number }) => { check: (key: string) => Promise<{ allowed: boolean }> };
+  PRESETS: { chat: { windowMs: number; maxRequests: number } };
+};
+const { deliver } = require("@/app/lib/mail-transport") as { deliver: unknown };
+
+// The flag-off path's per-IP message limit. In-process on purpose: with the
+// privacy gate off nothing may be written for chat, so the durable store
+// limit cannot be used (lib/support/chat-handler.js handleStatelessMessage).
+const statelessLimiter = new RateLimiter(PRESETS.chat);
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const ANTHROPIC_API_URL = anthropicApiUrl();
-
-interface InboundMessage {
-  role?: string;
-  content?: string;
-}
-
-interface ChatRequest {
-  messages?: InboundMessage[];
-}
-
-export async function POST(req: NextRequest) {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
-    return NextResponse.json(
-      { error: "Chat is not configured on this deployment." },
-      { status: 503 }
-    );
-  }
-
-  let body: ChatRequest;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const sp = require("@/app/lib/chat-system-prompt") as {
-    buildSystemPrompt: () => string;
-    sanitizeMessages: (m: InboundMessage[]) => Array<{ role: "user" | "assistant"; content: string }>;
-    quickFilter: (message: string) => string | null;
-    CHAT_MODEL: string;
-    CHAT_MAX_TOKENS: number;
-  };
-
-  const messages = sp.sanitizeMessages(body.messages || []);
-  if (messages.length === 0) {
-    return NextResponse.json({ error: "messages[] is required" }, { status: 400 });
-  }
-  const lastUser = [...messages].reverse().find((m) => m.role === "user");
-  if (!lastUser) {
-    return NextResponse.json({ error: "no user message in conversation" }, { status: 400 });
-  }
-
-  // Local pre-filter — short-circuit obvious prompt-injection without
-  // spending Anthropic tokens. Returns a canned SSE stream.
-  const local = sp.quickFilter(lastUser.content);
-  if (local) {
-    return new Response(makeLocalStream(local), {
-      status: 200,
-      headers: sseHeaders(),
-    });
-  }
-
-  // Best-effort rate limit. Reusing the existing limiter avoids a new
-  // dep. Failures fall through (don't crash chat over rate-limit infra).
-  try {
-    // Module-scoped: a limiter created per request starts every window at
-    // zero, so the 10/min cap never fired (2026-08-18 audit).
-    const rl = await _chatLimiter.guard(req);
-    if (!rl.allowed) {
-      return new Response(makeLocalStream("You're sending messages a bit fast — give it a moment and I'll catch up."), {
-        status: 200,
-        headers: sseHeaders(),
-      });
-    }
-  } catch { /* error-ok — rate limiter unavailable — the support widget proceeds unthrottled rather than failing closed */ }
-
-  const spendCheck = await checkServerSpend({});
-  if (!spendCheck.allowed) {
-    return NextResponse.json(
-      { error: "AI assistance is paused for today: daily budget reached", reason: spendCheck.reason },
-      { status: 503 }
-    );
-  }
-
-  const systemPrompt = sp.buildSystemPrompt();
-  const upstreamBody = JSON.stringify({
-    model: sp.CHAT_MODEL,
-    max_tokens: sp.CHAT_MAX_TOKENS,
-    system: systemPrompt,
-    messages,
-    stream: true,
-  });
-
-  let upstream: Response;
-  try {
-    upstream = await fetch(ANTHROPIC_API_URL, {
-      method: "POST",
-      headers: {
-        "x-api-key": apiKey,
-        "anthropic-version": anthropicVersion(),
-        "Content-Type": "application/json",
-      },
-      body: upstreamBody,
-    });
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : "Network error reaching the chat agent";
-    return new Response(makeLocalStream(`Sorry — I couldn't reach my brain just now. ${reason}. Try again in a moment — the issue is usually temporary.`), {
-      status: 200,
-      headers: sseHeaders(),
-    });
-  }
-
-  if (!upstream.ok || !upstream.body) {
-    let detail = "";
-    try { detail = (await upstream.text()).slice(0, 200); } catch { /* error-ok — error body unreadable — the status alone is reported to the user */ }
-    return new Response(makeLocalStream(`The chat agent is having a hiccup (status ${upstream.status}). Try again in a few seconds — these are usually transient. ${detail}`.trim()), {
-      status: 200,
-      headers: sseHeaders(),
-    });
-  }
-
-  // Translate Anthropic's SSE format into our client-side simpler shape:
-  //  event: token  { text }
-  //  event: done   { stop_reason }
-  const reader = upstream.body.getReader();
-  const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
-
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      let buffer = "";
-      let closed = false;
-      let usageIn = 0;
-      let usageOut = 0;
-      const send = (event: string, data: unknown) => {
-        if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-        } catch { /* error-ok — stream closed */ }
-      };
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() || "";
-          for (const raw of lines) {
-            const line = raw.trim();
-            if (!line || !line.startsWith("data:")) continue;
-            const payload = line.slice(5).trim();
-            if (!payload) continue;
-            try {
-              const evt = JSON.parse(payload);
-              if (evt.type === "content_block_delta" && evt.delta?.type === "text_delta") {
-                send("token", { text: String(evt.delta.text || "") });
-              } else if (evt.type === "message_start") {
-                usageIn = evt.message?.usage?.input_tokens || usageIn;
-                usageOut = evt.message?.usage?.output_tokens || usageOut;
-              } else if (evt.type === "message_delta") {
-                usageOut = evt.usage?.output_tokens || usageOut;
-              } else if (evt.type === "message_stop") {
-                send("done", {});
-              }
-            } catch { /* error-ok — ignore malformed event */ }
-          }
-        }
-        // Record AFTER the stream completes — usage numbers only arrive
-        // once Anthropic has sent the full message_start/message_delta pair.
-        // Best-effort; never blocks or fails the response already sent.
-        await recordServerSpend({
-          route: "/api/chat",
-          model: sp.CHAT_MODEL,
-          inputTokens: usageIn,
-          outputTokens: usageOut,
-        });
-      } catch (err) {
-        send("error", { error: err instanceof Error ? err.message : "Stream interrupted" });
-      } finally {
-        closed = true;
-        try { controller.close(); } catch { /* error-ok — already closed */ }
-      }
-    },
-  });
-
-  return new Response(stream, { status: 200, headers: sseHeaders() });
-}
-
-export async function GET() {
-  return NextResponse.json(
-    {
-      hint: "POST { messages: [{role, content}] } to chat with the GateTest support agent.",
-    },
-    { status: 405 }
-  );
+function sessionOf(req: NextRequest): { email: string } | null {
+  const secret = process.env.SESSION_SECRET || "";
+  if (!secret) return null;
+  const payload = verifyCustomerSession(req.cookies.get(CUSTOMER_COOKIE_NAME)?.value, secret);
+  return payload && typeof payload.e === "string" && payload.e.includes("@") ? { email: payload.e } : null;
 }
 
 function sseHeaders() {
@@ -251,22 +72,63 @@ function sseHeaders() {
   };
 }
 
-/**
- * Build a single-event SSE stream containing a canned reply. Used for
- * pre-filter responses, rate-limit messages, and Anthropic failures so
- * the client gets the same protocol shape either way.
- */
-function makeLocalStream(text: string): ReadableStream<Uint8Array> {
+function eventStream(body: Record<string, unknown>): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
+  const { text, ...meta } = body;
   return new ReadableStream({
     start(controller) {
-      controller.enqueue(
-        encoder.encode(`event: token\ndata: ${JSON.stringify({ text })}\n\n`)
-      );
-      controller.enqueue(
-        encoder.encode(`event: done\ndata: {}\n\n`)
-      );
+      controller.enqueue(encoder.encode(`event: token\ndata: ${JSON.stringify({ text })}\n\n`));
+      controller.enqueue(encoder.encode(`event: meta\ndata: ${JSON.stringify(meta)}\n\n`));
+      controller.enqueue(encoder.encode(`event: done\ndata: {}\n\n`));
       controller.close();
     },
   });
+}
+
+// auth-public — public support chat for visitors who have no account yet. A
+// session, when present, only adds that customer's own read-only facts
+// (verified cookie, never the body); every request is rate limited per client
+// key, and with the agent flag off nothing is stored, mailed or sent to a model.
+export async function POST(req: NextRequest) {
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  // The privacy gate (GATETEST_SUPPORT_AGENT_ENABLED) is checked inside
+  // handleChat before anything else: flag off, the answer is stateless and
+  // the database is never opened, so DATABASE_URL is only needed when on.
+  if (supportAgentEnabled(process.env) && !process.env.DATABASE_URL) {
+    return NextResponse.json({ error: "Support chat is not configured on this deployment." }, { status: 503 });
+  }
+  try {
+    const result = await handleChat({
+      body,
+      session: sessionOf(req),
+      clientIp: () => clientKey(req),
+      env: process.env,
+      getSql: () => getDb(),
+      deliver,
+      statelessLimiter,
+    });
+    if (result.status !== 200) return NextResponse.json(result.body, { status: result.status });
+    return new Response(eventStream(result.body), { status: 200, headers: sseHeaders() });
+  } catch (err) {
+    console.warn("[api/chat] support turn failed:", err instanceof Error ? err.message : String(err));
+    return NextResponse.json({ error: "The support agent could not answer just now. Please try again in a moment." }, { status: 500 });
+  }
+}
+
+/**
+ * GET /api/chat — which mode the agent is in, for the widget and the
+ * dashboard panel: `{ enabled: false }` means answers come from the
+ * published information only and nothing is stored. No secret, no count.
+ */
+// auth-public — reports only whether the agent flag is on; no secret, no count.
+export async function GET() {
+  return NextResponse.json(
+    { enabled: supportAgentEnabled(process.env), hint: "POST { message, conversationId? } to ask the GateTest support agent." },
+    { headers: { "cache-control": "no-store" } },
+  );
 }
