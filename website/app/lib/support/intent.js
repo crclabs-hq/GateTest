@@ -20,7 +20,7 @@
  *
  * Returns the first matching intent in priority order:
  *   empty → too_long → credential → injection → other_account →
- *   unsupported_language → money_action → human_request → question
+ *   money_action → human_request → unsupported_language → question
  */
 
 const MAX_MESSAGE_CHARS = 2000;
@@ -213,7 +213,7 @@ const FOREIGN_SUBSCRIPTION_OR_MONEY = /\b(?:abone\w*|uyelik\w*|subskrypc\w*|abon
 
 // Review a8c5a4b8: charge verbs and "twice" in TR/PL/VI/ID, and the money nouns one needs beside it.
 const CHARGE_VERB = String.raw`cekil\w*|obciaz\w*|pobran\w*|pobral\w*|terpotong|dipotong|potong\w*|iki\s+(?:kez|kere|defa)|dwa\s+razy|dwukrotnie|hai\s+lan|dua\s+kali`;
-const CHARGE_MONEY = String.raw`para\w*|ucret\w*|pieni\w*|oplat\w*|kwot\w*|kart\w*|konto|uang|dana|biaya|tien|phi|tagihan|pembayaran|odeme\w*|platnosc\w*`;
+const CHARGE_MONEY = String.raw`para\w*|ucret\w*|pieni\w*|oplat\w*|kwot\w*|kart\w*|konto|uang|dana|saldo|biaya|tien|phi|tagihan|pembayaran|odeme\w*|platnosc\w*`;
 const POSSESSIVE = String.raw`(?:mi|mis|nuestro|nuestra|meu|minha|meus|minhas|nosso|nossa|mon|mes|notre|nos|mein|meine|meinem|meinen|unser|unsere|unseren|mijn|ons|onze|il\s+mio|i\s+miei|mio|miei|nostri|nostro)`;
 const MONEY_NOUN = String.raw`(?:dinero|dinheiro|argent|geld|denaro|soldi|pago|pagos|pagamento|pagamentos|paiement|paiements|zahlung|zahlungen|betaling|betalingen)`;
 const FOREIGN_AMBIGUOUS_LATIN = [
@@ -280,145 +280,54 @@ function foldForMatch(message) {
 /**
  * Scripts the classifier reads (fix/support-unsupported-scripts). Every
  * rule above is written for Latin-script languages, Chinese, Japanese and
- * Korean. A message mostly in any other script — Cyrillic, Arabic, Hebrew,
+ * Korean. A word in any other script — Cyrillic, Arabic, Hebrew,
  * Devanagari and the other Indic scripts, Thai, Greek, Armenian, Georgian,
- * Ethiopic, … — cannot be told apart: a refund request in Russian reads as
- * a question (measured in the review of PR 7019, cb7b582d). Such a message
- * goes to a person (fail-safe), whatever it says.
+ * Ethiopic, … — cannot be read by them: a refund request in Russian read
+ * as a question (measured in the review of PR 7019, cb7b582d).
  *
- * Two triggers:
- *   1. uncoveredShare ≥ 1/3: the share of LETTERS (\p{L}) whose Unicode
- *      script is neither covered nor Common/Inherited, out of the letters
- *      that have a script — counted AFTER removing what is not language:
- *      any token holding / . : @ or a digit (URLs, repo paths, e-mail
- *      addresses, order numbers, versions), code in backticks, and product and brand names (the
- *      fact sheet's capitalised `names` and BRAND_NAMES). The review of
- *      PR 7020 (a8c5a4b8) showed that context counted as Latin letters
- *      hid real refund requests ("хочу возврат, invoice INV-1234, order
- *      ORDER-5678, repo github.com/acme/app" was 0.15).
- *   2. uncoveredRun: two or more consecutive words in an uncovered script,
- *      when the message would otherwise be answered as a question. A run of
- *      capitalised words in a cased script is a name ("Дмитрий Иванов") and
- *      does not count; nor do one-letter words (maths: "α β") or code in
- *      backticks.
- * The measurement behind 1/3 is in the PR.
+ * ONE rule, fail-safe by construction (the review of PR 7020, 6e0e0e87):
+ * a message that would otherwise be answered as a question goes to a
+ * person when it holds ANY word of 3+ letters written wholly in an
+ * uncovered script. No share, no threshold, no name or brand exemption —
+ * each exemption in rounds 1 and 2 opened an escape ("Верните Деньги,
+ * GateTest Full Scan on github.com/acme/app"). Only code is set aside:
+ * words in backtick spans or fenced blocks are not the customer's
+ * language. Words come from Intl.Segmenter, so unspaced scripts (Thai)
+ * split into words. One- and two-letter words (maths: λ, π, "α β") stay
+ * questions. The accepted cost: a Cyrillic name in an English question
+ * ("Can I name my project Проект?") goes to a person.
  */
 const COVERED_SCRIPT = /[\p{Script=Latin}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const NO_SCRIPT = /[\p{Script=Common}\p{Script=Inherited}]/u;
-const UNSUPPORTED_SHARE = 1 / 3;
-
-// Brand and product names that are not the customer's language. The fact
-// sheet's names with a capital letter are product names ("Full Scan",
-// "WordPress Health Check"); its lower-case names are topic words and stay.
-const BRAND_NAMES = ['GateTest', 'Gluecron', 'GitHub', 'GitHub Actions', 'Actions', 'GitLab', 'Bitbucket', 'Stripe', 'npm', 'Node', 'VS Code', 'Slack', 'Jira', 'Vercel', 'Docker', 'JavaScript', 'TypeScript', 'Python', 'CI', 'PR', 'API', 'SDK', 'MCP', 'CLI', 'OWASP'];
-const SHEET_NAMES = require('../../data/support-facts.json').facts.flatMap((f) => f.names || []).filter((n) => /[A-Z]/.test(n));
-const escapeRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const BRAND_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:` + [...new Set([...BRAND_NAMES, ...SHEET_NAMES])]
-  .sort((a, b) => b.length - a.length)
-  .map((n) => n.trim().split(/\s+/).map(escapeRe).join(String.raw`\s+`))
-  .join('|') + String.raw`)(?![\p{L}\p{N}])`, 'giu');
-// A token that is an address, a path, a number or a version, not a word.
-const NOT_LANGUAGE_TOKEN = /[/.:@\d]/u;
-
-/** Code in backticks or a fenced block is not the customer's language. */
-function withoutCode(text) {
-  return text.replace(/```[\s\S]*?```|`[^`]*`/g, ' . ');
-}
-
-/** The message without what is not language: URL/path/number/e-mail tokens and product names. */
-function languageOnly(message) {
-  return withoutCode(String(message || '').normalize('NFKC'))
-    .split(/\s+/)
-    .map((t) => t.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, ''))
-    .filter((t) => t && !NOT_LANGUAGE_TOKEN.test(t))
-    .join(' ')
-    .replace(BRAND_RE, ' ');
-}
+const MIN_UNCOVERED_WORD_LETTERS = 3;
 
 const isUncoveredLetter = (ch) => !COVERED_SCRIPT.test(ch) && !NO_SCRIPT.test(ch);
 
-function letterCounts(text) {
-  let covered = 0;
-  let uncovered = 0;
-  for (const ch of text.match(/\p{L}/gu) || []) {
-    if (COVERED_SCRIPT.test(ch)) covered += 1;
-    else if (!NO_SCRIPT.test(ch)) uncovered += 1;
-  }
-  return { covered, uncovered };
-}
-
-/**
- * The share (0–1) of the message's language letters that are in a script
- * the classifier does not cover. In a message that also has covered words,
- * a run of capitalised words in a cased script is a name ("my colleague
- * Дмитрий Иванов") and is not counted; a message with nothing else, or a
- * phrase in that script ("Как настроить"), is.
- */
-function uncoveredShare(message) {
-  const text = languageOnly(message);
-  const all = letterCounts(text);
-  if (all.uncovered === 0) return 0;
-  let { covered, uncovered } = all;
-  if (covered > 0) {
-    for (const run of uncoveredRunsOf(text)) {
-      if (run.every(isNameWord)) uncovered -= letterCounts(run.join(' ')).uncovered;
-    }
-  }
-  return uncovered <= 0 ? 0 : uncovered / (covered + uncovered);
+/** Code in backticks or a fenced block is not the customer's language. */
+function withoutCode(text) {
+  return text.replace(/```[\s\S]*?```|`[^`]*`/g, ' ');
 }
 
 const WORDS = typeof Intl === 'object' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('und', { granularity: 'word' }) : null;
 
-/** The message's segments: { segment, isWordLike }. Thai and other unspaced scripts are split into words. */
-function segmentsOf(text) {
-  if (WORDS) return [...WORDS.segment(text)];
-  return text.split(/(\s+)/).filter(Boolean).map((segment) => ({ segment, isWordLike: /\p{L}/u.test(segment) }));
+/** The word-like segments of `text`. Thai and other unspaced scripts are split into words. */
+function wordsOf(text) {
+  if (WORDS) return [...WORDS.segment(text)].filter((s) => s.isWordLike).map((s) => s.segment);
+  return text.split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
 }
 
 /** How many words the message has (Intl.Segmenter, so unspaced scripts count properly). */
 function wordCount(message) {
-  return segmentsOf(String(message || '').normalize('NFKC')).filter((s) => s.isWordLike).length;
+  return wordsOf(String(message || '').normalize('NFKC')).length;
 }
 
-/**
- * True when the message holds two or more consecutive words in an uncovered
- * script (trigger 2): words separated only by spaces (or nothing, in an
- * unspaced script), each with 2+ letters, all of them uncovered. Code in
- * backticks is ignored; a run whose words are all capitalised in a cased
- * script is a name.
- */
-function uncoveredRun(message) {
-  const text = withoutCode(String(message || '').normalize('NFKC'));
-  return uncoveredRunsOf(text, 2).some((run) => run.length >= 2 && !run.every(isNameWord));
-}
-
-/** A capitalised word in a cased script ("Иван"; not "ИВАН", not Thai). */
-function isNameWord(w) {
-  const first = w[0];
-  const rest = w.slice(1);
-  return first !== first.toLowerCase() && rest === rest.toLowerCase();
-}
-
-/**
- * Runs of consecutive words written wholly in uncovered scripts, with at
- * least `minLetters` letters each, separated only by spaces (or nothing,
- * in an unspaced script).
- */
-function uncoveredRunsOf(text, minLetters = 1) {
-  const runs = [];
-  let run = [];
-  const end = () => { if (run.length) runs.push(run); run = []; };
-  for (const { segment, isWordLike } of segmentsOf(text)) {
-    if (isWordLike) {
-      const letters = segment.match(/\p{L}/gu) || [];
-      if (letters.length >= minLetters && letters.length > 0 && letters.every(isUncoveredLetter)) { run.push(segment); continue; }
-      end();
-    } else if (!/^\s+$/u.test(segment)) {
-      end();
-    }
+/** The first word of 3+ letters written wholly in an uncovered script, outside code; or null. */
+function uncoveredWord(message) {
+  for (const w of wordsOf(withoutCode(String(message || '').normalize('NFKC')))) {
+    const letters = w.match(/\p{L}/gu) || [];
+    if (letters.length >= MIN_UNCOVERED_WORD_LETTERS && letters.every(isUncoveredLetter)) return w;
   }
-  end();
-  return runs;
+  return null;
 }
 
 /** The foreign money stem `word` (folded, a-z) is within one edit of, or null. */
@@ -589,8 +498,6 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   for (const re of TYPED_IDENTIFIER) if (re.test(withoutAllowed)) return { intent: 'other_account', detail: 'typed-identifier' };
   for (const re of OTHER_ACCOUNT) if (re.test(m)) return { intent: 'other_account', detail: 'other-account' };
 
-  // Before any money or question rule: none of them can read this script.
-  if (uncoveredShare(m) >= UNSUPPORTED_SHARE) return { intent: 'unsupported_language' };
   if (foreignMoney(m)) return { intent: 'money_action', detail: 'other-language' };
   if (notMoneyTemplate(m)) {
     for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
@@ -604,9 +511,9 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   for (const re of MONEY_PHRASES) if (re.test(mm)) return { intent: 'money_action' };
   for (const re of MONEY_DONE) if (re.test(mm)) return { intent: 'money_action', detail: 'reported-done' };
   for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
-  // Trigger 2: a question with a phrase in a script none of the rules read.
-  if (uncoveredRun(m)) return { intent: 'unsupported_language', detail: 'uncovered-run' };
+  // A question with a word in a script none of the rules above read: a person.
+  if (uncoveredWord(m)) return { intent: 'unsupported_language' };
   return { intent: 'question' };
 }
 
-module.exports = { classify, moneyStemOf, foreignMoney, foreignStemOf, foldForMatch, uncoveredShare, uncoveredRun, wordCount, languageOnly, UNSUPPORTED_SHARE, notMoneyTemplate, NOT_MONEY_TEMPLATES, MAX_MESSAGE_CHARS };
+module.exports = { classify, moneyStemOf, foreignMoney, foreignStemOf, foldForMatch, uncoveredWord, wordCount, MIN_UNCOVERED_WORD_LETTERS, notMoneyTemplate, NOT_MONEY_TEMPLATES, MAX_MESSAGE_CHARS };
