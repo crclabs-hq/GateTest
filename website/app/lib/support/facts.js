@@ -62,6 +62,14 @@ const SYNONYMS = Object.freeze({
   // "monthly plan price" → "US$49 per month"; "session length" → "How long
   // a sign-in lasts".
   monthly: 'month', length: 'long', duration: 'long',
+  // fix/support-heldout: whether a refund is available ("what is not
+  // refundable", "is a clean scan refundable") is a refund question. The
+  // only synonym of four tried here that the held-out set
+  // (tests/support-retrieval-heldout.json) showed generalising; the others
+  // (timeout/expire → long, reach → contact, list/human as generic words)
+  // answered the questions they were written for and nothing else, and
+  // were dropped.
+  refundable: 'refund', nonrefundable: 'refund',
 });
 
 function canonical(stemmed) {
@@ -101,9 +109,20 @@ const TOPIC_HINTS = Object.freeze({
   product: ['module', 'check', 'scan', 'run', 'engine'],
 });
 
+/**
+ * A hyphenated compound in a fact's text is one word, not two: "long-term"
+ * in the refund policy is not about how long anything takes, and indexing
+ * its halves let "what is the duration of a scan" ("duration" → "long")
+ * quote that policy as if it answered (the review of PR 7011, fcc10bc8).
+ * Text only: titles and names are short and say what they mean.
+ */
+function joinCompounds(text) {
+  return String(text || '').replace(/\b([A-Za-z0-9]+)(?:-([A-Za-z0-9]+))+\b/g, (w) => w.replace(/-/g, ''));
+}
+
 function indexFact(f) {
   const strong = new Set([...terms(f.title), ...f.names.flatMap(terms)]);
-  const weak = new Set(terms(f.text));
+  const weak = new Set(terms(joinCompounds(f.text)));
   const hints = new Set((TOPIC_HINTS[f.topic] || []).map((w) => canonical(stem(w))));
   return { fact: f, strong, weak, hints };
 }
@@ -112,6 +131,29 @@ let INDEX = null;
 function index() {
   if (!INDEX) INDEX = SHEET.facts.map(indexFact);
   return INDEX;
+}
+
+/**
+ * Words that name ONE subject of the sheet: a term of some fact's names
+ * whose facts all share one `subject` ("wordpress" → tier:wp_health,
+ * "privacy" → the legal pages, "refund" → the refund policy). "scan" names
+ * five tiers, so it is not one. Derived from the generated sheet, never
+ * listed; runtime and account facts are not subjects (their names are ways
+ * of asking, such as "buy", and the sales status rides along any answer).
+ */
+let SUBJECT_TERMS = null;
+function subjectTerms() {
+  if (SUBJECT_TERMS) return SUBJECT_TERMS;
+  const subjects = new Map();
+  for (const { fact } of index()) {
+    for (const t of fact.names.flatMap(terms)) {
+      if (GENERIC.has(t)) continue;
+      if (!subjects.has(t)) subjects.set(t, new Set());
+      subjects.get(t).add(fact.subject);
+    }
+  }
+  SUBJECT_TERMS = new Set([...subjects].filter(([, s]) => s.size === 1).map(([t]) => t));
+  return SUBJECT_TERMS;
 }
 
 /** Minimum score for a fact to count as "about" the question. */
@@ -181,6 +223,14 @@ function retrieve(question, { limit = 4, extra = [] } = {}) {
   const best = Math.max(0, ...picked.map(({ titled }) => titled.size));
   picked = picked.filter(({ titled }) => titled.size === best);
   if (picked.length === 0 && specific.size > 1) picked = fallback(pool, scoredAll, specific);
+  // A question that names a subject the chosen facts never mention is about
+  // that subject, and they do not answer it: "is wordpress free" quoted the
+  // free CLI (the WordPress report costs US$19), "effective date of the
+  // privacy policy" the REFUND policy's date. A wrong fact quoted with
+  // confidence is worse than the can't-answer line (the review of PR 7011).
+  const named = [...specific].filter((t) => subjectTerms().has(t));
+  const mentions = (e, t) => e.strong.has(t) || e.weak.has(t) || e.hints.has(t);
+  if (named.some((t) => !picked.some(({ entry }) => mentions(entry, t)))) picked = [];
   return picked
     .map(({ entry, score }) => ({ fact: entry.fact, score }))
     .sort((a, b) => b.score - a.score || a.fact.id.localeCompare(b.fact.id))

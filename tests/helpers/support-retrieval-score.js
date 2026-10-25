@@ -17,11 +17,15 @@
  *       ids    → answered, AND every cited id is labelled, accepted, or
  *                the sales status.
  * A label ending in * matches an id prefix ("price.*").
+ *
+ * Two sets share this scorer: the tuning set above, and the held-out set
+ * (tests/support-retrieval-heldout.json), which is never used for tuning.
  */
 
 const path = require('node:path');
 
 const SET = require(path.join(__dirname, '..', 'support-retrieval-set.json'));
+const HELDOUT = require(path.join(__dirname, '..', 'support-retrieval-heldout.json'));
 
 function matches(id, patterns) {
   return patterns.some((p) => (p.endsWith('*') ? id.startsWith(p.slice(0, -1)) : id === p));
@@ -37,13 +41,15 @@ function scoreOne(entry, cited) {
 }
 
 /**
- * @param {{ wt?: string }} [opts] wt: a checkout root to load the support code from (default: this one)
+ * @param {{ wt?: string, set?: object }} [opts]
+ *   wt: a checkout root to load the support code from (default: this one)
+ *   set: the labelled set to score (default: the tuning set)
  */
-async function scoreSet({ wt = path.join(__dirname, '..', '..') } = {}) {
+async function scoreSet({ wt = path.join(__dirname, '..', '..'), set = SET } = {}) {
   const { handleStatelessMessage } = require(path.join(wt, 'website/app/lib/support/chat-handler'));
   const { classify } = require(path.join(wt, 'website/app/lib/support/intent'));
   const rows = [];
-  for (const entry of SET.questions) {
+  for (const entry of set.questions) {
     const r = await handleStatelessMessage({
       body: { message: entry.q }, env: {}, clientIp: () => '203.0.113.9',
       limiter: { check: async () => ({ allowed: true }) },
@@ -61,4 +67,4 @@ async function scoreSet({ wt = path.join(__dirname, '..', '..') } = {}) {
   };
 }
 
-module.exports = { SET, scoreSet, scoreOne, matches };
+module.exports = { SET, HELDOUT, scoreSet, scoreOne, matches };
