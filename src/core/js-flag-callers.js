@@ -40,6 +40,16 @@
  *     receives it can switch the key on).
  * No other file is read. Recursion stops at depth 24 (not proven): each hop
  * (a value, a name, a caller) is one level.
+ *
+ * The caller scan reads calls written as code. A file that can call the
+ * function some other way proves nothing (review of #6980 round 5, c33/c34):
+ * code built from a string — `eval` in any form (direct, aliased, `(0, eval)`,
+ * `globalThis.eval`), `Function(…)` / `new Function`, a string handed to
+ * `setTimeout` / `setInterval` / `setImmediate` — names the function inside a
+ * literal the mask blanks; `arguments.callee` (or `arguments["callee"]`)
+ * calls the running function with no name at all; `with (…)` resolves names
+ * through an object. Each is matched on the masked text, so the words inside
+ * a string or comment do not count.
  */
 
 const { matchForward } = require('./js-functions');
@@ -48,6 +58,9 @@ const { functionParams, flagWrittenOn, enclosingBlocks, FALSY_LITERAL_RE, esc } 
 const MAX_DEPTH = 24;
 // A file that is a module: its top-level functions are not globals.
 const MODULE_RE = /^[^\S\n]*(?:import\b[^\n(]|export\b)|\brequire\s*\(|\bmodule\s*\.\s*exports\b|\bexports\s*\.\s*[\w$]+\s*=/m;
+// A call the caller scan cannot see: code from a string, a nameless self-call,
+// or name resolution through an object (masked text; see the file comment).
+const HIDDEN_CALL_RE = /(?<![\w$])(?:eval|Function)(?![\w$])|\barguments\s*(?:\.\s*callee\b|\[\s*['"`])|(?<![\w$.])with\s*\(|(?<![\w$])set(?:Timeout|Interval|Immediate)\s*\(\s*['"`]/;
 
 /** Split an argument / entry list at top-level commas (no angle-bracket counting). */
 function splitTop(text) {
@@ -200,6 +213,8 @@ function callersLeaveOff(state, info, index, keys, depth, seen) {
 
 function callersLeaveOffOnce(state, info, index, keys, depth, seen) {
   if (info.exported) return false;
+  if (state.hiddenCall === undefined) state.hiddenCall = HIDDEN_CALL_RE.test(state.code);
+  if (state.hiddenCall) return false;
   if (enclosingBlocks(state.blocks, info.nameAt).length === 0 && !MODULE_RE.test(state.code)) return false;
   for (const m of mentions(state.code, info.fnName, info.nameAt)) {
     if (m.kind === 'shadow') continue;
