@@ -46,7 +46,9 @@ const { supportTicketCaps } = require('./budget');
  */
 const AGENT_ENABLED_ENV = 'GATETEST_SUPPORT_AGENT_ENABLED';
 function supportAgentEnabled(env) {
-  return Boolean(env) && typeof env[AGENT_ENABLED_ENV] === 'string' && env[AGENT_ENABLED_ENV].trim() === '1';
+  // Exactly "1": no trimming, so " 1 ", "1\n" and "01" are all OFF — what
+  // the comment above says, and the safe reading of a mistyped value.
+  return Boolean(env) && env[AGENT_ENABLED_ENV] === '1';
 }
 
 /** Hand-offs that file a ticket by themselves: the customer asked for a person, or for something only a person can do. */
@@ -110,7 +112,7 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
 
   await store.ensureSupportSchema(sql);
   if (!(await store.takeMessageSlot(sql, { ipKey, max: messagesPerMinute(), now }))) {
-    return { status: 429, body: { error: 'rate_limited', text: "You're sending messages faster than I can take them. Wait a minute and try again." } };
+    return { status: 429, body: RATE_LIMITED };
   }
 
   const sessionEmail = session && typeof session.email === 'string' && session.email.includes('@') ? session.email.trim().toLowerCase() : null;
@@ -198,14 +200,31 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
   };
 }
 
+/** The flag-off limiter's key: a hash of the client IP, held only in that process's memory. */
+function statelessKeyFor(ip) {
+  return `ip:${crypto.createHash('sha256').update(`support-stateless:${String(ip || 'unknown')}`).digest('base64url').slice(0, 32)}`;
+}
+
+const RATE_LIMITED = { error: 'rate_limited', text: "You're sending messages faster than I can take them. Wait a minute and try again." };
+
 /**
  * The flag-off answer: the engine with no store, no key, no control and no
- * counters — it can only triage and retrieve. Nothing is written anywhere.
+ * counters — it can only triage and retrieve. Nothing is written anywhere:
+ * the per-IP message limit (PRESETS.chat, the same rate as the agent's
+ * durable one) is the caller's in-process limiter, because the privacy gate
+ * forbids a support_* write. It is per instance, which bounds a flood of
+ * retrieval-only answers — the path costs no model call and files nothing.
+ *
+ * @param {{ body: unknown, env: object, clientIp: () => string,
+ *   limiter: { check: (key: string) => Promise<{ allowed: boolean }> }, now?: Date }} req
  */
-async function handleStatelessMessage({ body, env, now = new Date() }) {
+async function handleStatelessMessage({ body, env, clientIp, limiter, now = new Date() }) {
+  if (typeof clientIp !== 'function') throw new Error('support chat: a clientIp() function is required');
+  if (!limiter || typeof limiter.check !== 'function') throw new Error('support chat: the flag-off path needs a rate limiter');
   const message = messageOf(body);
   if (message === null) return { status: 400, body: { error: 'message is required' } };
   if (message.length > MAX_MESSAGE_CHARS * 2) return { status: 413, body: { error: 'message too long' } };
+  if (!(await limiter.check(statelessKeyFor(clientIp()))).allowed) return { status: 429, body: RATE_LIMITED };
   const result = await answerQuestion(
     { message, history: [], conversationId: null, ipKey: null, account: null },
     { env, now, isModelEnabled: async () => false },
@@ -229,11 +248,12 @@ async function handleStatelessMessage({ body, env, now = new Date() }) {
 /**
  * What /api/chat runs: the privacy gate, then the stateless answer or the
  * full agent. `getSql` is called only when the agent is enabled, so a
- * flag-off deployment never opens the database for chat.
+ * flag-off deployment never opens the database for chat; `statelessLimiter`
+ * (the route's in-process lib/rate-limit RateLimiter) only when it is off.
  */
-async function handleChat({ body, session, clientIp, env, getSql, deliver, fetch: fetchImpl, now = new Date() }) {
-  if (!supportAgentEnabled(env)) return handleStatelessMessage({ body, env, now });
+async function handleChat({ body, session, clientIp, env, getSql, deliver, statelessLimiter, fetch: fetchImpl, now = new Date() }) {
+  if (!supportAgentEnabled(env)) return handleStatelessMessage({ body, env, clientIp, limiter: statelessLimiter, now });
   return handleSupportMessage({ body, session, clientIp, env, sql: getSql(), deliver, fetch: fetchImpl, now });
 }
 
-module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, ipKeyFor, messageOf };
+module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, ipKeyFor, statelessKeyFor, messageOf };

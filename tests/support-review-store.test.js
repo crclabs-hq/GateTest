@@ -39,8 +39,11 @@ function mail(ok = true) {
 const onEnv = (extra = {}) => ({ SESSION_SECRET: SECRET, GATETEST_SALES_PAUSED: '0', [AGENT_ENABLED_ENV]: '1', ...extra });
 const offEnv = (extra = {}) => ({ SESSION_SECRET: SECRET, GATETEST_SALES_PAUSED: '0', ...extra });
 
+const { RateLimiter, PRESETS } = require('../lib/rate-limit');
+const limiter = () => new RateLimiter({ ...PRESETS.chat, now: () => NOW.getTime() });
+
 function turn(sql, { body, session = null, ip = '203.0.113.7', env = onEnv(), deliver = mail(), now = NOW }) {
-  return handleChat({ body, session, clientIp: () => ip, env, getSql: () => sql, deliver, fetch: scriptedFetch([]), now });
+  return handleChat({ body, session, clientIp: () => ip, env, getSql: () => sql, deliver, statelessLimiter: limiter(), fetch: scriptedFetch([]), now });
 }
 
 describe('1. privacy gate: the agent stores nothing until GATETEST_SUPPORT_AGENT_ENABLED is set', () => {
@@ -57,7 +60,7 @@ describe('1. privacy gate: the agent stores nothing until GATETEST_SUPPORT_AGENT
     const r = await handleChat({
       body: { message: 'My name is Jane Roe, I live at 12 High St; how much is Full Scan?', contactEmail: 'jane@example.com' },
       session: null, clientIp: () => '198.51.100.1', env: offEnv({ GATETEST_SUPPORT_DAILY_AI_BUDGET_USD: '10', ANTHROPIC_API_KEY: 'k' }),
-      getSql: () => { gotSql += 1; return sql; }, deliver, fetch: async () => { throw new Error('no model'); }, now: NOW,
+      getSql: () => { gotSql += 1; return sql; }, deliver, statelessLimiter: limiter(), fetch: async () => { throw new Error('no model'); }, now: NOW,
     });
     assert.equal(r.status, 200);
     assert.equal(gotSql, 0, 'the database is not even opened');

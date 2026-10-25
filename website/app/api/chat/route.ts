@@ -14,7 +14,8 @@
  *     (`event: token` with the text, then `event: meta`, then `event: done`).
  *
  * Privacy gate: unless GATETEST_SUPPORT_AGENT_ENABLED is exactly "1", the
- * answer is stateless (fact sheet only; no database, ticket or model).
+ * answer is stateless (fact sheet only; no database, ticket or model),
+ * limited per IP by an in-process limiter (PRESETS.chat).
  *
  * Request:  { message: string, conversationId?: string, contactEmail?: string }
  *           (the old widget's { messages: [...] } is still accepted: its last
@@ -22,8 +23,9 @@
  *           comes from the server's store only)
  * Response: text/event-stream, or JSON { error } with 400 / 413 / 429 / 503.
  *
- * Rate limit: durable (Postgres, lib/support/store.js takeMessageSlot) —
- * the per-process limiter this route used to have is gone.
+ * Rate limit: agent on, durable (Postgres, lib/support/store.js
+ * takeMessageSlot); agent off, in-process per instance, because the gate
+ * forbids any chat write (statelessLimiter below).
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -33,12 +35,21 @@ import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-
 const { handleChat, supportAgentEnabled } = require("@/app/lib/support/chat-handler") as {
   handleChat: (req: {
     body: unknown; session: { email: string } | null; clientIp: () => string; env: Record<string, string | undefined>;
-    getSql: () => unknown; deliver: unknown;
+    getSql: () => unknown; deliver: unknown; statelessLimiter: { check: (key: string) => Promise<{ allowed: boolean }> };
   }) => Promise<{ status: number; body: Record<string, unknown> }>;
   supportAgentEnabled: (env: Record<string, string | undefined>) => boolean;
 };
-const { extractClientIp } = require("@lib/rate-limit") as { extractClientIp: (req: NextRequest) => string };
+const { extractClientIp, RateLimiter, PRESETS } = require("@lib/rate-limit") as {
+  extractClientIp: (req: NextRequest) => string;
+  RateLimiter: new (opts: { windowMs: number; maxRequests: number }) => { check: (key: string) => Promise<{ allowed: boolean }> };
+  PRESETS: { chat: { windowMs: number; maxRequests: number } };
+};
 const { deliver } = require("@/app/lib/mail-transport") as { deliver: unknown };
+
+// The flag-off path's per-IP message limit. In-process on purpose: with the
+// privacy gate off nothing may be written for chat, so the durable store
+// limit cannot be used (lib/support/chat-handler.js handleStatelessMessage).
+const statelessLimiter = new RateLimiter(PRESETS.chat);
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -94,6 +105,7 @@ export async function POST(req: NextRequest) {
       env: process.env,
       getSql: () => getDb(),
       deliver,
+      statelessLimiter,
     });
     if (result.status !== 200) return NextResponse.json(result.body, { status: result.status });
     return new Response(eventStream(result.body), { status: 200, headers: sseHeaders() });
