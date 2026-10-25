@@ -111,4 +111,24 @@ describe('php:eval — var_export round-trip', () => {
     }
     return evalLines(body);
   }
+
+  // Round 2 (comment 49ad9017).
+  it('POSITIVE CONTROL: php9 — the shadow lives in a Drupal .module file (any extension is read)', () => {
+    for (const file of ['src/helpers.module', 'src/x.install', 'templates/a.ctp', 'src/x.inc.txt']) {
+      fs.rmSync(path.join(tmp, 'src'), { recursive: true, force: true });
+      fs.rmSync(path.join(tmp, 'templates'), { recursive: true, force: true });
+      assert.deepStrictEqual(evalLinesWith({ [file]: '<?php\nnamespace App;\nfunction var_export($v, $r) { return $v; }\n' }, "    eval(var_export($value, true).';');"), [1], file);
+    }
+  });
+
+  it('POSITIVE CONTROL: php10 — comments between `function` and the name', () => {
+    for (const decl of ['function /* x */ var_export($v, $r) { return $v; }', 'function // x\n  var_export($v, $r) { return $v; }', 'function # x\n &var_export($v, $r) { return $v; }', "$a = '#'; function /* y */ var_export($v, $r) { return $v; }"]) {
+      fs.rmSync(path.join(tmp, 'src'), { recursive: true, force: true });
+      assert.deepStrictEqual(evalLinesWith({ 'src/Helpers.php': `<?php\nnamespace App;\n${decl}\n` }, "    eval(var_export($value, true).';');"), [1], decl);
+    }
+  });
+
+  it('silent: a repo that only CALLS var_export elsewhere, in any file type', () => {
+    assert.deepStrictEqual(evalLinesWith({ 'src/notes.md': 'We use var_export($x, true) to cache config.\n', 'src/B.php': '<?php\n$s = var_export($cfg, true);\n' }, "    eval(var_export($value, true).';');"), []);
+  });
 });

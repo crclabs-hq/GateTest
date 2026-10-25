@@ -249,18 +249,43 @@ function closingBracket(masked, open) {
 }
 
 /**
- * Does no PHP file in the repo declare `function var_export` or import one
- * (`use function Foo\\var_export;`, `use function x as var_export;`)? Read
- * through the run's repo view; no view, or a view that could not read
- * everything, answers no. Cached on the repo object.
+ * Does no file of the repo declare a `var_export` function or import one
+ * (`use function Foo\\var_export;`, `use function x as var_export;`,
+ * grouped `use function A\\{ x as var_export }`)? Read through the run's
+ * repo view; no view, or one that could not read everything, answers no.
+ * EVERY text file that mentions var_export is read, whatever its extension:
+ * Drupal keeps PHP in .module/.install/.theme/.profile/.engine, CakePHP in
+ * .ctp (review of #6980 round 2, php9) — a non-PHP mention only costs the
+ * exemption. Cached on the repo object.
  */
 function noLocalVarExport(repo) {
   if (!repo || typeof repo.texts !== 'function') return false;
   if (repo._phpNoVarExport !== undefined) return repo._phpNoVarExport;
   const { sources, blind } = repo.texts();
-  const declares = (t) => /\bfunction\s+&?\s*var_export\s*\(/i.test(t) || /\buse\s+function\b[^;]*\bvar_export\b/i.test(t);
-  repo._phpNoVarExport = !blind && !sources.some((src) => /\.(?:php\d?|phtml|inc)$/i.test(src.rel) && /var_export/i.test(src.text) && declares(src.text));
+  repo._phpNoVarExport = !blind && !sources.some((src) => /var_export/i.test(src.text) && declaresVarExport(src.text));
   return repo._phpNoVarExport;
+}
+
+/**
+ * Is a `var_export` in `text` declared as a function? For each occurrence,
+ * the nearest `function` keyword before it (within 300
+ * characters) must be separated from it only by whitespace, `&` and
+ * comments (`/* … *\/`, `//`, `#`): `function /* x *\/ var_export(` is a
+ * declaration (php10). Each check reads a bounded window, so a file is
+ * read in linear time. Any doubt answers yes.
+ */
+function declaresVarExport(text) {
+  if (/\buse\s+function\b[^;]*\bvar_export\b/i.test(text)) return true;
+  for (const m of text.matchAll(/var_export/gi)) {
+    const window = text.slice(Math.max(0, m.index - 300), m.index);
+    const kw = [...window.matchAll(/\bfunction\b/gi)].pop();
+    if (!kw) continue;
+    const tail = window.slice(kw.index + kw[0].length)
+      .replace(/\/\*[^]*?\*\//g, ' ')
+      .replace(/(?:\/\/|#)[^\n]*/g, ' ');
+    if (/^[\s&]*$/.test(tail)) return true;
+  }
+  return false;
 }
 
 /**

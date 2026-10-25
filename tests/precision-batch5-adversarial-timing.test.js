@@ -109,4 +109,14 @@ describe('batch 5 analyses on ~600 KB adversarial input', () => {
     const ms = time(() => isVarExportRoundTrip(line, [line], 0, m, line, 'a.php', null));
     assert.ok(ms < BOUND_MS, `${ms} ms`);
   });
+
+  it('php: the repo-wide var_export declaration scan over 600 KB of `function /* x */ var_export /**/` noise (round 2)', () => {
+    const { isVarExportRoundTrip } = require('../src/core/language-idioms');
+    let big = '';
+    while (big.length < SIZE) big += 'function /* x */ /**/ /**/ var_export /**/ /**/ /**/ nope; # var_export\n';
+    const repo = { texts: () => ({ sources: [{ rel: 'a.module', text: big.replace(/function/g, 'functio') }], blind: false }) };
+    const line = "eval(var_export($v, true).';');";
+    const ms = time(() => isVarExportRoundTrip(line, [line], 0, { index: 0 }, line, 'a.php', repo));
+    assert.ok(ms < BOUND_MS, `${ms} ms`);
+  });
 });
