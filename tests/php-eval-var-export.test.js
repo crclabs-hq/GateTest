@@ -137,6 +137,17 @@ describe('php:eval — var_export round-trip', () => {
     }
   });
 
+  // Round 4 (comment 80ed2a69): inline HTML with an apostrophe before `<?php`, or after `?>`.
+  it('POSITIVE CONTROL: php16/php20 — an apostrophe in inline HTML before the declaration', () => {
+    for (const text of [
+      "<p>Don't panic</p>\n<?php\nnamespace App;\nfunction /* x */ var_export($v, $r) { return $v; }\n",
+      "<?php\nnamespace App;\n?>\n<p>It's fine</p>\n<?php\nfunction /* x */ var_export($v, $r) { return $v; }\n",
+    ]) {
+      fs.rmSync(path.join(tmp, 'src'), { recursive: true, force: true });
+      assert.deepStrictEqual(evalLinesWith({ 'src/helpers.php': text }, "    eval(var_export($value, true).';');"), [1], text.slice(0, 30));
+    }
+  });
+
   it('silent: a `function` word in a comment or string before a var_export CALL; fails closed: a declaration that exists only in a comment', () => {
     const calls = { 'src/B.php': "<?php\n# old: function\n$s = 'function'; $x = var_export($y, true);\n" };
     assert.deepStrictEqual(evalLinesWith(calls, "    eval(var_export($value, true).';');"), []);

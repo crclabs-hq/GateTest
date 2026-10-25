@@ -272,22 +272,25 @@ function noLocalVarExport(repo) {
  * space. Single- and double-quoted strings and heredoc/nowdoc bodies are
  * kept as written and skipped, so a `#` or `/*` inside one starts no
  * comment. One linear pass; an unterminated string or comment runs to the
- * end of the text.
+ * end of the text. With `strings: false` quotes and heredocs are not
+ * special — a string-blind strip that can over-strip but never hides a
+ * comment behind an apostrophe in inline HTML (`<p>Don't</p>` before
+ * `<?php`, review of #6980 round 4, php16/php20).
  */
-function stripPhpComments(text) {
+function stripPhpComments(text, { strings = true } = {}) {
   let out = '';
   let from = 0;
   let k = 0;
   const n = text.length;
   while (k < n) {
     const ch = text[k];
-    if (ch === "'" || ch === '"') {
+    if (strings && (ch === "'" || ch === '"')) {
       k += 1;
       while (k < n && text[k] !== ch) k += text[k] === '\\' ? 2 : 1;
       k += 1;
       continue;
     }
-    if (ch === '<' && text.startsWith('<<<', k)) {
+    if (strings && ch === '<' && text.startsWith('<<<', k)) {
       const head = /^<<<[ \t]*(['"]?)([A-Za-z_]\w*)\1\r?\n/.exec(text.slice(k, k + 200));
       if (head) {
         const endRe = new RegExp(`\\n[ \\t]*${head[2]}\\b`, 'g');
@@ -319,14 +322,16 @@ function stripPhpComments(text) {
  * then `function`, an optional `&` and `var_export(` must meet with only
  * whitespace between: `function /* any length *\/ var_export(` is a
  * declaration (php10; php13, a comment longer than the old 300-character
- * window, review of #6980 round 3). The raw text is matched the same way
- * too, so a stripper misreading a string can only add a declaration.
- * Linear. Any doubt answers yes.
+ * window, review of #6980 round 3). The raw text and a string-blind strip
+ * are matched the same way too: the string-aware pass starts in PHP mode,
+ * so an apostrophe in inline HTML opens a "string" (php16/php20, round 4);
+ * the string-blind pass reads through that. Each extra reading can only
+ * add a declaration. Linear. Any doubt answers yes.
  */
 function declaresVarExport(text) {
   if (/\buse\s+function\b[^;]*\bvar_export\b/i.test(text)) return true;
   const DECL_RE = /\bfunction\s*(?:&\s*)?var_export\s*\(/i;
-  return DECL_RE.test(text) || DECL_RE.test(stripPhpComments(text));
+  return DECL_RE.test(text) || DECL_RE.test(stripPhpComments(text)) || DECL_RE.test(stripPhpComments(text, { strings: false }));
 }
 
 /**
