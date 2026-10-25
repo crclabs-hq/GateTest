@@ -38,12 +38,24 @@ function statusFilePath() {
  * `{ result: "unknown", reason: "status file not readable" }` — never a
  * thrown error — when the file is missing, unreadable, or not valid JSON.
  *
+ * Since 2026-10-25 the line also names the build on disk (`built`), the last
+ * commit a deploy verified serving (`serving`) and, when deploy-on-box.sh
+ * failed, the failing step (`step`) and that step's redacted output
+ * (`logTail`). The step name is a fixed word and the commits are public, so
+ * they are always returned. The tail is NOT: it is build output, redacted
+ * for credential shapes (scripts/deploy/deploy-log-tail.js) but still able
+ * to carry absolute paths, internal hosts and file contents no pattern
+ * recognises, and this function also feeds the public, CORS-open
+ * /api/platform-status. It is returned only when the caller asks with
+ * `includeLogTail: true` — the admin ops snapshot (app/lib/admin-ops.js).
+ *
  * @param {object} [opts]
  * @param {object} [opts._fs] injectable fs for tests
  * @param {string} [opts.filePath] override for tests
+ * @param {boolean} [opts.includeLogTail] admin surfaces only — see above
  */
 function readLastPullDeploy(opts = {}) {
-  const { _fs = fs, filePath } = opts;
+  const { _fs = fs, filePath, includeLogTail = false } = opts;
   const file = filePath || statusFilePath();
 
   let raw;
@@ -82,7 +94,21 @@ function readLastPullDeploy(opts = {}) {
     // null (not 0/'') distinguishes "not recorded" from "zero failures".
     consecutiveFailures: Number.isInteger(data.consecutiveFailures) ? data.consecutiveFailures : null,
     firstFailedAt: typeof data.firstFailedAt === 'string' && data.firstFailedAt ? data.firstFailedAt : null,
+    // 2026-10-25 — null on a line written before these fields existed.
+    builtCommit: textOrNull(data.built),
+    servingCommit: textOrNull(data.serving),
+    failedStep: typeof data.step === 'string' && /^[a-z-]+$/.test(data.step) ? data.step : null,
+    // The backoff (result "backoff"): failed attempts at `to`, and when the
+    // next one is allowed. null on a line from before the backoff existed.
+    failedAttempts: Number.isInteger(data.attempts) ? data.attempts : null,
+    nextRetryAt: textOrNull(data.nextRetryAt),
+    ...(includeLogTail ? { logTail: textOrNull(data.logTail) } : {}),
   };
+}
+
+/** A non-empty string, else null ("" in the file means "not recorded"). */
+function textOrNull(v) {
+  return typeof v === 'string' && v ? v : null;
 }
 
 module.exports = {
