@@ -192,11 +192,18 @@ jobs:
         # mutated file (~30 s), plus one baseline scan per file: ~12 min
         # measured 2026-10-25. The trainer stops itself at a 22-minute wall
         # budget and reports what it did not reach as NOT CHECKED, before
-        # this step's limit can kill it with a file still mutated.
+        # this step's limit can kill it with a file still mutated. It mutates
+        # files IN PLACE: on SIGTERM it restores the file and exits 143 with a
+        # NOT CHECKED: terminated report; a SIGKILL leaves the original in a
+        # sidecar that "Restore tracked files" below puts back.
         timeout-minutes: 30
         run: |
           rm -f "$HOME/.gatetest/trainers/adversarial-mutator-latest.json"   # never copy last night's
-          node website/app/lib/trainers/adversarial-mutator.js > .gatetest-train/adversarial-mutator.md
+          RC=0
+          node website/app/lib/trainers/adversarial-mutator.js > .gatetest-train/adversarial-mutator.md || RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "adversarial-mutator exited $RC (terminated or crashed); its report, if written, says NOT CHECKED and why"
+          fi
           # JSON written by the CLI's main() directly to ~/.gatetest/trainers/
           # — copy it next to the other reports.
           if [ -f "$HOME/.gatetest/trainers/adversarial-mutator-latest.json" ]; then
@@ -381,6 +388,31 @@ jobs:
           # No merge, no auto-merge (header, item 1).
           cd "$SRC"
           node scripts/ops/trainer-pr.js --branch "$BRANCH" --base main --date "$DATE" --not-checked "$NC" --dispatch ci.yml
+
+      # Proves nothing about the code: leaves the shared checkout as found.
+      # The adversarial-mutator writes mutants into tracked source files and
+      # restores each one; a step killed outright (SIGKILL at the step limit,
+      # a cancelled job) can leave one mutated, with the original in its
+      # sidecar. Restore from the sidecar first, then check out any tracked
+      # file still changed (as precision.yml does), then remove the sidecar,
+      # the one untracked file the mutator writes. Runs after the publish
+      # step, which has already copied the trainers' outputs.
+      - name: Restore tracked files (the mutator writes in place)
+        if: always()
+        run: |
+          if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo "not a git checkout; nothing to restore"; exit 0; fi
+          node website/app/lib/trainers/adversarial-mutator.js --restore-only || echo "the mutator sidecar could not be restored (exit $?); git restores the tracked files below"
+          mapfile -t CHANGED < <(git diff --name-only)
+          if [ "${#CHANGED[@]}" -eq 0 ]; then
+            echo "no tracked file changed"
+          else
+            echo "tracked files the run rewrote (checked out again):"
+            for f in "${CHANGED[@]}"; do
+              if git checkout -- "$f"; then echo "  - $f"; else echo "  - $f (could NOT be checked out; the next job sees it changed)"; fi
+            done
+          fi
+          rm -f .gatetest/adversarial-mutator-restore.json .gatetest/adversarial-mutator-restore.json.*.tmp
+          git status --short --untracked-files=no
 
       - name: Verdict — what was NOT checked
         if: always()

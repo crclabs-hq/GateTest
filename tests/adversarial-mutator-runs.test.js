@@ -13,7 +13,9 @@
  * The end-to-end case runs the real gate (quick suite, CI=true) on a two-
  * function repo. Its mutants are chosen so the expected verdicts are known:
  *   - `for (let i = 0; i<10; i++)`: the engine turns `i++` into `i--`, and
- *     the gate's lint (ESLint `for-direction`) reports an error: CAUGHT.
+ *     the gate's lint (ESLint `for-direction`) reports an error: CAUGHT BY
+ *     LINT, reported apart from a behaviour catch (review of PR 7018: run
+ *     #10's one "catch" was a lint useless-escape on a mutated regex).
  *   - `return out;` becomes `return void out;` and `return age >= 18;`
  *     becomes `return age > 18;`: nothing static can see either: HOLES.
  */
@@ -58,7 +60,7 @@ function tinyRepo() {
   return dir;
 }
 
-test('under CI=true the mutator gets a baseline, tries mutants, catches one and reports the hole', async () => {
+test('under CI=true the mutator gets a baseline, tries mutants, reports the lint catch apart and the holes', async () => {
   const repo = tinyRepo();
   const env = { ...process.env, CI: 'true' };
   const prevCI = process.env.CI;
@@ -72,15 +74,16 @@ test('under CI=true the mutator gets a baseline, tries mutants, catches one and 
   assert.deepStrictEqual(report.errors, []);
   assert.deepStrictEqual(report.notChecked, []);
   assert.strictEqual(report.mutationsTried, 3);
-  assert.strictEqual(report.mutationsCaught, 1);
-  assert.deepStrictEqual(report.caught.map((c) => [c.line, c.operator]), [[4, 'math-add']]);
-  assert.ok(report.caught[0].newErrors.some((k) => k.startsWith('lint:')), JSON.stringify(report.caught));
+  assert.strictEqual(report.mutationsCaught, 0, 'a lint-only finding is not a behaviour catch');
+  assert.strictEqual(report.caughtByLint, 1);
+  assert.deepStrictEqual(report.lintCaught.map((c) => [c.line, c.operator]), [[4, 'math-add']]);
+  assert.ok(report.lintCaught[0].newErrors.some((k) => k.startsWith('lint:')), JSON.stringify(report.lintCaught));
   assert.deepStrictEqual(report.coverageHoles.map((h) => [h.line, h.operator, h.before, h.after]),
     [[7, 'remove-return', 'return out;', 'return void out;'], [11, 'boundary-gte', 'return age >= 18;', 'return age > 18;']]);
   assert.strictEqual(fs.readFileSync(path.join(repo, 'src', 'calc.js'), 'utf8'), SOURCE, 'the file is restored');
   const md = AM.renderMarkdown(report);
   assert.doesNotMatch(md, /NOT CHECKED/);
-  assert.match(md, /Mutations tried: 3\. Caught: \*\*1\*\*\. Holes: \*\*2\*\*/);
+  assert.match(md, /Mutations tried: 3\. Caught: \*\*0\*\*\. Holes: \*\*2\*\*\. Caught by lint only \(form, not behaviour\): 1\./);
 });
 
 test('a gate that gives no report is NOT CHECKED with its exit code, never "No coverage holes"', async () => {
@@ -104,15 +107,19 @@ test('the published 2026-10-25 report renders as NOT CHECKED with its reason', (
   assert.doesNotMatch(md, /No coverage holes/);
 });
 
-test('a mutant that does not parse is invalid, not caught', () => {
+test('verdicts: invalid, caught (behaviour, on the line), caught-by-lint, hole', () => {
   const base = { issues: [] };
   const mutated = { issues: [
     { module: 'syntax', ruleId: 'syntax', severity: 'error' },
     { module: 'lint', ruleId: 'lint:eslint', severity: 'error' },
   ] };
-  assert.strictEqual(AM._classifyMutant(base, mutated).verdict, 'invalid');
-  assert.strictEqual(AM._classifyMutant(base, { issues: [{ module: 'lint', ruleId: 'lint:eslint', severity: 'error' }] }).verdict, 'caught');
-  assert.strictEqual(AM._classifyMutant(base, { issues: [{ module: 'x', ruleId: 'y', severity: 'warning' }] }).verdict, 'hole');
+  assert.strictEqual(AM._classifyMutant(base, mutated, 4).verdict, 'invalid');
+  assert.strictEqual(AM._classifyMutant(base, { issues: [{ module: 'lint', ruleId: 'lint:eslint', severity: 'error', line: 4 }] }, 4).verdict, 'caught-by-lint');
+  assert.strictEqual(AM._classifyMutant(base, { issues: [{ module: 'codeQuality', ruleId: 'x', severity: 'error', line: 4 }] }, 4).verdict, 'caught-by-lint');
+  assert.strictEqual(AM._classifyMutant(base, { issues: [{ module: 'tlsSecurity', ruleId: 'reject', severity: 'error', line: 4 }] }, 4).verdict, 'caught');
+  assert.strictEqual(AM._classifyMutant(base, { issues: [{ module: 'tlsSecurity', ruleId: 'reject', severity: 'error', line: 9 }] }, 4).verdict, 'hole',
+    'a behaviour error on another line is not this mutant caught');
+  assert.strictEqual(AM._classifyMutant(base, { issues: [{ module: 'x', ruleId: 'y', severity: 'warning' }] }, 4).verdict, 'hole');
 });
 
 test('the gate is called with flags it knows: --project, --file, --json, --no-artifacts', () => {
