@@ -1,0 +1,92 @@
+'use strict';
+/**
+ * The signed-in customer's OWN account, read-only, as support facts
+ * (Craig 2026-10-22: "answers plus the signed-in customer's OWN account,
+ * read-only").
+ *
+ * The one input is the e-mail from the VERIFIED session cookie — the same
+ * identity /api/dashboard uses (website/app/api/dashboard/route.ts). There
+ * is no parameter for an account id, a customer id, an e-mail typed into the
+ * chat, or anything else a request body could carry; the support routes
+ * call this with `session.e` and nothing else, and
+ * tests/support-store.test.js proves an identifier in the input never
+ * reaches a query.
+ *
+ * Read-only by construction: every statement here is a SELECT
+ * (tests pin it). Facts carry ids under `own.` (engine.js OWN_FACT_PREFIX)
+ * and their claims are computed by the one extractor, so a figure the
+ * agent states from the account is cited like any other.
+ *
+ * What is read — the dashboard's own sources, nothing more:
+ *   scans                     tier, status, score, date, repository (owner/name only)
+ *   continuous_subscriptions  status and the current period's end
+ * Not read: payment details, API keys, tokens, other customers' rows.
+ */
+
+const { factClaims } = require('./numbers');
+const { redactRepo } = require('../usage-ledger');
+
+const RECENT_SCANS = 5;
+
+function own(id, title, text) {
+  const f = { id: `own.${id}`, topic: 'account', subject: 'own', names: ['my account', 'my scans', 'my subscription'], title, text, source: 'session account', url: '/dashboard' };
+  return { ...f, claims: factClaims(f) };
+}
+
+function isoDay(v) {
+  const d = v instanceof Date ? v : new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+}
+
+/**
+ * @param {Function} sql
+ * @param {string} sessionEmail the verified session's e-mail
+ * @returns {Promise<{ email: string, facts: object[] }>}
+ */
+async function ownAccountFacts(sql, sessionEmail) {
+  const email = typeof sessionEmail === 'string' ? sessionEmail.trim().toLowerCase() : '';
+  if (!email || !email.includes('@')) throw new Error('support account: a verified session e-mail is required');
+  const facts = [own('email', 'The e-mail you are signed in with', `You are signed in as ${email}.`)];
+
+  try {
+    const scans = await sql`SELECT tier, status, score, repo_url, created_at
+      FROM scans WHERE LOWER(customer_email) = ${email}
+      ORDER BY created_at DESC LIMIT ${RECENT_SCANS}::int`;
+    const counted = await sql`SELECT COUNT(*)::int AS n FROM scans WHERE LOWER(customer_email) = ${email}`;
+    const n = counted.length ? Number(counted[0].n) || 0 : 0;
+    facts.push(own('scan_count', 'How many hosted scans your account has', `Your account has ${n} hosted scan${n === 1 ? '' : 's'} on record.`));
+    if (scans.length > 0) {
+      const lines = scans.map((s) => {
+        const repo = redactRepo(s.repo_url) || 'a repository';
+        const score = s.score === null || s.score === undefined ? '' : `, health score ${s.score}`;
+        return `${isoDay(s.created_at) || 'undated'}: ${s.tier || 'unknown'} scan of ${repo}, status ${s.status || 'unknown'}${score}`;
+      });
+      facts.push(own('recent_scans', 'Your most recent hosted scans', `Your most recent scans: ${lines.join('; ')}.`));
+    }
+  } catch {
+    // error-ok — said to the customer as a fact, never guessed around
+    facts.push(own('scans_unavailable', 'Your scan history', 'Your scan history could not be read just now.'));
+  }
+
+  try {
+    const subs = await sql`SELECT repo_url, status, current_period_end
+      FROM continuous_subscriptions WHERE LOWER(customer_email) = ${email}
+      ORDER BY updated_at DESC LIMIT 10`;
+    if (subs.length === 0) {
+      facts.push(own('continuous', 'Your Continuous subscriptions', 'Your account has no Continuous subscription.'));
+    } else {
+      const lines = subs.map((s) => {
+        const end = isoDay(s.current_period_end);
+        return `${redactRepo(s.repo_url) || 'your organisation'}: ${s.status}${end ? `, current period ends ${end}` : ''}`;
+      });
+      facts.push(own('continuous', 'Your Continuous subscriptions', `Your Continuous subscriptions: ${lines.join('; ')}.`));
+    }
+  } catch {
+    // error-ok — said to the customer as a fact, never guessed around
+    facts.push(own('continuous_unavailable', 'Your Continuous subscriptions', 'Your subscription status could not be read just now.'));
+  }
+
+  return { email, facts };
+}
+
+module.exports = { ownAccountFacts };

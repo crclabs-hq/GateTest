@@ -29,7 +29,6 @@ const CONVERTED = [
   'src/modules/regression-predictor.js',
   'src/core/bidirectional-test-gate.js',
   'lib/ai-ci-fixer-claude.js',
-  'website/app/lib/chat-system-prompt.js',
   'website/app/lib/scan-modules/ai.ts',
   'website/app/api/admin/health/route.ts',
   // 2026-10-24 (KI #119 rung a): the sentry-webhook route no longer calls a

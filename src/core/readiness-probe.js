@@ -286,9 +286,11 @@ async function checkDeployFreshness(fetchFn, base, expectedCommit, deployAdapter
   // overview and the "Production deploy stalled" issue, #706 parts 2 and 4,
   // are where "unknown" itself is worth surfacing).
   const lastPullDeploy = data.lastPullDeploy && typeof data.lastPullDeploy === 'object' ? data.lastPullDeploy : null;
+  // "backoff" (PR 6994) is the box holding a retry after failed deploys of
+  // the same commit — a failure state, printed as one.
   const pullDeployPart =
-    lastPullDeploy && lastPullDeploy.result === 'failed'
-      ? `; last deploy attempt: failed, ${lastPullDeploy.reason || 'no reason recorded'}, at ${lastPullDeploy.at || 'unknown time'}`
+    lastPullDeploy && (lastPullDeploy.result === 'failed' || lastPullDeploy.result === 'backoff')
+      ? `; last deploy attempt: ${lastPullDeploy.result}, ${lastPullDeploy.reason || 'no reason recorded'}, at ${lastPullDeploy.at || 'unknown time'}`
       : '';
 
   const drift = checkDeployDrift(deployAdapter, commit);

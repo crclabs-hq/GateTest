@@ -357,6 +357,24 @@ describe('readiness probe — deploy/fresh compares against origin/main (issue #
     );
   });
 
+  // PR 6994: a held retry after failed deploys is a failure state too.
+  it('prints "last deploy attempt: backoff, <reason>, at <time>" when the box is holding a retry', async () => {
+    const report = await run({
+      ...HEALTHY,
+      '/api/platform-status': {
+        status: 200,
+        body: JSON.stringify({
+          commit: 'abc123def4567', version: '1.61.1',
+          lastPullDeploy: { result: 'backoff', reason: 'holding: 2 failed deploy attempt(s) at abc123def456, last at step build; next retry at 2026-10-25T07:10:00Z', at: '2026-10-25T07:00:00Z' },
+        }),
+      },
+    }, { deployAdapter: stubDeployAdapter({ mainSha: 'abc123def4567' }) });
+    assert.match(
+      stepNamed(report, 'deploy/fresh').detail,
+      /last deploy attempt: backoff, holding: 2 failed deploy attempt\(s\) .*last at step build.*, at 2026-10-25T07:00:00Z/,
+    );
+  });
+
   it('says nothing extra when lastPullDeploy is healthy or unknown', async () => {
     const deployed = await run({
       ...HEALTHY,

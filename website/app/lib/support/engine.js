@@ -155,7 +155,11 @@ function ownFactsFrom(account) {
  * @param {{
  *   env: object, now?: Date, sql?: Function, apiKey?: string, fetch?: Function,
  *   isModelEnabled?: () => Promise<boolean>,
- *   counters?: { read: Function, reserve: (k: { conversationId: string, ipKey: string, now: Date, tier: string }) => Promise<void> },
+ *   counters?: {
+ *     read: Function,
+ *     reserve: (k: object) => Promise<{ ok: true, holdId?: unknown } | { ok: false, reason: string }>,
+ *     settle?: (k: { hold: object, now: Date, actualMicros: number }) => Promise<void>,
+ *   },
  *   spendGuard?: { checkServerSpend: Function },
  * }} deps
  */
@@ -198,11 +202,23 @@ async function answerQuestion(input, deps) {
       { conversationId: input.conversationId, ipKey: input.ipKey, worstCaseMicros: worst, tier: tierName },
     );
     if (!gate.allowed) return { gated: gate };
+    // Reserve BEFORE sending: the store re-checks the conversation cap, the
+    // per-IP cap and the daily cap (today's spend + held worst cases + this
+    // one) in one atomic statement each, and holds this call's worst case
+    // against the day until settle() releases it after booking.
+    let hold;
     try {
-      await deps.counters.reserve({ conversationId: input.conversationId, ipKey: input.ipKey, now, tier: tierName });
+      hold = await deps.counters.reserve({
+        conversationId: input.conversationId, ipKey: input.ipKey, now, tier: tierName,
+        caps: gate.caps, worstCaseMicros: worst, spentMicros: gate.spentMicros, capMicros: gate.capMicros,
+      });
     } catch (err) {
       // The call cannot be counted, so it is not made.
       return { gated: { allowed: false, reason: budget.REASON_COUNTERS_UNAVAILABLE, state: 'unavailable', detail: { error: err instanceof Error ? err.message : String(err) } } };
+    }
+    if (!hold || hold.ok !== true) {
+      const reason = hold && typeof hold.reason === 'string' ? hold.reason : budget.REASON_COUNTERS_UNAVAILABLE;
+      return { gated: { allowed: false, reason, state: budget.modelStateFor(reason) } };
     }
     const route = tierName === 'answer' ? budget.ROUTE_ANSWER : budget.ROUTE_ESCALATE;
     const sent = await model.send(req, { fetch: deps.fetch || fetch, apiKey: deps.apiKey });
@@ -210,6 +226,11 @@ async function answerQuestion(input, deps) {
     calls.push(call);
     if (sent.response) {
       call.booked = await budget.recordSupportSpend({ sql: deps.sql, route, response: sent.response, requestedModel: req.tier.model, now });
+    }
+    // Release the hold once the real cost is in the ledger. Best-effort: a
+    // hold that is never released only tightens today's cap, never loosens it.
+    if (typeof deps.counters.settle === 'function') {
+      try { await deps.counters.settle({ hold, now, actualMicros: call.booked.reduce((n, b) => n + (b.usdMicros || 0), 0) }); } catch { /* error-ok — an unreleased hold errs toward spending less, and lapses with the day */ }
     }
     if (!sent.ok) { call.outcome = sent.outcome; return { failed: sent.outcome }; }
     const parsed = model.parseResponse(sent.response);
