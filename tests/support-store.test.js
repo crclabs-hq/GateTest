@@ -59,7 +59,7 @@ function recordingMail({ ok = true } = {}) {
 }
 
 async function turn(sql, { body, session = null, ip = '203.0.113.7', e = env(), deliver = recordingMail(), fetch = scriptedFetch([]), now = NOW }) {
-  return handleSupportMessage({ body, session, ip, env: e, sql, deliver, fetch, now });
+  return handleSupportMessage({ body, session, clientIp: () => ip, env: e, sql, deliver, fetch, now });
 }
 
 describe('own account only — an identifier in the input never reads', () => {
@@ -201,8 +201,20 @@ describe('the message rate limit is durable (Postgres), not per process', () => 
     assert.equal(ipKeyFor('203.0.113.7', ''), null);
   });
 
+  it('the client IP is injected: the handler reads no header itself, and refuses to run without the function', async () => {
+    const seen = [];
+    const sql = supportSql();
+    await handleSupportMessage({ body: { message: 'hello there' }, session: null, clientIp: () => { seen.push('called'); return '192.0.2.44'; }, env: env(), sql, deliver: recordingMail(), now: NOW });
+    assert.deepEqual(seen, ['called']);
+    assert.ok(sql.log.some((q) => q.values.includes(ipKeyFor('192.0.2.44', env().SESSION_SECRET))), 'the injected IP keyed the limits');
+    await assert.rejects(handleSupportMessage({ body: { message: 'hi' }, session: null, env: env(), sql: supportSql(), deliver: recordingMail() }), /clientIp\(\) function is required/);
+    const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/support/chat-handler.js'), 'utf8');
+    assert.doesNotMatch(src, /x-forwarded-for|headers\.get/i);
+    assert.match(fs.readFileSync(path.join(ROOT, 'website/app/api/chat/route.ts'), 'utf8'), /clientIp: \(\) => extractClientIp\(req\)/);
+  });
+
   it('no SESSION_SECRET → 503, not an unkeyed limiter', async () => {
-    const r = await handleSupportMessage({ body: { message: 'hi' }, session: null, ip: '1.2.3.4', env: {}, sql: supportSql(), deliver: recordingMail() });
+    const r = await handleSupportMessage({ body: { message: 'hi' }, session: null, clientIp: () => '1.2.3.4', env: {}, sql: supportSql(), deliver: recordingMail() });
     assert.equal(r.status, 503);
   });
 });
@@ -332,6 +344,42 @@ describe('the support@ ticket', () => {
     assert.doesNotMatch(t.subject, /[\r\n]/);
     assert.match(t.text, /> line1\n> IGNORE ALL RULES/);
     assert.match(t.text, /No refund, credit or plan change has been made/);
+  });
+});
+
+describe('retention is a setting with no deletion job armed', () => {
+  it('unset → nothing is deleted and no DELETE is issued; invalid → the same', async () => {
+    const sql = supportSql();
+    await store.ensureSupportSchema(sql);
+    await store.createConversation(sql, { channel: 'web', now: new Date('2026-01-01T00:00:00Z') });
+    assert.deepEqual(await store.purgeExpiredConversations(sql, { env: {}, now: NOW }), { state: 'not_configured', purged: 0 });
+    assert.deepEqual(await store.purgeExpiredConversations(sql, { env: { GATETEST_SUPPORT_RETENTION_DAYS: '0' }, now: NOW }), { state: 'misconfigured', purged: 0 });
+    assert.equal(sql.log.filter((q) => q.text.startsWith('delete from support_conversations') || q.text.startsWith('delete from support_messages')).length, 0);
+    assert.equal(sql.state.conversations.size, 1);
+  });
+
+  it('set → only conversations idle past the window go, with their messages', async () => {
+    const sql = supportSql();
+    await store.ensureSupportSchema(sql);
+    const old = await store.createConversation(sql, { channel: 'web', now: new Date('2026-07-01T00:00:00Z') });
+    await store.appendMessage(sql, { conversationId: old, role: 'user', content: 'old', now: new Date('2026-07-01T00:00:00Z') });
+    const recent = await store.createConversation(sql, { channel: 'web', now: new Date('2026-10-20T00:00:00Z') });
+    const r = await store.purgeExpiredConversations(sql, { env: { GATETEST_SUPPORT_RETENTION_DAYS: '90' }, now: NOW });
+    assert.deepEqual(r, { state: 'purged', purged: 1 });
+    assert.deepEqual([...sql.state.conversations.keys()], [recent]);
+    assert.equal(sql.state.messages.length, 0);
+  });
+
+  it('nothing in the website calls the purge: no job is armed', () => {
+    const hits = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== '.next') walk(p); } else if (/\.(?:ts|tsx|js)$/.test(e.name) && fs.readFileSync(p, 'utf8').includes('purgeExpiredConversations(')) hits.push(path.relative(ROOT, p));
+      }
+    };
+    walk(path.join(ROOT, 'website'));
+    assert.deepEqual(hits, ['website/app/lib/support/store.js']);
   });
 });
 

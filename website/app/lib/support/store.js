@@ -36,6 +36,12 @@
  * read by a request with the same owner key. An anonymous conversation is
  * reachable only through its id, a 128-bit random value the client holds.
  *
+ * Retention is Craig's decision, not this module's: GATETEST_SUPPORT_
+ * RETENTION_DAYS sets how long a conversation is kept after its last
+ * activity. Unset, nothing is ever deleted. purgeExpiredConversations() is
+ * the one deletion path, and NOTHING calls it yet — no deletion job is
+ * armed until the window is chosen (tests/support-store.test.js pins both).
+ *
  * Conventions: the caller injects the tagged-template `sql`; no state is
  * held between requests (Forbidden #2).
  */
@@ -53,6 +59,7 @@ const CONTROL_MODEL = 'model';
 const HISTORY_LIMIT = 16;
 const MAX_STORED_MESSAGE_CHARS = 4000;
 const CONVERSATION_ID_RE = /^sc_[A-Za-z0-9_-]{22}$/;
+const RETENTION_ENV = 'GATETEST_SUPPORT_RETENTION_DAYS';
 
 function dayOf(now) {
   return new Date(now).toISOString().slice(0, 10);
@@ -299,6 +306,32 @@ function supportCounters(sql) {
   };
 }
 
+// ── retention (configurable; no job calls the purge yet) ──────────────────
+
+/** The retention window. Unset is "keep everything", never zero. */
+function supportRetentionDays(env) {
+  const raw = env && typeof env[RETENTION_ENV] === 'string' ? env[RETENTION_ENV].trim() : '';
+  if (!raw) return { configured: false, valid: false, days: null };
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) return { configured: true, valid: false, days: null };
+  return { configured: true, valid: true, days: n };
+}
+
+/**
+ * Delete conversations (and their messages) idle longer than the window.
+ * With the window unset or invalid it deletes nothing and says why.
+ * @returns {Promise<{ state: 'not_configured'|'misconfigured'|'purged', purged: number }>}
+ */
+async function purgeExpiredConversations(sql, { env, now = new Date() }) {
+  const r = supportRetentionDays(env);
+  if (!r.configured) return { state: 'not_configured', purged: 0 };
+  if (!r.valid) return { state: 'misconfigured', purged: 0 };
+  const cutoff = new Date(now.getTime() - r.days * 86400_000).toISOString();
+  await sql`DELETE FROM support_messages WHERE conversation_id IN (SELECT id FROM support_conversations WHERE updated_at < ${cutoff})`;
+  const gone = await sql`DELETE FROM support_conversations WHERE updated_at < ${cutoff} RETURNING id`;
+  return { state: 'purged', purged: gone.length };
+}
+
 // ── the model control (default OFF) ────────────────────────────────────────
 
 /** True only when the row exists and is exactly 'on'. A read error is OFF. */
@@ -329,6 +362,7 @@ module.exports = {
   TICKET_STATUSES,
   RATINGS,
   CONTROL_MODEL,
+  RETENTION_ENV,
   HISTORY_LIMIT,
   MAX_STORED_MESSAGE_CHARS,
   dayOf,
@@ -348,6 +382,8 @@ module.exports = {
   rateConversation,
   takeMessageSlot,
   pruneCounters,
+  supportRetentionDays,
+  purgeExpiredConversations,
   supportCounters,
   isModelEnabled,
   setModelControl,

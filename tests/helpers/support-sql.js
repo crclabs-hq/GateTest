@@ -122,6 +122,18 @@ function supportSql({ scans = [], subscriptions = [] } = {}) {
       return [{ hits: n + 1 }];
     }
     if (t.startsWith('delete from support_rate_hits') || t.startsWith('delete from support_ip_calls')) return [];
+    if (t.startsWith('delete from support_messages where conversation_id in')) {
+      const cutoff = new Date(values[0]);
+      const old = new Set([...state.conversations.values()].filter((r) => r.updated_at < cutoff).map((r) => r.id));
+      state.messages = state.messages.filter((m) => !old.has(m.conversation_id));
+      return [];
+    }
+    if (t.startsWith('delete from support_conversations where updated_at <')) {
+      const cutoff = new Date(values[0]);
+      const gone = [...state.conversations.values()].filter((r) => r.updated_at < cutoff).map((r) => ({ id: r.id }));
+      for (const g of gone) state.conversations.delete(g.id);
+      return gone;
+    }
     if (t.startsWith('select calls from support_ip_calls')) {
       const n = state.ipCalls.get(`${values[0]}|${values[1]}`);
       return n === undefined ? [] : [{ calls: n }];

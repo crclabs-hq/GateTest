@@ -10,7 +10,9 @@
  *      optional `conversationId`; optional `contactEmail` for a visitor who
  *      is not signed in (a reply address, never an account to read)
  *   2. derive the client key: HMAC(SESSION_SECRET, client IP) — no raw IP
- *      is stored
+ *      is stored; the IP itself comes from the INJECTED clientIp(), the
+ *      deployment's one helper (the route passes lib/rate-limit
+ *      extractClientIp), so a fix to that helper reaches every limit here
  *   3. the durable message rate limit (store.takeMessageSlot), replacing
  *      the per-process limiter /api/chat had
  *   4. find the conversation the requester may continue, else start one
@@ -70,7 +72,7 @@ function contactOf(body) {
  * @param {{
  *   body: unknown,
  *   session: { email: string } | null,     // from the verified cookie, or null
- *   ip: string,
+ *   clientIp: () => string,               // the deployment's one client-IP helper, injected
  *   env: object,
  *   sql: Function,
  *   deliver: Function,                    // lib/mail-transport.js deliver
@@ -78,12 +80,16 @@ function contactOf(body) {
  * }} req
  * @returns {Promise<{ status: number, body: object }>}
  */
-async function handleSupportMessage({ body, session, ip, env, sql, deliver, fetch: fetchImpl, now = new Date() }) {
+async function handleSupportMessage({ body, session, clientIp, env, sql, deliver, fetch: fetchImpl, now = new Date() }) {
   const message = messageOf(body);
   if (message === null) return { status: 400, body: { error: 'message is required' } };
   if (message.length > MAX_MESSAGE_CHARS * 2) return { status: 413, body: { error: 'message too long' } };
 
-  const ipKey = ipKeyFor(ip, env.SESSION_SECRET);
+  // The client IP comes from the caller's helper, never from a header read
+  // here: whatever fixes that helper (e.g. which forwarding-proxy hop to
+  // trust) fixes every support limit with it.
+  if (typeof clientIp !== 'function') throw new Error('support chat: a clientIp() function is required');
+  const ipKey = ipKeyFor(clientIp(), env.SESSION_SECRET);
   if (!ipKey) return { status: 503, body: { error: 'Support chat is not configured on this deployment.' } };
   if (!sql) return { status: 503, body: { error: 'Support chat is not configured on this deployment.' } };
 

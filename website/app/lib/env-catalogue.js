@@ -117,6 +117,7 @@ const OPTIONAL = [
   // agent's injected `env`; unset cap means the agent never calls a model.
   "GATETEST_SUPPORT_DAILY_AI_BUDGET_USD", "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION", "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY",
   "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_CONVERSATION", "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_IP_PER_DAY",
+  "GATETEST_SUPPORT_RETENTION_DAYS",
 ];
 
 // One `why` per OPTIONAL name — the secrets panel shows it next to the row.
@@ -159,6 +160,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY", why: "model calls one client IP may cause per UTC day across its support conversations — unset uses DEFAULT_MAX_CALLS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
   { name: "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_CONVERSATION", why: "escalation-tier model calls one support conversation may make — unset uses DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION in website/app/lib/support/budget.js; past it a hard question is answered from the fact sheet and handed to a person" },
   { name: "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_IP_PER_DAY", why: "escalation-tier model calls one client IP may cause per UTC day — unset uses DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
+  { name: "GATETEST_SUPPORT_RETENTION_DAYS", why: "days a support conversation is kept after its last message (lib/support/store.js) — unset keeps everything; no deletion job runs yet, the purge exists for when Craig sets the window" },
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
   { name: "GLUECRON_CALLBACK_SECRET", why: "bearer for the scan-result callback to Gluecron — without it (or GLUECRON_CALLBACK_URL) the callback is skipped" },
   { name: "GLUECRON_CALLBACK_URL", why: "where scan results are posted back to Gluecron — unset skips the callback" },

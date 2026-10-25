@@ -29,7 +29,7 @@ import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-
 
 const { handleSupportMessage } = require("@/app/lib/support/chat-handler") as {
   handleSupportMessage: (req: {
-    body: unknown; session: { email: string } | null; ip: string; env: Record<string, string | undefined>;
+    body: unknown; session: { email: string } | null; clientIp: () => string; env: Record<string, string | undefined>;
     sql: unknown; deliver: unknown;
   }) => Promise<{ status: number; body: Record<string, unknown> }>;
 };
@@ -83,7 +83,7 @@ export async function POST(req: NextRequest) {
     const result = await handleSupportMessage({
       body,
       session: sessionOf(req),
-      ip: extractClientIp(req),
+      clientIp: () => extractClientIp(req),
       env: process.env,
       sql: getDb(),
       deliver,

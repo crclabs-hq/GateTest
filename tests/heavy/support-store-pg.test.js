@@ -142,7 +142,7 @@ describe('support store on a real PostgreSQL', { skip }, () => {
     const r = await handleSupportMessage({
       body: { message: 'I want a refund for my scan' },
       session: { email: 'alice@example.com' },
-      ip: '203.0.113.50',
+      clientIp: () => '203.0.113.50',
       env: { SESSION_SECRET: 'test-session-secret-not-real' }, // gluecron:allow-secret
       sql,
       deliver: async (m) => { sent.push(m); return { ok: true, id: 'm1', provider: 'test' }; },

@@ -117,7 +117,12 @@ async function configSection(sql, env, now) {
     apiKeyPresent: Boolean(env.ANTHROPIC_API_KEY),
     heldTodayMicros: day.length ? Number(day[0].held_micros) || 0 : 0,
     bookedTodayMicros: day.length ? Number(day[0].booked_micros) || 0 : 0,
-    envNames: [budget.SUPPORT_DAILY_AI_BUDGET_ENV, budget.MAX_CALLS_PER_CONVERSATION_ENV, budget.MAX_CALLS_PER_IP_ENV],
+    retention: (() => {
+      const r = store.supportRetentionDays(env);
+      if (!r.configured) return 'not configured — nothing is deleted';
+      return r.valid ? `${r.days} days after the last message (no deletion job is armed yet)` : 'misconfigured — nothing is deleted';
+    })(),
+    envNames: [budget.SUPPORT_DAILY_AI_BUDGET_ENV, budget.MAX_CALLS_PER_CONVERSATION_ENV, budget.MAX_CALLS_PER_IP_ENV, store.RETENTION_ENV],
   };
 }
 

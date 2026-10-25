@@ -23,7 +23,7 @@ interface Report {
   config?: Section & {
     dailyCapUsd: number | null; dailyCap: string; callCaps: { perConversation: number; perIpPerDay: number } | string;
     control: { value: string; updatedAt?: string; updatedBy?: string }; modelOn: boolean; apiKeyPresent: boolean;
-    heldTodayMicros: number; bookedTodayMicros: number; envNames: string[];
+    heldTodayMicros: number; bookedTodayMicros: number; envNames: string[]; retention: string;
   };
   cost?: Section & { today: CostWindow; d7: CostWindow; d30: CostWindow };
   volume?: Section & { conversationsToday: number; conversations30d: number; messages30d: number; byState: Array<{ state: string; channel: string; n: number }> };
@@ -124,6 +124,7 @@ export default function AdminSupportPage() {
                   <li>Daily cap: {cfg.dailyCapUsd !== null ? usd(cfg.dailyCapUsd) : cfg.dailyCap} <span className="text-gray-500">({cfg.envNames[0]})</span></li>
                   <li>Call caps: {typeof cfg.callCaps === "string" ? cfg.callCaps : `${cfg.callCaps.perConversation} per conversation, ${cfg.callCaps.perIpPerDay} per client per day`}</li>
                   <li>Platform key: {cfg.apiKeyPresent ? "present" : "missing"}</li>
+                  <li>Conversation retention: {cfg.retention} <span className="text-gray-500">({cfg.envNames[3]})</span></li>
                   <li>Today: {usd(cfg.bookedTodayMicros / 1e6)} booked, {usd(cfg.heldTodayMicros / 1e6)} held by calls in flight</li>
                 </ul>
                 <div className="flex gap-2 pt-1">
