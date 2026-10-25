@@ -11,8 +11,8 @@
  *      is not signed in (a reply address, never an account to read)
  *   2. derive the client key: HMAC(SESSION_SECRET, client IP) — no raw IP
  *      is stored; the IP itself comes from the INJECTED clientIp(), the
- *      deployment's one helper (the route passes lib/rate-limit
- *      extractClientIp), so a fix to that helper reaches every limit here
+ *      deployment's one helper (the route passes lib/client-ip
+ *      clientKey), so a fix to that helper reaches every limit here
  *   3. the durable message rate limit (store.takeMessageSlot), replacing
  *      the per-process limiter /api/chat had
  *   4. find the conversation the requester may continue, else start one

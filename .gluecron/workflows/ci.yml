@@ -50,8 +50,9 @@ name: CI — merge gate
 # definition is GLUECRON_MERGE_GATE in scripts/ops/required-checks.js, and
 # tests/gluecron-merge-gate.test.js fails on a rename or a dropped trigger.
 # The PR, the independent review comment and the merge (`merge_pr`) all
-# live on Gluecron; GitHub main is a mirror the box pulls until the origin
-# flip. The full contract has one home: docs/handoff/LEDGER.json
+# live on Gluecron. The box pull-deploys Gluecron main (the origin flip is
+# done; GitHub main is frozen at 9b42cb60 since 2026-10-12), so every merge
+# is a production deploy. The full contract has one home: docs/handoff/LEDGER.json
 # `mergeContract`. (It replaces the process-level contract of GitHub PR
 # #994, under which merges executed on GitHub.)
 

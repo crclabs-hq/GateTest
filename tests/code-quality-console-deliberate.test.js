@@ -450,3 +450,41 @@ describe('console — a one-string deprecation notice', () => {
     assert.deepStrictEqual(await consoleSeverities(src), { 2: 'error', 3: 'error', 4: 'error', 5: 'error' });
   });
 });
+
+// Review of #6980 round 5 (34aa10ec, non-blocking notes c33/c34): two in-file
+// call forms reach the function without a direct `f(…)` the caller scan can
+// read — code built from a string (`eval("charge(c, true)")`, whose name the
+// mask hides) and `arguments.callee(…)` inside the function itself. Any
+// code-from-string or self-reference primitive in the file voids the proof.
+describe('console — a file that builds code from strings, or calls through arguments.callee, proves no flag off (review of #6980, round 5)', () => {
+  const priv = "function charge(card, debug) {\n  if (debug) console.log('charging', card.number);\n  return card;\n}\n";
+
+  it('c33: `eval("charge(c, true)")` beside a direct `charge(c, false)` — an error', async () => {
+    assert.deepStrictEqual(await consoleSeverities(`${priv}module.exports = (c) => { charge(c, false); return eval("charge(c, true)"); };\n`), { 2: 'error' });
+  });
+
+  it('c34: `arguments.callee(card, true)` inside the function — an error', async () => {
+    const src = "function charge(card, debug) {\n  if (debug) console.log('charging', card.number);\n  if (!debug && card.retry) return arguments.callee(card, true);\n  return card;\n}\nmodule.exports = (c) => charge(c, false);\n";
+    assert.deepStrictEqual(await consoleSeverities(src), { 2: 'error' });
+  });
+
+  it('every other code-from-string or scope primitive — an error', async () => {
+    for (const tail of [
+      'export const pay = (c) => { charge(c, false); return new Function("c", "return charge(c, true)")(c); };\n',
+      'export const pay = (c) => { charge(c, false); return Function("c", "return charge(c, true)")(c); };\n',
+      'export const pay = (c) => { charge(c, false); const run = eval; return run("charge(c, true)"); };\n',
+      'export const pay = (c) => { charge(c, false); return (0, eval)("charge(c, true)"); };\n',
+      'export const pay = (c) => { charge(c, false); return globalThis.eval("charge(c, true)"); };\n',
+      'export const pay = (c) => { charge(c, false); setTimeout("charge(c, true)", 0); };\n',
+      'export const pay = (c) => { charge(c, false); return arguments["callee"]; };\n',
+      'export const pay = (c, scope) => { with (scope) { charge(c, false); } };\n',
+    ]) {
+      assert.deepStrictEqual(await consoleSeverities(priv + tail), { 2: 'error' }, tail);
+    }
+  });
+
+  it('still a warning: c32 — the only caller passes `false`, and the word eval only in a string or comment', async () => {
+    assert.deepStrictEqual(await consoleSeverities(`${priv}module.exports = (c) => charge(c, false);\n`), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities(`${priv}// never eval() or new Function here\nconst note = "with (x) arguments.callee eval(";\nexport const pay = (c) => charge(c, false);\nexport { note };\n`), { 2: 'warning' });
+  });
+});

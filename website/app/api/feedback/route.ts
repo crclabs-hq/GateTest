@@ -33,7 +33,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { resolveGithubToken } from "@/app/lib/github-app";
-import { clientIp } from "@/app/lib/finding-feedback-store";
+import { clientKey } from "@lib/client-ip";
 
 type Sql = ReturnType<typeof getDb>;
 
@@ -159,7 +159,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const event: FeedbackEvent = { ...validated.event, ip: clientIp(req.headers) };
+  // The row's ip is the limiter's key (clientKey: IPv4, or the IPv6 /64), so
+  // countRecentByIp above counts exactly the rows the limiter keys on.
+  const event: FeedbackEvent = { ...validated.event, ip: clientKey(req) };
   let sql: Sql;
   let rowId: string | null;
   try {
