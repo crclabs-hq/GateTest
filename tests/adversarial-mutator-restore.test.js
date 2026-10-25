@@ -21,6 +21,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const { makeTempDir } = require('./helpers/tmp-dir');
 
 const AM = require('../website/app/lib/trainers/adversarial-mutator.js');
@@ -49,6 +50,29 @@ function repoWithLoggingGate(delayMs) {
     `setTimeout(() => process.stdout.write(JSON.stringify({ issues: [] })), ${delayMs});`,
   ].join('\n'));
   return { repo, log, gate };
+}
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/** A real run, SIGKILLed while the gate scans its first mutant. */
+async function killedRun() {
+  const { repo, log, gate } = repoWithLoggingGate(10_000);
+  const driver = [
+    `const AM = require(${JSON.stringify(MODULE)});`,
+    `AM.run({ repoRoot: ${JSON.stringify(repo)}, gateBin: ${JSON.stringify(gate)}, maxFiles: 1, maxMutationsPerFile: 3 });`,
+  ].join('\n');
+  const child = spawn(process.execPath, ['-e', driver], { detached: true, stdio: 'ignore' });
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  await waitFor(() => calls(log).length >= 2, 20_000);
+  process.kill(-child.pid, 'SIGKILL');
+  await exited;
+  const file = path.join(repo, 'src', 'calc.js');
+  const mutant = fs.readFileSync(file, 'utf8');
+  assert.notStrictEqual(mutant, SOURCE, 'the kill left the file mutated');
+  assert.ok(fs.existsSync(AM.sidecarPath(repo)));
+  return { repo, file, mutant };
 }
 
 function calls(log) {
@@ -123,9 +147,10 @@ test('a run that starts with a sidecar from a killed run restores it before anyt
   const repo = makeTempDir('gt-amr-side-');
   fs.mkdirSync(path.join(repo, 'src'));
   const file = path.join(repo, 'src', 'calc.js');
-  fs.writeFileSync(file, SOURCE.replace('x === 1', 'x !== 1'));
+  const mutant = SOURCE.replace('x === 1', 'x !== 1');
+  fs.writeFileSync(file, mutant);
   fs.mkdirSync(path.dirname(AM.sidecarPath(repo)), { recursive: true });
-  fs.writeFileSync(AM.sidecarPath(repo), JSON.stringify({ file: 'src/calc.js', original: SOURCE }));
+  fs.writeFileSync(AM.sidecarPath(repo), JSON.stringify({ file: 'src/calc.js', original: SOURCE, originalSha256: sha256(SOURCE), mutantSha256: sha256(mutant) }));
   const report = await AM.run({ repoRoot: repo, dryRun: true, maxFiles: 1 });
   assert.strictEqual(fs.readFileSync(file, 'utf8'), SOURCE);
   assert.ok(!fs.existsSync(AM.sidecarPath(repo)));
@@ -156,4 +181,46 @@ test('the nightly workflow restores tracked files after the trainers, always, fr
   assert.match(step, /git checkout -- "\$f"/);
   assert.match(step, /rm -f \.gatetest\/adversarial-mutator-restore\.json/);
   assert.ok(step.indexOf('--restore-only') < step.indexOf('git checkout --'), 'sidecar first, then git');
+});
+
+// Review c3cecb67: the restore wrote the stored original over whatever the
+// file held. These two overwrote a person's edit / newer content.
+
+test('after a SIGKILL a person edits the file: --restore-only keeps the edit, keeps the sidecar, exits non-zero', { skip: process.platform === 'win32' && 'POSIX signals' }, async () => {
+  const { repo, file, mutant } = await killedRun();
+  const edited = mutant + '// a human fix\n';
+  fs.writeFileSync(file, edited);
+  const r = spawnSync(process.execPath, [MODULE, '--restore-only', '--repo', repo], { encoding: 'utf8' });
+  assert.notStrictEqual(r.status, 0, 'a skipped restore is not a clean exit');
+  assert.match(r.stderr, /file changed since the mutator was killed — restore skipped/);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), edited, 'the edit is not wiped');
+  assert.ok(fs.existsSync(AM.sidecarPath(repo)), 'the sidecar is kept for a human');
+});
+
+test('after a SIGKILL the file is replaced with newer content: the next run leaves it, NOT CHECKED, mutates nothing', { skip: process.platform === 'win32' && 'POSIX signals' }, async () => {
+  const { repo, file } = await killedRun();
+  const newer = "'use strict';\nmodule.exports = { newer: true };\n";
+  fs.writeFileSync(file, newer);
+  const report = await AM.run({ repoRoot: repo, dryRun: true, maxFiles: 1 });
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), newer, 'the newer content is not replaced by the stale original');
+  assert.deepStrictEqual(report.recoveredFromSidecar, []);
+  assert.ok(report.notChecked.some((n) => n.input === 'sidecar' && /file changed since the mutator was killed — restore skipped/.test(n.reason)), JSON.stringify(report.notChecked));
+  assert.strictEqual(report.mutationsTried, 0, 'nothing is mutated while a sidecar is unresolved');
+  assert.ok(fs.existsSync(AM.sidecarPath(repo)));
+});
+
+test('after a SIGKILL the file already holds the original again: the sidecar is just removed', { skip: process.platform === 'win32' && 'POSIX signals' }, async () => {
+  const { repo, file } = await killedRun();
+  fs.writeFileSync(file, SOURCE); // e.g. git checkout ran first
+  const r = spawnSync(process.execPath, [MODULE, '--restore-only', '--repo', repo], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), SOURCE);
+  assert.ok(!fs.existsSync(AM.sidecarPath(repo)));
+});
+
+test('the sidecar records sha256 of the original and of the mutant', { skip: process.platform === 'win32' && 'POSIX signals' }, async () => {
+  const { repo, mutant } = await killedRun();
+  const side = JSON.parse(fs.readFileSync(AM.sidecarPath(repo), 'utf8'));
+  assert.strictEqual(side.originalSha256, sha256(SOURCE));
+  assert.strictEqual(side.mutantSha256, sha256(mutant));
 });

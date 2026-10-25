@@ -8,6 +8,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 const DEFAULT_TIMEOUT_PER_RUN_MS = 180_000;
@@ -98,25 +99,48 @@ function sidecarPath(repoRoot) {
   return path.join(repoRoot, '.gatetest', 'adversarial-mutator-restore.json');
 }
 
-function writeSidecar(repoRoot, rel, original) {
+const SKIPPED = 'file changed since the mutator was killed — restore skipped';
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/**
+ * Record the original before the mutant is written, with the sha256 of
+ * both: a restore later writes the original back ONLY over the exact mutant
+ * (review of PR 7018, c3cecb67: without the hashes a restore overwrote a
+ * person's edit and newer content with a stale original).
+ */
+function writeSidecar(repoRoot, rel, original, mutant) {
   const p = sidecarPath(repoRoot);
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ file: rel, original, pid: process.pid, writtenAt: new Date().toISOString() }));
+  fs.writeFileSync(tmp, JSON.stringify({
+    file: rel,
+    original,
+    originalSha256: sha256(original),
+    mutantSha256: sha256(mutant),
+    pid: process.pid,
+    writtenAt: new Date().toISOString(),
+  }));
   fs.renameSync(tmp, p);
 }
 
 function clearSidecar(repoRoot) {
-  try { fs.rmSync(sidecarPath(repoRoot), { force: true }); } catch { /* error-ok — a leftover sidecar is restored next start */ }
+  try { fs.rmSync(sidecarPath(repoRoot), { force: true }); } catch { /* error-ok — a leftover sidecar is handled next start */ }
 }
 
 /**
- * Restore the file a killed run left mutated, if its sidecar is there.
- * Refuses a sidecar naming a path outside repoRoot.
- * @returns {{ restored: string[], errors: string[] }}
+ * Settle a sidecar a killed run left behind:
+ *   - the file holds the exact mutant      → write the original back, remove the sidecar (restored)
+ *   - the file already holds the original  → remove the sidecar (cleared)
+ *   - anything else (an edit, newer content, the file gone, a sidecar
+ *     without hashes or naming a path outside the repo) → touch nothing,
+ *     keep the sidecar, and say so (skipped / errors)
+ * @returns {{ restored: string[], cleared: string[], skipped: string[], errors: string[] }}
  */
 function restoreFromSidecar(repoRoot) {
-  const out = { restored: [], errors: [] };
+  const out = { restored: [], cleared: [], skipped: [], errors: [] };
   const p = sidecarPath(repoRoot);
   if (!fs.existsSync(p)) return out;
   let side;
@@ -131,6 +155,30 @@ function restoreFromSidecar(repoRoot) {
   const inside = rel && !path.isAbsolute(rel) && abs.startsWith(path.resolve(repoRoot) + path.sep);
   if (!inside || typeof side.original !== 'string') {
     out.errors.push(`sidecar ${p} names "${rel}", which is not a file inside ${repoRoot}; not restored, left in place`);
+    return out;
+  }
+  if (typeof side.originalSha256 !== 'string' || typeof side.mutantSha256 !== 'string') {
+    out.skipped.push(rel);
+    out.errors.push(`${rel}: ${SKIPPED} (sidecar ${p} has no hashes, so what the file holds cannot be checked); sidecar kept`);
+    return out;
+  }
+  let current;
+  try {
+    current = fs.readFileSync(abs, 'utf8');
+  } catch (err) {
+    out.skipped.push(rel);
+    out.errors.push(`${rel}: ${SKIPPED} (it cannot be read: ${err.message}); sidecar ${p} kept`);
+    return out;
+  }
+  const now = sha256(current);
+  if (now === side.originalSha256) {
+    clearSidecar(repoRoot);
+    out.cleared.push(rel);
+    return out;
+  }
+  if (now !== side.mutantSha256) {
+    out.skipped.push(rel);
+    out.errors.push(`${rel}: ${SKIPPED} (it is neither the mutant nor the original); sidecar ${p} kept for a human`);
     return out;
   }
   try {
@@ -231,6 +279,7 @@ module.exports = {
   writeSidecar,
   clearSidecar,
   restoreFromSidecar,
+  SIDECAR_SKIPPED: SKIPPED,
   LINT_STYLE_MODULES,
   errorCountByRule,
   classifyMutant,

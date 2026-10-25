@@ -44,7 +44,9 @@
  * asynchronously, so SIGTERM / SIGINT stop it, the file is restored and the
  * run ends NOT CHECKED: terminated (exit 143) without writing another
  * mutant. SIGKILL cannot be handled: the next start, or
- * `--restore-only`, restores from the sidecar. Run it on a checkout no
+ * `--restore-only`, restores from the sidecar — only when the file still
+ * holds the exact mutant (sha256); any other content is left alone, the
+ * sidecar kept, and the run is NOT CHECKED. Run it on a checkout no
  * other job is reading.
  *
  * RESILIENCE: never throws. Per-mutation failures are counted as
@@ -65,7 +67,7 @@ const MutationEngine = require('../../../../src/core/mutation-engine.js');
 const { notCheckedLines } = require('./not-checked.js');
 const {
   DEFAULT_TIMEOUT_PER_RUN_MS, gateArgs, runGate, parseJsonSafe, sidecarPath, writeSidecar, clearSidecar,
-  restoreFromSidecar, LINT_STYLE_MODULES, errorCountByRule, classifyMutant, mutationWasCaught,
+  restoreFromSidecar, SIDECAR_SKIPPED, LINT_STYLE_MODULES, errorCountByRule, classifyMutant, mutationWasCaught,
 } = require('./mutator-gate.js');
 
 const DEFAULT_MAX_FILES = 6;
@@ -183,7 +185,11 @@ async function run(opts = {}) {
   result.recoveredFromSidecar = recovered.restored;
   for (const e of recovered.errors) result.errors.push(e);
   if (recovered.errors.length > 0) {
-    result.notChecked.push({ input: 'sidecar', reason: `a previous run's sidecar could not be restored (${recovered.errors[0]}), so nothing was mutated` });
+    // An unresolved sidecar: mutating now would overwrite it (and its file).
+    const reason = recovered.skipped.length > 0
+      ? `${recovered.skipped.join(', ')}: ${SIDECAR_SKIPPED}; the sidecar ${sidecarPath(repoRoot)} is kept for a human, and nothing was mutated`
+      : `a previous run's sidecar could not be restored (${recovered.errors[0]}), so nothing was mutated`;
+    result.notChecked.push({ input: 'sidecar', reason });
     return result;
   }
 
@@ -261,7 +267,7 @@ async function run(opts = {}) {
 
         let mut;
         try {
-          writeSidecar(repoRoot, rel, source);
+          writeSidecar(repoRoot, rel, source, mutated);
           fs.writeFileSync(abs, mutated, 'utf8');
           result.gateRuns++;
           mut = await runGate(repoRoot, suite, timeoutMs, { ...gateOpts, file: rel });
@@ -451,8 +457,9 @@ function restoreOnlyCli(argv) {
   const repoRoot = i >= 0 && argv[i + 1] ? path.resolve(argv[i + 1]) : process.cwd();
   const r = restoreFromSidecar(repoRoot);
   for (const f of r.restored) process.stdout.write(`restored ${f} from ${sidecarPath(repoRoot)}\n`);
-  for (const e of r.errors) process.stderr.write(`${e}\n`);
-  if (!r.restored.length && !r.errors.length) process.stdout.write('no mutator sidecar: nothing to restore\n');
+  for (const f of r.cleared) process.stdout.write(`${f} already holds its original; removed the sidecar\n`);
+  for (const e of r.errors) process.stderr.write(`NOT CHECKED: ${e}\n`);
+  if (!r.restored.length && !r.cleared.length && !r.errors.length) process.stdout.write('no mutator sidecar: nothing to restore\n');
   return r.errors.length ? 1 : 0;
 }
 
