@@ -117,3 +117,14 @@ describe('(2) money routing: a money word needs money', () => {
   ];
   for (const q of money) it(`money_action: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
 });
+
+describe('(3) "refundable" is a refund question', () => {
+  const { terms } = require('../website/app/lib/support/facts');
+  it('folds to the term the refund facts use', () => {
+    assert.deepEqual(terms('refundable'), ['refund']);
+    assert.deepEqual(terms('non-refundable'), ['non', 'refund']);
+  });
+  it('"what is not refundable" quotes what is not grounds for a refund', () => {
+    assert.ok(ids('what is not refundable').includes('refunds.not-grounds-for-refund'), ids('what is not refundable').join(', '));
+  });
+});

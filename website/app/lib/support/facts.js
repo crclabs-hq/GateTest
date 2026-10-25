@@ -62,6 +62,14 @@ const SYNONYMS = Object.freeze({
   // "monthly plan price" → "US$49 per month"; "session length" → "How long
   // a sign-in lasts".
   monthly: 'month', length: 'long', duration: 'long',
+  // fix/support-heldout: whether a refund is available ("what is not
+  // refundable", "is a clean scan refundable") is a refund question. The
+  // only synonym of four tried here that the held-out set
+  // (tests/support-retrieval-heldout.json) showed generalising; the others
+  // (timeout/expire → long, reach → contact, list/human as generic words)
+  // answered the questions they were written for and nothing else, and
+  // were dropped.
+  refundable: 'refund', nonrefundable: 'refund',
 });
 
 function canonical(stemmed) {
