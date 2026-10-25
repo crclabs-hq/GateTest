@@ -22,7 +22,8 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { recordDismissal, clientIp, VALID_REASONS } from "@/app/lib/finding-feedback-store";
+import { recordDismissal, VALID_REASONS } from "@/app/lib/finding-feedback-store";
+import { clientIp } from "@lib/client-ip";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
   createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
@@ -82,7 +83,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const ip = clientIp(req.headers);
+  const ip = clientIp(req);
 
   const result = await recordDismissal({
     scanId: body.scanId,

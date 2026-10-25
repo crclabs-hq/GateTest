@@ -25,8 +25,8 @@ import {
   buildAdminCookieHeader,
   buildAdminClearCookieHeader,
 } from "@/app/lib/admin-auth";
+import { clientIp } from "@lib/client-ip";
 import {
-  clientIp,
   checkLockout,
   recordFailure,
   recordSuccess,
@@ -56,7 +56,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const ip = clientIp(req.headers);
+  const ip = clientIp(req);
   const userAgent = req.headers.get("user-agent");
 
   // Pre-flight lockout check. If the IP is already locked, return 429

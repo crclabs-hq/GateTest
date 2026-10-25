@@ -113,6 +113,10 @@ const OPTIONAL = [
   // Read through the medic's injected `env`; listed here, not in IGNORED,
   // so the secrets panel can show and set them: unset DISABLES the rung.
   "GATETEST_MEDIC_DAILY_AI_BUDGET_USD", "GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP", "GATETEST_MEDIC_SURGEON_REPO",
+  // Which forwarded-for entry is the client (lib/client-ip.js, read from
+  // the repo-root lib/, so the drift walk below does not see it —
+  // tests/client-ip.test.js pins these two names instead).
+  "GATETEST_TRUSTED_PROXY_HOPS", "GATETEST_TRUSTED_PROXY_CIDRS",
 ];
 
 // One `why` per OPTIONAL name — the secrets panel shows it next to the row.
@@ -173,6 +177,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SSH_PASSWORD", why: "self-heal SSH password fallback" },
   { name: "GATETEST_SSH_HOSTNAMES", why: "comma list of the public hostnames GATETEST_SSH_HOST serves — self-heal runs only for a scan of one of these; unset means it never runs (so scanning someone else's domain cannot run playbooks on our box)" },
   { name: "GATETEST_SECRETS_MASTER_KEY_NEXT", why: "only during a master-key rotation: new writes use it, reads accept both (docs/ops/secrets-panel.md)" },
+  { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (coolify Traefik alone, Cloudflare DNS-only). Set 2 only if a second proxy of ours (a gateway in front of Traefik, or Cloudflare proxying) appends too" },
+  { name: "GATETEST_TRUSTED_PROXY_CIDRS", why: "alternative to the hop count: comma list of our proxies' addresses/CIDRs (e.g. a CDN's published ranges); the forwarded-for chain is walked from the right past them. When set it replaces GATETEST_TRUSTED_PROXY_HOPS; unset uses the hop count" },
 ];
 const OPTIONAL_WHY = Object.freeze(Object.fromEntries(OPTIONAL_WHY_LIST.map((v) => [v.name, v.why])));
 

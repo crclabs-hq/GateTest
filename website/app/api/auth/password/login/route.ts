@@ -20,9 +20,10 @@ import { NextRequest } from "next/server";
 import { login } from "@/app/lib/password-auth-core";
 import { safeNext } from "@/app/lib/session-gate";
 import {
-  answer, clientIp, csrfOk, mailer, origin, passwordAuthEnabled, readFields, redirectTo,
+  answer, csrfOk, mailer, origin, passwordAuthEnabled, readFields, redirectTo,
   sessionSecret, signInCookie, store, CSRF_FAIL, UNAVAILABLE,
 } from "@/app/lib/password-auth-http";
+import { clientIp } from "@lib/client-ip";
 import { cookies } from "next/headers";
 import { CLAIM_COOKIE, saveClaimOnSignIn } from "@/app/lib/scan-claim-server";
 

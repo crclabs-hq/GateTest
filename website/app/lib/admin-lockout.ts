@@ -81,19 +81,11 @@ async function ensureSchema(): Promise<void> {
   return _initPromise;
 }
 
-// ---------------------------------------------------------------------------
-// IP extraction — Vercel passes Cloudflare/X-Forwarded-For headers
-// ---------------------------------------------------------------------------
-
-export function clientIp(headers: Headers): string {
-  const fwd = headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  const real = headers.get("x-real-ip");
-  if (real) return real.trim();
-  const cf = headers.get("cf-connecting-ip");
-  if (cf) return cf.trim();
-  return "unknown";
-}
+// The IP every function below is keyed on comes from lib/client-ip.js
+// clientIp() at the call site — the one definition of the client address.
+// (Until 2026-10-25 this file had its own reader that took the FIRST
+// forwarding-header entry, which the client writes: anyone could dodge the
+// lockout, or lock an admin's address out, with one typed header.)
 
 // ---------------------------------------------------------------------------
 // Public API

@@ -33,7 +33,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { resolveGithubToken } from "@/app/lib/github-app";
-import { clientIp } from "@/app/lib/finding-feedback-store";
+import { clientIp } from "@lib/client-ip";
 
 type Sql = ReturnType<typeof getDb>;
 
@@ -159,7 +159,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const event: FeedbackEvent = { ...validated.event, ip: clientIp(req.headers) };
+  const event: FeedbackEvent = { ...validated.event, ip: clientIp(req) };
   let sql: Sql;
   let rowId: string | null;
   try {

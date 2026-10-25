@@ -42,6 +42,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
+import { clientIp } from "@lib/client-ip";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -96,14 +97,6 @@ function checkRate(ip: string, method: "GET" | "PUT"): boolean {
   return true;
 }
 
-function getIp(req: NextRequest): string {
-  return (
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    req.headers.get("x-real-ip") ||
-    "unknown"
-  );
-}
-
 // ─── GET — return high-confidence recipes ──────────────────────────────
 //
 // Query params (all optional — filters apply if present):
@@ -119,7 +112,7 @@ function getIp(req: NextRequest): string {
 // (recipe-store-remote) and the /trust page read it with no credential; it serves
 // aggregate community recipes, never per-customer data. Rate limited above.
 export async function GET(req: NextRequest) {
-  const ip = getIp(req);
+  const ip = clientIp(req);
   if (!checkRate(ip, "GET")) {
     return NextResponse.json(
       { recipes: [], reason: "rate-limited" },
@@ -202,7 +195,7 @@ export async function GET(req: NextRequest) {
 //     confidenceDelta?: number
 //   }
 export async function PUT(req: NextRequest) {
-  const ip = getIp(req);
+  const ip = clientIp(req);
   if (!checkRate(ip, "PUT")) {
     return NextResponse.json(
       { ok: false, reason: "rate-limited" },

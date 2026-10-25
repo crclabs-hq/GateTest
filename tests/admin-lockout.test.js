@@ -1,82 +1,52 @@
 // =============================================================================
 // ADMIN LOCKOUT — UNIT TESTS
 // =============================================================================
-// Tests the pure-helper aspects (clientIp parsing, graceful-degradation
-// when DATABASE_URL is unset). DB-integration paths require a live
-// Postgres and are tested via the existing db.test.js suite + at deploy
-// time.
+// Tests the lockout key (the client IP, from lib/client-ip.js) and pins the
+// lockout policy. DB-integration paths require a live Postgres and are
+// tested via the existing db.test.js suite + at deploy time.
 // =============================================================================
 
 'use strict';
 
-const { describe, it, before, after } = require('node:test');
+const { describe, it } = require('node:test');
 const assert = require('node:assert');
-
-// We require via the compiled TS path through Next's tsx — but for unit
-// tests we import via tsx not necessary; the helpers we touch (clientIp)
-// are pure. Use a tiny CommonJS shim:
-function loadModule() {
-  // Set DATABASE_URL to undefined to exercise the graceful-degradation path
-  delete process.env.DATABASE_URL;
-  // Use ts-node-less approach: read + eval is too risky. Instead, we
-  // reimplement clientIp inline here so the unit test is self-contained.
-  // The real export contract is validated by the integration test plus
-  // the website build step (which type-checks the import in the route).
-  return null;
-}
-
-// Inline copy of clientIp from admin-lockout.ts. Kept identical — if the
-// real implementation drifts, the test fails on the next sweep.
-function clientIp(headers) {
-  const get = (h) => (typeof headers.get === 'function' ? headers.get(h) : headers[h]);
-  const fwd = get('x-forwarded-for');
-  if (fwd) return fwd.split(',')[0].trim();
-  const real = get('x-real-ip');
-  if (real) return real.trim();
-  const cf = get('cf-connecting-ip');
-  if (cf) return cf.trim();
-  return 'unknown';
-}
-
-before(() => { loadModule(); });
-after(() => { /* leave DATABASE_URL as test left it */ });
+const { clientIp } = require('../lib/client-ip');
 
 // ---------------------------------------------------------------------------
-// clientIp
+// The lockout key
 // ---------------------------------------------------------------------------
+//
+// Until 2026-10-25 this file tested an inline COPY of admin-lockout.ts's own
+// reader, which took the first X-Forwarded-For entry — the one the client
+// writes. With it, an attacker dodged the lockout with a fresh header per
+// guess, or locked the admin's own address out by naming it. The lockout now
+// keys on the one definition, tested here through the real module.
 
-describe('admin-lockout — clientIp', () => {
-  it('prefers x-forwarded-for (first IP)', () => {
-    const headers = {
-      'x-forwarded-for': '203.0.113.1, 10.0.0.1, 192.168.1.1',
-      'x-real-ip': '10.0.0.99',
-    };
-    assert.strictEqual(clientIp(headers), '203.0.113.1');
+describe('admin-lockout — the key cannot be chosen by the client', () => {
+  const env = {}; // the production default: one trusted hop (coolify Traefik)
+  const viaProxy = (sent, peer) => ({ headers: new Headers({ 'x-forwarded-for': sent ? `${sent}, ${peer}` : peer }) });
+
+  it('CONTROL PAIR — guesses with rotating spoofed headers all charge the attacker; the admin keeps their own key', () => {
+    const attacker = '203.0.113.66';
+    const admin = '198.51.100.20';
+    const keys = new Set(['1.1.1.1', '2.2.2.2', admin].map((s) => clientIp(viaProxy(s, attacker), { env })));
+    assert.deepStrictEqual([...keys], [attacker], 'every guess lands on the attacker\'s key, including one naming the admin');
+    assert.strictEqual(clientIp(viaProxy(undefined, admin), { env }), admin, 'control: the admin\'s own request is the admin\'s key');
   });
 
-  it('falls back to x-real-ip when x-forwarded-for missing', () => {
-    const headers = { 'x-real-ip': '198.51.100.7' };
-    assert.strictEqual(clientIp(headers), '198.51.100.7');
+  it('X-Real-IP and CF-Connecting-IP are not believed (Cloudflare is DNS-only)', () => {
+    const h = new Headers({ 'x-real-ip': '10.0.0.99', 'cf-connecting-ip': '198.51.100.20' });
+    assert.strictEqual(clientIp({ headers: h }, { env }), 'unknown');
   });
 
-  it('falls back to cf-connecting-ip when others missing', () => {
-    const headers = { 'cf-connecting-ip': '198.51.100.20' };
-    assert.strictEqual(clientIp(headers), '198.51.100.20');
-  });
-
-  it('returns "unknown" when no IP headers present', () => {
-    assert.strictEqual(clientIp({}), 'unknown');
-  });
-
-  it('trims whitespace from forwarded-for entries', () => {
-    const headers = { 'x-forwarded-for': '   203.0.113.5    ,    10.0.0.1   ' };
-    assert.strictEqual(clientIp(headers), '203.0.113.5');
-  });
-
-  it('works with a real fetch-style Headers object', () => {
-    const h = new Headers();
-    h.set('x-forwarded-for', '203.0.113.99');
-    assert.strictEqual(clientIp(h), '203.0.113.99');
+  it('the lockout module no longer has a reader of its own; the route takes the one definition', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const lockout = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'admin-lockout.ts'), 'utf8');
+    const route = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'api', 'admin', 'auth', 'route.ts'), 'utf8');
+    assert.doesNotMatch(lockout, /function\s+clientIp\b|x-forwarded-for/i);
+    assert.match(route, /import\s*\{\s*clientIp\s*\}\s*from\s*["']@lib\/client-ip["']/);
+    assert.match(route, /const ip = clientIp\(req\);/);
   });
 });
 

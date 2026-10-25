@@ -243,6 +243,18 @@ with router `gatetest-web` → service `gatetest-web` → a **single-server**
 correction to this runbook, not to `CLAUDE.md` — the doctrine there still
 describes the intended Tallrig end state and is left as-is.)
 
+**The client IP depends on this topology.** Every per-IP limit and the admin
+lockout key on `lib/client-ip.js`, which reads X-Forwarded-For from the
+RIGHT and skips `GATETEST_TRUSTED_PROXY_HOPS` proxies (default 1: Traefik
+alone, Cloudflare DNS-only). Traefik appends the TCP peer it accepted, so the
+last entry is the client no matter what the client sent. **Any change to the
+front door changes that number in the same step:** a second proxy of ours
+that appends (the Tallrig gateway placed in FRONT of Traefik, or Cloudflare
+proxying turned on) → `GATETEST_TRUSTED_PROXY_HOPS=2`, or list its ranges in
+`GATETEST_TRUSTED_PROXY_CIDRS`; the gateway REPLACING Traefik → still 1.
+Too low a number keys every request on the proxy's own address (one shared
+bucket); too high lets a client choose its key again.
+
 `blue-green-restart.sh` calls an external command,
 `PULL_DEPLOY_PROXY_SWITCH_CMD` (default `scripts/deploy/switch-proxy.sh`),
 as `"$CMD" <port> <expected-commit>`. **`switch-proxy.sh` implements the real
