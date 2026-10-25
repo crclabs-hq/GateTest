@@ -1,0 +1,119 @@
+// =============================================================================
+// SUPPORT AGENT — precision fixes from the independent review of PR 7011
+// (comment fcc10bc8), fix/support-heldout. Written red first on
+// gluecron/main 679850a3:
+//   (1) a wrong fact quoted with confidence is worse than "can't answer":
+//       a question that names a subject the chosen facts never mention
+//       gets the can't-answer line
+//   (2) a word one edit from a money stem, or a money verb acting on
+//       something that is not paid for, is not a money action — and every
+//       money action pinned before still is
+// =============================================================================
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+
+const { retrieve } = require('../website/app/lib/support/facts');
+const { classify } = require('../website/app/lib/support/intent');
+const { handleChat } = require('../website/app/lib/support/chat-handler');
+const { COPY } = require('../website/app/lib/support/copy');
+
+const ids = (q) => retrieve(q).map(({ fact }) => fact.id);
+
+async function statelessReply(message) {
+  const r = await handleChat({
+    body: { message }, session: null, clientIp: () => '203.0.113.9', env: {},
+    getSql: () => { throw new Error('the flag-off path must not open the database'); },
+    statelessLimiter: { check: async () => ({ allowed: true }) },
+  });
+  assert.equal(r.status, 200);
+  return r.body;
+}
+
+describe('(1) no wrong fact quoted with confidence', () => {
+  // [question, the wrong fact main quoted]
+  const wrong = [
+    ['is wordpress free', 'refunds.free-cli-tool'], // the WordPress report costs US$19
+    ['what is the duration of a scan', 'refunds.scan-did-not-complete'], // "long-term" in the policy
+    ['effective date of the privacy policy', 'refunds.effective'], // the REFUND policy's date
+  ];
+  for (const [q, was] of wrong) {
+    it(`${JSON.stringify(q)}: can't-answer, not ${was}`, async () => {
+      assert.deepEqual(ids(q), []);
+      const body = await statelessReply(q);
+      assert.equal(body.text.split('\n')[0], COPY.unchecked, body.text);
+      assert.deepEqual(body.citations, []);
+    });
+  }
+
+  // The rule needs the subject to be named AND missing: these keep their facts.
+  const kept = [
+    ['WordPress health check price', 'price.wp_health'],
+    ['Is the CLI free?', 'refunds.free-cli-tool'],
+    ['difference between quick scan and full scan', 'tier.quick'],
+    ['difference between quick scan and full scan', 'tier.full'],
+    ['How long does a sign-in last?', 'session.length'],
+    ['How long does the AI provider keep my data?', 'privacy.ai_retention'],
+    ['Do you run my code on your servers?', 'privacy.hosted_unsafe_modules'],
+    ['privacy policy', 'legal.pages'],
+  ];
+  for (const [q, id] of kept) {
+    it(`${JSON.stringify(q)} → ${id}`, () => assert.ok(ids(q).includes(id), `${q} → ${ids(q).join(', ')}`));
+  }
+
+  it('a sales question still quotes the sales status beside the tier it names', async () => {
+    const r = await handleChat({
+      body: { message: 'Can I buy a Full Scan today?' }, session: null, clientIp: () => '203.0.113.9', env: { GATETEST_SALES_PAUSED: '1' },
+      getSql: () => { throw new Error('no database'); }, statelessLimiter: { check: async () => ({ allowed: true }) },
+    });
+    assert.ok(r.body.citations.some((c) => c.id === 'runtime.sales'), JSON.stringify(r.body.citations));
+  });
+});
+
+describe('(2) money routing: a money word needs money', () => {
+  const notMoney = [
+    // one edit from a money stem, with no money in the message
+    'I refound the bug',
+    'please refind my last report',
+    // a money verb acting on something not paid for
+    'can you cancel the scheduled scan?',
+    'cancel the nightly scan',
+    'upgrade the cli',
+    'downgrade node',
+    'upgrade to node 20',
+    'unsubscribe from the newsletter',
+    'I want to unsubscribe from the newsletter',
+    'credit my team in the docs',
+    'reverse the order of findings',
+    'can you reverse the order of findings?',
+  ];
+  for (const q of notMoney) it(`question: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'question'));
+
+  const money = [
+    // misspelt, with money in the message, as a noun, or as the whole request
+    'can i get a rfeund for my scan',
+    'refind my $99',
+    'pls refnud',
+    'refudn please',
+    'can i get a rfeund',
+    'i want a reufnd',
+    'canecl my plan',
+    'downgarde me',
+    'downgarde please',
+    // the verb acts on something paid for, a person, or nothing
+    'upgrade me to forensic',
+    'upgrade the cli to the pro plan',
+    'can you credit my account',
+    'reverse the charge on my card',
+    'unsubscribe me from continuous',
+    'unsubscribe me',
+    'unsubscribe',
+    'i want to upgrade',
+    'how do I upgrade my plan',
+    'cancel my scan subscription',
+    'cancel the $49 plan',
+    'please cancel my continuous subscription',
+    'return my order',
+  ];
+  for (const q of money) it(`money_action: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
+});

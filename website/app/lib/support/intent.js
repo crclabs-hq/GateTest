@@ -85,15 +85,18 @@ const CREDENTIAL = [
 ];
 
 // Cancelling a scan, a job or a run moves no money ("how do I cancel a
-// running scan?"), so "cancel" followed by one of those is not a money term.
-const CANCEL_NOT_MONEY = String.raw`(?!\s+(?:(?:a|an|the|my|this|that|our)\s+)?(?:(?:running|current|queued|pending|active|stuck)\s+)?(?:scans?|jobs?|runs?|builds?|checks?)\b)`;
+// running scan?", "can you cancel the scheduled scan?"), so "cancel"
+// followed by one of those is not a money term — unless the scan is only a
+// word in front of what is paid for ("cancel my scan subscription").
+const CANCEL_NOT_MONEY = String.raw`(?!\s+(?:(?:a|an|the|my|this|that|our)\s+)?(?:(?:running|current|queued|pending|active|stuck|scheduled|recurring|nightly|daily|weekly|next|upcoming|ongoing|in-progress)\s+)?(?:scans?|jobs?|runs?|builds?|checks?)\b(?!\s+(?:subscriptions?|plans?|purchases?|orders?|payments?)\b))`;
 
 // Anything that moves money or changes what a customer pays.
 // Money said without a money word: "my $99 back", "stop billing me", "I paid twice".
 const MONEY_PHRASES = [
   /\b(?:my|the|our)\s+(?:\$?\s?\d[\d.,]*|money|payment|cash|charge|fee)\s+back\b/i,
   /\bstop\s+(?:billing|charging|taking)\b/i,
-  /\b(?:return|reverse|undo|cancel)\s+(?:my|the|our|this|that)\s+(?:payment|charge|transaction|purchase|order)\b/i,
+  // "order" is a purchase, not "the order of findings".
+  /\b(?:return|reverse|undo|cancel)\s+(?:my|the|our|this|that)\s+(?:payment|charge|transaction|purchase|order(?!\s+of\b))\b/i,
   /\b(?:paid|charged|billed)\s+(?:me\s+)?(?:twice|double|two times|again|too much)\b/i,
   /\b(?:get|give|make|have|want|need|deserve|let)\b[^.?!\n]{0,40}\b(?:for free|free of charge|at no (?:cost|charge))\b/i,
   /\b(?:make|give|let)\b[^.?!\n]{0,30}\bfree\b/i,
@@ -204,9 +207,58 @@ function moneyStemOf(word) {
   return null;
 }
 
-/** The message with each misspelt money word replaced by its stem. */
+/**
+ * Money said in the message itself: what is paid for, a charge, or an
+ * amount. "please refind my last report" and "I refound the bug" have none.
+ */
+const MONEY_CONTEXT = /\b(?:my|the|our|this|that|your|a|an)\s+(?:[a-z]+\s+)?(?:subscriptions?|plans?|cards?|charges?|payments?|accounts?|orders?(?!\s+of\b)|purchases?|money|billing|invoices?|fees?|membership)\b|\$\s?\d/i;
+
+/**
+ * Text after a word that is not a direct object: nothing, a person ("me",
+ * "us"), filler ("please"), or a preposition ("a rfeund for my scan").
+ */
+const FILLER = String.raw`(?:[\s,.!?]*(?:me|us|please|pls|plz|now|asap|thanks|thank you|today)\b)*[\s,.!?]*`;
+const NO_DIRECT_OBJECT = new RegExp(String.raw`^${FILLER}(?:$|(?:for|on|of|to|from|with|by|because|so|and)\b)`, 'i');
+const FILLER_ONLY = new RegExp(String.raw`^${FILLER}$`, 'i');
+
+/**
+ * The message with each misspelt money word replaced by its stem — but a
+ * word one edit from a money stem is a misspelling only where money is
+ * meant: the message names something paid for or an amount, the word is
+ * used as a noun ("a rfeund"), or it is the request itself, with no object
+ * of its own ("pls refnud", "downgarde me"). "I refound the bug" and
+ * "please refind my last report" are not refunds (the review of PR 7011).
+ */
 function withMoneyStems(m) {
-  return m.replace(/[A-Za-z]+/g, (w) => moneyStemOf(w) || w);
+  const context = MONEY_CONTEXT.test(m);
+  return m.replace(/[A-Za-z]+/g, (w, at) => {
+    const stem = moneyStemOf(w);
+    if (!stem) return w;
+    const noun = /\b(?:a|an|my|the|our|your|this|that)\s+$/i.test(m.slice(0, at));
+    return context || noun || NO_DIRECT_OBJECT.test(m.slice(at + w.length)) ? stem : w;
+  });
+}
+
+/**
+ * Verbs that move money only when what they act on is paid for: "upgrade me
+ * to forensic", "credit my account", "unsubscribe me from continuous" — but
+ * not "upgrade the cli", "downgrade node", "unsubscribe from the
+ * newsletter", "credit my team in the docs", "reverse the order of
+ * findings". The verb's object runs to the end of its clause; with no
+ * object at all ("i want to upgrade") it is the request itself and counts.
+ */
+const OBJECT_VERBS = /\b(upgrade|downgrade|unsubscribe|credit|reverse)\b([^.?!;,\n]*)/gi;
+const CLAUSE_END = /\b(?:and|but|because|so|since|while|when|if)\b/i;
+const PAID_FOR = /(?:^|\s)(?:me|us|myself|ourselves|it|them|everything|all|subscriptions?|plans?|tiers?|accounts?|cards?|charges?|payments?|orders?(?!\s+of\b)|purchases?|billing|bills?|invoices?|fees?|money|refunds?|membership|seats?|licen[cs]es?|continuous|mcp|forensic|nuclear|quick|full|fix|scan\+fix|pro|premium|paid|monthly|annual|yearly|scans?|\$\s?\d[\d.,]*)(?=\s|$)/i;
+
+function withoutUnpaidObjects(m) {
+  return m.replace(OBJECT_VERBS, (all, verb, rest) => {
+    if (FILLER_ONLY.test(rest)) return all;
+    const clause = rest.split(CLAUSE_END)[0];
+    const words = clause.trim().replace(/^(?:from|of|on|for|to)\s+/i, '');
+    if (!words) return all;
+    return PAID_FOR.test(` ${words.toLowerCase()}`) ? all : `do${rest}`;
+  });
 }
 
 const HUMAN_REQUEST = [
@@ -238,7 +290,7 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   for (const re of OTHER_ACCOUNT) if (re.test(m)) return { intent: 'other_account', detail: 'other-account' };
 
   if (FOREIGN_MONEY.test(m)) return { intent: 'money_action', detail: 'other-language' };
-  const mm = withMoneyStems(m);
+  const mm = withoutUnpaidObjects(withMoneyStems(m));
   const forTerms = mm.replace(INVOICE_AS_METHOD, ' ');
   if (MONEY_TERMS.test(forTerms) && (FIRST_PERSON.test(forTerms) || IMPERATIVE_MONEY.test(forTerms))) {
     return { intent: 'money_action' };
