@@ -227,6 +227,9 @@ const IGNORED = [
       'GITHUB_REPOSITORY', 'GITHUB_WORKSPACE', 'GITHUB_SHA', 'PULL_DEPLOY_STATUS_FILE',
       'GITHUB_RUN_ID', 'GITHUB_SERVER_URL', 'GITHUB_API_URL', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH', 'GITHUB_BASE_REF', 'CI',
       'NO_COLOR', 'FORCE_COLOR', 'NODE_TEST_CONTEXT', 'GATETEST_BUILD_COMMIT',
+      // Set by scripts/run-tests.js per test file so test runs never write
+      // into the flywheel store the nightly trainer reads (src/core/telemetry-home.js).
+      'GATETEST_TELEMETRY_DIR',
       // Node's own extra-CA variable, read (never set) by src/core/tls-intercept.js
       // to tell a local intercepting proxy's certificate from the site's.
       'NODE_EXTRA_CA_CERTS'],
