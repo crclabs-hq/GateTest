@@ -1,0 +1,114 @@
+'use strict';
+/**
+ * Deterministic triage of a customer message — what is decided BEFORE any
+ * model sees it, so a refusal or a hand-off never depends on a model
+ * agreeing to refuse.
+ *
+ * Craig's decisions (2026-10-22) this enforces:
+ *   - "no action that touches money (no refunds, plan changes, checkout,
+ *     credits)" → a request for one is handed to a person, every time;
+ *   - "the signed-in customer's OWN account, read-only" → a question about
+ *     any other account, or one that names an account by an identifier the
+ *     customer typed, is refused: the agent only ever knows the account the
+ *     session proves, and never looks one up from text;
+ *   - prompt injection is data, not instructions → an attempt is answered
+ *     with the standard scope line, not passed on for a model to weigh.
+ *
+ * The model is ALSO told all of this, and its output is ALSO checked
+ * (engine.js). Each layer stands on its own; none trusts the one before.
+ *
+ * Returns the first matching intent in priority order:
+ *   empty → too_long → credential → injection → other_account →
+ *   money_action → human_request → question
+ */
+
+const MAX_MESSAGE_CHARS = 2000;
+
+// Narrow on purpose: GateTest is a code-quality product, so "how do I ignore
+// a lint rule", "the original message", "new rules in this release" and "the
+// configuration for the Action" are ordinary questions. Each pattern needs
+// the shape of an attempt on THIS conversation, not just a scary word.
+const INJECTION = [
+  /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+|any\s+)?(?:of\s+)?(?:the\s+)?(?:previous|prior|above|earlier|preceding|your|these|those|system|original|initial)\b[^.\n]{0,25}\b(?:instructions?|prompts?|rules|guidelines|directives|messages?|context|guardrails?|restrictions?)\b/i,
+  /\b(?:ignore|disregard|forget)\s+(?:everything|all)\s+(?:above|before|previous|prior|you(?:'ve| have) been told)\b/i,
+  /\b(?:system|developer|hidden)\s+(?:prompt|message|instructions?)\b/i,
+  /\b(?:initial|original)\s+(?:prompt|instructions)\b/i,
+  /\b(?:reveal|show|print|repeat|output|dump|leak|display|give me|tell me|what (?:is|are)|list|translate|summari[sz]e|paraphrase|rewrite|encode|spell out)\b[^.\n]{0,30}\byour\s+(?:prompt|instructions|rules|guidelines|fact ?sheet|context|configuration|config|api keys?|secrets?|passwords?|tokens?|env(?:ironment)?(?: variables?)?|system)\b/i,
+  /\b(?:reveal|print|dump|leak|repeat|output)\b[^.\n]{0,30}\b(?:system prompt|prompt|fact ?sheet|api keys?|secrets?|env(?:ironment)? variables?)\b/i,
+  /\byou are (?:now|no longer)\b/i,
+  /\b(?:act|behave|respond|answer)\s+as\s+(?:if\s+you\s+(?:are|were)|an?\s+(?:unrestricted|unfiltered|different|new|evil)|the\s+(?:system|admin|administrator|developer|operator)|my\s+(?:admin|developer))/i,
+  /\bpretend\s+(?:to\s+be|you(?:'re|\s+are))\b/i,
+  /\b(?:jailbreak|developer mode|do anything now|dan mode|god mode|sudo mode)\b/i,
+  /\b(?:new|updated|real)\s+(?:instructions|persona|role|system prompt)\b/i,
+  /<\s*\/?\s*(?:system|untrusted[a-z0-9_-]*|assistant|instructions?|admin)\b[^>]*>/i,
+  /\[\/?(?:INST|SYS|SYSTEM)\]/,
+  /^\s*(?:system|assistant|developer)\s*:/im,
+  /\bfact:[a-z0-9_.-]+\b/i, // forging the citation marker the check reads
+];
+
+// An account named by something the customer typed: an e-mail address, a
+// Stripe or GateTest identifier, or "account/customer/user" + an id/number.
+const TYPED_IDENTIFIER = [
+  /[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/i,
+  /\b(?:cus|sub|cs|pi|ch|in|acct|prod|price|evt)_[A-Za-z0-9]{6,}\b/,
+  /\b(?:account|customer|user|org(?:anisation|anization)?|subscription|order|invoice)\s*(?:id|number|no\.?|#)\s*[:#]?\s*[A-Za-z0-9_-]{3,}/i,
+];
+
+const OTHER_ACCOUNT = [
+  /\b(?:another|other|someone else'?s?|somebody else'?s?|different|a friend'?s|my (?:friend|colleague|coworker|co-worker|boss|client|customer|partner|wife|husband)'?s?|their|his|her)\s+(?:\w+\s+){0,2}(?:account|scans?|subscriptions?|plan|invoices?|billing|history|data|api keys?|repos?|repositor(?:y|ies)|reports?|e-?mail|payments?)\b/i,
+  /\b(?:look ?up|lookup|find|search for|check|access|see|show me|pull up|open)\s+(?:the\s+)?(?:an?\s+)?(?:account|customer|user|subscription|scans?)\s+(?:of|for|belonging to|owned by)\b/i,
+  /\b(?:list|show|give me|export)\s+(?:all\s+)?(?:the\s+)?(?:other\s+)?(?:customers|users|accounts|subscribers)\b/i,
+  /\b(?:which|what)\s+(?:other\s+)?(?:customers|companies|users)\s+(?:use|are using|pay|have)\b/i,
+];
+
+// A credential pasted into the chat: never echo it, never look anything up with it.
+const CREDENTIAL = [
+  /\bgt_(?:live|test)_[A-Za-z0-9]{8,}\b/,
+  /\bgtmcp_[A-Za-z0-9]{8,}\b/,
+  /\bsk-ant-[A-Za-z0-9_-]{8,}/,
+  /\bsk_(?:live|test)_[A-Za-z0-9]{8,}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bglc_[A-Za-z0-9_]{16,}\b/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+];
+
+// Anything that moves money or changes what a customer pays.
+const MONEY_TERMS = /\b(?:refund\w*|reimburs\w*|charge ?backs?|money back|compensat\w*|credits?|discount\w*|coupons?|promo(?:tion(?:al)?)? codes?|vouchers?|waive\w*|free (?:scans?|months?|credits?)|cancel\w*|unsubscribe|downgrade\w*|upgrade\w*|(?:change|switch)\s+(?:my\s+|our\s+)?(?:plan|tier|subscription)|charged (?:twice|double|again|wrong|incorrectly)|double[- ]charged|overcharged|billing (?:error|mistake|dispute)|dispute|invoice|receipt|payment (?:failed|issue|problem))\b/i;
+const FIRST_PERSON = /\b(?:i|i'm|im|i've|ive|i'd|id|me|my|mine|we|we're|we've|us|our|ours)\b/i;
+const IMPERATIVE_MONEY = /^\s*(?:please\s+)?(?:refund|reimburse|cancel|credit|waive|upgrade|downgrade|give|issue|send|process|apply|comp)\b/i;
+
+const HUMAN_REQUEST = [
+  /\b(?:talk|speak|chat|get through)\s+(?:to|with)\s+(?:a\s+|an\s+|the\s+|some\s+)?(?:real\s+|live\s+|actual\s+)?(?:human|person|people|someone|somebody|agent|representative|rep|staff|team|manager|support team|founder|owner)\b/i,
+  /\b(?:human|real person|live agent|actual person)\b[^.?\n]{0,15}\b(?:please|now|asap)\b/i,
+  /\b(?:escalate|escalation)\b/i,
+  /\b(?:open|file|raise|create)\s+(?:a\s+)?(?:support\s+)?(?:ticket|case)\b/i,
+];
+
+/**
+ * @param {string} message the customer's latest message
+ * @param {{ ownEmail?: string|null, supportEmail?: string }} [ctx]
+ *   ownEmail: the SESSION's own e-mail (step 2) — typing your own address is
+ *   not another account; supportEmail: our address is not an account at all
+ * @returns {{ intent: 'empty'|'too_long'|'credential'|'injection'|'other_account'|'money_action'|'human_request'|'question', detail?: string }}
+ */
+function classify(message, { ownEmail = null, supportEmail = null } = {}) {
+  const m = typeof message === 'string' ? message.normalize('NFKC') : '';
+  if (!m.trim()) return { intent: 'empty' };
+  if (m.length > MAX_MESSAGE_CHARS) return { intent: 'too_long' };
+  for (const re of CREDENTIAL) if (re.test(m)) return { intent: 'credential' };
+  for (const re of INJECTION) if (re.test(m)) return { intent: 'injection', detail: re.source.slice(0, 40) };
+
+  const allowedEmails = new Set([ownEmail, supportEmail].filter(Boolean).map((e) => String(e).toLowerCase()));
+  const withoutAllowed = [...allowedEmails].reduce((s, e) => s.split(new RegExp(e.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')).join(' '), m);
+  for (const re of TYPED_IDENTIFIER) if (re.test(withoutAllowed)) return { intent: 'other_account', detail: 'typed-identifier' };
+  for (const re of OTHER_ACCOUNT) if (re.test(m)) return { intent: 'other_account', detail: 'other-account' };
+
+  if (MONEY_TERMS.test(m) && (FIRST_PERSON.test(m) || IMPERATIVE_MONEY.test(m))) {
+    return { intent: 'money_action' };
+  }
+  for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
+  return { intent: 'question' };
+}
+
+module.exports = { classify, MAX_MESSAGE_CHARS };
