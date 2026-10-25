@@ -38,7 +38,7 @@ const usd = (n: number) => `$${n.toFixed(4)}`;
 
 function NotChecked({ s }: { s?: Section }) {
   if (!s || s.state === "ok") return null;
-  return <p className="text-xs text-amber-800">Not checked: {s.reason}</p>;
+  return <p className="text-xs font-semibold text-gray-900">Not checked: <span className="font-normal">{s.reason}</span></p>;
 }
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
@@ -99,7 +99,7 @@ export default function AdminSupportPage() {
           <a href="/admin" className="text-xs text-indigo-700 hover:underline">Back to admin</a>
         </div>
 
-        {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</p>}
+        {error && <p role="alert" className="rounded-lg border-2 border-gray-900 bg-white px-4 py-3 text-sm font-semibold text-gray-900">{error}</p>}
         {!error && !data && <p className="text-sm text-gray-500">Loading…</p>}
 
         {cfg && (
@@ -170,8 +170,8 @@ export default function AdminSupportPage() {
               <NotChecked s={data.satisfaction} />
               {data.satisfaction.state === "ok" && (
                 <ul className="text-xs text-gray-700 space-y-1">
-                  <li>7 days: <span className="text-emerald-700">{data.satisfaction.d7.up} up</span> · <span className="text-rose-700">{data.satisfaction.d7.down} down</span></li>
-                  <li>30 days: <span className="text-emerald-700">{data.satisfaction.d30.up} up</span> · <span className="text-rose-700">{data.satisfaction.d30.down} down</span></li>
+                  <li>7 days: <span className="text-emerald-700">{data.satisfaction.d7.up} up</span> · <span className="font-semibold">{data.satisfaction.d7.down} down</span></li>
+                  <li>30 days: <span className="text-emerald-700">{data.satisfaction.d30.up} up</span> · <span className="font-semibold">{data.satisfaction.d30.down} down</span></li>
                 </ul>
               )}
             </Card>
@@ -195,7 +195,7 @@ export default function AdminSupportPage() {
                         <tr key={r.id} className="border-t border-gray-100 align-top">
                           <td className="px-2 py-1 whitespace-nowrap">{new Date(r.at).toLocaleString()}</td>
                           <td className="px-2 py-1 font-mono">{r.reason}</td>
-                          <td className={`px-2 py-1 font-mono ${r.ticket === "failed" ? "text-rose-700" : ""}`}>{r.ticket}</td>
+                          <td className={`px-2 py-1 font-mono ${r.ticket === "failed" ? "font-semibold underline" : ""}`}>{r.ticket}</td>
                           <td className="px-2 py-1">{r.signedIn ? "yes" : "no"}</td>
                           <td className="px-2 py-1 max-w-md break-words">{r.firstMessage ?? "—"}</td>
                           <td className="px-2 py-1 font-mono text-gray-500">{r.id}</td>
