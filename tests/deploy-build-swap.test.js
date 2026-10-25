@@ -30,7 +30,8 @@ function swapBlock(buildStub) {
   const block = SCRIPT.slice(start, end + 'mv website/.next-staging website/.next'.length);
   const build = /\(cd website && npm install[^\n]*\)\n[\s\S]*?npm run build --ignore-scripts\)/;
   assert.match(block, build, 'install, prebuild and build lines present');
-  return `step() { :; }\nAFTER=${AFTER}\n${block.replace(build, buildStub)}`;
+  // BUILD_NODE / BUILD_NPM: what the toolchain step measured before the build.
+  return `step() { :; }\nAFTER=${AFTER}\nBUILD_NODE=v22.22.2\nBUILD_NPM=10.9.7\n${block.replace(build, buildStub)}`;
 }
 
 const dirs = [];
@@ -83,6 +84,19 @@ describe('deploy: build into staging, then swap', () => {
     assert.equal(r.read('website/.next-prev/GATETEST_BUILT_COMMIT').trim(), '4'.repeat(40));
   });
 
+  // 2026-10-25: the build also names the Node and npm that made it (the box
+  // builds with its own system Node, which nobody had measured).
+  it('a successful build is marked with the Node and npm that built it, and that marker moves with the swap', () => {
+    const r = run((dir) => {
+      fs.mkdirSync(path.join(dir, 'website/.next'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'website/.next/BUILD_ID'), 'old');
+      fs.writeFileSync(path.join(dir, 'website/.next/GATETEST_BUILT_TOOLCHAIN'), 'node=v20.18.0\nnpm=10.8.2\n');
+    }, NEW_BUILD);
+    assert.equal(r.status, 0);
+    assert.equal(r.read('website/.next/GATETEST_BUILT_TOOLCHAIN'), 'node=v22.22.2\nnpm=10.9.7\n');
+    assert.equal(r.read('website/.next-prev/GATETEST_BUILT_TOOLCHAIN'), 'node=v20.18.0\nnpm=10.8.2\n');
+  });
+
   it('a failed build leaves the serving build AND its marker exactly as they were', () => {
     const r = run((dir) => {
       fs.mkdirSync(path.join(dir, 'website/.next'), { recursive: true });
@@ -92,6 +106,7 @@ describe('deploy: build into staging, then swap', () => {
     assert.notEqual(r.status, 0);
     assert.equal(r.read('website/.next/GATETEST_BUILT_COMMIT').trim(), '4'.repeat(40), 'the old build still says it is the old commit');
     assert.equal(fs.existsSync(path.join(r.dir, 'website/.next-staging/GATETEST_BUILT_COMMIT')), false, 'a failed build is never marked');
+    assert.equal(fs.existsSync(path.join(r.dir, 'website/.next-staging/GATETEST_BUILT_TOOLCHAIN')), false, 'nor its toolchain');
   });
 
   it('a build that stamped a different commit than the checkout exits 15 and is not swapped', () => {

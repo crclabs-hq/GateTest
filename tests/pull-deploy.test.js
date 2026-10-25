@@ -831,6 +831,12 @@ git fetch -q origin main
 git reset -q --hard "\${PULL_DEPLOY_TARGET_COMMIT:-origin/main}"
 AFTER="$(git rev-parse HEAD)"
 echo "ARGS=$*" >> "\${STUB_RECORD_FILE:?}"
+step toolchain
+echo "[deploy] toolchain: node \${STUB_NODE:-v22.22.0}, npm \${STUB_NPM:-10.9.4}"
+if [ -n "\${STUB_TOOLCHAIN_FAIL:-}" ]; then
+  echo "[deploy] ERROR: toolchain: this box builds with Node \${STUB_NODE:-v22.22.0} but website/package.json requires Node >=20.9.0" >&2
+  exit 17
+fi
 step npm-install-root
 echo "install-line: added 812 packages"
 step build
@@ -844,6 +850,7 @@ fi
 mkdir -p website/.next
 echo built > website/.next/BUILD_ID
 printf '%s\\n' "$AFTER" > website/.next/GATETEST_BUILT_COMMIT
+printf 'node=%s\\nnpm=%s\\n' "\${STUB_NODE:-v22.22.0}" "\${STUB_NPM:-10.9.4}" > website/.next/GATETEST_BUILT_TOOLCHAIN
 step restart
 step health
 echo "[deploy] health: reports $AFTER"
@@ -877,6 +884,7 @@ function makeIncidentBox() {
   fs.mkdirSync(path.join(b.box, 'website', '.next'), { recursive: true });
   fs.writeFileSync(path.join(b.box, 'website', '.next', 'BUILD_ID'), 'v1-build\n');
   fs.writeFileSync(path.join(b.box, 'website', '.next', 'GATETEST_BUILT_COMMIT'), `${v1}\n`);
+  fs.writeFileSync(path.join(b.box, 'website', '.next', 'GATETEST_BUILT_TOOLCHAIN'), 'node=v20.18.0\nnpm=10.8.2\n');
   seedStatus(b.tmp, { before: v1, after: v1, result: 'deployed', serving: v1 });
   const v2 = advanceOriginWithIncidentStub(b.tmp, b.origin);
   return { ...b, v1, v2, failFlag: path.join(b.tmp, 'fail-build'), recordFile: path.join(b.tmp, 'stub-record.txt') };
@@ -1349,4 +1357,166 @@ test('deploy-log-tail: the two redactors leave no debris ("STRIPE_SECRET_KEY=[re
   assert.doesNotMatch(tail, /sk_live_a|bbbbbbbb/);
   assert.doesNotMatch(tail, /\] [A-Z][a-z]+ [A-Za-z ]+\]/, `no half-overwritten marker: ${tail}`);
   assert.match(tail, /^STRIPE_SECRET_KEY=\[redacted:[a-z-]+\]$/m);
+});
+
+// ── the toolchain: what the box builds with, and the build's Node floor ─────
+// 2026-10-25: PR 6987 put a Node-22.15+ generator in the website prebuild and
+// every production deploy failed for an hour. The box builds with its own
+// system Node, which nobody had measured, and the repository declared only
+// engines ">=20". deploy-on-box.sh now prints the Node and npm it builds
+// with, refuses (exit 17, step "toolchain") below website/package.json
+// engines.node before installing anything, and marks the build with them;
+// pull-deploy.sh carries both into the status file.
+
+/** deploy-on-box.sh's toolchain step, run for real, with `node --version` faked on PATH. */
+function runToolchainStep(tmp, { nodeVersion, npmVersion = '10.9.4', engines, noNode = false }) {
+  const fnOf = (name) => {
+    const m = ON_BOX_TEXT.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'));
+    assert.ok(m, `deploy-on-box.sh defines ${name}()`);
+    return m[0];
+  };
+  const start = ON_BOX_TEXT.indexOf('step toolchain');
+  const endText = 'meets the build\'s floor >=$NODE_FLOOR"';
+  const end = ON_BOX_TEXT.indexOf(endText, start);
+  assert.ok(start > 0 && end > start, 'the toolchain step is in deploy-on-box.sh');
+  const work = fs.mkdtempSync(path.join(tmp, 'tc-'));
+  fs.mkdirSync(path.join(work, 'website'));
+  fs.writeFileSync(path.join(work, 'website', 'package.json'), JSON.stringify(engines === undefined ? { name: 'website' } : { name: 'website', engines: { node: engines } }));
+  const bin = path.join(work, 'bin');
+  fs.mkdirSync(bin);
+  // `node --version` is the box's; every other node call (the floor reader) is
+  // real. noNode: a node that cannot run at all (127 for everything) — the
+  // runner's own node may sit anywhere on PATH, so it is shadowed, not removed.
+  const fakeNode = noNode
+    ? '#!/usr/bin/env bash\nexit 127\n'
+    : `#!/usr/bin/env bash\nif [ "\${1:-}" = "--version" ]; then echo "${nodeVersion}"; exit 0; fi\nexec "${process.execPath}" "$@"\n`;
+  fs.writeFileSync(path.join(bin, 'node'), fakeNode, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'npm'), `#!/usr/bin/env bash\necho "${npmVersion}"\n`, { mode: 0o755 });
+  const script = [
+    'set -euo pipefail', fnOf('step'), fnOf('is_version'), fnOf('version_at_least'), fnOf('node_floor'),
+    ON_BOX_TEXT.slice(start, end + endText.length),
+  ].join('\n');
+  return spawnSync('bash', ['-s'], { input: script, cwd: work, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+}
+
+test('toolchain step: prints the box\'s Node and npm, and refuses (exit 17) below website/package.json engines.node — compared as numbers', { skip: !HAVE_BASH && 'bash not available' }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-toolchain-'));
+  try {
+    const ok = runToolchainStep(tmp, { nodeVersion: 'v22.22.2', npmVersion: '10.9.7', engines: '>=20.9.0' });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /^\[deploy\] step: toolchain$/m);
+    assert.match(ok.stdout, /^\[deploy\] toolchain: node v22\.22\.2, npm 10\.9\.7$/m, 'the line pull-deploy.sh reads');
+    assert.match(ok.stdout, /Node v22\.22\.2 meets the build's floor >=20\.9\.0/);
+
+    // The floor itself passes; one patch below it does not (the measured red: Next 16 refuses 20.8.1).
+    assert.equal(runToolchainStep(tmp, { nodeVersion: 'v20.9.0', engines: '>=20.9.0' }).status, 0);
+    const old = runToolchainStep(tmp, { nodeVersion: 'v20.8.1', npmVersion: '10.1.0', engines: '>=20.9.0' });
+    assert.equal(old.status, 17, old.stdout + old.stderr);
+    assert.match(old.stdout, /^\[deploy\] toolchain: node v20\.8\.1, npm 10\.1\.0$/m, 'a refused attempt still names its Node');
+    assert.match(old.stderr, /toolchain: this box builds with Node v20\.8\.1 but website\/package\.json requires Node >=20\.9\.0/);
+    assert.doesNotMatch(old.stdout, /meets the build's floor/);
+
+    // Numbers, not strings: 20.10.0 > 20.9.0, and 20.9.0 < 20.10.0.
+    assert.equal(runToolchainStep(tmp, { nodeVersion: 'v20.10.0', engines: '>=20.9.0' }).status, 0);
+    assert.equal(runToolchainStep(tmp, { nodeVersion: 'v20.9.0', engines: '>=20.10.0' }).status, 17);
+    assert.equal(runToolchainStep(tmp, { nodeVersion: 'v9.99.99', engines: '>=20.9.0' }).status, 17);
+
+    // An unknown floor or an unknown Node is a refusal, never a pass.
+    for (const engines of [undefined, '^20', '>=20', '20.9.0', '>=20.9.0 <23']) {
+      const r = runToolchainStep(tmp, { nodeVersion: 'v22.22.2', engines });
+      assert.equal(r.status, 17, `engines ${JSON.stringify(engines)}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /declares no engines\.node of the form ">=X\.Y\.Z"/);
+    }
+    const garbled = runToolchainStep(tmp, { nodeVersion: 'not-a-version', engines: '>=20.9.0' });
+    assert.equal(garbled.status, 17);
+    assert.match(garbled.stderr, /cannot read this box's Node version/);
+    const none = runToolchainStep(tmp, { noNode: true, engines: '>=20.9.0' });
+    assert.equal(none.status, 17, none.stdout + none.stderr);
+    assert.match(none.stdout, /toolchain: node none, npm 10\.9\.4/);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('toolchain step runs before anything is installed or built; exit 17 is documented', () => {
+  const at = (needle) => {
+    const i = ON_BOX_TEXT.indexOf(needle);
+    assert.ok(i > 0, needle);
+    return i;
+  };
+  assert.ok(at('step toolchain') < at('step build-lock'));
+  assert.ok(at('step toolchain') < at('npm install --no-audit --no-fund'));
+  assert.match(ON_BOX_TEXT, /^# {3}17 {2}toolchain:/m);
+  assert.match(ON_BOX_TEXT, /printf 'node=%s\\nnpm=%s\\n' "\$BUILD_NODE" "\$BUILD_NPM" > website\/\.next-staging\/GATETEST_BUILT_TOOLCHAIN/);
+});
+
+// The floor is what the build really needs: Next 16's own engines.node (the
+// build measured green under the official v20.9.0, v20.10.0, v20.11.0 and
+// v20.18.0 tarballs and refused under v20.8.1 — docs/deploy/PULL-DEPLOY.md).
+// An upgrade that raises Next's floor must raise ours with it.
+const NEXT_PKG = path.join(ROOT, 'website', 'node_modules', 'next', 'package.json');
+test('website/package.json engines.node is at least the installed Next\'s own floor', { skip: !fs.existsSync(NEXT_PKG) && 'website dependencies not installed' }, () => {
+  const ours = JSON.parse(fs.readFileSync(path.join(ROOT, 'website', 'package.json'), 'utf8')).engines.node;
+  const nexts = JSON.parse(fs.readFileSync(NEXT_PKG, 'utf8')).engines.node;
+  const floor = (r) => {
+    const m = /^>=\s*(\d+)\.(\d+)\.(\d+)$/.exec(String(r).trim());
+    assert.ok(m, `engines.node ${r} is of the form >=X.Y.Z`);
+    return m.slice(1).map(Number);
+  };
+  const [a, b] = [floor(ours), floor(nexts)];
+  const cmp = a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  assert.ok(cmp >= 0, `website engines.node ${ours} is below next's ${nexts}`);
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'website', 'package-lock.json'), 'utf8'));
+  assert.equal(lock.packages[''].engines.node, ours, 'the lockfile root entry agrees');
+});
+
+test('toolchain in the status file: a refused attempt names the box\'s Node; a success marks the build with its own; up-to-date carries both', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeIncidentBox();
+  try {
+    // Tick 1: the box's Node is below the floor — refused at step toolchain.
+    const t1 = tick(b, T0, { STUB_TOOLCHAIN_FAIL: '1', STUB_NODE: 'v20.8.1', STUB_NPM: '10.1.0' });
+    assert.equal(t1.r.status, 17, t1.r.stdout + t1.r.stderr);
+    const s1 = readStatus(t1.statusFile);
+    assert.equal(s1.result, 'failed');
+    assert.equal(s1.step, 'toolchain');
+    assert.equal(s1.reason, 'deploy-on-box.sh exited 17 at step toolchain');
+    assert.equal(s1.deployNode, 'v20.8.1');
+    assert.equal(s1.deployNpm, '10.1.0');
+    assert.equal(s1.buildNode, 'v20.18.0', 'the build on disk (v1) still names what built it');
+    assert.equal(s1.buildNpm, '10.8.2');
+    const { readLastPullDeploy } = require('../website/app/lib/pull-deploy-status');
+    const pub = readLastPullDeploy({ filePath: t1.statusFile });
+    assert.equal(pub.deployNode, 'v20.8.1');
+    assert.equal(pub.buildNode, 'v20.18.0');
+
+    // Tick 2: Node upgraded, retried now — deployed, the new build marked with it.
+    const t2 = tick(b, T0 + 1, { PULL_DEPLOY_RETRY_NOW: '1', STUB_NODE: 'v22.22.2', STUB_NPM: '10.9.7' });
+    assert.equal(t2.r.status, 0, t2.r.stdout + t2.r.stderr);
+    const s2 = readStatus(t2.statusFile);
+    assert.equal(s2.result, 'deployed');
+    assert.equal(s2.buildNode, 'v22.22.2');
+    assert.equal(s2.buildNpm, '10.9.7');
+    assert.equal(s2.deployNode, 'v22.22.2');
+
+    // Tick 3: nothing to do — no deploy ran, both are still named.
+    const t3 = tick(b, T0 + 600);
+    assert.equal(t3.r.status, 0, t3.r.stdout + t3.r.stderr);
+    const s3 = readStatus(t3.statusFile);
+    assert.equal(s3.result, 'up-to-date');
+    assert.equal(s3.buildNode, 'v22.22.2');
+    assert.equal(s3.deployNode, 'v22.22.2', 'carried from the last attempt');
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
+test('toolchain in the status file: anything but a bare version is dropped, never spliced into the JSON', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeIncidentBox();
+  try {
+    fs.writeFileSync(path.join(b.box, 'website', '.next', 'GATETEST_BUILT_TOOLCHAIN'), 'node=v20.18.0","x":"y\nnpm=10.8.2 PATH=/opt/secret\n');
+    const t = tick(b, T0, { STUB_TOOLCHAIN_FAIL: '1', STUB_NODE: 'v20.8.1", "evil":"1', STUB_NPM: '10.1.0' });
+    assert.equal(t.r.status, 17, t.r.stdout + t.r.stderr);
+    const s = readStatus(t.statusFile); // parses: nothing was spliced in
+    assert.equal(s.buildNode, '');
+    assert.equal(s.buildNpm, '');
+    assert.equal(s.deployNode, '');
+    assert.equal(s.deployNpm, '10.1.0');
+    assert.equal('x' in s || 'evil' in s, false);
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
 });

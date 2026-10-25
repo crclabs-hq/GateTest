@@ -17,6 +17,8 @@
 //     servingCommit / failedStep; the failing step's logTail comes back ONLY
 //     when the caller asks for it (the admin snapshot), never on the public
 //     /api/platform-status shape
+//   - (2026-10-25) buildNode / buildNpm / deployNode / deployNpm: version
+//     strings or null, and nothing else from the box's environment
 // ============================================================================
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
@@ -79,6 +81,10 @@ describe('pull-deploy-status', () => {
       failedStep: null,
       failedAttempts: null,
       nextRetryAt: null,
+      buildNode: null,
+      buildNpm: null,
+      deployNode: null,
+      deployNpm: null,
     });
   });
 
@@ -125,7 +131,7 @@ describe('pull-deploy-status', () => {
     });
     const _fs = makeFakeFs(new Map([[file, fixture]]));
     const out = readLastPullDeploy({ _fs, filePath: file });
-    assert.deepEqual(Object.keys(out).sort(), ['at', 'builtCommit', 'consecutiveFailures', 'failedAttempts', 'failedStep', 'firstFailedAt', 'from', 'nextRetryAt', 'reason', 'result', 'servingCommit', 'to']);
+    assert.deepEqual(Object.keys(out).sort(), ['at', 'buildNode', 'buildNpm', 'builtCommit', 'consecutiveFailures', 'deployNode', 'deployNpm', 'failedAttempts', 'failedStep', 'firstFailedAt', 'from', 'nextRetryAt', 'reason', 'result', 'servingCommit', 'to']);
     assert.equal(out.result, 'failed');
     assert.match(out.reason, /not a fast-forward/);
     assert.equal(out.consecutiveFailures, 2);
@@ -198,6 +204,36 @@ describe('pull-deploy-status', () => {
     assert.equal(out.failedAttempts, 2);
     assert.equal(out.nextRetryAt, '2026-10-25T07:10:00Z');
     assert.equal('logTail' in out, false);
+  });
+
+  // The box builds with its own system Node (2026-10-25: a Node-22.15+
+  // prebuild failed every deploy for an hour, the box's Node unmeasured).
+  it('the toolchain: the build on disk names its Node and npm, a failed attempt names the Node it ran with', () => {
+    const file = '/var/lib/gatetest/pull-deploy-status.json';
+    const line = JSON.stringify({
+      at: '2026-10-25T06:43:26Z', before: 'a', after: 'b', result: 'failed',
+      reason: 'deploy-on-box.sh exited 17 at step toolchain', step: 'toolchain',
+      buildNode: 'v22.11.0', buildNpm: '10.9.0', deployNode: 'v20.8.1', deployNpm: '10.1.0',
+    });
+    const out = readLastPullDeploy({ _fs: makeFakeFs(new Map([[file, line]])), filePath: file });
+    assert.equal(out.buildNode, 'v22.11.0');
+    assert.equal(out.buildNpm, '10.9.0');
+    assert.equal(out.deployNode, 'v20.8.1');
+    assert.equal(out.deployNpm, '10.1.0');
+    assert.equal(out.failedStep, 'toolchain');
+  });
+
+  it('a toolchain field that is not a bare version string never reaches the public shape', () => {
+    const file = '/var/lib/gatetest/pull-deploy-status.json';
+    for (const bad of ['', 'none', 'v22', 'v22.11.0 /usr/local/bin/node', 'PATH=/opt/secret', '<script>', 22, null]) {
+      const line = JSON.stringify({ at: 'x', before: 'a', after: 'a', result: 'deployed', reason: '', buildNode: bad, buildNpm: bad, deployNode: bad, deployNpm: bad });
+      const out = readLastPullDeploy({ _fs: makeFakeFs(new Map([[file, line]])), filePath: file });
+      for (const k of ['buildNode', 'buildNpm', 'deployNode', 'deployNpm']) assert.equal(out[k], null, `${k} = ${JSON.stringify(bad)}`);
+    }
+    // A line from before the toolchain fields: null, not a crash.
+    const old = readLastPullDeploy({ _fs: makeFakeFs(new Map([[file, FAILED_AT_BUILD]])), filePath: file });
+    assert.equal(old.buildNode, null);
+    assert.equal(old.deployNode, null);
   });
 
   it('a step that is not a plain step word is not echoed', () => {

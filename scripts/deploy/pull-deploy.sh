@@ -104,6 +104,17 @@
 #   attempts     failed (or still-running) deploy attempts at "after"; 0 once
 #                one succeeds
 #   nextRetryAt  when a backoff ends ("" when none is running)
+#   buildNode / buildNpm    the Node and npm that made the build on disk
+#                (GATETEST_BUILT_TOOLCHAIN beside the commit marker); "" when
+#                the build is unmarked
+#   deployNode / deployNpm  the Node and npm the LAST deploy attempt ran with
+#                (deploy-on-box.sh's `[deploy] toolchain:` line), carried from
+#                line to line, so a build that fails — even at the toolchain
+#                step's own Node floor — still names the box's Node. Version
+#                strings only (X.Y.Z), so they are safe on the public
+#                /api/platform-status. 2026-10-25: a Node-22.15+ prebuild
+#                failed every deploy for an hour and the box's Node was
+#                never measured.
 set -euo pipefail
 
 APP_DIR="${GATETEST_APP_DIR:-/opt/gatetest}"
@@ -149,6 +160,8 @@ PREV_FIRST_FAILED_AT="$(prev_status_field firstFailedAt)"
 # existed carries it only as a "deployed" result's "after" (that deploy exited
 # 0); any other old line is unknown, and unknown is never "up-to-date".
 PREV_SERVING="$(prev_status_field serving)"
+PREV_DEPLOY_NODE="$(prev_status_field deployNode)"
+PREV_DEPLOY_NPM="$(prev_status_field deployNpm)"
 if [ -z "$PREV_SERVING" ] && [ "$PREV_RESULT" = "deployed" ]; then
   PREV_SERVING="$(prev_status_field after)"
 fi
@@ -184,6 +197,14 @@ FAILED_STEP=""
 LOG_TAIL_JSON='""'
 BUILT_COMMIT_FILE="${PULL_DEPLOY_BUILT_COMMIT_FILE:-$APP_DIR/website/.next/GATETEST_BUILT_COMMIT}"
 
+# A version string (X.Y.Z, a leading v allowed) or "" — the only shape the
+# toolchain fields ever carry into the status file and the public endpoint.
+version_or_empty() {
+  if [[ "$1" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s' "$1"; fi
+}
+DEPLOY_NODE="$(version_or_empty "$PREV_DEPLOY_NODE")"
+DEPLOY_NPM="$(version_or_empty "$PREV_DEPLOY_NPM")"
+
 # The commit of the build on disk: the marker's first line when it is a full
 # sha AND the build beside it has its BUILD_ID (the file `next build` writes
 # last); "" otherwise. Same marker deploy-on-box.sh's built_commit_of reads.
@@ -197,6 +218,18 @@ built_commit() {
   esac
   [ "${#v}" -eq 40 ] || return 0
   printf '%s' "$v"
+}
+
+# What made the build on disk: `node` or `npm` from GATETEST_BUILT_TOOLCHAIN
+# beside the commit marker (deploy-on-box.sh writes both), and only while
+# that build is a marked one — "" otherwise.
+built_toolchain() {
+  local f v=""
+  f="$(dirname "$BUILT_COMMIT_FILE")/GATETEST_BUILT_TOOLCHAIN"
+  [ -n "$(built_commit)" ] || return 0
+  [ -r "$f" ] || return 0
+  if ! v="$(sed -n "s/^$1=//p" "$f" | head -n1)"; then return 0; fi
+  version_or_empty "$v"
 }
 
 # --- the attempt record (BACKOFF, header) — one key=value per line.
@@ -325,9 +358,10 @@ write_status() {
     *[!a-z-]*) step="" ;;
   esac
 
-  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s,"attempts":%s,"nextRetryAt":"%s"}\n' \
+  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s,"attempts":%s,"nextRetryAt":"%s","buildNode":"%s","buildNpm":"%s","deployNode":"%s","deployNpm":"%s"}\n' \
     "$(date -u +%FT%TZ)" "$BEFORE" "$AFTER" "$RESULT" "$escaped_reason" "$consecutive_failures" "$first_failed_at" "$RUN_ID" \
-    "$(built_commit)" "$SERVING" "$step" "$tail_json" "$(int_or "$ATTEMPTS" 0)" "$NEXT_RETRY_AT" > "$tmp" 2>/dev/null; then
+    "$(built_commit)" "$SERVING" "$step" "$tail_json" "$(int_or "$ATTEMPTS" 0)" "$NEXT_RETRY_AT" \
+    "$(built_toolchain node)" "$(built_toolchain npm)" "$(version_or_empty "$DEPLOY_NODE")" "$(version_or_empty "$DEPLOY_NPM")" > "$tmp" 2>/dev/null; then
     echo "[pull-deploy] WARNING: could not write $tmp — status not recorded" >&2
     rm -f "$tmp" 2>/dev/null
     return 0
@@ -679,6 +713,21 @@ set -e
 SHOW_RC="${PIPE_RC[0]}"
 DEPLOY_RC="${PIPE_RC[1]}"
 if [ "$DEPLOY_RC" -eq 0 ] && [ "$SHOW_RC" -ne 0 ]; then DEPLOY_RC="$SHOW_RC"; fi
+
+# The toolchain this attempt ran with, from deploy-on-box.sh's own line
+# (header, deployNode). An attempt that never reached the toolchain step —
+# the up-to-date re-verify, a sync failure — keeps the last one recorded.
+TOOLCHAIN_LINE=""
+if [ -r "$DEPLOY_LOG" ]; then
+  if ! TOOLCHAIN_LINE="$(grep -a '^\[deploy\] toolchain: node ' "$DEPLOY_LOG" | tail -n1)"; then TOOLCHAIN_LINE=""; fi
+fi
+if [ -n "$TOOLCHAIN_LINE" ]; then
+  TC_NODE="${TOOLCHAIN_LINE#\[deploy\] toolchain: node }"
+  TC_NODE="${TC_NODE%%,*}"
+  TC_NPM="${TOOLCHAIN_LINE##*, npm }"
+  DEPLOY_NODE="$(version_or_empty "$TC_NODE")"
+  DEPLOY_NPM="$(version_or_empty "$TC_NPM")"
+fi
 
 if [ "$DEPLOY_RC" -eq 0 ]; then
   RESULT="deployed"
