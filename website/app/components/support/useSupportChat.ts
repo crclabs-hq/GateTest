@@ -137,11 +137,15 @@ async function readJson(r: Response): Promise<unknown> {
 
 /** The mode alone, for a frame that labels itself (the dashboard heading, the /support header). */
 export function useSupportMode(): SupportMode {
-  const [mode, setMode] = useState<SupportMode>("unknown");
+  // The shared mode is only ever published from effects (after hydration),
+  // so a first render reads "unknown" on the server and in the browser alike.
+  const [mode, setMode] = useState<SupportMode>(() => currentMode);
   useEffect(() => {
     const unsubscribe = subscribe(setMode);
-    setMode(currentMode);
-    void fetchMode();
+    // Published between the first render and this subscription: catch up
+    // to the shared mode (not the check's own answer — a reply may since
+    // have reported a different one).
+    void fetchMode().then(() => setMode(currentMode));
     return unsubscribe;
   }, []);
   return mode;
