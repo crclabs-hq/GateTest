@@ -8,7 +8,8 @@
  *
  * Sources (each fact names the one it came from):
  *   website/app/lib/checkout-tiers.ts            TIERS — what Stripe charges
- *   website/app/data/site-stats.json             measured module counts
+ *   app/data/site-stats.json (website)           measured module counts — an INPUT;
+ *                                                this script never writes it
  *   website/app/legal/refunds/refunds-content.ts the Refund & Cancellation Policy
  *   website/app/legal/<doc>/<doc>-content.ts     each legal document's title
  *   website/app/legal/_facts.js                  support e-mail, retention, law
@@ -37,7 +38,10 @@ const { fileURLToPath } = require('node:url');
 
 const ROOT = path.join(__dirname, '..');
 const WEB_APP = path.join(ROOT, 'website', 'app');
-const OUT_PATH = path.join(WEB_APP, 'data', 'support-facts.json');
+// The one file this script writes. Spelled out from ROOT so the deploy's
+// self-dirtied check (tests/deploy-self-dirtied.test.js) can read it.
+const OUT_PATH = path.join(ROOT, 'website', 'app', 'data', 'support-facts.json');
+const STATS_PATH = path.join(WEB_APP, 'data', 'site-stats.json');
 const SCHEMA_VERSION = 1;
 
 const { claimTokens } = require(path.join(WEB_APP, 'lib', 'support', 'numbers.js'));
@@ -183,7 +187,7 @@ function moduleFacts(stats) {
       names: ['modules', 'checks'],
       title: 'Number of modules in the engine',
       text: `The GateTest engine has ${total} modules (checks).`,
-      source: 'website/app/data/site-stats.json#modules.total',
+      source: `${rel(STATS_PATH)}#modules.total`,
       url: '/modules',
     }),
     fact({
@@ -193,7 +197,7 @@ function moduleFacts(stats) {
       names: ['Full Scan', 'full suite'],
       title: 'Modules a hosted Full Scan runs',
       text: `A hosted Full Scan runs the engine's full suite: ${full} of the ${total} modules.`,
-      source: 'website/app/data/site-stats.json#suites.full',
+      source: `${rel(STATS_PATH)}#suites.full`,
       url: '/modules',
     }),
   ];
@@ -337,7 +341,7 @@ function stable(value) {
 function readSources() {
   return {
     TIERS: load(path.join(WEB_APP, 'lib', 'checkout-tiers.ts')).TIERS,
-    stats: JSON.parse(fs.readFileSync(path.join(WEB_APP, 'data', 'site-stats.json'), 'utf8')),
+    stats: JSON.parse(fs.readFileSync(STATS_PATH, 'utf8')),
     refunds: load(path.join(WEB_APP, 'legal', 'refunds', 'refunds-content.ts')).DOC,
     legalPages: readLegalPages(),
     F: load(path.join(WEB_APP, 'legal', '_facts.js')),
