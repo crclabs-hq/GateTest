@@ -48,7 +48,16 @@ describe('a copy whose owner tag no longer matches is removed at load, in every 
   });
   it('the hook asks the one rule (no second copy of it in the component)', () => {
     const hook = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'components', 'support', 'useSupportChat.ts'), 'utf8');
-    assert.match(hook, /if \(shouldRemoveCopy\(raw, \{ owner: o, mode: m \}\)\) removeCopy\(\);/);
+    // fix/support-followups: the hook acts on client.planLoad, which asks
+    // shouldRemoveCopy for each area (the copy now lives in sessionStorage
+    // for a signed-in customer).
+    assert.match(hook, /const plan = planLoad\(\{ localRaw: readCopy\("local"\), sessionRaw: readCopy\("session"\), owner: o, mode: m \}\);/);
+    assert.match(hook, /if \(plan\.removeSession\) removeCopy\("session"\);/);
+    assert.match(hook, /if \(plan\.removeLocal\) removeCopy\("local"\);/);
+    const src = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'support', 'client.js'), 'utf8');
+    assert.match(src, /removeLocal: shouldRemoveCopy\(localRaw, \{ owner, mode, area: 'local' \}\)/);
+    assert.match(src, /removeSession: shouldRemoveCopy\(sessionRaw, \{ owner, mode, area: 'session' \}\)/);
+    assert.doesNotMatch(hook, /shouldRemoveCopy\(/, 'no second copy of the rule in the hook');
     assert.doesNotMatch(hook, /m === "stateless" \|\| \(m === "agent" && o !== null\)/);
   });
 });
