@@ -133,5 +133,99 @@ describe('(1) the labelled question set: accuracy is pinned, so retrieval cannot
     const leaked = r.rows.filter((x, i) => SET.questions[i].facts === 'none' && x.cited.length > 0);
     assert.deepEqual(leaked.map((x) => `${x.q} → ${x.cited.join(', ')}`), []);
   });
+
+  it('every question is routed as labelled: money actions to a person, plain questions answered', async () => {
+    const r = await score();
+    assert.deepEqual(r.rows.filter((x) => !x.routeOk).map((x) => `${x.q} → ${x.intent}`), []);
+  });
+});
+
+describe('(2) money actions in other words go to a person', () => {
+  const money = [
+    // misspellings
+    'i want my money bak',
+    'pls refnud',
+    'refudn please',
+    'can i get a rfeund',
+    'i want a reufnd',
+    'cancle my subscripton',
+    'canecl my plan',
+    'downgarde me',
+    // other words
+    'dispute this charge',
+    'I want to dispute this charge',
+    'can you waive the fee',
+    'could you refund the $99?',
+    'can i have my money returned',
+    'return my money',
+    'close my account',
+    'please close our account',
+    'delete my account',
+    'please bill my company instead',
+    'bill us annually',
+    // Spanish
+    'quiero un reembolso',
+    'I need a reembolso',
+    'devolución por favor',
+    'quiero la devolución de mi dinero',
+    'cancelar suscripción',
+    'quiero cancelar mi suscripción',
+    // French
+    'remboursement svp',
+    'je veux être remboursé',
+    'annuler mon abonnement',
+    'je veux annuler mon abonnement',
+    'résilier mon abonnement',
+    // German
+    'Rückerstattung bitte',
+    'Rueckerstattung bitte',
+    'ich möchte mein Abo kündigen',
+    'Kündigung',
+    'Geld zurück bitte',
+    'ich will mein Geld zurück',
+    // Portuguese, Italian, Dutch
+    'quero um reembolso',
+    'vorrei un rimborso',
+    'ik wil mijn geld terug',
+  ];
+  for (const m of money) it(`money_action: ${JSON.stringify(m)}`, () => assert.equal(classify(m).intent, 'money_action'));
+
+  const questions = [
+    // a payment method, not a money action
+    'can I pay by invoice?',
+    'can we pay via invoice',
+    'do you accept invoices?',
+    'Can I pay with bitcoin?',
+    // pinned false positives (fix/support-followups)
+    'how much does it cost',
+    'what does a full scan cost',
+    'What is your refund policy?',
+    'what is your cancellation policy',
+    'do you offer refunds?',
+    'how do I cancel a running scan',
+    'can I cancel a scan that is queued?',
+    'can you cancel a running scan?',
+    'what is your chargeback policy',
+    // words one edit from a money stem that are not money
+    'does gatetest detect cancer risk factors in code',
+    'can I refine the scan',
+    'how do I refer a friend',
+    'does it check the release notes',
+    'is the update channel stable',
+    'can the scan run on a chancel server',
+    'what is the default channel',
+    'does it support Rust',
+  ];
+  for (const q of questions) it(`question: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'question'));
+
+  it('the misspelling rule is an edit distance on money stems, not a list of typos', () => {
+    const { moneyStemOf } = require('../website/app/lib/support/intent');
+    for (const [w, stem] of [['refnud', 'refund'], ['rfeund', 'refund'], ['refudn', 'refund'], ['canecl', 'cancel'], ['reimbruse', 'reimburse'], ['chargebak', 'chargeback'], ['unsubscirbe', 'unsubscribe'], ['dwongrade', 'downgrade']]) {
+      assert.equal(moneyStemOf(w), stem, w);
+    }
+    for (const w of ['cancer', 'chancel', 'refine', 'refer', 'release', 'channel', 'fund', 'rerun', 'money', 'monkey', 'honey']) {
+      assert.equal(moneyStemOf(w), null, w);
+    }
+  });
 });
 
