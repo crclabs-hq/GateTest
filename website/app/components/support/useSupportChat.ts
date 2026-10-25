@@ -12,13 +12,22 @@
  * form. Each reply's own `mode` keeps the hook in step if the gate flips.
  *
  * The browser copy (agent mode only): the conversation id the server
- * issued and a DISPLAY copy of the turns, in localStorage under the key the
- * cookie policy names, TAGGED WITH ITS OWNER (lib/support/client.js: "anon"
- * or a hash of the signed-in e-mail from /api/auth/me). It is restored only
- * for the same owner; a copy of anyone else's is removed unread. It is
- * cleared on sign-out (CLEARED_EVENT) and when another tab clears it. The
- * server never reads it — it keeps its own history (lib/support/store.js)
- * and only ever continues a conversation the same owner holds.
+ * issued and a DISPLAY copy of the turns, under the key the cookie policy
+ * names, TAGGED WITH ITS OWNER (lib/support/client.js: "anon" or a hash of
+ * the signed-in e-mail from /api/auth/me). A signed-in customer's copy —
+ * the one that can hold their own account's answers — is kept in
+ * sessionStorage (this tab only); a signed-out visitor's in localStorage
+ * (client.storageAreaFor). It is restored only for the same owner; a copy
+ * of anyone else's is removed unread, and an account copy an older build
+ * left in localStorage is moved or removed (client.planLoad, which asks
+ * client.shouldRemoveCopy for each area). It is cleared on sign-out
+ * (CLEARED_EVENT) and when another tab clears it. The server never reads
+ * it — it keeps its own history (lib/support/store.js) and only ever
+ * continues a conversation the same owner holds.
+ *
+ * The mode is shared by every surface on the page (publishMode /
+ * useSupportMode): the /support header and the dashboard heading follow
+ * the same mode the conversation does, a reply's own included.
  *
  * What it shows is what the server said happened: each reply carries the
  * engine's state, the model state, the citations, the ticket outcome and
@@ -35,11 +44,19 @@ const client = require("@/app/lib/support/client") as {
   modeOf(body: unknown): SupportMode;
   ownerFromMe(me: unknown, digest: ((s: string) => Promise<string>) | null): Promise<string | null>;
   browserDigest(win: unknown): ((s: string) => Promise<string>) | null;
-  restoreCopy(raw: string | null, ctx: { owner: string | null; mode: SupportMode }): { conversationId: string | null; turns: Turn[]; rated: "up" | "down" | null } | null;
-  shouldRemoveCopy(raw: string | null, ctx: { owner: string | null; mode: SupportMode }): boolean;
+  storageAreaFor(owner: string | null): StorageArea | null;
+  planLoad(ctx: { localRaw: string | null; sessionRaw: string | null; owner: string | null; mode: SupportMode }): {
+    copy: { conversationId: string | null; turns: Turn[]; rated: "up" | "down" | null } | null;
+    writeSession: string | null;
+    removeLocal: boolean;
+    removeSession: boolean;
+  };
   serialiseCopy(copy: { owner: string; conversationId: string | null; turns: Turn[]; rated: "up" | "down" | null }): string;
+  announcement(t: Turn): string | null;
 };
-const { STORAGE_KEY, CLEARED_EVENT, modeOf, ownerFromMe, browserDigest, restoreCopy, shouldRemoveCopy, serialiseCopy } = client;
+const { STORAGE_KEY, CLEARED_EVENT, modeOf, ownerFromMe, browserDigest, storageAreaFor, planLoad, serialiseCopy, announcement } = client;
+
+type StorageArea = "local" | "session";
 export { STORAGE_KEY };
 
 export type SupportMode = "agent" | "stateless" | "unknown";
@@ -72,6 +89,23 @@ interface Meta {
   mode?: string;
 }
 
+/**
+ * The mode every surface on the page shows: set by GET /api/chat and by
+ * each reply's own `mode`, so the header and the conversation never
+ * disagree about what the assistant can do.
+ */
+let currentMode: SupportMode = "unknown";
+const modeListeners = new Set<(m: SupportMode) => void>();
+function publishMode(m: SupportMode) {
+  if (m === currentMode) return;
+  currentMode = m;
+  for (const l of modeListeners) l(m);
+}
+function subscribe(l: (m: SupportMode) => void): () => void {
+  modeListeners.add(l);
+  return () => { modeListeners.delete(l); };
+}
+
 /** GET /api/chat once per page load, shared by every surface on the page. */
 let modeRequest: Promise<SupportMode> | null = null;
 function fetchMode(): Promise<SupportMode> {
@@ -86,6 +120,7 @@ function fetchMode(): Promise<SupportMode> {
       }
       // A failed check is asked again by the next surface, not remembered.
       if (m === "unknown") modeRequest = null;
+      else publishMode(m);
       return m;
     })();
   }
@@ -100,13 +135,14 @@ async function readJson(r: Response): Promise<unknown> {
   }
 }
 
-/** The mode alone, for a frame that labels itself (the dashboard heading). */
+/** The mode alone, for a frame that labels itself (the dashboard heading, the /support header). */
 export function useSupportMode(): SupportMode {
   const [mode, setMode] = useState<SupportMode>("unknown");
   useEffect(() => {
-    let cancelled = false;
-    void fetchMode().then((m) => { if (!cancelled) setMode(m); });
-    return () => { cancelled = true; };
+    const unsubscribe = subscribe(setMode);
+    setMode(currentMode);
+    void fetchMode();
+    return unsubscribe;
   }, []);
   return mode;
 }
@@ -121,8 +157,18 @@ async function fetchOwner(): Promise<string | null> {
   }
 }
 
-function removeCopy() {
-  try { localStorage.removeItem(STORAGE_KEY); } catch { /* error-ok — blocked storage: nothing was kept */ }
+function areaStorage(area: StorageArea): Storage {
+  return area === "session" ? window.sessionStorage : window.localStorage;
+}
+
+function readCopy(area: StorageArea): string | null {
+  try { return areaStorage(area).getItem(STORAGE_KEY); } catch { return null; /* error-ok — blocked storage starts fresh */ }
+}
+
+function removeCopy(area: StorageArea | "both" = "both") {
+  for (const a of area === "both" ? (["local", "session"] as const) : [area]) {
+    try { areaStorage(a).removeItem(STORAGE_KEY); } catch { /* error-ok — blocked storage: nothing was kept */ }
+  }
 }
 
 /** Read the route's event stream: `token` (the text), `meta`, `done`. */
@@ -150,6 +196,9 @@ export function useSupportChat() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [rated, setRated] = useState<"up" | "down" | null>(null);
   const [busy, setBusy] = useState(false);
+  // What a screen reader hears for the latest reply (client.announcement);
+  // the transcript itself is not a live region.
+  const [announce, setAnnounce] = useState("");
   const ready = useRef(false);
   const touched = useRef(false);
 
@@ -157,6 +206,7 @@ export function useSupportChat() {
     setConversationId(null);
     setTurns([]);
     setRated(null);
+    setAnnounce("");
   }, []);
 
   // Mode and owner first; only then is a copy restored (or removed). This
@@ -168,15 +218,21 @@ export function useSupportChat() {
       if (cancelled) return;
       setMode(m);
       setOwner(o);
-      let raw: string | null = null;
-      try { raw = localStorage.getItem(STORAGE_KEY); } catch { /* error-ok — blocked storage starts fresh */ }
-      const copy = restoreCopy(raw, { owner: o, mode: m });
-      // A copy this owner cannot have — another account's, one left by an
-      // account that signed out since (an expired session included), an
-      // untagged one, or any copy while the agent is off — is removed
-      // unread, whatever the mode. With the owner unknown it is left alone
-      // and not shown.
-      if (shouldRemoveCopy(raw, { owner: o, mode: m })) removeCopy();
+      // Both areas, one plan (client.planLoad, which asks shouldRemoveCopy
+      // for each): a copy this owner cannot have — another account's, one
+      // left by an account that signed out since (an expired session
+      // included), an untagged one, or any copy while the agent is off — is
+      // removed unread, whatever the mode; an account copy in localStorage
+      // is moved to sessionStorage when it is this customer's, and removed
+      // from localStorage either way. With the owner unknown an anonymous
+      // copy is left alone and not shown.
+      const plan = planLoad({ localRaw: readCopy("local"), sessionRaw: readCopy("session"), owner: o, mode: m });
+      if (plan.removeSession) removeCopy("session");
+      if (plan.writeSession) {
+        try { sessionStorage.setItem(STORAGE_KEY, plan.writeSession); } catch { /* error-ok — not kept, still shown this once */ }
+      }
+      if (plan.removeLocal) removeCopy("local");
+      const copy = plan.copy;
       // A question sent before this resolved has started a new conversation.
       if (copy && !touched.current) {
         setConversationId(copy.conversationId);
@@ -197,7 +253,15 @@ export function useSupportChat() {
       // Signed out: from here on this browser's copy belongs to "anon".
       void fetchOwner().then(setOwner);
     };
-    const onStorage = (e: StorageEvent) => { if (e.key === STORAGE_KEY && e.newValue === null) clearInMemory(); };
+    // Another tab signed out (client.clearSupportCopy writes and removes the
+    // key in localStorage so this fires): this tab's sessionStorage copy and
+    // what is on screen go too.
+    const onStorage = (e: StorageEvent) => {
+      if (e.storageArea !== window.localStorage || e.key !== STORAGE_KEY || e.newValue !== null) return;
+      clearInMemory();
+      removeCopy("session");
+      void fetchOwner().then(setOwner);
+    };
     window.addEventListener(CLEARED_EVENT, onCleared);
     window.addEventListener("storage", onStorage);
     return () => {
@@ -206,12 +270,14 @@ export function useSupportChat() {
     };
   }, [clearInMemory]);
 
-  // Kept only in agent mode, only with a known owner, always tagged; an
-  // empty conversation is not written at all (so a sign-out stays cleared).
+  // Kept only in agent mode, only with a known owner, always tagged, in the
+  // owner's area (a signed-in customer's: this tab only); an empty
+  // conversation is not written at all (so a sign-out stays cleared).
   useEffect(() => {
-    if (!ready.current || mode !== "agent" || !owner) return;
+    const area = storageAreaFor(owner);
+    if (!ready.current || mode !== "agent" || !owner || !area) return;
     if (turns.length === 0 && !conversationId) return;
-    try { localStorage.setItem(STORAGE_KEY, serialiseCopy({ owner, conversationId, turns, rated })); } catch { /* error-ok — quota or private mode: the conversation still works, it just is not kept */ }
+    try { areaStorage(area).setItem(STORAGE_KEY, serialiseCopy({ owner, conversationId, turns, rated })); } catch { /* error-ok — quota or private mode: the conversation still works, it just is not kept */ }
   }, [mode, owner, conversationId, turns, rated]);
 
   const send = useCallback(async (text: string, opts: { contactEmail?: string } = {}) => {
@@ -230,16 +296,19 @@ export function useSupportChat() {
       if (!res.ok) {
         let detail = "";
         try { const j = await res.json(); detail = j?.text || j?.error || ""; } catch { /* error-ok — the status alone is reported */ }
-        setTurns((prev) => [...prev, { role: "assistant", failed: true, content: detail || `The support agent did not answer (HTTP ${res.status}). Try again in a moment.` }]);
+        const failed: Turn = { role: "assistant", failed: true, content: detail || `The support agent did not answer (HTTP ${res.status}). Try again in a moment.` };
+        setTurns((prev) => [...prev, failed]);
+        setAnnounce(announcement(failed) || "");
         return;
       }
       const { text: reply, meta } = await readStream(res);
       if (meta.mode === "stateless" || meta.mode === "agent") {
         setMode(meta.mode);
+        publishMode(meta.mode);
         if (meta.mode === "stateless") { setConversationId(null); setRated(null); removeCopy(); }
       }
       if (meta.mode === "agent" && typeof meta.conversationId === "string") setConversationId(meta.conversationId);
-      setTurns((prev) => [...prev, {
+      const replyTurn: Turn = {
         role: "assistant",
         content: reply || "The support agent sent an empty reply. Try again in a moment.",
         failed: !reply,
@@ -249,9 +318,13 @@ export function useSupportChat() {
         ticket: meta.handoff ? meta.handoff.ticket : null,
         needsContact: Boolean(meta.needsContact),
         offerPerson: Boolean(meta.offerPerson),
-      }]);
+      };
+      setTurns((prev) => [...prev, replyTurn]);
+      setAnnounce(announcement(replyTurn) || "");
     } catch (err) {
-      setTurns((prev) => [...prev, { role: "assistant", failed: true, content: `Could not reach the support agent (${err instanceof Error ? err.message : "network error"}). Try again in a moment.` }]);
+      const failed: Turn = { role: "assistant", failed: true, content: `Could not reach the support agent (${err instanceof Error ? err.message : "network error"}). Try again in a moment.` };
+      setTurns((prev) => [...prev, failed]);
+      setAnnounce(announcement(failed) || "");
     } finally {
       setBusy(false);
     }
@@ -276,5 +349,5 @@ export function useSupportChat() {
     removeCopy();
   }, [clearInMemory]);
 
-  return { mode, conversationId, turns, busy, rated, send, rate, reset };
+  return { mode, conversationId, turns, busy, rated, announce, send, rate, reset };
 }

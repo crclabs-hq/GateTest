@@ -16,17 +16,29 @@
  *   2. THE BROWSER COPY — the display copy of the turns under the key the
  *      cookie policy names (legal/_facts.js: gatetest-chat-history-v1). It is
  *      tagged with its OWNER: "anon", or "u:" + a SHA-256 of the signed-in
- *      e-mail (never the address itself). It is restored only for the same
- *      owner, only in agent mode; any other copy — another customer, signed
- *      out since (any path, an expired session included), no owner tag at
- *      all (the pre-review widget wrote none), unreadable — is removed at
- *      load in every mode (shouldRemoveCopy), never shown. Sign-out clears
- *      it and tells every mounted conversation (CLEARED_EVENT).
+ *      e-mail (never the address itself). WHERE it lives follows the owner
+ *      (storageAreaFor): a signed-in customer's turns — the ones that can
+ *      carry their own account's answers — in sessionStorage, so they last
+ *      for this tab only; a signed-out visitor's in localStorage. It is
+ *      restored only for the same owner, only in agent mode; any other copy
+ *      — another customer, signed out since (any path, an expired session
+ *      included), no owner tag at all (the pre-review widget wrote none),
+ *      unreadable — is removed at load in every mode (shouldRemoveCopy, the
+ *      one rule, per area), never shown. An account copy an older build
+ *      left in localStorage is moved to sessionStorage when it is this
+ *      customer's and removed either way (planLoad). Sign-out clears both
+ *      areas, tells every mounted conversation (CLEARED_EVENT) and, through
+ *      a localStorage event, every other tab.
  *
  *   3. LABELS — the text that says what happened to each reply. "Checked"
  *      only for an answer the server checked (state "answered", which the
  *      citation check gives only when every sentence is cited) AND that
- *      arrived with its sources.
+ *      arrived with its sources. And what a screen reader hears when a reply
+ *      arrives (announcement): its fixed lead and how many sources it has,
+ *      never the whole reply.
+ *
+ *   4. WHAT THE /support HEADER CLAIMS (pageScope) — by the same mode, so
+ *      it never says the assistant reads your account while it cannot.
  */
 
 const STORAGE_KEY = 'gatetest-chat-history-v1';
@@ -52,6 +64,25 @@ const INTRO = Object.freeze({
   stateless: "I'm GateTest's AI support assistant. Right now I answer from GateTest's published information only, and nothing you type here is kept. To reach a person, e-mail the address below.",
   panelStateless: "I'm GateTest's AI support assistant. Account answers are switched off on this site for now: I answer from GateTest's published information only, and nothing you type here is kept. To reach a person, e-mail the address below.",
 });
+
+/**
+ * What the /support header says the assistant does — one definition per
+ * mode, rendered by components/support/SupportScope.tsx from the mode the
+ * chat reports. Each line is true in its mode; "unknown" (the check has not
+ * answered, or failed) says only what is true in both.
+ */
+const PAGE_SCOPE = Object.freeze({
+  agent: "Ask the AI support assistant below. It answers from GateTest's published prices, policies and product information, and when you are signed in, from your own account. It hands anything else, and anything involving money, to a person.",
+  stateless: "Ask the AI support assistant below. Right now it answers from GateTest's published prices, policies and product information only — not from your account — and nothing you type is kept. It can't make refunds or any other change involving money: for that, or anything it can't answer, e-mail a person at the address below.",
+  unknown: "Ask the AI support assistant below. It answers from GateTest's published prices, policies and product information. It can't make refunds or any other change involving money — a person does that.",
+});
+
+/** The header line for a mode; anything unreadable gets the line true in both. */
+function pageScope(mode) {
+  if (mode === 'agent') return PAGE_SCOPE.agent;
+  if (mode === 'stateless') return PAGE_SCOPE.stateless;
+  return PAGE_SCOPE.unknown;
+}
 
 /** @returns {'agent'|'stateless'|'unknown'} */
 function modeOf(body) {
@@ -106,16 +137,47 @@ function restoreCopy(raw, { owner, mode }) {
   };
 }
 
+/** A signed-in customer's owner tag ("u:" + hash) — their copy can hold their own account's answers. */
+function isAccountOwner(owner) {
+  return typeof owner === 'string' && owner.startsWith('u:');
+}
+
 /**
- * Should the stored copy be removed now, unread? Yes when the agent is off,
- * and — whatever the mode, "unknown" included — whenever the owner is known
- * and the copy is not tagged with it: another account's, one left by an
- * account that has signed out since (the dashboard button, an expired
- * session, a sign-out in another tab), an untagged or unreadable one. With
- * the owner unknown nothing is removed (and restoreCopy shows nothing).
+ * Where a copy for this owner is kept: 'session' (sessionStorage, this tab
+ * only) for a signed-in customer, 'local' (localStorage) for a signed-out
+ * visitor, null when the owner is unknown (nothing is kept).
  */
-function shouldRemoveCopy(raw, { owner, mode }) {
+function storageAreaFor(owner) {
+  if (isAccountOwner(owner)) return 'session';
+  if (owner === 'anon') return 'local';
+  return null;
+}
+
+function ownerTagOf(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed.owner : undefined;
+  } catch {
+    return undefined; // error-ok — an unreadable copy has no owner tag
+  }
+}
+
+/**
+ * Should the copy stored in `area` be removed now, unread? The one rule.
+ *   - In localStorage, a signed-in customer's copy, always — whoever is
+ *     here and whatever the mode, the owner unknown included: account turns
+ *     are kept for one tab only (planLoad moves this customer's first).
+ *   - In either area: when the agent is off, and — whatever the mode,
+ *     "unknown" included — whenever the owner is known and the copy is not
+ *     tagged with it: another account's, one left by an account that has
+ *     signed out since (the dashboard button, an expired session, a
+ *     sign-out in another tab), an untagged or unreadable one. With the
+ *     owner unknown nothing else is removed (and restoreCopy shows nothing).
+ * `area` defaults to 'session', whose rules are the owner-tag rules alone.
+ */
+function shouldRemoveCopy(raw, { owner, mode, area = 'session' }) {
   if (typeof raw !== 'string') return false;
+  if (area === 'local' && isAccountOwner(ownerTagOf(raw))) return true;
   if (mode === 'stateless') return true;
   if (!owner) return false;
   let parsed;
@@ -123,14 +185,67 @@ function shouldRemoveCopy(raw, { owner, mode }) {
   return !parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.v !== COPY_VERSION || parsed.owner !== owner;
 }
 
+/**
+ * What to do with both areas at load, for this owner and mode.
+ * @param {{ localRaw: string|null, sessionRaw: string|null, owner: string|null, mode: string }} ctx
+ * @returns {{ copy: ReturnType<typeof restoreCopy>, writeSession: string|null, removeLocal: boolean, removeSession: boolean }}
+ *   copy: what to show; writeSession: a copy to move into sessionStorage
+ *   (this customer's, found only in localStorage); removeLocal /
+ *   removeSession: shouldRemoveCopy for each area.
+ */
+function planLoad({ localRaw, sessionRaw, owner, mode }) {
+  const area = storageAreaFor(owner);
+  const fromSession = area === 'session' ? restoreCopy(sessionRaw, { owner, mode }) : null;
+  const fromLocal = restoreCopy(localRaw, { owner, mode });
+  let copy = null;
+  let writeSession = null;
+  if (area === 'session') {
+    copy = fromSession || fromLocal;
+    if (!fromSession && fromLocal) writeSession = serialiseCopy({ owner, ...fromLocal });
+  } else if (area === 'local') {
+    copy = fromLocal;
+  }
+  return {
+    copy,
+    writeSession,
+    removeLocal: shouldRemoveCopy(localRaw, { owner, mode, area: 'local' }),
+    removeSession: shouldRemoveCopy(sessionRaw, { owner, mode, area: 'session' }),
+  };
+}
+
 function serialiseCopy({ owner, conversationId, turns, rated }) {
   return JSON.stringify({ v: COPY_VERSION, owner, conversationId, turns, rated });
 }
 
-/** Remove the copy and tell every mounted conversation; never throws. */
+/**
+ * Remove the copy from both areas and tell every mounted conversation;
+ * never throws. sessionStorage belongs to one tab, so other tabs are told
+ * through localStorage: the key is written and removed, and each tab's
+ * "storage" listener sees it removed (a removal of nothing fires no event).
+ */
 function clearSupportCopy(win, makeEvent) {
+  try { win.sessionStorage.removeItem(STORAGE_KEY); } catch { /* error-ok — blocked storage: nothing was kept to clear */ }
+  try { win.localStorage.setItem(STORAGE_KEY, '{}'); } catch { /* error-ok — blocked storage: other tabs reset at their next load */ }
   try { win.localStorage.removeItem(STORAGE_KEY); } catch { /* error-ok — blocked storage: nothing was kept to clear */ }
   try { win.dispatchEvent(makeEvent(CLEARED_EVENT)); } catch { /* error-ok — no listener to tell */ }
+}
+
+/** The most a reply's announcement quotes of its lead. */
+const ANNOUNCE_MAX_CHARS = 240;
+
+/**
+ * What a screen reader hears when a reply arrives — the transcript itself
+ * is not a live region, so a 6,000-character reply is not read out whole.
+ * The reply's first line (always the fixed lead the server chose) and how
+ * many sources it has; a failure's own short message.
+ */
+function announcement(t) {
+  if (!t || t.role !== 'assistant') return null;
+  const first = String(t.content || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  const lead = first.length > ANNOUNCE_MAX_CHARS ? `${first.slice(0, ANNOUNCE_MAX_CHARS - 1)}…` : first;
+  if (t.failed) return lead;
+  const n = Array.isArray(t.citations) ? t.citations.length : 0;
+  return `${lead} (${n === 0 ? 'no' : n} source${n === 1 ? '' : 's'})`;
 }
 
 /** The label for a reply — the one definition the component renders. */
@@ -155,6 +270,7 @@ function stateLabel(t) {
 }
 
 module.exports = {
-  STORAGE_KEY, COPY_VERSION, CLEARED_EVENT, PERSON_REQUEST_MESSAGE, LABELS, INTRO,
-  modeOf, ownerFromMe, browserDigest, restoreCopy, shouldRemoveCopy, serialiseCopy, clearSupportCopy, stateLabel, isTurn,
+  STORAGE_KEY, COPY_VERSION, CLEARED_EVENT, PERSON_REQUEST_MESSAGE, LABELS, INTRO, PAGE_SCOPE, ANNOUNCE_MAX_CHARS,
+  modeOf, pageScope, ownerFromMe, browserDigest, restoreCopy, shouldRemoveCopy, storageAreaFor, planLoad, serialiseCopy,
+  clearSupportCopy, stateLabel, announcement, isTurn,
 };

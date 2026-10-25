@@ -28,15 +28,24 @@
  *   - /support renders the conversation and hides the duplicate launcher;
  *   - /dashboard shows the panel, labelled for the mode (needs
  *     E2E_SESSION_SECRET, which the config sets; missing, the test fails
- *     and says why — never skipped, never faked).
+ *     and says why — never skipped, never faked);
+ *   - fix/support-followups: no sideways page scroll at 320, 360 and 390 px
+ *     on /support or in the widget, before a message and with a 6,000-
+ *     character reply carrying an unbroken URL; the /support header claims
+ *     only what the reported mode does, and follows a reply's mode; the
+ *     transcript is a log that is not live, and a polite status announces
+ *     each reply's lead and its number of sources; a signed-in customer's
+ *     turns are kept in sessionStorage, and an old localStorage copy is
+ *     moved or removed.
  *
  * Fixtures only: nothing here reaches a live host, a model or a mailbox.
  */
+import { createHash } from "node:crypto";
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { CUSTOMER_COOKIE_NAME, signCustomerSession } from "../app/lib/customer-session";
 import supportClient from "../app/lib/support/client.js";
 
-const { stateLabel, serialiseCopy, STORAGE_KEY, PERSON_REQUEST_MESSAGE, LABELS } = supportClient;
+const { stateLabel, serialiseCopy, STORAGE_KEY, PERSON_REQUEST_MESSAGE, LABELS, PAGE_SCOPE, announcement, ownerFromMe } = supportClient;
 
 const SESSION_SECRET = process.env.E2E_SESSION_SECRET || "";
 
@@ -263,13 +272,18 @@ test.describe("support agent ON (stubbed server) — widget, /support, dashboard
     await expect(panel).toBeVisible();
     await expect(panel.getByText("your own account", { exact: false })).toBeVisible();
     await ask(panel, "How many scans do I have?");
-    await expect(panel.getByText("Your account has 0 hosted scans on record.")).toBeVisible();
-    // The copy is this customer's (a hash, never the address)…
-    const kept = await page.evaluate((k) => localStorage.getItem(k), STORAGE_KEY);
+    // In the log (the polite status repeats the reply's lead for a screen reader).
+    await expect(panel.getByRole("log").getByText("Your account has 0 hosted scans on record.")).toBeVisible();
+    // The copy is this customer's (a hash, never the address), kept for this
+    // tab only (sessionStorage), never in localStorage…
+    await expect.poll(() => page.evaluate((k) => sessionStorage.getItem(k), STORAGE_KEY)).not.toBeNull();
+    const kept = await page.evaluate((k) => sessionStorage.getItem(k), STORAGE_KEY);
     expect(JSON.parse(kept || "{}").owner).toMatch(/^u:[0-9a-f]{32}$/);
     expect(kept).not.toContain(customer.email);
+    expect(await page.evaluate((k) => localStorage.getItem(k), STORAGE_KEY)).toBeNull();
     // …and signing out clears it, from storage and from the widget.
     await page.getByRole("button", { name: "Sign out" }).click();
+    await expect.poll(() => page.evaluate((k) => sessionStorage.getItem(k), STORAGE_KEY)).toBeNull();
     await expect.poll(() => page.evaluate((k) => localStorage.getItem(k), STORAGE_KEY)).toBeNull();
     await page.getByRole("button", { name: "Open support chat" }).click();
     const dialog = page.getByRole("dialog", { name: "GateTest support chat" });
@@ -340,5 +354,150 @@ test.describe("support agent OFF (the real server route: GATETEST_SUPPORT_AGENT_
     await expect(panel).toBeVisible();
     await expect(panel.getByTestId("support-intro")).toContainText("Account answers are switched off");
     await expect(page.getByRole("region", { name: "Questions about your account" })).toHaveCount(0);
+  });
+});
+
+// ─── fix/support-followups ───────────────────────────────────────────────────
+
+const WIDTHS = [320, 360, 390] as const;
+
+/** A 6,000+ character reply in the real shape: the fixed lead, then facts verbatim — one carrying an unbroken URL. */
+const LONG_LEAD = "Here is what GateTest's published information says:";
+const LONG_REPLY = [
+  LONG_LEAD,
+  ...Array.from({ length: 55 }, (_, i) => `- Fact ${i + 1}: a published sentence long enough to wrap several times on a phone screen, quoted verbatim (/pricing)`),
+  `- A source with no break in it (https://gatetest.io/${"averyveryverylongpathsegment".repeat(14)})`,
+].join("\n");
+const LONG_CITES = [
+  { id: "price.quick", title: "Quick Scan price", url: "/pricing" },
+  { id: "price.full", title: "Full Scan price", url: "/pricing" },
+  { id: "refunds.contact", title: `A source title with no break in it ${"x".repeat(160)}`, url: "/legal/refunds" },
+];
+
+/** Sideways overflow: the page's, and the transcript's own. */
+async function overflow(page: Page, log: Locator | null) {
+  const pageOver = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  const logOver = log ? await log.evaluate((el) => el.scrollWidth - el.clientWidth) : 0;
+  return { pageOver, logOver };
+}
+
+test.describe("no sideways scroll on a phone (fix/support-followups (a))", () => {
+  for (const width of WIDTHS) {
+    test(`/support at ${width}px: before a message and with a 6,000-character reply`, async ({ page }) => {
+      expect(LONG_REPLY.length).toBeGreaterThan(6000);
+      await page.setViewportSize({ width, height: 740 });
+      await stubChat(page, [{ text: LONG_REPLY, meta: { citations: LONG_CITES } }]);
+      await page.goto("/support");
+      const region = page.getByRole("region", { name: "Support assistant" });
+      await expect(region.getByTestId("support-intro")).toHaveAttribute("data-mode", "agent");
+      expect(await overflow(page, null)).toEqual({ pageOver: 0, logOver: 0 });
+      await ask(region, "Tell me everything");
+      const log = region.getByRole("log", { name: "Support conversation" });
+      await expect(log.getByText("A source with no break in it", { exact: false })).toBeVisible();
+      expect(await overflow(page, log)).toEqual({ pageOver: 0, logOver: 0 });
+    });
+
+    test(`the widget at ${width}px: before a message and with a 6,000-character reply`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      await stubChat(page, [{ text: LONG_REPLY, meta: { citations: LONG_CITES } }]);
+      const dialog = await openWidget(page);
+      expect(await overflow(page, null)).toEqual({ pageOver: 0, logOver: 0 });
+      await ask(dialog, "Tell me everything");
+      const log = dialog.getByRole("log", { name: "Support conversation" });
+      await expect(log.getByText("A source with no break in it", { exact: false })).toBeVisible();
+      expect(await overflow(page, log)).toEqual({ pageOver: 0, logOver: 0 });
+      const box = await dialog.boundingBox();
+      expect(box && box.x >= 0 && box.x + box.width <= width + 0.5).toBe(true);
+    });
+  }
+
+  test("/support at 320px against the real route (agent off), before a message and after one", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto("/support");
+    const region = page.getByRole("region", { name: "Support assistant" });
+    await expect(region.getByTestId("support-intro")).toHaveAttribute("data-mode", "stateless");
+    expect(await overflow(page, null)).toEqual({ pageOver: 0, logOver: 0 });
+    await ask(region, "What is your refund policy?");
+    const log = region.getByRole("log", { name: "Support conversation" });
+    await expect(log.getByTestId("support-state").last()).toBeVisible();
+    expect(await overflow(page, log)).toEqual({ pageOver: 0, logOver: 0 });
+  });
+});
+
+test.describe("the /support header claims only what the mode does (fix/support-followups (b))", () => {
+  test("agent off (the real route): no account claim", async ({ page }) => {
+    await page.goto("/support");
+    const scope = page.getByTestId("support-scope");
+    await expect(scope).toHaveAttribute("data-mode", "stateless");
+    await expect(scope).toHaveText(PAGE_SCOPE.stateless);
+    await expect(page.getByText("from your own account", { exact: false })).toHaveCount(0);
+  });
+
+  test("agent on: the account claim; and it follows a reply that reports the agent off", async ({ page }) => {
+    await stubChat(page, [{ text: "I can't answer that from GateTest's published information.", meta: { state: "facts_only", modelState: "off", mode: "stateless", conversationId: null, handoff: { reason: "model_unavailable", ticket: "none" } } }]);
+    await page.goto("/support");
+    const scope = page.getByTestId("support-scope");
+    await expect(scope).toHaveText(PAGE_SCOPE.agent);
+    await ask(page.getByRole("region", { name: "Support assistant" }), "Is GateTest SOC 2 certified?");
+    await expect(scope).toHaveAttribute("data-mode", "stateless");
+    await expect(scope).toHaveText(PAGE_SCOPE.stateless);
+  });
+});
+
+test.describe("a screen reader hears a summary, not the whole reply (fix/support-followups (c))", () => {
+  test("the log is not live but can be read and focused; a polite status says the lead and the number of sources", async ({ page }) => {
+    await stubChat(page, [{ text: LONG_REPLY, meta: { citations: LONG_CITES } }]);
+    await page.goto("/support");
+    const region = page.getByRole("region", { name: "Support assistant" });
+    const log = region.getByRole("log", { name: "Support conversation" });
+    await expect(log).toHaveAttribute("aria-live", "off");
+    const status = region.getByTestId("support-announcement");
+    await expect(status).toHaveAttribute("role", "status");
+    await expect(status).toHaveAttribute("aria-live", "polite");
+    await expect(status).toHaveText("");
+    await ask(region, "Tell me everything");
+    const said = announcement({ role: "assistant", content: LONG_REPLY, citations: LONG_CITES }) as string;
+    expect(said).toBe(`${LONG_LEAD} (3 sources)`);
+    await expect(status).toHaveText(said);
+    // The whole reply is still in the log, for a reader who moves into it.
+    await expect(log.getByText("Fact 55:", { exact: false })).toBeVisible();
+    await log.focus();
+    await expect(log).toBeFocused();
+    // Nothing else in the conversation is live: the status is its only announcer.
+    expect(await region.locator('[aria-live="polite"], [aria-live="assertive"], [role="log"]:not([aria-live="off"])').count()).toBe(1);
+  });
+});
+
+test.describe("a signed-in customer's turns are kept for this tab only (fix/support-followups (d))", () => {
+  const customer = { login: "e2e-customer", email: "e2e-customer@example.com" };
+  const digest = async (s: string) => createHash("sha256").update(s).digest("hex");
+
+  test("a new answer is kept in sessionStorage, not localStorage", async ({ page }) => {
+    await stubMe(page, () => customer);
+    await stubChat(page, [{ text: "Your account has 0 hosted scans on record.", meta: { citations: [{ id: "own.scan_count", title: "How many hosted scans your account has", url: "/dashboard" }] } }]);
+    const dialog = await openWidget(page);
+    await ask(dialog, "How many scans do I have?");
+    await expect(dialog.getByRole("log").getByText("Your account has 0 hosted scans on record.")).toBeVisible();
+    await expect.poll(() => page.evaluate((k) => sessionStorage.getItem(k), STORAGE_KEY)).not.toBeNull();
+    expect(await page.evaluate((k) => localStorage.getItem(k), STORAGE_KEY)).toBeNull();
+  });
+
+  test("an old localStorage copy of this customer's is moved to sessionStorage; another customer's is removed", async ({ page }) => {
+    const owner = await ownerFromMe(customer, digest);
+    expect(owner).toMatch(/^u:[0-9a-f]{32}$/);
+    await stubMe(page, () => customer);
+    await stubChat(page, []);
+    const turns = [{ role: "assistant", content: "your account has 3 hosted scans", state: "answered", citations: [] }];
+    let dialog = await openWidget(page, "/", serialiseCopy({ owner: owner as string, conversationId: CONV, turns, rated: null }));
+    await expect(dialog.getByText("your account has 3 hosted scans")).toBeVisible();
+    await expect.poll(() => page.evaluate((k) => localStorage.getItem(k), STORAGE_KEY)).toBeNull();
+    expect(JSON.parse((await page.evaluate((k) => sessionStorage.getItem(k), STORAGE_KEY)) || "{}").owner).toBe(owner);
+    // Another customer's account copy in localStorage: not shown, removed, not moved.
+    await page.evaluate((k) => sessionStorage.removeItem(k), STORAGE_KEY);
+    dialog = await openWidget(page, "/", serialiseCopy({ owner: `u:${"b".repeat(32)}`, conversationId: CONV, turns, rated: null }));
+    await expect(dialog.getByTestId("support-intro")).toHaveAttribute("data-mode", "agent");
+    await expect(dialog.getByText("your account has 3 hosted scans")).toHaveCount(0);
+    await expect.poll(() => page.evaluate((k) => localStorage.getItem(k), STORAGE_KEY)).toBeNull();
+    expect(await page.evaluate((k) => sessionStorage.getItem(k), STORAGE_KEY)).toBeNull();
   });
 });

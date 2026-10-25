@@ -92,7 +92,9 @@ describe('2. the browser copy belongs to one owner', () => {
     const hook = read('app/components/support/useSupportChat.ts');
     assert.match(hook, /addEventListener\(CLEARED_EVENT/);
     assert.match(hook, /addEventListener\("storage"/);
-    assert.match(hook, /restoreCopy\(/);
+    // fix/support-followups: the load is planned by client.planLoad, which restores (restoreCopy) per area.
+    assert.match(hook, /planLoad\(/);
+    assert.match(fs.readFileSync(path.join(WEB, 'app/lib/support/client.js'), 'utf8'), /function planLoad[\s\S]{0,400}restoreCopy\(/);
     assert.match(hook, /\/api\/auth\/me\?optional=1/);
     assert.doesNotMatch(hook, /JSON\.stringify\(\{ conversationId, turns, rated \}\)/, 'no untagged write');
   });
