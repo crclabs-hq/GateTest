@@ -512,7 +512,7 @@ function isBlockingCheck(check, threshold, modelVerdictsBlock = false) {
 //
 // DECIDED 2026-10-25 (precision program): when several modules report the
 // SAME defect on the same file and line, the gate's blocking COUNT counts it
-// once. NodeGoat's `eval(req.body.preTax)` was three blocking findings —
+// once. NodeGoat's `eval of req.body.preTax` was three blocking findings —
 // security `eval()`, codeQuality `eval() usage detected` and crossFileTaint
 // `taint:sink:eval` — for one line a developer fixes once. The count drives
 // the corpus ceilings and floor, so a repo's number grew with how many

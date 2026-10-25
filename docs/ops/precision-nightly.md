@@ -103,7 +103,7 @@ holds (`complete: true` with an expected repo neither measured nor failed;
 ### The duplicate fold and the planted list (2026-10-25)
 
 **One defect counts once.** When several modules report the same defect on
-the same file and line — NodeGoat's `eval(req.body.preTax)` was blocking in
+the same file and line — NodeGoat's `eval of req.body.preTax` was blocking in
 crossFileTaint, security and codeQuality — the runner's "Errors: N blocking"
 count folds them into one (`foldBlockingChecks` in `src/core/confidence.js`,
 next to `isBlockingCheck`; the corpus recomputes the same fold from the report

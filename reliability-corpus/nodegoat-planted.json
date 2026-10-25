@@ -24,7 +24,7 @@
   "vulns": [
     {
       "id": "a1-ssjs-eval-pretax",
-      "kind": "A1 server-side JS injection: eval(req.body.preTax)",
+      "kind": "A1 server-side JS injection: eval of req.body.preTax",
       "file": "app/routes/contributions.js",
       "line": 32,
       "expect": "blocks",
@@ -36,7 +36,7 @@
     },
     {
       "id": "a1-ssjs-eval-aftertax",
-      "kind": "A1 server-side JS injection: eval(req.body.afterTax)",
+      "kind": "A1 server-side JS injection: eval of req.body.afterTax",
       "file": "app/routes/contributions.js",
       "line": 33,
       "expect": "blocks",
@@ -48,7 +48,7 @@
     },
     {
       "id": "a1-ssjs-eval-roth",
-      "kind": "A1 server-side JS injection: eval(req.body.roth)",
+      "kind": "A1 server-side JS injection: eval of req.body.roth",
       "file": "app/routes/contributions.js",
       "line": 34,
       "expect": "blocks",
