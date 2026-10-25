@@ -63,6 +63,17 @@
  *     from ARGV (rails commands.rb). Rails' dispatcher — the file defining
  *     `invoke` and `find_by_namespace` in Rails::Command — forwards its
  *     callers' names inside those two bodies.
+ *     Beneath that reading, the step FAILS CLOSED on tokens
+ *     (src/core/operator-cli-tokens.js, PR #6991 review): any other code
+ *     file naming the program (`bin/rails`, `exe/rails`, `"rails <word>"`, a
+ *     bare `"rails"` beside a spawn) unless another command's name follows
+ *     it, holding the command word as a literal where a command can be (or
+ *     as a symbol) beside a spawn, dispatch or reflection primitive, or
+ *     naming Rails::Command / Thor::Util other than by a read or a dispatch
+ *     call, is not proven. Named per framework and proven to forward ARGV:
+ *     railties commands.rb (top level only, `Rails::Command.invoke <name
+ *     from ARGV>, ARGV`, nothing that spawns) and app_loader.rb (only
+ *     `exec RUBY, exe, *ARGV`, reached only by `AppLoader.exec_app`).
  *
  * Out of reach, stated: an application outside the repo invoking the
  * command with request data (its injection, into a code-running API), and a

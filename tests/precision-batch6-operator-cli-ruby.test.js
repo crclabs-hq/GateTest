@@ -285,6 +285,62 @@ describe('POSITIVE CONTROL — the repo itself starts the command with input it 
   });
 });
 
+describe('POSITIVE CONTROL — PR #6991 review: the caller step fails closed on tokens, not on call forms', () => {
+  const withFile = (files) => findings({ ...SRCS, ...files });
+  const ctl = (body) => ({ 'app/controllers/admin_controller.rb': `class AdminController < ApplicationController\n  def run\n${body}\n  end\nend\n` });
+  it('the five reviewer inputs: a multi-line system, the program bound in another file, the command bound to a local, a send(:include) host, a backtick through a local', () => {
+    assert.deepStrictEqual(withFile(ctl('    system(\n      "bin/rails",\n      "runner",\n      params[:code]\n    )')), all('error'));
+    assert.deepStrictEqual(withFile({ ...ctl('    system(RAILS_BIN, "runner", params[:code])'), 'config/initializers/bin.rb': 'RAILS_BIN = Rails.root.join("bin/rails").to_s\n' }), all('error'));
+    assert.strictEqual(withFile(ctl('    cmd = "runner"\n    system(RAILS, cmd, params[:code])'))[`${RUNNER}:17`], 'error');
+    assert.deepStrictEqual(withFile({
+      'lib/my_cli.rb': 'module MyCli\n  def go(name, args)\n    Rails::Command.invoke(name, args)\n  end\nend\n',
+      'lib/tasks_cli.rb': 'class TasksCli < Thor\n  include MyCli\nend\n',
+      'app/controllers/x_controller.rb': 'class XController < ApplicationController\n  send(:include, MyCli)\n  def run\n    go(params[:n], [params[:c]])\n  end\nend\n',
+    }), all('error'));
+    assert.deepStrictEqual(withFile(ctl('    rails = "bin/rails"\n    `#{rails} runner #{params[:c]}`')), all('error'));
+  });
+
+  it('railties\' own computed spawn shape, `default: "bin/rails"`, a hole after the program, Rails::Command handed on or sent to, an ERB tag', () => {
+    assert.deepStrictEqual(withFile({ 'lib/test_runner.rb': 'module Runner\n  def self.run_from_rake(test_command, argv = [])\n    system("rails", test_command, *argv)\n  end\nend\n' }), all('error'));
+    assert.deepStrictEqual(withFile({ 'lib/command_base.rb': 'class Base\n  class_attribute :bin, default: "bin/rails"\nend\n' }), all('error'));
+    assert.deepStrictEqual(withFile({ 'lib/help.rb': 'puts "  bin/rails #{command} GENERATOR [args]"\n' }), all('error'));
+    assert.deepStrictEqual(withFile({ 'lib/ops.rb': 'C = Rails::Command\n' }), all('error'));
+    assert.deepStrictEqual(withFile({ 'lib/ops.rb': 'Rails::Command.public_send(:invoke, params[:c], [])\n' }), all('error'));
+    assert.strictEqual(withFile({ 'app/views/ops/run.html.erb': '<%= system("bin/rails runner #{params[:x]}") %>\n' })[`${RUNNER}:17`], 'error');
+    // A backtick is a spawn by itself; a symbol is a literal of the command word.
+    assert.strictEqual(withFile({ 'lib/ops.rb': 'def run(exe, code)\n  `#{exe} runner #{code}`\nend\n' })[`${RUNNER}:17`], 'error');
+    assert.strictEqual(withFile({ 'lib/ops.rb': 'OPTS = { cmd: :runner }\ndef run(code)\n  Process.spawn(RAILS, OPTS[:cmd].to_s, code)\nend\n' })[`${RUNNER}:17`], 'error');
+  });
+
+  it('still a warning: the program naming another command (namespaced, wrapped), `require "rails"` beside a spawn, a template\'s output, railties commands.rb, app_loader.rb and cli.rb', () => {
+    assert.deepStrictEqual(withFile({
+      'lib/tasks/db.rake': 'task :check do\n  abort %{Run `bin/rails db:migrate:#{name}` to update your database.}\nend\n',
+      'lib/schema.rb': 'HEADER = <<~TEXT\n  # the source Rails uses when running `bin/rails\n  # db:schema:load`.\nTEXT\n',
+      'lib/boot.rb': 'require "rails"\nsystem("git", "status")\n',
+      'lib/generators/base.rb': 'module Gen\n  RUBY = "/usr/bin/env #{File.basename(Thor::Util.ruby_command)}"\nend\n',
+      'lib/generators/templates/bin/dev.tt': '#!/usr/bin/env ruby\nexec "./bin/rails", "server", *ARGV\n',
+      'railties/lib/rails/commands.rb': 'require "rails/command"\n\naliases = {\n  "r" => "runner"\n}\n\ncommand = ARGV.shift\ncommand = aliases[command] || command\n\nRails::Command.invoke command, ARGV\n',
+      'railties/lib/rails/app_loader.rb': 'module Rails\n  module AppLoader\n    extend self\n\n    RUBY = Gem.ruby\n    EXECUTABLES = ["bin/rails", "script/rails"].freeze\n\n    def exec_app\n      if exe = find_executable\n        exec RUBY, exe, *ARGV\n      end\n    end\n\n    def find_executable\n      EXECUTABLES.find { |exe| File.file?(exe) }\n    end\n  end\nend\n',
+      'railties/lib/rails/cli.rb': 'require "rails/app_loader"\nRails::AppLoader.exec_app\nRails::Command.invoke :application, ARGV\n',
+    }), all('warning'));
+    // Not the argv front end once it also spawns; not the app loader once its list is read elsewhere.
+    assert.deepStrictEqual(withFile({ 'railties/lib/rails/commands.rb': 'aliases = { "r" => "runner" }\ncommand = ARGV.shift\ncommand = aliases[command] || command\nRails::Command.invoke command, ARGV\nsystem("x")\n' })[`${RUNNER}:17`], 'error');
+    const loader = 'module Rails\n  module AppLoader\n    RUBY = Gem.ruby\n    EXECUTABLES = ["bin/rails"].freeze\n    def exec_app\n      exe = EXECUTABLES.first\n      exec RUBY, exe, *ARGV\n    end\n  end\nend\n';
+    assert.deepStrictEqual(withFile({ 'railties/lib/rails/app_loader.rb': loader }), all('warning'));
+    assert.deepStrictEqual(withFile({ 'lib/x.rb': 'EXES = Rails::AppLoader::EXECUTABLES\n', 'railties/lib/rails/app_loader.rb': loader }), all('error'));
+    // Each caught by one guard alone: the program followed by THIS command (no primitive in the file),
+    // a shell script binding the program to a variable, a mixin named by its exact string.
+    assert.deepStrictEqual(withFile({ 'config/hooks.rb': 'HOOK = "bin/rails runner -"\n' })[`${RUNNER}:17`], 'error');
+    assert.deepStrictEqual(withFile({ 'config/hooks.rb': 'HOOK = <<~SH\n  bin/rails\n  runner -\nSH\n' })[`${RUNNER}:17`], 'error');
+    assert.deepStrictEqual(withFile({ 'ops/run.sh': 'RAILS=bin/rails\n$RAILS runner - < "$1"\n' }), all('error'));
+    assert.deepStrictEqual(withFile({
+      'lib/my_cli.rb': 'module MyCli\n  def go(name, args)\n    Rails::Command.invoke(name, args)\n  end\nend\n',
+      'lib/tasks_cli.rb': 'class TasksCli < Thor\n  include MyCli\nend\n',
+      'app/controllers/x_controller.rb': 'class XController < ApplicationController\n  include Object.const_get("MyCli")\nend\n',
+    }), all('error'));
+  });
+});
+
 describe('judged outside the rule — rails check-markdown-api.rb:5', () => {
   it('ARGV interpolated into a backtick shell command stays an error', () => {
     const script = '# frozen_string_literal: true\n\nbase_sha, head_sha = ARGV\n\nadded_files = `git diff --name-only --diff-filter=A #{base_sha}...#{head_sha}`.lines(chomp: true)\n';
@@ -320,5 +376,25 @@ describe('operator-cli-ruby — linear on large adversarial inputs', () => {
     });
     assert.ok(d.ms < 2000, `${d.ms} ms`);
     assert.strictEqual(d.out[`${RUNNER}:5`], 'error');
+  });
+
+  it('4 000 mixin modules each included into 20 Thor classes — one mention index per run, the scan under 2 s (PR #6991 review: 5.5 s)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-op-cli-rb-'));
+    try {
+      const w = (rel, body) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); };
+      w(RUNNER, RUNNER_SRC);
+      for (let i = 0; i < N; i += 1) {
+        w(`lib/m${i}.rb`, `module M${i}\n  def go(name, args)\n    Rails::Command.invoke(name, args)\n  end\nend\n`);
+        w(`lib/cli${i}.rb`, `class Cli${i} < Thor\n${Array.from({ length: 20 }, (_, k) => `  include M${(i + k) % N}`).join('\n')}\nend\n`);
+      }
+      const checks = [];
+      const t = Date.now();
+      runLanguageChecks('ruby', root, { addCheck(name, passed, d = {}) { checks.push({ name, passed, ...d }); } });
+      const ms = Date.now() - t;
+      assert.ok(ms < 2000, `${ms} ms`);
+      assert.deepStrictEqual(checks.filter((c) => !c.passed && c.name.startsWith(`ruby:eval:${RUNNER}`)).map((c) => c.severity), ['warning']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -15,13 +15,12 @@
 
 const { maskSource } = require('./source-strip');
 const { callerSources, cached, closeOf, splitArgs, escapeRe, spawnsCommand, lineOf } = require('./operator-cli-shared');
+const { tokenVerdict, viewFor, STRING } = require('./operator-cli-tokens');
+const { RAILS, isRuby } = require('./operator-cli-ruby-tokens');
 
 const indentOf = (text) => /^\s*/.exec(text)[0].length;
 // Classes whose methods run only under Thor's argv dispatch.
 const THOR_ROOTS = new Set(['Thor', 'Thor::Group', 'Rails::Command::Base', 'Rails::Generators::Base', 'Rails::Generators::NamedBase']);
-// Ruby source: read structurally; every other file is read by its kind.
-const RUBY_FILE_RE = /\.(?:rb|rake|ru|thor|gemspec|builder|jbuilder)$|(?:^|\/)(?:Rakefile|Gemfile|Capfile|Thorfile|Guardfile)$/;
-const isRuby = (rel) => RUBY_FILE_RE.test(rel);
 // Rails' own command aliases (railties commands.rb); repo hash entries add more.
 const RAILS_ALIASES = { runner: ['r'], console: ['c'], generate: ['g'], destroy: ['d'], server: ['s'], dbconsole: ['db'], test: ['t'] };
 
@@ -140,7 +139,7 @@ function rubyIndex(repo, sources) {
     for (const s of sources) {
       if (!isRuby(s.rel)) continue;
       let state = null;
-      const file = { rel: s.rel, raw: s.text, state: () => state || (state = buildState(s.text)) };
+      const file = { rel: s.rel, raw: s.text, state: () => state || (state = buildState(s.text)), view: () => viewFor(s, RAILS) };
       files.push(file);
       const stack = [];
       for (const h of s.text.matchAll(/^([ \t]*)(module|class)[ \t]+((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)/gm)) {
@@ -166,7 +165,58 @@ function inThorClass(st, line, known) {
   return false;
 }
 
-/** CLI context of a call at `line`: a Thor class, or a module mixed only into Thor classes. */
+/**
+ * Which Ruby files mention each constant name (code or string, never a
+ * comment) — built once per run, so a module's mixin sites cost the files
+ * that name it, not the repo (4 000 mixin modules: linear, not quadratic).
+ */
+function mentionIndex(index) {
+  if (!index.mentions) {
+    const mentions = new Map();
+    for (const f of index.files) {
+      for (const name of new Set(f.view().live.match(/(?<![\w@$])[A-Z]\w*/g) || [])) {
+        if (!mentions.has(name)) mentions.set(name, []);
+        mentions.get(name).push(f);
+      }
+    }
+    index.mentions = mentions;
+  }
+  return index.mentions;
+}
+
+/**
+ * Each mention of constant `last` in `text`, with the constant path in
+ * front of it (`Rails::Generators::Actions`): [{ index, 1: path }]. A path
+ * THROUGH it (`Actions::CreateMigration`) names a nested constant, not it.
+ * indexOf, then a walk back: linear in the text, whatever the name.
+ */
+function constantMentions(text, last) {
+  const out = [];
+  for (let at = text.indexOf(last); at !== -1; at = text.indexOf(last, at + 1)) {
+    const end = at + last.length;
+    if (/[\w]/.test(text[end] || '') || (text.startsWith('::', end) && /[A-Z]/.test(text[end + 2] || ''))) continue;
+    let from = at;
+    while (text.startsWith('::', from - 2)) {
+      let k = from - 2;
+      while (k > 0 && /\w/.test(text[k - 1])) k -= 1;
+      if (k === from - 2 || !/[A-Z]/.test(text[k])) { from -= 2; break; }
+      from = k;
+    }
+    if (/[\w@$]/.test(text[from - 1] || '')) continue;
+    out.push({ index: from, 1: text.slice(from, end) });
+  }
+  return out;
+}
+
+/**
+ * CLI context of a call at `line`: a Thor class, or a module whose EVERY
+ * mention in the repo — code or string — is its own header or a plain
+ * `include` in a Thor class (railties generators/actions.rb `rails_command`,
+ * mixed into Rails::Generators::Base). A mention any other way —
+ * `send(:include, MyCli)`, `extend`, `prepend`, a constant handed on, a
+ * string — is not proven, and neither is a header whose block exposes the
+ * methods (`module_function`, `extend self`).
+ */
 function cliContext(st, line, index) {
   if (inThorClass(st, line, index.known)) return true;
   const hs = headers(st, line);
@@ -174,26 +224,37 @@ function cliContext(st, line, index) {
   if (!def || /^def\s+self\./.test(def.text)) return false;
   const mod = hs.find((h) => /^(?:class|module)\b/.test(h.text));
   if (!mod || !/^module\b/.test(mod.text) || hs.indexOf(mod) !== hs.indexOf(def) + 1) return false;
-  const modBody = st.code.slice(st.starts[mod.line], st.starts[blockEnd(st, mod.line)]);
-  if (/^\s*(?:module_function|extend\s+self)\b/m.test(modBody)) return false;
   const fqn = [...nesting(st, mod.line), ...mod.text.replace(/^module\s+/, '').split(/\s/)[0].split('::')].join('::');
   const last = fqn.split('::').pop();
-  const mixin = new RegExp(`(?<![\\w@$])(?:include|extend|prepend)\\b\\s*\\(?\\s*((?:::)?(?:[A-Z]\\w*::)*${escapeRe(last)})(?![\\w:])`, 'g');
-  let mixed = 0;
-  for (const f of index.files) {
-    if (!f.raw.includes(last)) continue;
-    const fs = f.state();
-    for (const m of fs.code.matchAll(mixin)) {
-      const at = lineOf(fs.starts, m.index);
-      const to = resolveConst(m[1], nesting(fs, at), index.known);
-      // Skipped only when it resolves to ANOTHER module the repo defines.
-      if (to !== fqn && index.known.has(to)) continue;
-      if (!fqn.endsWith(m[1].replace(/^::/, ''))) continue;
-      if (!inThorClass(fs, at, index.known)) return false;
-      mixed += 1;
+  return cached(index, '_cliModules', fqn, () => {
+    let mixed = 0;
+    for (const f of mentionIndex(index).get(last) || []) {
+      const fs = f.state();
+      const v = f.view();
+      for (const m of constantMentions(v.live, last)) {
+        const at = lineOf(fs.starts, m.index);
+        const ref = m[1];
+        const to = resolveConst(ref, nesting(fs, at), index.known);
+        // Another module the repo defines, or a longer name that is not this one.
+        if ((to !== fqn && index.known.has(to)) || !fqn.endsWith(ref.replace(/^::/, ''))) continue;
+        // A string names the module only when it IS the name (`const_get("MyCli")`); prose is not a mention.
+        if (v.kinds[m.index] === STRING) {
+          if (/^["'`]$/.test(v.raw[m.index - 1] || '') && /^["'`]$/.test(v.raw[m.index + ref.length] || '')) return false;
+          continue;
+        }
+        if (v.raw[m.index - 1] === ':' && /\bautoload\s*\(?\s*$/.test(v.code.slice(fs.starts[at], m.index - 1))) continue;
+        const text = fs.masked[at];
+        if (/^\s*module\s/.test(text)) {
+          const body = fs.code.slice(fs.starts[at], fs.starts[blockEnd(fs, at)]);
+          if (/^\s*(?:module_function|extend\s+self)\b/m.test(body)) return false;
+          continue;
+        }
+        if (new RegExp(`^\\s*include\\s*\\(?\\s*${escapeRe(ref)}\\s*\\)?\\s*$`).test(text) && inThorClass(fs, at, index.known)) { mixed += 1; continue; }
+        return false;
+      }
     }
-  }
-  return mixed > 0;
+    return mixed > 0;
+  });
 }
 
 /** Can namespace literal `v` reach command `name` (or an alias)? */
@@ -218,11 +279,62 @@ function argvOnly(f, at, expr) {
   });
 }
 
+const SPAWN_RE = /\b(?:system|exec|spawn|popen\w*|capture[23]\w*|Open3|PTY|Process|Kernel|fork|send|public_send|__send__|instance_exec|const_get|method|find_by_namespace|Thor::Util)\b/;
+
+/**
+ * Rails' argv front end (railties lib/rails/commands.rb), named per
+ * framework: top-level code only, whose every dispatch is
+ * `Rails::Command.invoke <name>, ARGV` with the name read from ARGV alone
+ * (argvOnly: `ARGV.shift`, through a literal alias table), and nothing that
+ * spawns or reflects. The command words in its alias table can only name
+ * what ARGV names.
+ */
+function isArgvFrontEnd(file) {
+  if (!file || !file.raw.includes('Rails::Command') || !file.raw.includes('ARGV')) return false;
+  const f = file.state();
+  if (f.masked.some((l) => /^\s*(?:module|class|def)\b/.test(l)) || file.view().spawns) return false;
+  const calls = [...f.code.matchAll(/(?<![\w:])(?:::)?Rails::Command\s*\.\s*invoke\b(\s*\(?)/g)];
+  if (!calls.length || SPAWN_RE.test(f.code)) return false;
+  return calls.every((m) => {
+    const paren = m[1].endsWith('(');
+    const args = callArgs(f, m.index + m[0].length - (paren ? 1 : 0), !paren);
+    return args && args.list.length === 2 && args.list[1].text === 'ARGV' && argvOnly(f, lineOf(f.starts, m.index), args.list[0].text);
+  });
+}
+
+/**
+ * Rails' app loader (railties lib/rails/app_loader.rb), named per
+ * framework: `module Rails::AppLoader`, whose only spawn is
+ * `exec RUBY, exe, *ARGV` — the app's own binstub, found from its literal
+ * EXECUTABLES list, handed exactly ARGV — and that nothing else in the repo
+ * reaches except by `AppLoader.exec_app` (railties cli.rb).
+ */
+function isAppLoader(file, sources) {
+  if (!file || !/^[ \t]*module[ \t]+AppLoader\b/m.test(file.raw)) return false;
+  const f = file.state();
+  const head = f.masked.findIndex((l) => /^\s*module\s+AppLoader\b/.test(l));
+  if (head < 0 || nesting(f, head + 1).join('::') !== 'Rails::AppLoader') return false;
+  if (file.view().spawns || /\b(?:Open3|PTY|Process|Kernel|fork|send|public_send|__send__|instance_exec|const_get|method|invoke|find_by_namespace|Thor::Util|Rails::Command)\b/.test(f.code)) return false;
+  for (const m of f.code.matchAll(/(?<![\w.:])(?:exec|system|spawn|popen\w*|capture[23]\w*)\b(\s*\(?)/g)) {
+    const paren = m[1].endsWith('(');
+    const args = callArgs(f, m.index + m[0].length - (paren ? 1 : 0), !paren);
+    if (!args || args.list.length < 2 || args.list[args.list.length - 1].text !== '*ARGV') return false;
+    if (!args.list.slice(0, -1).every((a) => /^[A-Za-z_]\w*$/.test(a.text))) return false;
+  }
+  return sources.every((s) => s.rel === file.rel || ![...s.text.matchAll(/\bAppLoader\b(?!\.exec_app\b(?!\s*\())/g)].length);
+}
+
 /** Step 4: nothing else in the repo starts the command `cmd` (class `className`). true = proven. */
 function nobodyElseStartsIt(repo, relPath, className, cmd) {
+  return callerVerdict(repo, relPath, className, cmd).ok;
+}
+
+/** Step 4 with its reason: { ok } or { ok: false, rel, reason } — the first file that fails it. */
+function callerVerdict(repo, relPath, className, cmd) {
   return cached(repo, '_operatorCliRuby', relPath, () => {
     const sources = callerSources(repo);
-    if (!sources) return false;
+    if (!sources) return { ok: false, rel: null, reason: 'repo view missing or blind' };
+    const no = (rel, reason) => ({ ok: false, rel, reason });
     const index = rubyIndex(repo, sources);
     const names = new Set([cmd, ...(RAILS_ALIASES[cmd] || [])]);
     for (const s of sources) {
@@ -231,12 +343,19 @@ function nobodyElseStartsIt(repo, relPath, className, cmd) {
     const word = `(?<![\\w:/.-])(?:${[...names].map(escapeRe).join('|')})(?![\\w:/.-])`;
     const program = String.raw`(?<![\w.-])(?:\.?/?bin/)?rails\b['"]?(?=[\s,'"\]])`;
     const mention = new RegExp(`\\b${escapeRe(className)}\\b`);
+    const wordRe = new RegExp(`(?<![\\w:/.-])${escapeRe(cmd)}(?![\\w:/.-])`);
+    const lower = new Set([...names].map((x) => x.toLowerCase()));
+    const files = new Map(index.files.map((f) => [f.rel, f]));
     for (const s of sources) {
       const ruby = isRuby(s.rel);
-      if (spawnsCommand(s.text, program, word, !ruby && s.kind !== 'other')) return false;
+      if (spawnsCommand(s.text, program, word, !ruby && s.kind !== 'other')) return no(s.rel, 'a command line or spawn names it');
       if (s.kind === 'prose') continue;
-      if (s.rel !== relPath && mention.test(s.text)) return false;
-      if (!ruby && !rawDispatchLeavesItAlone(s.text, names)) return false;
+      if (s.rel !== relPath && !(ruby && (isArgvFrontEnd(files.get(s.rel)) || isAppLoader(files.get(s.rel), sources)))) {
+        const v = tokenVerdict(s, RAILS, lower, wordRe);
+        if (v) return no(v.rel, v.reason);
+      }
+      if (s.rel !== relPath && mention.test(s.text)) return no(s.rel, 'its class named');
+      if (!ruby && !rawDispatchLeavesItAlone(s.text, names)) return no(s.rel, 'a dispatch call not read as another command');
     }
     for (const file of index.files) {
       if (!/\b(?:invoke|find_by_namespace|find_class_and_command_by_namespace|subclasses|descendants)\b/.test(file.raw)) continue;
@@ -245,7 +364,7 @@ function nobodyElseStartsIt(repo, relPath, className, cmd) {
       // A command found by walking the registry and started on the same line.
       for (const m of f.code.matchAll(/(?<![\w.:])(?:(?:::)?(?:Rails::)?Command\s*\.\s*|Thor::Base\s*\.\s*)?(?:subclasses|descendants)\b[^\n]*\.\s*(?:perform|start|new|invoke|dispatch)\b/g)) {
         const at = lineOf(f.starts, m.index);
-        if (!(dispatcher && headers(f, at).some((h) => /^def\s+(?:invoke|find_by_namespace)\b/.test(h.text))) && !cliContext(f, at, index)) return false;
+        if (!(dispatcher && headers(f, at).some((h) => /^def\s+(?:invoke|find_by_namespace)\b/.test(h.text))) && !cliContext(f, at, index)) return no(file.rel, 'a registry walk started outside a CLI');
       }
       const re = /(?:(?<![\w:])(?:::)?(?:Rails::)?Command\s*\.\s*(?:invoke|find_by_namespace)|Thor::Util\s*\.\s*find_(?:class_and_command_)?by_namespace|(?<![\w.:])find_by_namespace)\b(\s*\(?)/g;
       for (const m of f.code.matchAll(re)) {
@@ -256,14 +375,14 @@ function nobodyElseStartsIt(repo, relPath, className, cmd) {
         if (dispatcher && headers(f, at).some((h) => /^def\s+(?:invoke|find_by_namespace)\b/.test(h.text))) continue;
         const paren = m[1].endsWith('(');
         const args = callArgs(f, m.index + m[0].length - (paren ? 1 : 0), !paren);
-        if (!args || !args.list.length) return false;
+        if (!args || !args.list.length) return no(file.rel, 'a dispatch call not read');
         const first = args.list[0];
         const v = rubyLiteral(first.text, f.raw.slice(args.at + first.at, args.at + first.at + first.len));
-        if (v !== null) { if (namesIt(v, names)) return false; continue; }
-        if (!cliContext(f, at, index) && !argvOnly(f, at, first.text)) return false;
+        if (v !== null) { if (namesIt(v, names)) return no(file.rel, 'a dispatch call names it'); continue; }
+        if (!cliContext(f, at, index) && !argvOnly(f, at, first.text)) return no(file.rel, 'a computed command name outside a CLI');
       }
     }
-    return true;
+    return { ok: true };
   });
 }
 
@@ -322,4 +441,4 @@ function mixinIsInert(repo, st, line, ref, between) {
   });
 }
 
-module.exports = { fileState, once, blockEnd, headers, nesting, resolveConst, callArgs, THOR_ROOTS, nobodyElseStartsIt, mixinIsInert };
+module.exports = { fileState, once, blockEnd, headers, nesting, resolveConst, callArgs, THOR_ROOTS, nobodyElseStartsIt, callerVerdict, mixinIsInert };
