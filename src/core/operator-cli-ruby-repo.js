@@ -19,6 +19,9 @@ const { callerSources, cached, closeOf, splitArgs, escapeRe, spawnsCommand, line
 const indentOf = (text) => /^\s*/.exec(text)[0].length;
 // Classes whose methods run only under Thor's argv dispatch.
 const THOR_ROOTS = new Set(['Thor', 'Thor::Group', 'Rails::Command::Base', 'Rails::Generators::Base', 'Rails::Generators::NamedBase']);
+// Ruby source: read structurally; every other file is read by its kind.
+const RUBY_FILE_RE = /\.(?:rb|rake|ru|thor|gemspec|builder|jbuilder)$|(?:^|\/)(?:Rakefile|Gemfile|Capfile|Thorfile|Guardfile)$/;
+const isRuby = (rel) => RUBY_FILE_RE.test(rel);
 // Rails' own command aliases (railties commands.rb); repo hash entries add more.
 const RAILS_ALIASES = { runner: ['r'], console: ['c'], generate: ['g'], destroy: ['d'], server: ['s'], dbconsole: ['db'], test: ['t'] };
 
@@ -135,7 +138,7 @@ function rubyIndex(repo, sources) {
     const known = new Set();
     const modules = new Map(); // module FQN → [{ file, offset }]
     for (const s of sources) {
-      if (!s.rel.endsWith('.rb')) continue;
+      if (!isRuby(s.rel)) continue;
       let state = null;
       const file = { rel: s.rel, raw: s.text, state: () => state || (state = buildState(s.text)) };
       files.push(file);
@@ -227,8 +230,13 @@ function nobodyElseStartsIt(repo, relPath, className, cmd) {
     }
     const word = `(?<![\\w:/.-])(?:${[...names].map(escapeRe).join('|')})(?![\\w:/.-])`;
     const program = String.raw`(?<![\w.-])(?:\.?/?bin/)?rails\b['"]?(?=[\s,'"\]])`;
+    const mention = new RegExp(`\\b${escapeRe(className)}\\b`);
     for (const s of sources) {
-      if ((s.rel !== relPath && new RegExp(`\\b${escapeRe(className)}\\b`).test(s.text)) || spawnsCommand(s.text, program, word)) return false;
+      const ruby = isRuby(s.rel);
+      if (spawnsCommand(s.text, program, word, !ruby && s.kind !== 'other')) return false;
+      if (s.kind === 'prose') continue;
+      if (s.rel !== relPath && mention.test(s.text)) return false;
+      if (!ruby && !rawDispatchLeavesItAlone(s.text, names)) return false;
     }
     for (const file of index.files) {
       if (!/\b(?:invoke|find_by_namespace|find_class_and_command_by_namespace|subclasses|descendants)\b/.test(file.raw)) continue;
@@ -257,6 +265,19 @@ function nobodyElseStartsIt(repo, relPath, className, cmd) {
     }
     return true;
   });
+}
+
+/**
+ * A file that is not Ruby (an ERB template, a workflow, a notebook) read
+ * raw: every Rails::Command / Thor::Util lookup must name another command by
+ * a plain string or symbol literal. Anything else is not proven.
+ */
+function rawDispatchLeavesItAlone(raw, names) {
+  for (const m of raw.matchAll(/(?:(?:Rails::)?Command\s*\.\s*(?:invoke|find_by_namespace)|Thor::Util\s*\.\s*find_\w*by_namespace)\b\s*\(?\s*/g)) {
+    const lit = /^(?::([A-Za-z_]\w*)|(["'])([^"'#\\\n]*)\2)/.exec(raw.slice(m.index + m[0].length, m.index + m[0].length + 200));
+    if (!lit || namesIt(lit[1] || lit[3], names)) return false;
+  }
+  return !/(?:subclasses|descendants)\b[^\n]*\.\s*(?:perform|start|invoke|dispatch)\b/.test(raw);
 }
 
 /** Is the file (or the line `at`) nested in module Rails::Command? */

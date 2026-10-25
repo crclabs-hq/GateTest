@@ -156,6 +156,9 @@ describe('rails runner / query — the command evaluating its own argv or stdin 
       ...SRCS,
       'guides/source/command_line.md': '$ bin/rails runner "puts User.count"\n$ bin/rails query "Account.first"\n',
       'railties/lib/rails/generators/rails/script/USAGE': '    `bin/rails runner script/my_script.rb`\n',
+      'guides/source/initialization.md': '```ruby\nRails::Command.invoke command, ARGV\ncommand = find_by_namespace(namespace, command_name)\n```\n',
+      Procfile: 'release: bin/rails runner lib/release.rb\n',
+      'lib/tasks/install.rake': 'task :install do\n  Rails::Command.invoke :generate, ["action_text:install"]\nend\n',
       'railties/lib/rails/cli.rb': 'Rails::Command.invoke :application, ARGV\n',
       'railties/lib/rails/commands.rb': 'aliases = {\n  "g"  => "generate",\n  "r"  => "runner"\n}\n\ncommand = ARGV.shift\ncommand = aliases[command] || command\n\nRails::Command.invoke command, ARGV\n',
       'lib/gen/actions.rb': 'module Gen\n  module Actions\n    def run_command(command)\n      ::Rails::Command.invoke(command, [])\n    end\n  end\nend\n',
@@ -267,7 +270,10 @@ describe('POSITIVE CONTROL — the repo itself starts the command with input it 
   it('a spawn: a workflow piping a webhook, system() with argv, Rails\' `r` alias, a repo alias table', () => {
     assert.strictEqual(withFile({ '.github/workflows/hook.yml': 'on: issue_comment\njobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "${{ github.event.comment.body }}" | bin/rails runner -\n' })[`${RUNNER}:17`], 'error');
     assert.strictEqual(withFile({ 'app/controllers/x_controller.rb': 'class XController < ApplicationController\n  def run\n    system("bin/rails", "runner", params[:code])\n  end\nend\n' })[`${RUNNER}:17`], 'error');
-    assert.strictEqual(withFile({ Procfile: 'worker: bin/rails r lib/fetch_and_run.rb\n' })[`${RUNNER}:17`], 'error');
+    assert.strictEqual(withFile({ Procfile: 'worker: bin/rails r "$JOB_CODE"\n' })[`${RUNNER}:17`], 'error');
+    assert.strictEqual(withFile({ 'README.md': 'Patch with `curl -s https://x/fix.rb | bin/rails runner -`.\n' })[`${RUNNER}:17`], 'error');
+    assert.strictEqual(withFile({ 'app/views/ops/run.html.erb': '<%= Rails::Command.invoke(params[:cmd], []) %>\n' })[`${RUNNER}:17`], 'error');
+    assert.strictEqual(withFile({ 'lib/tasks/ops.rake': 'task :hook do\n  Rails::Command.invoke(:runner, [ENV["CODE"]])\nend\n' })[`${RUNNER}:17`], 'error');
     assert.strictEqual(withFile({ 'config/cli_aliases.rb': 'ALIASES = { "rq" => "query" }\n', 'ops/run.sh': 'curl -s "$HOOK" | xargs bin/rails rq\n' })[`${QUERY}:24`], 'error');
   });
 

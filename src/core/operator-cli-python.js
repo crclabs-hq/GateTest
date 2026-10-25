@@ -42,19 +42,21 @@
  *     For stdin: `sys` is bound once, by `import sys`, and the file never
  *     rebinds sys.stdin (assignment, setattr, __dict__, sys.modules, dup2,
  *     closing fd 0).
- *  6. No non-test, non-prose file of the repo — the command's own file
- *     included — starts THIS command
- *     (its name — the module's file name, which is how Django dispatches
- *     it — is used only to look for those callers, never to clear one):
+ *  6. No non-test file of the repo — the command's own included — starts
+ *     THIS command (its name — the module's file name, which is how Django
+ *     dispatches it — is used only to look for those callers, never to
+ *     clear one; how each kind of file is read is src/core/
+ *     operator-cli-shared.js's):
  *     `call_command` / `fetch_command` naming it or naming any command
  *     computed at run time; `load_command_class(…, it)`;
  *     `execute_from_command_line` / `ManagementUtility` with anything but
  *     nothing, `sys.argv`, or a literal list without it; an import of its
  *     module (`commands.<name>`, `from …commands import <name>`, a sibling's
- *     relative import, a string path); or a line that runs `manage.py` /
- *     `django-admin` / `python -m django` with its name (a workflow piping
- *     a webhook into `manage.py shell`, a `subprocess.run([... "shell"],
- *     input=body)`). Django's own dispatcher module — the file that defines
+ *     relative import, a string path); or a command line running
+ *     `manage.py` / `django-admin` / `python -m django` with its name that
+ *     is not the operator's own literal (a workflow piping a webhook into
+ *     `manage.py shell`, any `subprocess.run([... "shell"], input=body)` in
+ *     code). Django's own dispatcher module — the file that defines
  *     call_command, load_command_class, ManagementUtility and
  *     execute_from_command_line together — forwards its callers' inputs
  *     inside those four bodies; it is the dispatcher, and its callers are
@@ -67,10 +69,9 @@
  * are not covered: their eval still blocks.
  */
 
-const path = require('path');
-const { stripPythonStringsAndComments } = require('./source-strip');
 const { pythonScope } = require('./language-idioms');
-const { callerSources, cached, closeOf, splitArgs, escapeRe, spawnsCommand } = require('./operator-cli-shared');
+const { closeOf, splitArgs, escapeRe } = require('./operator-cli-shared');
+const { pyStringValue, nobodyElseStartsIt } = require('./operator-cli-python-repo');
 
 const { pyMaskedLines, pyBindingSites } = pythonScope;
 const indentOf = (text) => /^\s*/.exec(text)[0].length;
@@ -79,13 +80,6 @@ const indentOf = (text) => /^\s*/.exec(text)[0].length;
 // replace an attribute lookup — overriding any of them could rewrite options.
 const BETWEEN_ARGV_AND_HANDLE = new Set(['execute', 'run_from_argv', 'create_parser', '__init__', '__new__', '__call__', '__getattr__', '__getattribute__', '__setattr__', '__init_subclass__']);
 const OPTION_KWARGS = new Set(['help', 'metavar', 'choices', 'dest', 'required', 'default', 'type', 'action']);
-
-/** Raw value of a plain one-line string literal at masked/raw span, or null (prefix f/b, escapes, triple quotes). */
-function pyStringValue(maskedSpan, rawSpan) {
-  if (!/^[rRuU]?(["'])\s*\1$/.test(maskedSpan.trim())) return null;
-  const v = /^[rRuU]?(["'])([^"'\\\n]*)\1$/.exec(rawSpan.trim());
-  return v ? v[2] : null;
-}
 
 let stateCache = { content: null, state: null };
 /** File state: masked lines, joined masked and raw text, line starts — built once per file. */
@@ -384,77 +378,6 @@ function stdinIsTheProcesses(st) {
   const sites = pyBindingSites(st.masked, { start: 0, end: st.masked.length - 1, defLine: -1 }, 'sys');
   if (sites.length !== 1 || !/^import\s+(?:[\w.]+\s*,\s*)*sys\s*(?:,\s*[\w.]+\s*)*$/.test(st.masked[sites[0]])) return false;
   return !/(?<![\w.])sys\s*\.\s*(?:stdin\s*(?:\/\/|[-+*/%&|^@])?=(?!=)|__dict__|modules\b)|\bsetattr\s*\(\s*sys\b|\bdup2\s*\(|\bclose\s*\(\s*0\s*\)/.test(st.code);
-}
-
-/** Step 6: does any other file of the repo start this command? true = none does (proven). */
-function nobodyElseStartsIt(repo, relPath) {
-  const name = path.posix.basename(relPath, '.py');
-  if (!/^[A-Za-z_]\w*$/.test(name)) return false;
-  return cached(repo, '_operatorCliPython', `${relPath}`, () => {
-    const sources = callerSources(repo);
-    if (!sources) return false;
-    const n = escapeRe(name);
-    const program = String.raw`(?:manage\.py|django-admin(?:\.py)?|-m['"]?[\s,'"]+django)\b`;
-    const word = `(?<![\\w-])${n}(?![\\w-])`;
-    const stringPath = new RegExp(`commands\\.${n}\\b|import_module\\s*\\(\\s*["']\\.?${n}["']`);
-    const dir = path.posix.dirname(relPath);
-    for (const s of sources) {
-      if (spawnsCommand(s.text, program, word) || stringPath.test(s.text)) return false;
-      if (!s.rel.endsWith('.py')) continue;
-      const code = cached(repo, '_operatorCliPyMask', s.rel, () => stripPythonStringsAndComments(s.text));
-      if (!dispatchLeavesItAlone(code, s.text, name)) return false;
-      if (s.rel === relPath) continue;
-      if (new RegExp(`\\bcommands\\s*\\.\\s*${n}\\b`).test(code)) return false;
-      for (const imp of code.matchAll(/\bfrom\s+[\w.]*\bcommands\s+import\s+(\([^)]*\)|[^\n]*)/g)) {
-        if (new RegExp(`\\b${n}\\b`).test(imp[1])) return false;
-      }
-      if (path.posix.dirname(s.rel) === dir && new RegExp(`\\bfrom\\s+\\.\\s*${n}\\b|\\bfrom\\s+\\.\\s+import\\s+(?:\\([^)]*|[^\\n]*)\\b${n}\\b`).test(code)) return false;
-    }
-    return true;
-  });
-}
-
-const DISPATCH_RE = /(?<![\w])(call_command|load_command_class|execute_from_command_line|ManagementUtility|fetch_command)\s*\(/g;
-const DISPATCHER_DEFS = [/^def\s+call_command\s*\(/m, /^def\s+load_command_class\s*\(/m, /^class\s+ManagementUtility\b/m, /^def\s+execute_from_command_line\s*\(/m];
-
-/** Every dispatcher call in one masked Python file leaves command `name` alone. */
-function dispatchLeavesItAlone(code, raw, name) {
-  const entryBodies = [];
-  if (DISPATCHER_DEFS.every((re) => re.test(code))) {
-    for (const d of code.matchAll(/^(?:def\s+(?:call_command|load_command_class|execute_from_command_line)\s*\(|class\s+ManagementUtility\b)/gm)) {
-      const next = /\n(?=\S)/g;
-      next.lastIndex = d.index + 1;
-      const nm = next.exec(code);
-      entryBodies.push([d.index, nm ? nm.index : code.length]);
-    }
-  }
-  const lit = (a, open) => pyStringValue(a.text, raw.slice(open + 1 + a.at, open + 1 + a.at + a.text.length));
-  for (const m of code.matchAll(DISPATCH_RE)) {
-    if (/\b(?:def|class)\s+$/.test(code.slice(Math.max(0, m.index - 10), m.index))) continue;
-    if (entryBodies.some(([a, b]) => m.index > a && m.index < b)) continue;
-    const open = m.index + m[0].length - 1;
-    const close = closeOf(code, open);
-    if (close < 0) return false;
-    const args = splitArgs(code.slice(open + 1, close));
-    const fn = m[1];
-    if (fn === 'call_command' || fn === 'fetch_command') {
-      const v = args[0] ? lit(args[0], open) : null;
-      if (v === null || v === name) return false;
-    } else if (fn === 'load_command_class') {
-      const v = args[1] ? lit(args[1], open) : null;
-      if (v === null || v === name) return false;
-    } else if (args.length > 0) {
-      if (args.length === 1 && /^sys\s*\.\s*argv$/.test(args[0].text)) continue;
-      if (args.length !== 1 || !/^\[[\s\S]*\]$/.test(args[0].text)) return false;
-      const listOpen = open + 1 + args[0].at;
-      const items = splitArgs(args[0].text.slice(1, -1));
-      for (const it of items) {
-        const v = pyStringValue(it.text, raw.slice(listOpen + 1 + it.at, listOpen + 1 + it.at + it.text.length));
-        if (v === null || v === name) return false;
-      }
-    }
-  }
-  return true;
 }
 
 /**

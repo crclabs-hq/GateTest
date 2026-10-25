@@ -44,14 +44,17 @@
  *     `alias` that is not a symbol naming none of the class's methods is
  *     not proven.
  *  3. The file never replaces $stdin / STDIN (assignment, reopen, const_set).
- *  4. No other non-test, non-prose file starts THIS command: a mention of
- *     its class (subclass, `.new.perform`, `.start`); a Rails::Command.invoke /
+ *  4. No non-test file — the command's own included; each kind of file
+ *     read as src/core/operator-cli-shared.js says — starts THIS command:
+ *     a mention of its class (subclass, `.new.perform`, `.start`); a
+ *     Rails::Command.invoke /
  *     find_by_namespace / Thor::Util lookup naming it (or `rails:<name>`,
  *     an alias — Rails' own `r` for runner, or any `"x" => "<name>"` hash
  *     entry in the repo) or naming a command computed at run time outside a
- *     CLI context; or a line running `rails` / `bin/rails` with it (a
- *     workflow piping a webhook into `bin/rails runner -`, `system("bin/rails",
- *     "runner", code)`). CLI context, for a computed name: inside a Thor
+ *     CLI context; or a command line running `rails` / `bin/rails` with it
+ *     that is not the operator's own literal (a workflow piping a webhook
+ *     into `bin/rails runner -`, any `system("bin/rails", "runner", code)`
+ *     in code). CLI context, for a computed name: inside a Thor
  *     class (superclass resolving to Thor, Thor::Group, Rails::Command::Base,
  *     Rails::Generators::Base or NamedBase), inside a module included or
  *     extended ONLY into such classes and exposing no module functions
