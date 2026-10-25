@@ -6,6 +6,13 @@ import FindingsPanel from "@/app/components/FindingsPanel";
 import SiblingProducts from "@/app/components/SiblingProducts";
 import { useSalesGate } from "@/app/components/useSalesStatus";
 import { SupportConversation } from "@/app/components/support/SupportConversation";
+import { useSupportMode } from "@/app/components/support/useSupportChat";
+
+// CommonJS interop — clears the support conversation's browser copy on sign-out.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { clearSupportCopy } = require("@/app/lib/support/client") as {
+  clearSupportCopy(win: Window, makeEvent: (type: string) => Event): void;
+};
 
 interface ModuleSummary {
   name: string;
@@ -62,6 +69,7 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<DashboardData | null>(null);
   const [expandedScan, setExpandedScan] = useState<string | null>(null);
+  const supportMode = useSupportMode();
 
   // Check auth status on mount
   useEffect(() => {
@@ -99,6 +107,9 @@ export default function Dashboard() {
 
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
+    // The support conversation's browser copy belongs to the account that
+    // just signed out (components/support/useSupportChat.ts).
+    clearSupportCopy(window, (type) => new Event(type));
     setCustomer(null);
     setData(null);
   }
@@ -359,9 +370,11 @@ export default function Dashboard() {
         )}
 
         {/* The support agent, with this account's own scans and
-            subscriptions as its account facts (lib/support/account.js). */}
+            subscriptions as its account facts (lib/support/account.js) —
+            when the agent is on. Off, it answers from the published
+            information only, and the heading says what it can do. */}
         <section aria-labelledby="dashboard-support-heading" className="mt-10 space-y-3">
-          <h2 id="dashboard-support-heading" className="text-lg font-bold">Questions about your account</h2>
+          <h2 id="dashboard-support-heading" className="text-lg font-bold">{supportMode === "agent" ? "Questions about your account" : "Questions about GateTest"}</h2>
           <div className="card p-0 overflow-hidden">
             <SupportConversation variant="panel" />
           </div>

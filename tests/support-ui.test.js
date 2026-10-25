@@ -2,8 +2,8 @@
 // SUPPORT AGENT UI — source-level pins for the three web surfaces
 // =============================================================================
 // The behaviour is proved in a browser by website/e2e/support-agent.spec.ts
-// (the widget, /support and the dashboard panel against stubbed /api/chat
-// answers). This file keeps the wiring in the fast suite, where every push
+// (the widget, /support and the dashboard panel, against stubbed answers in
+// agent mode and the real stateless route with the agent off). This file keeps the wiring in the fast suite, where every push
 // runs it: one conversation component behind all three surfaces, the widget
 // mounted on every page, /support served (not redirected away), the request
 // body never carrying history.
@@ -42,9 +42,13 @@ describe('support UI wiring', () => {
   });
 
   it('every reply state the engine can return has a label, and labels are text', () => {
+    // The labels are one definition in lib/support/client.js (unit-tested in
+    // tests/support-ui-review.test.js); the component renders it.
+    const labels = read('app/lib/support/client.js');
+    for (const state of ['answered', 'facts_only', 'handoff', 'refused']) assert.match(labels, new RegExp(`case '${state}':`));
+    for (const m of ['off', 'capped', 'unavailable']) assert.match(labels, new RegExp(`modelState === '${m}'`));
     const src = read('app/components/support/SupportConversation.tsx');
-    for (const state of ['answered', 'facts_only', 'handoff', 'refused']) assert.match(src, new RegExp(`case "${state}":`));
-    for (const m of ['off', 'capped', 'unavailable']) assert.match(src, new RegExp(`modelState === "${m}"`));
+    assert.match(src, /data-testid="support-state">\{label\}/);
     assert.match(src, /role="log"/);
     assert.match(src, /aria-live="polite"/);
   });

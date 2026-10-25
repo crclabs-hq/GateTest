@@ -8,11 +8,16 @@
  * is hit, the UI says so; never a fake answer"). Every reply is labelled
  * with what the server says happened to it:
  *   answered      "Checked against GateTest's published information" + sources
+ *                 (only when the sources arrived; otherwise "Not checked")
  *   facts_only    "From the published information only" — and why: the
  *                 model is off, a limit was reached, or it is unavailable
  *   handoff       "Passed to a person" — ticket filed / not filed / needs an
  *                 address (then an e-mail field appears)
  *   refused       "Outside what I can help with"
+ * With the agent off (the privacy gate) the intro says answers are
+ * published-information only and nothing is kept, and there is no rating,
+ * no address field and no "ask a person" button — the page gives the
+ * support address instead.
  * The agent is introduced as an AI before the first message, every time.
  *
  * Accessibility: the transcript is a role="log" live region (polite); the
@@ -22,33 +27,26 @@
  */
 
 import { useEffect, useId, useRef, useState } from "react";
+import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { useSupportChat, type Turn } from "./useSupportChat";
+
+// CommonJS interop — the labels and the hand-off message are plain
+// functions and strings the unit tests run (lib/support/client.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const client = require("@/app/lib/support/client") as {
+  stateLabel(t: Turn): string | null;
+  PERSON_REQUEST_MESSAGE: string;
+  INTRO: { agent: string; panelAgent: string; stateless: string; panelStateless: string };
+};
+/** The label for a reply — one definition, pinned by the unit and e2e specs. */
+export const stateLabel = client.stateLabel;
+const { PERSON_REQUEST_MESSAGE, INTRO } = client;
 
 export const STARTER_PROMPTS = [
   "What's the difference between Quick Scan and Full Scan?",
   "What is your refund policy?",
   "How many modules does a Full Scan run?",
 ];
-
-/** The label for a reply — one definition, pinned by the e2e spec. */
-export function stateLabel(t: Turn): string | null {
-  if (t.role !== "assistant") return null;
-  if (t.failed) return "Not answered";
-  switch (t.state) {
-    case "answered": return "Checked against GateTest's published information";
-    case "facts_only":
-      if (t.modelState === "off") return "From the published information only — detailed answers are switched off";
-      if (t.modelState === "capped") return "From the published information only — a usage limit was reached";
-      if (t.modelState === "unavailable") return "From the published information only — detailed answers are unavailable";
-      return "From the published information only";
-    case "handoff":
-      if (t.ticket === "filed") return "Passed to a person — they will reply by e-mail";
-      if (t.ticket === "failed") return "Could not be passed to a person automatically";
-      return "Needs a person";
-    case "refused": return "Outside what I can help with";
-    default: return null;
-  }
-}
 
 function Reply({ turn }: { turn: Turn }) {
   const label = stateLabel(turn);
@@ -112,7 +110,7 @@ function ContactForm({ onSubmit, busy }: { onSubmit: (email: string) => void; bu
 }
 
 export function SupportConversation({ variant, autoFocus = false }: { variant: "widget" | "page" | "panel"; autoFocus?: boolean }) {
-  const { turns, busy, rated, send, rate, reset, conversationId } = useSupportChat();
+  const { mode, turns, busy, rated, send, rate, reset, conversationId } = useSupportChat();
   const [draft, setDraft] = useState("");
   const [rateNote, setRateNote] = useState<string | null>(null);
   const endRef = useRef<HTMLLIElement | null>(null);
@@ -126,9 +124,14 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
     return () => clearTimeout(t);
   }, [autoFocus]);
 
+  // Agent off (or not known to be on): nothing is kept, so there is no
+  // conversation to rate and no person this page can pass it to.
+  const agent = mode === "agent";
   const last = [...turns].reverse().find((t) => t.role === "assistant");
-  const askContact = Boolean(last && last.needsContact);
-  const canRate = Boolean(conversationId && turns.some((t) => t.role === "assistant" && !t.failed));
+  const askContact = agent && Boolean(last && last.needsContact);
+  const offerPerson = agent && Boolean(last && last.offerPerson) && !askContact;
+  const canRate = agent && Boolean(conversationId && turns.some((t) => t.role === "assistant" && !t.failed));
+  const intro = variant === "panel" ? (agent ? INTRO.panelAgent : INTRO.panelStateless) : (agent ? INTRO.agent : INTRO.stateless);
 
   function submit() {
     const text = draft;
@@ -146,10 +149,12 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
       >
         {turns.length === 0 && (
           <li className="space-y-3 list-none">
-            <p className="text-sm text-foreground leading-relaxed">
-              I&apos;m GateTest&apos;s AI support assistant. I answer from GateTest&apos;s published prices, policies and
-              {variant === "panel" ? " your own account" : " product information"}, and pass anything else to a person.
-            </p>
+            <p className="text-sm text-foreground leading-relaxed" data-testid="support-intro" data-mode={mode}>{intro}</p>
+            {!agent && (
+              <p className="text-sm">
+                <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
+              </p>
+            )}
             <p className="text-xs text-muted">I can&apos;t make refunds, plan changes or anything else that involves money — a person does that.</p>
             <div className="space-y-2">
               {STARTER_PROMPTS.map((p) => (
@@ -171,7 +176,12 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
       </ul>
 
       <div className="border-t border-border p-3 space-y-2 bg-background">
-        {askContact && <ContactForm busy={busy} onSubmit={(email) => void send("Please have a person reply to me by e-mail.", { contactEmail: email })} />}
+        {askContact && <ContactForm busy={busy} onSubmit={(email) => void send(PERSON_REQUEST_MESSAGE, { contactEmail: email })} />}
+        {offerPerson && (
+          <button type="button" disabled={busy} onClick={() => void send(PERSON_REQUEST_MESSAGE)} className="btn-primary px-3 py-2 text-xs">
+            Ask a person to reply by e-mail
+          </button>
+        )}
         {canRate && (
           <div className="flex items-center gap-2 text-xs" role="group" aria-label="Rate this conversation">
             <span className="text-muted">{rated ? `Thanks — you rated this conversation ${rated === "up" ? "helpful" : "not helpful"}.` : "Was this helpful?"}</span>
