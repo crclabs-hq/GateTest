@@ -154,6 +154,13 @@ describe('(2) money routing: a money word needs money', () => {
     'reverse the refund',
     'reverse my $29 purchase',
   ];
+  // Round 3 (comment c8f6e6fa): money said BEFORE the verb.
+  regressed2.push(
+    'i want the pro plan, upgrade the cli',
+    'i paid for nuclear so upgrade the cli',
+    'on my paid plan, upgrade the cli',
+    'my subscription: downgrade the plugin',
+  );
   for (const q of regressed2) it(`must route to a person: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
 
   const versions = [

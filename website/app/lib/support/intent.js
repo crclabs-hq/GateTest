@@ -267,7 +267,9 @@ NOT_PAID_FOR.downgrade = NOT_PAID_FOR.upgrade;
 const NOTHING_AFTER = new RegExp(String.raw`^${FILLER}$`, 'i');
 const VERSION_AFTER = new RegExp(String.raw`^\s+to\s+${VERSION}${FILLER}$`, 'i');
 const OBJECT_VERBS = /\b(upgrade|downgrade|unsubscribe|credit|reverse)\b(?=([\s\S]*))/gi;
-// Money said anywhere after the verb wins, tier names included.
+// Money said ANYWHERE in the message wins, before the verb or after it,
+// tier names included: "on my paid plan, upgrade the cli" is about the plan
+// (the review of PR 7015, comment c8f6e6fa).
 const PAID_FOR = /(?:^|\s)(?:me|us|subscriptions?|plans?|tiers?|accounts?|cards?|charges?|payments?|transactions?|orders?(?!\s+of\b)|purchases?|billing|bills?|invoices?|fees?|money|refunds?|membership|seats?|licen[cs]es?|continuous|mcp|forensic|nuclear|quick|full|fix|scan\+fix|scans?|suite|free|trial|pro|premium|enterprise|paid|monthly|annual|yearly|amount|difference|\$\s?\d[\d.,]*)(?=\s|$)/i;
 
 function withoutUnpaidObjects(m) {
@@ -278,7 +280,8 @@ function withoutUnpaidObjects(m) {
     const after = rest.slice(object[0].length);
     const versioned = (v === 'upgrade' || v === 'downgrade') && VERSION_AFTER.test(after);
     if (!NOTHING_AFTER.test(after) && !versioned) return verb;
-    return PAID_FOR.test(` ${rest.toLowerCase().replace(/[^a-z0-9$+.\s-]/g, ' ')}`) ? verb : 'do';
+    if (MONEY_CONTEXT.test(m)) return verb;
+    return PAID_FOR.test(` ${m.toLowerCase().replace(/[^a-z0-9$+.\s-]/g, ' ')} `) ? verb : 'do';
   });
 }
 
