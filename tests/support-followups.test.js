@@ -325,3 +325,61 @@ describe('(d) a signed-in customer\'s turns are kept for this tab only', () => {
     assert.match(`${row.purpose} ${row.duration}`, /tab/);
   });
 });
+
+describe('(g) price questions in other words reach the price facts', () => {
+  const { retrieve, terms } = require('../website/app/lib/support/facts');
+  const { handleChat } = require('../website/app/lib/support/chat-handler');
+  const { COPY } = require('../website/app/lib/support/copy');
+
+  // Each retrieved nothing on gluecron/main b045864a too (not a regression
+  // of (f)), so the flag-off reply could not quote a single price.
+  const priceQuestions = [
+    'how much does it cost',
+    'How much does it cost?',
+    'what does it cost',
+    'pricing?',
+    'what are your fees',
+    'how much do I pay for a full scan',
+    'what do you charge for a quick scan',
+  ];
+
+  async function statelessReply(message) {
+    const r = await handleChat({
+      body: { message }, session: null, clientIp: () => '203.0.113.9', env: {},
+      getSql: () => { throw new Error('the flag-off path must not open the database'); },
+      statelessLimiter: { check: async () => ({ allowed: true }) },
+    });
+    assert.equal(r.status, 200);
+    return r.body;
+  }
+
+  it('the synonyms are one definition in terms(): every way of asking the price is the term "price"', () => {
+    for (const q of ['cost', 'costs', 'price', 'prices', 'pricing', 'fee', 'fees', 'pay', 'how much', 'charge for']) {
+      assert.deepEqual(terms(q), ['price'], q);
+    }
+  });
+
+  for (const q of priceQuestions) {
+    it(`a price question is a question and quotes prices: ${JSON.stringify(q)}`, async () => {
+      assert.equal(classify(q).intent, 'question');
+      const ids = retrieve(q).map(({ fact }) => fact.id);
+      assert.ok(ids.some((id) => id.startsWith('price.')), `${q} → ${ids.join(', ') || '(nothing)'}`);
+      const body = await statelessReply(q);
+      assert.notEqual(body.text.split('\n')[0], COPY.unchecked, body.text);
+      assert.ok(body.citations.some((c) => c.id.startsWith('price.')), JSON.stringify(body.citations));
+    });
+  }
+
+  it('money actions still go to a person', () => {
+    for (const m of ['charge me for the full scan', 'I have a billing problem', 'I want a refund', 'change my payment method', 'why was I charged $99?']) {
+      assert.equal(classify(m).intent, 'money_action', m);
+    }
+  });
+
+  it('unrelated questions still get the can\'t-answer line', async () => {
+    assert.deepEqual(retrieve('the weather in Paris tomorrow'), []);
+    assert.deepEqual(retrieve('Does GateTest scan COBOL?'), []);
+    const body = await statelessReply('Does GateTest scan COBOL?');
+    assert.equal(body.text.split('\n')[0], COPY.unchecked);
+  });
+});

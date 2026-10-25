@@ -33,15 +33,33 @@ const STOPWORDS = new Set((
   'work works working worked'
 ).split(' '));
 
-/** Lower-case word stems: "refunds" → "refund", "scanning" → "scan". */
+/**
+ * Ways of asking the price, folded to the one term "price" — the word the
+ * price facts' titles use. The one definition: terms() applies it to the
+ * question AND to every fact and topic hint, so both sides agree.
+ * "How much does it cost?", "pricing?" and "what are your fees" each had no
+ * term a price fact matched ("much" is a stopword, "cost"/"fee" only topic
+ * hints), and retrieved nothing. Phrases are folded before the split; words
+ * after stemming. "charge" alone is NOT folded: chargebacks and disputed
+ * charges are refund facts, not prices.
+ */
+const PRICE_PHRASES = /\b(?:how much|charge for|charges for)\b/g;
+const SYNONYMS = Object.freeze({ cost: 'price', pric: 'price', fee: 'price', pay: 'price' });
+
+function canonical(stemmed) {
+  return Object.prototype.hasOwnProperty.call(SYNONYMS, stemmed) ? SYNONYMS[stemmed] : stemmed;
+}
+
+/** Lower-case word stems: "refunds" → "refund", "scanning" → "scan"; price synonyms → "price". */
 function terms(text) {
   return String(text || '')
     .toLowerCase()
+    .replace(PRICE_PHRASES, ' price ')
     .replace(/[^a-z0-9+$]+/g, ' ')
     .split(' ')
     // A lone letter ("what's" → "what", "s") says nothing about the question.
     .filter((w) => w && (w.length > 1 || w === '$') && !STOPWORDS.has(w))
-    .map(stem);
+    .map((w) => canonical(stem(w)));
 }
 
 function stem(w) {
@@ -68,7 +86,7 @@ const TOPIC_HINTS = Object.freeze({
 function indexFact(f) {
   const strong = new Set([...terms(f.title), ...f.names.flatMap(terms)]);
   const weak = new Set(terms(f.text));
-  const hints = new Set((TOPIC_HINTS[f.topic] || []).map(stem));
+  const hints = new Set((TOPIC_HINTS[f.topic] || []).map((w) => canonical(stem(w))));
   return { fact: f, strong, weak, hints };
 }
 
