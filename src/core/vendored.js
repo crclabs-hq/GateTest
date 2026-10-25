@@ -40,13 +40,15 @@
  *      above the file, and the banner's holder shares no word with it (an
  *      unreadable licence, or one without a holder line, answers "not
  *      vendored");
- *   3. the product is not one of the repo's own packages: no `name` in any
- *      package.json, gemspec, Cargo.toml, pyproject.toml, composer.json, or
- *      go.mod module (outside the walk's excluded trees) contains the
- *      product — whole phrase or first word — or is contained in it, and no
- *      own manifest's `version` equals the banner's (review of #6980); a
- *      project's own built bundle carries its own banner; a directory or
- *      manifest the walk cannot read answers "not vendored";
+ *   3. the product is not one of the repo's own packages: no own package
+ *      name — whole or any segment, scope included — read from package.json,
+ *      composer.json, jsr/deno/bower.json, setup.py, setup.cfg,
+ *      pyproject.toml, Cargo.toml, go.mod, pom.xml, *.csproj, *.gemspec,
+ *      mix.exs or pubspec.yaml (outside the walk's excluded trees) contains
+ *      the product — whole phrase or first word — or is contained in it, and
+ *      no own manifest's version equals the banner's (review of #6980); a
+ *      repo holding a manifest type the walk does not parse, or a directory
+ *      or manifest it cannot read, answers "not vendored";
  *   4. the file's bare name (no extension, `.min`, version suffix) IS the
  *      product, or ends with it as a separated segment
  *      (`@hotwired--turbo.js` for Turbo, `jquery-1.8.3.js` for jQuery): the
@@ -185,22 +187,54 @@ function ownHolderWords(projectRoot, relDir) {
   return words.size > 0 ? words : null;
 }
 
-const MANIFEST_NAMES = new Set(['package.json', 'Cargo.toml', 'pyproject.toml', 'composer.json', 'go.mod']);
+/**
+ * How each manifest type the walk understands names its package: a list of
+ * [pattern, kind] where kind is 'name' or 'version'. JSON manifests are
+ * parsed as JSON (name + version).
+ */
+const JSON_MANIFESTS = new Set(['package.json', 'composer.json', 'jsr.json', 'deno.json', 'deno.jsonc', 'bower.json']);
+const TEXT_MANIFESTS = [
+  [(n) => n === 'setup.py', [[/\bname\s*=\s*["']([^"']+)["']/g, 'name'], [/\bversion\s*=\s*["']([^"']+)["']/g, 'version']]],
+  [(n) => n === 'setup.cfg', [[/^\s*name\s*=\s*(\S+)\s*$/gm, 'name'], [/^\s*version\s*=\s*(\S+)\s*$/gm, 'version']]],
+  [(n) => n === 'pyproject.toml' || n === 'Cargo.toml', [[/^\s*name\s*=\s*["']([^"']+)["']/gm, 'name'], [/^\s*version\s*=\s*["']([^"']+)["']/gm, 'version']]],
+  [(n) => n === 'go.mod', [[/^module\s+(\S+)/gm, 'name']]],
+  [(n) => n === 'pom.xml', [[/<groupId>\s*([^<]+?)\s*<\/groupId>/g, 'name'], [/<artifactId>\s*([^<]+?)\s*<\/artifactId>/g, 'name'], [/<version>\s*([^<]+?)\s*<\/version>/g, 'version']]],
+  [(n) => /\.csproj$/i.test(n), [[/<(?:AssemblyName|PackageId|RootNamespace|Product)>\s*([^<]+?)\s*</g, 'name'], [/<(?:Version|PackageVersion|AssemblyVersion)>\s*([^<]+?)\s*</g, 'version']]],
+  [(n) => n.endsWith('.gemspec'), [[/\.name\s*=\s*["']([^"']+)["']/g, 'name'], [/\.version\s*=\s*["']([^"']+)["']/g, 'version']]],
+  [(n) => n === 'mix.exs', [[/\bapp:\s*:([\w]+)/g, 'name'], [/\bversion:\s*"([^"]+)"/g, 'version']]],
+  [(n) => n === 'pubspec.yaml', [[/^name:\s*['"]?([\w-]+)/gm, 'name'], [/^version:\s*['"]?([\w.+-]+)/gm, 'version']]],
+];
+/**
+ * Package manifests this walk does NOT read. A repo holding any of them may
+ * name its own product there, so nothing in it is judged vendored (review
+ * of #6980 round 2: a setup.py the walk skipped named the product).
+ */
+const UNPARSED_MANIFEST_RE = /^(?:build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|Package\.swift|.+\.podspec|.+\.cabal|project\.clj|deps\.edn|build\.sbt|Makefile\.PL|Build\.PL|.+\.nimble|rebar\.config|.+\.(?:fs|vb)proj|.+\.nuspec|vcpkg\.json|conanfile\.(?:py|txt)|meson\.build|CMakeLists\.txt|DESCRIPTION|.+\.rockspec|dub\.(?:json|sdl)|shard\.yml|elm\.json|Project\.toml|.+\.opam|dune-project|gleam\.toml|gradle\.properties|.+\.spec)$/;
+// Segments that name a host, not a product.
+const HOST_SEGMENTS = new Set(['github', 'gitlab', 'bitbucket', 'com', 'org', 'net', 'io', 'www', 'dev', 'app']);
 
 /**
  * The repo's own packages, walked once per root: `{ names, versions }`, both
- * normalised — every `name` (its last path segment) and `version` in any
- * package.json, composer.json, gemspec, Cargo.toml, pyproject.toml and the
- * last segment of a go.mod module. Null when the walk could not read a
- * directory or a manifest (an unread manifest might name the product — fail
- * closed).
+ * normalised. A name is added whole and by each segment, so `@acme/web`
+ * gives acmeweb, acme and web; `github.com/acme/tool` gives acme and tool;
+ * `com.acme:dashboard` gives acme and dashboard. Null when the walk could
+ * not read a directory or a manifest, or met a manifest type it does not
+ * parse (an unread manifest might name the product — fail closed).
  */
 function ownPackages(projectRoot) {
   if (repoCache.has(projectRoot)) return repoCache.get(projectRoot);
   const names = new Set();
   const versions = new Set();
   let blind = false;
-  const add = (n) => { if (n) { const last = String(n).split('/').pop(); if (norm(last)) names.add(norm(last)); } };
+  const add = (n) => {
+    if (!n) return;
+    const whole = norm(n);
+    if (whole) names.add(whole);
+    for (const seg of String(n).split(/[/@.:_\s\\-]+/)) {
+      const v = norm(seg);
+      if (v.length >= 2 && !HOST_SEGMENTS.has(v)) names.add(v);
+    }
+  };
   const ver = (v) => { if (v && /^v?\d+\.\d+/.test(String(v).trim())) versions.add(String(v).trim().replace(/^v/, '')); };
   const walk = (dir, depth) => {
     if (depth > 12) { blind = true; return; }
@@ -209,20 +243,19 @@ function ownPackages(projectRoot) {
     for (const e of entries) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) { if (!isExcludedDir(e.name) && e.name !== '.git') walk(full, depth + 1); continue; }
-      if (!e.isFile() || !(MANIFEST_NAMES.has(e.name) || e.name.endsWith('.gemspec'))) continue;
-      let text;
-      try { text = fs.readFileSync(full, 'utf8').slice(0, 256 * 1024); } catch { blind = true; continue; }
-      if (e.name === 'package.json' || e.name === 'composer.json') {
-        try { const j = JSON.parse(text); add(j.name); ver(j.version); } catch { /* a malformed manifest names nothing */ }
-      } else if (e.name.endsWith('.gemspec')) {
-        for (const m of text.matchAll(/\.name\s*=\s*["']([^"']+)["']/g)) add(m[1]);
-        for (const m of text.matchAll(/\.version\s*=\s*["']([^"']+)["']/g)) ver(m[1]);
-      } else if (e.name === 'go.mod') {
-        const m = /^module\s+(\S+)/m.exec(text);
-        if (m) add(m[1]);
-      } else {
-        for (const m of text.matchAll(/^\s*name\s*=\s*["']([^"']+)["']/gm)) add(m[1]);
-        for (const m of text.matchAll(/^\s*version\s*=\s*["']([^"']+)["']/gm)) ver(m[1]);
+      if (!e.isFile()) continue;
+      if (UNPARSED_MANIFEST_RE.test(e.name)) { blind = true; continue; }
+      const text = JSON_MANIFESTS.has(e.name) || TEXT_MANIFESTS.some(([is]) => is(e.name)) ? readManifest(full) : undefined;
+      if (text === undefined) continue;
+      if (text === null) { blind = true; continue; }
+      if (JSON_MANIFESTS.has(e.name)) {
+        try { const j = JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')); add(j.name); ver(j.version); } catch { blind = e.name !== 'deno.jsonc'; }
+        continue;
+      }
+      for (const [is, rules] of TEXT_MANIFESTS) {
+        if (!is(e.name)) continue;
+        if (/\.csproj$/i.test(e.name)) add(e.name.replace(/\.csproj$/i, ''));
+        for (const [re, kind] of rules) for (const m of text.matchAll(re)) (kind === 'name' ? add : ver)(m[1]);
       }
     }
   };
@@ -230,6 +263,10 @@ function ownPackages(projectRoot) {
   const out = blind ? null : { names, versions };
   repoCache.set(projectRoot, out);
   return out;
+}
+
+function readManifest(file) {
+  try { return fs.readFileSync(file, 'utf8').slice(0, 256 * 1024); } catch { return null; }
 }
 
 /** The basename a vendored copy carries: extension, `.min`/`.umd`/`.esm`/… and a trailing version removed. */
@@ -274,7 +311,7 @@ function vendoredBundle(projectRoot, relPath, content) {
   // or first word) contain one another, either way; and no own manifest
   // carries the banner's version.
   for (const n of pkgs.names) {
-    if ([phrase, first].some((p) => n.includes(p) || p.includes(n))) return null;
+    if ([phrase, first].some((p) => n.includes(p) || (n.length >= 3 && p.includes(n)))) return null;
   }
   if (pkgs.versions.has(banner.version)) return null;
   return banner;

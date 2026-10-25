@@ -169,6 +169,40 @@ describe('vendored bundle — the repo\'s own product is never someone else\'s (
     assert.deepStrictEqual(blocking(f, 'src/turbo-setup.js'), ['codeQuality:6:error', 'security:6:error']);
   });
 
+  // Round 2 (comment 49ad9017): every way a repo names its own product.
+  const OWN = (files) => scan({ LICENSE: 'Copyright (c) 2021-2024 Jane Doe\n', 'public/js/acme.js': ACME('Acme 2.1.0'), ...files });
+  const ACME_BLOCKS = ['codeQuality:6:error', 'security:6:error'];
+
+  it('v5: an npm scope names the product (`@acme/web`)', async () => {
+    assert.deepStrictEqual(blocking(await OWN({ 'package.json': '{"name":"@acme/web","version":"3.0.0","private":true}' }), 'public/js/acme.js'), ACME_BLOCKS);
+  });
+
+  it('v9 and siblings: setup.py, setup.cfg, pom.xml, a .csproj, mix.exs, pubspec.yaml name the product', async () => {
+    const pkg = { 'package.json': '{"name":"frontend","version":"9.0.0","private":true}' };
+    for (const [file, text] of [
+      ['setup.py', 'from setuptools import setup\nsetup(name="acme", version="4.0.0")\n'],
+      ['setup.cfg', '[metadata]\nname = acme-core\nversion = 4.0.0\n'],
+      ['pom.xml', '<project><groupId>com.acme</groupId><artifactId>portal</artifactId><version>4.0.0</version></project>\n'],
+      ['src/Acme.Web.csproj', '<Project Sdk="Microsoft.NET.Sdk"></Project>\n'],
+      ['mix.exs', 'defmodule X.MixProject do\n  def project, do: [app: :acme, version: "4.0.0"]\nend\n'],
+      ['pubspec.yaml', 'name: acme_app\nversion: 4.0.0\n'],
+    ]) {
+      assert.deepStrictEqual(blocking(await OWN({ ...pkg, [file]: text }), 'public/js/acme.js'), ACME_BLOCKS, file);
+    }
+  });
+
+  it('a manifest type the walk does not parse (build.gradle, Package.swift) means nothing is vendored', async () => {
+    const pkg = { 'package.json': '{"name":"frontend","version":"9.0.0","private":true}' };
+    for (const [file, text] of [['build.gradle', 'group = "com.example"\n'], ['Package.swift', '// swift-tools-version:5.9\n']]) {
+      assert.deepStrictEqual(blocking(await OWN({ ...pkg, [file]: text }), 'public/js/acme.js'), ACME_BLOCKS, file);
+    }
+  });
+
+  it('still vendored when every manifest is read and none names it (the rails Turbo shape)', async () => {
+    const f = await OWN({ 'package.json': '{"name":"@shop/frontend","version":"9.0.0","private":true}', 'shop.gemspec': 'Gem::Specification.new do |s|\n  s.name = "shop"\n  s.version = "1.0.0"\nend\n' });
+    assert.deepStrictEqual(blocking(f, 'public/js/acme.js'), ['codeQuality:6:warning', 'security:6:warning']);
+  });
+
   it('still vendored: `jquery-1.8.3.js` opening `jQuery JavaScript Library v1.8.3` in an unrelated app', async () => {
     const jq = '/*!\n * jQuery JavaScript Library v1.8.3\n * Copyright 2012 jQuery Foundation and other contributors\n */\n(function(){ var d = document.createElement("div"); d.innerHTML = window.name; })();\n';
     const f = await scan({ 'package.json': '{"name":"shop","version":"3.0.0","private":true}', LICENSE: 'Copyright (c) 2024 Jane Doe\n', 'static/js/jquery-1.8.3.js': jq });
