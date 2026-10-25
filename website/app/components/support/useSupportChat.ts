@@ -36,9 +36,10 @@ const client = require("@/app/lib/support/client") as {
   ownerFromMe(me: unknown, digest: ((s: string) => Promise<string>) | null): Promise<string | null>;
   browserDigest(win: unknown): ((s: string) => Promise<string>) | null;
   restoreCopy(raw: string | null, ctx: { owner: string | null; mode: SupportMode }): { conversationId: string | null; turns: Turn[]; rated: "up" | "down" | null } | null;
+  shouldRemoveCopy(raw: string | null, ctx: { owner: string | null; mode: SupportMode }): boolean;
   serialiseCopy(copy: { owner: string; conversationId: string | null; turns: Turn[]; rated: "up" | "down" | null }): string;
 };
-const { STORAGE_KEY, CLEARED_EVENT, modeOf, ownerFromMe, browserDigest, restoreCopy, serialiseCopy } = client;
+const { STORAGE_KEY, CLEARED_EVENT, modeOf, ownerFromMe, browserDigest, restoreCopy, shouldRemoveCopy, serialiseCopy } = client;
 export { STORAGE_KEY };
 
 export type SupportMode = "agent" | "stateless" | "unknown";
@@ -170,10 +171,12 @@ export function useSupportChat() {
       let raw: string | null = null;
       try { raw = localStorage.getItem(STORAGE_KEY); } catch { /* error-ok — blocked storage starts fresh */ }
       const copy = restoreCopy(raw, { owner: o, mode: m });
-      // A copy this owner cannot have — another customer's, an untagged
-      // one, or any copy while the agent is off — is removed unread. With
-      // the mode or the owner unknown it is left alone and not shown.
-      if (!copy && raw !== null && (m === "stateless" || (m === "agent" && o !== null))) removeCopy();
+      // A copy this owner cannot have — another account's, one left by an
+      // account that signed out since (an expired session included), an
+      // untagged one, or any copy while the agent is off — is removed
+      // unread, whatever the mode. With the owner unknown it is left alone
+      // and not shown.
+      if (shouldRemoveCopy(raw, { owner: o, mode: m })) removeCopy();
       // A question sent before this resolved has started a new conversation.
       if (copy && !touched.current) {
         setConversationId(copy.conversationId);

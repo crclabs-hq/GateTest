@@ -18,9 +18,10 @@
  *      tagged with its OWNER: "anon", or "u:" + a SHA-256 of the signed-in
  *      e-mail (never the address itself). It is restored only for the same
  *      owner, only in agent mode; any other copy — another customer, signed
- *      out since, no owner tag at all (the pre-review widget wrote none),
- *      unreadable — is discarded, never shown. Sign-out clears it and tells
- *      every mounted conversation (CLEARED_EVENT).
+ *      out since (any path, an expired session included), no owner tag at
+ *      all (the pre-review widget wrote none), unreadable — is removed at
+ *      load in every mode (shouldRemoveCopy), never shown. Sign-out clears
+ *      it and tells every mounted conversation (CLEARED_EVENT).
  *
  *   3. LABELS — the text that says what happened to each reply. "Checked"
  *      only for an answer the server checked (state "answered", which the
@@ -105,6 +106,23 @@ function restoreCopy(raw, { owner, mode }) {
   };
 }
 
+/**
+ * Should the stored copy be removed now, unread? Yes when the agent is off,
+ * and — whatever the mode, "unknown" included — whenever the owner is known
+ * and the copy is not tagged with it: another account's, one left by an
+ * account that has signed out since (the dashboard button, an expired
+ * session, a sign-out in another tab), an untagged or unreadable one. With
+ * the owner unknown nothing is removed (and restoreCopy shows nothing).
+ */
+function shouldRemoveCopy(raw, { owner, mode }) {
+  if (typeof raw !== 'string') return false;
+  if (mode === 'stateless') return true;
+  if (!owner) return false;
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return true; } // error-ok — an unreadable copy has no owner tag
+  return !parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.v !== COPY_VERSION || parsed.owner !== owner;
+}
+
 function serialiseCopy({ owner, conversationId, turns, rated }) {
   return JSON.stringify({ v: COPY_VERSION, owner, conversationId, turns, rated });
 }
@@ -138,5 +156,5 @@ function stateLabel(t) {
 
 module.exports = {
   STORAGE_KEY, COPY_VERSION, CLEARED_EVENT, PERSON_REQUEST_MESSAGE, LABELS, INTRO,
-  modeOf, ownerFromMe, browserDigest, restoreCopy, serialiseCopy, clearSupportCopy, stateLabel, isTurn,
+  modeOf, ownerFromMe, browserDigest, restoreCopy, shouldRemoveCopy, serialiseCopy, clearSupportCopy, stateLabel, isTurn,
 };

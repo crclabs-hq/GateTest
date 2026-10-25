@@ -21,8 +21,9 @@
  *     with sources;
  *   - an address is asked for only when the server says one is needed, and
  *     it travels as `contactEmail` with the hand-off request, never history;
- *   - the browser copy is restored only for its owner, removed for anyone
- *     else, and cleared on sign-out;
+ *   - the browser copy is restored only for its owner, removed at load for
+ *     anyone else in every mode (an expired session included), and cleared
+ *     on sign-out;
  *   - keyboard: Escape closes the widget and focus returns to the launcher;
  *   - /support renders the conversation and hides the duplicate launcher;
  *   - /dashboard shows the panel, labelled for the mode (needs
@@ -215,6 +216,16 @@ test.describe("support agent ON (stubbed server) — widget, /support, dashboard
     dialog = await openWidget(page, "/", JSON.stringify(turns));
     await expect(dialog.getByTestId("support-intro")).toHaveAttribute("data-mode", "agent");
     await expect(dialog.getByText("an answer kept in this browser")).toHaveCount(0);
+    await expect.poll(() => page.evaluate((k) => localStorage.getItem(k), STORAGE_KEY)).toBeNull();
+  });
+
+  test("a copy left by an account that has signed out (e.g. an expired session) is removed at load, even when the mode check fails", async ({ page }) => {
+    await stubMe(page, () => null); // the session expired: /api/auth/me now says signed out
+    await page.route("**/api/chat", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "down" }) }));
+    const turns = [{ role: "assistant", content: "your account has 3 hosted scans", state: "answered", citations: [] }];
+    const dialog = await openWidget(page, "/", serialiseCopy({ owner: `u:${"a".repeat(32)}`, conversationId: CONV, turns, rated: null }));
+    await expect(dialog.getByTestId("support-intro")).toHaveAttribute("data-mode", "unknown");
+    await expect(dialog.getByText("your account has 3 hosted scans")).toHaveCount(0);
     await expect.poll(() => page.evaluate((k) => localStorage.getItem(k), STORAGE_KEY)).toBeNull();
   });
 
