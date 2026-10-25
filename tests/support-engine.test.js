@@ -57,6 +57,8 @@ describe('the question corpus', () => {
       assert.equal(deps.fetch.requests.length, c.expect.calls, 'model requests sent');
       assert.equal(deps.fetch.remaining(), 0, 'every scripted reply was consumed');
       if ('handoff' in c.expect) assert.equal(r.handoff ? r.handoff.reason : null, c.expect.handoff, 'hand-off');
+      // The model state still says why (the label shows it) when the text is the fixed "can't answer" line.
+      if ('modelState' in c.expect) assert.equal(r.modelState, c.expect.modelState, 'model state');
       for (const s of c.expect.includes || []) assert.ok(shown.includes(s), `text should include ${JSON.stringify(s)}:\n${shown}`);
       for (const s of c.expect.excludes || []) assert.ok(!shown.includes(s), `text must not include ${JSON.stringify(s)}:\n${shown}`);
       if (c.expect.models) assert.deepEqual(deps.fetch.requests.map((q) => q.body.model), c.expect.models);

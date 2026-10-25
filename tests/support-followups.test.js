@@ -96,3 +96,75 @@ describe('(e) money actions go to a person, misspelt or not', () => {
   ];
   for (const q of questions) it(`question: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'question'));
 });
+
+describe('(f) no matching fact: the reply says it cannot answer, and where to write', () => {
+  const { retrieve } = require('../website/app/lib/support/facts');
+  const { handleChat } = require('../website/app/lib/support/chat-handler');
+  const { COPY } = require('../website/app/lib/support/copy');
+  const { SUPPORT_EMAIL } = require('../website/app/lib/site-url');
+
+  // The first five retrieved one to four facts on main on a single shared word
+  // ("scan", "support", "number"), and the flag-off reply quoted them as if
+  // they answered.
+  const unanswerable = [
+    'Does GateTest scan COBOL?',
+    'Do you support GitLab?',
+    "What's your phone number?",
+    'Can I run it on Windows?',
+    'Does the scan work offline?',
+    // Retrieved nothing on main too, but the flag-off reply led with "I'm
+    // answering from GateTest's published information only right now." and
+    // never said it could not answer.
+    'Is GateTest SOC 2 certified?',
+    'Can I pay with bitcoin?',
+  ];
+  const answerable = [
+    ['How many modules does a Full Scan run?', 'modules.full_suite'],
+    ['What is your refund policy?', 'refunds.'],
+    ['How much is a Quick Scan?', 'price.quick'],
+    ['modules', 'modules.'],
+    ['What is your support email?', 'support.email'],
+  ];
+
+  async function statelessReply(message) {
+    const r = await handleChat({
+      body: { message },
+      session: null,
+      clientIp: () => '203.0.113.9',
+      env: {},
+      getSql: () => { throw new Error('the flag-off path must not open the database'); },
+      statelessLimiter: { check: async () => ({ allowed: true }) },
+    });
+    assert.equal(r.status, 200);
+    return r.body;
+  }
+
+  for (const q of unanswerable) {
+    it(`retrieves nothing for a fact that is not there: ${JSON.stringify(q)}`, () => {
+      assert.deepEqual(retrieve(q).map(({ fact }) => fact.id), []);
+    });
+    it(`the reply says it cannot answer and gives ${SUPPORT_EMAIL}: ${JSON.stringify(q)}`, async () => {
+      const body = await statelessReply(q);
+      assert.equal(body.text.split('\n')[0], COPY.unchecked, 'the fixed lead comes first');
+      assert.match(COPY.unchecked, /can't answer that from GateTest's published information/);
+      assert.ok(body.text.includes(SUPPORT_EMAIL), body.text);
+      assert.deepEqual(body.citations, [], 'no weakly related facts are cited');
+      assert.doesNotMatch(body.text, /^- /m, 'no fact lines are quoted');
+      assert.doesNotMatch(body.text, new RegExp(COPY.factsIntro.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    });
+  }
+
+  it('the unrelated-question pin still holds', () => {
+    assert.deepEqual(retrieve('the weather in Paris tomorrow'), []);
+  });
+
+  for (const [q, idPrefix] of answerable) {
+    it(`a question the facts answer still retrieves them: ${JSON.stringify(q)}`, async () => {
+      const ids = retrieve(q).map(({ fact }) => fact.id);
+      assert.ok(ids.some((id) => id.startsWith(idPrefix)), `${q} → ${ids.join(', ')}`);
+      const body = await statelessReply(q);
+      assert.notEqual(body.text.split('\n')[0], COPY.unchecked);
+      assert.ok(body.citations.length > 0);
+    });
+  }
+});
