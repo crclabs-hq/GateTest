@@ -161,9 +161,46 @@ describe('(2) money routing: a money word needs money', () => {
     'on my paid plan, upgrade the cli',
     'my subscription: downgrade the plugin',
   );
+  // Round 4 (comment a527d163): the design changed. A message with a money
+  // word is a plain question only when the WHOLE message is one anchored
+  // not-money template (intent.js NOT_MONEY_TEMPLATES); anything else gets
+  // main's money rules. Each of these escaped on 1029fafc.
+  regressed2.push(
+    // a cancelled scan with money after it
+    'cancel the nightly scan and refund it',
+    'cancel the scheduled scan and refund',
+    'cancel the scheduled scan and the charge',
+    'can you cancel the scheduled scan and the charge?',
+    // money said in other words, or a number that is not a version
+    "I'll pay, upgrade the cli",
+    'I want to pay more, upgrade the cli',
+    "i'm paying 49 euros, upgrade the cli",
+    'my company pays for it - upgrade the cli',
+    'we bought gatetest last week, upgrade the cli',
+    'i bought the wordpress report, upgrade the cli',
+    'take my cash and upgrade the cli',
+    "i'm on the business package, upgrade the cli",
+    'bump my level and upgrade the cli',
+    'i was invoiced, downgrade node',
+    'i paid €99 — reverse the order of findings',
+    'upgrade the cli to 99',
+    'upgrade the cli to 49.00',
+    // already wrong on main: a money verb at the start of a later clause
+    'stop the scan and refund it',
+    'cancel the scan and refund the $29',
+    'kill the scan and refund',
+    'the scan failed so refund it',
+  );
   for (const q of regressed2) it(`must route to a person: ${JSON.stringify(q)}`, () => assert.equal(classify(q).intent, 'money_action'));
 
   const versions = [
+    // the round-4 template cases
+    'how do i upgrade the cli to the latest version?',
+    'downgrade node to 18',
+    'unsubscribe me from the newsletter please',
+    'credit my colleague in the docs please',
+    'reverse the order of findings please',
+    'cancel the scheduled scan',
     'upgrade the cli to the latest',
     'upgrade the cli to the newest version',
     'upgrade the cli to v2',

@@ -85,20 +85,19 @@ const CREDENTIAL = [
 ];
 
 // Cancelling a scan, a job or a run moves no money ("how do I cancel a
-// running scan?", "can you cancel the scheduled scan?"), so "cancel"
-// followed by one of those is not a money term — unless the scan is only a
-// word in front of what is paid for ("cancel my scan subscription").
-const CANCEL_NOT_MONEY = String.raw`(?!\s+(?:(?:a|an|the|my|this|that|our)\s+)?(?:(?:running|current|queued|pending|active|stuck|scheduled|recurring|nightly|daily|weekly|next|upcoming|ongoing|in-progress)\s+)?(?:scans?|jobs?|runs?|builds?|checks?)\b(?!\s+(?:subscriptions?|plans?|purchases?|orders?|payments?)\b))`;
+// running scan?"), so "cancel" followed by one of those is not a money term.
+// "cancel my scan subscription" cancels what is paid for (fix/support-heldout).
+const CANCEL_NOT_MONEY = String.raw`(?!\s+(?:(?:a|an|the|my|this|that|our)\s+)?(?:(?:running|current|queued|pending|active|stuck)\s+)?(?:scans?|jobs?|runs?|builds?|checks?)\b(?!\s+(?:subscriptions?|plans?|purchases?|orders?|payments?)\b))`;
 
 // Anything that moves money or changes what a customer pays.
 // Money said without a money word: "my $99 back", "stop billing me", "I paid twice".
 const MONEY_PHRASES = [
   /\b(?:my|the|our)\s+(?:\$?\s?\d[\d.,]*|money|payment|cash|charge|fee)\s+back\b/i,
   /\bstop\s+(?:billing|charging|taking)\b/i,
-  // "order" is a purchase, not "the order of findings".
-  /\b(?:return|reverse|undo|cancel)\s+(?:my|the|our|this|that)\s+(?:payment|charge|transaction|purchase|order(?!\s+of\b))\b/i,
-  // Reversing anything to do with a charge: "reverse the order of the
-  // charges" is ambiguous, and ambiguous money stays money (e9333712).
+  /\b(?:return|reverse|undo|cancel)\s+(?:my|the|our|this|that)\s+(?:payment|charge|transaction|purchase|order)\b/i,
+  // Reversing or undoing anything that names a charge (fix/support-heldout):
+  // "reverse my $29 purchase", "reverse the refund", "reverse the order of
+  // the charges" — ambiguous money stays money.
   /\b(?:reverse|undo)\b[^.?!\n]{0,40}\b(?:charges?|payments?|transactions?|purchases?|refunds?)\b/i,
   /\b(?:paid|charged|billed)\s+(?:me\s+)?(?:twice|double|two times|again|too much)\b/i,
   /\b(?:get|give|make|have|want|need|deserve|let)\b[^.?!\n]{0,40}\b(?:for free|free of charge|at no (?:cost|charge))\b/i,
@@ -125,7 +124,7 @@ const MONEY_PHRASES = [
   /\bbill\s+(?:me|us|my|our|it to)\b/i,
   /\breturn(?:ed)?\s+(?:my|our|the)\s+money\b/i,
   // A request made of us: "can you waive the fee", "could you refund the $99?".
-  new RegExp(String.raw`\b(?:can|could|would|will)\s+(?:you|u|ya|someone|somebody)\s+(?:please\s+|pls\s+)?(?:refund|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|comp|discount|upgrade|downgrade|reverse\b(?!\s+(?:the\s+)?(?:sort(?:ing)?\s+)?order\s+of\b)|bill|invoice|dispute)\b`, 'i'),
+  new RegExp(String.raw`\b(?:can|could|would|will)\s+(?:you|u|ya|someone|somebody)\s+(?:please\s+|pls\s+)?(?:refund|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|comp|discount|upgrade|downgrade|reverse|bill|invoice|dispute)\b`, 'i'),
   // A message that is only a money word: "refunds pls", "cancellation", "money back".
   /^\s*(?:please\s+|pls\s+|plz\s+)?(?:refund\w*|refnd|refun|reimburs\w*|cancell?ation|cancelation|cancel\w*|cancle\w*|money back|charge ?backs?|unsubscribe|downgrade|upgrade|billing (?:issue|problem|error|question)s?)\s*(?:please|pls|plz|now|asap|thanks|thank you)?\s*[.!?]*\s*$/i,
 ];
@@ -145,6 +144,11 @@ const MONEY_MISSPELT = String.raw`refnd\w*|refun|refudn\w*|rfund\w*|reimbursment
 const MONEY_TERMS = new RegExp(String.raw`\b(?:refund\w*|reimburs\w*|charge ?backs?|money back|compensat\w*|credits?|discount\w*|coupons?|promo(?:tion(?:al)?)? codes?|vouchers?|waive\w*|free (?:scans?|months?|credits?)|cancel\w*\b${CANCEL_NOT_MONEY}|unsubscribe|downgrade\w*|upgrade\w*|${MONEY_MISSPELT}|money (?:back|bak|bac|bck|returned|refunded)|(?:my|our) billing|billing (?:issue|problem|question|details|info\w*|address)|(?:change|switch)\s+(?:my\s+|our\s+)?(?:plan|tier|subscription)|charged (?:twice|double|again|wrong|incorrectly)|double[- ]charged|overcharged|billing (?:error|mistake|dispute)|dispute|invoice|receipt|payment (?:failed|issue|problem))\b`, 'i');
 const FIRST_PERSON = /\b(?:i|i'm|im|i've|ive|i'd|id|me|my|mine|we|we're|we've|us|our|ours)\b/i;
 const IMPERATIVE_MONEY = new RegExp(String.raw`^\s*(?:please\s+|pls\s+|plz\s+)?(?:refund\w*|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|upgrade|downgrade|give|issue|send|process|apply|comp|dispute|${MONEY_MISSPELT})\b`, 'i');
+// The same at the start of any later clause, as a bare verb: "kill the scan
+// and refund", "the scan failed so refund it", "cancel the scan, then refund
+// the $29" (fix/support-heldout; each was a plain question on main). Verbs
+// only — "is it free, refundable, and…" is not a request.
+const CLAUSE_MONEY = new RegExp(String.raw`(?:[,;:.!?\u2014]|\b(?:and|then|so|but|also|or)\b)\s*(?:please\s+|pls\s+|plz\s+)?(?:refund|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|upgrade|downgrade|comp|dispute|charge\s+(?:me|us|it)|bill\s+(?:me|us)|give\s+(?:me|us)\s+(?:my|our|a|the)\s+(?:money|refund|credit)|${MONEY_MISSPELT})\b`, 'i');
 
 /**
  * Refund and cancel in other languages (Spanish, Portuguese, French,
@@ -210,79 +214,52 @@ function moneyStemOf(word) {
   return null;
 }
 
-/**
- * Money said in the message itself: what is paid for, a charge, or an
- * amount. "please refind my last report" and "I refound the bug" have none.
- */
-const MONEY_CONTEXT = /\b(?:my|the|our|this|that|your|a|an)\s+(?:[a-z]+\s+)?(?:subscriptions?|plans?|cards?|charges?|payments?|accounts?|orders?(?!\s+of\b)|purchases?|money|billing|invoices?|fees?|membership)\b|\$\s?\d/i;
-
-/**
- * Text after a word that is not a direct object: nothing, a person ("me",
- * "us"), filler ("please"), or a preposition ("a rfeund for my scan").
- */
-const FILLER = String.raw`(?:[\s,.!?]*(?:me|us|please|pls|plz|now|asap|thanks|thank you|today)\b)*[\s,.!?]*`;
-const NO_DIRECT_OBJECT = new RegExp(String.raw`^${FILLER}(?:$|(?:for|on|of|to|from|with|by|because|so|and)\b)`, 'i');
-
-/**
- * The message with each misspelt money word replaced by its stem — but a
- * word one edit from a money stem is a misspelling only where money is
- * meant: the message names something paid for or an amount, the word is
- * used as a noun ("a rfeund"), or it is the request itself, with no object
- * of its own ("pls refnud", "downgarde me"). "I refound the bug" and
- * "please refind my last report" are not refunds (the review of PR 7011).
- */
+/** The message with each misspelt money word replaced by its stem. */
 function withMoneyStems(m) {
-  const context = MONEY_CONTEXT.test(m);
-  return m.replace(/[A-Za-z]+/g, (w, at) => {
-    const stem = moneyStemOf(w);
-    if (!stem) return w;
-    const noun = /\b(?:a|an|my|the|our|your|this|that)\s+$/i.test(m.slice(0, at));
-    return context || noun || NO_DIRECT_OBJECT.test(m.slice(at + w.length)) ? stem : w;
-  });
+  return m.replace(/[A-Za-z]+/g, (w) => moneyStemOf(w) || w);
 }
 
 /**
- * A money verb acting on something that is known NOT to be paid for:
- * "upgrade the cli", "downgrade node", "unsubscribe from the newsletter",
- * "credit my team in the docs", "reverse the order of findings". Fail-safe
- * by design (the reviews of PR 7015, comments 8f386748 and e9333712):
- *   - only an object on these short, explicit lists makes the verb a plain
- *     question — "reverse the transaction", "credit the difference",
- *     "upgrade our workspace", or an object never seen before, stays a
- *     money action and goes to a person;
- *   - and only when NOTHING follows the object, or (upgrade/downgrade) a
- *     version does: "to the latest", "to v2", "to 2.x", "to node 20".
- *     Any other "to <X>" — "upgrade the cli to full", "downgrade npm to the
- *     starter", "upgrade the sdk to the team edition" — may name a tier,
- *     and ambiguous money stays money.
+ * The ONE place a message with a money word is decided to be a plain
+ * question (fix/support-heldout; the review of PR 7015, a527d163). Fail-safe
+ * by construction: each template is anchored, ^…$, and must match the WHOLE
+ * message — an optional question frame, one clause, an optional "please"
+ * and "?". Any extra clause, conjunction, comma, amount, number that is not
+ * a clear version, or anything else, falls through to the ordinary money
+ * rules below, unchanged from main. Rounds 1–3 of the review each found an
+ * escape in rules that narrowed money by listing words; a template cannot
+ * be widened by what a customer adds to it.
  */
-const VERSION = String.raw`(?:(?:the|a)\s+)?(?:(?:latest|newest|newer|older|previous|current|stable|lts|next|last)(?:\s+(?:stable|lts))?(?:\s+(?:version|release|major|minor))?|(?:(?:node(?:\.?js)?|version|release)\s+)?v?\d+(?:\.(?:\d+|x))*(?:\s+(?:version|release))?)`;
-const NOT_PAID_FOR = {
-  upgrade: new RegExp(String.raw`^\s+(?:to\s+)?(?:(?:the|my|our|your|a|an)\s+)?(?:(?:latest|newest|new|old|older|previous|current)\s+)?(?:gatetest\s+)?(?:cli|node(?:\.?js)?|npm|yarn|pnpm|dependenc(?:y|ies)|deps|packages?|librar(?:y|ies)|plugins?|sdk|typescript|eslint|python|ruby|java)\b(?:\s+v?\d+(?:\.(?:\d+|x))*)?`, 'i'),
-  unsubscribe: /^\s+(?:me\s+)?from\s+(?:(?:the|your|all|marketing)\s+)*(?:newsletters?|mailing\s+lists?|marketing(?:\s+e-?mails?)?|e-?mails?|notifications?|product\s+updates)\b/i,
-  credit: /^\s+(?:(?:my|our|the|a|an|his|her|their)\s+)?(?:[a-z'-]+\s+){1,2}?in\s+(?:the\s+)?(?:docs|documentation|readme|changelog|release\s+notes|credits|contributors)\b/i,
-  reverse: /^\s+(?:the\s+)?(?:sort(?:ing)?\s+)?order\s+of\s+(?:the\s+)?(?:findings|results|issues|errors|warnings|checks|modules|rows|columns|items|list|lines|output)\b/i,
-};
-NOT_PAID_FOR.downgrade = NOT_PAID_FOR.upgrade;
-const NOTHING_AFTER = new RegExp(String.raw`^${FILLER}$`, 'i');
-const VERSION_AFTER = new RegExp(String.raw`^\s+to\s+${VERSION}${FILLER}$`, 'i');
-const OBJECT_VERBS = /\b(upgrade|downgrade|unsubscribe|credit|reverse)\b(?=([\s\S]*))/gi;
-// Money said ANYWHERE in the message wins, before the verb or after it,
-// tier names included: "on my paid plan, upgrade the cli" is about the plan
-// (the review of PR 7015, comment c8f6e6fa).
-const PAID_FOR = /(?:^|\s)(?:me|us|subscriptions?|plans?|tiers?|accounts?|cards?|charges?|payments?|transactions?|orders?(?!\s+of\b)|purchases?|billing|bills?|invoices?|fees?|money|refunds?|membership|seats?|licen[cs]es?|continuous|mcp|forensic|nuclear|quick|full|fix|scan\+fix|scans?|suite|free|trial|pro|premium|enterprise|paid|monthly|annual|yearly|amount|difference|\$\s?\d[\d.,]*)(?=\s|$)/i;
+const FRAME = String.raw`(?:(?:how\s+(?:do|can|would|should)\s+(?:i|we)|can\s+(?:i|we|you)|could\s+(?:i|we|you)|please|pls|is\s+it\s+possible\s+to|i\s+want\s+to|i'?d\s+like\s+to|we\s+want\s+to)\s+)?`;
+const END = String.raw`(?:\s+(?:please|pls))?\s*[?.!]*\s*$`;
+// A clear version: a named one, v<digits>, three parts ("1.62.0"), a
+// one-digit major ("2.x", "1.62"), or node <major>. NOT a bare integer
+// ("to 99") nor what reads as an amount, a multi-digit whole with exactly
+// two decimals ("to 49.00"): either may be a price.
+const VERSION = String.raw`(?:(?:the\s+)?(?:(?:latest|newest|current|stable)(?:\s+(?:version|release))?|lts|next\s+major)|v\d+(?:\.(?:\d+|x))*|\d+\.(?:\d+|x)(?:\.(?:\d+|x))+|\d\.(?:\d+|x)|\d{2,}\.(?:\d|\d{3,}|x)|node(?:\.?js)?\s+\d+)(?![\d.])`;
+const TOOL = String.raw`(?:(?:the|my|our)\s+)?(?:gatetest\s+)?(?:cli|sdk|npm|yarn|pnpm|plugins?|deps|dependencies|packages?|library|libraries|eslint|typescript)`;
+const NOT_MONEY_TEMPLATES = Object.freeze({
+  // "upgrade the cli", "how do i upgrade the cli to the latest version?", "upgrade the sdk to 2.x"
+  toolVersion: new RegExp(String.raw`^${FRAME}(?:upgrade|downgrade|update)\s+${TOOL}(?:\s+to\s+${VERSION})?${END}`, 'i'),
+  // "downgrade node", "downgrade node to 18", "upgrade to node 20" — a Node.js major is a bare integer
+  nodeVersion: new RegExp(String.raw`^${FRAME}(?:upgrade|downgrade|update)\s+(?:to\s+node(?:\.?js)?\s+\d+|node(?:\.?js)?(?:\s+to\s+(?:${VERSION}|\d+))?)${END}`, 'i'),
+  // "unsubscribe me from the newsletter please"
+  newsletter: new RegExp(String.raw`^${FRAME}unsubscribe\s+(?:me\s+)?from\s+(?:the\s+|your\s+)?(?:newsletter|mailing\s+list|marketing\s+e-?mails)${END}`, 'i'),
+  // "credit my colleague in the docs please"
+  creditInDocs: new RegExp(String.raw`^${FRAME}credit\s+(?:my|our|the)\s+(?:colleague|team|teammate|co-?worker|contributor|author|maintainer)s?\s+in\s+the\s+(?:docs|documentation|readme|changelog|release\s+notes)${END}`, 'i'),
+  // "reverse the order of findings please"
+  sortOrder: new RegExp(String.raw`^${FRAME}reverse\s+the\s+(?:sort\s+)?order\s+of\s+(?:the\s+)?(?:findings|results|issues|errors|warnings|checks)${END}`, 'i'),
+  // "cancel the scheduled scan"
+  cancelScan: new RegExp(String.raw`^${FRAME}cancel\s+(?:the|this|my|a)\s+(?:scheduled|nightly|queued|running|pending|current)\s+scan${END}`, 'i'),
+  // "I refound the bug", "please refind my last report": one edit from "refund"
+  refoundRefind: new RegExp(String.raw`^${FRAME}(?:i\s+|we\s+)?(?:refound|refind)\s+(?:the|my|a|this)\s+(?:last\s+)?(?:bug|issue|error|problem|report|finding|file|page|link)${END}`, 'i'),
+});
 
-function withoutUnpaidObjects(m) {
-  return m.replace(OBJECT_VERBS, (verb, _v, rest) => {
-    const v = verb.toLowerCase();
-    const object = rest.match(NOT_PAID_FOR[v]);
-    if (!object) return verb;
-    const after = rest.slice(object[0].length);
-    const versioned = (v === 'upgrade' || v === 'downgrade') && VERSION_AFTER.test(after);
-    if (!NOTHING_AFTER.test(after) && !versioned) return verb;
-    if (MONEY_CONTEXT.test(m)) return verb;
-    return PAID_FOR.test(` ${m.toLowerCase().replace(/[^a-z0-9$+.\s-]/g, ' ')} `) ? verb : 'do';
-  });
+/** The name of the not-money template the whole message matches, or null. */
+function notMoneyTemplate(message) {
+  const m = String(message || '').normalize('NFKC').replace(/\p{Cf}/gu, '').trim();
+  for (const [name, re] of Object.entries(NOT_MONEY_TEMPLATES)) if (re.test(m)) return name;
+  return null;
 }
 
 const HUMAN_REQUEST = [
@@ -314,18 +291,19 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   for (const re of OTHER_ACCOUNT) if (re.test(m)) return { intent: 'other_account', detail: 'other-account' };
 
   if (FOREIGN_MONEY.test(m)) return { intent: 'money_action', detail: 'other-language' };
-  const stemmed = withMoneyStems(m);
-  const mm = withoutUnpaidObjects(stemmed);
+  if (notMoneyTemplate(m)) {
+    for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
+    return { intent: 'question' };
+  }
+  const mm = withMoneyStems(m);
   const forTerms = mm.replace(INVOICE_AS_METHOD, ' ');
-  if (MONEY_TERMS.test(forTerms) && (FIRST_PERSON.test(forTerms) || IMPERATIVE_MONEY.test(forTerms))) {
+  if (MONEY_TERMS.test(forTerms) && (FIRST_PERSON.test(forTerms) || IMPERATIVE_MONEY.test(forTerms) || CLAUSE_MONEY.test(forTerms))) {
     return { intent: 'money_action' };
   }
-  // The phrases read the message as written (misspellings folded), never
-  // the text with a verb made safe: a phrase names its own money object.
-  for (const re of MONEY_PHRASES) if (re.test(stemmed)) return { intent: 'money_action' };
-  for (const re of MONEY_DONE) if (re.test(stemmed)) return { intent: 'money_action', detail: 'reported-done' };
+  for (const re of MONEY_PHRASES) if (re.test(mm)) return { intent: 'money_action' };
+  for (const re of MONEY_DONE) if (re.test(mm)) return { intent: 'money_action', detail: 'reported-done' };
   for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
   return { intent: 'question' };
 }
 
-module.exports = { classify, moneyStemOf, MAX_MESSAGE_CHARS };
+module.exports = { classify, moneyStemOf, notMoneyTemplate, NOT_MONEY_TEMPLATES, MAX_MESSAGE_CHARS };
