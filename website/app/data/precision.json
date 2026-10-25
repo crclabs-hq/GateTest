@@ -202,7 +202,7 @@
       "why": "OWASP's deliberately vulnerable app — the recall floor",
       "blocking": 41,
       "liveAdvisories": 12,
-      "floor": 40,
+      "floor": 33,
       "softened": 0
     }
   ],

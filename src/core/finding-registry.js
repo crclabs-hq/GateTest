@@ -25,7 +25,7 @@
  *                                       duplicate group, not one module's copy
  */
 
-const { BLOCK_THRESHOLD, isBlockingFinding } = require('./confidence');
+const { BLOCK_THRESHOLD, isBlockingFinding, foldBlockingChecks } = require('./confidence');
 const { suggestLine } = require('./ignore-file');
 const { toPosix } = require('./repo-path');
 const { bandOf } = require('./severity-map');
@@ -100,6 +100,9 @@ function normalizeFindings(results, opts = {}) {
   const threshold = typeof opts.threshold === 'number' ? opts.threshold : BLOCK_THRESHOLD;
   const modelVerdictsBlock = opts.modelVerdictsBlock === true;
   const findings = [];
+  // The blocking findings with the check each came from: the gate's fold
+  // (confidence.js foldBlockingChecks) reads the check, not the finding.
+  const blockingEntries = [];
   for (const r of results || []) {
     const mod = r.module || r.name || 'unknown';
     for (const c of r.checks || []) {
@@ -161,9 +164,11 @@ function normalizeFindings(results, opts = {}) {
         // offer the same line, and one the matcher is known to honour.
         ignoreLine: suggestLine({ module: mod, name: c.name, ruleKey: ruleKeyOf(c.name, c.file), file }),
       });
+      const added = findings[findings.length - 1];
+      if (added.blocking) blockingEntries.push({ finding: added, check: c });
     }
   }
-  markDuplicates(findings);
+  markDuplicates(findings, blockingEntries);
   return rank(findings);
 }
 
@@ -185,8 +190,17 @@ function defectKey(f) {
   return `${f.file}:${f.line}:${f.class}`;
 }
 
-/** Same file + line + class from different modules → keep one, mark the rest. */
-function markDuplicates(findings) {
+/**
+ * Presentation grouping: same `defectKey` (file + line + message class) from
+ * different modules → the first by severity / confidence / owner is the
+ * primary. Pure: returns id → primary id. Looser than the gate's fold — a
+ * class read off the message — so it is used ONLY for findings that do not
+ * block (markDuplicates) and for override coverage (propagateOverrides),
+ * never for a count the gate decides on.
+ * @returns {Map<string, string>}
+ */
+function classDuplicates(findings) {
+  const out = new Map();
   const groups = new Map();
   for (const f of findings) {
     const key = defectKey(f);
@@ -203,8 +217,33 @@ function markDuplicates(findings) {
     const primary = group[0];
     for (const dup of group.slice(1)) {
       if (dup.module === primary.module) continue; // same module twice is its own bug, not a cross-module dup
-      dup.duplicateOf = primary.id;
+      out.set(dup.id, primary.id);
     }
+  }
+  return out;
+}
+
+/**
+ * Mark duplicates in place. A BLOCKING finding is folded only by the gate's
+ * own definition (src/core/confidence.js `foldBlockingChecks`, which the
+ * runner's blocking count and the real-world corpus also use), so the
+ * ranked view's `blocking` count is the gate's count — the class grouping
+ * below once folded a secret into an eval() on the same line of `eval.js`,
+ * because the file name matched the eval class. A finding that does not
+ * block may still be folded by class, for presentation only.
+ */
+function markDuplicates(findings, blockingEntries = []) {
+  const fold = foldBlockingChecks(blockingEntries.map((e) => ({ id: e.finding.id, module: e.finding.module, check: e.check })));
+  blockingEntries.forEach((e, i) => {
+    const p = fold.primaryOf[i];
+    if (p !== -1) e.finding.duplicateOf = blockingEntries[p].finding.id;
+  });
+  const byId = new Map(findings.map((f) => [f.id, f]));
+  for (const [id, primaryId] of classDuplicates(findings)) {
+    const dup = byId.get(id);
+    if (!dup || dup.blocking || dup.duplicateOf) continue;
+    const primary = byId.get(primaryId);
+    dup.duplicateOf = (primary && primary.duplicateOf) || primaryId;
   }
 }
 
@@ -325,11 +364,15 @@ function propagateOverrides(results, opts = {}) {
       }
     }
   }
-  // group id = the primary's id; the primary is its own group.
+  // group id = the primary's id; the primary is its own group. The class
+  // grouping, not the ranked view's `duplicateOf`: an override is a decision
+  // about a defect, and this coverage predates (and is unchanged by) the
+  // gate's stricter fold of the blocking count.
+  const classDup = classDuplicates(findings);
   const groups = new Map();
   for (const f of findings) {
     if (!defectKey(f)) continue;
-    const gid = f.duplicateOf || f.id;
+    const gid = classDup.get(f.id) || f.id;
     if (!groups.has(gid)) groups.set(gid, []);
     groups.get(gid).push(f.id);
   }

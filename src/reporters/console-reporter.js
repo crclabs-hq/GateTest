@@ -386,10 +386,23 @@ class ConsoleReporter {
     console.log(`  Checks:   ${summary.checks.passed}/${actionableTotal} passed${infoNote}`);
     const blocking = summary.checks.blockingErrors;
     const soft = summary.checks.softErrors;
+    // The duplicate fold (src/core/confidence.js foldBlockingChecks): the
+    // count is of defects, and the folded reports are listed right under it
+    // so a reader sees every module that reported each one.
+    const folded = summary.checks.blockingFolded || 0;
+    const foldNote = folded > 0
+      ? `${COLORS.dim} (${folded} duplicate report(s) of the same defect folded — listed below)${COLORS.reset}`
+      : '';
     if (typeof blocking === 'number' && typeof soft === 'number' && soft > 0) {
-      console.log(`  Errors:   ${COLORS.red}${blocking}${COLORS.reset} blocking, ${COLORS.dim}${soft} soft (low confidence)${COLORS.reset}`);
+      console.log(`  Errors:   ${COLORS.red}${blocking}${COLORS.reset} blocking, ${COLORS.dim}${soft} soft (low confidence)${COLORS.reset}${foldNote}`);
+    } else if (typeof blocking === 'number' && folded > 0) {
+      console.log(`  Errors:   ${COLORS.red}${blocking}${COLORS.reset} blocking${foldNote}`);
     } else {
       console.log(`  Errors:   ${COLORS.red}${summary.checks.errors}${COLORS.reset}`);
+    }
+    for (const f of Array.isArray(summary.blockingFolds) ? summary.blockingFolds : []) {
+      const others = f.folded.map((d) => `${d.module} ${d.rule}`).join(', ');
+      console.log(`  ${COLORS.dim}Folded:   ${f.file}:${f.line} — ${f.primary.module} ${f.primary.rule} (counted) + ${others}${COLORS.reset}`);
     }
     // The Fifty, move 14 (complaints C1/C4 — "40% of AI review alerts
     // ignored"): a model-judged finding is never weighted the same as a

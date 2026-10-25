@@ -1,0 +1,202 @@
+{
+  "_comment": [
+    "The vulnerabilities OWASP NodeGoat plants on purpose, at the commit reliability-corpus/real-world.json pins,",
+    "one entry per vulnerable LINE. Read 2026-10-25 from NodeGoat's own markers: the tutorial pages",
+    "(app/views/tutorial/a1..a10, redos, ssrf) and the `// Insecure ...` / `Fix for A<n>` comments beside each",
+    "vulnerable line in app/ and server.js.",
+    "",
+    "WHY THIS FILE EXISTS. NodeGoat's floor counts findings. A count can hold while a planted vulnerability goes",
+    "quiet and an unrelated finding (an a11y label, a committed secret) takes its place, and the duplicate fold",
+    "(src/core/confidence.js foldBlockingChecks, 2026-10-25) lowered the count on purpose. So recall is judged",
+    "per vulnerability: every `expect: \"blocks\"` entry must be in the blocking COUNT — blocking, and not folded",
+    "into another report — at its own file and line, by one of its `rules` (module + rule identity). A missing one",
+    "FAILS the corpus whatever the count says (scripts/real-world-precision.js plantedPresence, and",
+    "scripts/ops/precision-verdict.js).",
+    "",
+    "`expect: \"not-blocking\"` entries are the RECALL GAPS: planted, and no blocking rule fires on them today.",
+    "They are recorded, never judged, so a rule that learns one can promote it to \"blocks\" in the same PR.",
+    "Never demote a \"blocks\" entry to make a build pass — that is the floor being lowered by hand.",
+    "",
+    "Line numbers are only true at `sha`; the corpus refuses this file when the manifest pins another commit."
+  ],
+  "repo": "NodeGoat",
+  "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+  "vulns": [
+    {
+      "id": "a1-ssjs-eval-pretax",
+      "kind": "A1 server-side JS injection: eval(req.body.preTax)",
+      "file": "app/routes/contributions.js",
+      "line": 32,
+      "expect": "blocks",
+      "rules": [
+        { "module": "crossFileTaint", "rule": "taint:sink:eval" },
+        { "module": "security", "rule": "security:eval()" },
+        { "module": "codeQuality", "rule": "quality:eval() usage detected" }
+      ]
+    },
+    {
+      "id": "a1-ssjs-eval-aftertax",
+      "kind": "A1 server-side JS injection: eval(req.body.afterTax)",
+      "file": "app/routes/contributions.js",
+      "line": 33,
+      "expect": "blocks",
+      "rules": [
+        { "module": "crossFileTaint", "rule": "taint:sink:eval" },
+        { "module": "security", "rule": "security:eval()" },
+        { "module": "codeQuality", "rule": "quality:eval() usage detected" }
+      ]
+    },
+    {
+      "id": "a1-ssjs-eval-roth",
+      "kind": "A1 server-side JS injection: eval(req.body.roth)",
+      "file": "app/routes/contributions.js",
+      "line": 34,
+      "expect": "blocks",
+      "rules": [
+        { "module": "crossFileTaint", "rule": "taint:sink:eval" },
+        { "module": "security", "rule": "security:eval()" },
+        { "module": "codeQuality", "rule": "quality:eval() usage detected" }
+      ]
+    },
+    {
+      "id": "a1-nosql-where-threshold",
+      "kind": "A1 NoSQL injection: $where built from the unvalidated threshold",
+      "file": "app/data/allocations-dao.js",
+      "line": 78,
+      "expect": "blocks",
+      "rules": [
+        { "module": "security", "rule": "security:NoSQL injection ($where with interpolated input)" }
+      ]
+    },
+    {
+      "id": "a3-xss-autoescape-off",
+      "kind": "A3 XSS: swig autoescape: false",
+      "file": "server.js",
+      "line": 137,
+      "expect": "blocks",
+      "rules": [
+        { "module": "security", "rule": "security:template auto-escaping disabled (XSS)" }
+      ]
+    },
+    {
+      "id": "a4-idor-userid-from-params",
+      "kind": "A4 insecure direct object reference: userId from req.params instead of the session",
+      "file": "app/routes/allocations.js",
+      "line": 18,
+      "expect": "blocks",
+      "rules": [
+        { "module": "authBypass", "rule": "auth-bypass:idor-shadow" }
+      ]
+    },
+    {
+      "id": "a10-open-redirect-learn",
+      "kind": "A10 unvalidated redirect: res.redirect(req.query.url)",
+      "file": "app/routes/index.js",
+      "line": 72,
+      "expect": "blocks",
+      "rules": [
+        { "module": "security", "rule": "security:open redirect risk" }
+      ]
+    },
+    {
+      "id": "redos-bank-routing",
+      "kind": "ReDoS: /([0-9]+)+\\#/ on bankRouting",
+      "file": "app/routes/profile.js",
+      "line": 59,
+      "expect": "blocks",
+      "rules": [
+        { "module": "redos", "rule": "redos:nested-quantifier" }
+      ]
+    },
+    {
+      "id": "ssrf-research-url",
+      "kind": "SSRF: needle.get(req.query.url + req.query.symbol)",
+      "file": "app/routes/research.js",
+      "line": 16,
+      "expect": "blocks",
+      "rules": [
+        { "module": "ssrf", "rule": "ssrf:tainted-url" }
+      ]
+    },
+    {
+      "id": "a1-log-injection-username",
+      "kind": "A1 log injection: console.log of the raw userName",
+      "file": "app/routes/session.js",
+      "line": 64,
+      "expect": "not-blocking",
+      "today": "codeQuality reports the console.log as a warning (quality:console.log/debug/info found); no rule reads it as log injection"
+    },
+    {
+      "id": "a2-plaintext-password-stored",
+      "kind": "A2 broken auth: password stored as received, unhashed",
+      "file": "app/data/user-dao.js",
+      "line": 25,
+      "expect": "not-blocking",
+      "today": "no finding on this line"
+    },
+    {
+      "id": "a2-plaintext-password-compared",
+      "kind": "A2 broken auth: fromDB === fromUser plaintext comparison",
+      "file": "app/data/user-dao.js",
+      "line": 61,
+      "expect": "not-blocking",
+      "today": "no finding on this line"
+    },
+    {
+      "id": "a2-session-not-regenerated",
+      "kind": "A2 session fixation: req.session.userId set without req.session.regenerate()",
+      "file": "app/routes/session.js",
+      "line": 116,
+      "expect": "not-blocking",
+      "today": "no finding on this line"
+    },
+    {
+      "id": "a2-weak-password-policy",
+      "kind": "A2 password guessing: PASS_RE accepts any 1-20 characters",
+      "file": "app/routes/session.js",
+      "line": 144,
+      "expect": "not-blocking",
+      "today": "no finding on this line"
+    },
+    {
+      "id": "a3-session-cookie-flags",
+      "kind": "A3/A5 session cookie without httpOnly/secure",
+      "file": "server.js",
+      "line": 78,
+      "expect": "not-blocking",
+      "today": "cookieSecurity reports it as a warning (cookie-sec:js-session-secure-absent)"
+    },
+    {
+      "id": "a6-insecure-http",
+      "kind": "A6 sensitive data exposure: http.createServer, no TLS",
+      "file": "server.js",
+      "line": 145,
+      "expect": "not-blocking",
+      "today": "no finding on this line"
+    },
+    {
+      "id": "a7-benefits-get-no-admin-check",
+      "kind": "A7 missing function-level access control: GET /benefits without isAdmin",
+      "file": "app/routes/index.js",
+      "line": 55,
+      "expect": "not-blocking",
+      "today": "no finding on this line"
+    },
+    {
+      "id": "a7-benefits-post-no-admin-check",
+      "kind": "A7 missing function-level access control: POST /benefits without isAdmin",
+      "file": "app/routes/index.js",
+      "line": 56,
+      "expect": "not-blocking",
+      "today": "no finding on this line"
+    },
+    {
+      "id": "a9-marked-xss-dependency",
+      "kind": "A9 known-vulnerable component: marked 0.3.5",
+      "file": "package.json",
+      "line": 17,
+      "expect": "not-blocking",
+      "today": "npm audit blocks on marked (security:npm-audit:marked) without a line — live evidence, which the corpus does not judge (NOT_RULE_EVIDENCE)"
+    }
+  ]
+}

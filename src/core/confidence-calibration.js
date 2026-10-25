@@ -29,7 +29,7 @@
  * @typedef {{ name: string, kind: 'precision'|'recall', floor?: number, findings: Finding[] }} RepoFindings
  */
 
-const { BLOCK_THRESHOLD, isBlockingCheck } = require('./confidence');
+const { BLOCK_THRESHOLD, isBlockingCheck, foldBlockingChecks } = require('./confidence');
 
 const CANDIDATES = [0.5, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0];
 
@@ -112,21 +112,40 @@ function calibrate({ repos, threshold }) {
  * scan runs with. The real-world corpus
  * needs it to take only BLOCKING not-rule-evidence out of a blocking count
  * (PR 6974 review b51e6448: a soft unit-tests:run hid a real finding).
+ *
+ * `foldedInto` is the duplicate fold, recomputed here from the report's own
+ * checks with the runner's one definition (confidence.js
+ * `foldBlockingChecks`) — never read off a stamp — so a blocking finding
+ * folded into another module's report of the same defect is not counted
+ * twice: the summary line counts `blocking && !foldedInto`. `file` and
+ * `line` (null when the check has none) let the corpus prove a planted
+ * vulnerability still fires on its own line.
  */
 function findingsFromReport(report, ruleIdentity, opts = {}) {
   const threshold = typeof opts.threshold === 'number' ? opts.threshold : BLOCK_THRESHOLD;
   const out = [];
+  const blockingEntries = [];
   for (const mod of (report && report.results) || []) {
     for (const check of mod.checks || []) {
       if (check.severity !== 'error') continue;
-      out.push({
+      const finding = {
         rule: ruleIdentity(check),
         confidence: typeof check.confidence === 'number' ? check.confidence : 1,
         module: mod.module || null,
         blocking: isBlockingCheck(check, threshold),
-      });
+        file: typeof check.file === 'string' && check.file ? check.file.replace(/\\/g, '/') : null,
+        line: Number.isInteger(check.line) && check.line > 0 ? check.line : null,
+        foldedInto: null,
+      };
+      out.push(finding);
+      if (finding.blocking) blockingEntries.push({ id: `${mod.module}:${check.name}`, module: mod.module, check, finding });
     }
   }
+  const fold = foldBlockingChecks(blockingEntries);
+  blockingEntries.forEach((e, i) => {
+    const p = fold.primaryOf[i];
+    if (p !== -1) e.finding.foldedInto = blockingEntries[p].id;
+  });
   return out;
 }
 

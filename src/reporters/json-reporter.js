@@ -48,6 +48,9 @@ class JsonReporter {
         duration: summary.duration,
         modules: summary.modules,
         checks: summary.checks,
+        // The duplicate fold (src/core/confidence.js foldBlockingChecks):
+        // each entry names the primary and the reports folded into it.
+        blockingFolds: Array.isArray(summary.blockingFolds) ? summary.blockingFolds : [],
         // The Fifty, move 14: whether `gate.modelVerdictsBlock` was on for
         // this run — a consumer reading `checks.blockingErrorsModelJudged: 0`
         // needs this to tell "no model findings qualified" from "the policy

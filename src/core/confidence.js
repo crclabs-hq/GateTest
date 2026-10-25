@@ -508,10 +508,175 @@ function isBlockingCheck(check, threshold, modelVerdictsBlock = false) {
   return isBlockingFinding(check, threshold, modelVerdictsBlock);
 }
 
+// ─── the duplicate fold ─────────────────────────────────────────────────────
+//
+// DECIDED 2026-10-25 (precision program): when several modules report the
+// SAME defect on the same file and line, the gate's blocking COUNT counts it
+// once. NodeGoat's `eval(req.body.preTax)` was three blocking findings —
+// security `eval()`, codeQuality `eval() usage detected` and crossFileTaint
+// `taint:sink:eval` — for one line a developer fixes once. The count drives
+// the corpus ceilings and floor, so a repo's number grew with how many
+// modules happened to share a pattern, not with how many defects it had.
+// Every module's finding stays in the report, stamped `foldedInto` the
+// primary's id: nothing is hidden, the count just stops multiplying.
+//
+// "Same defect" is defined CONSERVATIVELY, and fails closed — when any part
+// is unknown the findings are counted separately, which is the old count:
+//   1. both findings BLOCK (isBlockingCheck — the caller passes only those);
+//   2. they come from DIFFERENT modules (one module reporting a line twice is
+//      that module's own business, never folded here);
+//   3. same repo-relative file and the same positive integer line — a check
+//      without both is never folded;
+//   4. both rule identities are members of the SAME family below. Same file
+//      and line is necessary, never sufficient: a hardcoded secret and an
+//      eval() on one line are two defects with two fixes, and an unlisted
+//      rule folds with nothing. A family is a list of (module, rule) pairs
+//      measured on the real-world corpus to report one defect — the test is
+//      "one edit closes all of them" (removing the eval() call closes all
+//      three eval reports; a secret's ROTATION finding is NOT folded with
+//      the committed literal, because deleting the literal does not rotate
+//      a key that has lived in git history — different fix, different
+//      defect);
+//   5. a check that carries several instances (`details` with more than one
+//      entry — the secrets module's per-file "2 potential secret(s)") is
+//      several defects and never folds;
+//   6. where a family states a KIND (the committed-secret family: the
+//      secret's type), both findings must state the same non-empty kind —
+//      a private key and an API key on one line stay two;
+//   7. a model-judged finding (verdictSource 'model') never folds.
+//
+// Used by the runner's summary count (`foldBlockingChecks` over every
+// module's `blockingErrorChecks`), by the finding registry's ranked view
+// (a blocking finding is folded ONLY by this definition), and by the
+// real-world corpus (`findingsFromReport`), so the three cannot disagree.
+
+/** The secret's type as the secrets module states it: exactly one instance, on the check's own line. */
+function secretsModuleKind(check) {
+  const d = check.details;
+  if (!Array.isArray(d) || d.length !== 1 || !d[0] || d[0].line !== check.line) return null;
+  return typeof d[0].type === 'string' && d[0].type.trim() ? d[0].type.trim().toLowerCase() : null;
+}
+
+/** The secret's type as the security module's secret pattern states it. */
+function securityPatternKind(check) {
+  return typeof check.patternType === 'string' && check.patternType.trim() ? check.patternType.trim().toLowerCase() : null;
+}
+
+/**
+ * The families of (module, rule identity) pairs that report ONE defect. The
+ * first member is the primary when its finding is present (the one with the
+ * most actionable detail: a taint path beats a pattern match). Measured on
+ * the real-world corpus 2026-10-25 — the PR that added this lists every fold.
+ * A rule not listed here never folds.
+ */
+const SAME_DEFECT_FAMILIES = Object.freeze([
+  Object.freeze({
+    family: 'eval-call',
+    members: Object.freeze([
+      Object.freeze({ module: 'crossFileTaint', rule: 'taint:sink:eval' }),
+      Object.freeze({ module: 'security', rule: 'security:eval()' }),
+      Object.freeze({ module: 'codeQuality', rule: 'quality:eval() usage detected' }),
+    ]),
+  }),
+  Object.freeze({
+    family: 'innerhtml-assignment',
+    members: Object.freeze([
+      Object.freeze({ module: 'security', rule: 'security:innerHTML assignment' }),
+      Object.freeze({ module: 'codeQuality', rule: 'quality:innerHTML assignment detected — use textContent or sanitize' }),
+    ]),
+  }),
+  Object.freeze({
+    family: 'committed-secret-literal',
+    members: Object.freeze([
+      Object.freeze({ module: 'security', rule: 'security:secret', kindOf: securityPatternKind }),
+      Object.freeze({ module: 'secrets', rule: 'secrets', kindOf: secretsModuleKind }),
+    ]),
+  }),
+]);
+
+/**
+ * Which family member this (module, check) is, with the fold key it groups
+ * under — or null when it can never fold (rules 3–7 above). Pure.
+ * @param {string} module
+ * @param {object} check  a runner check (name, file, line, details, …)
+ * @returns {{key: string, family: string, rank: number, rule: string, file: string, line: number}|null}
+ */
+function sameDefectKey(module, check) {
+  if (!check || typeof module !== 'string' || !module) return null;
+  if (check.verdictSource === 'model') return null;
+  if (typeof check.file !== 'string' || !check.file) return null;
+  const line = check.line;
+  if (!Number.isInteger(line) || line < 1) return null;
+  if (Array.isArray(check.details) && check.details.length > 1) return null;
+  // Required lazily, like base-module above: rule-identity and repo-path
+  // are leaf helpers, and confidence is loaded by nearly everything.
+  const { ruleIdentity } = require('./rule-identity');
+  const { toPosix } = require('./repo-path');
+  // Both sides `/`-joined: a name written with one separator and a `file`
+  // with the other is still one rule (ruleIdentity strips by exact text).
+  const rule = ruleIdentity({ name: toPosix(check.name || ''), file: toPosix(check.file) });
+  for (const fam of SAME_DEFECT_FAMILIES) {
+    const rank = fam.members.findIndex((m) => m.module === module && m.rule === rule);
+    if (rank === -1) continue;
+    const member = fam.members[rank];
+    let kind = '';
+    if (fam.members.some((m) => typeof m.kindOf === 'function')) {
+      kind = typeof member.kindOf === 'function' ? member.kindOf(check) : null;
+      if (!kind) return null;
+    }
+    const file = toPosix(check.file);
+    return { key: JSON.stringify([fam.family, file, line, kind]), family: fam.family, rank, rule, file, line };
+  }
+  return null;
+}
+
+/**
+ * Fold the gate's blocking findings: same defect (sameDefectKey), different
+ * modules → one counted finding. Pure; never mutates. The caller passes ONLY
+ * blocking checks (isBlockingCheck under its own threshold and policy).
+ *
+ * @param {Array<{id: string, module: string, check: object}>} entries
+ * @returns {{count: number, primaryOf: number[], folds: Array<{family: string, file: string, line: number,
+ *   primary: {id: string, module: string, rule: string}, folded: Array<{id: string, module: string, rule: string}>}>}}
+ *   `count` is how many entries were folded away (blocking = entries.length - count);
+ *   `primaryOf[i]` is the index of the entry that entry i was folded into, or -1.
+ */
+function foldBlockingChecks(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const primaryOf = list.map(() => -1);
+  const groups = new Map();
+  list.forEach((e, i) => {
+    const k = e ? sameDefectKey(e.module, e.check) : null;
+    if (!k) return;
+    if (!groups.has(k.key)) groups.set(k.key, []);
+    groups.get(k.key).push({ i, k });
+  });
+  const folds = [];
+  let count = 0;
+  for (const members of groups.values()) {
+    // One per module (the first it reported); a second report of the line
+    // by the same module stays counted.
+    const byModule = new Map();
+    for (const m of members) if (!byModule.has(list[m.i].module)) byModule.set(list[m.i].module, m);
+    if (byModule.size < 2) continue;
+    const ordered = [...byModule.values()].sort((a, b) =>
+      (a.k.rank - b.k.rank) || String(list[a.i].id).localeCompare(String(list[b.i].id)));
+    const [primary, ...rest] = ordered;
+    const ref = (m) => ({ id: list[m.i].id, module: list[m.i].module, rule: m.k.rule });
+    for (const m of rest) { primaryOf[m.i] = primary.i; count += 1; }
+    folds.push({ family: primary.k.family, file: primary.k.file, line: primary.k.line, primary: ref(primary), folded: rest.map(ref) });
+  }
+  folds.sort((a, b) => a.file.localeCompare(b.file) || (a.line - b.line) || a.family.localeCompare(b.family));
+  return { count, primaryOf, folds };
+}
+
 module.exports = {
   DEFAULT_CONFIDENCE,
   BLOCK_THRESHOLD,
   isBlockingCheck,
+  SAME_DEFECT_FAMILIES,
+  sameDefectKey,
+  foldBlockingChecks,
   DEFAULT_RULE_OVERRIDES,
   scoreFinding,
   isBlockingFinding,

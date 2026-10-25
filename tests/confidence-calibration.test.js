@@ -91,8 +91,8 @@ describe('findingsFromReport', () => {
       { name: 'empty', module: 'empty', checks: [] },
     ] };
     assert.deepEqual(findingsFromReport(report, ruleIdentity), [
-      { rule: 'secrets:aws', confidence: 0.4, module: 'secrets', blocking: false },
-      { rule: 'secrets:aws', confidence: 1, module: 'secrets', blocking: true },
+      { rule: 'secrets:aws', confidence: 0.4, module: 'secrets', blocking: false, file: 'src/a.js', line: null, foldedInto: null },
+      { rule: 'secrets:aws', confidence: 1, module: 'secrets', blocking: true, file: 'src/b.js', line: null, foldedInto: null },
     ]);
     assert.deepEqual(findingsFromReport(null, ruleIdentity), []);
   });
