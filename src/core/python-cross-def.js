@@ -127,6 +127,9 @@ function identifierIndex(repo) {
   return index;
 }
 
+// Outside input a computed attribute name can come from.
+const INPUT_RE = /\brequest\b|\binput\s*\(|\bsys\s*\.\s*argv\b|\bos\s*\.\s*environ\b|\bos\s*\.\s*getenv\b|\.\s*(?:GET|POST|COOKIES|META|args|form|values|json|params|query_params|data|headers)\b/;
+
 const DYNAMIC_RE = /\b(?:getattr|hasattr|setattr|delattr|methodcaller|attrgetter|__getattribute__)\s*\(|\b__dict__\s*\[/g;
 
 /**
@@ -163,7 +166,15 @@ function dynamicLookups(repo) {
       if (/getattr|hasattr|setattr|delattr/.test(m[0]) && args[0]) receiver = args[0].masked;
       else if (/__getattribute__|__dict__/.test(m[0])) receiver = (/([A-Za-z_]\w*)\s*\.\s*$/.exec(masked.slice(Math.max(0, m.index - 80), m.index)) || [])[1] || null;
       const lineStart = masked.lastIndexOf('\n', m.index) + 1;
-      out.push({ src, fragments, receiver, inClass: enclosingClass(masked, lineStart), called: /^\s*\(/.test(after) || /methodcaller|attrgetter/.test(m[0]) });
+      // Is the name chosen by a request or other outside input — in the
+      // expression itself, or in a name bound from one within the 40 lines
+      // before it (`name = request.GET["m"]`; review of #6980 round 2, py8)?
+      let fromInput = INPUT_RE.test(nameArg.raw);
+      if (!fromInput && /^[A-Za-z_]\w*$/.test(nameArg.masked)) {
+        const window = src.text.slice(Math.max(0, src.text.lastIndexOf('\n', Math.max(0, m.index - 4000))), m.index);
+        fromInput = new RegExp(`(?<![\\w.])${escapeRe(nameArg.masked)}\\s*=(?!=)[^\\n]*(?:${INPUT_RE.source})`).test(window.split('\n').slice(-40).join('\n'));
+      }
+      out.push({ src, fragments, receiver, fromInput, inClass: enclosingClass(masked, lineStart), called: /^\s*\(/.test(after) || /methodcaller|attrgetter/.test(m[0]) });
     }
   }
   repo._pyDynamic = out;
@@ -375,6 +386,10 @@ function paramIsAlwaysLiteral(repo, fnName, param) {
   }
   if (index === null) return false;
   if (sites.defs.some((d) => dynamicallyReachable(repo, fnName, d.src, enclosingClass(d.masked, d.at)))) return false;
+  // A method name chosen by outside input and called anywhere in the repo
+  // (`getattr(connection.ops, request.GET["m"])(…)`, py8) can reach any
+  // method of any object that code holds: no literal-only proof stands.
+  if (dynamicLookups(repo).some((d) => d.fromInput && d.called)) return false;
   return sites.calls.every((c) => {
     const args = argumentFor(c, param, index, bound);
     return Boolean(args) && args.every((a) => STRING_LITERAL_RE.test(a));

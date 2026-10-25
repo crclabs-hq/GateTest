@@ -160,6 +160,20 @@ describe('python:sql-concat — a computed attribute name can reach the helper (
     assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'forms/widgets.py': media }), []);
   });
 
+  it('py8 (round 2): a request-chosen method name called anywhere in the repo, on any receiver', () => {
+    const views = 'from app.db import connection\ndef view(request):\n    return getattr(connection.ops, request.GET["m"])(request.GET["a"])\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'app/views.py': views, 'app/db.py': 'class Conn:\n    pass\nconnection = Conn()\n' }), [OPS_SINK]);
+    const bound = 'def view(obj, request):\n    name = request.POST.get("action")\n    return getattr(obj, name)()\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'app/views.py': bound }), [OPS_SINK]);
+  });
+
+  it('silent: literal getattr names on a request, and a computed name that is not called', () => {
+    const lit = 'def mw(request):\n    user = getattr(request, "user", None)\n    return getattr(request, "urlconf", None)\n';
+    const notCalled = 'def pick(obj, request):\n    return getattr(obj, request.GET["m"], None)\n';
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'app/mw.py': lit }), []);
+    assert.deepStrictEqual(errorsIn({ 'app/ops.py': OPS, 'app/pick.py': notCalled }), []);
+  });
+
   it('past 32 names the run switches to one identifier index — same answers', () => {
     let many = 'class Many:\n';
     for (let k = 0; k < 40; k++) many += `    def _f${k}(self, name):\n        self.cursor.execute("SELECT %s()" % name)\n\n    def use${k}(self):\n        return self._f${k}("x${k}")\n\n`;
