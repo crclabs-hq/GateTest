@@ -225,7 +225,7 @@
                               "step": "Edit the \"Reverse proxy\" bullet in CLAUDE.md to name the coolify-proxy container (Traefik v3.6, file provider, /data/coolify/proxy/dynamic/gatetest-web.yaml) as the front today, and keep the Tallrig gateway as the intended end state if that is still the plan.",
                               "where": "CLAUDE.md in the repo (owner commit)",
                               "priority": 3,
-                              "done": false
+                              "done": true
                     },
                     {
                               "id": "work-claims-agent-sessions",
