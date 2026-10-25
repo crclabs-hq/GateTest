@@ -186,6 +186,16 @@ const live = new Set();
 // The runner-owned root every file's temp dir lives under (null with
 // --shared-tmp). Removed when the runner ends, however it ends.
 let tmpRoot = null;
+// mkdtemp makes 0700 dirs. A test that runs a helper as another account
+// (tests/heavy/support-store-pg.test.js runs initdb as `postgres` when the
+// suite runs as root) must be able to pass through them to its own subdir:
+// 0711 grants traverse, not listing.
+const TMP_DIR_MODE = 0o711;
+function makeTmp(parent, prefix) {
+  const dir = fs.mkdtempSync(path.join(parent, prefix));
+  try { fs.chmodSync(dir, TMP_DIR_MODE); } catch { /* error-ok — no POSIX modes (Windows); nothing to widen */ }
+  return dir;
+}
 function removeTmp(dir) {
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* error-ok — a handle still open on Windows; the root sweep at exit retries */ }
 }
@@ -205,7 +215,7 @@ function tmpLeftovers(dir) {
 function runFile(file, opts) {
   return new Promise((resolve) => {
     const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, finished: false, exitCode: null, lines: [], selfKey: pathKey(file), tmpLeft: [] };
-    const tmpDir = tmpRoot ? fs.mkdtempSync(path.join(tmpRoot, 'f')) : null;
+    const tmpDir = tmpRoot ? makeTmp(tmpRoot, 'f') : null;
     const child = spawnTestFile(file, opts, tmpDir);
     live.add(child);
     let buf = '';
@@ -285,7 +295,7 @@ async function pool(items, n, fn) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
-  if (!opts.sharedTmp) tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rt-'));
+  if (!opts.sharedTmp) tmpRoot = makeTmp(os.tmpdir(), 'gt-rt-');
   const results = await pool(opts.files, opts.concurrency, (f) => runFile(f, opts));
   const totals = { files: results.length, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, unfinished: 0, failedFiles: 0, tmpLeaking: 0 };
   let bad = 0;

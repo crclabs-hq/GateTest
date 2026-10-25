@@ -16,10 +16,15 @@
  *   const dir = makeTempDir('gt-thing-');          // same as mkdtemp(os.tmpdir()/prefix)
  *   const file = path.join(makeTempDir('gt-x-'), 'out.json'); // a temp FILE: put it in a dir
  *
- * The removal runs on the process 'exit' event (synchronous rmSync), which
- * every test file's process reaches once its tests are done, whatever they
- * did. A test that wants the dir gone sooner (a big fixture in a loop) calls
- * removeTempDir(dir) itself — after() / t.after() / a finally. A CLI the
+ * The removal runs on the process 'exit' event (synchronous rmSync). That
+ * covers a normal end of the file whatever its tests did — a failed
+ * assertion, an uncaught throw, process.exit() — but NOT a process ended by
+ * a signal (SIGTERM / SIGKILL: no 'exit' event, e.g. the runner ending a
+ * file at its file timeout). Under scripts/run-tests.js the runner's sweep
+ * of the file's own TMPDIR covers that case; run directly, such a kill can
+ * still leave the dir. A test that wants the dir gone sooner (a big fixture
+ * in a loop) calls removeTempDir(dir) itself — after() / t.after() / a
+ * finally. A CLI the
  * test spawns gets `env: { ...process.env, ...tempDirEnv(makeTempDir('x-')) }`
  * so its own temp files land in a dir the test owns.
  */
@@ -62,4 +67,21 @@ function tempDirEnv(dir) {
   return { TMPDIR: dir, TMP: dir, TEMP: dir };
 }
 
-module.exports = { makeTempDir, removeTempDir, tempDirEnv };
+/**
+ * Point THIS process's os.tmpdir() at a fresh dir of its own, for the rest
+ * of the process (removed at exit like any makeTempDir) — for in-process
+ * code that makes temp entries it cannot be told where to put. Playwright
+ * is the case (CI run 451): a chromium.launch that fails or times out
+ * leaves `playwright-artifacts-*` and `playwright_chromiumdev_profile-*`
+ * behind with no browser to close, and the timed-out launch keeps going in
+ * the background — so the env is NOT restored in after(): a profile dir
+ * made after that would land in the shared temp dir again (measured).
+ * os.tmpdir() reads the env on every call, so this takes effect at once.
+ */
+function useProcessTempDir(prefix = 'gt-proc-tmp-') {
+  const dir = makeTempDir(prefix);
+  Object.assign(process.env, tempDirEnv(dir));
+  return dir;
+}
+
+module.exports = { makeTempDir, removeTempDir, tempDirEnv, useProcessTempDir };

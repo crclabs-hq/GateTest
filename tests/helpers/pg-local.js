@@ -84,10 +84,15 @@ function startLocalPg() {
   fs.mkdirSync(sock);
   if (process.getuid && process.getuid() === 0) spawnSync('chown', ['-R', 'postgres', dir]);
   const run = (cmd, args) => { const [c, a] = asServerUser(cmd, args); return spawnSync(c, a, { encoding: 'utf8' }); };
+  // A "not available" return owns nothing afterwards: its temp dir goes too.
+  const unavailable = (reason) => { fs.rmSync(dir, { recursive: true, force: true }); return { available: false, reason }; };
   const init = run(initdb, ['-D', data, '-A', 'trust', '-U', 'gt', '--no-sync']);
-  if (init.status !== 0) return { available: false, reason: `initdb failed: ${(init.stderr || '').slice(0, 200)}` };
+  if (init.status !== 0) return unavailable(`initdb failed: ${(init.stderr || '').slice(0, 200)}`);
   const start = run(pgCtl, ['-D', data, '-o', `-c listen_addresses='' -c unix_socket_directories=${sock} -c fsync=off`, '-w', 'start', '-l', path.join(dir, 'log')]);
-  if (start.status !== 0) return { available: false, reason: `pg_ctl start failed: ${(start.stderr || start.stdout || '').slice(0, 200)}` };
+  if (start.status !== 0) {
+    run(pgCtl, ['-D', data, '-m', 'immediate', 'stop']);
+    return unavailable(`pg_ctl start failed: ${(start.stderr || start.stdout || '').slice(0, 200)}`);
+  }
 
   const conn = ['-X', '-q', '-h', sock, '-U', 'gt', '-d', 'postgres', '--csv', '-v', 'ON_ERROR_STOP=1'];
 

@@ -150,6 +150,15 @@ describe('scripts/run-tests.js — a file that leaves temp entries behind fails,
     assert.deepStrictEqual(fs.readdirSync(tmp), []);
   });
 
+  it('the per-file TMPDIR and the runner root can be passed through by another account (0711): initdb as `postgres` under a root run', { skip: process.platform === 'win32' && 'no POSIX modes' }, () => {
+    const probe = write('t/mode.test.js', "const { test } = require('node:test'); const assert = require('node:assert'); const fs = require('fs'); const os = require('os'); const path = require('path');\n"
+      + "test('modes', () => { for (const d of [os.tmpdir(), path.dirname(os.tmpdir())]) { const m = fs.statSync(d).mode & 0o777; assert.strictEqual(m & 0o011, 0o011, `${d} is ${m.toString(8)}: others cannot traverse it`); assert.strictEqual(m & 0o044, 0, `${d} is ${m.toString(8)}: listable by others`); } });\n");
+    const tmp = fresh();
+    const { code, out } = run([probe], [], envWithTmp(tmp));
+    assert.strictEqual(code, 0, out);
+    assert.strictEqual(line(out, 'pass'), 1, out);
+  });
+
   it('--shared-tmp turns isolation and the check off: the file sees the caller TMPDIR', () => {
     const tmp = fresh();
     const { code, out } = run([leaky], ['--shared-tmp'], envWithTmp(tmp));

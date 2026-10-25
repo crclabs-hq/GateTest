@@ -8,6 +8,7 @@
 // =============================================================================
 
 const { describe, it, before, after } = require('node:test');
+const { makeTempDir, tempDirEnv } = require('../helpers/tmp-dir');
 const assert = require('node:assert');
 const { spawn } = require('child_process');
 const path = require('path');
@@ -53,11 +54,15 @@ const TINY_SCAN_PATH = path.resolve(__dirname, '../..', 'reliability-corpus', 'k
 // still bounding a genuinely-stuck server. Sweep duration impact is zero
 // because successful calls return in 1-3s and the timeout only matters when
 // the server is broken.
+// The server's own temp entries (a capture_screenshot browser launch, a
+// scan's scratch dirs) land in a dir this file owns, removed at exit.
+const SERVER_TMP_ENV = tempDirEnv(makeTempDir('gt-mcp-server-tmp-'));
+
 function callMcp(method, params = {}, timeoutMs = 60000, envOverride = null) {
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [SERVER_PATH], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: envOverride || process.env,
+      env: { ...(envOverride || process.env), ...SERVER_TMP_ENV },
     });
 
     let stdout = '';
@@ -332,7 +337,7 @@ describeOrSkipGated('MCP server — verify_fix', () => {
 
 describeOrSkip('MCP server — silent mode', () => {
   it('does not leak engine console output to stdout (clean JSON-RPC)', async () => {
-    const proc = spawn(process.execPath, [SERVER_PATH], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const proc = spawn(process.execPath, [SERVER_PATH], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...SERVER_TMP_ENV } });
     let stdout = '';
 
     proc.stdout.on('data', (c) => { stdout += c.toString(); });

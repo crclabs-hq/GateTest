@@ -5,6 +5,7 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert');
 const { findClippedText } = require('../src/core/clipped-text');
+const { useProcessTempDir } = require('./helpers/tmp-dir');
 
 let chromium = null;
 try { ({ chromium } = require('playwright')); } catch { /* resolved below */ }
@@ -14,8 +15,12 @@ let browser;
 let page;
 const skip = !chromium && 'playwright not available';
 
+// A launch that fails or times out (a loaded CI runner, run 451) leaves
+// Playwright's playwright-artifacts-* / playwright_chromiumdev_profile-* dirs
+// with no browser to close — so the launch happens in a temp dir this file owns.
 before(async () => {
   if (skip) return;
+  useProcessTempDir('gt-clipped-pw-');
   try { browser = await chromium.launch(); } catch { browser = null; return; }
   page = await browser.newPage({ viewport: { width: 375, height: 800 } });
 });

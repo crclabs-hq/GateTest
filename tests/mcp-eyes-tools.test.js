@@ -14,6 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { PNG } = require('pngjs');
+const { useProcessTempDir } = require('./helpers/tmp-dir');
 
 let mcp;
 
@@ -134,6 +135,12 @@ describe('get_visual_diff — synthetic baseline tree', () => {
 });
 
 describe('capture_screenshot — validation + real-browser (skips without chromium)', () => {
+  // The handler closes its browser in a finally, but a launch that fails or
+  // times out (a loaded CI runner, run 451) leaves Playwright's
+  // playwright-artifacts-* / playwright_chromiumdev_profile-* dirs with no
+  // browser to close — so the capture runs in a temp dir this file owns.
+  before(() => { useProcessTempDir('gt-eyes-pw-'); });
+
   it('rejects a missing url', async () => {
     const res = await mcp.handleCaptureScreenshot({});
     assert.strictEqual(res.isError, true);
