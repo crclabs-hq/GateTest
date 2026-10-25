@@ -46,7 +46,6 @@ const { RUST_SPEC } = require('./language-rules/rust');
 // Proofs for the raw-line specs below (ruby, php, kotlin). The four measured
 // languages import theirs inside src/core/language-rules/.
 const idioms = require('./language-idioms');
-const { railsCommandOwnInput } = require('./operator-cli-ruby');
 
 /**
  * Skip these files & directories entirely.
@@ -80,32 +79,32 @@ const LANGUAGE_SPECS = {
       // User input never arrives with its own file and line number. Five of
       // eleven real-source hits on rails @1ec64ce were this shape.
       //
-      // `downgradeEach` — the operator's own code (decision 2026-10-25,
-      // replacing this comment's old rule that `rails runner` and `rails
-      // query` "evaluate what they are handed by design and stay reported"):
-      // a Rails command evaluating its OWN argv or piped stdin is the
-      // operator running their own code at their own terminal. The evidence
-      // is the code itself — railties runner_command.rb:38
-      // `eval($stdin.read, …)` inside `if code_or_file == "-"` of perform,
-      // and query_command.rb:84/:166 `eval(expression, …)` where every
-      // binding of `expression` traces, through private methods called only
-      // directly, to perform's argv or `$stdin.read` (verdicts #84–#86 on
-      // a4056b18, fp). Such a line stays REPORTED as a warning naming the
-      // reason; the proof (src/core/operator-cli-ruby.js) fails closed on a
-      // controller, a request, ENV, a model, a download, a replaced $stdin,
-      // dynamic dispatch, and any code in the repo that starts the command
-      // with input it chose. Eval of anything else still blocks — the routes
-      // loader the old comment named with them (actionpack mapper.rb:1840,
-      // `instance_eval(File.read(route_path), route_path.to_s)`) is a file
-      // loader, not a command's operator input, and is not this rule's.
-      // The caller step fails closed on tokens (operator-cli-tokens.js): on
-      // rails itself it does not hold today — railties test_unit/runner.rb
-      // spawns `system("rails", test_command, …)` with a computed command,
-      // and command/base.rb, generators.rb, the guides' highlighter, the
-      // releaser and app_base.rb name the program — so #84–#86 stay errors
-      // there (PR #6991).
+      // Operator-run CLI eval (`rails runner`, `rails query`; django's
+      // `manage.py shell` under python:exec) — measured, 2026-10-25, PR
+      // #6991. A command evaluating ONLY its own argv or piped stdin is the
+      // operator running their own code: a defensible exemption in principle.
+      // It is not taken, because its proof must also show nothing in the
+      // repo starts the command with input it chose, and a fail-closed form
+      // of that (any spawn whose program or command slot is not a literal;
+      // the program named in a file that can spawn) does not hold on the
+      // repos that ship these commands. Their own code spawns processes with
+      // computed arguments: railties test_unit/runner.rb:51
+      // `system("rails", test_command, *argv, …)`, command/helpers/editor.rb
+      // `system(*Shellwords.split(editor), …)`, activerecord
+      // abstract_adapter.rb `exec full_path_command, *args` and tasks
+      // `Kernel.system(cmd, *args)`, activesupport `PTY.spawn(*command)`;
+      // django core/management/utils.py `subprocess.run([black_path, …])`,
+      // db/backends/base/client.py `subprocess.run(args, …)`,
+      // utils/autoreload.py, db/backends/mysql/creation.py. An enumerated
+      // proof missed forms in four review rounds; a structural one clears
+      // nothing. So runner_command.rb:38 and query_command.rb:84/:166 (and
+      // django shell.py:262/:272) stay REPORTED as errors — verdicts #70,
+      // #71, #84–#86 are unchanged; nothing is exempted. The
+      // routes loader (actionpack mapper.rb:1840) is a file loader, not
+      // operator input, and is not this question. The ten review inputs
+      // that broke the enumerated proof are pinned as blocking in
+      // tests/precision-operator-cli-eval-blocks.test.js.
       { name: 'eval', pattern: /(?<![.\w])(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"])[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error',
-        downgradeEach: railsCommandOwnInput,
         message: 'eval() of a non-literal expression — arbitrary code execution risk',
         suggestion: 'Refactor to call the target method directly; never eval user-controlled strings.' },
       // `exec` only when bare or on Kernel — `pg_conn.exec("NOTIFY #{...}")`
@@ -288,48 +287,18 @@ const LANGUAGE_SPECS = {
  */
 function lineIsExempt(p, ctx, content) {
   if (typeof p.exempt !== 'function') return false;
-  return everyMatch(p, ctx, (m) => Boolean(p.exempt(ctx.raw, ctx.rawLines, ctx.index, m, content, ctx.relPath, ctx.repo)));
-}
-
-/**
- * Run `judge(match)` on every match of rule `p` on the line (see
- * lineIsExempt for how matches are found and re-anchored); true only when
- * there is at least one and every one answers truthy. A judge that throws
- * answers false.
- */
-function everyMatch(p, ctx, judge) {
-  const safe = (m) => { try { return judge(m); } catch { return false; } };
-  if (!(p.pattern instanceof RegExp)) return safe(null);
+  const judge = (m) => {
+    try { return Boolean(p.exempt(ctx.raw, ctx.rawLines, ctx.index, m, content, ctx.relPath, ctx.repo)); } catch { return false; }
+  };
+  if (!(p.pattern instanceof RegExp)) return judge(null);
   const flags = p.pattern.flags.replace(/[gy]/g, '');
   const matches = [...ctx.masked.matchAll(new RegExp(p.pattern.source, `${flags}g`))];
   if (matches.length === 0) return false;
   const atColumn = new RegExp(p.pattern.source, `${flags}y`);
   return matches.every((m) => {
     atColumn.lastIndex = m.index;
-    return safe(atColumn.exec(ctx.raw) || m);
+    return judge(atColumn.exec(ctx.raw) || m);
   });
-}
-
-/**
- * A rule may also carry `downgradeEach(line, lines, i, match, content,
- * relPath, repo)`: a per-match proof, in the exempt hook's shape, that the
- * matched occurrence is the rule's shape in a context where it is not the
- * defect — and so stays REPORTED as a warning with the returned reason
- * instead of blocking (the operator-run CLI eval decision, 2026-10-25:
- * src/core/operator-cli-python.js, src/core/operator-cli-ruby.js). Like
- * exempt, it holds only when EVERY match on the line is proven; the reason
- * of the first is reported.
- */
-function lineDowngradeReason(p, ctx, content) {
-  if (typeof p.downgradeEach !== 'function') return null;
-  let reason = null;
-  const all = everyMatch(p, ctx, (m) => {
-    const r = p.downgradeEach(ctx.raw, ctx.rawLines, ctx.index, m, content, ctx.relPath, ctx.repo);
-    if (typeof r !== 'string' || !r) return false;
-    if (reason === null) reason = r;
-    return true;
-  });
-  return all ? reason : null;
 }
 
 /**
@@ -476,10 +445,6 @@ function scanFile(spec, projectRoot, file, content, result, repo = null) {
       let downgradeNote = '';
       if (severity === 'error' && typeof p.downgrade === 'function') {
         const reason = p.downgrade(line, content);
-        if (reason) { severity = 'warning'; downgradeNote = ` — ${reason}`; }
-      }
-      if (severity === 'error') {
-        const reason = lineDowngradeReason(p, ctx, content);
         if (reason) { severity = 'warning'; downgradeNote = ` — ${reason}`; }
       }
 

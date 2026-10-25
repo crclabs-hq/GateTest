@@ -11,7 +11,6 @@
 const { indentOf, isCodeAt } = require('./shared');
 const { isPythonStartupFileExec, isInteractivePromptEval } = require('../language-idioms');
 const { pythonSqlIsBoundOrQuoted } = require('../python-sql-safety');
-const { djangoCommandOwnInput } = require('../operator-cli-python');
 
 /**
  * A string literal argument that is FORMATTED: a literal followed by `%`,
@@ -104,27 +103,14 @@ const PYTHON_SPEC = {
     // file a shell was started with (flask/cli.py:1023), and evaluating the
     // line they typed at an `input()` prompt (django questioner.py:168).
     // Each is a per-variable proof; eval of anything else still fires.
-    //
-    // `downgradeEach` — a Django management command evaluating its OWN
-    // input, its declared option or its piped stdin (`manage.py shell -c` /
-    // `| manage.py shell`, django shell.py:262/:272): the operator running
-    // their own code (decision 2026-10-25). Reported as a warning, not
-    // silenced; see src/core/operator-cli-python.js for the proof. Its
-    // caller step fails closed on tokens (operator-cli-tokens.js): on django
-    // itself it does not hold today — docs/conf.py, docs/_ext/djangodocs.py
-    // and extras/django_bash_completion name the program — so shell.py's
-    // two stay errors there until that is decided (PR #6991).
     { name: 'eval', pattern: /(?<![.\w])(?<!def\s)eval\s*\(/, severity: 'error',
       exempt: (...args) => isPythonStartupFileExec(...args) || isInteractivePromptEval(...args),
-      downgradeEach: djangoCommandOwnInput,
       message: 'eval() — arbitrary code execution risk',
       suggestion: 'Use ast.literal_eval for literals, or refactor to avoid eval entirely.' },
     // `(?<![.\w])` — `session.exec(select(...))` (SQLModel) is a method.
     // `exempt` — running the PYTHONSTARTUP file (django shell.py:89); see eval.
-    // `downgradeEach` — the management command's own input; see eval.
     { name: 'exec', pattern: /(?<![.\w])(?<!def\s)exec\s*\(/, severity: 'error',
       exempt: isPythonStartupFileExec,
-      downgradeEach: djangoCommandOwnInput,
       message: 'exec() — arbitrary code execution risk',
       suggestion: 'Refactor to call the target function directly. Exec is rarely needed.' },
     { name: 'bare-except', pattern: /^\s*except\s*:/, severity: 'warning',
