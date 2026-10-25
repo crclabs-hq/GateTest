@@ -17,11 +17,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRoute, adminLoginOf } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { supportReport } = require("@/app/lib/support/admin-report") as {
   supportReport: (deps: { sql: unknown; env: Record<string, string | undefined> }) => Promise<Record<string, unknown>>;
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const store = require("@/app/lib/support/store") as {
   ensureSupportSchema: (sql: unknown) => Promise<void>;
   setModelControl: (sql: unknown, c: { on: boolean; by: string }) => Promise<string>;

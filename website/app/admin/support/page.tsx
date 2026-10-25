@@ -50,24 +50,33 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
   );
 }
 
+async function fetchReport(): Promise<{ data?: Report; error?: string }> {
+  try {
+    const res = await fetch("/api/admin/support", { cache: "no-store" });
+    const json = (await res.json()) as Report;
+    if (res.status === 401) return { error: "Not signed in as admin. Sign in at /admin first." };
+    if (!res.ok || !json.ok) return { error: json.error || `HTTP ${res.status}` };
+    return { data: json };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Network error" };
+  }
+}
+
 export default function AdminSupportPage() {
   const [data, setData] = useState<Report | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch("/api/admin/support", { cache: "no-store" });
-      const json = (await res.json()) as Report;
-      if (res.status === 401) setError("Not signed in as admin. Sign in at /admin first.");
-      else if (!res.ok || !json.ok) setError(json.error || `HTTP ${res.status}`);
-      else { setError(null); setData(json); }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error");
-    }
+  const apply = useCallback((r: { data?: Report; error?: string }) => {
+    if (r.error) setError(r.error);
+    else if (r.data) { setError(null); setData(r.data); }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    void fetchReport().then((r) => { if (!cancelled) apply(r); });
+    return () => { cancelled = true; };
+  }, [apply]);
 
   async function setModel(model: "on" | "off") {
     setBusy(true);
@@ -79,7 +88,7 @@ export default function AdminSupportPage() {
         body: JSON.stringify({ model }),
       });
       if (!res.ok) setError(`Could not change the control (HTTP ${res.status})`);
-      await load();
+      else apply(await fetchReport());
     } finally {
       setBusy(false);
     }

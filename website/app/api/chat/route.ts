@@ -27,16 +27,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { handleSupportMessage } = require("@/app/lib/support/chat-handler") as {
   handleSupportMessage: (req: {
     body: unknown; session: { email: string } | null; ip: string; env: Record<string, string | undefined>;
     sql: unknown; deliver: unknown;
   }) => Promise<{ status: number; body: Record<string, unknown> }>;
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { extractClientIp } = require("@lib/rate-limit") as { extractClientIp: (req: NextRequest) => string };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { deliver } = require("@/app/lib/mail-transport") as { deliver: unknown };
 
 export const dynamic = "force-dynamic";

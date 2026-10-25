@@ -16,7 +16,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const store = require("@/app/lib/support/store") as {
   ensureSupportSchema: (sql: unknown) => Promise<void>;
   ownerKeyFor: (email: string | null) => string | null;
