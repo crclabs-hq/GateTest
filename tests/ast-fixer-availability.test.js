@@ -177,13 +177,54 @@ describe('GATETEST_REQUIRE_BABEL: a missing Babel fails CI instead of skipping',
     }
   });
 
-  it('the merge gate and the publish workflow set it on every root-suite step', () => {
+  // Step-based, like tests/browser-required-ci.test.js: every step that runs
+  // the root suite exports both flags before the suite command.
+  const SUITE_RE = /scripts\/run-tests\.js[^\n]*tests\/\*\.test\.js/;
+  const FLAGS = ['GATETEST_REQUIRE_BABEL', 'GATETEST_REQUIRE_BROWSER'];
+  function suiteFlagProblems(text) {
+    let yaml;
+    try { yaml = require(path.join(ROOT, 'node_modules', 'js-yaml')); } catch { yaml = require('js-yaml'); }
+    const wf = yaml.load(text);
+    const steps = Object.values((wf && wf.jobs) || {}).flatMap((j) => j.steps || []);
+    const suites = steps.filter((st) => SUITE_RE.test(String(st.run || '')));
+    if (!suites.length) return ['no step runs the root suite'];
+    const problems = [];
+    for (const st of suites) {
+      const run = String(st.run);
+      const at = run.search(SUITE_RE);
+      for (const f of FLAGS) {
+        const flag = run.search(new RegExp(`^\\s*export [^\\n]*\\b${f}=1\\b`, 'm'));
+        if (flag < 0 || flag > at) problems.push(`"${st.name}" does not export ${f}=1 before the suite`);
+      }
+    }
+    return problems;
+  }
+
+  it('the merge gate and the publish workflow export both flags on every root-suite step', () => {
     for (const wf of ['ci.yml', 'publish.yml']) {
       const text = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', wf), 'utf8');
-      const suiteRuns = text.split('\n').filter((l) => /node scripts\/run-tests\.js[^\n]*tests\/\*\.test\.js/.test(l)).length;
-      assert.ok(suiteRuns > 0, `${wf}: no root-suite step found`);
-      const flagged = text.split('\n').filter((l) => !/^\s*#/.test(l) && /GATETEST_REQUIRE_BABEL=1/.test(l)).length;
-      assert.equal(flagged, suiteRuns, `${wf}: ${suiteRuns} root-suite run(s) but ${flagged} set GATETEST_REQUIRE_BABEL=1`);
+      assert.deepEqual(suiteFlagProblems(text), [], wf);
+    }
+  });
+
+  it('control: a suite step without GATETEST_REQUIRE_BABEL=1 is flagged', () => {
+    for (const wf of ['ci.yml', 'publish.yml']) {
+      const text = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', wf), 'utf8');
+      const mutant = text.replace('          export GATETEST_REQUIRE_BABEL=1\n', '');
+      assert.notEqual(mutant, text, `${wf}: mutation applied`);
+      assert.ok(suiteFlagProblems(mutant).some((p) => /GATETEST_REQUIRE_BABEL=1/.test(p)), wf);
+    }
+  });
+
+  it('one flag parser: every helper that reads a GATETEST_REQUIRE_* flag calls required-in-ci.js', () => {
+    const dir = path.join(__dirname, 'helpers');
+    const users = fs.readdirSync(dir).filter((f) => f.endsWith('.js') && f !== 'required-in-ci.js')
+      .filter((f) => /GATETEST_REQUIRE_[A-Z]+'/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
+    assert.deepEqual(users.sort(), ['babel.js', 'browser.js']);
+    for (const f of users) {
+      const src = fs.readFileSync(path.join(dir, f), 'utf8');
+      assert.match(src, /require\('\.\/required-in-ci'\)/, `${f} must use requiredFlag()`);
+      assert.doesNotMatch(src, /===\s*'1'/, `${f} parses the flag itself`);
     }
   });
 

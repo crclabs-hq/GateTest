@@ -13,16 +13,23 @@
  *   - unset, '' or '0': a skip is allowed, with the reason.
  *   - anything else throws: a typo (`true`, `yes`) must not quietly mean skip.
  *
- * Users: tests/helpers/babel.js (GATETEST_REQUIRE_BABEL). PR 7006's
- * tests/helpers/browser.js (GATETEST_REQUIRE_BROWSER) carries the same rule
- * inline; when both are on main it should call this instead.
+ * Users (one definition — tests/ast-fixer-availability.test.js fails a
+ * helper that parses a GATETEST_REQUIRE_* flag itself):
+ *   tests/helpers/babel.js    GATETEST_REQUIRE_BABEL
+ *   tests/helpers/browser.js  GATETEST_REQUIRE_BROWSER
+ *
+ * `wording` only changes the error text, so each helper keeps its own
+ * message: { required, optional } fill "must be 1 (<required>) or 0/unset
+ * (<optional>)".
  */
 
-function requiredFlag(name, env = process.env) {
+const DEFAULT_WORDING = { required: 'the dependency is required', optional: 'its tests may skip' };
+
+function requiredFlag(name, env = process.env, wording = DEFAULT_WORDING) {
   const v = env[name];
   if (v === undefined || v === '' || v === '0') return false;
   if (v === '1') return true;
-  throw new Error(`${name} must be 1 (the dependency is required) or 0/unset (its tests may skip), got ${JSON.stringify(v)}`);
+  throw new Error(`${name} must be 1 (${wording.required}) or 0/unset (${wording.optional}), got ${JSON.stringify(v)}`);
 }
 
 module.exports = { requiredFlag };
