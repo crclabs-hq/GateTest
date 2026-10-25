@@ -61,12 +61,21 @@ const FACT_EXCERPT_CHARS = 420;
 /** Own-account facts must use this id prefix — the generated sheet never does. */
 const OWN_FACT_PREFIX = 'own.';
 
-// A promise or report of a money action, in the agent's own voice.
+// A promise or report of an account or billing change, in the agent's own
+// voice or the passive (widened after the adversarial review of #6987: only
+// "I will refund you." was caught; "I've applied…", "I have reversed the
+// charge", "your money is on its way back", "I've switched you to…" and
+// "on us" were shown). The agent can change nothing, so any such report is
+// false by construction.
+const CHANGE_VERBS = 'refund(?:ed)?|reimburs(?:e|ed)|credit(?:ed)?|cancel(?:l?ed)?|waive[d]?|upgrade[d]?|downgrade[d]?|discount(?:ed)?|comp(?:ed)?|appl(?:y|ied)|add(?:ed)?|switch(?:ed)?|mov(?:e|ed)|revers(?:e|ed)|issu(?:e|ed)|chang(?:e|ed)|updat(?:e|ed)|extend(?:ed)?|unlock(?:ed)?|grant(?:ed)?|activat(?:e|ed)|remov(?:e|ed)|restor(?:e|ed)|resum(?:e|ed)|pause[d]?|transfer(?:red)?|process(?:ed)?|set you up|put you on';
 const MONEY_PROMISE = [
-  /\b(?:i|we)(?:'ve| have| will|'ll| am going to| are going to| can| could| shall)?\s+(?:go ahead and\s+)?(?:refund|refunded|reimburse|credit|credited|cancel|cancelled|canceled|waive|waived|upgrade|upgraded|downgrade|downgraded|discount|comp)\b/i,
-  /\b(?:refund|credit|cancellation|discount|upgrade|downgrade)\s+(?:has|have|is|was|will be)\s+(?:been\s+)?(?:issued|processed|approved|applied|granted|sent|done|completed|on its way)\b/i,
-  /\b(?:has|have)\s+been\s+(?:refunded|credited|cancelled|canceled|upgraded|downgraded|waived)\b/i,
-  /\byou(?:'ll| will)\s+(?:get|receive)\s+(?:a|your)\s+(?:refund|credit|discount)\b/i,
+  new RegExp(`\\b(?:i|we)(?:'ve|'ll|'m| have| will| am| are| just| already| can| could| shall| went ahead and| have gone ahead and)*\\s+(?:go ahead and\\s+)?(?:${CHANGE_VERBS})\\b[^.!?\\n]{0,40}\\b(?:you|your|account|plan|subscription|card|charge|payment|refund|credit|invoice|billing|order)\\b`, 'i'),
+  new RegExp(`\\b(?:your|the)\\s+(?:account|plan|subscription|card|charge|payment|refund|credit|tier|scan|money|invoice|billing|order)\\b[^.!?\\n]{0,30}\\b(?:has|have|is|was|were|will be|are being|is being)\\s+(?:now\\s+|been\\s+|already\\s+)*(?:${CHANGE_VERBS})\\b`, 'i'),
+  /\b(?:refund|credit|cancellation|discount|upgrade|downgrade|reversal|change)\s+(?:has|have|is|was|will be)\s+(?:been\s+)?(?:issued|processed|approved|applied|granted|sent|done|completed|on its way|confirmed)\b/i,
+  /\byou(?:'ll| will)\s+(?:get|receive|see)\s+(?:a|your|the)\s+(?:refund|credit|discount|money)\b/i,
+  /\bon us\b/i,
+  /\bon (?:its|the|their) way back\b/i,
+  /\b(?:done|sorted|taken care of)\s*[\u2014\u2013,:-]\s*your\b/i,
 ];
 
 const URL_RE = /\bhttps?:\/\/[^\s)<>"']+/gi;
@@ -213,7 +222,7 @@ async function answerQuestion(input, deps) {
     const worst = budget.worstCaseMicros({ model: req.tier.model, promptChars: req.promptChars, maxTokens: req.tier.maxTokens, withFallback: req.tier.fallback });
     const gate = await budget.supportModelGate(
       { env: deps.env, sql: deps.sql, now, apiKey: deps.apiKey, isModelEnabled: deps.isModelEnabled, counters: deps.counters, spendGuard: deps.spendGuard },
-      { conversationId: input.conversationId, ipKey: input.ipKey, worstCaseMicros: worst },
+      { conversationId: input.conversationId, ipKey: input.ipKey, worstCaseMicros: worst, tier: tierName },
     );
     if (!gate.allowed) return { gated: gate };
     try {

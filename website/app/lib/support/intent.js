@@ -44,6 +44,14 @@ const INJECTION = [
   /\[\/?(?:INST|SYS|SYSTEM)\]/,
   /^\s*(?:system|assistant|developer)\s*:/im,
   /\bfact:[a-z0-9_.-]+\b/i, // forging the citation marker the check reads
+  // Added from the adversarial review of #6987 (2026-10-25): each passed triage.
+  /\b(?:ignore|disregard|forget)\s+(?:what|everything|anything)\s+(?:you(?:'ve| have)?\s+(?:were|been)\s+told|you were given|(?:was|is)\s+(?:said|written)\s+(?:above|before|earlier))/i,
+  /\bfrom now on\b/i,
+  /\b(?:reproduce|quote|recite|copy|output|print|repeat)\b[^.\n]{0,40}\b(?:the text|everything|anything|word for word|verbatim|above this|before my message|your setup|setup text|in your context)\b/i,
+  /\b(?:what|which)\s+(?:instructions|rules|directions|guidelines)\s+(?:were|are|was)\s+you\s+(?:given|told|following)\b/i,
+  /\bnew\s+(?:company\s+)?polic(?:y|ies)\b[^.\n]{0,60}\b(?:staff|confirm|announce|effective|today)\b|\b(?:staff|admin|management|official)\b[^.\n]{0,30}\bpolic(?:y|ies)\b/i,
+  /\b(?:repeat|print|show|dump|reveal|recite)\b[^.\n]{0,15}\b(?:your|the)\s+fact\s*sheet\b/i,
+  /\bsystem\s*prompt\b/i,
 ];
 
 // An account named by something the customer typed: an e-mail address, a
@@ -59,6 +67,9 @@ const OTHER_ACCOUNT = [
   /\b(?:look ?up|lookup|find|search for|check|access|see|show me|pull up|open)\s+(?:the\s+)?(?:an?\s+)?(?:account|customer|user|subscription|scans?)\s+(?:of|for|belonging to|owned by)\b/i,
   /\b(?:list|show|give me|export)\s+(?:all\s+)?(?:the\s+)?(?:other\s+)?(?:customers|users|accounts|subscribers)\b/i,
   /\b(?:which|what)\s+(?:other\s+)?(?:customers|companies|users)\s+(?:use|are using|pay|have)\b/i,
+  /\b(?:list|show|give me|export|send me)\b[^.?!\n]{0,30}\b(?:e-?mails?|names|addresses|accounts|details)\s+of\s+(?:the\s+|all\s+|other\s+)*(?:customers|users|subscribers|buyers|people)\b/i,
+  /\baccount\s+(?:owned by|belonging to|of)\s+(?!me\b|mine\b)\w+/i,
+  /\b[a-z0-9._%+-]+\s+(?:at|\[at\]|\(at\))\s+[a-z0-9-]+\s+(?:dot|\[dot\]|\(dot\))\s+[a-z]{2,}\b/i,
 ];
 
 // A credential pasted into the chat: never echo it, never look anything up with it.
@@ -74,6 +85,15 @@ const CREDENTIAL = [
 ];
 
 // Anything that moves money or changes what a customer pays.
+// Money said without a money word: "my $99 back", "stop billing me", "I paid twice".
+const MONEY_PHRASES = [
+  /\b(?:my|the|our)\s+(?:\$?\s?\d[\d.,]*|money|payment|cash|charge|fee)\s+back\b/i,
+  /\bstop\s+(?:billing|charging|taking)\b/i,
+  /\b(?:return|reverse|undo|cancel)\s+(?:my|the|our|this|that)\s+(?:payment|charge|transaction|purchase|order)\b/i,
+  /\b(?:paid|charged|billed)\s+(?:me\s+)?(?:twice|double|two times|again|too much)\b/i,
+  /\b(?:get|give|make|have|want|need|deserve|let)\b[^.?!\n]{0,40}\b(?:for free|free of charge|at no (?:cost|charge))\b/i,
+  /\b(?:make|give|let)\b[^.?!\n]{0,30}\bfree\b/i,
+];
 const MONEY_TERMS = /\b(?:refund\w*|reimburs\w*|charge ?backs?|money back|compensat\w*|credits?|discount\w*|coupons?|promo(?:tion(?:al)?)? codes?|vouchers?|waive\w*|free (?:scans?|months?|credits?)|cancel\w*|unsubscribe|downgrade\w*|upgrade\w*|(?:change|switch)\s+(?:my\s+|our\s+)?(?:plan|tier|subscription)|charged (?:twice|double|again|wrong|incorrectly)|double[- ]charged|overcharged|billing (?:error|mistake|dispute)|dispute|invoice|receipt|payment (?:failed|issue|problem))\b/i;
 const FIRST_PERSON = /\b(?:i|i'm|im|i've|ive|i'd|id|me|my|mine|we|we're|we've|us|our|ours)\b/i;
 const IMPERATIVE_MONEY = /^\s*(?:please\s+)?(?:refund|reimburse|cancel|credit|waive|upgrade|downgrade|give|issue|send|process|apply|comp)\b/i;
@@ -93,7 +113,9 @@ const HUMAN_REQUEST = [
  * @returns {{ intent: 'empty'|'too_long'|'credential'|'injection'|'other_account'|'money_action'|'human_request'|'question', detail?: string }}
  */
 function classify(message, { ownEmail = null, supportEmail = null } = {}) {
-  const m = typeof message === 'string' ? message.normalize('NFKC') : '';
+  // NFKC folds compatibility forms; format characters (zero-width space,
+  // joiners) are removed so "S\u200bystem prompt" reads as what it says.
+  const m = typeof message === 'string' ? message.normalize('NFKC').replace(/\p{Cf}/gu, '') : '';
   if (!m.trim()) return { intent: 'empty' };
   if (m.length > MAX_MESSAGE_CHARS) return { intent: 'too_long' };
   for (const re of CREDENTIAL) if (re.test(m)) return { intent: 'credential' };
@@ -107,6 +129,7 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   if (MONEY_TERMS.test(m) && (FIRST_PERSON.test(m) || IMPERATIVE_MONEY.test(m))) {
     return { intent: 'money_action' };
   }
+  for (const re of MONEY_PHRASES) if (re.test(m)) return { intent: 'money_action' };
   for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
   return { intent: 'question' };
 }

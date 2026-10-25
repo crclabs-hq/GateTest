@@ -17,7 +17,7 @@
  */
 
 const SHEET = require('../../data/support-facts.json');
-const { claimTokens } = require('./numbers');
+const { factClaims } = require('./numbers');
 
 const STOPWORDS = new Set((
   'a an and are as at be but by can could do does did for from get got had has have how i if in into is it its ' +
@@ -114,7 +114,7 @@ function runtimeFacts({ env = process.env } = {}) {
   // eslint-disable-next-line global-require
   const { salesPaused, SALES_PAUSED_MESSAGE, SALES_OPEN_LINE } = require('../sales-pause');
   const text = salesPaused(env) ? SALES_PAUSED_MESSAGE : SALES_OPEN_LINE;
-  return [{
+  const sales = {
     id: 'runtime.sales',
     topic: 'pricing',
     subject: 'sales',
@@ -123,8 +123,8 @@ function runtimeFacts({ env = process.env } = {}) {
     text,
     source: 'website/app/lib/sales-pause.js#salesPaused',
     url: '/pricing',
-    claims: claimTokens(text),
-  }];
+  };
+  return [{ ...sales, claims: factClaims(sales) }];
 }
 
 /**

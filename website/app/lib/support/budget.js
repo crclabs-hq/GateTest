@@ -46,11 +46,21 @@ const { priceFor, CHARS_PER_TOKEN, MODEL_PRICING } = require('../../../../src/co
 const SUPPORT_DAILY_AI_BUDGET_ENV = 'GATETEST_SUPPORT_DAILY_AI_BUDGET_USD';
 const MAX_CALLS_PER_CONVERSATION_ENV = 'GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION';
 const MAX_CALLS_PER_IP_ENV = 'GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY';
+const MAX_ESCALATIONS_PER_CONVERSATION_ENV = 'GATETEST_SUPPORT_MAX_ESCALATIONS_PER_CONVERSATION';
+const MAX_ESCALATIONS_PER_IP_ENV = 'GATETEST_SUPPORT_MAX_ESCALATIONS_PER_IP_PER_DAY';
 
 /** Model calls one conversation may make (a turn makes one, or two when it escalates). */
 const DEFAULT_MAX_CALLS_PER_CONVERSATION = 16;
 /** Model calls one client IP may cause per UTC day, across all its conversations. */
 const DEFAULT_MAX_CALLS_PER_IP_PER_DAY = 60;
+/**
+ * Escalation sub-caps (adversarial review of #6987): a client can force the
+ * escalation tier on every turn (a low-confidence or truncated first tier),
+ * and each escalation's worst case is ~300x a first-tier call. Without these,
+ * ~13 escalated holds could take the model offline for the day for everyone.
+ */
+const DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION = 3;
+const DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY = 10;
 
 /** Every support model call books its spend under a route starting with this. */
 const SUPPORT_ROUTE_PREFIX = 'support:';
@@ -66,6 +76,8 @@ const REASON_COUNTERS_UNAVAILABLE = 'support call counters unavailable';
 const REASON_CAPS_MISCONFIGURED = 'support call caps misconfigured';
 const REASON_CONVERSATION_CAP = 'conversation cap';
 const REASON_IP_CAP = 'per-IP daily cap';
+const REASON_ESCALATION_CAP = 'conversation escalation cap';
+const REASON_ESCALATION_IP_CAP = 'per-IP daily escalation cap';
 const REASON_DAILY_CAP = 'support daily cap';
 const REASON_LEDGER_UNAVAILABLE = 'support ledger unavailable';
 const REASON_PLATFORM_PREFIX = 'platform ceiling: ';
@@ -78,7 +90,7 @@ const REASON_PLATFORM_PREFIX = 'platform ceiling: ';
  */
 function modelStateFor(reason) {
   if ([REASON_NOT_CONFIGURED, REASON_MISCONFIGURED, REASON_NO_API_KEY, REASON_CONTROL_OFF, REASON_CAPS_MISCONFIGURED].includes(reason)) return 'off';
-  if ([REASON_CONVERSATION_CAP, REASON_IP_CAP, REASON_DAILY_CAP].includes(reason) || String(reason).startsWith(REASON_PLATFORM_PREFIX)) return 'capped';
+  if ([REASON_CONVERSATION_CAP, REASON_IP_CAP, REASON_DAILY_CAP, REASON_ESCALATION_CAP, REASON_ESCALATION_IP_CAP].includes(reason) || String(reason).startsWith(REASON_PLATFORM_PREFIX)) return 'capped';
   return 'unavailable';
 }
 
@@ -107,8 +119,16 @@ function positiveIntEnv(env, name, fallback) {
 function supportCallCaps(env) {
   const conversation = positiveIntEnv(env, MAX_CALLS_PER_CONVERSATION_ENV, DEFAULT_MAX_CALLS_PER_CONVERSATION);
   const ip = positiveIntEnv(env, MAX_CALLS_PER_IP_ENV, DEFAULT_MAX_CALLS_PER_IP_PER_DAY);
-  if (!conversation.ok || !ip.ok) return { ok: false };
-  return { ok: true, perConversation: conversation.value, perIpPerDay: ip.value };
+  const escConversation = positiveIntEnv(env, MAX_ESCALATIONS_PER_CONVERSATION_ENV, DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION);
+  const escIp = positiveIntEnv(env, MAX_ESCALATIONS_PER_IP_ENV, DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY);
+  if (!conversation.ok || !ip.ok || !escConversation.ok || !escIp.ok) return { ok: false };
+  return {
+    ok: true,
+    perConversation: conversation.value,
+    perIpPerDay: ip.value,
+    escalationsPerConversation: escConversation.value,
+    escalationsPerIpPerDay: escIp.value,
+  };
 }
 
 /** The dearest rate in the price table — what an unnamed fallback attempt is priced at. */
@@ -158,7 +178,7 @@ async function supportSpentTodayMicros(sql, now) {
  *   counters?: { read: (k: { conversationId: string, ipKey: string, now: Date }) => Promise<{ conversationCalls: number, ipCallsToday: number }> },
  *   spendGuard?: { checkServerSpend: Function },
  * }} deps
- * @param {{ conversationId: string, ipKey: string, worstCaseMicros: number }} call
+ * @param {{ conversationId: string, ipKey: string, worstCaseMicros: number, tier?: 'answer'|'escalate' }} call
  * @returns {Promise<{ allowed: true, spentMicros: number, capMicros: number } | { allowed: false, reason: string, state: string, detail?: object }>}
  */
 async function supportModelGate(deps, call) {
@@ -190,6 +210,11 @@ async function supportModelGate(deps, call) {
   }
   if (counts.conversationCalls >= caps.perConversation) return refuse(REASON_CONVERSATION_CAP, { calls: counts.conversationCalls, cap: caps.perConversation });
   if (counts.ipCallsToday >= caps.perIpPerDay) return refuse(REASON_IP_CAP, { calls: counts.ipCallsToday, cap: caps.perIpPerDay });
+  if (call.tier === 'escalate') {
+    if (!Number.isInteger(counts.conversationEscalations) || !Number.isInteger(counts.ipEscalationsToday)) return refuse(REASON_COUNTERS_UNAVAILABLE);
+    if (counts.conversationEscalations >= caps.escalationsPerConversation) return refuse(REASON_ESCALATION_CAP, { escalations: counts.conversationEscalations, cap: caps.escalationsPerConversation });
+    if (counts.ipEscalationsToday >= caps.escalationsPerIpPerDay) return refuse(REASON_ESCALATION_IP_CAP, { escalations: counts.ipEscalationsToday, cap: caps.escalationsPerIpPerDay });
+  }
 
   const guard = deps.spendGuard && typeof deps.spendGuard.checkServerSpend === 'function' ? deps.spendGuard.checkServerSpend : checkServerSpend;
   const platform = await guard({ sql: deps.sql, now: deps.now });
@@ -255,6 +280,12 @@ module.exports = {
   SUPPORT_DAILY_AI_BUDGET_ENV,
   MAX_CALLS_PER_CONVERSATION_ENV,
   MAX_CALLS_PER_IP_ENV,
+  MAX_ESCALATIONS_PER_CONVERSATION_ENV,
+  MAX_ESCALATIONS_PER_IP_ENV,
+  DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION,
+  DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY,
+  REASON_ESCALATION_CAP,
+  REASON_ESCALATION_IP_CAP,
   DEFAULT_MAX_CALLS_PER_CONVERSATION,
   DEFAULT_MAX_CALLS_PER_IP_PER_DAY,
   SUPPORT_ROUTE_PREFIX,

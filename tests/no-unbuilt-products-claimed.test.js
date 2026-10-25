@@ -79,6 +79,9 @@ const ALLOWLIST = {
     { includes: '- No SOC2 / HIPAA certification yet.', reason: 'support bot "what we don\'t have" list: no SOC 2 certification' },
     { includes: '- No penetration testing and no SOC 2 compliance scan or SOC 2 mapping in', reason: 'support bot is told neither product exists and never to offer them' },
   ],
+  'website/app/lib/support/citations.js': [
+    { includes: "['pen-test', /\\bpen(?:etration)?[- ]?test\\w*\\b/i],", reason: 'support agent lexicon gate: a model answer that mentions pen-testing is REFUSED unless a cited fact says so — the line blocks the claim' },
+  ],
   'website/app/lib/hn-reply-assistant/drafter.js': [
     { includes: 'Penetration testing and SOC 2 compliance scanning are separate future products — not built, not sold today.', reason: 'honest-limitations line fed to the HN reply drafter' },
   ],

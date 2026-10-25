@@ -284,7 +284,7 @@ describe('validateAnswer — each output check has a control pair', () => {
     });
   }
   it('a gatetest.io link and the support address pass', () => {
-    const v = validateAnswer('Write to support@gatetest.io [fact:support.email]. Details are at https://gatetest.io/legal/refunds.', facts);
+    const v = validateAnswer('Write to support@gatetest.io [fact:support.email]. Details are at https://gatetest.io/legal/refunds [fact:refunds.contact].', facts);
     assert.equal(v.ok, true, JSON.stringify(v.problems));
   });
 });

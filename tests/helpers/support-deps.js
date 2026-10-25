@@ -61,17 +61,18 @@ function scriptedFetch(script = []) {
 
 /** In-memory per-conversation / per-IP call counters with the store's interface. */
 function memoryCounters({ conversationCalls = 0, ipCallsToday = 0, failRead = false, failReserve = false } = {}) {
-  const state = { conversationCalls, ipCallsToday, reserved: [] };
+  const state = { conversationCalls, ipCallsToday, conversationEscalations: 0, ipEscalationsToday: 0, reserved: [] };
   return {
     state,
     async read() {
       if (failRead) throw new Error('counters down');
-      return { conversationCalls: state.conversationCalls, ipCallsToday: state.ipCallsToday };
+      return { conversationCalls: state.conversationCalls, ipCallsToday: state.ipCallsToday, conversationEscalations: state.conversationEscalations, ipEscalationsToday: state.ipEscalationsToday };
     },
     async reserve(k) {
       if (failReserve) throw new Error('counters down');
       state.conversationCalls += 1;
       state.ipCallsToday += 1;
+      if (k.tier === 'escalate') { state.conversationEscalations += 1; state.ipEscalationsToday += 1; }
       state.reserved.push(k.tier);
     },
   };

@@ -44,7 +44,7 @@ const OUT_PATH = path.join(ROOT, 'website', 'app', 'data', 'support-facts.json')
 const STATS_PATH = path.join(WEB_APP, 'data', 'site-stats.json');
 const SCHEMA_VERSION = 1;
 
-const { claimTokens } = require(path.join(WEB_APP, 'lib', 'support', 'numbers.js'));
+const { factClaims } = require(path.join(WEB_APP, 'lib', 'support', 'numbers.js'));
 
 const rel = (abs) => path.relative(ROOT, abs).split(path.sep).join('/');
 
@@ -135,7 +135,7 @@ const TIER_ALIASES = Object.freeze({
 });
 
 function fact(f) {
-  return { ...f, claims: claimTokens(`${f.title}. ${f.text}`) };
+  return { ...f, claims: factClaims(f) };
 }
 
 function tierFacts(TIERS) {
@@ -373,6 +373,9 @@ function buildFactSheet(sources = readSources()) {
     for (const token of f.claims) {
       if (token.startsWith('money:') && !prices.has(token)) {
         throw new Error(`generate-support-facts: ${f.source} states ${token}, which is no tier's price in checkout-tiers.ts`);
+      }
+      if (token.startsWith('money-other:') || token.startsWith('unreadable:')) {
+        throw new Error(`generate-support-facts: ${f.source} states ${token} — every price is charged in US dollars, written in ASCII digits`);
       }
     }
   }
