@@ -42,7 +42,10 @@ async function consoleSeverities(source, extra = {}) {
     fs.writeFileSync(path.join(root, 'package.json'), PKG);
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(path.join(root, 'src', 'a.js'), source);
-    for (const [rel, body] of Object.entries(extra)) fs.writeFileSync(path.join(root, rel), body);
+    for (const [rel, body] of Object.entries(extra)) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), body);
+    }
     const checks = [];
     const result = { addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); }, addInfo() {} };
     await new CodeQualityModule().run(result, new GateTestConfig(root));
@@ -267,6 +270,49 @@ describe('console — the callers of a parameter flag must leave it off (review 
     assert.deepStrictEqual(await consoleSeverities(src), { 4: 'warning' });
     assert.deepStrictEqual(await consoleSeverities(src.replace('debug: false', 'debug: true')), { 4: 'error' });
     assert.deepStrictEqual(await consoleSeverities(src, { 'src/b.js': "import { DEFAULT_OPTIONS } from './a';\nDEFAULT_OPTIONS.debug = true;\n" }), { 4: 'error' });
+  });
+});
+
+// Review of #6980 round 3 (comment 3ab0b21d): "every call the repo shows"
+// has no extension list. A page, a template or a component calls too.
+describe('console — callers in any text file of the repo (review of #6980, round 3)', () => {
+  const SRC = "export function charge(card, debug) {\n  if (debug) console.log('charging', card.number);\n  return card;\n}\n";
+
+  it('c18: an inline `<script type="module">` in public/index.html passes `true`', async () => {
+    const page = "<!doctype html>\n<script type=\"module\">import { charge } from '../src/a.js'; charge({ number: 1 }, true);</script>\n";
+    assert.deepStrictEqual(await consoleSeverities(SRC, { 'public/index.html': page }), { 2: 'error' });
+  });
+
+  it('a call outside any script the file can be read as: onclick (true, computed, a quoted value, a reference), a non-JS script type, a Vue template, Astro frontmatter, a Markdown fence, an .ejs template', async () => {
+    const cases = {
+      'public/a.html': '<button onclick="charge({}, true)">pay</button>\n',
+      'public/a2.html': '<button onclick="charge(card, isDev())">pay</button>\n',
+      'public/a3.html': '<button onclick="charge(card, \'on\')">pay</button>\n',
+      'public/a4.html': '<button onclick="[card].forEach(charge)">pay</button>\n',
+      'public/b.html': '<script type="text/template">charge({}, true)</script>\n',
+      'src/C.vue': '<template><button @click="charge(card, true)">pay</button></template>\n<script setup>\nimport { charge } from "./a.js";\n</script>\n',
+      'src/p.astro': '---\nimport { charge } from "./a.js";\ncharge(card, true);\n---\n<p>paid</p>\n',
+      'docs/use.md': '```js\ncharge(card, true)\n```\n',
+      'views/pay.ejs': '<% charge(card, true) %>\n',
+    };
+    for (const [rel, body] of Object.entries(cases)) {
+      assert.deepStrictEqual(await consoleSeverities(SRC, { [rel]: body }), { 2: 'error' }, rel);
+    }
+  });
+
+  it('still a warning: an inline script that leaves it off, prose that only names the function, and markup calls that pass nothing or false', async () => {
+    const page = "<script type=\"module\">\nimport { charge } from '../src/a.js';\ncharge({ number: 1 });\ncharge({ number: 2 }, false);\n</script>\n<p>charge is the payment helper</p>\n";
+    assert.deepStrictEqual(await consoleSeverities(SRC, { 'public/index.html': page }), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities(SRC, { 'README.md': 'Call charge with a card.\n' }), { 2: 'warning' });
+    // hono docs/MIGRATION.md: "Use `showRoutes()` in `hono/dev` instead."
+    assert.deepStrictEqual(await consoleSeverities(SRC, { 'docs/MIGRATION.md': 'Use `charge()` in `lib/pay` instead.\n' }), { 2: 'warning' });
+    assert.deepStrictEqual(await consoleSeverities(SRC, { 'public/a.html': '<button onclick="charge({ number: 1 }, false)">pay</button>\n' }), { 2: 'warning' });
+  });
+
+  it('a write of an exported options constant from an inline script or a page attribute', async () => {
+    const src = 'export const DEFAULTS = { debug: false }\nexport function charge(card, opts = DEFAULTS) {\n  if (opts.debug) console.log(card);\n}\nexport const pay = (card) => charge(card, DEFAULTS);\n';
+    assert.deepStrictEqual(await consoleSeverities(src, { 'public/i.html': '<script>DEFAULTS.debug = true;</script>\n' }), { 3: 'error' });
+    assert.deepStrictEqual(await consoleSeverities(src, { 'public/j.html': '<body onload="DEFAULTS.debug = true">\n' }), { 3: 'error' });
   });
 });
 

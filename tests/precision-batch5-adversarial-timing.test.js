@@ -61,6 +61,33 @@ describe('batch 5 analyses on ~600 KB adversarial input', () => {
     }
   });
 
+  it('console flag callers: ~600 KB of pages calling the exported function in markup and inline scripts (round 3)', async () => {
+    const CodeQualityModule = require('../src/modules/code-quality');
+    const { GateTestConfig } = require('../src/core/config');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-b5-timing-html-'));
+    try {
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'lib', version: '1.0.0', main: 'src/a.js' }));
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.mkdirSync(path.join(root, 'public'));
+      fs.writeFileSync(path.join(root, 'src', 'a.js'), 'export function g(opts, x) {\n  if (opts.debug) console.log(x);\n}\n');
+      let page = '';
+      // Every markup call is one the reader must judge in full (all leave it
+      // off), then 600 KB of unclosed brackets after an unclosed <script.
+      while (page.length < SIZE / 2) page += '<p>g({ debug: false, n: [1, (2), {}] }, 1) and g() then g(0)</p>\n';
+      page += '<script>\n' + 'g({ debug: 0 }, 1);\n'.repeat(15000) + '</script>\n<script' + ' ['.repeat(20000) + '\n';
+      fs.writeFileSync(path.join(root, 'public', 'index.html'), page);
+      const checks = [];
+      const t = Date.now();
+      await new CodeQualityModule().run({ addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); }, addInfo() {} }, new GateTestConfig(root));
+      const ms = Date.now() - t;
+      assert.ok(ms < BOUND_MS, `${ms} ms`);
+      const hit = checks.find((c) => !c.passed && /console\.log/.test(c.id) && c.meta.file === 'src/a.js');
+      assert.strictEqual(hit && hit.meta.severity, 'warning'); // every call was read, and each leaves it off
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('vendored: a licence line of "Copyright" and 600 KB of spaces; a banner of spaces', () => {
     const { vendoredBundle, _test } = require('../src/core/vendored');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-b5-timing-'));
