@@ -177,7 +177,7 @@ how to brief an agent — lives in `docs/DOCTRINE.md`. The principles:
 10. **Expect the worst of prior work, and prove it either way.** Run a subsystem end to end on real input before trusting its comments; reconstruct and diff when replacing.
 11. **Parallelise mechanical work; verify by reconstruction.** Agents get exact files, the tests to run, the control to show, and "do not commit"; the orchestrator runs the sweep and commits in units.
 12. **Edit files the way their bytes are stored.** CRLF and BOMs survive scripted edits; a diff far larger than the change is a line-ending accident.
-13. **Commit as coherent units; push and merge without being asked** (Craig). One cause per commit with the measurement in the message; a red PR is never "waiting on review". "Without being asked" means without waiting for Craig, never without the merge contract: the gate green on the exact head, an independent review by an agent that did not write the change recorded on the Gluecron PR, then the orchestrator arms auto-merge — builders never merge (`docs/ENGINEERING_STANDARD.md` rule 5; the contract's one statement is `docs/handoff/LEDGER.json` `mergeContract`). That review is fast, not a parking state.
+13. **Commit as coherent units; push and merge without being asked** (Craig). One cause per commit with the measurement in the message; a red PR is never "waiting on review". "Without being asked" means without waiting for Craig, never without the merge contract: the orchestrator arms auto-merge on the reviewed head; see `docs/handoff/LEDGER.json` `mergeContract` (`docs/ENGINEERING_STANDARD.md` rule 5). That review is fast, not a parking state.
 14. **Speed is a precision feature.** Measure wall-clock before and after any change to the runner, a walker, or a file set.
 
 ---
@@ -264,14 +264,12 @@ merge** (`docs/deploy/PULL-DEPLOY.md`; measured 2026-10-23T23:14Z, the
 ledger's `codeOfRecord`), so every merge to main is a production deploy.
 GitHub `crclabs-hq/GateTest` main is FROZEN at `9b42cb60` (2026-10-12) and
 is no longer synced.
-**The merge contract is Gluecron-native (2026-10-15; its one statement is
-`docs/handoff/LEDGER.json` `mergeContract`): the PR is opened on Gluecron;
-a GREEN `ci.yml` run ("CI — merge gate", which Gluecron's required check
-counts on the head sha) on the PR's exact head, plus an independent review
-by an agent that did not write the change, posted on the Gluecron PR; then
-`merge_pr` on Gluecron, or the orchestrator arms auto-merge so Gluecron
-merges on the next green gate.** Only the orchestrator merges (Doctrine
-§11). `main` on Gluecron is not branch-protected yet (read 2026-10-25:
+**The merge contract is Gluecron-native (2026-10-15): the PR is opened on
+Gluecron, the gate ("CI — merge gate") is green on its exact head, an
+independent review is recorded on it, then `merge_pr` — or the
+orchestrator arms auto-merge on the reviewed head. Who may merge, on which
+head, and what disarms it: `docs/handoff/LEDGER.json` `mergeContract`, its
+one statement.** `main` on Gluecron is not branch-protected yet (read 2026-10-25:
 `protected: false`; requiring "CI — merge gate" is Craig's step in
 `docs/ops/off-github.md`), so the contract is what stops a red or
 unreviewed merge (Engineering Standard rule 5). The nightlies that judge

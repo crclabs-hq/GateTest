@@ -173,7 +173,7 @@ session's own initiative: each is a Craig-sequenced migration.
 
 | What | Status |
 |---|---|
-| Merge gate ("CI — merge gate", `.gluecron/workflows/ci.yml`) | **moved.** Merge contract: a recorded green run of this workflow on the exact head + an independent review recorded on the PR, then the orchestrator arms auto-merge (one statement: `docs/handoff/LEDGER.json` `mergeContract`). **Needs Craig:** protect `main` on Gluecron with "CI — merge gate" as a required check (Gluecron has branch protection over REST with `require_pr_run`); read 2026-10-25: `protected: false`. |
+| Merge gate ("CI — merge gate", `.gluecron/workflows/ci.yml`) | **moved.** Merge contract: a recorded green run of this workflow on the exact head + an independent review recorded on the PR; the orchestrator arms auto-merge on the reviewed head; see `docs/handoff/LEDGER.json` `mergeContract`. **Needs Craig:** protect `main` on Gluecron with "CI — merge gate" as a required check (Gluecron has branch protection over REST with `require_pr_run`); read 2026-10-25: `protected: false`. |
 | Production deploy source (`scripts/deploy/pull-deploy.sh`) | **moved** — the box deploys from `https://gluecron.com/ccantynz/gatetest` only a commit whose "CI — merge gate" run succeeded (`tests/pull-deploy-gluecron.test.js`). Measured 2026-10-23T23:14Z: `/api/platform-status` commit `304e8c27` (the PR 6541 merge) within ~2 minutes of the merge, healthy. Every merge to main is a production deploy. |
 | Commit status back on GitHub PRs | Not built; only worth it while PRs are reviewed on GitHub, which they no longer are. |
 

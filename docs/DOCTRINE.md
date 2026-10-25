@@ -240,11 +240,9 @@ whose change count is far larger than the edit.
 ## 13. Commit as coherent units; push and merge without being asked
 
 **The merge is automatic (Craig 2026-09-05: "we need to automatically push
-and merge") — behind the contract.** On Gluecron (since 2026-10-15; the one
-statement is `docs/handoff/LEDGER.json` `mergeContract`): the gate
-("CI — merge gate") green on the PR's exact head, an independent review by
-an agent that did not write it recorded on the PR, then the orchestrator
-arms auto-merge and Gluecron merges on the next green gate. Nobody waits on
+and merge") — behind the contract.** On Gluecron (since 2026-10-15): the gate
+green on the exact head and an independent review recorded on it, then
+the orchestrator arms auto-merge on the reviewed head; see `docs/handoff/LEDGER.json` `mergeContract`. Nobody waits on
 Craig, and a red PR is still never "waiting on review" — a red check means
 reproduce, fix, push. The review is the one thing that is waited for; §11
 says why (green CI is not a review). *Until 2026-10-25 this read: GitHub
@@ -260,7 +258,7 @@ measurement in the message; the PR body is a reviewer's map, not a diary.
 **Method.** Per commit: what changed, why (with the line that exposed it), how
 it was measured, what was deliberately not done. Per PR: open on Gluecron as
 draft, gate green on the current head, independent review recorded on that
-head, the orchestrator arms auto-merge (builders never merge), unsubscribe,
+head, then the orchestrator arms auto-merge on the reviewed head; see `docs/handoff/LEDGER.json` `mergeContract`, unsubscribe,
 restart the branch from `main` under the same name. Every merge is a
 production deploy (the box pull-deploys Gluecron main). A red PR is never
 "waiting on review".

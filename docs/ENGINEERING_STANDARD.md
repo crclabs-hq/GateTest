@@ -82,12 +82,11 @@ to Craig from file existence; the truth was merged-never-verified-on-box.
   reading the diff against this page. Findings are fixed or answered with
   evidence.
 - Automation never merges past a review hold; a PR under CHANGES NEEDED
-  goes to draft at once. (GateTest, on Gluecron: the gate green on the
-  exact head plus the independent review recorded on the PR, then the
-  orchestrator arms auto-merge — on every PR; until 2026-10-25 this said
-  "non-trivial PRs", and no one could say which those were. The scanner's
-  own findings count as one reviewer but never the only one. The contract's
-  one statement: `docs/handoff/LEDGER.json` `mergeContract`.)
+  goes to draft at once. (GateTest, on Gluecron, on every PR: the
+  orchestrator arms auto-merge on the reviewed head; see
+  `docs/handoff/LEDGER.json` `mergeContract`. Until 2026-10-25 this said
+  "non-trivial PRs", and no one could say which those were. The scanner's own findings count as one
+  reviewer but never the only one.)
 
 ## 6. The code floor
 
