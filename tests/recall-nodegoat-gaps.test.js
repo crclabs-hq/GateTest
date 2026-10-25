@@ -80,6 +80,8 @@ const NODEGOAT_USER_DAO = [
   '',
 ].join('\n');
 
+// control-pair: security:plaintext-password-stored
+// control-pair: security:plaintext-password-compare
 describe('recall gap — plaintext password storage and comparison (A2)', () => {
   let tmp;
   beforeEach(() => { tmp = tmpRoot('pw'); });
@@ -170,6 +172,7 @@ describe('recall gap — plaintext password storage and comparison (A2)', () => 
 
 // ── A2: password policy accepts 1 character (security) ─────────────────────
 
+// control-pair: security:weak-password-policy
 describe('recall gap — weak password policy (A2)', () => {
   const policy = (re, use = 'PASS_RE.test(password)') => [
     'const validateSignup = (userName, password, errors) => {',
@@ -222,6 +225,7 @@ const NODEGOAT_LOGIN = [
   '',
 ].join('\n');
 
+// control-pair: log-pii:log-injection
 describe('recall gap — log injection (A1)', () => {
   let tmp;
   beforeEach(() => { tmp = tmpRoot('log'); });
@@ -290,6 +294,7 @@ describe('recall gap — log injection (A1)', () => {
 
 const NODEGOAT_SERVER_SESSION = 'const session = require("express-session");\napp.use(session({ secret: s, cookie: { secure: true } }));\n';
 
+// control-pair: auth-bypass:session-fixation
 describe('recall gap — session fixation (A2)', () => {
   let tmp;
   beforeEach(() => { tmp = tmpRoot('fix'); });
@@ -389,6 +394,7 @@ const routes = (benefits) => [
   '',
 ].join('\n');
 
+// control-pair: auth-bypass:admin-gate-unapplied
 describe('recall gap — admin gate defined but not applied (A7)', () => {
   let tmp;
   beforeEach(() => { tmp = tmpRoot('admin'); });
@@ -458,6 +464,8 @@ const NODEGOAT_SERVER = [
   '',
 ].join('\n');
 
+// control-pair: cookie-sec:js-session-cleartext
+// control-pair: cookie-sec:js-session-cleartext-listener
 describe('recall gap — session cookie and server over plain HTTP (A3, A6)', () => {
   let tmp;
   beforeEach(() => { tmp = tmpRoot('tls'); });
