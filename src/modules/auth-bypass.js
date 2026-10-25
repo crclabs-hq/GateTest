@@ -20,6 +20,16 @@
  *   - Clerk / NextAuth / Supabase: clerkMiddleware, withClerkMiddleware,
  *     getAuth, useAuth, createServerComponentClient, createRouteHandlerClient
  *
+ * Two cross-file rules (src/core/session-auth-rules.js; the NodeGoat
+ * recall gaps of 2026-10-25), both errors and both application code only:
+ *   - `auth-bypass:session-fixation` — a login handler (the request handler
+ *     names a password) writes an identity into `req.session` without
+ *     `req.session.regenerate()` (or passport `req.login`, or a repo helper
+ *     that regenerates), with express-session in live code. CWE-384.
+ *   - `auth-bypass:admin-gate-unapplied` — the app redirects admins to a
+ *     path BY the admin flag, defines an admin-gate middleware, and
+ *     registers that path without it. CWE-285.
+ *
  * Public-route suppression: comment `// auth-public` or `// no-auth` on
  * the handler line suppresses the warning. Files named `public/`, `health`,
  * `webhook`, or `callback` are skipped entirely.
@@ -36,6 +46,13 @@ const { isIllustrationPath } = require('../core/scan-scope');
 const { isPublicDiscoveryRoute } = require('../core/public-discovery-routes');
 const { isHttpClientCall } = require('../core/http-client-calls');
 const { isPythonRouteFile, findPythonRoutes, appLevelProtectedRouters } = require('../core/python-routes');
+const { maskSource } = require('../core/source-strip');
+const {
+  findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes,
+} = require('../core/session-auth-rules');
+
+const JS_EXT_RE = /\.(?:js|ts|jsx|tsx|mjs|cjs)$/;
+const EXPRESS_SESSION_RE = /require\s*\(\s*['"]express-session['"]\s*\)|from\s+['"]express-session['"]/g;
 
 // ─── auth signal patterns ──────────────────────────────────────────────────
 
@@ -446,6 +463,8 @@ class AuthBypassDetector extends BaseModule {
       return appProtected;
     };
 
+    this._checkSessionFixationAndAdminGates(projectRoot, files, result);
+
     for (const file of files) {
       // Forward slashes always — findings must not differ by host OS.
       const rel = repoRelative(projectRoot, file);
@@ -530,6 +549,90 @@ class AuthBypassDetector extends BaseModule {
         severity: 'info',
         message: `All ${routeFiles} route file(s) have authentication`,
       });
+    }
+  }
+
+  /**
+   * Session fixation and an admin gate that exists but is not applied —
+   * src/core/session-auth-rules.js holds both rules and the facts each
+   * needs. Repo-wide, because the facts live in different files: the login
+   * handler and the session store, the admin redirect (session.js), the gate
+   * (a middleware module) and the route table (index.js).
+   *
+   * Scope is application code: test paths and example/demo directories are
+   * out (isIllustrationPath). Unlike the unprotected-route rule this does NOT
+   * use isPublicFile — a login handler lives in `login.js` or `auth/` by
+   * nature, which that exemption exists to skip.
+   *
+   * Session fixation needs a server-side session id (express-session in live
+   * code), and is judged per login handler: a handler that regenerates, or
+   * calls a helper of this repo that does, is not reported. Suppress a reviewed line
+   * with `// auth-public` / `// no-auth`.
+   */
+  _checkSessionFixationAndAdminGates(projectRoot, files, result) {
+    const app = [];
+    for (const file of files) {
+      if (!JS_EXT_RE.test(file)) continue;
+      const rel = repoRelative(projectRoot, file);
+      if (this._isTestPath(rel) || isIllustrationPath(rel.toLowerCase())) continue;
+      let raw;
+      try { raw = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      if (raw.length > 2 * 1024 * 1024) continue;
+      if (!/session|redirect|next/.test(raw)) continue;
+      app.push({ rel, raw, masked: maskSource(raw, rel) });
+    }
+    if (app.length === 0) return;
+    const suppressed = (raw, line) => {
+      const lines = raw.split(/\r?\n/);
+      return /auth-public|no-auth/.test(lines[line - 1] || '') || /auth-public|no-auth/.test(lines[line - 2] || '');
+    };
+
+    // ── session fixation ──
+    const codeMatch = (f, re) => {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(f.raw)) !== null) if (f.masked[m.index] === f.raw[m.index]) return true;
+      return false;
+    };
+    const serverSession = app.some((f) => codeMatch(f, EXPRESS_SESSION_RE));
+    if (serverSession) {
+      const helpers = new Set();
+      for (const f of app) for (const h of regeneratingFunctions(f.masked)) helpers.add(h);
+      for (const f of app) {
+        for (const w of findSessionIdentityWrites(f.raw, f.masked, helpers)) {
+          if (suppressed(f.raw, w.line)) continue;
+          result.addCheck(`auth-bypass:session-fixation:${f.rel}:${w.line}`, false, {
+            severity: 'error',
+            message: `login writes \`req.session.${w.key}\` into the session the browser arrived with — this handler never calls \`req.session.regenerate()\`, so a session id planted before login is logged in as the victim (CWE-384 session fixation)`,
+            file: f.rel,
+            line: w.line,
+            fix: 'Regenerate the session on login, then write the identity: `req.session.regenerate((err) => { if (err) return next(err); req.session.userId = user._id; res.redirect(...); })`.',
+          });
+        }
+      }
+    }
+
+    // ── admin gate defined but not applied ──
+    const destinations = new Set();
+    const gates = new Set();
+    for (const f of app) {
+      for (const d of adminDestinations(f.raw, f.masked)) destinations.add(d);
+      for (const g of adminGates(f.masked)) gates.add(g);
+    }
+    if (destinations.size === 0 || gates.size === 0) return;
+    const gateNames = new Set(gates);
+    for (const f of app) for (const a of gateAliases(f.masked, gates)) gateNames.add(a);
+    for (const f of app) {
+      for (const r of ungatedAdminRoutes(f.raw, f.masked, destinations, gateNames)) {
+        if (suppressed(f.raw, r.line)) continue;
+        result.addCheck(`auth-bypass:admin-gate-unapplied:${f.rel}:${r.line}`, false, {
+          severity: 'error',
+          message: `\`${r.method} ${r.path}\` is where the app sends admins (a redirect chosen by the admin flag), and an admin gate exists (${[...gates].join(', ')}) — but this route does not use it: any logged-in user reaches it by URL (CWE-285, missing function-level access control)`,
+          file: f.rel,
+          line: r.line,
+          fix: `Add the admin gate to the route: \`app.${r.method.toLowerCase()}("${r.path}", isLoggedIn, ${[...gateNames].pop()}, handler)\`.`,
+        });
+      }
     }
   }
 

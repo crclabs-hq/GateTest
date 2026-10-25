@@ -1,0 +1,504 @@
+/**
+ * The NodeGoat recall gaps (reliability-corpus/nodegoat-planted.json, the
+ * `not-blocking` entries of 2026-10-25), closed one evidence-based rule at a
+ * time. Every suite has a POSITIVE control shaped like NodeGoat's planted
+ * line at c5cb68a7 and NEGATIVE controls shaped like the SAFE code the other
+ * nineteen corpus repos contain (expressjs/express examples/auth's
+ * `regenerate` + pbkdf2 hash, fastify's structured `request.log`, a gate
+ * that is applied, a TLS proxy declared with `trust proxy`). A rule that
+ * cannot tell the two apart would turn a precision ceiling red.
+ *
+ * The corpus judges the same lines end to end (scripts/real-world-precision.js
+ * plantedPresence); these are the unit-level reasons each one fires.
+ */
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const SecurityModule = require('../src/modules/security');
+const LogPiiModule = require('../src/modules/log-pii');
+const AuthBypassModule = require('../src/modules/auth-bypass');
+const CookieSecurityModule = require('../src/modules/cookie-security');
+const { findPasswordDefects, minLengthOf } = require('../src/core/password-rules');
+const { findLogInjection } = require('../src/core/log-injection');
+
+function makeResult() {
+  return {
+    checks: [],
+    addCheck(name, passed, details = {}) { this.checks.push({ name, passed, ...details }); },
+  };
+}
+function write(root, rel, content) {
+  const full = path.join(root, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+}
+function failed(result, re) {
+  return result.checks.filter((c) => !c.passed && re.test(c.name.replace(/\\/g, '/')));
+}
+async function run(Mod, root) {
+  const result = makeResult();
+  await new Mod().run(result, { projectRoot: root, getModuleConfig: () => ({}) });
+  return result;
+}
+function tmpRoot(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `gt-recall-gap-${t}-`));
+  return dir;
+}
+
+// ── A2: password stored and compared as typed (security) ───────────────────
+
+const NODEGOAT_USER_DAO = [
+  'const bcrypt = require("bcrypt-nodejs");',            // 1 — imported, never called
+  'function UserDAO(db) {',                              // 2
+  '    const usersCol = db.collection("users");',        // 3
+  '    this.addUser = (userName, firstName, password, email, callback) => {', // 4
+  '        const user = {',                              // 5
+  '            userName,',                               // 6
+  '            firstName,',                              // 7
+  '            password //received from request param',  // 8
+  '            /*',                                      // 9
+  '            password: bcrypt.hashSync(password, bcrypt.genSaltSync())', // 10
+  '            */',                                      // 11
+  '        };',                                          // 12
+  '        this.getNextSequence("userId", (err, id) => {', // 13
+  '            user._id = id;',                          // 14
+  '            usersCol.insert(user, (err, result) => callback(err, result));', // 15
+  '        });',                                         // 16
+  '    };',                                              // 17
+  '    this.validateLogin = (userName, password, callback) => {', // 18
+  '        const comparePassword = (fromDB, fromUser) => {', // 19
+  '            return fromDB === fromUser;',             // 20
+  '        };',                                          // 21
+  '        usersCol.findOne({ userName }, (err, user) => {', // 22
+  '            if (comparePassword(password, user.password)) callback(null, user);', // 23
+  '        });',                                         // 24
+  '    };',                                              // 25
+  '}',                                                   // 26
+  '',
+].join('\n');
+
+describe('recall gap — plaintext password storage and comparison (A2)', () => {
+  let tmp;
+  beforeEach(() => { tmp = tmpRoot('pw'); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('POSITIVE: the raw parameter persisted, and an === comparator (NodeGoat user-dao.js:25, :61)', async () => {
+    write(tmp, 'app/data/user-dao.js', NODEGOAT_USER_DAO);
+    const r = await run(SecurityModule, tmp);
+    const stored = failed(r, /^security:plaintext-password-stored:app\/data\/user-dao\.js:8$/);
+    const compared = failed(r, /^security:plaintext-password-compare:app\/data\/user-dao\.js:20$/);
+    assert.strictEqual(stored.length, 1, 'line 8 stores the raw password');
+    assert.strictEqual(compared.length, 1, 'line 20 compares it with ===');
+    assert.strictEqual(stored[0].severity, 'error');
+    assert.strictEqual(compared[0].severity, 'error');
+  });
+
+  it('POSITIVE: inline object straight into insertOne, and record.password === password', () => {
+    const src = [
+      'async function register(email, password) {',
+      '  await users.insertOne({ email, password });',
+      '}',
+      'async function login(email, password) {',
+      '  const user = await users.findOne({ email });',
+      '  return user && user.password === password;',
+      '}',
+      '',
+    ].join('\n');
+    const rules = findPasswordDefects(src).map((d) => `${d.rule}:${d.line}`);
+    assert.deepStrictEqual(rules.sort(), ['plaintext-password-compare:6', 'plaintext-password-stored:2']);
+  });
+
+  it('NEGATIVE: the password is hashed before it is stored (express examples/auth, pbkdf2/bcrypt)', () => {
+    const src = [
+      'const bcrypt = require("bcrypt");',
+      'async function register(email, password) {',
+      '  const hash = await bcrypt.hash(password, 12);',
+      '  await users.insertOne({ email, password: hash });',
+      '}',
+      'async function login(email, password) {',
+      '  const user = await users.findOne({ email });',
+      '  return bcrypt.compare(password, user.password);',
+      '}',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(findPasswordDefects(src), []);
+  });
+
+  it('NEGATIVE: the parameter re-bound to its hash before the write', () => {
+    const src = [
+      'async function register(email, password) {',
+      '  password = await hasher.make(password);',
+      '  await User.create({ email, password });',
+      '}',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(findPasswordDefects(src), []);
+  });
+
+  it('NEGATIVE: a password object that is never persisted (a form model, a render)', () => {
+    const src = [
+      'function view(res, password) {',
+      '  const model = { password };',
+      '  res.render("signup", model);',
+      '}',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(findPasswordDefects(src), []);
+  });
+
+  it('NEGATIVE: signup confirmation `password !== verify` is not a stored comparison', () => {
+    const src = [
+      'function validateSignup(password, verify, errors) {',
+      '  if (password !== verify) errors.verifyError = "Password must match";',
+      '}',
+      'const checkPasswordsMatch = (form) => form.password === form.confirm;',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(findPasswordDefects(src), []);
+  });
+
+  it('NEGATIVE: the same shapes in tests/ and examples/ are not application code', async () => {
+    write(tmp, 'test/user-dao.test.js', NODEGOAT_USER_DAO);
+    write(tmp, 'examples/auth/user-dao.js', NODEGOAT_USER_DAO);
+    const r = await run(SecurityModule, tmp);
+    assert.strictEqual(failed(r, /plaintext-password/).length, 0);
+  });
+});
+
+// ── A2: password policy accepts 1 character (security) ─────────────────────
+
+describe('recall gap — weak password policy (A2)', () => {
+  const policy = (re, use = 'PASS_RE.test(password)') => [
+    'const validateSignup = (userName, password, errors) => {',
+    '  const USER_RE = /^.{1,20}$/;',
+    `  const PASS_RE = ${re};`,
+    `  if (!${use}) errors.passwordError = "bad";`,
+    '};',
+    '',
+  ].join('\n');
+
+  it('POSITIVE: PASS_RE = /^.{1,20}$/ used on the password (NodeGoat session.js:144)', () => {
+    const d = findPasswordDefects(policy('/^.{1,20}$/'));
+    assert.deepStrictEqual(d.map((x) => `${x.rule}:${x.line}`), ['weak-password-policy:3']);
+  });
+
+  it('minLengthOf reads the shortest accepted length of a pure length/charset rule', () => {
+    assert.strictEqual(minLengthOf('^.{1,20}$'), 1);
+    assert.strictEqual(minLengthOf('^\\S+$'), 1);
+    assert.strictEqual(minLengthOf('^[A-Za-z0-9]{6,}$'), 6);
+    assert.strictEqual(minLengthOf('^.{8,64}$'), 8);
+    assert.strictEqual(minLengthOf('^(?=.*\\d)(?=.*[a-z]).{8,}$'), null, 'a composition rule is not a length rule');
+  });
+
+  it('NEGATIVE: an 8+ rule, a lookahead rule, and a short regex never used on a password', () => {
+    assert.deepStrictEqual(findPasswordDefects(policy('/^.{8,64}$/')), []);
+    assert.deepStrictEqual(findPasswordDefects(policy('/^(?=.*\\d)(?=.*[a-z])(?=.*[A-Z]).{8,}$/')), []);
+    assert.deepStrictEqual(findPasswordDefects(policy('/^.{1,20}$/', 'PASS_RE.test(userName)')), []);
+  });
+});
+
+// ── A1: log injection (logPii) ─────────────────────────────────────────────
+
+const NODEGOAT_LOGIN = [
+  'function SessionHandler(db) {',                                  // 1
+  '    this.handleLoginRequest = (req, res, next) => {',            // 2
+  '        const {',                                                // 3
+  '            userName,',                                          // 4
+  '            password',                                           // 5
+  '        } = req.body;',                                          // 6
+  '        userDAO.validateLogin(userName, password, (err, user) => {', // 7
+  '            if (err && err.noSuchUser) {',                       // 8
+  '                console.log("Error: attempt to login with invalid user: ", userName);', // 9
+  '                return res.render("login", {});',                // 10
+  '            }',                                                  // 11
+  '            req.session.userId = user._id;',                     // 12
+  '            return res.redirect(user.isAdmin ? "/benefits" : "/dashboard");', // 13
+  '        });',                                                    // 14
+  '    };',                                                         // 15
+  '}',                                                              // 16
+  '',
+].join('\n');
+
+describe('recall gap — log injection (A1)', () => {
+  let tmp;
+  beforeEach(() => { tmp = tmpRoot('log'); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('POSITIVE: a req.body field logged raw from a callback in the handler (NodeGoat session.js:64)', async () => {
+    write(tmp, 'app/routes/session.js', NODEGOAT_LOGIN);
+    const r = await run(LogPiiModule, tmp);
+    const hits = failed(r, /^log-pii:log-injection:/);
+    assert.deepStrictEqual(hits.map((c) => c.name), ['log-pii:log-injection:app/routes/session.js:9']);
+    assert.strictEqual(hits[0].severity, 'error');
+  });
+
+  it('POSITIVE: concatenation, a template hole, and the request expression itself', () => {
+    const src = [
+      'app.get("/s", (req, res) => {',
+      '  const q = req.query.q;',
+      '  console.warn("search " + q);',
+      '  console.info(`search ${q}`);',
+      '  console.error("raw", req.params.id);',
+      '});',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(findLogInjection(src).map((f) => f.line), [3, 4, 5]);
+  });
+
+  it('NEGATIVE: encoded, structured, validated, re-bound, or not from the request (fastify, express)', () => {
+    const src = [
+      'app.post("/a", (req, res) => {',
+      '  const { name, id } = req.body;',
+      '  console.log("user", JSON.stringify(name));',       // JSON-encoded: CR/LF escaped
+      '  console.log("user", name.replace(/[\\r\\n]/g, " "));', // sanitised
+      '  request.log.info({ id }, "updated");',             // structured logger field
+      '  console.log("count", items.length);',               // not request data
+      '});',
+      'app.post("/b", (req, res) => {',
+      '  const { slug } = req.body;',
+      '  if (!/^[a-z0-9-]+$/.test(slug)) return res.sendStatus(400);',
+      '  console.log("slug", slug);',                        // validated first
+      '});',
+      'app.post("/c", (req, res) => {',
+      '  let { tag } = req.body;',
+      '  tag = clean(tag);',
+      '  console.log("tag", tag);',                          // re-bound
+      '});',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(findLogInjection(src), []);
+  });
+
+  it('NEGATIVE: example and test directories are not production logs', async () => {
+    write(tmp, 'examples/search/index.js', NODEGOAT_LOGIN);
+    write(tmp, 'test/session.test.js', NODEGOAT_LOGIN);
+    const r = await run(LogPiiModule, tmp);
+    assert.strictEqual(failed(r, /log-injection/).length, 0);
+  });
+
+  it('NEGATIVE: `// log-safe` on the line suppresses a reviewed call', async () => {
+    write(tmp, 'app/routes/session.js', NODEGOAT_LOGIN.replace('userName);\n', 'userName); // log-safe\n'));
+    const r = await run(LogPiiModule, tmp);
+    assert.strictEqual(failed(r, /log-injection/).length, 0);
+  });
+});
+
+// ── A2 session fixation + A7 admin gate not applied (authBypass) ───────────
+
+const NODEGOAT_SERVER_SESSION = 'const session = require("express-session");\napp.use(session({ secret: s, cookie: { secure: true } }));\n';
+
+describe('recall gap — session fixation (A2)', () => {
+  let tmp;
+  beforeEach(() => { tmp = tmpRoot('fix'); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('POSITIVE: login writes req.session.userId without regenerate (NodeGoat session.js:116)', async () => {
+    write(tmp, 'server.js', NODEGOAT_SERVER_SESSION);
+    write(tmp, 'app/routes/session.js', NODEGOAT_LOGIN);
+    const r = await run(AuthBypassModule, tmp);
+    const hits = failed(r, /^auth-bypass:session-fixation:/);
+    assert.deepStrictEqual(hits.map((c) => c.name), ['auth-bypass:session-fixation:app/routes/session.js:12']);
+    assert.strictEqual(hits[0].severity, 'error');
+  });
+
+  it('POSITIVE: judged per handler — a signup that regenerates does not excuse the login', async () => {
+    write(tmp, 'server.js', NODEGOAT_SERVER_SESSION);
+    write(tmp, 'app/routes/session.js', NODEGOAT_LOGIN.replace(/\n\}\n$/, [
+      '',
+      '    this.handleSignup = (req, res) => {',
+      '        const { password } = req.body;',
+      '        req.session.regenerate(() => { req.session.userId = 1; res.redirect("/"); });',
+      '    };',
+      '}',
+      '',
+    ].join('\n')));
+    const r = await run(AuthBypassModule, tmp);
+    assert.deepStrictEqual(failed(r, /session-fixation/).map((c) => c.name), ['auth-bypass:session-fixation:app/routes/session.js:12']);
+  });
+
+  it('NEGATIVE: regenerate before the write (expressjs/express examples/auth shape, in app code)', async () => {
+    write(tmp, 'server.js', NODEGOAT_SERVER_SESSION);
+    write(tmp, 'app/routes/login.js', [
+      'app.post("/login", function (req, res, next) {',
+      '  authenticate(req.body.username, req.body.password, function (err, user) {',
+      '    req.session.regenerate(function () {',
+      '      req.session.user = user;',
+      '      res.redirect("back");',
+      '    });',
+      '  });',
+      '});',
+      '',
+    ].join('\n'));
+    const r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /session-fixation/).length, 0);
+  });
+
+  it('NEGATIVE: passport req.login, a helper that regenerates, a logout reset, a non-login write', async () => {
+    write(tmp, 'server.js', NODEGOAT_SERVER_SESSION);
+    write(tmp, 'app/auth.js', [
+      'function startSession(req, user, done) {',
+      '  req.session.regenerate((err) => { req.session.userId = user.id; done(err); });',
+      '}',
+      'app.post("/login", (req, res) => {',
+      '  check(req.body.password, (user) => startSession(req, user, () => res.redirect("/")));',
+      '});',
+      'app.post("/sso", (req, res) => {',
+      '  verify(req.body.password, (user) => req.login(user, () => { req.session.user = user; }));',
+      '});',
+      'app.post("/logout", (req, res) => {',
+      '  const password = null;',
+      '  req.session.user = null;',
+      '});',
+      'app.get("/count", (req, res) => { req.session.views = (req.session.views || 0) + 1; });',
+      '',
+    ].join('\n'));
+    const r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /session-fixation/).length, 0);
+  });
+
+  it('NEGATIVE: cookie-session has no server-side id to fix', async () => {
+    write(tmp, 'server.js', 'const session = require("cookie-session");\napp.use(session({ keys }));\n');
+    write(tmp, 'app/routes/session.js', NODEGOAT_LOGIN);
+    const r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /session-fixation/).length, 0);
+  });
+});
+
+const NODEGOAT_ADMIN_GATE = [
+  'function SessionHandler(db) {',
+  '    this.isAdminUserMiddleware = (req, res, next) => {',
+  '        userDAO.getUserById(req.session.userId, (err, user) => user && user.isAdmin ? next() : res.redirect("/login"));',
+  '    };',
+  '    this.login = (req, res) => res.redirect(user.isAdmin ? "/benefits" : "/dashboard");',
+  '}',
+  '',
+].join('\n');
+const routes = (benefits) => [
+  'const SessionHandler = require("./session");',             // 1
+  'module.exports = (app, db) => {',                           // 2
+  '    const sessionHandler = new SessionHandler(db);',        // 3
+  '    const isLoggedIn = sessionHandler.isLoggedInMiddleware;', // 4
+  '    const isAdmin = sessionHandler.isAdminUserMiddleware;',  // 5
+  '    app.get("/dashboard", isLoggedIn, dash);',              // 6
+  `    app.get("/benefits", ${benefits});`,                    // 7
+  `    app.post("/benefits", ${benefits});`,                   // 8
+  '};',
+  '',
+].join('\n');
+
+describe('recall gap — admin gate defined but not applied (A7)', () => {
+  let tmp;
+  beforeEach(() => { tmp = tmpRoot('admin'); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('POSITIVE: the admin landing page registered without the admin gate (NodeGoat index.js:55, :56)', async () => {
+    write(tmp, 'app/routes/session.js', NODEGOAT_ADMIN_GATE);
+    write(tmp, 'app/routes/index.js', routes('isLoggedIn, benefitsHandler.displayBenefits'));
+    const r = await run(AuthBypassModule, tmp);
+    const hits = failed(r, /^auth-bypass:admin-gate-unapplied:/);
+    assert.deepStrictEqual(hits.map((c) => c.name), [
+      'auth-bypass:admin-gate-unapplied:app/routes/index.js:7',
+      'auth-bypass:admin-gate-unapplied:app/routes/index.js:8',
+    ]);
+    assert.ok(hits.every((c) => c.severity === 'error'));
+  });
+
+  it('NEGATIVE: the gate applied (NodeGoat\'s own fix), by alias or by name', async () => {
+    write(tmp, 'app/routes/session.js', NODEGOAT_ADMIN_GATE);
+    write(tmp, 'app/routes/index.js', routes('isLoggedIn, isAdmin, benefitsHandler.displayBenefits'));
+    let r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /admin-gate-unapplied/).length, 0);
+    write(tmp, 'app/routes/index.js', routes('sessionHandler.isAdminUserMiddleware, h'));
+    r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /admin-gate-unapplied/).length, 0);
+  });
+
+  it('NEGATIVE: no admin gate exists, or no redirect is chosen by the admin flag', async () => {
+    write(tmp, 'app/routes/session.js', NODEGOAT_ADMIN_GATE.replace(/    this\.isAdminUserMiddleware[\s\S]*?\n    \};\n/, ''));
+    write(tmp, 'app/routes/index.js', routes('isLoggedIn, h'));
+    let r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /admin-gate-unapplied/).length, 0, 'no gate');
+    write(tmp, 'app/routes/session.js', NODEGOAT_ADMIN_GATE.replace('user.isAdmin ? "/benefits" : "/dashboard"', '"/dashboard"'));
+    r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /admin-gate-unapplied/).length, 0, 'no admin destination');
+  });
+
+  it('NEGATIVE: the redirect only in a comment is not a destination', async () => {
+    write(tmp, 'app/routes/session.js', NODEGOAT_ADMIN_GATE.replace('this.login = (req, res) => res.redirect(user.isAdmin ? "/benefits" : "/dashboard");', '// res.redirect(user.isAdmin ? "/benefits" : "/dashboard");'));
+    write(tmp, 'app/routes/index.js', routes('isLoggedIn, h'));
+    const r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /admin-gate-unapplied/).length, 0);
+  });
+});
+
+// ── A3/A5 cookie flags + A6 plain HTTP (cookieSecurity) ────────────────────
+
+const NODEGOAT_SERVER = [
+  'const express = require("express");',             // 1
+  'const http = require("http");',                   // 2
+  'const session = require("express-session");',     // 3
+  'const app = express();',                          // 4
+  'app.use(session({',                               // 5
+  '    secret: cookieSecret,',                       // 6
+  '    saveUninitialized: true,',                    // 7
+  '    resave: true',                                // 8
+  '    /*',                                          // 9
+  '    cookie: { httpOnly: true, secure: true }',    // 10
+  '    */',                                          // 11
+  '}));',                                            // 12
+  '// Insecure HTTP connection',                     // 13
+  'http.createServer(app).listen(port);',            // 14
+  '/*',                                              // 15
+  'const https = require("https");',                 // 16
+  'https.createServer(httpsOptions, app).listen(port);', // 17
+  '*/',                                              // 18
+  '',
+].join('\n');
+
+describe('recall gap — session cookie and server over plain HTTP (A3, A6)', () => {
+  let tmp;
+  beforeEach(() => { tmp = tmpRoot('tls'); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('POSITIVE: no secure flag, only http.createServer, TLS only in a comment (NodeGoat server.js:78, :145)', async () => {
+    write(tmp, 'server.js', NODEGOAT_SERVER);
+    const r = await run(CookieSecurityModule, tmp);
+    assert.deepStrictEqual(failed(r, /^cookie-sec:js-session-cleartext:/).map((c) => [c.name, c.severity]), [['cookie-sec:js-session-cleartext:server.js:5', 'error']]);
+    assert.deepStrictEqual(failed(r, /^cookie-sec:js-session-cleartext-listener:/).map((c) => [c.name, c.severity]), [['cookie-sec:js-session-cleartext-listener:server.js:14', 'error']]);
+    assert.strictEqual(failed(r, /js-session-secure-absent/).length, 0, 'never the warning and the error for one line');
+  });
+
+  it('NEGATIVE: TLS in live code anywhere — https server, https module, or a declared proxy', async () => {
+    for (const tls of [
+      'https.createServer(opts, app).listen(443);\n',
+      'const https = require("https");\n',
+      'app.set("trust proxy", 1);\n',
+    ]) {
+      write(tmp, 'server.js', NODEGOAT_SERVER);
+      write(tmp, 'lib/tls.js', tls);
+      const r = await run(CookieSecurityModule, tmp);
+      assert.strictEqual(failed(r, /cleartext/).length, 0, tls);
+      assert.strictEqual(failed(r, /js-session-secure-absent/).length, 1, `${tls} — still the warning`);
+    }
+  });
+
+  it('NEGATIVE: secure: true set, or no server the app starts itself (app.listen behind a platform)', async () => {
+    write(tmp, 'server.js', NODEGOAT_SERVER.replace('    resave: true', '    resave: true, cookie: { secure: true }'));
+    let r = await run(CookieSecurityModule, tmp);
+    assert.strictEqual(failed(r, /cleartext|secure-absent/).length, 0);
+    write(tmp, 'server.js', NODEGOAT_SERVER.replace('http.createServer(app).listen(port);', 'app.listen(port);'));
+    r = await run(CookieSecurityModule, tmp);
+    assert.strictEqual(failed(r, /cleartext/).length, 0);
+    assert.strictEqual(failed(r, /js-session-secure-absent/)[0].severity, 'warning');
+  });
+
+  it('NEGATIVE: an example app (expressjs/express examples/session) stays info', async () => {
+    write(tmp, 'examples/session/index.js', NODEGOAT_SERVER);
+    const r = await run(CookieSecurityModule, tmp);
+    assert.strictEqual(failed(r, /cleartext/).length, 0);
+    assert.strictEqual(failed(r, /js-session-secure-absent/)[0].severity, 'info');
+  });
+});

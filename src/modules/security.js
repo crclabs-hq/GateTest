@@ -4,10 +4,10 @@
  */
 
 // Soft file-scan time budget (move 1, launch-board, 2026-09-25; pattern
-// follows #650's typescript-strict:budget in src/modules/syntax.js). The six
+// follows #650's typescript-strict:budget in src/modules/syntax.js). The
 // checks below each walk EVERY source file in the tree independently
 // (source patterns, SQL injection, weak hashing, prototype pollution, path
-// traversal, secret scan), so their combined cost scales with repo size. On
+// traversal, secret scan, credential exposure, plaintext passwords), so their combined cost scales with repo size. On
 // a very large tree that can approach the runner's per-module wall-clock
 // timeout (DEFAULT_MODULE_TIMEOUT_MS, src/core/runner.js) — and a timeout
 // there throws, which the runner counts as the whole module FAILING and
@@ -35,6 +35,8 @@ const { scanAccountState } = require('../core/account-state-rules');
 const { scanHardcodedHosts } = require('../core/hardcoded-host-rules');
 const { scanLifecycle } = require('../core/lifecycle-rules');
 const { isTestPath } = require('../core/test-paths');
+const { findPasswordDefects } = require('../core/password-rules');
+const { isIllustrationPath } = require('../core/scan-scope');
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
@@ -371,6 +373,10 @@ class SecurityModule extends BaseModule {
       // Session tokens in URLs, configuration facts in responses, keys made
       // by hashing a secret — src/core/disclosure-rules.js
       ['credential exposure', () => this._checkDisclosure(projectRoot, result)],
+      // Password stored / compared as typed; a password rule shorter than 8
+      // (src/core/password-rules.js). Last, so the walk it adds can never
+      // push an older check past the deadline.
+      ['plaintext passwords', () => this._checkPasswordHandling(projectRoot, result)],
     ];
     const skipped = [];
     for (const [label, fn] of fileScans) {
@@ -1073,6 +1079,40 @@ class SecurityModule extends BaseModule {
           suggestion: 'Use a deliberately slow, salted KDF: bcrypt, scrypt, or argon2id. Switching to SHA-256 does NOT fix this — the problem is speed, not collision resistance.',
         });
         break; // one finding per file; the remedy is the same throughout
+      }
+    }
+  }
+
+  /**
+   * A login system's own credential handling (src/core/password-rules.js):
+   * a password written to the database as received, compared as stored with
+   * `===`, or validated by a rule that accepts fewer than 8 characters. Each
+   * rule needs two or more facts only the defect produces together — see
+   * that file. Application code only: tests and example/demo directories
+   * build these shapes on purpose. Suppress a reviewed line with
+   * `// gatetest-pattern-ok`.
+   */
+  _checkPasswordHandling(projectRoot, result) {
+    const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
+    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    for (const file of files) {
+      const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
+      if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
+      let content;
+      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      if (content.length > 2 * 1024 * 1024) continue;
+      const lines = content.split(/\r?\n/);
+      for (const f of findPasswordDefects(content)) {
+        const at = f.line - 1;
+        if (/gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || ''))) continue;
+        result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
+          file: relPath,
+          line: f.line,
+          severity: 'error',
+          impact: 'high',
+          message: `${relPath}:${f.line} HIGH: ${f.message}`,
+          suggestion: f.fix,
+        });
       }
     }
   }

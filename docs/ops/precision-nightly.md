@@ -139,6 +139,20 @@ NodeGoat from 41 to 33 rule findings with no rule changed, so the floor was
 re-baselined 40 → 33 (`floorReason` in the manifest) after all nine judged
 vulnerabilities were measured firing on their own lines.
 
+**Closing a recall gap** (2026-10-25, nine of ten closed: log injection,
+plaintext password stored and compared, weak password policy, session
+fixation, the two missing admin checks, session cookie and server over plain
+HTTP — `tests/recall-nodegoat-gaps.test.js`). A gap is closed only by a rule
+that fires on the planted line on evidence (taint, config shape, facts joined
+across files), never on NodeGoat's names or paths, and only when the whole
+corpus is measured with the other nineteen repos at or under their ceilings —
+a gap that can only be closed by a new false positive stays open, with the
+reason in its `today`. The entry moves to `expect: "blocks"` with its
+`rules` in the same PR, and the floor rises by the measured new count (33 →
+42), never more. The vulnerable `marked` dependency stays open: the only
+evidence is an advisory database, which is live evidence the corpus does not
+judge.
+
 ### Worked example: gin, 2026-10-24
 
 On main `a4056b18` the whole-corpus run said `REAL-WORLD PRECISION GATE:
