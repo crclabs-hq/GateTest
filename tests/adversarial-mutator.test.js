@@ -193,7 +193,9 @@ describe('adversarial-mutator — run (dryRun)', () => {
 // ---------------------------------------------------------------------------
 
 describe('adversarial-mutator — renderMarkdown', () => {
-  it('renders empty report', () => {
+  it('renders a report that tried nothing as NOT CHECKED, never "No coverage holes"', () => {
+    // Was: asserted "No coverage holes" for mutationsTried 0, the exact
+    // claim the 2026-10-25 nightly published over an aborted run.
     const md = AM.renderMarkdown({
       generatedAt: new Date().toISOString(),
       suite: 'quick',
@@ -204,7 +206,23 @@ describe('adversarial-mutator — renderMarkdown', () => {
       errors: [],
     });
     assert.ok(md.includes('# Adversarial Mutator'));
+    assert.ok(md.includes('NOT CHECKED'));
+    assert.ok(!md.includes('No coverage holes'));
+  });
+
+  it('renders a clean run that tried mutations as "No coverage holes"', () => {
+    const md = AM.renderMarkdown({
+      generatedAt: new Date().toISOString(),
+      suite: 'quick',
+      files: 1,
+      notChecked: [],
+      mutationsTried: 2,
+      mutationsCaught: 2,
+      coverageHoles: [],
+      errors: [],
+    });
     assert.ok(md.includes('No coverage holes'));
+    assert.ok(!md.includes('NOT CHECKED'));
   });
 
   it('renders coverage-hole table', () => {

@@ -177,13 +177,19 @@ function endTestProcess(child) {
 }
 
 /** Spawn one plain `node --test` for a file, TAP on stdout. */
-function spawnTestFile(file, opts, tmpDir) {
+function spawnTestFile(file, opts, tmpDir, telemetryDir) {
   // NODE_TEST_CONTEXT is what a `node --test` parent stamps on its children;
   // inherited here it makes the child refuse to run ("called recursively").
   // Dropping it lets this runner be invoked from inside a test.
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   if (tmpDir) { env.TMPDIR = tmpDir; env.TMP = tmpDir; env.TEMP = tmpDir; }
+  // The flywheel telemetry a test writes (fix attempts, session fixes, fix
+  // events, the MCP tool log) goes to a directory of this file's own, never
+  // to ~/.gatetest: the nightly trainer reads that store, and on 2026-10-25
+  // its top rule keys were this suite's fixtures (src/core/telemetry-home.js).
+  // A sibling of tmpDir, not inside it, so a telemetry write is not a leak.
+  if (telemetryDir) env.GATETEST_TELEMETRY_DIR = telemetryDir;
   return spawn(process.execPath, ['--test', `--test-timeout=${opts.timeout}`, '--test-reporter=tap', file], {
     stdio: ['ignore', 'pipe', 'pipe'], env, detached: !WIN,
   });
@@ -225,7 +231,8 @@ function runFile(file, opts) {
   return new Promise((resolve) => {
     const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, finished: false, exitCode: null, lines: [], selfKey: pathKey(file), tmpLeft: [] };
     const tmpDir = tmpRoot ? makeTmp(tmpRoot, 'f') : null;
-    const child = spawnTestFile(file, opts, tmpDir);
+    const telemetryDir = tmpRoot ? makeTmp(tmpRoot, 't') : null;
+    const child = spawnTestFile(file, opts, tmpDir, telemetryDir);
     live.add(child);
     let buf = '';
     let done = false;
@@ -238,6 +245,7 @@ function runFile(file, opts) {
       clearTimeout(grace);
       res.why = why;
       if (tmpDir) { res.tmpLeft = tmpLeftovers(tmpDir); removeTmp(tmpDir); }
+      if (telemetryDir) removeTmp(telemetryDir);
       resolve(res);
     };
     const timer = setTimeout(() => {

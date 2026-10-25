@@ -36,7 +36,7 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
+const { telemetryDir } = require('./telemetry-home');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const readline = require('readline');
@@ -85,7 +85,9 @@ function warnOnce(msg) {
 // ---------------------------------------------------------------------------
 
 function defaultSessionFixPath() {
-  return path.join(os.homedir(), '.gatetest', 'session-fixes.jsonl');
+  // telemetryDir(): ~/.gatetest in production, a temp dir inside a test run
+  // (src/core/telemetry-home.js — test runs polluted the trainer's store).
+  return path.join(telemetryDir(), 'session-fixes.jsonl');
 }
 
 function ensureDir(filePath) {
