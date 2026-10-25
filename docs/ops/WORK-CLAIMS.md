@@ -48,12 +48,10 @@ Leases match on the exact string, so a change claims every file it edits.
    start — someone else has it), `not_checked` (no token / no session / API
    down — never read as free). A medic that gets `not_checked` skips its
    sweep; it never assumes the coast is clear. A **session** that gets
-   `not_checked` says so, checks overlap by hand — the changed-file list of
-   every open PR on the repo's host — starts only on files no open PR
-   touches, and records that check in its PR body. (Until 2026-10-25 a
-   session also had to stop; with the agent sessions not yet created, below,
-   every acquire answers `not_checked`, so that rule stopped all session work
-   while protecting nothing the hand check does not.)
+   `not_checked` says so and runs the hand check (below) instead of stopping.
+   (Until 2026-10-25 a session also had to stop; with the agent sessions
+   not yet created, every acquire answers `not_checked`, so that rule
+   stopped all session work.)
 3. **Duration covers the PR's life** (default 3 hours). A lease cannot be
    renewed while active — if the work runs longer, release and re-acquire
    between steps. Release on merge or close.
@@ -62,6 +60,25 @@ Leases match on the exact string, so a change claims every file it edits.
    background maintenance.
 5. **One owner for red main.** Whoever holds `repo-main-red` fixes it; the
    other actor does not open a second fix PR.
+
+### The hand check — a session on `not_checked`
+
+It **detects a collision after the fact; it does not replace the lease.**
+Once `work-claims-agent-sessions` is done (`docs/ops/blocking-on-craig.json`),
+the lease comes first and this check is only the fallback for an outage.
+
+1. **Draft PR first, before any edit:** open the PR as a draft on the
+   repo's host with every file you will edit listed in its body. The draft
+   is the claim other actors can see.
+2. **Then compare:** list every open PR, drafts included, and compare their
+   changed-file lists (and the file lists in their bodies) with yours.
+3. **The earlier PR wins:** if a PR opened before yours touches any of the
+   same files, yours yields — close it, or narrow it to files nobody else
+   touches.
+4. **Record it in the PR body:** the check time (UTC), the PR numbers
+   compared, and "no overlap" — or the overlap and how it was resolved.
+5. **Re-check before asking for review**, and record the second check the
+   same way.
 
 ## Commands
 
@@ -92,7 +109,7 @@ will do once ported — it compares this PR's files with every other open PR:
   backstop must never block merges on an API blip (Forbidden #25).
 
 Once ported it holds even if an actor forgets to take leases. Until then
-the hand check in rule 2 is the backstop.
+the hand check (above) is the backstop.
 
 ## One-time setup (Craig)
 
@@ -111,4 +128,4 @@ the hand check in rule 2 is the backstop.
 
 Until steps 1–2 are done, `work-claims.js` answers `not_checked`
 (`docs/ops/blocking-on-craig.json` `work-claims-agent-sessions`); with the
-CI backstop not ported, rule 2's hand check is the only protection.
+CI backstop not ported, the hand check is the only protection.
