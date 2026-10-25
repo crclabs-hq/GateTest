@@ -167,3 +167,100 @@ describe('scripts/run-tests.js — a file that leaves temp entries behind fails,
     assert.ok(fs.readdirSync(tmp).includes('gt-stray.json'), 'the leak landed where the caller pointed TMPDIR');
   });
 });
+
+// A skip is never silent: every result with a SKIP directive is listed under
+// the totals with its file, its test path and its reason. Node's own
+// `# skipped` count leaves skipped SUITES out (a describe with { skip } hides
+// its tests and counts 0) and never said which tests did not run — the merge
+// gate's `# skipped 5` (run 453) hid three real-browser tests for weeks.
+const { skipsFromTap, renderSkips } = require('../scripts/run-tests.js');
+
+describe('scripts/run-tests.js — every skipped test is listed with its reason', () => {
+  it('skipsFromTap reads top-level, nested and suite skips, with the test path and the reason', () => {
+    const tap = [
+      'TAP version 13',
+      '# Subtest: a',
+      'ok 1 - a # SKIP r1',
+      '  ---',
+      "  type: 'test'",
+      '  ...',
+      '# Subtest: d',
+      '    # Subtest: c',
+      '    ok 1 - c # SKIP no browser: chromium.launch failed',
+      '    # Subtest: e',
+      '    ok 2 - e',
+      'ok 2 - d',
+      '# Subtest: d2',
+      'ok 3 - d2 # SKIP r4',
+      '  ---',
+      '  duration_ms: 0.1',
+      "  type: 'suite'",
+      '  ...',
+      '# skipped 2',
+    ];
+    assert.deepStrictEqual(skipsFromTap(tap), [
+      { name: 'a', reason: 'r1', suite: false },
+      { name: 'd › c', reason: 'no browser: chromium.launch failed', suite: false },
+      { name: 'd2', reason: 'r4', suite: true },
+    ]);
+  });
+
+  it('NEGATIVE CONTROL — a passing test whose NAME says SKIP, an escaped \\# SKIP, stderr lines and a TODO are not skips', () => {
+    const tap = [
+      '# Subtest: parseReviewOutput — SKIP marker',
+      'ok 1 - parseReviewOutput — SKIP marker',
+      '# Subtest: literal \\# SKIP in a name',
+      'ok 2 - literal \\# SKIP in a name',
+      'stderr: ok 3 - x # SKIP from stderr',
+      'ok 4 - later # TODO not yet',
+    ];
+    assert.deepStrictEqual(skipsFromTap(tap), []);
+  });
+
+  it('a bare `# SKIP` reads "(no reason given)", and the suite flag does not leak to the next result', () => {
+    const tap = ['ok 1 - x # SKIP', 'ok 2 - y', "  type: 'suite'"];
+    assert.deepStrictEqual(skipsFromTap(tap), [{ name: 'x', reason: '(no reason given)', suite: false }]);
+  });
+
+  it('renderSkips lists one row per skip under a count, and says 0 when nothing skipped', () => {
+    const out = renderSkips([{ file: 'tests/a.test.js', lines: ['ok 1 - a # SKIP r1'] }, { file: 'tests/b.test.js', lines: ['ok 1 - b'] }]);
+    assert.match(out, /^# skipped tests listed 1 \(/);
+    assert.match(out, /^# {3}tests\/a\.test\.js › a — r1$/m);
+    assert.strictEqual(renderSkips([{ file: 'tests/b.test.js', lines: ['ok 1 - b'] }]), '# skipped tests listed 0\n');
+  });
+
+  describe('end to end through the runner', () => {
+    let dir;
+    before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-skips-')); });
+    after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const runIn = (files) => {
+      const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...files], { cwd: dir, encoding: 'utf-8' });
+      return { code: r.status, out: r.stdout + r.stderr };
+    };
+
+    it('a file with a skipped test, a skipped suite and a runtime t.skip: exit 0, all three listed with their reasons, though Node counts 2', () => {
+      const f = path.join(dir, 'skips.test.js');
+      fs.writeFileSync(f, "const { test, describe, it } = require('node:test');\n"
+        + "test('static', { skip: 'needs a GPU' }, () => {});\n"
+        + "describe('group', { skip: 'no network here' }, () => { it('inner', () => {}); });\n"
+        + "test('runtime', (t) => t.skip('no browser: chromium.launch failed'));\n"
+        + "test('runs', () => {});\n");
+      const { code, out } = runIn([f]);
+      assert.strictEqual(code, 0, out);
+      assert.strictEqual(line(out, 'skipped'), 2, 'Node does not count the skipped suite — the reason the list exists');
+      assert.match(out, /# skipped tests listed 3 /);
+      assert.match(out, /skips\.test\.js › static — needs a GPU$/m);
+      assert.match(out, /skips\.test\.js › group \[suite: none of its tests ran\] — no network here$/m);
+      assert.match(out, /skips\.test\.js › runtime — no browser: chromium\.launch failed$/m);
+      assert.ok(out.indexOf('# skipped tests listed') < out.indexOf('SUITE: PASSED'), 'the list sits in the summary, before the verdict line');
+    });
+
+    it('POSITIVE CONTROL — a file with no skips lists none', () => {
+      const f = path.join(dir, 'plain.test.js');
+      fs.writeFileSync(f, "const { test } = require('node:test');\ntest('runs', () => {});\n");
+      const { code, out } = runIn([f]);
+      assert.strictEqual(code, 0, out);
+      assert.match(out, /^# skipped tests listed 0$/m);
+    });
+  });
+});

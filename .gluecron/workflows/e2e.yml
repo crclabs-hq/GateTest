@@ -139,14 +139,10 @@ jobs:
       # Chromium revision that version pins (playwright-core/browsers.json),
       # written to $GITHUB_ENV for the cache step. A stale cache is safe:
       # `playwright install` checks the revision directory and downloads
-      # what is missing.
+      # what is missing. One definition, shared with the merge gate and the
+      # npm publish: scripts/ops/playwright-chromium.sh.
       - name: Chromium cache key
-        run: |
-          PW_VERSION="$(node -e 'const l=require("./website/package-lock.json");const p=l.packages&&l.packages["node_modules/@playwright/test"];if(!p||!p.version){console.error("@playwright/test is not in website/package-lock.json");process.exit(1)}process.stdout.write(p.version)')"
-          CHROMIUM_REV="$(node -e 'const b=require("./website/node_modules/playwright-core/browsers.json");const c=b.browsers.find(x=>x.name==="chromium");if(!c){console.error("no chromium entry in browsers.json");process.exit(1)}process.stdout.write(c.revision)')"
-          echo "playwright cli: $(cd website && npx playwright --version)"
-          echo "PW_CACHE_KEY=pw-chromium-${PW_VERSION}-r${CHROMIUM_REV}-linux" >> "$GITHUB_ENV"
-          echo "cache key: pw-chromium-${PW_VERSION}-r${CHROMIUM_REV}-linux"
+        run: bash scripts/ops/playwright-chromium.sh key
 
       # Proves: Gluecron's built-in cache restores a workspace-relative path
       # (scope note §6 item 3 — never used in this repo before). A miss or a
@@ -166,19 +162,11 @@ jobs:
       - name: Chromium install
         run: |
           export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"
-          if [ -d "$PLAYWRIGHT_BROWSERS_PATH" ]; then
-            echo "cache restored: $(ls "$PLAYWRIGHT_BROWSERS_PATH" | tr '\n' ' ')"
-          else
-            echo "cache miss: $PLAYWRIGHT_BROWSERS_PATH does not exist, downloading"
-          fi
-          START=$(date +%s)
-          if ! (cd website && npx playwright install chromium); then
+          if ! bash scripts/ops/playwright-chromium.sh install; then
             echo "chromium: npx playwright install chromium failed on this runner, so no browser test ran (egress to cdn.playwright.dev or the unpack)" >> .gatetest-e2e/not-checked.txt
             echo "NOT CHECKED: Chromium did not install"
             exit 1
           fi
-          echo "chromium install: $(( $(date +%s) - START )) s, $(du -sh "$PLAYWRIGHT_BROWSERS_PATH" | cut -f1) in website/.pw"
-          ls "$PLAYWRIGHT_BROWSERS_PATH"
           touch .gatetest-e2e/chromium-installed
 
       # Proves: headless Chromium LAUNCHES here (the system libraries are the
@@ -188,15 +176,14 @@ jobs:
       - name: Chromium launch probe
         run: |
           export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"
-          cd website
-          if ! timeout 120 node -e "require('playwright').chromium.launch({ headless: true }).then(async (b) => { console.log('chromium launched:', b.version()); await b.close(); process.exit(0); }).catch((e) => { console.error('chromium launch FAILED:', e && e.message ? e.message : e); process.exit(1); })"; then
-            echo "chromium: the downloaded Chromium did not launch headless on this runner, so no browser test ran" >> ../.gatetest-e2e/not-checked.txt
+          if ! bash scripts/ops/playwright-chromium.sh probe; then
+            echo "chromium: the downloaded Chromium did not launch headless on this runner, so no browser test ran" >> .gatetest-e2e/not-checked.txt
             echo "NOT CHECKED: Chromium did not launch"
             exit 1
           fi
-          touch ../.gatetest-e2e/chromium-launched
+          touch .gatetest-e2e/chromium-launched
           if [ "${INPUT_PROBE_ONLY:-false}" = "true" ]; then
-            touch ../.gatetest-e2e/probe-only
+            touch .gatetest-e2e/probe-only
             echo "PROBE ONLY: Chromium installed and launched on this runner; stopping here by request (probe_only=true). The matrix did NOT run."
           fi
 
