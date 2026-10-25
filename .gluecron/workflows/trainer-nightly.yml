@@ -87,7 +87,10 @@ name: Flywheel Trainer — Nightly
 # that means: DATABASE_URL unset (the confidence-calibrator then reads no
 # finding_dismissals and its report is empty, not clean), a shallow git
 # history (the ingest saw fewer commits than the last 30 days), an empty
-# pattern-miner report. A green run therefore means those inputs were there.
+# pattern-miner report, and every `notChecked` entry a trainer wrote into its
+# own JSON report (collected by scripts/ops/trainer-not-checked.js: a missing
+# or test-polluted store, a failed HN search, an aborted mutator run). A
+# green run therefore means those inputs were there.
 #
 # Secrets (Gluecron → ccantynz/gatetest → Settings → Secrets), each reaching a
 # step only through that step's own `env:` (workflow-runner.ts declaredStepEnv,
@@ -185,9 +188,14 @@ jobs:
           "
 
       - name: Run adversarial-mutator trainer (self-test the gate)
-        # Budgeted: 10 files × 5 mutations × quick suite. Caps wall time.
+        # Budgeted: 6 files × 3 mutations, each a quick scan of the one
+        # mutated file (~30 s), plus one baseline scan per file: ~12 min
+        # measured 2026-10-25. The trainer stops itself at a 22-minute wall
+        # budget and reports what it did not reach as NOT CHECKED, before
+        # this step's limit can kill it with a file still mutated.
         timeout-minutes: 30
         run: |
+          rm -f "$HOME/.gatetest/trainers/adversarial-mutator-latest.json"   # never copy last night's
           node website/app/lib/trainers/adversarial-mutator.js > .gatetest-train/adversarial-mutator.md
           # JSON written by the CLI's main() directly to ~/.gatetest/trainers/
           # — copy it next to the other reports.
@@ -202,6 +210,7 @@ jobs:
         # auto-applies rules. A thin corpus is a clean exit 0 inside the
         # trainer, so a non-zero exit is a crash and fails the run.
         run: |
+          rm -f "$HOME/.gatetest/trainers/recipe-auto-promoter-latest.json"   # never copy last night's
           node website/app/lib/trainers/recipe-auto-promoter.js > .gatetest-train/recipe-auto-promoter.md
           if [ -f "$HOME/.gatetest/trainers/recipe-auto-promoter-latest.json" ]; then
             cp "$HOME/.gatetest/trainers/recipe-auto-promoter-latest.json" .gatetest-train/recipe-auto-promoter.json
@@ -212,6 +221,7 @@ jobs:
         # vectors in ~/.gatetest/cross-repo-corpus/. No-op on an empty corpus
         # (exit 0); anything else is a crash worth seeing.
         run: |
+          rm -f "$HOME/.gatetest/trainers/cross-repo-promoter-latest.json"   # never copy last night's
           node website/app/lib/trainers/cross-repo-promoter.js > .gatetest-train/cross-repo-promoter.md
           if [ -f "$HOME/.gatetest/trainers/cross-repo-promoter-latest.json" ]; then
             cp "$HOME/.gatetest/trainers/cross-repo-promoter-latest.json" .gatetest-train/cross-repo-promoter.json
@@ -232,6 +242,7 @@ jobs:
               echo "confidence-calibrator: DATABASE_URL is not set in Gluecron's secrets, so its report is empty, not clean" >> .gatetest-train/not-checked.txt
               ;;
           esac
+          rm -f "$HOME/.gatetest/trainers/confidence-calibrator-latest.json"   # never copy last night's
           node website/app/lib/trainers/confidence-calibrator.js > .gatetest-train/confidence-calibrator.md
           if [ -f "$HOME/.gatetest/trainers/confidence-calibrator-latest.json" ]; then
             cp "$HOME/.gatetest/trainers/confidence-calibrator-latest.json" .gatetest-train/confidence-calibrator.json
@@ -242,9 +253,39 @@ jobs:
         # competitor pain-points, draft replies marked FOR CRAIG REVIEW. Never
         # posts anywhere. Authorized by Craig 2026-06-12 (Boss Rule #7).
         run: |
+          rm -f "$HOME/.gatetest/trainers/hacker-news-latest.json"   # never copy last night's
           node website/app/lib/trainers/hacker-news-monitor.js > .gatetest-train/hacker-news.md
           if [ -f "$HOME/.gatetest/trainers/hacker-news-latest.json" ]; then
             cp "$HOME/.gatetest/trainers/hacker-news-latest.json" .gatetest-train/hacker-news.json
+          fi
+
+      - name: Collect what each trainer did NOT check
+        # Every trainer report carries notChecked: [{ input, reason }]: an
+        # input that was missing, empty, errored or polluted by test runs
+        # (website/app/lib/trainers/not-checked.js). A report that is
+        # missing or not JSON is a line too. These go into not-checked.txt,
+        # so the PR body lists them and the verdict step below is red. Until
+        # 2026-10-25 nothing read them: an aborted adversarial-mutator run
+        # was published as "No coverage holes detected" on a green run.
+        if: always()
+        run: |
+          mkdir -p .gatetest-train
+          touch .gatetest-train/not-checked.txt
+          node scripts/ops/trainer-not-checked.js \
+            pattern-miner=.gatetest-train/report.json \
+            recipe-promoter=.gatetest-train/recipe-promoter.json \
+            regression-test-generator=.gatetest-train/regression-test-generator.json \
+            adversarial-mutator=.gatetest-train/adversarial-mutator.json \
+            recipe-auto-promoter=.gatetest-train/recipe-auto-promoter.json \
+            cross-repo-promoter=.gatetest-train/cross-repo-promoter.json \
+            confidence-calibrator=.gatetest-train/confidence-calibrator.json \
+            hacker-news=.gatetest-train/hacker-news.json \
+            > .gatetest-train/trainer-not-checked.txt
+          if [ -s .gatetest-train/trainer-not-checked.txt ]; then
+            sed 's/^/NOT CHECKED: /' .gatetest-train/trainer-not-checked.txt
+            cat .gatetest-train/trainer-not-checked.txt >> .gatetest-train/not-checked.txt
+          else
+            echo "every trainer report says it read its inputs"
           fi
 
       - name: Open / update trainer PR (never merges)

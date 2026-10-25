@@ -38,6 +38,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const RecipePromoter = require('./recipe-promoter.js');
+const { notCheckedLines, carryForward } = require('./not-checked.js');
 
 const MIN_SWAP_LENGTH = 5;        // skip swaps shorter than this (too generic)
 const MIN_SAMPLES_AGREEING = 2;   // need ≥ N commits sharing same swap
@@ -321,6 +322,8 @@ async function autoPromote(opts = {}) {
 
   const result = {
     generatedAt: new Date().toISOString(),
+    // Proposals come from recipe-promoter; its gaps are this report's gaps.
+    notChecked: carryForward(report, ['session-fixes']),
     proposalsConsidered: report.proposalsTotal || 0,
     candidatesEvaluated: 0,
     rulesGenerated: 0,
@@ -333,6 +336,7 @@ async function autoPromote(opts = {}) {
       fs.mkdirSync(pendingDir, { recursive: true });
     } catch (err) {
       warnOnce(`could not create pending dir ${pendingDir}: ${err.message}`);
+      result.notChecked.push({ input: 'pending-dir', reason: `could not create ${pendingDir} (${err.message}), so no proposal was evaluated` });
       return result;
     }
   }
@@ -400,6 +404,11 @@ function renderMarkdown(report) {
   lines.push('');
   lines.push(`Considered: **${report.proposalsConsidered}** — evaluated: ${report.candidatesEvaluated}, generated: **${report.rulesGenerated}**, skipped: ${report.rulesSkipped}`);
   lines.push('');
+  lines.push(...notCheckedLines(report.notChecked));
+  if (report.rules.length === 0 && (report.notChecked || []).length > 0) {
+    lines.push('_NOT CHECKED: no proposals were evaluated, because the input listed above was not there._');
+    return lines.join('\n');
+  }
   if (report.rules.length === 0) {
     lines.push('_No high-confidence token-swap proposals yet._');
     return lines.join('\n');
