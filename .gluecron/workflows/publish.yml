@@ -97,8 +97,11 @@ jobs:
       - name: Verify all modules load
         run: node bin/gatetest.js --list >/dev/null
 
+      # GATETEST_REQUIRE_BABEL=1: the AST fixer's @babel/* (website/
+      # dependencies, installed above) must load, so its tests run or fail
+      # instead of skipping (tests/helpers/babel.js).
       - name: Run test suite
-        run: node scripts/run-tests.js --timeout 120000 tests/*.test.js
+        run: GATETEST_REQUIRE_BABEL=1 node scripts/run-tests.js --timeout 120000 tests/*.test.js
 
       - name: npm publish @gatetest/cli
         env:

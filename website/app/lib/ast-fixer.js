@@ -1,8 +1,9 @@
 /**
  * AST-based code fixer for JS/TS/JSX/TSX files.
  *
- * Uses @babel/parser + @babel/traverse + @babel/generator (available as
- * transitive dependencies of Next.js — no new package.json entries needed).
+ * Uses @babel/parser + @babel/traverse + @babel/generator + @babel/types,
+ * declared (exact-pinned) in website/package.json "dependencies". They used
+ * to arrive only as a transitive of @sentry/nextjs, never declared.
  *
  * Advantage over regex: handles multiline expressions, nested objects,
  * destructuring, template literals, and all valid JS/TS syntax variations.
@@ -12,21 +13,49 @@
  *     Returns the fully-fixed content if ALL issues were handled, or null
  *     to signal the caller should fall through to the next fixer or Claude.
  *
- *   applyAstTransforms(content, filePath, issues) → { content, handled, unhandled }
- *     Partial-application form used internally and in tests.
+ *   applyAstTransforms(content, filePath, issues) → { content, handled, unhandled[, unavailable] }
+ *     Partial-application form used internally and in tests. `unavailable`
+ *     is set (to the NOT AVAILABLE reason) when Babel cannot load.
+ *
+ *   babelStatus() → { available: boolean, reason: string|null }
+ *     Whether the transforms can run at all. When they cannot, `reason`
+ *     starts with "NOT AVAILABLE: " and names the cause, so a caller can say
+ *     so instead of recording an ordinary miss.
  */
 
-let _parser, _traverse, _generate;
+const BABEL_PACKAGES = ['@babel/parser', '@babel/traverse', '@babel/generator', '@babel/types'];
+
+let _babel = null;
+let _babelError = null;
+
+// Lazy-load so this module can be required without Babel (the caller then
+// learns why from babelStatus()). A load failure is remembered: it is a
+// property of the install, and it must not be mistaken for a parse failure.
+function loadBabel() {
+  if (_babel || _babelError) return;
+  try {
+    _babel = {
+      parser: require('@babel/parser'),
+      traverse: require('@babel/traverse').default,
+      generate: require('@babel/generator').default,
+      types: require('@babel/types'),
+    };
+  } catch (err) {
+    const detail = String((err && err.message) || err).split('\n')[0];
+    _babelError = `NOT AVAILABLE: the AST fixer needs ${BABEL_PACKAGES.join(', ')} ` +
+      `(website/package.json dependencies) and they did not load from website/app/lib: ${detail}`;
+  }
+}
+
+function babelStatus() {
+  loadBabel();
+  return _babel ? { available: true, reason: null } : { available: false, reason: _babelError };
+}
 
 function getBabel() {
-  if (!_parser) {
-    // Available as Next.js transitive deps — no new package.json entry needed.
-    // Lazy-load so the module can be required without Babel installed (tests skip).
-    _parser = require('@babel/parser');
-    _traverse = require('@babel/traverse').default;
-    _generate = require('@babel/generator').default;
-  }
-  return { parser: _parser, traverse: _traverse, generate: _generate };
+  loadBabel();
+  if (!_babel) throw new Error(_babelError);
+  return _babel;
 }
 
 // ---------------------------------------------------------------------------
@@ -216,7 +245,7 @@ const TRANSFORMS = [
     matches: (issue) => /parseInt.*radix/i.test(issue) || /missing.*radix/i.test(issue) || /parseInt.*without/i.test(issue),
     transform(ast, traverse) {
       let changed = 0;
-      const t = require('@babel/types');
+      const t = getBabel().types;
       traverse(ast, {
         CallExpression(path) {
           const callee = path.node.callee;
@@ -262,7 +291,7 @@ const TRANSFORMS = [
     matches: (issue) => /empty\s+catch/i.test(issue) || /catch\s*\{\s*\}/i.test(issue) || /error-swallow/i.test(issue),
     transform(ast, traverse) {
       let changed = 0;
-      const t = require('@babel/types');
+      const t = getBabel().types;
       traverse(ast, {
         CatchClause(path) {
           const body = path.node.body;
@@ -345,6 +374,11 @@ function applyAstTransforms(content, filePath, issues) {
     return { content, handled: [], unhandled: issues.slice() };
   }
 
+  const babel = babelStatus();
+  if (!babel.available) {
+    return { content, handled: [], unhandled: issues.slice(), unavailable: babel.reason };
+  }
+
   let ast;
   try {
     ast = parseCode(content, filePath);
@@ -411,4 +445,4 @@ function tryAstFix(content, filePath, issues) {
   return result.content;
 }
 
-module.exports = { tryAstFix, applyAstTransforms, TRANSFORMS, isJsOrTs };
+module.exports = { tryAstFix, applyAstTransforms, TRANSFORMS, isJsOrTs, babelStatus, BABEL_PACKAGES };

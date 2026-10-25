@@ -10,6 +10,10 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@babel/generator": "7.29.8",
+    "@babel/parser": "7.29.8",
+    "@babel/traverse": "7.29.8",
+    "@babel/types": "7.29.8",
     "@neondatabase/serverless": "^1.0.2",
     "@sentry/nextjs": "^10.51.0",
     "class-variance-authority": "^0.7.1",
