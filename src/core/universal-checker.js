@@ -94,7 +94,10 @@ const LANGUAGE_SPECS = {
       // reason; the proof (src/core/operator-cli-ruby.js) fails closed on a
       // controller, a request, ENV, a model, a download, a replaced $stdin,
       // dynamic dispatch, and any code in the repo that starts the command
-      // with input it chose. Eval of anything else still blocks.
+      // with input it chose. Eval of anything else still blocks — the routes
+      // loader the old comment named with them (actionpack mapper.rb:1840,
+      // `instance_eval(File.read(route_path), route_path.to_s)`) is a file
+      // loader, not a command's operator input, and is not this rule's.
       { name: 'eval', pattern: /(?<![.\w])(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"])[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error',
         downgradeEach: railsCommandOwnInput,
         message: 'eval() of a non-literal expression — arbitrary code execution risk',
