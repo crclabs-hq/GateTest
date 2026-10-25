@@ -61,6 +61,17 @@
  *     execute_from_command_line together — forwards its callers' inputs
  *     inside those four bodies; it is the dispatcher, and its callers are
  *     what is judged. A blind repo view is not proven.
+ *     Beneath that reading, the step FAILS CLOSED on tokens
+ *     (src/core/operator-cli-tokens.js, PR #6991 review): any other code
+ *     file naming the program (`manage.py`, `django-admin`, `-m django`)
+ *     unless another command's name follows it, holding `shell` as a
+ *     literal where a command can be beside a spawn, dispatch or
+ *     reflection primitive, or naming a dispatcher other than by a direct
+ *     call or a plain import, is not proven. Named per framework and
+ *     proven to forward argv: the dispatcher module above (ManagementUtility
+ *     takes `argv or sys.argv[:]`; execute_from_command_line(argv=None) only
+ *     runs it) and the console-script entry
+ *     `django-admin = "django.core.management:execute_from_command_line"`.
  *
  * Out of reach, stated: a project OUTSIDE the repo calling
  * `call_command("shell", command=…)` with request data. That caller is the

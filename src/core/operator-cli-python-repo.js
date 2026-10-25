@@ -9,6 +9,74 @@
 const path = require('path');
 const { stripPythonStringsAndComments } = require('./source-strip');
 const { callerSources, cached, closeOf, splitArgs, escapeRe, spawnsCommand } = require('./operator-cli-shared');
+const { tokenVerdict, pythonView, STRING } = require('./operator-cli-tokens');
+
+// The Django program, for operator-cli-tokens' rule 1.
+const DJANGO_PROGRAM = /(?<![\w-])(?:manage\.py|django-admin(?:\.py)?)(?![\w-])|-m['"]?[\s,'"]+django(?![\w.-])/g;
+// Rule 2's primitives: process spawn, Django dispatch, reflection.
+const PY_PRIMITIVE = /\b(?:subprocess|os\s*\.\s*(?:system|exec\w*|spawn\w*|popen|posix_spawn\w*)|system\s*\(|exec[lv]\w*|spawn[lv]\w*|[pP]open\w*|runpy|run_path|run_module|call_command|execute_from_command_line|ManagementUtility|fetch_command|load_command_class|get_commands|management|getattr|importlib|import_module|__import__|pexpect|create_subprocess_\w+|pty|check_output|check_call)\b/;
+const DISPATCH_NAME_RE = /\b(?:call_command|load_command_class|execute_from_command_line|ManagementUtility|fetch_command)\b/g;
+
+/**
+ * Rule 3 for Django: every mention of a dispatcher name, in code or in a
+ * string, is a direct call (read by dispatchLeavesItAlone), a `def` /
+ * `class`, or a name imported plainly (`from … import call_command`, never
+ * `as cc`). And a file that binds the management MODULE itself must not
+ * reach into it by reflection (`getattr(management, name)`).
+ */
+function djangoClosure(view) {
+  // A format not read (a notebook, a template's tags) is judged on its raw
+  // text: there a call is read by rawDispatchLeavesItAlone.
+  const code = view.opaque ? view.live : view.code;
+  for (const m of view.live.matchAll(DISPATCH_NAME_RE)) {
+    if (!view.opaque && view.kinds[m.index] === STRING) return `dispatcher \`${m[0]}\` named in a string`;
+    const after = code.slice(m.index + m[0].length, m.index + m[0].length + 200);
+    if (/^\s*\(/.test(after)) continue;
+    const before = code.slice(Math.max(0, m.index - 2000), m.index);
+    if (CONSOLE_SCRIPT_RE.test(before.slice(before.lastIndexOf('\n') + 1) + m[0] + after.split('\n')[0])) continue;
+    if (/\b(?:def|class)\s+$/.test(before)) continue;
+    if (/(?:^|\n)[ \t]*from\s+[\w.]+\s+import\s+[\w\s,()\\]*$/.test(before) && !/^\s+as\b/.test(after)) continue;
+    return `dispatcher \`${m[0]}\` used other than by a direct call or a plain import`;
+  }
+  const bindsModule = /\bfrom\s+django\.core\s+import\s+[^\n]*\bmanagement\b|\bimport\s+django\.core\.management\b(?!\.)/.test(view.code)
+    || /django\.core\.management(?![\w.])/.test(view.live.replace(/\bfrom\s+django\.core\.management\s+import\b/g, ''));
+  if (bindsModule && /\b(?:getattr|vars|import_module|__import__|globals|locals)\s*\(|__dict__/.test(view.code)) return 'the management module reached by reflection';
+  return null;
+}
+
+// The framework's own executable: a console-script entry (pyproject.toml,
+// setup.cfg) mapping the program to execute_from_command_line, which reads
+// sys.argv.
+const CONSOLE_SCRIPT_RE = /^\s*["']?django-admin(?:\.py)?["']?\s*=\s*["']?django\.core\.management:execute_from_command_line["']?\s*,?\s*$/;
+
+const DJANGO = {
+  name: 'django',
+  isLang: (rel) => /\.pyw?$/.test(rel),
+  langView: pythonView,
+  program: DJANGO_PROGRAM,
+  primitive: PY_PRIMITIVE,
+  entryOk: (text, m) => {
+    const ls = text.lastIndexOf('\n', m.index) + 1;
+    let le = text.indexOf('\n', m.index); if (le === -1) le = text.length;
+    return CONSOLE_SCRIPT_RE.test(text.slice(ls, le));
+  },
+  closure: djangoClosure,
+};
+
+/**
+ * Django's own dispatcher module (django/core/management/__init__.py),
+ * named per framework: it defines call_command, load_command_class,
+ * ManagementUtility and execute_from_command_line, ManagementUtility takes
+ * `argv or sys.argv[:]`, and execute_from_command_line(argv=None) only runs
+ * ManagementUtility(argv) — so what it hands a command is exactly the
+ * argv its caller passes, and its callers are each judged.
+ */
+function isDjangoDispatcher(text) {
+  if (!DISPATCHER_DEFS.every((re) => re.test(text))) return false;
+  const code = pythonView(text).code;
+  return /^[ \t]+self\.argv\s*=\s*argv\s+or\s+sys\.argv\[:\]\s*$/m.test(code)
+    && /^def\s+execute_from_command_line\(argv=None\):\s*utility\s*=\s*ManagementUtility\(argv\)\s*utility\.execute\(\)\s*(?:\n(?=\S)|$)/m.test(code);
+}
 
 /** Raw value of a plain one-line string literal at masked/raw span, or null (prefix f/b, escapes, triple quotes). */
 function pyStringValue(maskedSpan, rawSpan) {
@@ -19,32 +87,44 @@ function pyStringValue(maskedSpan, rawSpan) {
 
 /** Step 6: does any file of the repo start this command? true = none does (proven). */
 function nobodyElseStartsIt(repo, relPath) {
+  return callerVerdict(repo, relPath).ok;
+}
+
+/** Step 6 with its reason: { ok } or { ok: false, rel, reason } — the first file that fails it. */
+function callerVerdict(repo, relPath) {
   const name = path.posix.basename(relPath, '.py');
-  if (!/^[A-Za-z_]\w*$/.test(name)) return false;
+  if (!/^[A-Za-z_]\w*$/.test(name)) return { ok: false, rel: relPath, reason: 'command name not read' };
   return cached(repo, '_operatorCliPython', `${relPath}`, () => {
     const sources = callerSources(repo);
-    if (!sources) return false;
+    if (!sources) return { ok: false, rel: null, reason: 'repo view missing or blind' };
+    const no = (rel, reason) => ({ ok: false, rel, reason });
     const n = escapeRe(name);
     const program = String.raw`(?:manage\.py|django-admin(?:\.py)?|-m['"]?[\s,'"]+django)\b`;
     const word = `(?<![\\w-])${n}(?![\\w-])`;
+    const wordRe = new RegExp(word);
+    const names = new Set([name.toLowerCase()]);
     const stringPath = new RegExp(`commands\\.${n}\\b|import_module\\s*\\(\\s*["']\\.?${n}["']`);
     const dir = path.posix.dirname(relPath);
     for (const s of sources) {
       const python = /\.pyw?$/.test(s.rel);
-      if (spawnsCommand(s.text, program, word, !python && s.kind !== 'other')) return false;
+      if (spawnsCommand(s.text, program, word, !python && s.kind !== 'other')) return no(s.rel, 'a command line or spawn names it');
       if (s.kind === 'prose') continue;
-      if (stringPath.test(s.text)) return false;
-      if (!python) { if (!rawDispatchLeavesItAlone(s.text, name)) return false; continue; }
-      const code = cached(repo, '_operatorCliPyMask', s.rel, () => stripPythonStringsAndComments(s.text));
-      if (!dispatchLeavesItAlone(code, s.text, name)) return false;
-      if (s.rel === relPath) continue;
-      if (new RegExp(`\\bcommands\\s*\\.\\s*${n}\\b`).test(code)) return false;
-      for (const imp of code.matchAll(/\bfrom\s+[\w.]*\bcommands\s+import\s+(\([^)]*\)|[^\n]*)/g)) {
-        if (new RegExp(`\\b${n}\\b`).test(imp[1])) return false;
+      if (s.rel !== relPath && !(python && isDjangoDispatcher(s.text))) {
+        const v = tokenVerdict(s, DJANGO, names, wordRe);
+        if (v) return no(v.rel, v.reason);
       }
-      if (path.posix.dirname(s.rel) === dir && new RegExp(`\\bfrom\\s+\\.\\s*${n}\\b|\\bfrom\\s+\\.\\s+import\\s+(?:\\([^)]*|[^\\n]*)\\b${n}\\b`).test(code)) return false;
+      if (stringPath.test(s.text)) return no(s.rel, 'its module named by a string path');
+      if (!python) { if (!rawDispatchLeavesItAlone(s.text, name)) return no(s.rel, 'a dispatch call not read as another command'); continue; }
+      const code = cached(repo, '_operatorCliPyMask', s.rel, () => stripPythonStringsAndComments(s.text));
+      if (!dispatchLeavesItAlone(code, s.text, name)) return no(s.rel, 'a dispatch call not read as another command');
+      if (s.rel === relPath) continue;
+      if (new RegExp(`\\bcommands\\s*\\.\\s*${n}\\b`).test(code)) return no(s.rel, 'its module imported');
+      for (const imp of code.matchAll(/\bfrom\s+[\w.]*\bcommands\s+import\s+(\([^)]*\)|[^\n]*)/g)) {
+        if (new RegExp(`\\b${n}\\b`).test(imp[1])) return no(s.rel, 'its module imported');
+      }
+      if (path.posix.dirname(s.rel) === dir && new RegExp(`\\bfrom\\s+\\.\\s*${n}\\b|\\bfrom\\s+\\.\\s+import\\s+(?:\\([^)]*|[^\\n]*)\\b${n}\\b`).test(code)) return no(s.rel, 'its module imported');
     }
-    return true;
+    return { ok: true };
   });
 }
 
@@ -109,4 +189,4 @@ function rawDispatchLeavesItAlone(raw, name) {
   return true;
 }
 
-module.exports = { pyStringValue, nobodyElseStartsIt };
+module.exports = { pyStringValue, nobodyElseStartsIt, callerVerdict };

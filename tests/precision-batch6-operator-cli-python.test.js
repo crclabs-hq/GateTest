@@ -223,6 +223,48 @@ describe('POSITIVE CONTROL — the repo itself starts the command with input it 
   });
 });
 
+describe('POSITIVE CONTROL — PR #6991 review: the caller step fails closed on tokens, not on call forms', () => {
+  const withFile = (rel, body) => findings({ [CMD]: SHELL, [rel]: body });
+  const view = (body) => `import subprocess, sys\n\ndef hook(request):\n${body}\n`;
+  it('the five reviewer inputs: a dispatcher alias, getattr of the dispatcher, a computed command slot, the program bound to a name, black\'s one-argument-per-line layout', () => {
+    assert.deepStrictEqual(withFile('app/views.py', 'from django.core.management import call_command as cc\n\ndef v(request):\n    cc("shell", command=request.POST["c"])\n'), both('error'));
+    assert.deepStrictEqual(withFile('app/views.py', 'from django.core import management\n\ndef v(request):\n    getattr(management, "call_command")("shell", command=request.POST["c"])\n'), both('error'));
+    assert.deepStrictEqual(withFile('app/views.py', view('    subprocess.run([sys.executable, "manage.py", request.POST["cmd"]], input=request.body)')), both('error'));
+    assert.deepStrictEqual(withFile('app/views.py', 'import subprocess, sys\nMANAGE = "manage.py"\nCMD = "shell"\n\ndef v(request):\n    subprocess.run([sys.executable, MANAGE, CMD], input=request.body)\n'), both('error'));
+    assert.deepStrictEqual(withFile('app/views.py', view('    subprocess.run(\n        [\n            sys.executable,\n            "manage.py",\n            "shell",\n        ],\n        input=request.body,\n    )')), both('error'));
+  });
+
+  it('the program in a file with no spawn, a format hole after it, `-m django`, the management module reached by reflection, a dispatcher handed on', () => {
+    assert.deepStrictEqual(withFile('app/settings.py', 'MANAGE = "manage.py"\n'), both('error'));
+    assert.deepStrictEqual(withFile('app/ops.py', 'CMD = "python manage.py %s" % name\n'), both('error'));
+    assert.deepStrictEqual(withFile('app/ops.py', 'import subprocess, sys\n\ndef run(cmd, body):\n    subprocess.run([sys.executable, "-m", "django", cmd], input=body)\n'), both('error'));
+    assert.deepStrictEqual(withFile('app/ops.py', 'from django.core import management\n\ndef run(name, **kw):\n    getattr(management, name)(**kw)\n'), both('error'));
+    assert.deepStrictEqual(withFile('app/ops.py', 'from django.core.management import call_command\n\nrun = call_command\n'), both('error'));
+    // Each caught by one guard alone: the program followed by THIS command (no primitive in the file),
+    // a dispatcher imported under another name, a shell script binding the program to a variable.
+    assert.deepStrictEqual(withFile('app/settings.py', 'HOOK = "python manage.py shell -c"\n'), both('error'));
+    assert.deepStrictEqual(withFile('app/settings.py', 'HOOK = """python manage.py\nshell -c"""\n'), both('error'));
+    assert.deepStrictEqual(withFile('app/views.py', 'from django.core.management import call_command as cc\n\ndef v(request):\n    cc(request.POST["cmd"])\n'), both('error'));
+    assert.deepStrictEqual(withFile('ops/run.sh', 'M=./manage.py\npython $M shell < "$1"\n'), both('error'));
+  });
+
+  it('still a warning: the program naming another command, a docstring, "a shell" in prose, the console-script entry, a project template, the dispatcher module', () => {
+    assert.deepStrictEqual(withFile('app/management/commands/sync.py', 'import subprocess\n"""Run it through ``django-admin``."""\n\nHELP = "Run \'python manage.py migrate\' first."\nMORE = "Then open a shell."\n'), both('warning'));
+    assert.deepStrictEqual(withFile('pyproject.toml', '[project.scripts]\ndjango-admin = "django.core.management:execute_from_command_line"\n'), both('warning'));
+    assert.deepStrictEqual(withFile('app/project_template/manage.py-tpl', 'from django.core.management import execute_from_command_line\nos.environ.setdefault("DJANGO_SETTINGS_MODULE", "{{ project_name }}.settings")\nexecute_from_command_line(sys.argv)\n'), both('warning'));
+    const dispatcher = [
+      'import sys', '', 'def call_command(command_name, *args, **options):', '    return load_command_class("x", command_name).execute(*args, **options)', '',
+      'def load_command_class(app_name, name):', '    return name', '', 'class ManagementUtility:', '    """The logic of django-admin and manage.py."""',
+      '    def __init__(self, argv=None):', '        self.argv = argv or sys.argv[:]', '        self.prog_name = "python -m django"', '', '    def execute(self):', '        self.fetch_command(self.argv[1]).run_from_argv(self.argv)', '',
+      'def execute_from_command_line(argv=None):', '    """Run a ManagementUtility."""', '    utility = ManagementUtility(argv)', '    utility.execute()', '',
+    ].join('\n');
+    assert.deepStrictEqual(withFile('django/core/management/__init__.py', dispatcher), both('warning'));
+    // Not the dispatcher once ManagementUtility takes argv from anywhere but its caller or sys.argv:
+    // then its own `python -m django` is a program token like any other file's.
+    assert.deepStrictEqual(withFile('django/core/management/__init__.py', dispatcher.replace('self.argv = argv or sys.argv[:]', 'self.argv = argv or fetch_argv()')), both('error'));
+  });
+});
+
 describe('POSITIVE CONTROL — a one-line loop that rewrites the option after the call', () => {
   it('`for … : exec(options["command"]); options.update(…)` on one line is an error', () => {
     const src = edit(19, '        for _ in range(2): exec(options["command"]); options.update(command=fetch())\n        if options["command"]:');

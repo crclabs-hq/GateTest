@@ -67,7 +67,11 @@ function callerSources(repo) {
   let view;
   try { view = repo.texts(); } catch { return null; }
   if (!view || view.blind || !Array.isArray(view.sources)) return null;
-  return view.sources.map((s) => ({ rel: s.rel, text: s.text, kind: fileKind(s.rel) }));
+  // Once per view: the token reading keeps each file's parsed view on its source.
+  if (repo._operatorCliSources && repo._operatorCliSources.view === view) return repo._operatorCliSources.list;
+  const list = view.sources.map((s) => ({ rel: s.rel, text: s.text, kind: fileKind(s.rel) }));
+  repo._operatorCliSources = { view, list };
+  return list;
 }
 
 /** One answer per (proof, key) per run, kept on the repo object. */
@@ -206,4 +210,4 @@ function lineOf(starts, at) {
   return lo;
 }
 
-module.exports = { fileKind, callerSources, cached, closeOf, splitArgs, escapeRe, spawnsCommand, lineOf };
+module.exports = { fileKind, callerSources, cached, closeOf, splitArgs, escapeRe, spawnsCommand, lineOf, literalCommandLine };
