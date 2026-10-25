@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { SupportConversation } from "./support/SupportConversation";
+import { watchSupportOwner } from "./support/ownerWatch";
 
 /** Pages that ARE the conversation, where a second copy would be noise. */
 const HIDDEN_ON = ["/support"];
@@ -24,6 +25,10 @@ export function ChatWidget() {
   const [open, setOpen] = useState(false);
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const returnFocus = useRef(false);
+
+  // Every page, /support included (before the early return below): other
+  // tabs' /api/auth/me reads can clear this tab's account copy.
+  useEffect(() => watchSupportOwner(), []);
 
   // The launcher is re-mounted when the panel closes, so focus moves to it
   // after that render, not in the handler that closed the panel.

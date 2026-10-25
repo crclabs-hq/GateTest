@@ -34,6 +34,16 @@ const STOPWORDS = new Set((
 ).split(' '));
 
 /**
+ * Words that name a kind of offering without saying which: "free plan?",
+ * "Is there a free version?", "is there a free tier", "the cheapest plan".
+ * They still score, but they do not count toward the coverage rule
+ * (MIN_TERMS_MATCHED, below) and never qualify a fact alone — the question
+ * is about the OTHER word. "Is there an enterprise plan?" is therefore a
+ * question about "enterprise", which no fact covers. Stemmed forms.
+ */
+const GENERIC = new Set(['plan', 'version', 'tier', 'option', 'edition', 'package', 'offering']);
+
+/**
  * Ways of asking the price, folded to the one term "price" — the word the
  * price facts' titles use. The one definition: terms() applies it to the
  * question AND to every fact and topic hint, so both sides agree.
@@ -44,7 +54,15 @@ const STOPWORDS = new Set((
  * charges are refund facts, not prices.
  */
 const PRICE_PHRASES = /\b(?:how much|charge for|charges for)\b/g;
-const SYNONYMS = Object.freeze({ cost: 'price', pric: 'price', fee: 'price', pay: 'price' });
+const SYNONYMS = Object.freeze({
+  cost: 'price', pric: 'price', fee: 'price', pay: 'price',
+  // "the cheapest plan" asks for prices.
+  cheap: 'price', cheaper: 'price', cheapest: 'price', expensive: 'price',
+  // The words the facts use for a period (fix/support-retrieval-routing):
+  // "monthly plan price" → "US$49 per month"; "session length" → "How long
+  // a sign-in lasts".
+  monthly: 'month', length: 'long', duration: 'long',
+});
 
 function canonical(stemmed) {
   return Object.prototype.hasOwnProperty.call(SYNONYMS, stemmed) ? SYNONYMS[stemmed] : stemmed;
@@ -106,8 +124,39 @@ const MIN_SCORE = 3;
  * title, and "Do you support GitLab?" the support address — weakly related
  * facts quoted as if they answered. With none left, the reply says it
  * cannot answer and gives the address (engine.js factsOnlyBody).
+ *
+ * GENERIC words and topic hints do not count: a hint is a word the fact
+ * never uses ("cancel" for the refund facts), so "how do I cancel a
+ * running scan?" matched every refund fact with "scan" in its title on
+ * "cancel" + "scan" — one real word.
  */
 const MIN_TERMS_MATCHED = 2;
+
+/**
+ * The fallback, only when no fact meets the coverage rule: a fact whose
+ * title or name is the ONLY one in the sheet to use one of the question's
+ * words — "session" names session.length alone, "free" refunds.free-cli-tool
+ * — and only when every other word of the question is one the sheet uses
+ * somewhere (or a GENERIC word). A word the sheet never uses ("COBOL",
+ * "GitLab", "enterprise", "weather") means the question is about something
+ * no fact covers, and it gets the can't-answer line.
+ */
+const FALLBACK_MAX_FACTS_PER_TERM = 1;
+
+function scoreEntry(entry, q) {
+  let score = 0;
+  const matched = new Set();
+  const titled = new Set();
+  for (const t of q) {
+    if (entry.strong.has(t)) score += 3;
+    else if (entry.weak.has(t)) score += 1;
+    if (entry.hints.has(t)) score += 1;
+    if (GENERIC.has(t)) continue;
+    if (entry.strong.has(t) || entry.weak.has(t)) matched.add(t);
+    if (entry.strong.has(t)) titled.add(t);
+  }
+  return { score, matched, titled };
+}
 
 /**
  * The facts most relevant to `question`, best first, each with its score.
@@ -120,22 +169,29 @@ function retrieve(question, { limit = 4, extra = [] } = {}) {
   const q = terms(question);
   if (q.length === 0) return [];
   const pool = [...index(), ...extra.map(indexFact)];
-  const needed = Math.min(MIN_TERMS_MATCHED, new Set(q).size);
-  const scored = [];
-  for (const entry of pool) {
-    let score = 0;
-    const matched = new Set();
-    for (const t of q) {
-      if (entry.strong.has(t)) score += 3;
-      else if (entry.weak.has(t)) score += 1;
-      if (entry.hints.has(t)) score += 1;
-      if (entry.strong.has(t) || entry.weak.has(t) || entry.hints.has(t)) matched.add(t);
-    }
-    if (score >= MIN_SCORE && matched.size >= needed) scored.push({ fact: entry.fact, score });
-  }
-  return scored
+  const specific = new Set(q.filter((t) => !GENERIC.has(t)));
+  // A question of generic words only ("plans?") is about them.
+  const needed = specific.size === 0 ? 1 : Math.min(MIN_TERMS_MATCHED, specific.size);
+  const scoredAll = pool.map((entry) => ({ entry, ...scoreEntry(entry, q) }));
+  let picked = scoredAll.filter(({ score, matched }) => score >= MIN_SCORE && (specific.size === 0 ? score > 0 : matched.size >= needed));
+  // A fact whose title names fewer of the question's words than the best
+  // one's is a weaker answer, not a second one: "How much is a Quick Scan?"
+  // quoted the Full and Forensic prices beside the Quick Scan's on "price"
+  // + "scan". Titles, not text: a long fact mentions many words in passing.
+  const best = Math.max(0, ...picked.map(({ titled }) => titled.size));
+  picked = picked.filter(({ titled }) => titled.size === best);
+  if (picked.length === 0 && specific.size > 1) picked = fallback(pool, scoredAll, specific);
+  return picked
+    .map(({ entry, score }) => ({ fact: entry.fact, score }))
     .sort((a, b) => b.score - a.score || a.fact.id.localeCompare(b.fact.id))
     .slice(0, limit);
+}
+
+function fallback(pool, scoredAll, specific) {
+  const known = (t) => pool.some((e) => e.strong.has(t) || e.weak.has(t) || e.hints.has(t));
+  if (![...specific].every(known)) return [];
+  const distinctive = [...specific].filter((t) => pool.filter((e) => e.strong.has(t)).length <= FALLBACK_MAX_FACTS_PER_TERM);
+  return scoredAll.filter(({ entry, score }) => score >= MIN_SCORE && distinctive.some((t) => entry.strong.has(t)));
 }
 
 /** Every generated fact, in sheet order. */
@@ -182,6 +238,7 @@ module.exports = {
   SHEET,
   MIN_SCORE,
   MIN_TERMS_MATCHED,
+  GENERIC,
   terms,
   retrieve,
   allFacts,

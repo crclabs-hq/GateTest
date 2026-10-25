@@ -28,6 +28,7 @@ const {
   scoreFinding,
   isBlockingCheck,
   wouldBlockFinding,
+  foldBlockingChecks,
 } = require('./confidence');
 
 // verdictSource classification (the Fifty, move 14) — ONE table (doctrine
@@ -1444,16 +1445,33 @@ class GateTestRunner extends EventEmitter {
     const passedChecks = this.results.reduce((sum, r) => sum + r.passedChecks.length, 0);
     const failedChecks = this.results.reduce((sum, r) => sum + r.failedChecks.length, 0);
     const totalErrors = this.results.reduce((sum, r) => sum + r.errorChecks.length, 0);
-    const totalBlockingErrors = this.results.reduce(
-      (sum, r) => sum + r.blockingErrorChecks.length, 0,
-    );
+    // The duplicate fold (src/core/confidence.js `foldBlockingChecks`, the
+    // one definition the corpus and the finding registry also use): several
+    // modules reporting the SAME defect on one line count once. Every
+    // module's finding stays in its result; the folded ones are stamped
+    // `foldedInto` the primary's id and listed in `blockingFolds`. A fold
+    // never empties a non-empty count (a group keeps its primary), so it
+    // never turns BLOCKED into PASSED.
+    const blockingEntries = [];
+    for (const r of this.results) {
+      for (const c of r.blockingErrorChecks) blockingEntries.push({ id: `${r.module}:${c.name}`, module: r.module, check: c });
+    }
+    const blockingFold = foldBlockingChecks(blockingEntries);
+    blockingEntries.forEach((e, i) => {
+      const p = blockingFold.primaryOf[i];
+      if (p === -1) delete e.check.foldedInto;
+      else e.check.foldedInto = blockingEntries[p].id;
+    });
+    const totalBlockingBeforeFold = blockingEntries.length;
+    const totalBlockingErrors = totalBlockingBeforeFold - blockingFold.count;
     // Blocking split by verdictSource (the Fifty, move 14) — "deterministic /
     // model-judged blocking" in the console summary. Model-judged blocking
     // is 0 unless `gate.modelVerdictsBlock` is on, since `blockingErrorChecks`
-    // already excludes model findings by default.
+    // already excludes model findings by default. A model-judged finding
+    // never folds, so every fold comes off the deterministic side.
     const totalDeterministicBlocking = this.results.reduce(
       (sum, r) => sum + r.blockingErrorChecks.filter(c => c.verdictSource !== 'model').length, 0,
-    );
+    ) - blockingFold.count;
     const totalModelJudgedBlocking = totalBlockingErrors - totalDeterministicBlocking;
     const totalSoftErrors = this.results.reduce(
       (sum, r) => sum + r.softErrorChecks.length, 0,
@@ -1851,6 +1869,11 @@ class GateTestRunner extends EventEmitter {
         failed: failedChecks,
         errors: totalErrors,
         blockingErrors: totalBlockingErrors,
+        // The duplicate fold: blocking reports before it, and how many were
+        // folded into another module's report of the same defect (listed,
+        // with module and rule, in `summary.blockingFolds`).
+        blockingErrorsBeforeFold: totalBlockingBeforeFold,
+        blockingFolded: blockingFold.count,
         // Blocking split by verdictSource (the Fifty, move 14) — the
         // console prints these as "N deterministic, M model-judged blocking".
         blockingErrorsDeterministic: totalDeterministicBlocking,
@@ -1872,6 +1895,10 @@ class GateTestRunner extends EventEmitter {
         // `gatetest --fix` can apply with no key (src/core/fixable.js).
         fixable: countFixable(this.results),
       },
+      // Every fold of the blocking count: the primary (module, rule, id),
+      // the reports folded into it, and the file:line they share. Empty when
+      // nothing folded. Each folded check also carries `foldedInto`.
+      blockingFolds: blockingFold.folds,
       // The active demotion list (the Fifty, move 08) — a static fact about
       // this run's data/rule-demotions.json, independent of whether any
       // rule on it actually fired this scan. `checks.demoted` above is the

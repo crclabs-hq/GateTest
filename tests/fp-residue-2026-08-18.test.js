@@ -438,7 +438,7 @@ describe('finding-registry — security + codeQuality innerHTML at one line fold
   it('marks the codeQuality copy as a duplicate of the security finding', () => {
     const results = [
       { module: 'security', checks: [{ name: 'security:innerHTML assignment:docs/js/x.js:10', passed: false, severity: 'error', file: 'docs/js/x.js', line: 10, message: 'innerHTML assignment', confidence: 0.9 }] },
-      { module: 'codeQuality', checks: [{ name: 'quality:innerHTML assignment detected:docs/js/x.js:10', passed: false, severity: 'error', file: 'docs/js/x.js', line: 10, message: 'innerHTML assignment detected — use textContent or sanitize at line 10', confidence: 0.9 }] },
+      { module: 'codeQuality', checks: [{ name: 'quality:innerHTML assignment detected — use textContent or sanitize:docs/js/x.js:10', passed: false, severity: 'error', file: 'docs/js/x.js', line: 10, message: 'innerHTML assignment detected — use textContent or sanitize at line 10', confidence: 0.9 }] },
     ];
     const findings = normalizeFindings(results);
     const dups = findings.filter((f) => f.duplicateOf);

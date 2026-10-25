@@ -183,6 +183,13 @@ function verdict({ manifest, shards }) {
     const { base, row } = hits[0];
     if (row.sha !== repo.sha) return nc(`repo: ${repo.name} was measured at ${row.sha} by ${base}, the manifest pins ${repo.sha} — a different commit is not this one`);
     if (typeof row.blocking !== 'number' || !Number.isFinite(row.blocking)) return nc(`repo: ${repo.name}: ${base} carries no blocking count`);
+    // A repo with planted vulnerabilities (manifest `planted`) is judged per
+    // vulnerability as well as by its floor: a row without that judgement
+    // did not measure what the manifest asks (an older script), never a pass.
+    const planted = row.planted;
+    if (repo.planted && !(planted && Array.isArray(planted.present) && Array.isArray(planted.missing))) {
+      return nc(`repo: ${repo.name}: ${base} carries no planted-vulnerability judgement, and the manifest plants ${repo.planted}`);
+    }
     counts.measured += 1;
     const environment = typeof row.environmentFindings === 'number' ? row.environmentFindings : null;
     const live = typeof row.liveAdvisories === 'number' ? row.liveAdvisories : null;
@@ -191,13 +198,20 @@ function verdict({ manifest, shards }) {
     let ok = true;
     if (bound.kind === 'ceiling') ok = row.blocking <= bound.value;
     else if (bound.kind === 'floor') ok = row.blocking >= bound.value;
+    const lostPlanted = repo.planted ? planted.missing : [];
+    const countOk = ok;
+    if (lostPlanted.length) ok = false;
     const shardBound = typeof row.ceiling === 'number' ? `ceiling ${row.ceiling}` : (typeof row.floor === 'number' ? `floor ${row.floor}` : '-');
     if (typeof row.ok === 'boolean' && row.ok !== ok) {
       problems.push(`shard: ${repo.name}: ${base} judged it ${row.ok ? 'ok' : 'FAIL'} against ${shardBound}, the manifest says ${bound.text} — the shard ran on a different manifest`);
     }
     if (!ok) {
       counts.fail += 1;
-      failures.push(`${repo.name}: ${row.blocking} blocking, ${bound.text} (${base})`);
+      if (!countOk) failures.push(`${repo.name}: ${row.blocking} blocking, ${bound.text} (${base})`);
+      if (lostPlanted.length) {
+        failures.push(`${repo.name}: planted vulnerabilit${lostPlanted.length === 1 ? 'y' : 'ies'} no longer firing on their own line: `
+          + `${lostPlanted.map((x) => `${x.id} (${x.file}:${x.line})`).join(', ')} (${base})`);
+      }
     }
     return { name: repo.name, state: ok ? 'ok' : 'FAIL', blocking: row.blocking, bound: bound.text, environment, live, shard: base };
   });
@@ -219,7 +233,7 @@ function render(v) {
   const widths = head.map((_, i) => Math.max(...table.map((row) => row[i].length)));
   const lines = table.map((row) => row.map((c, i) => (i === row.length - 1 ? c : c.padEnd(widths[i]))).join('  ').trimEnd());
   if (v.failures.length) {
-    lines.push(`failures (${v.failures.length}): a rule fired past its ceiling or recall fell under its floor`);
+    lines.push(`failures (${v.failures.length}): a rule fired past its ceiling, recall fell under its floor, or a planted vulnerability stopped firing`);
     for (const f of v.failures) lines.push(`  - ${f}`);
   }
   if (v.notChecked.length) {

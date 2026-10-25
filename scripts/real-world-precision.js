@@ -144,14 +144,92 @@ function evidenceKind(rule) {
 }
 
 /**
- * Did this finding block? The report's own `blocking` flag when it carries
- * one (findingsFromReport computes it with the runner's predicate:
- * not suppressed, not overridden, isBlockingFinding at BLOCK_THRESHOLD);
- * otherwise the gate's confidence rule on its own. One threshold, imported.
+ * Is this finding in the summary line's blocking COUNT? It blocked — the
+ * report's own `blocking` flag when it carries one (findingsFromReport
+ * computes it with the runner's predicate: not suppressed, not overridden,
+ * isBlockingFinding at BLOCK_THRESHOLD), otherwise the gate's confidence
+ * rule on its own — and it was not folded into another module's report of
+ * the same defect (`foldedInto`, the runner's one fold definition,
+ * src/core/confidence.js foldBlockingChecks, recomputed by
+ * findingsFromReport). One threshold, one fold, both imported.
  */
 function blocked(f) {
+  if (f.foldedInto) return false;
   if (typeof f.blocking === 'boolean') return f.blocking;
   return wouldBlockFinding({ severity: 'error', confidence: typeof f.confidence === 'number' ? f.confidence : 1 }, BLOCK_THRESHOLD);
+}
+
+/**
+ * The folds of one repo's blocking count, for the log and the JSON: each
+ * blocking report folded into another module's report of the same defect.
+ * Pure. Null when the report could not be read.
+ * @param {Array<{rule: string, module?: string|null, blocking?: boolean, foldedInto?: string|null, file?: string|null, line?: number|null}>|null} findings
+ * @returns {Array<{module: string|null, rule: string, file: string|null, line: number|null, into: string}>|null}
+ */
+function foldsOf(findings) {
+  if (!Array.isArray(findings)) return null;
+  return findings
+    .filter((f) => f.blocking === true && f.foldedInto)
+    .map((f) => ({ module: f.module || null, rule: f.rule, file: f.file || null, line: f.line || null, into: f.foldedInto }));
+}
+
+/**
+ * Every planted vulnerability of a recall repo, judged on its own line
+ * (2026-10-25, the duplicate fold). A floor counts findings; a count can
+ * hold while a planted vulnerability goes quiet and an unrelated finding
+ * takes its place — so each planted vulnerability that blocked when the
+ * list was written must still be in the blocking COUNT (blocked() above:
+ * blocking and not folded away) at its own file and line, by one of the
+ * rules listed for it. Pure.
+ *
+ * `expect: "blocks"` entries are judged; `expect: "not-blocking"` entries are
+ * the recall gaps, recorded so a rule that starts catching one can be
+ * promoted, and never judged. Findings null (report unreadable) → null: the
+ * caller cannot judge recall and says so.
+ * @param {Array<{id: string, file: string, line: number, expect: string, rules: Array<{module: string, rule: string}>}>} planted
+ * @param {Array<object>|null} findings
+ * @returns {{present: string[], missing: Array<{id: string, file: string, line: number, kind: string}>}|null}
+ */
+function plantedPresence(planted, findings) {
+  if (!Array.isArray(findings)) return null;
+  const present = [];
+  const missing = [];
+  for (const v of planted || []) {
+    if (v.expect !== 'blocks') continue;
+    const fires = findings.some((f) => blocked(f)
+      && f.file === v.file && f.line === v.line
+      && (v.rules || []).some((r) => r.module === f.module && r.rule === f.rule));
+    if (fires) present.push(v.id);
+    else missing.push({ id: v.id, file: v.file, line: v.line, kind: v.kind });
+  }
+  return { present, missing };
+}
+
+/**
+ * Load a repo's planted-vulnerability list (`planted` in the manifest names
+ * a file beside it). Throws — and the caller records the repo as NOT
+ * CHECKED — when the file is missing, malformed, empty of judged entries,
+ * or pinned to a different commit than the manifest: line numbers are only
+ * true at the commit they were read at.
+ * @param {{name: string, sha: string, planted?: string}} repo
+ * @param {string} dir  the manifest's directory
+ * @returns {Array<object>|null}  null when the repo has no planted list
+ */
+function loadPlanted(repo, dir) {
+  if (!repo.planted) return null;
+  const data = JSON.parse(fs.readFileSync(path.join(dir, repo.planted), 'utf8'));
+  if (data.repo !== repo.name) throw new Error(`${repo.planted} is the planted list of ${JSON.stringify(data.repo)}, not ${repo.name}`);
+  if (data.sha !== repo.sha) throw new Error(`${repo.planted} was read at ${String(data.sha).slice(0, 8)}, the manifest pins ${repo.sha.slice(0, 8)} — re-read the planted lines at the pinned commit`);
+  const vulns = Array.isArray(data.vulns) ? data.vulns : [];
+  for (const v of vulns) {
+    if (!v || typeof v.id !== 'string' || typeof v.file !== 'string' || !Number.isInteger(v.line) || v.line < 1
+      || !['blocks', 'not-blocking'].includes(v.expect)
+      || (v.expect === 'blocks' && (!Array.isArray(v.rules) || v.rules.length === 0))) {
+      throw new Error(`${repo.planted}: malformed entry ${JSON.stringify(v)}`);
+    }
+  }
+  if (!vulns.some((v) => v.expect === 'blocks')) throw new Error(`${repo.planted}: no entry is judged (expect "blocks")`);
+  return vulns;
 }
 
 /**
@@ -258,7 +336,26 @@ function judgeRepo(repo, m) {
         + 'scanner is not a better one.';
     }
   }
-  return { blocking: ruleBlocking, live, environment, softLive, softEnvironment, ok, unjudged: false, failure, note, bound };
+  // Per-vulnerability recall: every planted vulnerability on its own line.
+  let planted = null;
+  if (Array.isArray(m.planted)) {
+    planted = plantedPresence(m.planted, m.findings);
+    if (planted === null) {
+      return {
+        blocking: ruleBlocking, live, environment, softLive, softEnvironment, ok: false, unjudged: true, note, bound, planted,
+        failure: `${repo.name}: could not be measured — its planted vulnerabilities cannot be judged: the JSON report could not be read`,
+      };
+    }
+    note += `; planted ${planted.present.length}/${planted.present.length + planted.missing.length} firing on their own line`;
+    if (planted.missing.length) {
+      ok = false;
+      const lost = `${repo.name}: ${planted.missing.length === 1 ? '1 planted vulnerability no longer fires on its own line' : `${planted.missing.length} planted vulnerabilities no longer fire on their own lines`} — `
+        + planted.missing.map((v) => `${v.id} (${v.file}:${v.line}, ${v.kind})`).join('; ')
+        + '. Recall dropped on a vulnerability the corpus plants on purpose; a count that still clears the floor does not excuse it.';
+      failure = failure ? `${failure} ${lost}` : lost;
+    }
+  }
+  return { blocking: ruleBlocking, live, environment, softLive, softEnvironment, ok, unjudged: false, failure, note, bound, planted };
 }
 
 /**
@@ -522,7 +619,9 @@ function main() {
       process.stdout.write(`\n--- ${repo.name} @ ${repo.sha.slice(0, 8)}\n    ${repo.why}\n`);
       let blocking;
       let findings;
+      let planted;
       try {
+        planted = loadPlanted(repo, path.dirname(MANIFEST));
         clone(repo, dest);
         ({ blocking, findings } = scan(dest));
       } catch (err) {
@@ -540,7 +639,8 @@ function main() {
 
       // Judge rules, not today's advisory feed and not the project's own
       // test suite under our toolchain (NOT_RULE_EVIDENCE).
-      const v = judgeRepo(repo, { blocking, findings });
+      const v = judgeRepo(repo, { blocking, findings, ...(planted ? { planted } : {}) });
+      const folds = foldsOf(findings);
       if (v.unjudged) {
         // Same path as a failed clone: not a row, a "could not be measured"
         // failure — so the shard JSON stays complete, the verdict shows NOT
@@ -562,6 +662,14 @@ function main() {
         ...(typeof repo.maxBlocking === 'number' ? { ceiling: repo.maxBlocking } : {}),
         ...(typeof repo.minBlocking === 'number' ? { floor: repo.minBlocking } : {}),
         ok: v.ok,
+        // The duplicate fold: blocking reports folded into another module's
+        // report of the same defect (src/core/confidence.js
+        // foldBlockingChecks); `blocking` above counts each defect once.
+        // null = the report could not be read.
+        folds,
+        // Planted vulnerabilities (recall repos with a `planted` list):
+        // which fire on their own line, which do not. Absent otherwise.
+        ...(v.planted ? { planted: v.planted } : {}),
         // Error findings the confidence signals kept off the gate (null:
         // the JSON report could not be read, so not measured).
         softened: findings ? findings.length - blocking : null,
@@ -574,6 +682,9 @@ function main() {
       });
 
       console.log(`    ${v.ok ? 'ok  ' : 'FAIL'}   ${v.blocking} blocking (${v.bound})${v.note}`);
+      for (const f of folds || []) console.log(`    fold   ${f.file}:${f.line} [${f.module}] ${f.rule} -> ${f.into}`);
+      if (v.planted) for (const id of v.planted.present) console.log(`    planted ok   ${id}`);
+      if (v.planted) for (const x of v.planted.missing) console.log(`    planted MISSING ${x.id} (${x.file}:${x.line}, ${x.kind})`);
       if (v.failure) failures.push(v.failure);
       writeShard();
     }
@@ -684,4 +795,5 @@ if (require.main === module) main();
 module.exports = {
   clone, removeTmp, ratchetManifest, aggregateRulesByCorpus, MANIFEST,
   NOT_RULE_EVIDENCE, evidenceKind, splitFindings, judgeRepo, shardOf, parseShard, keepReport,
+  foldsOf, plantedPresence, loadPlanted,
 };

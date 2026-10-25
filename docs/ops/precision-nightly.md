@@ -100,6 +100,37 @@ the manifest no longer has, a shard whose `complete` contradicts what it
 holds (`complete: true` with an expected repo neither measured nor failed;
 `complete: false` with every repo accounted for). Red.
 
+### The duplicate fold and the planted list (2026-10-25)
+
+**One defect counts once.** When several modules report the same defect on
+the same file and line — NodeGoat's `eval of req.body.preTax` was blocking in
+crossFileTaint, security and codeQuality — the runner's "Errors: N blocking"
+count folds them into one (`foldBlockingChecks` in `src/core/confidence.js`,
+next to `isBlockingCheck`; the corpus recomputes the same fold from the report
+in `findingsFromReport`, and the finding registry folds a blocking finding by
+nothing else). Every report stays in the JSON report, stamped `foldedInto`,
+and `summary.blockingFolds` lists each fold; the shard JSON carries `folds`
+per repo and the log prints a `fold` line for each. "Same defect" is a
+listed family of (module, rule) pairs (`SAME_DEFECT_FAMILIES`) on the same
+file and line, from different modules — never same file and line alone: a
+secret and an eval() on one line stay two. A rule outside the families, a
+check without a line, an aggregate of several instances, a model verdict,
+or a secret whose type differs never folds. Measured on the corpus: 9 folds,
+8 on NodeGoat and 1 on rails (the PR that added it lists every one).
+
+**Planted vulnerabilities are judged one by one.** NodeGoat's entry names
+`reliability-corpus/nodegoat-planted.json`: every vulnerable line NodeGoat
+plants, at the pinned commit. Each `expect: "blocks"` entry must be in the
+blocking count — blocking and not folded away — at its own file and line,
+by one of its listed rules; one missing is a **FAIL** (`NodeGoat: 1 planted
+vulnerability no longer fires on its own line — ssrf-research-url
+(app/routes/research.js:16, …)`) even when the count clears the floor, and a
+shard row without the judgement is **NOT CHECKED**. `expect: "not-blocking"`
+entries are the recall gaps, recorded and never judged. The fold took
+NodeGoat from 41 to 33 rule findings with no rule changed, so the floor was
+re-baselined 40 → 33 (`floorReason` in the manifest) after all nine judged
+vulnerabilities were measured firing on their own lines.
+
 ### Worked example: gin, 2026-10-24
 
 On main `a4056b18` the whole-corpus run said `REAL-WORLD PRECISION GATE:

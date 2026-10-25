@@ -158,7 +158,9 @@
       "url": "https://github.com/OWASP/NodeGoat.git",
       "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
       "why": "OWASP's deliberately vulnerable app — the recall floor",
-      "minBlocking": 40
+      "planted": "nodegoat-planted.json",
+      "minBlocking": 33,
+      "floorReason": "2026-10-25: re-baselined 40 -> 33 by the duplicate fold (src/core/confidence.js foldBlockingChecks), which counts one defect once: each of contributions.js:32/33/34 was three blocking reports of one eval() (crossFileTaint + security + codeQuality, -6) and config/env/development.js:6 and test.js:6 two reports of one committed API key (security + secrets, -2) — 41 rule findings became 33 with no rule changed. Lowered only after proving every planted vulnerability (nodegoat-planted.json, 9 judged) still blocks on its own line after the fold; the floor is now backed by that per-vulnerability check, so a quieter scanner still fails here even when the count holds."
     }
   ]
 }
