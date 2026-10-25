@@ -42,7 +42,8 @@
  *     For stdin: `sys` is bound once, by `import sys`, and the file never
  *     rebinds sys.stdin (assignment, setattr, __dict__, sys.modules, dup2,
  *     closing fd 0).
- *  6. No other non-test, non-prose file of the repo starts THIS command
+ *  6. No non-test, non-prose file of the repo — the command's own file
+ *     included — starts THIS command
  *     (its name — the module's file name, which is how Django dispatches
  *     it — is used only to look for those callers, never to clear one):
  *     `call_command` / `fetch_command` naming it or naming any command
@@ -390,7 +391,7 @@ function nobodyElseStartsIt(repo, relPath) {
   const name = path.posix.basename(relPath, '.py');
   if (!/^[A-Za-z_]\w*$/.test(name)) return false;
   return cached(repo, '_operatorCliPython', `${relPath}`, () => {
-    const sources = callerSources(repo, relPath);
+    const sources = callerSources(repo);
     if (!sources) return false;
     const n = escapeRe(name);
     const program = String.raw`(?:manage\.py|django-admin(?:\.py)?|-m['"]?[\s,'"]+django)\b`;
@@ -401,12 +402,13 @@ function nobodyElseStartsIt(repo, relPath) {
       if (spawnsCommand(s.text, program, word) || stringPath.test(s.text)) return false;
       if (!s.rel.endsWith('.py')) continue;
       const code = cached(repo, '_operatorCliPyMask', s.rel, () => stripPythonStringsAndComments(s.text));
+      if (!dispatchLeavesItAlone(code, s.text, name)) return false;
+      if (s.rel === relPath) continue;
       if (new RegExp(`\\bcommands\\s*\\.\\s*${n}\\b`).test(code)) return false;
       for (const imp of code.matchAll(/\bfrom\s+[\w.]*\bcommands\s+import\s+(\([^)]*\)|[^\n]*)/g)) {
         if (new RegExp(`\\b${n}\\b`).test(imp[1])) return false;
       }
       if (path.posix.dirname(s.rel) === dir && new RegExp(`\\bfrom\\s+\\.\\s*${n}\\b|\\bfrom\\s+\\.\\s+import\\s+(?:\\([^)]*|[^\\n]*)\\b${n}\\b`).test(code)) return false;
-      if (!dispatchLeavesItAlone(code, s.text, name)) return false;
     }
     return true;
   });

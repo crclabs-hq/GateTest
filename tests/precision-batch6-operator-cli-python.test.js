@@ -191,6 +191,7 @@ describe('POSITIVE CONTROL — the repo itself starts the command with input it 
     assert.deepStrictEqual(withFile('app/views.py', 'from django.core.management import call_command\n\ndef run(request):\n    call_command(request.GET["cmd"], command=request.GET["code"])\n'), both('error'));
     assert.deepStrictEqual(withFile('app/hooks.py', 'cmd = load_command_class("app", "shell")\n'), both('error'));
     assert.deepStrictEqual(withFile('app/hooks.py', 'cmd = utility.fetch_command(name)\n'), both('error'));
+    assert.deepStrictEqual(findings({ [CMD]: `${SHELL}\n    def relay(self, payload):\n        call_command("shell", command=payload["code"])\n` }), both('error'));
   });
 
   it('ManagementUtility / execute_from_command_line with argv the code built', () => {

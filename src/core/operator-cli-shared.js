@@ -33,15 +33,16 @@ function isProse(rel) {
 }
 
 /**
- * The repo's non-prose sources other than `selfRel`, or null when the view
- * is missing or blind (fail closed). Each entry is `{ rel, text }`.
+ * The repo's non-prose sources — the command's own file included: a
+ * command can start itself as well as any other file can — or null when the
+ * view is missing or blind (fail closed). Each entry is `{ rel, text }`.
  */
-function callerSources(repo, selfRel) {
+function callerSources(repo) {
   if (!repo || typeof repo.texts !== 'function') return null;
   let view;
   try { view = repo.texts(); } catch { return null; }
   if (!view || view.blind || !Array.isArray(view.sources)) return null;
-  return view.sources.filter((s) => s.rel !== selfRel && !isProse(s.rel));
+  return view.sources.filter((s) => !isProse(s.rel));
 }
 
 /** One answer per (proof, key) per run, kept on the repo object. */
