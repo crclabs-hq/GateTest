@@ -44,7 +44,9 @@
  *      name — whole or any segment, scope included — read from package.json,
  *      composer.json, jsr/deno/bower.json, setup.py, setup.cfg,
  *      pyproject.toml, Cargo.toml, go.mod, pom.xml, *.csproj, *.gemspec,
- *      mix.exs or pubspec.yaml (outside the walk's excluded trees) contains
+ *      mix.exs or pubspec.yaml — package.json's productName/displayName/
+ *      build.productName included — anywhere outside installed-dependency
+ *      and cache trees (dist/, build/ and other own output ARE read) contains
  *      the product — whole phrase or first word — or is contained in it, and
  *      no own manifest's version equals the banner's (review of #6980); a
  *      repo holding a manifest type the walk does not parse, or a directory
@@ -61,7 +63,13 @@
 
 const fs = require('fs');
 const path = require('path');
-const { isExcludedDir } = require('./walk-excludes');
+const { isExcludedDir, RUNTIME_OUTPUT_DIRS } = require('./walk-excludes');
+
+// Excluded trees that hold the project's OWN output (dist/, build/, out/,
+// target/, .next/ …): a manifest there is still the repo's own — ng-packagr
+// writes dist/<lib>/package.json (review of #6980 round 3, v11). `vendor`
+// holds other people's packages and stays out.
+const OWN_OUTPUT_DIRS = new Set(RUNTIME_OUTPUT_DIRS.filter((d) => d !== 'vendor' && !d.includes('/')));
 
 const VENDORED_WRAPPER_RE = /^(?:gradlew|gradlew\.bat|mvnw|mvnw\.cmd)$/;
 
@@ -242,14 +250,20 @@ function ownPackages(projectRoot) {
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { blind = true; return; }
     for (const e of entries) {
       const full = path.join(dir, e.name);
-      if (e.isDirectory()) { if (!isExcludedDir(e.name) && e.name !== '.git') walk(full, depth + 1); continue; }
+      if (e.isDirectory()) { if ((!isExcludedDir(e.name) || OWN_OUTPUT_DIRS.has(e.name)) && e.name !== '.git') walk(full, depth + 1); continue; }
       if (!e.isFile()) continue;
       if (UNPARSED_MANIFEST_RE.test(e.name)) { blind = true; continue; }
       const text = JSON_MANIFESTS.has(e.name) || TEXT_MANIFESTS.some(([is]) => is(e.name)) ? readManifest(full) : undefined;
       if (text === undefined) continue;
       if (text === null) { blind = true; continue; }
       if (JSON_MANIFESTS.has(e.name)) {
-        try { const j = JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')); add(j.name); ver(j.version); } catch { blind = e.name !== 'deno.jsonc'; }
+        try {
+          const j = JSON.parse(text.replace(/^\s*\/\/.*$/gm, ''));
+          // Electron's productName, a VS Code extension's displayName and
+          // electron-builder's build.productName name the product too (v12).
+          for (const n of [j.name, j.productName, j.displayName, j.build && j.build.productName]) if (typeof n === 'string') add(n);
+          ver(j.version);
+        } catch { blind = true; } // a manifest that does not parse is not read: fail closed
         continue;
       }
       for (const [is, rules] of TEXT_MANIFESTS) {

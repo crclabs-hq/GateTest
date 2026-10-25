@@ -198,6 +198,30 @@ describe('vendored bundle — the repo\'s own product is never someone else\'s (
     }
   });
 
+  // Round 3 (comment 3ab0b21d).
+  it('v11: a manifest in build output (dist/, build/, out/, .next/) is still the repo\'s own', async () => {
+    const pkg = { 'package.json': '{"name":"frontend","version":"9.0.0","private":true}' };
+    for (const dir of ['dist/acme', 'build', 'out/lib', '.next/standalone']) {
+      assert.deepStrictEqual(blocking(await OWN({ ...pkg, [`${dir}/package.json`]: '{"name":"acme","version":"4.0.0"}' }), 'public/js/acme.js'), ACME_BLOCKS, dir);
+    }
+  });
+
+  it('v12: package.json productName, displayName or build.productName names the product', async () => {
+    for (const extra of ['"productName":"Acme"', '"displayName":"Acme Tools"', '"build":{"productName":"Acme"}']) {
+      assert.deepStrictEqual(blocking(await OWN({ 'package.json': `{"name":"frontend","version":"9.0.0",${extra}}` }), 'public/js/acme.js'), ACME_BLOCKS, extra);
+    }
+  });
+
+  it('a manifest that does not parse (deno.jsonc with a trailing comma) means nothing is vendored', async () => {
+    const f = await OWN({ 'package.json': '{"name":"frontend","version":"9.0.0"}', 'deno.jsonc': '{ "name": "x", }\n' });
+    assert.deepStrictEqual(blocking(f, 'public/js/acme.js'), ACME_BLOCKS);
+  });
+
+  it('still vendored: a vendor/ tree holding the product\'s own manifest (installed dependencies are not the repo\'s packages)', async () => {
+    const f = await OWN({ 'package.json': '{"name":"frontend","version":"9.0.0"}', 'vendor/acme/acme/composer.json': '{"name":"acme/acme","version":"2.1.0"}' });
+    assert.deepStrictEqual(blocking(f, 'public/js/acme.js'), ['codeQuality:6:warning', 'security:6:warning']);
+  });
+
   it('still vendored when every manifest is read and none names it (the rails Turbo shape)', async () => {
     const f = await OWN({ 'package.json': '{"name":"@shop/frontend","version":"9.0.0","private":true}', 'shop.gemspec': 'Gem::Specification.new do |s|\n  s.name = "shop"\n  s.version = "1.0.0"\nend\n' });
     assert.deepStrictEqual(blocking(f, 'public/js/acme.js'), ['codeQuality:6:warning', 'security:6:warning']);
