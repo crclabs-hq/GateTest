@@ -69,8 +69,13 @@ function closeOf(text, open) {
   return -1;
 }
 
-/** Split masked `text` at top-level commas: [{ text, at }] with offsets into `text`. */
-function splitArgs(text) {
+/**
+ * Split masked `text` at top-level commas: [{ text, at, len }] — the trimmed
+ * piece and its span in `text`. Blank pieces are dropped unless `keepEmpty`:
+ * Ruby's mask blanks a string literal to spaces, and its span (the whole
+ * blank piece) must survive so the raw literal can be read there.
+ */
+function splitArgs(text, keepEmpty = false) {
   const out = [];
   let depth = 0;
   let from = 0;
@@ -81,7 +86,8 @@ function splitArgs(text) {
     else if (k === text.length || (ch === ',' && depth === 0)) {
       const piece = text.slice(from, k);
       const lead = piece.length - piece.trimStart().length;
-      if (piece.trim()) out.push({ text: piece.trim(), at: from + lead });
+      if (piece.trim()) out.push({ text: piece.trim(), at: from + lead, len: piece.trim().length });
+      else if (keepEmpty && piece.length) out.push({ text: '', at: from, len: piece.length });
       from = k + 1;
     }
   }
@@ -111,4 +117,15 @@ function spawnsCommand(text, program, wordRe) {
   return false;
 }
 
-module.exports = { isProse, callerSources, cached, closeOf, splitArgs, escapeRe, spawnsCommand };
+/** The line holding absolute offset `at`, given ascending line `starts` (binary search). */
+function lineOf(starts, at) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= at) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
+module.exports = { isProse, callerSources, cached, closeOf, splitArgs, escapeRe, spawnsCommand, lineOf };

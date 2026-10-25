@@ -46,6 +46,7 @@ const { RUST_SPEC } = require('./language-rules/rust');
 // Proofs for the raw-line specs below (ruby, php, kotlin). The four measured
 // languages import theirs inside src/core/language-rules/.
 const idioms = require('./language-idioms');
+const { railsCommandOwnInput } = require('./operator-cli-ruby');
 
 /**
  * Skip these files & directories entirely.
@@ -77,10 +78,25 @@ const LANGUAGE_SPECS = {
       // attribute accessors do `class_eval reader, __FILE__, reader_line` and
       // `module_eval(definition.join(";"), location.path, location.lineno)`.
       // User input never arrives with its own file and line number. Five of
-      // eleven real-source hits on rails @1ec64ce were this shape; the other
-      // six (`rails runner`, `rails query`, the routes loader) evaluate what
-      // they are handed by design and stay reported.
+      // eleven real-source hits on rails @1ec64ce were this shape.
+      //
+      // `downgradeEach` — the operator's own code (decision 2026-10-25,
+      // replacing this comment's old rule that `rails runner` and `rails
+      // query` "evaluate what they are handed by design and stay reported"):
+      // a Rails command evaluating its OWN argv or piped stdin is the
+      // operator running their own code at their own terminal. The evidence
+      // is the code itself — railties runner_command.rb:38
+      // `eval($stdin.read, …)` inside `if code_or_file == "-"` of perform,
+      // and query_command.rb:84/:166 `eval(expression, …)` where every
+      // binding of `expression` traces, through private methods called only
+      // directly, to perform's argv or `$stdin.read` (verdicts #84–#86 on
+      // a4056b18, fp). Such a line stays REPORTED as a warning naming the
+      // reason; the proof (src/core/operator-cli-ruby.js) fails closed on a
+      // controller, a request, ENV, a model, a download, a replaced $stdin,
+      // dynamic dispatch, and any code in the repo that starts the command
+      // with input it chose. Eval of anything else still blocks.
       { name: 'eval', pattern: /(?<![.\w])(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"])[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error',
+        downgradeEach: railsCommandOwnInput,
         message: 'eval() of a non-literal expression — arbitrary code execution risk',
         suggestion: 'Refactor to call the target method directly; never eval user-controlled strings.' },
       // `exec` only when bare or on Kernel — `pg_conn.exec("NOTIFY #{...}")`
