@@ -310,7 +310,8 @@ describe('console — callers in any text file of the repo (review of #6980, rou
   });
 
   it('a write of an exported options constant from an inline script or a page attribute', async () => {
-    const src = 'export const DEFAULTS = { debug: false }\nexport function charge(card, opts = DEFAULTS) {\n  if (opts.debug) console.log(card);\n}\nexport const pay = (card) => charge(card, DEFAULTS);\n';
+    const src = 'export const DEFAULTS = { debug: false }\nexport function charge(card, opts) {\n  if (opts.debug) console.log(card);\n}\nexport const pay = (card) => charge(card, DEFAULTS);\n';
+    assert.deepStrictEqual(await consoleSeverities(src, { 'public/h.html': '<p>DEFAULTS are documented here.</p>\n' }), { 3: 'warning' });
     assert.deepStrictEqual(await consoleSeverities(src, { 'public/i.html': '<script>DEFAULTS.debug = true;</script>\n' }), { 3: 'error' });
     assert.deepStrictEqual(await consoleSeverities(src, { 'public/j.html': '<body onload="DEFAULTS.debug = true">\n' }), { 3: 'error' });
   });
