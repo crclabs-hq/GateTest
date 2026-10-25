@@ -23,7 +23,8 @@ import {
   answer, csrfOk, mailer, origin, passwordAuthEnabled, readFields, redirectTo,
   sessionSecret, signInCookie, store, CSRF_FAIL, UNAVAILABLE,
 } from "@/app/lib/password-auth-http";
-import { clientIp } from "@lib/client-ip";
+// The throttle key (IPv4, or the IPv6 /64): `ip` is only the throttle's key.
+import { clientKey } from "@lib/client-ip";
 import { cookies } from "next/headers";
 import { CLAIM_COOKIE, saveClaimOnSignIn } from "@/app/lib/scan-claim-server";
 
@@ -45,7 +46,7 @@ export async function POST(req: NextRequest) {
   try {
     const result = await login({
       store: store(), mail: mail.configured ? mail.send : undefined, origin: origin(),
-      email: fields.email, password: fields.password, ip: clientIp(req),
+      email: fields.email, password: fields.password, ip: clientKey(req),
     });
     if (!result.ok || !result.customer) return answer(form, result, pages);
     const cookie = signInCookie(result.customer);

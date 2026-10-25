@@ -25,7 +25,7 @@ import {
   buildAdminCookieHeader,
   buildAdminClearCookieHeader,
 } from "@/app/lib/admin-auth";
-import { clientIp } from "@lib/client-ip";
+import { clientIp, clientKey } from "@lib/client-ip";
 import {
   checkLockout,
   recordFailure,
@@ -56,13 +56,16 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // `key` is what the lockout counts (IPv4, or the IPv6 /64 so one client
+  // cannot rotate addresses); `ip` is the full address the audit row keeps.
+  const key = clientKey(req);
   const ip = clientIp(req);
   const userAgent = req.headers.get("user-agent");
 
   // Pre-flight lockout check. If the IP is already locked, return 429
   // without even comparing the password (cheaper than the constant-time
   // HMAC + adds no signal to the attacker beyond "still locked").
-  const lockoutState = await checkLockout(ip);
+  const lockoutState = await checkLockout(key);
   if (lockoutState.locked) {
     await recordLockedRejection(ip, userAgent);
     const retryAfterSec = lockoutState.lockedUntil
@@ -86,13 +89,13 @@ export async function POST(req: NextRequest) {
     const jitter = 1500 + Math.floor(Math.random() * 1000);
     await Promise.all([
       new Promise((r) => setTimeout(r, jitter)),
-      recordFailure(ip, userAgent),
+      recordFailure(key, userAgent, ip),
     ]);
     return NextResponse.json({ error: "Invalid password" }, { status: 401 });
   }
 
   // Success — clear failure counter, write audit row.
-  await recordSuccess(ip, userAgent);
+  await recordSuccess(key, userAgent, ip);
 
   const response = NextResponse.json({ ok: true });
   response.headers.set("Set-Cookie", buildAdminCookieHeader());

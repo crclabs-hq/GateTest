@@ -45,8 +45,16 @@ describe('admin-lockout — the key cannot be chosen by the client', () => {
     const lockout = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'admin-lockout.ts'), 'utf8');
     const route = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'api', 'admin', 'auth', 'route.ts'), 'utf8');
     assert.doesNotMatch(lockout, /function\s+clientIp\b|x-forwarded-for/i);
-    assert.match(route, /import\s*\{\s*clientIp\s*\}\s*from\s*["']@lib\/client-ip["']/);
+    assert.match(route, /import\s*\{\s*clientIp,\s*clientKey\s*\}\s*from\s*["']@lib\/client-ip["']/);
+    assert.match(route, /const key = clientKey\(req\);/);
     assert.match(route, /const ip = clientIp\(req\);/);
+  });
+
+  it('CONTROL PAIR — an IPv6 attacker rotating inside its /64 stays on one lockout key; another /64 is another key (review N2)', () => {
+    const { clientKey } = require('../lib/client-ip');
+    const keys = new Set(['::1:1', '::2:2', '::ffff:3'].map((tail) => clientKey(viaProxy(undefined, `2001:db8:7:7${tail}`), { env })));
+    assert.deepStrictEqual([...keys], ['2001:db8:7:7::/64']);
+    assert.strictEqual(clientKey(viaProxy(undefined, '2001:db8:7:8::1'), { env }), '2001:db8:7:8::/64');
   });
 });
 
@@ -106,9 +114,13 @@ describe('admin-lockout — route integration shape', () => {
     assert.match(ROUTE, /1500\s*\+\s*Math\.floor\(Math\.random\(\)\s*\*\s*1000\)/);
   });
 
-  it('records audit rows on success / failure / locked', () => {
-    assert.match(ROUTE, /recordSuccess\(ip,/);
-    assert.match(ROUTE, /recordFailure\(ip,/);
+  it('records audit rows on success / failure / locked — counting the key, auditing the full address', () => {
+    assert.match(ROUTE, /recordSuccess\(key, userAgent, ip\)/);
+    assert.match(ROUTE, /recordFailure\(key, userAgent, ip\)/);
     assert.match(ROUTE, /recordLockedRejection\(ip,/);
+    const LOCKOUT = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'admin-lockout.ts'), 'utf8');
+    assert.match(LOCKOUT, /recordFailure\(ip: string, userAgent: string \| null, auditIp: string = ip\)/);
+    assert.match(LOCKOUT, /VALUES \(\$\{auditIp\}, 'fail'/);
+    assert.match(LOCKOUT, /VALUES \(\$\{auditIp\}, 'success'/);
   });
 });

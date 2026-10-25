@@ -207,6 +207,19 @@ describe("createLimiter", () => {
     const other = await guard(viaProxy("203.0.113.7", "198.51.100.9"));
     assert.equal(other.allowed, true, "naming the limited client must not charge another client's request to it");
   });
+
+  // Review N2: one IPv6 subscriber holds a whole /64; keying on the /128 let
+  // a single client rotate into a fresh bucket per request.
+  test("CONTROL PAIR — rotating IPv6 addresses inside one /64 shares a bucket; another /64 does not", async () => {
+    const clock = fakeClock();
+    const { guard } = createLimiter({ windowMs: 60_000, maxRequests: 2, now: clock.fn });
+    const from = (addr) => makeReq({ "x-forwarded-for": addr });
+
+    assert.equal((await guard(from("2001:db8:5:5::1"))).allowed, true);
+    assert.equal((await guard(from("2001:db8:5:5::2"))).allowed, true);
+    assert.equal((await guard(from("2001:db8:5:5:ffff::3"))).allowed, false, "a third address in the same /64 is the same client");
+    assert.equal((await guard(from("2001:db8:5:6::1"))).allowed, true, "control: the next /64 is a different client");
+  });
 });
 
 // ─── PRESETS sanity ──────────────────────────────────────────────────────────

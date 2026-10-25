@@ -253,7 +253,14 @@ that appends (the Tallrig gateway placed in FRONT of Traefik, or Cloudflare
 proxying turned on) → `GATETEST_TRUSTED_PROXY_HOPS=2`, or list its ranges in
 `GATETEST_TRUSTED_PROXY_CIDRS`; the gateway REPLACING Traefik → still 1.
 Too low a number keys every request on the proxy's own address (one shared
-bucket); too high lets a client choose its key again.
+bucket); too high lets a client choose its key again. The accepted range is
+1–16 (there is no 0: route handlers have no socket, and with no proxy Next
+fills the header itself). When the computed key is loopback, private
+(including the Docker bridge gateway), CGNAT, link-local, unique-local or
+`unknown`, the app logs `[client-ip] … GATETEST_TRUSTED_PROXY_HOPS /
+GATETEST_TRUSTED_PROXY_CIDRS …` once per kind — in production that line means
+the number no longer matches the front door. Limits and the lockout key IPv6
+clients on their /64; audit rows keep the full address.
 
 `blue-green-restart.sh` calls an external command,
 `PULL_DEPLOY_PROXY_SWITCH_CMD` (default `scripts/deploy/switch-proxy.sh`),
