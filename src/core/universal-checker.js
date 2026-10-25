@@ -77,9 +77,33 @@ const LANGUAGE_SPECS = {
       // attribute accessors do `class_eval reader, __FILE__, reader_line` and
       // `module_eval(definition.join(";"), location.path, location.lineno)`.
       // User input never arrives with its own file and line number. Five of
-      // eleven real-source hits on rails @1ec64ce were this shape; the other
-      // six (`rails runner`, `rails query`, the routes loader) evaluate what
-      // they are handed by design and stay reported.
+      // eleven real-source hits on rails @1ec64ce were this shape.
+      //
+      // Operator-run CLI eval (`rails runner`, `rails query`; django's
+      // `manage.py shell` under python:exec) — measured, 2026-10-25, PR
+      // #6991. A command evaluating ONLY its own argv or piped stdin is the
+      // operator running their own code: a defensible exemption in principle.
+      // It is not taken, because its proof must also show nothing in the
+      // repo starts the command with input it chose, and a fail-closed form
+      // of that (any spawn whose program or command slot is not a literal;
+      // the program named in a file that can spawn) does not hold on the
+      // repos that ship these commands. Their own code spawns processes with
+      // computed arguments: railties test_unit/runner.rb:51
+      // `system("rails", test_command, *argv, …)`, command/helpers/editor.rb
+      // `system(*Shellwords.split(editor), …)`, activerecord
+      // abstract_adapter.rb `exec full_path_command, *args` and tasks
+      // `Kernel.system(cmd, *args)`, activesupport `PTY.spawn(*command)`;
+      // django core/management/utils.py `subprocess.run([black_path, …])`,
+      // db/backends/base/client.py `subprocess.run(args, …)`,
+      // utils/autoreload.py, db/backends/mysql/creation.py. An enumerated
+      // proof missed forms in four review rounds; a structural one clears
+      // nothing. So runner_command.rb:38 and query_command.rb:84/:166 (and
+      // django shell.py:262/:272) stay REPORTED as errors — verdicts #70,
+      // #71, #84–#86 are unchanged; nothing is exempted. The
+      // routes loader (actionpack mapper.rb:1840) is a file loader, not
+      // operator input, and is not this question. The ten review inputs
+      // that broke the enumerated proof are pinned as blocking in
+      // tests/precision-operator-cli-eval-blocks.test.js.
       { name: 'eval', pattern: /(?<![.\w])(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"])[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error',
         message: 'eval() of a non-literal expression — arbitrary code execution risk',
         suggestion: 'Refactor to call the target method directly; never eval user-controlled strings.' },
