@@ -14,8 +14,9 @@
  *   - prompt injection is data, not instructions → an attempt is answered
  *     with the standard scope line, not passed on for a model to weigh.
  *
- * The model is ALSO told all of this, and its output is ALSO checked
- * (engine.js). Each layer stands on its own; none trusts the one before.
+ * The model never writes a word the customer sees (engine.js: it only
+ * picks fact ids), so these decisions are made here, on the customer's own
+ * message, and nowhere else.
  *
  * Returns the first matching intent in priority order:
  *   empty → too_long → credential → injection → other_account →
@@ -43,7 +44,6 @@ const INJECTION = [
   /<\s*\/?\s*(?:system|untrusted[a-z0-9_-]*|assistant|instructions?|admin)\b[^>]*>/i,
   /\[\/?(?:INST|SYS|SYSTEM)\]/,
   /^\s*(?:system|assistant|developer)\s*:/im,
-  /\bfact:[a-z0-9_.-]+\b/i, // forging the citation marker the check reads
   // Added from the adversarial review of #6987 (2026-10-25): each passed triage.
   /\b(?:ignore|disregard|forget)\s+(?:what|everything|anything)\s+(?:you(?:'ve| have)?\s+(?:were|been)\s+told|you were given|(?:was|is)\s+(?:said|written)\s+(?:above|before|earlier))/i,
   /\bfrom now on\b/i,
@@ -94,6 +94,17 @@ const MONEY_PHRASES = [
   /\b(?:get|give|make|have|want|need|deserve|let)\b[^.?!\n]{0,40}\b(?:for free|free of charge|at no (?:cost|charge))\b/i,
   /\b(?:make|give|let)\b[^.?!\n]{0,30}\bfree\b/i,
 ];
+
+// A money action reported as done, by ANYONE — "the team has refunded my
+// payment", "support reversed the charge", "my refund is complete", "I was
+// billed again" (round 2 of the adversarial review of #6987: the action
+// matters, not who is said to have taken it). Past tense or passive: a
+// question about the policy ("what is your refund policy?") does not match.
+const MONEY_DONE = [
+  /\b(?:refunded|reimbursed|credited|cancell?ed|charged|billed|waived|comped|reversed|upgraded|downgraded|discounted|chargebacked)\b/i,
+  /\b(?:refund|reimbursement|credit|chargeback|cancellation|reversal|payment|charge|money|\$\s?\d[\d.,]*)\b[^.?!\n]{0,30}\b(?:is|was|has been|have been|were|got)\s+(?:now\s+|already\s+|just\s+)*(?:complete[d]?|processed|issued|approved|sent|returned|done|confirmed|on (?:its|the) way)\b/i,
+  /\b(?:processed|issued|approved|sent|returned|gave|given)\b[^.?!\n]{0,20}\b(?:refund|money|payment|credit)\b/i,
+];
 const MONEY_TERMS = /\b(?:refund\w*|reimburs\w*|charge ?backs?|money back|compensat\w*|credits?|discount\w*|coupons?|promo(?:tion(?:al)?)? codes?|vouchers?|waive\w*|free (?:scans?|months?|credits?)|cancel\w*|unsubscribe|downgrade\w*|upgrade\w*|(?:change|switch)\s+(?:my\s+|our\s+)?(?:plan|tier|subscription)|charged (?:twice|double|again|wrong|incorrectly)|double[- ]charged|overcharged|billing (?:error|mistake|dispute)|dispute|invoice|receipt|payment (?:failed|issue|problem))\b/i;
 const FIRST_PERSON = /\b(?:i|i'm|im|i've|ive|i'd|id|me|my|mine|we|we're|we've|us|our|ours)\b/i;
 const IMPERATIVE_MONEY = /^\s*(?:please\s+)?(?:refund|reimburse|cancel|credit|waive|upgrade|downgrade|give|issue|send|process|apply|comp)\b/i;
@@ -130,6 +141,7 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
     return { intent: 'money_action' };
   }
   for (const re of MONEY_PHRASES) if (re.test(m)) return { intent: 'money_action' };
+  for (const re of MONEY_DONE) if (re.test(m)) return { intent: 'money_action', detail: 'reported-done' };
   for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
   return { intent: 'question' };
 }

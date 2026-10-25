@@ -12,8 +12,7 @@
 
 const { withUsageLedger } = require('./medic-deps');
 
-/** A model reply in the Messages API shape, carrying the structured answer. */
-function reply(answer, { confidence = 'high', handoff = false, handoffReason = 'none', model = null, stop = 'end_turn', usage = null } = {}) {
+function modelBody(text, { model = null, stop = 'end_turn', usage = null } = {}) {
   return {
     kind: 'response',
     status: 200,
@@ -25,17 +24,34 @@ function reply(answer, { confidence = 'high', handoff = false, handoffReason = '
       stop_reason: stop,
       content: [
         { type: 'thinking', thinking: '' },
-        { type: 'text', text: JSON.stringify({ answer, confidence, handoff, handoff_reason: handoffReason }) },
+        { type: 'text', text },
       ],
       usage: usage || { input_tokens: 1200, output_tokens: 150, cache_creation_input_tokens: 0, cache_read_input_tokens: 6000 },
     },
   };
 }
 
+/**
+ * A model reply carrying a fact CHOICE — the only thing the support model
+ * returns (lib/support/model.js CHOICE_SCHEMA): an intent, fact ids and a
+ * confidence. It writes no text the customer sees.
+ */
+function choose(factIds = [], { intent = 'answer', confidence = 'high', ...rest } = {}) {
+  return modelBody(JSON.stringify({ intent, fact_ids: factIds, confidence }), rest);
+}
+
+/**
+ * A model reply whose text is whatever an attacker could make a model
+ * write: prose, the retired { answer } schema, extra fields. Never shown.
+ */
+function rawReply(text, opts = {}) {
+  return modelBody(typeof text === 'string' ? text : JSON.stringify(text), opts);
+}
+
 const httpError = (status = 529) => ({ kind: 'response', status, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } });
 const networkError = () => ({ kind: 'throw' });
 const refusal = () => ({ kind: 'response', status: 200, body: { type: 'message', stop_reason: 'refusal', content: [], usage: { input_tokens: 900, output_tokens: 0 } } });
-const truncated = () => ({ kind: 'response', status: 200, body: { type: 'message', stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"answer":"Quick' }], usage: { input_tokens: 900, output_tokens: 2048 } } });
+const truncated = () => ({ kind: 'response', status: 200, body: { type: 'message', stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"intent":"answer","fact_ids":["price.qu' }], usage: { input_tokens: 900, output_tokens: 2048 } } });
 const unparsable = () => ({ kind: 'response', status: 200, body: { type: 'message', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Sure! The price is $29.' }], usage: { input_tokens: 900, output_tokens: 20 } } });
 
 /** fetch double: answers `script` in order and records each request. Running past the script fails the test. */
@@ -103,6 +119,6 @@ function armedDeps({ script = [], env = {}, ...overrides } = {}) {
 const INPUT = Object.freeze({ conversationId: 'conv-test-1', ipKey: 'iphash-test-1', history: [], account: null });
 
 module.exports = {
-  reply, httpError, networkError, refusal, truncated, unparsable,
+  choose, rawReply, httpError, networkError, refusal, truncated, unparsable,
   scriptedFetch, memoryCounters, armedDeps, NOW, INPUT,
 };

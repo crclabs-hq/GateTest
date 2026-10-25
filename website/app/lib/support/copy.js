@@ -1,9 +1,14 @@
 'use strict';
 /**
- * What the support agent says when it is not passing on a checked model
- * answer — one definition per state, so the widget, the /support page, the
- * dashboard panel and the e-mail auto-reply (steps 3-4) say the same thing,
- * and tests pin it.
+ * Every word the support agent says that is not a fact's own stored text —
+ * one definition per state, so the widget, the /support page, the dashboard
+ * panel and the e-mail auto-reply say the same thing, and tests pin it.
+ *
+ * The model never writes customer-facing text (the orchestrator's decision
+ * after round 2 of the adversarial review of #6987). A reply is ALWAYS
+ * these fixed lines plus facts quoted verbatim (engine.js factLine), so an
+ * invented price, a synonym for "free", a borrowed citation or a claim
+ * riding on a true one cannot be shown: there is no model sentence to show.
  *
  * Honest states (Craig's non-negotiable: "when the model is off or the cap is
  * hit, the UI says so; never a fake answer"): no line here pretends a model
@@ -23,8 +28,12 @@ const COPY = Object.freeze({
   moneyAction: 'I can\'t make refunds, credits, cancellations, plan changes or any other change that involves money — a person has to do that.',
   humanRequest: 'I\'ll pass this conversation to a person.',
   notInFacts: 'I don\'t have a checked answer to that.',
-  unchecked: 'I couldn\'t give you an answer I was able to check against GateTest\'s published information.',
+  unchecked: 'I can\'t answer that from GateTest\'s published information.',
   factsIntro: 'Here is what GateTest\'s published information says:',
+  // The connective for a model-chosen answer is picked server-side from the
+  // facts chosen (engine.js leadFor): factsIntro, or this line when every
+  // chosen fact is the customer's own.
+  accountLead: 'Here is what your GateTest account shows:',
   modelOff: 'I\'m answering from GateTest\'s published information only right now.',
   modelCapped: 'I\'ve reached my limit for detailed answers for now, so I\'m answering from GateTest\'s published information only.',
   modelUnavailable: 'I can\'t give detailed answers at the moment, so I\'m answering from GateTest\'s published information only.',
@@ -50,4 +59,4 @@ function compose(result, { ticket = 'none' } = {}) {
   return parts.filter(Boolean).join('\n\n');
 }
 
-module.exports = { COPY, compose };
+module.exports = { COPY, compose, handoffLine };

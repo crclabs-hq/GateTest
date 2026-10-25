@@ -4,12 +4,12 @@
  * in support text (Craig 2026-10-22: every price or number in an answer is
  * cited from the fact sheet).
  *
- * Two callers, one extractor, so they can never disagree about what a number
- * is:
- *   - scripts/generate-support-facts.js records, for every fact, the claims
- *     its text makes (`fact.claims`);
- *   - lib/support/citations.js extracts the claims an ANSWER makes and
- *     requires each one to be among the claims of a fact that sentence cites.
+ * Since the model no longer writes customer-facing text (engine.js), every
+ * figure a customer sees is a fact's own stored text, so the guarantee is
+ * the SHEET's: scripts/generate-support-facts.js records, for every fact,
+ * the claims its text makes (`fact.claims`), and refuses to generate a
+ * sheet that states a dollar figure no tier charges, another currency, or a
+ * figure it cannot read (tests/support-facts.test.js).
  *
  * A claim is a canonical token `kind:value`:
  *   money:29        "$29", "US$29", "$29.00", "29 USD", "29 dollars"
@@ -19,8 +19,8 @@
  *   number:7        any other figure, including "seven" and "7th"
  *
  * Deliberately over-inclusive: a spelled-out "seven" is a number, and so is
- * the "one" in "one free scan". The check that consumes these fails closed,
- * so a false claim costs an escalation, never an invented fact. The only
+ * the "one" in "one free scan". The generator that consumes these fails
+ * closed, so a false claim costs a refused build, never a wrong sheet. The only
  * exclusions are phrases where the word carries no quantity at all ("no
  * one", "one of", "anyone"), and list markers at the start of a line, which
  * are formatting.
@@ -231,27 +231,6 @@ function extractClaims(text) {
   return out.sort((a, b) => a.index - b.index);
 }
 
-/**
- * May a claim in an answer stand on these fact tokens? Exact token, or —
- * for a figure — the same number where either side states no unit. A
- * figure whose fact states a DIFFERENT unit is not the same claim
- * ("90 modules" against "30/60/90-day").
- */
-function claimAllowed(token, allowed) {
-  if (allowed.has(token)) return true;
-  const m = /^number:([^:]+)(?::([a-z]+))?$/.exec(token);
-  if (!m) return false;
-  const [, n, unit] = m;
-  if (unit) return allowed.has(`number:${n}`);
-  for (const t of allowed) if (t === `number:${n}` || t.startsWith(`number:${n}:`)) return true;
-  return false;
-}
-
-/** The text a check reads: the same normalisation the extractor applies. */
-function normalisedText(text) {
-  return typeof text === 'string' ? prepare(text) : '';
-}
-
 function normaliseUnit(u) {
   const w = u.toLowerCase();
   if (w === 'mo') return 'month';
@@ -280,8 +259,6 @@ module.exports = {
   extractClaims,
   claimTokens,
   factClaims,
-  claimAllowed,
-  normalisedText,
   wordsToNumber,
   canonicalFigure,
 };

@@ -1,5 +1,5 @@
 // =============================================================================
-// SUPPORT FACT SHEET + CITED-NUMBER CHECK
+// SUPPORT FACT SHEET — the text every support reply quotes verbatim
 // =============================================================================
 // 1. The committed website/app/data/support-facts.json is exactly what
 //    scripts/generate-support-facts.js builds from the sources NOW — and a
@@ -7,8 +7,9 @@
 // 2. One definition per fact: unique ids, one price fact per tier stating
 //    exactly that tier's checkout price, and generation refuses a source that
 //    states a price no tier has.
-// 3. The claim extractor (lib/support/numbers.js) and the citation check
-//    (lib/support/citations.js), each rule with its control pair.
+// 3. The claim extractor (lib/support/numbers.js) the generator uses to hold
+//    the sheet to that rule. (The model never writes reply text — engine.js —
+//    so the sheet's own figures are the only figures a customer sees.)
 // =============================================================================
 
 const { describe, it } = require('node:test');
@@ -21,8 +22,7 @@ const ROOT = path.join(__dirname, '..');
 const GEN = path.join(ROOT, 'scripts', 'generate-support-facts.js');
 const gen = require('../scripts/generate-support-facts.js');
 const { extractClaims, factClaims } = require('../website/app/lib/support/numbers');
-const { checkCitations, sentences } = require('../website/app/lib/support/citations');
-const { factMap, retrieve, runtimeFacts, SHEET } = require('../website/app/lib/support/facts');
+const { retrieve, SHEET } = require('../website/app/lib/support/facts');
 
 const committed = fs.readFileSync(gen.OUT_PATH, 'utf8');
 
@@ -141,54 +141,6 @@ describe('extractClaims — the one definition of a figure', () => {
     assert.deepEqual(extractClaims('The scan checks security and quality.'), []);
     assert.deepEqual(extractClaims(''), []);
     assert.deepEqual(extractClaims(null), []);
-  });
-});
-
-describe('checkCitations — rule by rule', () => {
-  const facts = factMap(runtimeFacts({ env: { GATETEST_SALES_PAUSED: '0' } }));
-  it('a figure cited in its own sentence passes; markers are removed from the text', () => {
-    const r = checkCitations('The Full Scan costs US$99 as a one-time payment [fact:price.full].', facts);
-    assert.equal(r.ok, true, JSON.stringify(r.problems));
-    assert.equal(r.text, 'The Full Scan costs US$99 as a one-time payment.');
-    assert.deepEqual(r.cited, ['price.full']);
-  });
-  it('a marker after the full stop still belongs to that sentence', () => {
-    assert.equal(checkCitations('The Full Scan costs US$99. [fact:price.full] It is scan-only. [fact:tier.full]', facts).ok, true);
-  });
-  it('rule 2: a figure is never traced to a fact cited in a different sentence', () => {
-    const r = checkCitations('The Full Scan costs US$99. Prices are listed on the pricing page [fact:price.full].', facts);
-    assert.equal(r.ok, false);
-    // The figure's sentence cites nothing, so it fails as an uncited sentence.
-    assert.equal(r.problems[0].kind, 'uncited-sentence');
-  });
-  it('rule 3: a price stated for one named tier must be that tier\'s price, even when the cited fact contains it', () => {
-    const r = checkCitations('The Full Scan costs $199 [fact:tier.full].', facts);
-    assert.equal(r.ok, false);
-    assert.equal(r.problems[0].kind, 'price-attribution');
-    // control: the same figure attributed to its own tier passes
-    assert.equal(checkCitations('Scan + Fix costs US$199 [fact:price.scan_fix].', facts).ok, true);
-  });
-  it('rule 2: a figure must be in the fact the sentence cites, not merely somewhere in the sheet', () => {
-    // 30 is a real figure (session.length) but not one the cited refund section states.
-    assert.ok(SHEET.facts.find((f) => f.id === 'session.length').claims.includes('number:30:day'));
-    assert.ok(!SHEET.facts.find((f) => f.id === 'refunds.how-refunds-are-processed').claims.some((t) => t.startsWith('number:30')));
-    const r = checkCitations('Refunds reach your card within 30 days [fact:refunds.how-refunds-are-processed].', facts);
-    assert.equal(r.ok, false);
-    assert.equal(r.problems[0].kind, 'uncited-claim');
-    // control: citing the fact that holds the figure passes
-    assert.equal(checkCitations('A session lasts 30 days [fact:session.length].', facts).ok, true);
-  });
-  it('rule 1: an unknown fact id fails', () => {
-    assert.equal(checkCitations('It costs US$99 [fact:price.fulll].', facts).problems[0].kind, 'unknown-fact');
-  });
-  it('rule 1: every sentence needs a citation, figure or not (review of #6987)', () => {
-    const r = checkCitations('The Full Scan is scan-only.', facts);
-    assert.equal(r.ok, false);
-    assert.equal(r.problems[0].kind, 'uncited-sentence');
-    assert.equal(checkCitations('The Full Scan is scan-only [fact:tier.full].', facts).ok, true);
-  });
-  it('sentence splitting keeps decimals and versions whole', () => {
-    assert.deepEqual(sentences('It is US$19.50 today. Version v1.62.0 shipped!'), ['It is US$19.50 today.', 'Version v1.62.0 shipped!']);
   });
 });
 
