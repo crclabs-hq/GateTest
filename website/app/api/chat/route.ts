@@ -85,6 +85,10 @@ function eventStream(body: Record<string, unknown>): ReadableStream<Uint8Array> 
   });
 }
 
+// auth-public — public support chat for visitors who have no account yet. A
+// session, when present, only adds that customer's own read-only facts
+// (verified cookie, never the body); every request is rate limited per client
+// key, and with the agent flag off nothing is stored, mailed or sent to a model.
 export async function POST(req: NextRequest) {
   let body: unknown;
   try {
@@ -121,6 +125,7 @@ export async function POST(req: NextRequest) {
  * dashboard panel: `{ enabled: false }` means answers come from the
  * published information only and nothing is stored. No secret, no count.
  */
+// auth-public — reports only whether the agent flag is on; no secret, no count.
 export async function GET() {
   return NextResponse.json(
     { enabled: supportAgentEnabled(process.env), hint: "POST { message, conversationId? } to ask the GateTest support agent." },
