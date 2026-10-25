@@ -148,6 +148,9 @@ const CLIENT_NAME_ALLOW = [
 const MODEL_VALUE_TOKENS = [
   "'claude-sonnet-5'", "'claude-opus-5'", "'claude-opus-4-8'", "'claude-fable-5'", "'claude-mythos-5'", "'claude-haiku-4-5'",
   "'sonnet'", "'sonnet-5'", "'opus'", "'opus-5'", "'opus-4-8'", "'opus-4.8'", "'fable'", "'fable-5'",
+  // The support agent's two model ids (website/app/lib/engine-models.js SUPPORT_MODEL /
+  // SUPPORT_ESCALATION_MODEL) — request values, never rendered.
+  "'claude-haiku-5-5'", "'claude-opus-5-5'",
 ];
 const FILE_ALLOW = {
   // `--model` alias values are CLI flag values, not prose. The descriptions
