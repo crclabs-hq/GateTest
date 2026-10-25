@@ -91,6 +91,12 @@ let _bootstrapPath = null;
 function ensureBootstrapPath() {
   if (_bootstrapPath && fs.existsSync(_bootstrapPath)) return _bootstrapPath;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-sandbox-'));
+  // One bootstrap per process, reused by every sandbox run — and removed
+  // when the process ends (until 2026-10-25 every process that ran a
+  // sandbox left this dir in /tmp for good).
+  process.once('exit', () => {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* error-ok — best effort at exit; nothing left to report to */ }
+  });
   const p = path.join(dir, 'bootstrap.js');
   fs.writeFileSync(p, BOOTSTRAP_SOURCE, 'utf8');
   _bootstrapPath = p;
