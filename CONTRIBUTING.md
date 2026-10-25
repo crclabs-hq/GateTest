@@ -11,7 +11,7 @@ npm install
 (cd website && npm install)
 
 # Smoke check — both should succeed
-node --test tests/*.test.js
+npm test
 node bin/gatetest.js --list
 ```
 
@@ -22,7 +22,7 @@ Node 20 or newer is required. The gate itself has effectively zero runtime depen
 1. **Open an issue first** if the change is non-trivial. A two-sentence proposal saves both of us a wasted PR.
 2. **Branch off `main`** with a short prefix: `fix/`, `feat/`, `docs/`, `chore/`, `test/`.
 3. **Write the test first** when adding a new module or rule. Tests live in `tests/<module-name>.test.js`. Look at any existing module for the shape — `tests/secrets.test.js` is a good template.
-4. **Run the full suite locally** before pushing: `node --test tests/*.test.js`. Green means green.
+4. **Run the full suite locally** before pushing: `npm test` (`scripts/run-tests.js`, one `node --test` per file, so a file that never reports fails instead of being dropped from the count), then `node bin/gatetest.js --suite quick --parallel`. Green means green.
 5. **Open a PR** using the template. Small PRs are merged fastest; mixed-concern PRs are sent back.
 
 ## Anatomy of a module

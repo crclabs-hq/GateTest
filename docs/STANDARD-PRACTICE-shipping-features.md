@@ -21,7 +21,7 @@ In the same commit message AND the response to Craig, list every prerequisite. E
 - File / workflow versions ("requires `--auto-pr` flag = workflow v1.2+")
 - Account states ("requires gh CLI authenticated via `gh auth login`")
 - Stripe / DNS / external services
-- Vercel env vars vs GitHub secrets vs local env — which goes where
+- Box env file vs CI secrets (Gluecron repo secrets for our own CI; the customer's CI host for theirs) vs local env — which goes where (Vercel is retired: the Bible's Deployment Doctrine)
 
 ### 2. Add the prerequisite to `gatetest --doctor`
 
@@ -144,7 +144,7 @@ For this practice to actually stick:
 1. **This file is read at the start of every session** (alongside CLAUDE.md). Future Claude sessions follow this contract by reading it.
 2. **The `gatetest --doctor` command must be kept up to date.** Every new feature with a prerequisite adds its check to `src/core/doctor.js`. Without that, the feature is "shipped without doctor coverage" and doesn't pass the standard.
 3. **Craig's escape valve.** Whenever Craig asks "why isn't X working?" — the first response is to run `gatetest --doctor` and report what it found. No more guessing.
-4. **The CLAUDE.md sweep checklist gets one new item:** "After shipping any customer-facing feature, prerequisite checks added to `src/core/doctor.js`?" — to be added in a follow-up edit of the Bible.
+4. **The Bible carries the check:** CLAUDE.md POST-BUILD CHECKLIST item 7b — "a customer-facing feature with a prerequisite has its check in `src/core/doctor.js`" (added 2026-10-25; this line had promised it as a follow-up since 2026-05-15).
 
 ## What this doesn't fix
 
