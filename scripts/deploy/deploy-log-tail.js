@@ -56,6 +56,7 @@ const { stripAnsi, tailOf } = require('../../website/app/lib/heal/ci-log');
  */
 const STEPS = Object.freeze([
   'sync',
+  'toolchain',
   'build-lock',
   'npm-install-root',
   'npm-install-website',

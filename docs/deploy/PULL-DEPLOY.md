@@ -394,6 +394,57 @@ paths, so a staging build does not rewrite a tracked file (the dirty-tree
 check, exit 11); `.next-staging/` and `.next-prev/` are gitignored.
 `tests/deploy-build-swap.test.js` runs the script's own swap block.
 
+## The build's Node floor (2026-10-25)
+
+The box builds with its **own system Node**, not a pinned one. On 2026-10-25
+PR 6987 put a generator that needs Node 22.15+ (`module.registerHooks`) in
+the website `prebuild`, and every production deploy failed for an hour
+("deploy-on-box.sh exited 1") while the repository declared only
+`engines ">=20"` and nobody had measured the box's Node.
+
+Now:
+
+- `deploy-on-box.sh` step `toolchain` (before `build-lock`, before any
+  install) prints `[deploy] toolchain: node <v>, npm <v>` and **exits 17**
+  when that Node is below `website/package.json` `engines.node` (which must be
+  exactly `>=X.Y.Z`; any other shape, or an unreadable Node, is also 17). The
+  floor is read from the checkout it just synced to, so the commit being
+  built declares what it needs.
+- A successful build writes `GATETEST_BUILT_TOOLCHAIN` (`node=`, `npm=`)
+  beside `GATETEST_BUILT_COMMIT`; it moves with the build through the swap.
+- `pull-deploy.sh` adds four fields to the status line, and
+  `/api/platform-status` returns them under `lastPullDeploy` (version strings
+  or null, nothing else from the environment): `buildNode` / `buildNpm` (what
+  made the build on disk) and `deployNode` / `deployNpm` (what the last
+  deploy attempt ran with, carried from tick to tick, so a refused or failed
+  build still names the box's Node).
+
+**Why the floor is `>=20.9.0`** (`website/package.json`, private — the
+published CLI's root `engines` stays `>=20.0.0`, since the CLI does not run
+the website build). Measured 2026-10-25 by building this repository the way
+the box does (`npm run prebuild`, then `NEXT_DIST_DIR=… npm run build
+--ignore-scripts`) under the official nodejs.org linux-x64 tarballs, each
+checked against its `SHASUMS256.txt`:
+
+| Node (npm) | prebuild | next build |
+|---|---|---|
+| v20.8.1 (10.1.0) | exit 0 | **exit 1**: `You are using Node.js 20.8.1. For Next.js, Node.js version ">=20.9.0" is required.` |
+| v20.9.0 (10.1.0) | exit 0 | exit 0, `BUILD_ID` written |
+| v20.10.0 (10.2.3) | exit 0 | exit 0 |
+| v20.11.0 (10.2.4) | exit 0 | exit 0 |
+| v20.18.0 (10.8.2) | exit 0 | exit 0 |
+
+A fresh `npm ci` of the root and of `website/` under v20.9.0 / npm 10.1.0
+exits 0 (one `EBADENGINE` warning, for `eslint-visitor-keys`, a lint-only
+dependency the deploy never runs). The binding constraint is Next 16's own
+`engines.node` (`>=20.9.0`). The build-time scripts were read for newer
+APIs: the prebuild chain (`generate-build-info.js`, `generate-changelog.js`,
+`generate-fp-ledger-stats.js`) uses only `fs`, `path` and `child_process`;
+`next.config.ts` uses `import.meta.dirname` (Node 20.11 natively), but Next
+compiles the config itself, and the v20.9.0 and v20.10.0 builds pass. The
+Node-22.15 generator is no longer in the build (PR 6993). `tests/pull-deploy.test.js`
+fails if the installed Next ever declares a higher floor than ours.
+
 ## Recommended hardening: run as non-root
 
 **Today's default is `User=root`**, because `/opt/gatetest` is root-owned and
@@ -463,11 +514,11 @@ moving ends the backoff at once. After fixing the box by hand,
 retries immediately.
 
 **Which step failed** — `reason` reads `deploy-on-box.sh exited N at step S`,
-where S is one of `sync`, `build-lock`, `npm-install-root`,
+where S is one of `sync`, `toolchain`, `build-lock`, `npm-install-root`,
 `npm-install-website`, `prebuild`, `build`, `swap`, `restart`, `health`
 (`deploy-on-box.sh` prints `[deploy] step: S` at each; the list lives in
 `scripts/deploy/deploy-log-tail.js`). The public `/api/platform-status`
-shows `lastPullDeploy.failedStep` / `builtCommit` / `servingCommit` but never
+shows `lastPullDeploy.failedStep` / `builtCommit` / `servingCommit` (and the toolchain fields above) but never
 the log tail: build output can carry paths and hosts no redaction pattern
 knows. The tail is on the admin surface only — `/api/admin/ops` →
 `deploy.logTail`, shown under "Last deploy failure" in the admin Live
@@ -492,6 +543,7 @@ exit code, so each refusal has its own:
 | 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Gluecron origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
 | 15 | the build stamped a different commit into `build-info.json` than the checkout it built | `GIT_COMMIT` / `VERCEL_GIT_COMMIT_SHA` set in the deploy's environment |
 | 16 | after the restart the public `/api/platform-status` does not report the deployed commit | the restart did not take, or no restart mechanism was found — `systemctl status gatetest-web*`. If the message names `.env.local` or `platform.env`, a non-blank `GIT_COMMIT` there overrides the commit the build stamped (`app/lib/engine-build.js`): remove it |
+| 17 | step `toolchain`: the box's Node is older than `website/package.json` `engines.node`, or either cannot be read; nothing was installed or built | `lastPullDeploy.deployNode` on `/api/platform-status` names the box's Node; install a Node at or above the floor (see "The build's Node floor") |
 | 128 | a git command failed | the journal names it |
 | 1 | the install or build failed (npm / next) | the step in the reason and `logTail` on `/api/admin/ops`; the journal |
 

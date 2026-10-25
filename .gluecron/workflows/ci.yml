@@ -172,13 +172,25 @@ jobs:
 
       # A miss or a cache error is not a step failure; the install step says
       # which. Gluecron saves the path only after a fully green job.
+      # Exact key only, no `restore-keys`: a prefix restore after a Playwright
+      # upgrade brought back the old revision, the install added the new one
+      # beside it, and the saved website/.pw grew by a browser per upgrade
+      # (review of PR 7006, e7152c09).
+      # It has never hit on Gluecron (runs 456, 460, 463, 466: "cache miss for
+      # key=pw-chromium-1.60.0-r1223-linux"), and it cannot today, for two
+      # reasons on Gluecron's side (measured 2026-10-25, PR body "Item 3c"):
+      # the post-job save reads the step's RAW `with.key` — the unexpanded
+      # `${{ env.PW_CACHE_KEY }}` — so it would store under that literal
+      # string; and website/.pw r1223 is 279 MB as tar.gz, over the cache's
+      # 100 MiB cap (MAX_CACHE_BYTES), so the store answers 413. Both
+      # failures are logged only on the Gluecron server, never in this job.
+      # The step stays: it is correct as written and starts hitting when
+      # Gluecron fixes the save (the install then only checks the revision).
       - name: Chromium cache
         uses: actions/cache@v4
         with:
           path: website/.pw
           key: ${{ env.PW_CACHE_KEY }}
-          restore-keys: |
-            pw-chromium-
 
       # Install (a restored cache makes this a check of the revision dir)
       # and launch once headless. Only after both succeed is the browsers
@@ -207,7 +219,7 @@ jobs:
           set -o pipefail
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
-          echo "browser: GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
+          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
           node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite.tap
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
@@ -228,7 +240,7 @@ jobs:
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest GITHUB_RUN_ID=1
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
-          echo "browser: GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
+          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
           node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite-ci.tap
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then

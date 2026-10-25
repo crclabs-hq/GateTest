@@ -127,6 +127,9 @@ function shapeProblems(text) {
   const cache = byName['Chromium cache'] || {};
   if (!/^actions\/cache@/.test(String(cache.uses))) problems.push('Chromium cache is not actions/cache');
   if (!cache.with || cache.with.path !== 'website/.pw') problems.push('the cache path is not website/.pw');
+  // Exact key only (review of PR 7006, e7152c09): a prefix restore grows the
+  // saved website/.pw by a stale browser revision per Playwright upgrade.
+  if (cache.with && ('restore-keys' in cache.with || 'restoreKeys' in cache.with)) problems.push('the Chromium cache has restore-keys; use the exact key only');
   const upload = byName['Upload evidence'] || {};
   if (!/^actions\/upload-artifact@/.test(String(upload.uses))) problems.push('Upload evidence is not actions/upload-artifact');
   // trace.zip records request bodies (a retried admin sign-in carries the
@@ -224,6 +227,7 @@ describe(`${WORKFLOW}: shape`, () => {
       [text.replace('if ! bash scripts/ops/playwright-chromium.sh install; then', 'if ! (cd website && npx playwright install chromium); then'), /Chromium install does not use the shared/],
       [text.replace('run: bash scripts/ops/playwright-chromium.sh key', 'run: echo "PW_CACHE_KEY=pw-chromium-x" >> "$GITHUB_ENV"'), /Chromium cache key does not use the shared/],
       [text.replace('path: website/.pw', 'path: ~/.cache/ms-playwright'), /cache path/],
+      [text.replace('          key: ${{ env.PW_CACHE_KEY }}\n', '          key: ${{ env.PW_CACHE_KEY }}\n          restore-keys: |\n            pw-chromium-\n'), /restore-keys/],
       [`${text}\n        env:\n          T: \${{ secrets.X }}`, /references secrets\./],
       [text.replace('bash scripts/ops/playwright-chromium.sh install', 'bash scripts/ops/playwright-chromium.sh install --with-deps'), /--with-deps/],
       [text.replace('npm run build', 'npm run dev'), /next dev is ruled out|production build step is missing/],

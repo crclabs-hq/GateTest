@@ -33,6 +33,8 @@
 #       checkout it built (the server would report the wrong commit) — not swapped
 #   16  health: after the restart the public /api/platform-status still does not
 #       report the deployed commit — the old process is serving
+#   17  toolchain: the box's Node is older than website/package.json engines.node
+#       (or either cannot be read) — nothing was installed or built
 #   other  the failing command's own status (git 128, npm/next build 1, …)
 #
 # Step markers. An exit code says THAT a step failed, not WHICH one: on
@@ -51,6 +53,17 @@
 # commit of the build that is ON DISK to serve, which the checkout does not
 # (the sync phase below resets the checkout BEFORE building, so a failed build
 # leaves the checkout at the new commit and the old build in place).
+#
+# The toolchain marker (2026-10-25). The box builds with its own system Node,
+# and nobody had measured which: that morning PR 6987 put a Node-22.15+
+# generator in the prebuild and every deploy failed for an hour, while the
+# repository declared only engines ">=20". The `toolchain` step prints
+# `[deploy] toolchain: node <v>, npm <v>` (pull-deploy.sh reads that line for
+# the status file, so a FAILED attempt still names the Node it ran) and
+# refuses, exit 17, when that Node is older than website/package.json
+# engines.node — before anything is installed or built. A successful build
+# then writes GATETEST_BUILT_TOOLCHAIN (node=<v>, npm=<v>) beside
+# GATETEST_BUILT_COMMIT, so the build on disk names what built it.
 set -euo pipefail
 
 APP_DIR="${GATETEST_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -65,6 +78,33 @@ built_commit_of() {
   if [ -r "$1/GATETEST_BUILT_COMMIT" ]; then
     if ! v="$(head -n1 "$1/GATETEST_BUILT_COMMIT")"; then v=""; fi
   fi
+  printf '%s' "$v"
+}
+
+# "X.Y.Z" (a leading v allowed) and nothing else — what `node --version`,
+# `npm --version` and an engines floor of the form ">=X.Y.Z" give.
+is_version() {
+  [[ "${1#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+}
+
+# 0 when version $1 >= version $2 (both is_version), numerically per field.
+version_at_least() {
+  local a b i
+  IFS=. read -r -a a <<< "${1#v}"
+  IFS=. read -r -a b <<< "${2#v}"
+  for i in 0 1 2; do
+    if [ "$((10#${a[$i]}))" -gt "$((10#${b[$i]}))" ]; then return 0; fi
+    if [ "$((10#${a[$i]}))" -lt "$((10#${b[$i]}))" ]; then return 1; fi
+  done
+  return 0
+}
+
+# The Node floor the website build declares: website/package.json
+# engines.node, which must be exactly ">=X.Y.Z" ("" when absent or any other
+# shape — the toolchain step refuses on "").
+node_floor() {
+  local v=""
+  if ! v="$(node -e 'try { const e = (JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).engines || {}).node; const m = /^>=\s*(\d+\.\d+\.\d+)$/.exec(String(e || "").trim()); process.stdout.write(m ? m[1] : ""); } catch { process.stdout.write(""); }' website/package.json)"; then v=""; fi
   printf '%s' "$v"
 }
 
@@ -250,6 +290,35 @@ fi
 
 echo "[deploy] $BEFORE -> $AFTER"
 
+# The toolchain (header: "The toolchain marker"). Measured on this box, at
+# this build, and checked against the floor the checkout just synced to —
+# the commit being built declares what it needs. Why 20.9.0 today: see the
+# "The build's Node floor" in docs/deploy/PULL-DEPLOY.md.
+step toolchain
+BUILD_NODE=""
+BUILD_NPM=""
+if command -v node >/dev/null 2>&1; then
+  if ! BUILD_NODE="$(node --version)"; then BUILD_NODE=""; fi
+fi
+if command -v npm >/dev/null 2>&1; then
+  if ! BUILD_NPM="$(npm --version)"; then BUILD_NPM=""; fi
+fi
+echo "[deploy] toolchain: node ${BUILD_NODE:-none}, npm ${BUILD_NPM:-none}"
+NODE_FLOOR="$(node_floor)"
+if ! is_version "$BUILD_NODE"; then
+  echo "[deploy] ERROR: toolchain: cannot read this box's Node version ('node --version' gave '${BUILD_NODE}') — not building" >&2
+  exit 17
+fi
+if ! is_version "$NODE_FLOOR"; then
+  echo "[deploy] ERROR: toolchain: website/package.json declares no engines.node of the form \">=X.Y.Z\" — the build's Node floor is unknown; not building" >&2
+  exit 17
+fi
+if ! version_at_least "$BUILD_NODE" "$NODE_FLOOR"; then
+  echo "[deploy] ERROR: toolchain: this box builds with Node $BUILD_NODE but website/package.json requires Node >=$NODE_FLOOR — install a newer Node on the box; nothing was installed or built" >&2
+  exit 17
+fi
+echo "[deploy] toolchain: Node $BUILD_NODE meets the build's floor >=$NODE_FLOOR"
+
 # A hung `next build` must not block every future deploy. Next 16 takes an
 # OS-level exclusive lock on website/.next/lock through its native binding
 # (build/index.js → Lockfile.acquireWithRetriesOrExit); the lock is held by a
@@ -331,6 +400,7 @@ if [ "$STAMPED" != "$AFTER" ]; then
   exit 15
 fi
 printf '%s\n' "$AFTER" > website/.next-staging/GATETEST_BUILT_COMMIT
+printf 'node=%s\nnpm=%s\n' "$BUILD_NODE" "$BUILD_NPM" > website/.next-staging/GATETEST_BUILT_TOOLCHAIN
 step swap
 # Keep the previous build's hashed static files in the new one: a page the
 # old process rendered (or a tab left open across the deploy) still asks for

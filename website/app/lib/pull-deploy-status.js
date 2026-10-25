@@ -49,6 +49,14 @@ function statusFilePath() {
  * /api/platform-status. It is returned only when the caller asks with
  * `includeLogTail: true` — the admin ops snapshot (app/lib/admin-ops.js).
  *
+ * Also since 2026-10-25, the toolchain (scripts/deploy/deploy-on-box.sh
+ * "The toolchain marker"): `buildNode` / `buildNpm`, the Node and npm that
+ * made the build on disk, and `deployNode` / `deployNpm`, the ones the last
+ * deploy attempt ran with — which a failed build still names. That morning a
+ * Node-22.15+ prebuild failed every deploy for an hour and nobody knew the
+ * box's Node. Public: each is a bare version string or null, nothing else
+ * from the box's environment (versionOrNull).
+ *
  * @param {object} [opts]
  * @param {object} [opts._fs] injectable fs for tests
  * @param {string} [opts.filePath] override for tests
@@ -102,8 +110,21 @@ function readLastPullDeploy(opts = {}) {
     // next one is allowed. null on a line from before the backoff existed.
     failedAttempts: Number.isInteger(data.attempts) ? data.attempts : null,
     nextRetryAt: textOrNull(data.nextRetryAt),
+    buildNode: versionOrNull(data.buildNode),
+    buildNpm: versionOrNull(data.buildNpm),
+    deployNode: versionOrNull(data.deployNode),
+    deployNpm: versionOrNull(data.deployNpm),
     ...(includeLogTail ? { logTail: textOrNull(data.logTail) } : {}),
   };
+}
+
+/**
+ * A version string as `node --version` / `npm --version` print it (X.Y.Z,
+ * a leading v allowed), else null. The status file is the box's; this keeps
+ * anything else in those fields off the public endpoint.
+ */
+function versionOrNull(v) {
+  return typeof v === 'string' && /^v?\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(v) ? v : null;
 }
 
 /** A non-empty string, else null ("" in the file means "not recorded"). */

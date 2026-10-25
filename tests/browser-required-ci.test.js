@@ -195,6 +195,10 @@ function gateProblems(text) {
     if (!/^actions\/cache@/.test(String(c.uses))) problems.push('the Chromium cache is not actions/cache');
     if (!c.with || c.with.path !== 'website/.pw') problems.push('the cache path is not website/.pw (the e2e nightly\'s)');
     if (!c.with || c.with.key !== '${{ env.PW_CACHE_KEY }}') problems.push('the cache key is not ${{ env.PW_CACHE_KEY }}');
+    // Review of PR 7006 (e7152c09): a prefix restore brings back an older
+    // revision after a Playwright upgrade, the install adds the new one beside
+    // it, and the saved cache grows by a browser per upgrade. Exact key only.
+    if (c.with && ('restore-keys' in c.with || 'restoreKeys' in c.with)) problems.push('the Chromium cache has restore-keys — a prefix restore grows website/.pw with stale revisions; use the exact key only');
   }
   if (install < 0) problems.push('no "Chromium install and launch probe" step');
   else {
@@ -225,7 +229,8 @@ describe('.gluecron/workflows/ci.yml — the merge gate runs the browser tests',
 
   it('control: each rule fires on a deliberately broken copy', () => {
     const broken = [
-      [raw.replace('          export GATETEST_REQUIRE_BROWSER=1\n          echo "browser: GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"\n          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite.tap', '          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite.tap'), /"All tests pass" does not export GATETEST_REQUIRE_BROWSER=1/],
+      [raw.replace('          export GATETEST_REQUIRE_BROWSER=1\n          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"\n          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite.tap', '          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite.tap'), /"All tests pass" does not export GATETEST_REQUIRE_BROWSER=1/],
+      [raw.replace('          key: ${{ env.PW_CACHE_KEY }}\n', '          key: ${{ env.PW_CACHE_KEY }}\n          restore-keys: |\n            pw-chromium-\n'), /restore-keys/],
       [raw.replace('          bash scripts/ops/playwright-chromium.sh probe\n', ''), /does not run the launch probe/],
       [raw.replace('          bash scripts/ops/playwright-chromium.sh install\n', '          echo skipped\n'), /does not run the shared install/],
       [raw.replace('          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"\n', ''), /does not hand PLAYWRIGHT_BROWSERS_PATH/],
@@ -270,10 +275,59 @@ describe('every Gluecron workflow that runs the root suite applies the same rule
     assert.deepEqual(suiteStepProblems(read('.gluecron/workflows/publish.yml')), []);
   });
 
+  // Review of PR 7006 (e7152c09): one transient CDN error must not fail a
+  // release, and a second must. The step's own text runs under bash with the
+  // Chromium script, sleep and the suite stubbed; the stub's install fails as
+  // many times as asked.
+  function runPublishSuiteStep(installFailures) {
+    const step = stepsOf(read('.gluecron/workflows/publish.yml')).find((s) => SUITE_RE.test(String(s.run || '')));
+    assert.ok(step, 'publish.yml has a suite step');
+    const dir = makeTempDir('gt-publish-retry-');
+    try {
+      const log = path.join(dir, 'calls');
+      const stub = [
+        'sleep() { echo "sleep $*" >> "$CALLS"; }',
+        'bash() {',
+        '  if [ "$1" = "scripts/ops/playwright-chromium.sh" ]; then',
+        '    echo "chromium $2" >> "$CALLS"',
+        '    if [ "$2" = "install" ]; then',
+        '      n=$(grep -c "^chromium install$" "$CALLS")',
+        '      [ "$n" -gt "$FAILS" ] || return 1',
+        '    fi',
+        '    return 0',
+        '  fi',
+        '  command bash "$@"',
+        '}',
+        'node() { echo "suite ran" >> "$CALLS"; }',
+      ].join('\n');
+      const r = spawnSync('bash', ['-c', `${stub}\n${step.run}`], {
+        cwd: dir, encoding: 'utf8', env: { ...process.env, ...tempDirEnv(dir), CALLS: log, FAILS: String(installFailures) },
+      });
+      const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+      return { status: r.status, calls, out: r.stdout + r.stderr };
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  it('publish.yml retries the Chromium install once, and stays fail-closed after the retry', () => {
+    const ok = runPublishSuiteStep(0);
+    assert.equal(ok.status, 0, ok.out);
+    assert.deepEqual(ok.calls, ['chromium install', 'chromium probe', 'suite ran']);
+
+    const once = runPublishSuiteStep(1);
+    assert.equal(once.status, 0, once.out);
+    assert.deepEqual(once.calls, ['chromium install', 'sleep 10', 'chromium install', 'chromium probe', 'suite ran']);
+    assert.match(once.out, /chromium: install failed; retrying once in 10 s/);
+
+    const twice = runPublishSuiteStep(2);
+    assert.notEqual(twice.status, 0, 'a second install failure fails the release step');
+    assert.deepEqual(twice.calls, ['chromium install', 'sleep 10', 'chromium install'], 'neither the probe nor the suite runs');
+  });
+
   it('control: publish.yml without the flag, or without the install, is flagged', () => {
     const raw = read('.gluecron/workflows/publish.yml');
     const noFlag = raw.replace('export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw" GATETEST_REQUIRE_BROWSER=1', 'export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"');
-    const noInstall = raw.replace('          bash scripts/ops/playwright-chromium.sh install\n', '');
+    // Every install call goes (the first attempt and its one retry).
+    const noInstall = raw.split('playwright-chromium.sh install').join('playwright-chromium.sh status');
     assert.notEqual(noFlag, raw);
     assert.notEqual(noInstall, raw);
     assert.ok(suiteStepProblems(noFlag).some((p) => /GATETEST_REQUIRE_BROWSER=1/.test(p)));
