@@ -13,6 +13,9 @@
  *   - answers in the event-stream shape the widget already reads
  *     (`event: token` with the text, then `event: meta`, then `event: done`).
  *
+ * Privacy gate: unless GATETEST_SUPPORT_AGENT_ENABLED is exactly "1", the
+ * answer is stateless (fact sheet only; no database, ticket or model).
+ *
  * Request:  { message: string, conversationId?: string, contactEmail?: string }
  *           (the old widget's { messages: [...] } is still accepted: its last
  *           user turn is the message; its other turns are ignored — history
@@ -27,11 +30,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
 
-const { handleSupportMessage } = require("@/app/lib/support/chat-handler") as {
-  handleSupportMessage: (req: {
+const { handleChat, supportAgentEnabled } = require("@/app/lib/support/chat-handler") as {
+  handleChat: (req: {
     body: unknown; session: { email: string } | null; clientIp: () => string; env: Record<string, string | undefined>;
-    sql: unknown; deliver: unknown;
+    getSql: () => unknown; deliver: unknown;
   }) => Promise<{ status: number; body: Record<string, unknown> }>;
+  supportAgentEnabled: (env: Record<string, string | undefined>) => boolean;
 };
 const { extractClientIp } = require("@lib/rate-limit") as { extractClientIp: (req: NextRequest) => string };
 const { deliver } = require("@/app/lib/mail-transport") as { deliver: unknown };
@@ -76,16 +80,19 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
-  if (!process.env.DATABASE_URL) {
+  // The privacy gate (GATETEST_SUPPORT_AGENT_ENABLED) is checked inside
+  // handleChat before anything else: flag off, the answer is stateless and
+  // the database is never opened, so DATABASE_URL is only needed when on.
+  if (supportAgentEnabled(process.env) && !process.env.DATABASE_URL) {
     return NextResponse.json({ error: "Support chat is not configured on this deployment." }, { status: 503 });
   }
   try {
-    const result = await handleSupportMessage({
+    const result = await handleChat({
       body,
       session: sessionOf(req),
       clientIp: () => extractClientIp(req),
       env: process.env,
-      sql: getDb(),
+      getSql: () => getDb(),
       deliver,
     });
     if (result.status !== 200) return NextResponse.json(result.body, { status: result.status });
@@ -96,9 +103,14 @@ export async function POST(req: NextRequest) {
   }
 }
 
+/**
+ * GET /api/chat — which mode the agent is in, for the widget and the
+ * dashboard panel: `{ enabled: false }` means answers come from the
+ * published information only and nothing is stored. No secret, no count.
+ */
 export async function GET() {
   return NextResponse.json(
-    { hint: "POST { message, conversationId? } to ask the GateTest support agent." },
-    { status: 405 },
+    { enabled: supportAgentEnabled(process.env), hint: "POST { message, conversationId? } to ask the GateTest support agent." },
+    { headers: { "cache-control": "no-store" } },
   );
 }

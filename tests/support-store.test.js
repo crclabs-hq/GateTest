@@ -220,7 +220,7 @@ describe('the message rate limit is durable (Postgres), not per process', () => 
 });
 
 describe('durable model-call caps (store.supportCounters)', () => {
-  const caps = { perConversation: 2, perIpPerDay: 3 };
+  const caps = { perConversation: 2, perIpPerDay: 3, escalationsPerConversation: 1, escalationsPerIpPerDay: 1 };
   async function setup() {
     const sql = supportSql();
     await store.ensureSupportSchema(sql);

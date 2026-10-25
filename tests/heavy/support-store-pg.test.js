@@ -49,7 +49,7 @@ describe('support store on a real PostgreSQL', { skip }, () => {
   });
   after(() => { if (pg.available) pg.stop(); });
 
-  const caps = { perConversation: 5, perIpPerDay: 7 };
+  const caps = { perConversation: 5, perIpPerDay: 7, escalationsPerConversation: 3, escalationsPerIpPerDay: 10 };
   const reserveArgs = (conversationId, ipKey, over = {}) => ({ conversationId, ipKey, now: NOW, caps, worstCaseMicros: 1000, spentMicros: 0, capMicros: 1_000_000, ...over });
 
   it('20 concurrent reserves on one conversation: exactly the cap succeed', async () => {
@@ -100,12 +100,41 @@ describe('support store on a real PostgreSQL', { skip }, () => {
     assert.equal(await store.claimTicket(sql, { conversationId: id, now: NOW }), true, 'a failed ticket can be claimed again');
   });
 
+  it('20 concurrent ticket slots from one client: exactly the per-client cap; across 20 clients: exactly the global cap', async () => {
+    const now = new Date('2026-10-27T08:00:00Z');
+    const one = await Promise.all(Array.from({ length: 20 }, () => store.takeTicketSlot(sql, { ipKey: 'ip-ticket', now, perIp: 3, global: 100 })));
+    assert.equal(one.filter(Boolean).length, 3);
+    const later = new Date('2026-10-28T08:00:00Z');
+    const many = await Promise.all(Array.from({ length: 20 }, (_, i) => store.takeTicketSlot(sql, { ipKey: `ip-t-${i}`, now: later, perIp: 3, global: 5 })));
+    assert.equal(many.filter(Boolean).length, 5);
+    const [g] = await sql`SELECT n FROM support_ticket_day WHERE scope = 'global' AND day = '2026-10-28'`;
+    assert.equal(g.n, 5);
+    // Each client row is taken before the global one; a client refused by
+    // the global cap keeps its spent slot (errs toward fewer tickets).
+    const [ipRows] = await sql`SELECT COALESCE(SUM(n), 0)::int AS total FROM support_ticket_day WHERE scope LIKE 'ip-t-%' AND day = '2026-10-28'`;
+    assert.equal(ipRows.total, 20);
+  });
+
+  it('20 concurrent escalations on one conversation: exactly the escalation sub-cap, the refused rolled back', async () => {
+    const id = await store.createConversation(sql, { channel: 'web', now: NOW });
+    const c = store.supportCounters(sql);
+    const escCaps = { perConversation: 50, perIpPerDay: 100, escalationsPerConversation: 2, escalationsPerIpPerDay: 50 };
+    const results = await Promise.all(Array.from({ length: 20 }, (_, i) => c.reserve({ ...reserveArgs(id, `ip-esc-${i}`), tier: 'escalate', caps: escCaps })));
+    assert.equal(results.filter((r) => r.ok).length, 2);
+    assert.ok(results.filter((r) => !r.ok).every((r) => r.reason === budget.REASON_ESCALATION_CAP));
+    const read = await c.read({ conversationId: id, ipKey: 'x', now: NOW });
+    assert.deepEqual([read.conversationCalls, read.conversationEscalations], [2, 2]);
+  });
+
   it('ownership, history order, rating and the control behave the same on the real server', async () => {
     const owner = store.ownerKeyFor('alice@example.com');
     const id = await store.createConversation(sql, { channel: 'web', ownerKey: owner, now: NOW });
     assert.equal(await store.conversationFor(sql, { id, ownerKey: store.ownerKeyFor('bob@example.org') }), null);
     assert.equal(await store.conversationFor(sql, { id, ownerKey: null }), null);
     assert.ok(await store.conversationFor(sql, { id, ownerKey: owner }));
+    const anon = await store.createConversation(sql, { channel: 'web', now: NOW });
+    assert.ok(await store.conversationFor(sql, { id: anon, ownerKey: null }), 'anonymous continues anonymous');
+    assert.equal(await store.conversationFor(sql, { id: anon, ownerKey: owner }), null, 'a session never adopts an anonymous conversation');
     for (let i = 0; i < 20; i += 1) {
       await store.appendMessage(sql, { conversationId: id, role: i % 2 ? 'assistant' : 'user', content: `m${i}`, now: NOW });
     }
@@ -143,7 +172,7 @@ describe('support store on a real PostgreSQL', { skip }, () => {
       body: { message: 'I want a refund for my scan' },
       session: { email: 'alice@example.com' },
       clientIp: () => '203.0.113.50',
-      env: { SESSION_SECRET: 'test-session-secret-not-real' }, // gluecron:allow-secret
+      env: { SESSION_SECRET: 'test-session-secret-not-real' }, // gluecron:allow-secret — handleSupportMessage is the agent itself, past the flag
       sql,
       deliver: async (m) => { sent.push(m); return { ok: true, id: 'm1', provider: 'test' }; },
       now: NOW,

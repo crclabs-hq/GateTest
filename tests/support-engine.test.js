@@ -161,7 +161,13 @@ describe('the reservation is the binding check (support part 2)', () => {
     deps.counters.reserve = async (k) => { seen.push(k); return realReserve(k); };
     await answerQuestion({ ...INPUT, message: 'How much is a Quick Scan?' }, deps);
     assert.equal(seen.length, 1);
-    assert.deepEqual(seen[0].caps, { perConversation: budget.DEFAULT_MAX_CALLS_PER_CONVERSATION, perIpPerDay: budget.DEFAULT_MAX_CALLS_PER_IP_PER_DAY });
+    assert.deepEqual(seen[0].caps, {
+      ok: true,
+      perConversation: budget.DEFAULT_MAX_CALLS_PER_CONVERSATION,
+      perIpPerDay: budget.DEFAULT_MAX_CALLS_PER_IP_PER_DAY,
+      escalationsPerConversation: budget.DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION,
+      escalationsPerIpPerDay: budget.DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY,
+    });
     assert.equal(seen[0].capMicros, 10_000_000);
     assert.ok(seen[0].worstCaseMicros > 0);
   });

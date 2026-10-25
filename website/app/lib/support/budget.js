@@ -62,6 +62,23 @@ const DEFAULT_MAX_CALLS_PER_IP_PER_DAY = 60;
 const DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION = 3;
 const DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY = 10;
 
+/**
+ * support@ tickets per UTC day (adversarial review of #6989: the endpoint is
+ * anonymous, and the mail transport also carries password resets and the
+ * MCP key e-mail — a flood must not exhaust it).
+ */
+const MAX_TICKETS_PER_DAY_ENV = 'GATETEST_SUPPORT_MAX_TICKETS_PER_DAY';
+const MAX_TICKETS_PER_IP_ENV = 'GATETEST_SUPPORT_MAX_TICKETS_PER_IP_PER_DAY';
+const DEFAULT_MAX_TICKETS_PER_DAY = 100;
+const DEFAULT_MAX_TICKETS_PER_IP_PER_DAY = 3;
+
+/** Both ticket caps; a nonsense value counts as 0 (no automatic tickets). */
+function supportTicketCaps(env) {
+  const g = positiveIntEnv(env, MAX_TICKETS_PER_DAY_ENV, DEFAULT_MAX_TICKETS_PER_DAY);
+  const ip = positiveIntEnv(env, MAX_TICKETS_PER_IP_ENV, DEFAULT_MAX_TICKETS_PER_IP_PER_DAY);
+  return { global: g.ok ? g.value : 0, perIp: ip.ok ? ip.value : 0 };
+}
+
 /** Every support model call books its spend under a route starting with this. */
 const SUPPORT_ROUTE_PREFIX = 'support:';
 const ROUTE_ANSWER = `${SUPPORT_ROUTE_PREFIX}answer`;
@@ -234,7 +251,7 @@ async function supportModelGate(deps, call) {
   }
   const worst = Math.max(0, Math.ceil(Number(call.worstCaseMicros) || 0));
   if (spentMicros + worst > cap.micros) return refuse(REASON_DAILY_CAP, { spentMicros, worstCaseMicros: worst, capMicros: cap.micros });
-  return { allowed: true, spentMicros, capMicros: cap.micros, caps: { perConversation: caps.perConversation, perIpPerDay: caps.perIpPerDay } };
+  return { allowed: true, spentMicros, capMicros: cap.micros, caps };
 }
 
 /**
@@ -289,6 +306,11 @@ module.exports = {
   DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY,
   REASON_ESCALATION_CAP,
   REASON_ESCALATION_IP_CAP,
+  MAX_TICKETS_PER_DAY_ENV,
+  MAX_TICKETS_PER_IP_ENV,
+  DEFAULT_MAX_TICKETS_PER_DAY,
+  DEFAULT_MAX_TICKETS_PER_IP_PER_DAY,
+  supportTicketCaps,
   DEFAULT_MAX_CALLS_PER_CONVERSATION,
   DEFAULT_MAX_CALLS_PER_IP_PER_DAY,
   SUPPORT_ROUTE_PREFIX,

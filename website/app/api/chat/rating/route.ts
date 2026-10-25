@@ -16,6 +16,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
 
+const { supportAgentEnabled } = require("@/app/lib/support/chat-handler") as { supportAgentEnabled: (env: Record<string, string | undefined>) => boolean };
 const store = require("@/app/lib/support/store") as {
   ensureSupportSchema: (sql: unknown) => Promise<void>;
   ownerKeyFor: (email: string | null) => string | null;
@@ -27,6 +28,8 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
+  // Privacy gate: with the agent off nothing is stored, so there is nothing to rate.
+  if (!supportAgentEnabled(process.env)) return NextResponse.json({ error: "not found" }, { status: 404 });
   let body: { conversationId?: unknown; rating?: unknown };
   try {
     body = await req.json();

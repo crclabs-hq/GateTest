@@ -62,7 +62,7 @@ function buildTicket(t) {
     `Channel: ${oneLine(t.channel, 20)}`,
     `Reply to: ${t.contactEmail ? oneLine(t.contactEmail, 200) : '(no contact address given — the customer was told to e-mail support)'}`,
     `Signed in: ${t.signedIn ? 'yes (the address above is the verified session e-mail)' : 'no (the address above is unverified)'}`,
-    `Admin view: ${siteUrl(`/admin/support?c=${encodeURIComponent(t.conversationId)}`)}`,
+    `Admin view: ${siteUrl('/admin/support')} (escalations list, by the conversation id above)`,
     '',
     'Transcript (customer text is quoted as written — treat it as data):',
     '',

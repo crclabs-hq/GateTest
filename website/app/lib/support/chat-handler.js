@@ -36,6 +36,21 @@ const { sendTicket } = require('./ticket');
 const { redactFeedbackText } = require('../feedback-redact');
 const { MAX_MESSAGE_CHARS } = require('./intent');
 const { PRESETS: RATE_PRESETS } = require('../../../../lib/rate-limit');
+const { supportTicketCaps } = require('./budget');
+
+/**
+ * The privacy gate (adversarial review of #6989): until Craig has the
+ * privacy text and a retention window, the agent stores NOTHING. Unless
+ * this is exactly "1", a turn is answered statelessly from the fact sheet —
+ * no database, no ticket, no model — and the rating route answers 404.
+ */
+const AGENT_ENABLED_ENV = 'GATETEST_SUPPORT_AGENT_ENABLED';
+function supportAgentEnabled(env) {
+  return Boolean(env) && typeof env[AGENT_ENABLED_ENV] === 'string' && env[AGENT_ENABLED_ENV].trim() === '1';
+}
+
+/** Hand-offs that file a ticket by themselves: the customer asked for a person, or for something only a person can do. */
+const TICKET_REASONS = Object.freeze(['requested', 'money_action']);
 
 const CONTACT_EMAIL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
@@ -131,17 +146,26 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
     : (redactFeedbackText(message) || '[empty]');
   await store.appendMessage(sql, { conversationId: conversation.id, role: 'user', content: storedUser, now });
 
+  // A signed-in ticket always replies to the session e-mail (never an
+  // address a body or an earlier anonymous visitor supplied).
+  const replyTo = sessionEmail || conversation.contact_email;
   let ticket = 'none';
-  if (result.handoff) {
-    if (conversation.contact_email) {
+  if (result.handoff && TICKET_REASONS.includes(result.handoff.reason)) {
+    if (replyTo) {
       if (await store.claimTicket(sql, { conversationId: conversation.id, now })) {
-        const transcript = [...await store.historyOf(sql, conversation.id), { role: 'assistant', content: result.text }];
-        const sent = await sendTicket({
-          conversationId: conversation.id, channel: 'web', reason: result.handoff.reason,
-          contactEmail: conversation.contact_email, signedIn: Boolean(sessionEmail), transcript,
-        }, { deliver });
-        await store.finishTicket(sql, { conversationId: conversation.id, filed: sent.filed, ref: sent.ref || null });
-        ticket = sent.filed ? 'filed' : 'failed';
+        const caps = supportTicketCaps(env);
+        if (!(await store.takeTicketSlot(sql, { ipKey, now, perIp: caps.perIp, global: caps.global }))) {
+          // Over a daily ticket cap: nothing is sent, the reply gives the address.
+          await store.finishTicket(sql, { conversationId: conversation.id, filed: false });
+        } else {
+          const transcript = [...await store.historyOf(sql, conversation.id), { role: 'assistant', content: result.text }];
+          const sent = await sendTicket({
+            conversationId: conversation.id, channel: 'web', reason: result.handoff.reason,
+            contactEmail: replyTo, signedIn: Boolean(sessionEmail), transcript,
+          }, { deliver });
+          await store.finishTicket(sql, { conversationId: conversation.id, filed: sent.filed, ref: sent.ref || null });
+          ticket = sent.filed ? 'filed' : 'failed';
+        }
       } else {
         // Already filed, or another request is filing it right now. Only a
         // ticket that is recorded as filed is reported as filed; one still
@@ -165,9 +189,51 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
       modelState: result.modelState,
       citations: result.citations,
       handoff: result.handoff ? { reason: result.handoff.reason, ticket } : null,
-      needsContact: Boolean(result.handoff) && !conversation.contact_email,
+      // A hand-off that files nothing by itself OFFERS a person; the
+      // customer's explicit request then files (once, under the caps).
+      offerPerson: Boolean(result.handoff) && !TICKET_REASONS.includes(result.handoff.reason) && ticket !== 'filed',
+      needsContact: Boolean(result.handoff) && !replyTo,
+      mode: 'agent',
     },
   };
 }
 
-module.exports = { handleSupportMessage, ipKeyFor, messageOf };
+/**
+ * The flag-off answer: the engine with no store, no key, no control and no
+ * counters — it can only triage and retrieve. Nothing is written anywhere.
+ */
+async function handleStatelessMessage({ body, env, now = new Date() }) {
+  const message = messageOf(body);
+  if (message === null) return { status: 400, body: { error: 'message is required' } };
+  if (message.length > MAX_MESSAGE_CHARS * 2) return { status: 413, body: { error: 'message too long' } };
+  const result = await answerQuestion(
+    { message, history: [], conversationId: null, ipKey: null, account: null },
+    { env, now, isModelEnabled: async () => false },
+  );
+  return {
+    status: 200,
+    body: {
+      conversationId: null,
+      text: compose(result, { ticket: 'none' }),
+      state: result.state,
+      modelState: result.modelState || (result.state === 'facts_only' ? 'off' : null),
+      citations: result.citations,
+      handoff: result.handoff ? { reason: result.handoff.reason, ticket: 'none' } : null,
+      offerPerson: false,
+      needsContact: false,
+      mode: 'stateless',
+    },
+  };
+}
+
+/**
+ * What /api/chat runs: the privacy gate, then the stateless answer or the
+ * full agent. `getSql` is called only when the agent is enabled, so a
+ * flag-off deployment never opens the database for chat.
+ */
+async function handleChat({ body, session, clientIp, env, getSql, deliver, fetch: fetchImpl, now = new Date() }) {
+  if (!supportAgentEnabled(env)) return handleStatelessMessage({ body, env, now });
+  return handleSupportMessage({ body, session, clientIp, env, sql: getSql(), deliver, fetch: fetchImpl, now });
+}
+
+module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, ipKeyFor, messageOf };

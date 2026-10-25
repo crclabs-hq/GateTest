@@ -48,7 +48,7 @@
 
 const crypto = require('node:crypto');
 const { accountKeyForEmail } = require('../usage-ledger');
-const { REASON_CONVERSATION_CAP, REASON_IP_CAP, REASON_DAILY_CAP } = require('./budget');
+const { REASON_CONVERSATION_CAP, REASON_IP_CAP, REASON_DAILY_CAP, REASON_ESCALATION_CAP, REASON_ESCALATION_IP_CAP } = require('./budget');
 
 const CHANNELS = Object.freeze(['web', 'email']);
 const TICKET_STATUSES = Object.freeze(['none', 'filing', 'filed', 'failed']);
@@ -121,6 +121,16 @@ async function ensureSupportSchema(sql) {
     calls INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (ip_key, day)
   )`;
+  // Escalation-tier calls, counted beside all calls (budget.js sub-caps).
+  await sql`ALTER TABLE support_conversations ADD COLUMN IF NOT EXISTS escalations INTEGER NOT NULL DEFAULT 0`;
+  await sql`ALTER TABLE support_ip_calls ADD COLUMN IF NOT EXISTS escalations INTEGER NOT NULL DEFAULT 0`;
+  // Tickets per UTC day: one row per client key plus the 'global' row.
+  await sql`CREATE TABLE IF NOT EXISTS support_ticket_day (
+    scope TEXT NOT NULL,
+    day DATE NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (scope, day)
+  )`;
   await sql`CREATE TABLE IF NOT EXISTS support_rate_hits (
     ip_key TEXT NOT NULL,
     window_start TIMESTAMPTZ NOT NULL,
@@ -157,14 +167,19 @@ async function createConversation(sql, { channel, ownerKey = null, contactEmail 
 
 /**
  * The conversation `id` if the requester may continue it, else null.
- * Owned → only the same owner key. Anonymous → anyone holding the id.
+ * The owner must match EXACTLY: a signed-in request continues only its own
+ * conversations, an anonymous request only anonymous ones. A signed-in
+ * request carrying an anonymous id (a shared browser, an id someone else
+ * started) gets a new conversation instead — so an anonymous conversation
+ * never receives own-account facts, and a signed-in one never inherits a
+ * stranger's history or reply address (adversarial review of #6989).
  * The ownership test is in the WHERE clause, so a refused row is never read.
  */
 async function conversationFor(sql, { id, ownerKey = null }) {
   if (!isConversationId(id)) return null;
   const rows = await sql`SELECT id, channel, owner_key, contact_email, model_calls, ticket_status, rating
     FROM support_conversations
-    WHERE id = ${id} AND (owner_key IS NULL OR owner_key = ${ownerKey})`;
+    WHERE id = ${id} AND owner_key IS NOT DISTINCT FROM ${ownerKey}`;
   return rows[0] || null;
 }
 
@@ -223,7 +238,7 @@ async function finishTicket(sql, { conversationId, filed, ref = null }) {
 async function rateConversation(sql, { id, ownerKey = null, rating, now = new Date() }) {
   if (!RATINGS.includes(rating) || !isConversationId(id)) return false;
   const rows = await sql`UPDATE support_conversations SET rating = ${rating}, rated_at = ${now.toISOString()}
-    WHERE id = ${id} AND (owner_key IS NULL OR owner_key = ${ownerKey})
+    WHERE id = ${id} AND owner_key IS NOT DISTINCT FROM ${ownerKey}
     RETURNING id`;
   return rows.length === 1;
 }
@@ -243,6 +258,35 @@ async function takeMessageSlot(sql, { ipKey, max, now = new Date() }) {
   return rows.length === 1;
 }
 
+/**
+ * Take one support@ ticket against the client's and the global daily cap.
+ * ONE statement, and each cap is tested on ITS OWN row inside that row's
+ * conditional upsert — Postgres serialises writers on the row and re-checks
+ * the condition on the version it waited for, so neither cap can be passed
+ * by concurrent requests (tests/heavy/support-store-pg.test.js). The global
+ * row is taken only when the client row was; when the global cap refuses,
+ * the client's slot stays spent — that errs toward fewer tickets, never more.
+ * @returns {Promise<boolean>}
+ */
+async function takeTicketSlot(sql, { ipKey, now = new Date(), perIp, global }) {
+  const day = dayOf(now);
+  const rows = await sql`WITH ip AS (
+      INSERT INTO support_ticket_day (scope, day, n)
+      SELECT ${ipKey}, ${day}::date, 1 WHERE ${perIp}::int > 0
+      ON CONFLICT (scope, day) DO UPDATE SET n = support_ticket_day.n + 1
+      WHERE support_ticket_day.n < ${perIp}::int
+      RETURNING n
+    ), g AS (
+      INSERT INTO support_ticket_day (scope, day, n)
+      SELECT 'global', ${day}::date, 1 FROM ip WHERE ${global}::int > 0
+      ON CONFLICT (scope, day) DO UPDATE SET n = support_ticket_day.n + 1
+      WHERE support_ticket_day.n < ${global}::int
+      RETURNING n
+    )
+    SELECT (SELECT n FROM ip) AS ip_n, (SELECT n FROM g) AS global_n`;
+  return rows.length === 1 && rows[0].global_n !== null && rows[0].ip_n !== null;
+}
+
 /** Drop rate windows and per-IP day counts older than `keepDays`. */
 async function pruneCounters(sql, { now = new Date(), keepDays = 2 } = {}) {
   const cutoff = new Date(now.getTime() - keepDays * 86400_000);
@@ -259,31 +303,50 @@ async function pruneCounters(sql, { now = new Date(), keepDays = 2 } = {}) {
 function supportCounters(sql) {
   return {
     async read({ conversationId, ipKey, now }) {
-      const conv = await sql`SELECT model_calls FROM support_conversations WHERE id = ${conversationId}`;
-      const ip = await sql`SELECT calls FROM support_ip_calls WHERE ip_key = ${ipKey} AND day = ${dayOf(now)}`;
+      const conv = await sql`SELECT model_calls, escalations FROM support_conversations WHERE id = ${conversationId}`;
+      const ip = await sql`SELECT calls, escalations FROM support_ip_calls WHERE ip_key = ${ipKey} AND day = ${dayOf(now)}`;
       if (conv.length !== 1) throw new Error('support counters: no such conversation');
-      return { conversationCalls: Number(conv[0].model_calls) || 0, ipCallsToday: ip.length ? Number(ip[0].calls) || 0 : 0 };
+      return {
+        conversationCalls: Number(conv[0].model_calls) || 0,
+        ipCallsToday: ip.length ? Number(ip[0].calls) || 0 : 0,
+        conversationEscalations: Number(conv[0].escalations) || 0,
+        ipEscalationsToday: ip.length ? Number(ip[0].escalations) || 0 : 0,
+      };
     },
 
     /**
      * Take one model call against all three caps, or none of them.
      * @returns {Promise<{ ok: true, day: string, worstCaseMicros: number } | { ok: false, reason: string }>}
      */
-    async reserve({ conversationId, ipKey, now, caps, worstCaseMicros, spentMicros, capMicros }) {
+    async reserve({ conversationId, ipKey, now, tier = 'answer', caps, worstCaseMicros, spentMicros, capMicros }) {
       const day = dayOf(now);
       const worst = Math.max(0, Math.ceil(Number(worstCaseMicros) || 0));
-      const conv = await sql`UPDATE support_conversations SET model_calls = model_calls + 1
-        WHERE id = ${conversationId} AND model_calls < ${caps.perConversation}::int
+      const esc = tier === 'escalate' ? 1 : 0;
+      // An escalation also needs room under its sub-cap; a first-tier call
+      // passes the sub-cap test trivially (escalations < cap + 1).
+      const escConv = esc ? caps.escalationsPerConversation : caps.escalationsPerConversation + 1;
+      const escIp = esc ? caps.escalationsPerIpPerDay : caps.escalationsPerIpPerDay + 1;
+      const conv = await sql`UPDATE support_conversations SET model_calls = model_calls + 1, escalations = escalations + ${esc}::int
+        WHERE id = ${conversationId} AND model_calls < ${caps.perConversation}::int AND escalations < ${escConv}::int
         RETURNING model_calls`;
-      if (conv.length !== 1) return { ok: false, reason: REASON_CONVERSATION_CAP };
-      const undoConversation = () => sql`UPDATE support_conversations SET model_calls = model_calls - 1 WHERE id = ${conversationId} AND model_calls > 0`;
+      if (conv.length !== 1) {
+        const row = await sql`SELECT model_calls FROM support_conversations WHERE id = ${conversationId}`;
+        const callsFull = !row.length || Number(row[0].model_calls) >= caps.perConversation;
+        return { ok: false, reason: callsFull ? REASON_CONVERSATION_CAP : REASON_ESCALATION_CAP };
+      }
+      const undoConversation = () => sql`UPDATE support_conversations SET model_calls = model_calls - 1, escalations = escalations - ${esc}::int WHERE id = ${conversationId} AND model_calls > 0`;
 
-      const ip = await sql`INSERT INTO support_ip_calls (ip_key, day, calls) VALUES (${ipKey}, ${day}, 1)
-        ON CONFLICT (ip_key, day) DO UPDATE SET calls = support_ip_calls.calls + 1
-        WHERE support_ip_calls.calls < ${caps.perIpPerDay}::int
+      const ip = await sql`INSERT INTO support_ip_calls (ip_key, day, calls, escalations) VALUES (${ipKey}, ${day}, 1, ${esc}::int)
+        ON CONFLICT (ip_key, day) DO UPDATE SET calls = support_ip_calls.calls + 1, escalations = support_ip_calls.escalations + ${esc}::int
+        WHERE support_ip_calls.calls < ${caps.perIpPerDay}::int AND support_ip_calls.escalations < ${escIp}::int
         RETURNING calls`;
-      if (ip.length !== 1) { await undoConversation(); return { ok: false, reason: REASON_IP_CAP }; }
-      const undoIp = () => sql`UPDATE support_ip_calls SET calls = calls - 1 WHERE ip_key = ${ipKey} AND day = ${day} AND calls > 0`;
+      if (ip.length !== 1) {
+        await undoConversation();
+        const row = await sql`SELECT calls FROM support_ip_calls WHERE ip_key = ${ipKey} AND day = ${day}`;
+        const callsFull = !row.length || Number(row[0].calls) >= caps.perIpPerDay;
+        return { ok: false, reason: callsFull ? REASON_IP_CAP : REASON_ESCALATION_IP_CAP };
+      }
+      const undoIp = () => sql`UPDATE support_ip_calls SET calls = calls - 1, escalations = escalations - ${esc}::int WHERE ip_key = ${ipKey} AND day = ${day} AND calls > 0`;
 
       const spent = Math.max(0, Math.round(Number(spentMicros) || 0));
       const hold = await sql`INSERT INTO support_spend_day (day, held_micros, booked_micros)
@@ -381,6 +444,7 @@ module.exports = {
   finishTicket,
   rateConversation,
   takeMessageSlot,
+  takeTicketSlot,
   pruneCounters,
   supportRetentionDays,
   purgeExpiredConversations,

@@ -25,7 +25,7 @@ function text(strings) {
 
 function supportSql({ scans = [], subscriptions = [] } = {}) {
   const state = {
-    conversations: new Map(), messages: [], ipCalls: new Map(), rateHits: new Map(),
+    conversations: new Map(), messages: [], ipCalls: new Map(), ipCallRows: new Map(), ticketDay: new Map(), rateHits: new Map(),
     spendDay: new Map(), controls: new Map(), scans, subscriptions,
   };
   const log = [];
@@ -39,13 +39,18 @@ function supportSql({ scans = [], subscriptions = [] } = {}) {
     // conversations
     if (t.startsWith('insert into support_conversations')) {
       const [id, createdAt, updatedAt, channel, ownerKey, contactEmail, ipKey] = values;
-      state.conversations.set(id, { id, created_at: new Date(createdAt), updated_at: new Date(updatedAt), channel, owner_key: ownerKey, contact_email: contactEmail, ip_key: ipKey, model_calls: 0, last_state: null, handoff_reason: null, ticket_status: 'none', ticket_ref: null, rating: null, rated_at: null });
+      state.conversations.set(id, { id, created_at: new Date(createdAt), updated_at: new Date(updatedAt), channel, owner_key: ownerKey, contact_email: contactEmail, ip_key: ipKey, model_calls: 0, escalations: 0, last_state: null, handoff_reason: null, ticket_status: 'none', ticket_ref: null, rating: null, rated_at: null });
       return [];
     }
+    if (t.startsWith('alter table')) return [];
     if (t.startsWith('select id, channel, owner_key, contact_email, model_calls, ticket_status, rating from support_conversations')) {
       const [id, ownerKey] = values;
       const r = state.conversations.get(id);
-      return r && (r.owner_key === null || r.owner_key === ownerKey) ? [{ ...r }] : [];
+      return r && r.owner_key === (ownerKey ?? null) ? [{ ...r }] : [];
+    }
+    if (t.startsWith('select model_calls, escalations from support_conversations')) {
+      const r = state.conversations.get(values[0]);
+      return r ? [{ model_calls: r.model_calls, escalations: r.escalations }] : [];
     }
     if (t.startsWith('select model_calls from support_conversations')) {
       const r = state.conversations.get(values[0]);
@@ -56,15 +61,17 @@ function supportSql({ scans = [], subscriptions = [] } = {}) {
       return r ? [{ ticket_status: r.ticket_status }] : [];
     }
     if (t.startsWith('update support_conversations set model_calls = model_calls + 1')) {
-      const [id, cap] = values;
+      const [esc, id, cap, escCap] = values;
       const r = state.conversations.get(id);
-      if (!r || !(r.model_calls < cap)) return [];
+      if (!r || !(r.model_calls < cap) || !(r.escalations < escCap)) return [];
       r.model_calls += 1;
+      r.escalations += esc;
       return [{ model_calls: r.model_calls }];
     }
     if (t.startsWith('update support_conversations set model_calls = model_calls - 1')) {
-      const r = state.conversations.get(values[0]);
-      if (r && r.model_calls > 0) r.model_calls -= 1;
+      const [esc, id] = values;
+      const r = state.conversations.get(id);
+      if (r && r.model_calls > 0) { r.model_calls -= 1; r.escalations -= esc; }
       return [];
     }
     if (t.startsWith('update support_conversations set last_state')) {
@@ -95,7 +102,7 @@ function supportSql({ scans = [], subscriptions = [] } = {}) {
     if (t.startsWith('update support_conversations set rating')) {
       const [rating, at, id, ownerKey] = values;
       const r = state.conversations.get(id);
-      if (!r || !(r.owner_key === null || r.owner_key === ownerKey)) return [];
+      if (!r || r.owner_key !== (ownerKey ?? null)) return [];
       Object.assign(r, { rating, rated_at: new Date(at) });
       return [{ id }];
     }
@@ -134,24 +141,40 @@ function supportSql({ scans = [], subscriptions = [] } = {}) {
       for (const g of gone) state.conversations.delete(g.id);
       return gone;
     }
+    if (t.startsWith('select calls, escalations from support_ip_calls')) {
+      const r = state.ipCallRows.get(`${values[0]}|${values[1]}`);
+      return r ? [{ ...r }] : [];
+    }
     if (t.startsWith('select calls from support_ip_calls')) {
-      const n = state.ipCalls.get(`${values[0]}|${values[1]}`);
-      return n === undefined ? [] : [{ calls: n }];
+      const r = state.ipCallRows.get(`${values[0]}|${values[1]}`);
+      return r ? [{ calls: r.calls }] : [];
     }
     if (t.startsWith('insert into support_ip_calls')) {
-      const [ipKey, day, cap] = values;
+      const [ipKey, day, esc, esc2, cap, escCap] = values;
       const k = `${ipKey}|${day}`;
-      const n = state.ipCalls.get(k);
-      if (n === undefined) { state.ipCalls.set(k, 1); return [{ calls: 1 }]; }
-      if (!(n < cap)) return [];
-      state.ipCalls.set(k, n + 1);
-      return [{ calls: n + 1 }];
+      const r = state.ipCallRows.get(k);
+      if (!r) { state.ipCallRows.set(k, { calls: 1, escalations: esc }); state.ipCalls.set(k, 1); return [{ calls: 1 }]; }
+      if (!(r.calls < cap) || !(r.escalations < escCap)) return [];
+      r.calls += 1; r.escalations += esc2;
+      state.ipCalls.set(k, r.calls);
+      return [{ calls: r.calls }];
     }
     if (t.startsWith('update support_ip_calls set calls = calls - 1')) {
-      const k = `${values[0]}|${values[1]}`;
-      const n = state.ipCalls.get(k);
-      if (n > 0) state.ipCalls.set(k, n - 1);
+      const [esc, ipKey, day] = values;
+      const k = `${ipKey}|${day}`;
+      const r = state.ipCallRows.get(k);
+      if (r && r.calls > 0) { r.calls -= 1; r.escalations -= esc; state.ipCalls.set(k, r.calls); }
       return [];
+    }
+    if (t.startsWith('with ip as ( insert into support_ticket_day')) {
+      const [ipKey, day, perIp, perIp2, day2, global, global2] = values;
+      const ip = state.ticketDay.get(`${ipKey}|${day}`) || 0;
+      if (!(perIp > 0) || !(ip < perIp2)) return [{ ip_n: null, global_n: null }];
+      state.ticketDay.set(`${ipKey}|${day}`, ip + 1);
+      const g = state.ticketDay.get(`global|${day}`) || 0;
+      if (!(global > 0) || !(g < global2)) return [{ ip_n: ip + 1, global_n: null }];
+      state.ticketDay.set(`global|${day}`, g + 1);
+      return [{ ip_n: ip + 1, global_n: g + 1 }];
     }
     if (t.startsWith('insert into support_spend_day')) {
       const [day, worst, spent, worst2, cap, spent2, cap2] = values;
