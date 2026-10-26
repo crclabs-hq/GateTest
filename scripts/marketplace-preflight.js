@@ -435,44 +435,21 @@ function checkAppHomepage(meta) {
 /**
  * Queue drain.
  *
- * The PRIMARY driver is the pair of systemd timers on the production box
+ * The ONLY driver is the pair of systemd timers on the production box
  * (`scripts/deploy/systemd/`), which read CRON_SECRET from the box's own
- * website/.env.local. The `cron-ticks` GitHub Actions workflow is an explicitly
- * OPTIONAL second driver — see scripts/deploy/systemd/README.md: "The Actions
- * workflow can stay as a second driver if its secret is ever set — both ticks
- * are idempotent." Keeping the drain on the box is also what Forbidden #3 wants:
- * a critical user flow should not hang off an external system.
+ * website/.env.local. The off-box cron-ticks workflow that used to be a second
+ * driver was deleted on 2026-10-26 (decision D-F, docs/plans/build-plan.json
+ * GT-0.6); looking up its runs would only ever say "never ran". Keeping the
+ * drain on the box is also what Forbidden #3 wants: a critical user flow
+ * should not hang off an external system.
  *
- * So a disarmed Actions workflow is NOT a submission blocker, and calling it one
- * was this script's own crying-wolf bug (2026-08-12 audit): it sent the operator
- * chasing a redundant driver while implying the queue was dead. The timers
- * cannot be observed from off-box, so the honest output is a WARN naming the one
- * command that answers it.
+ * The timers cannot be observed from off-box, so the honest output is a WARN
+ * naming the one command that answers it, never an OK.
  */
 function checkCronArmed() {
   console.log('\nQueue drain (the listing claims scans run on every push)');
-  const VERIFY = 'the box timers are the primary drain and cannot be checked from here — on the box run: systemctl list-timers gatetest-tick.timer gatetest-watches.timer';
-  try {
-    const out = gh(['run', 'list', '--workflow=cron-ticks.yml', '--limit', '1', '--json', 'conclusion,databaseId']);
-    const runs = JSON.parse(out);
-    if (!runs.length) {
-      record('WARN', 'optional Actions cron has never run', VERIFY);
-      return;
-    }
-    const log = gh(['run', 'view', String(runs[0].databaseId), '--log']);
-    if (/disarmed|CRON_SECRET repo secret is NOT SET/i.test(log)) {
-      record('WARN', 'optional Actions cron is disarmed (CRON_SECRET repo secret unset)', VERIFY);
-    } else if (/401/.test(log)) {
-      // A 401 IS worth blocking on: the secret exists but disagrees with the
-      // host, which usually means the box value was rotated without updating
-      // everything that points at it.
-      record('BLOCKER', 'cron tick returned 401', 'the repo CRON_SECRET does not match the one on the production host');
-    } else {
-      record('OK', 'Actions cron armed and ticking (second driver)');
-    }
-  } catch {
-    record('SKIP', 'cron status not checked', `gh unavailable — ${VERIFY}`);
-  }
+  record('WARN', 'queue drain not checked from here (the box timers are the only driver)',
+    'on the box run: systemctl list-timers gatetest-tick.timer gatetest-watches.timer');
 }
 
 // ---------------------------------------------------------------------------
