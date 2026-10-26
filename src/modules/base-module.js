@@ -8,7 +8,7 @@ const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-path
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
 // Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
-const { isHosted, assertHostedExec } = require('../core/hosted-mode');
+const { isHosted, assertHostedExec, hostedGitEnv } = require('../core/hosted-mode');
 
 // Shared by `_exec` and `_execFile` so the two return exactly the same shape.
 function execOptions(options) {
@@ -333,6 +333,17 @@ class BaseModule {
   }
 
   /**
+   * The spawn options for `_exec` / `_execFile`. On a hosted scan the child
+   * gets `hostedGitEnv` (no `GIT_*` variable of the box's, GT-3.11); otherwise
+   * the options are exactly what the caller asked for.
+   */
+  _spawnOptions(options) {
+    const opts = execOptions(options);
+    if (this.hosted === true) opts.env = hostedGitEnv(options.env);
+    return opts;
+  }
+
+  /**
    * Run a shell command and return { stdout, stderr, exitCode }.
    *
    * The command is a SHELL STRING: only ever pass a fixed literal or a command
@@ -347,7 +358,7 @@ class BaseModule {
     if (this.hosted === true) assertHostedExec(command);
     const { execSync } = require('child_process');
     try {
-      return execSuccess(execSync(command, execOptions(options)));
+      return execSuccess(execSync(command, this._spawnOptions(options)));
     } catch (err) {
       return execFailure(err);
     }
@@ -366,7 +377,7 @@ class BaseModule {
     const { execFileSync } = require('child_process');
     try {
       return execSuccess(execFileSync(file, args, {
-        ...execOptions(options),
+        ...this._spawnOptions(options),
         ...(options.shell ? { shell: true } : {}),
       }));
     } catch (err) {
