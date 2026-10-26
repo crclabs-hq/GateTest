@@ -18,10 +18,16 @@
  *   - `req.session.<identity> = <value>` (userId, user, uid, accountId,
  *     authenticated, loggedIn, …; not a falsy reset — that is logout);
  *   - an enclosing function (any level) handles a password — the code names
- *     one — so this is the login, not a profile update;
+ *     one — AND has a LOGIN SHAPE: the route or handler is named for
+ *     login / signin / authenticate, or, unnamed, it verifies a credential
+ *     with no read of the session's existing identity before the write. A
+ *     change-password handler (`/account/password`) reads `req.session.userId`
+ *     to find the account first and refreshes a profile field afterwards —
+ *     the user was already logged in, so there is no pre-login id to fix;
  *   - no `.regenerate(` (or passport's `req.login()`, which regenerates) in
- *     those enclosing functions, and no call there to a helper of the repo
- *     that regenerates; and a server-side session store in live code
+ *     those enclosing functions, and no call there to a helper that
+ *     regenerates (this repo's `regenerate` wrapper, or a call named
+ *     regenerate / rotate / renew / reissue on the session); and a server-side session store in live code
  *     (express-session — cookie-session has no id to fix). Per HANDLER, not
  *     per repo: NodeGoat's signup regenerates and its login does not.
  *
@@ -47,7 +53,33 @@ const { lineOf } = require('./password-rules');
 const IDENTITY_KEY_RE = /^(?:user|userId|user_id|uid|userid|account|accountId|account_id|currentUser|authUser|authenticated|isAuthenticated|loggedIn|isLoggedIn|logged_in|login|username|userName|email|role|isAdmin)$/;
 const FALSY_RE = /^\s*(?:null|undefined|false|0|''|""|``)\s*[;,\n)]?$/;
 const PASSWORD_WORD_RE = /\b[\w$]*(?:password|passwd|pwd)[\w$]*\b/i;
+const LOGIN_NAME_RE = /log[-_ ]?(?:in|on)\b|logon|sign[-_ ]?in|authenticate|credentials?\b|\bsso\b/i;
+const NOT_LOGIN_NAME_RE = /change|update|reset|edit|profile|settings|forgot|recover|set[-_ ]?password|new[-_ ]?password|account/i;
+const ROTATES_RE = /\b(?:regenerate|rotate|renew|reissue|cycle)\w*\s*\(/i;
 const ADMIN_FLAG = '(?:[\\w$]+\\s*\\.\\s*)*(?:isAdmin|is_admin|admin|isSuperuser|is_superuser|isStaff|is_staff)';
+
+/**
+ * Is this request handler a LOGIN? The route / handler name says so
+ * (`/login`, `handleLoginRequest`, `authenticate`), or — nothing in the name
+ * says otherwise (change / update / reset / profile / account) — it checks a
+ * credential and never read the session's identity before the write: the
+ * visitor was not logged in yet. `head` is the text between the previous
+ * statement and the function (the route string and the handler's name).
+ */
+function hasLoginShape(raw, handler, body, writeAt) {
+  const start = Math.max(0, handler.head - 200);
+  let head = raw.slice(start, handler.head).replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+  head = head.slice(Math.max(head.lastIndexOf(';'), head.lastIndexOf('}')) + 1);
+  if (LOGIN_NAME_RE.test(head) || LOGIN_NAME_RE.test(handler.name || '')) return true;
+  if (NOT_LOGIN_NAME_RE.test(head) || NOT_LOGIN_NAME_RE.test(handler.name || '')) return false;
+  // Unnamed: an identity READ (not an assignment) before the write means
+  // the session was already authenticated.
+  const read = /\breq\s*\.\s*session\s*\.\s*([A-Za-z_$][\w$]*)\b(?!\s*=(?!=))/g;
+  const before = body.slice(0, writeAt);
+  let r;
+  while ((r = read.exec(before)) !== null) if (IDENTITY_KEY_RE.test(r[1])) return false;
+  return true;
+}
 
 /**
  * Login handlers that write an identity into the existing session.
@@ -74,9 +106,10 @@ function findSessionIdentityWrites(raw, masked, regeneratingHelpers = new Set())
     if (!handler) continue;
     const body = masked.slice(handler.bodyStart, handler.bodyEnd);
     if (!PASSWORD_WORD_RE.test(body)) continue;
+    if (!hasLoginShape(raw, handler, body, m.index - handler.bodyStart)) continue;
     // Regenerated in this handler, by passport's `req.login()` (which
-    // regenerates since 0.6), or by a helper of this repo it calls.
-    if (/\.\s*(?:regenerate|login|logIn)\s*\(/.test(body)) continue;
+    // regenerates since 0.6), or by a helper it calls.
+    if (/\.\s*(?:regenerate|login|logIn)\s*\(/.test(body) || ROTATES_RE.test(body)) continue;
     let helped = false;
     for (const h of regeneratingHelpers) if (new RegExp(`\\b${h.replace(/\$/g, '\\$')}\\s*\\(`).test(body)) helped = true;
     if (helped) continue;

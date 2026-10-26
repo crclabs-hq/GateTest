@@ -667,3 +667,69 @@ describe('review 7022 — log injection: validated by a call, and only a body pa
     }
   });
 });
+
+// control-pair: auth-bypass:session-fixation
+describe('review 7022 — session fixation needs a login, not any handler that checks a password', () => {
+  let tmp;
+  beforeEach(() => { tmp = tmpRoot('fixshape'); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const CHANGE_PASSWORD = [
+    'const requireAuth = (req, res, next) => (req.session.userId ? next() : res.sendStatus(401));',
+    'router.post("/account/password", requireAuth, async (req, res) => {',
+    '  const { currentPassword, newPassword } = req.body;',
+    '  const user = await db.users.findById(req.session.userId);',
+    '  if (!(await bcrypt.compare(currentPassword, user.passwordHash))) return res.sendStatus(403);',
+    '  req.session.email = user.email;',
+    '  res.sendStatus(204);',
+    '});',
+    '',
+  ].join('\n');
+
+  it('NEGATIVE: a change-password handler that reads req.session.userId first (and the name says so)', async () => {
+    write(tmp, 'server.js', NODEGOAT_SERVER_SESSION);
+    write(tmp, 'routes/account.js', CHANGE_PASSWORD);
+    let r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /session-fixation/).length, 0, 'named');
+    // Unnamed route: the identity read before the write is the evidence.
+    write(tmp, 'routes/account.js', CHANGE_PASSWORD.replace('"/account/password"', '"/p"'));
+    r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /session-fixation/).length, 0, 'unnamed, session read first');
+  });
+
+  it('POSITIVE (control): the same body on a /login route fires, and so does an unnamed handler that reads no session', async () => {
+    write(tmp, 'server.js', NODEGOAT_SERVER_SESSION);
+    write(tmp, 'routes/account.js', CHANGE_PASSWORD.replace('"/account/password"', '"/login"'));
+    let r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /session-fixation/).length, 1, 'named login');
+    write(tmp, 'routes/account.js', [
+      'router.post("/p", async (req, res) => {',
+      '  const { email, password } = req.body;',
+      '  const user = await db.users.findByEmail(email);',
+      '  if (!(await bcrypt.compare(password, user.passwordHash))) return res.sendStatus(401);',
+      '  req.session.userId = user.id;',
+      '  res.redirect("/");',
+      '});',
+      '',
+    ].join('\n'));
+    r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /session-fixation/).length, 1, 'credential check, no prior identity read');
+  });
+
+  it('NEGATIVE: a login that rotates the id through a shared lib (sessionLib.rotate(req))', async () => {
+    write(tmp, 'server.js', NODEGOAT_SERVER_SESSION);
+    write(tmp, 'routes/login.js', [
+      'router.post("/login", async (req, res) => {',
+      '  const { email, password } = req.body;',
+      '  const user = await db.users.findByEmail(email);',
+      '  if (!user || !(await bcrypt.compare(password, user.passwordHash))) return res.sendStatus(401);',
+      '  await sessionLib.rotate(req);',
+      '  req.session.userId = user.id;',
+      '  res.redirect("/");',
+      '});',
+      '',
+    ].join('\n'));
+    const r = await run(AuthBypassModule, tmp);
+    assert.strictEqual(failed(r, /session-fixation/).length, 0);
+  });
+});
