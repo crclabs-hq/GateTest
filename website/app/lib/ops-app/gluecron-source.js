@@ -15,7 +15,8 @@
  *   GET  pulls/:n             -> PR + comments[] (body, createdAt, author.username)
  *   GET  pulls/:n/checks      -> { head_sha, ci:{state,passed,details}, check_runs[] }
  *   GET  commits/:sha         -> { sha, message, parentShas[] }
- *   GET  commits?sha=main     -> [commit]
+ *   GET  commits?sha=main&limit=&offset= -> [commit] (at most 100 a page, measured
+ *        2026-10-26: limit=200 still answers 100; `offset` pages, `page` is ignored)
  *   GET  actions/runs         -> { workflow_runs:[{ name, event, status, conclusion, head_sha }] }
  *   GET  contents/:path?ref=  -> { content, encoding }
  *   POST pulls/:n/merge       -> { merged, reason?, sha? }   body { sha: <verified head> }
@@ -26,6 +27,8 @@ const { OPS_REPO } = require('./config');
 
 const base = (repo) => `/api/v2/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}`;
 const encodePath = (p) => p.split('/').map(encodeURIComponent).join('/');
+/** The host's largest commits page; a longer history is read in pages of this size. */
+const COMMITS_PAGE = 100;
 
 function createGluecronSource({ api, repo = OPS_REPO }) {
   const root = base(repo);
@@ -55,7 +58,13 @@ function createGluecronSource({ api, repo = OPS_REPO }) {
     },
     /** Newest-first commits on main: [{ sha, date, message }]. */
     async mainCommits(limit = 100) {
-      const list = asList(await get(`/commits?sha=main&limit=${limit}`));
+      const list = [];
+      while (list.length < limit) {
+        const size = Math.min(COMMITS_PAGE, limit - list.length);
+        const page = asList(await get(`/commits?sha=main&limit=${size}&offset=${list.length}`));
+        list.push(...page);
+        if (page.length < size) break;
+      }
       if (!list[0] || !list[0].sha) throw new Error('gluecron main has no commits listed');
       return list.map((c) => ({ sha: c.sha, date: c.date || null, message: String(c.message || '').split('\n')[0] }));
     },

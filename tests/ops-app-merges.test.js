@@ -203,6 +203,26 @@ describe('POST /merges/{n}/merge', () => {
     assert.deepEqual(seen, [['POST', '/api/v2/repos/ccantynz/gatetest/pulls/12/merge', { sha: HEAD }]]);
   });
 
+  it('main history is read in pages of 100 by offset, because the host caps a page at 100', async () => {
+    const seen = [];
+    const commit = (i) => ({ sha: i.toString(16).padStart(40, '0'), message: `c${i}` });
+    const api = async (method, path) => {
+      seen.push(path);
+      const q = new URLSearchParams(path.split('?')[1]);
+      const from = Number(q.get('offset')), size = Math.min(Number(q.get('limit')), 100);
+      return { status: 200, data: Array.from({ length: Math.max(0, Math.min(size, 230 - from)) }, (_, k) => commit(from + k)) };
+    };
+    const list = await createGluecronSource({ api }).mainCommits(200);
+    assert.equal(list.length, 200);
+    assert.equal(list[150].sha, commit(150).sha);
+    assert.deepEqual(seen.map((p) => p.split('?')[1]), ['sha=main&limit=100&offset=0', 'sha=main&limit=100&offset=100']);
+    // A history shorter than the limit stops at the short page instead of asking again.
+    seen.length = 0;
+    const short = await createGluecronSource({ api: async (m, p) => (seen.push(p), { status: 200, data: [commit(1), commit(2)] }) }).mainCommits(200);
+    assert.equal(short.length, 2);
+    assert.equal(seen.length, 1);
+  });
+
   it('the host refusing the merge is reported as merged:false with its reason, and audited', async () => {
     const source = world({ mergeAnswer: { status: 200, data: { merged: false, reason: 'CI: CI still running' } } });
     const { res, sql } = await callMerge({ source });
