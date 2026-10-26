@@ -31,6 +31,7 @@ The Bible holds **rules + current truth only**. Deep reference material lives in
 
 | File | Read it when... |
 |---|---|
+| `docs/plans/build-plan.json` | **The live build plan** (2026-10-26): the machine-checked ledger of every open item, phase and decision — pick work from it, flip your item's status in the same PR, title the PR `[GT-x.y]`; where it disagrees with any other doc on status, the ledger wins. Reasons in `docs/BUILD-PLAN.md`; checked by `tests/build-plan.test.js` |
 | `docs/ARCHITECTURE.md` | Touching the stack, module system, stateless control-plane rules, key files, or env vars |
 | `docs/MODULES.md` | Adding/changing a module, or writing competitive/marketing copy about module coverage |
 | `docs/ROADMAP.md` | Picking up new work — evolution tiers, Inclusive Agentic QA spec, **open Known Issues**, remote-MCP distribution plan |
@@ -203,7 +204,7 @@ Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend C
 
 ### Meter 3 — the platform (gatetest.io calling the API with our key)
 
-9. **Every server-key call site is metered and capped.** Per-request budgets already exist in `/api/scan/fix`; the automatic callers (`/api/heal/sentry-webhook`, `/api/watches/tick`, chat) sit under one daily ceiling read from `GATETEST_DAILY_API_BUDGET_USD`, enforced from the usage ledger, and say **not checked** when the ceiling is reached rather than silently spending. BYOK requests (customer key) are never counted against it.
+9. **Every server-key call site is metered and capped.** Per-request budgets already exist in `/api/scan/fix`; the automatic callers (`/api/heal/sentry-webhook`, `/api/watches/tick`, chat) sit under one daily ceiling read from `GATETEST_DAILY_API_BUDGET_USD` and enforced from the usage ledger (`website/app/lib/server-spend-guard.js`) **only when that variable is set**: **unset or empty means NO ceiling** (the guard is disabled, `reason: 'not-configured'`; an open decision for Craig, ledger item `decision-daily-ai-ceiling`, proposed default $10/day), so until it is set the cap described here does not exist. When it is set to a positive number the guard says **not checked** when the ceiling is reached (or when the ledger cannot be read) rather than silently spending; a value that is not a positive number, **`0` included, fails closed and permits no automatic calls at all**. BYOK requests (customer key) are never counted against it.
 10. **Cheapest model that passes the control pair.** `CHEAP_MODEL` is the default everywhere; the deep tier is chosen by the customer, never by us on our key.
 
 ---
@@ -313,7 +314,9 @@ completes — do not configure, repair, or re-deploy to the old providers, and
 do not re-add their SDKs or env vars.
 
 Facts every session must respect:
-- **Runtime:** systemd service on shared bare metal (until ADR-001 stage 1a — then GateTest's own Tallrig-managed host), binding **127.0.0.1 only**.
+- **Runtime:** systemd service on shared bare metal (until ADR-001 stage 1a — then GateTest's own Tallrig-managed host). **Target: bind 127.0.0.1 only. Today it binds the interior address
+  `10.0.1.1`** (`scripts/deploy/systemd/gatetest-web@.service:26`, `-H 10.0.1.1`; port 3000 for
+  the single-instance unit) until Cutover status item 3 below is migrated.
   Never bind 0.0.0.0, never bind ports 80/443.
 - **Reverse proxy — today:** the `coolify-proxy` container (Traefik v3.6,
   file provider, `/data/coolify/proxy/dynamic/gatetest-web.yaml`) owns 80/443
@@ -531,7 +534,7 @@ What survives, because it is true of any horizontally-scaled control plane:
 - [ ] Production runs on **Tallrig** (named Vapron until 2026-09-14; Craig 2026-07-14, re-confirmed 2026-07-23 — "zero old services"); deploy per `docs/deploy/VAPRON-DEPLOY.md` (file keeps its pre-rename name)
 - [ ] Built with `npm run build` in `website/` (prebuild stamps the git SHA — `/api/platform-status` must show the deployed commit, never "unknown")
 - [ ] All required environment variables set on Tallrig (`/api/status` lists what's missing, and `platform.pointed_at` must read `tallrig` — see `docs/ops/tallrig-cutover.md`)
-- [ ] Cron scheduler hitting `/api/scan/worker/tick` (~2 min) + `/api/watches/tick` (~5 min) with `Authorization: Bearer $CRON_SECRET` — nothing else fires them (KI #41)
+- [ ] Cron scheduler hitting `/api/scan/worker/tick` + `/api/watches/tick` with `Authorization: Bearer $CRON_SECRET` — nothing else fires them (KI #41). Two drivers: the box's systemd timers (`gatetest-tick.timer`, every 2 min, hits the worker tick; `gatetest-watches.timer`, every 5 min, hits the watches tick — `scripts/deploy/systemd/`) and `.gluecron/workflows/cron-ticks.yml`, which hits BOTH paths every 5 minutes (`*/5`) from Gluecron and goes red if `CRON_SECRET` is not set there
 - [ ] DNS pointing to Tallrig; Vercel project retired/disconnected (no second deployment processing the shared queue with stale code)
 
 ### 13. Pre-Launch

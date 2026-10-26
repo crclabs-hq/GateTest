@@ -139,6 +139,20 @@ NodeGoat from 41 to 33 rule findings with no rule changed, so the floor was
 re-baselined 40 → 33 (`floorReason` in the manifest) after all nine judged
 vulnerabilities were measured firing on their own lines.
 
+**Closing a recall gap** (2026-10-25, nine of ten closed: log injection,
+plaintext password stored and compared, weak password policy, session
+fixation, the two missing admin checks, session cookie and server over plain
+HTTP — `tests/recall-nodegoat-gaps.test.js`). A gap is closed only by a rule
+that fires on the planted line on evidence (taint, config shape, facts joined
+across files), never on NodeGoat's names or paths, and only when the whole
+corpus is measured with the other nineteen repos at or under their ceilings —
+a gap that can only be closed by a new false positive stays open, with the
+reason in its `today`. The entry moves to `expect: "blocks"` with its
+`rules` in the same PR, and the floor rises by the measured new count (33 →
+42), never more. The vulnerable `marked` dependency stays open: the only
+evidence is an advisory database, which is live evidence the corpus does not
+judge.
+
 ### Worked example: gin, 2026-10-24
 
 On main `a4056b18` the whole-corpus run said `REAL-WORLD PRECISION GATE:
@@ -259,6 +273,31 @@ axum's own `cargo test` grows the clone to 1.4 GB, the build disk had
 the environment finding. On tmpfs it is 4 rule findings and the report parses.
 (That reading would now be `NOT CHECKED: report unreadable`, not a count.)
 If a local run disagrees with the nightly, check `df` before the engine.
+
+### The NodeGoat floor, lowered by evidence (2026-10-26)
+
+The review of PR 7022 showed `cookie-sec:js-session-cleartext` and
+`cookie-sec:js-session-cleartext-listener` blocking an express-session app
+whose TLS is terminated at a load balancer — code with no TLS in it is not
+proof of a cleartext wire. Both rules are warnings now, so NodeGoat's
+`server.js:78` and `:145` stopped counting: the floor went **42 -> 40**
+(measured: 40 blocking, 16 of 16 judged planted lines firing; the two lines
+are recorded as `not-blocking` recall gaps in `nodegoat-planted.json`, and
+`floorReason` carries the numbers). The other 19 repos were measured at their
+ceilings on the same tree. A floor is lowered only like this — a rule
+changed on evidence, the false positive kept as a control in
+`tests/recall-nodegoat-gaps.test.js`, the planted list edited in the same
+commit — never to make a build pass.
+
+**The public table needs the whole-corpus run.** `precision.json` carries
+each repo's floor or ceiling, and `tests/precision-page-sync.test.js` holds it
+equal to `real-world.json`, so a floor change is not finished until
+`GATETEST_NO_TELEMETRY=1 node scripts/real-world-precision.js --write-json
+website/app/data/precision.json` has run on the merged tree. That run is
+serial and took more than 10 minutes on a 4-vCPU box (15 of 20 repos in 590 s),
+so a session whose commands are capped at 10 minutes cannot produce it; run
+it where the cap is 30 (the nightly's Gluecron step) or from a shell with
+no cap, and commit the file as written.
 
 ## Evidence
 

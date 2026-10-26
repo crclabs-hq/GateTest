@@ -30,7 +30,7 @@ const { ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR } = require('./repo
  * answer than a complete nightly one. Worse, the per-mutant timeout
  * (30s) is SHORTER than this suite's runtime, so every mutant would time
  * out and be scored as "killed" — a fake 100%. It runs in full, uncapped,
- * in .github/workflows/mutation-nightly.yml, on demand via
+ * in .gluecron/workflows/mutation-nightly.yml, on demand via
  * `gatetest --module mutation`, and in the `nuclear` suite (CI path).
  */
 const SUITE_DEFERRALS = {
