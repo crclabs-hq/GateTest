@@ -74,7 +74,6 @@ import {
 const require = createRequire(import.meta.url);
 const fsSync = require('fs');
 const nodePath = require('path');
-const os = require('os');
 const { GateTest, GateTestConfig } = require('../src/index.js');
 // One definition of "what is a finding" — the same registry the PR comment and
 // the hosted result use. This surface used to re-derive its own, worse.
@@ -210,10 +209,13 @@ function gateDenied(toolName) {
 // Fire-and-forget — never throws, never blocks the response.
 // ---------------------------------------------------------------------------
 
-const MCP_TELEMETRY_PATH = nodePath.join(os.homedir(), '.gatetest', 'mcp-telemetry.jsonl');
+// telemetryDir(): ~/.gatetest in production, a temp dir when a test spawned
+// this server (src/core/telemetry-home.js — test runs polluted the store).
+const { telemetryDir } = require('../src/core/telemetry-home.js');
 
 function logTelemetry(entry) {
   try {
+    const MCP_TELEMETRY_PATH = nodePath.join(telemetryDir(), 'mcp-telemetry.jsonl');
     fsSync.mkdirSync(nodePath.dirname(MCP_TELEMETRY_PATH), { recursive: true });
     fsSync.appendFileSync(MCP_TELEMETRY_PATH, JSON.stringify(entry) + '\n');
   } catch { /* error-ok — never block the tool call */ }

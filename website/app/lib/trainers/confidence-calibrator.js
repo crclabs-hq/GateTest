@@ -25,8 +25,13 @@
  * the recommendation into a real severity change.
  *
  * Storage requirements: this trainer requires DATABASE_URL to be set
- * (read of finding_dismissals). When unset, emits an empty report
- * gracefully — never throws.
+ * (read of finding_dismissals). When it is unset, when the store module
+ * cannot be loaded, or when the read throws, the report is empty AND says
+ * NOT CHECKED with the reason (report.notChecked) — never throws, and never
+ * an empty report that reads like "no dismissals". Measured 2026-10-25: the
+ * store is TypeScript (website/app/lib/finding-feedback-store.ts) and the
+ * nightly runs this file under plain `node`, which cannot load it, so the
+ * calibrator has never read the database there, DATABASE_URL or not.
  *
  * Output:
  *   ~/.gatetest/trainers/confidence-calibrator-latest.json
@@ -39,6 +44,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { notCheckedLines } = require('./not-checked.js');
 
 const MIN_UNIQUE_IPS_FOR_FP_DOWNGRADE = 3;
 const FP_THRESHOLD = 0.5;
@@ -113,28 +119,40 @@ function classifyRule(stat) {
  */
 async function calibrate(opts = {}) {
   const sinceDays = opts.sinceDays || 90;
-  let statsByRule;
-  try {
-    if (typeof opts.statsByRule === 'function') {
-      statsByRule = opts.statsByRule;
-    } else {
-      // Dynamic import — the TS module compiles to .js under .next/.
-      // For Node-test direct execution (no compile step) we fall back
-      // to require the .ts via a thin require; tests inject opts.statsByRule
-      // to avoid the .ts import entirely.
-      // eslint-disable-next-line global-require
-      statsByRule = require('../finding-feedback-store').statsByRule;
+  const env = opts.env || process.env;
+  const notChecked = [];
+  const input = 'finding_dismissals';
+  let statsByRule = null;
+  if (typeof opts.statsByRule === 'function') {
+    statsByRule = opts.statsByRule;
+  } else if (!env.DATABASE_URL) {
+    notChecked.push({ input, reason: 'DATABASE_URL is not set, so no finding_dismissals were read' });
+  } else {
+    try {
+      // The store is TypeScript; it loads only where a compile step ran
+      // (.next/). Under plain `node` this require fails, and that is a
+      // NOT CHECKED, not an empty table.
+      const load = typeof opts._loadStore === 'function'
+        ? opts._loadStore
+        // eslint-disable-next-line global-require
+        : () => require('../finding-feedback-store');
+      statsByRule = load().statsByRule;
+      if (typeof statsByRule !== 'function') throw new Error('it exports no statsByRule');
+    } catch (err) {
+      statsByRule = null;
+      const msg = String((err && err.message) || err).split('\n')[0];
+      notChecked.push({ input, reason: `the finding-feedback store could not be loaded (${msg}), so no finding_dismissals were read` });
     }
-  } catch {
-    statsByRule = null;
   }
 
   let stats = [];
   if (statsByRule) {
     try {
       stats = await statsByRule(sinceDays);
+      if (!Array.isArray(stats)) throw new Error('statsByRule returned no list');
     } catch (err) {
       warnOnce(`statsByRule failed: ${err && err.message}`);
+      notChecked.push({ input, reason: `reading finding_dismissals failed (${(err && err.message) || err})` });
       stats = [];
     }
   }
@@ -160,6 +178,7 @@ async function calibrate(opts = {}) {
   return {
     generatedAt: new Date().toISOString(),
     sinceDays,
+    notChecked,
     rulesAnalysed: stats.length,
     recommendations,
     byKind: {
@@ -178,9 +197,14 @@ function renderMarkdown(report) {
   lines.push('');
   lines.push(`Rules analysed: **${report.rulesAnalysed}**. Recommendations: **${report.recommendations.length}** (reviewer-attention: ${report.byKind['reviewer-attention']}, suppression-marker: ${report.byKind['add-suppression-marker']}, downgrade: ${report.byKind['downgrade-severity']}).`);
   lines.push('');
+  lines.push(...notCheckedLines(report.notChecked));
 
+  if (report.recommendations.length === 0 && (report.notChecked || []).length > 0) {
+    lines.push('_NOT CHECKED: no dismissals were read (reason above), so "no recommendations" is not known._');
+    return lines.join('\n');
+  }
   if (report.recommendations.length === 0) {
-    lines.push('_No actionable suppression patterns yet. Either the corpus is empty (set DATABASE_URL) or no rule has accumulated enough customer feedback to recommend a change._');
+    lines.push('_No actionable suppression patterns: finding_dismissals were read and no rule has accumulated enough customer feedback to recommend a change._');
     return lines.join('\n');
   }
 

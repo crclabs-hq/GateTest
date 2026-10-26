@@ -37,9 +37,44 @@ const readline = require('readline');
 // Constants
 // ---------------------------------------------------------------------------
 
-const DEFAULT_SESSION_FIX_PATH = path.join(os.homedir(), '.gatetest', 'session-fixes.jsonl');
-const DEFAULT_FIX_ATTEMPT_PATH = path.join(os.homedir(), '.gatetest', 'telemetry', 'fix-attempts.jsonl');
-const DEFAULT_MCP_TELEMETRY_PATH = path.join(os.homedir(), '.gatetest', 'mcp-telemetry.jsonl');
+const { telemetryDir } = require('../../../../src/core/telemetry-home.js');
+const { notCheckedLines } = require('./not-checked.js');
+
+// The stores the writers append to, resolved the same way they are
+// (src/core/telemetry-home.js): ~/.gatetest in production.
+const defaultSessionFixPath = () => path.join(telemetryDir(), 'session-fixes.jsonl');
+const defaultFixAttemptPath = () => path.join(telemetryDir(), 'telemetry', 'fix-attempts.jsonl');
+const defaultMcpTelemetryPath = () => path.join(telemetryDir(), 'mcp-telemetry.jsonl');
+
+// Rule keys that exist only as test fixtures. Until 2026-10-25 the test
+// suite appended to the same ~/.gatetest store this trainer reads (the
+// runner account runs both), so the nightly of that date ranked
+// `totally-novel-rule` (532), `rule-A`, `novel-rule-x`, `no-such-rule` and
+// `test-rule-key` (95 each) as its top rule keys. The writers no longer
+// reach the production store from a test (src/core/telemetry-home.js), but
+// the records already there stay (they are not ours to delete). These keys
+// are excluded from every figure and counted instead; their presence means
+// the store also holds fixture records under real-looking keys
+// (`js-reject-unauthorized`, `missing-header`, `py-float-cast` are written
+// by the same tests), so the fix-attempt figures are reported NOT CHECKED.
+// Source: one run of the fix-path test files with HOME pointed at a temp
+// dir, 2026-10-25 (tests/try-fix, flywheel-playback-engine, auto-distill,
+// recipe-promotion, fix-recipe-store, shipped-rules, ...).
+const KNOWN_FIXTURE_RULE_KEYS = new Set([
+  'totally-novel-rule',
+  'novel-rule-x',
+  'no-such-rule',
+  'test-rule-key',
+  'rule-A',
+  'rule-B',
+  'rule-C',
+  'rule-a',
+  'rule-b',
+  'rule-c',
+  'rare-rule',
+  'old-rule',
+  'src-sensitive-file.js',
+]);
 
 const TOP_MODULES_LIMIT = 10;
 const TOP_RULES_LIMIT = 10;
@@ -65,7 +100,7 @@ async function readJsonl(filePath) {
   try {
     fs.accessSync(filePath, fs.constants.R_OK);
     exists = true;
-  } catch { /* error-ok — missing → empty */ }
+  } catch { /* error-ok — missing → empty, and readInput() reports it NOT CHECKED */ }
   if (!exists) return records;
 
   return await new Promise((resolve) => {
@@ -91,6 +126,41 @@ async function readJsonl(filePath) {
     });
     rl.on('close', () => resolve(records));
   });
+}
+
+/**
+ * Read one input store and say what was read: the records plus, when the
+ * store is missing or empty, a NOT CHECKED entry naming it. An absent file
+ * and an empty one are both "no data", never "no problems".
+ */
+async function readInput(input, filePath) {
+  let exists = false;
+  try { fs.accessSync(filePath, fs.constants.R_OK); exists = true; } catch { /* error-ok — reported below */ }
+  if (!exists) {
+    return { records: [], notChecked: { input, reason: `${filePath} does not exist, so nothing was read from it` } };
+  }
+  const records = await readJsonl(filePath);
+  if (records.length === 0) {
+    return { records, notChecked: { input, reason: `${filePath} is empty (no parseable records), so nothing was read from it` } };
+  }
+  return { records, notChecked: null };
+}
+
+/** Split fix attempts into production-shaped records and known test fixtures. */
+function splitFixtureAttempts(fixAttempts) {
+  const kept = [];
+  const keys = {};
+  let count = 0;
+  for (const rec of fixAttempts) {
+    const k = rec && rec.issueRuleKey;
+    if (typeof k === 'string' && KNOWN_FIXTURE_RULE_KEYS.has(k)) {
+      keys[k] = (keys[k] || 0) + 1;
+      count += 1;
+      continue;
+    }
+    kept.push(rec);
+  }
+  return { kept, fixtureRecordsExcluded: { count, keys } };
 }
 
 // ---------------------------------------------------------------------------
@@ -227,15 +297,30 @@ function mcpToolUsageStats(mcpEvents) {
  * @returns {Promise<object>}
  */
 async function mine(opts = {}) {
-  const sessionFixPath = opts.sessionFixPath || DEFAULT_SESSION_FIX_PATH;
-  const fixAttemptPath = opts.fixAttemptPath || DEFAULT_FIX_ATTEMPT_PATH;
-  const mcpTelemetryPath = opts.mcpTelemetryPath || DEFAULT_MCP_TELEMETRY_PATH;
+  const sessionFixPath = opts.sessionFixPath || defaultSessionFixPath();
+  const fixAttemptPath = opts.fixAttemptPath || defaultFixAttemptPath();
+  const mcpTelemetryPath = opts.mcpTelemetryPath || defaultMcpTelemetryPath();
 
-  const [sessionFixes, fixAttempts, mcpEvents] = await Promise.all([
-    readJsonl(sessionFixPath),
-    readJsonl(fixAttemptPath),
-    readJsonl(mcpTelemetryPath),
+  const [sessionIn, attemptIn, mcpIn] = await Promise.all([
+    readInput('session-fixes', sessionFixPath),
+    readInput('fix-attempts', fixAttemptPath),
+    readInput('mcp-telemetry', mcpTelemetryPath),
   ]);
+  const notChecked = [sessionIn.notChecked, attemptIn.notChecked, mcpIn.notChecked].filter(Boolean);
+  const sessionFixes = sessionIn.records;
+  const mcpEvents = mcpIn.records;
+  const { kept: fixAttempts, fixtureRecordsExcluded } = splitFixtureAttempts(attemptIn.records);
+  if (fixtureRecordsExcluded.count > 0) {
+    const named = Object.entries(fixtureRecordsExcluded.keys)
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, n]) => `${k} ${n}`)
+      .join(', ');
+    notChecked.push({
+      input: 'fix-attempts',
+      reason: `${fixAttemptPath} holds ${fixtureRecordsExcluded.count} record(s) under test-fixture rule keys (${named}): the test suite wrote into this store. Those are excluded below, but the same test runs also wrote records under real-looking keys that cannot be told apart, so the rule-key and layer figures are not production data`,
+    });
+  }
+  const fixAttemptsTrusted = !notChecked.some((n) => n.input === 'fix-attempts');
 
   const topModules = topModulesByFixCount(sessionFixes);
   const topRules = topRuleKeysByAttempts(fixAttempts);
@@ -269,7 +354,7 @@ async function mine(opts = {}) {
       reason: `${u.fixes} fixes / ${u.tests} tests added (${u.testPerFix}/fix) — lock down the pattern with a regression test`,
     });
   }
-  if (layerStats.total >= 50 && layerStats.claudeShare > 0.6) {
+  if (fixAttemptsTrusted && layerStats.total >= 50 && layerStats.claudeShare > 0.6) {
     recommendations.push({
       kind: 'flywheel-not-maturing',
       reason: `Claude handles ${(layerStats.claudeShare * 100).toFixed(1)}% of fixes vs deterministic ${(layerStats.deterministicShare * 100).toFixed(1)}% — distill more recipes`,
@@ -300,6 +385,8 @@ async function mine(opts = {}) {
       fixAttemptCount: fixAttempts.length,
       mcpEventCount: mcpEvents.length,
     },
+    notChecked,
+    fixtureRecordsExcluded,
     topModulesByFixCount: topModules,
     topRuleKeysByAttempts: topRules,
     recurringSubjects: recurring,
@@ -318,7 +405,12 @@ function renderMarkdown(report) {
   lines.push('');
   const mcpNote = report.inputs.mcpEventCount != null ? `, ${report.inputs.mcpEventCount} MCP event(s)` : '';
   lines.push(`Inputs: ${report.inputs.sessionFixCount} session-fix(es), ${report.inputs.fixAttemptCount} fix-attempt(s)${mcpNote}.`);
+  const fx = report.fixtureRecordsExcluded;
+  if (fx && fx.count > 0) lines.push(`Excluded: ${fx.count} fix-attempt record(s) under known test-fixture rule keys.`);
   lines.push('');
+  lines.push(...notCheckedLines(report.notChecked));
+  const nc = new Set((report.notChecked || []).map((n) => n.input));
+  const gap = (input) => `_NOT CHECKED: the ${input} input is listed above._`;
 
   if (report.recommendations.length > 0) {
     lines.push('## Recommendations');
@@ -337,7 +429,9 @@ function renderMarkdown(report) {
 
   lines.push('## Top modules by fix-count');
   lines.push('');
-  if (report.topModulesByFixCount.length === 0) {
+  if (nc.has('session-fixes')) {
+    lines.push(gap('session-fixes'));
+  } else if (report.topModulesByFixCount.length === 0) {
     lines.push('_None._');
   } else {
     lines.push('| Module | Fixes |');
@@ -348,6 +442,7 @@ function renderMarkdown(report) {
 
   lines.push('## Top rule keys by attempt count');
   lines.push('');
+  if (nc.has('fix-attempts')) lines.push(gap('fix-attempts'), '');
   if (report.topRuleKeysByAttempts.length === 0) {
     lines.push('_None._');
   } else {
@@ -359,7 +454,9 @@ function renderMarkdown(report) {
 
   lines.push('## Recurring subjects (recipe candidates)');
   lines.push('');
-  if (report.recurringSubjects.length === 0) {
+  if (nc.has('session-fixes')) {
+    lines.push(gap('session-fixes'));
+  } else if (report.recurringSubjects.length === 0) {
     lines.push('_No recurring patterns yet._');
   } else {
     lines.push('| Pattern (head) | Hits |');
@@ -370,7 +467,9 @@ function renderMarkdown(report) {
 
   lines.push('## Under-tested modules (regression-test gaps)');
   lines.push('');
-  if (report.underTestedModules.length === 0) {
+  if (nc.has('session-fixes')) {
+    lines.push(gap('session-fixes'));
+  } else if (report.underTestedModules.length === 0) {
     lines.push('_All modules are at ≥1 test added per fix on average._');
   } else {
     lines.push('| Module | Fixes | Tests added | Tests/fix |');
@@ -381,6 +480,7 @@ function renderMarkdown(report) {
 
   lines.push('## Flywheel maturity (Claude vs deterministic share)');
   lines.push('');
+  if (nc.has('fix-attempts')) lines.push(gap('fix-attempts'), '');
   if (report.layerStats.total === 0) {
     lines.push('_No fix attempts yet. The flywheel hasn\'t had a chance to mature._');
   } else {
@@ -400,7 +500,9 @@ function renderMarkdown(report) {
   if (report.mcpUsage) {
     lines.push('## MCP tool usage (discoverability signal)');
     lines.push('');
-    if (report.mcpUsage.totalCalls === 0) {
+    if (nc.has('mcp-telemetry')) {
+      lines.push(gap('mcp-telemetry'));
+    } else if (report.mcpUsage.totalCalls === 0) {
       lines.push('_No MCP tool calls recorded yet._');
     } else {
       lines.push(`Total calls: **${report.mcpUsage.totalCalls}**`);
@@ -454,4 +556,6 @@ module.exports = {
   _underTestedModules: underTestedModules,
   _claudeRatioByLayer: claudeRatioByLayer,
   _mcpToolUsageStats: mcpToolUsageStats,
+  _splitFixtureAttempts: splitFixtureAttempts,
+  KNOWN_FIXTURE_RULE_KEYS,
 };

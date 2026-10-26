@@ -134,10 +134,13 @@ describe('fix-telemetry — recordFixAttempt', () => {
     assert.strictEqual(rec.costUsd, 0);
   });
 
-  it('defaultTelemetryPath resolves under homedir', () => {
+  it('defaultTelemetryPath resolves under the telemetry dir (~/.gatetest in production, never inside a test run)', () => {
+    const { telemetryDir } = require('../src/core/telemetry-home');
     const p2 = defaultTelemetryPath();
-    assert.ok(p2.includes('.gatetest'));
-    assert.ok(p2.endsWith('fix-attempts.jsonl'));
+    assert.strictEqual(p2, path.join(telemetryDir(), 'telemetry', 'fix-attempts.jsonl'));
+    assert.ok(!p2.startsWith(path.join(require('node:os').homedir(), '.gatetest')),
+      'a test process must not resolve the production store');
+    assert.strictEqual(telemetryDir({}), path.join(require('node:os').homedir(), '.gatetest'));
   });
 });
 

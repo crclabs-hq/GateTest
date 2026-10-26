@@ -36,6 +36,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const PatternMiner = require('./pattern-miner.js');
+const { notCheckedLines, carryForward } = require('./not-checked.js');
 
 const MIN_HITS_FOR_PROPOSAL = 3;
 const MAX_PROPOSALS = 20;
@@ -189,6 +190,8 @@ async function propose(opts = {}) {
   return {
     generatedAt: new Date().toISOString(),
     minerInputs: report.inputs,
+    // Proposals come from the session-fix corpus only; a gap there is a gap here.
+    notChecked: carryForward(report, ['session-fixes']),
     proposalsTotal: proposals.length,
     highConfidence: proposals.filter((p) => p.verdict === 'high-confidence').length,
     review: proposals.filter((p) => p.verdict === 'review').length,
@@ -206,6 +209,12 @@ function renderMarkdown(report) {
   lines.push(`Total: **${report.proposalsTotal}** (high-confidence: ${report.highConfidence}, review: ${report.review}, skipped: ${report.skipped})`);
   lines.push('');
 
+  lines.push(...notCheckedLines(report.notChecked));
+  if (report.proposalsTotal === 0 && (report.notChecked || []).length > 0) {
+    lines.push('_NOT CHECKED: no proposals, because the input listed above was not there._');
+    lines.push('');
+    return lines.join('\n');
+  }
   if (report.proposalsTotal === 0) {
     lines.push('_No recurring patterns met the threshold for recipe promotion yet._');
     lines.push('');

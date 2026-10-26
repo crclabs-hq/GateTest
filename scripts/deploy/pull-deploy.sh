@@ -92,6 +92,18 @@
 # at once — the attempt record names the commit it is about. A success
 # deletes the record.
 #
+# A HELD TICK STILL LOOKS (review of PR 6994, N1). Holding used to run
+# nothing, so after a manual deploy or a fix on the box the status read
+# "backoff" for up to an hour while production served the target. A held
+# tick now does the cheap check: when the checkout is main at the target AND
+# the build marker names the target, it asks the public /api/platform-status
+# (one request, the same field and host deploy-on-box.sh's health step
+# reads). If that reports the target too, the tick records "deployed"
+# (reason "verified while held: ..."), sets serving, and deletes the attempt
+# record — no rebuild, no deploy-on-box.sh. If either check fails it stays
+# held exactly as before. The marker is read first, so a held tick whose
+# build is not the target makes no request at all.
+#
 # Status line fields beyond at/before/after/result/reason/run:
 #   built    the commit of the build on disk (the marker), "" when unmarked
 #   serving  the last commit a deploy verified serving — carried from line to
@@ -115,6 +127,12 @@
 #                /api/platform-status. 2026-10-25: a Node-22.15+ prebuild
 #                failed every deploy for an hour and the box's Node was
 #                never measured.
+#   nodeFloor    the website/package.json engines.node floor the LAST deploy
+#                attempt checked its Node against ("X.Y.Z", from
+#                deploy-on-box.sh's "meets the build's floor" line), or
+#                "unchecked" when that commit declared no engines.node (every
+#                commit before PR 7013 — deploy-on-box.sh warns and builds);
+#                "" when no attempt has said. Carried like deployNode.
 set -euo pipefail
 
 APP_DIR="${GATETEST_APP_DIR:-/opt/gatetest}"
@@ -162,6 +180,7 @@ PREV_FIRST_FAILED_AT="$(prev_status_field firstFailedAt)"
 PREV_SERVING="$(prev_status_field serving)"
 PREV_DEPLOY_NODE="$(prev_status_field deployNode)"
 PREV_DEPLOY_NPM="$(prev_status_field deployNpm)"
+PREV_NODE_FLOOR="$(prev_status_field nodeFloor)"
 if [ -z "$PREV_SERVING" ] && [ "$PREV_RESULT" = "deployed" ]; then
   PREV_SERVING="$(prev_status_field after)"
 fi
@@ -204,6 +223,26 @@ version_or_empty() {
 }
 DEPLOY_NODE="$(version_or_empty "$PREV_DEPLOY_NODE")"
 DEPLOY_NPM="$(version_or_empty "$PREV_DEPLOY_NPM")"
+# "X.Y.Z" (no leading v: it is an engines floor) or "unchecked", else "".
+node_floor_or_empty() {
+  if [ "$1" = "unchecked" ] || [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s' "$1"; fi
+}
+NODE_FLOOR="$(node_floor_or_empty "$PREV_NODE_FLOOR")"
+
+# The commit the public site reports serving ("" when it cannot be read) —
+# the same URL, the same field (the FIRST "commit" key, the top-level build
+# stamp) and the same parameter expansion as deploy-on-box.sh's
+# served_commit, so a missing key is "", never a pipefail exit. Used only by
+# a held tick (header, "A HELD TICK STILL LOOKS").
+PUBLIC_HOST="${PULL_DEPLOY_PUBLIC_HOST:-gatetest.io}"
+HEALTH_URL="${GATETEST_HEALTH_URL:-https://${PUBLIC_HOST}/api/platform-status}"
+served_commit() {
+  local body="" rest=""
+  if ! body="$(curl -s --max-time 15 "$HEALTH_URL")"; then body=""; fi
+  rest="${body#*\"commit\":\"}"
+  [ "$rest" != "$body" ] || return 0
+  printf '%s' "${rest%%\"*}"
+}
 
 # The commit of the build on disk: the marker's first line when it is a full
 # sha AND the build beside it has its BUILD_ID (the file `next build` writes
@@ -358,10 +397,11 @@ write_status() {
     *[!a-z-]*) step="" ;;
   esac
 
-  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s,"attempts":%s,"nextRetryAt":"%s","buildNode":"%s","buildNpm":"%s","deployNode":"%s","deployNpm":"%s"}\n' \
+  if ! printf '{"at":"%s","before":"%s","after":"%s","result":"%s","reason":"%s","consecutiveFailures":%s,"firstFailedAt":"%s","run":"%s","built":"%s","serving":"%s","step":"%s","logTail":%s,"attempts":%s,"nextRetryAt":"%s","buildNode":"%s","buildNpm":"%s","deployNode":"%s","deployNpm":"%s","nodeFloor":"%s"}\n' \
     "$(date -u +%FT%TZ)" "$BEFORE" "$AFTER" "$RESULT" "$escaped_reason" "$consecutive_failures" "$first_failed_at" "$RUN_ID" \
     "$(built_commit)" "$SERVING" "$step" "$tail_json" "$(int_or "$ATTEMPTS" 0)" "$NEXT_RETRY_AT" \
-    "$(built_toolchain node)" "$(built_toolchain npm)" "$(version_or_empty "$DEPLOY_NODE")" "$(version_or_empty "$DEPLOY_NPM")" > "$tmp" 2>/dev/null; then
+    "$(built_toolchain node)" "$(built_toolchain npm)" "$(version_or_empty "$DEPLOY_NODE")" "$(version_or_empty "$DEPLOY_NPM")" \
+    "$(node_floor_or_empty "$NODE_FLOOR")" > "$tmp" 2>/dev/null; then
     echo "[pull-deploy] WARNING: could not write $tmp — status not recorded" >&2
     rm -f "$tmp" 2>/dev/null
     return 0
@@ -598,6 +638,28 @@ echo "[pull-deploy] $BEFORE -> $AFTER"
 # --- held tick costs nothing but this file read.
 NOW_EPOCH="$(int_or "${PULL_DEPLOY_CLOCK_EPOCH:-}" "$(date +%s)")"
 if [ "$ATTEMPTS" -gt 0 ] && [ "$NOW_EPOCH" -lt "$NEXT_RETRY_EPOCH" ] && [ "${PULL_DEPLOY_RETRY_NOW:-0}" != "1" ]; then
+  # The cheap check (header, "A HELD TICK STILL LOOKS"): the marker first,
+  # then — only if it is the target — one request to the public site.
+  HELD_CHECK_TEXT=""
+  if [ "$BEFORE" = "$AFTER" ] && [ "$CURRENT_BRANCH" = "main" ] && [ "$(built_commit)" = "$AFTER" ]; then
+    LIVE_COMMIT="$(served_commit)"
+    if [ "$LIVE_COMMIT" = "$AFTER" ]; then
+      RESULT="deployed"
+      REASON="verified while held: the build on disk and $HEALTH_URL both report ${AFTER:0:12} (deployed outside this timer, or fixed on the box); $ATTEMPTS failed attempt(s) cleared, nothing rebuilt"
+      SERVING="$AFTER"
+      ATTEMPTS=0
+      NEXT_RETRY_AT=""
+      if ! rm -f "$ATTEMPT_FILE"; then
+        echo "[pull-deploy] WARNING: could not remove $ATTEMPT_FILE" >&2
+      fi
+      echo "[pull-deploy] $REASON"
+      write_status
+      exit 0
+    fi
+    LIVE_TEXT="${LIVE_COMMIT:0:12}"
+    [ -n "$LIVE_COMMIT" ] || LIVE_TEXT="no readable commit"
+    HELD_CHECK_TEXT="; checked: the build on disk is ${AFTER:0:12} but the public site reports $LIVE_TEXT"
+  fi
   RESULT="backoff"
   # Carry the last failure's step and tail, so the reason stays visible on
   # every held tick (one parser: deploy-log-tail.js --carry).
@@ -608,7 +670,7 @@ if [ "$ATTEMPTS" -gt 0 ] && [ "$NOW_EPOCH" -lt "$NEXT_RETRY_EPOCH" ] && [ "${PUL
   fi
   STEP_TEXT=""
   [ -z "$FAILED_STEP" ] || STEP_TEXT=", last at step $FAILED_STEP"
-  REASON="holding: $ATTEMPTS failed deploy attempt(s) at ${AFTER:0:12}$STEP_TEXT; next retry at ${NEXT_RETRY_AT:-epoch $NEXT_RETRY_EPOCH}, or as soon as origin/main moves (PULL_DEPLOY_RETRY_NOW=1 retries now)"
+  REASON="holding: $ATTEMPTS failed deploy attempt(s) at ${AFTER:0:12}$STEP_TEXT; next retry at ${NEXT_RETRY_AT:-epoch $NEXT_RETRY_EPOCH}, or as soon as origin/main moves (PULL_DEPLOY_RETRY_NOW=1 retries now)$HELD_CHECK_TEXT"
   echo "[pull-deploy] $REASON"
   write_status
   exit 75
@@ -727,6 +789,17 @@ if [ -n "$TOOLCHAIN_LINE" ]; then
   TC_NPM="${TOOLCHAIN_LINE##*, npm }"
   DEPLOY_NODE="$(version_or_empty "$TC_NODE")"
   DEPLOY_NPM="$(version_or_empty "$TC_NPM")"
+  # The floor this attempt checked (header, nodeFloor): "unchecked" for a
+  # commit with no engines.node, else the floor its Node was found to meet,
+  # else "" (refused, or killed before it said).
+  NODE_FLOOR=""
+  if grep -aqxF '[deploy] toolchain: no engines.node in this commit — floor not checked' "$DEPLOY_LOG"; then
+    NODE_FLOOR="unchecked"
+  else
+    FLOOR_LINE=""
+    if ! FLOOR_LINE="$(grep -a "^\[deploy\] toolchain: Node .* meets the build's floor >=" "$DEPLOY_LOG" | tail -n1)"; then FLOOR_LINE=""; fi
+    if [ -n "$FLOOR_LINE" ]; then NODE_FLOOR="$(node_floor_or_empty "${FLOOR_LINE##*>=}")"; fi
+  fi
 fi
 
 if [ "$DEPLOY_RC" -eq 0 ]; then

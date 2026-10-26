@@ -19,6 +19,7 @@
 //     /api/platform-status shape
 //   - (2026-10-25) buildNode / buildNpm / deployNode / deployNpm: version
 //     strings or null, and nothing else from the box's environment
+//   - (review of PR 7013) nodeFloor: "X.Y.Z", "unchecked" or null
 // ============================================================================
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
@@ -85,6 +86,7 @@ describe('pull-deploy-status', () => {
       buildNpm: null,
       deployNode: null,
       deployNpm: null,
+      nodeFloor: null,
     });
   });
 
@@ -131,7 +133,7 @@ describe('pull-deploy-status', () => {
     });
     const _fs = makeFakeFs(new Map([[file, fixture]]));
     const out = readLastPullDeploy({ _fs, filePath: file });
-    assert.deepEqual(Object.keys(out).sort(), ['at', 'buildNode', 'buildNpm', 'builtCommit', 'consecutiveFailures', 'deployNode', 'deployNpm', 'failedAttempts', 'failedStep', 'firstFailedAt', 'from', 'nextRetryAt', 'reason', 'result', 'servingCommit', 'to']);
+    assert.deepEqual(Object.keys(out).sort(), ['at', 'buildNode', 'buildNpm', 'builtCommit', 'consecutiveFailures', 'deployNode', 'deployNpm', 'failedAttempts', 'failedStep', 'firstFailedAt', 'from', 'nextRetryAt', 'nodeFloor', 'reason', 'result', 'servingCommit', 'to']);
     assert.equal(out.result, 'failed');
     assert.match(out.reason, /not a fast-forward/);
     assert.equal(out.consecutiveFailures, 2);
@@ -234,6 +236,21 @@ describe('pull-deploy-status', () => {
     const old = readLastPullDeploy({ _fs: makeFakeFs(new Map([[file, FAILED_AT_BUILD]])), filePath: file });
     assert.equal(old.buildNode, null);
     assert.equal(old.deployNode, null);
+  });
+
+  // Review of PR 7013 (E): a commit with no engines.node deploys with its
+  // Node floor unchecked, and the status says so.
+  it('nodeFloor: the floor the last attempt checked, "unchecked" when the commit declared none, else null', () => {
+    const file = '/var/lib/gatetest/pull-deploy-status.json';
+    const read = (nodeFloor) => readLastPullDeploy({
+      _fs: makeFakeFs(new Map([[file, JSON.stringify({ at: 'x', before: 'a', after: 'a', result: 'deployed', reason: '', nodeFloor })]])),
+      filePath: file,
+    }).nodeFloor;
+    assert.equal(read('20.9.0'), '20.9.0');
+    assert.equal(read('unchecked'), 'unchecked');
+    for (const bad of ['', 'v20.9.0', '>=20.9.0', 'none', '20.9.0 /usr/bin/node', '<script>', 20, null, undefined]) {
+      assert.equal(read(bad), null, JSON.stringify(bad));
+    }
   });
 
   it('a step that is not a plain step word is not echoed', () => {

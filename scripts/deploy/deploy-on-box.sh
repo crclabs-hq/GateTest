@@ -33,8 +33,10 @@
 #       checkout it built (the server would report the wrong commit) — not swapped
 #   16  health: after the restart the public /api/platform-status still does not
 #       report the deployed commit — the old process is serving
-#   17  toolchain: the box's Node is older than website/package.json engines.node
-#       (or either cannot be read) — nothing was installed or built
+#   17  toolchain: the box's Node is older than website/package.json engines.node,
+#       or the Node, the package.json or a PRESENT engines.node cannot be read
+#       — nothing was installed or built. A MISSING engines.node (every commit
+#       before PR 7013) is not a refusal: see "The toolchain marker".
 #   other  the failing command's own status (git 128, npm/next build 1, …)
 #
 # Step markers. An exit code says THAT a step failed, not WHICH one: on
@@ -64,6 +66,14 @@
 # engines.node — before anything is installed or built. A successful build
 # then writes GATETEST_BUILT_TOOLCHAIN (node=<v>, npm=<v>) beside
 # GATETEST_BUILT_COMMIT, so the build on disk names what built it.
+#
+# A commit with NO engines.node (review of PR 7013). Every commit before PR
+# 7013 has none, and refusing them blocked a rollback to any of them — a
+# revert of 7013 on main, or a deploy pinned to an older commit. A MISSING
+# floor prints `[deploy] toolchain: no engines.node in this commit — floor
+# not checked` and continues (pull-deploy.sh records nodeFloor "unchecked").
+# A PRESENT but malformed one, or a package.json that cannot be read, is
+# still exit 17: that is a real config error, and the step stays fail-closed.
 set -euo pipefail
 
 APP_DIR="${GATETEST_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -100,11 +110,15 @@ version_at_least() {
 }
 
 # The Node floor the website build declares: website/package.json
-# engines.node, which must be exactly ">=X.Y.Z" ("" when absent or any other
-# shape — the toolchain step refuses on "").
+# engines.node, which must be exactly ">=X.Y.Z". Prints X.Y.Z; "absent" when
+# the package.json is a readable object with no engines field, or an engines
+# object with no node key; "" for anything else — a present engines.node of
+# any other shape (null included), an engines that is not an object, or a
+# package.json that is missing or not a JSON object. The toolchain step
+# refuses on "" and warns on "absent".
 node_floor() {
   local v=""
-  if ! v="$(node -e 'try { const e = (JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).engines || {}).node; const m = /^>=\s*(\d+\.\d+\.\d+)$/.exec(String(e || "").trim()); process.stdout.write(m ? m[1] : ""); } catch { process.stdout.write(""); }' website/package.json)"; then v=""; fi
+  if ! v="$(node -e 'const out = (s) => process.stdout.write(s); try { const p = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const isObj = (o) => o !== null && typeof o === "object" && !Array.isArray(o); if (!isObj(p)) { out(""); } else if (!Object.prototype.hasOwnProperty.call(p, "engines")) { out("absent"); } else if (!isObj(p.engines)) { out(""); } else if (!Object.prototype.hasOwnProperty.call(p.engines, "node")) { out("absent"); } else { const e = p.engines.node; const m = typeof e === "string" ? /^>=\s*(\d+\.\d+\.\d+)$/.exec(e.trim()) : null; out(m ? m[1] : ""); } } catch { out(""); }' website/package.json)"; then v=""; fi
   printf '%s' "$v"
 }
 
@@ -309,15 +323,21 @@ if ! is_version "$BUILD_NODE"; then
   echo "[deploy] ERROR: toolchain: cannot read this box's Node version ('node --version' gave '${BUILD_NODE}') — not building" >&2
   exit 17
 fi
-if ! is_version "$NODE_FLOOR"; then
-  echo "[deploy] ERROR: toolchain: website/package.json declares no engines.node of the form \">=X.Y.Z\" — the build's Node floor is unknown; not building" >&2
-  exit 17
+if [ "$NODE_FLOOR" = "absent" ]; then
+  # A commit from before PR 7013 (header, "A commit with NO engines.node").
+  # pull-deploy.sh reads this exact line (status nodeFloor "unchecked").
+  echo "[deploy] toolchain: no engines.node in this commit — floor not checked"
+else
+  if ! is_version "$NODE_FLOOR"; then
+    echo "[deploy] ERROR: toolchain: website/package.json declares no engines.node of the form \">=X.Y.Z\" — the build's Node floor is unknown; not building" >&2
+    exit 17
+  fi
+  if ! version_at_least "$BUILD_NODE" "$NODE_FLOOR"; then
+    echo "[deploy] ERROR: toolchain: this box builds with Node $BUILD_NODE but website/package.json requires Node >=$NODE_FLOOR — install a newer Node on the box; nothing was installed or built" >&2
+    exit 17
+  fi
+  echo "[deploy] toolchain: Node $BUILD_NODE meets the build's floor >=$NODE_FLOOR"
 fi
-if ! version_at_least "$BUILD_NODE" "$NODE_FLOOR"; then
-  echo "[deploy] ERROR: toolchain: this box builds with Node $BUILD_NODE but website/package.json requires Node >=$NODE_FLOOR — install a newer Node on the box; nothing was installed or built" >&2
-  exit 17
-fi
-echo "[deploy] toolchain: Node $BUILD_NODE meets the build's floor >=$NODE_FLOOR"
 
 # A hung `next build` must not block every future deploy. Next 16 takes an
 # OS-level exclusive lock on website/.next/lock through its native binding
