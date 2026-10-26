@@ -10,6 +10,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource, greenChecks, approvalComment, SHA, guarded } = require('./ops-app-helpers');
 const { buildMerges, findUnapprovedMerges } = require('../website/app/lib/ops-app/merges');
+const { createGluecronSource } = require('../website/app/lib/ops-app/gluecron-source');
 
 const HEAD = SHA('a');
 const WEB = 'https://gluecron.test';
@@ -43,7 +44,7 @@ describe('POST /merges/{n}/merge', () => {
     const { res, sql } = await callMerge({ source });
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, { merged: true, sha: 'merge-sha' });
-    assert.deepEqual(source.calls.filter((c) => c[0] === 'merge'), [['merge', 12]]);
+    assert.deepEqual(source.calls.filter((c) => c[0] === 'merge'), [['merge', 12, HEAD]], 'the host is told the verified head');
     const outcomes = sql.db.audit.filter((a) => a.action === 'merge').map((a) => a.outcome);
     assert.deepEqual(outcomes, ['started', 'merged']);
   });
@@ -128,6 +129,78 @@ describe('POST /merges/{n}/merge', () => {
   it('a draft or a PR into another base is refused', async () => {
     assert.equal((await callMerge({ source: world({ details: { 12: detail(12, [approvalComment(HEAD)], { isDraft: true }) } }) })).res.body.code, 'no_approval');
     assert.equal((await callMerge({ source: world({ details: { 12: detail(12, [approvalComment(HEAD)], { baseBranch: 'other' }) } }) })).res.status, 403);
+  });
+
+  it('TOCTOU: the head moves after the checks and before the merge: 409 head_changed, nothing merged (control: an unmoved head merges)', async () => {
+    const source = world();
+    const moved = SHA('f');
+    let reads = 0;
+    source.getChecks = async () => { reads += 1; return greenChecks(reads >= 2 ? moved : HEAD); };
+    const { res, sql } = await callMerge({ source });
+    assert.equal(res.status, 409);
+    assert.equal(res.body.code, 'head_changed');
+    assert.equal(res.body.merged, false);
+    assert.equal(source.calls.filter((c) => c[0] === 'merge').length, 0);
+    assert.ok(sql.db.audit.some((a) => a.action === 'merge' && a.outcome === 'failed' && /head moved/.test(a.detail)));
+    const stable = world();
+    const ok = await callMerge({ source: stable });
+    assert.equal(ok.res.status, 200);
+    assert.equal(stable.calls.find((c) => c[0] === 'merge')[2], HEAD);
+  });
+
+  it('the pre-merge re-read failing is a 502, not a merge', async () => {
+    const source = world();
+    let reads = 0;
+    source.getChecks = async () => { reads += 1; if (reads >= 2) throw new Error('connect ECONNREFUSED'); return greenChecks(HEAD); };
+    const { res } = await callMerge({ source });
+    assert.equal(res.status, 502);
+    assert.equal(source.calls.filter((c) => c[0] === 'merge').length, 0);
+  });
+
+  it('forged approval: a verdict from an outsider does not unlock the merge (control: the owner is the first test above)', async () => {
+    const forged = { ...approvalComment(HEAD), author: { username: 'random-outsider' } };
+    const source = world({ details: { 12: detail(12, [forged]) } });
+    const { res } = await callMerge({ source });
+    assert.equal(res.body.code, 'no_approval');
+    assert.equal(source.calls.filter((c) => c[0] === 'merge').length, 0);
+  });
+
+  describe('forged "merge of main" on the head', () => {
+    const approved = SHA('c'); const realMain = SHA('7'); const forgedParent = SHA('d');
+    const mergeCommit = (parents, message = "Merge branch 'main' into feat/x") => ({ [HEAD]: { sha: HEAD, message, parentShas: parents }, [approved]: { sha: approved, message: 'fix', parentShas: [SHA('e')] } });
+    const build = (parents, main) => world({
+      details: { 12: detail(12, [approvalComment(approved)]) },
+      commits: mergeCommit(parents),
+      main,
+    });
+
+    it('second parent really on main: merges (the legitimate case)', async () => {
+      const source = build([approved, realMain], [{ sha: realMain }]);
+      const { res } = await callMerge({ source });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.merged, true);
+    });
+
+    it('second parent NOT on main, same title: refused as no approval', async () => {
+      const source = build([approved, forgedParent], [{ sha: realMain }]);
+      const { res } = await callMerge({ source });
+      assert.equal(res.body.code, 'no_approval');
+      assert.equal(source.calls.filter((c) => c[0] === 'merge').length, 0);
+    });
+
+    it('main history unreadable: refused (fail closed), not merged', async () => {
+      const source = build([approved, realMain], []);
+      const { res } = await callMerge({ source });
+      assert.equal(res.body.code, 'no_approval');
+      assert.equal(source.calls.filter((c) => c[0] === 'merge').length, 0);
+    });
+  });
+
+  it('the host adapter sends the verified sha in the merge body', async () => {
+    const seen = [];
+    const source = createGluecronSource({ api: async (method, path, body) => { seen.push([method, path, body]); return { status: 200, data: { merged: true } }; } });
+    await source.merge(12, HEAD);
+    assert.deepEqual(seen, [['POST', '/api/v2/repos/ccantynz/gatetest/pulls/12/merge', { sha: HEAD }]]);
   });
 
   it('the host refusing the merge is reported as merged:false with its reason, and audited', async () => {
@@ -233,6 +306,7 @@ describe('unapprovedMerges', () => {
       merged: [merged(6795, 0)],
       details: { 6795: mergedDetail(6795, 0, [approvalComment(approved)], top, SHA('7')) },
       commits: { [top]: { sha: top, message: 'Merge main into fix/fp-language-rules (resolve universal-checker.js with #6803)', parentShas: [approved, SHA('7')] }, [approved]: { sha: approved, message: 'fix', parentShas: [SHA('8')] } },
+      main: [{ sha: SHA('7') }],
     });
     const { unapprovedMerges } = await findUnapprovedMerges({ source, webBase: WEB, now: NOW });
     assert.deepEqual(unapprovedMerges, []);

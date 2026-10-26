@@ -52,7 +52,7 @@ function makeSource({ prs = [], merged = [], details = {}, checks = {}, commits 
     async workflowRuns() { return runs; },
     async readFile(path) { calls.push(['read', path]); if (!(path in files)) throw new Error(`no file ${path}`); return { text: files[path], sha: 'blob1' }; },
     async writeFile(arg) { calls.push(['write', arg.path, arg]); files[arg.path] = arg.text; return writeAnswer || { status: 200, data: { commit: { sha: 'c0ffee' } } }; },
-    async merge(n) { calls.push(['merge', n]); return mergeAnswer || { status: 200, data: { merged: true, sha: 'merge-sha' } }; },
+    async merge(n, sha) { calls.push(['merge', n, sha]); return mergeAnswer || { status: 200, data: { merged: true, sha: 'merge-sha' } }; },
   };
   return source;
 }

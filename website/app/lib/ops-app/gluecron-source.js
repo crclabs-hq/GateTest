@@ -18,7 +18,7 @@
  *   GET  commits?sha=main     -> [commit]
  *   GET  actions/runs         -> { workflow_runs:[{ name, event, status, conclusion, head_sha }] }
  *   GET  contents/:path?ref=  -> { content, encoding }
- *   POST pulls/:n/merge       -> { merged, reason?, sha? }
+ *   POST pulls/:n/merge       -> { merged, reason?, sha? }   body { sha: <verified head> }
  *   PUT  contents/:path       -> file written on a branch
  */
 
@@ -74,8 +74,9 @@ function createGluecronSource({ api, repo = OPS_REPO }) {
       if (sha) body.sha = sha;
       return api('PUT', `${root}/contents/${encodePath(path)}`, body);
     },
-    async merge(number) {
-      return api('POST', `${root}/pulls/${Number(number)}/merge`, {});
+    /** `sha` is the head the caller verified; the host merges that head or refuses. */
+    async merge(number, sha) {
+      return api('POST', `${root}/pulls/${Number(number)}/merge`, { sha });
     },
   };
 }

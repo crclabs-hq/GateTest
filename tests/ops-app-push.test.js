@@ -183,6 +183,15 @@ describe('computeAlerts', () => {
   const minutesAgo = (m) => new Date(NOW.getTime() - m * 60000).toISOString();
   const kinds = (facts) => alerts.computeAlerts({ now: NOW, ...facts }).map((a) => a.kind);
 
+  it('lock-screen alert bodies carry no customer data: a ticket alert never shows the email or the text', () => {
+    const [a] = alerts.computeAlerts({ now: NOW, tickets: [{ id: 't1', status: 'open', email: 'jane@customer.example', summary: 'My card was charged twice', createdAt: 'T' }] });
+    assert.equal(a.kind, 'ticket_opened');
+    assert.equal(a.body, 'Open the app to read it.');
+    assert.ok(!JSON.stringify(a).includes('jane@customer.example') && !JSON.stringify(a).includes('charged twice'));
+    const [none] = alerts.computeAlerts({ now: NOW, tickets: [{ id: 't2', status: 'open', createdAt: 'T' }] });
+    assert.equal(none.body, 'Open the app to read it.', 'a ticket with neither field still has a body');
+  });
+
   it('production_behind only once the oldest undeployed commit has waited over 30 minutes', () => {
     assert.deepEqual(kinds({ productionCommit: 'abc', behindBy: 2, behindSince: minutesAgo(10) }), []);
     assert.deepEqual(kinds({ productionCommit: 'abc', behindBy: 2, behindSince: minutesAgo(31) }), ['production_behind']);

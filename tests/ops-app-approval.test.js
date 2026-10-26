@@ -90,6 +90,18 @@ describe('lastVerdict: the last one decides', () => {
     assert.equal(lastVerdict([C(R.approve6795, '2026-10-22T17:31:00Z', { moderationStatus: 'pending' })]), null);
     assert.equal(lastVerdict([C(R.approve6795, '2026-10-22T17:31:00Z', { author: { username: 'gluecron[bot]' } })]), null);
   });
+  it('only the repo owner counts: an outsider cannot forge an APPROVE (control: the owner posting the same words does count)', () => {
+    const forged = C(R.approve6795, '2026-10-22T17:31:00Z', { author: { username: 'random-outsider' } });
+    assert.equal(lastVerdict([forged]), null);
+    assert.equal(lastVerdict([C(R.approve6795, '2026-10-22T17:31:00Z', { author: { username: 'CCantynz' } })]).verdict, 'approve', 'case-blind');
+    assert.equal(lastVerdict([C(R.approve6795, '2026-10-22T17:31:00Z', { author: { login: 'ccantynz' } })]).verdict, 'approve', 'login form');
+    assert.equal(lastVerdict([C(R.approve6795, '2026-10-22T17:31:00Z', { author: undefined })]), null, 'no author is not the owner');
+  });
+  it('an outsider cannot block either: their CHANGES NEEDED is ignored, the owner approval stands (control: the owner CHANGES NEEDED blocks)', () => {
+    const outsiderChanges = C(R.changes6795, '2026-10-22T18:00:00Z', { author: { username: 'random-outsider' } });
+    assert.equal(lastVerdict([C(R.approve6795, '2026-10-22T17:31:00Z'), outsiderChanges]).verdict, 'approve');
+    assert.equal(lastVerdict([C(R.approve6795, '2026-10-22T17:31:00Z'), C(R.changes6795, '2026-10-22T18:00:00Z')]).verdict, 'changes');
+  });
   it('no comments: null', () => {
     assert.equal(lastVerdict([]), null);
     assert.equal(lastVerdict(undefined), null);
@@ -116,23 +128,50 @@ describe('assessApproval: on the exact head', () => {
   const commitMap = { [mergeOfMain.sha]: mergeOfMain, [head]: { sha: head, message: 'fix: the real change', parentShas: ['e'.repeat(40)] } };
   const getCommit = async (sha) => { if (!commitMap[sha]) throw new Error('unknown commit'); return commitMap[sha]; };
 
+  const mainShas = new Set(['7279bef2' + '1'.repeat(32)]);
+  const isOnMain = async (sha) => mainShas.has(sha);
+
   it('a later head that only merges main still counts (the #6795 shape)', async () => {
-    const r = await assessApproval({ comments, head: mergeOfMain.sha, getCommit });
+    const r = await assessApproval({ comments, head: mergeOfMain.sha, getCommit, isOnMain });
     assert.deepEqual([r.recorded, r.onHead], [true, true]);
+  });
+
+  it('forged merge of main: the title says main but the second parent is not on main: NOT on head', async () => {
+    const forged = { ...mergeOfMain, sha: '2'.repeat(40), message: "Merge branch 'main' into x", parentShas: [head, 'd'.repeat(40)] };
+    const r = await assessApproval({ comments, head: forged.sha, getCommit: async (s) => (s === forged.sha ? forged : commitMap[s]), isOnMain });
+    assert.deepEqual([r.recorded, r.onHead], [true, false]);
+    assert.match(r.reason, /more than merges of main/);
+  });
+
+  it('every non-first parent must be on main (an octopus with one stranger is refused)', async () => {
+    const octo = { ...mergeOfMain, sha: '3'.repeat(40), parentShas: [head, '7279bef2' + '1'.repeat(32), 'e'.repeat(40)] };
+    const r = await assessApproval({ comments, head: octo.sha, getCommit: async (s) => (s === octo.sha ? octo : commitMap[s]), isOnMain });
+    assert.equal(r.onHead, false);
+  });
+
+  it('no way to prove a parent is on main (no isOnMain): fail closed', async () => {
+    const r = await assessApproval({ comments, head: mergeOfMain.sha, getCommit });
+    assert.equal(r.onHead, false);
+  });
+
+  it('main history unreadable: NOT on head, with a reason', async () => {
+    const r = await assessApproval({ comments, head: mergeOfMain.sha, getCommit, isOnMain: async () => { throw new Error('main unreadable'); } });
+    assert.deepEqual([r.recorded, r.onHead], [true, false]);
+    assert.match(r.reason, /could not read the commits/);
   });
 
   it('control: the same distance with a real commit in between does NOT count', async () => {
     const real = { sha: 'f'.repeat(40), message: 'fix: sneak in an unreviewed change', parentShas: [head] };
     const top = { sha: 'a'.repeat(40), message: 'Merge main into fix/x', parentShas: [real.sha, '2'.repeat(40)] };
     const map = { [real.sha]: real, [top.sha]: top, [head]: commitMap[head] };
-    const r = await assessApproval({ comments, head: top.sha, getCommit: async (s) => map[s] });
+    const r = await assessApproval({ comments, head: top.sha, getCommit: async (s) => map[s], isOnMain });
     assert.deepEqual([r.recorded, r.onHead], [true, false]);
     assert.match(r.reason, /more than merges of main/);
   });
 
   it('control: a two-parent commit that is not a merge of main does not count', async () => {
     const other = { sha: 'b'.repeat(40), message: 'Merge branch feature/other into fix/x', parentShas: [head, '3'.repeat(40)] };
-    const r = await assessApproval({ comments, head: other.sha, getCommit: async (s) => (s === other.sha ? other : commitMap[s]) });
+    const r = await assessApproval({ comments, head: other.sha, getCommit: async (s) => (s === other.sha ? other : commitMap[s]), isOnMain: async () => true });
     assert.equal(r.onHead, false);
   });
 
@@ -142,9 +181,13 @@ describe('assessApproval: on the exact head', () => {
     assert.match(r.reason, /could not read the commits/);
   });
 
-  it('a short sha (under 7) never matches', async () => {
-    const r = await assessApproval({ comments: [C('Independent review: APPROVE on head `c8d1a`', '2026-10-22T17:31:00Z')], head });
-    assert.equal(r.onHead, false);
+  it('a short sha (under 8) never matches, 7 included; 8 does', async () => {
+    for (const short of ['c8d1a', 'c8d1a51']) {
+      const r = await assessApproval({ comments: [C(`Independent review: APPROVE on head \`${short}\``, '2026-10-22T17:31:00Z')], head });
+      assert.equal(r.onHead, false, short);
+    }
+    const ok = await assessApproval({ comments: [C('Independent review: APPROVE on head `c8d1a51c`', '2026-10-22T17:31:00Z')], head });
+    assert.equal(ok.onHead, true);
   });
 
   it('merged-PR form: several candidate heads, any one may be the approved head', async () => {

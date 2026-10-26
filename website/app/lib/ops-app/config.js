@@ -9,6 +9,16 @@
 /** The repository the app administers (the code of record lives on Gluecron). */
 const OPS_REPO = Object.freeze({ owner: 'ccantynz', repo: 'gatetest' });
 
+/**
+ * Who may post a review verdict that counts (approval.js). Owner and reviewer
+ * agents post as the repository owner's account, so the list is that login.
+ * Derived from OPS_REPO, never typed twice; lower-case, compared case-blind.
+ */
+const APPROVER_LOGINS = Object.freeze([OPS_REPO.owner.toLowerCase()]);
+
+/** How many of main's newest commits are read to prove a merge parent is on main. */
+const MAIN_HISTORY_LIMIT = 200;
+
 /** Path of the owner queue inside that repository. */
 const OWNER_QUEUE_PATH = 'docs/ops/blocking-on-craig.json';
 
@@ -46,7 +56,7 @@ const ALERT_CATEGORIES = Object.freeze([
 ]);
 
 module.exports = {
-  OPS_REPO, OWNER_QUEUE_PATH, PAIRING_CODE_LENGTH, PAIRING_CODE_ALPHABET, PAIRING_CODE_TTL_MS,
+  OPS_REPO, APPROVER_LOGINS, MAIN_HISTORY_LIMIT, OWNER_QUEUE_PATH, PAIRING_CODE_LENGTH, PAIRING_CODE_ALPHABET, PAIRING_CODE_TTL_MS,
   PAIR_MAX_FAILURES, PAIR_FAILURE_WINDOW_MS, TOKEN_TTL_MS, MAX_SKEW_SECONDS, NONCE_TTL_MS,
   ALERT_DEDUPE_MS, BEHIND_GRACE_MS, UNAPPROVED_MERGE_DAYS, MERGED_PR_CAP, ALERT_CATEGORIES,
 };

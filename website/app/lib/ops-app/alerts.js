@@ -15,6 +15,8 @@
  *     repeats, at most once per ALERT_DEDUPE_MS (6h);
  *   - events (deploy_failed, unapproved_merge, ticket_opened): one identified
  *     occurrence, pushed once and never again.
+ * A push body is shown on the lock screen, so it never carries customer data
+ * (a ticket's email or text stays in the app, fetched after unlock).
  * If the push is not sent (APNs not configured, or it failed) the claim is
  * released so the next tick tries again — an alert is never marked sent when
  * it was not.
@@ -48,7 +50,7 @@ function computeAlerts({ productionCommit, behindBy, behindSince, lastDeploy, ma
     add('unapproved_merge', String(pr.number), `PR #${pr.number} merged without approval`, String(pr.title || '').slice(0, 140), pr.mergedAt, pr.url);
   }
   for (const t of tickets || []) {
-    if (t.status === 'open') add('ticket_opened', String(t.id), 'New support ticket', String(t.summary || t.email || '').slice(0, 140), t.createdAt);
+    if (t.status === 'open') add('ticket_opened', String(t.id), 'New support ticket', 'Open the app to read it.', t.createdAt);
   }
   if (spend && spend.today && spend.today.capUsd != null && spend.today.usd != null && spend.today.usd >= spend.today.capUsd) {
     add('spend_cap', iso(now).slice(0, 10), 'Daily spend cap reached', `Server-key spend is $${spend.today.usd.toFixed(2)} of the $${spend.today.capUsd.toFixed(2)} daily ceiling.`, iso(now));

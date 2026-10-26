@@ -8,11 +8,13 @@
  *   one on the head that merged.
  * POST /merges/{n}/merge: refuses unless the PR is open, its head is exactly
  *   the head the phone saw, CI is green on that head and an approval is
- *   recorded on it; only then does it ask the host to merge.
+ *   recorded on it; only then does it ask the host to merge. The host is told
+ *   the verified head (`{ sha }`), and the head is re-read just before the
+ *   call: a push in between is refused 409 head_changed, never merged.
  */
 
 const { assessApproval } = require('./approval');
-const { UNAPPROVED_MERGE_DAYS, MERGED_PR_CAP } = require('./config');
+const { UNAPPROVED_MERGE_DAYS, MERGED_PR_CAP, MAIN_HISTORY_LIMIT } = require('./config');
 const { mapLimit, reasonOf } = require('./util');
 
 const CI_STATUS = { green: 'success', red: 'failure', pending: 'running' };
@@ -27,11 +29,24 @@ function runNumberOf(checks) {
 
 const absoluteUrl = (webBase, pr) => `${String(webBase || '').replace(/\/+$/, '')}${pr.url || `/pulls/${pr.number}`}`;
 
+/**
+ * "Is this commit on main?", answered from main's newest MAIN_HISTORY_LIMIT
+ * commits, read once per request and only when a merge of main is met. A
+ * failed read throws every time it is asked (fail closed).
+ */
+function mainMembership(source) {
+  let loaded = null;
+  return async (sha) => {
+    if (!loaded) loaded = Promise.resolve().then(() => source.mainCommits(MAIN_HISTORY_LIMIT)).then((list) => new Set(list.map((c) => String(c.sha).toLowerCase())));
+    return (await loaded).has(String(sha).toLowerCase());
+  };
+}
+
 /** Everything the gate needs about one open PR, or the reason it could not be read. */
-async function inspectOpenPr(source, pr) {
+async function inspectOpenPr(source, pr, isOnMain = mainMembership(source)) {
   const [detail, checks] = await Promise.all([source.getPr(pr.number), source.getChecks(pr.number)]);
   const head = String(checks.head_sha || '').toLowerCase();
-  const approval = await assessApproval({ comments: detail.comments, head, getCommit: source.getCommit });
+  const approval = await assessApproval({ comments: detail.comments, head, getCommit: source.getCommit, isOnMain });
   return { detail, checks, head, approval };
 }
 
@@ -46,10 +61,10 @@ function blockersFor({ detail, checks, approval }) {
   return out;
 }
 
-async function openPrRow(source, webBase, pr) {
+async function openPrRow(source, webBase, pr, isOnMain) {
   const base = { number: pr.number, title: pr.title, url: absoluteUrl(webBase, pr) };
   try {
-    const seen = await inspectOpenPr(source, pr);
+    const seen = await inspectOpenPr(source, pr, isOnMain);
     const blockers = blockersFor(seen);
     return {
       row: {
@@ -77,10 +92,10 @@ async function mergedHeads(source, detail) {
   return { heads: [merge, ...parents], guess: parents.length >= 2 && other.length === 1 ? other[0] : merge };
 }
 
-async function auditMergedPr(source, webBase, pr) {
+async function auditMergedPr(source, webBase, pr, isOnMain) {
   const detail = await source.getPr(pr.number);
   const { heads, guess } = await mergedHeads(source, detail);
-  const approval = await assessApproval({ comments: detail.comments, head: heads, getCommit: source.getCommit });
+  const approval = await assessApproval({ comments: detail.comments, head: heads, getCommit: source.getCommit, isOnMain });
   if (approval.onHead) return null;
   return { number: pr.number, title: pr.title, url: absoluteUrl(webBase, pr), mergedAt: detail.mergedAt || pr.mergedAt, head: guess };
 }
@@ -92,10 +107,11 @@ async function findUnapprovedMerges({ source, webBase, now = new Date(), days = 
     .filter((p) => p.baseBranch === 'main' && Date.parse(p.mergedAt) >= since)
     .sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt));
   const examined = merged.slice(0, cap);
+  const isOnMain = mainMembership(source);
   const notChecked = [];
   if (merged.length > cap) notChecked.push(`merged PRs: only the newest ${cap} of ${merged.length} were examined`);
   const results = await mapLimit(examined, 5, async (pr) => {
-    try { return await auditMergedPr(source, webBase, pr); } catch (err) { notChecked.push(`merged PR #${pr.number}: ${reasonOf(err)}`); return null; }
+    try { return await auditMergedPr(source, webBase, pr, isOnMain); } catch (err) { notChecked.push(`merged PR #${pr.number}: ${reasonOf(err)}`); return null; }
   });
   return { unapprovedMerges: results.filter(Boolean), notChecked };
 }
@@ -104,7 +120,8 @@ async function buildMerges({ source, webBase, now = new Date() }) {
   const notChecked = [];
   let open = [];
   try { open = await source.listPrs('open', 100); } catch (err) { notChecked.push(`open PRs: ${reasonOf(err)}`); }
-  const rows = await mapLimit(open, 5, (pr) => openPrRow(source, webBase, pr));
+  const isOnMain = mainMembership(source);
+  const rows = await mapLimit(open, 5, (pr) => openPrRow(source, webBase, pr, isOnMain));
   rows.forEach((r) => r.notChecked && notChecked.push(r.notChecked));
   let unapprovedMerges = null;
   try {
@@ -137,8 +154,13 @@ async function performMerge({ source, number, head, audit }) {
     return refusal(403, code, blockers.join('; '));
   }
   await audit('started', `merge #${n} at ${seen.head}`);
+  // Re-read the head right before asking: a push since the checks above must not merge unchecked code.
+  try {
+    const latest = String((await source.getChecks(n)).head_sha || '').toLowerCase();
+    if (latest !== seen.head) { await audit('failed', `head moved to ${latest.slice(0, 8)} before the merge`); return refusal(409, 'head_changed', 'the PR head changed since you looked'); }
+  } catch (err) { await audit('failed', reasonOf(err)); return refusal(502, 'host_unreachable', `could not re-read the PR head: ${reasonOf(err)}`); }
   let res;
-  try { res = await source.merge(n); } catch (err) { await audit('failed', reasonOf(err)); return refusal(502, 'host_unreachable', 'the host did not answer the merge'); }
+  try { res = await source.merge(n, seen.head); } catch (err) { await audit('failed', reasonOf(err)); return refusal(502, 'host_unreachable', 'the host did not answer the merge'); }
   const data = (res && res.data) || {};
   if (res && res.status >= 200 && res.status < 300 && data.merged === true) {
     const sha = data.sha || data.mergeCommitSha || null;
