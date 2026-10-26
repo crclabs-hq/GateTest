@@ -282,6 +282,8 @@ sore points matters the most"), commits 99c59379 + af22bc79:**
 
 ## KNOWN ISSUES — QUEUED FOR FIX
 
+> **The live plan is `docs/plans/build-plan.json`.** Every open Known Issue below is tracked there as an item (`docs/BUILD-PLAN.md`); the plan's status wins over this table until GT-P.3 moves the resolved rows into `docs/HISTORY.md`.
+
 > **Craig-only queue lives elsewhere.** Anything only the owner can do — account settings, secrets, tokens, DNS — is an item in `docs/ops/blocking-on-craig.json` (validated + rendered by `scripts/ops/blocking-on-craig.js`; `.github/workflows/blocking-on-craig.yml` commits `docs/ops/BLOCKING-ON-CRAIG.md` and keeps ONE pinned `craig-only` issue current daily). Rows below marked "Craig action" belong there, not here.
 
 | # | Issue | Severity | Status |
