@@ -3,6 +3,15 @@
 **Written 2026-08-04. Updated 2026-08-06 after deploying, then firing a real
 signed webhook through the production pipeline end-to-end.**
 
+> **Status 2026-10-26 (Craig):** publisher verification for the
+> `crclabs-hq` org is **submitted and pending GitHub's review** (display name
+> GateTest, location New Zealand, `support@gatetest.io`, 2FA on). The App's
+> Marketplace billing is **not enabled** during the build-out, and the listing
+> stays Free-only. Still open: verify `gatetest.io` on the org (a DNS TXT
+> record from the org's Verified domains page; Boss Rule 4, Craig's hands),
+> then the 15-minute list below. Ledger: decision D-AH, D-U and GT-F.48 in
+> `docs/plans/build-plan.json`.
+>
 > **Status 2026-09-10 — READ THIS BEFORE ANY LINE BELOW.** Every App
 > identity in this document was **inverted** from 2026-08-04 until tonight.
 > The LIVE App is **`gatetest-hq`, app_id `3766251`, owned by `crclabs-hq`**

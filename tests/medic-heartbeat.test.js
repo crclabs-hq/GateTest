@@ -3,7 +3,8 @@
 // =============================================================================
 // When the box cron dies, nothing inside the box can page. The pure helper
 // (website/app/lib/medic/heartbeat.js) owns the three-state answer; the
-// public route serves it; .gluecron/workflows/medic-heartbeat.yml polls it.
+// public route serves it; the Medic step of .gluecron/workflows/estate-probe.yml
+// (medic-heartbeat.yml until 2026-10-26) polls it.
 // These tests pin the helper's full matrix with its boundary, the one-
 // definition rule on the staleness threshold, and — at source level — the
 // route's deliberate publicness, minimal disclosure, and fail-closed HTTP
@@ -84,12 +85,12 @@ describe('the heartbeat route — source-level pins', () => {
 
 describe('the outside monitor workflow — fail-closed shape', () => {
   const wf = fs.readFileSync(
-    path.join(ROOT, '.gluecron', 'workflows', 'medic-heartbeat.yml'),
+    path.join(ROOT, '.gluecron', 'workflows', 'estate-probe.yml'),
     'utf8',
   );
 
-  it('is scheduled, offset from empire-smoke, and dispatchable for proof runs', () => {
-    assert.match(wf, /cron: "13,43 \* \* \* \*"/);
+  it('is scheduled every 30 minutes (off the :00/:30 pile) and dispatchable for proof runs', () => {
+    assert.match(wf, /cron: '11,41 \* \* \* \*'/);
     assert.match(wf, /workflow_dispatch/);
   });
 
