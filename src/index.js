@@ -8,6 +8,7 @@
 const { GateTestConfig, unknownNameError } = require('./core/config');
 const { GateTestRunner, TestResult, Severity } = require('./core/runner');
 const { ModuleRegistry } = require('./core/registry');
+const { isHosted } = require('./core/hosted-mode');
 const { ClaudeMdParser } = require('./core/claude-md-parser');
 const { ConsoleReporter } = require('./reporters/console-reporter');
 const { JsonReporter } = require('./reporters/json-reporter');
@@ -47,9 +48,15 @@ class GateTest {
   init() {
     this.registry.loadBuiltIn();
 
-    // Load custom modules from project
+    // Load custom modules from project. NEVER on a hosted scan: loadCustom
+    // require()s the repository's own JavaScript on our box (GT-3.7). What was
+    // left unloaded is recorded and reaches the report as `deferred`.
     const customDir = `${this.projectRoot}/.gatetest/modules`;
-    this.registry.loadCustom(customDir);
+    if (isHosted(this.options)) {
+      this.skippedCustomModules = this.registry.listCustom(customDir);
+    } else {
+      this.registry.loadCustom(customDir);
+    }
 
     return this;
   }
@@ -161,10 +168,19 @@ class GateTest {
     return parser.parse();
   }
 
+  /** `deferred` entries for custom modules a hosted scan refused to load (never silent). */
+  _hostedCustomDeferrals() {
+    return (this.skippedCustomModules || []).map((file) => ({
+      module: file.replace(/\.js$/, ''),
+      reason: 'custom module in .gatetest/modules — hosted scans never load JavaScript from the scanned repository',
+      runsIn: 'the CLI or the GitHub Action, in your own environment',
+    }));
+  }
+
   async _run(moduleNames, runOpts = {}) {
     const runner = new GateTestRunner(this.config, {
       ...this.options,
-      deferredModules: runOpts.deferred || [],
+      deferredModules: [...(runOpts.deferred || []), ...this._hostedCustomDeferrals()],
       // Carried through to the root-cause block's local replay command
       // (move 12) — never re-derived, since this is the exact invocation
       // that actually ran.

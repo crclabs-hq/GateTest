@@ -27,6 +27,7 @@ const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { literalKindAt } = require('../core/source-strip');
 const { scanDisclosure, buildDisclosureContext } = require('../core/disclosure-rules');
 const { retentionNeverScheduled, internalPricingExposure } = require('../core/retention-rules');
@@ -344,7 +345,7 @@ class SecurityModule extends BaseModule {
     const projectRoot = config.projectRoot;
 
     // Dependency vulnerability scan
-    this._checkDependencies(projectRoot, result);
+    this._checkDependencies(projectRoot, result, this._isHosted(config));
 
     // The six checks below each walk every source file independently — the
     // combined cost that can approach the runner's per-module timeout on a
@@ -418,11 +419,24 @@ class SecurityModule extends BaseModule {
     await this._checkSecurityHeaders(config, result);
   }
 
-  _checkDependencies(projectRoot, result) {
+  _checkDependencies(projectRoot, result, hosted = false) {
     const pkgPath = path.join(projectRoot, 'package.json');
 
     if (!fs.existsSync(pkgPath)) {
       result.addCheck('security:dependencies', true, { message: 'No package.json — skipping dep scan' });
+      return;
+    }
+
+    // Hosted (GT-3.7): `npm audit` reads the PROJECT's .npmrc. Env-var
+    // interpolation there (`_authToken=${ANY_VAR}`) sends the box's environment
+    // to whatever registry the customer names. Verified 2026-10-26: the
+    // interpolated value arrived as a Bearer token at a local sink. Not run.
+    if (hosted) {
+      result.addCheck('security:npm-audit:not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        message: hostedNotCheckedReason('Dependency vulnerability audit (npm audit)', 'npm would read your repository\'s .npmrc'),
+      });
       return;
     }
 

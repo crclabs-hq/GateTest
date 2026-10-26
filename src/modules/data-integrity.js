@@ -10,6 +10,7 @@ const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extens
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
 
 const SENSITIVE_WORD_RE = /password|secret|token/i;
@@ -174,7 +175,15 @@ class DataIntegrityModule extends BaseModule {
       // clone that spent 60 s fetching the CLI, then reported a blocking
       // "schema validation failed" (2026-08-18 audit). Not installed → skip.
       const prismaInstalled = fs.existsSync(path.join(projectRoot, 'node_modules', 'prisma'));
-      if (!prismaInstalled) {
+      if (this._isHosted()) {
+        // GT-3.7: `prisma validate` would run the repository's own prisma binary
+        // and load its prisma.config.ts. Never on a hosted scan.
+        result.addCheck('data:prisma-schema:not-checked', false, {
+          severity: 'info',
+          notChecked: true,
+          message: hostedNotCheckedReason('Prisma schema validation', 'it runs the prisma CLI and config from your repository'),
+        });
+      } else if (!prismaInstalled) {
         result.addCheck('data:prisma-schema', true, {
           severity: 'info',
           message: 'Prisma schema present but the prisma CLI is not installed in this environment — validation deferred to CI',
