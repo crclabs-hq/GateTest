@@ -1,17 +1,26 @@
 name: Flywheel Training
 
-# Hourly: mine a fresh mutation corpus, replay the fixer over the seed and
+# Daily at 02:20 UTC: mine a fresh mutation corpus, replay the fixer over the seed and
 # mined corpora, and print the moat metric (the share of fixes that fell
 # through to the AI layer). Run from Gluecron instead of GitHub Actions
 # (stalled since 2026-10-08; docs/ops/off-github.md). Same commands as
 # .github/workflows/flywheel-train.yml. Needs no secrets.
 #
 # Differences, and why:
+#   - Daily, not hourly (GT-0.1, 2026-10-26). Nothing consumes this run more
+#     often than that: it uploads no artifact and commits nothing, its HOME
+#     and corpus live in the runner's throwaway checkout, and a repo-wide
+#     search finds no reader of its output (trainer-nightly.yml, 03:00 UTC,
+#     does its own checkout and its own ingest). The whole product of a run
+#     is the log table, so 24 full workspace installs a day on a shared lane
+#     bought 24 copies of one number. 02:20 sits clear of the 03:00 trainer,
+#     03:15 dogfood, 04:00 e2e, 05:00 precision, 05:53 fleet crawl, 06:00
+#     quarantine and 07:00 blocking-on-craig schedules.
 #   - Schedule only, plus manual. The GitHub file also ran on pushes to main
 #     that touched the corpus or the fixers; Gluecron's push trigger fires on
 #     every push to any branch it matches, and the merge gate already runs the
-#     tests those paths have. The hourly run picks up any such change within
-#     the hour.
+#     tests those paths have. The daily run picks up any such change within
+#     the day.
 #   - No artifact upload (skipped on Gluecron's shared runner) and no job
 #     summary ($GITHUB_STEP_SUMMARY is not set). The summary table is printed
 #     into the run log; the training JSON is printed in full.
@@ -20,7 +29,7 @@ name: Flywheel Training
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    - cron: '20 2 * * *'
   workflow_dispatch: {}
 
 concurrency:

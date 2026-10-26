@@ -5,7 +5,7 @@
  * `medic:heartbeat` case only runs inside a sweep, so a dead tick silences
  * the very alarm that should report it. The fix is this one exported fact,
  * served publicly at /api/medic/heartbeat and polled from OUTSIDE the box
- * (.gluecron/workflows/medic-heartbeat.yml): the age of the last sweep,
+ * (.gluecron/workflows/estate-probe.yml, Medic step): the age of the last sweep,
  * three-state, nothing else. It deliberately discloses no board detail —
  * sweep age is the same sensitivity class as /api/platform-status.
  *

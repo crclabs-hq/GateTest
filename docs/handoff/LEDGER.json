@@ -335,7 +335,7 @@
       "id": "decision-ufw-tallrig01",
       "kind": "decision",
       "title": "tallrig-01 ufw deny of 66.42.121.161 — deliberate isolation or stale rule?",
-      "ref": "schedule .gluecron/workflows/empire-smoke.yml (cron */30, ufw rationale in its header)",
+      "ref": "schedule .gluecron/workflows/estate-probe.yml, Empire steps (cron 11,41 * * * *; was empire-smoke.yml until 2026-10-26; ufw rationale in its header)",
       "state": "Possibly deliberate platform isolation; no allowlist proposed until ruled. MEASURED (Gluecron session, 2026-10-12T00:07Z, via the paged REST listing): the empire-smoke schedule fires every 30 min and EVERY run fails on the tallrig probes (platform-home/api-health/status fetch-failed, cert timeout) — the documented expected-red. An earlier \"schedule stopped\" reading was a tool artifact: the runs listing is ordered by per-workflow runNumber, so the 5-minute cron-ticks pushed empire-smoke off page 1; offset paging itself works (re-measured 2026-10-24: offsets 3900/5300/5400 give distinct pages) — see watch-runs-listing-pagination.",
       "nextAction": "Craig rules: deliberate (then switch the probe to a neutral vantage) or allow 443 from 161",
       "owner": "Craig"
@@ -380,7 +380,7 @@
       "id": "pr-medic-heartbeat",
       "kind": "pr",
       "title": "feat(medic): outside heartbeat monitor (KI #119 phase 2 rung d)",
-      "ref": "Gluecron ccantynz/gatetest, branch feat/medic-p2-heartbeat-monitor — website/app/lib/medic/heartbeat.js, website/app/api/medic/heartbeat/route.ts (public by design, 200 fresh / 503 otherwise), .gluecron/workflows/medic-heartbeat.yml (13,43 * * * *), tests/medic-heartbeat.test.js",
+      "ref": "Gluecron ccantynz/gatetest, branch feat/medic-p2-heartbeat-monitor — website/app/lib/medic/heartbeat.js, website/app/api/medic/heartbeat/route.ts (public by design, 200 fresh / 503 otherwise), .gluecron/workflows/estate-probe.yml, Medic step (was medic-heartbeat.yml, 13,43 * * * *, until 2026-10-26), tests/medic-heartbeat.test.js",
       "head": "52dccf3ed99b6ebac6bfcbccff2ee0cb71cad5b9",
       "state": "MERGED 2026-10-23T22:52Z at 52dccf3e — CI — merge gate run 278 GREEN on the exact head; independent review recorded on the PR (comment fae9f109); merge record posted. First dispatch of medic-heartbeat.yml answered 200 fresh (see build-medic-phase2).",
       "nextAction": "None; the schedule runs at :13/:43 and pages on stale.",

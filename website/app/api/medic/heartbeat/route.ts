@@ -4,7 +4,7 @@
  * PUBLIC BY DESIGN (no admin gate): when the box cron dies, nothing inside
  * the box can page, so an OUTSIDE monitor with no credentials must be able
  * to read this (KI #119 phase 2 rung d; the Gluecron schedule
- * .gluecron/workflows/medic-heartbeat.yml is that monitor). It discloses
+ * the Medic step of .gluecron/workflows/estate-probe.yml is that monitor). It discloses
  * ONLY the last sweep's age, three-state — no board detail of any kind,
  * which stays behind the admin gate on /api/medic/status. Sweep age is
  * the same sensitivity class as /api/platform-status.

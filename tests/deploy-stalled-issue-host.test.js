@@ -1,7 +1,8 @@
 // =============================================================================
 // DEPLOY-STALLED-ISSUE ON TWO HOSTS — scripts/ops/deploy-stalled-issue.js
 // =============================================================================
-// The script now runs from .gluecron/workflows/readiness-probe.yml as well as
+// The script now runs from .gluecron/workflows/estate-probe.yml (the Readiness
+// steps; readiness-probe.yml until 2026-10-26) as well as
 // from GitHub Actions. What must hold, with the control that keeps each rule
 // honest (all HTTP is stubbed; no network):
 //   - the API base is GITHUB_API_URL when set (Gluecron) and api.github.com when
@@ -247,9 +248,9 @@ describe('main(): the CLI end to end with stubs', () => {
   });
 });
 
-describe('.gluecron/workflows/readiness-probe.yml wires the issue step safely', () => {
+describe('.gluecron/workflows/estate-probe.yml wires the issue step safely', () => {
   // Code only: the header comments name the very things the rules below forbid.
-  const yml = fs.readFileSync(path.join(ROOT, '.gluecron/workflows/readiness-probe.yml'), 'utf8')
+  const yml = fs.readFileSync(path.join(ROOT, '.gluecron/workflows/estate-probe.yml'), 'utf8')
     .replace(/\r\n/g, '\n')
     .split('\n')
     .filter((l) => !/^\s*#/.test(l))

@@ -1,0 +1,235 @@
+name: Estate Probe
+
+# ONE half-hourly run that asks three questions of the live estate, in sequence,
+# each in its own step so a red run names the probe that failed:
+#
+#   Readiness - "is gatetest.io production ready?" plus deploy drift, and the
+#               "Production deploy stalled" issue it keeps
+#               (scripts/ops/readiness-probe.js, scripts/ops/verify-deploy.js,
+#               scripts/ops/deploy-stalled-issue.js)
+#   Empire    - the Tallrig / Gluecron / GateTest uptime probe
+#               (integrations/smoke/empire-smoke.js)
+#   Medic     - the OUTSIDE monitor for the GateTest medic (see below)
+#
+# Merged on 2026-10-26 (GT-0.1, the scheduled-run diet) from three workflows -
+# readiness-probe.yml, empire-smoke.yml and medic-heartbeat.yml - that each
+# fired twice an hour on the shared Gluecron lane: 144 scheduled runs a day
+# became 48, with every step, side effect and exit code carried over unchanged.
+# Every step after the first runs under `if: always()`, so one probe going red
+# never hides the next one's verdict. The run is red when ANY step is red; the
+# step names say which. Gluecron has no per-workflow history to carry across:
+# the old run names (Readiness Probe, Empire Smoke, Medic Heartbeat) end at the
+# merge, and nothing in this repo looks a run up by those names (the ops app
+# matches only "merge gate").
+#
+# Needs one secret and no other: the per-job workflow token, for the deploy
+# stalled issue step only. A secret reaches a step only through that step's own
+# `env:` (declaredStepEnv, src/lib/workflow-runner.ts), so it is declared on
+# that one step. The `permissions:` block widens the job token to issues:write
+# and nothing else; it is minted per job with contents:read and revoked at job
+# end (src/lib/workflow-token.ts defaultPermissions / parsePermissionsBlock).
+#
+# --- Readiness --------------------------------------------------------------
+#   - Deploy drift compares production with the commit THIS run checked out
+#     ($GITHUB_SHA - Gluecron runs a schedule on the default branch's HEAD and
+#     exports GITHUB_SHA / GLUECRON_SHA, lib/workflow-runner.ts stepGitEnv).
+#     Until the box deploys from Gluecron, Gluecron's main and the deployed
+#     GitHub main can differ by the Gluecron-only commits; drift is only
+#     meaningful once they agree (docs/ops/off-github.md, "Deploy").
+#   - The "Production deploy stalled" issue is the same marker-identified issue
+#     the GitHub workflow keeps; while both hosts run, whichever sees it first
+#     manages it. It opens, comments on and closes ONE issue on
+#     ccantynz/gatetest through Gluecron's GitHub-shaped API (API base from
+#     $GITHUB_API_URL, workflow-token.ts workflowTokenApiEnv); the token may
+#     call GET/POST /api/v3/repos/:o/:r/issues, PATCH .../issues/:n and POST
+#     .../issues/:n/comments and nothing else this script uses. A refused write
+#     is printed as NOT CHECKED and does not turn the run red: that verdict
+#     belongs to the probe and the drift step.
+#   - A manual run can probe another base URL through the dispatch input,
+#     which Gluecron exports as INPUT_BASE_URL. Only the Readiness steps read it.
+#
+# --- Empire -----------------------------------------------------------------
+#   - Exit codes from empire-smoke.js: 0 = green or yellow, 1 = red. Two
+#     failures 30s apart is a real signal; one dropped packet is not, so the
+#     first red is retried once before the step goes red.
+#   - Every probe is a GET, a DNS lookup or a TLS handshake against a public
+#     endpoint. It runs on Gluecron's own infrastructure, so it no longer sees
+#     the estate "from outside our own network" for the Gluecron probes. The box
+#     timer (scripts/deploy/systemd/gatetest-empire-smoke.timer, 5 min) is
+#     unchanged and still provides the tight cadence from its own vantage.
+#   - The Gluecron box's probes to the tallrig box (64.177.13.38) can time out;
+#     a ufw rule denying 66.42.121.161 reportedly exists on tallrig-01 and MAY
+#     BE DELIBERATE platform isolation. The fix is Craig's call: allow 443 from
+#     161, or move this probe to a neutral vantage (ledger decision
+#     decision-ufw-tallrig01). Until he rules, an Empire step red on the tallrig
+#     probes is the documented expected-red, never a surprise.
+#   - The probe only reads, so an overlap with a delayed run is harmless.
+#
+# --- Medic ------------------------------------------------------------------
+# The OUTSIDE monitor for the GateTest medic (KI #119 phase 2, rung d): when the
+# box cron dies, nothing inside the box can page - the medic's own
+# `medic:heartbeat` case only runs inside a sweep, so a dead tick silences the
+# alarm that should report it. This step reads the one exported fact,
+# GET https://gatetest.io/api/medic/heartbeat (public by design, discloses only
+# the last sweep's age, three-state), and goes red when the medic is not
+# demonstrably alive. The route carries the verdict in the HTTP status (200
+# fresh; 503 stale / not_checked), so the probe needs no JSON parsing to fail
+# correctly - the body is printed for the human reading the red run.
+#
+# EXPECTED STATES, so a red here is never a mystery:
+#   - fresh (green): a sweep ran within HEARTBEAT_STALE_MINUTES (90).
+#   - HTTP 404 (an HTML page in the body): the route is not deployed on
+#     the host answering gatetest.io. Production follows Gluecron main by
+#     pull-deploy (measured 2026-10-23: the FIRST dispatch of the old
+#     medic-heartbeat workflow answered 200 fresh, age 24 min), so a 404 now
+#     means a deploy regression or a host swap (ledger decision-adr-001-host-order
+#     cutover). Owner: Craig/box. Red-by-design: never silent.
+#   - not_checked "no medic sweep has ever been recorded": the route is
+#     live but no sweep has ever been written - the sweep is carried by
+#     the watchdog tick (/api/watches/tick), so this means the tick is not
+#     reaching this deployment or the medic tables were never created.
+#     Owner: Craig/box (docs/ops/MEDIC.md).
+#   - not_checked "could not read medic_runs": the store is unreadable
+#     (DB unset, unreachable or the table missing); the detail is in the
+#     server log, never in this public body.
+#   - stale: sweeps ran and then stopped - the box tick died. Page.
+#   - unreachable / 5xx from the host itself: the site is down; the Empire step
+#     covers that case too.
+#
+# Cadence: every 30 minutes, at :11 and :41 - off the :00 / :30 pile where the
+# other schedules and the merge gates start.
+
+# Minimal permissions (default is contents:read): issues:write is for the
+# "Production deploy stalled" issue only.
+permissions:
+  contents: read
+  issues: write
+
+on:
+  schedule:
+    - cron: '11,41 * * * *'
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Base URL to probe (Readiness steps only)'
+        required: false
+        default: 'https://gatetest.io'
+
+concurrency:
+  group: estate-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: self
+    timeout-minutes: 20
+    steps:
+      # ---- Readiness ---------------------------------------------------
+      - name: Readiness - probe production
+        run: |
+          BASE_URL="${INPUT_BASE_URL:-https://gatetest.io}"
+          node scripts/ops/readiness-probe.js --base "$BASE_URL"
+
+      # verify-deploy.js exits 0 in sync (or lagging within the grace), 1
+      # lagging / not on main, 2 unreachable. Runs even after a red probe so a
+      # red run still says whether production is stale.
+      - name: Readiness - production runs main (deploy drift)
+        if: always()
+        run: |
+          BASE_URL="${INPUT_BASE_URL:-https://gatetest.io}"
+          expected="${GITHUB_SHA:-$(git rev-parse HEAD)}"
+          node scripts/ops/verify-deploy.js --base "$BASE_URL" --expect "$expected" --grace-minutes 30
+
+      # readiness-probe.js exit codes: 0 ready, 1 NOT ready (already decided
+      # above), 2 the probe itself could not run - surfaced, because a dead
+      # probe must not pass for a healthy site.
+      - name: Readiness - probe production (JSON report)
+        if: always()
+        run: |
+          BASE_URL="${INPUT_BASE_URL:-https://gatetest.io}"
+          rc=0
+          node scripts/ops/readiness-probe.js --base "$BASE_URL" --json > readiness.json || rc=$?
+          cat readiness.json
+          if [ "$rc" -gt 1 ]; then
+            echo "readiness probe could not run (exit $rc) - see stderr above" >&2
+            exit "$rc"
+          fi
+
+      # The SAME "Production deploy stalled" issue .github/workflows/readiness-probe.yml
+      # manages (issue #706 part 2), opened only when deploy/fresh reports
+      # CRITICAL and closed on the first run that sees it pass. Reads
+      # readiness.json written above. Anything the report cannot say (the probe
+      # could not run, the site was unreachable, deploy/fresh printed NOT
+      # CHECKED) leaves the issue exactly as it is and prints NOT CHECKED.
+      # Best-effort: the script always exits 0 and the run's colour is decided
+      # by the steps above. No error-swallowing flag (Gluecron parses it but
+      # does not honour it).
+      - name: Readiness - report deploy/fresh CRITICAL to the stalled-deploy issue
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/ops/deploy-stalled-issue.js \
+            --readiness readiness.json \
+            --box-command "journalctl -u gatetest-pull-deploy -n 100 --no-pager" \
+            --source "estate-probe.yml (deploy/fresh)"
+
+      # ---- Empire ------------------------------------------------------
+      - name: Empire - probe the estate
+        if: always()
+        run: |
+          set +e
+          node integrations/smoke/empire-smoke.js > smoke.md
+          code=$?
+          if [ "$code" -ne 0 ]; then
+            echo "First attempt failed; retrying once in 30s before alerting."
+            sleep 30
+            node integrations/smoke/empire-smoke.js > smoke.md
+            code=$?
+          fi
+          cat smoke.md
+          exit $code
+
+      # Always leave the machine-readable report in the log, including on a
+      # red run. A red estate (exit 1) is expected here - the step above owns
+      # the verdict. A probe that produced no usable report is not.
+      - name: Empire - JSON report
+        if: always()
+        run: |
+          rc=0
+          node integrations/smoke/empire-smoke.js --json > smoke.json || rc=$?
+          if ! node -e 'const r = JSON.parse(require("fs").readFileSync("smoke.json", "utf8")); if (!r || !("status" in r)) process.exit(1);'; then
+            echo "empire-smoke --json produced no usable report (exit $rc)" >&2
+            exit 1
+          fi
+          cat smoke.json
+
+      # ---- Medic -------------------------------------------------------
+      - name: Medic - read the heartbeat from outside the box
+        if: always()
+        run: |
+          set -o pipefail
+          URL="https://gatetest.io/api/medic/heartbeat"
+          # One retry for transient network blips; the second failure is real.
+          CODE=""
+          for attempt in 1 2; do
+            # -w prints only the status code; the body goes to the file.
+            CODE=$(curl -sS --max-time 20 -o /tmp/heartbeat.json -w "%{http_code}" "$URL" 2>/tmp/heartbeat.err) || CODE=""
+            if [ -n "$CODE" ]; then break; fi
+            echo "attempt $attempt: curl failed:" >&2
+            cat /tmp/heartbeat.err >&2
+            sleep 5
+          done
+          if [ -z "$CODE" ]; then
+            echo "MEDIC HEARTBEAT: UNREACHABLE - $URL did not answer twice" >&2
+            exit 1
+          fi
+          echo "HTTP $CODE from $URL"
+          cat /tmp/heartbeat.json
+          echo
+          if [ "$CODE" = "200" ]; then
+            echo "MEDIC HEARTBEAT: FRESH"
+          else
+            echo "MEDIC HEARTBEAT: NOT ALIVE (HTTP $CODE) - see the body above for fresh/stale/not_checked and the owner table in the workflow header" >&2
+            exit 1
+          fi

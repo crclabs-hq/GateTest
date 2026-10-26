@@ -42,7 +42,8 @@ The base image is pinned to a Node minor and its digest
 read the version and digest, change both in the `FROM` line.
 
 `.gluecron/workflows/docker-build.yml` builds the image (no push), starts it
-and waits for `/api/health` — weekly (Monday 04:30 UTC) and on dispatch, and
+and waits for `/api/health` — on dispatch only (its weekly schedule was removed
+2026-10-26: every scheduled run was red by design and failed in about 5 s), and
 red by design until a Gluecron runner carries the `docker` label
 (`docs/ops/off-github.md`, row `docker-build.yml`, `G-DOCKER`). Until
 2026-10-08 the GitHub original also ran on every PR touching the
