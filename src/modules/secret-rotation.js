@@ -31,7 +31,7 @@
  * secretPatterns plus a few that matter for rotation specifically:
  * AWS access keys (AKIA/ASIA), GitHub tokens (ghp_/gho_/ghs_/github_pat_),
  * Stripe live keys (sk_live_*), Slack tokens (xox[bapors]-*), generic
- * `-----BEGIN PRIVATE KEY-----` blocks.
+ * `-----BEGIN PRIVATE KEY-----` blocks. (gluecron:allow-secret — a doc comment naming the PEM header, not a key)
  *
  * If the project isn't a git repo, or git isn't on PATH, stale/aging
  * checks degrade to the file's mtime — which is still more signal
