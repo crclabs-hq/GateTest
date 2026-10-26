@@ -124,6 +124,51 @@ test('compare: deployed sha not an ancestor → "not on main", exit 1, no count 
   assert.ok(!git.calls.some((c) => c.startsWith('rev-list')), 'no rev-list on a non-ancestor');
 });
 
+// 2026-10-26: main moved and deployed after the probe checked out its commit.
+const MAIN_NOW = '0123456789abcdef0123456789abcdef01234567';
+test('compare: production AHEAD of the checked-out commit and on origin/main → in sync, exit 0', () => {
+  const git = gitStub({
+    [`cat-file -e ${DEPLOYED}^{commit}`]: '',
+    [`merge-base --is-ancestor ${DEPLOYED} ${EXPECTED}`]: new Error('exit 1'),
+    [`merge-base --is-ancestor ${EXPECTED} ${DEPLOYED}`]: '',
+    ['fetch --quiet origin main']: '',
+    ['rev-parse --verify --quiet origin/main']: MAIN_NOW,
+    [`merge-base --is-ancestor ${DEPLOYED} ${MAIN_NOW}`]: '',
+  });
+  const r = compare({ deployed: DEPLOYED, expected: EXPECTED, git });
+  assert.equal(r.state, 'in-sync');
+  assert.equal(r.exitCode, EXIT.IN_SYNC);
+  assert.match(r.message, /ahead of the checked-out \w+ and on origin\/main/);
+});
+
+test('control: production ahead of the checked-out commit but NOT on origin/main → not on main, exit 1', () => {
+  const git = gitStub({
+    [`cat-file -e ${DEPLOYED}^{commit}`]: '',
+    [`merge-base --is-ancestor ${DEPLOYED} ${EXPECTED}`]: new Error('exit 1'),
+    [`merge-base --is-ancestor ${EXPECTED} ${DEPLOYED}`]: '',
+    ['fetch --quiet origin main']: '',
+    ['rev-parse --verify --quiet origin/main']: MAIN_NOW,
+    [`merge-base --is-ancestor ${DEPLOYED} ${MAIN_NOW}`]: new Error('exit 1'),
+  });
+  const r = compare({ deployed: DEPLOYED, expected: EXPECTED, git });
+  assert.equal(r.state, 'not-on-main');
+  assert.equal(r.exitCode, EXIT.LAGGING);
+  assert.match(r.message, /ahead of \w+ but not confirmed on main/);
+});
+
+test('control: ahead, but origin/main unreadable → not on main, never a silent pass', () => {
+  const git = gitStub({
+    [`cat-file -e ${DEPLOYED}^{commit}`]: '',
+    [`merge-base --is-ancestor ${DEPLOYED} ${EXPECTED}`]: new Error('exit 1'),
+    [`merge-base --is-ancestor ${EXPECTED} ${DEPLOYED}`]: '',
+    ['fetch --quiet origin main']: new Error('offline'),
+    ['rev-parse --verify --quiet origin/main']: new Error('exit 1'),
+  });
+  const r = compare({ deployed: DEPLOYED, expected: EXPECTED, git });
+  assert.equal(r.state, 'not-on-main');
+  assert.match(r.message, /origin\/main unreadable/);
+});
+
 test('compare: deployed sha unknown to the repository → "not on main", exit 1', () => {
   const git = gitStub({
     [`cat-file -e ${DEPLOYED}^{commit}`]: new Error('fatal: Not a valid object name'),
