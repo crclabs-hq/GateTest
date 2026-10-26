@@ -20,6 +20,12 @@
     "2026-10-25: nine of the ten recall gaps were closed by evidence-based rules and promoted to \"blocks\"",
     "(each carries `promoted`); the vulnerable `marked` dependency stays a recall gap, with the reason in `today`.",
     "",
+    "2026-10-26 (review of PR 7022): a3-session-cookie-flags and a6-insecure-http were demoted back to \"not-blocking\".",
+    "Their rules fired at error on any express-session app with no `secure` key and a plain http.createServer, which",
+    "is also exactly a socket.io app behind a TLS-terminating load balancer; a repository cannot show which. The",
+    "rules still report, as warnings. This is the floor being lowered by evidence (the false positive is the",
+    "control in tests/recall-nodegoat-gaps.test.js), not to make a build pass.",
+    "",
     "Line numbers are only true at `sha`; the corpus refuses this file when the manifest pins another commit."
   ],
   "repo": "NodeGoat",
@@ -181,22 +187,16 @@
       "kind": "A3/A5 session cookie without httpOnly/secure",
       "file": "server.js",
       "line": 78,
-      "expect": "blocks",
-      "rules": [
-        { "module": "cookieSecurity", "rule": "cookie-sec:js-session-cleartext" }
-      ],
-      "promoted": "2026-10-25: was a recall gap; the rule above fires here, measured on the whole corpus with no new finding on the other 19 repos (tests/recall-nodegoat-gaps.test.js)"
+      "expect": "not-blocking",
+      "today": "the session cookie has no secure flag and nothing in the code serves TLS, but cookie-sec:js-session-cleartext is a WARNING since 2026-10-26 (review of PR 7022): code with no TLS in it is not proof the wire is plain \u2014 a load balancer terminates TLS in front of a plain-HTTP Node process (socket.io needs http.createServer(app) for the same reason). Demoted from blocks on purpose, with the false positive that proved it as the control (tests/recall-nodegoat-gaps.test.js, 'no TLS in the code is not proof of cleartext'); NodeGoat's file is indistinguishable from that one."
     },
     {
       "id": "a6-insecure-http",
       "kind": "A6 sensitive data exposure: http.createServer, no TLS",
       "file": "server.js",
       "line": 145,
-      "expect": "blocks",
-      "rules": [
-        { "module": "cookieSecurity", "rule": "cookie-sec:js-session-cleartext-listener" }
-      ],
-      "promoted": "2026-10-25: was a recall gap; the rule above fires here, measured on the whole corpus with no new finding on the other 19 repos (tests/recall-nodegoat-gaps.test.js)"
+      "expect": "not-blocking",
+      "today": "cookie-sec:js-session-cleartext-listener is a WARNING since 2026-10-26 (review of PR 7022), for the same reason as a3-session-cookie-flags: http.createServer(app) with no TLS in the code is what a socket.io app behind a TLS-terminating load balancer looks like too. Demoted from blocks on purpose; the commented-out https.createServer beside it is the only difference and a repository scan cannot tell a disabled TLS server from a moved one."
     },
     {
       "id": "a7-benefits-get-no-admin-check",

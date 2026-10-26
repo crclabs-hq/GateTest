@@ -471,11 +471,11 @@ describe('recall gap — session cookie and server over plain HTTP (A3, A6)', ()
   beforeEach(() => { tmp = tmpRoot('tls'); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('POSITIVE: no secure flag, only http.createServer, TLS only in a comment (NodeGoat server.js:78, :145)', async () => {
+  it('POSITIVE: no secure flag, only http.createServer, TLS only in a comment (NodeGoat server.js:78, :145) — a WARNING, not a failed build', async () => {
     write(tmp, 'server.js', NODEGOAT_SERVER);
     const r = await run(CookieSecurityModule, tmp);
-    assert.deepStrictEqual(failed(r, /^cookie-sec:js-session-cleartext:/).map((c) => [c.name, c.severity]), [['cookie-sec:js-session-cleartext:server.js:5', 'error']]);
-    assert.deepStrictEqual(failed(r, /^cookie-sec:js-session-cleartext-listener:/).map((c) => [c.name, c.severity]), [['cookie-sec:js-session-cleartext-listener:server.js:14', 'error']]);
+    assert.deepStrictEqual(failed(r, /^cookie-sec:js-session-cleartext:/).map((c) => [c.name, c.severity]), [['cookie-sec:js-session-cleartext:server.js:5', 'warning']]);
+    assert.deepStrictEqual(failed(r, /^cookie-sec:js-session-cleartext-listener:/).map((c) => [c.name, c.severity]), [['cookie-sec:js-session-cleartext-listener:server.js:14', 'warning']]);
     assert.strictEqual(failed(r, /js-session-secure-absent/).length, 0, 'never the warning and the error for one line');
   });
 
@@ -510,6 +510,7 @@ describe('recall gap — session cookie and server over plain HTTP (A3, A6)', ()
     assert.strictEqual(failed(r, /js-session-secure-absent/)[0].severity, 'info');
   });
 });
+
 // ── review of PR 7022: the safe idioms the first cut blocked on ─────────────
 //
 // Each block pairs the idiom a reviewer wrote with the line that must keep
@@ -731,5 +732,31 @@ describe('review 7022 — session fixation needs a login, not any handler that c
     ].join('\n'));
     const r = await run(AuthBypassModule, tmp);
     assert.strictEqual(failed(r, /session-fixation/).length, 0);
+  });
+});
+
+// control-pair: cookie-sec:js-session-cleartext
+// control-pair: cookie-sec:js-session-cleartext-listener
+describe('review 7022 — no TLS in the code is not proof of cleartext (a load balancer terminates it)', () => {
+  let tmp;
+  beforeEach(() => { tmp = tmpRoot('lb'); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('NEGATIVE: express-session without `secure` and http.createServer(app) for socket.io never errors', async () => {
+    write(tmp, 'server.js', [
+      'const http = require("http");',
+      'const session = require("express-session");',
+      'const { Server } = require("socket.io");',
+      'const sessionMiddleware = session({ secret: process.env.SESSION_SECRET, resave: false, saveUninitialized: false, cookie: { maxAge: 3600000, httpOnly: true } });',
+      'app.use(sessionMiddleware);',
+      'const server = http.createServer(app);   // TLS is terminated at the load balancer',
+      'const io = new Server(server);',
+      'server.listen(8080);',
+      '',
+    ].join('\n'));
+    const r = await run(CookieSecurityModule, tmp);
+    assert.strictEqual(errors(r, /cookie-sec:/).length, 0, 'no error-severity cookie finding');
+    assert.ok(failed(r, /cleartext/).every((c) => c.severity === 'warning'));
+    assert.ok(failed(r, /cleartext/).length >= 1, 'control: the finding is still reported, as a warning');
   });
 });

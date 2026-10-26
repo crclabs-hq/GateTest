@@ -39,12 +39,17 @@
  *   warning: JS session config that never sets `secure` (absent, or
  *            only in a comment). (rule: `cookie-sec:js-session-secure-absent:<rel>:<line>`)
  *
- *   error:   the same config when the app's own live code proves the
- *            transport is cleartext: application code starts a plain
+ *   warning: the same config when the app's own live code starts a plain
  *            `http.createServer` and no live file has an HTTPS/TLS server,
  *            the https/tls module or `trust proxy` — reported on the
  *            session config and on the listener, never also as the
- *            warning. (rules: `cookie-sec:js-session-cleartext:<rel>:<line>`,
+ *            plain absent-flag warning. Still only a WARNING: the absence
+ *            of TLS in code is not proof of cleartext on the wire — a load
+ *            balancer, ingress or platform edge terminates TLS in front of
+ *            a plain-HTTP Node process (and socket.io wants an
+ *            `http.createServer(app)` for the same reason), and none of
+ *            that is visible in the repository. (rules:
+ *            `cookie-sec:js-session-cleartext:<rel>:<line>`,
  *            `cookie-sec:js-session-cleartext-listener:<rel>:<line>`)
  *
  *   error:   JS `secret: '<weak>'` where `<weak>` is a known-weak
@@ -471,10 +476,12 @@ class CookieSecurityModule extends BaseModule {
    *
    * Without transport evidence it is a warning (`js-session-secure-absent`):
    * a TLS-terminating proxy the code cannot see may be in front. When the
-   * app's own code proves the cookie travels in cleartext — application
-   * code (not a test or example) starts a plain `http.createServer`, and
-   * NO live file has an HTTPS/TLS server, the https/tls module, or Express's
-   * `trust proxy` — two errors, one per defect:
+   * app's own code points at cleartext — application code (not a test or
+   * example) starts a plain `http.createServer`, and NO live file has an
+   * HTTPS/TLS server, the https/tls module, or Express's `trust proxy` — two
+   * WARNINGS, one per defect (2026-10-26: error -> warning; code with no TLS
+   * in it does not prove the wire is plain, a TLS-terminating load balancer
+   * is invisible to a repository scan):
    *
    *   cookie-sec:js-session-cleartext           the session config: the
    *       session id is sent on every request over a channel the code
@@ -492,8 +499,8 @@ class CookieSecurityModule extends BaseModule {
       if (proven && s.appCode) {
         const via = transport.listeners.map((l) => `${l.rel}:${l.line}`).join(', ');
         result.addCheck(`cookie-sec:js-session-cleartext:${s.rel}:${s.line}`, false, {
-          severity: 'error',
-          message: `session cookie never sets \`secure: true\`, and this app serves it over plain HTTP only (http.createServer at ${via}; no HTTPS/TLS server, https/tls module or \`trust proxy\` anywhere in live code) — the session id crosses the network in cleartext on every request (CWE-614, CWE-319)`,
+          severity: 'warning',
+          message: `session cookie never sets \`secure: true\`, and this app serves it over plain HTTP only (http.createServer at ${via}; no HTTPS/TLS server, https/tls module or \`trust proxy\` anywhere in live code) — unless a load balancer terminates TLS in front of it, the session id crosses the network in cleartext on every request (CWE-614, CWE-319)`,
           file: s.rel,
           line: s.line,
           fix: 'Serve over TLS (`https.createServer({ key, cert }, app)`, or a TLS proxy with `app.set("trust proxy", 1)`) and set `cookie: { secure: true, httpOnly: true }` (or `secure: "auto"`).',
@@ -512,8 +519,8 @@ class CookieSecurityModule extends BaseModule {
     if (proven) {
       for (const l of transport.listeners) {
         result.addCheck(`cookie-sec:js-session-cleartext-listener:${l.rel}:${l.line}`, false, {
-          severity: 'error',
-          message: `the app's only server is plain HTTP (http.createServer) and it issues a session cookie (${appSessions.map((x) => `${x.rel}:${x.line}`).join(', ')}) — logins and the session id cross the network unencrypted; no HTTPS/TLS server, https/tls module or \`trust proxy\` exists anywhere in live code (CWE-319)`,
+          severity: 'warning',
+          message: `the app's only server is plain HTTP (http.createServer) and it issues a session cookie (${appSessions.map((x) => `${x.rel}:${x.line}`).join(', ')}) — unless a load balancer terminates TLS in front of it, logins and the session id cross the network unencrypted; no HTTPS/TLS server, https/tls module or \`trust proxy\` exists anywhere in live code (CWE-319)`,
           file: l.rel,
           line: l.line,
           fix: 'Start an HTTPS server (`https.createServer({ key, cert }, app)`) or terminate TLS at a proxy and declare it (`app.set("trust proxy", 1)`), then set the session cookie `secure: true`.',
