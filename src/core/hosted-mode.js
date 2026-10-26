@@ -102,7 +102,8 @@ function resolveOwnTypeScript(roots, notInside) {
 
 // A git word in a shell string: no quotes, no shell syntax. Paths and refs go
 // through `_execFile` (argv); this only admits the fixed literals modules write.
-const GIT_WORD = /^[\w@~^.:/=%+,-]+$/;
+// No leading `~`: the shell expands `~/x` and `~user/x` to paths outside the repo (review of PR 7131).
+const GIT_WORD = /^(?!~)[\w@~^.:/=%+,-]+$/;
 
 // Control characters (NUL..US except TAB, and DEL). A newline or CR is a command
 // separator to the shell; `\s` used to treat it as an ordinary space.

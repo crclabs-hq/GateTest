@@ -8,7 +8,7 @@ const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-path
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
 // Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
-const { isHosted, assertHostedExec, hostedGitEnv } = require('../core/hosted-mode');
+const { isHosted, assertHostedExec, isAllowedHostedExec, hostedGitEnv } = require('../core/hosted-mode');
 
 // Shared by `_exec` and `_execFile` so the two return exactly the same shape.
 function execOptions(options) {
@@ -24,6 +24,20 @@ function execOptions(options) {
 
 function execSuccess(stdout) {
   return { stdout, stderr: '', exitCode: 0, signal: null, timedOut: false };
+}
+
+/**
+ * A hosted scan's git call the guard refuses (an argument it will not pass,
+ * e.g. a repo file named `a::b.js`) answers like a failed git command, never a
+ * thrown error: git refusing is "no answer", which every caller already
+ * handles. 2026-10-26, review of PR 7131: the throw escaped secretRotation and
+ * flipped a hosted gate to BLOCKED on a file name. Anything other than git
+ * still throws (a hosted scan must never run it, and a "failed" tsc would read
+ * as compile errors).
+ */
+function refusedGit(isGit, check) {
+  if (!isGit || check()) return null;
+  return { stdout: '', stderr: 'not checked: refused by the hosted-scan guard (src/core/hosted-mode.js)', exitCode: 1, signal: null, timedOut: false, refused: true };
 }
 
 function execFailure(err) {
@@ -355,7 +369,11 @@ class BaseModule {
    */
   _exec(command, options = {}) {
     // Hosted scans run only `git …` (see src/core/hosted-mode.js); anything else throws.
-    if (this.hosted === true) assertHostedExec(command);
+    if (this.hosted === true) {
+      const refused = refusedGit(/^\s*git\s/.test(String(command)), () => isAllowedHostedExec(command));
+      if (refused) return refused;
+      assertHostedExec(command);
+    }
     const { execSync } = require('child_process');
     try {
       return execSuccess(execSync(command, this._spawnOptions(options)));
@@ -373,7 +391,11 @@ class BaseModule {
    * of such a call must then be fixed literals.
    */
   _execFile(file, args, options = {}) {
-    if (this.hosted === true) assertHostedExec(file, args);
+    if (this.hosted === true) {
+      const refused = refusedGit(file === 'git', () => isAllowedHostedExec(file, args));
+      if (refused) return refused;
+      assertHostedExec(file, args);
+    }
     const { execFileSync } = require('child_process');
     try {
       return execSuccess(execFileSync(file, args, {

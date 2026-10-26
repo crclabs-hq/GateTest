@@ -140,3 +140,53 @@ describe('GT-3.11: control pair — the implicit no-index diff is refused on a h
   });
 });
 
+
+describe('GT-3.11 review of PR 7131: a refused hosted git call is "no answer", never a crash', () => {
+  let rec;
+  beforeEach(() => { rec = recordSpawns(); });
+  afterEach(() => { rec.restore(); });
+
+  it('a repo file named a::b.js: hosted _execFile returns a failed result, spawns nothing, throws nothing', () => {
+    const mod = new BaseModule('probe', 'probe');
+    mod.hosted = true;
+    const r = mod._execFile('git', ['log', '-n', '1', '--format=%at', '--', 'a::b.js'], { cwd: process.cwd() });
+    assert.equal(r.exitCode, 1);
+    assert.equal(r.refused, true);
+    assert.match(r.stderr, /not checked: refused by the hosted-scan guard/);
+    assert.equal(rec.calls.length, 0, 'a refused call never reaches the spawn');
+  });
+
+  it('control: the same call on an ordinary file name still spawns git', () => {
+    const mod = new BaseModule('probe', 'probe');
+    mod.hosted = true;
+    const r = mod._execFile('git', ['log', '-n', '1', '--format=%at', '--', 'a.js'], { cwd: process.cwd() });
+    assert.equal(r.refused, undefined);
+    assert.equal(rec.calls.length, 1);
+  });
+
+  it('the shell form likewise: a refused git string is a failed result', () => {
+    const mod = new BaseModule('probe', 'probe');
+    mod.hosted = true;
+    const r = mod._exec('git diff /etc/passwd /dev/null');
+    assert.equal(r.refused, true);
+    assert.equal(rec.calls.length, 0);
+  });
+
+  it('control: anything that is not git still throws under hosted mode (a "failed" tsc would read as compile errors)', () => {
+    const mod = new BaseModule('probe', 'probe');
+    mod.hosted = true;
+    assert.throws(() => mod._execFile('npx', ['tsc']), HostedModeViolation);
+    assert.throws(() => mod._exec('npm audit --json'), HostedModeViolation);
+    assert.equal(rec.calls.length, 0);
+  });
+});
+
+describe('GT-3.11 review of PR 7131: no leading ~ in a shell-form git word (the shell expands it out of the repo)', () => {
+  it('git diff ~/a ~/b and ~root/x are refused in the shell form', () => {
+    assert.equal(isAllowedHostedExec('git diff ~/a ~/b'), false);
+    assert.equal(isAllowedHostedExec('git diff ~root/x ~root/y'), false);
+  });
+  it('control: a ~ inside a revision (HEAD~1) still passes', () => {
+    assert.equal(isAllowedHostedExec('git diff --name-only HEAD~1'), true);
+  });
+});
