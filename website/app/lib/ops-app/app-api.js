@@ -3,9 +3,18 @@
 /**
  * GateTest Ops app — every endpoint as a plain function:
  *   (context) -> { status, body }
- * The Next route files under app/api/admin/app/** only read the request,
- * build the context (database, Gluecron client, build stamp, ...) and send
+ * The Next route files under app/api/admin/app/** read the request, build the
+ * context (database, Gluecron client, build stamp, ...), put the endpoint
+ * behind its guard (requireDeviceAuth / requireCronSecret, below) and send
  * the answer, so everything below runs under node:test with mocks.
+ *
+ * Authentication happens in exactly one place per request, and that place is
+ * the route file, where a reviewer (and the authBypass scanner) can see it:
+ * the handlers below take the already-authenticated device and never check
+ * credentials themselves. A signed action's nonce is single-use, so a second
+ * authenticate() inside a handler would reject the request it just accepted.
+ * The one deliberately unauthenticated route is pair: the pairing code is
+ * its credential (see .gatetestignore).
  *
  * context = { sql, headers, method, path, rawBody, now, deps }
  *   headers   Headers-like (.get)
@@ -40,8 +49,17 @@ function parseJsonBody(rawBody) {
   } catch { return { ok: false }; }
 }
 
-/** Authenticate (and, when `signed`, verify the signature), then run `fn(device)`. */
-async function withDevice(ctx, { signed = false }, fn) {
+/**
+ * The device guard every device route wraps itself in, in the route file:
+ * bearer device token and, when `signed`, a fresh timestamp, an ECDSA
+ * signature over method+path+body and a single-use nonce; then `fn(device)`.
+ * A refusal answers before `fn` runs; a failure inside `fn` is "not checked".
+ * @param {object} ctx the request context (see the top of this file)
+ * @param {{ signed?: boolean }} [options]
+ * @param {(device: { id: string, name: string, publicKey: string }) => Promise<{ status: number, body: unknown }>} fn
+ * @returns {Promise<{ status: number, body: unknown }>}
+ */
+async function requireDeviceAuth(ctx, { signed = false } = {}, fn) {
   const who = await authenticate({ sql: ctx.sql, headers: ctx.headers, method: ctx.method, path: ctx.path, rawBody: ctx.rawBody, signed, now: ctx.now });
   if (!who.ok) return err(who.status, who.code, who.error);
   try {
@@ -61,50 +79,52 @@ const quietAudit = (audit) => async (outcome, detail) => {
   return undefined;
 };
 
+// pair is the only handler that authenticates by itself: its credential is the
+// single-use pairing code in the body, spent inside pairDevice.
 const pair = async (ctx) => {
   const parsed = parseJsonBody(ctx.rawBody);
   return parsed.ok ? pairDevice({ sql: ctx.sql, body: parsed.value, now: ctx.now }) : err(400, 'bad_request', 'body must be a JSON object');
 };
 
-const overview = (ctx) => withDevice(ctx, {}, async () => ({
+const overview = async (ctx, _device) => ({
   status: 200,
   body: await buildOverview({
     stamp: ctx.deps.stamp, lastPullDeploy: ctx.deps.lastPullDeploy, dbPing: ctx.deps.dbPing, source: ctx.deps.source,
     fetchSibling: ctx.deps.fetchSibling, spend: () => buildSpend({ sql: ctx.sql, env: ctx.deps.env, now: ctx.now }), now: ctx.now,
   }),
-}));
+});
 
-const merges = (ctx) => withDevice(ctx, {}, async () => ({
+const merges = async (ctx, _device) => ({
   status: 200, body: await buildMerges({ source: ctx.deps.source, webBase: ctx.deps.webBase, now: ctx.now }),
-}));
+});
 
-const mergeAction = (ctx, number) => withDevice(ctx, { signed: true }, async (device) => {
+const mergeAction = async (ctx, device, number) => {
   const parsed = parseJsonBody(ctx.rawBody);
   if (!parsed.ok) return err(400, 'bad_request', 'body must be a JSON object');
   const audit = quietAudit(auditFor(ctx, device, 'merge', `#${number}`));
   const out = await performMerge({ source: ctx.deps.source, number, head: parsed.value.head, audit });
   if (out.status !== 200) await quietAudit(auditFor(ctx, device, 'merge', `#${number}`))('refused', out.body.code);
   return out;
-});
+};
 
-const owner = (ctx) => withDevice(ctx, {}, async () => ({ status: 200, body: await buildOwner({ source: ctx.deps.source, now: ctx.now }) }));
+const owner = async (ctx, _device) => ({ status: 200, body: await buildOwner({ source: ctx.deps.source, now: ctx.now }) });
 
-const ownerDone = (ctx, id) => withDevice(ctx, { signed: true }, async (device) =>
-  markOwnerDone({ source: ctx.deps.source, id, now: ctx.now, audit: quietAudit(auditFor(ctx, device, 'owner_done', id)) }));
+const ownerDone = async (ctx, device, id) =>
+  markOwnerDone({ source: ctx.deps.source, id, now: ctx.now, audit: quietAudit(auditFor(ctx, device, 'owner_done', id)) });
 
-const support = (ctx) => withDevice(ctx, {}, async () => ({ status: 200, body: await buildSupport({ loadStore: ctx.deps.loadSupportStore }) }));
+const support = async (ctx, _device) => ({ status: 200, body: await buildSupport({ loadStore: ctx.deps.loadSupportStore }) });
 
-const spend = (ctx) => withDevice(ctx, {}, async () => ({ status: 200, body: await buildSpend({ sql: ctx.sql, env: ctx.deps.env, now: ctx.now }) }));
+const spend = async (ctx, _device) => ({ status: 200, body: await buildSpend({ sql: ctx.sql, env: ctx.deps.env, now: ctx.now }) });
 
-const registerApns = (ctx) => withDevice(ctx, {}, async (device) => {
+const registerApns = async (ctx, device) => {
   const parsed = parseJsonBody(ctx.rawBody);
   if (!parsed.ok) return err(400, 'bad_request', 'body must be a JSON object');
   const res = await store.setApnsToken(ctx.sql, device.id, parsed.value.token, parsed.value.environment);
   return res.ok ? { status: 200, body: { ok: true } } : err(400, 'bad_request', res.reason);
-});
+};
 
 /** Bearer CRON_SECRET, constant-time. No secret configured means nobody gets in. */
-function cronAuthorised(headers, env) {
+function hasCronSecret(headers, env) {
   const secret = String((env && env.CRON_SECRET) || '');
   const m = /^Bearer\s+(\S+)$/i.exec(headers.get('authorization') || '');
   if (!secret || !m) return false;
@@ -113,8 +133,13 @@ function cronAuthorised(headers, env) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+/** The cron guard the tick route wraps itself in, in the route file: Bearer CRON_SECRET or 401, then `fn()`. */
+async function requireCronSecret(ctx, fn) {
+  if (!hasCronSecret(ctx.headers, ctx.deps.env)) return err(401, 'unauthorized', 'unauthorized');
+  return fn();
+}
+
 const alertsTick = async (ctx) => {
-  if (!cronAuthorised(ctx.headers, ctx.deps.env)) return err(401, 'unauthorized', 'unauthorized');
   const d = ctx.deps;
   try {
     const body = await runTick({
@@ -128,4 +153,4 @@ const alertsTick = async (ctx) => {
   }
 };
 
-module.exports = { pair, overview, merges, mergeAction, owner, ownerDone, support, spend, registerApns, alertsTick, cronAuthorised, parseJsonBody };
+module.exports = { pair, overview, merges, mergeAction, owner, ownerDone, support, spend, registerApns, alertsTick, requireDeviceAuth, requireCronSecret, parseJsonBody };

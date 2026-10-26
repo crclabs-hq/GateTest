@@ -7,6 +7,7 @@ const { createFakeSql } = require('./ops-app-fake-sql');
 const store = require('../website/app/lib/ops-app/device-store');
 const { pairDevice } = require('../website/app/lib/ops-app/pairing');
 const { createPairingCode } = store;
+const api = require('../website/app/lib/ops-app/app-api');
 
 const NOW = new Date('2026-10-22T18:00:00.000Z');
 
@@ -59,4 +60,28 @@ function makeSource({ prs = [], merged = [], details = {}, checks = {}, commits 
 const greenChecks = (head) => ({ head_sha: head, ci: { state: 'green', passed: true, details: 'CI green: 1 workflow' }, check_runs: [{ kind: 'workflow', name: 'CI — merge gate', run_number: 249, conclusion: 'success' }] });
 const approvalComment = (sha, when = '2026-10-22T10:00:00Z') => ({ id: `c-${sha.slice(0, 4)}`, body: `**Independent adversarial review: APPROVE on head \`${sha.slice(0, 8)}\`.** The reviewer agent did not write the change.`, createdAt: when, author: { username: 'ccantynz' } });
 
-module.exports = { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource, greenChecks, approvalComment, SHA, store };
+/**
+ * The device routes exactly as their route.ts files compose them: the guard
+ * first, then the handler with the authenticated device. Tests call these so
+ * authentication is still exercised (unsigned 403, wrong token 401, replayed
+ * nonce 403, missing cron secret 401); tests/ops-app-wiring.test.js pins that
+ * each route file contains this very composition, so the table cannot drift.
+ */
+const DEVICE_ROUTES = {
+  overview: { file: 'overview/route.ts', signed: false },
+  merges: { file: 'merges/route.ts', signed: false },
+  owner: { file: 'owner/route.ts', signed: false },
+  support: { file: 'support/route.ts', signed: false },
+  spend: { file: 'spend/route.ts', signed: false },
+  registerApns: { file: 'devices/apns/route.ts', signed: false },
+  mergeAction: { file: 'merges/[number]/merge/route.ts', signed: true },
+  ownerDone: { file: 'owner/[id]/done/route.ts', signed: true },
+};
+const guarded = Object.fromEntries(Object.entries(DEVICE_ROUTES).map(([name, { signed }]) => [
+  name,
+  (ctx, ...arg) => api.requireDeviceAuth(ctx, signed ? { signed: true } : {}, (device) => api[name](ctx, device, ...arg)),
+]));
+guarded.alertsTick = (ctx) => api.requireCronSecret(ctx, () => api.alertsTick(ctx));
+guarded.pair = (ctx) => api.pair(ctx);
+
+module.exports = { guarded, DEVICE_ROUTES, NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource, greenChecks, approvalComment, SHA, store };

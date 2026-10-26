@@ -10,10 +10,9 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
-const { NOW, createFakeSql, pairPhone, headersOf, makeSource, store } = require('./ops-app-helpers');
+const { NOW, createFakeSql, pairPhone, headersOf, makeSource, store, guarded } = require('./ops-app-helpers');
 const apns = require('../website/app/lib/ops-app/apns');
 const alerts = require('../website/app/lib/ops-app/alerts');
-const api = require('../website/app/lib/ops-app/app-api');
 const { ALERT_DEDUPE_MS } = require('../website/app/lib/ops-app/config');
 
 const KEY = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
@@ -266,7 +265,7 @@ describe('runAlertTick: at most once per condition', () => {
 });
 
 describe('POST /alerts/tick', () => {
-  const run = (headers, deps) => api.alertsTick({ sql: deps.sql, headers: headersOf(headers), method: 'POST', path: '/api/admin/app/alerts/tick', rawBody: '', now: NOW, deps });
+  const run = (headers, deps) => guarded.alertsTick({ sql: deps.sql, headers: headersOf(headers), method: 'POST', path: '/api/admin/app/alerts/tick', rawBody: '', now: NOW, deps });
   const depsFor = (sql, env) => ({ env, sql, http2: fakeHttp2(), webBase: 'https://gluecron.test', loadSupportStore: () => null,
     stamp: { commit: 'b'.repeat(40) }, lastPullDeploy: { result: 'failed', at: '2026-10-22T17:00:00Z', reason: 'build error' },
     source: makeSource({ main: [{ sha: 'b'.repeat(40), date: NOW.toISOString() }], runs: [], merged: [] }) });
@@ -306,7 +305,7 @@ describe('POST /devices/apns', () => {
   it('stores the push token for the calling device; bad tokens and environments are 400', async () => {
     const sql = createFakeSql();
     const paired = await pairPhone(sql);
-    const call = (body) => api.registerApns({ sql, headers: headersOf({ authorization: `Bearer ${paired.deviceToken}` }), method: 'POST', path: '/api/admin/app/devices/apns', rawBody: JSON.stringify(body), now: NOW, deps: {} });
+    const call = (body) => guarded.registerApns({ sql, headers: headersOf({ authorization: `Bearer ${paired.deviceToken}` }), method: 'POST', path: '/api/admin/app/devices/apns', rawBody: JSON.stringify(body), now: NOW, deps: {} });
     assert.deepEqual((await call({ token: TOKEN_A, environment: 'sandbox' })).body, { ok: true });
     assert.equal(sql.db.devices.get(paired.deviceId).apns_token, TOKEN_A);
     assert.equal((await call({ token: 'not hex!', environment: 'sandbox' })).status, 400);

@@ -8,11 +8,10 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, store } = require('./ops-app-helpers');
+const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, store, guarded } = require('./ops-app-helpers');
 const { pairDevice } = require('../website/app/lib/ops-app/pairing');
 const { authenticate } = require('../website/app/lib/ops-app/auth');
 const sig = require('../website/app/lib/ops-app/signature');
-const api = require('../website/app/lib/ops-app/app-api');
 const { PAIRING_CODE_ALPHABET, PAIRING_CODE_TTL_MS, MAX_SKEW_SECONDS, PAIR_MAX_FAILURES } = require('../website/app/lib/ops-app/config');
 
 const later = (ms) => new Date(NOW.getTime() + ms);
@@ -102,7 +101,7 @@ describe('device tokens', () => {
     const sql = createFakeSql();
     await pairPhone(sql);
     for (const headers of [{}, bearer('x'.repeat(43)), { authorization: 'Basic abc' }, bearer('')]) {
-      const res = await api.overview({ sql, headers: headersOf(headers), method: 'GET', path: '/api/admin/app/overview', rawBody: '', now: NOW, deps: {} });
+      const res = await guarded.overview({ sql, headers: headersOf(headers), method: 'GET', path: '/api/admin/app/overview', rawBody: '', now: NOW, deps: {} });
       assert.equal(res.status, 401, JSON.stringify(headers));
       assert.deepEqual(res.body, { error: 'unauthorized', code: 'unauthorized' });
     }

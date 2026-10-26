@@ -8,8 +8,7 @@
 
 const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource } = require('./ops-app-helpers');
-const api = require('../website/app/lib/ops-app/app-api');
+const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource, guarded } = require('./ops-app-helpers');
 const { buildOwner, markOwnerDone } = require('../website/app/lib/ops-app/owner');
 const { buildSupport } = require('../website/app/lib/ops-app/support');
 const { buildSpend } = require('../website/app/lib/ops-app/spend');
@@ -49,7 +48,7 @@ describe('GET /owner', () => {
   it('through the route: a host failure is 502 not_checked', async () => {
     const sql = createFakeSql();
     const paired = await pairPhone(sql);
-    const res = await api.owner({ sql, headers: headersOf(bearer(paired.deviceToken)), method: 'GET', path: '/x', rawBody: '', now: NOW, deps: { source: makeSource({ files: {} }) } });
+    const res = await guarded.owner({ sql, headers: headersOf(bearer(paired.deviceToken)), method: 'GET', path: '/x', rawBody: '', now: NOW, deps: { source: makeSource({ files: {} }) } });
     assert.equal(res.status, 502);
     assert.equal(res.body.code, 'not_checked');
   });
@@ -129,10 +128,10 @@ describe('POST /owner/{id}/done', () => {
     const sql = createFakeSql();
     const paired = await pairPhone(sql);
     const source = makeSource({ files: { [PATH]: queueText() } });
-    const unsigned = await api.ownerDone({ sql, headers: headersOf(bearer(paired.deviceToken)), method: 'POST', path: '/api/admin/app/owner/apple-key/done', rawBody: '{}', now: NOW, deps: { source } }, 'apple-key');
+    const unsigned = await guarded.ownerDone({ sql, headers: headersOf(bearer(paired.deviceToken)), method: 'POST', path: '/api/admin/app/owner/apple-key/done', rawBody: '{}', now: NOW, deps: { source } }, 'apple-key');
     assert.equal(unsigned.status, 403);
     const path = '/api/admin/app/owner/apple-key/done';
-    const signed = await api.ownerDone({ sql, headers: headersOf({ ...bearer(paired.deviceToken), ...paired.phone.sign({ method: 'POST', path, rawBody: '{}' }) }), method: 'POST', path, rawBody: '{}', now: NOW, deps: { source } }, 'apple-key');
+    const signed = await guarded.ownerDone({ sql, headers: headersOf({ ...bearer(paired.deviceToken), ...paired.phone.sign({ method: 'POST', path, rawBody: '{}' }) }), method: 'POST', path, rawBody: '{}', now: NOW, deps: { source } }, 'apple-key');
     assert.equal(signed.body.committed, true);
     assert.ok(sql.db.audit.some((a) => a.action === 'owner_done' && a.outcome === 'committed'));
   });
@@ -258,7 +257,7 @@ describe('GET /overview', () => {
   });
 
   it('through the route: no token, no overview', async () => {
-    const res = await api.overview({ sql: createFakeSql(), headers: headersOf({}), method: 'GET', path: '/api/admin/app/overview', rawBody: '', now: NOW, deps: base() });
+    const res = await guarded.overview({ sql: createFakeSql(), headers: headersOf({}), method: 'GET', path: '/api/admin/app/overview', rawBody: '', now: NOW, deps: base() });
     assert.equal(res.status, 401);
   });
 });

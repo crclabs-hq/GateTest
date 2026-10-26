@@ -2,8 +2,10 @@
  * GateTest Ops app: the Next glue for /api/admin/app/**. A route reads the
  * request, hands a context to one of the plain functions in app-api.js, and
  * sends the answer. Authentication is the device token (+ signature for
- * actions), done inside app-api.js, not the admin cookie: these routes are
- * called by the phone. Every answer is JSON with `cache-control: no-store`.
+ * actions), enforced by the guard each route file wraps its handler in
+ * (requireDeviceAuth / requireCronSecret, implemented in app-api.js), not the
+ * admin cookie: these routes are called by the phone. Every answer is JSON
+ * with `cache-control: no-store`.
  *
  * Pairing-code minting and the device list/revoke live under
  * /api/admin/ops-devices/** and ARE behind the admin gate.

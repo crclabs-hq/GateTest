@@ -1,5 +1,5 @@
 /**
- * GET /api/admin/app/spend. Device token required.
+ * GET /api/admin/app/spend. Device token required (checked here, by requireDeviceAuth, before the handler runs).
  */
 
 import { NextRequest } from "next/server";
@@ -10,5 +10,5 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(req: NextRequest) {
-  return runOpsRoute(req, (ctx) => appApi.spend(ctx));
+  return runOpsRoute(req, (ctx) => appApi.requireDeviceAuth(ctx, {}, (device) => appApi.spend(ctx, device)));
 }

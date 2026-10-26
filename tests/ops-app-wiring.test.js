@@ -10,8 +10,10 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource, greenChecks, approvalComment, SHA } = require('./ops-app-helpers');
+const os = require('node:os');
+const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource, greenChecks, approvalComment, SHA, guarded, DEVICE_ROUTES } = require('./ops-app-helpers');
 const api = require('../website/app/lib/ops-app/app-api');
+const AuthBypass = require('../src/modules/auth-bypass');
 const catalogue = require('../website/app/lib/env-catalogue');
 
 const ROOT = path.join(__dirname, '..');
@@ -44,7 +46,7 @@ describe('the route inventory matches the contract', () => {
   for (const f of files) {
     it(`${rel(f)}: answers only through runOpsRoute (no response of its own), no console, force-dynamic`, () => {
       const src = stripComments(read(f));
-      assert.match(src, /return runOpsRoute\(req, \(ctx\) => appApi\.\w+\(ctx(, \w+)?\)\);/);
+      assert.match(src, /return runOpsRoute\(req, \(ctx\) => appApi\.(?:pair\(ctx\)|requireDeviceAuth\(ctx, .*\)|requireCronSecret\(ctx, .*\))\);\n/);
       assert.doesNotMatch(src, /NextResponse|new Response\(|console\./);
       assert.match(src, /export const dynamic = "force-dynamic"/);
       assert.match(src, /export const runtime = "nodejs"/);
@@ -59,29 +61,133 @@ describe('the route inventory matches the contract', () => {
   });
 });
 
-describe('authentication shape in app-api.js', () => {
-  const src = stripComments(read(path.join(LIB_DIR, 'app-api.js')));
-  const body = (name) => new RegExp(`const ${name} = [^\\n]*withDevice\\(ctx, \\{([^}]*)\\}`).exec(src);
+// The guard lives in each ROUTE FILE, where a reviewer and the authBypass
+// scanner can see it. These pin that shape: delete a guard and this fails,
+// and so does the scanner (negative control below).
+describe('authentication shape: the guard is in the route file', () => {
+  const files = walk(APP_DIR).filter((f) => f.endsWith('route.ts'));
+  const source = (relPath) => stripComments(read(path.join(APP_DIR, relPath)));
+  const deviceCall = /return runOpsRoute\(req, \(ctx\) => appApi\.requireDeviceAuth\(ctx, (\{[^}]*\}), \(device\) => appApi\.(\w+)\(ctx, device(, \w+)?\)\)\);/;
 
-  it('every read goes through withDevice unsigned', () => {
-    for (const name of ['overview', 'merges', 'owner', 'support', 'spend', 'registerApns']) {
-      const m = body(name);
-      assert.ok(m, `${name} uses withDevice`);
-      assert.equal(m[1].trim(), '', `${name} is a read: no signature required`);
+  it('every device route calls requireDeviceAuth itself: signed for the two actions, unsigned for the reads', () => {
+    for (const [handler, { file, signed }] of Object.entries(DEVICE_ROUTES)) {
+      const m = deviceCall.exec(source(file));
+      assert.ok(m, `${file} wraps ${handler} in requireDeviceAuth`);
+      assert.equal(m[2], handler, `${file} runs ${handler}`);
+      if (signed) assert.match(m[1], /^\{\s*signed: true\s*\}$/, `${file} is a state-changing action: signature required`);
+      else assert.equal(m[1], '{}', `${file} is a read: no signature required`);
+    }
+    assert.deepEqual(['merges/[number]/merge/route.ts', 'owner/[id]/done/route.ts'].sort(), Object.values(DEVICE_ROUTES).filter((r) => r.signed).map((r) => r.file).sort());
+  });
+
+  it('the tick route calls requireCronSecret itself, and pair is the only route with no guard at all', () => {
+    assert.match(source('alerts/tick/route.ts'), /appApi\.requireCronSecret\(ctx, \(\) => appApi\.alertsTick\(ctx\)\)/);
+    const covered = new Set([...Object.values(DEVICE_ROUTES).map((r) => r.file), 'alerts/tick/route.ts']);
+    const bare = files.map(rel).filter((f) => !covered.has(f));
+    assert.deepEqual(bare, ['pair/route.ts']);
+    assert.doesNotMatch(source('pair/route.ts'), /requireDeviceAuth|requireCronSecret/);
+    assert.match(read(path.join(APP_DIR, 'pair/route.ts')), /^\/\/ auth-public — .*single use/ms, 'the exception and its reason sit above the handler');
+  });
+
+  it('handlers do not authenticate again (a signed action\'s nonce is single use)', () => {
+    const src = stripComments(read(path.join(LIB_DIR, 'app-api.js')));
+    assert.equal((src.match(/\bauthenticate\(/g) || []).length, 1, 'authenticate() is called exactly once, inside requireDeviceAuth');
+    assert.match(src, /async function requireDeviceAuth\(ctx[\s\S]*?authenticate\(\{/);
+    for (const name of Object.keys(DEVICE_ROUTES)) assert.doesNotMatch(src, new RegExp(`const ${name} = [^\\n]*requireDeviceAuth`), name);
+  });
+});
+
+describe('the guards as the routes use them', () => {
+  const ctxOf = (sql, headers, over = {}) => ({ sql, headers: headersOf(headers), method: 'GET', path: '/api/admin/app/spend', rawBody: '', now: NOW, deps: { env: {} }, ...over });
+  const actionCtx = (sql, headers, rawBody = '{}') => ({ sql, headers: headersOf(headers), method: 'POST', path: '/api/admin/app/owner/apple-key/done', rawBody, now: NOW, deps: { source: makeSource({ files: {} }) } });
+
+  it('a read: no token 401, wrong token 401, paired token passes (control)', async () => {
+    const sql = createFakeSql();
+    const paired = await pairPhone(sql);
+    assert.equal((await guarded.spend(ctxOf(sql, {}))).status, 401);
+    assert.equal((await guarded.spend(ctxOf(sql, bearer('x'.repeat(43))))).status, 401);
+    assert.equal((await guarded.spend(ctxOf(sql, bearer(paired.deviceToken)))).status, 200);
+  });
+
+  it('an action: unsigned 403, wrong token 401, a signed call passes (control), a replayed nonce 403', async () => {
+    const sql = createFakeSql();
+    const paired = await pairPhone(sql);
+    const signedHeaders = paired.phone.sign({ method: 'POST', path: '/api/admin/app/owner/apple-key/done', rawBody: '{}' });
+    const unsigned = await guarded.ownerDone(actionCtx(sql, bearer(paired.deviceToken)), 'apple-key');
+    assert.equal(unsigned.status, 403);
+    assert.equal(unsigned.body.code, 'signature_required');
+    assert.equal((await guarded.ownerDone(actionCtx(sql, { ...bearer('x'.repeat(43)), ...signedHeaders }), 'apple-key')).status, 401);
+    const first = await guarded.ownerDone(actionCtx(sql, { ...bearer(paired.deviceToken), ...signedHeaders }), 'apple-key');
+    assert.notEqual(first.status, 401, 'the signed call is past the guard');
+    assert.notEqual(first.status, 403, 'the signed call is past the guard');
+    const replay = await guarded.ownerDone(actionCtx(sql, { ...bearer(paired.deviceToken), ...signedHeaders }), 'apple-key');
+    assert.equal(replay.status, 403);
+    assert.equal(replay.body.code, 'replayed_nonce');
+  });
+
+  it('the handler is not reached when the guard refuses (no unauthenticated read of the source)', async () => {
+    const sql = createFakeSql();
+    const source = makeSource({ files: {} });
+    await guarded.owner({ ...ctxOf(sql, {}), deps: { source } });
+    assert.deepEqual(source.calls, []);
+  });
+
+  it('the tick: no secret 401, wrong secret 401, no CRON_SECRET configured 401 even for an empty bearer, the right secret passes (control)', async () => {
+    const sql = createFakeSql();
+    const deps = (env) => ({ env, source: makeSource({ main: [{ sha: SHA('a'), date: NOW.toISOString() }] }), stamp: { commit: SHA('a') }, lastPullDeploy: null, loadSupportStore: () => null, http2: { connect() { throw new Error('no network'); } } });
+    const tick = (headers, env) => guarded.alertsTick({ sql, headers: headersOf(headers), method: 'POST', path: '/api/admin/app/alerts/tick', rawBody: '', now: NOW, deps: deps(env) });
+    assert.equal((await tick({}, { CRON_SECRET: 'right-secret' })).status, 401);
+    assert.equal((await tick({ authorization: 'Bearer wrong-secret' }, { CRON_SECRET: 'right-secret' })).status, 401);
+    assert.equal((await tick({ authorization: 'Bearer ' }, {})).status, 401);
+    assert.equal((await tick({ authorization: 'Bearer anything' }, {})).status, 401);
+    assert.notEqual((await tick({ authorization: 'Bearer right-secret' }, { CRON_SECRET: 'right-secret' })).status, 401);
+  });
+});
+
+// Negative control for the scanner: the real route files with the guard cut out
+// must make authBypass fire, and with the guard in place it must stay quiet.
+// Without the fired case, "0 findings" would be indistinguishable from the
+// scanner being unable to see these routes at all.
+describe('authBypass sees the guard in the route file', () => {
+  async function findingsFor(relPath, content) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-opsapp-authbypass-'));
+    try {
+      const full = path.join(root, 'website', 'app', 'api', 'admin', 'app', relPath);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+      const checks = [];
+      await new AuthBypass().run({ addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); } }, { projectRoot: root });
+      return checks.filter((c) => !c.passed).map((c) => ({ id: c.id, severity: c.meta.severity || 'error' }));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const unguard = (src) => src
+    .replace(/appApi\.requireDeviceAuth\(ctx, \{[^}]*\}, \(device\) => (appApi\.\w+)\(ctx, device((?:, \w+)?)\)\)/, '$1(ctx$2)')
+    .replace(/appApi\.requireCronSecret\(ctx, \(\) => (appApi\.\w+\(ctx\))\)/, '$1');
+  const routeFiles = [...Object.values(DEVICE_ROUTES).map((r) => r.file), 'alerts/tick/route.ts'];
+
+  it('every guarded route is quiet as shipped and reported (POST: blocked) with its guard removed', async () => {
+    assert.equal(routeFiles.length, 9, 'anti-vacuity: nine guarded routes');
+    for (const file of routeFiles) {
+      const src = read(path.join(APP_DIR, file));
+      const stripped = unguard(src);
+      assert.notEqual(stripped, src, `${file}: the guard was actually cut out`);
+      assert.doesNotMatch(stripComments(stripped), /requireDeviceAuth|requireCronSecret/, file);
+      assert.deepEqual(await findingsFor(file, src), [], `${file} as shipped: no finding of any severity`);
+      const fired = await findingsFor(file, stripped);
+      assert.ok(fired.length >= 1, `${file} without its guard must be reported`);
+      // A POST/state-changing route without its guard is a blocking error, not a warning.
+      if (/export async function POST/.test(src)) assert.ok(fired.some((f) => f.severity === 'error'), `${file} without its guard must block`);
     }
   });
 
-  it('both state-changing actions require a signature', () => {
-    for (const name of ['mergeAction', 'ownerDone']) {
-      const m = body(name);
-      assert.ok(m, `${name} uses withDevice`);
-      assert.match(m[1], /signed: true/, name);
-    }
-  });
-
-  it('pair is the only app route with no device auth, and the tick is cron-authed', () => {
-    assert.doesNotMatch(/const pair = [^\n]*\n[^\n]*\n/.exec(src)[0], /withDevice/);
-    assert.match(src, /const alertsTick = async[\s\S]*?cronAuthorised\(ctx\.headers, ctx\.deps\.env\)/);
+  it('pair is quiet only because of its reviewed // auth-public reason; without it the scanner blocks', async () => {
+    const src = read(path.join(APP_DIR, 'pair/route.ts'));
+    assert.deepEqual(await findingsFor('pair/route.ts', src), []);
+    const withoutMarker = src.replace(/^\/\/ auth-public/m, '// reviewed');
+    assert.notEqual(withoutMarker, src);
+    assert.ok((await findingsFor('pair/route.ts', withoutMarker)).some((f) => f.severity === 'error'));
   });
 });
 
@@ -128,12 +234,12 @@ describe('no response contains a token, a secret, or another device\'s key', () 
     });
     const deps = { source, stamp: { commit: HEAD, builtAt: null, version: '1' }, lastPullDeploy: { result: 'deployed' }, dbPing: async () => true, fetchSibling: async () => ({ healthy: true }), loadSupportStore: () => null, webBase: 'https://gluecron.test', env: SECRETS };
     const calls = (phone, signs) => [
-      ['overview', 'GET', '/api/admin/app/overview', '', () => api.overview],
-      ['merges', 'GET', '/api/admin/app/merges', '', () => api.merges],
-      ['owner', 'GET', '/api/admin/app/owner', '', () => api.owner],
-      ['support', 'GET', '/api/admin/app/support', '', () => api.support],
-      ['spend', 'GET', '/api/admin/app/spend', '', () => api.spend],
-      ['apns', 'POST', '/api/admin/app/devices/apns', JSON.stringify({ token: 'c'.repeat(64), environment: 'sandbox' }), () => api.registerApns],
+      ['overview', 'GET', '/api/admin/app/overview', '', () => guarded.overview],
+      ['merges', 'GET', '/api/admin/app/merges', '', () => guarded.merges],
+      ['owner', 'GET', '/api/admin/app/owner', '', () => guarded.owner],
+      ['support', 'GET', '/api/admin/app/support', '', () => guarded.support],
+      ['spend', 'GET', '/api/admin/app/spend', '', () => guarded.spend],
+      ['apns', 'POST', '/api/admin/app/devices/apns', JSON.stringify({ token: 'c'.repeat(64), environment: 'sandbox' }), () => guarded.registerApns],
     ].map(([name, method, p, rawBody, fn]) => ({ name, method, path: p, rawBody, fn: fn(), phone, signs }));
     const bodies = [];
     for (const who of [a, b]) {
@@ -143,14 +249,14 @@ describe('no response contains a token, a secret, or another device\'s key', () 
         bodies.push({ who, text: JSON.stringify(res.body) });
       }
       const path = '/api/admin/app/owner/apple-key/done';
-      const done = await api.ownerDone({ sql, headers: headersOf({ ...bearer(who.deviceToken), ...who.phone.sign({ method: 'POST', path, rawBody: '{}' }) }), method: 'POST', path, rawBody: '{}', now: NOW, deps }, 'apple-key');
+      const done = await guarded.ownerDone({ sql, headers: headersOf({ ...bearer(who.deviceToken), ...who.phone.sign({ method: 'POST', path, rawBody: '{}' }) }), method: 'POST', path, rawBody: '{}', now: NOW, deps }, 'apple-key');
       bodies.push({ who, text: JSON.stringify(done.body) });
     }
     const mergePath = '/api/admin/app/merges/12/merge';
     const mergeBody = JSON.stringify({ head: HEAD });
-    const merged = await api.mergeAction({ sql, headers: headersOf({ ...bearer(a.deviceToken), ...a.phone.sign({ method: 'POST', path: mergePath, rawBody: mergeBody }) }), method: 'POST', path: mergePath, rawBody: mergeBody, now: NOW, deps }, 12);
+    const merged = await guarded.mergeAction({ sql, headers: headersOf({ ...bearer(a.deviceToken), ...a.phone.sign({ method: 'POST', path: mergePath, rawBody: mergeBody }) }), method: 'POST', path: mergePath, rawBody: mergeBody, now: NOW, deps }, 12);
     bodies.push({ who: a, text: JSON.stringify(merged.body) });
-    const tick = await api.alertsTick({ sql, headers: headersOf({ authorization: `Bearer ${SECRETS.CRON_SECRET}` }), method: 'POST', path: '/api/admin/app/alerts/tick', rawBody: '', now: NOW, deps: { ...deps, http2: { connect() { throw new Error('no network'); } } } });
+    const tick = await guarded.alertsTick({ sql, headers: headersOf({ authorization: `Bearer ${SECRETS.CRON_SECRET}` }), method: 'POST', path: '/api/admin/app/alerts/tick', rawBody: '', now: NOW, deps: { ...deps, http2: { connect() { throw new Error('no network'); } } } });
     bodies.push({ who: a, text: JSON.stringify(tick.body) });
 
     assert.ok(bodies.length >= 14, 'anti-vacuity: the sweep ran');
@@ -185,7 +291,7 @@ describe('no response contains a token, a secret, or another device\'s key', () 
     const bad = await api.pair({ sql, headers: headersOf({}), method: 'POST', path: '/p', rawBody: '[1,2]', now: NOW, deps: {} });
     assert.equal(bad.status, 400);
     assert.deepEqual(Object.keys(bad.body).sort(), ['code', 'error']);
-    const unauth = await api.spend({ sql, headers: headersOf({}), method: 'GET', path: '/p', rawBody: '', now: NOW, deps: {} });
+    const unauth = await guarded.spend({ sql, headers: headersOf({}), method: 'GET', path: '/p', rawBody: '', now: NOW, deps: {} });
     assert.deepEqual(Object.keys(unauth.body).sort(), ['code', 'error']);
   });
 });

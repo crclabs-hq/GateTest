@@ -8,8 +8,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource, greenChecks, approvalComment, SHA } = require('./ops-app-helpers');
-const api = require('../website/app/lib/ops-app/app-api');
+const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource, greenChecks, approvalComment, SHA, guarded } = require('./ops-app-helpers');
 const { buildMerges, findUnapprovedMerges } = require('../website/app/lib/ops-app/merges');
 
 const HEAD = SHA('a');
@@ -32,7 +31,7 @@ async function callMerge({ source, body = { head: HEAD }, number = 12, signKey }
   const path = `/api/admin/app/merges/${number}/merge`;
   const rawBody = JSON.stringify(body);
   const signature = (signKey || paired.phone).sign({ method: 'POST', path, rawBody });
-  const res = await api.mergeAction({
+  const res = await guarded.mergeAction({
     sql, headers: headersOf({ ...bearer(paired.deviceToken), ...signature }), method: 'POST', path, rawBody, now: NOW, deps: { source },
   }, number);
   return { res, sql };
@@ -53,7 +52,7 @@ describe('POST /merges/{n}/merge', () => {
     const source = world();
     const sql = createFakeSql();
     const paired = await pairPhone(sql);
-    const res = await api.mergeAction({ sql, headers: headersOf(bearer(paired.deviceToken)), method: 'POST', path: '/api/admin/app/merges/12/merge', rawBody: JSON.stringify({ head: HEAD }), now: NOW, deps: { source } }, 12);
+    const res = await guarded.mergeAction({ sql, headers: headersOf(bearer(paired.deviceToken)), method: 'POST', path: '/api/admin/app/merges/12/merge', rawBody: JSON.stringify({ head: HEAD }), now: NOW, deps: { source } }, 12);
     assert.equal(res.status, 403);
     assert.equal(res.body.code, 'signature_required');
     assert.equal(source.calls.length, 0);
@@ -154,7 +153,7 @@ describe('POST /merges/{n}/merge', () => {
     const rawBody = JSON.stringify({ head: HEAD });
     const realSql = sql;
     const flaky = Object.assign((s, ...v) => (/INSERT INTO ops_app_audit/.test(s.join('?')) ? Promise.reject(new Error('audit down')) : realSql(s, ...v)), { db: realSql.db });
-    const res = await api.mergeAction({ sql: flaky, headers: headersOf({ ...bearer(paired.deviceToken), ...paired.phone.sign({ method: 'POST', path, rawBody }) }), method: 'POST', path, rawBody, now: NOW, deps: { source } }, 12);
+    const res = await guarded.mergeAction({ sql: flaky, headers: headersOf({ ...bearer(paired.deviceToken), ...paired.phone.sign({ method: 'POST', path, rawBody }) }), method: 'POST', path, rawBody, now: NOW, deps: { source } }, 12);
     assert.notEqual(res.status, 200);
     assert.equal(source.calls.filter((c) => c[0] === 'merge').length, 0);
   });

@@ -1,5 +1,5 @@
 /**
- * POST /api/admin/app/alerts/tick. Bearer CRON_SECRET (a machine caller, no device): computes the alerts and pushes each at most once per condition.
+ * POST /api/admin/app/alerts/tick. Bearer CRON_SECRET, checked here by requireCronSecret (a machine caller, no device): computes the alerts and pushes each at most once per condition.
  */
 
 import { NextRequest } from "next/server";
@@ -10,5 +10,5 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
-  return runOpsRoute(req, (ctx) => appApi.alertsTick(ctx));
+  return runOpsRoute(req, (ctx) => appApi.requireCronSecret(ctx, () => appApi.alertsTick(ctx)));
 }

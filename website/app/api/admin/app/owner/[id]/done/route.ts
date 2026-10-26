@@ -1,6 +1,6 @@
 /**
  * POST /api/admin/app/owner/{id}/done {} -> {committed, sha?}.
- * Device token AND a request signature required; commits to Gluecron main only after the queue validates.
+ * Device token AND a request signature required (checked here, by requireDeviceAuth, before the handler runs); commits to Gluecron main only after the queue validates.
  */
 
 import { NextRequest } from "next/server";
@@ -14,5 +14,5 @@ type Ctx = { params: Promise<{ id: string }> };
 
 export async function POST(req: NextRequest, route: Ctx) {
   const { id } = await route.params;
-  return runOpsRoute(req, (ctx) => appApi.ownerDone(ctx, id));
+  return runOpsRoute(req, (ctx) => appApi.requireDeviceAuth(ctx, { signed: true }, (device) => appApi.ownerDone(ctx, device, id)));
 }

@@ -1,5 +1,5 @@
 /**
- * POST /api/admin/app/devices/apns {token, environment} -> {ok}. Device token required.
+ * POST /api/admin/app/devices/apns {token, environment} -> {ok}. Device token required (checked here, by requireDeviceAuth, before the handler runs).
  */
 
 import { NextRequest } from "next/server";
@@ -10,5 +10,5 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
-  return runOpsRoute(req, (ctx) => appApi.registerApns(ctx));
+  return runOpsRoute(req, (ctx) => appApi.requireDeviceAuth(ctx, {}, (device) => appApi.registerApns(ctx, device)));
 }
