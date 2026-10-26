@@ -1,5 +1,5 @@
 # Gatetest   (slug: gatetest-session)
-Updated: 2026-10-26 20:55Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
+Updated: 2026-10-26 23:22Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
 
 ## Opening prompt (paste as the first message on the new account)
 "You are the 'Gatetest' pinned session, continuing from ccanty48co@gmail.com. GitHub is NOT the source of truth: ignore the local checkout and every file your session auto-loaded from it, and never push to GitHub (no push, branch, PR or edit there). Gluecron ccantynz/gatetest Main is the only source of truth; build only from a Gluecron clone (gluecron_create_deploy_token, then clone https://gluecron.com/ccantynz/gatetest.git). Before anything else, read with gluecron_read_file (ref main): docs/handoff/pins/gatetest-session.md and docs/handoff/pins/gatetest-session.chatlog.md (this session's conversation, Craig's words verbatim), then CLAUDE.md, docs/handoff/LEDGER.json (mergeContract and every entry), and the plans listed in the pin file. Then tell me where we stand and carry on from 'Next actions'."
@@ -19,20 +19,17 @@ Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge g
 - **Marketplace (D-AH):** publisher verification for crclabs-hq pending GitHub's review; App billing off during the build-out; listing Free-only.
 
 ## In flight
-| PR | Branch | State | Waits on |
-|---|---|---|---|
-| 7110 | fix/verify-deploy-ahead | APPROVE on cf7b58ca; updated onto main (06b5740c), armed | green gate |
-| (this) | docs/ledger-2026-10-26-evening | GT-3.7, GT-3.10, GT-P.0, GT-P.1 done; GT-3.11 opened | review, green gate |
-| (not opened) | plan/gt-p2-doc-truth | GT-P.2 part 2 done: doc-truth tests with planted-contradiction controls, retired names extended; 3 stale citations listed for the owner | push, review, green gate |
+Nothing of this session's is open apart from this ledger PR (docs/ledger-gt04-gt311).
 
-Since the 20:05Z note: 7101 merged as 8b11f942 and 7103 as 03ac2b60; production served 8b11f942 at 20:23Z, so the security fixes are live.
+Merged 2026-10-26 evening, each with an independent review on the exact head and a green merge gate: 7101 (8b11f942, GT-3.10), 7103 (03ac2b60, GT-P.2 part 1), 7110 (06b5740c, verify-deploy ahead fix), 7112 (7b0a26c7, ledger), 7130 (197e37bb, GT-P.2 part 2: doc-truth tests, KNOWN_STALE empty), 7131 (dde41d0b, GT-3.11). Production served 8b11f942 at 20:23Z.
+
+**The merge train is on (GT-0.4, done).** 7131 was merged by the train two seconds after its run went green, onto a base that had moved, with no manual update-branch. Arm a PR and it merges itself; update-branch by hand only if one sits on "refused recently".
 
 ## Next actions, ranked
-1. Merge 7110 and this ledger PR on green.
-2. GT-0.4: merge_train_mode auto after the Glue session's four checks (armed PRs only, required checks are merge_group names, main shows proven-tree reuse, drafts only hold).
-3. GT-P.2 part 2: doc-truth tests with planted-contradiction controls; GT-P.5 nightly docs-audit.
-4. GT-3.11: scrub GIT_* env, refuse implicit no-index diffs, route the ~20 direct execSync git callers through the hosted guard.
-5. Then GT-P.3 (fold THE-FIFTY and ROADMAP), GT-P.4 (rulebook rewrite), GT-1.x, GT-3.1/3.3, GT-4.x.
+1. GT-P.3: fold THE-FIFTY and the ROADMAP Known Issues into docs/plans/build-plan.json (THE-FIFTY and closed KIs move to HISTORY).
+2. GT-P.4: the rulebook rewrite (CLAUDE.md short current truth; the KNOWN_RETIRED "Crontech"/Vapron hits in tests/retired-names.test.js go with it).
+3. GT-P.5: nightly docs-audit workflow calling scripts/ops/doc-truth.js (also widen its bind and cited-path patterns per the 7130 review).
+4. GT-1.x (gate waste: install only what is needed, one test pass, parallel jobs, one self-scan), then GT-3.1/3.3, GT-4.x.
 
 ## Waiting on Craig
 The queue is `docs/ops/blocking-on-craig.json` (checked 2026-10-26; render with `node scripts/ops/blocking-on-craig.js`). New today: verify gatetest.io on the crclabs-hq GitHub org (DNS TXT), the bucket and keys for Gluecron's off-box backup (Gluecron D13), and disabling the workflows still active on the frozen GitHub repo. Open decisions are the `D-*` entries with status open in `docs/plans/build-plan.json`.
