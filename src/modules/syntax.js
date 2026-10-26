@@ -12,6 +12,7 @@ const { repoRelative } = require('../core/repo-path');
 const { stabilizeToolOutput } = require('../core/volatile-text');
 const { WALK_EXCLUDE_SET } = require('../core/walk-excludes');
 const { stripJsonc, isJsoncPath } = require('../core/jsonc');
+const { resolveOwnTypeScript, hostedNotCheckedReason } = require('../core/hosted-mode');
 
 // Issue #630 — a real `npx tsc --noEmit` per workspace package is O(packages),
 // not O(files): a 76-package monorepo turned the quick suite's ~15s bar into
@@ -47,6 +48,11 @@ function isWorkspaceRoot(projectRoot) {
  * string: the path is built from the scanned repo's directory names, and a
  * directory called `a$(touch x)` is legal. `shell` is true only for the
  * Windows `.cmd` shim Node will not spawn directly; its args are fixed.
+ *
+ * HOSTED scans (GT-3.7) never reach this function: a compiler found inside the
+ * customer's tree is a program the customer wrote, and running it on our box is
+ * remote code execution. They run GateTest's OWN compiler instead — see
+ * `hostedTscCommand`.
  */
 function tscCommand(dir, projectRoot) {
   const win = process.platform === 'win32';
@@ -60,6 +66,15 @@ function tscCommand(dir, projectRoot) {
     if (d === stop || path.dirname(d) === d) break;
   }
   return { file: win ? 'npx.cmd' : 'npx', args: ['--no-install', 'tsc', '--noEmit'], shell: win };
+}
+
+/**
+ * The hosted equivalent of `tscCommand`: GateTest's own TypeScript, run with the
+ * same Node that runs the engine. Never a path inside the scanned project, never
+ * `npx`. Null when this deployment has no TypeScript of its own.
+ */
+function hostedTscCommand(ownTsc) {
+  return ownTsc ? { file: process.execPath, args: [ownTsc.tscJs, '--noEmit'], shell: false } : null;
 }
 
 class SyntaxModule extends BaseModule {
@@ -481,6 +496,14 @@ class SyntaxModule extends BaseModule {
     let ranCount = 0;
     const allErrors = [];
 
+    // Hosted (GT-3.7): the project's own compiler is a program the customer
+    // wrote. Use GateTest's own; with none installed, report "not checked".
+    const hosted = this._isHosted(config);
+    const hostedTsc = hosted
+      ? hostedTscCommand(resolveOwnTypeScript(config && config._runnerOptions && config._runnerOptions.typescriptSearchRoots, projectRoot))
+      : null;
+    const hostedNotChecked = [];
+
     // Issue #630: each iteration below is a synchronous `npx tsc` subprocess
     // (spawn + module resolution + real type-check), so this loop's cost is
     // O(real tsconfigs found), not O(files). On a 76-package monorepo that
@@ -513,9 +536,10 @@ class SyntaxModule extends BaseModule {
       const hasOwnDeps = fs.existsSync(path.join(dir, 'node_modules'));
       const inheritsRootDeps = (isRoot || workspaceRoot) && rootDepsInstalled;
       if (!hasOwnDeps && !inheritsRootDeps) continue;
+      if (hosted && !hostedTsc) { hostedNotChecked.push(dir); continue; }
       anyRan = true;
       ranCount += 1;
-      const tsc = tscCommand(dir, projectRoot);
+      const tsc = hosted ? hostedTsc : tscCommand(dir, projectRoot);
       const { exitCode, stdout, stderr } = this._execFile(tsc.file, tsc.args, {
         cwd: dir,
         timeout: 120000,
@@ -541,6 +565,19 @@ class SyntaxModule extends BaseModule {
         message: 'Root tsconfig.json is the shared base of a workspace monorepo — each package was type-checked ' +
           'with its own tsconfig instead of compiling the whole tree from the root',
       });
+    }
+
+    if (hostedNotChecked.length > 0) {
+      // Nothing could run (the only reason a project lands here is that this
+      // deployment has no TypeScript of its own), so say so and stop: the
+      // "0 errors" pass below would read as a clean type check.
+      result.addCheck('typescript-strict:not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        details: hostedNotChecked.map((d) => repoRelative(projectRoot, d) || '.'),
+        message: hostedNotCheckedReason('TypeScript type check', 'this deployment has no TypeScript of its own, and a compiler found in your repository is never run'),
+      });
+      return;
     }
 
     if (skippedDirs.length > 0) {

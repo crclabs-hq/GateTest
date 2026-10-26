@@ -52,15 +52,23 @@ name: Docker image builds
 # NO pull_request TRIGGER YET (2026-10-19). Gluecron's merge gate counts every
 # failing workflow on a PR's head, not just ci.yml, so a job that cannot run
 # anywhere blocked every PR it touched (#6575 and #6577, runs 1-3, refused at
-# merge). Until a runner holds the `docker` label, this runs weekly and on
-# demand only, and stays red there in plain view. When a docker runner is
-# registered, restore the GitHub file's pull_request paths (Dockerfile,
+# merge). Until a runner holds the `docker` label, this runs on demand only and
+# stays red there in plain view.
+#
+# NO SCHEDULE EITHER (GT-0.1, 2026-10-26). It ran weekly (Monday 04:30 UTC) and
+# every run was red by design: measured on the Gluecron runs API, the
+# 2026-10-26 04:34Z scheduled run failed in 5 seconds (it does not queue
+# forever), so the schedule bought one guaranteed-red run a week and no
+# information. The image is a shipped surface (the README tells customers to
+# `docker run ghcr.io/crclabs-hq/gatetest`), so the file stays, dispatch-only.
+# Restore `schedule: - cron: '30 4 * * 1'` together with the pull_request paths
+# below when a docker runner exists.
+#
+# When a docker runner is registered, restore the GitHub file's pull_request paths (Dockerfile,
 # .dockerignore, docker-compose.yml, package*.json, website/**, src/**, bin/**,
 # lib/**, scripts/**, this file) and flip the test that pins this.
 
 on:
-  schedule:
-    - cron: '30 4 * * 1'   # Monday 04:30 UTC, after the nightly jobs
   workflow_dispatch: {}
 
 permissions:

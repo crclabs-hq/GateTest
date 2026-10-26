@@ -67,6 +67,17 @@ name: CI — merge gate
 # `mergeContract`. (It replaces the process-level contract of GitHub PR
 # #994, under which merges executed on GitHub.)
 
+# Proven-tree reuse (Gluecron src/lib/proven-tree.ts `workflowIsPure`):
+# this gate reads nothing that differs between two commits with the same
+# tree, so a green result on an identical tree answers a later run in
+# seconds instead of re-running ~12 minutes. Above all, the push-to-main run
+# after a fast-forward merge reuses the PR run's green (one gate per merge,
+# not two; GT-0.3). The vouch is needed only because of the branch filter
+# below. Keep the job free of commit identity (`rev-parse HEAD`,
+# GITHUB_SHA/REF/RUN_ID, github.sha/ref/event), `secrets.`, `inputs`, and
+# network calls, or Gluecron silently stops reusing it.
+reuse-results: true
+
 on:
   push:
     branches: [main]
@@ -95,7 +106,7 @@ jobs:
           grep -E "MemTotal|MemAvailable" /proc/meminfo || true
           echo "cgroup memory.max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo unreadable)"
           echo "nproc=$(nproc)"; df -h . | tail -1
-          echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+          echo "tree=$(git log -1 --format=%T 2>/dev/null || echo unknown)"
 
       # prSize soft-passes with "PR-size check skipped" when no merge-base
       # with main resolves (src/modules/pr-size.js) — the exact KI #107
@@ -209,7 +220,10 @@ jobs:
       # `npm test` (Test + Build) and "All tests pass" (Pre-Merge Sweep) are
       # this one command. scripts/run-tests.js runs one `node --test` per file,
       # fails a file whose stream ends without a summary, and lists every
-      # skipped test with its reason under the totals.
+      # skipped test with its reason under the totals. --timings writes one
+      # { file, ms, status } record per file and --slowest 15 prints the 15
+      # slowest under the totals (GT-0.2: the gate's cost is measured before it
+      # is cut; scripts/ci-numbers.js and docs/ops/CI-NUMBERS.md).
       # GATETEST_REQUIRE_BABEL=1 (both suite steps): the AST fixer's @babel/*
       # comes from website/'s install above, so a missing Babel FAILS its
       # tests instead of skipping them (tests/helpers/babel.js). Until
@@ -220,7 +234,7 @@ jobs:
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite.tap
+          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js | tee /tmp/test-suite.tap
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
@@ -237,11 +251,11 @@ jobs:
       - name: All tests pass under the Actions environment
         run: |
           set -o pipefail
-          export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest GITHUB_RUN_ID=1
+          export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite-ci.tap
+          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings-ci.json --slowest 15 tests/*.test.js | tee /tmp/test-suite-ci.tap
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="

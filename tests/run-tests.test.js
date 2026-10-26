@@ -173,7 +173,7 @@ describe('scripts/run-tests.js — a file that leaves temp entries behind fails,
 // `# skipped` count leaves skipped SUITES out (a describe with { skip } hides
 // its tests and counts 0) and never said which tests did not run — the merge
 // gate's `# skipped 5` (run 453) hid three real-browser tests for weeks.
-const { skipsFromTap, renderSkips } = require('../scripts/run-tests.js');
+const { skipsFromTap, renderSkips, timingsRecords, renderSlowest } = require('../scripts/run-tests.js');
 
 describe('scripts/run-tests.js — every skipped test is listed with its reason', () => {
   it('skipsFromTap reads top-level, nested and suite skips, with the test path and the reason', () => {
@@ -261,6 +261,95 @@ describe('scripts/run-tests.js — every skipped test is listed with its reason'
       const { code, out } = runIn([f]);
       assert.strictEqual(code, 0, out);
       assert.match(out, /^# skipped tests listed 0$/m);
+    });
+  });
+});
+
+describe('scripts/run-tests.js — --timings writes one { file, ms, status } record per file', () => {
+  const result = (file, over = {}) => ({ file, ms: 10, finished: true, tests: 1, named: 1, pass: 1, fail: 0, cancelled: 0, tmpLeft: [], ...over });
+
+  it('timingsRecords: pass, fail, unfinished and a temp-entry leak each get their status, in run order', () => {
+    const records = timingsRecords([
+      result('tests/a.test.js', { ms: 120 }),
+      result('tests/b.test.js', { ms: 4000, fail: 1, pass: 0 }),
+      result('tests/c.test.js', { ms: 900000, finished: false, tests: 0, named: 0, pass: 0 }),
+      result('tests/d.test.js', { ms: 30, tmpLeft: ['leftover'] }),
+      result('tests/e.test.js', { ms: 5, tests: 0, named: 0 }),
+    ]);
+    assert.deepStrictEqual(records, [
+      { file: 'tests/a.test.js', ms: 120, status: 'pass' },
+      { file: 'tests/b.test.js', ms: 4000, status: 'fail' },
+      { file: 'tests/c.test.js', ms: 900000, status: 'unfinished' },
+      { file: 'tests/d.test.js', ms: 30, status: 'fail' },
+      { file: 'tests/e.test.js', ms: 5, status: 'fail' },
+    ]);
+  });
+
+  it('renderSlowest: slowest first, capped at n, a status shown only when the file is not a pass; 0 prints nothing', () => {
+    const records = [
+      { file: 'tests/a.test.js', ms: 120, status: 'pass' },
+      { file: 'tests/b.test.js', ms: 4000, status: 'fail' },
+      { file: 'tests/c.test.js', ms: 50, status: 'pass' },
+    ];
+    const out = renderSlowest(records, 2);
+    assert.match(out, /^# slowest 2 of 3 file\(s\)/);
+    const rows = out.split('\n').filter((l) => l.startsWith('#   '));
+    assert.strictEqual(rows.length, 2);
+    assert.match(rows[0], /4000 ms {2}\[fail\] tests\/b\.test\.js$/);
+    assert.match(rows[1], /120 ms {2}tests\/a\.test\.js$/);
+    assert.strictEqual(renderSlowest(records, 0), '');
+  });
+
+  describe('end to end through the runner', () => {
+    let dir, good, bad;
+    before(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-runner-timings-'));
+      good = path.join(dir, 'good.test.js');
+      bad = path.join(dir, 'bad.test.js');
+      fs.writeFileSync(good, "const { test } = require('node:test');\ntest('ok', () => {});\n");
+      fs.writeFileSync(bad, "const { test } = require('node:test'); const assert = require('node:assert');\ntest('no', () => assert.strictEqual(1, 2));\n");
+    });
+    after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const runWith = (extra, files = [good, bad]) => {
+      const r = spawnSync(process.execPath, [RUNNER, '--timeout', '5000', '--file-timeout', '20000', ...extra, ...files], { cwd: dir, encoding: 'utf-8' });
+      return { code: r.status, out: r.stdout, err: r.stderr };
+    };
+
+    it('POSITIVE CONTROL — the file holds one record per test file with the right status and a real duration, and --slowest prints them', () => {
+      const out = path.join(dir, 'nested', 'timings.json');
+      const r = runWith(['--timings', out, '--slowest', '5']);
+      assert.strictEqual(r.code, 1, 'the failing file still fails the suite');
+      const records = JSON.parse(fs.readFileSync(out, 'utf-8'));
+      assert.strictEqual(records.length, 2);
+      assert.deepStrictEqual(records.map((x) => [path.basename(x.file), x.status]).sort(), [['bad.test.js', 'fail'], ['good.test.js', 'pass']]);
+      for (const x of records) assert.ok(Number.isInteger(x.ms) && x.ms > 0, `${x.file}: ms is a measured duration, not a placeholder`);
+      assert.match(r.out, /^# slowest 2 of 2 file\(s\)/m);
+      assert.ok(r.out.indexOf('# slowest') < r.out.indexOf('SUITE: FAILED'), 'the list sits before the verdict line');
+    });
+
+    it('NEGATIVE CONTROL — without the flags nothing is written and nothing extra is printed (behaviour unchanged)', () => {
+      const before = fs.readdirSync(dir).sort();
+      const r = runWith([], [good]);
+      assert.strictEqual(r.code, 0, r.out);
+      assert.deepStrictEqual(fs.readdirSync(dir).sort(), before, 'no timings file appeared');
+      assert.doesNotMatch(r.out, /# slowest/);
+      assert.doesNotMatch(r.err, /timings/);
+    });
+
+    it('a timings path that cannot be written is NOT CHECKED on stderr, and the verdict and exit code are untouched', () => {
+      const r = runWith(['--timings', path.join(good, 'under-a-file.json')], [good]);
+      assert.strictEqual(r.code, 0, 'the suite verdict is the tests\' own');
+      assert.match(r.out, /SUITE: PASSED/);
+      assert.match(r.err, /NOT CHECKED — the timings file .* was not written/);
+    });
+
+    it('--timings with no path, and --slowest with a bad count, stop the runner instead of being ignored', () => {
+      const a = runWith(['--timings', '--slowest', '3'], [good]);
+      assert.strictEqual(a.code, 2);
+      assert.match(a.err, /--timings needs a path/);
+      const b = runWith(['--slowest', '0'], [good]);
+      assert.strictEqual(b.code, 2);
+      assert.match(b.err, /--slowest needs a whole number/);
     });
   });
 });

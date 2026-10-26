@@ -347,7 +347,8 @@ control.
   `stale` (503, the tick died — page), `not_checked` (503, no sweep ever
   recorded, or the DB unreadable: wiring, not the tick). The threshold is
   the same `HEARTBEAT_STALE_MINUTES` the inside case uses.
-  `.gluecron/workflows/medic-heartbeat.yml` polls it at :13 and :43 from
+  The Medic step of `.gluecron/workflows/estate-probe.yml` (it was
+  `medic-heartbeat.yml` until 2026-10-26) polls it at :11 and :41 from
   outside the box and goes red on anything but 200; its header lists the
   expected states and their owners, so a red run is never a mystery.
   Measured 2026-10-23T23:01Z, the monitor's first dispatch: HTTP 200

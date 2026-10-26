@@ -7,6 +7,8 @@
 const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-paths');
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
+// Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
+const { isHosted, assertHostedExec } = require('../core/hosted-mode');
 
 // Shared by `_exec` and `_execFile` so the two return exactly the same shape.
 function execOptions(options) {
@@ -51,6 +53,17 @@ class BaseModule {
   constructor(name, description) {
     this.name = name;
     this.description = description;
+  }
+
+  /**
+   * Is this a hosted scan (our box, the customer's repository)? The runner sets
+   * `this.hosted` on every module; `config._runnerOptions.hosted` is the same
+   * answer for a module called with a hand-built config. One definition:
+   * src/core/hosted-mode.js. In hosted mode a module must not execute anything
+   * the scanned repository controls — skip that part and say "not checked".
+   */
+  _isHosted(config) {
+    return this.hosted === true || isHosted(config);
   }
 
   /**
@@ -330,6 +343,8 @@ class BaseModule {
    * `tests/exec-argv-guard.test.js` fails on a template literal here.
    */
   _exec(command, options = {}) {
+    // Hosted scans run only `git …` (see src/core/hosted-mode.js); anything else throws.
+    if (this.hosted === true) assertHostedExec(command);
     const { execSync } = require('child_process');
     try {
       return execSuccess(execSync(command, execOptions(options)));
@@ -347,6 +362,7 @@ class BaseModule {
    * of such a call must then be fixed literals.
    */
   _execFile(file, args, options = {}) {
+    if (this.hosted === true) assertHostedExec(file, args);
     const { execFileSync } = require('child_process');
     try {
       return execSuccess(execFileSync(file, args, {

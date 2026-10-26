@@ -5,6 +5,7 @@
 
 const BaseModule = require('./base-module');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
+const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -605,6 +606,17 @@ class PerformanceModule extends BaseModule {
   }
 
   _runLighthouse(projectRoot, thresholds, result) {
+    // Hosted (GT-3.7): `npx lighthouse` resolves inside the PROJECT's node_modules
+    // and, failing that, downloads from the registry the project's .npmrc names.
+    if (this._isHosted()) {
+      result.addCheck('perf:lighthouse:not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        message: hostedNotCheckedReason('Lighthouse audit', 'npx would resolve it from your repository'),
+      });
+      return;
+    }
+
     // Lighthouse requires a running server — check if lighthouse CLI is available
     const { exitCode } = this._exec('npx lighthouse --version 2>/dev/null', { cwd: projectRoot });
 

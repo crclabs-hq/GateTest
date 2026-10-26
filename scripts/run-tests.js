@@ -51,8 +51,17 @@
  * with a browser `# skipped 2`; the three real-browser tests had skipped on
  * every gate run, and no log said so.
  *
+ * Timings are opt-in. `--timings <path>` writes one JSON record per file,
+ * `{ file, ms, status }` (wall clock from spawn to the end of its stream;
+ * status `pass`, `fail` or `unfinished`), and `--slowest <n>` prints the n
+ * slowest files under the totals. Neither changes a verdict or the exit code;
+ * they are how the gate's cost is measured (docs/ops/CI-NUMBERS.md) and how
+ * shards will be cut. A timings file that could not be written is reported on
+ * stderr as NOT CHECKED, never as a file that was written.
+ *
  * Usage: node scripts/run-tests.js [--timeout ms] [--file-timeout ms]
- *          [--concurrency n] [--out path] [--shared-tmp] <files or globs…>
+ *          [--concurrency n] [--out path] [--shared-tmp] [--timings path]
+ *          [--slowest n] <files or globs…>
  * Globs are expanded here: cmd.exe hands `tests/*.test.js` to node as a
  * literal, and Node's own `--test` then ran all 486 files as ONE file of
  * this runner (`# files 1`) — every per-file verdict gone on Windows.
@@ -104,10 +113,16 @@ function expandGlob(arg) {
 }
 
 function parseArgs(argv) {
-  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, files: [] };
+  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, timings: null, slowest: 0, files: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '--timeout') opts.timeout = Number(argv[++i]);
+    if (a === '--timings') {
+      opts.timings = argv[++i];
+      if (!opts.timings || opts.timings.startsWith('--')) throw new Error('--timings needs a path to write');
+    } else if (a === '--slowest') {
+      opts.slowest = Number(argv[++i]);
+      if (!Number.isInteger(opts.slowest) || opts.slowest < 1) throw new Error('--slowest needs a whole number of files, 1 or more');
+    } else if (a === '--timeout') opts.timeout = Number(argv[++i]);
     else if (a === '--file-timeout') opts.fileTimeout = Number(argv[++i]);
     else if (a === '--concurrency') opts.concurrency = Number(argv[++i]);
     else if (a === '--out') opts.out = argv[++i];
@@ -232,6 +247,7 @@ function runFile(file, opts) {
     const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, finished: false, exitCode: null, lines: [], selfKey: pathKey(file), tmpLeft: [] };
     const tmpDir = tmpRoot ? makeTmp(tmpRoot, 'f') : null;
     const telemetryDir = tmpRoot ? makeTmp(tmpRoot, 't') : null;
+    const startedAt = Date.now();
     const child = spawnTestFile(file, opts, tmpDir, telemetryDir);
     live.add(child);
     let buf = '';
@@ -244,6 +260,7 @@ function runFile(file, opts) {
       clearTimeout(timer);
       clearTimeout(grace);
       res.why = why;
+      res.ms = Date.now() - startedAt;
       if (tmpDir) { res.tmpLeft = tmpLeftovers(tmpDir); removeTmp(tmpDir); }
       if (telemetryDir) removeTmp(telemetryDir);
       resolve(res);
@@ -336,6 +353,28 @@ function testVerdict(r) {
   return null;
 }
 
+/**
+ * One `{ file, ms, status }` record per file, in run order. `status` is `pass`
+ * when the file earned no verdict, `unfinished` when its summary was never
+ * read, `fail` otherwise (a failing test, zero tests, or a leaked temp entry).
+ * Pure, so it is tested on canned results.
+ */
+function timingsRecords(results) {
+  return results.map((r) => ({
+    file: r.file,
+    ms: r.ms,
+    status: !verdict(r) ? 'pass' : (r.finished ? 'fail' : 'unfinished'),
+  }));
+}
+
+/** The n slowest records as text lines under a count; '' when n is 0. */
+function renderSlowest(records, n) {
+  if (!n) return '';
+  const top = [...records].sort((a, b) => b.ms - a.ms || a.file.localeCompare(b.file)).slice(0, n);
+  const rows = top.map((t) => `#   ${String(t.ms).padStart(7)} ms  ${t.status === 'pass' ? '' : `[${t.status}] `}${t.file}`);
+  return `# slowest ${top.length} of ${records.length} file(s), wall clock per file:\n${rows.join('\n')}\n`;
+}
+
 function printFailure(r, reason) {
   process.stdout.write(`\n✗ ${r.file}: ${reason}\n`);
   const out = r.lines;
@@ -372,9 +411,19 @@ async function main() {
     if (reason) { bad += 1; totals.failedFiles += 1; printFailure(r, reason); }
   }
   if (opts.out) fs.writeFileSync(opts.out, results.map((r) => `# ${r.file}\n${r.lines.join('\n')}\n`).join('\n'));
+  const records = timingsRecords(results);
+  if (opts.timings) {
+    try {
+      fs.mkdirSync(path.dirname(path.resolve(opts.timings)), { recursive: true });
+      fs.writeFileSync(opts.timings, `${JSON.stringify(records, null, 1)}\n`);
+    } catch (err) {
+      process.stderr.write(`run-tests: NOT CHECKED — the timings file ${opts.timings} was not written (${err.message}); no file durations were recorded\n`);
+    }
+  }
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
   process.stdout.write(`\n# files ${totals.files}\n# tests ${totals.tests}\n# pass ${totals.pass}\n# fail ${totals.fail}\n# cancelled ${totals.cancelled}\n# skipped ${totals.skipped}\n# todo ${totals.todo}\n# files that did not finish ${totals.unfinished}\n${opts.sharedTmp ? '' : `# files that left temp entries ${totals.tmpLeaking}\n`}# duration_s ${secs}\n`);
   process.stdout.write(`\n${renderSkips(results)}`);
+  if (opts.slowest) process.stdout.write(`\n${renderSlowest(records, opts.slowest)}`);
   if (bad) {
     process.stdout.write(`\nSUITE: FAILED — ${bad} of ${totals.files} file(s) failed or did not finish\n`);
     process.exitCode = 1;
@@ -387,4 +436,4 @@ if (require.main === module) {
   main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
 }
 
-module.exports = { skipsFromTap, renderSkips };
+module.exports = { skipsFromTap, renderSkips, timingsRecords, renderSlowest };

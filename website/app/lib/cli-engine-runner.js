@@ -68,6 +68,19 @@ function isPathSafe(workspaceRoot, candidatePath) {
   return resolved === root || resolved.startsWith(root + path.sep);
 }
 
+/**
+ * Does this repo-relative path have a `.git` SEGMENT? A customer-supplied
+ * `.git/config` survives `git init` (it re-initialises, keeping the config) and
+ * `core.fsmonitor` / `core.hooksPath` / `core.sshCommand` in it run commands the
+ * moment seedGitRepo's `git add` or any module's `git` call touches the index —
+ * verified 2026-10-26 (GT-3.7). The workspace's `.git` is the one WE create.
+ * Segment match, not substring: `.github` and `.gitignore` are ordinary files.
+ * Case-folded: a case-insensitive filesystem would treat `.GIT` as `.git`.
+ */
+function hasGitSegment(relPath) {
+  return String(relPath).split(/[\\/]+/).some((segment) => segment.toLowerCase() === '.git');
+}
+
 function writeFilesToWorkspace(workspaceRoot, fileContents) {
   let bytesWritten = 0;
   let filesWritten = 0;
@@ -79,6 +92,11 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
     }
     if (!isPathSafe(workspaceRoot, relPath)) {
       console.warn(`[cli-engine-runner] dropped unsafe path: ${relPath}`);
+      filesSkipped += 1;
+      continue;
+    }
+    if (hasGitSegment(relPath)) {
+      console.warn(`[cli-engine-runner] dropped .git path: ${relPath}`);
       filesSkipped += 1;
       continue;
     }
@@ -317,6 +335,10 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
 
     const opts = {
       silent: true,
+      // GT-3.7: the one switch that makes the engine refuse to execute
+      // anything from this workspace (src/core/hosted-mode.js). Set here and
+      // nowhere else, so CLI users are unaffected.
+      hosted: true,
       // Pass-through hooks for budgets when the runner supports them.
       ...(deadlineMs ? { deadlineMs, timeBudgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
       ...(typeof onModuleEnd === 'function' ? { onProgress: progressHook(onModuleEnd) } : {}),
@@ -412,6 +434,7 @@ module.exports = {
   // Exposed for tests
   translateSummary,
   writeFilesToWorkspace,
+  hasGitSegment,
   isPathSafe,
   hostedRootCause,
   DEFAULT_SUITE,

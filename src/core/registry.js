@@ -188,6 +188,17 @@ class ModuleRegistry {
     return this;
   }
 
+  /**
+   * The custom-module files `loadCustom` WOULD load, without loading them.
+   * Hosted scans use this: a `.gatetest/modules/*.js` file in a customer's
+   * repository is code, and `require()` runs it.
+   */
+  listCustom(modulesDir) {
+    try {
+      return fs.readdirSync(modulesDir).filter((f) => f.endsWith('.js')).sort();
+    } catch { return []; } // error-ok — no custom modules directory: nothing to list
+  }
+
   get(name) {
     return this.modules.get(name);
   }

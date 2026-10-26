@@ -1010,6 +1010,9 @@ class GateTestRunner extends EventEmitter {
 
   async _runModule(name) {
     const mod = this.modules.get(name);
+    // GT-3.7: a hosted scan tells every module so, and BaseModule then refuses
+    // to execute anything but git (src/core/hosted-mode.js).
+    if (mod && require('./hosted-mode').isHosted(this.options)) mod.hosted = true;
     const result = new TestResult(name, {
       sourceCache: this._sourceCache,
       // Use the runner's resolved _blockThreshold (which reflects
