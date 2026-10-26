@@ -101,3 +101,14 @@ describe('GT-3.11: root cause on a hosted scan spawns no git at all', () => {
     assert.doesNotMatch(cli.text, /hosted scan/, 'the CLI path keeps its own wording');
   });
 });
+
+it('website seedGitRepo: every git child gets hostedGitEnv (GT-3.11), and the control shape is caught', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'website', 'app', 'lib', 'cli-engine-runner.js'), 'utf8');
+  const body = src.slice(src.indexOf('function seedGitRepo('), src.indexOf('return true;', src.indexOf('function seedGitRepo(')));
+  const calls = body.match(/execSync\('git [^']*', [^)]*\)/g) || [];
+  assert.equal(calls.length, 6, 'seedGitRepo runs six git commands');
+  for (const c of calls) assert.match(c, /, opts\)$/, `${c} must use the scrubbed opts`);
+  assert.match(body, /env: hostedGitEnv\(process\.env\)/);
+  // control: the pre-GT-3.11 shape would be caught by the same check
+  assert.doesNotMatch("execSync('git add -A', { cwd: workspaceRoot, stdio: 'pipe' })", /, opts\)$/);
+});
