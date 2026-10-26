@@ -35,7 +35,7 @@ const { scanAccountState } = require('../core/account-state-rules');
 const { scanHardcodedHosts } = require('../core/hardcoded-host-rules');
 const { scanLifecycle } = require('../core/lifecycle-rules');
 const { isTestPath } = require('../core/test-paths');
-const { findPasswordDefects } = require('../core/password-rules');
+const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
@@ -1095,14 +1095,22 @@ class SecurityModule extends BaseModule {
   _checkPasswordHandling(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const sources = [];
     for (const file of files) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
       let content;
       try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
       if (content.length > 2 * 1024 * 1024) continue;
+      sources.push({ relPath, content });
+    }
+    // A hash hook or a model that hashes its own password ANYWHERE in the
+    // repo (`@BeforeInsert`, `pre('save')`, `this.password = await bcrypt…`)
+    // answers a `repo.save({ email, password })` written in another file.
+    const repoHashes = sources.some((s) => hashesPasswordOnModel(s.content));
+    for (const { relPath, content } of sources) {
       const lines = content.split(/\r?\n/);
-      for (const f of findPasswordDefects(content)) {
+      for (const f of findPasswordDefects(content, { repoHashes })) {
         const at = f.line - 1;
         if (/gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || ''))) continue;
         result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {

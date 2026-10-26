@@ -9,6 +9,12 @@
  *       `create`, `updateOne`, …), and the file never hashes anything
  *       (no bcrypt / argon2 / scrypt / pbkdf2 / createHash CALL in live
  *       code — an unused `require("bcrypt")` is not hashing). CWE-256.
+ *       Two answers elsewhere also count: a hash hook ANYWHERE in the repo
+ *       (`@BeforeInsert`, `beforeCreate`, `pre('save')`, a model that hashes
+ *       its own `this.password` — see `hashesPasswordOnModel`, passed in as
+ *       `opts.repoHashes`), and an identity-provider receiver
+ *       (`management.users.create({ email, password, connection })` — the
+ *       provider hashes it on its side).
  *
  *   plaintext-password-compare  a password comparator — a function NAMED for
  *       comparing/verifying/matching a password — whose body is a plain
@@ -16,12 +22,20 @@
  *       `<record>.password === password`, in a file with no hash-compare
  *       call. The password is checked as stored, so it is stored as typed;
  *       and `===` leaks its length/prefix by timing. CWE-256 / CWE-208.
+ *       Two bare parameters are a password comparison only with a second
+ *       fact: one is named for the STORED side (`fromDB`, `stored`, `hash`)
+ *       or the function is called with a `<record>.password` field. A
+ *       confirm-named operand (`confirmPassword`, `verify`, `repeat`) is a
+ *       signup form checking two inputs, never a stored comparison.
  *
  *   weak-password-policy        the regex a password is VALIDATED with
  *       (`<NAME>.test(<password-named value>)` in the same file) is a pure
- *       length/charset pattern — no lookahead requirement — whose shortest
- *       accepted string is under 8 characters (`/^.{1,20}$/` accepts "a").
- *       NIST SP 800-63B §5.1.1.2: at least 8. CWE-521.
+ *       length/charset pattern — no lookahead requirement — with an EXPLICIT
+ *       short length bound (`{1,20}`, `{3,}`) whose shortest accepted string
+ *       is under 8 characters (`/^.{1,20}$/` accepts "a"). A charset-only
+ *       `+`/`*` pattern states no length, so it is not judged, and a file
+ *       that compares `password.length` against 8 or more has its length rule
+ *       elsewhere. NIST SP 800-63B §5.1.1.2: at least 8. CWE-521.
  *
  * WHY THESE SHAPES AND NOT A KEYWORD. `password` appears in every web repo;
  * the precision corpus (reliability-corpus/real-world.json) holds nineteen
@@ -54,6 +68,36 @@ const PERSIST_RE = '(?:insert|insertOne|insertMany|save|create|upsert|updateOne|
 // `passwordMatches`, `isPasswordValid`, `validatePassword`.
 const COMPARATOR_NAME_RE = /^(?:(?:compare|check|verify|match|validate|equals?|test)\w*(?:password|passwd|pwd)\w*|(?:is)?(?:password|passwd|pwd)\w*(?:match(?:es)?|equals?|valid|ok|correct|compare)\w*)$/i;
 
+// A hash hook / a model hashing its own credential field. Strings are masked
+// in `masked`, so `pre('save'` is read from raw at a position masked shows as
+// code; decorators and hook names survive masking.
+const HASH_HOOK_RE = /@\s*(?:BeforeInsert|BeforeUpdate)\b|\b(?:beforeCreate|beforeUpdate|beforeSave|beforeInsert|beforeValidate)\b|\.\s*pre\s*\(\s*(['"`])(?:save|validate)\1|\bthis\s*\.\s*(?:password|passwd|pwd|passwordHash)\s*=\s*(?:await\s+)?[^;\n]*(?:\b(?:bcrypt\w*|argon2\w*|scrypt\w*|pbkdf2\w*)\s*\.\s*\w+|\bhash\w*)\s*\(/g;
+
+/**
+ * Does this file hash a password on the MODEL / in a lifecycle hook — the
+ * answer to a `repo.save({ email, password })` written in another file?
+ * Pure; the caller (src/modules/security.js) asks it of every scanned file
+ * and passes the repo-wide answer to `findPasswordDefects` as `repoHashes`.
+ */
+function hashesPasswordOnModel(raw) {
+  const text = String(raw);
+  if (!new RegExp(PASSWORD_NAME, 'i').test(text)) return false;
+  const masked = maskSource(text);
+  HASH_HOOK_RE.lastIndex = 0;
+  let m;
+  while ((m = HASH_HOOK_RE.exec(text)) !== null) {
+    if (masked[m.index] !== text[m.index]) continue; // inside a comment or string
+    // A hook name alone is not hashing: the file must also hash.
+    if (/^\s*@|\b(?:before|pre)/i.test(m[0]) && !HASH_CALL_RE.test(masked)) continue;
+    return true;
+  }
+  return false;
+}
+
+// Identity-provider receivers: the provider stores and hashes the credential,
+// so passing it `password` is the documented API, not a plaintext store.
+const IDP_RECEIVER_RE = /\b(?:management|auth0|cognito|okta|keycloak|clerk|firebase|supabase|workos|stytch|identity\w*|idp|userPool\w*|directory)\b/i;
+
 function lineOf(text, index) {
   let n = 1;
   for (let i = 0; i < index && i < text.length; i += 1) if (text.charCodeAt(i) === 10) n += 1;
@@ -76,8 +120,8 @@ function enclosingFn(fns, pos) {
 function matchBrace(masked, open) { return matchForward(masked, open); }
 
 /** Plaintext storage: see the file header. */
-function findPlaintextStored(raw, masked, fns) {
-  if (HASH_CALL_RE.test(masked)) return [];
+function findPlaintextStored(raw, masked, fns, repoHashes = false) {
+  if (repoHashes || HASH_CALL_RE.test(masked)) return [];
   const out = [];
   // `password` as a shorthand property or `password: <param>` inside an
   // object literal: preceded by `{` or `,` (whitespace/newlines between),
@@ -110,11 +154,22 @@ function findPlaintextStored(raw, masked, fns) {
     const bound = before.match(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/);
     const inline = new RegExp(`\\.\\s*${PERSIST_RE}\\s*\\(\\s*(?:[\\w$]+\\s*,\\s*)?$`).test(before);
     let persisted = inline;
+    let receiver = '';
+    if (inline) {
+      const chain = new RegExp(`([\\w$]+(?:\\s*(?:\\.\\s*[\\w$]+|\\(\\s*\\)))*)\\s*\\.\\s*${PERSIST_RE}\\s*\\(\\s*(?:[\\w$]+\\s*,\\s*)?$`).exec(before);
+      receiver = chain ? chain[1] : '';
+    }
     if (!persisted && bound) {
       const rest = masked.slice(open, fn.bodyEnd);
-      persisted = new RegExp(`\\.\\s*${PERSIST_RE}\\s*\\(\\s*${bound[1]}\\b`).test(rest);
+      const call = new RegExp(`([\\w$.\\s()]*?)\\.\\s*${PERSIST_RE}\\s*\\(\\s*${bound[1]}\\b`).exec(rest);
+      persisted = !!call;
+      if (call) receiver = call[1];
     }
     if (!persisted) continue;
+    // The receiver chain names an identity provider (`management.users.create`)
+    // or the object carries Auth0's `connection` key: the provider hashes it.
+    if (IDP_RECEIVER_RE.test(receiver)) continue;
+    if (/[{,]\s*connection\b\s*[,}:]/.test(masked.slice(open, matchBrace(masked, open) + 1))) continue;
     out.push({
       rule: 'plaintext-password-stored',
       line: lineOf(raw, keyAt),
@@ -123,6 +178,27 @@ function findPlaintextStored(raw, masked, fns) {
     });
   }
   return out;
+}
+
+// Operands of a signup form's two inputs, and operands naming the stored side.
+const CONFIRM_TOKENS = new Set(['confirm', 'confirmation', 'verify', 'verification', 'repeat', 'retype', 'again', 'second', 'reenter', 'match', 'matches', 'check']);
+const STORED_TOKENS = new Set(['db', 'stored', 'saved', 'store', 'hash', 'hashed', 'record', 'existing', 'actual', 'expected', 'original', 'entity', 'digest']);
+/** Camel / snake case split into lower-case tokens: `fromDB` -> from, db. */
+function nameTokens(name) {
+  return String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((t) => t.toLowerCase());
+}
+const CONFIRM_NAME_RE = { test: (n) => nameTokens(n).some((t) => CONFIRM_TOKENS.has(t)) };
+const STORED_SIDE_RE = { test: (n) => nameTokens(n).some((t) => STORED_TOKENS.has(t)) };
+
+/** Is `fnName(` called anywhere in `masked` with a `<record>.password` argument? */
+function calledWithStoredField(masked, fnName) {
+  const n = fnName.replace(/\$/g, '\\$');
+  const re = new RegExp(`\\b${n}\\s*\\(([^()]*)\\)`, 'g');
+  let m;
+  while ((m = re.exec(masked)) !== null) {
+    if (new RegExp(`\\b(?!req\\b|request\\b|body\\b|form\\b|params\\b|query\\b)[A-Za-z_$][\\w$]*\\.(?:${PASSWORD_NAME})\\b`, 'i').test(m[1])) return true;
+  }
+  return false;
 }
 
 /** Plaintext comparison: see the file header. */
@@ -158,6 +234,11 @@ function findPlaintextCompare(raw, masked) {
     } else {
       body = masked.slice(start, start + 200).split(/[;\n]/)[0];
     }
+    // A confirm-named operand is a signup form checking two inputs.
+    if (ps.some((p) => CONFIRM_NAME_RE.test(p))) continue;
+    // Two bare parameters: a stored-side name, or a call that passes a
+    // `<record>.password` field, says one of them IS the stored value.
+    if (!ps.some((p) => STORED_SIDE_RE.test(p)) && !calledWithStoredField(masked, name)) continue;
     const [a, b] = ps.map((p) => p.replace(/\$/g, '\\$'));
     const EQ_RE = new RegExp(`\\b(?:${a}\\s*={2,3}\\s*${b}|${b}\\s*={2,3}\\s*${a})\\b`);
     const eq = body.match(EQ_RE);
@@ -184,6 +265,18 @@ function minLengthOf(source) {
   return Number(m[3]);
 }
 
+/** `password.length < 12`, `pwd.length >= 8`, `12 > password.length` — a bound of 8 or more. */
+function comparesLengthAtLeastEight(masked) {
+  const side = `[\\w$.]*(?:${PASSWORD_NAME})\\w*\\s*\\.\\s*length`;
+  const a = new RegExp(`${side}\\s*(?:<=?|>=?|[!=]==?)\\s*(\\d+)`, 'gi');
+  const b = new RegExp(`(\\d+)\\s*(?:<=?|>=?|[!=]==?)\\s*${side}`, 'gi');
+  for (const re of [a, b]) {
+    let m;
+    while ((m = re.exec(masked)) !== null) if (Number(m[1]) >= 8) return true;
+  }
+  return false;
+}
+
 /** Weak password policy: see the file header. */
 function findWeakPolicy(raw, masked) {
   const out = [];
@@ -198,6 +291,12 @@ function findWeakPolicy(raw, masked) {
     const source = raw.slice(at + 1, close);
     const min = minLengthOf(source);
     if (min === null || min >= 8) continue;
+    // Only an EXPLICIT short bound is a length rule: `+` / `*` after a charset
+    // states no length at all (the length is checked somewhere else).
+    if (!/\{\d+(?:,\d*)?\}\$$/.test(source)) continue;
+    // The file compares password.length against 8+ itself: the length rule
+    // exists, this regex is the charset check beside it.
+    if (comparesLengthAtLeastEight(masked)) continue;
     // USED on a password: `<NAME>.test(<password-named value>)`.
     const USE_RE = new RegExp(`\\b${name.replace(/\$/g, '\\$')}\\s*\\.\\s*test\\s*\\(\\s*[\\w$.]*(?:${PASSWORD_NAME})\\w*\\s*\\)`, 'i');
     if (!USE_RE.test(masked)) continue;
@@ -214,17 +313,18 @@ function findWeakPolicy(raw, masked) {
 /**
  * Every credential-handling defect in one JS/TS source. Pure.
  * @param {string} raw  file content
+ * @param {{repoHashes?: boolean}} [opts]  `repoHashes`: another file of the repo hashes passwords on the model / in a hook
  * @returns {Array<{rule: string, line: number, message: string, fix: string}>}
  */
-function findPasswordDefects(raw) {
+function findPasswordDefects(raw, opts = {}) {
   const text = String(raw);
   if (!new RegExp(PASSWORD_NAME, 'i').test(text)) return [];
   const masked = maskSource(text);
   return [
-    ...findPlaintextStored(text, masked, findFunctions(masked)),
+    ...findPlaintextStored(text, masked, findFunctions(masked), opts.repoHashes === true),
     ...findPlaintextCompare(text, masked),
     ...findWeakPolicy(text, masked),
   ];
 }
 
-module.exports = { findPasswordDefects, minLengthOf, enclosingFn, lineOf, COMPARATOR_NAME_RE };
+module.exports = { findPasswordDefects, hashesPasswordOnModel, minLengthOf, enclosingFn, lineOf, COMPARATOR_NAME_RE };

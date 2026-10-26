@@ -510,3 +510,125 @@ describe('recall gap — session cookie and server over plain HTTP (A3, A6)', ()
     assert.strictEqual(failed(r, /js-session-secure-absent/)[0].severity, 'info');
   });
 });
+// ── review of PR 7022: the safe idioms the first cut blocked on ─────────────
+//
+// Each block pairs the idiom a reviewer wrote with the line that must keep
+// firing (control pair, Doctrine #3). The firing controls above are the
+// positive side; every case below is the quiet side, with its own positive
+// beside it so "quiet" cannot mean "the rule stopped working".
+
+const errors = (r, re) => failed(r, re).filter((c) => c.severity === 'error');
+
+// control-pair: security:plaintext-password-stored
+describe('review 7022 — a stored password is answered by a hash hook in ANOTHER file, or an identity provider', () => {
+  let tmp;
+  beforeEach(() => { tmp = tmpRoot('hook'); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const SERVICE = 'class UsersService {\n  async register(email, password) {\n    return this.repo.save({ email, password });\n  }\n}\nmodule.exports = { UsersService };\n';
+
+  it('POSITIVE (control): repo.save({ email, password }) with no hash anywhere in the repo still fires', async () => {
+    write(tmp, 'users.service.js', SERVICE);
+    write(tmp, 'user.entity.js', 'class User { name() { return this.email; } }\nmodule.exports = { User };\n');
+    const r = await run(SecurityModule, tmp);
+    assert.strictEqual(errors(r, /^security:plaintext-password-stored:users\.service\.js:3$/).length, 1);
+  });
+
+  it('NEGATIVE: the entity in another file hashes its own password (this.password = await bcrypt.hash)', async () => {
+    write(tmp, 'users.service.js', SERVICE);
+    write(tmp, 'user.entity.js', 'const bcrypt = require("bcrypt");\nclass User { async hashPassword() { this.password = await bcrypt.hash(this.password, 12); } }\nmodule.exports = { User };\n');
+    const r = await run(SecurityModule, tmp);
+    assert.strictEqual(failed(r, /plaintext-password-stored/).length, 0);
+  });
+
+  it('NEGATIVE: @BeforeInsert / pre("save") / beforeCreate hooks that hash', async () => {
+    const hooks = {
+      'user.entity.ts': 'import * as bcrypt from "bcrypt";\n@Entity() export class User {\n  @BeforeInsert() async hash() { this.password = await bcrypt.hash(this.password, 10); }\n}\n',
+      'user.model.js': 'const bcrypt = require("bcrypt");\nuserSchema.pre("save", async function () { this.password = await bcrypt.hash(this.password, 12); });\n',
+      'user.js': 'const argon2 = require("argon2");\nUser.init({}, { hooks: { beforeCreate: async (u) => { u.password = await argon2.hash(u.password); } } });\n',
+    };
+    for (const [name, body] of Object.entries(hooks)) {
+      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.mkdirSync(tmp, { recursive: true });
+      write(tmp, 'users.service.js', SERVICE);
+      write(tmp, name, body);
+      const r = await run(SecurityModule, tmp);
+      assert.strictEqual(failed(r, /plaintext-password-stored/).length, 0, name);
+    }
+  });
+
+  it('NEGATIVE: a hook NAME in a comment, with no hashing, answers nothing', async () => {
+    write(tmp, 'users.service.js', SERVICE);
+    write(tmp, 'user.entity.js', '// the @BeforeInsert hook hashes this (it does not)\nclass User {}\nmodule.exports = { User };\n');
+    const r = await run(SecurityModule, tmp);
+    assert.strictEqual(errors(r, /plaintext-password-stored/).length, 1);
+  });
+
+  it('NEGATIVE: an identity provider hashes it (management.users.create with a connection)', () => {
+    const idp = [
+      'async function provision(management, email, password) {',
+      '  return management.users.create({ email, password, connection: "Username-Password-Authentication" });',
+      '}',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(findPasswordDefects(idp), []);
+    const cognito = 'async function add(cognito, email, password) {\n  return cognito.users.create({ email, password });\n}\n';
+    assert.deepStrictEqual(findPasswordDefects(cognito), [], 'receiver names the provider');
+    const ours = 'async function add(db, email, password) {\n  return db.users.create({ email, password });\n}\n';
+    assert.deepStrictEqual(findPasswordDefects(ours).map((d) => d.rule), ['plaintext-password-stored'], 'control: our own table still fires');
+  });
+});
+
+// control-pair: security:plaintext-password-compare
+describe('review 7022 — two bare parameters are a stored comparison only with a stored-side fact', () => {
+  it('NEGATIVE: a signup form checks two inputs (password, confirmPassword)', () => {
+    const src = 'function passwordsMatch(password, confirmPassword) {\n  return password === confirmPassword;\n}\nconst verifyPassword = (password, verify) => password === verify;\n';
+    assert.deepStrictEqual(findPasswordDefects(src), []);
+  });
+
+  it('NEGATIVE: two anonymous parameters with nothing saying which is stored', () => {
+    const src = 'function comparePasswords(a, b) {\n  return a === b;\n}\n';
+    assert.deepStrictEqual(findPasswordDefects(src), []);
+  });
+
+  it('POSITIVE (control): a stored-side name, or a call passing user.password, still fires', () => {
+    const named = 'function comparePassword(fromDB, fromUser) {\n  return fromDB === fromUser;\n}\n';
+    assert.deepStrictEqual(findPasswordDefects(named).map((d) => d.rule), ['plaintext-password-compare']);
+    const called = 'function comparePasswords(a, b) {\n  return a === b;\n}\nfunction login(user, password) {\n  return comparePasswords(password, user.password);\n}\n';
+    assert.deepStrictEqual(findPasswordDefects(called).map((d) => d.rule), ['plaintext-password-compare']);
+  });
+});
+
+// control-pair: security:weak-password-policy
+describe('review 7022 — a charset check beside a real length check is not a weak policy', () => {
+  const policy = (rule, extra = '') => [
+    `const PASSWORD_RE = ${rule};`,
+    'function validatePassword(password) {',
+    extra,
+    '  if (!PASSWORD_RE.test(password)) return "bad";',
+    '  return null;',
+    '}',
+    '',
+  ].join('\n');
+
+  it('NEGATIVE: charset-only /^[\\w!@#$%^&*()\\-+=]+$/ after `password.length < 12` states no length of its own', () => {
+    const src = policy('/^[\\w!@#$%^&*()\\-+=]+$/', '  if (password.length < 12) return "short";');
+    assert.deepStrictEqual(findPasswordDefects(src), []);
+  });
+
+  it('NEGATIVE: a charset `+` / `*` pattern is never an explicit short bound', () => {
+    assert.deepStrictEqual(findPasswordDefects(policy('/^\\S+$/')), []);
+    assert.deepStrictEqual(findPasswordDefects(policy('/^.*$/')), []);
+  });
+
+  it('NEGATIVE: an explicit {1,20} bound while the same file enforces password.length >= 8', () => {
+    const src = policy('/^.{1,20}$/', '  if (password.length >= 8 === false) return "short";');
+    assert.deepStrictEqual(findPasswordDefects(src), []);
+    assert.deepStrictEqual(findPasswordDefects(policy('/^.{1,20}$/', '  if (12 > password.length) return "short";')), []);
+  });
+
+  it('POSITIVE (control): the explicit {1,20} bound with no length check anywhere, or only a bound under 8', () => {
+    assert.deepStrictEqual(findPasswordDefects(policy('/^.{1,20}$/')).map((d) => d.rule), ['weak-password-policy']);
+    assert.deepStrictEqual(findPasswordDefects(policy('/^.{1,20}$/', '  if (password.length < 4) return "short";')).map((d) => d.rule), ['weak-password-policy']);
+  });
+});
