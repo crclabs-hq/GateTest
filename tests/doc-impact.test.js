@@ -86,6 +86,9 @@ describe('globMatches: segments, not substrings', () => {
     assert.equal(globMatches('scripts/deploy/**', 'scripts/deploy/a.sh'), true);
     assert.equal(globMatches('scripts/deploy/**', 'scripts/deploy/systemd/u.service'), true);
     assert.equal(globMatches('scripts/deploy/**', 'scripts/deploy-tools/a.sh'), false);
+    // control pair: a trailing slash names the directory's contents, not a bare file
+    assert.equal(globMatches('scripts/deploy/', 'scripts/deploy/x.sh'), true);
+    assert.equal(globMatches('scripts/deploy/', 'scripts/deploy-tools/x.sh'), false);
     assert.equal(globMatches('.gluecron/workflows/**', '.github/workflows/ci.yml'), false);
     assert.equal(globMatches('.github/workflows/**', '.github/workflows/ci.yml'), true);
   });
@@ -161,6 +164,23 @@ describe('runDocImpact and the CLI against a real git range', () => {
 
   it('control: the doc changed in the same range -> ok, exit 0', () => {
     const dir = repoWithBranch({ 'scripts/deploy/tick.sh': 'echo 2\n', 'docs/deploy/PULL-DEPLOY.md': '# runbook v2\n' });
+    assert.equal(runDocImpact({ base: 'origin/main', cwd: dir }).state, 'ok');
+  });
+
+  it('a covered file renamed away still names its doc (renames are not followed)', () => {
+    const dir = repoWithBranch({ 'notes.txt': 'x\n' });
+    const g = (...a) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, stdio: 'pipe' });
+    g('mv', 'scripts/deploy/tick.sh', 'elsewhere.sh');
+    g('commit', '-q', '-m', 'move it');
+    const r = runDocImpact({ base: 'origin/main', cwd: dir });
+    assert.equal(r.state, 'missing');
+  });
+
+  it('control: a rename inside nothing covered stays quiet', () => {
+    const dir = repoWithBranch({ 'notes.txt': 'x\n' });
+    const g = (...a) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, stdio: 'pipe' });
+    g('mv', 'notes.txt', 'notes2.txt');
+    g('commit', '-q', '-m', 'move notes');
     assert.equal(runDocImpact({ base: 'origin/main', cwd: dir }).state, 'ok');
   });
 

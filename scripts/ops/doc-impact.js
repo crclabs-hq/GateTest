@@ -51,7 +51,9 @@ function matchSegments(pat, segs, pi = 0, si = 0) {
 }
 
 function globMatches(glob, file) {
-  const pat = norm(glob).replace(/\/+$/, '').split('/');
+  // A trailing `/` names a directory: `dir/` means `dir/**`, never the bare file `dir`.
+  const g = norm(glob);
+  const pat = (/\/$/.test(g) ? `${g.replace(/\/+$/, '')}/**` : g).split('/');
   return matchSegments(pat, norm(file).split('/'));
 }
 
@@ -102,8 +104,8 @@ function mergeBase(base, cwd = ROOT) {
  * the tree as it stands; CI judges the commits).
  */
 function changedFilesSince(mb, { cwd = ROOT, workingTree = false } = {}) {
-  if (!workingTree) return lines(git(['diff', '--name-only', `${mb}...HEAD`], cwd));
-  const tracked = lines(git(['diff', '--name-only', mb], cwd));
+  if (!workingTree) return lines(git(['diff', '--name-only', '--no-renames', `${mb}...HEAD`], cwd));
+  const tracked = lines(git(['diff', '--name-only', '--no-renames', mb], cwd));
   const untracked = lines(git(['ls-files', '--others', '--exclude-standard'], cwd));
   return [...new Set([...tracked, ...untracked])];
 }
