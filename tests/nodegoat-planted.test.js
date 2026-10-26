@@ -43,11 +43,15 @@ describe('the checked-in planted list', () => {
     assert.equal(data.sha, goat.sha);
   });
 
-  it('judges the nine vulnerabilities measured to block, each on its own line', () => {
+  it('judges the sixteen vulnerabilities measured to block, each on its own line', () => {
     assert.deepEqual(judged.map((v) => v.id), [
       'a1-ssjs-eval-pretax', 'a1-ssjs-eval-aftertax', 'a1-ssjs-eval-roth',
       'a1-nosql-where-threshold', 'a3-xss-autoescape-off', 'a4-idor-userid-from-params',
       'a10-open-redirect-learn', 'redos-bank-routing', 'ssrf-research-url',
+      // promoted from recall gaps 2026-10-25 (tests/recall-nodegoat-gaps.test.js)
+      'a1-log-injection-username', 'a2-plaintext-password-stored', 'a2-plaintext-password-compared',
+      'a2-session-not-regenerated', 'a2-weak-password-policy',
+      'a7-benefits-get-no-admin-check', 'a7-benefits-post-no-admin-check',
     ]);
     const lines = new Set(judged.map((v) => `${v.file}:${v.line}`));
     assert.equal(lines.size, judged.length, 'two planted entries on one line would let one finding prove both');
@@ -58,10 +62,17 @@ describe('the checked-in planted list', () => {
     for (const v of planted.filter((x) => x.expect === 'not-blocking')) assert.ok(v.today, `${v.id} needs a "today" note`);
   });
 
-  it('the floor was re-baselined with its reason recorded, and is backed by the per-vulnerability check', () => {
-    assert.equal(goat.minBlocking, 33);
+  it('the floor was raised by the promoted gaps, lowered by the two cleartext demotions, with each reason recorded, and is backed by the per-vulnerability check', () => {
+    assert.equal(goat.minBlocking, 40);
+    assert.match(goat.floorReason, /42 -> 40/);
+    assert.match(goat.floorReason, /load balancer/);
+    assert.match(goat.floorReason, /33 -> 42/);
     assert.match(goat.floorReason, /duplicate fold/);
-    assert.match(goat.floorReason, /planted vulnerability/);
+    assert.match(goat.floorReason, /planted vulnerabilit/);
+  });
+
+  it('the recall gaps left open are the two cleartext-transport lines (a warning since the 7022 review) and the vulnerable dependency, each with its reason', () => {
+    assert.deepEqual(planted.filter((v) => v.expect === 'not-blocking').map((v) => v.id), ['a3-session-cookie-flags', 'a6-insecure-http', 'a9-marked-xss-dependency']);
   });
 });
 

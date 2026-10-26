@@ -60,6 +60,15 @@
  *   warning: Python print(...) on a sensitive identifier.
  *            (rule: `log-pii:py-print-sensitive:<rel>:<line>`)
  *
+ *   error:   Log injection (CWE-117) — a value bound straight from
+ *            `req.body|query|params|headers|cookies` written RAW to
+ *            `console.*` in the same function (bare, `+` operand or
+ *            `${}` hole; not wrapped in any call, not validated first).
+ *            Application code only — tests and example/demo directories
+ *            are skipped. src/core/log-injection.js; NodeGoat A1-3,
+ *            app/routes/session.js:64.
+ *            (rule: `log-pii:log-injection:<rel>:<line>`)
+ *
  * Suppressions:
  *   - `// log-safe` / `# log-safe` on same or preceding line.
  *   - Test / spec / fixture paths downgrade error → warning.
@@ -89,6 +98,8 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { isOperatorCliFile } = require('../core/operator-cli');
+const { isIllustrationPath } = require('../core/scan-scope');
+const { findLogInjection } = require('../core/log-injection');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -165,6 +176,7 @@ class LogPiiModule extends BaseModule {
       const ext = path.extname(abs).toLowerCase();
       if (JS_EXTS.has(ext)) {
         issues += this._scanJs(rel, text, result);
+        issues += this._checkLogInjection(rel, text, result);
       } else if (PY_EXTS.has(ext)) {
         issues += this._scanPy(rel, text, result);
       }
@@ -185,6 +197,35 @@ class LogPiiModule extends BaseModule {
   _collect(root) {
     return this._collectFiles(root, [...JS_EXTS, ...PY_EXTS], ['.terraform'])
       .filter((abs) => !repoRelative(root, abs).split('/').some((s) => s.startsWith('.')));
+  }
+
+  /**
+   * Log injection (CWE-117) — a request value written to `console` raw, in
+   * one function (src/core/log-injection.js holds the rule and its limits).
+   * Application code only: a test, an example/demo directory or an operator
+   * CLI (skipped above) is not a production log anyone forges. Error: the
+   * value is proven to come from the request BODY and proven to reach the
+   * log unencoded; from the query, route params, headers or cookies it is a
+   * warning (a paging number or an id logged for tracing). Suppress a reviewed line with `// log-safe`.
+   */
+  _checkLogInjection(rel, text, result) {
+    if (this._isTestPath(rel) || isIllustrationPath(rel.toLowerCase())) return 0;
+    const lines = text.split(/\r?\n/);
+    let n = 0;
+    for (const f of findLogInjection(text)) {
+      if (this._suppressed(lines, f.line - 1)) continue;
+      result.addCheck(`log-pii:log-injection:${rel}:${f.line}`, false, {
+        // A free-form `req.body` payload is the proven forgery vector; a
+        // query / route param / header is a tracing value (`page`, `:id`).
+        severity: f.part === 'body' ? 'error' : 'warning',
+        message: f.message,
+        fix: f.fix,
+        file: rel,
+        line: f.line,
+      });
+      n += 1;
+    }
+    return n;
   }
 
   _scanJs(rel, text, result) {

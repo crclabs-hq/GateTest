@@ -36,6 +36,22 @@
  *   warning: JS `secure: false` in cookie / session options.
  *            (rule: `cookie-sec:js-secure-false:<rel>:<line>`)
  *
+ *   warning: JS session config that never sets `secure` (absent, or
+ *            only in a comment). (rule: `cookie-sec:js-session-secure-absent:<rel>:<line>`)
+ *
+ *   warning: the same config when the app's own live code starts a plain
+ *            `http.createServer` and no live file has an HTTPS/TLS server,
+ *            the https/tls module or `trust proxy` — reported on the
+ *            session config and on the listener, never also as the
+ *            plain absent-flag warning. Still only a WARNING: the absence
+ *            of TLS in code is not proof of cleartext on the wire — a load
+ *            balancer, ingress or platform edge terminates TLS in front of
+ *            a plain-HTTP Node process (and socket.io wants an
+ *            `http.createServer(app)` for the same reason), and none of
+ *            that is visible in the repository. (rules:
+ *            `cookie-sec:js-session-cleartext:<rel>:<line>`,
+ *            `cookie-sec:js-session-cleartext-listener:<rel>:<line>`)
+ *
  *   error:   JS `secret: '<weak>'` where `<weak>` is a known-weak
  *            placeholder (`'changeme'`, `'secret'`, `'default'`,
  *            `'password'`, `'keyboard cat'`, `'test'`, `'mysecret'`,
@@ -90,6 +106,17 @@ const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { maskSource } = require('../core/source-strip');
+const { isIllustrationPath } = require('../core/scan-scope');
+
+// Transport facts, read from LIVE code (a match must start where the masked
+// text shows code — a commented-out `https.createServer` is not TLS).
+// A plain-HTTP listener the app starts itself:
+const HTTP_LISTENER_RE = /\bhttp\s*\.\s*createServer\s*\(/g;
+// Any sign the app — or a proxy it was told about — speaks TLS: an HTTPS /
+// TLS / HTTP2-secure server, the https or tls module, or Express's
+// `trust proxy` (set only when a TLS-terminating proxy sits in front).
+const TLS_EVIDENCE_RE = /\bhttps\s*\.\s*createServer\s*\(|\btls\s*\.\s*createServer\s*\(|\bcreateSecureServer\s*\(|require\s*\(\s*['"](?:node:)?(?:https|tls)['"]\s*\)|from\s+['"](?:node:)?(?:https|tls)['"]|['"]trust proxy['"]/g;
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -293,6 +320,9 @@ class CookieSecurityModule extends BaseModule {
     });
 
     let issues = 0;
+    // Session configs without `secure`, and the app's transport, are judged
+    // together once every file is read (_reportSessionTransport).
+    const transport = { sessions: [], listeners: [], tls: false };
 
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
@@ -307,11 +337,14 @@ class CookieSecurityModule extends BaseModule {
       const ext = path.extname(abs).toLowerCase();
       if (JS_EXTS.has(ext)) {
         issues += this._scanJs(rel, text, result);
-        issues += this._checkSessionCookieConfig(rel, text, result);
+        const absent = this._checkSessionCookieConfig(rel, text);
+        if (absent) transport.sessions.push(absent);
+        this._readTransport(rel, text, transport);
       } else if (PY_EXTS.has(ext)) {
         issues += this._scanPy(rel, text, result);
       }
     }
+    issues += this._reportSessionTransport(transport, result);
 
     result.addCheck('cookie-sec:summary', true, {
       severity: 'info',
@@ -388,15 +421,15 @@ class CookieSecurityModule extends BaseModule {
    * Comments are blanked (newlines preserved, so line numbers hold) before
    * the check — a commented-out flag is an absent flag.
    */
-  _checkSessionCookieConfig(rel, text, result) {
+  _checkSessionCookieConfig(rel, text) {
     // Both module systems: the CommonJS-only test let every ESM
     // `import session from 'express-session'` skip this rule (2026-09-05).
-    if (!SESSION_MIDDLEWARE_RE.test(text)) return 0;
+    if (!SESSION_MIDDLEWARE_RE.test(text)) return null;
     const live = text
       .replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' '))
       .replace(/\/\/[^\n]*/g, ' ');
     const m = live.match(/\bsession\s*\(\s*\{/);
-    if (!m) return 0;
+    if (!m) return null;
     const start = live.indexOf('{', m.index);
     let depth = 0;
     let end = -1;
@@ -405,26 +438,97 @@ class CookieSecurityModule extends BaseModule {
       if (c === '{') depth += 1;
       else if (c === '}') { depth -= 1; if (depth === 0) { end = i; break; } }
     }
-    if (end === -1) return 0;
+    if (end === -1) return null;
     const block = live.slice(start, end + 1);
     // An explicit `secure: false` is the existing js-secure-false line
     // rule's job; `secure: true` (or the express-session 'auto' mode) is
     // configured. Only the ABSENT case is ours.
-    if (/secure\s*:/.test(block)) return 0;
+    if (/secure\s*:/.test(block)) return null;
     const line = live.slice(0, m.index).split(/\r?\n/).length;
     // Example/demo apps teach the shape, they don't ship it — info, so a
     // library repo's examples/ dir (expressjs/express has four) doesn't
     // read as four security warnings.
-    const isExample = /(^|\/)(examples?|samples?|demos?)\//.test(rel);
-    const warnSev = this._isTestPath(rel) || isExample ? 'info' : 'warning';
-    result.addCheck(`cookie-sec:js-session-secure-absent:${rel}:${line}`, false, {
-      severity: warnSev,
-      message: 'session cookie config never sets `secure: true` — the session id will be sent over plain HTTP (a commented-out flag is an absent flag)',
-      file: rel,
-      line,
-      fix: 'Set `cookie: { secure: true }` (behind a proxy also set `app.set("trust proxy", 1)`), or `secure: "auto"`.',
+    const isExample = /(^|\/)(examples?|samples?|demos?)\//.test(rel) || isIllustrationPath(rel.toLowerCase());
+    return { rel, line, appCode: !(this._isTestPath(rel) || isExample) };
+  }
+
+  /** Record this file's live transport facts: plain-HTTP listeners and TLS evidence. */
+  _readTransport(rel, text, transport) {
+    if (this._isTestPath(rel) || isIllustrationPath(rel.toLowerCase())) return;
+    if (!/createServer|https|tls|trust proxy|createSecureServer/.test(text)) return;
+    const masked = maskSource(text, rel);
+    const live = (re, onHit) => {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(text)) !== null) if (masked[m.index] === text[m.index]) onHit(m);
+    };
+    live(TLS_EVIDENCE_RE, () => { transport.tls = true; });
+    live(HTTP_LISTENER_RE, (m) => {
+      const line = text.slice(0, m.index).split(/\r?\n/).length;
+      const lines = text.split(/\r?\n/);
+      if (this._suppressed(lines, line - 1)) return;
+      transport.listeners.push({ rel, line });
     });
-    return 1;
+  }
+
+  /**
+   * The ABSENT `secure` flag, judged against the app's transport.
+   *
+   * Without transport evidence it is a warning (`js-session-secure-absent`):
+   * a TLS-terminating proxy the code cannot see may be in front. When the
+   * app's own code points at cleartext — application code (not a test or
+   * example) starts a plain `http.createServer`, and NO live file has an
+   * HTTPS/TLS server, the https/tls module, or Express's `trust proxy` — two
+   * WARNINGS, one per defect (2026-10-26: error -> warning; code with no TLS
+   * in it does not prove the wire is plain, a TLS-terminating load balancer
+   * is invisible to a repository scan):
+   *
+   *   cookie-sec:js-session-cleartext           the session config: the
+   *       session id is sent on every request over a channel the code
+   *       proves is plain HTTP (CWE-614 / CWE-319);
+   *   cookie-sec:js-session-cleartext-listener  the listener: a session app
+   *       — logins, the session id — served over HTTP only (CWE-319).
+   *
+   * Never the warning and the error for the same line.
+   */
+  _reportSessionTransport(transport, result) {
+    const appSessions = transport.sessions.filter((s) => s.appCode);
+    const proven = appSessions.length > 0 && transport.listeners.length > 0 && !transport.tls;
+    let n = 0;
+    for (const s of transport.sessions) {
+      if (proven && s.appCode) {
+        const via = transport.listeners.map((l) => `${l.rel}:${l.line}`).join(', ');
+        result.addCheck(`cookie-sec:js-session-cleartext:${s.rel}:${s.line}`, false, {
+          severity: 'warning',
+          message: `session cookie never sets \`secure: true\`, and this app serves it over plain HTTP only (http.createServer at ${via}; no HTTPS/TLS server, https/tls module or \`trust proxy\` anywhere in live code) — unless a load balancer terminates TLS in front of it, the session id crosses the network in cleartext on every request (CWE-614, CWE-319)`,
+          file: s.rel,
+          line: s.line,
+          fix: 'Serve over TLS (`https.createServer({ key, cert }, app)`, or a TLS proxy with `app.set("trust proxy", 1)`) and set `cookie: { secure: true, httpOnly: true }` (or `secure: "auto"`).',
+        });
+      } else {
+        result.addCheck(`cookie-sec:js-session-secure-absent:${s.rel}:${s.line}`, false, {
+          severity: s.appCode ? 'warning' : 'info',
+          message: 'session cookie config never sets `secure: true` — the session id will be sent over plain HTTP (a commented-out flag is an absent flag)',
+          file: s.rel,
+          line: s.line,
+          fix: 'Set `cookie: { secure: true }` (behind a proxy also set `app.set("trust proxy", 1)`), or `secure: "auto"`.',
+        });
+      }
+      n += 1;
+    }
+    if (proven) {
+      for (const l of transport.listeners) {
+        result.addCheck(`cookie-sec:js-session-cleartext-listener:${l.rel}:${l.line}`, false, {
+          severity: 'warning',
+          message: `the app's only server is plain HTTP (http.createServer) and it issues a session cookie (${appSessions.map((x) => `${x.rel}:${x.line}`).join(', ')}) — unless a load balancer terminates TLS in front of it, logins and the session id cross the network unencrypted; no HTTPS/TLS server, https/tls module or \`trust proxy\` exists anywhere in live code (CWE-319)`,
+          file: l.rel,
+          line: l.line,
+          fix: 'Start an HTTPS server (`https.createServer({ key, cert }, app)`) or terminate TLS at a proxy and declare it (`app.set("trust proxy", 1)`), then set the session cookie `secure: true`.',
+        });
+        n += 1;
+      }
+    }
+    return n;
   }
 
   _scanJs(rel, text, result) {

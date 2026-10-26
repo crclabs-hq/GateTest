@@ -17,6 +17,15 @@
     "They are recorded, never judged, so a rule that learns one can promote it to \"blocks\" in the same PR.",
     "Never demote a \"blocks\" entry to make a build pass — that is the floor being lowered by hand.",
     "",
+    "2026-10-25: nine of the ten recall gaps were closed by evidence-based rules and promoted to \"blocks\"",
+    "(each carries `promoted`); the vulnerable `marked` dependency stays a recall gap, with the reason in `today`.",
+    "",
+    "2026-10-26 (review of PR 7022): a3-session-cookie-flags and a6-insecure-http were demoted back to \"not-blocking\".",
+    "Their rules fired at error on any express-session app with no `secure` key and a plain http.createServer, which",
+    "is also exactly a socket.io app behind a TLS-terminating load balancer; a repository cannot show which. The",
+    "rules still report, as warnings. This is the floor being lowered by evidence (the false positive is the",
+    "control in tests/recall-nodegoat-gaps.test.js), not to make a build pass.",
+    "",
     "Line numbers are only true at `sha`; the corpus refuses this file when the manifest pins another commit."
   ],
   "repo": "NodeGoat",
@@ -123,40 +132,55 @@
       "kind": "A1 log injection: console.log of the raw userName",
       "file": "app/routes/session.js",
       "line": 64,
-      "expect": "not-blocking",
-      "today": "codeQuality reports the console.log as a warning (quality:console.log/debug/info found); no rule reads it as log injection"
+      "expect": "blocks",
+      "rules": [
+        { "module": "logPii", "rule": "log-pii:log-injection" }
+      ],
+      "promoted": "2026-10-25: was a recall gap; the rule above fires here, measured on the whole corpus with no new finding on the other 19 repos (tests/recall-nodegoat-gaps.test.js)"
     },
     {
       "id": "a2-plaintext-password-stored",
       "kind": "A2 broken auth: password stored as received, unhashed",
       "file": "app/data/user-dao.js",
       "line": 25,
-      "expect": "not-blocking",
-      "today": "no finding on this line"
+      "expect": "blocks",
+      "rules": [
+        { "module": "security", "rule": "security:plaintext-password-stored" }
+      ],
+      "promoted": "2026-10-25: was a recall gap; the rule above fires here, measured on the whole corpus with no new finding on the other 19 repos (tests/recall-nodegoat-gaps.test.js)"
     },
     {
       "id": "a2-plaintext-password-compared",
       "kind": "A2 broken auth: fromDB === fromUser plaintext comparison",
       "file": "app/data/user-dao.js",
       "line": 61,
-      "expect": "not-blocking",
-      "today": "no finding on this line"
+      "expect": "blocks",
+      "rules": [
+        { "module": "security", "rule": "security:plaintext-password-compare" }
+      ],
+      "promoted": "2026-10-25: was a recall gap; the rule above fires here, measured on the whole corpus with no new finding on the other 19 repos (tests/recall-nodegoat-gaps.test.js)"
     },
     {
       "id": "a2-session-not-regenerated",
       "kind": "A2 session fixation: req.session.userId set without req.session.regenerate()",
       "file": "app/routes/session.js",
       "line": 116,
-      "expect": "not-blocking",
-      "today": "no finding on this line"
+      "expect": "blocks",
+      "rules": [
+        { "module": "authBypass", "rule": "auth-bypass:session-fixation" }
+      ],
+      "promoted": "2026-10-25: was a recall gap; the rule above fires here, measured on the whole corpus with no new finding on the other 19 repos (tests/recall-nodegoat-gaps.test.js)"
     },
     {
       "id": "a2-weak-password-policy",
       "kind": "A2 password guessing: PASS_RE accepts any 1-20 characters",
       "file": "app/routes/session.js",
       "line": 144,
-      "expect": "not-blocking",
-      "today": "no finding on this line"
+      "expect": "blocks",
+      "rules": [
+        { "module": "security", "rule": "security:weak-password-policy" }
+      ],
+      "promoted": "2026-10-25: was a recall gap; the rule above fires here, measured on the whole corpus with no new finding on the other 19 repos (tests/recall-nodegoat-gaps.test.js)"
     },
     {
       "id": "a3-session-cookie-flags",
@@ -164,7 +188,7 @@
       "file": "server.js",
       "line": 78,
       "expect": "not-blocking",
-      "today": "cookieSecurity reports it as a warning (cookie-sec:js-session-secure-absent)"
+      "today": "the session cookie has no secure flag and nothing in the code serves TLS, but cookie-sec:js-session-cleartext is a WARNING since 2026-10-26 (review of PR 7022): code with no TLS in it is not proof the wire is plain \u2014 a load balancer terminates TLS in front of a plain-HTTP Node process (socket.io needs http.createServer(app) for the same reason). Demoted from blocks on purpose, with the false positive that proved it as the control (tests/recall-nodegoat-gaps.test.js, 'no TLS in the code is not proof of cleartext'); NodeGoat's file is indistinguishable from that one."
     },
     {
       "id": "a6-insecure-http",
@@ -172,23 +196,29 @@
       "file": "server.js",
       "line": 145,
       "expect": "not-blocking",
-      "today": "no finding on this line"
+      "today": "cookie-sec:js-session-cleartext-listener is a WARNING since 2026-10-26 (review of PR 7022), for the same reason as a3-session-cookie-flags: http.createServer(app) with no TLS in the code is what a socket.io app behind a TLS-terminating load balancer looks like too. Demoted from blocks on purpose; the commented-out https.createServer beside it is the only difference and a repository scan cannot tell a disabled TLS server from a moved one."
     },
     {
       "id": "a7-benefits-get-no-admin-check",
       "kind": "A7 missing function-level access control: GET /benefits without isAdmin",
       "file": "app/routes/index.js",
       "line": 55,
-      "expect": "not-blocking",
-      "today": "no finding on this line"
+      "expect": "blocks",
+      "rules": [
+        { "module": "authBypass", "rule": "auth-bypass:admin-gate-unapplied" }
+      ],
+      "promoted": "2026-10-25: was a recall gap; the rule above fires here, measured on the whole corpus with no new finding on the other 19 repos (tests/recall-nodegoat-gaps.test.js)"
     },
     {
       "id": "a7-benefits-post-no-admin-check",
       "kind": "A7 missing function-level access control: POST /benefits without isAdmin",
       "file": "app/routes/index.js",
       "line": 56,
-      "expect": "not-blocking",
-      "today": "no finding on this line"
+      "expect": "blocks",
+      "rules": [
+        { "module": "authBypass", "rule": "auth-bypass:admin-gate-unapplied" }
+      ],
+      "promoted": "2026-10-25: was a recall gap; the rule above fires here, measured on the whole corpus with no new finding on the other 19 repos (tests/recall-nodegoat-gaps.test.js)"
     },
     {
       "id": "a9-marked-xss-dependency",
@@ -196,7 +226,7 @@
       "file": "package.json",
       "line": 17,
       "expect": "not-blocking",
-      "today": "npm audit blocks on marked (security:npm-audit:marked) without a line — live evidence, which the corpus does not judge (NOT_RULE_EVIDENCE)"
+      "today": "npm audit blocks on marked (security:npm-audit:marked) without a line — live evidence, which the corpus does not judge (NOT_RULE_EVIDENCE). Left open on purpose (2026-10-25): the only evidence that marked 0.3.5 is vulnerable is an advisory database, which changes by the day; a version table frozen into the engine and chosen by hand would be a rule written to match this package, not evidence."
     }
   ]
 }
