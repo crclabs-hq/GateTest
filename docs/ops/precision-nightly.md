@@ -274,6 +274,31 @@ the environment finding. On tmpfs it is 4 rule findings and the report parses.
 (That reading would now be `NOT CHECKED: report unreadable`, not a count.)
 If a local run disagrees with the nightly, check `df` before the engine.
 
+### The NodeGoat floor, lowered by evidence (2026-10-26)
+
+The review of PR 7022 showed `cookie-sec:js-session-cleartext` and
+`cookie-sec:js-session-cleartext-listener` blocking an express-session app
+whose TLS is terminated at a load balancer — code with no TLS in it is not
+proof of a cleartext wire. Both rules are warnings now, so NodeGoat's
+`server.js:78` and `:145` stopped counting: the floor went **42 -> 40**
+(measured: 40 blocking, 16 of 16 judged planted lines firing; the two lines
+are recorded as `not-blocking` recall gaps in `nodegoat-planted.json`, and
+`floorReason` carries the numbers). The other 19 repos were measured at their
+ceilings on the same tree. A floor is lowered only like this — a rule
+changed on evidence, the false positive kept as a control in
+`tests/recall-nodegoat-gaps.test.js`, the planted list edited in the same
+commit — never to make a build pass.
+
+**The public table needs the whole-corpus run.** `precision.json` carries
+each repo's floor or ceiling, and `tests/precision-page-sync.test.js` holds it
+equal to `real-world.json`, so a floor change is not finished until
+`GATETEST_NO_TELEMETRY=1 node scripts/real-world-precision.js --write-json
+website/app/data/precision.json` has run on the merged tree. That run is
+serial and took more than 10 minutes on a 4-vCPU box (15 of 20 repos in 590 s),
+so a session whose commands are capped at 10 minutes cannot produce it; run
+it where the cap is 30 (the nightly's Gluecron step) or from a shell with
+no cap, and commit the file as written.
+
 ## Evidence
 
 The `precision-corpus` artifact holds `shard-k.json` (per repo: name, sha,
