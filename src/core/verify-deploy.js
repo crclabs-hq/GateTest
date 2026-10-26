@@ -125,6 +125,25 @@ function compare({ deployed, expected, git }) {
     };
   }
   if (tryGit(git, ['merge-base', '--is-ancestor', deployed, expected]) === null) {
+    // Production can be AHEAD of the commit this run checked out: main moved
+    // (and deployed) after the run started. 2026-10-26: a probe on 03d6d5cb
+    // read production on 8b11f942, the next merge, as "not on main". Ahead is
+    // in sync only when origin/main, read now, contains the deployed commit.
+    if (tryGit(git, ['merge-base', '--is-ancestor', expected, deployed]) !== null) {
+      tryGit(git, ['fetch', '--quiet', 'origin', 'main']);
+      const main = tryGit(git, ['rev-parse', '--verify', '--quiet', 'origin/main']);
+      if (main && isSafeRevision(main)
+        && (shaMatches(main, deployed) || tryGit(git, ['merge-base', '--is-ancestor', deployed, main]) !== null)) {
+        return {
+          state: 'in-sync', behind: 0, exitCode: EXIT.IN_SYNC,
+          message: `in sync — production is on ${short(deployed)}, ahead of the checked-out ${short(expected)} and on origin/main (${short(main)})`,
+        };
+      }
+      return {
+        state: 'not-on-main', behind: null, exitCode: EXIT.LAGGING,
+        message: `deployed commit ${short(deployed)} is ahead of ${short(expected)} but not confirmed on main (origin/main ${main ? short(main) : 'unreadable'})`,
+      };
+    }
     return {
       state: 'not-on-main', behind: null, exitCode: EXIT.LAGGING,
       message: `deployed commit ${short(deployed)} is not on main (not an ancestor of ${short(expected)})`,
