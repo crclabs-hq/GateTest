@@ -57,6 +57,12 @@ function statusFilePath() {
  * box's Node. Public: each is a bare version string or null, nothing else
  * from the box's environment (versionOrNull).
  *
+ * And `nodeFloor` (review of PR 7013): the website/package.json engines.node
+ * floor the last deploy attempt checked its Node against — "X.Y.Z", or
+ * "unchecked" when that commit declared none (every commit before PR 7013;
+ * deploy-on-box.sh warns and builds it), else null. Public: those two shapes
+ * only (nodeFloorOrNull).
+ *
  * @param {object} [opts]
  * @param {object} [opts._fs] injectable fs for tests
  * @param {string} [opts.filePath] override for tests
@@ -114,6 +120,7 @@ function readLastPullDeploy(opts = {}) {
     buildNpm: versionOrNull(data.buildNpm),
     deployNode: versionOrNull(data.deployNode),
     deployNpm: versionOrNull(data.deployNpm),
+    nodeFloor: nodeFloorOrNull(data.nodeFloor),
     ...(includeLogTail ? { logTail: textOrNull(data.logTail) } : {}),
   };
 }
@@ -125,6 +132,12 @@ function readLastPullDeploy(opts = {}) {
  */
 function versionOrNull(v) {
   return typeof v === 'string' && /^v?\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(v) ? v : null;
+}
+
+/** An engines floor "X.Y.Z" (no leading v) or "unchecked", else null. */
+function nodeFloorOrNull(v) {
+  if (v === 'unchecked') return v;
+  return typeof v === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(v) ? v : null;
 }
 
 /** A non-empty string, else null ("" in the file means "not recorded"). */

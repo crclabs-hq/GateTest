@@ -24,6 +24,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/admin/pipeline-trace", label: "Pipeline trace" },
   { href: "/admin/integrations/tallrig", label: "Integrations" },
   { href: "/admin/secrets", label: "Secrets" },
+  { href: "/admin/devices", label: "Ops app" },
   { href: "/admin/hn-launch", label: "Launch" },
 ];
 
