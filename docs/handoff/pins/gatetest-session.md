@@ -23,6 +23,7 @@ Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge g
 |---|---|---|---|
 | 7110 | fix/verify-deploy-ahead | APPROVE on cf7b58ca; updated onto main (06b5740c), armed | green gate |
 | (this) | docs/ledger-2026-10-26-evening | GT-3.7, GT-3.10, GT-P.0, GT-P.1 done; GT-3.11 opened | review, green gate |
+| (not opened) | plan/gt-p2-doc-truth | GT-P.2 part 2 done: doc-truth tests with planted-contradiction controls, retired names extended; 3 stale citations listed for the owner | push, review, green gate |
 
 Since the 20:05Z note: 7101 merged as 8b11f942 and 7103 as 03ac2b60; production served 8b11f942 at 20:23Z, so the security fixes are live.
 
