@@ -6,6 +6,8 @@ Updated: 2026-10-25 17:25Z by ccanty48co@gmail.com (outgoing; next account ccant
 
 Note: the GateTest repo's default branch on Gluecron is `main` (lowercase).
 
+Live build plan: `docs/plans/build-plan.json` (reasons in `docs/BUILD-PLAN.md`) is the one register of the work and the decisions waiting on Craig; read its summary (`summarisePlan` in `src/core/build-plan.js`) after the ledger, pick the next item from it, and update it before ending the session. The ledger below keeps in-flight PR state only.
+
 ## Purpose
 Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge green PRs under the merge contract, and drive precision, recall, CI truth and the support agent forward — with builders and an independent reviewer, at most two agents at a time.
 
