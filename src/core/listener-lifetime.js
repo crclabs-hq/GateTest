@@ -1,0 +1,352 @@
+'use strict';
+/**
+ * "Can the code at this offset run again while the page is still open?" —
+ * answered from the file's own structure, for perf:event-cleanup.
+ *
+ * A listener leaks when the code that registers it can run AGAIN while the
+ * target it registered on is still alive: every re-run adds one more handler
+ * (and keeps its closure). A registration that runs a bounded number of times
+ * per page load cannot pile up, however long the page stays open, and there is
+ * no unmount to remove it in. Django's admin scripts are that shape:
+ *
+ *   function ready(fn) { … document.addEventListener("DOMContentLoaded", fn) … }
+ *   ready(function () { … Actions(actionsEls) … });          // actions.js:229-245
+ *   window.Actions = function (…) { document.addEventListener("keydown", …) … }
+ *
+ * `Actions` runs once, from a DOMContentLoaded callback, so its document
+ * listeners are the page's own, for the page's lifetime. Ten of them were a
+ * blocking "memory leak" (2026-10-21 corpus, actions.js:108-236).
+ *
+ * The same walk keeps the cases that DO pile up:
+ *
+ *   - a handler of a REPEATING event (`turbo:load`, `formset:added`, a click)
+ *     re-runs on every event — rails guides.js registers document listeners
+ *     from `document.addEventListener(event, …)` where `event` is
+ *     `'turbo:load'` once Turbo is on the page, i.e. on every Turbo visit;
+ *   - a function exported to the page (`window.X = …`, `export`) that another
+ *     source file calls — django inlines.js re-runs `DateTimeShortcuts.init()`
+ *     on every "add another" row, and each run adds `document` keyup
+ *     listeners for every date input again;
+ *   - a function nobody in the file calls (a component, `mount()`, a hook
+ *     callback handed to a framework) — its caller is unknown, so it may run
+ *     any number of times.
+ *
+ * The default answer is "can run again": a wrong "bounded" silences a real
+ * leak, a wrong "unbounded" is the finding the rule always gave.
+ *
+ * Structure is read from the MASKED text (strings and comments blanked,
+ * offsets preserved — src/core/source-strip.js), event names from the RAW
+ * text at the same offsets.
+ */
+
+const { IDENT, esc, matchForward, findFunctions, enclosingCall, rawArg, isIife, insideLoop } = require('./js-functions');
+
+// Methods that run a callback synchronously, once per element of a finite
+// collection, while the caller runs (`items.forEach(cb)`, `Array.from(x, cb)`,
+// jQuery's `$(sel).each(cb)`): bounded exactly when the caller is. Only as a
+// METHOD — a bare `every(cb)` is some function of the file's own, judged as one.
+const SYNC_ITERATOR_METHODS = new Set(['forEach', 'map', 'filter', 'some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce', 'reduceRight', 'flatMap', 'each', 'from']);
+// Callbacks run at most once per call: a promise settling (methods), one
+// timer tick or frame (platform globals, bare or on window/globalThis/self).
+// Bounded exactly when the call is. (`setInterval` repeats and is
+// deliberately absent.)
+const ONCE_PER_CALL_METHODS = new Set(['then', 'catch', 'finally']);
+const ONCE_PER_CALL_GLOBALS = new Set(['setTimeout', 'requestAnimationFrame', 'queueMicrotask', 'requestIdleCallback']);
+// Events the platform fires once per document.
+const ONE_SHOT_EVENTS = new Set(['DOMContentLoaded', 'load']);
+const GLOBAL_RECEIVER_RE = /^(?:window|document|self|globalThis)$/;
+
+/** `{ once: true }` or an event the platform fires once per document. */
+function isOneShotRegistration(masked, raw, callOpen, receiver) {
+  const opts = rawArg(masked, raw, callOpen, 2);
+  if (opts && /\bonce\s*:\s*true\b/.test(opts)) return true;
+  const evt = rawArg(masked, raw, callOpen, 0);
+  const lit = evt && /^\s*(["'`])([\w:-]+)\1\s*$/.exec(evt);
+  if (!lit || !ONE_SHOT_EVENTS.has(lit[2])) return false;
+  // `load` is once per document on the window / document; on an <img> or an
+  // XHR it fires per load.
+  return lit[2] === 'DOMContentLoaded' || !receiver || GLOBAL_RECEIVER_RE.test(receiver);
+}
+
+/**
+ * The flag of the once-guard that protects offset `idx` in `fn`, or null. The guard is
+ * the body's first statement, and it covers only what it guards (review of
+ * #6978: listeners AFTER the guard's `}` run on every call):
+ *   `if (!started) { started = true; … }` — offsets inside that block;
+ *   `if (started) return; started = true; …` — offsets after that prefix.
+ */
+/**
+ * Is `flag` only ever set to `true` in this file (its declaration aside)? A
+ * guard whose flag is reset (`stop(){ started = false }` on
+ * turbo:before-visit) re-arms, and the guarded block runs again (review of
+ * #6978, round 2). Any other assignment, compound assignment or ++/-- means
+ * the guard is not proven.
+ */
+function flagOnlySetTrue(text, flag) {
+  const re = new RegExp(`(?<![\\w$.])${esc(flag)}\\s*(?:(\\+\\+|--)|(\\|\\|=|&&=|\\?\\?=|[-+*/%&|^]=|<<=|>>>?=|\\*\\*=)|=(?![=>]))`, 'g');
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m[1] || m[2]) return false;
+    const before = text.slice(Math.max(0, m.index - 8), m.index);
+    if (/\b(?:let|var|const)\s+$/.test(before)) continue;
+    if (!/^\s*true\b/.test(text.slice(re.lastIndex, re.lastIndex + 12))) return false;
+  }
+  return true;
+}
+
+function onceGuardCovers(text, fn, idx) {
+  const start = fn.bodyStart + 1;
+  const body = text.slice(start, Math.min(fn.bodyEnd, fn.bodyStart + 400));
+  const block = new RegExp(`^\\s*if\\s*\\(\\s*!\\s*(${IDENT})\\s*\\)\\s*\\{\\s*\\1\\s*=\\s*true\\b`).exec(body);
+  if (block) {
+    if (!flagOnlySetTrue(text, block[1])) return null;
+    const open = start + block[0].indexOf('{');
+    const close = matchForward(text, open);
+    return close > 0 && idx > open && idx < close ? block[1] : null;
+  }
+  const prefix = new RegExp(`^\\s*if\\s*\\(\\s*(${IDENT})\\s*\\)\\s*\\{?\\s*return\\b[^;}]*;?\\s*\\}?\\s*\\1\\s*=\\s*true\\b`).exec(body);
+  return prefix && idx >= start + prefix[0].length && flagOnlySetTrue(text, prefix[1]) ? prefix[1] : null;
+}
+
+/**
+ * Does the script open with a "use strict" directive (after whitespace and
+ * comments)? A linear scan: a regex over leading comments backtracks
+ * across every later `*\/` in a file full of doc comments.
+ */
+function startsWithUseStrict(raw) {
+  let i = 0;
+  for (;;) {
+    while (i < raw.length && /\s/.test(raw[i])) i++;
+    if (raw.startsWith('//', i)) { const nl = raw.indexOf('\n', i); if (nl < 0) return false; i = nl + 1; continue; }
+    if (raw.startsWith('/*', i)) { const end = raw.indexOf('*/', i + 2); if (end < 0) return false; i = end + 2; continue; }
+    return /^["']use strict["']/.test(raw.slice(i, i + 13));
+  }
+}
+
+/**
+ * @param {string} masked  source with strings/comments blanked, offsets kept
+ * @param {string} raw     the same source, unmasked (event names live in strings)
+ * @param {object} [opts]
+ * @param {(name: string) => boolean} [opts.isExternallyReferenced]
+ *   does another (non-test) source file of the project name this export?
+ *   Absent: an export is assumed to be called from elsewhere.
+ */
+function createLifetimeOracle(masked, raw = masked, opts = {}) {
+  const text = masked;
+  const rawText = raw.length === masked.length ? raw : masked;
+  const externallyReferenced = opts.isExternallyReferenced || (() => true);
+  const fns = findFunctions(text);
+  const memo = new Map();
+  const byName = new Map();
+  for (const fn of fns) {
+    if (!fn.name) continue;
+    if (!byName.has(fn.name)) byName.set(fn.name, []);
+    byName.get(fn.name).push(fn);
+  }
+
+  const innermost = (idx) => {
+    let best = null;
+    for (const fn of fns) {
+      // A block body starts at its `{`; an expression body (`() => fn()`)
+      // starts at its first token, which is inside it.
+      const inside = (fn.expression ? fn.bodyStart <= idx : fn.bodyStart < idx) && idx <= fn.bodyEnd;
+      if (inside && (!best || fn.bodyStart > best.bodyStart)) best = fn;
+    }
+    return best;
+  };
+
+  // A classic (non-module) script shares its top-level bindings with every
+  // other script on the page: a flag declared there with var/let/const — or
+  // never declared — is a page global another file can reset (review of
+  // #6978, round 3). Such a guard holds only when no other file names the
+  // flag. A module's or a CommonJS file's bindings are private to it.
+  const isModule = /(?:^|[;\n{}])\s*(?:import\s*[\w{*]|import\s*\(|export\s)|\bmodule\.exports\b|\bexports\.[\w$]+\s*=|\brequire\s*\(/.test(text);
+  const strict = startsWithUseStrict(rawText);
+  let depthPrefix = null;
+  const braceDepth = (idx) => {
+    if (!depthPrefix) {
+      depthPrefix = new Int32Array(text.length + 1);
+      let d = 0;
+      for (let i = 0; i < text.length; i++) {
+        depthPrefix[i] = d;
+        if (text[i] === '{') d++;
+        else if (text[i] === '}') d--;
+      }
+      depthPrefix[text.length] = d;
+    }
+    return depthPrefix[idx];
+  };
+  // The declaration of `name` in this file: { kind, at }, or kind 'undeclared'.
+  const declarations = new Map();
+  const declarationOf = (name) => {
+    if (!declarations.has(name)) {
+      const d = new RegExp(`\\b(var|let|const|class|function)\\s+${esc(name)}\\b`).exec(text);
+      declarations.set(name, d ? { kind: d[1], at: d.index } : { kind: 'undeclared', at: -1 });
+    }
+    return declarations.get(name);
+  };
+  // Is this binding shared with every other classic script on the page? A
+  // `var` outside any function, a top-level let/const/class/function, a
+  // function declared in a block of a sloppy-mode script (Annex B hoists
+  // it), and an undeclared name all are; a module's bindings never are.
+  function isPageGlobal(kind, at) {
+    if (isModule) return false;
+    if (kind === 'undeclared') return true;
+    if (innermost(at)) return false;
+    if (kind === 'var') return true;
+    if (kind === 'function') return braceDepth(at) === 0 || !strict;
+    return braceDepth(at) === 0;
+  }
+  function flagIsPrivate(flag) {
+    if (isModule) return true;
+    const decl = declarationOf(flag);
+    return !isPageGlobal(decl.kind, decl.at) || !externallyReferenced(flag);
+  }
+
+  function positionBounded(idx, depth) {
+    if (depth > 12) return false;
+    const fn = innermost(idx);
+    if (!fn) return true;
+    const flag = onceGuardCovers(text, fn, idx);
+    if (flag && flagIsPrivate(flag)) return true;
+    return fnBounded(fn, depth + 1);
+  }
+
+  // Does every use of parameter `p` inside `g` invoke it at most once per
+  // call of `g` — a direct call, or a one-shot event registration, made by
+  // `g` ITSELF? A use inside a function nested in `g` (a turbo:load arrow, a
+  // setInterval callback) runs whenever that function runs (review of #6978).
+  function paramInvokedOnce(g, p) {
+    if (!p) return false;
+    const body = text.slice(g.bodyStart, g.bodyEnd + 1);
+    const re = new RegExp(`(?<![\\w$.])${esc(p)}(?![\\w$])`, 'g');
+    let m;
+    let uses = 0;
+    while ((m = re.exec(body)) !== null) {
+      uses++;
+      const at = g.bodyStart + m.index;
+      if (innermost(at) !== g) return false;
+      if (insideLoop(text, g.bodyStart, g.bodyEnd, at)) return false;
+      if (/^\s*\(/.test(text.slice(at + p.length, at + p.length + 4))) continue;
+      const call = enclosingCall(text, at);
+      if (call && call.argIndex === 1 && /(?:^|\.)addEventListener$/.test(call.callee || '')
+        && isOneShotRegistration(text, rawText, call.callOpen, call.callee.split('.').slice(0, -1).join('.'))) continue;
+      return false;
+    }
+    return uses > 0;
+  }
+
+  function argumentBounded(call, depth) {
+    const callee = call.callee || '';
+    const last = callee.split('.').pop();
+    if (last === 'addEventListener') {
+      if (call.argIndex !== 1) return false;
+      const receiver = callee.split('.').slice(0, -1).join('.');
+      return isOneShotRegistration(text, rawText, call.callOpen, receiver);
+    }
+    // jQuery's DOM-ready: `$(fn)`, `jQuery(fn)`, `$(document).ready(fn)`.
+    if ((callee === '$' || callee === 'jQuery') && call.argIndex === 0) return true;
+    if (callee === 'ready' && call.argIndex === 0) {
+      const recv = text.slice(Math.max(0, call.calleeEnd - 5 - 40), call.calleeEnd - 4);
+      if (/(?:\$|jQuery)\s*\(\s*document\s*\)\s*\.\s*$/.test(recv)) return true;
+    }
+    // `a.b.forEach(` or `$(sel).each(` / `fetch(u).then(`: a method call.
+    const calleeStart = call.calleeEnd - callee.length + 1;
+    const isMethod = callee.includes('.') || /[)\]]\s*\.\s*$/.test(text.slice(Math.max(0, calleeStart - 40), calleeStart));
+    const globalCall = !callee.includes('.') || /^(?:window|globalThis|self)\.[\w$]+$/.test(callee);
+    if (isMethod && (SYNC_ITERATOR_METHODS.has(last) || ONCE_PER_CALL_METHODS.has(last))) return positionBounded(call.callOpen, depth);
+    if (globalCall && ONCE_PER_CALL_GLOBALS.has(last)) return positionBounded(call.callOpen, depth);
+    // A same-file helper that calls its callback at most once per call
+    // (actions.js `ready(fn)`): bounded when this call is.
+    if (callee && !callee.includes('.')) {
+      const defs = byName.get(callee) || [];
+      if (defs.length === 1 && paramInvokedOnce(defs[0], defs[0].params[call.argIndex])) return positionBounded(call.callOpen, depth);
+    }
+    return false;
+  }
+
+  function referencesBounded(fn, depth) {
+    const owner = fn.owner;
+    const isCtor = owner && owner.isClass && fn.name === 'constructor';
+    const refName = isCtor ? owner.name : fn.name;
+    let exportName = fn.exportName || (owner && owner.exportName) || null;
+    // A function bound to a page global of a classic script can be called by
+    // any other script, exactly like a `window.X =` export (round 3).
+    if (!exportName && fn.declKind && !isModule) {
+      const decl = fn.declKind === 'assign' ? declarationOf(fn.name) : { kind: fn.declKind, at: fn.declAt };
+      if (isPageGlobal(decl.kind, decl.at)) exportName = fn.name;
+    }
+    if (exportName && externallyReferenced(exportName)) return false;
+    // A method of a container exported to the page under a name another file uses.
+    if (owner && !owner.isClass && owner.exportName == null) {
+      const winExport = new RegExp(`\\b(?:window|globalThis|self)\\s*\\.\\s*(${IDENT})\\s*=\\s*${esc(owner.name)}\\b`).exec(text);
+      if (winExport && externallyReferenced(winExport[1])) return false;
+    }
+    const re = new RegExp(`(?<![\\w$])${esc(refName)}(?![\\w$])`, 'g');
+    let m;
+    let refs = 0;
+    while ((m = re.exec(text)) !== null) {
+      const at = m.index;
+      if (at === fn.nameAt) continue;
+      if (isCtor && owner && text.slice(Math.max(0, at - 8), at).match(/\bclass\s+$/)) continue;
+      const lineStart = text.lastIndexOf('\n', at) + 1;
+      const lineEnd = text.indexOf('\n', at);
+      const line = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
+      // `window.X = X;` / `export { X }` — the export itself, judged above.
+      if (new RegExp(`^\\s*(?:window|globalThis|self|exports|module\\.exports)\\s*\\.\\s*${IDENT}\\s*=\\s*${esc(refName)}\\s*;?\\s*$`).test(line)) continue;
+      if (/^\s*export\s*\{[^}]*\}\s*;?\s*$/.test(line)) { if (externallyReferenced(refName)) return false; continue; }
+      refs++;
+      const after = text.slice(at + refName.length, at + refName.length + 4);
+      if (/^\s*\(/.test(after)) {
+        if (isCtor && !/\bnew\s+$/.test(text.slice(Math.max(0, at - 10), at))) return false;
+        if (!positionBounded(at, depth)) return false;
+        continue;
+      }
+      // Passed as a value: bounded only as the handler of a one-shot event or
+      // the callback of a bounded iteration.
+      let start = at;
+      const qual = new RegExp(`(${IDENT}\\s*\\.\\s*)+$`).exec(text.slice(Math.max(0, at - 120), at));
+      if (qual) start = at - qual[0].length;
+      const call = enclosingCall(text, start);
+      if (!call) return false;
+      if (!argumentBounded(call, depth)) return false;
+    }
+    return refs > 0;
+  }
+
+  function fnBounded(fn, depth) {
+    if (memo.has(fn)) return memo.get(fn);
+    memo.set(fn, false); // a cycle is "unbounded" until proven otherwise
+    let verdict = false;
+    if (isIife(text, fn)) verdict = positionBounded(fn.head, depth);
+    else {
+      const call = enclosingCall(text, fn.head);
+      if (call) verdict = argumentBounded(call, depth);
+      else if (fn.name) verdict = referencesBounded(fn, depth);
+    }
+    memo.set(fn, verdict);
+    return verdict;
+  }
+
+  return {
+    /** True when the code at `idx` runs a bounded number of times per page load. */
+    runsBoundedly(idx) { return positionBounded(idx, 0); },
+    /**
+     * True when the code at `idx` runs while the script itself is being
+     * evaluated: top level, or only inside immediately-invoked functions —
+     * before a `<head>` script returns control to the parser.
+     */
+    runsAtEvaluation(idx) {
+      for (let fn = innermost(idx); fn; fn = innermost(fn.head)) {
+        if (!isIife(text, fn)) return false;
+      }
+      return true;
+    },
+    /** The innermost function containing `idx`, or null at top level. */
+    enclosingFunction(idx) { return innermost(idx); },
+    /** Every function found, with its name and body offsets. */
+    functions() { return fns; },
+  };
+}
+
+module.exports = { createLifetimeOracle };

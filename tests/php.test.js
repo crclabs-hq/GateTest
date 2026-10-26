@@ -59,9 +59,13 @@ describe('PhpModule — a method DEFINITION named eval is not a call', () => {
   let tmp;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-php-evaldef-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
-  it('public function eval($script, ...) is quiet; eval(var_export(...)) still fires', async () => {
+  // The still-fires call here used to be `eval(var_export($value, true).";")`.
+  // That is a var_export round-trip, proven harmless since 2026-10-24
+  // (tests/php-eval-var-export.test.js, laravel ConfigCacheCommand.php:75),
+  // so the call this control keeps firing is a plain eval of a parameter.
+  it('public function eval($script, ...) is quiet; a real eval($value) call still fires', async () => {
     fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(tmp, 'src', 'Conn.php'), '<?php\nclass Conn {\n    public function eval($script, $numberOfKeys, ...$arguments) { return $this->client->eval($script); }\n    public function cache($value) { eval(var_export($value, true).";"); }\n}\n');
+    fs.writeFileSync(path.join(tmp, 'src', 'Conn.php'), '<?php\nclass Conn {\n    public function eval($script, $numberOfKeys, ...$arguments) { return $this->client->eval($script); }\n    public function cache($value) { eval($value); }\n}\n');
     const result = makeResult();
     await new PhpModule().run(result, { projectRoot: tmp });
     const hits = result.checks.filter((c) => !c.passed && /php:eval/.test(c.name));

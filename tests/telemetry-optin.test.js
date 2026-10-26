@@ -8,6 +8,7 @@
  */
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -20,7 +21,7 @@ const notice = require('../src/core/telemetry-notice');
 const { resolveTelemetry, TELEMETRY_DEFAULT, recordFieldNames } = scanTelemetry;
 
 function project(cfg) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-optin-'));
+  const dir = makeTempDir('gt-optin-');
   if (cfg !== undefined) fs.writeFileSync(path.join(dir, '.gatetest.json'), JSON.stringify(cfg));
   return dir;
 }
@@ -131,7 +132,7 @@ describe('telemetry opt-in — uploader host guard', () => {
 
 describe('telemetry opt-in — first-run notice', () => {
   function markerPath() {
-    return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-notice-')), 'sub', '.telemetry-notice-shown');
+    return path.join(makeTempDir('gt-notice-'), 'sub', '.telemetry-notice-shown');
   }
   const allowed = { host: 'gatetest.io', allowed: true, url: 'https://gatetest.io/api/telemetry/scan' };
 

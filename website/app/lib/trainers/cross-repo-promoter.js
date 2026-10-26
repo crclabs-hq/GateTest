@@ -50,6 +50,7 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
 const RecipePromoter = require('./recipe-promoter.js');
+const { notCheckedLines, carryForward } = require('./not-checked.js');
 
 const DEFAULT_CORPUS_DIR = path.join(os.homedir(), '.gatetest', 'cross-repo-corpus');
 const MAX_VECTORS_PER_RUN = 50;
@@ -298,6 +299,8 @@ async function promote(opts = {}) {
     generatedAt: new Date().toISOString(),
     sourceRepoHash,
     corpusDir,
+    // Proposals come from recipe-promoter; its gaps are this report's gaps.
+    notChecked: carryForward(recipeReport, ['session-fixes']),
     proposalsConsidered: recipeReport.proposalsTotal,
     promoted: 0,
     skippedLowQuality: 0,
@@ -306,6 +309,7 @@ async function promote(opts = {}) {
   };
 
   if (!ensureCorpusDir(corpusDir)) {
+    result.notChecked.push({ input: 'cross-repo-corpus', reason: `could not create ${corpusDir}, so no vector was written` });
     return result;
   }
 
@@ -341,6 +345,11 @@ function renderMarkdown(report) {
   lines.push(`Corpus dir: \`${report.corpusDir}\``);
   lines.push(`Considered: **${report.proposalsConsidered}** — promoted: **${report.promoted}**, low-quality skipped: **${report.skippedLowQuality}**, write-failed: **${report.skippedWriteFailed}**`);
   lines.push('');
+  lines.push(...notCheckedLines(report.notChecked));
+  if (report.vectors.length === 0 && (report.notChecked || []).length > 0) {
+    lines.push('_NOT CHECKED: nothing was promoted, because of the gap listed above._');
+    return lines.join('\n');
+  }
   if (report.vectors.length === 0) {
     lines.push('_No vectors promoted this run._');
     return lines.join('\n');

@@ -60,6 +60,7 @@ class SeoModule extends BaseModule {
     // not even websites. A fragment is skipped, counted, and reported once
     // as info; it is never a finding.
     let fragmentsSkipped = 0;
+    let localToolPages = 0;
     let pagesChecked = 0;
     for (const file of htmlFiles) {
       const relPath = repoRelative(projectRoot, file);
@@ -68,6 +69,11 @@ class SeoModule extends BaseModule {
       // Library examples/ and sandbox/ are documentation on any repo.
       // Scope, not severity — see src/core/scan-scope.js.
       if (isNonUserFacingPage(normalised)) continue;
+      // A local command's own UI is opened on localhost, never crawled.
+      if (this._isLocalToolPage(projectRoot, file)) {
+        localToolPages++;
+        continue;
+      }
       const content = fs.readFileSync(file, 'utf-8');
       if (!SeoModule.isFullDocument(normalised, content)) {
         fragmentsSkipped++;
@@ -97,6 +103,11 @@ class SeoModule extends BaseModule {
       });
     }
 
+    if (localToolPages > 0) {
+      result.addCheck('seo:local-tool-pages', true, {
+        message: `${localToolPages} page(s) skipped — the UI of a local command (an unpublished package whose deliverable is a bin), opened on localhost and never crawled`,
+      });
+    }
     if (fragmentsSkipped > 0) {
       result.addCheck('seo:fragments', true, {
         message: `${fragmentsSkipped} HTML fragment/template file(s) skipped — metadata is checked on full documents only`,
@@ -105,6 +116,45 @@ class SeoModule extends BaseModule {
     if (htmlFiles.length === 0) {
       result.addCheck('seo:files', true, { message: 'No HTML files to check' });
     }
+  }
+
+  /**
+   * Is this page the UI of a local command? Its nearest package.json (walking
+   * up, no further than the project root) is never published
+   * (`"private": true`) and delivers a command (`"bin"`): the page is what
+   * that command opens on localhost — prisma apps/lsp-playground ("Private
+   * dev playground: opens a PSL file in a browser Monaco editor",
+   * bin psl-playground). No crawler requests it, so a meta description or an
+   * <h1> written for search results serves no one. Both facts are required:
+   * every app in a JS monorepo is `private` and IS deployed, and a published
+   * CLI may ship a docs site.
+   */
+  _isLocalToolPage(projectRoot, file) {
+    if (!this._pkgCache || this._pkgCacheRoot !== projectRoot) {
+      this._pkgCacheRoot = projectRoot;
+      this._pkgCache = new Map();
+    }
+    const root = path.resolve(projectRoot);
+    let dir = path.dirname(path.resolve(file));
+    const visited = [];
+    let verdict = false;
+    while (dir.startsWith(root)) {
+      if (this._pkgCache.has(dir)) { verdict = this._pkgCache.get(dir); break; }
+      visited.push(dir);
+      const pkgPath = path.join(dir, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        try {
+          const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+          const hasBin = typeof pkg.bin === 'string' ? pkg.bin.length > 0 : Boolean(pkg.bin && typeof pkg.bin === 'object' && Object.keys(pkg.bin).length > 0);
+          verdict = pkg.private === true && hasBin;
+        } catch { verdict = false; }
+        break;
+      }
+      if (dir === root) break;
+      dir = path.dirname(dir);
+    }
+    for (const d of visited) this._pkgCache.set(d, verdict);
+    return verdict;
   }
 
   /**

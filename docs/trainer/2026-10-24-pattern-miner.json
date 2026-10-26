@@ -1,0 +1,221 @@
+{
+  "generatedAt": "2026-10-24T04:27:12.490Z",
+  "inputs": {
+    "sessionFixCount": 288,
+    "fixAttemptCount": 7368,
+    "mcpEventCount": 105
+  },
+  "topModulesByFixCount": [
+    {
+      "module": "admin",
+      "count": 13
+    },
+    {
+      "module": "security",
+      "count": 13
+    },
+    {
+      "module": "website",
+      "count": 11
+    },
+    {
+      "module": "engine",
+      "count": 7
+    },
+    {
+      "module": "(unattributed)",
+      "count": 7
+    },
+    {
+      "module": "deploy",
+      "count": 7
+    },
+    {
+      "module": "secrets",
+      "count": 7
+    },
+    {
+      "module": "onboarding",
+      "count": 6
+    },
+    {
+      "module": "accessibility",
+      "count": 6
+    },
+    {
+      "module": "cli",
+      "count": 6
+    }
+  ],
+  "topRuleKeysByAttempts": [
+    {
+      "ruleKey": "totally-novel-rule",
+      "attempts": 2492
+    },
+    {
+      "ruleKey": "js-reject-unauthorized",
+      "attempts": 445
+    },
+    {
+      "ruleKey": "missing-header",
+      "attempts": 445
+    },
+    {
+      "ruleKey": "rule-A",
+      "attempts": 445
+    },
+    {
+      "ruleKey": "novel-rule-x",
+      "attempts": 445
+    },
+    {
+      "ruleKey": "no-such-rule",
+      "attempts": 445
+    },
+    {
+      "ruleKey": "test-rule-key",
+      "attempts": 445
+    },
+    {
+      "ruleKey": "(unspecified)",
+      "attempts": 356
+    },
+    {
+      "ruleKey": "py-float-cast",
+      "attempts": 356
+    },
+    {
+      "ruleKey": "add() returns the wrong value",
+      "attempts": 178
+    }
+  ],
+  "recurringSubjects": [
+    {
+      "pattern": "fix(website): changelog page casts the gener",
+      "hits": 4,
+      "sampleShas": [
+        "c2d74c86440893b4ff25bd7a83ef1b9e24a5f81b",
+        "dccca5b4dac31a48fbc1f7c6fb28522293c35987",
+        "ed467cca174c3592544091fcd693799660d9a7b1",
+        "8cb7b5b02537128ba697668dcd0474f28f5aa07b"
+      ]
+    },
+    {
+      "pattern": "fix(cli): one pre-scan line honours both",
+      "hits": 3,
+      "sampleShas": [
+        "2978aa435247184520eb4e46c8b292995bede2ac",
+        "6af34faa8209013d2d5e70f9b89d6ee74c06acbc",
+        "8540f2801e8628cc41ccb5cfaaeca67d57817d10"
+      ]
+    },
+    {
+      "pattern": "fix(gitignore): env contract files stay in sco",
+      "hits": 3,
+      "sampleShas": [
+        "d47e3f842494cbc0c364dc5c00598d21b3444b55",
+        "f7d4237934df563191222dd5e1fbf25e74483fb0",
+        "c46e89a723ad5b07f1d0a3315e089aa9e958975e"
+      ]
+    }
+  ],
+  "underTestedModules": [],
+  "layerStats": {
+    "layers": {
+      "ast": {
+        "attempts": 801,
+        "successes": 0
+      },
+      "rule": {
+        "attempts": 801,
+        "successes": 0
+      },
+      "recipe": {
+        "attempts": 801,
+        "successes": 0
+      },
+      "claude": {
+        "attempts": 4164,
+        "successes": 3096
+      },
+      "null": {
+        "attempts": 801,
+        "successes": 0
+      }
+    },
+    "total": 7368,
+    "claudeShare": 0.565,
+    "deterministicShare": 0.326
+  },
+  "mcpUsage": {
+    "totalCalls": 105,
+    "tools": [
+      {
+        "tool": "scan_local",
+        "calls": 70,
+        "successRate": 1,
+        "avgLatencyMs": 105,
+        "gatedDenials": 0
+      },
+      {
+        "tool": "run_module",
+        "calls": 35,
+        "successRate": 1,
+        "avgLatencyMs": 2,
+        "gatedDenials": 0
+      }
+    ],
+    "neverCalled": [
+      "scan_url",
+      "check_health",
+      "list_modules",
+      "get_badge"
+    ],
+    "highFailTools": []
+  },
+  "recommendations": [
+    {
+      "kind": "investigate-module",
+      "module": "admin",
+      "reason": "13 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "security",
+      "reason": "13 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "website",
+      "reason": "11 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "candidate-recipe",
+      "pattern": "fix(website): changelog page casts the gener",
+      "hits": 4,
+      "reason": "4 commits with this signature — convert to deterministic recipe"
+    },
+    {
+      "kind": "candidate-recipe",
+      "pattern": "fix(cli): one pre-scan line honours both",
+      "hits": 3,
+      "reason": "3 commits with this signature — convert to deterministic recipe"
+    },
+    {
+      "kind": "candidate-recipe",
+      "pattern": "fix(gitignore): env contract files stay in sco",
+      "hits": 3,
+      "reason": "3 commits with this signature — convert to deterministic recipe"
+    },
+    {
+      "kind": "mcp-never-called",
+      "tools": [
+        "scan_url",
+        "check_health",
+        "list_modules",
+        "get_badge"
+      ],
+      "reason": "Free MCP tools never invoked: scan_url, check_health, list_modules, get_badge — improve discoverability (prompts endpoint, description, /mcp page)"
+    }
+  ]
+}

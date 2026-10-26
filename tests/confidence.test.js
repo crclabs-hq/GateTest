@@ -720,3 +720,43 @@ test('language dispatch: the same bytes in a JavaScript file ARE inside the comm
   const r = scoreFinding({ filePath: 'src/x.js', ruleKey: 'shell:eval-var', module: 'shell', line: 6, sourceText: GRADLEW_SHAPE });
   assert.equal((r.signals || []).includes('inside block comment'), true, JSON.stringify(r));
 });
+
+// =============================================================================
+// isBlockingCheck — ONE definition of "this check is in the gate's blocking
+// count" (PR 6974 round-2 review ab0ca7bb): not suppressed, not overridden by
+// an accepted risk, and isBlockingFinding at the threshold under the
+// model-verdict policy. src/core/runner.js (blockingErrorChecks, the
+// "Errors: N blocking" line) and src/core/confidence-calibration.js
+// (findingsFromReport's `blocking`, which the real-world corpus subtracts by)
+// both call it; neither may re-compose it.
+// =============================================================================
+const { describe, it } = require('node:test');
+
+describe('isBlockingCheck — the gate\'s blocking count, one definition', () => {
+  const { isBlockingCheck, BLOCK_THRESHOLD: T } = require('../src/core/confidence');
+  const c = (extra) => ({ severity: 'error', confidence: 1, ...extra });
+  it('blocks a confident error and nothing that is suppressed, overridden, soft, passed or a warning', () => {
+    assert.equal(isBlockingCheck(c({})), true);
+    assert.equal(isBlockingCheck(c({ confidence: T })), true);
+    assert.equal(isBlockingCheck(c({ confidence: T - 0.01 })), false);
+    assert.equal(isBlockingCheck(c({ suppressed: true })), false);
+    assert.equal(isBlockingCheck(c({ overriddenBy: 'risk-1' })), false);
+    assert.equal(isBlockingCheck(c({ passed: true })), false);
+    assert.equal(isBlockingCheck(c({ severity: 'warning' })), false);
+    assert.equal(isBlockingCheck(null), false);
+  });
+  it('a model-judged finding blocks only under modelVerdictsBlock; a threshold is honoured', () => {
+    assert.equal(isBlockingCheck(c({ verdictSource: 'model' })), false);
+    assert.equal(isBlockingCheck(c({ verdictSource: 'model' }), undefined, true), true);
+    assert.equal(isBlockingCheck(c({ confidence: 0.8 }), 0.9), false);
+  });
+  it('runner.js and confidence-calibration.js call it and hold no private copy of the composition', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    for (const f of ['src/core/runner.js', 'src/core/confidence-calibration.js']) {
+      const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+      assert.match(src, /isBlockingCheck\(/, `${f} calls isBlockingCheck`);
+      assert.doesNotMatch(src, /!\s*\w+\.suppressed\s*&&\s*!\s*\w+\.overriddenBy\s*&&\s*isBlockingFinding/, `${f} re-composes the predicate`);
+    }
+  });
+});

@@ -1,0 +1,15 @@
+{
+  "title": "AES requested without a mode (ECB by default)",
+  "source": {
+    "title": "Find Security Bugs — ECB_MODE",
+    "url": "https://find-sec-bugs.github.io/bugs.htm#ECB_MODE"
+  },
+  "cwe": "CWE-327",
+  "bad": [
+    "bad.java"
+  ],
+  "quiet": [
+    "quiet.java"
+  ],
+  "quietIdiom": "AES/GCM/NoPadding, and RSA/ECB/OAEP, where \"ECB\" names no block mode"
+}

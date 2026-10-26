@@ -12,13 +12,23 @@
  * never stops — and every would-be action is recorded 'skipped' so the
  * operator sees exactly what the medic wanted to do.
  *
- * Budget: phase 1 spends no AI tokens at all — probes are reads, repairs
- * are a re-probe and a receipted email. The surgeon/fixer rungs (folding
- * the existing sentry-heal and CI-fixer under medic budgets) are phase 2
- * and arrive with their own config-not-literal caps.
+ * Budget: probes are reads; rerun-probe and escalate spend nothing. The
+ * AI-spending rungs are the surgeon (KI #119 rung a part 1, 2026-10-24)
+ * and the fixer (rung a part 2, same day), and both run under
+ * lib/medic/budget.js: each rung's own control (`surgeon`, `fixer` — off
+ * by default), the Meter 3 platform ceiling, the medic's ONE daily cap
+ * (GATETEST_MEDIC_DAILY_AI_BUDGET_USD — unset means both rungs are
+ * disabled) and a per-sweep cap (rows for the surgeon, one run for the
+ * fixer).
+ *
+ * deps: { sql, fetchJson, deliver, env, now, mailTransport, fetch, gluecron }
+ * — `fetch` and `gluecron` (lib/gluecron-client.ts, built by the host tick)
+ * are what the rungs read, spend and propose through; absent, each records
+ * why and escalates (and ci:main-red is not_checked).
  */
 
 const store = require('./store');
+const healStore = require('../heal/store');
 const { MEDIC_CASES } = require('./cases');
 const { REPAIR_ACTIONS, actionsForCase } = require('./repair-registry');
 
@@ -69,6 +79,13 @@ async function runMedicSweep(deps) {
   const d = { ...deps, now };
   try {
     await store.ensureMedicTables(d.sql);
+    // heal_log is the intake the medic consumes (errors:production + the
+    // surgeon, ci:main-red + the fixer); its schema has one home,
+    // lib/heal/store.js, shared with the Sentry webhook that writes it. Its
+    // answer — whether the (kind, source_id) unique index could exist, or
+    // how many duplicate keys stop it — rides on the sweep summary so the
+    // tick's response reports it (review of PR 6967, note 1).
+    const healSchema = await healStore.ensureHealLogTable(d.sql);
 
     const last = await store.lastRunStartedAt(d.sql);
     if (last && now.getTime() - last.getTime() < store.SWEEP_MIN_INTERVAL_MINUTES * 60_000) {
@@ -86,6 +103,9 @@ async function runMedicSweep(deps) {
 
       const actions = [];
       if (verdict.status === 'fail') {
+        // Each rung sees what the rungs before it did (the escalation
+        // email carries the surgeon's diagnosis when it could not propose).
+        const priorActions = [];
         for (const actionId of actionsForCase(medicCase.id)) {
           const action = REPAIR_ACTIONS[actionId];
           if (!action) continue;
@@ -103,12 +123,14 @@ async function runMedicSweep(deps) {
           }
           const outcome = await action.execute(d, {
             caseId: medicCase.id,
+            runId,
             reason: verdict.reason,
             evidence: verdict.evidence,
             // Escalation fires in the same sweep the red is found, so
             // red-since ≈ now; the board row carries the durable value.
             redSince: null,
             runProbe: () => runProbeSafely(medicCase, d),
+            priorActions: priorActions.slice(),
           });
           await store.recordAction(d.sql, {
             runId,
@@ -119,13 +141,20 @@ async function runMedicSweep(deps) {
             now: new Date(),
           });
           actions.push({ actionId, status: outcome.status });
-          // Verification is the registry's contract: rerun-probe hands back
-          // the second verdict, and a pass means the red was a flap — the
-          // board records the recovery and the escalate rung never fires.
-          if (outcome.verdict && outcome.verdict.status === 'pass') {
+          priorActions.push({ actionId, status: outcome.status, detail: outcome.detail });
+          // Verification is the registry's contract: an action hands back
+          // the re-probed verdict, and a pass means the red is cleared (a
+          // flap, or every observed row proposed) — the board records the
+          // recovery and the escalate rung never fires. A rung that took
+          // everything it was allowed to and still sees red (`settled`)
+          // keeps the red for its own next sweep rather than paging. A
+          // re-probe that could not run (not_checked) never overwrites the
+          // measured red.
+          if (outcome.verdict && (outcome.verdict.status === 'pass' || outcome.verdict.status === 'fail')) {
             verdict = outcome.verdict;
-            break;
           }
+          if (verdict.status === 'pass') break;
+          if (outcome.status === 'done' && outcome.settled === true) break;
         }
       }
 
@@ -150,7 +179,7 @@ async function runMedicSweep(deps) {
       now: new Date(),
     });
 
-    return { ran: true, runId, casesTotal: MEDIC_CASES.length, reds, notChecked, autopilot, results };
+    return { ran: true, runId, casesTotal: MEDIC_CASES.length, reds, notChecked, autopilot, healLog: healSchema, results };
   } catch (err) {
     // The medic observes the platform; it must never become its outage.
     return {

@@ -57,6 +57,8 @@ const catalogue = require("@/app/lib/env-catalogue") as {
   IMPORTANT: Array<{ name: string; why: string }>;
   OPTIONAL: string[];
   isSet: (name: string, env: Record<string, string | undefined>) => boolean;
+  ready: (env: Record<string, string | undefined>) => { ready: boolean; missing: Array<{ name: string; why: string }> };
+  catalogueId: (name: string) => string;
 };
 
 // Vars whose absence BREAKS a core user flow (scan / auth / payment).
@@ -99,9 +101,10 @@ export async function GET(req: NextRequest) {
   const authed = isAuthorisedTick({ cronHeader, isAdmin: isAdminRequest(req), env: process.env });
 
   if (!authed) {
-    // Same REQUIRED list, same isSet() validity check as the full body below
-    // — only the verdict is exposed, never which variable or why.
-    const healthy = REQUIRED.every((v) => isSet(v.name));
+    // The same catalogue.ready() as the full body below (and as the
+    // /admin/health self-test) — only the verdict is exposed, never which
+    // variable or why.
+    const healthy = catalogue.ready(process.env as Record<string, string | undefined>).ready;
     const stamp = engineBuild.buildStamp();
     return NextResponse.json(
       {
@@ -115,11 +118,19 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  // Everything below is the authenticated, full operator body. Vendor-named variables are reported under a neutral
-  // label so the response never says which AI provider the engine uses; the
-  // entry (and its `why`) stays so the readiness probe still fails on it.
-  const publicName = (name: string) => (/ANTHROPIC|OPENAI|CLAUDE/i.test(name) ? "AI_PROVIDER_API_KEY" : name);
-  const missing = REQUIRED.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));
+  // Everything below is the authenticated, full operator body. Vendor-named
+  // variables are reported under their console id (env-catalogue.js
+  // catalogueId — the ONE namer: the admin Overview and /admin/secrets/<id>
+  // use the same id), so the response never says which AI provider the engine
+  // uses; the entry (and its `why`) stays so the readiness probe still fails
+  // on it. Was a route-private regex rename of both vendor keys to one shared
+  // label: the Overview called the same missing key AI_API_KEY, and the
+  // label's /admin/secrets/<label> page resolved to nothing (review of
+  // Gluecron #6490).
+  const publicName = (name: string) => catalogue.catalogueId(name);
+  // One definition of Ready (env-catalogue.js ready()), shared with /admin/health.
+  const verdict = catalogue.ready(process.env as Record<string, string | undefined>);
+  const missing = verdict.missing.map((v) => ({ name: publicName(v.name), why: v.why }));
   const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));
   const optionalMissing = OPTIONAL.filter((n) => !isSet(n)).map(publicName);
 
@@ -161,7 +172,7 @@ export async function GET(req: NextRequest) {
       ? "Stripe is in TEST mode in production — real customer cards will fail. Swap to sk_live_ keys."
       : null;
 
-  const ready = missing.length === 0;
+  const ready = verdict.ready;
 
   // Queue posture (advancement #11: "queue depth on /api/status") — the
   // number that says whether pushes are actually being scanned. Bounded:
@@ -193,7 +204,7 @@ export async function GET(req: NextRequest) {
       missing_important: importantMissing.map((v) => ({ name: v.name, why: v.why })),
       // Set, but not real. Never echoes the value — only the name and why it
       // cannot be genuine.
-      invalid_placeholders: placeholders,
+      invalid_placeholders: placeholders.map((p: { name: string; reason: string }) => ({ ...p, name: publicName(p.name) })),
       missing_optional: optionalMissing,
       stripe: { mode: stripeMode, warning: stripeWarning },
       // Brand each platform variable resolves from (tallrig / legacy),

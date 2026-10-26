@@ -11,6 +11,7 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('../helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -25,7 +26,7 @@ const bridge = require(path.join(EXT_DIR, 'engine', 'engine-bridge.js'));
 // here points that at a throwaway buffer (telemetryFilePath: no write to the
 // developer's ~/.gatetest, no upload); the telemetry tests read the buffer.
 function scratchBuffer() {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ext-tel-')), 'scan-findings.jsonl');
+  return path.join(makeTempDir('gt-ext-tel-'), 'scan-findings.jsonl');
 }
 
 function runWorker(workerData, env = bridge.editorScanEnv()) {

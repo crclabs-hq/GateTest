@@ -12,7 +12,7 @@ interface PreviewResult {
   ok: boolean;
   repo?: string;
   durationMs?: number;
-  findings?: { module: string; severity: "error" | "warning" | "info"; file: string | null; line: number | null; message: string }[];
+  findings?: { module: string; band?: "blocking" | "held" | "warning" | "info"; severity: "error" | "warning" | "info"; file: string | null; line: number | null; message: string }[];
   moduleSummary?: { module: string; status: string; issues: number }[];
   total?: number;
   truncated?: boolean;
@@ -136,7 +136,7 @@ function PreviewPageContent() {
       <PageHero
         eyebrow="Free preview · no card · no signup"
         title={<>Real bugs. Real repos. <span className="text-accent">Right now.</span></>}
-        lede="GateTest runs the Quick tier's modules on the same engine the CLI runs and the precision page measures — against any public GitHub repo — and shows you up to 5 findings, blockers first. Scanned in memory. Never stored."
+        lede="GateTest runs the free suite on the same engine the CLI runs and the precision page measures — against any public GitHub repo — and shows you up to 5 findings, blockers first. Scanned in memory. Never stored."
         actions={
           <div className="w-full max-w-2xl">
             <form onSubmit={handleSubmit}>
@@ -204,7 +204,7 @@ function PreviewPageContent() {
               <div className="w-3 h-3 rounded-full bg-warning/80" />
               <div className="w-3 h-3 rounded-full bg-success/80" />
               <span className="ml-3 text-xs text-panel-muted font-mono truncate">
-                gatetest preview · quick tier · {repoUrl.replace("https://github.com/", "")}
+                gatetest preview · free suite · {repoUrl.replace("https://github.com/", "")}
               </span>
             </div>
             <div className="p-5 font-mono text-sm space-y-2">

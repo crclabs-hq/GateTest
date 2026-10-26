@@ -1,0 +1,15 @@
+{
+  "title": "SQL interpolated with the % operator",
+  "source": {
+    "title": "psycopg — the problem with the query parameters",
+    "url": "https://www.psycopg.org/docs/usage.html#the-problem-with-the-query-parameters"
+  },
+  "cwe": "CWE-89",
+  "bad": [
+    "bad.py"
+  ],
+  "quiet": [
+    "quiet.py"
+  ],
+  "quietIdiom": "the driver's own %s placeholder with a parameter tuple, which the old rule flagged as injection"
+}

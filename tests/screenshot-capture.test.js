@@ -8,7 +8,8 @@
 //     seam — passing playwright:null simulates absence without uninstalling)
 //   - input validation
 // Real-browser capture is exercised by tests/mcp-eyes-tools.test.js (skips
-// gracefully when chromium can't launch) and the E2E proof run.
+// with the reason when chromium can't launch, FAILS under
+// GATETEST_REQUIRE_BROWSER=1 as CI runs it) and the E2E proof run.
 // ============================================================================
 
 const { describe, it } = require('node:test');

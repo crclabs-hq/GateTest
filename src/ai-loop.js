@@ -26,6 +26,7 @@ const https = require('https');
 const { URL } = require('url');
 const fs = require('fs');
 const path = require('path');
+const { writableReportDir } = require('./core/report-paths');
 
 const MAX_PAGES = 200;
 const TIMEOUT = 15000;
@@ -260,17 +261,17 @@ async function main() {
 
   // Generate the report
   const report = generateReport(results);
-  const reportDir = path.resolve('.gatetest/reports');
-  if (!fs.existsSync(reportDir)) {
-    fs.mkdirSync(reportDir, { recursive: true });
+  // The report dir (`report-paths.js`) under the current directory —
+  // GATETEST_REPORT_DIR moves it; GATETEST_NO_ARTIFACTS=1 prints the report
+  // instead of writing it (move 17).
+  const reportDir = writableReportDir(process.cwd());
+  let reportPath = null;
+  if (reportDir) {
+    reportPath = path.join(reportDir, 'fix-these.md');
+    fs.writeFileSync(reportPath, report);
+    // Also save JSON
+    fs.writeFileSync(path.join(reportDir, 'fix-these.json'), JSON.stringify(results, null, 2));
   }
-
-  const reportPath = path.join(reportDir, 'fix-these.md');
-  fs.writeFileSync(reportPath, report);
-
-  // Also save JSON
-  const jsonPath = path.join(reportDir, 'fix-these.json');
-  fs.writeFileSync(jsonPath, JSON.stringify(results, null, 2));
 
   // Print summary
   const totalIssues = results.errors.length + results.brokenLinks.length +
@@ -297,7 +298,8 @@ async function main() {
   }
 
   console.log('');
-  console.log(`  Full report: ${reportPath}`);
+  if (reportPath) console.log(`  Full report: ${reportPath}`);
+  else console.log(`\n${report}`);
   console.log('='.repeat(60));
   console.log('');
 

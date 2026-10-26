@@ -39,12 +39,11 @@ const { DEFAULT_SITE_URL } = require("./app/lib/site-url.js") as { DEFAULT_SITE_
 const siteOrigin = new URL(process.env.NEXT_PUBLIC_BASE_URL || DEFAULT_SITE_URL);
 
 // URLs people guess that never existed here. Each target was checked live
-// (200) on 2026-09-14 before the redirect was written; /support and /contact
-// land on the FAQ's "Still have questions? support@…" line because there is
-// no dedicated support page — a redirect to a 404 is worse than the 404.
+// (200) on 2026-09-14 before the redirect was written. /support is a real
+// page since the support agent (2026-10-25, app/support/page.tsx), so it is
+// no longer redirected, and /contact goes there instead of the FAQ line.
 const GUESSED_URLS: Array<{ source: string; destination: string; permanent: boolean }> = [
-  { source: "/support", destination: "/#faq", permanent: false },
-  { source: "/contact", destination: "/#faq", permanent: false },
+  { source: "/contact", destination: "/support", permanent: false },
   { source: "/terms", destination: "/legal/terms", permanent: true },
   { source: "/privacy", destination: "/legal/privacy", permanent: true },
   // /account never existed; the weekly-digest email's unsubscribe link

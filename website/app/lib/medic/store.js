@@ -30,6 +30,27 @@ const ACTION_STATUSES = Object.freeze(['done', 'failed', 'skipped']);
 /** Controls keys. autopilot defaults ON — absence of the row means on. */
 const CONTROL_AUTOPILOT = 'autopilot';
 
+/**
+ * The surgeon rung's own switch (KI #119 rung a). Defaults OFF — absence of
+ * the row means off: a rung that spends the AI key and opens pull requests
+ * starts disarmed, and only a deliberate `'on'` arms it. The opposite
+ * default from autopilot, on purpose: autopilot's actions are a re-probe
+ * and an email; this one costs money and writes to the code of record.
+ */
+const CONTROL_SURGEON = 'surgeon';
+
+/**
+ * The fixer rung's own switch (KI #119 rung a part 2). Same default and
+ * the same reason as the surgeon's: OFF unless exactly 'on'. Its own row,
+ * on purpose — arming the surgeon (Sentry errors → draft PR) does not arm
+ * the fixer (red main → draft PR); each spends the key and writes to the
+ * code of record, and an operator arms each one deliberately.
+ */
+const CONTROL_FIXER = 'fixer';
+
+/** The AI-spending rungs' controls, in rung order — the ONE list budget.js reads (Doctrine #4). */
+const AI_RUNG_CONTROLS = Object.freeze([CONTROL_SURGEON, CONTROL_FIXER]);
+
 /** Minimum gap between sweeps; the host tick fires more often than this. */
 const SWEEP_MIN_INTERVAL_MINUTES = 25;
 
@@ -176,6 +197,35 @@ async function autopilotEnabled(sql) {
   return !(rows.length > 0 && rows[0].value === 'off');
 }
 
+/**
+ * An AI rung's switch — ONE definition for every control in
+ * AI_RUNG_CONTROLS. OFF unless the controls row says exactly 'on' — the
+ * fail-state of a missing/corrupted row is disarmed. Arm one with:
+ *   INSERT INTO medic_controls (key, value) VALUES ('<control>', 'on')
+ *   ON CONFLICT (key) DO UPDATE SET value = 'on'
+ * A key outside the list is refused: autopilot has the opposite default
+ * and must never be read through this rule.
+ */
+async function aiRungEnabled(sql, control) {
+  if (!AI_RUNG_CONTROLS.includes(control)) {
+    throw new Error(`${control} is not an AI rung control (one of ${AI_RUNG_CONTROLS.join(', ')})`);
+  }
+  const rows = await sql`
+    SELECT value FROM medic_controls WHERE key = ${control} LIMIT 1
+  `;
+  return rows.length > 0 && rows[0].value === 'on';
+}
+
+/** Surgeon switch (errors:production → draft PR). */
+function surgeonEnabled(sql) {
+  return aiRungEnabled(sql, CONTROL_SURGEON);
+}
+
+/** Fixer switch (ci:main-red → draft PR). */
+function fixerEnabled(sql) {
+  return aiRungEnabled(sql, CONTROL_FIXER);
+}
+
 function safeParse(text) {
   if (text === null || text === undefined) return null;
   try {
@@ -189,6 +239,9 @@ module.exports = {
   CASE_STATUSES,
   ACTION_STATUSES,
   CONTROL_AUTOPILOT,
+  CONTROL_SURGEON,
+  CONTROL_FIXER,
+  AI_RUNG_CONTROLS,
   SWEEP_MIN_INTERVAL_MINUTES,
   ESCALATE_COOLDOWN_HOURS,
   ensureMedicTables,
@@ -200,4 +253,7 @@ module.exports = {
   recordAction,
   lastActionAt,
   autopilotEnabled,
+  aiRungEnabled,
+  surgeonEnabled,
+  fixerEnabled,
 };

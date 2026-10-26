@@ -1,0 +1,15 @@
+{
+  "title": "empty catch block over two lines",
+  "source": {
+    "title": "Checkstyle — EmptyCatchBlock",
+    "url": "https://checkstyle.org/checks/blocks/emptycatchblock.html"
+  },
+  "cwe": "CWE-390",
+  "bad": [
+    "bad.java"
+  ],
+  "quiet": [
+    "quiet.java"
+  ],
+  "quietIdiom": "a catch whose parameter is named ignored, one whose body is a comment saying why, and one that restores the interrupt flag"
+}

@@ -278,10 +278,39 @@ class LinksModule extends BaseModule {
       message: `${externalLinks.size} external links found — use "gatetest --check-external" to validate`,
     });
 
-    // Check for javascript: links (security issue) across ALL file types
+    // Check for javascript: links (security issue) across ALL file types.
+    // Markdown is judged on what it renders, as the dead-link pass above is:
+    // an href inside a code fence or a backtick span is an illustration —
+    // the XSS example in a security guide (rails guides/source/security.md:1184)
+    // — while raw HTML in markdown prose renders as a real link and counts.
     for (const file of allFiles) {
-      const content = fs.readFileSync(file, 'utf-8');
-      if (/href\s*=\s*["']javascript:(?!void|;)/i.test(content)) {
+      const raw = fs.readFileSync(file, 'utf-8');
+      const content = ['.md', '.mdx'].includes(path.extname(file)) ? stripMarkdownCode(raw) : raw;
+      // A bookmarklet IS a javascript: URL — it exists to be dragged to the
+      // bookmarks bar, and no event handler can replace it (django admindocs
+      // admin_doc/bookmarklets.html:22). Recognised only as a SELF-INVOKING
+      // function (`javascript:(function(){…})()`, `(() => …)()`), which
+      // carries its own code and calls nothing on this page, on a page that
+      // names what it offers as a bookmarklet. Any other javascript: href on
+      // the same page still fires.
+      // The word must be on the page a reader sees — not in an HTML or
+      // template comment, not in a <script>/<style> body, not inside an
+      // href — or in the file's own NAME (review of #6978: an ancestor
+      // `bookmarklets/` directory says nothing about a settings page).
+      const pageText = content
+        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/\{#[\s\S]*?#\}/g, ' ')
+        .replace(/\{%-?\s*comment\s*-?%\}[\s\S]*?\{%-?\s*endcomment\s*-?%\}/g, ' ')
+        .replace(/href\s*=\s*(?:"[^"]*"|'[^']*')/gi, ' ');
+      const offersBookmarklets = /bookmarklet/i.test(pageText) || /bookmarklet/i.test(path.basename(file));
+      const isBookmarklet = (value) => offersBookmarklets
+        && /^javascript:\s*(?:void\s*)?\(\s*(?:function\s*\w*\s*\(|\([^()]*\)\s*=>|[\w$]+\s*=>)/i.test(value)
+        && /\)\s*\(\s*[^()]*\)\s*\)?\s*;?\s*$/.test(value);
+      const jsHrefs = [...content.matchAll(/href\s*=\s*(?:"(javascript:[^"]*)"|'(javascript:[^']*)')/gi)]
+        .map((m) => m[1] ?? m[2])
+        .filter((value) => !/^javascript:\s*(?:void|;)/i.test(value) && !isBookmarklet(value));
+      if (jsHrefs.length > 0) {
         result.addCheck(`links:javascript-href:${repoRelative(projectRoot, file)}`, false, {
           file: repoRelative(projectRoot, file),
           message: 'javascript: protocol in href — security risk',

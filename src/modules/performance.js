@@ -9,8 +9,16 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
+const { createLifetimeOracle } = require('../core/listener-lifetime');
+const { matchForward, matchBackward, insideLoop } = require('../core/js-functions');
+const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
+const { createCallerIndex } = require('../core/caller-index');
 const zlib = require('zlib');
 
+// A pre-paint guard is a few lines that set the theme / mode on <html>
+// (django admin/js/theme.js is 1.7 KB); a script larger than this is doing
+// other work while it blocks the parser.
+const PRE_PAINT_GUARD_MAX_BYTES = 4096;
 class PerformanceModule extends BaseModule {
   constructor() {
     super('performance', 'Performance & Web Vitals Analysis');
@@ -112,12 +120,15 @@ class PerformanceModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
 
-      // Check for render-blocking scripts in <head>
+      // Check for render-blocking scripts in <head>. One that writes the
+      // root element while it is evaluated is blocking on purpose — see
+      // _isPrePaintRootWriter.
       const headMatch = content.match(/<head>([\s\S]*?)<\/head>/i);
       if (headMatch) {
         const head = headMatch[1];
-        const blockingScripts = head.match(/<script\b(?![^>]*(?:async|defer|type="module"))[^>]*src=/gi);
-        if (blockingScripts && blockingScripts.length > 0) {
+        const blockingScripts = (head.match(/<script\b(?![^>]*(?:async|defer|type="module"))[^>]*src=[^>]*>/gi) || [])
+          .filter((tag) => !this._isPrePaintRootWriter(projectRoot, tag));
+        if (blockingScripts.length > 0) {
           result.addCheck(`perf:render-blocking:${relPath}`, false, {
             file: relPath,
             message: `${blockingScripts.length} render-blocking script(s) in <head>`,
@@ -126,6 +137,64 @@ class PerformanceModule extends BaseModule {
         }
       }
     }
+  }
+
+  /**
+   * Is this `<script src>` a pre-paint root GUARD — a small script whose
+   * top-level work is setting the root element's dataset / class /
+   * attributes / style (`document.documentElement.dataset.theme = …`),
+   * directly or through same-file functions it calls? That is the one job a
+   * script must block the parser to do: run before first paint so the page
+   * never renders in the wrong theme or mode (django admin/base.html:10 →
+   * admin/js/theme.js, 1.7 KB, top-level `initTheme()` → `setTheme()`).
+   * Deferring it would cause the flash it exists to prevent.
+   *
+   * The script is resolved by its `src` attribute — that value only — to its
+   * file in the repo and READ; never judged by its name. Exempt only when
+   * (review of #6978) it is at most 4 KB AND everything it does while it is
+   * evaluated — at top level and, transitively, inside every same-file
+   * function that runs — is the guard's work: root writes, calls into such
+   * functions, listener registrations (their handlers run later), and the
+   * platform's own lookups (`window.matchMedia` when the file defines no
+   * `matchMedia`, `localStorage`/`sessionStorage` get/set/remove,
+   * `console.*`, `JSON.parse/stringify`). No loop, no recursion, no call the
+   * index cannot resolve (`(f)()`, `a[k]()`), no other call. An app bundle that also removes `no-js`, or a theme script that
+   * then loads polyfills, blocks for its other work. Not found, ambiguous
+   * with a non-guard, or a writer only from a handler → not exempt.
+   */
+  _isPrePaintRootWriter(projectRoot, tag) {
+    // The src attribute's own value: quoted (template tags inside it are read
+    // through: `src="{% static "admin/js/theme.js" %}"`) or bare. A path in
+    // any other attribute (`data-fallback="js/theme.js"`) is not the script.
+    const TPL = String.raw`\{%[^%]*(?:%(?!\})[^%]*)*%\}|\{\{[^}]*(?:\}(?!\})[^}]*)*\}\}`;
+    const src = new RegExp(String.raw`(?<![\w-])src\s*=\s*(?:"((?:[^"{]|${TPL}|\{(?![%{]))*)"|'((?:[^'{]|${TPL}|\{(?![%{]))*)'|([^\s"'>]+))`, 'i').exec(tag);
+    const value = src ? (src[1] ?? src[2] ?? src[3] ?? '') : '';
+    const paths = [...value.matchAll(/([\w@.~-]+(?:\/[\w@.~-]+)*\.m?js)(?![\w.])/g)].map((m) => m[1]);
+    const wanted = paths.length ? paths[paths.length - 1].replace(/^(?:\.\/|\/)+/, '') : null;
+    if (!wanted) return false;
+    if (!this._scriptFiles || this._scriptFilesRoot !== projectRoot) {
+      this._scriptFilesRoot = projectRoot;
+      this._scriptFiles = this._collectFiles(projectRoot, ['.js', '.mjs']).map((file) => ({ file, rel: repoRelative(projectRoot, file).replace(/\\/g, '/') }));
+      this._rootWriterCache = new Map();
+    }
+    const candidates = this._scriptFiles.filter(({ rel }) => rel === wanted || rel.endsWith(`/${wanted}`));
+    if (candidates.length === 0) return false;
+    return candidates.every(({ file, rel }) => {
+      if (!this._rootWriterCache.has(file)) {
+        let verdict = false;
+        try {
+          const raw = fs.readFileSync(file, 'utf-8');
+          verdict = Buffer.byteLength(raw) <= PRE_PAINT_GUARD_MAX_BYTES && this._writesRootAtEvaluation(raw, rel, { guardOnly: true });
+        } catch { verdict = false; }
+        this._rootWriterCache.set(file, verdict);
+      }
+      return this._rootWriterCache.get(file);
+    });
+  }
+
+  /** See src/core/pre-paint-guard.js. */
+  _writesRootAtEvaluation(raw, rel, opts) {
+    return writesRootAtEvaluation(raw, rel, opts);
   }
 
   _checkImageOptimization(projectRoot, result) {
@@ -177,18 +246,48 @@ class PerformanceModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
 
-      // Count images without loading="lazy"
-      const allImgs = (content.match(/<img\b/gi) || []).length;
+      // Count images without loading="lazy". An icon — declared width AND
+      // height both ≤ 48px — is not a candidate: lazy loading saves bytes on
+      // offscreen media, and an inline icon sits beside the control it labels
+      // (django admin widgets/related_widget_wrapper.html: four 24x24 action
+      // icons next to a form field).
+      const tags = content.match(/<img\b[^>]*>/gi) || [];
+      const contentImgs = tags.filter((tag) => !this._isIconImage(tag)).length;
       const lazyImgs = (content.match(/loading\s*=\s*["']lazy["']/gi) || []).length;
 
-      if (allImgs > 3 && lazyImgs === 0) {
+      if (contentImgs > 3 && lazyImgs === 0) {
         result.addCheck(`perf:lazy-loading:${relPath}`, false, {
           file: relPath,
-          message: `${allImgs} images without lazy loading`,
+          message: `${contentImgs} images without lazy loading`,
           suggestion: 'Add loading="lazy" to below-the-fold images',
         });
       }
     }
+  }
+
+  /**
+   * `<img … width="24" height="24">` / `width={16} height={16}`: both size
+   * ATTRIBUTES declared (not `data-width`, which is a lazy-load library's
+   * aspect-ratio data), both ≤ 48px, and no inline style that renders it at
+   * another size (`style="width:100%"` makes a 48px-attributed image a hero;
+   * `max-width` only shrinks it).
+   */
+  _isIconImage(tag) {
+    const dim = (name) => {
+      const m = new RegExp(`(?<![\\w-])${name}\\s*=\\s*(?:["']\\s*|\\{\\s*)?(\\d+(?:\\.\\d+)?)(?:px)?\\s*["'}]?(?=[\\s/>]|$)`, 'i').exec(tag);
+      return m ? Number(m[1]) : null;
+    };
+    const w = dim('width');
+    const h = dim('height');
+    if (w == null || h == null || w > 48 || h > 48) return false;
+    const style = /(?<![\w-])style\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    if (style) {
+      for (const d of (style[1] ?? style[2]).matchAll(/(?:^|;)\s*(?:min-)?(width|height)\s*:\s*([^;]+)/gi)) {
+        const px = /^\s*(\d+(?:\.\d+)?)px\s*(?:!important\s*)?$/i.exec(d[2]);
+        if (!px || Number(px[1]) > 48) return false;
+      }
+    }
+    return true;
   }
 
   _checkMemoryLeakPatterns(projectRoot, result) {
@@ -199,6 +298,7 @@ class PerformanceModule extends BaseModule {
     // End with (?:\/|$) so it matches both directories (/src/modules/foo.js)
     // and top-level files (/website/app/lib/multi-file-refactor.js).
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/lib\/multi-file-refactor(?:\.[a-z]+)?|website\/app\/for|tests|integrations\/infra)(?:\/|$)/;
+    const isExternallyReferenced = this._externalReferenceIndex(projectRoot);
     for (const file of jsFiles) {
       const relPath = repoRelative(projectRoot, file);
       const normalised = relPath.replace(/\\/g, '/');
@@ -209,7 +309,8 @@ class PerformanceModule extends BaseModule {
       // as the document it is in, and one inside a comment is prose
       // (Gluecron 2026-10-03: 33 of 35 blocking findings were one or the
       // other, plus two files under src/__tests__/).
-      const content = maskSource(fs.readFileSync(file, 'utf-8'), relPath);
+      const raw = fs.readFileSync(file, 'utf-8');
+      const content = maskSource(raw, relPath);
 
       // Check for addEventListener without removeEventListener.
       // Only listeners that can ACTUALLY outlive their scope are counted — see
@@ -217,7 +318,10 @@ class PerformanceModule extends BaseModule {
       // install / activate / fetch / push / message listeners on `self` ARE
       // the worker and live exactly as long as it does — there is no
       // unmount to remove them in (DavenRoe frontend/public/sw.js, #842 DR-5).
-      const addCount = this._isServiceWorker(content) ? 0 : this._leakyListenerCount(content);
+      const addCount = this._isServiceWorker(content) ? 0 : this._leakyListenerCount(content, {
+        raw,
+        isExternallyReferenced: (name) => isExternallyReferenced(name, file),
+      });
       const removeCount = (content.match(/removeEventListener\s*\(/g) || []).length;
 
       if (addCount > 0 && removeCount === 0 && addCount > 2) {
@@ -263,8 +367,40 @@ class PerformanceModule extends BaseModule {
    *      BOTH halves are required — a source that is opened and never closed is
    *      a genuine leak and still counts.
    *
-   * Everything else — `window`, `document`, a ref'd node, an unknown receiver —
-   * is still counted, so the rule keeps its teeth on the case it was written for.
+   * And two more, because a listener only piles up when the code that adds it
+   * can run AGAIN while its target is alive (2026-10-21 corpus: django admin
+   * actions.js, nav_sidebar.js, OLMapWidget.js, rails activestorage ujs.js):
+   *
+   *   3. a registration that runs a bounded number of times per page load —
+   *      top level, an IIFE, a DOMContentLoaded/load or `{ once: true }`
+   *      handler, a once-guarded `start()`, a function whose every caller is
+   *      one of those (src/core/listener-lifetime.js). Not for a resource the
+   *      file constructs and never disposes: there the listeners are the
+   *      symptom of the unclosed socket, wherever they are added.
+   *   4. a node the registering function itself just created
+   *      (`const el = document.createElement(…)`): no earlier run can have
+   *      listened on it, and its listeners go when it goes.
+   *
+   * And a per-operation receiver is discarded with its listeners (rails
+   * activestorage direct_upload_controller.js:65-97, hono
+   * cloudflare-workers/websocket.ts:16-43):
+   *
+   *   5. a single-use object the REGISTERING FUNCTION constructs —
+   *      `new XMLHttpRequest`, `new FileReader()`, `new Image()`, bound to a
+   *      local or `this.x` in that same function — fires for one operation and
+   *      is garbage after it; there is nothing to close. One built anywhere
+   *      else (a module-level singleton, a constructor's `this.xhr` listened
+   *      on from a method) is re-used, and its listeners pile up (review of
+   *      #6978).
+   *   6. the XMLHttpRequest a caller hands over: a PARAMETER of the
+   *      registering function whose own name says it is one (`xhr`,
+   *      `uploadXhr`), or its `.upload`.
+   *   7. an end of a `new WebSocketPair()` (indexed or destructured) — a socket
+   *      like any other, so it is exempt only when the file closes it.
+   *
+   * Everything else — `window`, `document`, a ref'd node, an unknown receiver,
+   * any code a repeating event or another file can re-run — is still counted,
+   * so the rule keeps its teeth on the case it was written for.
    */
   /** Text between `(` at `openIdx` and its matching `)` (capped, so a stray
    *  unbalanced paren in a template literal cannot walk the whole file). */
@@ -316,13 +452,18 @@ class PerformanceModule extends BaseModule {
     return count;
   }
 
-  _leakyListenerCount(content) {
-    const CTORS = 'EventSource|WebSocket|Worker|SharedWorker|BroadcastChannel|MessageChannel|RTCPeerConnection|AbortController|EventTarget|Audio';
+  _leakyListenerCount(content, ctx = {}) {
+    const CTORS = 'EventSource|WebSocket|WebSocketPair|Worker|SharedWorker|BroadcastChannel|MessageChannel|RTCPeerConnection|AbortController|EventTarget|Audio';
+    const SINGLE_USE = 'XMLHttpRequest|FileReader|Image';
     const DISPOSERS = 'close|terminate|abort|disconnect|destroy|unsubscribe';
+    const raw = typeof ctx.raw === 'string' && ctx.raw.length === content.length ? ctx.raw : content;
+    const lifetime = createLifetimeOracle(content, raw, { isExternallyReferenced: ctx.isExternallyReferenced });
     const disposableCache = new Map();
-    const isDisposable = (name) => {
-      if (!name) return false;
-      if (disposableCache.has(name)) return disposableCache.get(name);
+    const resourceCache = new Map();
+    const isDisposable = (fullName) => {
+      if (!fullName) return false;
+      if (disposableCache.has(fullName)) return disposableCache.get(fullName);
+      const name = fullName;
       const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       // The constructor may be QUALIFIED — an injected implementation
       // (`new opts.EventSource(url)`, `new globalThis.WebSocket(url)`,
@@ -334,12 +475,96 @@ class PerformanceModule extends BaseModule {
       // did not read as `new EventSource`.
       const NEW_CTOR = `(?:await\\s+)?new\\s+(?:[A-Za-z_$][\\w$]*\\s*\\.\\s*)*(?:${CTORS})\\b`;
       const CHAIN = `\\(?\\s*(?:[A-Za-z_$][\\w$]*\\s*=\\s*)*`;
-      const constructed = new RegExp(`\\b(?:const|let|var)\\s+${n}\\s*=\\s*${CHAIN}${NEW_CTOR}`).test(content)
-        || new RegExp(`\\b${n}\\s*=\\s*${CHAIN}${NEW_CTOR}`).test(content);
+      const TYPE = '(?:\\s*:[^=;]+)?';
+      // One end of a constructed pair: `const server = pair[1]` where
+      // `const pair = new WebSocketPair()`, or `const [client, server] = …`.
+      const pairEnd = () => {
+        const idx = new RegExp(`\\b(?:const|let|var)\\s+${n}${TYPE}\\s*=\\s*([A-Za-z_$][\\w$]*)\\s*\\[\\s*\\d\\s*\\]`).exec(content);
+        if (idx && new RegExp(`\\b(?:const|let|var)\\s+${idx[1]}${TYPE}\\s*=\\s*${NEW_CTOR}`).test(content)) return true;
+        return new RegExp(`\\b(?:const|let|var)\\s+\\[[^\\]]*(?<![\\w$])${n}(?![\\w$])[^\\]]*\\]\\s*=\\s*(?:Object\\.values\\s*\\(\\s*)?${NEW_CTOR}`).test(content);
+      };
+      const constructed = new RegExp(`\\b(?:const|let|var)\\s+${n}${TYPE}\\s*=\\s*${CHAIN}${NEW_CTOR}`).test(content)
+        || new RegExp(`\\b${n}\\s*=\\s*${CHAIN}${NEW_CTOR}`).test(content)
+        || pairEnd();
       const disposed = new RegExp(`\\b${n}\\s*\\.\\s*(?:${DISPOSERS})\\s*\\(`).test(content);
       const verdict = constructed && disposed;
-      disposableCache.set(name, verdict);
+      disposableCache.set(fullName, verdict);
+      resourceCache.set(fullName, constructed && !disposed);
       return verdict;
+    };
+    // Constructed here and never disposed: the open resource is the leak.
+    const isUndisposedResource = (name) => {
+      if (!name) return false;
+      isDisposable(name);
+      return resourceCache.get(name) === true;
+    };
+    // A per-operation receiver of THIS registration (5, 6 above): an `xhr`
+    // handed to the registering function as a parameter, or an object built
+    // with `new XMLHttpRequest/FileReader/Image` by a statement that runs
+    // every time the listener's statement runs — a `const/let/var` in a block
+    // enclosing the listener, or an assignment at statement level of the
+    // listener's own block. A lazy `if (!xhr) xhr = new …`, `xhr = xhr ||
+    // new …` or a construction in another block may re-use an older object
+    // (review of #6978, round 2), so it is not proven per operation.
+    // `xhr.upload` is judged as `xhr`.
+    const blockOf = (idx, floor) => {
+      let depth = 0;
+      for (let i = idx - 1; i > floor; i--) {
+        const ch = content[i];
+        if (ch === '}') depth++;
+        else if (ch === '{') { if (depth === 0) return i; depth--; }
+      }
+      return floor;
+    };
+    const startsStatement = (at, blockOpen) => {
+      let i = at - 1;
+      while (i > blockOpen && /\s/.test(content[i])) i--;
+      if (i <= blockOpen) return true;
+      const ch = content[i];
+      if (ch === ';' || ch === '{' || ch === '}') return true;
+      if (!content.slice(i + 1, at).includes('\n')) return false;
+      if (/[=&|?:,(+\-*/<>!%^~[.]/.test(ch)) return false;
+      if (/\belse$/.test(content.slice(Math.max(0, i - 4), i + 1))) return false;
+      if (ch === ')') {
+        const open = matchBackward(content, i);
+        if (open < 0 || /\b(?:if|while|for|with)\s*$/.test(content.slice(Math.max(0, open - 8), open))) return false;
+      }
+      return true;
+    };
+    const isPerOperation = (fullName, idx) => {
+      if (!fullName) return false;
+      const name = fullName.replace(/\.upload$/, '');
+      const fn = lifetime.enclosingFunction(idx);
+      if (fn && !name.includes('.') && /^(?:xhr|[\w$]*(?:Xhr|XHR))$/.test(name) && fn.params.includes(name)) return true;
+      const floor = fn ? fn.bodyStart : -1;
+      const listenerBlock = blockOf(idx, floor);
+      const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`(\\b(?:const|let|var)\\s+)?(?<![\\w$.])${n}(?:\\s*:[^=;]+)?\\s*=\\s*new\\s+(?:${SINGLE_USE})\\b`, 'g');
+      re.lastIndex = Math.max(0, floor);
+      let m;
+      while ((m = re.exec(content)) !== null && m.index < idx) {
+        const at = m.index + (m[1] ? m[1].length : 0);
+        const block = blockOf(at, floor);
+        // No loop may start between the construction and the listener and
+        // enclose the listener: the object would be built once and listened
+        // on per iteration (review of #6978, round 3).
+        if (insideLoop(content, m.index, idx, idx)) continue;
+        if (m[1]) {
+          // A declaration: its block must enclose the listener.
+          const close = block > floor ? matchForward(content, block) : content.length;
+          if (block <= listenerBlock && close >= idx && startsStatement(m.index, block)) return true;
+        } else if (block === listenerBlock && startsStatement(at, block)) return true;
+      }
+      return false;
+    };
+    // `const el = document.createElement(…)` in the function that listens on
+    // `el` (or at top level, when the listener is): a node this run created.
+    const isFreshNode = (name, idx) => {
+      if (!name) return false;
+      const fn = lifetime.enclosingFunction(idx);
+      const scope = content.slice(fn ? fn.bodyStart : 0, idx);
+      const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}\\s*(?::[^=;]+)?=\\s*document\\s*\\.\\s*createElement(?:NS)?\\s*\\(`).test(scope);
     };
 
     let count = 0;
@@ -353,11 +578,15 @@ class PerformanceModule extends BaseModule {
       if (isDisposable(m[1])) continue;
       const lineStart = content.lastIndexOf('\n', m.index) + 1;
       const head = content.slice(lineStart, m.index);
-      // Module top level (column 0): registered once per load, for the life
-      // of the page or process (a RUM beacon's `window.addEventListener`).
-      // Global receivers only: a top-level socket that is never closed still
-      // counts (its listeners are the symptom of the unclosed resource).
-      if (head === '' && (!m[1] || /^(?:window|document|self|globalThis)$/.test(m[1]))) continue;
+      // Registered a bounded number of times per page load — module top
+      // level (a RUM beacon's `window.addEventListener`), a DOMContentLoaded
+      // callback, a once-guarded start() — for the life of the page or
+      // process. A socket the file opens and never closes still counts
+      // wherever it is listened on: its listeners are the symptom of the
+      // unclosed resource.
+      if (!isUndisposedResource(m[1]) && lifetime.runsBoundedly(m.index)) continue;
+      if (isFreshNode(m[1], m.index)) continue;
+      if (isPerOperation(m[1], m.index)) continue;
       // A TypeScript method signature (`addEventListener(type: "open",
       // listener: () => void): void;` in an interface) declares, not calls.
       if (!m[1] && /^\s*$/.test(head)) {
@@ -368,6 +597,11 @@ class PerformanceModule extends BaseModule {
       count++;
     }
     return count;
+  }
+
+  /** See src/core/caller-index.js. */
+  _externalReferenceIndex(projectRoot) {
+    return createCallerIndex({ projectRoot, isTestPath: (rel) => this._isTestPath(rel) });
   }
 
   _runLighthouse(projectRoot, thresholds, result) {

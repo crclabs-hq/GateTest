@@ -38,6 +38,13 @@ const SALES_PAUSED_LINE = 'Paid scans are paused. The free scan, App and CLI kee
 const SALES_UNKNOWN_LINE =
   'Could not check whether paid scans are on sale, so none are offered here. The free scan, App and CLI keep working.';
 
+/**
+ * The open-state twin of SALES_PAUSED_MESSAGE, for a surface that has to
+ * state the sales status either way (the support agent's runtime fact,
+ * lib/support/facts.js) rather than only when it is paused.
+ */
+const SALES_OPEN_LINE = 'Paid plans are on sale.';
+
 /** @param {Record<string, string | undefined>} [env] */
 function salesPaused(env = process.env) {
   return String(env.GATETEST_SALES_PAUSED == null ? '' : env.GATETEST_SALES_PAUSED).trim() !== '0';
@@ -48,4 +55,4 @@ function salesPausedBody() {
   return { error: SALES_PAUSED_MESSAGE, code: 'sales_paused' };
 }
 
-module.exports = { salesPaused, salesPausedBody, SALES_PAUSED_MESSAGE, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE };
+module.exports = { salesPaused, salesPausedBody, SALES_PAUSED_MESSAGE, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE, SALES_OPEN_LINE };

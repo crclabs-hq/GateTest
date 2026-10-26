@@ -30,9 +30,12 @@
 
 const path = require('path');
 const { repoRelative, toPosix } = require('./repo-path');
+const { hasFixer } = require('./fixable');
 
 const PKG_VERSION = require('../../package.json').version;
-const { REPORT_SCHEMA_VERSION, blocksGate } = require('./report-schema');
+const { REPORT_SCHEMA_VERSION, gateExitCode } = require('./report-schema');
+const { USAGE_EXIT_CODE } = require('./cli-args');
+const { bandOf } = require('./severity-map');
 
 /** The severities an issue may carry — pinned so a consumer can switch on them. */
 const SEVERITIES = ['error', 'warning', 'info'];
@@ -45,16 +48,21 @@ const SEVERITIES = ['error', 'warning', 'info'];
  *
  *   --baseline   capturing is setup, not a gate run: 0 unless the capture
  *                itself failed.
- *   otherwise    0 when the gate PASSED or was not applied (REPORT_ONLY —
- *                the flag asked for exactly that), 1 when BLOCKED.
+ *   --strict     a budget-limited run (PARTIAL or NOT_CHECKED) is a usage
+ *                failure, USAGE_EXIT_CODE (2) — the operator asked for
+ *                enforcement and the budget stopped it.
+ *   otherwise    report-schema.js `gateExitCode`: 0 for PASSED, PARTIAL and
+ *                REPORT_ONLY, 1 for BLOCKED, 3 for NOT_CHECKED (nothing ran).
  */
-function scanExitCode(summary, { baseline = false } = {}) {
+function scanExitCode(summary, { baseline = false, strict = false } = {}) {
   if (baseline) {
     const b = (summary && summary.baseline) || {};
     return b.error ? 1 : 0;
   }
   if (!summary || !summary.gateStatus) return 1;
-  return blocksGate(summary.gateStatus) ? 1 : 0;
+  const budgetCut = summary.gateStatus === 'PARTIAL' || summary.gateStatus === 'NOT_CHECKED';
+  if (strict && budgetCut) return USAGE_EXIT_CODE;
+  return gateExitCode(summary.gateStatus);
 }
 
 function relFile(root, file) {
@@ -95,12 +103,16 @@ function plural(n, word) {
  * One line a status bar or output channel can show.
  * "quick scan BLOCKED — 2 errors, 3 warnings, 1 note across 12 modules (1.2s)"
  */
-function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, files }) {
+function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget }) {
   const parts = [plural(counts.errors, 'error'), plural(counts.warnings, 'warning'), plural(counts.notes, 'note')];
   const where = files && files.length ? ` in ${plural(files.length, 'file')}` : '';
   const secs = typeof duration === 'number' ? ` (${(duration / 1000).toFixed(1)}s)` : '';
-  const empty = nothingChecked ? ' — no source files found under the project root' : '';
-  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}`;
+  const empty = nothingChecked ? ` — ${nothingCheckedWhy || 'no source files found under the project root'}` : '';
+  // A budget cut is said in the one line a status bar shows (move 4 gap).
+  const cut = budget && budget.deferredCount > 0
+    ? ` — ${budget.deferredCount} of ${plural(budget.intended, 'module')} never started (budget ${budget.seconds}s)`
+    : '';
+  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}`;
 }
 
 /**
@@ -136,13 +148,18 @@ function buildJsonOutput(summary, ctx) {
       line: intOrNull(f.line),
       column,
       blocking: f.blocking === true,
+      // The severity map's one answer (src/core/severity-map.js): blocking,
+      // held (an error the gate does not enforce), warning or info — the
+      // same band the hosted free suite and the PR comment print.
+      band: bandOf(f),
       // The accepted-risk record keeping this issue off the gate (its own
       // id, or the one covering its duplicate group), or null. An issue
       // with `overriddenBy` set never has `blocking: true`.
       overriddenBy: typeof f.overriddenBy === 'string' ? f.overriddenBy : null,
       confidence: typeof f.confidence === 'number' ? f.confidence : null,
-      // A fix the engine can apply itself (`gatetest --fix` / the fix engine)
-      fixable: typeof c.autoFix === 'function' || c.fixable === true,
+      // A fixer of the finding's own module — what `gatetest --fix` applies
+      // with no key. A model attempt is not one (src/core/fixable.js).
+      fixable: hasFixer(c),
       suggestion: f.suggestion || null,
       ignoreLine: f.ignoreLine || null,
     });
@@ -152,6 +169,7 @@ function buildJsonOutput(summary, ctx) {
     warnings: issues.filter((i) => i.severity === 'warning').length,
     notes: issues.filter((i) => i.severity === 'info').length,
     blocking: issues.filter((i) => i.blocking).length,
+    fixable: issues.filter((i) => i.fixable).length,
     overridden: issues.filter((i) => i.overriddenBy !== null).length,
     total: issues.length,
     duplicatesCollapsed,
@@ -200,7 +218,7 @@ function buildJsonOutput(summary, ctx) {
     rawGateStatus: summary.rawGateStatus || gateStatus,
     exitCode: ctx.exitCode,
     nothingChecked: summary.nothingChecked === true,
-    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, files }),
+    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null }),
     counts,
     modules: {
       total: modules.total || 0,
@@ -219,6 +237,10 @@ function buildJsonOutput(summary, ctx) {
     // Move 4 (time-to-verdict contract) — never let a --budget-limited
     // run's JSON read like a full one. See runner.js `_buildSummary`.
     budgetLimited: summary.budgetLimited === true,
+    // `{ seconds, intended, ran, deferredCount, deferred: [module] }`, or
+    // null when no --budget was set — which modules the budget cut, as
+    // data (runner.js `_buildSummary`). Never omitted.
+    budget: summary.budget || null,
     // Onboarding mode (move 15) — same fields as json-reporter.js's on-disk
     // `summary.enforcing` / `summary.reportOnlyUntil`: `enforcing: false`
     // is the flag an editor/script must check before treating

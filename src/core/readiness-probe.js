@@ -37,6 +37,8 @@
  * a network.
  */
 
+const { isSafeRevision } = require('./diff-base');
+
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 /** Severity of a failed step. `critical` fails the probe. */
@@ -122,6 +124,7 @@ function formatDuration(minutes) {
  * caller must not treat that as "zero commits behind".
  */
 function unshippedCommits(adapter, live, main) {
+  if (!isSafeRevision(live) || !isSafeRevision(main)) return null; // never handed to git
   const raw = tryAdapter(adapter, ['log', '--reverse', '--format=%H%x1f%s%x1f%cI', `${live}..${main}`]);
   if (raw === null) return null;
   const trimmed = raw.trim();
@@ -144,6 +147,7 @@ function unshippedCommits(adapter, live, main) {
  */
 function checkDeployDrift(adapter, liveCommit) {
   if (typeof adapter !== 'function') return null;
+  if (!isSafeRevision(String(liveCommit))) return null; // never handed to git: see checkDeployFreshness
   tryAdapter(adapter, ['fetch', '--quiet', 'origin', 'main']);
   const mainSha = tryAdapter(adapter, ['rev-parse', 'origin/main']);
   if (!mainSha) return null;
@@ -245,6 +249,14 @@ async function checkDeployFreshness(fetchFn, base, expectedCommit, deployAdapter
       { commit, expectedCommit },
     );
   }
+  // The stamp comes from the live site and is later an argument to git: a value
+  // git would read as an option (`--output=…`) is never passed. Not checked.
+  if (!isSafeRevision(commit)) {
+    return notChecked(
+      'deploy/fresh', `live commit stamp ${JSON.stringify(commit.slice(0, 40))} — NOT CHECKED: unsafe ref ignored (not a plain commit reference, so it was not handed to git)`,
+      'Rebuild with `npm run build` so prebuild stamps a real git sha.', { commit: commit.slice(0, 40) },
+    );
+  }
   const expectedMatched = Boolean(expectedCommit);
   // A commit stamp only proves we can TELL fresh from stale — it does not
   // prove fresh. On 2026-08-16 this step printed a green "deploy/fresh" for a
@@ -274,9 +286,11 @@ async function checkDeployFreshness(fetchFn, base, expectedCommit, deployAdapter
   // overview and the "Production deploy stalled" issue, #706 parts 2 and 4,
   // are where "unknown" itself is worth surfacing).
   const lastPullDeploy = data.lastPullDeploy && typeof data.lastPullDeploy === 'object' ? data.lastPullDeploy : null;
+  // "backoff" (PR 6994) is the box holding a retry after failed deploys of
+  // the same commit — a failure state, printed as one.
   const pullDeployPart =
-    lastPullDeploy && lastPullDeploy.result === 'failed'
-      ? `; last deploy attempt: failed, ${lastPullDeploy.reason || 'no reason recorded'}, at ${lastPullDeploy.at || 'unknown time'}`
+    lastPullDeploy && (lastPullDeploy.result === 'failed' || lastPullDeploy.result === 'backoff')
+      ? `; last deploy attempt: ${lastPullDeploy.result}, ${lastPullDeploy.reason || 'no reason recorded'}, at ${lastPullDeploy.at || 'unknown time'}`
       : '';
 
   const drift = checkDeployDrift(deployAdapter, commit);

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { meSeen } from "./support/ownerWatch";
 
 /**
  * The header's account control (onboarding audit 05-synthesis.md §2: "Sign in
@@ -11,6 +12,9 @@ import Link from "next/link";
  * calls it once and hands the answer to both the desktop bar and the phone
  * drawer, so the header never fetches twice and never polls. Sign-in and
  * sign-out are full-page navigations, so a fresh load always asks again.
+ * The answer is also reported to the support copy's cross-tab check
+ * (support/ownerWatch.ts), so an expired session seen here clears an
+ * account's support copy in every other open tab — no second request.
  *
  * Three answers, each rendered honestly:
  * - signed in: a monogram linking to /dashboard, named for the account;
@@ -36,6 +40,7 @@ export function useAccount(): Account {
       .then(async (r) => {
         if (!r.ok) return { state: "cannot_tell" } as const;
         const body = (await r.json().catch(() => null)) as { login?: unknown; authenticated?: unknown } | null;
+        void meSeen(body);
         if (body && typeof body.login === "string" && body.login) return { state: "signed_in", login: body.login } as const;
         if (body && body.authenticated === false) return { state: "signed_out" } as const;
         return { state: "cannot_tell" } as const;

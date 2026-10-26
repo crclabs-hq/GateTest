@@ -1,7 +1,7 @@
 const { describe, it, beforeEach } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const {
@@ -13,8 +13,8 @@ const {
 
 function tmpJsonl() {
   return path.join(
-    os.tmpdir(),
-    `gatetest-telemetry-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`
+    makeTempDir('gatetest-telemetry-'),
+    'fix-attempts.jsonl'
   );
 }
 
@@ -134,10 +134,13 @@ describe('fix-telemetry — recordFixAttempt', () => {
     assert.strictEqual(rec.costUsd, 0);
   });
 
-  it('defaultTelemetryPath resolves under homedir', () => {
+  it('defaultTelemetryPath resolves under the telemetry dir (~/.gatetest in production, never inside a test run)', () => {
+    const { telemetryDir } = require('../src/core/telemetry-home');
     const p2 = defaultTelemetryPath();
-    assert.ok(p2.includes('.gatetest'));
-    assert.ok(p2.endsWith('fix-attempts.jsonl'));
+    assert.strictEqual(p2, path.join(telemetryDir(), 'telemetry', 'fix-attempts.jsonl'));
+    assert.ok(!p2.startsWith(path.join(require('node:os').homedir(), '.gatetest')),
+      'a test process must not resolve the production store');
+    assert.strictEqual(telemetryDir({}), path.join(require('node:os').homedir(), '.gatetest'));
   });
 });
 

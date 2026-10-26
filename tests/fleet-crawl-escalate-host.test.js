@@ -17,9 +17,9 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 
@@ -90,7 +90,7 @@ function host({ previous = result(['tallrig.com'], 'run-100'), artifacts, listSt
 }
 
 function runMain(current, env, inject) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-host-'));
+  const dir = makeTempDir('fleet-host-');
   const file = path.join(dir, 'current.json');
   fs.writeFileSync(file, JSON.stringify(current));
   const orig = console.log;

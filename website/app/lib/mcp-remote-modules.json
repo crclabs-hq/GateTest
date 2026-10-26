@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-10-01",
+  "generatedAt": "2026-10-16",
   "source": "scripts/generate-mcp-remote-modules.js — generated from src/core/registry.js, do not hand-edit",
   "count": 122,
   "modules": [
@@ -141,19 +141,19 @@
     },
     {
       "name": "python",
-      "description": "Python Checks — eval/exec, bare-except, SQL injection, pickle"
+      "description": "Python Checks — eval/exec, SQL and shell injection, unsafe YAML and pickle, bare-except, mutable defaults"
     },
     {
       "name": "go",
-      "description": "Go Checks — ignored errors, panics, goroutine hygiene"
+      "description": "Go Checks — ignored errors, panics, SQL built with Sprintf, TLS verification off, servers without timeouts, defer in loops"
     },
     {
       "name": "rust",
-      "description": "Rust Checks — unwrap/panic/todo, unsafe block review"
+      "description": "Rust Checks — unwrap/panic/todo, SQL built with format!, unsafe blocks without a SAFETY comment"
     },
     {
       "name": "java",
-      "description": "Java Checks — System.out, broad catches, empty catches"
+      "description": "Java Checks — SQL concatenation, empty catches, unsafe deserialization, ECB ciphers, String ==, broad catches"
     },
     {
       "name": "ruby",

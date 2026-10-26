@@ -5,7 +5,6 @@ const assert = require("node:assert/strict");
 
 const {
   RateLimiter,
-  extractClientIp,
   rateLimitResponse,
   createLimiter,
   PRESETS,
@@ -128,55 +127,9 @@ describe("RateLimiter — basic bucket behaviour", () => {
   });
 });
 
-// ─── extractClientIp ─────────────────────────────────────────────────────────
-
-describe("extractClientIp", () => {
-  test("returns first entry from x-forwarded-for", () => {
-    const req = makeReq({ "x-forwarded-for": "1.2.3.4, 5.6.7.8, 9.10.11.12" });
-    assert.equal(extractClientIp(req), "1.2.3.4");
-  });
-
-  test("falls back through header priority order", () => {
-    // Only x-real-ip is present
-    const req = makeReq({ "x-real-ip": "10.0.0.1" });
-    assert.equal(extractClientIp(req), "10.0.0.1");
-
-    // Only cf-connecting-ip is present
-    const req2 = makeReq({ "cf-connecting-ip": "203.0.113.5" });
-    assert.equal(extractClientIp(req2), "203.0.113.5");
-
-    // Only x-vercel-forwarded-for is present
-    const req3 = makeReq({ "x-vercel-forwarded-for": "172.16.0.1" });
-    assert.equal(extractClientIp(req3), "172.16.0.1");
-
-    // Nothing is present → "unknown"
-    const req4 = makeReq({});
-    assert.equal(extractClientIp(req4), "unknown");
-  });
-
-  test("x-forwarded-for takes priority over x-real-ip when both present", () => {
-    const req = makeReq({
-      "x-forwarded-for": "1.2.3.4",
-      "x-real-ip": "9.9.9.9",
-    });
-    assert.equal(extractClientIp(req), "1.2.3.4");
-  });
-
-  test("strips ports from IPv4 addresses", () => {
-    const req = makeReq({ "x-forwarded-for": "1.2.3.4:56789" });
-    assert.equal(extractClientIp(req), "1.2.3.4");
-  });
-
-  test("strips IPv6 brackets", () => {
-    const req = makeReq({ "x-forwarded-for": "[::1]" });
-    assert.equal(extractClientIp(req), "::1");
-  });
-
-  test("strips IPv6 brackets with port", () => {
-    const req = makeReq({ "x-forwarded-for": "[::1]:3000" });
-    assert.equal(extractClientIp(req), "::1");
-  });
-});
+// The client-IP extraction this file used to test moved to lib/client-ip.js
+// (tests/client-ip.test.js) on 2026-10-25: it trusted the first
+// X-Forwarded-For entry, which the client writes.
 
 // ─── rateLimitResponse ───────────────────────────────────────────────────────
 
@@ -235,6 +188,37 @@ describe("createLimiter", () => {
     assert.ok(blocked.body && blocked.body.error === "Too many requests");
     assert.ok(blocked.headers && blocked.headers["Retry-After"]);
     assert.ok(blocked.headers["X-RateLimit-Limit"] === "2");
+  });
+
+  // 2026-10-25: the guard keyed on the FIRST X-Forwarded-For entry, which the
+  // client writes, so a new spoofed value per request was a new bucket. The
+  // key is now lib/client-ip.js clientIp(): the entry our one proxy appended.
+  test("CONTROL PAIR — a spoofed leftmost X-Forwarded-For does not mint a new bucket; another real client still has its own", async () => {
+    const clock = fakeClock();
+    const { guard } = createLimiter({ windowMs: 60_000, maxRequests: 2, now: clock.fn });
+    const viaProxy = (spoof, peer) => makeReq({ "x-forwarded-for": spoof ? `${spoof}, ${peer}` : peer });
+
+    assert.equal((await guard(viaProxy("1.1.1.1", "203.0.113.7"))).allowed, true);
+    assert.equal((await guard(viaProxy("2.2.2.2", "203.0.113.7"))).allowed, true);
+    const third = await guard(viaProxy("3.3.3.3", "203.0.113.7"));
+    assert.equal(third.allowed, false, "rotating the spoofed entry must not reset the limit");
+    assert.equal(third.status, 429);
+
+    const other = await guard(viaProxy("203.0.113.7", "198.51.100.9"));
+    assert.equal(other.allowed, true, "naming the limited client must not charge another client's request to it");
+  });
+
+  // Review N2: one IPv6 subscriber holds a whole /64; keying on the /128 let
+  // a single client rotate into a fresh bucket per request.
+  test("CONTROL PAIR — rotating IPv6 addresses inside one /64 shares a bucket; another /64 does not", async () => {
+    const clock = fakeClock();
+    const { guard } = createLimiter({ windowMs: 60_000, maxRequests: 2, now: clock.fn });
+    const from = (addr) => makeReq({ "x-forwarded-for": addr });
+
+    assert.equal((await guard(from("2001:db8:5:5::1"))).allowed, true);
+    assert.equal((await guard(from("2001:db8:5:5::2"))).allowed, true);
+    assert.equal((await guard(from("2001:db8:5:5:ffff::3"))).allowed, false, "a third address in the same /64 is the same client");
+    assert.equal((await guard(from("2001:db8:5:6::1"))).allowed, true, "control: the next /64 is a different client");
   });
 });
 

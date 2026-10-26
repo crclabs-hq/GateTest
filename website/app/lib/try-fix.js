@@ -137,6 +137,12 @@ async function runAstLayer(issue) {
   if (!astFixer || typeof astFixer.tryAstFix !== 'function') return null;
   if (typeof astFixer.isJsOrTs !== 'function' || !astFixer.isJsOrTs(issue.file)) return null;
   if (typeof issue.content !== 'string') return null;
+  // Babel missing is not a miss: record it as NOT AVAILABLE with the reason,
+  // so telemetry tells "the layer could not run" from "it had no fix".
+  if (typeof astFixer.babelStatus === 'function') {
+    const babel = astFixer.babelStatus();
+    if (!babel.available) return { skipped: true, reason: babel.reason };
+  }
 
   // tryAstFix takes (content, filePath, issues[]) — synchronous, returns string|null
   const issueStrings = [issue.message || issue.ruleKey || ''].filter(Boolean);
@@ -389,7 +395,8 @@ async function runLayer({ name, fn, issue, opts, telemetryFn, telemetryPath, ext
     patched = raw;
   } else if (typeof raw === 'object') {
     if (raw.skipped) {
-      // Claude was disabled / no key / no fetch — record reason but no success.
+      // The layer could not run (Claude disabled / no key / no fetch; AST
+      // without Babel) — record the reason, no success.
       recordSafely(telemetryFn, {
         layer: name,
         success: false,

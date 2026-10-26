@@ -1,0 +1,15 @@
+{
+  "title": "panic on bad input in library code",
+  "source": {
+    "title": "Effective Go — Panic",
+    "url": "https://go.dev/doc/effective_go#panic"
+  },
+  "cwe": "CWE-248",
+  "bad": [
+    "bad.go"
+  ],
+  "quiet": [
+    "quiet.go"
+  ],
+  "quietIdiom": "panic in func init(), a Must* helper, and the word panic inside a log message"
+}

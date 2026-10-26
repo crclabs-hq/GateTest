@@ -1,8 +1,8 @@
 const { describe, it, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const http = require('node:http');
 const os = require('node:os');
-const fs = require('node:fs');
 const path = require('node:path');
 
 const LiveCrawlerModule = require('../src/modules/live-crawler');
@@ -151,7 +151,7 @@ describe('live-crawler — authenticated crawl end-to-end (HTTP engine)', () => 
     const mod = new LiveCrawlerModule();
     const checks = [];
     const result = { addCheck: (name, passed, details) => checks.push({ name, passed, details }) };
-    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-'));
+    const projectRoot = makeTempDir('gt-crawl-');
     const config = {
       projectRoot,
       getModuleConfig: () => ({

@@ -2,22 +2,16 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { tryAstFix, applyAstTransforms, TRANSFORMS, isJsOrTs } = require('../website/app/lib/ast-fixer.js');
 
-// ast-fixer lazy-loads @babel/parser / traverse / generator. When those
-// aren't installed (e.g. fresh checkout without `npm install` under
-// website/), the transform path can't run. Skip the AST behaviour suites
-// in that case — the helpers (isJsOrTs, fast-path null returns) still
-// exercise without Babel and stay enabled.
-const HAS_BABEL = (() => {
-  try {
-    require.resolve('@babel/parser');
-    require.resolve('@babel/traverse');
-    require.resolve('@babel/generator');
-    return true;
-  } catch {
-    return false;
-  }
-})();
-const skipNoBabel = HAS_BABEL ? false : { skip: '@babel/* not installed' };
+// ast-fixer lazy-loads @babel/* from website/app/lib. Whether it can load
+// is asked of the fixer itself (tests/helpers/babel.js), so the probe looks
+// where the product looks. Babel-backed cases skip with the NOT AVAILABLE
+// reason on a checkout without website/node_modules, and FAIL when
+// GATETEST_REQUIRE_BABEL=1 (the CI workflows set it). The helpers
+// (isJsOrTs, fast-path null returns) run either way.
+const { babelCaseOptions, assertBabelWhenRequired } = require('./helpers/babel');
+const skipNoBabel = babelCaseOptions();
+
+assertBabelWhenRequired(it);
 
 // ---------------------------------------------------------------------------
 // isJsOrTs helper
@@ -302,7 +296,7 @@ describe('AST: TypeScript', skipNoBabel, () => {
 // Parse failure graceful degradation
 // ---------------------------------------------------------------------------
 
-describe('AST: graceful degradation', () => {
+describe('AST: graceful degradation', skipNoBabel, () => {
   it('returns null (not crash) on unparseable content', () => {
     const garbage = 'const x = {{{{{{{{{{ this is not valid JS';
     const result = tryAstFix(garbage, 'f.js', ['rejectUnauthorized: false']);

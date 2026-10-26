@@ -1,0 +1,15 @@
+{
+  "title": "Error return discarded with _",
+  "source": {
+    "title": "errcheck — checks that you checked errors",
+    "url": "https://github.com/kisielk/errcheck"
+  },
+  "cwe": "CWE-252",
+  "bad": [
+    "bad.go"
+  ],
+  "quiet": [
+    "quiet.go"
+  ],
+  "quietIdiom": "the comma-ok form of a type assertion, which discards a bool and not an error"
+}

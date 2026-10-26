@@ -48,6 +48,9 @@ class JsonReporter {
         duration: summary.duration,
         modules: summary.modules,
         checks: summary.checks,
+        // The duplicate fold (src/core/confidence.js foldBlockingChecks):
+        // each entry names the primary and the reports folded into it.
+        blockingFolds: Array.isArray(summary.blockingFolds) ? summary.blockingFolds : [],
         // The Fifty, move 14: whether `gate.modelVerdictsBlock` was on for
         // this run — a consumer reading `checks.blockingErrorsModelJudged: 0`
         // needs this to tell "no model findings qualified" from "the policy
@@ -63,6 +66,10 @@ class JsonReporter {
         // either kind honestly (Forbidden #16 — never a fake pass).
         deferred: Array.isArray(summary.deferred) ? summary.deferred : [],
         budgetLimited: summary.budgetLimited === true,
+        // Which modules the --budget never started, as data — null when no
+        // budget was set (runner.js `_buildSummary`; `gateStatus` is then
+        // PARTIAL or NOT_CHECKED, never PASSED).
+        budget: summary.budget || null,
         // Root cause on every red run (move 12) — why, which commit
         // introduced the first blocking finding (or an honest "not
         // checked"/"unknown"), and the exact replay command. Null on a

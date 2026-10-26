@@ -206,5 +206,14 @@ describe('verify_fix — no-files fallback honesty', () => {
     assert.match(text, /project-wide/i);
     assert.match(text, /pass `files:/);
     assert.match(text, /quick suite/);
+    assert.match(text, /no diff detected/);
+  });
+
+  it('an unsafe base is named as ignored, never reported as "no diff" (exec-argv class)', async () => {
+    const res = await mcp.handleVerifyFix({ path: dir, base: '--output=x' });
+    const text = textOf(res);
+    assert.match(text, /base "--output=x" ignored/);
+    assert.doesNotMatch(text, /no diff detected/);
+    assert.match(text, /quick suite/);
   });
 });

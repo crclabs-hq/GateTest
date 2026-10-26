@@ -147,6 +147,62 @@ describe('buildOpsSnapshot', () => {
     assert.equal(s.overall, 'fail');
   });
 
+  // 2026-10-25: tick 2 of the stuck deploy — checkout current, build stale,
+  // the rebuild failed at its build step. The admin snapshot is the one
+  // surface that carries the failing step's (redacted) output.
+  it('deploy failed at a step: fail, names the step, and carries the step\'s log tail and what is serving', async () => {
+    const s = await buildOpsSnapshot(deps({
+      readLastPullDeploy: () => ({
+        at: '2026-10-01T11:58:00Z', result: 'failed', reason: 'deploy-on-box.sh exited 1 at step build', from: 'b', to: 'b',
+        consecutiveFailures: 2, firstFailedAt: '2026-10-01T11:50:00Z',
+        builtCommit: 'a'.repeat(40), servingCommit: 'a'.repeat(40), failedStep: 'build',
+        logTail: 'npm ERR! code ELIFECYCLE',
+      }),
+    }));
+    assert.equal(s.deploy.state, 'fail');
+    assert.match(s.deploy.reason, /2 consecutive failed deploy\(s\) since 2026-10-01T11:50:00Z: deploy-on-box\.sh exited 1 at step build/);
+    assert.equal(s.deploy.failedStep, 'build');
+    assert.equal(s.deploy.logTail, 'npm ERR! code ELIFECYCLE');
+    assert.equal(s.deploy.servingCommit, 'a'.repeat(40));
+    assert.equal(s.deploy.builtCommit, 'a'.repeat(40));
+  });
+
+  it('a held retry ("backoff") is fail, names the hold and the next retry, and carries the step and tail', async () => {
+    const s = await buildOpsSnapshot(deps({
+      readLastPullDeploy: () => ({
+        at: '2026-10-01T11:58:00Z', result: 'backoff', from: 'b', to: 'b',
+        reason: 'holding: 3 failed deploy attempt(s) at bbbbbbbbbbbb, last at step build; next retry at 2026-10-01T12:15:00Z, or as soon as origin/main moves (PULL_DEPLOY_RETRY_NOW=1 retries now)',
+        consecutiveFailures: 3, firstFailedAt: '2026-10-01T11:30:00Z', failedStep: 'build', logTail: 'npm ERR!',
+        failedAttempts: 3, nextRetryAt: '2026-10-01T12:15:00Z',
+      }),
+    }));
+    assert.equal(s.deploy.state, 'fail');
+    assert.equal(s.deploy.result, 'backoff');
+    assert.match(s.deploy.reason, /3 consecutive failed deploy\(s\).*holding: 3 failed deploy attempt\(s\).*next retry at 2026-10-01T12:15:00Z/);
+    assert.equal(s.deploy.failedAttempts, 3);
+    assert.equal(s.deploy.nextRetryAt, '2026-10-01T12:15:00Z');
+    assert.equal(s.deploy.failedStep, 'build');
+    assert.equal(s.overall, 'fail');
+  });
+
+  it('control: "backoff" is fail even on a line that carries no failure count', async () => {
+    const s = await buildOpsSnapshot(deps({
+      readLastPullDeploy: () => ({ at: '2026-10-01T11:58:00Z', result: 'backoff', reason: 'holding', from: 'b', to: 'b', consecutiveFailures: null, firstFailedAt: null }),
+    }));
+    assert.equal(s.deploy.state, 'fail');
+  });
+
+  it('a newer commit waiting for CI does not hide an open failure streak', async () => {
+    const s = await buildOpsSnapshot(deps({
+      readLastPullDeploy: () => ({
+        at: '2026-10-01T11:58:00Z', result: 'waiting-for-ci', reason: 'Gluecron CI (ci.yml) has no verdict on c yet', from: 'b', to: 'c',
+        consecutiveFailures: 2, firstFailedAt: '2026-10-01T11:50:00Z',
+      }),
+    }));
+    assert.equal(s.deploy.state, 'fail');
+    assert.match(s.deploy.reason, /2 consecutive failed deploy/);
+  });
+
   it('deploy status file unreadable is not_checked, not ok', async () => {
     const s = await buildOpsSnapshot(deps({
       readLastPullDeploy: () => ({ result: 'unknown', reason: 'status file not readable' }),

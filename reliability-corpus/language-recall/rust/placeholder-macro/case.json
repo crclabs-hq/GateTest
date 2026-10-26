@@ -1,0 +1,15 @@
+{
+  "title": "todo!() and unimplemented!() with a message",
+  "source": {
+    "title": "Rust standard library — macro todo!",
+    "url": "https://doc.rust-lang.org/std/macro.todo.html"
+  },
+  "cwe": "CWE-248",
+  "bad": [
+    "bad.rs"
+  ],
+  "quiet": [
+    "quiet.rs"
+  ],
+  "quietIdiom": "a TODO comment and a function whose name starts with todo"
+}

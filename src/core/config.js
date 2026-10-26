@@ -5,9 +5,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const { innerHtmlAssignmentIsSafe } = require('./inner-html-safety');
+const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe } = require('./inner-html-safety');
 const { everyEvalIsFixedLiteral } = require('./static-literal');
-const { ENV_REPORT_DIR, ENV_NO_ARTIFACTS } = require('./report-paths');
+const { ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR } = require('./report-paths');
 
 /**
  * Modules a suite deliberately does NOT run, and where they run instead.
@@ -535,7 +535,7 @@ const DEFAULT_CONFIG = {
       timeout: 5000,
     },
     visual: {
-      screenshotDir: '.gatetest/screenshots',
+      screenshotDir: '.gatetest/screenshots', // report-paths: a documented key no writer reads (explorer writes under the artifact root)
       baselineDir: '.gatetest/baselines',
       diffThreshold: 0.01,    // 1% pixel difference tolerance
       viewports: [
@@ -664,8 +664,10 @@ const DEFAULT_CONFIG = {
         // the gate on `el.innerHTML = ''` and on correctly-escaped output —
         // measured 2026-09-01, after the security module had already been
         // guarded and this second copy went on reporting the same line.
+        // The sink is one definition too (INNER_HTML_ASSIGN_RE): this copy
+        // read `a.innerHTML == b.innerHTML` as an assignment (2026-10-24).
         {
-          pattern: /\.innerHTML\s*=/g,
+          pattern: INNER_HTML_ASSIGN_RE,
           message: 'innerHTML assignment detected — use textContent or sanitize',
           safeIf: innerHtmlAssignmentIsSafe,
         },
@@ -675,7 +677,7 @@ const DEFAULT_CONFIG = {
 
   // Reporting
   reporting: {
-    outputDir: '.gatetest/reports',
+    outputDir: DEFAULT_REPORT_DIR, // one definition: src/core/report-paths.js
     formats: ['json', 'html', 'console'],
     retainReports: 30,   // days
     timestamped: true,
@@ -947,6 +949,14 @@ class GateTestConfig {
    * directly via `src/core/report-paths.js` — one definition either way.
    */
   _applyArtifactEnvOverrides() {
+    // A copy, never the shared default: `_deepMerge` hands back
+    // DEFAULT_CONFIG's own nested `reporting` object when `.gatetest.json`
+    // has no `reporting` key, so assigning into it poisoned every LATER
+    // config in the process — measured 2026-10-15: one GateTestConfig built
+    // under GATETEST_REPORT_DIR=out made the next one, built with the env
+    // unset, still write to `out` (and the same for noArtifacts). A
+    // long-lived embedder (the MCP server, the website) builds many.
+    this.config.reporting = { ...this.config.reporting };
     if (process.env[ENV_REPORT_DIR]) {
       this.config.reporting.outputDir = process.env[ENV_REPORT_DIR];
     }

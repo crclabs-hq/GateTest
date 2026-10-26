@@ -1,0 +1,15 @@
+{
+  "title": "SQL built with fmt.Sprintf",
+  "source": {
+    "title": "OWASP SQL Injection Prevention Cheat Sheet",
+    "url": "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
+  },
+  "cwe": "CWE-89",
+  "bad": [
+    "bad.go"
+  ],
+  "quiet": [
+    "quiet.go"
+  ],
+  "quietIdiom": "a $1 placeholder with the value as an argument, an integer %d, and prose that begins with \"select\""
+}

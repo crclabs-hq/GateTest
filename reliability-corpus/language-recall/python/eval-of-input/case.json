@@ -1,0 +1,15 @@
+{
+  "title": "eval() of request input",
+  "source": {
+    "title": "Python documentation — eval() and ast.literal_eval()",
+    "url": "https://docs.python.org/3/library/functions.html#eval"
+  },
+  "cwe": "CWE-95",
+  "bad": [
+    "bad.py"
+  ],
+  "quiet": [
+    "quiet.py"
+  ],
+  "quietIdiom": "ast.literal_eval, a method named eval, and the word eval() inside an error message"
+}

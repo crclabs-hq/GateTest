@@ -1,7 +1,4 @@
 {
-  "website/app/components/ChatWidget.tsx": {
-    "colour": 4
-  },
   "website/app/components/FindingsPanel.tsx": {
     "colour": 23
   },
@@ -42,14 +39,11 @@
   "website/app/github/installed/page.tsx": {
     "colour": 3
   },
-  "website/app/playground/page.tsx": {
-    "colour": 18
-  },
   "website/app/preview/_components/LiveRun.tsx": {
     "duration": 3
   },
   "website/app/scan/preview/PreviewResults.tsx": {
-    "colour": 22,
+    "colour": 14,
     "duration": 1
   },
   "website/app/scan/preview/page.tsx": {

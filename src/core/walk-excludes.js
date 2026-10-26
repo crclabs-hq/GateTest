@@ -40,9 +40,23 @@ const WALK_EXCLUDES = Object.freeze([
 ]);
 const WALK_EXCLUDE_SET = new Set(WALK_EXCLUDES);
 
+/**
+ * The excluded directories that hold the project's own code in another form —
+ * vendored copies, build output, generated and scratch trees. Walks skip them
+ * as not first-party SOURCE, but what is in them still runs: a reader asking
+ * "does anything on the page call this?" must read them
+ * (src/modules/performance.js caller index, review of #6978). The rest of
+ * WALK_EXCLUDES — version-control metadata, installed dependency trees, tool
+ * caches — holds no page of the project's.
+ */
+const RUNTIME_OUTPUT_DIRS = Object.freeze([
+  'dist', 'build', 'out', 'target', 'obj', '.next', '.nuxt', '.svelte-kit',
+  '.output', '.vercel', 'public/build', 'vendor', 'coverage', '.coverage', 'tmp', 'temp',
+]);
+
 /** Is this directory NAME (one path segment, never a path) skipped by every walk? */
 function isExcludedDir(name) {
   return WALK_EXCLUDE_SET.has(name);
 }
 
-module.exports = { WALK_EXCLUDES, WALK_EXCLUDE_SET, isExcludedDir };
+module.exports = { WALK_EXCLUDES, WALK_EXCLUDE_SET, RUNTIME_OUTPUT_DIRS, isExcludedDir };

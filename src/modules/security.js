@@ -21,7 +21,7 @@ const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 const BaseModule = require('./base-module');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
-const { innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
+const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
 const { bindingIsInert } = require('../core/inert-binding');
 const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
@@ -39,6 +39,8 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
+const { valueNamesSomething } = require('../core/secret-value-shape');
+const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
 
@@ -541,7 +543,7 @@ class SecurityModule extends BaseModule {
       // because `b` is unescaped. A static literal cannot carry user input
       // at all. Everything else still reports.
       {
-        regex: /\.innerHTML\s*=(?!=)/g,
+        regex: new RegExp(INNER_HTML_ASSIGN_RE.source, 'g'),
         name: 'innerHTML assignment',
         severity: 'high',
         safeIf: (line, allLines, at) => this._innerHtmlAssignmentIsSafe(line, allLines, at),
@@ -676,6 +678,9 @@ class SecurityModule extends BaseModule {
       // per-line quote counter this replaced (2026-09-05) could not see a
       // template or a block comment that spans lines.
       const masked = this._maskedLines(content);
+      // Another project's build copied into the repo (src/core/vendored.js):
+      // its source-pattern findings are warnings that say whose code it is.
+      const bundle = vendoredBundle(projectRoot, normalisedPath, content);
 
       // Test files don't wire the app — and their fixtures legitimately
       // contain the keywords (a ZAP test with `_csrf` URL-encoded in a
@@ -737,7 +742,7 @@ class SecurityModule extends BaseModule {
             // tests/security-innerhtml-escaping.test.js — a suppression with
             // no positive control is indistinguishable from a broken rule.
             if (pattern.safeIf && pattern.safeIf(line, lines, i)) continue;
-            result.addCheck(`security:${pattern.name}:${relPath}:${i + 1}`, false, {
+            result.addCheck(`security:${pattern.name}:${relPath}:${i + 1}`, false, asVendoredFinding({
               file: relPath,
               line: i + 1,
               ...(pattern.identifierKeyed && this._isTestPath(normalisedPath) ? { severity: 'warning' } : {}),
@@ -752,7 +757,7 @@ class SecurityModule extends BaseModule {
               impact: pattern.severity,
               message: `${pattern.severity.toUpperCase()}: ${pattern.name} detected`,
               suggestion: `Review and replace ${pattern.name} with a safe alternative`,
-            });
+            }, bundle));
           }
         }
       }
@@ -846,9 +851,12 @@ class SecurityModule extends BaseModule {
         message: `Scanned ${files.length} source files for SQL injection — none found`,
       });
     } else {
+      // Severity and confidence come from the strongest live constituent
+      // (`_strongestLiveConstituent`): a count never blocks on its own.
       result.addCheck('security:sql-injection-scan', false, {
         message: `Found ${reported} potential SQL injection pattern(s)`,
         suggestion: 'Use parameterised queries (placeholders + a values array) or a tagged-template SQL builder instead of concatenating/interpolating identifiers into SQL text',
+        ...this._rollupStrength(result, 'security:sql-injection:'),
       });
     }
   }
@@ -880,20 +888,48 @@ class SecurityModule extends BaseModule {
   }
 
   /**
-   * Highest confidence among the live (unsuppressed, failing) checks under
-   * `prefix`, or null when none carries a scored confidence — a rollup must
-   * not block harder than the findings it counts. See the secrets rollup.
+   * The strongest live (unsuppressed, failing) constituent under `prefix`,
+   * as `{ severity, confidence }`, or null when there is none — the ONE
+   * definition both pathless rollups (`security:secrets-scan`,
+   * `security:sql-injection-scan`) take their severity and confidence from.
+   *
+   * A rollup is a count, not new evidence. With no file it was scored 1.0
+   * and defaulted to `error`, so it blocked on constituents the gate had
+   * already judged too weak to block: prisma @HEAD (2026-10-24 verdicts,
+   * #93) BLOCKED on "Found 7 potential SQL injection pattern(s)" where six
+   * were test-file hits at 0.6, and django's secrets rollup took
+   * confidence 1.0 from one finding while 17 were test-file warnings.
+   *
+   * "Strongest" is ONE constituent, chosen by severity first (error, then
+   * warning, then info) and confidence second — never the maximum of each
+   * taken separately, which would build an error at 1.0 out of an error at
+   * 0.6 and a warning at 1.0, a rollup stronger than anything it counts.
+   * The rollup therefore blocks exactly when at least one constituent
+   * blocks, and is never more severe or more confident than that one.
+   * `confidence` is null when the chosen constituent carries none (a bare
+   * stub result in unit tests); the caller then leaves the default.
    */
-  _maxLiveConfidence(result, prefix) {
+  _strongestLiveConstituent(result, prefix) {
     if (!result || !Array.isArray(result.checks)) return null;
-    let max = null;
+    const RANK = { error: 0, warning: 1, info: 2 };
+    const rank = (c) => (RANK[c.severity] === undefined ? RANK.error : RANK[c.severity]);
+    const conf = (c) => (typeof c.confidence === 'number' ? c.confidence : null);
+    let best = null;
     for (const c of result.checks) {
       if (!c || c.passed !== false || c.suppressed) continue;
       if (typeof c.name !== 'string' || !c.name.startsWith(prefix)) continue;
-      if (typeof c.confidence !== 'number') continue;
-      if (max === null || c.confidence > max) max = c.confidence;
+      if (!best || rank(c) < rank(best)
+        || (rank(c) === rank(best) && (conf(c) ?? -1) > (conf(best) ?? -1))) best = c;
     }
-    return max;
+    if (!best) return null;
+    return { severity: Object.keys(RANK)[rank(best)], confidence: conf(best) };
+  }
+
+  /** `addCheck` details a rollup inherits from `_strongestLiveConstituent`. */
+  _rollupStrength(result, prefix) {
+    const s = this._strongestLiveConstituent(result, prefix);
+    if (!s) return {};
+    return { severity: s.severity, ...(s.confidence === null ? {} : { confidence: s.confidence }) };
   }
 
   _reportSqlInjection(result, relPath, lineNo) {
@@ -1301,9 +1337,19 @@ class SecurityModule extends BaseModule {
     const CREDENTIAL_WORD = 'password|passwd|secret|token|api[_-]?key|credential';
     const LABEL_RE = new RegExp(
       `^(?:${CREDENTIAL_WORD})$|^[a-z]*[_.-][a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*$|^[a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*[_.-][a-z_.-]*$`, 'i');
+    // A value that names a FILE (`token = "make.bat"`, django
+    // docs/_ext/djangodocs.py:287 — the loop variable of a command-line
+    // rewriter) or a credential slot is a name, not a credential. The one
+    // definition is src/core/secret-value-shape.js, shared with secrets.js,
+    // whose own comment cites this exact line; this rule never applied it,
+    // so the line blocked here (and took the rollup with it) after secrets:
+    // had learned to let it through (verdicts #90/#91, 2026-10-24). Its
+    // entropy guard means no credential-shaped value is ever quieted.
+    // LABEL_RE stays this rule's own: it also accepts the bare word
+    // (`password = "secret"`), which secrets.js deliberately keeps firing.
     const labelValue = (matched) => {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
-      return q ? LABEL_RE.test(q[1]) : false;
+      return q ? LABEL_RE.test(q[1]) || valueNamesSomething(q[1]) : false;
     };
 
     let totalFindings = 0;
@@ -1452,15 +1498,16 @@ class SecurityModule extends BaseModule {
       // which let it BLOCK on findings the same layer had already judged
       // too weak to block (one soft 0.40 finding in src/modules/ took the
       // full suite red, 2026-09-14). The rollup is a count, not new
-      // evidence: it inherits the confidence of its most confident live
-      // constituent, so it can never block harder than the findings it
-      // summarises. (A bare stub result in unit tests carries no
-      // confidence; then the default stands, as before.)
-      const inherited = this._maxLiveConfidence(result, 'security:secret:');
+      // evidence: it takes severity AND confidence from its strongest live
+      // constituent (`_strongestLiveConstituent`), so it can never block
+      // harder than the findings it summarises. Until 2026-10-24 it took
+      // the confidence only, and stayed `error` over warning-only findings.
+      // (A bare stub result in unit tests carries neither; then the
+      // defaults stand, as before.)
       result.addCheck('security:secrets-scan', false, {
         message: `Found ${reported} potential secret(s) across scanned files`,
         suggestion: 'Review all findings and move secrets to environment variables or a secrets manager',
-        ...(typeof inherited === 'number' ? { confidence: inherited } : {}),
+        ...this._rollupStrength(result, 'security:secret:'),
       });
     }
   }
@@ -1732,7 +1779,7 @@ class SecurityModule extends BaseModule {
       // Check if file is tracked by git
       // No shell redirect: stderr is piped by _exec, and `2>/dev/null` under
       // cmd.exe is a real file that concurrent probes collide on (secrets.js).
-      const { exitCode } = this._exec(`git ls-files --error-unmatch "${envFile}"`, {
+      const { exitCode } = this._execFile('git', ['ls-files', '--error-unmatch', '--', envFile], {
         cwd: projectRoot,
       });
 

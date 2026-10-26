@@ -243,6 +243,25 @@ with router `gatetest-web` → service `gatetest-web` → a **single-server**
 correction to this runbook, not to `CLAUDE.md` — the doctrine there still
 describes the intended Tallrig end state and is left as-is.)
 
+**The client IP depends on this topology.** Every per-IP limit and the admin
+lockout key on `lib/client-ip.js`, which reads X-Forwarded-For from the
+RIGHT and skips `GATETEST_TRUSTED_PROXY_HOPS` proxies (default 1: Traefik
+alone, Cloudflare DNS-only). Traefik appends the TCP peer it accepted, so the
+last entry is the client no matter what the client sent. **Any change to the
+front door changes that number in the same step:** a second proxy of ours
+that appends (the Tallrig gateway placed in FRONT of Traefik, or Cloudflare
+proxying turned on) → `GATETEST_TRUSTED_PROXY_HOPS=2`, or list its ranges in
+`GATETEST_TRUSTED_PROXY_CIDRS`; the gateway REPLACING Traefik → still 1.
+Too low a number keys every request on the proxy's own address (one shared
+bucket); too high lets a client choose its key again. The accepted range is
+1–16 (there is no 0: route handlers have no socket, and with no proxy Next
+fills the header itself). When the computed key is loopback, private
+(including the Docker bridge gateway), CGNAT, link-local, unique-local or
+`unknown`, the app logs `[client-ip] … GATETEST_TRUSTED_PROXY_HOPS /
+GATETEST_TRUSTED_PROXY_CIDRS …` once per kind — in production that line means
+the number no longer matches the front door. Limits and the lockout key IPv6
+clients on their /64; audit rows keep the full address.
+
 `blue-green-restart.sh` calls an external command,
 `PULL_DEPLOY_PROXY_SWITCH_CMD` (default `scripts/deploy/switch-proxy.sh`),
 as `"$CMD" <port> <expected-commit>`. **`switch-proxy.sh` implements the real
@@ -375,6 +394,57 @@ paths, so a staging build does not rewrite a tracked file (the dirty-tree
 check, exit 11); `.next-staging/` and `.next-prev/` are gitignored.
 `tests/deploy-build-swap.test.js` runs the script's own swap block.
 
+## The build's Node floor (2026-10-25)
+
+The box builds with its **own system Node**, not a pinned one. On 2026-10-25
+PR 6987 put a generator that needs Node 22.15+ (`module.registerHooks`) in
+the website `prebuild`, and every production deploy failed for an hour
+("deploy-on-box.sh exited 1") while the repository declared only
+`engines ">=20"` and nobody had measured the box's Node.
+
+Now:
+
+- `deploy-on-box.sh` step `toolchain` (before `build-lock`, before any
+  install) prints `[deploy] toolchain: node <v>, npm <v>` and **exits 17**
+  when that Node is below `website/package.json` `engines.node` (which must be
+  exactly `>=X.Y.Z`; any other shape, or an unreadable Node, is also 17). The
+  floor is read from the checkout it just synced to, so the commit being
+  built declares what it needs.
+- A successful build writes `GATETEST_BUILT_TOOLCHAIN` (`node=`, `npm=`)
+  beside `GATETEST_BUILT_COMMIT`; it moves with the build through the swap.
+- `pull-deploy.sh` adds four fields to the status line, and
+  `/api/platform-status` returns them under `lastPullDeploy` (version strings
+  or null, nothing else from the environment): `buildNode` / `buildNpm` (what
+  made the build on disk) and `deployNode` / `deployNpm` (what the last
+  deploy attempt ran with, carried from tick to tick, so a refused or failed
+  build still names the box's Node).
+
+**Why the floor is `>=20.9.0`** (`website/package.json`, private — the
+published CLI's root `engines` stays `>=20.0.0`, since the CLI does not run
+the website build). Measured 2026-10-25 by building this repository the way
+the box does (`npm run prebuild`, then `NEXT_DIST_DIR=… npm run build
+--ignore-scripts`) under the official nodejs.org linux-x64 tarballs, each
+checked against its `SHASUMS256.txt`:
+
+| Node (npm) | prebuild | next build |
+|---|---|---|
+| v20.8.1 (10.1.0) | exit 0 | **exit 1**: `You are using Node.js 20.8.1. For Next.js, Node.js version ">=20.9.0" is required.` |
+| v20.9.0 (10.1.0) | exit 0 | exit 0, `BUILD_ID` written |
+| v20.10.0 (10.2.3) | exit 0 | exit 0 |
+| v20.11.0 (10.2.4) | exit 0 | exit 0 |
+| v20.18.0 (10.8.2) | exit 0 | exit 0 |
+
+A fresh `npm ci` of the root and of `website/` under v20.9.0 / npm 10.1.0
+exits 0 (one `EBADENGINE` warning, for `eslint-visitor-keys`, a lint-only
+dependency the deploy never runs). The binding constraint is Next 16's own
+`engines.node` (`>=20.9.0`). The build-time scripts were read for newer
+APIs: the prebuild chain (`generate-build-info.js`, `generate-changelog.js`,
+`generate-fp-ledger-stats.js`) uses only `fs`, `path` and `child_process`;
+`next.config.ts` uses `import.meta.dirname` (Node 20.11 natively), but Next
+compiles the config itself, and the v20.9.0 and v20.10.0 builds pass. The
+Node-22.15 generator is no longer in the build (PR 6993). `tests/pull-deploy.test.js`
+fails if the installed Next ever declares a higher floor than ours.
+
 ## Recommended hardening: run as non-root
 
 **Today's default is `User=root`**, because `/opt/gatetest` is root-owned and
@@ -413,7 +483,47 @@ a script that runs unattended every 5 minutes.
 
 **Status file** — one line of JSON, `at` / `before` / `after` / `result`
 (`up-to-date` | `deployed` | `failed` | `waiting-for-ci`, the last only on a
-Gluecron origin) / `reason`:
+Gluecron origin) / `reason`, plus (2026-10-25) `built` (the commit of the
+build on disk, from the `website/.next/GATETEST_BUILT_COMMIT` marker a
+successful build leaves), `serving` (the last commit a deploy verified the
+public site reporting, carried from line to line), `step` and `logTail` (when
+`deploy-on-box.sh` failed: the failing step and its last 20 lines, redacted):
+
+**`up-to-date` means built and serving, not checked out.** `deploy-on-box.sh`
+resets the checkout to the target before it builds, so a failed build leaves
+the checkout current and the old build serving. On 2026-10-25 that read as
+`up-to-date` with the failure count reset to 0 while production stayed on the
+old commit. A tick now reports `up-to-date` only when the checkout, `built`
+and `serving` are all `origin/main`; otherwise it rebuilds (`--force-build`)
+and a failed rebuild extends `consecutiveFailures`. Only `deployed` and
+`up-to-date` reset the count; `waiting-for-ci` carries it unchanged. When the
+build on disk already is `origin/main` and only `serving` is unverified, the
+tick re-verifies (deploy-on-box.sh without `--force-build`: the marker plus one
+request to the public site) instead of rebuilding.
+
+**Backoff.** A commit whose deploy keeps failing is not rebuilt every tick.
+Each attempt is recorded in `/var/lib/gatetest/pull-deploy-status.json.attempt`
+before it runs (so a killed run counts); after the n-th failed attempt at the
+same commit the next waits `PULL_DEPLOY_BACKOFF_BASE_S` (300) × 2^(n−1),
+capped at `PULL_DEPLOY_BACKOFF_MAX_S` (3600): retries after 1, 2, 4, 8 ticks,
+then hourly. A held tick writes `result: "backoff"` with the streak, the
+failing step and tail carried, `attempts` and `nextRetryAt`, and exits 75 — a
+failure everywhere it is read (admin ops, the readiness probe). origin/main
+moving ends the backoff at once. After fixing the box by hand,
+`sudo PULL_DEPLOY_RETRY_NOW=1 /opt/gatetest/scripts/deploy/pull-deploy.sh`
+retries immediately.
+
+**Which step failed** — `reason` reads `deploy-on-box.sh exited N at step S`,
+where S is one of `sync`, `toolchain`, `build-lock`, `npm-install-root`,
+`npm-install-website`, `prebuild`, `build`, `swap`, `restart`, `health`
+(`deploy-on-box.sh` prints `[deploy] step: S` at each; the list lives in
+`scripts/deploy/deploy-log-tail.js`). The public `/api/platform-status`
+shows `lastPullDeploy.failedStep` / `builtCommit` / `servingCommit` (and the toolchain fields above) but never
+the log tail: build output can carry paths and hosts no redaction pattern
+knows. The tail is on the admin surface only — `/api/admin/ops` →
+`deploy.logTail`, shown under "Last deploy failure" in the admin Live
+operations panel. The full raw output of the last deploy is on the box at
+`/var/lib/gatetest/pull-deploy-status.json.deploy.log` (owner-only).
 
 ```bash
 cat /var/lib/gatetest/pull-deploy-status.json
@@ -431,8 +541,11 @@ exit code, so each refusal has its own:
 | 12 | a `next build` is still running after the wait | `pgrep -af "next build"` |
 | 13 | `systemctl list-unit-files` failed | systemd health |
 | 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Gluecron origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
+| 15 | the build stamped a different commit into `build-info.json` than the checkout it built | `GIT_COMMIT` / `VERCEL_GIT_COMMIT_SHA` set in the deploy's environment |
+| 16 | after the restart the public `/api/platform-status` does not report the deployed commit | the restart did not take, or no restart mechanism was found — `systemctl status gatetest-web*`. If the message names `.env.local` or `platform.env`, a non-blank `GIT_COMMIT` there overrides the commit the build stamped (`app/lib/engine-build.js`): remove it |
+| 17 | step `toolchain`: the box's Node is older than `website/package.json` `engines.node`, or either cannot be read; nothing was installed or built | `lastPullDeploy.deployNode` on `/api/platform-status` names the box's Node; install a Node at or above the floor (see "The build's Node floor") |
 | 128 | a git command failed | the journal names it |
-| 1 | the install or build failed (npm / next) | the journal |
+| 1 | the install or build failed (npm / next) | the step in the reason and `logTail` on `/api/admin/ops`; the journal |
 
 **The OnFailure safety net** (`gatetest-pull-deploy-onfailure.service`,
 `scripts/deploy/pull-deploy-onfailure.sh`) appends its "killed before it could

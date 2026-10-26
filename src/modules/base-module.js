@@ -8,6 +8,45 @@ const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-path
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
 
+// Shared by `_exec` and `_execFile` so the two return exactly the same shape.
+function execOptions(options) {
+  return {
+    encoding: 'utf-8',
+    timeout: options.timeout || 60000,
+    cwd: options.cwd || process.cwd(),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    maxBuffer: options.maxBuffer || 10 * 1024 * 1024,
+    ...(options.env ? { env: options.env } : {}),
+  };
+}
+
+function execSuccess(stdout) {
+  return { stdout, stderr: '', exitCode: 0, signal: null, timedOut: false };
+}
+
+function execFailure(err) {
+  // execSync/execFileSync kill the child on timeout: status is null, signal is
+  // SIGTERM, code is ETIMEDOUT. Without surfacing this, callers can't
+  // tell "the tool crashed" from "we killed it after our own timeout" —
+  // and the two need very different messages (see lint.js self-scan
+  // 2026-07-15: a real ESLint timeout on a large Next.js app was
+  // reported to the user as "ESLint crashed. stderr: " with zero
+  // diagnostic value).
+  return {
+    stdout: err.stdout || '',
+    stderr: err.stderr || '',
+    exitCode: err.status || 1,
+    signal: err.signal || null,
+    timedOut: err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM',
+    // The tool itself could not run (ENOENT: binary missing; EACCES…) —
+    // `exitCode` above is a synthetic 1 in that case, indistinguishable
+    // from a real "answered no" exit 1 without this. A caller that
+    // treats exit 1 as a verdict (git ls-files: "not tracked") must
+    // check it, or a missing git turns into a silent false negative.
+    spawnError: err.status == null && !err.signal && typeof err.code === 'string' ? err.code : null,
+  };
+}
+
 class BaseModule {
   constructor(name, description) {
     this.name = name;
@@ -282,40 +321,40 @@ class BaseModule {
 
   /**
    * Run a shell command and return { stdout, stderr, exitCode }.
+   *
+   * The command is a SHELL STRING: only ever pass a fixed literal or a command
+   * the project itself configures (a test script from package.json). A value
+   * that came from the repository being scanned (a file name, a git ref, a
+   * path) must go through `_execFile` — `a"; touch x; ".js` and `main$(id)` are
+   * legal names, and interpolating them into this string runs them.
+   * `tests/exec-argv-guard.test.js` fails on a template literal here.
    */
   _exec(command, options = {}) {
     const { execSync } = require('child_process');
     try {
-      const stdout = execSync(command, {
-        encoding: 'utf-8',
-        timeout: options.timeout || 60000,
-        cwd: options.cwd || process.cwd(),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        maxBuffer: options.maxBuffer || 10 * 1024 * 1024,
-        ...(options.env ? { env: options.env } : {}),
-      });
-      return { stdout, stderr: '', exitCode: 0, signal: null, timedOut: false };
+      return execSuccess(execSync(command, execOptions(options)));
     } catch (err) {
-      // execSync kills the child on timeout: status is null, signal is
-      // SIGTERM, code is ETIMEDOUT. Without surfacing this, callers can't
-      // tell "the tool crashed" from "we killed it after our own timeout" —
-      // and the two need very different messages (see lint.js self-scan
-      // 2026-07-15: a real ESLint timeout on a large Next.js app was
-      // reported to the user as "ESLint crashed. stderr: " with zero
-      // diagnostic value).
-      return {
-        stdout: err.stdout || '',
-        stderr: err.stderr || '',
-        exitCode: err.status || 1,
-        signal: err.signal || null,
-        timedOut: err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM',
-        // The tool itself could not run (ENOENT: binary missing; EACCES…) —
-        // `exitCode` above is a synthetic 1 in that case, indistinguishable
-        // from a real "answered no" exit 1 without this. A caller that
-        // treats exit 1 as a verdict (git ls-files: "not tracked") must
-        // check it, or a missing git turns into a silent false negative.
-        spawnError: err.status == null && !err.signal && typeof err.code === 'string' ? err.code : null,
-      };
+      return execFailure(err);
+    }
+  }
+
+  /**
+   * Run a program with an argv — no shell, so no value in `args` is ever
+   * parsed as syntax. Returns the same shape as `_exec` (one definition of
+   * success/failure below, so the two cannot drift). Put `--` before any
+   * user-supplied path. `options.shell` exists only for Windows `.cmd` shims
+   * (`npx.cmd`, `tsc.cmd`), which Node refuses to spawn without one; the args
+   * of such a call must then be fixed literals.
+   */
+  _execFile(file, args, options = {}) {
+    const { execFileSync } = require('child_process');
+    try {
+      return execSuccess(execFileSync(file, args, {
+        ...execOptions(options),
+        ...(options.shell ? { shell: true } : {}),
+      }));
+    } catch (err) {
+      return execFailure(err);
     }
   }
 

@@ -4,6 +4,9 @@
  */
 
 const BaseModule = require('./base-module');
+const { deliberateConsoleReason } = require('../core/console-intent');
+const { readProjectTexts } = require('../core/caller-index');
+const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { splitLines, joinLines } = require('../core/text-lines');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { isIllustrationPath, HARNESS_DIR_RE } = require('../core/scan-scope');
@@ -478,8 +481,17 @@ class CodeQualityModule extends BaseModule {
    * @param {string} rawLine
    * @returns {boolean}
    */
-  _isDeliberateLogging(rawLine) {
-    return /\bverbose\b/i.test(rawLine) || /process\.env\.DEBUG\b/.test(rawLine);
+  _isDeliberateLogging(rawLine, deliberate = null) {
+    // Structure, not words on the line (src/core/console-intent.js): a call
+    // behind a debug/verbose flag the caller or the environment controls, or
+    // behind an early-return guard on one; the default branch of a
+    // replaceable reporter; a one-string deprecation notice. A thunk, so the
+    // file is only read structurally when the answer matters. The word
+    // `verbose` (or `process.env.DEBUG`) anywhere on the line used to be
+    // enough; that judged `if (verbose)` deliberate however `verbose` was set
+    // — `{ verbose = !false } = {}` included (review of #6980) — so the
+    // structural proof is now the only one.
+    return typeof deliberate === 'function' && Boolean(deliberate());
   }
 
   /**
@@ -504,7 +516,7 @@ class CodeQualityModule extends BaseModule {
    *   file whose job is the console gets info even on a library path
    * @returns {string|undefined}
    */
-  _severityForForbidden(patternSource, relFwd, rawLine, projectRoot, fileRole = null) {
+  _severityForForbidden(patternSource, relFwd, rawLine, projectRoot, fileRole = null, deliberate = null) {
     if (!patternSource.includes('console')) return undefined;
     // Non-library path -> INFO, not warning.
     //
@@ -527,15 +539,32 @@ class CodeQualityModule extends BaseModule {
     // a build config or a logger implementation writing to the console is
     // the file doing its job. See `_fileRole`.
     if (fileRole) return 'info';
-    if (this._isDeliberateLogging(rawLine)) return 'warning';
+    if (this._isDeliberateLogging(rawLine, deliberate)) return 'warning';
     if (!this._publishesPackage(projectRoot, relFwd)) return 'warning';
     return undefined;
+  }
+
+  /**
+   * The repo as the console flag proof reads it: every non-test text file
+   * (src/core/caller-index.js `readProjectTexts`, fail closed on `blind`),
+   * read once per scan root and only when a console call needs it.
+   */
+  _repoView(projectRoot) {
+    if (!projectRoot) return null;
+    if (!this._repo || this._repo.root !== projectRoot) {
+      let texts = null;
+      this._repo = { root: projectRoot, texts: () => (texts || (texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel)))) };
+    }
+    return this._repo;
   }
 
   _checkForbiddenPatterns(absPath, relPath, content, lines, neutralisedLines, moduleConfig, result, projectRoot) {
     const patterns = moduleConfig.forbiddenPatterns || [];
     const relFwd = relPath.replace(/\\/g, '/');
     const fileRole = this._fileRole(relFwd, neutralisedLines);
+    // Another project's build copied into the repo (src/core/vendored.js):
+    // its findings are reported as warnings that say whose code it is.
+    const bundle = projectRoot ? vendoredBundle(projectRoot, relFwd, content) : null;
     for (const { pattern, message, safeIf } of patterns) {
       const regex = new RegExp(pattern.source, pattern.flags);
       for (let i = 0; i < lines.length; i++) {
@@ -560,12 +589,19 @@ class CodeQualityModule extends BaseModule {
           // gone and every assignment would look unparseable.
           if (safeIf && safeIf(line, lines, i)) continue;
           const lineNum = i;
-          const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole);
-          result.addCheck(`quality:${message}:${relPath}:${i + 1}`, false, {
+          let why = null;
+          const deliberate = () => {
+            regex.lastIndex = 0;
+            const at = regex.exec(neutralised);
+            why = at ? deliberateConsoleReason(lines, neutralisedLines, i, at.index, { repo: this._repoView(projectRoot), file: absPath }) : null;
+            return why;
+          };
+          const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole, deliberate);
+          result.addCheck(`quality:${message}:${relPath}:${i + 1}`, false, asVendoredFinding({
             file: relPath,
             line: i + 1,
             ...(severity ? { severity } : {}),
-            message: `${message} at line ${i + 1}`,
+            message: `${message} at line ${i + 1}${why ? ` — deliberate output: ${why}` : ''}`,
             suggestion: 'Remove or replace this pattern before committing',
             // Only a line that is nothing but one console.log/debug/info
             // statement or `debugger;` may be deleted. eval / new Function /
@@ -576,7 +612,7 @@ class CodeQualityModule extends BaseModule {
             ...(isRemovableStatementLine(neutralised)
               ? { autoFix: () => this._removeLineFromFile(absPath, lineNum, relPath, message) }
               : {}),
-          });
+          }, bundle));
         }
       }
     }

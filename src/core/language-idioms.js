@@ -18,7 +18,7 @@
 
 'use strict';
 
-const { stripLineLiterals, stripPythonStringsAndComments, maskSource } = require('./source-strip');
+const { stripLineLiterals, stripPythonStringsAndComments, maskSource, splitTopLevel } = require('./source-strip');
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -238,6 +238,151 @@ function isInsideStringLiteral(line, ctx) {
   return stripLineLiterals(line)[ctx.col] !== line[ctx.col];
 }
 
+/** Index of the bracket closing the one opened at `open` in `masked`, or -1. */
+function closingBracket(masked, open) {
+  let depth = 0;
+  for (let k = open; k < masked.length; k += 1) {
+    if ('([{'.includes(masked[k])) depth += 1;
+    else if (')]}'.includes(masked[k]) && --depth === 0) return k;
+  }
+  return -1;
+}
+
+/**
+ * Does no file of the repo declare a `var_export` function or import one
+ * (`use function Foo\\var_export;`, `use function x as var_export;`,
+ * grouped `use function A\\{ x as var_export }`)? Read through the run's
+ * repo view; no view, or one that could not read everything, answers no.
+ * EVERY text file that mentions var_export is read, whatever its extension:
+ * Drupal keeps PHP in .module/.install/.theme/.profile/.engine, CakePHP in
+ * .ctp (review of #6980 round 2, php9) — a non-PHP mention only costs the
+ * exemption. Cached on the repo object.
+ */
+function noLocalVarExport(repo) {
+  if (!repo || typeof repo.texts !== 'function') return false;
+  if (repo._phpNoVarExport !== undefined) return repo._phpNoVarExport;
+  const { sources, blind } = repo.texts();
+  repo._phpNoVarExport = !blind && !sources.some((src) => /var_export/i.test(src.text) && declaresVarExport(src.text));
+  return repo._phpNoVarExport;
+}
+
+/**
+ * `text` with every PHP comment (`/* … *\/`, `//`, `#` but not a `#[`
+ * attribute; a line comment ends at a newline or `?>`) replaced by one
+ * space. Single- and double-quoted strings and heredoc/nowdoc bodies are
+ * kept as written and skipped, so a `#` or `/*` inside one starts no
+ * comment. One linear pass; an unterminated string or comment runs to the
+ * end of the text. With `strings: false` quotes and heredocs are not
+ * special — a string-blind strip that can over-strip but never hides a
+ * comment behind an apostrophe in inline HTML (`<p>Don't</p>` before
+ * `<?php`, review of #6980 round 4, php16/php20).
+ */
+function stripPhpComments(text, { strings = true } = {}) {
+  let out = '';
+  let from = 0;
+  let k = 0;
+  const n = text.length;
+  while (k < n) {
+    const ch = text[k];
+    if (strings && (ch === "'" || ch === '"')) {
+      k += 1;
+      while (k < n && text[k] !== ch) k += text[k] === '\\' ? 2 : 1;
+      k += 1;
+      continue;
+    }
+    if (strings && ch === '<' && text.startsWith('<<<', k)) {
+      const head = /^<<<[ \t]*(['"]?)([A-Za-z_]\w*)\1\r?\n/.exec(text.slice(k, k + 200));
+      if (head) {
+        const endRe = new RegExp(`\\n[ \\t]*${head[2]}\\b`, 'g');
+        endRe.lastIndex = k + head[0].length - 1;
+        const m = endRe.exec(text);
+        k = m ? m.index + m[0].length : n;
+        continue;
+      }
+    }
+    let end = -1;
+    if (ch === '/' && text[k + 1] === '*') {
+      const close = text.indexOf('*/', k + 2);
+      end = close === -1 ? n : close + 2;
+    } else if ((ch === '#' && text[k + 1] !== '[') || (ch === '/' && text[k + 1] === '/')) {
+      end = k + 1;
+      while (end < n && text[end] !== '\n' && !(text[end] === '?' && text[end + 1] === '>')) end += 1;
+    }
+    if (end === -1) { k += 1; continue; }
+    out += `${text.slice(from, k)} `;
+    from = end;
+    k = end;
+  }
+  return out + text.slice(from);
+}
+
+/**
+ * Is a `var_export` in `text` declared as a function? Every comment of the
+ * file is stripped first (`stripPhpComments`, string- and heredoc-aware),
+ * then `function`, an optional `&` and `var_export(` must meet with only
+ * whitespace between: `function /* any length *\/ var_export(` is a
+ * declaration (php10; php13, a comment longer than the old 300-character
+ * window, review of #6980 round 3). The raw text and a string-blind strip
+ * are matched the same way too: the string-aware pass starts in PHP mode,
+ * so an apostrophe in inline HTML opens a "string" (php16/php20, round 4);
+ * the string-blind pass reads through that. Each extra reading can only
+ * add a declaration. Linear. Any doubt answers yes.
+ */
+function declaresVarExport(text) {
+  if (/\buse\s+function\b[^;]*\bvar_export\b/i.test(text)) return true;
+  const DECL_RE = /\bfunction\s*(?:&\s*)?var_export\s*\(/i;
+  return DECL_RE.test(text) || DECL_RE.test(stripPhpComments(text)) || DECL_RE.test(stripPhpComments(text, { strings: false }));
+}
+
+/**
+ * laravel Foundation/Console/ConfigCacheCommand.php:75 —
+ * `eval(var_export($value, true).';');`, a serialisability probe over the
+ * app's own config values (verdict #68, 2026-10-24).
+ *
+ * `var_export($v, true)` RETURNS PHP source that PHP itself generated from an
+ * in-process value: string contents are escaped inside single quotes, array
+ * keys likewise, numbers are numerals, and an object is rebuilt through its
+ * own class's `__set_state` (an enum through its case, stdClass through an
+ * `(object)` cast). Nothing in that text came from the value's bytes as code,
+ * so evaluating it runs no code the value could choose — whatever the value
+ * is, user input included. That is a statement about PHP's serialiser, not
+ * about where the value came from.
+ *
+ * Proven, for the eval at the matched column: its whole argument is one call
+ * to the global `var_export` (`\var_export`, or bare when no PHP file of the
+ * repo declares or imports its own `var_export`; never a method) with
+ * exactly two arguments, the second the literal `true`, optionally
+ * concatenated with ONE string literal holding only `;` and whitespace.
+ * Anything else — a second operand, a prefix, a method named var_export, a
+ * one-argument var_export, a call that does not close on the line — fires.
+ */
+function isVarExportRoundTrip(line, ctx) {
+  const masked = stripLineLiterals(line);
+  const call = /^eval\s*\(/.exec(masked.slice(ctx.col));
+  if (!call) return false;
+  const open = ctx.col + call[0].length - 1;
+  const close = closingBracket(masked, open);
+  if (close === -1) return false;
+  const lead = masked.slice(open + 1, close).search(/\S/);
+  if (lead === -1) return false;
+  const argAt = open + 1 + lead;
+  const ve = /^\\?var_export\s*\(/.exec(masked.slice(argAt, close));
+  if (!ve) return false;
+  // An unqualified call resolves to the CURRENT namespace's var_export first
+  // (review of #6980: `namespace App; function var_export($v,$r){return $v;}`
+  // turns the "round trip" into eval of input). Bare is accepted only when
+  // no PHP file of the repo declares or imports a var_export of its own.
+  if (!ve[0].startsWith('\\') && !noLocalVarExport(ctx.repo)) return false;
+  const veOpen = argAt + ve[0].length - 1;
+  const veClose = closingBracket(masked, veOpen);
+  if (veClose === -1 || veClose > close) return false;
+  const args = splitTopLevel(masked.slice(veOpen + 1, veClose), ',');
+  if (args.length !== 2 || !args[0].trim()) return false;
+  if (!/^true$/i.test(line.slice(veClose - args[1].length, veClose).trim())) return false;
+  const tail = line.slice(veClose + 1, close).trim();
+  return tail === '' || /^\.\s*(['"])[\s;]*;[\s;]*\1$/.test(tail);
+}
+
 // ---------------------------------------------------------------------------
 // Ruby
 // ---------------------------------------------------------------------------
@@ -391,20 +536,110 @@ function isInsideQuoteMacro(line, ctx) {
 function isUnsupportedFeatureTodo(line, ctx) {
   const m = /^TODO\s*\(\s*"((?:[^"\\]|\\.)+)"\s*\)$/.exec(ctx.m[0]);
   if (!m) return false;
-  return /\bunsupported\b|\bnot\s+supported\b|\b(?:does|do|did)(?:n't|\s+not)\s+support\b|\bnot\s+available\b/i.test(m[1]);
+  if (/\bunsupported\b|\bnot\s+supported\b|\b(?:does|do|did)(?:n't|\s+not)\s+support\b|\bnot\s+available\b/i.test(m[1])) return true;
+  return isOtherPlatformActualStub(m[1], ctx);
+}
+
+// Kotlin Multiplatform target families. A source-set name (`jvm`, `jsMain`,
+// `web`, `nonJvm`, `jvmAndPosix`, ktor's `<module>/<set>/src` or the Gradle
+// `src/<set>Main/kotlin` layout) and a platform named in prose both map here.
+const KMP_FAMILIES = ['jvm', 'android', 'js', 'wasm', 'native'];
+const KMP_ATOMS = [
+  [/^(?:jvm|java)$/, ['jvm']],
+  [/^android$/, ['android']],
+  [/^(?:js|javascript|browser|node(?:\.?js)?)$/, ['js']],
+  [/^(?:wasm|wasmjs|wasmwasi|webassembly)$/, ['wasm']],
+  [/^web$/, ['js', 'wasm']],
+  [/^(?:native|posix|nix|unix|darwin|apple|ios|macos|tvos|watchos|linux|mingw|windows)(?:x64|x86|arm64|arm32|simulatorarm64)?$/, ['native']],
+  [/^androidnative(?:x64|x86|arm64|arm32)?$/, ['native']],
+];
+
+/** The target families a source-set or platform name covers, or null when it is not one. */
+function kmpFamilies(name) {
+  const n = String(name).toLowerCase();
+  if (n === 'common') return new Set(KMP_FAMILIES);
+  if (/^non[a-z]/.test(n)) {
+    const excluded = kmpFamilies(n.slice(3));
+    return excluded ? new Set(KMP_FAMILIES.filter((f) => !excluded.has(f))) : null;
+  }
+  const parts = String(name).split(/And(?=[A-Z])/);
+  if (parts.length > 1) {
+    const sets = parts.map(kmpFamilies);
+    return sets.every(Boolean) ? new Set(sets.flatMap((x) => [...x])) : null;
+  }
+  for (const [re, fam] of KMP_ATOMS) if (re.test(n)) return new Set(fam);
+  return null;
+}
+
+/**
+ * The source set a Kotlin file belongs to, from its repo-relative path: the
+ * Gradle `src/<set>Main/` segment, else the segment right before a `src/`
+ * (ktor's `<module>/<set>/src/` layout). Null when neither names a set.
+ */
+function kotlinSourceSet(relPath) {
+  const segs = String(relPath || '').split('/');
+  const main = segs.find((s) => /^[a-z]\w*Main$/.test(s));
+  if (main) return main.slice(0, -'Main'.length);
+  const at = segs.indexOf('src');
+  return at > 0 ? segs[at - 1] : null;
+}
+
+/**
+ * ktor ktor-server-sessions/web/src/.../SessionDeferral.web.kt:11-12
+ * (verdict #48, 2026-10-24):
+ *
+ *     internal actual fun isDeferredSessionsEnabled(): Boolean = false
+ *     internal actual fun createDeferredSession(...): StatefulSession =
+ *         TODO("Deferred session retrieval is currently only available for JVM")
+ *
+ * The platform implementation of an `expect` declaration, on a target the
+ * feature does not exist on, saying so. Proven only when ALL hold:
+ *   - the message says "only available / supported / implemented (for|on|in)
+ *     <platform>" and that platform is a known target family, and does not
+ *     also admit it is unfinished ("later", "yet", "for now", "implement");
+ *   - the nearest declaration above the TODO (within the statement's lines)
+ *     carries the `actual` modifier — a platform implementation, not
+ *     ordinary code;
+ *   - the file's source set is known, is not `common`, and covers NONE of
+ *     the named platform's families (a JVM source set saying "only on JVM"
+ *     is a contradiction, so it fires).
+ * Anything unreadable answers false and the rule fires.
+ */
+function isOtherPlatformActualStub(message, ctx) {
+  // A message that admits the stub is unfinished is a placeholder, whatever
+  // platform it names: "only available for JVM for now, implement for JS
+  // later" (review of #6980).
+  if (/\b(?:later|yet|for\s+now|implement|unimplemented|not\s+implemented|todo|fixme|temporar(?:y|ily))\b/i.test(message)) return false;
+  const said = /\bonly\s+(?:available|supported|implemented)\s+(?:for|on|in)\s+(?:the\s+)?([A-Za-z][\w.]*?)(?:\s+(?:platform|target)s?)?(?:[\s.,;:!)]|$)/i.exec(message);
+  if (!said) return false;
+  const named = kmpFamilies(said[1]);
+  if (!named) return false;
+  const set = kotlinSourceSet(ctx.relPath);
+  if (!set) return false;
+  const covered = kmpFamilies(set);
+  if (!covered || covered.size === KMP_FAMILIES.length) return false;
+  if ([...named].some((f) => covered.has(f))) return false;
+  const head = ctx.lines[ctx.index].slice(Math.max(0, ctx.col - 500), ctx.col);
+  for (let i = ctx.index, text = head; i >= 0 && i > ctx.index - 4; i -= 1, text = (ctx.lines[i] || '').slice(0, 500)) {
+    if (i < ctx.index && /[;{}]\s*$/.test(text)) return false;
+    const decl = /(?:^|\s)((?:[a-z]+\s+)*)(?:fun|val|var)\s/.exec(text);
+    if (decl) return /\bactual\b/.test(decl[1]);
+  }
+  return false;
 }
 
 /**
  * Adapt an idiom proof `(line, ctx)` to the checker's hook shape
- * `(line, lines, index, match, content)` — the same leading arguments every
+ * `(line, lines, index, match, content, relPath, repo)` — the same leading arguments every
  * other `exempt` takes, so proofs from different batches are interchangeable.
  */
-const withCtx = (fn) => (line, lines, index, m, content) => fn(line, { lines, index, col: m.index, content, m });
+const withCtx = (fn) => (line, lines, index, m, content, relPath, repo) => fn(line, { lines, index, col: m.index, content, m, relPath, repo });
 
 module.exports = {
   isPythonStartupFileExec: withCtx(isPythonStartupFileExec),
   isInteractivePromptEval: withCtx(isInteractivePromptEval),
   isInsideStringLiteral: withCtx(isInsideStringLiteral),
+  isVarExportRoundTrip: withCtx(isVarExportRoundTrip),
   isLiteralOnlyCommandWrapper: withCtx(isLiteralOnlyCommandWrapper),
   isInsideQuoteMacro: withCtx(isInsideQuoteMacro),
   isUnsupportedFeatureTodo: withCtx(isUnsupportedFeatureTodo),

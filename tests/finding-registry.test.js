@@ -13,7 +13,10 @@ describe('finding-registry — dedupe across modules', () => {
   it('eval reported by security, codeQuality and crossFileTaint at the same line collapses to ONE finding owned by the taint module', () => {
     const results = [
       { module: 'security', checks: [chk('security:eval():app/x.js:32', { file: 'app/x.js', line: 32, message: 'CRITICAL: eval() detected' })] },
-      { module: 'codeQuality', checks: [chk('quality:eval:app/x.js:32', { file: 'app\\x.js', line: 32, message: 'eval() usage — arbitrary code execution' })] },
+      // The real rule names (config.js codeQuality patterns): a BLOCKING
+      // finding folds only by the gate's own families (confidence.js
+      // SAME_DEFECT_FAMILIES), which list the rules measured on the corpus.
+      { module: 'codeQuality', checks: [chk('quality:eval() usage detected:app/x.js:32', { file: 'app\\x.js', line: 32, message: 'eval() usage — arbitrary code execution' })] },
       { module: 'crossFileTaint', checks: [chk('taint:sink:eval:app/x.js:32', { file: 'app/x.js', line: 32, message: 'Tainted input reaches eval() sink' })] },
     ];
     const f = normalizeFindings(results);
@@ -85,7 +88,7 @@ describe('finding-registry — ranking and summary', () => {
   it('annotateDuplicates stamps duplicateOf on the underlying checks without touching counts', () => {
     const results = [
       { module: 'security', errors: 1, checks: [chk('security:eval():x.js:1', { file: 'x.js', line: 1, message: 'eval() detected' })] },
-      { module: 'codeQuality', errors: 1, checks: [chk('quality:eval:x.js:1', { file: 'x.js', line: 1, message: 'eval() usage' })] },
+      { module: 'codeQuality', errors: 1, checks: [chk('quality:eval() usage detected:x.js:1', { file: 'x.js', line: 1, message: 'eval() usage' })] },
     ];
     const n = annotateDuplicates(results);
     assert.equal(n, 1);

@@ -13,9 +13,9 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -43,7 +43,7 @@ const assistantLine = (at, content) =>
   entry({ type: 'assistant', timestamp: at, message: { role: 'assistant', content } });
 
 function tmpDir(label) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `gt-chatlog-${label}-`));
+  return makeTempDir(`gt-chatlog-${label}-`);
 }
 
 function loadDir(dir) {

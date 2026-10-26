@@ -10,6 +10,7 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -28,7 +29,7 @@ function workspace(files) {
 const finding = (module, file, detail) => ({ module, file, detail, severity: 'error', pHash: patternHash(module, detail) });
 
 function engineWith(rescanResult) {
-  const engine = new DirectRepair({ dryRun: true, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'gt-dr-cache-')) });
+  const engine = new DirectRepair({ dryRun: true, cacheDir: makeTempDir('gt-dr-cache-') });
   engine._rescan = typeof rescanResult === 'function' ? rescanResult : async () => rescanResult;
   return engine;
 }

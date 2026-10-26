@@ -8,6 +8,9 @@ const { EventEmitter } = require('events');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative, toPosix } = require('./repo-path');
+const { historyGate } = require('./git-history');
+const { NO_MODULE_RAN } = require('./history-checks');
+const { countFixable } = require('./fixable');
 
 // AI Fix Engine — injected after all modules run, before the autoFix pass.
 // Adds autoFix closures to any check that has a file path + fix hint but
@@ -23,8 +26,9 @@ const {
   DEFAULT_CONFIDENCE,
   BLOCK_THRESHOLD,
   scoreFinding,
-  isBlockingFinding,
+  isBlockingCheck,
   wouldBlockFinding,
+  foldBlockingChecks,
 } = require('./confidence');
 
 // verdictSource classification (the Fifty, move 14) — ONE table (doctrine
@@ -76,6 +80,7 @@ const { readPathFilter: _readPathFilter, pathInScope: _pathInScope } = require('
 const { ScanLimits } = require('./scan-limits');
 const { ruleIdentity: _ruleIdentity } = require('./rule-identity');
 const { isOffline: _isOffline } = require('./offline');
+const { resolveGateStatus } = require('./gate-status');
 
 // Field-measured demotions (the Fifty, move 08) — a rule the field has
 // silenced past the retirement line, with enough findings to trust the
@@ -474,7 +479,7 @@ class TestResult {
     // An active (unexpired) accepted-risk override is the one thing besides
     // suppression that keeps an otherwise-confident error off the gate — it
     // still shows up in errorChecks/findings, just never here.
-    return this.checks.filter(c => !c.suppressed && !c.overriddenBy && isBlockingFinding(c, t, this._modelVerdictsBlock));
+    return this.checks.filter(c => isBlockingCheck(c, t, this._modelVerdictsBlock));
   }
 
   /**
@@ -811,6 +816,8 @@ class GateTestRunner extends EventEmitter {
     const startTime = Date.now();
     this._runStartTime = startTime;
     this._budgetDeferredModules = [];
+    this._historyNotChecked = [];
+    this._nothingCheckedWhy = null;
     this.results = [];
 
     // Is there anything here to check? A tree with no source file passes
@@ -906,7 +913,28 @@ class GateTestRunner extends EventEmitter {
       }
     }
 
-    const modulesToRun = moduleNames || Array.from(this.modules.keys());
+    // History checks with no history to read (a one-commit repository, a
+    // depth-1 clone) are not run and are reported as not checked — one git
+    // call decides it for all of them (src/core/git-history.js, onboarding
+    // PR 11: they were 15 s of a 17 s quick run, then passed on nothing).
+    const history = historyGate({
+      moduleNames: moduleNames || Array.from(this.modules.keys()),
+      projectRoot: this._projectRoot,
+      runnerOptions: this.options,
+      moduleConfigOf: (name) => (this.config && typeof this.config.getModuleConfig === 'function'
+        ? this.config.getModuleConfig(name)
+        : {}),
+    });
+    this._historyNotChecked = history.notChecked;
+    const modulesToRun = history.run;
+    // Every module asked for was a history check that could not run: zero
+    // modules ran, and a pass over zero modules is the empty scan above in
+    // another shape (review of PR #6493: "Modules: 0/0 passed", "You're
+    // good", nothingChecked false). Same flag, so --strict fails it too.
+    if (modulesToRun.length === 0 && history.notChecked.length > 0 && !this._nothingChecked) {
+      this._nothingChecked = true;
+      this._nothingCheckedWhy = NO_MODULE_RAN;
+    }
     this._intendedModuleCount = modulesToRun.length;
 
     this.emit('suite:start', { modules: modulesToRun, diffOnly: this.options.diffOnly });
@@ -1327,7 +1355,7 @@ class GateTestRunner extends EventEmitter {
    * Get list of files changed relative to the merge-base with the default branch.
    */
   _getChangedFiles() {
-    const { execSync } = require('child_process');
+    const { execFileSync } = require('child_process');
     const { resolveDiffBase } = require('./diff-base');
     const projectRoot = (this.config && this.config.projectRoot) || process.cwd();
     const opts = { encoding: 'utf-8', cwd: projectRoot, stdio: ['pipe', 'pipe', 'pipe'] };
@@ -1338,12 +1366,12 @@ class GateTestRunner extends EventEmitter {
       // origin exists. Before this the runner asked for local `main` first
       // and fell back to HEAD~1 on CI, where a PR checkout has no `main`.
       const base = resolveDiffBase({ projectRoot, incrementalSince: this.options.incrementalSince });
-      const diff = execSync(`git diff --name-only ${base ? base.mergeBase : 'HEAD~1'}`, opts).trim();
+      const diff = execFileSync('git', ['diff', '--name-only', base ? base.mergeBase : 'HEAD~1'], opts).trim();
 
       // Also include staged and unstaged changes
-      const staged = execSync('git diff --cached --name-only', opts).trim();
+      const staged = execFileSync('git', ['diff', '--cached', '--name-only'], opts).trim();
 
-      const unstaged = execSync('git diff --name-only', opts).trim();
+      const unstaged = execFileSync('git', ['diff', '--name-only'], opts).trim();
 
       const allChanged = new Set([
         ...diff.split('\n').filter(Boolean),
@@ -1363,10 +1391,13 @@ class GateTestRunner extends EventEmitter {
    * on failure (bad ref, not a git repo, etc.).
    */
   _resolveIncrementalFiles(ref) {
-    const { execSync } = require('child_process');
+    const { execFileSync } = require('child_process');
+    const { isSafeRevision } = require('./diff-base');
     const projectRoot = (this.config && this.config.projectRoot) || process.cwd();
+    // A ref from --since/--pr that git would read as an option (`--output=…`).
+    if (!isSafeRevision(ref)) return { error: `unsafe ref ignored: ${JSON.stringify(String(ref).slice(0, 60))} is not a plain branch, tag or sha` };
     try {
-      const raw = execSync(`git diff --name-only "${ref}" HEAD`, {
+      const raw = execFileSync('git', ['diff', '--name-only', ref, 'HEAD'], {
         encoding: 'utf-8',
         cwd: projectRoot,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -1414,16 +1445,33 @@ class GateTestRunner extends EventEmitter {
     const passedChecks = this.results.reduce((sum, r) => sum + r.passedChecks.length, 0);
     const failedChecks = this.results.reduce((sum, r) => sum + r.failedChecks.length, 0);
     const totalErrors = this.results.reduce((sum, r) => sum + r.errorChecks.length, 0);
-    const totalBlockingErrors = this.results.reduce(
-      (sum, r) => sum + r.blockingErrorChecks.length, 0,
-    );
+    // The duplicate fold (src/core/confidence.js `foldBlockingChecks`, the
+    // one definition the corpus and the finding registry also use): several
+    // modules reporting the SAME defect on one line count once. Every
+    // module's finding stays in its result; the folded ones are stamped
+    // `foldedInto` the primary's id and listed in `blockingFolds`. A fold
+    // never empties a non-empty count (a group keeps its primary), so it
+    // never turns BLOCKED into PASSED.
+    const blockingEntries = [];
+    for (const r of this.results) {
+      for (const c of r.blockingErrorChecks) blockingEntries.push({ id: `${r.module}:${c.name}`, module: r.module, check: c });
+    }
+    const blockingFold = foldBlockingChecks(blockingEntries);
+    blockingEntries.forEach((e, i) => {
+      const p = blockingFold.primaryOf[i];
+      if (p === -1) delete e.check.foldedInto;
+      else e.check.foldedInto = blockingEntries[p].id;
+    });
+    const totalBlockingBeforeFold = blockingEntries.length;
+    const totalBlockingErrors = totalBlockingBeforeFold - blockingFold.count;
     // Blocking split by verdictSource (the Fifty, move 14) — "deterministic /
     // model-judged blocking" in the console summary. Model-judged blocking
     // is 0 unless `gate.modelVerdictsBlock` is on, since `blockingErrorChecks`
-    // already excludes model findings by default.
+    // already excludes model findings by default. A model-judged finding
+    // never folds, so every fold comes off the deterministic side.
     const totalDeterministicBlocking = this.results.reduce(
       (sum, r) => sum + r.blockingErrorChecks.filter(c => c.verdictSource !== 'model').length, 0,
-    );
+    ) - blockingFold.count;
     const totalModelJudgedBlocking = totalBlockingErrors - totalDeterministicBlocking;
     const totalSoftErrors = this.results.reduce(
       (sum, r) => sum + r.softErrorChecks.length, 0,
@@ -1579,14 +1627,13 @@ class GateTestRunner extends EventEmitter {
     // unconditionally (runtime exceptions, module crashes). Soft errors
     // are visible in the report but don't fail the gate.
     const nothingChecked = this._nothingChecked === true;
-    // Whole-run budget (move 4): the exit code stays whatever the modules
-    // that DID run decided — deferred modules never entered `this.results`,
-    // so they cannot flip a BLOCKED into a PASSED or vice versa. Never a
-    // fake pass. Under --strict, exceeding the budget is instead a USAGE
-    // failure (exit 2, same family as a bad --project path or an unknown
-    // flag) — the caller (bin/gatetest.js) reads `budgetLimited` +
-    // `options.strict` to make that call; the gate verdict itself is
-    // untouched here.
+    // Whole-run budget (move 4): deferred modules never entered
+    // `this.results`, so a blocking finding in a module that DID run still
+    // blocks. What a budget cut can never be is PASSED — zero modules run is
+    // NOT_CHECKED, some run is PARTIAL (src/core/gate-status.js, the one
+    // decision; 2026-10-15: `--budget 0` over a blocking eval() printed gluecron:allow-static-scan — comment naming the fixture, not code
+    // "GATE: PASSED" and exited 0). Under --strict a budget cut is a USAGE
+    // failure (exit 2) — src/core/json-output.js `scanExitCode`.
     const budgetDeferredCount = this._budgetDeferredModules.length;
     const budgetLimited = budgetDeferredCount > 0;
     const strictEmpty = nothingChecked && this.options.strict === true;
@@ -1599,7 +1646,12 @@ class GateTestRunner extends EventEmitter {
     // still BLOCKED — that is GateTest failing, not a finding.
     const reportOnlyActive = this.options.reportOnly === true || this._reportOnlyUntilActive;
     const gateOpen = failed.length === 0 && totalBlockingErrors === 0 && !strictEmpty;
-    const rawGateStatus = !gateOpen ? 'BLOCKED' : (reportOnlyActive ? 'REPORT_ONLY' : 'PASSED');
+    const rawGateStatus = resolveGateStatus({
+      gateOpen,
+      reportOnly: reportOnlyActive,
+      modulesRan: this.results.length,
+      budgetDeferred: budgetDeferredCount,
+    });
 
     // KI #107 — admin softening, opt-in only, via `GATETEST_ADMIN=1` in the
     // environment of THIS run. `.gatetest.json`'s `admin`/`owner` keys are
@@ -1612,7 +1664,14 @@ class GateTestRunner extends EventEmitter {
     if (adminOverrideActive) {
       console.error(adminOverride.notice({ totalBlockingErrors, failedModules: failed.length }));
     }
-    const gateStatus = adminOverrideActive ? 'PASSED' : rawGateStatus;
+    // Softening opens the gate; it never un-cuts a budget. The softened
+    // verdict goes through the same one decision with `gateOpen: true`, so a
+    // budget-limited run lands on PARTIAL / NOT_CHECKED, never PASSED
+    // (review of PR #6491, head 37be6efe: GATETEST_ADMIN=1 --budget 0
+    // --strict printed "GATE: PASSED (budget-limited ...)" and exited 0).
+    const gateStatus = adminOverrideActive
+      ? resolveGateStatus({ gateOpen: true, reportOnly: reportOnlyActive, modulesRan: this.results.length, budgetDeferred: budgetDeferredCount })
+      : rawGateStatus;
 
     // Finding registry: one defect = one finding across modules, ranked by
     // blocking → severity → confidence. Counts above are UNTOUCHED (the gate
@@ -1628,7 +1687,7 @@ class GateTestRunner extends EventEmitter {
       reason: `budget ${Math.round(this._budgetMs / 1000)}s exhausted after ${this.results.length} of ${this._intendedModuleCount} modules`,
       runsIn: 'a run without --budget, or a higher one',
     }));
-    const deferred = [...(this.options.deferredModules || []), ...budgetDeferredEntries];
+    const deferred = [...(this.options.deferredModules || []), ...(this._historyNotChecked || []), ...budgetDeferredEntries];
 
     // Top-5 slowest modules (move 4) — per-module timing already exists
     // (TestResult.duration, printed since #644/#650); this is just the
@@ -1713,6 +1772,13 @@ class GateTestRunner extends EventEmitter {
       // consumer can read an empty scan as a clean one. `strict` turns it
       // into the verdict itself (see the gate decision above).
       nothingChecked,
+      // Why, when it is not the default (no source file under the root):
+      // reporters print this sentence instead of naming the root.
+      nothingCheckedWhy: nothingChecked ? (this._nothingCheckedWhy || null) : null,
+      // True only when --strict on an empty tree is what closed the gate,
+      // so a surface never blames --strict for a verdict it did not decide
+      // (src/core/gate-status.js `emptyScanVerdictLine`).
+      emptyScanStrict: strictEmpty && failed.length === 0 && totalBlockingErrors === 0,
       projectRoot: this._projectRoot,
       findings,
       findingSummary,
@@ -1727,6 +1793,17 @@ class GateTestRunner extends EventEmitter {
       // banner) rather than reading identically to a full, unlimited run.
       budgetLimited,
       budgetDeferredCount,
+      // The budget cut as data, so a script never has to parse `reason`
+      // strings or tell budget deferrals from suite ones: null when no
+      // --budget was set, else the seconds, how many modules the run meant
+      // to start, how many ran, and exactly which ones never started.
+      budget: this._budgetMs === null ? null : {
+        seconds: this._budgetMs / 1000,
+        intended: this._intendedModuleCount,
+        ran: this.results.length,
+        deferredCount: budgetDeferredCount,
+        deferred: this._budgetDeferredModules.slice(),
+      },
       slowestModules,
       // KI #112 (issue #633): `.gatetest.json` keys nothing reads used to be
       // a stderr-only warning, invisible to `--format json` and the PR
@@ -1792,6 +1869,11 @@ class GateTestRunner extends EventEmitter {
         failed: failedChecks,
         errors: totalErrors,
         blockingErrors: totalBlockingErrors,
+        // The duplicate fold: blocking reports before it, and how many were
+        // folded into another module's report of the same defect (listed,
+        // with module and rule, in `summary.blockingFolds`).
+        blockingErrorsBeforeFold: totalBlockingBeforeFold,
+        blockingFolded: blockingFold.count,
         // Blocking split by verdictSource (the Fifty, move 14) — the
         // console prints these as "N deterministic, M model-judged blocking".
         blockingErrorsDeterministic: totalDeterministicBlocking,
@@ -1809,7 +1891,14 @@ class GateTestRunner extends EventEmitter {
         infoFindings: totalInfoFindings,
         baselined: totalBaselined,
         ignoreSuppressed: totalIgnoreSuppressed,
+        // Open findings whose own module attached a fixer — what
+        // `gatetest --fix` can apply with no key (src/core/fixable.js).
+        fixable: countFixable(this.results),
       },
+      // Every fold of the blocking count: the primary (module, rule, id),
+      // the reports folded into it, and the file:line they share. Empty when
+      // nothing folded. Each folded check also carries `foldedInto`.
+      blockingFolds: blockingFold.folds,
       // The active demotion list (the Fifty, move 08) — a static fact about
       // this run's data/rule-demotions.json, independent of whether any
       // rule on it actually fired this scan. `checks.demoted` above is the

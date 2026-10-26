@@ -7,6 +7,7 @@
 // =============================================================================
 
 const { describe, it, before, after } = require('node:test');
+const { makeTempDir } = require('../helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -90,7 +91,7 @@ describe('PrQualityModule — shape', () => {
 
 describe('PrQualityModule — fallbacks', () => {
   it('emits info-level skip when not in a git repo', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-prq-nogit-'));
+    const dir = makeTempDir('gt-prq-nogit-');
     const r = await runModule(dir);
     assert.ok(ruleNames(r).includes('pr-quality:not-a-git-repo'));
   });

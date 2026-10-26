@@ -99,6 +99,18 @@ function takeExpression(text) {
 }
 
 /**
+ * An `.innerHTML` ASSIGNMENT — the sink both innerHTML rules match (security
+ * `security:innerHTML assignment`, codeQuality `quality:innerHTML …` via
+ * src/core/config.js). One definition: codeQuality's copy was
+ * `/\.innerHTML\s*=/`, which also matched the comparison
+ * `element.innerHTML == newElement.innerHTML` (rails
+ * guides/assets/javascripts/@hotwired--turbo.js:2711, verdict #40,
+ * 2026-10-24) — a read, not a write — while security's already excluded it.
+ * Global: callers reset `lastIndex` or copy it.
+ */
+const INNER_HTML_ASSIGN_RE = /\.innerHTML\s*=(?!=)/g;
+
+/**
  * True when an `.innerHTML = …` assignment provably cannot inject markup.
  *
  * Two safe shapes, and only two:
@@ -114,7 +126,7 @@ function innerHtmlAssignmentIsSafe(line, lines, at) {
   // clear beside `el.innerHTML = req.query.x;` must not vouch for it
   // (review of #6803). A line with no assignment at all is "not safe" — the
   // caller only asks about lines its sink regex matched.
-  const sinks = [...line.matchAll(/\.innerHTML\s*=(?!=)/g)];
+  const sinks = [...line.matchAll(INNER_HTML_ASSIGN_RE)];
   if (sinks.length === 0) return false;
   return sinks.every((m) => oneAssignmentIsSafe(line, lines, at, m.index));
 }
@@ -231,4 +243,4 @@ function isFrameworkOptIn(rhs, lines, at) {
   return hits.some((h) => root.test(h));
 }
 
-module.exports = { innerHtmlAssignmentIsSafe, splitTopLevel };
+module.exports = { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel };

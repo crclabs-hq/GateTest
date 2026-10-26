@@ -1,7 +1,7 @@
 const { describe, it, beforeEach } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const {
@@ -17,8 +17,8 @@ const {
 
 function tmpStore() {
   return path.join(
-    os.tmpdir(),
-    `gatetest-recipes-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`
+    makeTempDir('gatetest-recipes-'),
+    'recipes.json'
   );
 }
 

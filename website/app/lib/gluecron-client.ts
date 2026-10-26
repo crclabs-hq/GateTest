@@ -28,6 +28,10 @@
  *   POST /api/v2/repos/:owner/:repo/git/refs   — create branch
  *   PUT  /api/v2/repos/:owner/:repo/contents/:path — upsert file
  *   POST /api/v2/repos/:owner/:repo/pulls      — open PR (baseBranch/headBranch)
+ *   GET  /api/v2/repos/:owner/:repo/actions/workflows/:file/runs — one
+ *        workflow's runs, newest first (the medic ci:main-red probe)
+ *   GET  /api/v2/repos/:owner/:repo/actions/runs/:id/logs — a run's logs
+ *        + failure summary, JSON (the medic fixer rung)
  *
  * This file is deliberately self-contained — no import of `github-app.ts`.
  */
@@ -1313,7 +1317,12 @@ export async function upsertFile(
  * NOTE: Gluecron takes `baseBranch` / `headBranch` in the body (NOT
  * GitHub's `base` / `head`). The GitHub fallback here translates to
  * GitHub's `head` / `base` shape transparently.
-
+ *
+ * `options.draft` opens the PR as a draft. Both hosts accept the same
+ * `draft` body field (Gluecron: src/core/gluecron-bridge.js
+ * createPullRequest sends it the same way); it is sent only when given, so
+ * every existing caller's request body is unchanged. Added 2026-10-24 for
+ * the medic surgeon rung, which may only ever propose a draft.
  */
 export async function openPullRequest(
   owner: string,
@@ -1322,8 +1331,10 @@ export async function openPullRequest(
   body: string,
   headBranch: string,
   baseBranch: string,
-  token: string
+  token: string,
+  options: { draft?: boolean } = {}
 ): Promise<GluecronApiResponse> {
+  const draftField: Record<string, unknown> = options.draft === undefined ? {} : { draft: options.draft };
   if (isGitHubToken(token)) {
     try {
       const ghRes = await fetchWithTimeout(`https://api.github.com/repos/${owner}/${repo}/pulls`, {
@@ -1334,7 +1345,7 @@ export async function openPullRequest(
           Accept: "application/vnd.github.v3+json",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ title, body, head: headBranch, base: baseBranch }),
+        body: JSON.stringify({ title, body, head: headBranch, base: baseBranch, ...draftField }),
       });
       const data = await ghRes.json().catch(() => ({}));
       return { status: ghRes.status, data: data as Record<string, unknown> };
@@ -1349,7 +1360,54 @@ export async function openPullRequest(
       body,
       headBranch,
       baseBranch,
+      ...draftField,
     }
+  );
+}
+
+// ── Workflow runs, read-only (the medic, KI #119 rung a part 2) ─────────
+// Gluecron only, GET only: the merge gate runs on Gluecron and GitHub main
+// is frozen, so there is no GitHub fallback here on purpose. No token
+// parameter: the credential is the Authorization header gluecronApi sets
+// from GLUECRON_API_TOKEN, never a query parameter (the caller resolves
+// auth first with resolveRepoAuth and refuses anything but Gluecron). The
+// answers are read by lib/heal/ci-run.js, which accepts both the
+// snake_case REST shape and the camelCase mirror.
+
+/**
+ * One workflow's runs, newest first (per-workflow, so a frequent schedule
+ * cannot push the gate off page 1), optionally filtered to a branch.
+ */
+export async function listWorkflowRuns(
+  owner: string,
+  repo: string,
+  { workflow, branch, perPage }: { workflow: string; branch?: string; perPage?: number }
+): Promise<GluecronApiResponse> {
+  const qs = new URLSearchParams();
+  if (branch) qs.set("branch", branch);
+  if (perPage) qs.set("per_page", String(perPage));
+  const query = qs.toString();
+  return gluecronApi(
+    "GET",
+    `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${encodeURIComponent(workflow)}/runs${query ? `?${query}` : ""}`
+  );
+}
+
+/**
+ * A run's logs with its failure summary (failedSteps, per-job steps and
+ * log text). `tailLines` asks the host to keep only the last N lines of
+ * each log; the caller caps the text again before any model sees it.
+ */
+export async function fetchWorkflowRunLogs(
+  owner: string,
+  repo: string,
+  runId: string,
+  { tailLines }: { tailLines?: number } = {}
+): Promise<GluecronApiResponse> {
+  const qs = tailLines ? `?tail_lines=${encodeURIComponent(String(tailLines))}` : "";
+  return gluecronApi(
+    "GET",
+    `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs/${encodeURIComponent(runId)}/logs${qs}`
   );
 }
 

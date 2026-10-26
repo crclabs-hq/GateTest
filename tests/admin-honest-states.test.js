@@ -132,6 +132,18 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
         recordServerSpend: async () => ({ recorded: false }),
       },
       '@/app/lib/watchdog-intelligence': { detectAnomalies: () => [], diagnoseWatchEvent: async () => ({ ok: false }) },
+      // The medic surgeon rung's git-host client (KI 119 rung a) — a double
+      // that can never write: the tick under test has no medic work to do.
+      '@/app/lib/gluecron-client': {
+        resolveRepoAuth: async () => ({ token: null, source: 'none', error: 'test double' }),
+        resolveBaseBranchSha: async () => ({ sha: null, defaultBranch: 'main', source: 'none', reason: 'test double' }),
+        fetchBlob: async () => '',
+        fetchFileSha: async () => '',
+        createBranch: async () => ({ status: 500, data: {} }),
+        upsertFile: async () => ({ status: 500, data: {} }),
+        openPullRequest: async () => ({ status: 500, data: {} }),
+        gluecronWebBase: () => 'https://gluecron.example',
+      },
     });
   });
 
@@ -305,16 +317,19 @@ describe('5. compliance-status reports not-checked instead of intact / zero', ()
 // ─── 6. health page rows match the route's check ids ────────────────────────
 
 describe('6. /admin/health expects exactly the check ids the route returns', () => {
-  const page = read(app('admin/health/page.tsx'));
+  // Admin PR #6 replaced the page's own EXPECTED list with ONE roster
+  // (SELF_TEST_CHECKS in lib/health-composite.js) that the route and the page
+  // both import; tests/admin-health-truth.test.js pins it in full.
   const routeSrc = read(app('api/admin/health/route.ts'));
-  const block = page.slice(page.indexOf('const EXPECTED'), page.indexOf('];', page.indexOf('const EXPECTED')));
-  const expectedIds = [...block.matchAll(/id: "([a-z]+)"/g)].map((m) => m[1]);
-  const routeIds = new Set([...routeSrc.matchAll(/\bid: "([a-z]+)"/g)].map((m) => m[1]));
+  const { SELF_TEST_CHECKS } = require(app('lib/health-composite.js'));
+  const rosterIds = SELF_TEST_CHECKS.map((c) => c.id);
+  const routeIds = new Set([...routeSrc.matchAll(/\bcheck\("([a-z-]+)"/g)].map((m) => m[1]));
 
   it('every row the page waits for is an id the route can return (the "github" row never resolved)', () => {
-    assert.ok(expectedIds.length >= 8);
-    for (const id of expectedIds) assert.ok(routeIds.has(id), `page expects "${id}" but the route never returns it`);
-    for (const id of routeIds) assert.ok(expectedIds.includes(id), `route returns "${id}" but the page has no row`);
+    assert.ok(rosterIds.length >= 8);
+    for (const id of rosterIds) assert.ok(routeIds.has(id), `roster names "${id}" but the route never returns it`);
+    for (const id of routeIds) assert.ok(rosterIds.includes(id), `route returns "${id}" but the page has no row`);
+    assert.match(read(app('admin/health/self-test.ts')), /SELF_TEST_CHECKS\.map/, 'the page rows come from the roster');
   });
 
   it('the module expectation is derived from TIERS, not a typed number', () => {
@@ -324,7 +339,9 @@ describe('6. /admin/health expects exactly the check ids the route returns', () 
   });
 
   it('a finished report with no answer for a row says "Not checked", not pending', () => {
-    assert.match(page, /Not checked — the self-test returned no result for check id/);
+    const view = read(app('admin/health/self-test.ts'));
+    assert.match(view, /"no-result": \{ mark: "notrun", word: "Not checked" \}/);
+    assert.match(view, /The self-test returned no result for check id/);
   });
 });
 

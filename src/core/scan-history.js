@@ -2,107 +2,105 @@
 
 /**
  * Scan history — the ETA line's memory (move 4, the time-to-verdict
- * contract). Every run appends its per-module wall-clock time (and the
- * file count it ran against) to `.gatetest/reports/scan-history.json`, so
- * `scan-eta.js` can learn a real ms-per-file coefficient per module instead
- * of guessing from a static table forever. One definition (Doctrine #4):
- * every reader and writer of this file goes through here.
+ * contract; onboarding PR 11). Every completed suite run appends its
+ * measured duration to `scan-eta-history.json`, keyed by suite and by
+ * parallel/sequential, so `scan-eta.js` can print the median of what this
+ * repository actually took. One definition (Doctrine #4): every reader and
+ * writer of this file goes through here.
+ *
+ * Until 2026-10-15 this file held per-module ms-per-file coefficients and
+ * the ETA fell back to a typed table on a cold start — "~0.5-1.6 s" printed
+ * above a run that took 17 s (docs/onboarding-audit/01-measure.md §1.6). A
+ * file in that older shape reads as "no measured runs".
  *
  * Best-effort, always. A corrupt or missing history file must never break a
- * scan — it just means the ETA falls back to the static default table and
- * prints a range instead of a point estimate (the "thin history" case).
+ * scan — it only means the ETA line says "not measured yet".
  *
- * Filename note: `src/reporters/html-reporter.js` ALREADY writes
- * `.gatetest/reports/scan-history.json` — an ARRAY of past run summaries
- * with no per-module timing, unconditionally attached on every scan
- * (src/index.js). Reusing that exact path for this file's different
- * (object-shaped, per-module) schema crashed it on the very next scan
- * (`history.push is not a function` — html-reporter.js read this file's
- * object back as its own array). Doctrine #4 is "one definition" for a
- * given piece of data, not "one filename" for two different ones — this
- * gets its own path, `scan-eta-history.json`, alongside it.
+ * Filename note: `src/reporters/html-reporter.js` writes
+ * `.gatetest/reports/scan-history.json` — an ARRAY of past run summaries.
+ * Sharing that path crashed it (`history.push is not a function`), so this
+ * file keeps its own name, `scan-eta-history.json`.
  */
 
 const fs = require('fs');
 const path = require('path');
-const { resolveMemoryRoot, artifactsDisabled } = require('./report-paths');
+const { resolveReportDir, artifactsDisabled, DEFAULT_REPORT_DIR } = require('./report-paths');
 
-const HISTORY_REL_PATH = path.join('.gatetest', 'reports', 'scan-eta-history.json');
+const HISTORY_FILE = 'scan-eta-history.json';
+/** Default location, relative to the project root (no --report-dir). */
+const HISTORY_REL_PATH = path.join(DEFAULT_REPORT_DIR, HISTORY_FILE);
 
-// A module that gets renamed or removed should not accumulate forever —
-// bound the number of distinct module keys the file can hold.
-const MAX_MODULES = 200;
+/** Recent runs kept per suite key — enough for a stable median, small enough to follow a changing repo. */
+const MAX_RUNS_PER_KEY = 20;
 
-// Lives under the memory root (move 17, `report-paths.js`): `<project>/.gatetest`
-// by default, or the directory `--report-dir` / GATETEST_REPORT_DIR named —
-// never a second write location inside the customer's checkout.
+/** The suites/modes the file can hold; a stray key cannot grow it forever. */
+const MAX_KEYS = 20;
+
+// Lives in the report dir (`report-paths.js`): `<project>/.gatetest/reports`
+// by default, or flat in the directory `--report-dir` / GATETEST_REPORT_DIR
+// named. Until 2026-10-15 it joined `reports/` onto the memory root, so under
+// --report-dir OUT it alone landed in `OUT/reports/` while every other file
+// sat flat in `OUT/` (move 17 audit).
 function historyPath(projectRoot) {
-  return path.join(resolveMemoryRoot(projectRoot), 'reports', path.basename(HISTORY_REL_PATH));
+  return path.join(resolveReportDir(projectRoot), HISTORY_FILE);
+}
+
+/** One key per suite and execution mode: a parallel run is not a sample of a sequential one. */
+function runKey(suite, parallel) {
+  return `${suite || 'standard'}|${parallel ? 'parallel' : 'sequential'}`;
 }
 
 function emptyHistory() {
-  return { totalRuns: 0, modules: {} };
+  return { runs: {} };
+}
+
+function validDurations(list) {
+  return Array.isArray(list) ? list.filter((ms) => Number.isFinite(ms) && ms >= 0) : [];
 }
 
 /**
  * @param {string} projectRoot
- * @returns {{ totalRuns: number, modules: Object<string, {count:number, totalMs:number, totalFiles:number}> }}
+ * @returns {{ runs: Object<string, number[]> }}
  */
 function loadHistory(projectRoot) {
   try {
-    const raw = fs.readFileSync(historyPath(projectRoot), 'utf-8');
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.modules !== 'object' || parsed.modules === null) {
+    const parsed = JSON.parse(fs.readFileSync(historyPath(projectRoot), 'utf-8'));
+    if (!parsed || typeof parsed.runs !== 'object' || parsed.runs === null || Array.isArray(parsed.runs)) {
       return emptyHistory();
     }
-    return {
-      totalRuns: Number.isFinite(parsed.totalRuns) ? parsed.totalRuns : 0,
-      modules: parsed.modules,
-    };
+    const runs = {};
+    for (const [key, list] of Object.entries(parsed.runs)) runs[key] = validDurations(list);
+    return { runs };
   } catch {
-    return emptyHistory(); // missing file, first run ever, or a corrupt one — same fallback
+    return emptyHistory(); // missing file, first run ever, or a corrupt one — same answer
   }
 }
 
 /**
- * Record one completed run's per-module timings. Never throws — a failure
- * here (read-only filesystem, disk full) must not affect the scan that just
- * finished.
+ * Record one completed suite run. Never throws — a failure here (read-only
+ * filesystem, disk full) must not affect the scan that just finished.
  *
  * @param {string} projectRoot
- * @param {{ fileCount: number, results: Array<{module:string, duration:number}> }} run
+ * @param {{ suite: string, parallel: boolean, durationMs: number }} run
  */
-function recordRun(projectRoot, { fileCount, results } = {}) {
+function recordRun(projectRoot, { suite, parallel, durationMs } = {}) {
   try {
     if (artifactsDisabled()) return; // --no-artifacts / GATETEST_NO_ARTIFACTS=1: write nothing
-    if (!projectRoot || !Array.isArray(results) || results.length === 0) return;
+    if (!projectRoot || !Number.isFinite(durationMs) || durationMs < 0) return;
     const history = loadHistory(projectRoot);
-    history.totalRuns = (history.totalRuns || 0) + 1;
-    const files = Number.isFinite(fileCount) && fileCount > 0 ? fileCount : 0;
+    const key = runKey(suite, parallel);
+    const list = [...(history.runs[key] || []), Math.round(durationMs)].slice(-MAX_RUNS_PER_KEY);
+    delete history.runs[key];
+    history.runs[key] = list; // re-inserted last: the most recently used key survives the cap below
+    const keys = Object.keys(history.runs);
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_KEYS))) delete history.runs[k];
 
-    for (const r of results) {
-      if (!r || typeof r.module !== 'string' || typeof r.duration !== 'number' || r.duration < 0) continue;
-      const entry = history.modules[r.module] || { count: 0, totalMs: 0, totalFiles: 0 };
-      entry.count += 1;
-      entry.totalMs += r.duration;
-      entry.totalFiles += files;
-      history.modules[r.module] = entry;
-    }
-
-    const keys = Object.keys(history.modules);
-    if (keys.length > MAX_MODULES) {
-      // Drop the oldest-inserted entries first (object key order is
-      // insertion order in V8) rather than an arbitrary slice of a Set.
-      for (const k of keys.slice(0, keys.length - MAX_MODULES)) delete history.modules[k];
-    }
-
-    const dir = path.dirname(historyPath(projectRoot));
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(path.dirname(historyPath(projectRoot)), { recursive: true });
     fs.writeFileSync(historyPath(projectRoot), JSON.stringify(history, null, 2));
   } catch {
-    // error-ok — history is an optimisation for next run's ETA, never a
-    // reason to fail or even warn about the scan that just completed.
+    // error-ok — history only feeds the next run's ETA line, never a reason
+    // to fail or even warn about the scan that just completed.
   }
 }
 
-module.exports = { loadHistory, recordRun, historyPath, HISTORY_REL_PATH };
+module.exports = { loadHistory, recordRun, historyPath, runKey, HISTORY_REL_PATH, MAX_RUNS_PER_KEY };

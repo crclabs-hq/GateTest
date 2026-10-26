@@ -8,6 +8,7 @@ import { buildTable, stalenessSentence } from "../lib/head-to-head";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import RuleTable from "./RuleTable";
+import LanguageRecall from "./LanguageRecall";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 
 // Every number on this page comes from website/app/data/precision.json,
@@ -194,6 +195,8 @@ export default function PrecisionPage() {
             </table>
           </div>
         </section>
+
+        <LanguageRecall />
 
         <section className="mt-12">
           <h2 className={label}>By rule — what a senior developer actually checks</h2>

@@ -12,6 +12,8 @@ const { describeNotChecked } = require('../core/scan-limits');
 const { reproduceHint } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
+const { budgetBannerLines, modulesLine, emptyScanVerdictLine } = require('../core/gate-status');
+const { NEEDS_HISTORY } = require('../core/history-checks');
 
 class ConsoleReporter {
   /**
@@ -254,14 +256,14 @@ class ConsoleReporter {
       // a skim-reader looks; the Mode line below says why.
       const errors = (summary.checks && summary.checks.errors) || 0;
       console.log(`${COLORS.bold}${COLORS.yellow}  REPORT ONLY — ${errors} error${errors === 1 ? '' : 's'}, gate not applied  ${COLORS.reset}`);
+    } else if (budgetBannerLines(summary)) {
+      // Move 4 gap — a budget cut is PARTIAL / NOT_CHECKED, never a green
+      // banner (src/core/gate-status.js owns the words for every surface).
+      const [banner, sentence] = budgetBannerLines(summary);
+      console.log(`${COLORS.bold}  ${banner}  ${COLORS.reset}`);
+      console.log(`  ${sentence}`);
     } else if (summary.gateStatus === 'PASSED') {
-      // Move 4 — a budget-limited PASS must never read identically to a
-      // full, unlimited one: some of the modules that would have decided
-      // this verdict never ran (Forbidden #16 — never a fake pass).
-      const budgetNote = summary.budgetLimited
-        ? ` (budget-limited: ${summary.budgetDeferredCount} module${summary.budgetDeferredCount === 1 ? '' : 's'} deferred)`
-        : '';
-      console.log(`${COLORS.bold}${COLORS.bgGreen}${COLORS.white}  GATE: PASSED${budgetNote}  ${COLORS.reset}`);
+      console.log(`${COLORS.bold}${COLORS.bgGreen}${COLORS.white}  GATE: PASSED  ${COLORS.reset}`);
     } else {
       console.log(`${COLORS.bold}${COLORS.bgRed}${COLORS.white}  GATE: BLOCKED  ${COLORS.reset}`);
       // First line under a red gate in CI: the command that reproduces it
@@ -277,12 +279,18 @@ class ConsoleReporter {
     // Never let an empty scan read as a clean one: no source file under the
     // root means every module passed by default, and this is said beside
     // the verdict, not buried in a module line (src/core/scan-scope.js).
-    if (summary.nothingChecked) {
+    if (summary.nothingChecked && summary.nothingCheckedWhy) {
+      console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ Nothing was checked — ${summary.nothingCheckedWhy}.${COLORS.reset}`);
+      console.log(`  ${COLORS.yellow}${summary.gateStatus === 'PASSED'
+        ? 'The gate passed by default, not by inspection. Pass --strict to fail a run that checked nothing.'
+        : 'The gate is BLOCKED because --strict was set: a run that checked nothing enforces nothing.'}${COLORS.reset}`);
+      console.log('');
+    } else if (summary.nothingChecked) {
       const where = summary.projectRoot || 'the project root';
       console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ No source files found under ${where} — nothing was checked.${COLORS.reset}`);
-      console.log(`  ${COLORS.yellow}${summary.gateStatus === 'PASSED'
-        ? 'Every module passed by default, not by inspection. Check --project, or pass --strict to fail an empty scan.'
-        : 'The gate is BLOCKED because --strict was set: an empty scan enforces nothing.'}${COLORS.reset}`);
+      // One line per verdict, switched explicitly (src/core/gate-status.js)
+      // — a budget state is never reported as "blocked under --strict".
+      console.log(`  ${COLORS.yellow}${emptyScanVerdictLine(summary)}${COLORS.reset}`);
       console.log('');
     }
     if (summary.diffOnly) {
@@ -327,15 +335,25 @@ class ConsoleReporter {
     if (summary.gitignoreSkip) {
       console.log(`${COLORS.dim}  Not checked: ${summary.gitignoreSkip.count} gitignored path(s) skipped (--include-ignored to scan them)${COLORS.reset}`);
     }
-    console.log(`  Modules:  ${summary.modules.passed}/${summary.modules.total} passed`);
+    console.log(`  ${modulesLine(summary)}`);
     // "86/89 passed" reads as "the whole engine ran". When a suite
     // deliberately holds a module back, saying so here is the difference
     // between a documented trade-off and a silent coverage cut
     // (Forbidden #16 — never silently fail). Same spirit as the Softened
     // line below: never quiet about being quiet.
-    for (const d of summary.deferred || []) {
+    const deferredAll = summary.deferred || [];
+    for (const d of deferredAll.filter((x) => x.kind !== NEEDS_HISTORY)) {
       console.log(
         `  ${COLORS.dim}Deferred: ${d.module} — ${d.reason}. Runs in: ${d.runsIn}${COLORS.reset}`,
+      );
+    }
+    // History checks that had no history to read (src/core/git-history.js):
+    // one line, because one probe decided all of them, worded as what it
+    // is — not checked — rather than as a suite choice.
+    const noHistory = deferredAll.filter((x) => x.kind === NEEDS_HISTORY);
+    if (noHistory.length > 0) {
+      console.log(
+        `  ${COLORS.dim}Not checked: ${noHistory.map((d) => d.module).join(', ')} — ${noHistory[0].reason}. Runs in: ${noHistory[0].runsIn}${COLORS.reset}`,
       );
     }
     // KI #112 (issue #633): `.gatetest.json` keys nothing reads, printed
@@ -368,10 +386,23 @@ class ConsoleReporter {
     console.log(`  Checks:   ${summary.checks.passed}/${actionableTotal} passed${infoNote}`);
     const blocking = summary.checks.blockingErrors;
     const soft = summary.checks.softErrors;
+    // The duplicate fold (src/core/confidence.js foldBlockingChecks): the
+    // count is of defects, and the folded reports are listed right under it
+    // so a reader sees every module that reported each one.
+    const folded = summary.checks.blockingFolded || 0;
+    const foldNote = folded > 0
+      ? `${COLORS.dim} (${folded} duplicate report(s) of the same defect folded — listed below)${COLORS.reset}`
+      : '';
     if (typeof blocking === 'number' && typeof soft === 'number' && soft > 0) {
-      console.log(`  Errors:   ${COLORS.red}${blocking}${COLORS.reset} blocking, ${COLORS.dim}${soft} soft (low confidence)${COLORS.reset}`);
+      console.log(`  Errors:   ${COLORS.red}${blocking}${COLORS.reset} blocking, ${COLORS.dim}${soft} soft (low confidence)${COLORS.reset}${foldNote}`);
+    } else if (typeof blocking === 'number' && folded > 0) {
+      console.log(`  Errors:   ${COLORS.red}${blocking}${COLORS.reset} blocking${foldNote}`);
     } else {
       console.log(`  Errors:   ${COLORS.red}${summary.checks.errors}${COLORS.reset}`);
+    }
+    for (const f of Array.isArray(summary.blockingFolds) ? summary.blockingFolds : []) {
+      const others = f.folded.map((d) => `${d.module} ${d.rule}`).join(', ');
+      console.log(`  ${COLORS.dim}Folded:   ${f.file}:${f.line} — ${f.primary.module} ${f.primary.rule} (counted) + ${others}${COLORS.reset}`);
     }
     // The Fifty, move 14 (complaints C1/C4 — "40% of AI review alerts
     // ignored"): a model-judged finding is never weighted the same as a
@@ -501,6 +532,15 @@ class ConsoleReporter {
     if (errs + warns <= 0) return;
 
     console.log('');
+    // Only findings whose own module attached a fixer are counted, never
+    // every warning (src/core/fixable.js; a 2-error, 6-warning run once
+    // printed "8 fixable issues"). Zero prints nothing.
+    const fixable = summary.checks.fixable || 0;
+    if (fixable > 0) {
+      console.log(
+        `${COLORS.dim}  ${fixable} of these ${fixable === 1 ? 'has' : 'have'} a built-in fixer, no key needed: rerun with ${COLORS.reset}${COLORS.cyan}--fix${COLORS.reset}`,
+      );
+    }
     console.log(
       `${COLORS.dim}  Fix locally with your own model provider key: ${COLORS.reset}${COLORS.cyan}gatetest fix${COLORS.reset}`,
     );

@@ -5,15 +5,15 @@
 'use strict';
 
 const { describe, it, before, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs     = require('fs');
 const path   = require('path');
-const os     = require('os');
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
 function makeTmp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-new-'));
+  return makeTempDir('gatetest-new-');
 }
 
 function write(dir, rel, content) {

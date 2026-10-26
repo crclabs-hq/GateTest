@@ -42,7 +42,6 @@ const adminCss = read(ADMIN, 'admin.css');
 const RATCHET = Object.freeze({
   'compliance/page.tsx': 20,
   'feedback/page.tsx': 5,
-  'health/page.tsx': 18,
   'integrations/tallrig/page.tsx': 3,
   'learning/page.tsx': 13,
   'pipeline-trace/formatters.ts': 2,

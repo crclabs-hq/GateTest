@@ -48,7 +48,10 @@ function replaceTmp(text) {
   const bases = new Set(['/tmp']);
   try { bases.add(os.tmpdir().replace(/[\\/]+$/, '')); } catch { /* error-ok — no tmpdir: the fixed /tmp spelling still applies */ }
   let out = text;
-  for (const base of bases) {
+  // Longest base first: with TMPDIR=/tmp/ci-1 the fixed `/tmp` spelling
+  // would otherwise eat `/tmp/ci-1` as the scratch dir and leave the real
+  // one (`/tmp/ci-1/gt-ab12cd/x` → `<tmp>/gt-ab12cd/x`) volatile.
+  for (const base of [...bases].sort((a, b) => b.length - a.length)) {
     if (!base) continue;
     const re = new RegExp(`${sepAgnostic(escapeRe(base))}[\\\\/][^\\s\\\\/'")\\]]+`, 'g');
     out = out.replace(re, '<tmp>');

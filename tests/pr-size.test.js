@@ -126,3 +126,168 @@ describe('PrSizeModule — a whole-file deletion is reviewed by its header, not 
     assert.deepEqual(failing(c, 'pr-size:file-too-large').map((x) => x.name), ['pr-size:file-too-large:gone.txt']);
   });
 });
+
+// PR #6537 (move 11): website/app/data/language-recall.json is written by
+// `node scripts/language-recall.js --write-json` — a measurement, read for
+// shape, like a lockfile. Its 513 generated lines tripped the 500-line
+// per-file ceiling in the repo's own self-scan. The repo config excludes
+// that one generated file; the hand-written code beside it still counts.
+describe('PrSizeModule — the repo config excludes generated recall data, not code beside it', () => {
+  const root = path.join(__dirname, '..');
+  const cfg = JSON.parse(fs.readFileSync(path.join(root, '.gatetest.json'), 'utf8'));
+  const patterns = (cfg.modules.prSize.excludePatterns || []).map((p) => new RegExp(p));
+  const mod = new PrSizeModule();
+
+  it('the generated file names its generator, and that generator exists', () => {
+    const data = JSON.parse(fs.readFileSync(path.join(root, 'website/app/data/language-recall.json'), 'utf8'));
+    assert.equal(data.source, 'scripts/language-recall.js');
+    assert.ok(fs.existsSync(path.join(root, data.source)));
+  });
+
+  it('NEGATIVE: website/app/data/language-recall.json is excluded', () => {
+    assert.ok(mod._isExcluded('website/app/data/language-recall.json', patterns));
+  });
+
+  it('POSITIVE: the hand-written reader and another data file still count', () => {
+    for (const p of ['website/app/lib/language-recall.js', 'website/app/data/site-stats.json', 'reliability-corpus/language-recall.json', 'src/core/reliability/language-recall.js']) {
+      assert.ok(!mod._isExcluded(p, patterns), p);
+    }
+  });
+
+  // The nightly flywheel trainer (.gluecron/workflows/trainer-nightly.yml)
+  // writes one dated JSON + markdown report per trainer per night into
+  // docs/trainer/ and carries every unmerged night on one rolling PR. Three
+  // nights (+3364 lines) crossed the 3000-line hard ceiling on 2026-10-24
+  // (PR 6676, gate run 347) with content the reviewer had passed as safe
+  // data. Generated data is excluded the way the recall JSON is; a
+  // hand-written file under docs/trainer/ still counts.
+  it('NEGATIVE: the dated, generated trainer reports are excluded', () => {
+    for (const p of ['docs/trainer/2026-10-24-hacker-news.json', 'docs/trainer/2026-10-24-hacker-news.md', 'docs/trainer/2026-10-22-regression-test-generator.json']) {
+      assert.ok(mod._isExcluded(p, patterns), p);
+    }
+  });
+
+  it('POSITIVE: a hand-written doc under docs/trainer/, the trainer code and the workflow still count', () => {
+    for (const p of ['docs/trainer/README.md', 'docs/trainer/2026-10-24-notes.txt', 'website/app/lib/trainers/hacker-news-monitor.js', '.gluecron/workflows/trainer-nightly.yml', 'tests/auto-generated/coverage-holes.json']) {
+      assert.ok(!mod._isExcluded(p, patterns), p);
+    }
+  });
+
+  it('the generator of the excluded reports exists and names the directory', () => {
+    const wf = fs.readFileSync(path.join(root, '.gluecron/workflows/trainer-nightly.yml'), 'utf8');
+    assert.match(wf, /docs\/trainer\//);
+  });
+});
+
+// PR 6955's review (2026-10-24): HEAD exactly on the TRACKED remote's main
+// (a dev checkout whose branches push to `gluecron` while `origin` is a
+// frozen mirror) was sized as HEAD~1..HEAD because the "nothing to size"
+// guard tested `ref.startsWith('origin/')`. It now asks isRemoteBase.
+describe('PrSizeModule — HEAD on the tracked remote\'s main is nothing to size', () => {
+  let tmp;
+  // PrSizeModule.run resolves with the real process.env. The gate exports
+  // GITHUB_BASE_REF=main for pull_request runs, which (correctly) beats the
+  // remote pool and sized this fixture's 1200-line commit on the runner while
+  // it passed locally (PR 6955's re-review). Scrub every PR-target variable
+  // for the duration of each test and restore it after.
+  const PR_TARGET_VARS = ['GITHUB_BASE_REF', 'CI_MERGE_REQUEST_TARGET_BRANCH_NAME', 'BITBUCKET_PR_DESTINATION_BRANCH', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH'];
+  const savedEnv = {};
+  const git = (...args) => execFileSync('git', args, { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const commitLines = (file, n, msg) => {
+    fs.writeFileSync(path.join(tmp, file), Array.from({ length: n }, (_, i) => `line ${i} of ${file}`).join('\n') + '\n');
+    git('add', file); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', msg);
+  };
+  beforeEach(() => {
+    for (const k of PR_TARGET_VARS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-prsize-tracked-'));
+    git('init', '-q', '-b', 'main');
+    commitLines('base.txt', 3, 'base');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');          // the frozen mirror stops here
+    commitLines('big.txt', 1200, 'a week of merges on the live host');
+    git('update-ref', 'refs/remotes/gluecron/main', 'HEAD');        // HEAD == gluecron/main, as after a fresh fetch
+    git('config', 'branch.main.remote', 'gluecron');
+    git('config', 'branch.main.merge', 'refs/heads/main');
+    fs.appendFileSync(path.join(tmp, 'base.txt'), 'one more line\n'); // the actual uncommitted work
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    for (const k of PR_TARGET_VARS) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
+  });
+  const run = async () => { const r = makeResult(); await new PrSizeModule().run(r, { projectRoot: tmp, getModuleConfig() { return {}; }, get() { return null; } }); return r.checks; };
+  const tooManyLines = (c) => c.some((x) => !x.passed && x.name === 'pr-size:too-many-lines');
+
+  it('NEGATIVE: HEAD at gluecron/main with a one-line edit is measured as the working tree, not as the last commit', async () => {
+    assert.equal(tooManyLines(await run()), false);
+  });
+
+  it('POSITIVE CONTROL: with gluecron/main gone, the frozen origin/main is the base and the 1200 lines do block', async () => {
+    git('update-ref', '-d', 'refs/remotes/gluecron/main');
+    assert.equal(tooManyLines(await run()), true);
+  });
+});
+
+// PR 7014's review (2026-10-25): website/app/data/precision.json is written by
+// `node scripts/real-world-precision.js --write-json` (the same run that
+// ratchets the manifest; "Do not hand-edit — run the script"). The post-fold
+// ratchet regenerated it, 922 changed lines, and CI run 475 went red at
+// "Self-scan green" on pr-size:file-too-large. It is excluded in the repo
+// config beside language-recall.json, the one place generated data is named.
+// A hand-written file of the same size beside it still blocks.
+describe('PrSizeModule — the generated precision page data is excluded; a hand-written file of its size is not', () => {
+  const root = path.join(__dirname, '..');
+  const cfg = JSON.parse(fs.readFileSync(path.join(root, '.gatetest.json'), 'utf8'));
+  const excludePatterns = cfg.modules.prSize.excludePatterns;
+  const PR_TARGET_VARS = ['GITHUB_BASE_REF', 'CI_MERGE_REQUEST_TARGET_BRANCH_NAME', 'BITBUCKET_PR_DESTINATION_BRANCH', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH'];
+  const savedEnv = {};
+  let tmp;
+  const git = (...args) => execFileSync('git', args, { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const write = (file, n) => {
+    fs.mkdirSync(path.dirname(path.join(tmp, file)), { recursive: true });
+    fs.writeFileSync(path.join(tmp, file), Array.from({ length: n }, (_, i) => `  "line ${i} of ${file}",`).join('\n') + '\n');
+  };
+  beforeEach(() => {
+    for (const k of PR_TARGET_VARS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-prsize-precision-'));
+    git('init', '-q', '-b', 'main');
+    write('README.md', 2); git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'base');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git('checkout', '-q', '-b', 'ratchet');
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    for (const k of PR_TARGET_VARS) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
+  });
+  const runWith = async (files) => {
+    for (const f of files) write(f, 922);
+    git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'change');
+    const r = makeResult();
+    await new PrSizeModule().run(r, { projectRoot: tmp, getModuleConfig() { return { excludePatterns }; }, get() { return null; } });
+    return r.checks.filter((c) => !c.passed && c.name.startsWith('pr-size:file-too-large')).map((c) => c.name);
+  };
+
+  it('the excluded file names its generator, and that generator exists', () => {
+    const data = JSON.parse(fs.readFileSync(path.join(root, 'website/app/data/precision.json'), 'utf8'));
+    assert.equal(data.source, 'scripts/real-world-precision.js');
+    assert.ok(fs.existsSync(path.join(root, data.source)));
+  });
+
+  it('NEGATIVE: 922 generated lines in website/app/data/precision.json do not trip the per-file ceiling', async () => {
+    assert.deepEqual(await runWith(['website/app/data/precision.json']), []);
+  });
+
+  it('POSITIVE CONTROL: 922 hand-written lines of the same shape beside it still block', async () => {
+    assert.deepEqual(
+      await runWith(['website/app/data/precision.json', 'website/app/data/precision-notes.json', 'website/app/lib/precision.js']),
+      ['pr-size:file-too-large:website/app/data/precision-notes.json', 'pr-size:file-too-large:website/app/lib/precision.js'],
+    );
+  });
+
+  it('the exclusion is exactly that one file: the manifest it mirrors, and look-alike paths, still count', () => {
+    const patterns = excludePatterns.map((p) => new RegExp(p));
+    const mod = new PrSizeModule();
+    assert.ok(mod._isExcluded('website/app/data/precision.json', patterns));
+    for (const p of ['reliability-corpus/real-world.json', 'website/app/data/precision.json.bak', 'other/website/app/data/precision.json', 'website/app/data/precision-v2.json', 'scripts/real-world-precision.js']) {
+      assert.ok(!mod._isExcluded(p, patterns), p);
+    }
+  });
+});

@@ -1,0 +1,16 @@
+{
+  "title": "SQL concatenated on one line, executed on the next",
+  "source": {
+    "title": "OWASP SQL Injection Prevention Cheat Sheet",
+    "url": "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"
+  },
+  "cwe": "CWE-89",
+  "bad": [
+    "bad.py"
+  ],
+  "quiet": [
+    "quiet.py"
+  ],
+  "quietIdiom": "the query held in a variable with a %s placeholder and the value passed separately",
+  "lineRuleLimit": "The string is built on one line and reaches execute() through a variable on another; joining the two is data flow, which a per-line rule cannot do."
+}

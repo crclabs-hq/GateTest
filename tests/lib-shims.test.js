@@ -162,6 +162,30 @@ describe('published code never requires across the website/ boundary', () => {
       `These no longer reach into website/ — remove them from KNOWN_DEBT: ${fixed.join(', ')}`);
   });
 
+  // 2026-10-16: the Action's helper scripts ship as individual files
+  // (package.json "files" lists them; src/core/action-steps.js runs them as
+  // `gatetest <step>`). The AI CI-fixer used to load the flywheel from
+  // website/app/lib with a wrapped require — the exact KI #74 shape — so the
+  // shipped scripts are held to the same boundary, including the split form
+  // path.join(__dirname, '..', 'website', …) that the line regexes below
+  // would not see.
+  it('no individually shipped script reaches into website/', () => {
+    const pkg = require('../package.json');
+    const scripts = pkg.files.filter((f) => /^scripts\/[^/]+\.(?:js|mjs|cjs)$/.test(f));
+    assert.ok(scripts.length > 0, 'expected package.json files to list the Action helper scripts');
+    const offenders = [];
+    for (const rel of scripts) {
+      const src = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+      src.split(/\r?\n/).forEach((line, i) => {
+        if (/^\s*(?:\/\/|\*)/.test(line)) return; // prose about website/ is fine
+        if (/(?:require\s*\(|from\s*|path\.(?:join|resolve)\s*\()[^;]*['"](?:[^'"]*\/)?website(?:\/[^'"]*)?['"]/.test(line)) {
+          offenders.push(`${rel}:${i + 1}: ${line.trim()}`);
+        }
+      });
+    }
+    assert.deepStrictEqual(offenders, [], 'shipped scripts cannot load from website/ — it is not in the published package');
+  });
+
   it('no shipped file requires a website/ path', () => {
     const offenders = [];
     const walk = (dir) => {
