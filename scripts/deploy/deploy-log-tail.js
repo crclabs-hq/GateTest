@@ -51,7 +51,7 @@ const { stripAnsi, tailOf } = require('../../website/app/lib/heal/ci-log');
 
 /**
  * Every step deploy-on-box.sh announces, in order. A marker naming anything
- * else is not a step (tests/pull-deploy.test.js keeps this
+ * else is not a step (tests/pull-deploy-build.test.js keeps this
  * list equal to the script's `step` calls).
  */
 const STEPS = Object.freeze([
