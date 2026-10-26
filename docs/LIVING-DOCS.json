@@ -1,0 +1,34 @@
+{
+  "docs": [
+    {
+      "path": "docs/ops/off-github.md",
+      "covers": [".gluecron/workflows/**", ".github/workflows/**", "scripts/ops/off-github-inventory.js"],
+      "why": "The inventory of every workflow, where it runs and what is not on Tallrig yet; tests/off-github-inventory.test.js fails when a workflow has no row, but not when a row's wording goes stale."
+    },
+    {
+      "path": "docs/deploy/PULL-DEPLOY.md",
+      "covers": ["scripts/deploy/**"],
+      "why": "The pull-deploy runbook describes what the scripts under scripts/deploy do on the box; a script change that the runbook does not follow leaves the operator following steps that no longer exist."
+    },
+    {
+      "path": "integrations/marketplace/listing.md",
+      "covers": ["src/core/github-app-permissions.js"],
+      "why": "CLAUDE.md Sync Rule surface 3: the Marketplace listing must disclose the App permissions and events that github-app-permissions.js declares (tests/marketplace-sync.test.js)."
+    },
+    {
+      "path": "docs/BUILD-PLAN.md",
+      "covers": ["src/core/build-plan.js"],
+      "why": "The plan's prose states the rules src/core/build-plan.js enforces (in_progress needs since and a note, done needs evidence); a changed rule with unchanged prose teaches the next session the old one."
+    },
+    {
+      "path": "docs/ops/WORK-CLAIMS.md",
+      "covers": ["scripts/work-claims.js"],
+      "why": "The claim protocol sessions follow before editing; scripts/work-claims.js is the command it tells them to run."
+    },
+    {
+      "path": "docs/plans/build-plan.json",
+      "covers": [],
+      "why": "The ledger of the work: it covers no code, it is what other docs point at, and the session-end hook checks it moved with the ledger and the pin."
+    }
+  ]
+}

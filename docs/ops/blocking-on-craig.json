@@ -1,5 +1,5 @@
 {
-          "updated": "2026-10-23",
+          "updated": "2026-10-26",
           "items": [
                     {
                               "id": "npm-trusted-publisher-mcp",
@@ -56,11 +56,11 @@
                     },
                     {
                               "id": "cron-secret-repo",
-                              "title": "Rotate CRON_SECRET everywhere, then copy it into the repo secret",
+                              "title": "Rotate CRON_SECRET on box 161 and the Tallrig cron jobs",
                               "since": "2026-09-16",
-                              "unblocks": "Cron Ticks workflow (cron-ticks.yml) stops failing 401, and the tick bearer stops being a value copied off the compromised box 158 (box destroyed per Craig, 2026-10-21; the copies taken on 2026-09-10 were not).",
-                              "step": "Tallrig (read-only, 2026-09-16) found Tallrig Cron already calls /api/scan/worker/tick and /api/watches/tick every 2 and 5 minutes with a bearer that matches box 161 — so the current CRON_SECRET is stored in cron-job headers on box 158, the compromised box: treat it as burned. Box 158 is destroyed (Craig, 2026-10-21), so nothing is left to clean there, but the value is still burned. Over SSH, never in chat: generate a new value → /opt/gatetest/website/.env.local on 161 → restart gatetest-web.service → the two Tallrig cron jobs (ccj_gatetest_scan_worker, ccj_gatetest_watches) → GitHub repo secret CRON_SECRET. All in one sitting; the tick endpoints answer 401 to any caller still on the old value. Then decide which of the three callers to keep (Tallrig Cron is the one that should stay).",
-                              "where": "box 161 over SSH and https://github.com/crclabs-hq/GateTest/settings/secrets/actions",
+                              "unblocks": "The tick bearer stops being a value copied off the compromised box 158 (box destroyed per Craig, 2026-10-21; the copies taken on 2026-09-10 were not). The repo-secret half is moot: the Gluecron cron-ticks workflow was deleted on 2026-10-26 (decision D-F), and the box's systemd timers plus Tallrig Cron are the callers.",
+                              "step": "Tallrig (read-only, 2026-09-16) found Tallrig Cron already calls /api/scan/worker/tick and /api/watches/tick every 2 and 5 minutes with a bearer that matches box 161 — so the current CRON_SECRET is stored in cron-job headers on box 158, the compromised box: treat it as burned. Box 158 is destroyed (Craig, 2026-10-21), so nothing is left to clean there, but the value is still burned. Over SSH, never in chat: generate a new value → /opt/gatetest/website/.env.local on 161 → restart gatetest-web.service → the two Tallrig cron jobs (ccj_gatetest_scan_worker, ccj_gatetest_watches). All in one sitting; the tick endpoints answer 401 to any caller still on the old value. Two callers remain: the box's own gatetest-tick/gatetest-watches timers and Tallrig Cron; both read the new value from where they are configured.",
+                              "where": "box 161 over SSH and the Tallrig cron jobs",
                               "priority": 1,
                               "done": false
                     },
@@ -89,7 +89,7 @@
                               "title": "List the GitHub App on the Marketplace (Free plan)",
                               "since": "2026-05-14",
                               "unblocks": "GitHub Marketplace App page — the install path the listing, the install page and marketplace-sync.test.js all describe. Rejected once on 2026-05-14; scripts/marketplace-preflight.js exists so the second submission is not.",
-                              "step": "Done 19 Sep: description, Contents + Commit statuses write, Checks removed, workflow_run + issue_comment subscribed, new permissions accepted on the org installation; `node scripts/marketplace-preflight.js` prints READY TO SUBMIT, 0 blockers. Remaining: https://github.com/marketplace/new → gatetest-hq → Free plan only → copy from integrations/marketplace/listing.md → submit for review. Later: make the stale duplicate App gatetesthq (3322634) private and uninstall it; never delete gatetest-hq (3766251).",
+                              "step": "Done 19 Sep: description, Contents + Commit statuses write, Checks removed, workflow_run + issue_comment subscribed, new permissions accepted on the org installation; `node scripts/marketplace-preflight.js` prints READY TO SUBMIT, 0 blockers. Remaining: https://github.com/marketplace/new → gatetest-hq → Free plan only → copy from integrations/marketplace/listing.md → submit for review. Later: make the stale duplicate App gatetesthq (3322634) private and uninstall it; never delete gatetest-hq (3766251). 2026-10-26 (Craig): publisher verification for the crclabs-hq org is submitted and pending GitHub's review (display name GateTest, New Zealand, support@gatetest.io, 2FA on); Marketplace billing on the App stays off during the build-out; the listing stays Free-only. Submit once GitHub verifies the publisher.",
                               "where": "https://github.com/settings/apps (App 3766251) then https://github.com/marketplace/new",
                               "priority": 2,
                               "done": false
@@ -234,6 +234,36 @@
                               "unblocks": "scripts/work-claims.js answers not_checked until these exist, so the medic and Claude sessions cannot claim files or red main; the CI overlap backstop (work-claims.yml) is a GitHub workflow that runs nowhere since 2026-10-08 (docs/ops/off-github.md: portable, not ported), so until these exist only the after-the-fact hand check in docs/ops/WORK-CLAIMS.md catches duplicate work.",
                               "step": "With a Gluecron token that has admin scope, call gluecron_create_agent_session twice: name `medic`, then name `claude-sessions`. Keep each session id. Set WORK_CLAIM_AGENT_SESSION=<medic id> plus a repo-scope GLUECRON_API_TOKEN in the medic's env on the jarvis box, and WORK_CLAIM_AGENT_SESSION=<claude-sessions id> plus GLUECRON_API_TOKEN in the Claude cloud environment's env vars. Then have jarvis-platform use medic/ branches and call work-claims acquire before each fix. Protocol: docs/ops/WORK-CLAIMS.md.",
                               "where": "gluecron.com (admin token) · jarvis box env file · claude.ai/code environment settings",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "github-org-domain-verify",
+                              "title": "Verify gatetest.io on the crclabs-hq GitHub org",
+                              "since": "2026-10-26",
+                              "unblocks": "The 'verified' badge on the org profile next to the Marketplace publisher verification that is pending; a reviewer sees the listing's domain owned by the publisher.",
+                              "step": "GitHub → crclabs-hq org → Settings → Verified and approved domains → Add gatetest.io → copy the TXT record → add it at the DNS host (Cloudflare, DNS-only) → back on GitHub, Verify. A DNS change, so Boss Rule 4: Craig's hands.",
+                              "where": "https://github.com/organizations/crclabs-hq/settings/verified_domains",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "gluecron-offbox-backup-bucket",
+                              "title": "Give Gluecron's off-box backup a bucket and keys (Gluecron D13, CAP-0.6)",
+                              "since": "2026-10-26",
+                              "unblocks": "Gluecron's off-box, write-once repo backups and their daily restore drill (built, unarmed); GateTest's GT-3.8 (an off-platform copy of the code) waits on it. Until then every repo, GateTest's included, is backed up only onto the same box.",
+                              "step": "Create the bucket the Glue session names (Object Lock on), then enter its endpoint and keys in Gluecron's secrets panel. Never through chat. Then the Glue session proves a backup lands offsite and the restore drill passes.",
+                              "where": "Gluecron settings for the backup target (the Glue session gives the exact page)",
+                              "priority": 1,
+                              "done": false
+                    },
+                    {
+                              "id": "github-workflows-disable",
+                              "title": "Disable the workflows still active on the frozen GitHub repo crclabs-hq/GateTest",
+                              "since": "2026-10-26",
+                              "unblocks": "A push to GitHub main can never deploy, publish or run the old fixer again (deploy-box.yml, publish.yml, ai-ci-fixer and others are still marked active). Plan item G-1.",
+                              "step": "github.com/crclabs-hq/GateTest → Actions → each workflow → '…' → Disable workflow; or Settings → Actions → General → Disable actions for this repository.",
+                              "where": "https://github.com/crclabs-hq/GateTest/settings/actions",
                               "priority": 2,
                               "done": false
                     }

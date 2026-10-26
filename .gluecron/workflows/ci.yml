@@ -134,6 +134,16 @@ jobs:
             exit 1
           fi
 
+      # GT-P.2 (decision D-7): a living doc changes with the code it covers.
+      # docs/LIVING-DOCS.json lists each doc and its globs; a change to covered
+      # code must change the doc or carry "Docs-Reviewed: <doc> - <reason>" in a
+      # commit message. Reads only the checkout and the refs the step above
+      # proved resolve, so the workflow stays pure. On a push to main the
+      # range is empty and the step reports ok; an unresolvable base prints
+      # NOT CHECKED rather than passing quietly.
+      - name: Docs change with the code they describe (doc-impact)
+        run: node scripts/ops/doc-impact.js --base origin/main
+
       # Same installer GitHub CI uses: npm ci in every package.json dir that
       # has a lockfile (root, website/, integrations), with retries.
       - name: Install all workspaces
