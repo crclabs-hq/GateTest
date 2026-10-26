@@ -31,6 +31,7 @@ The Bible holds **rules + current truth only**. Deep reference material lives in
 
 | File | Read it when... |
 |---|---|
+| `docs/plans/build-plan.json` | **The live build plan** (2026-10-26): the machine-checked ledger of every open item, phase and decision — pick work from it, flip your item's status in the same PR, title the PR `[GT-x.y]`; where it disagrees with any other doc on status, the ledger wins. Reasons in `docs/BUILD-PLAN.md`; checked by `tests/build-plan.test.js` |
 | `docs/ARCHITECTURE.md` | Touching the stack, module system, stateless control-plane rules, key files, or env vars |
 | `docs/MODULES.md` | Adding/changing a module, or writing competitive/marketing copy about module coverage |
 | `docs/ROADMAP.md` | Picking up new work — evolution tiers, Inclusive Agentic QA spec, **open Known Issues**, remote-MCP distribution plan |

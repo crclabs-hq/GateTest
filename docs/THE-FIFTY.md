@@ -1,5 +1,7 @@
 # The GateTest Fifty — the current work queue
 
+> The live plan is `docs/plans/build-plan.json`; every open move below is tracked there as an item (see `docs/BUILD-PLAN.md`). Status below is history until GT-P.3 moves this file into `docs/HISTORY.md`.
+
 Fifty moves to take GateTest from a scanner that could not fail a customer's
 build to the gate developers brag about, ordered by what decides adoption:
 precision first. Opened 2026-09-04; this file is the repo-side record and is
