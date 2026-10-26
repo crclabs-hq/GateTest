@@ -180,7 +180,8 @@ export async function POST(req: NextRequest) {
   const livePage = await fetchLivePage(targetUrl);
 
   try {
-    const gt = new GateTest(workspace, { silent: true });
+    // GT-3.7: hosted mode, same switch as cli-engine-runner.js.
+    const gt = new GateTest(workspace, { silent: true, hosted: true });
     gt.init();
     applyLiveScanConfig(gt, { targetUrl, livePage });
     // wpUrl is a WP-module-only fallback (src/modules/wp-*.js reads
