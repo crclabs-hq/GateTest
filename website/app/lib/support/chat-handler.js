@@ -34,7 +34,7 @@ const { answerQuestion } = require('./engine');
 const { compose } = require('./copy');
 const { sendTicket } = require('./ticket');
 const { redactFeedbackText } = require('../feedback-redact');
-const { MAX_MESSAGE_CHARS } = require('./intent');
+const { MAX_MESSAGE_CHARS, wordCount } = require('./intent');
 const { PRESETS: RATE_PRESETS } = require('../../../../lib/rate-limit');
 const { supportTicketCaps } = require('./budget');
 
@@ -51,8 +51,22 @@ function supportAgentEnabled(env) {
   return Boolean(env) && env[AGENT_ENABLED_ENV] === '1';
 }
 
-/** Hand-offs that file a ticket by themselves: the customer asked for a person, or for something only a person can do. */
-const TICKET_REASONS = Object.freeze(['requested', 'money_action']);
+/** Hand-offs that file a ticket by themselves: the customer asked for a person, for something only a person can do, or wrote in a script only a person can read. */
+const TICKET_REASONS = Object.freeze(['requested', 'money_action', 'unsupported_language']);
+
+/**
+ * A message in a script the agent cannot read files a ticket only when it
+ * has at least this many words (intent.wordCount): "Привет" alone is a
+ * greeting, and the reply still gives the support address (review a8c5a4b8).
+ */
+const MIN_WORDS_FOR_UNSUPPORTED_TICKET = 3;
+
+/** Does this hand-off file a ticket by itself? */
+function filesTicket(handoff, message) {
+  if (!handoff || !TICKET_REASONS.includes(handoff.reason)) return false;
+  if (handoff.reason === 'unsupported_language') return wordCount(message) >= MIN_WORDS_FOR_UNSUPPORTED_TICKET;
+  return true;
+}
 
 const CONTACT_EMAIL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
@@ -152,11 +166,11 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
   // address a body or an earlier anonymous visitor supplied).
   const replyTo = sessionEmail || conversation.contact_email;
   let ticket = 'none';
-  if (result.handoff && TICKET_REASONS.includes(result.handoff.reason)) {
+  if (filesTicket(result.handoff, message)) {
     if (replyTo) {
       if (await store.claimTicket(sql, { conversationId: conversation.id, now })) {
-        const caps = supportTicketCaps(env);
-        if (!(await store.takeTicketSlot(sql, { ipKey, now, perIp: caps.perIp, global: caps.global }))) {
+        const caps = supportTicketCaps(env, result.handoff.reason);
+        if (!(await store.takeTicketSlot(sql, { ipKey, now, perIp: caps.perIp, global: caps.global, sub: caps.sub }))) {
           // Over a daily ticket cap: nothing is sent, the reply gives the address.
           await store.finishTicket(sql, { conversationId: conversation.id, filed: false });
         } else {
@@ -256,4 +270,4 @@ async function handleChat({ body, session, clientIp, env, getSql, deliver, state
   return handleSupportMessage({ body, session, clientIp, env, sql: getSql(), deliver, fetch: fetchImpl, now });
 }
 
-module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, ipKeyFor, statelessKeyFor, messageOf };
+module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, MIN_WORDS_FOR_UNSUPPORTED_TICKET, filesTicket, ipKeyFor, statelessKeyFor, messageOf };

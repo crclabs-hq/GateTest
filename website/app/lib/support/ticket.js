@@ -24,6 +24,7 @@ const TURN_CHARS = 1500;
 const REASON_LABELS = Object.freeze({
   money_action: 'Refund, billing or plan change requested',
   requested: 'Customer asked for a person',
+  unsupported_language: 'Message in a script the agent cannot read (may be a money request)',
   model_unavailable: 'Agent answered from published facts only (model off or capped)',
   not_in_facts: 'Question not covered by the published facts',
   account_specific: 'Needs account access the agent does not have',
@@ -96,4 +97,4 @@ async function sendTicket(t, { deliver }) {
   }
 }
 
-module.exports = { buildTicket, sendTicket };
+module.exports = { buildTicket, sendTicket, REASON_LABELS };
