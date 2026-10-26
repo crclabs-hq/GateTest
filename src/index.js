@@ -81,6 +81,7 @@ class GateTest {
         base:        opts.diffBase     || undefined,
         max:         opts.maxModules   || undefined,
         memoryBoosts,
+        hosted:      isHosted(this.options),
       });
       if (smart.modules) {
         modules = smart.modules;

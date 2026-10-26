@@ -21,7 +21,7 @@
 
 'use strict';
 
-const { execSync } = require('child_process');
+const { gitSync } = require('../core/hosted-mode');
 const https = require('https');
 const BaseModule = require('./base-module');
 // MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
@@ -72,10 +72,12 @@ function callAnthropic(apiKey, messages, systemPrompt) {
   });
 }
 
-function safeExec(cmd, cwd) {
+// argv through the hosted guard (GT-3.11): a hosted scan holds git to the
+// allow-list and a scrubbed environment; `hosted` is explicit, never global.
+function safeGit(args, cwd, hosted) {
   try {
-    return execSync(cmd, { encoding: 'utf-8', timeout: 15000, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
-  } catch { return ''; }
+    return gitSync(args, { hosted, encoding: 'utf-8', timeout: 15000, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch { return ''; } // error-ok — no repo, no parent commit or a refused call: no diff to read, reported as skipped below
 }
 
 // ─── module ────────────────────────────────────────────────────────────────
@@ -98,9 +100,10 @@ class IntentVerification extends BaseModule {
     const projectRoot = config.projectRoot;
 
     // Get diff
-    let diff = safeExec('git diff HEAD~1..HEAD', projectRoot);
-    if (!diff) diff = safeExec('git diff --staged', projectRoot);
-    if (!diff) diff = safeExec('git diff HEAD', projectRoot);
+    const hosted = this.hosted === true;
+    let diff = safeGit(['diff', 'HEAD~1..HEAD'], projectRoot, hosted);
+    if (!diff) diff = safeGit(['diff', '--staged'], projectRoot, hosted);
+    if (!diff) diff = safeGit(['diff', 'HEAD'], projectRoot, hosted);
 
     if (!diff || diff.trim().length < 50) {
       result.addCheck('intent-verification:no-diff', true, {
@@ -111,7 +114,7 @@ class IntentVerification extends BaseModule {
     }
 
     // Get commit message
-    let commitMsg = safeExec('git log -1 --format=%B', projectRoot).trim();
+    let commitMsg = safeGit(['log', '-n', '1', '--format=%B'], projectRoot, hosted).trim();
     if (!commitMsg || commitMsg.length < 5) {
       result.addCheck('intent-verification:no-message', true, {
         severity: 'info',

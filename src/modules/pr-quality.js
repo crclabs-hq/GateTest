@@ -64,7 +64,6 @@
  * never blocks, but appears in every paid scan).
  */
 
-const { execSync, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const BaseModule = require('./base-module');
@@ -247,39 +246,33 @@ class PrQualityModule extends BaseModule {
       projectRoot: root,
       explicit: moduleConfig && moduleConfig.against,
       incrementalSince: config && config.incrementalSince,
+      hosted: this.hosted === true,
     });
     if (resolved) return resolved;
-    try {
-      execSync('git rev-parse --verify --quiet HEAD~1^{commit}', { cwd: root, stdio: 'pipe' });
-      const mergeBase = execSync('git merge-base HEAD HEAD~1', {
-        cwd: root,
-        encoding: 'utf8',
-        stdio: ['pipe', 'pipe', 'pipe'],
-      }).trim();
-      if (mergeBase) return { ref: 'HEAD~1', mergeBase, source: 'head-1-fallback' };
-    } catch { /* error-ok — no parent commit (single-commit repo); no base to fall back to */ }
-    return null;
+    // Through `_execFile` (argv; hosted scans hold it to the git allow-list and
+    // a scrubbed environment, GT-3.11). A non-zero exit: no parent commit
+    // (single-commit repo), so there is no base to fall back to.
+    const parent = this._execFile('git', ['rev-parse', '--verify', '--quiet', 'HEAD~1^{commit}'], { cwd: root });
+    if (parent.exitCode !== 0) return null;
+    const merged = this._execFile('git', ['merge-base', 'HEAD', 'HEAD~1'], { cwd: root });
+    const mergeBase = merged.exitCode === 0 ? merged.stdout.trim() : '';
+    return mergeBase ? { ref: 'HEAD~1', mergeBase, source: 'head-1-fallback' } : null;
   }
 
   _listCommits(root, mergeBase) {
-    try {
-      // %H = full SHA, %s = subject; null-separated subject to handle newlines safely.
-      const out = execFileSync('git', ['log', '--format=%H%x09%s', `${mergeBase}..HEAD`], {
-        cwd: root,
-        encoding: 'utf8',
-        stdio: ['pipe', 'pipe', 'pipe'],
-        maxBuffer: 4 * 1024 * 1024,
+    // %H = full SHA, %s = subject; tab-separated so a subject with spaces survives.
+    const res = this._execFile('git', ['log', '--format=%H%x09%s', `${mergeBase}..HEAD`], {
+      cwd: root,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    if (res.exitCode !== 0) return [];
+    return res.stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        const [sha, ...rest] = line.split('\t');
+        return { sha, subject: rest.join('\t') };
       });
-      return out
-        .split(/\r?\n/)
-        .filter(Boolean)
-        .map((line) => {
-          const [sha, ...rest] = line.split('\t');
-          return { sha, subject: rest.join('\t') };
-        });
-    } catch {
-      return [];
-    }
   }
 
   /**
@@ -289,17 +282,12 @@ class PrQualityModule extends BaseModule {
    *   as a clean PR.
    */
   _listChangedFiles(root, mergeBase) {
-    try {
-      const out = execFileSync('git', ['diff', '--name-only', `${mergeBase}..HEAD`], {
-        cwd: root,
-        encoding: 'utf8',
-        stdio: ['pipe', 'pipe', 'pipe'],
-        maxBuffer: 4 * 1024 * 1024,
-      });
-      return out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    } catch {
-      return null;
-    }
+    const res = this._execFile('git', ['diff', '--name-only', `${mergeBase}..HEAD`], {
+      cwd: root,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    if (res.exitCode !== 0) return null;
+    return res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   }
 }
 

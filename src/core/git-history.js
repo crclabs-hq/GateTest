@@ -19,7 +19,7 @@
  * pass that main blocked).
  */
 
-const { execFileSync } = require('child_process');
+const { gitSync, isHosted } = require('./hosted-mode');
 const {
   HISTORY_CHECKS,
   MIN_HISTORY_DEPTH,
@@ -36,11 +36,13 @@ const PROBE_TIMEOUT_MS = 10000;
  * repository; no repository or no commit yet answers 0.
  *
  * @param {string} projectRoot
+ * @param {{ hosted?: boolean }} [opts] hosted: every git call goes through the hosted guard (GT-3.11)
  * @returns {number}
  */
-function historyDepth(projectRoot) {
+function historyDepth(projectRoot, opts = {}) {
   try {
-    const out = execFileSync('git', ['rev-list', `--max-count=${MIN_HISTORY_DEPTH}`, 'HEAD'], {
+    const out = gitSync(['rev-list', `--max-count=${MIN_HISTORY_DEPTH}`, 'HEAD'], {
+      hosted: opts.hosted === true,
       cwd: projectRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -61,11 +63,13 @@ function historyDepth(projectRoot) {
  * never writes the index.
  *
  * @param {string} projectRoot
+ * @param {{ hosted?: boolean }} [opts] hosted: every git call goes through the hosted guard (GT-3.11)
  * @returns {boolean}
  */
-function hasUncommittedChange(projectRoot) {
+function hasUncommittedChange(projectRoot, opts = {}) {
   try {
-    const out = execFileSync('git', ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'], {
+    const out = gitSync(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'], {
+      hosted: opts.hosted === true,
       cwd: projectRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -120,8 +124,8 @@ function needsHistory(name, runnerOptions, moduleConfig) {
  * @param {string} opts.projectRoot
  * @param {object} [opts.runnerOptions]
  * @param {(name: string) => object} [opts.moduleConfigOf]
- * @param {(root: string) => number} [opts.probe] — historyDepth, or a fake in tests
- * @param {(root: string) => boolean} [opts.changeProbe] — hasUncommittedChange, or a fake
+ * @param {(root: string, o: { hosted: boolean }) => number} [opts.probe] — historyDepth, or a fake in tests
+ * @param {(root: string, o: { hosted: boolean }) => boolean} [opts.changeProbe] — hasUncommittedChange, or a fake
  * @returns {{ run: string[], notChecked: Array<{module:string, reason:string, runsIn:string, kind:string}>, depth: number|null }}
  */
 function historyGate({
@@ -135,11 +139,12 @@ function historyGate({
   const names = Array.isArray(moduleNames) ? moduleNames : [];
   const gated = names.filter((n) => needsHistory(n, runnerOptions, moduleConfigOf(n) || {}));
   if (gated.length === 0) return { run: names, notChecked: [], depth: null };
-  const depth = probe(projectRoot);
+  const hosted = isHosted(runnerOptions);
+  const depth = probe(projectRoot, { hosted });
   if (depth >= MIN_HISTORY_DEPTH) return { run: names, notChecked: [], depth };
   const checkOf = (n) => HISTORY_CHECKS.find((c) => c.module === n) || {};
   // The second probe only when a check that reads uncommitted changes is gated.
-  const changed = gated.some((n) => checkOf(n).readsUncommitted) && changeProbe(projectRoot) === true;
+  const changed = gated.some((n) => checkOf(n).readsUncommitted) && changeProbe(projectRoot, { hosted }) === true;
   const skipped = gated.filter((n) => !(changed && checkOf(n).readsUncommitted));
   return {
     run: names.filter((n) => !skipped.includes(n)),

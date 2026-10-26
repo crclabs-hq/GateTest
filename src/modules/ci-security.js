@@ -572,13 +572,15 @@ class CiSecurityModule extends BaseModule {
     // reusable workflows on @main came back as third-party errors (1 → 4,
     // 2026-09-05). The env var is the fallback for a checkout with no
     // remote, and only when the root IS the workspace.
-    try {
-      const url = require('child_process').execFileSync('git', ['config', '--get', 'remote.origin.url'], {
-        cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
-      const m = url.match(/[:/]([^/:]+)\/[^/]+?(?:\.git)?$/);
+    // GT-3.11: the git call goes through `_execFile`. A hosted scan never reads
+    // it (`config` is off the hosted allow-list, and the seeded workspace has no
+    // remote to name), so the owner stays null and every branch ref stays an
+    // error — the strict reading, not a pass.
+    if (this.hosted !== true) {
+      const res = this._execFile('git', ['config', '--get', 'remote.origin.url'], { cwd: projectRoot });
+      const m = res.exitCode === 0 ? res.stdout.trim().match(/[:/]([^/:]+)\/[^/]+?(?:\.git)?$/) : null;
       if (m) owner = m[1].toLowerCase();
-    } catch { owner = null; } // error-ok — no git or no remote: try the workflow's own identity below
+    } // no git or no remote leaves owner null: try the workflow's own identity below
     if (!owner) {
       const envRepo = process.env.GITHUB_REPOSITORY;
       const workspace = process.env.GITHUB_WORKSPACE;

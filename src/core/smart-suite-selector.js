@@ -15,7 +15,7 @@
  * We run exactly what matters.
  */
 
-const { execFileSync } = require('child_process');
+const { gitSync } = require('./hosted-mode');
 const { isSafeRevision } = require('./diff-base');
 
 // ── Affinity rules ────────────────────────────────────────────────────────────
@@ -210,9 +210,10 @@ function selectModules(changedFiles, opts = {}) {
  *
  * @param {string}  projectRoot — repo root
  * @param {string}  [base]      — explicit base ref (e.g. "main", "HEAD~3")
+ * @param {boolean} [hosted]    — a hosted scan: git goes through the hosted guard (GT-3.11)
  * @returns {string[]}
  */
-function getChangedFiles(projectRoot, base) {
+function getChangedFiles(projectRoot, base, hosted = false) {
   // An option-shaped base (`--output=…`) is a ref that does not resolve, and a
   // named base that does not resolve never falls back to the other strategies.
   if (base && !isSafeRevision(base)) return [];
@@ -228,7 +229,8 @@ function getChangedFiles(projectRoot, base) {
 
   for (const args of strategies) {
     try {
-      const out = execFileSync('git', args, {
+      const out = gitSync(args, {
+        hosted,
         cwd: projectRoot,
         timeout: 10_000,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -253,6 +255,7 @@ function getChangedFiles(projectRoot, base) {
  * @param {string}   [opts.base]         — git base ref to diff against
  * @param {number}   [opts.max]          — max dynamic modules (default 22)
  * @param {object}   [opts.memoryBoosts] — { moduleName: extraWeight } from persistent-memory
+ * @param {boolean}  [opts.hosted]       — a hosted scan: git goes through the hosted guard (GT-3.11)
  * @returns {{ modules: string[], changedFiles: string[], selectionReason: string, scores: object }}
  */
 function computeSmartSuite(opts = {}) {
@@ -262,11 +265,12 @@ function computeSmartSuite(opts = {}) {
     base,
     max,
     memoryBoosts = {},
+    hosted = false,
   } = opts;
 
   const changedFiles = (files && files.length > 0)
     ? files
-    : getChangedFiles(projectRoot, base);
+    : getChangedFiles(projectRoot, base, hosted === true);
 
   if (changedFiles.length === 0) {
     // No diff detected — signal caller to fall back. An unsafe base never

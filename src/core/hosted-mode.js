@@ -102,7 +102,8 @@ function resolveOwnTypeScript(roots, notInside) {
 
 // A git word in a shell string: no quotes, no shell syntax. Paths and refs go
 // through `_execFile` (argv); this only admits the fixed literals modules write.
-const GIT_WORD = /^[\w@~^.:/=%+,-]+$/;
+// No leading `~`: the shell expands `~/x` and `~user/x` to paths outside the repo (review of PR 7131).
+const GIT_WORD = /^(?!~)[\w@~^.:/=%+,-]+$/;
 
 // Control characters (NUL..US except TAB, and DEL). A newline or CR is a command
 // separator to the shell; `\s` used to treat it as an ordinary space.
@@ -125,7 +126,11 @@ const CONTROL_CHARS = /[\x00-\x08\x0a-\x1f\x7f]/;
 //     is what stops them; short options are exact tokens, never clustered;
 //   - positionals (revisions, paths) may not start with `-`, and nothing may
 //     contain `::` (git's transport syntax, `ext::sh -c id`). After `--` git
-//     treats every word as a path, so only the `::` rule applies there.
+//     treats every word as a path, so only the `::` rule applies there;
+//   - `diff` positionals (before AND after `--`) may not be an absolute path or
+//     step out with a `..` segment (GT-3.11): `git diff /etc/passwd /dev/null`
+//     is git's implicit `--no-index` form — two paths outside the repository
+//     are diffed as plain files, which reads anything the box can read.
 // Never allowed, by omission: -c, -C (global), --config-env, --exec-path,
 // --git-dir, --work-tree, --namespace, --super-prefix, --output*, --ext-diff,
 // --textconv, --upload-pack, --receive-pack, --exec, --remote, -O,
@@ -155,6 +160,14 @@ const GIT_SUBCOMMANDS = {
   'rev-list': gitSpec(['--count', '--no-merges'], ['--max-count']),
 };
 
+const WINDOWS_DRIVE = /^[A-Za-z]:/;
+
+/** An absolute path, or one with a `..` SEGMENT (`a..b` is a revision range, not an escape). */
+function escapesRepo(word) {
+  if (word.startsWith('/') || word.startsWith('\\') || WINDOWS_DRIVE.test(word) || path.isAbsolute(word)) return true;
+  return word.split(/[\\/]+/).includes('..');
+}
+
 /** True when these git arguments (everything after the `git` word) are on the allow-list. */
 function gitArgsAllowed(args) {
   if (!Array.isArray(args)) return false;
@@ -166,13 +179,20 @@ function gitArgsAllowed(args) {
   const spec = i < args.length && typeof args[i] === 'string'
     && Object.prototype.hasOwnProperty.call(GIT_SUBCOMMANDS, args[i]) ? GIT_SUBCOMMANDS[args[i]] : null;
   if (!spec) return false;
+  const isDiff = args[i] === 'diff';
   let pathsOnly = false;
   for (i += 1; i < args.length; i += 1) {
     const arg = args[i];
     if (typeof arg !== 'string' || arg === '' || arg.includes('::')) return false;
-    if (pathsOnly) continue;
+    if (pathsOnly) {
+      if (isDiff && escapesRepo(arg)) return false;
+      continue;
+    }
     if (arg === '--') { pathsOnly = true; continue; }
-    if (!arg.startsWith('-')) continue;
+    if (!arg.startsWith('-')) {
+      if (isDiff && escapesRepo(arg)) return false;
+      continue;
+    }
     const eq = arg.indexOf('=');
     const known = eq === -1 ? spec.flags.has(arg) : spec.valued.has(arg.slice(0, eq));
     if (!known) return false;
@@ -222,8 +242,48 @@ function assertHostedExec(fileOrCommand, args) {
   throw new HostedModeViolation(`\`${shown.trim().slice(0, 120)}\``);
 }
 
+/**
+ * The environment a hosted git (or compiler) child gets: the box's own, minus
+ * every `GIT_*` variable (GT-3.11). git reads them as instructions —
+ * GIT_EXTERNAL_DIFF runs a program on `git diff`, GIT_SSH_COMMAND / GIT_ASKPASS
+ * / GIT_PAGER / GIT_EDITOR run commands, GIT_CONFIG_COUNT/KEY_n/VALUE_n inject
+ * config (`core.fsmonitor`, `diff.external`), GIT_DIR / GIT_WORK_TREE /
+ * GIT_INDEX_FILE point git at another repository. Nothing in the scanned
+ * workspace can set the box's environment, but a hosted scan must not depend
+ * on the operator's shell being clean either. The one variable we set is
+ * GIT_TERMINAL_PROMPT=0 (never wait on a credential prompt). Case-folded: a
+ * Windows environment is case-insensitive. Returns a copy; `env` is untouched.
+ */
+function hostedGitEnv(env = process.env) {
+  const clean = {};
+  for (const [key, value] of Object.entries(env || {})) {
+    if (!/^git_/i.test(key)) clean[key] = value;
+  }
+  clean.GIT_TERMINAL_PROMPT = '0';
+  return clean;
+}
+
+/**
+ * `execFileSync('git', args, options)` for code outside BaseModule (core code
+ * has no `_execFile`). `options.hosted` is EXPLICIT — callers pass
+ * `isHosted(this.options)`; there is no global flag. Hosted: the argv must be on
+ * the allow-list (else HostedModeViolation, thrown) and the child gets
+ * `hostedGitEnv`. Not hosted: exactly `execFileSync('git', args, options)`, the
+ * child inherits the environment as before. Throws like execFileSync.
+ */
+function gitSync(args, options = {}) {
+  const { hosted, ...execOptions } = options;
+  if (hosted === true) {
+    assertHostedExec('git', args);
+    execOptions.env = hostedGitEnv(execOptions.env);
+  }
+  return require('child_process').execFileSync('git', args, execOptions);
+}
+
 module.exports = {
   isHosted,
+  hostedGitEnv,
+  gitSync,
   hostedNotCheckedReason,
   resolveOwnTypeScript,
   isAllowedHostedExec,

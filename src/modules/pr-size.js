@@ -421,6 +421,7 @@ class PrSizeModule extends BaseModule {
         projectRoot,
         explicit: (moduleConfig && moduleConfig.baseBranch) || (runnerOptions && runnerOptions.baseBranch),
         incrementalSince: runnerOptions && runnerOptions.incrementalSince,
+        hosted: this.hosted === true,
       });
       const base = (moduleConfig && moduleConfig.against)
         || (runnerOptions && runnerOptions.against)
@@ -428,7 +429,6 @@ class PrSizeModule extends BaseModule {
         || 'origin/main';
       // An option-shaped base (`--output=…`) is "does not resolve": no bypass.
       if (!isSafeRevision(base)) return false;
-      const { execFileSync } = require('child_process');
       // git does the search and prints at most one hash. Reading every commit
       // body (`--format=%B`) overflowed execSync's 1 MB buffer on a long range
       // and the catch below turned that into a silent "no bypass" (2026-10-19:
@@ -436,13 +436,14 @@ class PrSizeModule extends BaseModule {
       // the trailer). --fixed-strings: the brackets are literal, not a class.
       // execFileSync with an argv, never a shell string: `base` comes from
       // config, CLI flags or GITHUB_BASE_REF, and a ref name may legally hold
-      // `$(` or a backtick.
-      const hit = execFileSync(
+      // `$(` or a backtick. Through `_execFile`, so a hosted scan holds it to
+      // the git allow-list and a scrubbed environment (GT-3.11).
+      const hit = this._execFile(
         'git',
         ['log', `${base}..HEAD`, '--fixed-strings', '--grep=[pr-size-ok]', '--format=%H', '-n', '1'],
-        { cwd: projectRoot, encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'] },
+        { cwd: projectRoot, timeout: 5000 },
       );
-      return /^[0-9a-f]{7,}/m.test(hit || '');
+      return hit.exitCode === 0 && /^[0-9a-f]{7,}/m.test(hit.stdout || '');
     } catch { return false; }
   }
 
@@ -491,6 +492,7 @@ class PrSizeModule extends BaseModule {
       projectRoot,
       explicit: configuredBase,
       incrementalSince: runnerOptions.incrementalSince,
+      hosted: this.hosted === true,
     });
     if (base) {
       // HEAD already ON a remote base (merge-base == HEAD) means there is no
@@ -503,7 +505,7 @@ class PrSizeModule extends BaseModule {
       // refs/remotes/* ref — isRemoteBase, the one definition); a local `main`
       // with no remote is the developer committing directly and running the
       // pre-push hook, where the last commit is the thing to size.
-      if (isRemoteBase(projectRoot, base)) {
+      if (isRemoteBase(projectRoot, base, this.hosted === true)) {
         const headRes = this._execFile('git', ['rev-parse', 'HEAD'], { cwd: projectRoot });
         if (headRes.exitCode === 0 && (headRes.stdout || '').trim() === base.mergeBase) return '';
       }

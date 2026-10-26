@@ -29,6 +29,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
+// One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
+const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { bandCountsOfResult } = require('./severity-map');
 
 /**
@@ -150,14 +152,16 @@ function seedGitRepo(workspaceRoot) {
   // Lightweight git seed so modules that need `HEAD~1` or `origin/main` have
   // something to diff against. Failure is non-fatal — git-dependent modules
   // will just return their "no git" info-level fallback.
+  // Hosted path: the seed's git children get the scrubbed env too (GT-3.11).
+  const opts = { cwd: workspaceRoot, stdio: 'pipe', env: hostedGitEnv(process.env) };
   try {
-    execSync('git init -q -b main', { cwd: workspaceRoot, stdio: 'pipe' });
-    execSync('git config user.email "scan@gatetest.io"', { cwd: workspaceRoot, stdio: 'pipe' });
-    execSync('git config user.name "GateTest Scanner"', { cwd: workspaceRoot, stdio: 'pipe' });
-    execSync('git config commit.gpgsign false', { cwd: workspaceRoot, stdio: 'pipe' });
+    execSync('git init -q -b main', opts);
+    execSync('git config user.email "scan@gatetest.io"', opts);
+    execSync('git config user.name "GateTest Scanner"', opts);
+    execSync('git config commit.gpgsign false', opts);
     // Initial seed commit so HEAD~1 exists. Empty allowed.
-    execSync('git add -A', { cwd: workspaceRoot, stdio: 'pipe' });
-    execSync('git commit -q --allow-empty -m "scan seed"', { cwd: workspaceRoot, stdio: 'pipe' });
+    execSync('git add -A', opts);
+    execSync('git commit -q --allow-empty -m "scan seed"', opts);
     return true;
   } catch (err) {
     console.warn(`[cli-engine-runner] git seed failed (non-fatal): ${err.message || err}`);

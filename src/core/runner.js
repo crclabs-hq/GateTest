@@ -1358,23 +1358,25 @@ class GateTestRunner extends EventEmitter {
    * Get list of files changed relative to the merge-base with the default branch.
    */
   _getChangedFiles() {
-    const { execFileSync } = require('child_process');
+    const { gitSync, isHosted } = require('./hosted-mode');
     const { resolveDiffBase } = require('./diff-base');
     const projectRoot = (this.config && this.config.projectRoot) || process.cwd();
-    const opts = { encoding: 'utf-8', cwd: projectRoot, stdio: ['pipe', 'pipe', 'pipe'] };
+    // GT-3.11: every git call here goes through the hosted guard, `hosted` explicit.
+    const hosted = isHosted(this.options);
+    const opts = { hosted, encoding: 'utf-8', cwd: projectRoot, stdio: ['pipe', 'pipe', 'pipe'] };
     try {
       // The base is ONE decision shared with prSize and fakeFixDetector
       // (src/core/diff-base.js): explicit, --since/--pr, a merge-queue
       // base, GITHUB_BASE_REF, origin/main — a local `main` only when no
       // origin exists. Before this the runner asked for local `main` first
       // and fell back to HEAD~1 on CI, where a PR checkout has no `main`.
-      const base = resolveDiffBase({ projectRoot, incrementalSince: this.options.incrementalSince });
-      const diff = execFileSync('git', ['diff', '--name-only', base ? base.mergeBase : 'HEAD~1'], opts).trim();
+      const base = resolveDiffBase({ projectRoot, incrementalSince: this.options.incrementalSince, hosted });
+      const diff = gitSync(['diff', '--name-only', base ? base.mergeBase : 'HEAD~1'], opts).trim();
 
       // Also include staged and unstaged changes
-      const staged = execFileSync('git', ['diff', '--cached', '--name-only'], opts).trim();
+      const staged = gitSync(['diff', '--cached', '--name-only'], opts).trim();
 
-      const unstaged = execFileSync('git', ['diff', '--name-only'], opts).trim();
+      const unstaged = gitSync(['diff', '--name-only'], opts).trim();
 
       const allChanged = new Set([
         ...diff.split('\n').filter(Boolean),
@@ -1394,13 +1396,14 @@ class GateTestRunner extends EventEmitter {
    * on failure (bad ref, not a git repo, etc.).
    */
   _resolveIncrementalFiles(ref) {
-    const { execFileSync } = require('child_process');
+    const { gitSync, isHosted } = require('./hosted-mode');
     const { isSafeRevision } = require('./diff-base');
     const projectRoot = (this.config && this.config.projectRoot) || process.cwd();
     // A ref from --since/--pr that git would read as an option (`--output=…`).
     if (!isSafeRevision(ref)) return { error: `unsafe ref ignored: ${JSON.stringify(String(ref).slice(0, 60))} is not a plain branch, tag or sha` };
     try {
-      const raw = execFileSync('git', ['diff', '--name-only', ref, 'HEAD'], {
+      const raw = gitSync(['diff', '--name-only', ref, 'HEAD'], {
+        hosted: isHosted(this.options),
         encoding: 'utf-8',
         cwd: projectRoot,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -1732,6 +1735,7 @@ class GateTestRunner extends EventEmitter {
           suite: this.options.suite || null,
           moduleName: this.options.moduleName || null,
           env: process.env,
+          hosted: require('./hosted-mode').isHosted(this.options),
         });
       } catch (err) { // error-ok — root-cause is a presentation layer; a bug in it must never break a scan
         console.error('[GateTest] root-cause classification failed:', err && err.message ? err.message : err);
