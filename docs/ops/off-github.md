@@ -116,7 +116,7 @@ One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
 | `ai-ci-fixer.yml` | **blocked** | — | `G-WORKFLOW-RUN-TRIGGER` | Fires on a failed run of GitHub's `CI` workflow — which is no longer the gate, so on GitHub it now watches a non-gate. On Gluecron it needs `on: workflow_run`. Its `gh api` rate check becomes `curl`. Calls the model provider directly (Tallrig table). |
 | `blocking-on-craig.yml` | **moved** | `.gluecron/workflows/blocking-on-craig.yml` | `G-ISSUE-PIN` | Validates `docs/ops/blocking-on-craig.json`, then keeps ONE open `craig-only` issue in step with it (`scripts/ops/blocking-on-craig.js --sync-issue` over the REST API, no `gh`); on push to main touching the queue files, daily 07:00 UTC, and manual. Not carried over: **no commit of the rendered markdown to main** (the Gluecron file's header: which host's main is the source of truth is undecided; render on demand with `--markdown`), and **no pin** — Gluecron has no pin endpoint (`G-ISSUE-PIN`). Exits 3, red, with `NOT CHECKED` when the token is missing, refused or the host unreachable. The GitHub original stays beside it until this one is proven. |
 | `ci.yml` | **moved** | `.gluecron/workflows/ci.yml` | — | Merge gate: every blocking step (#994). Left on GitHub only: SARIF upload to GitHub code scanning (`github/codeql-action/upload-sarif`) and the advisory heavy-tests job. |
-| `cron-ticks.yml` | **moved** | `.gluecron/workflows/cron-ticks.yml` | — | Drains the scan queue and runs the watches every 5 min (two POSTs: `/api/scan/worker/tick`, `/api/watches/tick`). This is the **off-box stopgap, a secondary driver**: the box's own systemd timer (`scripts/deploy/systemd/gatetest-tick.timer`) is the primary scheduler for those endpoints where it is installed (the file's header). **Red on every fire since it reached Gluecron main**: run #1711 (2026-10-16T14:52Z) says `CRON_SECRET is NOT SET` — about 288 red runs a day. Needs Craig: the secret. |
+| `cron-ticks.yml` | **retire** | — | — | **Deleted from Gluecron 2026-10-26 (Craig, decision D-F; GT-0.6).** It drained the scan queue and ran the watches every 5 min (two POSTs: `/api/scan/worker/tick`, `/api/watches/tick`) as an off-box secondary driver: 288 runs a day on the shared CI lane. It had turned green by 2026-10-26 (the `CRON_SECRET` was set), but the box's own systemd timers (`scripts/deploy/systemd/gatetest-tick.timer`, `gatetest-watches.timer`) are the driver, and the estate probe's readiness steps catch a dead queue. The GitHub original stays only as the frozen mirror. |
 | `deploy-box.yml` | **retire** | — | — | SSH deploy: port 22 is closed and the box pulls (`scripts/deploy/pull-deploy.sh`). Its push-side stall check is covered by the Gluecron readiness probe's drift step; its "deploy stalled" issue could be added there with the workflow token. |
 | `digest-weekly.yml` | **moved** | `.gluecron/workflows/digest-weekly.yml` | — | Monday digest. Needs `GATETEST_ADMIN_PASSWORD` in Gluecron secrets; whether it is set was not measured this pass. |
 | `docker-build.yml` | **blocked** | `.gluecron/workflows/docker-build.yml` | `G-DOCKER` | Ported, and **red by design until a runner carries the `docker` label**: `runs-on: [self-hosted, docker]`, `docker build` with no push, start the image, ask `/api/health`. Rootless docker in CI steps shipped on Gluecron 2026-10-18 (#6551) but is opt-in, and per the file's header no runner holds the label yet and a runner needs rootless podman (a box step pending with Craig). **On demand only (GT-0.1, 2026-10-26):** the weekly schedule (Mon 04:30 UTC) is removed — every scheduled run was red by design and failed in about 5 s (measured on the Gluecron runs API, run of 2026-10-26T04:34Z), so it bought one guaranteed-red run a week and no information. The file stays because the image is a shipped surface (the README tells customers to `docker run ghcr.io/crclabs-hq/gatetest`); the inventory has no `retired` status (`retire` means "delete with Craig's OK"), so the row keeps `blocked`. A `pull_request` trigger blocked every PR it touched, so schedule and trigger are both restored when a docker runner exists (the file lists the paths). **Not ported, not run anywhere:** the `docker compose config` step (`docker compose` is unsupported in Gluecron steps). |
@@ -178,8 +178,8 @@ session's own initiative: each is a Craig-sequenced migration.
 | Commit status back on GitHub PRs | Not built; only worth it while PRs are reviewed on GitHub, which they no longer are. |
 
 **Secrets to set in Gluecron** (`https://gluecron.com/ccantynz/gatetest/settings/secrets`, names only):
-`CRON_SECRET` (same value as production — cron-ticks is red every 5 min
-without it), `GATETEST_ADMIN_PASSWORD` (same value as production),
+`CRON_SECRET` (no longer read by any Gluecron workflow since cron-ticks was
+deleted 2026-10-26; it still guards the tick endpoints on the box), `GATETEST_ADMIN_PASSWORD` (same value as production),
 `NPM_TOKEN` (npm releases, below).
 
 ## npm releases from Gluecron
@@ -284,6 +284,8 @@ since retired schedules whose file is absent at the default branch head
 **Cron Ticks running on main** — the secondary driver of the tick endpoints; the
 box's systemd timer is the primary — and failing for the missing `CRON_SECRET`
 (run #1711), not `workflow_missing`. `fbe027be-…` was not re-measured.
+(2026-10-26: the Gluecron `cron-ticks.yml` was deleted under decision D-F, so
+that registration retires with it; the systemd timers are the only driver.)
 
 ## Source of truth
 

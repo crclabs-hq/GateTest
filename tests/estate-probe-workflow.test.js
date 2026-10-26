@@ -12,8 +12,8 @@
 // positive control first).
 //
 // It also holds the diet itself: the scheduled runs per day, computed from the
-// cron expressions, must stay under a ceiling. cron-ticks.yml is excluded - it
-// waits on decision D-F - and so is counted separately.
+// cron expressions, must stay under a ceiling. cron-ticks.yml was deleted
+// 2026-10-26 (decision D-F), so the ceiling covers every scheduled workflow.
 // =============================================================================
 
 const { describe, it } = require('node:test');
@@ -181,13 +181,13 @@ describe('the scheduled-run diet (GT-0.1)', () => {
     assert.ok(before > 60);
   });
 
-  it('scheduled runs a day, excluding cron-ticks (decision D-F), stay under 60', () => {
+  it('scheduled runs a day, every workflow counted (cron-ticks deleted, decision D-F), stay under 60', () => {
     const s = schedulesByFile();
+    assert.equal(s['cron-ticks.yml'], undefined, 'cron-ticks.yml is deleted (D-F)');
     let total = 0;
-    for (const [file, crons] of Object.entries(s)) {
-      if (file === 'cron-ticks.yml') continue;
+    for (const crons of Object.values(s)) {
       for (const c of crons) total += runsPerDay(c);
     }
-    assert.ok(total < 60, `${total.toFixed(1)} scheduled runs a day without cron-ticks; the ceiling is 60`);
+    assert.ok(total < 60, `${total.toFixed(1)} scheduled runs a day; the ceiling is 60`);
   });
 });
