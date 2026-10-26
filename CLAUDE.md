@@ -86,8 +86,8 @@ is a fact, not a brand decision.
 **Two things it does NOT mean:**
 1. **Never rewrite dated evidence.** A page recording "scanned with the
    120-module engine on 2026-07-12, 137 errors" is a measurement, not a claim.
-   Updating it falsifies the record. `website/app/scans/page.tsx` is excluded
-   for exactly this reason.
+   Updating it falsifies the record. The dated scans page was excluded for
+   exactly this reason (the page itself was deleted in #810).
 2. **Prefer generated values over hardcoded ones**, so the sync cannot rot:
    `website/app/data/site-stats.json` derives the module count from a real
    `gatetest --list` via `scripts/generate-site-stats.js`. Wire new claims to
@@ -357,7 +357,7 @@ forbids; each is a Craig-sequenced migration, not a session's initiative):**
    `node scripts/ops/mail-test.js` proves it on the box. `vapron-dispatch.js`
    (pre-rename filename) only dispatches URL scans.
 3. The service binds `10.0.1.1:3000` (`scripts/deploy/tick.sh`,
-   `gatetest-web.service`), not 127.0.0.1.
+   `scripts/deploy/systemd/gatetest-web@.service`), not 127.0.0.1.
 4. Env lives at `/opt/gatetest/website/.env.local`, not `/opt/<service>/.env`.
 5. DNS/registrar is Cloudflare (DNS-only) and error monitoring is Sentry; the
    legal sub-processor list (`website/app/legal/_facts.js`) names Neon, Vultr,
@@ -832,7 +832,7 @@ the same day — see **THE WEBSITE-SYNC RULE** below. `tests/module-count-sync.t
 now enforces it, so the next module cannot ship with the site selling the old
 number.
 
-**Not swept:** `website/app/scans/page.tsx` labels dated scan results
+**Not swept:** the dated scans page (deleted since, in #810) labelled dated scan results
 ("Full suite · 120-module engine", 2026-07-12, 137 errors). Those runs really
 were on 120 modules; rewriting the label falsifies evidence instead of updating
 a claim.

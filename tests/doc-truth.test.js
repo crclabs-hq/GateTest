@@ -29,12 +29,8 @@ const dt = require('../scripts/ops/doc-truth');
 const ROOT = path.resolve(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-/* Dated 2026-10-26. Real doc bugs found when the check first ran: for the owner to fix, then delete the entry. */
-const KNOWN_STALE = [
-  { doc: 'CLAUDE.md', cited: 'website/app/scans/page.tsx', lines: [89, 835], reason: 'the page was deleted in #810; the Sync Rule text still names it as the dated-evidence exclusion' },
-  { doc: 'CLAUDE.md', cited: 'gatetest-web.service', lines: [360], reason: 'the repo ships the template scripts/deploy/systemd/gatetest-web@.service; no unit of this name exists in the tree' },
-  { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'app/lib/engine-build.js', lines: [568], reason: 'the file is website/app/lib/engine-build.js; the citation is relative to website/' },
-];
+/* Real doc bugs the check finds, each to be fixed and then deleted here. Empty since 2026-10-26: the first run found 3 (CLAUDE.md x2, PULL-DEPLOY.md) and they were fixed in the same PR. */
+const KNOWN_STALE = [];
 
 /* Dated 2026-10-26. Not stale, not checkable here: another repo's file, a file the reader is told to create, a deleted file named as history, an illustration. */
 const NOT_IN_THIS_TREE = [
