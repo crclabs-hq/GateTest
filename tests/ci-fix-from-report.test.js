@@ -405,7 +405,7 @@ function mergeRefFixture({ baseTouchesServer = false } = {}) {
   sh(work, ['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'merge', '-q', '--no-ff', '-m', 'merge ref', headSha]);
   const mergeSha = sh(work, ['rev-parse', 'HEAD']);
   const eventPath = path.join(root, 'event.json');
-  fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { head: { sha: headSha, ref: 'feature' }, base: { ref: 'main' } } }));
+  fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { head: { sha: headSha, ref: 'feature', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } } } }));
   return { root, origin, work, headSha, mergeSha, eventPath };
 }
 
@@ -509,7 +509,7 @@ test('pull_request: a PR head the checkout lacks and cannot fetch is "not checke
     sh(fx.work, ['remote', 'set-url', 'origin', path.join(fx.root, 'nowhere.git')]);
     sh(fx.work, ['reflog', 'expire', '--expire=now', '--all']);
     // Point the payload at a commit this repo has never seen.
-    fs.writeFileSync(fx.eventPath, JSON.stringify({ pull_request: { head: { sha: 'a'.repeat(40), ref: 'feature' } } }));
+    fs.writeFileSync(fx.eventPath, JSON.stringify({ pull_request: { head: { sha: 'a'.repeat(40), ref: 'feature', repo: { full_name: 'o/r' } }, base: { repo: { full_name: 'o/r' } } } }));
     const reportPath = writeReport(fx.work, [finding({ file: 'server.js', line: 4 })]);
     const model = modelStub(KEY_FIX);
     const result = await fixer.runFixer({ env: PR_ENV(fx), repoRoot: fx.work, transport: capturingTransport(), fromReport: reportPath, flywheel: null, callClaude: model, gate: () => ({ ok: true }) });
@@ -523,15 +523,148 @@ test('readPullRequestHead: names the head only for a pull_request event with a f
   const dir = tmp();
   try {
     const ev = path.join(dir, 'e.json');
-    fs.writeFileSync(ev, JSON.stringify({ pull_request: { head: { sha: 'b'.repeat(40), ref: 'f' } } }));
-    assert.deepEqual(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: ev }), { sha: 'b'.repeat(40), ref: 'f' });
-    assert.deepEqual(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: ev }), { sha: 'b'.repeat(40), ref: 'f' });
+    fs.writeFileSync(ev, JSON.stringify({ pull_request: { head: { sha: 'b'.repeat(40), ref: 'f', repo: { full_name: 'o/r' } }, base: { repo: { full_name: 'o/r' } } } }));
+    const named = { sha: 'b'.repeat(40), ref: 'f', headRepo: 'o/r', baseRepo: 'o/r' };
+    assert.deepEqual(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: ev }), named);
+    assert.deepEqual(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: ev }), named);
     assert.equal(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: ev }), null);
     assert.equal(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request' }), null);
     fs.writeFileSync(ev, JSON.stringify({ pull_request: { head: { sha: 'short', ref: 'f' } } }));
     assert.equal(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: ev }), null);
     fs.writeFileSync(ev, 'not json');
     assert.equal(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: ev }), null);
+  } finally { rm(dir); }
+});
+
+// ── fork PRs: never a fix branch carrying the fork's commits ───────────────
+
+function forkEventFixture(fx, { headRepo = 'fork-owner/r', baseRepo = 'o/r' } = {}) {
+  const pr = { head: { sha: fx.headSha, ref: 'feature' }, base: { ref: 'main', repo: { full_name: baseRepo } } };
+  if (headRepo) pr.head.repo = { full_name: headRepo };
+  fs.writeFileSync(fx.eventPath, JSON.stringify({ pull_request: pr }));
+}
+
+async function runCapturingStderr(opts) {
+  const err = [];
+  const orig = process.stderr.write;
+  process.stderr.write = (x) => { err.push(String(x)); return true; };
+  try { return { result: await fixer.runFixer(opts), err: err.join('') }; }
+  finally { process.stderr.write = orig; }
+}
+
+test('fork PR control: a same-repo pull_request_target PR proceeds and opens its fix PR', async () => {
+  const fx = mergeRefFixture();
+  try {
+    const reportPath = writeReport(fx.work, [finding({ file: 'server.js', line: 4 })]);
+    const { result } = await runCapturingStderr({
+      env: { ...PR_ENV(fx), GITHUB_EVENT_NAME: 'pull_request_target' }, repoRoot: fx.work, transport: capturingTransport(),
+      fromReport: reportPath, flywheel: null, callClaude: modelStub(KEY_FIX), diagnose: noDiagnosis, gate: () => ({ ok: true }),
+    });
+    assert.equal(result.status, 'pr-opened');
+    assert.equal(sh(fx.origin, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/ai-fix/*']), 'ai-fix/4242');
+  } finally { rm(fx.root); }
+});
+
+for (const [label, headRepo, shown] of [
+  ['a different head repo', 'fork-owner/r', 'fork-owner/r'],
+  ['a head repo the payload does not name (deleted fork)', null, 'unknown'],
+]) {
+  test(`fork PR: ${label} is "not checked" — no model call, no push, no PR`, async () => {
+    const fx = mergeRefFixture();
+    try {
+      forkEventFixture(fx, { headRepo });
+      const reportPath = writeReport(fx.work, [finding({ file: 'server.js', line: 4 })]);
+      const transport = capturingTransport();
+      const model = modelStub(KEY_FIX);
+      const { result, err } = await runCapturingStderr({
+        env: { ...PR_ENV(fx), GITHUB_EVENT_NAME: 'pull_request_target' }, repoRoot: fx.work, transport,
+        fromReport: reportPath, flywheel: null, callClaude: model, diagnose: noDiagnosis, gate: () => ({ ok: true }),
+      });
+      assert.equal(result.status, 'fork-pr');
+      assert.ok(err.includes(`not checked: fork PR (head ${shown} is not o/r) — no fix PR opened`), err);
+      assert.equal(model.calls.length, 0);
+      assert.equal(transport.posts.length, 0, 'no PR or issue was opened');
+      assert.equal(sh(fx.origin, ['for-each-ref', 'refs/heads/ai-fix/*']), '', 'nothing was pushed');
+      assert.equal(sh(fx.work, ['rev-parse', 'HEAD']), fx.mergeSha, 'workspace untouched');
+    } finally { rm(fx.root); }
+  });
+}
+
+test('forkRefusal: same repo (any case) passes; null head passes; mismatch and missing repos refuse', () => {
+  const core = require('../lib/ai-ci-fixer-core');
+  assert.equal(core.forkRefusal(null), null);
+  assert.equal(core.forkRefusal({ headRepo: 'O/R', baseRepo: 'o/r' }), null);
+  assert.match(core.forkRefusal({ headRepo: 'x/r', baseRepo: 'o/r' }), /^not checked: fork PR \(head x\/r is not o\/r\)/);
+  assert.match(core.forkRefusal({ headRepo: null, baseRepo: 'o/r' }), /head unknown is not o\/r/);
+  assert.match(core.forkRefusal({ headRepo: 'o/r', baseRepo: null }), /not checked: fork PR/);
+});
+
+// ── stale reports: a reused workspace must not drive a fix ─────────────────
+
+function writeStampedReport(dir, findings, stamp, { where = 'provenance' } = {}) {
+  const abs = writeReport(dir, findings);
+  const report = JSON.parse(fs.readFileSync(abs, 'utf-8'));
+  if (where === 'provenance') report.provenance = { timestamp: stamp };
+  else if (where === 'gatetest') report.gatetest = { timestamp: stamp };
+  fs.writeFileSync(abs, JSON.stringify(report));
+  return abs;
+}
+
+const STARTED = '2026-10-26T12:00:00Z';
+
+test('stale report control: a report written after the job started is used', async () => {
+  const dir = tmp();
+  try {
+    const reportPath = writeStampedReport(dir, [finding()], '2026-10-26T12:00:30.000Z');
+    fs.writeFileSync(path.join(dir, 'broken.js'), 'const a = 1;\nconst b = 2;\nconst key = "hunter2hunter2";\n');
+    const model = modelStub('FILE: broken.js\nPATCH:\nconst a = 1;\nconst b = 2;\nconst key = process.env.KEY;\nEND_PATCH');
+    const { result, err } = await runCapturingStderr({
+      env: { ...ENV, GATETEST_JOB_STARTED_AT: STARTED }, repoRoot: dir, transport: recordingTransport(), fromReport: reportPath,
+      flywheel: null, callClaude: model, diagnose: noDiagnosis, git: okGit, gate: () => ({ ok: true }),
+    });
+    assert.notEqual(result.status, 'stale-report');
+    assert.ok(model.calls.length >= 1, 'the fresh report drove a model call');
+    assert.equal(err.includes('stale'), false);
+  } finally { rm(dir); }
+});
+
+test('stale report: a report from before the job started is "not checked" — no model call, nothing sent', async () => {
+  const dir = tmp();
+  try {
+    const reportPath = writeStampedReport(dir, [finding()], '2026-10-25T09:00:00.000Z');
+    const model = modelStub(KEY_FIX);
+    const transport = recordingTransport();
+    const { result, err } = await runCapturingStderr({
+      env: { ...ENV, GATETEST_JOB_STARTED_AT: STARTED }, repoRoot: dir, transport, fromReport: reportPath,
+      flywheel: null, callClaude: model, diagnose: noDiagnosis, git: okGit, gate: () => ({ ok: true }),
+    });
+    assert.equal(result.status, 'stale-report');
+    assert.ok(err.includes('not checked: gate report is stale (written 2026-10-25T09:00:00.000Z, job started 2026-10-26T12:00:00.000Z)'), err);
+    assert.equal(model.calls.length, 0);
+    assert.equal(transport.paths.length, 0);
+  } finally { rm(dir); }
+});
+
+test('checkReportFresh: provenance beats the gatetest block beats mtime; no job start is "unknown", never a quiet pass', () => {
+  const core = require('../lib/ai-ci-fixer-core');
+  const dir = tmp();
+  try {
+    const env = { GATETEST_JOB_STARTED_AT: STARTED };
+    const old = '2026-10-25T00:00:00.000Z', fresh = '2026-10-26T13:00:00.000Z';
+    assert.equal(core.checkReportFresh(writeStampedReport(dir, [], old), dir, env).state, 'stale');
+    assert.equal(core.checkReportFresh(writeStampedReport(dir, [], fresh), dir, env).state, 'fresh');
+    assert.equal(core.checkReportFresh(writeStampedReport(dir, [], old, { where: 'gatetest' }), dir, env).state, 'stale');
+    // No timestamp in the file: the mtime decides.
+    const p = writeReport(dir, []);
+    fs.utimesSync(p, new Date(old), new Date(old));
+    assert.equal(core.checkReportFresh(p, dir, env).state, 'stale');
+    fs.utimesSync(p, new Date(fresh), new Date(fresh));
+    assert.equal(core.checkReportFresh(p, dir, env).state, 'fresh');
+    // Same second as the job start is fresh (the stamp has second resolution).
+    assert.equal(core.checkReportFresh(writeStampedReport(dir, [], '2026-10-26T12:00:00.900Z'), dir, env).state, 'fresh');
+    const unknown = core.checkReportFresh(p, dir, {});
+    assert.equal(unknown.state, 'unknown');
+    assert.match(unknown.reason, /GATETEST_JOB_STARTED_AT/);
   } finally { rm(dir); }
 });
 

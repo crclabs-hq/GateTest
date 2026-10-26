@@ -480,7 +480,7 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
  * blocking findings. Returns `{ status }` (exit 0, with the line that says
  * why nothing was attempted) or the source for the shared fix loop.
  */
-function reportSource({ reportPath, repoRoot }) {
+function reportSource({ reportPath, repoRoot, env = process.env }) {
   const resolved = reportPath === true ? core.defaultReportPath(repoRoot) : reportPath;
   const shown = path.relative(repoRoot, path.resolve(repoRoot, resolved)) || resolved;
   const loaded = core.loadReportFindings(resolved, repoRoot);
@@ -488,6 +488,12 @@ function reportSource({ reportPath, repoRoot }) {
     core.log(`not checked: ${loaded.reason} — nothing to repair from`);
     return { status: 'no-report', reason: loaded.reason };
   }
+  const fresh = core.checkReportFresh(resolved, repoRoot, env);
+  if (fresh.state === 'stale') {
+    core.log(`not checked: ${fresh.reason} — nothing to repair from`);
+    return { status: 'stale-report', reason: fresh.reason };
+  }
+  if (fresh.state === 'unknown') core.log(`report age not checked: ${fresh.reason}`);
   if (loaded.state === 'clean') {
     core.log(`gate report ${shown} has no blocking findings — nothing to repair, no model call made`);
     return { status: 'no-blocking-findings' };
@@ -606,7 +612,7 @@ async function runFixerCore(deps, ctx) {
   let source;
   let reportGateInfo;
   if (reportMode) {
-    source = reportSource({ reportPath, repoRoot });
+    source = reportSource({ reportPath, repoRoot, env });
     if (source.status) return source;
   }
   const cfg = core.readEnv(env, { reportMode });
@@ -618,6 +624,11 @@ async function runFixerCore(deps, ctx) {
     core.log(`starting fixer for ${cfg.repo} from gate report ${source.reportPath} (model: ${cfg.model}, maxAttempts: ${cfg.maxAttempts})`);
     source = withRunInfo(source, cfg, env);
     const prHead = core.readPullRequestHead(env);
+    const refusal = core.forkRefusal(prHead);
+    if (refusal) {
+      core.log(refusal);
+      return { status: 'fork-pr', reason: refusal };
+    }
     if (prHead) {
       const moved = moveToPrHead({ head: prHead, files: source.files, repoRoot, git: _git });
       if (moved.state === 'not-checked') {

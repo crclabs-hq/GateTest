@@ -185,6 +185,10 @@ runs:
         # `gatetest` call (bare GITHUB_ACTIONS is set by every CI). Read by
         # src/core/scan-telemetry.js detectSurface; labels the usage row only.
         echo "GATETEST_SURFACE=action" >> "$GITHUB_ENV"
+        # When this job began. Auto-repair refuses a gate report written before
+        # it (a reused self-hosted workspace can hold the last run's), and says
+        # so; lib/ai-ci-fixer-core.js checkReportFresh.
+        echo "GATETEST_JOB_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
         echo "GateTest engine + scripts loaded from the pinned action checkout."
 
     # ----------------------------------------------------------------------
