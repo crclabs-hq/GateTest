@@ -88,8 +88,10 @@ const USAGE = `\
 ai-ci-fixer — watches for failing CI runs and proposes a Claude-generated fix.
 
 Usage:
-  gatetest ci-fix              (ships in @gatetest/cli; what action.yml runs)
-  node scripts/ai-ci-fixer.js  (same code, from a source checkout)
+  gatetest ci-fix                          log mode: repair a FAILED workflow run
+  gatetest ci-fix --from-report [<path>]   report mode: repair the blocking findings
+                                           of a gate report (what action.yml runs)
+  node scripts/ai-ci-fixer.js              (same code, from a source checkout)
 
 Environment:
   ANTHROPIC_API_KEY   Required. If missing, the fixer exits 0 (disabled).
@@ -97,7 +99,13 @@ Environment:
   GITHUB_REPOSITORY   owner/repo
   GITHUB_API_URL      The git host's REST API (GitHub or Gluecron), or
                       GITHUB_SERVER_URL to derive it. Neither → disabled.
-  WORKFLOW_RUN_ID     Numeric id of the failed workflow run.
+  WORKFLOW_RUN_ID     Log mode: numeric id of the failed workflow run.
+                      Report mode: optional (GITHUB_RUN_ID names the branch).
+  GATETEST_FIX_REPORT Report mode without the flag: path to the gate's JSON
+                      report (default .gatetest/reports/gatetest-report-latest.json
+                      when the flag is given with no path).
+  GATETEST_FIX_SUITE  Report mode: suite the verification re-run uses
+                      (the Action passes its own suite input; default quick).
   MAX_FIX_ATTEMPTS    Default 3.
   CLAUDE_MODEL        Default ${core.DEFAULT_MODEL}.
 
@@ -116,7 +124,7 @@ The fixer NEVER blocks CI. On any error it logs and exits 0.
  * If all 10 attempts are taken, we return `{ status: 'all-branches-taken' }`
  * and let the orchestrator open a fallback issue instead.
  */
-async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, model, baseRef, git: _git, transport, apiBase, diagnosis, patches, proofMarkdown }) {
+async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, model, baseRef, git: _git, transport, apiBase, diagnosis, patches, proofMarkdown, unstage = [] }) {
   // Pick a non-colliding branch name first. If every attempt slot is taken,
   // bail out gracefully so the caller can open an issue.
   const free = await core.findFreeBranchName({ token, repo, baseRunId: runId, transport, apiBase });
@@ -137,6 +145,9 @@ async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, mode
 
   const add = _git(['add', '-A']);
   if (!add.ok) core.logErr('git add failed', new Error(add.stderr));
+  // Report mode runs in the customer's checkout, where the gate has just
+  // written its own reports under .gatetest/. They are not part of the fix.
+  for (const dir of unstage) _git(['reset', '-q', '--', dir]);
 
   const commit = _git(['commit', '-m', `AI CI-fixer: repair workflow run ${runUrl} (attempt ${attempt})`]);
   if (!commit.ok) {
@@ -462,29 +473,50 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
   return judgeGreenAttempt({ patches, gate: gateResult, originalContents, attempt, deps });
 }
 
-// ── Orchestrator ────────────────────────────────────────────────────────────
+// ── Failure-set sources ─────────────────────────────────────────────────────
+
+const REPORT_PROOF_NOTE = '\n\nReport mode: the re-run above is not the log-mode default shown in its label. It ran the engine\'s own `gatetest --suite <the Action\'s suite> --file <each file the report named>` and passed only when no blocking finding remained in those files.';
 
 /**
- * End-to-end orchestrator. All branches return cleanly — the fixer NEVER
- * blocks CI. Returns {status, reason} for callers/tests.
+ * Report mode: load the gate report and build the failure set from its
+ * blocking findings. Returns `{ status }` (exit 0, with the line that says
+ * why nothing was attempted) or the source for the shared fix loop.
  */
-async function runFixer(deps = {}) {
-  const env       = deps.env       || process.env;
-  const repoRoot  = deps.repoRoot  || process.cwd();
-  const transport = deps.transport || null;
-  const _git      = deps.git       || ((args, opts) => core.git(args, repoRoot, { ...opts, runner: deps.runner }));
-  const _gate     = deps.gate      || ((opts) => core.runGate(repoRoot, { ...opts, runner: deps.runner }));
-  const _callClaude = deps.callClaude || core.callClaude;
-
-  const cfg = core.readEnv(env);
-  if (!cfg.ok) {
-    core.log(cfg.reason);
-    return { status: 'disabled', reason: cfg.reason };
+function reportSource({ reportPath, repoRoot }) {
+  const resolved = reportPath === true ? core.defaultReportPath(repoRoot) : reportPath;
+  const shown = path.relative(repoRoot, path.resolve(repoRoot, resolved)) || resolved;
+  const loaded = core.loadReportFindings(resolved, repoRoot);
+  if (loaded.state === 'not-checked') {
+    core.log(`not checked: ${loaded.reason} — nothing to repair from`);
+    return { status: 'no-report', reason: loaded.reason };
   }
+  if (loaded.state === 'clean') {
+    core.log(`gate report ${shown} has no blocking findings — nothing to repair, no model call made`);
+    return { status: 'no-blocking-findings' };
+  }
+  const set = core.failureSetFromFindings(loaded.findings);
+  core.log(`gate report ${shown}: ${loaded.findings.length} blocking finding(s) in ${set.files.length} file(s)`);
+  if (set.repoWide > 0) core.log(`${set.repoWide} repo-wide finding(s) name no file and cannot be patched by file — left for a human`);
+  if (set.filesBeyondCap > 0) core.log(`${set.filesBeyondCap} more file(s) with blocking findings are not attempted this run (cap ${core.MAX_REPORT_FILES} files)`);
+  const files = core.readFilesForClaude(set.files, repoRoot);
+  if (files.length === 0) {
+    core.log('no readable file named by a blocking finding — exiting 0');
+    return { status: 'no-files' };
+  }
+  return { reportPath: shown, logExcerpt: set.logExcerpt, files };
+}
 
-  core.log(`starting fixer for ${cfg.repo} run #${cfg.runId} (model: ${cfg.model}, maxAttempts: ${cfg.maxAttempts})`);
+/** Run url + base branch for a report-mode PR, from the job's own env — no run fetch. */
+function withRunInfo(source, cfg, env) {
+  return {
+    ...source,
+    runUrl:  cfg.serverUrl ? `${cfg.serverUrl}/${cfg.repo}/actions/runs/${cfg.runId}` : `run #${cfg.runId}`,
+    baseRef: env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || 'main',
+  };
+}
 
-  // Fetch run + logs
+/** Log mode: fetch the failed run's log and pick the failing files from it. */
+async function logSource({ cfg, repoRoot, transport }) {
   let runResp, logsResp;
   try {
     runResp = await core.fetchWorkflowRun(cfg.token, cfg.repo, cfg.runId, { transport, apiBase: cfg.apiBase });
@@ -515,6 +547,48 @@ async function runFixer(deps = {}) {
     core.log('no readable failing files identified — exiting 0');
     return { status: 'no-files' };
   }
+  return { runUrl, logExcerpt, files, baseRef: runResp.body?.head_branch || 'main' };
+}
+
+// ── Orchestrator ────────────────────────────────────────────────────────────
+
+/**
+ * End-to-end orchestrator. All branches return cleanly — the fixer NEVER
+ * blocks CI. Returns {status, reason} for callers/tests.
+ */
+async function runFixer(deps = {}) {
+  const env       = deps.env       || process.env;
+  const repoRoot  = deps.repoRoot  || process.cwd();
+  const transport = deps.transport || null;
+  const _git      = deps.git       || ((args, opts) => core.git(args, repoRoot, { ...opts, runner: deps.runner }));
+  let   _gate     = deps.gate      || ((opts) => core.runGate(repoRoot, { ...opts, runner: deps.runner }));
+  const _callClaude = deps.callClaude || core.callClaude;
+
+  // Report mode (KI #120): the failure set is the gate's own report, not a
+  // CI log. The Action's job is still in progress, so there is no failed-job
+  // log to fetch. Everything after this block is shared by both modes.
+  const reportPath = deps.fromReport !== undefined ? deps.fromReport : (env.GATETEST_FIX_REPORT || null);
+  const reportMode = Boolean(reportPath);
+  let source;
+  if (reportMode) {
+    source = reportSource({ reportPath, repoRoot });
+    if (source.status) return source;
+  }
+  const cfg = core.readEnv(env, { reportMode });
+  if (!cfg.ok) {
+    core.log(cfg.reason);
+    return { status: 'disabled', reason: cfg.reason };
+  }
+  if (reportMode) {
+    core.log(`starting fixer for ${cfg.repo} from gate report ${source.reportPath} (model: ${cfg.model}, maxAttempts: ${cfg.maxAttempts})`);
+    source = withRunInfo(source, cfg, env);
+    if (!deps.gate) _gate = () => core.runReportGate(repoRoot, { files: source.files.map((f) => f.path), suite: env.GATETEST_FIX_SUITE || 'quick', runner: deps.runner });
+  } else {
+    core.log(`starting fixer for ${cfg.repo} run #${cfg.runId} (model: ${cfg.model}, maxAttempts: ${cfg.maxAttempts})`);
+    source = await logSource({ cfg, repoRoot, transport });
+    if (source.status) return source;
+  }
+  const { runUrl, logExcerpt, files, baseRef } = source;
 
   // Attempt loop — wire the flywheel so deterministic layers fire BEFORE
   // paying for Claude. Tests can override via `deps.flywheel`.
@@ -566,11 +640,12 @@ async function runFixer(deps = {}) {
       const prResp = await openFixPr({
         token: cfg.token, repo: cfg.repo, runId: cfg.runId, runUrl, logExcerpt,
         attempt, model: cfg.model,
-        baseRef: runResp.body?.head_branch || 'main',
+        baseRef,
         git: _git, transport, apiBase: cfg.apiBase,
         diagnosis,
+        unstage: reportMode ? ['.gatetest'] : [],
         patches: r.patches,
-        proofMarkdown: proofLib.renderProofSections({ fixProof: r.fixProof, gateBefore, gateAfter: r.gate, repoRoot }),
+        proofMarkdown: proofLib.renderProofSections({ fixProof: r.fixProof, gateBefore, gateAfter: r.gate, repoRoot }) + (reportMode ? REPORT_PROOF_NOTE : ''),
       });
       // Each openFixPr failure mode must route to the fallback-issue branch
       // with a real error message — otherwise the customer sees the
@@ -622,14 +697,29 @@ async function runFixer(deps = {}) {
 
 // ── Entry point ─────────────────────────────────────────────────────────────
 
-/** `gatetest ci-fix [--help]`. Always resolves 0 — the fixer never blocks CI. */
+/**
+ * `--from-report <path>` / `--from-report=<path>`; the flag alone means the
+ * default report location. undefined = flag absent (log mode, or the env var).
+ */
+function parseFromReport(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--from-report=')) return a.slice('--from-report='.length) || true;
+    if (a === '--from-report') return argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : true;
+  }
+  return undefined;
+}
+
+/** `gatetest ci-fix [--from-report [<path>]] [--help]`. Always resolves 0 — the fixer never blocks CI. */
 async function main(argv = process.argv.slice(2), deps = {}) {
   if (argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(USAGE);
     return 0;
   }
+  let fromReport;
   try {
-    const result = await runFixer(deps);
+    fromReport = parseFromReport(argv);
+    const result = await runFixer(fromReport === undefined ? deps : { ...deps, fromReport });
     core.log(`done: ${result.status}`);
     return 0;
   } catch (err) {
@@ -648,6 +738,7 @@ module.exports = {
   ...core,
   main,
   runFixer,
+  parseFromReport,
   openFixPr,
   tryAttempt,
   // exposed for tests

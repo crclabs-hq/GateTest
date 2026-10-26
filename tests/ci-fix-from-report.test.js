@@ -1,0 +1,422 @@
+/**
+ * `gatetest ci-fix --from-report` — KI #120.
+ *
+ * The composite Action's auto-fix step never ran: it set no WORKFLOW_RUN_ID,
+ * and the log-driven fixer reads the FAILED jobs of a finished run, while the
+ * job running the Action is still in progress. Report mode feeds the fixer
+ * the gate's own JSON report instead (file, line, module, message).
+ *
+ * Control pairs:
+ *   - a report with one blocking finding + a stub model produces a patch
+ *     attempt on that file:line; the same run on a report with none makes no
+ *     model call;
+ *   - the real engine produces the report and re-verifies the patch, so the
+ *     fixture is "a blocked gate in a repo", not a hand-written JSON;
+ *   - the log-driven mode still requires and uses a workflow run.
+ * No network and no real model: the model client, the git runner and the
+ * recipe store are all local.
+ */
+
+'use strict';
+
+const test   = require('node:test');
+const assert = require('node:assert/strict');
+const fs     = require('node:fs');
+const http   = require('node:http');
+const os     = require('node:os');
+const path   = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const fixer = require('../scripts/ai-ci-fixer');
+const { DEFAULT_REPORT_DIR, REPORT_FILE_NAMES } = require('../src/core/report-paths');
+
+// The default flywheel writes its recipe store under the home directory.
+const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-fix-report-home-'));
+process.env.HOME = FAKE_HOME;
+process.env.USERPROFILE = FAKE_HOME;
+test.after(() => { try { fs.rmSync(FAKE_HOME, { recursive: true, force: true }); } catch { /* error-ok: temp dir cleanup only */ } });
+
+const ENV = Object.freeze({
+  ANTHROPIC_API_KEY: 'k',
+  GITHUB_TOKEN: 't',
+  GITHUB_REPOSITORY: 'o/r',
+  GITHUB_API_URL: 'https://api.github.com',
+  GITHUB_RUN_ID: '4242',
+  GITHUB_HEAD_REF: 'feature/x',
+  MAX_FIX_ATTEMPTS: '1',
+});
+
+// ── helpers ─────────────────────────────────────────────────────────────────
+
+function tmp(prefix = 'ci-fix-report-') { return fs.mkdtempSync(path.join(os.tmpdir(), prefix)); }
+function rm(dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* error-ok: temp dir cleanup only */ } }
+
+/** A report holding the given findings, in the shape the JSON reporter writes. */
+function writeReport(dir, findings, relPath = path.join(DEFAULT_REPORT_DIR, REPORT_FILE_NAMES.latestJson)) {
+  const abs = path.join(dir, relPath);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, JSON.stringify({ schemaVersion: 1, summary: {}, results: [], findings }));
+  return abs;
+}
+
+function finding(over = {}) {
+  return {
+    id: 'secrets:hardcoded', module: 'secrets', severity: 'error', blocking: true, duplicateOf: null,
+    file: 'broken.js', line: 3, message: 'hardcoded credential', suggestion: 'read it from the environment',
+    ...over,
+  };
+}
+
+/** A transport that records every path asked for and answers PR / issue creation. */
+function recordingTransport() {
+  const paths = [];
+  return {
+    paths,
+    request(opts, cb) {
+      paths.push(`${opts.method} ${opts.path}`);
+      const status = /\/pulls$/.test(opts.path) ? 201 : (/\/issues$/.test(opts.path) ? 201 : 404);
+      setImmediate(() => {
+        const raw = JSON.stringify(status === 201 ? { number: 9, html_url: 'http://example/pr/9' } : { message: 'unmatched' });
+        cb({
+          statusCode: status,
+          headers: { 'content-type': 'application/json' },
+          on(event, fn) { if (event === 'data') fn(Buffer.from(raw)); if (event === 'end') fn(); },
+        });
+      });
+      return { on() {}, write() {}, end() {}, destroy() {} };
+    },
+  };
+}
+
+const noDiagnosis = async () => ({ ok: false, rootCause: '', plan: '', confidence: 0 });
+const okGit = () => ({ ok: true, status: 0, stdout: '', stderr: '' });
+
+function modelStub(reply) {
+  const calls = [];
+  const fn = async (req) => { calls.push(req); return reply; };
+  fn.calls = calls;
+  return fn;
+}
+
+// ── the control pair ────────────────────────────────────────────────────────
+
+test('report mode: one blocking finding + a stub model makes a patch attempt on that file:line, with no run fetched', async () => {
+  const dir = tmp();
+  try {
+    fs.writeFileSync(path.join(dir, 'broken.js'), 'const a = 1;\nconst b = 2;\nconst key = "hunter2hunter2";\n');
+    const reportPath = writeReport(dir, [finding()]);
+    const model = modelStub('FILE: broken.js\nPATCH:\nconst a = 1;\nconst b = 2;\nconst key = process.env.KEY;\nEND_PATCH');
+    const transport = recordingTransport();
+    const gates = [];
+    const result = await fixer.runFixer({
+      env: { ...ENV }, repoRoot: dir, transport, fromReport: reportPath, flywheel: null,
+      callClaude: model, diagnose: noDiagnosis, git: okGit,
+      gate: () => { gates.push(1); return { ok: true, stdout: '', stderr: '' }; },
+    });
+    assert.equal(result.status, 'pr-opened');
+    assert.ok(model.calls.length >= 1, 'the model was asked for a patch');
+    assert.match(model.calls[0].user, /broken\.js:3/, 'the prompt carries the finding file:line');
+    assert.match(model.calls[0].user, /\[secrets\] hardcoded credential/, 'and its module and message');
+    assert.match(model.calls[0].user, /const key = "hunter2hunter2"/, 'and the file body to repair');
+    assert.match(fs.readFileSync(path.join(dir, 'broken.js'), 'utf-8'), /process\.env\.KEY/, 'the patch was written');
+    assert.ok(gates.length >= 2, 'the gate ran before and after the patch');
+    assert.equal(transport.paths.filter((p) => /\/actions\/runs/.test(p)).length, 0, 'no workflow run or log was fetched');
+    assert.ok(transport.paths.some((p) => p.includes('/pulls')), 'a PR was opened');
+    const body = JSON.parse(JSON.stringify(result.pr));
+    assert.equal(body.number, 9);
+  } finally { rm(dir); }
+});
+
+test('report mode control: a report with no blocking finding makes no model call, exits 0 and says so', async () => {
+  const dir = tmp();
+  try {
+    fs.writeFileSync(path.join(dir, 'broken.js'), 'x');
+    // Present but not blocking: a warning, a soft error, and a duplicate of a blocking one.
+    const reportPath = writeReport(dir, [
+      finding({ severity: 'warning', blocking: false }),
+      finding({ id: 'a:b', blocking: false }),
+      finding({ id: 'dup:x', duplicateOf: 'secrets:hardcoded' }),
+    ]);
+    const model = modelStub('FILE: broken.js\nPATCH:\nz\nEND_PATCH');
+    const result = await fixer.runFixer({
+      env: { ...ENV }, repoRoot: dir, transport: recordingTransport(), fromReport: reportPath, flywheel: null,
+      callClaude: model, diagnose: noDiagnosis, git: okGit, gate: () => ({ ok: true }),
+    });
+    assert.equal(result.status, 'no-blocking-findings');
+    assert.equal(model.calls.length, 0, 'no model call');
+    assert.equal(fs.readFileSync(path.join(dir, 'broken.js'), 'utf-8'), 'x', 'nothing was written');
+  } finally { rm(dir); }
+});
+
+test('report mode: no report file is "not checked", never a quiet success, and makes no model call', async () => {
+  const dir = tmp();
+  try {
+    const model = modelStub('GIVE_UP');
+    const err = [];
+    const orig = process.stderr.write;
+    process.stderr.write = (s) => { err.push(String(s)); return true; };
+    let result;
+    try {
+      result = await fixer.runFixer({
+        env: { ...ENV }, repoRoot: dir, transport: recordingTransport(), fromReport: '.gatetest/reports/missing.json', flywheel: null,
+        callClaude: model, diagnose: noDiagnosis, git: okGit, gate: () => ({ ok: true }),
+      });
+    } finally { process.stderr.write = orig; }
+    assert.equal(result.status, 'no-report');
+    assert.equal(model.calls.length, 0);
+    assert.match(err.join(''), /not checked: no gate report at \.gatetest\/reports\/missing\.json/);
+  } finally { rm(dir); }
+});
+
+test('report mode: an unreadable report is "not checked" too', async () => {
+  const dir = tmp();
+  try {
+    const abs = path.join(dir, 'r.json');
+    fs.writeFileSync(abs, '{ not json');
+    const result = await fixer.runFixer({ env: { ...ENV }, repoRoot: dir, fromReport: abs, flywheel: null, callClaude: modelStub(''), git: okGit });
+    assert.equal(result.status, 'no-report');
+    assert.match(result.reason, /unreadable/);
+  } finally { rm(dir); }
+});
+
+test('report mode: blocking findings but no ANTHROPIC_API_KEY says "not checked: no ANTHROPIC_API_KEY" and sends nothing', async () => {
+  const dir = tmp();
+  try {
+    fs.writeFileSync(path.join(dir, 'broken.js'), 'x');
+    const reportPath = writeReport(dir, [finding()]);
+    const model = modelStub('x');
+    const env = { ...ENV }; delete env.ANTHROPIC_API_KEY;
+    const result = await fixer.runFixer({ env, repoRoot: dir, fromReport: reportPath, flywheel: null, callClaude: model, git: okGit });
+    assert.equal(result.status, 'disabled');
+    assert.match(result.reason, /^not checked: no ANTHROPIC_API_KEY/);
+    assert.equal(model.calls.length, 0);
+  } finally { rm(dir); }
+});
+
+test('report mode: findings with no file (repo-wide) cannot be patched by file — no-files, no model call', async () => {
+  const dir = tmp();
+  try {
+    const reportPath = writeReport(dir, [finding({ file: null, line: null })]);
+    const model = modelStub('x');
+    const result = await fixer.runFixer({ env: { ...ENV }, repoRoot: dir, fromReport: reportPath, flywheel: null, callClaude: model, git: okGit });
+    assert.equal(result.status, 'no-files');
+    assert.equal(model.calls.length, 0);
+  } finally { rm(dir); }
+});
+
+test('report mode: a patch that leaves a blocking finding in place opens no PR', async () => {
+  const dir = tmp();
+  try {
+    fs.writeFileSync(path.join(dir, 'broken.js'), 'const a = 1;\n');
+    const reportPath = writeReport(dir, [finding({ line: 1 })]);
+    const transport = recordingTransport();
+    const result = await fixer.runFixer({
+      env: { ...ENV }, repoRoot: dir, transport, fromReport: reportPath, flywheel: null,
+      callClaude: modelStub('FILE: broken.js\nPATCH:\nconst a = 2;\nEND_PATCH'), diagnose: noDiagnosis, git: okGit,
+      gate: () => ({ ok: false, stdout: '1 blocking finding(s) remain', stderr: '' }),
+    });
+    assert.equal(result.status, 'gave-up');
+    assert.equal(transport.paths.filter((p) => p.includes('/pulls')).length, 0, 'no PR for an unverified patch');
+  } finally { rm(dir); }
+});
+
+test('report mode: the fix PR does not stage the gate\'s own .gatetest/ output', async () => {
+  const dir = tmp();
+  try {
+    fs.writeFileSync(path.join(dir, 'broken.js'), 'x');
+    const reportPath = writeReport(dir, [finding({ line: 1 })]);
+    const calls = [];
+    await fixer.runFixer({
+      env: { ...ENV }, repoRoot: dir, transport: recordingTransport(), fromReport: reportPath, flywheel: null,
+      callClaude: modelStub('FILE: broken.js\nPATCH:\ny\nEND_PATCH'), diagnose: noDiagnosis,
+      git: (args) => { calls.push(args); return { ok: true, status: 0, stdout: '', stderr: '' }; },
+      gate: () => ({ ok: true }),
+    });
+    const add = calls.findIndex((a) => a[0] === 'add');
+    const reset = calls.findIndex((a) => a[0] === 'reset' && a.includes('.gatetest'));
+    const commit = calls.findIndex((a) => a[0] === 'commit');
+    assert.ok(add >= 0 && reset > add && commit > reset, 'git add, then unstage .gatetest, then commit');
+  } finally { rm(dir); }
+});
+
+// ── the log-driven mode is unchanged ────────────────────────────────────────
+
+test('log mode control: without a report the fixer still needs WORKFLOW_RUN_ID and still reads the run\'s log', async () => {
+  const env = { ...ENV }; delete env.GITHUB_RUN_ID; delete env.GITHUB_HEAD_REF;
+  assert.equal(fixer.readEnv(env).ok, false);
+  assert.match(fixer.readEnv(env).reason, /no WORKFLOW_RUN_ID/);
+  // GITHUB_RUN_ID is not a substitute in log mode: that run is the one in progress.
+  assert.match(fixer.readEnv({ ...ENV }).reason, /no WORKFLOW_RUN_ID/);
+  assert.equal(fixer.readEnv({ ...ENV, WORKFLOW_RUN_ID: '7' }).runId, '7');
+
+  const dir = tmp();
+  try {
+    const transport = recordingTransport();
+    const model = modelStub('x');
+    const result = await fixer.runFixer({ env: { ...ENV, WORKFLOW_RUN_ID: '7' }, repoRoot: dir, transport, flywheel: null, callClaude: model, git: okGit });
+    assert.equal(result.status, 'no-run', 'log mode asked the host for run 7 (the stub answers 404)');
+    assert.ok(transport.paths.some((p) => p.includes('/actions/runs/7')));
+    assert.equal(model.calls.length, 0);
+  } finally { rm(dir); }
+});
+
+test('readEnv: report mode takes the run id from the job and needs no WORKFLOW_RUN_ID', () => {
+  assert.equal(fixer.readEnv({ ...ENV }, { reportMode: true }).runId, '4242');
+  assert.equal(fixer.readEnv({ ...ENV, WORKFLOW_RUN_ID: '9' }, { reportMode: true }).runId, '9');
+  const bare = { ...ENV }; delete bare.GITHUB_RUN_ID;
+  assert.match(fixer.readEnv(bare, { reportMode: true }).runId, /^local-/);
+});
+
+// ── entry point ─────────────────────────────────────────────────────────────
+
+test('parseFromReport: flag with a path, with =, bare, and absent', () => {
+  assert.equal(fixer.parseFromReport(['--from-report', 'a/b.json']), 'a/b.json');
+  assert.equal(fixer.parseFromReport(['--from-report=a/b.json']), 'a/b.json');
+  assert.equal(fixer.parseFromReport(['--from-report']), true);
+  assert.equal(fixer.parseFromReport(['--from-report', '--other']), true);
+  assert.equal(fixer.parseFromReport([]), undefined);
+});
+
+test('main: --from-report <path> drives report mode and always resolves 0', async () => {
+  const dir = tmp();
+  try {
+    const reportPath = writeReport(dir, []);
+    const code = await fixer.main(['--from-report', reportPath], { env: { ...ENV }, repoRoot: dir, flywheel: null, callClaude: modelStub('x') });
+    assert.equal(code, 0);
+  } finally { rm(dir); }
+});
+
+test('GATETEST_FIX_REPORT selects report mode without the flag', async () => {
+  const dir = tmp();
+  try {
+    const reportPath = writeReport(dir, []);
+    const result = await fixer.runFixer({ env: { ...ENV, GATETEST_FIX_REPORT: reportPath }, repoRoot: dir, flywheel: null, callClaude: modelStub('x') });
+    assert.equal(result.status, 'no-blocking-findings');
+  } finally { rm(dir); }
+});
+
+// ── the verification re-run (stub runner) ───────────────────────────────────
+
+function gateRunner(findingsByCall) {
+  const seen = [];
+  const runner = (cmd, args) => {
+    seen.push({ cmd, args });
+    const outDir = args[args.indexOf('--report-dir') + 1];
+    const next = findingsByCall.shift();
+    if (next !== null) {
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(path.join(outDir, REPORT_FILE_NAMES.latestJson), JSON.stringify({ findings: next }));
+    }
+    return { status: 1, stdout: '', stderr: '' };
+  };
+  runner.seen = seen;
+  return runner;
+}
+
+test('runReportGate: ok only when no blocking finding remains in the re-checked files; runs the engine beside lib/, not the repo\'s bin/', () => {
+  const core = require('../lib/ai-ci-fixer-core');
+  const runner = gateRunner([[finding({ file: 'a.js' })], [finding({ file: 'other.js' })], [], null]);
+  const run = () => core.runReportGate('/repo', { files: ['a.js'], suite: 'standard', runner });
+  const red = run();
+  assert.equal(red.ok, false);
+  assert.match(red.stdout, /a\.js:3/);
+  assert.equal(run().ok, true, 'a finding in a file outside the re-checked set does not count');
+  assert.equal(run().ok, true);
+  const noReport = run();
+  assert.equal(noReport.ok, false, 'no readable report is not a pass');
+  assert.match(noReport.stderr, /not checked/);
+  const { args } = runner.seen[0];
+  assert.equal(args[0], core.ENGINE_BIN);
+  assert.ok(path.isAbsolute(args[0]));
+  assert.deepEqual(args.slice(1, 5), ['--suite', 'standard', '--project', '/repo']);
+  assert.deepEqual(args.slice(args.indexOf('--file')), ['--file', 'a.js']);
+});
+
+// ── real engine: a blocked gate in a fixture repo becomes a verified patch ──
+
+function engineReport(dir, reportDir) {
+  return spawnSync(process.execPath, [
+    path.join(__dirname, '..', 'bin', 'gatetest.js'), '--suite', 'quick', '--project', dir, '--report-dir', reportDir,
+  ], { cwd: dir, encoding: 'utf-8', timeout: 120_000, env: { ...process.env, GATETEST_NO_TELEMETRY: '1' } });
+}
+
+test('real engine: the gate blocks a fixture repo, the report drives a stub-model patch, the engine re-run verifies it', async () => {
+  const dir = tmp();
+  try {
+    // Assembled at run time so this file holds no secret-shaped literal.
+    const token = ['ghp', '1234567890abcdefghijklmnopqrstuvwxyz12'].join('_');
+    const bad = `const express = require('express');\nconst app = express();\nconst token = '${token}';\napp.get('/', (req, res) => res.send('ok'));\n`;
+    fs.writeFileSync(path.join(dir, 'server.js'), bad);
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"fx","version":"1.0.0"}\n');
+    const reportDir = path.join(dir, DEFAULT_REPORT_DIR);
+    engineReport(dir, reportDir);
+    const reportPath = path.join(reportDir, REPORT_FILE_NAMES.latestJson);
+    const loaded = require('../lib/ai-ci-fixer-core').loadReportFindings(reportPath, dir);
+    assert.equal(loaded.state, 'found', 'positive control: the real gate reports a blocking finding for the planted secret');
+    assert.ok(loaded.findings.some((f) => f.file === 'server.js' && f.line >= 1));
+
+    const good = bad.replace(`'${token}'`, 'process.env.TOKEN');
+    const model = modelStub(`FILE: server.js\nPATCH:\n${good}END_PATCH`);
+    const result = await fixer.runFixer({
+      env: { ...ENV }, repoRoot: dir, transport: recordingTransport(), fromReport: reportPath, flywheel: null,
+      callClaude: model, diagnose: noDiagnosis, git: okGit,
+    });
+    assert.equal(result.status, 'pr-opened', 'the engine re-run saw no blocking finding left in server.js');
+    assert.equal(fs.readFileSync(path.join(dir, 'server.js'), 'utf-8'), good.replace(/\n$/, ''), 'the model reply, less the trailing newline its delimiter takes');
+    assert.match(model.calls[0].user, /server\.js:\d+/);
+  } finally { rm(dir); }
+});
+
+// ── share-learnings: the recipe sync is reachable from report mode ──────────
+
+function recipeStoreServer() {
+  const puts = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      puts.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : null });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, puts, url: `http://127.0.0.1:${server.address().port}/api/recipes` })));
+}
+
+async function reportModeWin(storeUrl) {
+  const dir = tmp();
+  const store = path.join(tmp(), 'recipes.json');
+  try {
+    fs.writeFileSync(path.join(dir, 'server.js'), 'const opts = { rejectUnauthorized: false };\nmodule.exports = opts;\n');
+    const reportPath = writeReport(dir, [finding({ file: 'server.js', line: 1, message: 'rejectUnauthorized: false disables TLS verification' })]);
+    const result = await fixer.runFixer({
+      env: { ...ENV, ...(storeUrl ? { GATETEST_RECIPE_STORE_URL: storeUrl } : {}) },
+      repoRoot: dir, transport: recordingTransport(), fromReport: reportPath, recipeStorePath: store,
+      callClaude: modelStub('FILE: server.js\nPATCH:\nconst opts = { rejectUnauthorized: true };\nmodule.exports = opts;\nEND_PATCH'),
+      diagnose: noDiagnosis, git: okGit, gate: () => ({ ok: true, stdout: '', stderr: '' }),
+    });
+    return { result, store: fs.existsSync(store) ? JSON.parse(fs.readFileSync(store, 'utf8')) : null };
+  } finally { rm(dir); rm(path.dirname(store)); }
+}
+
+test('share-learnings: a report-mode win with GATETEST_RECIPE_STORE_URL set PUTs the recipe to the store', async () => {
+  const { server, puts, url } = await recipeStoreServer();
+  try {
+    const { result, store } = await reportModeWin(url);
+    assert.equal(result.status, 'pr-opened');
+    assert.equal(store && store.recipes.length, 1);
+    assert.equal(puts.length, 1);
+    assert.equal(puts[0].method, 'PUT');
+    assert.match(puts[0].body.after, /rejectUnauthorized: true/);
+  } finally { server.close(); }
+});
+
+test('share-learnings control: the same report-mode win without the URL sends nothing', async () => {
+  const { server, puts } = await recipeStoreServer();
+  try {
+    const { result, store } = await reportModeWin('');
+    assert.equal(result.status, 'pr-opened');
+    assert.equal(store && store.recipes.length, 1);
+    assert.equal(puts.length, 0);
+  } finally { server.close(); }
+});
