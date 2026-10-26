@@ -367,6 +367,213 @@ test('real engine: the gate blocks a fixture repo, the report drives a stub-mode
   } finally { rm(dir); }
 });
 
+// ── pull_request events: the fix branch is cut from the PR head, not the merge ref ──
+
+function sh(cwd, args) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf-8' });
+  assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+  return r.stdout.trim();
+}
+const COMMIT = ['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m'];
+
+/**
+ * origin (bare) holds main + feature. The work repo is checked out on the
+ * MERGE of feature into main (what actions/checkout leaves on a pull_request
+ * event), where main has one base-only commit. `baseTouchesServer` makes that
+ * base commit also edit the file the finding is in.
+ */
+function mergeRefFixture({ baseTouchesServer = false } = {}) {
+  const root = tmp('ci-fix-pr-');
+  const origin = path.join(root, 'origin.git');
+  const work = path.join(root, 'work');
+  fs.mkdirSync(work);
+  sh(root, ['init', '-q', '--bare', '-b', 'main', origin]);
+  sh(work, ['init', '-q', '-b', 'main']);
+  sh(work, ['remote', 'add', 'origin', origin]);
+  fs.writeFileSync(path.join(work, 'server.js'), 'const a = 1;\nconst b = 2;\nconst c = 3;\n');
+  sh(work, ['add', '-A']); sh(work, [...COMMIT, 'base']);
+  sh(work, ['checkout', '-q', '-b', 'feature']);
+  fs.writeFileSync(path.join(work, 'server.js'), 'const a = 1;\nconst b = 2;\nconst c = 3;\nconst key = "hunter2hunter2";\n');
+  sh(work, ['add', '-A']); sh(work, [...COMMIT, 'feature adds the credential']);
+  const headSha = sh(work, ['rev-parse', 'HEAD']);
+  sh(work, ['checkout', '-q', 'main']);
+  fs.writeFileSync(path.join(work, 'base-only.txt'), 'only on the base branch\n');
+  if (baseTouchesServer) fs.writeFileSync(path.join(work, 'server.js'), 'const a = 100;\nconst b = 2;\nconst c = 3;\n');
+  sh(work, ['add', '-A']); sh(work, [...COMMIT, 'base-only change']);
+  sh(work, ['push', '-q', 'origin', 'main', 'feature']);
+  sh(work, ['checkout', '-q', '--detach', 'main']);
+  sh(work, ['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'merge', '-q', '--no-ff', '-m', 'merge ref', headSha]);
+  const mergeSha = sh(work, ['rev-parse', 'HEAD']);
+  const eventPath = path.join(root, 'event.json');
+  fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { head: { sha: headSha, ref: 'feature' }, base: { ref: 'main' } } }));
+  return { root, origin, work, headSha, mergeSha, eventPath };
+}
+
+/** Transport that keeps the body of each POST, so the PR's base branch can be read. */
+function capturingTransport() {
+  const posts = [];
+  return {
+    posts,
+    request(opts, cb) {
+      const chunks = [];
+      const status = opts.method === 'POST' ? 201 : 404;
+      setImmediate(() => {});
+      return {
+        on() {},
+        write(d) { chunks.push(String(d)); },
+        destroy() {},
+        end() {
+          if (opts.method === 'POST') posts.push({ path: opts.path, body: chunks.join('') ? JSON.parse(chunks.join('')) : null });
+          const raw = JSON.stringify(status === 201 ? { number: 9, html_url: 'http://example/pr/9' } : { message: 'unmatched' });
+          setImmediate(() => cb({
+            statusCode: status,
+            headers: { 'content-type': 'application/json' },
+            on(event, fn) { if (event === 'data') fn(Buffer.from(raw)); if (event === 'end') fn(); },
+          }));
+        },
+      };
+    },
+  };
+}
+
+const PR_ENV = (fx) => ({ ...ENV, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: fx.eventPath });
+const KEY_FIX = 'FILE: server.js\nPATCH:\nconst a = 1;\nconst b = 2;\nconst c = 3;\nconst key = process.env.KEY;\nEND_PATCH';
+
+test('pull_request: the fix branch is cut from the PR head, so the fix PR holds only the patched lines', async () => {
+  const fx = mergeRefFixture();
+  try {
+    const reportPath = writeReport(fx.work, [finding({ file: 'server.js', line: 4 })]);
+    const transport = capturingTransport();
+    const model = modelStub(KEY_FIX);
+    const result = await fixer.runFixer({
+      env: PR_ENV(fx), repoRoot: fx.work, transport, fromReport: reportPath, flywheel: null,
+      callClaude: model, diagnose: noDiagnosis, gate: () => ({ ok: true, stdout: '', stderr: '' }),
+    });
+    assert.equal(result.status, 'pr-opened');
+    const branch = sh(fx.origin, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/ai-fix/*']);
+    assert.equal(branch, 'ai-fix/4242');
+    assert.equal(sh(fx.origin, ['rev-parse', `${branch}^`]), fx.headSha, 'the fix commit sits directly on the PR head commit');
+    assert.equal(sh(fx.origin, ['diff', '--name-only', `feature..${branch}`]), 'server.js', 'the PR diff names only the patched file');
+    const diff = sh(fx.origin, ['diff', '-U0', `feature..${branch}`]);
+    assert.match(diff, /^-const key = "hunter2hunter2";$/m);
+    assert.match(diff, /^\+const key = process\.env\.KEY;$/m);
+    assert.equal(sh(fx.origin, ['ls-tree', '-r', '--name-only', branch]).includes('base-only.txt'), false, 'no base-side file rides along');
+    const pr = transport.posts.find((p) => /\/pulls$/.test(p.path));
+    assert.equal(pr.body.base, 'feature', 'the PR targets the PR head branch');
+    assert.equal(sh(fx.work, ['rev-parse', 'HEAD']), fx.mergeSha, 'the workspace is back on the merge ref for the steps after this one');
+  } finally { rm(fx.root); }
+});
+
+test('pull_request control: a push event (no pull_request payload) still cuts the branch from the checked-out HEAD', async () => {
+  const fx = mergeRefFixture();
+  try {
+    const reportPath = writeReport(fx.work, [finding({ file: 'server.js', line: 4 })]);
+    const result = await fixer.runFixer({
+      env: { ...ENV, GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: fx.eventPath }, repoRoot: fx.work, transport: capturingTransport(),
+      fromReport: reportPath, flywheel: null, callClaude: modelStub(KEY_FIX), diagnose: noDiagnosis, gate: () => ({ ok: true }),
+    });
+    assert.equal(result.status, 'pr-opened');
+    assert.equal(sh(fx.origin, ['rev-parse', 'ai-fix/4242^']), fx.mergeSha, 'today\'s behaviour: cut from HEAD');
+    assert.ok(sh(fx.origin, ['ls-tree', '-r', '--name-only', 'ai-fix/4242']).includes('base-only.txt'));
+  } finally { rm(fx.root); }
+});
+
+test('pull_request: a file the base side also changed is "not attempted" — no model call, no branch, no PR', async () => {
+  const fx = mergeRefFixture({ baseTouchesServer: true });
+  try {
+    const reportPath = writeReport(fx.work, [finding({ file: 'server.js', line: 4 })]);
+    const transport = capturingTransport();
+    const model = modelStub(KEY_FIX);
+    const err = [];
+    const orig = process.stderr.write;
+    process.stderr.write = (x) => { err.push(String(x)); return true; };
+    let result;
+    try {
+      result = await fixer.runFixer({
+        env: PR_ENV(fx), repoRoot: fx.work, transport, fromReport: reportPath, flywheel: null,
+        callClaude: model, diagnose: noDiagnosis, gate: () => ({ ok: true }),
+      });
+    } finally { process.stderr.write = orig; }
+    assert.equal(result.status, 'no-files');
+    assert.equal(model.calls.length, 0);
+    assert.equal(transport.posts.length, 0);
+    assert.match(err.join(''), /not attempted: server\.js differs between the merge ref and the PR head/);
+    assert.equal(sh(fx.origin, ['for-each-ref', 'refs/heads/ai-fix/*']), '', 'nothing was pushed');
+    assert.equal(sh(fx.work, ['rev-parse', 'HEAD']), fx.mergeSha, 'workspace restored');
+  } finally { rm(fx.root); }
+});
+
+test('pull_request: a PR head the checkout lacks and cannot fetch is "not checked", never a PR from the merge ref', async () => {
+  const fx = mergeRefFixture();
+  try {
+    sh(fx.work, ['remote', 'set-url', 'origin', path.join(fx.root, 'nowhere.git')]);
+    sh(fx.work, ['reflog', 'expire', '--expire=now', '--all']);
+    // Point the payload at a commit this repo has never seen.
+    fs.writeFileSync(fx.eventPath, JSON.stringify({ pull_request: { head: { sha: 'a'.repeat(40), ref: 'feature' } } }));
+    const reportPath = writeReport(fx.work, [finding({ file: 'server.js', line: 4 })]);
+    const model = modelStub(KEY_FIX);
+    const result = await fixer.runFixer({ env: PR_ENV(fx), repoRoot: fx.work, transport: capturingTransport(), fromReport: reportPath, flywheel: null, callClaude: model, gate: () => ({ ok: true }) });
+    assert.equal(result.status, 'pr-head-unavailable');
+    assert.equal(model.calls.length, 0);
+  } finally { rm(fx.root); }
+});
+
+test('readPullRequestHead: names the head only for a pull_request event with a full sha and a ref', () => {
+  const core = require('../lib/ai-ci-fixer-core');
+  const dir = tmp();
+  try {
+    const ev = path.join(dir, 'e.json');
+    fs.writeFileSync(ev, JSON.stringify({ pull_request: { head: { sha: 'b'.repeat(40), ref: 'f' } } }));
+    assert.deepEqual(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: ev }), { sha: 'b'.repeat(40), ref: 'f' });
+    assert.deepEqual(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: ev }), { sha: 'b'.repeat(40), ref: 'f' });
+    assert.equal(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: ev }), null);
+    assert.equal(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request' }), null);
+    fs.writeFileSync(ev, JSON.stringify({ pull_request: { head: { sha: 'short', ref: 'f' } } }));
+    assert.equal(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: ev }), null);
+    fs.writeFileSync(ev, 'not json');
+    assert.equal(core.readPullRequestHead({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: ev }), null);
+  } finally { rm(dir); }
+});
+
+// ── the proof table names the re-run that actually ran ─────────────────────
+
+test('proof table: report mode labels the real command and suite; log mode\'s text is unchanged', () => {
+  const proof = require('../lib/ai-ci-fixer-proof');
+  const gateBefore = { ok: false, stdout: 'x', stderr: '' };
+  const gateAfter = { ok: true, stdout: 'y', stderr: '' };
+  const logMode = proof.renderProofSections({ gateBefore, gateAfter, repoRoot: '/r' });
+  assert.match(logMode, /GateTest quick suite \(local re-run\)/);
+  assert.ok(logMode.includes('node bin/gatetest.js --suite quick'), 'log mode keeps its command text');
+  assert.equal(proof.GATE_COMMAND, 'node bin/gatetest.js --suite quick');
+  assert.equal(proof.renderProofSections({ gateBefore, gateAfter, repoRoot: '/r', gate: undefined }), logMode);
+
+  const gate = proof.reportGate('standard', ['src/a.js', 'src/b.js']);
+  const reportMode = proof.renderProofSections({ gateBefore, gateAfter, repoRoot: '/r', gate });
+  assert.ok(reportMode.includes('gatetest --suite standard --file src/a.js --file src/b.js'));
+  assert.match(reportMode, /GateTest standard suite \(engine re-run on the patched files\)/);
+  assert.equal(reportMode.includes('quick suite (local re-run)'), false);
+  assert.equal(reportMode.includes('bin/gatetest.js'), false, 'no engine path in the report-mode table');
+  assert.equal(proof.reportGate(undefined, []).command, 'gatetest --suite quick');
+});
+
+test('proof table: the report-mode PR body carries the real command, and no stopgap note', async () => {
+  const dir = tmp();
+  try {
+    fs.writeFileSync(path.join(dir, 'broken.js'), 'x\n');
+    const reportPath = writeReport(dir, [finding({ line: 1 })]);
+    const transport = capturingTransport();
+    await fixer.runFixer({
+      env: { ...ENV, GATETEST_FIX_SUITE: 'standard' }, repoRoot: dir, transport, fromReport: reportPath, flywheel: null,
+      callClaude: modelStub('FILE: broken.js\nPATCH:\ny\nEND_PATCH'), diagnose: noDiagnosis, git: okGit,
+      gate: () => ({ ok: true, stdout: 'g', stderr: '' }),
+    });
+    const body = transport.posts.find((p) => /\/pulls$/.test(p.path)).body.body;
+    assert.ok(body.includes('gatetest --suite standard --file broken.js'));
+    assert.equal(body.includes('Report mode:'), false);
+    assert.equal(body.includes('quick suite (local re-run)'), false);
+  } finally { rm(dir); }
+});
+
 // ── share-learnings: the recipe sync is reachable from report mode ──────────
 
 function recipeStoreServer() {

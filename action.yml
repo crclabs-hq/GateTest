@@ -51,7 +51,7 @@ inputs:
     required: false
     default: 'true'
   auto-fix:
-    description: 'When true and the gate blocks, run the AI CI-fixer: it reads the gate''s own report, asks your model (ANTHROPIC_API_KEY, your key, required) to repair the files holding the blocking findings, re-runs the engine on those files, and opens a fix PR only if no blocking finding remains in them. It says "not checked" and changes nothing when the key or the report is missing, or no finding names a file. The gate verdict is never changed by it.'
+    description: 'When true and the gate blocks, run the AI CI-fixer: it reads the gate''s own report, asks your model (ANTHROPIC_API_KEY, your key, required) to repair the files holding the blocking findings, re-runs the engine on those files, and opens a fix PR only if no blocking finding remains in them. It says "not checked" and changes nothing when the key or the report is missing, or no finding names a file. On pull_request events the fix branch is cut from the PR head commit and the fix PR targets the PR branch. The gate verdict is never changed by it. The job needs `permissions: contents: write, pull-requests: write` to push the fix branch and open the PR.'
     required: false
     default: 'false'
   node-version:

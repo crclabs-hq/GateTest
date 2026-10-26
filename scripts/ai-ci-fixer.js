@@ -475,8 +475,6 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
 
 // ── Failure-set sources ─────────────────────────────────────────────────────
 
-const REPORT_PROOF_NOTE = '\n\nReport mode: the re-run above is not the log-mode default shown in its label. It ran the engine\'s own `gatetest --suite <the Action\'s suite> --file <each file the report named>` and passed only when no blocking finding remained in those files.';
-
 /**
  * Report mode: load the gate report and build the failure set from its
  * blocking findings. Returns `{ status }` (exit 0, with the line that says
@@ -504,6 +502,36 @@ function reportSource({ reportPath, repoRoot }) {
     return { status: 'no-files' };
   }
   return { reportPath: shown, logExcerpt: set.logExcerpt, files };
+}
+
+/**
+ * pull_request events: `actions/checkout` leaves the MERGE ref checked out, so
+ * the fix branch must be cut from the PR's own head commit or the fix PR would
+ * carry the base branch's changes. Move the tree to that commit (fetching it
+ * if the shallow checkout lacks it) and keep only the files whose content is
+ * identical there: a finding's line came from the merge ref, and a file the
+ * base side also changed cannot take the patch cleanly. Never throws.
+ *
+ * @returns {{ state: 'on-head'|'moved'|'not-checked', files: object[], origSha?: string, reason?: string }}
+ */
+function moveToPrHead({ head, files, repoRoot, git }) {
+  const cur = git(['rev-parse', 'HEAD']);
+  const origSha = (cur.stdout || '').trim();
+  if (!cur.ok || !origSha) return { state: 'not-checked', files: [], reason: 'could not read the checked-out commit' };
+  if (origSha === head.sha) return { state: 'on-head', files, origSha };
+  if (!git(['cat-file', '-e', `${head.sha}^{commit}`]).ok) {
+    const fetched = git(['fetch', '--no-tags', '--depth=1', 'origin', head.sha]);
+    if (!fetched.ok) return { state: 'not-checked', files: [], reason: `could not fetch the PR head ${head.sha.slice(0, 12)} (${(fetched.stderr || '').trim().slice(0, 200)})` };
+  }
+  const merged = new Map(files.map((f) => [f.path, f.content]));
+  const co = git(['checkout', '-q', '--detach', head.sha]);
+  if (!co.ok) return { state: 'not-checked', files: [], reason: `could not check out the PR head ${head.sha.slice(0, 12)} (${(co.stderr || '').trim().slice(0, 200)})` };
+  const onHead = core.readFilesForClaude(files.map((f) => f.path), repoRoot);
+  const kept = onHead.filter((f) => merged.get(f.path) === f.content);
+  for (const f of files) {
+    if (!kept.some((k) => k.path === f.path)) core.log(`not attempted: ${f.path} differs between the merge ref and the PR head (the base branch changed it), so the finding's line may not match and the patch may not apply cleanly`);
+  }
+  return { state: 'moved', files: kept, origSha };
 }
 
 /** Run url + base branch for a report-mode PR, from the job's own env — no run fetch. */
@@ -557,6 +585,12 @@ async function logSource({ cfg, repoRoot, transport }) {
  * blocks CI. Returns {status, reason} for callers/tests.
  */
 async function runFixer(deps = {}) {
+  const ctx = {};
+  try { return await runFixerCore(deps, ctx); }
+  finally { if (ctx.restore) ctx.restore(); }
+}
+
+async function runFixerCore(deps, ctx) {
   const env       = deps.env       || process.env;
   const repoRoot  = deps.repoRoot  || process.cwd();
   const transport = deps.transport || null;
@@ -570,6 +604,7 @@ async function runFixer(deps = {}) {
   const reportPath = deps.fromReport !== undefined ? deps.fromReport : (env.GATETEST_FIX_REPORT || null);
   const reportMode = Boolean(reportPath);
   let source;
+  let reportGateInfo;
   if (reportMode) {
     source = reportSource({ reportPath, repoRoot });
     if (source.status) return source;
@@ -582,6 +617,24 @@ async function runFixer(deps = {}) {
   if (reportMode) {
     core.log(`starting fixer for ${cfg.repo} from gate report ${source.reportPath} (model: ${cfg.model}, maxAttempts: ${cfg.maxAttempts})`);
     source = withRunInfo(source, cfg, env);
+    const prHead = core.readPullRequestHead(env);
+    if (prHead) {
+      const moved = moveToPrHead({ head: prHead, files: source.files, repoRoot, git: _git });
+      if (moved.state === 'not-checked') {
+        core.log(`not checked: ${moved.reason} — no fix branch is cut from the merge ref`);
+        return { status: 'pr-head-unavailable', reason: moved.reason };
+      }
+      if (moved.state === 'moved') {
+        core.log(`fix branch is cut from the PR head ${prHead.sha.slice(0, 12)}, not the merge ref ${moved.origSha.slice(0, 12)}`);
+        ctx.restore = () => {
+          const back = _git(['checkout', '-q', '--detach', moved.origSha]);
+          if (!back.ok) core.log(`workspace left on the PR head: could not return to ${moved.origSha.slice(0, 12)} (${(back.stderr || '').trim().slice(0, 120)})`);
+        };
+      }
+      if (moved.files.length === 0) return { status: 'no-files' };
+      source = { ...source, files: moved.files, baseRef: prHead.ref };
+    }
+    reportGateInfo = proofLib.reportGate(env.GATETEST_FIX_SUITE, source.files.map((f) => f.path));
     if (!deps.gate) _gate = () => core.runReportGate(repoRoot, { files: source.files.map((f) => f.path), suite: env.GATETEST_FIX_SUITE || 'quick', runner: deps.runner });
   } else {
     core.log(`starting fixer for ${cfg.repo} run #${cfg.runId} (model: ${cfg.model}, maxAttempts: ${cfg.maxAttempts})`);
@@ -627,7 +680,7 @@ async function runFixer(deps = {}) {
   // say so when the command was green before the patch too (then it does
   // not reproduce the CI failure and proves nothing about the fix).
   const gateBefore = _gate();
-  core.log(`baseline: ${proofLib.GATE_COMMAND} ${gateBefore.ok ? 'passed' : 'failed'} before any patch`);
+  core.log(`baseline: ${reportGateInfo ? reportGateInfo.command : proofLib.GATE_COMMAND} ${gateBefore.ok ? 'passed' : 'failed'} before any patch`);
 
   for (let attempt = 1; attempt <= cfg.maxAttempts; attempt++) {
     core.log(`attempt ${attempt}/${cfg.maxAttempts}`);
@@ -645,7 +698,7 @@ async function runFixer(deps = {}) {
         diagnosis,
         unstage: reportMode ? ['.gatetest'] : [],
         patches: r.patches,
-        proofMarkdown: proofLib.renderProofSections({ fixProof: r.fixProof, gateBefore, gateAfter: r.gate, repoRoot }) + (reportMode ? REPORT_PROOF_NOTE : ''),
+        proofMarkdown: proofLib.renderProofSections({ fixProof: r.fixProof, gateBefore, gateAfter: r.gate, repoRoot, gate: reportGateInfo }),
       });
       // Each openFixPr failure mode must route to the fallback-issue branch
       // with a real error message — otherwise the customer sees the
