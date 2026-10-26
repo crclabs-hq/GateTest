@@ -1,7 +1,7 @@
 'use strict';
 // =============================================================================
-// The pull-deploy test harness — tests/pull-deploy.test.js and
-// tests/pull-deploy-followups.test.js
+// The pull-deploy test harness — tests/pull-deploy.test.js,
+// tests/pull-deploy-build.test.js and tests/pull-deploy-followups.test.js
 // =============================================================================
 // One definition of the throwaway origin + box repositories, the stub
 // deploy-on-box.sh scripts, the fake systemctl / curl / node, and the
