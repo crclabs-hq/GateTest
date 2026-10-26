@@ -27,7 +27,7 @@ Merged 2026-10-26 evening, each with an independent review on the exact head and
 
 ## Next actions, ranked
 1. GT-P.3: fold THE-FIFTY and the ROADMAP Known Issues into docs/plans/build-plan.json (THE-FIFTY and closed KIs move to HISTORY).
-2. GT-P.4: the rulebook rewrite (CLAUDE.md short current truth; the KNOWN_RETIRED "Crontech"/Vapron hits in tests/retired-names.test.js go with it).
+2. GT-P.4: the rulebook rewrite (CLAUDE.md short current truth; the KNOWN_RETIRED hits in tests/retired-names.test.js go with it).
 3. GT-P.5: nightly docs-audit workflow calling scripts/ops/doc-truth.js (also widen its bind and cited-path patterns per the 7130 review).
 4. GT-1.x (gate waste: install only what is needed, one test pass, parallel jobs, one self-scan), then GT-3.1/3.3, GT-4.x.
 
