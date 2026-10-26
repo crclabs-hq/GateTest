@@ -150,7 +150,13 @@ function classifyRootCause({ results, failedModules, diffOnly, changedFiles, con
  * Bounded to at most MAX_BLAME_FINDINGS `git blame` calls and
  * BLAME_DEADLINE_MS wall-clock total (enforced by findLikelyRegressionCommit).
  */
-function resolveSince({ hits, projectRoot }) {
+function resolveSince({ hits, projectRoot, hosted = false }) {
+  // A hosted scan reads a snapshot of the files in a seeded one-commit workspace,
+  // not the customer's history: `git blame` there would name our own seed commit
+  // (GT-3.11: and blame is off the hosted git allow-list). Say so, spawn nothing.
+  if (hosted === true) {
+    return { text: 'not checked — a hosted scan reads a snapshot of the files, not the repository history', commit: null };
+  }
   if (!projectRoot || !isGitRepo(projectRoot)) {
     return { text: 'not a git checkout', commit: null };
   }
@@ -199,9 +205,9 @@ function resolveReplay({ suite, moduleName, projectRoot, env }) {
  * null for anything that isn't the caller's job to classify (the caller
  * decides whether the run was BLOCKED at all — this function assumes it was).
  */
-function buildRootCause({ results, failedModules, diffOnly, changedFiles, confidenceThreshold, projectRoot, suite, moduleName, env }) {
+function buildRootCause({ results, failedModules, diffOnly, changedFiles, confidenceThreshold, projectRoot, suite, moduleName, env, hosted = false }) {
   const classification = classifyRootCause({ results, failedModules, diffOnly, changedFiles, confidenceThreshold });
-  const since = resolveSince({ hits: classification.hits, projectRoot });
+  const since = resolveSince({ hits: classification.hits, projectRoot, hosted });
   const replay = resolveReplay({ suite, moduleName, projectRoot, env });
 
   return {

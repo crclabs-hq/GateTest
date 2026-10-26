@@ -45,7 +45,6 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { execFileSync } = require('child_process');
 const BaseModule = require('./base-module');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
@@ -169,14 +168,8 @@ class SecretRotationModule extends BaseModule {
   }
 
   _isGitRepo(projectRoot) {
-    try {
-      execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
-        cwd: projectRoot, stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      return true;
-    } catch {
-      return false;
-    }
+    // `_execFile`: a hosted scan holds git to the allow-list and a scrubbed env (GT-3.11).
+    return this._execFile('git', ['rev-parse', '--is-inside-work-tree'], { cwd: projectRoot }).exitCode === 0;
   }
 
   _findCodeFiles(projectRoot) {
@@ -231,18 +224,13 @@ class SecretRotationModule extends BaseModule {
    */
   _lastModifiedMs(file, projectRoot, isGit) {
     if (isGit) {
-      try {
-        const out = execFileSync('git', [
-          'log', '-1', '--format=%at', '--', file,
-        ], {
-          cwd: projectRoot, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf-8',
-        }).trim();
-        if (out) {
-          const secs = parseInt(out, 10);
-          if (!Number.isNaN(secs) && secs > 0) return secs * 1000;
-        }
-      } catch {
-        // error-ok — git log unavailable — the next age strategy is tried
+      // `-n 1`, not `-1`: the hosted allow-list names exact spellings. A failed
+      // git log is not an answer: the next age strategy is tried.
+      const res = this._execFile('git', ['log', '-n', '1', '--format=%at', '--', file], { cwd: projectRoot });
+      const out = res.exitCode === 0 ? res.stdout.trim() : '';
+      if (out) {
+        const secs = parseInt(out, 10);
+        if (!Number.isNaN(secs) && secs > 0) return secs * 1000;
       }
     }
     try {

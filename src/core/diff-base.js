@@ -43,7 +43,7 @@
  */
 
 const fs = require('fs');
-const { execFileSync } = require('child_process');
+const { gitSync } = require('./hosted-mode');
 
 // A revision, as far as this engine will hand one to git. ONE definition
 // (Doctrine #4). A ref reaches git as an argv element, which stops a shell
@@ -71,9 +71,14 @@ function unsafeRevisions(...refs) {
   return refs.filter((r) => r !== undefined && r !== null && r !== '' && !isSafeRevision(r));
 }
 
-function git(projectRoot, args) {
+// `hosted` is explicit (GT-3.11): hosted scans route every git call through the
+// hosted guard (src/core/hosted-mode.js). A hosted refusal reads as "no answer"
+// like a missing ref — right here, because the hosted workspace is a one-commit
+// seeded repository with no remote, so the reads the allow-list refuses
+// (`config --get`, `symbolic-ref`, `for-each-ref`) have no remote to report.
+function git(projectRoot, args, hosted = false) {
   try {
-    return execFileSync('git', args, { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
+    return gitSync(args, { hosted, cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
   } catch { return null; } // error-ok — a missing ref or no repo is an answer, not a crash
 }
 
@@ -86,9 +91,9 @@ const PR_TARGET_ENV = Object.freeze([
   ['BITBUCKET_PR_DESTINATION_BRANCH', 'bitbucket-pr-destination'],
 ]);
 
-function refExists(projectRoot, ref) {
+function refExists(projectRoot, ref, hosted = false) {
   if (!isSafeRevision(ref)) return false; // an unsafe ref is "does not resolve"
-  return git(projectRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) !== null;
+  return git(projectRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], hosted) !== null;
 }
 
 /**
@@ -98,10 +103,10 @@ function refExists(projectRoot, ref) {
  * so a tracked branch whose remote ref was never fetched still names its
  * remote.
  */
-function trackedRemote(projectRoot) {
-  const branch = git(projectRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+function trackedRemote(projectRoot, hosted = false) {
+  const branch = git(projectRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD'], hosted);
   if (!branch) return null;
-  const remote = git(projectRoot, ['config', '--get', `branch.${branch}.remote`]);
+  const remote = git(projectRoot, ['config', '--get', `branch.${branch}.remote`], hosted);
   if (!remote || remote === '.' || !isSafeRevision(remote)) return null;
   return remote;
 }
@@ -114,8 +119,8 @@ function trackedRemote(projectRoot) {
  * remote name git would not accept as a ref component is skipped. Used only
  * when the checkout tracks nothing (detached HEAD, untracked branch).
  */
-function fetchedRemotes(projectRoot) {
-  const out = git(projectRoot, ['for-each-ref', '--format=%(refname)', 'refs/remotes/']);
+function fetchedRemotes(projectRoot, hosted = false) {
+  const out = git(projectRoot, ['for-each-ref', '--format=%(refname)', 'refs/remotes/'], hosted);
   if (!out) return [];
   const names = new Set();
   for (const line of out.split('\n')) {
@@ -149,9 +154,10 @@ function mergeGroupBase(env = process.env) {
  * @param {string} [opts.explicit]           config baseBranch / against
  * @param {string} [opts.incrementalSince]   --since / --pr
  * @param {object} [opts.env]
+ * @param {boolean} [opts.hosted] a hosted scan: every git call goes through the hosted guard
  * @returns {{ref:string, mergeBase:string, source:string}|null}
  */
-function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = process.env } = {}) {
+function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = process.env, hosted = false } = {}) {
   const root = projectRoot || process.cwd();
   const candidates = [];
   if (explicit) candidates.push({ ref: explicit, source: 'explicit' });
@@ -166,15 +172,15 @@ function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = proces
     if (env[name]) candidates.push({ ref: `origin/${env[name]}`, source });
   }
   // Steps 1–4: the first candidate that resolves wins.
-  const named = resolveFirst(root, candidates);
+  const named = resolveFirst(root, candidates, hosted);
   if (named) return named;
   // Step 5, the remote pool: the tracked remote (when not origin) and origin.
   // A detached HEAD or an untracked branch tracks nothing: then every remote
   // with fetched refs joins the pool instead, and the newest merge-base rule
   // below still decides (a fork behind origin still loses to origin).
   const pool = [];
-  const tracked = trackedRemote(root);
-  const remotes = tracked ? (tracked === 'origin' ? [] : [tracked]) : fetchedRemotes(root);
+  const tracked = trackedRemote(root, hosted);
+  const remotes = tracked ? (tracked === 'origin' ? [] : [tracked]) : fetchedRemotes(root, hosted);
   const source = tracked ? 'upstream-remote' : 'any-remote';
   for (const remote of remotes) {
     for (const name of ['HEAD', 'main', 'master']) {
@@ -186,19 +192,19 @@ function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = proces
   // pinned v1.x commit diffed as the entire branch (#418's corpus run,
   // 2026-09-02).
   pool.push({ ref: 'origin/HEAD', source: 'origin' }, { ref: 'origin/main', source: 'origin' }, { ref: 'origin/master', source: 'origin' });
-  const newest = resolveNewest(root, pool);
+  const newest = resolveNewest(root, pool, hosted);
   if (newest) return newest;
   // Step 6: a local main / master only when no origin/* exists at all.
-  if (!refExists(root, 'origin/main') && !refExists(root, 'origin/master')) {
-    return resolveFirst(root, [{ ref: 'main', source: 'local' }, { ref: 'master', source: 'local' }]);
+  if (!refExists(root, 'origin/main', hosted) && !refExists(root, 'origin/master', hosted)) {
+    return resolveFirst(root, [{ ref: 'main', source: 'local' }, { ref: 'master', source: 'local' }], hosted);
   }
   return null;
 }
 
 /** The first candidate that exists and shares history with HEAD, or null. */
-function resolveFirst(root, candidates) {
+function resolveFirst(root, candidates, hosted = false) {
   for (const c of candidates) {
-    const r = resolveOne(root, c);
+    const r = resolveOne(root, c, hosted);
     if (r) return r;
   }
   return null;
@@ -209,27 +215,27 @@ function resolveFirst(root, candidates) {
  * newest — i.e. no other candidate's merge-base descends from it. A tie (the
  * same merge-base) keeps the earlier candidate.
  */
-function resolveNewest(root, candidates) {
+function resolveNewest(root, candidates, hosted = false) {
   let best = null;
   for (const c of candidates) {
-    const r = resolveOne(root, c);
+    const r = resolveOne(root, c, hosted);
     if (!r) continue;
     if (!best) { best = r; continue; }
-    if (r.mergeBase !== best.mergeBase && isAncestor(root, best.mergeBase, r.mergeBase)) best = r;
+    if (r.mergeBase !== best.mergeBase && isAncestor(root, best.mergeBase, r.mergeBase, hosted)) best = r;
   }
   return best;
 }
 
-function resolveOne(root, c) {
-  if (!refExists(root, c.ref)) return null;
-  const mergeBase = git(root, ['merge-base', 'HEAD', c.ref]);
+function resolveOne(root, c, hosted = false) {
+  if (!refExists(root, c.ref, hosted)) return null;
+  const mergeBase = git(root, ['merge-base', 'HEAD', c.ref], hosted);
   if (!mergeBase) return null;
   return { ref: c.ref, mergeBase, source: c.source };
 }
 
 /** True when commit `a` is an ancestor of (or equal to) commit `b`. */
-function isAncestor(root, a, b) {
-  return git(root, ['merge-base', '--is-ancestor', a, b]) !== null;
+function isAncestor(root, a, b, hosted = false) {
+  return git(root, ['merge-base', '--is-ancestor', a, b], hosted) !== null;
 }
 
 /**
@@ -239,11 +245,11 @@ function isAncestor(root, a, b) {
  * missed every upstream-remote base (PR 6955's review) and would miss an
  * explicit `<remote>/<branch>` too.
  */
-function isRemoteBase(projectRoot, base) {
+function isRemoteBase(projectRoot, base, hosted = false) {
   if (!base || !isSafeRevision(base.ref)) return false;
   if (base.source === 'origin' || base.source === 'upstream-remote' || base.source === 'any-remote') return true;
-  if (base.ref.startsWith('refs/remotes/')) return refExists(projectRoot || process.cwd(), base.ref);
-  return git(projectRoot || process.cwd(), ['rev-parse', '--verify', '--quiet', `refs/remotes/${base.ref}`]) !== null;
+  if (base.ref.startsWith('refs/remotes/')) return refExists(projectRoot || process.cwd(), base.ref, hosted);
+  return git(projectRoot || process.cwd(), ['rev-parse', '--verify', '--quiet', `refs/remotes/${base.ref}`], hosted) !== null;
 }
 
 module.exports = { resolveDiffBase, mergeGroupBase, trackedRemote, fetchedRemotes, isRemoteBase, isSafeRevision, unsafeRevisions };

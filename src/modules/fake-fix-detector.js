@@ -657,7 +657,7 @@ class FakeFixDetectorModule extends BaseModule {
     // file. An explicit `against` that resolves is the only command, as
     // before; one that does not resolve falls through instead of reporting
     // nothing.
-    const base = resolveDiffBase({ projectRoot, explicit: against, incrementalSince: runnerOptions.incrementalSince });
+    const base = resolveDiffBase({ projectRoot, explicit: against, incrementalSince: runnerOptions.incrementalSince, hosted: this.hosted === true });
     const ranged = (b) => ({ args: ['diff', '--unified=3', `${b.mergeBase}..HEAD`, '--', '.'], range: `${b.mergeBase}..HEAD` });
     const commands = base && base.source === 'explicit'
       ? [ranged(base)]

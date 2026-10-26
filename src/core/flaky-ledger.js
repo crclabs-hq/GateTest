@@ -38,7 +38,7 @@
  */
 
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { gitSync } = require('./hosted-mode');
 const persistentMemory = require('./persistent-memory');
 const { artifactsDisabled } = require('./report-paths');
 
@@ -101,12 +101,13 @@ function testKey(pathSegments) {
  * we can make) or git is unavailable. `.gatetest/` is ignored: the engine's own
  * memory file being modified is not a change to the code under test.
  */
-function currentCommit(projectRoot) {
+function currentCommit(projectRoot, hosted = false) {
   try {
-    const opts = { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 };
-    const head = execFileSync('git', ['rev-parse', '--short=7', 'HEAD'], opts).trim();
+    // `hosted`: git goes through the hosted guard and a scrubbed env (GT-3.11).
+    const opts = { hosted, cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 };
+    const head = gitSync(['rev-parse', '--short=7', 'HEAD'], opts).trim();
     if (!/^[0-9a-f]{7,}$/.test(head)) return null;
-    const dirty = execFileSync('git', ['status', '--porcelain', '--', '.', ':(exclude).gatetest'], opts).trim();
+    const dirty = gitSync(['status', '--porcelain', '--', '.', ':(exclude).gatetest'], opts).trim();
     return dirty ? null : head;
   } catch {
     return null; // error-ok — no git, no claim about "the same commit"
@@ -166,13 +167,13 @@ function _emptyLedger() {
  *
  * @param {string} projectRoot
  * @param {ReturnType<import('./test-outcomes').parseTestOutcomes>} parsed
- * @param {{ cfg: object, now?: number, commit?: string|null }} opts
+ * @param {{ cfg: object, now?: number, commit?: string|null, hosted?: boolean }} opts
  * @returns {{ verdicts: Map<string, object>, ambiguous: Set<string>, flake: object }}
  */
 function recordRun(projectRoot, parsed, opts) {
   const { cfg } = opts;
   const now = typeof opts.now === 'number' ? opts.now : Date.now();
-  const commit = opts.commit === undefined ? currentCommit(projectRoot) : opts.commit;
+  const commit = opts.commit === undefined ? currentCommit(projectRoot, opts.hosted === true) : opts.commit;
   const data = persistentMemory.load(projectRoot);
   const ledger = (data.flakyLedger && data.flakyLedger.version === LEDGER_VERSION && data.flakyLedger.tests)
     ? data.flakyLedger
