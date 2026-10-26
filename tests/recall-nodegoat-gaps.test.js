@@ -587,6 +587,13 @@ describe('review 7022 — two bare parameters are a stored comparison only with 
     assert.deepStrictEqual(findPasswordDefects(src), []);
   });
 
+  it('NEGATIVE: a confirm-named operand never makes a stored comparison, even beside a stored-side name', () => {
+    // Pins the confirm-operand exemption on its own: without it, the stored-side
+    // name `fromDB` would make this fire (review 7022 round 2, surviving mutant).
+    const src = 'function comparePassword(fromDB, confirmPassword) {\n  return fromDB === confirmPassword;\n}\n';
+    assert.deepStrictEqual(findPasswordDefects(src), []);
+  });
+
   it('NEGATIVE: two anonymous parameters with nothing saying which is stored', () => {
     const src = 'function comparePasswords(a, b) {\n  return a === b;\n}\n';
     assert.deepStrictEqual(findPasswordDefects(src), []);
