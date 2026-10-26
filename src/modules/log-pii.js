@@ -204,8 +204,9 @@ class LogPiiModule extends BaseModule {
    * one function (src/core/log-injection.js holds the rule and its limits).
    * Application code only: a test, an example/demo directory or an operator
    * CLI (skipped above) is not a production log anyone forges. Error: the
-   * value is proven to come from the client and proven to reach the log
-   * unencoded. Suppress a reviewed line with `// log-safe`.
+   * value is proven to come from the request BODY and proven to reach the
+   * log unencoded; from the query, route params, headers or cookies it is a
+   * warning (a paging number or an id logged for tracing). Suppress a reviewed line with `// log-safe`.
    */
   _checkLogInjection(rel, text, result) {
     if (this._isTestPath(rel) || isIllustrationPath(rel.toLowerCase())) return 0;
@@ -214,7 +215,9 @@ class LogPiiModule extends BaseModule {
     for (const f of findLogInjection(text)) {
       if (this._suppressed(lines, f.line - 1)) continue;
       result.addCheck(`log-pii:log-injection:${rel}:${f.line}`, false, {
-        severity: 'error',
+        // A free-form `req.body` payload is the proven forgery vector; a
+        // query / route param / header is a tracing value (`page`, `:id`).
+        severity: f.part === 'body' ? 'error' : 'warning',
         message: f.message,
         fix: f.fix,
         file: rel,

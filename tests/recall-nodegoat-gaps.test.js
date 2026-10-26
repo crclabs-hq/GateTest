@@ -632,3 +632,38 @@ describe('review 7022 — a charset check beside a real length check is not a we
     assert.deepStrictEqual(findPasswordDefects(policy('/^.{1,20}$/', '  if (password.length < 4) return "short";')).map((d) => d.rule), ['weak-password-policy']);
   });
 });
+
+// control-pair: log-pii:log-injection
+describe('review 7022 — log injection: validated by a call, and only a body payload blocks', () => {
+  it('NEGATIVE: the id was checked by a validator call before it was logged', () => {
+    for (const check of [
+      'if (!mongoose.isValidObjectId(id)) return res.sendStatus(400);',
+      'if (!validator.isUUID(id)) return res.sendStatus(400);',
+      'if (!ObjectId.isValid(id)) return res.sendStatus(400);',
+      'if (Number.isNaN(Number(id))) return res.sendStatus(400);',
+      'const n = parseInt(id, 10); if (isNaN(n)) return res.sendStatus(400);',
+    ]) {
+      const src = ['app.get("/users/:id", (req, res) => {', '  const id = req.params.id;', `  ${check}`, '  console.log("fetching user", id);', '});', ''].join('\n');
+      assert.deepStrictEqual(findLogInjection(src), [], check);
+    }
+  });
+
+  it('POSITIVE (control): the same handler with no validation still reports, with the part it came from', () => {
+    const src = 'app.get("/users/:id", (req, res) => {\n  const id = req.params.id;\n  console.log("fetching user", id);\n});\n';
+    assert.deepStrictEqual(findLogInjection(src).map((f) => [f.line, f.part]), [[3, 'params']]);
+  });
+
+  it('severity: req.body is an error (NodeGoat), query / params are warnings', async () => {
+    const tmp = tmpRoot('sev');
+    try {
+      write(tmp, 'app/body.js', 'app.post("/a", (req, res) => {\n  const { userName } = req.body;\n  console.log("bad login", userName);\n});\n');
+      write(tmp, 'app/query.js', 'app.get("/b", (req, res) => {\n  const { page, limit } = req.query;\n  console.log(`page=${page} limit=${limit}`);\n});\n');
+      write(tmp, 'app/params.js', 'app.get("/c/:id", (req, res) => {\n  console.error("failed for " + req.params.id);\n});\n');
+      const r = await run(LogPiiModule, tmp);
+      const sev = Object.fromEntries(failed(r, /^log-pii:log-injection:/).map((c) => [c.file, c.severity]));
+      assert.deepStrictEqual(sev, { 'app/body.js': 'error', 'app/query.js': 'warning', 'app/params.js': 'warning' });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
