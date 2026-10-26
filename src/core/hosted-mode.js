@@ -100,17 +100,98 @@ function resolveOwnTypeScript(roots, notInside) {
   return null;
 }
 
-// A git argument: no quotes, no shell syntax. Paths and refs go through
-// `_execFile` (argv); this only admits the fixed literals modules write.
+// A git word in a shell string: no quotes, no shell syntax. Paths and refs go
+// through `_execFile` (argv); this only admits the fixed literals modules write.
 const GIT_WORD = /^[\w@~^.:/=%+,-]+$/;
 
-/** True when a shell string is only `git …` commands joined by `||` / `&&`, with only stderr redirects. */
+// Control characters (NUL..US except TAB, and DEL). A newline or CR is a command
+// separator to the shell; `\s` used to treat it as an ordinary space.
+const CONTROL_CHARS = /[\x00-\x08\x0a-\x1f\x7f]/;
+
+// ---------------------------------------------------------------------------
+// The git ALLOW-LIST (GT-3.10). A deny list lost to value-taking options
+// (`--namespace x -c …` hid the -c as the "subcommand"), to option
+// abbreviations (`--upload-p=` is `--upload-pack=`), to subcommands that run or
+// write things (`config`, `clone`, `submodule foreach`, `grep -O`, `ls-remote
+// ext::sh`) and to `diff --output=`. So hosted mode names what it permits and
+// refuses the rest:
+//   - global options before the subcommand: only the three below, none of
+//     which takes a value, so the first word that does not start with `-` IS
+//     the subcommand;
+//   - subcommands: only those src/ calls through the guarded `_exec` /
+//     `_execFile` (plus the read-only ones other modules use directly);
+//   - options: EXACT spellings per subcommand — a bare flag, or `--name=` with
+//     an exact `--name`. Git accepts unambiguous abbreviations, and exact-match
+//     is what stops them; short options are exact tokens, never clustered;
+//   - positionals (revisions, paths) may not start with `-`, and nothing may
+//     contain `::` (git's transport syntax, `ext::sh -c id`). After `--` git
+//     treats every word as a path, so only the `::` rule applies there.
+// Never allowed, by omission: -c, -C (global), --config-env, --exec-path,
+// --git-dir, --work-tree, --namespace, --super-prefix, --output*, --ext-diff,
+// --textconv, --upload-pack, --receive-pack, --exec, --remote, -O,
+// --open-files-in-pager, and the subcommands config, clone, fetch, pull, push,
+// ls-remote, submodule, grep, archive, difftool, mergetool, am, apply, hook…
+// ---------------------------------------------------------------------------
+const GIT_GLOBAL_OPTIONS = new Set(['--no-optional-locks', '--no-pager', '--literal-pathspecs']);
+
+/** `flags`: exact tokens. `valued`: exact names that may carry `=value`. */
+const gitSpec = (flags, valued = []) => ({ flags: new Set(flags), valued: new Set(valued) });
+const GIT_SUBCOMMANDS = {
+  'rev-parse': gitSpec(['--is-inside-work-tree', '--abbrev-ref', '--verify', '--quiet', '--show-toplevel'], ['--short']),
+  diff: gitSpec(
+    ['--numstat', '--name-only', '--name-status', '--stat', '--shortstat', '--cached', '--staged', '--no-color', '--no-ext-diff', '-C', '-M'],
+    ['--unified', '--diff-filter'],
+  ),
+  log: gitSpec(
+    ['--oneline', '--follow', '--name-only', '--no-color', '--no-merges', '--no-ext-diff', '--fixed-strings', '-n'],
+    ['--format', '--max-count', '--grep'],
+  ),
+  show: gitSpec(['--name-only', '--numstat', '--stat', '--no-color', '--no-ext-diff', '--no-patch'], ['--format']),
+  'diff-tree': gitSpec(['--no-commit-id', '-r', '--name-only', '--numstat', '--no-ext-diff']),
+  'ls-files': gitSpec(['--error-unmatch', '--cached', '--others', '--exclude-standard', '-z']),
+  'check-ignore': gitSpec(['-q', '--quiet', '--no-index']),
+  'merge-base': gitSpec(['--is-ancestor']),
+  status: gitSpec(['--porcelain', '--short', '--branch'], ['--untracked-files']),
+  'rev-list': gitSpec(['--count', '--no-merges'], ['--max-count']),
+};
+
+/** True when these git arguments (everything after the `git` word) are on the allow-list. */
+function gitArgsAllowed(args) {
+  if (!Array.isArray(args)) return false;
+  let i = 0;
+  while (i < args.length && typeof args[i] === 'string' && args[i].startsWith('-')) {
+    if (!GIT_GLOBAL_OPTIONS.has(args[i])) return false;
+    i += 1;
+  }
+  const spec = i < args.length && typeof args[i] === 'string'
+    && Object.prototype.hasOwnProperty.call(GIT_SUBCOMMANDS, args[i]) ? GIT_SUBCOMMANDS[args[i]] : null;
+  if (!spec) return false;
+  let pathsOnly = false;
+  for (i += 1; i < args.length; i += 1) {
+    const arg = args[i];
+    if (typeof arg !== 'string' || arg === '' || arg.includes('::')) return false;
+    if (pathsOnly) continue;
+    if (arg === '--') { pathsOnly = true; continue; }
+    if (!arg.startsWith('-')) continue;
+    const eq = arg.indexOf('=');
+    const known = eq === -1 ? spec.flags.has(arg) : spec.valued.has(arg.slice(0, eq));
+    if (!known) return false;
+  }
+  return true;
+}
+
+/** ASCII-only trim: `String.trim` also strips NBSP and Unicode spaces the shell treats as word characters. */
+const trimAscii = (text) => text.replace(/^[ \t]+|[ \t]+$/g, '');
+const SHELL_REDIRECTS = new Set(['2>/dev/null', '2>&1']);
+
+/** True when a shell string is only allow-listed `git …` commands joined by `||` / `&&`, with only stderr redirects. */
 function isGitOnlyShell(command) {
-  const stripped = String(command).replace(/\s2>\s*\/dev\/null/g, '').replace(/\s2>&1/g, '');
-  const segments = stripped.split(/\|\||&&/);
-  return segments.every((segment) => {
-    const words = segment.trim().split(/\s+/);
-    return words[0] === 'git' && words.length > 1 && words.slice(1).every((w) => w === '--' || GIT_WORD.test(w));
+  const text = String(command);
+  if (CONTROL_CHARS.test(text)) return false;
+  return text.split(/\|\||&&/).every((segment) => {
+    // A redirect counts only as a whole word; `2>/dev/nullx` stays a (refused) word.
+    const words = trimAscii(segment).split(/[ \t]+/).filter((w) => !SHELL_REDIRECTS.has(w));
+    return words[0] === 'git' && words.slice(1).every((w) => GIT_WORD.test(w)) && gitArgsAllowed(words.slice(1));
   });
 }
 
@@ -124,8 +205,12 @@ function isGitOnlyShell(command) {
 function isAllowedHostedExec(fileOrCommand, args) {
   if (typeof fileOrCommand !== 'string') return false;
   if (args === undefined) return isGitOnlyShell(fileOrCommand);
-  if (fileOrCommand === 'git') return true;
-  if (fileOrCommand === 'node') return Array.isArray(args) && args[0] === '--check';
+  if (fileOrCommand === 'git') return Array.isArray(args) && gitArgsAllowed(args);
+  // Exactly `node --check <file>`: a later `--require`/`--import` would load code.
+  if (fileOrCommand === 'node') {
+    return Array.isArray(args) && args.length === 2 && args[0] === '--check'
+      && typeof args[1] === 'string' && args[1] !== '' && !args[1].startsWith('-');
+  }
   if (fileOrCommand === process.execPath) return Array.isArray(args) && OWN_TOOLS.has(args[0]);
   return false;
 }

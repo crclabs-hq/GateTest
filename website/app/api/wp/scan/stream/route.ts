@@ -185,6 +185,8 @@ export async function POST(req: NextRequest) {
         // Module-level event forwarding via the new onProgress hook
         const gt = new GateTest(workspace, {
           silent: true,
+          // GT-3.7: hosted mode, same switch as cli-engine-runner.js.
+          hosted: true,
           onProgress: (event: string, payload: unknown) => {
             // Forward only the lightweight per-module events to the SSE
             // stream. Full suite:end carries the entire summary which we

@@ -15,8 +15,9 @@ Net effect: no queued scan had ever executed. The Marketplace listing's central
 promise — *"scans run on every push"* — was false in production.
 
 Keeping the drain on the box also respects Forbidden #3: a critical user flow
-should not hang off an external system. The Actions workflow can stay as a
-second driver if its secret is ever set — both ticks are idempotent.
+should not hang off an external system. These timers are the only driver:
+the off-box cron-ticks workflow was deleted on 2026-10-26 (decision D-F,
+`docs/plans/build-plan.json` GT-0.6).
 
 ## The estate probe (`gatetest-empire-smoke`)
 

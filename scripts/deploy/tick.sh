@@ -13,8 +13,8 @@
 # Depending on GitHub Actions to drive a box that can drive itself also breaks
 # Forbidden #3 in spirit: a critical user flow (a queued scan ever running)
 # should not hang off an external system. This keeps the queue draining from
-# the machine that owns it; the Actions workflow can stay as a belt-and-braces
-# second driver, since both ticks are idempotent.
+# the machine that owns it. These timers are the only driver: the off-box
+# cron-ticks workflow was deleted on 2026-10-26 (decision D-F, GT-0.6).
 set -euo pipefail
 
 ENDPOINT="${1:?usage: tick.sh <endpoint-path>}"
