@@ -5,10 +5,13 @@ const path = require('path');
 const os = require('os');
 
 const {
-  authorize, generateCustomerToken, verifyDomainOwnership,
+  authorize, generateCustomerToken, verifyDomainOwnership, MIN_TOKEN_SECRET_LENGTH,
   AuthorizationRefusedError, ARMED_ENV, DNS_TXT_PREFIX,
   normalizeUrl, isFreshConsent,
 } = require('../src/core/authorization-gate');
+
+// A test-only signing key (not a credential): long enough for the gate's minimum.
+const TEST_SIGNING_SECRET = 'x'.repeat(40);
 
 function withArmed(fn) {
   return async () => {
@@ -234,17 +237,29 @@ describe('authorization-gate — helpers', () => {
   });
 
   it('generateCustomerToken produces a 64-char hex string', () => {
-    const t = generateCustomerToken('cust_1', 'https://example.com', 'secret');
+    const t = generateCustomerToken('cust_1', 'https://example.com', TEST_SIGNING_SECRET);
     assert.match(t, /^[0-9a-f]{64}$/);
   });
 
   it('generateCustomerToken is deterministic for same inputs at same time-ish', () => {
     // The token includes Date.now() so calls are not byte-identical, but
     // they should match the shape and have valid HMAC output.
-    const t1 = generateCustomerToken('cust', 'https://x.com', 'k');
-    const t2 = generateCustomerToken('cust', 'https://x.com', 'k');
+    const t1 = generateCustomerToken('cust', 'https://x.com', TEST_SIGNING_SECRET);
+    const t2 = generateCustomerToken('cust', 'https://x.com', TEST_SIGNING_SECRET);
     assert.match(t1, /^[0-9a-f]{64}$/);
     assert.match(t2, /^[0-9a-f]{64}$/);
+  });
+
+  // #16448: there is no default signing key. Control pair: a real-length
+  // secret signs; a missing, short or placeholder secret refuses.
+  it('generateCustomerToken refuses to sign with no secret, a short one, or the old placeholder', () => {
+    for (const bad of [undefined, null, '', 'k', 'secret', 'dev-secret-change-me', 42]) {
+      assert.throws(() => generateCustomerToken('cust', 'https://x.com', bad), (err) => err.name === 'AuthorizationRefusedError' && err.reason === 'token-secret-missing-or-weak', `must refuse ${JSON.stringify(bad)}`);
+    }
+  });
+
+  it(`control: a secret of MIN_TOKEN_SECRET_LENGTH characters signs`, () => {
+    assert.match(generateCustomerToken('cust', 'https://x.com', 'y'.repeat(MIN_TOKEN_SECRET_LENGTH)), /^[0-9a-f]{64}$/);
   });
 
   it('verifyDomainOwnership returns false on malformed URL', async () => {
