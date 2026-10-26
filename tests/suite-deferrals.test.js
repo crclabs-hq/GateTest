@@ -107,12 +107,16 @@ test('mutation still runs in the nuclear suite (the CI/Action path)', () => {
 });
 
 test('the nightly workflow that actually runs mutation exists and is uncapped', () => {
-  const wf = path.join(REPO, '.github', 'workflows', 'mutation-nightly.yml');
+  // GitHub Actions stopped allocating runners on 2026-10-08, so the file that
+  // counts is the Gluecron one; the .github copy is the frozen mirror.
+  const wf = path.join(REPO, '.gluecron', 'workflows', 'mutation-nightly.yml');
   assert.ok(fs.existsSync(wf), 'mutation must have a home now that it left the full suite');
   const src = fs.readFileSync(wf, 'utf8');
   assert.match(src, /--module mutation/, 'the nightly must actually invoke the mutation module');
   assert.match(src, /schedule:/, 'the nightly must be scheduled, not workflow_dispatch-only');
   assert.match(src, /maxMutants/, 'the nightly must raise the interactive mutant cap');
+  assert.match(src, /timeBudgetMs/, 'the module stops at 120 s unless timeBudgetMs is raised');
+  assert.match(src, /GATETEST_HEAVY_MODULE_TIMEOUT_MS/, 'the runner kills a heavy module at 10 minutes unless this is raised');
 });
 
 test('the console reporter discloses deferrals next to the module count', () => {
