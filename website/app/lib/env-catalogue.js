@@ -109,6 +109,8 @@ const OPTIONAL = [
   "TALLRIG_PUSH_KEY_ID", "TALLRIG_API_KEY", "MAIL_PROVIDER", "MAIL_FROM",
   "GATETEST_HMAC_SECRET", "GATETEST_ADMIN_ORGS",
   "SENTRY_ORG", "SENTRY_PROJECT", "DATADOG_APP_KEY", "DD_SITE", "DD_SERVICE",
+  // The GateTest Ops iPhone app's push sender (lib/ops-app/apns.js, 2026-10-22).
+  "APNS_KEY_P8", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_BUNDLE_ID",
   // The medic surgeon rung's own caps (KI #119 rung a, lib/medic/budget.js).
   // Read through the medic's injected `env`; listed here, not in IGNORED,
   // so the secrets panel can show and set them: unset DISABLES the rung.
@@ -143,6 +145,10 @@ const OPTIONAL_WHY_LIST = [
   { name: "DATADOG_APP_KEY", why: "pairs with DATADOG_API_KEY — Datadog requires both to read errors" },
   { name: "DD_SITE", why: "Datadog site (e.g. datadoghq.eu) — unset uses datadoghq.com" },
   { name: "DD_SERVICE", why: "Datadog service name to read errors for" },
+  { name: "APNS_KEY_P8", why: "Ops app push: the Apple .p8 auth key (PEM) — unset, alerts to the iPhone app are reported not-configured instead of sent" },
+  { name: "APNS_KEY_ID", why: "pairs with APNS_KEY_P8 — the 10-character key id shown beside the key in the Apple developer portal" },
+  { name: "APNS_TEAM_ID", why: "pairs with APNS_KEY_P8 — the 10-character Apple team id" },
+  { name: "APNS_BUNDLE_ID", why: "Ops app push topic — unset uses io.gatetest.ops" },
   { name: "SLACK_WEBHOOK_URL", why: "scan-result notifications to Slack are skipped" },
   { name: "GITLAB_CLIENT_ID", why: "customer 'Sign in with GitLab' disabled" },
   { name: "GITLAB_CLIENT_SECRET", why: "pairs with GITLAB_CLIENT_ID" },
