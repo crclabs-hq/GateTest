@@ -21,11 +21,15 @@
  *   - On success: markDone + callback to Gluecron.
  *   - On failure: markFailed(willRetry = attempts < MAX_ATTEMPTS). If
  *     dead, send an error callback so Gluecron doesn't wait forever.
- *   - Never throws to the caller — callers get { ok, ran?, idle?, error? }.
+ *   - At most GATETEST_SCAN_CONCURRENCY scans run at once across every tick
+ *     (scan-queue-store.js slots, claimed atomically with the job). A tick
+ *     that finds work due but no free slot returns
+ *     { ok: true, deferred: 'concurrency-cap', concurrency } — never "idle".
+ *   - Never throws to the caller — callers get { ok, ran?, idle?, deferred?, error? }.
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf } = require('./scan-queue-store');
+const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
@@ -183,7 +187,7 @@ async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
  * No callback is ever sent for `api` rows — there is no Gluecron/GitHub
  * consumer waiting on one; the caller polls GET /api/v1/scans/:id instead.
  */
-async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env = process.env }) {
+async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env = process.env, timers }) {
   const metadata = parseJobMetadata(job);
   const targetUrl = metadata && typeof metadata.url === 'string' ? metadata.url : null;
 
@@ -231,7 +235,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     // engineMeta.gateStatus / deferred, so a budget-cut run would read
     // "completed" with a clean findings list (review of PR 7173). Plan
     // follow-up with /api/scan/run, preview and the playground.
-    scanResult = await runScan(targetUrl, tier);
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier) });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -298,6 +302,57 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     reclaimed,
     error: String(errMsg).slice(0, 500),
   };
+}
+
+/**
+ * Run a claimed job's scan while keeping its capacity slot alive (GT-3.13).
+ *
+ * Every SLOT_HEARTBEAT_SECONDS the slot is refreshed (queueStore.heartbeatSlot,
+ * keyed on the claim token), so a worker that dies — a deploy restarting the
+ * service mid-scan — frees its slot ~SLOT_STALE_SECONDS later instead of
+ * holding it for the 10-minute reclaim threshold. The scan runs in this very
+ * process (the box's long-lived `next start`; both the repo-host and the
+ * api-host path call it here), so the timer fires on the same event loop the
+ * scan yields to. The interval is unref'd (it never keeps the process alive)
+ * and ALWAYS cleared in `finally` — success, throw, or stale. A beat that
+ * fails or finds the slot already taken is logged and never reaches the scan;
+ * a store without heartbeatSlot (test doubles) simply runs the scan.
+ *
+ * @param {object} args
+ * @param {object} args.job          the claimed row
+ * @param {Function} args.sql
+ * @param {object} args.queueStore
+ * @param {() => Promise<any>} args.run  the scan
+ * @param {{setInterval:Function, clearInterval:Function}} [args.timers]  injected for tests
+ */
+async function withSlotHeartbeat({ job, sql, queueStore, run, timers }) {
+  if (!queueStore || typeof queueStore.heartbeatSlot !== 'function') return run();
+  const t = timers || { setInterval, clearInterval };
+  let inFlight = false;
+  let lostLogged = false;
+  const beat = () => {
+    if (inFlight) return; // the previous beat is still on the wire
+    inFlight = true;
+    Promise.resolve()
+      .then(() => queueStore.heartbeatSlot(sql, claimOf(job), job.id))
+      .then((touched) => {
+        if (touched === false && !lostLogged) {
+          lostLogged = true;
+          console.warn(`[scan-worker] job ${job.id} no longer holds its capacity slot (missed heartbeats or slot reclaimed) — the cap may be exceeded by one until it finishes`);
+        }
+      })
+      .catch((err) => { // error-ok — a heartbeat must never fail the scan
+        console.warn('[scan-worker] slot heartbeat failed (scan continues):', err && err.message ? err.message : err);
+      })
+      .finally(() => { inFlight = false; });
+  };
+  const timer = t.setInterval(beat, SLOT_HEARTBEAT_SECONDS * 1000);
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  try {
+    return await run();
+  } finally {
+    t.clearInterval(timer);
+  }
 }
 
 /**
@@ -412,6 +467,7 @@ async function notifyReclaimDeadLetters({ rows, sendCallback }) {
  *                                                          (surface 'push'; ai_calls 0 for deterministic scans).
  *                                                          Best-effort — a ledger failure is one warning, never a
  *                                                          failed tick. Omitted → no ledger write.
+ * @param {{setInterval:Function, clearInterval:Function}} [args.timers]  injected for tests (the slot heartbeat's interval)
  * @param {string}   [args.tier]                          defaults to 'deterministic' — the FULL engine with the
  *                                                          Anthropic-calling modules skipped. Until 2026-08-18 this
  *                                                          defaulted to 'quick' (4 in-memory modules on ≤50 files),
@@ -429,6 +485,7 @@ async function runWorkerTick({
   usageStore,
   tier = 'deterministic',
   env = process.env,
+  timers,
 }) {
   if (!sql || typeof sql !== 'function') {
     return { ok: false, error: 'sql tagged-template is required' };
@@ -455,7 +512,7 @@ async function runWorkerTick({
   const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback });
 
   const result = await claimAndRunNextJob({
-    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed,
+    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed, timers,
   });
   // Reported only when something was dead-lettered, so an ordinary tick's
   // payload is unchanged.
@@ -466,12 +523,22 @@ async function runWorkerTick({
 
 /** Everything after the reclaim: claim one job, run it, record and report it. */
 async function claimAndRunNextJob({
-  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed,
+  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed, timers,
 }) {
 
+  // The outcome form says WHY nothing was claimed: idle (nothing due) and
+  // deferred (work is due but every capacity slot is taken, GT-3.13) are
+  // different answers and must not both read "idle". A queue-store double
+  // without it falls back to the legacy job-or-null claim.
   let job;
+  let deferred = null;
+  let concurrency;
   try {
-    job = await queueStore.claimNextJob(sql);
+    if (typeof queueStore.claimNextJobOutcome === 'function') {
+      ({ job, deferred, concurrency } = await queueStore.claimNextJobOutcome(sql));
+    } else {
+      job = await queueStore.claimNextJob(sql);
+    }
   } catch (err) {
     return {
       ok: false,
@@ -481,6 +548,9 @@ async function claimAndRunNextJob({
   }
 
   if (!job) {
+    if (deferred) {
+      return { ok: true, deferred, concurrency, reclaimed };
+    }
     return { ok: true, idle: true, reclaimed };
   }
 
@@ -493,7 +563,7 @@ async function claimAndRunNextJob({
   // branch below rather than falling into it.
   const jobHost = job.host || DEFAULT_HOST;
   if (jobHost === 'api') {
-    return runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env });
+    return runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env, timers });
   }
 
   // Only rows from a REPOSITORY host can be fetched and called back. A row
@@ -578,7 +648,10 @@ async function claimAndRunNextJob({
     // posted on, not whatever HEAD has moved to since the push.
     // enforceBudget: this path's surfaces (gate-verdict.js) say "partial, not a
     // pass"; other runScan callers do not yet (GT-3.1 follow-up).
-    scanResult = await runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, enforceBudget: true });
+    scanResult = await withSlotHeartbeat({
+      job, sql, queueStore, timers,
+      run: () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, enforceBudget: true }),
+    });
   } catch (err) {
     scanResult = {
       status: 'failed',
