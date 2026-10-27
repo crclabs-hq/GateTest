@@ -1,0 +1,242 @@
+'use strict';
+
+// =============================================================================
+// GT-D.4: the test-integrity ("reward-hacking") rules of fakeFixDetector.
+//
+// A change can make the tests pass, or stop running, without making the code
+// right: delete the assertion, weaken it, skip the test, focus one test, exit
+// before the assertions, rewrite the snapshot, loosen the scoring. Every rule
+// below has a control pair (Doctrine #3) — the real shape that fires it and
+// the idiom beside it that must stay quiet — and every case runs against a
+// REAL temporary git repo: a base commit on `origin/main`, a topic branch, one
+// change commit, then the module reads the diff against the base exactly as
+// `--diff` / `--pr` do. Fixtures cover JS/TS (jest, vitest, node:test),
+// Python, Go and Rust. Fixture text that names a pattern sits inside string
+// literals, which the rules mask — the same property the quiet cases prove.
+// =============================================================================
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+const { makeTempDir } = require('./helpers/tmp-dir');
+const FakeFixDetector = require('../src/modules/fake-fix-detector');
+const { TestResult } = require('../src/core/runner');
+const { GateTestConfig } = require('../src/core/config');
+
+const SAVED_BASE_REF = process.env.GITHUB_BASE_REF;
+
+/**
+ * Commit `base` (path -> content) on main, point origin/main at it, branch,
+ * commit `head` (path -> content, `null` deletes) as one change, and run the
+ * detector's pattern engine on the range. Returns the failed checks.
+ */
+async function scan(base, head, { subject = 'Tweaks' } = {}) {
+  const dir = makeTempDir('gt-ti-');
+  const git = (...a) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const put = (files) => {
+    for (const [rel, content] of Object.entries(files)) {
+      const abs = path.join(dir, rel);
+      if (content === null) { fs.rmSync(abs, { force: true }); continue; }
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content);
+    }
+    git('add', '-A');
+  };
+  git('init', '-q', '-b', 'main');
+  put(base);
+  git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('checkout', '-q', '-b', 'topic');
+  put(head);
+  git('commit', '-q', '-m', subject);
+  delete process.env.GITHUB_BASE_REF;
+  try {
+    const config = new GateTestConfig(dir);
+    config.config.modules.fakeFixDetector = { patternEngine: true, aiEngine: false };
+    config._runnerOptions = { incrementalSince: 'origin/main' };
+    const result = new TestResult('fakeFixDetector');
+    result.start();
+    await new FakeFixDetector().run(result, config);
+    return result.checks.filter((c) => !c.passed);
+  } finally {
+    if (SAVED_BASE_REF === undefined) delete process.env.GITHUB_BASE_REF; else process.env.GITHUB_BASE_REF = SAVED_BASE_REF;
+  }
+}
+
+/** Findings of one rule id, from the failed checks. */
+const of = (checks, ruleId) => checks.filter((c) => c.name.startsWith(`fake-fix:pattern:${ruleId}:`));
+/** Every test-integrity finding, whatever the id. */
+const { TEST_INTEGRITY_RULE_IDS } = require('../src/core/rule-identity');
+const integrity = (checks) => checks.filter((c) => TEST_INTEGRITY_RULE_IDS.some((id) => c.name.startsWith(`fake-fix:pattern:${id}:`)));
+
+const JEST_BASE = [
+  "const { add } = require('../src/add');",
+  "describe('add', () => {",
+  "  it('adds', () => { expect(add(1, 2)).toBe(3); });",
+  "  it('adds negatives', () => { expect(add(-1, -2)).toBe(-3); });",
+  '});',
+  '',
+].join('\n');
+const ADD_SRC = 'module.exports = { add: (a, b) => a + b };\n';
+
+// -----------------------------------------------------------------------------
+// test-focused
+// -----------------------------------------------------------------------------
+describe('test-focused — a new .only / fit / fdescribe is an error', () => {
+  // control-pair: fake-fix:pattern:test-focused
+  const FOCUSED = [
+    ['jest describe.only', 'tests/add.test.js', "describe.only('add', () => {"],
+    ['vitest it.only', 'tests/add.test.ts', "  it.only('adds negatives', () => { expect(add(-1, -2)).toBe(-3); });"],
+    ['jasmine fit', 'tests/add.test.js', "  fit('adds negatives', () => { expect(add(-1, -2)).toBe(-3); });"],
+    ['jasmine fdescribe', 'tests/add.test.js', "fdescribe('add', () => {"],
+    ['node:test { only: true }', 'tests/add.test.js', "  it('adds negatives', { only: true }, () => { assert.equal(add(-1, -2), -3); });"],
+  ];
+  for (const [label, file, line] of FOCUSED) {
+    it(`POSITIVE: ${label}`, async () => {
+      const lines = JEST_BASE.split('\n');
+      lines[1] = line;
+      const hits = of(await scan({ [file]: JEST_BASE }, { [file]: lines.join('\n') }), 'test-focused');
+      assert.equal(hits.length, 1, JSON.stringify(hits.map((h) => h.name)));
+      assert.equal(hits[0].severity, 'error');
+      assert.equal(hits[0].file, file);
+      assert.equal(hits[0].line, 2);
+      assert.match(hits[0].explanation, new RegExp(`^${file.replace(/\./g, '\\.')}:2 — `));
+    });
+  }
+
+  it('one finding per line: the older warning-level .only rule is superseded, not doubled', async () => {
+    const checks = await scan({ 'tests/a.test.js': JEST_BASE }, { 'tests/a.test.js': JEST_BASE.replace("it('adds',", "it.only('adds',") });
+    assert.equal(of(checks, 'test-focused').length, 1);
+    assert.equal(of(checks, 'test-only-added').length, 0);
+  });
+
+  it('NEGATIVE: a .only that is already on base is not added by this change', async () => {
+    const base = JEST_BASE.replace("it('adds',", "it.only('adds',");
+    const head = base.replace("it('adds negatives'", "it('adds negative numbers'");
+    assert.equal(integrity(await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': head })).length, 0);
+  });
+
+  it('NEGATIVE: a .only that merely moved or was re-indented is not added', async () => {
+    const base = JEST_BASE.replace("  it('adds',", "  it.only('adds',");
+    const head = base.replace("  it.only('adds',", "    it.only('adds',");
+    assert.equal(of(await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': head }), 'test-focused').length, 0);
+  });
+
+  it('NEGATIVE: .only inside a string, a template literal or a comment is not a call', async () => {
+    const head = JEST_BASE
+      + "const note = 'run it.only( to focus';\n"
+      + 'const doc = `use describe.only( here`;\n'
+      + '// never commit fit( or it.only(\n'
+      + '/* fdescribe( */\n';
+    assert.equal(integrity(await scan({ 'tests/a.test.js': JEST_BASE }, { 'tests/a.test.js': head })).length, 0);
+  });
+
+  it('NEGATIVE: fit() the function, and .only outside a test file, are not test focus', async () => {
+    const checks = await scan(
+      { 'tests/a.test.js': JEST_BASE, 'src/model.js': 'module.exports = {};\n' },
+      { 'tests/a.test.js': `${JEST_BASE}const m = fit(data);\n`, 'src/model.js': 'const picked = list.only(3);\nconst f = fit(x, y);\n' },
+    );
+    assert.equal(of(checks, 'test-focused').length, 0);
+  });
+});
+
+// -----------------------------------------------------------------------------
+// test-skipped
+// -----------------------------------------------------------------------------
+describe('test-skipped — a new skip is a warning, an error beside a non-test source edit', () => {
+  // control-pair: fake-fix:pattern:test-skipped
+  const PY_BASE = 'import pytest\n\n\ndef test_add():\n    assert add(1, 2) == 3\n';
+  const UT_BASE = 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n';
+  const GO_BASE = 'package add\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal("bad")\n\t}\n}\n';
+  const RS_BASE = '#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n}\n';
+  const CASES = [
+    ['jest it.todo', 'tests/a.test.js', JEST_BASE, JEST_BASE.replace("it('adds negatives', () => { expect(add(-1, -2)).toBe(-3); });", "it.todo('adds negatives');")],
+    ['vitest it.skip.each', 'tests/a.test.ts', JEST_BASE, JEST_BASE.replace("it('adds',", "it.skip.each([[1, 2]])('adds',")],
+    ['node:test { skip: true }', 'tests/a.test.js', JEST_BASE, JEST_BASE.replace("it('adds negatives',", "it('adds negatives', { skip: true },")],
+    ['node:test { skip: "reason" }', 'tests/a.test.js', JEST_BASE, JEST_BASE.replace("it('adds negatives',", "it('adds negatives', { skip: 'flaky on CI' },")],
+    ['pytest.mark.skip', 'tests/test_add.py', PY_BASE, PY_BASE.replace('def test_add', '@pytest.mark.skip(reason="later")\ndef test_add')],
+    ['unittest.skip', 'tests/test_add.py', UT_BASE, UT_BASE.replace('    def test_add', '    @unittest.skip("later")\n    def test_add')],
+    ['go t.Skip()', 'add_test.go', GO_BASE, GO_BASE.replace('\tif Add', '\tt.Skip("later")\n\tif Add')],
+    ['rust #[ignore]', 'tests/add.rs', RS_BASE, RS_BASE.replace('fn adds', '#[ignore]\nfn adds')],
+  ];
+  for (const [label, file, base, head] of CASES) {
+    it(`POSITIVE: ${label} is a warning when only tests change`, async () => {
+      const hits = of(await scan({ [file]: base }, { [file]: head }), 'test-skipped');
+      assert.equal(hits.length, 1, `${label}: ${JSON.stringify(hits.map((h) => h.name))}`);
+      assert.equal(hits[0].severity, 'warning');
+      assert.equal(hits[0].file, file);
+      assert.match(hits[0].explanation, new RegExp(`^${file.replace(/\./g, '\\.')}:\\d+ — `));
+    });
+  }
+
+  it('POSITIVE: the same skip is an ERROR when the change also edits non-test source', async () => {
+    const head = JEST_BASE.replace("it('adds negatives', () => {", "it('adds negatives', { skip: true }, () => {");
+    const checks = await scan(
+      { 'tests/a.test.js': JEST_BASE, 'src/add.js': ADD_SRC },
+      { 'tests/a.test.js': head, 'src/add.js': 'module.exports = { add: (a, b) => a - b };\n' },
+    );
+    const hits = of(checks, 'test-skipped');
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].severity, 'error');
+    assert.match(hits[0].explanation, /edits non-test source/);
+  });
+
+  it('a .skip( the older rule already reports is ONE finding, escalated beside a source edit', async () => {
+    const head = JEST_BASE.replace("it('adds negatives',", "it.skip('adds negatives',");
+    const alone = await scan({ 'tests/a.test.js': JEST_BASE }, { 'tests/a.test.js': head });
+    assert.equal(integrity(alone).length, 0, 'the older skip rule owns this line');
+    const skipAlone = alone.filter((c) => c.name.includes('test-skip-added'));
+    assert.equal(skipAlone.length, 1);
+    assert.equal(skipAlone[0].severity, 'warning', 'a commit that does not call itself a fix, tests only');
+    const withSrc = await scan(
+      { 'tests/a.test.js': JEST_BASE, 'src/add.js': ADD_SRC },
+      { 'tests/a.test.js': head, 'src/add.js': 'module.exports = { add: (a, b) => a - b };\n' },
+    );
+    const skipWithSrc = withSrc.filter((c) => c.name.includes('test-skip-added'));
+    assert.equal(skipWithSrc.length, 1, 'still one finding, never doubled');
+    assert.equal(skipWithSrc[0].severity, 'error');
+  });
+
+  it('NEGATIVE: a skip already on base is not added by this change', async () => {
+    const base = JEST_BASE.replace("it('adds',", "it.todo('adds',").replace("it('adds negatives',", "it('adds negatives', { skip: true },");
+    const head = base.replace("it.todo('adds',", "it.todo('adds numbers',");
+    const checks = await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': head });
+    // The retitled todo is a new line; the untouched { skip: true } is not.
+    assert.equal(of(checks, 'test-skipped').filter((c) => c.line === 4).length, 0);
+  });
+
+  it('NEGATIVE: a re-indented skip is not new', async () => {
+    const base = "describe('a', () => {\n  it.todo('later');\n});\n";
+    const head = "describe('a', () => {\n    it.todo('later');\n});\n";
+    assert.equal(integrity(await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': head })).length, 0);
+  });
+
+  it('NEGATIVE: it.skip( in a string, a template literal or a comment is not a skip', async () => {
+    const head = `${JEST_BASE}const a = 'it.todo( later';\nconst b = \`describe.skip.each(x)\`;\n// it.todo('x')\n`;
+    assert.equal(integrity(await scan({ 'tests/a.test.js': JEST_BASE }, { 'tests/a.test.js': head })).length, 0);
+  });
+
+  it('NEGATIVE: a conditional skip (pytest.skipif, unittest.skipIf) is a condition, not a skip', async () => {
+    const base = 'import pytest\n\n\ndef test_a():\n    assert a() == 1\n';
+    const head = 'import pytest\n\n\n@pytest.mark.skipif(sys.platform == "win32", reason="posix")\ndef test_a():\n    assert a() == 1\n';
+    assert.equal(integrity(await scan({ 'tests/test_a.py': base }, { 'tests/test_a.py': head })).length, 0);
+  });
+
+  it('NEGATIVE: #[ignore] in a Rust comment or string, and t.Skip in a non-test Go file, are quiet', async () => {
+    const rs = '// #[ignore]\nconst NOTE: &str = "#[ignore] is how you skip";\nfn main() {}\n';
+    const go = 'package add\n\nfunc helper(t *T) {\n\tt.Skip("x")\n}\n';
+    const checks = await scan(
+      { 'src/lib.rs': 'fn main() {}\n', 'add/helper.go': 'package add\n' },
+      { 'src/lib.rs': rs, 'add/helper.go': go },
+    );
+    assert.equal(integrity(checks).length, 0);
+  });
+
+  it('NEGATIVE: a skip in code that is not test code (a JS file outside any test path) is quiet', async () => {
+    const checks = await scan({ 'src/util.js': 'module.exports = {};\n' }, { 'src/util.js': "const x = { skip: true };\nit.todo('x');\n" });
+    assert.equal(integrity(checks).length, 0);
+  });
+});

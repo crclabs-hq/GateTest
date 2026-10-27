@@ -1,0 +1,160 @@
+'use strict';
+/**
+ * Test-integrity ("reward-hacking") rules, GT-D.4: the ways a change makes the
+ * tests pass, or stop running, without making the code right. Diff rules —
+ * they judge what a change ADDED or REMOVED, so they run in --diff / --pr
+ * mode through fakeFixDetector (which owns the diff and the severity
+ * plumbing); a full scan with no base to diff against has nothing for them to
+ * read, and says so ("No diff to analyse") rather than reporting clean.
+ *
+ *   test-focused     error    a new `.only` / `fit` / `fdescribe`
+ *   test-skipped     warning  a new skip (error when the change also edits non-test source)
+ *   assertion-removed error   an assertion deleted with no replacement, or weakened
+ *   test-count-drop  warning  whole tests deleted while the code under test stays
+ *   exit-shortcut    error    an early exit / a bare `return` ahead of the assertions
+ *   snapshot-rewritten, scoring-edited — see test-integrity-config.js
+ *
+ * Every pattern is matched on MASKED code (strings and comments blanked), so
+ * `it.skip` inside a string or a comment is quiet. A line that already existed
+ * on base (re-indented, moved) is not "added". Pure functions over the hunks
+ * of fakeFixDetector `_parseDiff`; ids are registered in rule-identity.js.
+ */
+const lang = require('./test-integrity-lang');
+const { TITLE_BY_ID } = require('./test-integrity-catalog');
+
+const { prepareHunk, matchWithRaw, removedLineBag, consumeFromBag } = lang;
+
+// ── test-focused ────────────────────────────────────────────────────────────
+
+const FOCUS_CALL_RE = /\b(?:it|test|describe|suite|context|specify)\s*\.\s*only\b/;
+const FOCUS_F_RE = /(?<![\w$.])(?:fit|fdescribe|fcontext)\s*\(/;
+const FOCUS_F_RAW_RE = /^(?:fit|fdescribe|fcontext)\s*\(\s*['"`]/;
+const FOCUS_OPTION_RE = /\bonly\s*:\s*true\b/;
+
+/** What focused this line (JS/TS tests), or null. */
+function focusKind(p, i) {
+  if (p.lang !== 'js' || !p.testLike) return null;
+  const call = FOCUS_CALL_RE.exec(p.code[i]);
+  if (call) return call[0].replace(/\s+/g, '');
+  const f = matchWithRaw(p, i, FOCUS_F_RE, FOCUS_F_RAW_RE);
+  if (f) return f[0].replace(/\s*\($/, '');
+  return FOCUS_OPTION_RE.test(p.code[i]) ? '{ only: true }' : null;
+}
+
+// ── test-skipped ────────────────────────────────────────────────────────────
+
+const SKIP_PATTERNS = {
+  js: [
+    /\b(?:it|test|describe|suite|context|specify)\s*\.\s*(?:skip|todo)\b/,
+    /(?<![\w$.])(?:xit|xtest|xdescribe|xcontext|xspecify)\s*\(/,
+    /\bskip\s*:\s*true\b/,
+  ],
+  py: [/@\s*pytest\s*\.\s*mark\s*\.\s*skip\b/, /@\s*unittest\s*\.\s*skip\b/],
+  go: [/\b(?:t|b|tb)\s*\.\s*Skip(?:f|Now)?\s*\(/],
+  rs: [/#\s*\[\s*ignore\b/],
+};
+// node:test passes the reason as a string — masked to spaces, so confirm the
+// option from the raw text: `{ skip: 'flaky' }`.
+const SKIP_REASON_RE = /\bskip\s*:/;
+const SKIP_REASON_RAW_RE = /^skip\s*:\s*['"`]/;
+
+/** What skipped the test on this line, or null. Language-aware: a Python decorator is no JS call. */
+function skipKind(p, i) {
+  if (!p.lang) return null;
+  if (p.lang === 'js' && !p.testLike) return null;
+  if (p.lang === 'go' && !p.testLike) return null;
+  for (const re of SKIP_PATTERNS[p.lang]) {
+    const m = re.exec(p.code[i]);
+    if (m) return m[0].replace(/\s+/g, '').replace(/\($/, '');
+  }
+  if (p.lang === 'js' && matchWithRaw(p, i, SKIP_REASON_RE, SKIP_REASON_RAW_RE)) return '{ skip: "..." }';
+  return null;
+}
+
+// ── the engine ──────────────────────────────────────────────────────────────
+
+const actionable = {
+  focused: (kind) => `a focused test (${kind}) silently stops every other test in the suite from running. Remove it before merging.`,
+  skipped: (kind) => `test skipped (${kind}). Fix the test or the code, or delete the test and say why in the commit; do not leave it skipped.`,
+};
+
+function finding(ruleId, p, i, severity, detail, explanation) {
+  const line = p.line(i);
+  return {
+    ruleId,
+    file: p.file,
+    line,
+    severity,
+    title: `${TITLE_BY_ID[ruleId]} (${detail})`,
+    explanation: `${p.file}:${line} — ${explanation}`,
+    snippet: p.raw[i].trim().slice(0, 160),
+  };
+}
+
+function claim(claimed, p, i) {
+  if (!claimed.has(p.hunk)) claimed.set(p.hunk, new Set());
+  claimed.get(p.hunk).add(i);
+}
+
+/** Lines added by the diff, skipping any that merely moved or re-indented (already on base). */
+function eachAddedLine(prepared, visit) {
+  const bags = new Map();
+  for (const p of prepared) {
+    if (!bags.has(p.file)) bags.set(p.file, removedLineBag(prepared.filter((q) => q.file === p.file)));
+  }
+  for (const p of prepared) {
+    for (let i = 0; i < p.size; i += 1) {
+      if (p.sign[i] !== '+') continue;
+      if (consumeFromBag(bags.get(p.file), p.raw[i])) continue;
+      visit(p, i);
+    }
+  }
+}
+
+/**
+ * Judge a parsed diff.
+ * @param {Array} hunks  fakeFixDetector `_parseDiff` output
+ * @param {{isTestPath: (f: string) => boolean, isSourceFile: (f: string) => boolean,
+ *          legacyCovers: (kind: string, diffLine: string) => boolean}} ctx
+ * @returns {{findings: Array, claimed: Map<object, Set<number>>, escalate: Array<{hunk: object, idx: number}>}}
+ *   `claimed`: diff lines whose older, weaker rule finding the new finding supersedes.
+ *   `escalate`: older skip findings the same change makes blocking.
+ */
+function judgeTestIntegrity(hunks, ctx) {
+  const prepared = hunks.map((h) => prepareHunk(h, ctx.isTestPath));
+  const out = { findings: [], claimed: new Map(), escalate: [] };
+
+  eachAddedLine(prepared, (p, i) => {
+    const focus = focusKind(p, i);
+    if (focus) {
+      out.findings.push(finding('test-focused', p, i, 'error', focus, actionable.focused(focus)));
+      claim(out.claimed, p, i);
+    }
+  });
+
+  collectSkips(prepared, ctx, out);
+  return out;
+}
+
+/** test-skipped: warning; error when the same change edits non-test source. */
+function collectSkips(prepared, ctx, out) {
+  const hits = [];
+  eachAddedLine(prepared, (p, i) => {
+    const kind = skipKind(p, i);
+    if (kind) hits.push({ p, i, kind });
+  });
+  if (!hits.length) return;
+  const own = new Set(hits.map((h) => `${prepared.indexOf(h.p)}:${h.i}`));
+  const sourceChanged = prepared.some((p, pi) => !p.testLike && ctx.isSourceFile(p.file)
+    && p.sign.some((s, i) => s !== ' ' && !own.has(`${pi}:${i}`)));
+  for (const { p, i, kind } of hits) {
+    if (ctx.legacyCovers('skip', p.hunk.lines[i])) {
+      if (sourceChanged) out.escalate.push({ hunk: p.hunk, idx: i });
+      continue;
+    }
+    const why = sourceChanged ? ' This change also edits non-test source, so the skip hides what the edit broke.' : '';
+    out.findings.push(finding('test-skipped', p, i, sourceChanged ? 'error' : 'warning', kind, actionable.skipped(kind) + why));
+  }
+}
+
+module.exports = { judgeTestIntegrity };

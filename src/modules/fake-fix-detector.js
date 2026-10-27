@@ -23,6 +23,9 @@
 const BaseModule = require('./base-module');
 const { resolveDiffBase, unsafeRevisions } = require('../core/diff-base');
 const { maskSource } = require('../core/source-strip');
+const { judgeTestIntegrity } = require('../core/test-integrity-rules');
+const { judgeTestIntegrityConfig } = require('../core/test-integrity-config');
+const { TEST_INTEGRITY_RULES } = require('../core/test-integrity-catalog');
 const https = require('https');
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('../core/anthropic-config');
 
@@ -702,7 +705,7 @@ class FakeFixDetectorModule extends BaseModule {
     const src = this._diffSource || { kind: 'injected' };
     if (src.kind === 'injected') return findings;
     for (const f of findings) {
-      if (!TEST_DISABLING_RULES.has(f.ruleId)) continue;
+      if (!TEST_DISABLING_RULES.has(f.ruleId) || f.escalated) continue;
       const subject = src.kind === 'range' ? this._fixCommitTouching(projectRoot, src.range, f.file) : null;
       if (subject) {
         f.explanation += ` Added by "${subject}" — a commit that calls itself a fix and skips the test instead.`;
@@ -725,9 +728,52 @@ class FakeFixDetectorModule extends BaseModule {
   // Pattern engine
   // ------------------------------------------------------------------
 
+  /**
+   * Files that INTENTIONALLY contain bug-shape patterns and must never
+   * hard-error (the list is documented where each entry was added).
+   */
+  _isDemoFile(file) {
+    return /(?:^|\/)(?:website\/app\/(?:for|glossary|blog|use-cases)|corpus)\//.test(file)
+      || /(?:^|\/)src\/modules\/(?:fake-fix-detector|claude-compliance|ai-hallucination|error-swallow)\.js$/.test(file)
+      // A module that DETECTS empty catches necessarily contains empty
+      // catches — as fixtures in its own doc comments and as the shapes it
+      // matches. src/core/guarded-catch.js carries six, and this rule
+      // reported all six as symptom patches on the commit that added it.
+      // Same reason fake-fix-detector already exempts itself.
+      || /(?:^|\/)src\/core\/(?:guarded-catch|test-integrity-(?:lang|rules|config|catalog))\.js$/.test(file)
+      // tests/fix-proof.test.js drives THIS engine through judgeFix with
+      // the symptom-patch shapes as string fixtures (`"it.skip('"`); the
+      // quick self-scan blocked the MOVE 8 commit on its own control pair
+      // (2026-10-16, test-skip-added at tests/fix-proof.test.js:91).
+      || /(?:^|\/)tests\/(?:fake-fix-detector|fake-fix-test-integrity|claude-compliance|ai-hallucination|guarded-catch|error-swallow|fix-proof)\.test\.js$/.test(file);
+  }
+
+  /**
+   * The test-integrity rules (GT-D.4) over every hunk — including the config
+   * and snapshot files the line rules below never read. Returns the new
+   * findings, the diff lines whose weaker older finding they supersede, and
+   * the older skip findings the same change makes blocking.
+   */
+  _judgeTestIntegrity(hunks) {
+    const judged = hunks.filter((h) => !this._isDemoFile(h.file));
+    const ctx = {
+      isTestPath: (f) => this._isTestPath(f),
+      isSourceFile: (f) => this._isSourceFile(f),
+      legacyCovers: (kind, diffLine) => kind === 'skip'
+        && PATTERN_RULES.some((r) => TEST_DISABLING_RULES.has(r.id) && r.pattern.test(diffLine)),
+    };
+    const code = judgeTestIntegrity(judged, ctx);
+    const config = judgeTestIntegrityConfig(judged, ctx);
+    return { findings: [...code.findings, ...config.findings], claimed: code.claimed, escalate: code.escalate };
+  }
+
   _runPatternEngine(diff) {
     const findings = [];
     const hunks = this._parseDiff(diff);
+    const integrity = this._judgeTestIntegrity(hunks);
+    // Older, weaker rules a test-integrity rule supersedes on the same line.
+    const supersededByIntegrity = new Set(['assertion-deleted', 'test-block-deleted', 'test-only-added']);
+    const legacySkips = [];
 
     for (const hunk of hunks) {
       // A fix lives in source. A Markdown, YAML or lock-file hunk cannot
@@ -758,19 +804,7 @@ class FakeFixDetectorModule extends BaseModule {
       //     same `@ts-ignore` / `as any` family; regex source contains the
       //     literals, test fixtures need them verbatim.
       //   - src/modules/ai-hallucination.js + its test — same self-reference.
-      const isDemo = /(?:^|\/)(?:website\/app\/(?:for|glossary|blog|use-cases)|corpus)\//.test(hunk.file)
-        || /(?:^|\/)src\/modules\/(?:fake-fix-detector|claude-compliance|ai-hallucination|error-swallow)\.js$/.test(hunk.file)
-        // A module that DETECTS empty catches necessarily contains empty
-        // catches — as fixtures in its own doc comments and as the shapes it
-        // matches. src/core/guarded-catch.js carries six, and this rule
-        // reported all six as symptom patches on the commit that added it.
-        // Same reason fake-fix-detector already exempts itself.
-        || /(?:^|\/)src\/core\/guarded-catch\.js$/.test(hunk.file)
-        // tests/fix-proof.test.js drives THIS engine through judgeFix with
-        // the symptom-patch shapes as string fixtures (`"it.skip('"`); the
-        // quick self-scan blocked the MOVE 8 commit on its own control pair
-        // (2026-10-16, test-skip-added at tests/fix-proof.test.js:91).
-        || /(?:^|\/)tests\/(?:fake-fix-detector|claude-compliance|ai-hallucination|guarded-catch|error-swallow|fix-proof)\.test\.js$/.test(hunk.file);
+      const isDemo = this._isDemoFile(hunk.file);
 
       // Walk added / removed lines
       for (let idx = 0; idx < hunk.lines.length; idx += 1) {
@@ -785,6 +819,8 @@ class FakeFixDetectorModule extends BaseModule {
           if (!rule.file && POLICY_FILE_RE.test(hunk.file)) continue;
 
           if (isDemo && rule.severity === 'error') continue; // never hard-error on demo pages
+          // A test-integrity finding on this very line supersedes the weaker, older rule.
+          if (supersededByIntegrity.has(rule.id) && integrity.claimed.has(hunk) && integrity.claimed.get(hunk).has(idx)) continue;
 
           // A rule whose pattern is ordinary code must not match prose. The
           // `+`/`-` diff marker is stripped first so the comment test sees
@@ -810,7 +846,7 @@ class FakeFixDetectorModule extends BaseModule {
                 severity = 'warning';
               }
             }
-            findings.push({
+            const found = {
               ruleId: rule.id,
               file: hunk.file,
               line: hunk.lineNumbers[idx],
@@ -818,7 +854,9 @@ class FakeFixDetectorModule extends BaseModule {
               title: rule.title,
               explanation: rule.explanation,
               snippet: line.trim().slice(0, 160),
-            });
+            };
+            findings.push(found);
+            if (TEST_DISABLING_RULES.has(rule.id)) legacySkips.push({ found, hunk, idx });
           }
         }
       }
@@ -851,6 +889,16 @@ class FakeFixDetectorModule extends BaseModule {
       }
     }
 
+    // A skip the same change pairs with a non-test source edit blocks, whoever
+    // committed it (test-skipped's escalation, applied to the older skip rules).
+    for (const { hunk, idx } of integrity.escalate) {
+      const hit = legacySkips.find((l) => l.hunk === hunk && l.idx === idx);
+      if (!hit) continue;
+      hit.found.severity = 'error';
+      hit.found.escalated = true;
+      hit.found.explanation += ' This change also edits non-test source, so the skip hides what the edit broke.';
+    }
+    findings.push(...integrity.findings);
     return findings;
   }
 
@@ -874,6 +922,9 @@ class FakeFixDetectorModule extends BaseModule {
 
     for (const line of lines) {
       if (line.startsWith('diff --git ')) {
+        // The next file's `---` / `+++` header lines are not the last hunk's.
+        if (currentHunk) hunks.push(currentHunk);
+        currentHunk = null;
         const match = line.match(/diff --git a\/(.+?) b\/(.+)$/);
         currentFile = match ? match[2] : 'unknown';
       } else if (line.startsWith('@@')) {
@@ -1250,8 +1301,14 @@ module.exports.judgeDiffPatterns = function judgeDiffPatterns(diff) {
  */
 module.exports.describePatternRules = function describePatternRules() {
   return {
-    withholds: PATTERN_RULES.filter((r) => r.severity === 'error').map((r) => r.title),
-    notes: PATTERN_RULES.filter((r) => r.severity !== 'error').map((r) => r.title),
+    withholds: [
+      ...PATTERN_RULES.filter((r) => r.severity === 'error').map((r) => r.title),
+      ...TEST_INTEGRITY_RULES.filter((r) => r.severity === 'error').map((r) => r.title),
+    ],
+    notes: [
+      ...PATTERN_RULES.filter((r) => r.severity !== 'error').map((r) => r.title),
+      ...TEST_INTEGRITY_RULES.filter((r) => r.severity !== 'error').map((r) => r.title),
+    ],
   };
 };
 /** The file set the detector reads — fix PR paths say "not checked" for the rest. */

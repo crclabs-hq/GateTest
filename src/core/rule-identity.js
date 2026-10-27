@@ -18,4 +18,24 @@ function ruleIdentity(check) {
   return key.replace(/:\d+$/, '');
 }
 
-module.exports = { ruleIdentity };
+/**
+ * The test-integrity ("reward-hacking") rules of fakeFixDetector (GT-D.4):
+ * the rule ids the detector emits, in one place. A finding's check name is
+ * `fake-fix:pattern:<id>:<file>:<line>`, so `ruleIdentity` of it is
+ * `testIntegrityIdentity(<id>)`. The detector emits these ids, confidence.js
+ * keys its test-path overrides on the identities, and the control-pair
+ * counter reads the same strings — three readers, one list.
+ */
+const TEST_INTEGRITY_RULE_IDS = Object.freeze([
+  'assertion-removed',
+  'test-skipped',
+  'test-focused',
+  'test-count-drop',
+  'exit-shortcut',
+  'snapshot-rewritten',
+  'scoring-edited',
+]);
+
+const testIntegrityIdentity = (id) => `fake-fix:pattern:${id}`;
+
+module.exports = { ruleIdentity, TEST_INTEGRITY_RULE_IDS, testIntegrityIdentity };
