@@ -15,6 +15,11 @@
  *       `opts.repoHashes`), and an identity-provider receiver
  *       (`management.users.create({ email, password, connection })` — the
  *       provider hashes it on its side).
+ *       The value may be the request's own field (GT-F.16, 2026-10-27):
+ *       `User.create({ email, password: req.body.password })`, or a local
+ *       bound straight from it (`const { password } = req.body`) — see
+ *       src/core/password-request.js; a re-binding or any hash answers it
+ *       exactly as for a parameter.
  *
  *   plaintext-password-compare  a password comparator — a function NAMED for
  *       comparing/verifying/matching a password — whose body is a plain
@@ -27,6 +32,9 @@
  *       or the function is called with a `<record>.password` field. A
  *       confirm-named operand (`confirmPassword`, `verify`, `repeat`) is a
  *       signup form checking two inputs, never a stored comparison.
+ *       The other side may be the request's own field (GT-F.16):
+ *       `user.password === req.body.password`, either order. A configured
+ *       shared secret (`config.password`) is not a stored user record.
  *
  *   weak-password-policy        the regex a password is VALIDATED with
  *       (`<NAME>.test(<password-named value>)` in the same file) is a pure
@@ -51,6 +59,7 @@
 
 const { maskSource } = require('./source-strip');
 const { findFunctions, matchForward } = require('./js-functions');
+const { valueIsRequestPassword, boundFromRequest, storedFieldVersusRequest, NOT_A_RECORD_RE } = require('./password-request');
 
 const PASSWORD_NAME = 'password|passwd|pass|pwd';
 const PASSWORD_IDENT_RE = new RegExp(`^(?:${PASSWORD_NAME})$`, 'i');
@@ -132,15 +141,25 @@ function findPlaintextStored(raw, masked, fns, repoHashes = false) {
     const keyAt = m.index + m[1].length;
     const key = m[2];
     let value = key;
-    const after = masked.slice(keyAt + key.length).match(/^\s*:\s*([A-Za-z_$][\w$]*)\s*(?=[,}])/);
+    const tail = masked.slice(keyAt + key.length);
+    const after = tail.match(/^\s*:\s*([A-Za-z_$][\w$]*)\s*(?=[,}])/);
+    // `password: req.body.password` — the request's own field (src/core/password-request.js).
+    const fromRequest = !after && valueIsRequestPassword(tail, PASSWORD_NAME);
     if (after) value = after[1];
-    else if (/^\s*:/.test(masked.slice(keyAt + key.length))) continue; // `password: <expression>` — not the raw value
-    if (!PASSWORD_IDENT_RE.test(value)) continue;
-    const fn = enclosingFn(fns, keyAt);
-    if (!fn || !fn.params.includes(value)) continue;
+    else if (!fromRequest && /^\s*:/.test(tail)) continue; // `password: <expression>` — not the raw value
+    if (!fromRequest && !PASSWORD_IDENT_RE.test(value)) continue;
+    const found = enclosingFn(fns, keyAt);
+    // A request password needs no parameter: a top-level script reads it as well.
+    const fn = found || (fromRequest ? { params: [], bodyStart: 0, bodyEnd: masked.length - 1 } : null);
+    if (!fn) continue;
     const body = masked.slice(fn.bodyStart, fn.bodyEnd + 1);
-    // The raw parameter, never reassigned before use (`password = await hash(password)`).
-    if (new RegExp(`(?:^|[^.\\w$])${value}\\s*=(?!=)`).test(body)) continue;
+    // The raw value: a parameter, or a local bound straight from the request;
+    // never reassigned before use (`password = await hash(password)`).
+    if (!fromRequest) {
+      if (fn.params.includes(value)) {
+        if (new RegExp(`(?:^|[^.\\w$])${value}\\s*=(?!=)`).test(body)) continue;
+      } else if (!boundFromRequest(body, value)) continue;
+    }
     // Which object literal holds the property, and is IT persisted?
     let open = -1;
     let depth = 0;
@@ -173,7 +192,7 @@ function findPlaintextStored(raw, masked, fns, repoHashes = false) {
     out.push({
       rule: 'plaintext-password-stored',
       line: lineOf(raw, keyAt),
-      message: `the \`${value}\` parameter is written to the database as received — no bcrypt/scrypt/argon2/pbkdf2 call anywhere in this file (an unused import does not hash). Anyone who reads the table reads every password (CWE-256)`,
+      message: `${fromRequest ? 'the request\'s password field' : `the \`${value}\` ${fn.params.includes(value) ? 'parameter' : 'value from the request'}`} is written to the database as received — no bcrypt/scrypt/argon2/pbkdf2 call anywhere in this file (an unused import does not hash). Anyone who reads the table reads every password (CWE-256)`,
       fix: 'Store a slow salted hash instead: `password: await bcrypt.hash(password, 12)` (or argon2id / scrypt), and compare with `bcrypt.compare` at login.',
     });
   }
@@ -251,6 +270,14 @@ function findPlaintextCompare(raw, masked) {
     const record = m[1] || m[4];
     if (/^(?:req|request|body|ctx|params|query|form|input|data|args|options|opts|this)$/i.test(record)) continue;
     push(m.index, `\`${record}.password\` is compared to the submitted password with \`===\` — the stored value is the plaintext password (CWE-256)`);
+  }
+  // 3. `<record>.password === req.body.password` — a stored field against the
+  // request's own field (src/core/password-request.js), in either order.
+  const REQUEST_RE = new RegExp(storedFieldVersusRequest(PASSWORD_NAME), 'gi');
+  while ((m = REQUEST_RE.exec(masked)) !== null) {
+    const record = m[1] || m[2];
+    if (NOT_A_RECORD_RE.test(record)) continue;
+    push(m.index, `\`${record}.password\` is compared to \`req.body.password\` with \`===\` — the stored value is the plaintext password (CWE-256) and the comparison leaks its length by timing (CWE-208)`);
   }
   return out;
 }

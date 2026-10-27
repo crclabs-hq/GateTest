@@ -123,6 +123,17 @@ const SENSITIVE_RE =
 const OBJECT_DUMP_RE =
   /^(req|request|body|payload|user|member|account|profile|customer|headers?|cookies?|authHeader|session|formData|formdata)$/i;
 
+// A member chain read whole in a template hole: `${req.body.password}`,
+// `${user.password}`, `${a?.b.c}`. A call (`${redact(x)}`), an operator
+// (`${x ? 'set' : 'unset'}`) or a computed key is not a chain, so a redacted
+// or summarised value stays quiet.
+const CHAIN_HOLE_RE = /\$\{\s*((?:[A-Za-z_$][\w$]*\s*\??\.\s*)+[A-Za-z_$][\w$]*)\s*\}/g;
+// The last segment of a chain that names a credential wherever it sits. Not
+// `token` / `session` / `auth` / `pass` / `pin` on their own: `${err.token}` is
+// a lexer token and `${result.pass}` a test verdict — those need a request root.
+const CREDENTIAL_TAIL_RE = /^(?:password|passwd|pwd|userPassword|user_password|secret|clientSecret|client_secret|apiKey|api_key|accessToken|access_token|refreshToken|refresh_token|idToken|id_token|privateKey|private_key|authorization|creditCard|credit_card|cardNumber|card_number|cvv|cvc|ssn)$/i;
+const REQUEST_ROOT_RE = /^(?:req|request)$/i;
+
 // JS logger call shapes (method name is captured to produce a good
 // error message).
 const JS_LOGGER_CALL_RE =
@@ -327,6 +338,26 @@ class LogPiiModule extends BaseModule {
         // shaped field access, not object dumps) don't FP.
         if (arg.startsWith('`')) {
           const interp = Array.from(arg.matchAll(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g));
+          // A member chain in the hole names its value by its LAST segment
+          // (GT-F.16): `${req.body.password}`, `${user.password}`.
+          let chainHit = null;
+          for (const c of arg.matchAll(CHAIN_HOLE_RE)) {
+            const segs = c[1].split(/\s*\??\.\s*/);
+            const tail = segs[segs.length - 1];
+            if (CREDENTIAL_TAIL_RE.test(tail) || (REQUEST_ROOT_RE.test(segs[0]) && SENSITIVE_RE.test(tail))) { chainHit = segs.join('.'); break; }
+          }
+          if (chainHit) {
+            result.addCheck(`log-pii:sensitive-interp:${rel}:${i + 1}`, false, {
+              severity: errSev,
+              message: `Logger ${method}() template-string interpolates sensitive value "${chainHit}" — plaintext credential / PII leak to log aggregation`,
+              file: rel,
+              line: i + 1,
+              method,
+              identifier: chainHit,
+            });
+            issues += 1;
+            continue;
+          }
           for (const intr of interp) {
             const ident2 = intr[1];
             if (SENSITIVE_RE.test(ident2)) {
