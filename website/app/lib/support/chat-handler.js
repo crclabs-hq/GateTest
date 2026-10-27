@@ -63,16 +63,42 @@ const MIN_WORDS_FOR_UNSUPPORTED_TICKET = 3;
 
 /**
  * A message the agent did not positively understand (default-deny.js) files a
- * ticket when it has at least this many words: "hi" is a greeting, not a
- * case, and the reply still gives the support address.
+ * ticket when it has at least this many words.
  */
 const MIN_WORDS_FOR_NOT_UNDERSTOOD_TICKET = 2;
+
+/**
+ * Round 3 of PR 7291: a message of ONE word ("paise", "cashback", "payback",
+ * "paisa") or of a symbol ("£") may be a money request in a word the agent does
+ * not read, and the two-word minimum left it with the address only and no
+ * ticket. The rule is turned round, in the direction of default-deny: a short
+ * message files a ticket UNLESS it is a greeting or an acknowledgement - the
+ * closed list below, every entry of which says nothing and asks nothing - or
+ * has no letter, number or symbol in it at all ("?", "..."). The reply still
+ * gives the address either way; the tickets a flood of one-word messages could
+ * open are bounded by the not_understood sub-cap and sit outside the money
+ * reserve (budget.js).
+ */
+const ACKNOWLEDGEMENTS = Object.freeze(new Set([
+  'hi', 'hii', 'hiya', 'hello', 'hellooo', 'hey', 'heya', 'yo', 'sup', 'hola', 'bonjour', 'salut', 'hallo', 'ciao', 'ola', 'namaste', 'aloha',
+  'thanks', 'thank', 'thx', 'ty', 'cheers', 'merci', 'gracias', 'danke', 'obrigado', 'grazie',
+  'ok', 'okay', 'k', 'kk', 'yes', 'yep', 'yeah', 'no', 'nope', 'bye', 'goodbye', 'test', 'testing', 'ping',
+  '你好', '您好', 'こんにちは', '안녕', '안녕하세요',
+]));
+
+/** Is this message empty of content, or only a greeting or an acknowledgement? */
+function saysNothing(message) {
+  const text = String(message || '').normalize('NFKC');
+  if (!/[\p{L}\p{N}\p{S}]/u.test(text)) return true;
+  const words = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return ACKNOWLEDGEMENTS.has(words);
+}
 
 /** Does this hand-off file a ticket by itself? */
 function filesTicket(handoff, message) {
   if (!handoff || !TICKET_REASONS.includes(handoff.reason)) return false;
   if (handoff.reason === 'unsupported_language') return wordCount(message) >= MIN_WORDS_FOR_UNSUPPORTED_TICKET;
-  if (handoff.reason === 'not_understood') return wordCount(message) >= MIN_WORDS_FOR_NOT_UNDERSTOOD_TICKET;
+  if (handoff.reason === 'not_understood') return wordCount(message) >= MIN_WORDS_FOR_NOT_UNDERSTOOD_TICKET || !saysNothing(message);
   return true;
 }
 
