@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { refHeaders } from "@/app/lib/adoption-client";
 
 /**
  * "Save this scan" on a free-scan result (onboarding audit 05-synthesis.md
@@ -110,7 +111,7 @@ export default function SaveScan({ scanId, shareToken }: { scanId?: string; shar
     try {
       const r = await fetch("/api/scans/claim", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...refHeaders() },
         body: JSON.stringify({ t: shareToken }),
       });
       const body = (await r.json().catch(() => ({}))) as { state?: string; login?: string };

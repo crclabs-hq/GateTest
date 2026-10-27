@@ -22,6 +22,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
+import { trackFunnel } from "@/app/lib/adoption-track";
 import { csrfOk, currentSessionEmail, sessionSecret } from "@/app/lib/password-auth-http";
 import { CLAIM_COOKIE, claimCookieHeader, claimStore, pendingClaim, saveClaim, type Claim } from "@/app/lib/scan-claim-server";
 
@@ -61,13 +62,15 @@ export async function POST(req: NextRequest) {
 
   const email = await currentSessionEmail();
   if (email) {
-    return (await saveClaim(claim, email))
-      ? answer(200, { state: "saved", scanId: claim.scanId })
-      : answer(503, { state: "cannot_tell", scanId: claim.scanId });
+    if (!(await saveClaim(claim, email))) return answer(503, { state: "cannot_tell", scanId: claim.scanId });
+    // GT-D.1: playground -> claim. Booked once per scan, whichever door it came through.
+    await trackFunnel(req, "claim", { kind: "scan", id: claim.scanId });
+    return answer(200, { state: "saved", scanId: claim.scanId });
   }
 
   const signed = claimLib.signClaim(claim, secret);
   if (!signed) return answer(503, { state: "unavailable" });
+  await trackFunnel(req, "claim", { kind: "scan", id: claim.scanId });
   const res = answer(200, { state: "pending", scanId: claim.scanId, login: loginFor(claim.scanId) });
   res.headers.set("Set-Cookie", claimCookieHeader(signed));
   return res;

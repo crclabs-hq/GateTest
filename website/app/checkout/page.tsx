@@ -15,6 +15,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
+import { refHeaders } from "@/app/lib/adoption-client";
 
 const REPO_FREE_TIERS = new Set(["mcp"]);
 const URL_TIERS = new Set(["web_scan", "wp_health"]);
@@ -94,7 +95,7 @@ function CheckoutOpen() {
     try {
       const res = await fetch("/api/checkout", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...refHeaders() },
         body: JSON.stringify(body),
       });
       const data = (await res.json()) as { checkoutUrl?: string; error?: string; code?: string };

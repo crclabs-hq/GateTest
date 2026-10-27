@@ -384,7 +384,10 @@ paths or repo names). Switch it with `GATETEST_TELEMETRY=1|0` or
 `"telemetry": true|false` in `.gatetest.json` (`GATETEST_NO_TELEMETRY=1` still
 works as an alias for off); `gatetest --telemetry-status` prints the current
 setting, which switch decided it and the host. The first run prints exactly what
-is sent, once. Uploads go only to `gatetest.io`: a `GATETEST_TELEMETRY_URL` (or a
+is sent, once. The upload also carries one anonymous install id, a random UUID at
+`~/.gatetest/install-id` that is created only while telemetry is on and is never
+derived from your machine, user, paths or repositories; delete the file to reset
+it. Uploads go only to `gatetest.io`: a `GATETEST_TELEMETRY_URL` (or a
 base-URL override) on any other host is refused unless you set
 `GATETEST_TELEMETRY_ALLOW_HOST=1`, which is how a self-hoster points it at their
 own ingest. The AI-backed fix paths are opt-in and need

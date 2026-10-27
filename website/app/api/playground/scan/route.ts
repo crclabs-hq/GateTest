@@ -27,6 +27,7 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runScan } from "@/app/lib/scan-executor";
+import { trackFunnel } from "@/app/lib/adoption-track";
 import { resolveBaseBranchSha, resolveRepoAuth } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
@@ -115,6 +116,9 @@ export async function POST(req: NextRequest) {
   }
 
   const scanId = `scn_${crypto.randomBytes(9).toString("hex")}`;
+  // GT-D.1: the first step of playground -> claim -> checkout, booked with the
+  // channel the visitor arrived by. Best effort; never fails the scan.
+  await trackFunnel(req, "playground", { kind: "scan", id: scanId });
   const result = await runScan(repoUrl, freeSuite.FREE_SUITE_TIER);
 
   // Every finding banded by the severity map, most severe first; the grade

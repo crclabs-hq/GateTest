@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { siteUrl, badgeUrl as badgeUrlFor } from "@/app/lib/site-url";
+import { withRef } from "@/app/lib/attribution";
 import CopyButton from "@/app/components/CopyButton";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
@@ -64,7 +65,7 @@ export default function BadgePage() {
   // comes from site-url, never a literal (the Bible: THE DOMAIN).
   const exampleRepo = "crclabs-hq/GateTest";
   const badgeUrl    = badgeUrlFor(`/badge/${exampleRepo}.svg`);
-  const target      = siteUrl("/playground");
+  const target      = withRef(siteUrl("/playground"), "badge");
   const markdownEmbed = `[![GateTest](${badgeUrl})](${target})`;
   const htmlEmbed     = `<a href="${target}"><img src="${badgeUrl}" alt="GateTest"></a>`;
   const rstEmbed      = `.. image:: ${badgeUrl}\n   :target: ${target}\n   :alt: GateTest`;

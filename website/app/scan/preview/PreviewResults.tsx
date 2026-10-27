@@ -4,6 +4,7 @@ import { useState } from "react";
 import { CLI_QUICK_COMMAND, INSTALL_SCRIPT_CMD, distribution } from "@/app/lib/distribution";
 import Link from "next/link";
 import { siteUrl, badgeUrl as badgeUrlFor } from "@/app/lib/site-url";
+import { withRef } from "@/app/lib/attribution";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import { FindingWrong } from "@/app/components/FindingWrong";
@@ -109,7 +110,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
     return /^[\w.-]+\/[\w.-]+$/.test(slug) ? slug : null;
   })();
   const badgeImage = repoSlug ? badgeUrlFor(`/badge/${repoSlug}.svg`) : "";
-  const badgeMarkdown = repoSlug ? `[![GateTest](${badgeImage})](${siteUrl(`/score/${repoSlug}`)})` : "";
+  const badgeMarkdown = repoSlug ? `[![GateTest](${badgeImage})](${withRef(siteUrl(`/score/${repoSlug}`), "badge")})` : "";
   const hasErrors = result.findings?.some((f) => f.severity === "error");
   const issueCount = result.total ?? 0;
   // What ran, counted from the API's own list; until 2026-10-15 this card

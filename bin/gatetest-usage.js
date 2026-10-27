@@ -35,6 +35,7 @@
 'use strict';
 
 const { apiBaseUrl, siteUrl, siteHost } = require('../src/core/site-url');
+const { withRef } = require('../src/core/attribution');
 const { isOffline } = require('../src/core/offline');
 
 const KEY_ENV = 'GATETEST_API_KEY';
@@ -51,12 +52,12 @@ const USAGE_HELP = `
 
   Your usage meter: scans, fixes, findings, AI tokens and estimated cost
   across every GateTest surface — the same report the dashboard shows at
-  ${siteUrl('/dashboard/usage')}. BYOK runs (your own model API key) and
+  ${withRef(siteUrl('/dashboard/usage'), 'cli')}. BYOK runs (your own model API key) and
   metered runs (a GateTest key) are listed separately and never mixed.
 
   AUTH
     Reads ${KEY_ENV} — your gt_live_ REST API key (the key the
-    /api/v1 endpoints take). Request one at ${siteUrl('/docs/api')}.
+    /api/v1 endpoints take). Request one at ${withRef(siteUrl('/docs/api'), 'cli')}.
     Without a key nothing is printed and the exit code is 2: this command
     never shows zeros for an account it could not identify.
 
@@ -112,13 +113,13 @@ function resolveApiKey(args, env = process.env) {
   const source = fromFlag ? '--key' : KEY_ENV;
   if (!key) {
     return {
-      error: `gatetest usage: not signed in — set ${KEY_ENV} to your ${KEY_PREFIX} API key (or pass --key). Request a key at ${siteUrl('/docs/api')}. Nothing was reported.`,
+      error: `gatetest usage: not signed in — set ${KEY_ENV} to your ${KEY_PREFIX} API key (or pass --key). Request a key at ${withRef(siteUrl('/docs/api'), 'cli')}. Nothing was reported.`,
     };
   }
   if (!key.startsWith(KEY_PREFIX)) {
     const kind = key.startsWith('gtmcp_') ? 'a hosted-MCP subscription key' : 'not a REST API key';
     return {
-      error: `gatetest usage: ${source} is ${kind} — the usage API needs a ${KEY_PREFIX} key. Request one at ${siteUrl('/docs/api')}. Nothing was reported.`,
+      error: `gatetest usage: ${source} is ${kind} — the usage API needs a ${KEY_PREFIX} key. Request one at ${withRef(siteUrl('/docs/api'), 'cli')}. Nothing was reported.`,
     };
   }
   return { key, source };
@@ -293,7 +294,7 @@ function formatUsageTable(report, opts = {}) {
   }
 
   lines.push('');
-  lines.push(`  Full history and per-day charts: ${siteUrl('/dashboard/usage')}`);
+  lines.push(`  Full history and per-day charts: ${withRef(siteUrl('/dashboard/usage'), 'cli')}`);
   return lines;
 }
 
