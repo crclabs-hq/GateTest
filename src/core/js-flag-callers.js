@@ -44,9 +44,10 @@
  * The caller scan reads calls written as code. A file that can call the
  * function some other way proves nothing (review of #6980 round 5, c33/c34):
  * code built from a string — the eval forms this file matches (direct, aliased,
- * `(0, eval)`, `globalThis.eval`; NOT computed names such as
- * `globalThis["eval"]`, see the backlog note on PR 6991), the Function
- * constructor (called or constructed), a string handed to
+ * `(0, eval)`, `globalThis.eval`; and, since GT-F.18, the same names reached
+ * through a COMPUTED key — `globalThis["ev" + "al"]`, `window[key]` with
+ * `key` bound to a constant — which src/core/js-computed-calls.js folds), the
+ * Function constructor (called or constructed), a string handed to
  * `setTimeout` / `setInterval` / `setImmediate` — names the function inside a
  * literal the mask blanks; `arguments.callee` (or `arguments["callee"]`)
  * calls the running function with no name at all; `with (…)` resolves names
@@ -56,6 +57,7 @@
 
 const { matchForward } = require('./js-functions');
 const { functionParams, flagWrittenOn, enclosingBlocks, FALSY_LITERAL_RE, esc } = require('./js-flag-owner');
+const { computedHiddenCall } = require('./js-computed-calls');
 
 const MAX_DEPTH = 24;
 // A file that is a module: its top-level functions are not globals.
@@ -215,7 +217,7 @@ function callersLeaveOff(state, info, index, keys, depth, seen) {
 
 function callersLeaveOffOnce(state, info, index, keys, depth, seen) {
   if (info.exported) return false;
-  if (state.hiddenCall === undefined) state.hiddenCall = HIDDEN_CALL_RE.test(state.code);
+  if (state.hiddenCall === undefined) state.hiddenCall = HIDDEN_CALL_RE.test(state.code) || computedHiddenCall(state);
   if (state.hiddenCall) return false;
   if (enclosingBlocks(state.blocks, info.nameAt).length === 0 && !MODULE_RE.test(state.code)) return false;
   for (const m of mentions(state.code, info.fnName, info.nameAt)) {
