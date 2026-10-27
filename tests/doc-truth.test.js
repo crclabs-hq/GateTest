@@ -16,7 +16,7 @@
  * the lie in it must report it, and the true text beside it must stay quiet. The controls plant
  * their lies from the generated truth, so they cannot rot into typed numbers.
  *
- * Allow-lists are shrink-only: today's real doc bugs are LISTED, not edited from here. A new
+ * Allow-lists (in scripts/ops/doc-truth.js) are shrink-only: today's real doc bugs are LISTED, not edited from here. A new
  * problem fails; a listed problem that has been fixed also fails until its entry is deleted.
  */
 
@@ -29,49 +29,14 @@ const dt = require('../scripts/ops/doc-truth');
 const ROOT = path.resolve(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-/* Real doc bugs the check finds, each to be fixed and then deleted here. Empty since 2026-10-26: the first run found 3 (CLAUDE.md x2, PULL-DEPLOY.md) and they were fixed in the same PR. */
-const KNOWN_STALE = [];
-
-/* Dated 2026-10-26. Not stale, not checkable here: another repo's file, a file the reader is told to create, a deleted file named as history, an illustration. */
-const NOT_IN_THIS_TREE = [
-  { doc: 'docs/ops/off-github.md', cited: 'src/lib/workflow-token.ts:437', lines: [52], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'docs/RUNNER.md:264', lines: [52], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'src/lib/run-timeouts.ts:29', lines: [53], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'docs/RUNNER.md:77', lines: [54, 152], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'src/lib/local-composite-actions.ts:99', lines: [54, 152], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'src/__tests__/actions-runtime-compat.test.ts', lines: [55], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'docs/RUNNER.md', lines: [56, 128], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'src/lib/repo-tokens.ts', lines: [57], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'src/lib/uses-dispatch.ts:20', lines: [64, 152], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'src/lib/workflow-dag.ts:41', lines: [71], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'src/lib/push-workflow-sync.ts:285', lines: [72], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'scripts/run.sh', lines: [79], reason: 'the thin action in the Gluecron mirror repo' },
-  { doc: 'docs/ops/off-github.md', cited: 'medic-heartbeat.yml', lines: [127], reason: 'a deleted workflow, named as history' },
-  { doc: 'docs/ops/off-github.md', cited: 'docs/RUNNER.md:69', lines: [151], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'docs/handoff/2026-10-14-gluecron-overnight.md:45', lines: [153], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/ops/off-github.md', cited: 'src/lib/workflow-run-webhook.ts', lines: [153], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'src/lib/deploy-token-api.ts', lines: [108], reason: 'other repo (Gluecron)' },
-  { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'gatetest-web.service', lines: [315], reason: 'the legacy single unit on the box, named as what is being migrated from' },
-  { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'scripts/deploy/RECOVER_REQUEST', lines: [606], reason: 'a file the operator is told to commit to request a recovery' },
-  { doc: 'integrations/marketplace/listing.md', cited: 'docs/GITHUB-MARKETPLACE-LISTING.md', lines: [4], reason: 'a deleted draft, named as history' },
-  { doc: 'integrations/marketplace/listing.md', cited: 'docs/marketplace-listing.md', lines: [5], reason: 'a deleted draft, named as history' },
-  { doc: 'integrations/marketplace/listing.md', cited: 'docs/marketplace/listing-draft.md', lines: [5], reason: 'a deleted draft, named as history' },
-  { doc: 'docs/ops/WORK-CLAIMS.md', cited: 'src/lib/agent-multiplayer.ts', lines: [21], reason: 'other repo (Gluecron)' },
-  { doc: 'CLAUDE.md', cited: 'docs/BUILD_BIBLE.md', lines: [384], reason: 'other repo (Vapron)' },
-  { doc: 'CLAUDE.md', cited: 'src/hooks/post-receive.ts', lines: [385], reason: 'other repo (Gluecron.com)' },
-  { doc: 'CLAUDE.md', cited: '.github/workflows/gatetest-gate.yml', lines: [407], reason: 'what the installer writes into a PROTECTED repo' },
-  { doc: 'docs/DOCTRINE.md', cited: 'src/index.html', lines: [91], reason: 'an illustration of a substring false match' },
-  { doc: 'docs/DOCTRINE.md', cited: 'src/latest/', lines: [106], reason: 'an illustration of a substring false match' },
-];
-
+// The docs each checker reads and the dated, shrink-only allow-lists have one home, scripts/ops/doc-truth.js,
+// so the nightly audit (scripts/ops/docs-audit.js) and this file apply the same lists.
+const { KNOWN_STALE, NOT_IN_THIS_TREE, CADENCE_DOCS, BIND_DOCS, citeKey } = dt;
 const LISTS = [['KNOWN_STALE', KNOWN_STALE], ['NOT_IN_THIS_TREE', NOT_IN_THIS_TREE]];
-const allowed = LISTS.flatMap(([, list]) => list).map((e) => ({ key: `${e.doc}|${e.cited}`, count: e.lines.length }));
-const citeKey = (c) => `${c.doc}|${c.cited}`;
+const allowed = dt.allowedCitations();
 
-const LIVING_PATHS = JSON.parse(read('docs/LIVING-DOCS.json')).docs.map((d) => d.path);
-const CITE_DOCS = [...new Set([...LIVING_PATHS, 'CLAUDE.md', 'docs/DOCTRINE.md', 'docs/ENGINEERING_STANDARD.md'])];
-const CADENCE_DOCS = ['docs/ops/off-github.md', 'CLAUDE.md'];
-const BIND_DOCS = ['CLAUDE.md', 'docs/ops/TALLRIG-ONBOARDING-MANIFEST.md', 'docs/deploy/PULL-DEPLOY.md'];
+const LIVING_PATHS = dt.livingPaths(ROOT);
+const CITE_DOCS = dt.citeDocs(ROOT);
 
 /* ------------------------------------------------------------------ 1. workflow cadences */
 
@@ -206,6 +171,38 @@ describe('doc truth 2: the bind address docs state is the one the code uses', ()
     assert.equal(dt.bindProblems('d', wrapped, truth).length, 1);
   });
 
+  it('control pairs: "listens on", "bound to", an unbackticked "binds" and a -H flag are claims too (GT-P.5)', () => {
+    const hp = `${truth.unitHost}:${truth.tickPort}`;
+    const lie = `127.0.0.1:${truth.tickPort}`;
+    const phrasings = {
+      'listens on `ip:port`': (v) => `The site listens on \`${v}\` behind the gateway.`,
+      'listening on `ip:port`': (v) => `It is listening on \`${v}\` today.`,
+      'bound to ip:port': (v) => `The web unit is bound to ${v} on the box.`,
+      'binds ip:port, unbackticked': (v) => `Today the service binds ${v} and nothing else.`,
+      'a -H flag': (v) => `Start it with \`next start -H ${v.split(':')[0]}\` on the box.`,
+    };
+    for (const [name, say] of Object.entries(phrasings)) {
+      assert.equal(dt.bindClaims(say(hp)).length, 1, `${name}: the true statement was not even extracted`);
+      assert.deepEqual(dt.bindProblems('d', say(hp), truth), [], `${name}: the true address was reported`);
+      assert.equal(dt.bindProblems('d', say(lie), truth).length, 1, `${name}: a planted loopback address was not caught`);
+    }
+    // The port is compared when the phrasing carries one.
+    assert.equal(dt.bindProblems('d', `Bound to ${truth.unitHost}:${Number(truth.tickPort) + 7}.`, truth).length, 1);
+  });
+
+  it('control pair: a rule or a target is not a claim (negated verb, "bind", "binding")', () => {
+    for (const rule of [
+      'The proxy must not be bound to 0.0.0.0 on this box.',
+      'The service never listens on `0.0.0.0`.',
+      'Never bind 0.0.0.0, never bind ports 80/443.',
+      'Runtime: systemd service on shared bare metal, binding **127.0.0.1 only**.',
+    ]) {
+      assert.deepEqual(dt.bindClaims(rule), [], rule);
+    }
+    // ...and the claim beside a rule in the same text is still found.
+    assert.equal(dt.bindClaims('Never bind 0.0.0.0. Today it binds 127.0.0.1:3000.').length, 1);
+  });
+
   it('control pair: a documented *_HOST default must equal the script default', () => {
     const [name, host] = Object.entries(truth.defaults)[0];
     assert.deepEqual(dt.bindProblems('d', `| \`${name}\` | \`${host}\` | the bind host |`, truth), []);
@@ -272,6 +269,40 @@ describe('doc truth 3: every backticked repo path in a living doc is in the tree
       '```', 'cat `docs/in-a-fence-only-71aa.md`', '```',
     ].join('\n');
     assert.deepEqual(dt.brokenCitations('d', text, { root: ROOT, topLevel }), []);
+  });
+
+  it('control pair: a markdown link to a repo path is a citation; a broken one is caught (GT-P.5)', () => {
+    const here = (doc, text) => dt.brokenCitations(doc, text, { root: ROOT, topLevel });
+    const real = LIVING_PATHS[0];
+    assert.deepEqual(here('CLAUDE.md', `See [the inventory](${real}).`), [], 'a link to a real path was reported');
+    assert.deepEqual(here('CLAUDE.md', `![shot](${real} "a title") and [again](<${real}#section>)`), []);
+    const bad = here('CLAUDE.md', 'See [the plan](docs/ops/no-such-doc-3c7e.md) and [more](docs/ops/no-such-dir-3c7e/).');
+    assert.deepEqual(bad.map((b) => b.cited), ['docs/ops/no-such-doc-3c7e.md', 'docs/ops/no-such-dir-3c7e/']);
+    assert.match(bad[0].message, /cites `docs\/ops\/no-such-doc-3c7e\.md`/);
+    // A relative link resolves against the doc's own directory, as a renderer does.
+    const sibling = path.posix.basename(real);
+    assert.deepEqual(here(real, `[next to it](./${sibling}) and [up](../../CLAUDE.md)`), []);
+    assert.deepEqual(here(real, '[gone](./no-such-sibling-3c7e.md)').map((b) => b.cited), ['./no-such-sibling-3c7e.md']);
+    // A path cited both ways on one line is one citation.
+    assert.equal(dt.citedPaths(`[\`${real}\`](${real})`, topLevel).length, 1);
+  });
+
+  it('control pair: URLs, anchors, mail, site routes, fenced links and paths that leave the repo are not citations', () => {
+    const text = [
+      '[site](https://gatetest.io/docs/x.md) [anchor](#how-it-works) [mail](mailto:support@gatetest.io)',
+      '[route](/api/scan/fix) [up](../../../outside/x.md) [empty]() [ph](docs/releases/vX.Y.Z.md)',
+      '```', '[in a fence](docs/ops/only-in-a-fence-4d2a.md)', '```',
+    ].join('\n');
+    assert.deepEqual(dt.brokenCitations('docs/ops/x.md', text, { root: ROOT, topLevel }), []);
+  });
+
+  it('control pair: a one-segment file name with a known extension is a citation (found by name, like a unit)', () => {
+    const here = (text) => dt.brokenCitations('d', text, { root: ROOT, topLevel });
+    assert.deepEqual(here('See `package.json`, `CLAUDE.md` and `deploy-on-box.sh`.'), [], 'a real root file or script was reported');
+    assert.deepEqual(here('See `no-such-root-file-5e1b.json` and `NOPE_5E1B.md:12`.').map((b) => b.cited), ['no-such-root-file-5e1b.json', 'NOPE_5E1B.md:12']);
+    // An extension alone, a dotted word and a domain are not file names.
+    assert.deepEqual(here('The `.md` and `.js` extensions, `Next.js`, `gatetest.io`.'), []);
+    assert.deepEqual(dt.citedPaths('`package.json`', topLevel).map((c) => c.path), ['package.json']);
   });
 
   it('control: a line-number suffix is stripped; a bare unit name is found by name, a template instance by its template', () => {
