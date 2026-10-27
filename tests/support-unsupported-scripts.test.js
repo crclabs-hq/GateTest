@@ -303,15 +303,24 @@ describe('review a8c5a4b8: unsupported_language tickets have their own cap', () 
     assert.equal(r.body.handoff.ticket, 'filed');
   });
 
-  it('fewer than 3 words: a person is named, no ticket is filed', async () => {
-    for (const m of ['Привет', 'верните деньги', 'ขอเงิน']) {
+  // Round 4 of PR 7291: the three-word minimum is gone ("верните деньги" is a refund request in two words). A greeting or an
+  // acknowledgement in its own script says nothing and files nothing; any other one- or two-word message files, like "paise" does.
+  it('fewer than 3 words: a greeting in the script names a person and files nothing; anything else files a ticket', async () => {
+    for (const m of ['Привет', 'Спасибо', 'مرحبا', 'नमस्ते', 'สวัสดี', 'Здравствуйте']) {
+      const sql = supportSql(); const deliver = mail();
+      const r = await turn(sql, { message: m, ip: '198.51.100.20', deliver });
+      assert.equal(r.body.handoff.reason, 'unsupported_language', m);
+      assert.equal(r.body.handoff.ticket, 'none', m);
+      assert.ok(r.body.text.includes(SUPPORT_EMAIL));
+      assert.equal(deliver.sent.length, 0, m);
+    }
+    for (const m of ['верните деньги', 'ขอเงิน', 'Возврат', 'استرداد']) {
       assert.ok(wordCount(m) < 3, m);
       const sql = supportSql(); const deliver = mail();
       const r = await turn(sql, { message: m, ip: '198.51.100.20', deliver });
-      assert.equal(r.body.handoff.reason, 'unsupported_language');
-      assert.equal(r.body.handoff.ticket, 'none');
-      assert.ok(r.body.text.includes(SUPPORT_EMAIL));
-      assert.equal(deliver.sent.length, 0);
+      assert.equal(r.body.handoff.reason, 'unsupported_language', m);
+      assert.equal(r.body.handoff.ticket, 'filed', m);
+      assert.equal(deliver.sent.length, 1, m);
     }
     assert.ok(wordCount('ขอเงินคืน GateTest') >= 3, 'Thai is segmented into words');
   });

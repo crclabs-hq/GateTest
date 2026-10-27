@@ -105,6 +105,31 @@ const TICKET_SUB_CAPS = Object.freeze({
 });
 
 /**
+ * The not_understood details that may be a person's money case (default-deny.js nonTemplateDenial, plus a short message):
+ * the commerce was asked about outside an answer-template, a money word, an unread amount or symbol, "I never ...", the
+ * customer's own purchase or plan. They file under the MONEY reserve, never under the not_understood sub-cap: a flood of
+ * messages the agent merely did not read must not use up the tickets for these (round 4 of PR 7291: after 100
+ * not_understood messages, a personal-matter, complaint-shape, unread-symbols, commerce or one-word money message was
+ * dropped to "e-mail us" because it shared the sub-cap). Details not listed here (no-confident-match, unread-words,
+ * the model's own) are the sub-cap's.
+ */
+const MONEY_ELIGIBLE_DETAILS = Object.freeze(['money-question', 'commerce-not-template', 'money-facts-only', 'personal-matter', 'complaint-shape', 'unread-symbols']);
+
+/**
+ * The reason whose caps a hand-off's ticket is tested against: the hand-off's own, except that a not_understood
+ * hand-off that may be a money case files as money_action (the money reserve). `short`: the message is one or two words
+ * ("paise", "cashback", "£") - it may be a money request in a word the agent does not read, so it is money-eligible too.
+ *
+ * @param {{ reason: string, detail?: string }|null} handoff
+ * @param {{ short?: boolean }} [opts]
+ */
+function ticketCapReason(handoff, { short = false } = {}) {
+  if (!handoff || typeof handoff.reason !== 'string') return null;
+  if (handoff.reason !== 'not_understood') return handoff.reason;
+  return short || MONEY_ELIGIBLE_DETAILS.includes(handoff.detail) ? 'money_action' : 'not_understood';
+}
+
+/**
  * The ticket caps for a hand-off reason; a nonsense value counts as 0 (no
  * automatic tickets). `sub` is that reason's own sub-cap, or null. `global` is
  * the shared daily cap this reason is tested against: the whole of it for a
@@ -359,6 +384,8 @@ module.exports = {
   DEFAULT_MAX_TICKETS_PER_DAY,
   DEFAULT_MAX_TICKETS_PER_IP_PER_DAY,
   supportTicketCaps,
+  ticketCapReason,
+  MONEY_ELIGIBLE_DETAILS,
   TICKET_SUB_CAPS,
   MONEY_TICKET_RESERVE_SHARE,
   MAX_UNSUPPORTED_TICKETS_PER_DAY_ENV,

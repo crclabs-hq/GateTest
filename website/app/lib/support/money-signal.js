@@ -28,6 +28,8 @@
  * one definition of "cancelling a scan moves no money".
  */
 
+const { editDistance, TIER_WORD_SOURCE } = require('./commerce');
+
 // Cancelling a scan, a job or a run moves no money ("how do I cancel a
 // running scan?"), so "cancel" followed by one of those is not a money term.
 // "cancel my scan subscription" cancels what is paid for (fix/support-heldout).
@@ -146,21 +148,6 @@ const MONEY_TYPOS = new Set(['mony', 'monney', 'mnoey', 'moeny', 'monei', 'monie
 const skeletonOf = (w) => w.replace(/[aeiouy]/g, '').replace(/(.)\1+/g, '$1');
 const collapse = (w) => w.replace(/(.)\1+/g, '$1');
 
-/** Optimal-string-alignment distance, stopping past `max`. */
-function distance(a, b, max) {
-  if (Math.abs(a.length - b.length) > max) return max + 1;
-  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...new Array(b.length).fill(0)]);
-  for (let j = 1; j <= b.length; j++) d[0][j] = j;
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
-    }
-  }
-  return d[a.length][b.length];
-}
-
 /** A word that is a money stem misspelt: one edit away (five letters or more), or the stem with vowels or repeats dropped. */
 function misspeltMoneyWord(word) {
   const w = String(word || '').toLowerCase();
@@ -172,7 +159,7 @@ function misspeltMoneyWord(word) {
   const c = collapse(w);
   if (c !== w && FUZZY_STEMS.some((s) => collapse(s) === c)) return true;
   if (w.length < 5) return false;
-  return FUZZY_STEMS.some((s) => s.length >= 5 && distance(w, s, 1) <= 1);
+  return FUZZY_STEMS.some((s) => s.length >= 5 && editDistance(w, s, 1) <= 1);
 }
 
 /** Any money stem in the message with every non-letter removed, or any word that is one misspelt. */
@@ -240,10 +227,12 @@ const CODE_TOPIC = String.raw`(?:(?:stripe|billing|payment|charge|invoice|refund
 // What GateTest sells or ships, named by words from a CLOSED vocabulary: no
 // money word, amount or complaint is in it, so a message that fits is only
 // naming a product ("the hosted MCP", "scan + fix", "website scan full report").
-const IW = String.raw`(?:quick|full|forensic|nuclear|website|wordpress|continuous|mcp|hosted|health|check|cheapest|scans?|reports?|plans?|tiers?|subscriptions?|fix(?:es)?|one-time|monthly|annual|paid|server|cli|local|gatetest)`;
-const ITEM = String.raw`(?:(?:a|an|the|your|our)\s+)?${IW}(?:(?:\s*\+\s*|\s+(?:and\s+)?)${IW}){0,5}`;
+// The tier names are read from the tier facts (commerce.js TIER_WORD_SOURCE), never typed here.
+const IW = String.raw`(?:${TIER_WORD_SOURCE}|hosted|health|check|cheapest|scans?|reports?|plans?|tiers?|subscriptions?|fix(?:es)?|one-time|monthly|annual|paid|server|cli|local|gatetest|suite|engine)`;
+const ITEM = String.raw`(?:(?:a|an|the|your|our)\s+)?${IW}(?:(?:\s*\+\s*|\s+(?:(?:and|plus)\s+)?)${IW}){0,5}`;
 // Two named things compared: "quick scan vs full scan".
 const ITEMS = String.raw`${ITEM}(?:\s+(?:vs\.?|versus|or|and|compared\s+to)\s+${ITEM})?`;
+const TIER_VERB = String.raw`(?:contain|contains|run|runs|skip|skips|include|includes|check|checks|cover|covers|have|has|scan|scans|offer|offers|add|adds|unlock|unlocks|show|shows|give|gives|support|supports)`;
 const WHAT_IS = String.raw`(?:(?:what(?:'s|\s+is|\s+are)|whats|show\s+me|tell\s+me|list|see|view)\s+)?`;
 // An amount as the price lists print it: "$29", "US$99", "$199.00".
 const PRICE_AMOUNT = String.raw`(?:us\s?)?\$\s?\d{2,3}(?:\.\d\d)?(?:\s*(?:usd|dollar)s?)?`;
@@ -275,7 +264,7 @@ const ANSWER_TEMPLATES = Object.freeze({
   // "how much do I pay for a full scan", "what do you charge for a quick scan", "cost of the forensic scan in dollars"
   priceAsk: new RegExp(String.raw`^(?:how\s+much\s+(?:do|would|will)\s+(?:i|we)\s+(?:have\s+to\s+)?pay\s+(?:for|per)\s+${SELLS}|what\s+(?:do|does|will)\s+you\s+charge\s+(?:for|per)\s+${SELLS}|(?:the\s+)?(?:cost|price|pricing)\s+of\s+${SELLS})${UNIT}${END}`, 'i'),
   // "is there a free scan?", "is there a free trial"
-  freeOffer: new RegExp(String.raw`^(?:(?:is|are)\s+there\s+(?:a|an|any)\s+|(?:do|does)\s+(?:you|gatetest)\s+(?:have|offer)\s+(?:a|an|any)\s+)?free\s+(?:scans?|trials?|credits?|months?|plans?|tiers?|versions?|editions?)${END}`, 'i'),
+  freeOffer: new RegExp(String.raw`^(?:(?:is|are)\s+there\s+(?:a|an|any)\s+|(?:do|does)\s+(?:you|gatetest)\s+(?:have|offer)\s+(?:a|an|any)\s+)free\s+(?:scans?|trials?|credits?|months?|plans?|tiers?|versions?|editions?)${END}`, 'i'),
   // "which payment processor do you use"
   processor: new RegExp(String.raw`^(?:which|what)\s+payment\s+(?:processor|provider|gateway|system|platform|service)\s+do\s+you\s+use${END}`, 'i'),
   // "what happens if the monthly payment fails" - the policy, in the third person: never "my payment"
@@ -292,6 +281,20 @@ const ANSWER_TEMPLATES = Object.freeze({
   priceDiff: new RegExp(String.raw`^(?:what(?:'s|\s+is)\s+the\s+)?(?:price\s+|cost\s+)?difference\s+(?:in\s+)?(?:price|cost|pricing)\s+between\s+${ITEM}\s+(?:and|vs\.?|versus)\s+${ITEM}${END}`, 'i'),
   // "what's the cheapest plan\", "what is the cheapest scan"
   priceCheapest: new RegExp(String.raw`^(?:what(?:'s|\s+is)|which\s+is)\s+the\s+(?:cheapest|lowest[- ]priced|least\s+expensive)\s+(?:plan|scan|tier|option|report)${END}`, 'i'),
+  // COMMERCE TEMPLATES (round 4 of PR 7291, commerce.js): a message that names anything sold is answered only when it is
+  // one of these, whole. Each is a question ABOUT a thing sold, in the third person: never "my", "I'm on", "I bought".
+  // "what does the full scan include", "what is the continuous plan", "what do I get with scan + fix", "how many modules does the full scan run"
+  tierWhat: new RegExp(String.raw`^(?:what\s+(?:does|do|will)\s+${ITEM}\s+${TIER_VERB}(?:\s+(?:over|to|on\s+top\s+of|beyond|compared\s+to|versus)\s+${ITEM})?|what(?:'s|\s+is|\s+are)\s+(?:included|covered|checked)\s+(?:in|with|by)\s+${ITEM}|what\s+(?:do|will)\s+i\s+get\s+(?:with|from|in)\s+${ITEM}|what(?:'s|\s+is)\s+(?:in|inside)\s+${ITEM}|(?:what(?:'s|\s+is|\s+are)|tell\s+me\s+about|explain|describe)\s+${ITEM}(?:\s+for)?|how\s+many\s+(?:modules|checks|repos|repositories|seats|languages)\s+(?:does|do|are\s+in|in)\s+${ITEM}(?:\s+${TIER_VERB})?)${END}`, 'i'),
+  // "which modules does the quick scan contain", "does the website scan contain every finding", "which scan contains the most modules"
+  tierModules: new RegExp(String.raw`^(?:(?:which|what)\s+(?:modules|checks)\s+(?:does|do)\s+${ITEM}\s+(?:never\s+)?${TIER_VERB}|(?:does|do)\s+${ITEM}\s+${TIER_VERB}\s+(?:(?:any|all|every|the)\s+)?(?:\d+\s+)?(?:of\s+the\s+)?(?:modules?|checks?|findings?)|which\s+(?:scan|plan|tier)\s+(?:contains|has|runs|includes|covers)\s+the\s+(?:most|fewest|least)\s+(?:modules|checks)|what\s+(?:does|do)\s+${ITEM}\s+give\s+me)${END}`, 'i'),
+  // "what's the difference between quick and full", "difference between the full scan and scan + fix", "compare quick vs full"
+  tierDifference: new RegExp(String.raw`^(?:(?:what(?:'s|\s+is)\s+the\s+)?difference\s+between\s+${ITEM}\s+(?:and|vs\.?|versus)\s+${ITEM}|compare\s+${ITEM}\s+(?:and|vs\.?|versus|with|to)\s+${ITEM}|${ITEM}\s+(?:and|vs\.?|versus)\s+${ITEM}\s+(?:difference|comparison))${END}`, 'i'),
+  // "what plans do you have", "which tiers are available", "do you have any plans", "your plans", "plans", "list your plans"
+  plansList: new RegExp(String.raw`^(?:(?:(?:what|which)\s+(?:plans?|tiers?|scans?|options?|subscriptions?|packages?|products?)\s+(?:do\s+you\s+(?:have|offer|sell|provide)|are\s+(?:there|available|offered)|exist))|(?:(?:do\s+you\s+have|is\s+there|are\s+there)\s+(?:any\s+)?(?:other\s+)?(?:plans?|tiers?|options?|subscriptions?))|(?:(?:what\s+are\s+)?(?:(?:all\s+)?(?:of\s+)?(?:your|the|our)\s+)(?:plans?|tiers?|subscriptions?|options?|packages?))|(?:(?:list|show\s+me|see|view)\s+(?:all\s+)?(?:of\s+)?(?:your|the|our)?\s*(?:plans?|tiers?|subscriptions?))|plans?|tiers?)${END}`, 'i'),
+  // "can I buy a scan right now", "is checkout open", "are paid plans available" - whether it can be bought, not a request to buy
+  buyNow: new RegExp(String.raw`^(?:(?:can|could)\s+(?:i|we)\s+(?:buy|purchase|order)\s+${ITEM}(?:\s+(?:right\s+now|now|today|at\s+the\s+moment|currently))?|(?:is|are)\s+(?:checkout|ordering|purchasing|buying|sales?|paid\s+plans?|paid\s+scans?|${ITEM})\s+(?:open|available|live|paused|working|enabled|on(?:line)?)(?:\s+(?:right\s+now|now|today|at\s+the\s+moment|currently))?)${END}`, 'i'),
+  // "do you refund the full scan", "do you refund subscriptions", "is the forensic scan refundable"
+  refundTier: new RegExp(String.raw`^(?:(?:do|does)\s+(?:you|gatetest)\s+refund\s+${ITEM}|(?:is|are)\s+${ITEM}\s+(?:non[- ]?)?refundable)${END}`, 'i'),
   // "is the MCP server free", "is the CLI free", "is the local MCP server open source", "is the full scan free", "is wordpress free"
   freeTool: new RegExp(String.raw`^(?:is|are)\s+(?:${TOOL_NAME}|${ITEM})\s+(?:completely\s+|totally\s+|really\s+|actually\s+)?(?:free(?:\s+to\s+use)?|free\s+and\s+open[- ]source|open[- ]source|mit(?:\s+licensed)?)${END}`, 'i'),
   // "what license is the CLI under"

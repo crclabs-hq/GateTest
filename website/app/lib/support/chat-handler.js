@@ -36,7 +36,7 @@ const { sendTicket } = require('./ticket');
 const { redactFeedbackText } = require('../feedback-redact');
 const { MAX_MESSAGE_CHARS, wordCount } = require('./intent');
 const { PRESETS: RATE_PRESETS } = require('../../../../lib/rate-limit');
-const { supportTicketCaps } = require('./budget');
+const { supportTicketCaps, ticketCapReason } = require('./budget');
 
 /**
  * The privacy gate (adversarial review of #6989): until Craig has the
@@ -55,50 +55,49 @@ function supportAgentEnabled(env) {
 const TICKET_REASONS = Object.freeze(['requested', 'money_action', 'unsupported_language', 'not_understood']);
 
 /**
- * A message in a script the agent cannot read files a ticket only when it
- * has at least this many words (intent.wordCount): "Привет" alone is a
- * greeting, and the reply still gives the support address (review a8c5a4b8).
+ * A hand-off for a message the agent did not read (an unsupported script, or not positively understood: default-deny.js)
+ * files a ticket unless the message says nothing: a greeting or an acknowledgement (ACK_WORDS, below), or no letter,
+ * number or symbol at all ("?", "..."). Round 3 of PR 7291 turned this round for not_understood ("paise", "cashback",
+ * "£" file a ticket); round 4 does the same for an unsupported script (a one- or two-word message there may be a money
+ * request too, "Верните"), and makes the greeting check script-aware: "Привет" and "こんにちは" are greetings in their
+ * own script and file nothing. The reply gives the address either way. A hand-off of one or two words files under the
+ * money reserve, so the tickets a flood of junk could open never take the money tickets' place (budget.js
+ * ticketCapReason).
  */
-const MIN_WORDS_FOR_UNSUPPORTED_TICKET = 3;
+const SHORT_MESSAGE_WORDS = 2;
 
 /**
- * A message the agent did not positively understand (default-deny.js) files a
- * ticket when it has at least this many words.
+ * Greetings and acknowledgements, each of which says nothing and asks nothing, by script. Add a word, never a pattern;
+ * saysNothing compares them in one form (askKey).
  */
-const MIN_WORDS_FOR_NOT_UNDERSTOOD_TICKET = 2;
-
-/**
- * Round 3 of PR 7291: a message of ONE word ("paise", "cashback", "payback",
- * "paisa") or of a symbol ("£") may be a money request in a word the agent does
- * not read, and the two-word minimum left it with the address only and no
- * ticket. The rule is turned round, in the direction of default-deny: a short
- * message files a ticket UNLESS it is a greeting or an acknowledgement - the
- * closed list below, every entry of which says nothing and asks nothing - or
- * has no letter, number or symbol in it at all ("?", "..."). The reply still
- * gives the address either way; the tickets a flood of one-word messages could
- * open are bounded by the not_understood sub-cap and sit outside the money
- * reserve (budget.js).
- */
-const ACKNOWLEDGEMENTS = Object.freeze(new Set([
-  'hi', 'hii', 'hiya', 'hello', 'hellooo', 'hey', 'heya', 'yo', 'sup', 'hola', 'bonjour', 'salut', 'hallo', 'ciao', 'ola', 'namaste', 'aloha',
-  'thanks', 'thank', 'thx', 'ty', 'cheers', 'merci', 'gracias', 'danke', 'obrigado', 'grazie',
+const ACK_WORDS = [
+  // Latin
+  'hi', 'hii', 'hiya', 'hello', 'hellooo', 'hey', 'heya', 'yo', 'sup', 'hola', 'bonjour', 'salut', 'hallo', 'ciao', 'ola', 'namaste', 'aloha', 'merhaba', 'halo', 'czesc',
+  'good morning', 'good afternoon', 'good evening', 'hi there', 'hello there', 'hey there', 'buenos dias', 'buenas', 'xin chao', 'selamat pagi',
+  'thanks', 'thank', 'thank you', 'thanks a lot', 'thank you very much', 'thx', 'ty', 'cheers', 'merci', 'gracias', 'danke', 'obrigado', 'obrigada', 'grazie', 'dziekuje', 'dzieki', 'tesekkurler', 'cam on', 'terima kasih', 'makasih',
   'ok', 'okay', 'k', 'kk', 'yes', 'yep', 'yeah', 'no', 'nope', 'bye', 'goodbye', 'test', 'testing', 'ping',
-  '你好', '您好', 'こんにちは', '안녕', '안녕하세요',
-]));
+  // Cyrillic, Greek, Hebrew, Arabic, Devanagari, Thai
+  'привет', 'здравствуйте', 'здравствуй', 'добрый день', 'спасибо', 'пока', 'благодарю',
+  'γεια', 'γεια σας', 'ευχαριστώ', 'שלום', 'תודה', 'مرحبا', 'اهلا', 'السلام عليكم', 'شكرا',
+  'नमस्ते', 'धन्यवाद', 'शुक्रिया', 'สวัสดี', 'ขอบคุณ',
+  // Han, Kana, Hangul
+  '你好', '您好', '谢谢', '謝謝', '谢谢你', '感谢', 'こんにちは', 'こんばんは', 'ありがとう', 'ありがとうございます', '안녕', '안녕하세요', '감사합니다', '고마워요',
+];
+/** The comparison form: NFKC, lower case, accents off (Latin), punctuation and spaces folded to one space. A symbol or an emoji is kept: "hello 💰" is no greeting. */
+const askKey = (text) => String(text || '').normalize('NFKC').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').normalize('NFC').replace(/[\p{P}\p{Z}\p{Cc}]+/gu, ' ').trim();
+const ACKNOWLEDGEMENTS = Object.freeze(new Set(ACK_WORDS.map(askKey)));
 
-/** Is this message empty of content, or only a greeting or an acknowledgement? */
+/** Is this message empty of content, or only a greeting or an acknowledgement, in any script? */
 function saysNothing(message) {
   const text = String(message || '').normalize('NFKC');
   if (!/[\p{L}\p{N}\p{S}]/u.test(text)) return true;
-  const words = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  return ACKNOWLEDGEMENTS.has(words);
+  return ACKNOWLEDGEMENTS.has(askKey(text));
 }
 
 /** Does this hand-off file a ticket by itself? */
 function filesTicket(handoff, message) {
   if (!handoff || !TICKET_REASONS.includes(handoff.reason)) return false;
-  if (handoff.reason === 'unsupported_language') return wordCount(message) >= MIN_WORDS_FOR_UNSUPPORTED_TICKET;
-  if (handoff.reason === 'not_understood') return wordCount(message) >= MIN_WORDS_FOR_NOT_UNDERSTOOD_TICKET || !saysNothing(message);
+  if (handoff.reason === 'unsupported_language' || handoff.reason === 'not_understood') return !saysNothing(message);
   return true;
 }
 
@@ -203,7 +202,7 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
   if (filesTicket(result.handoff, message)) {
     if (replyTo) {
       if (await store.claimTicket(sql, { conversationId: conversation.id, now })) {
-        const caps = supportTicketCaps(env, result.handoff.reason);
+        const caps = supportTicketCaps(env, ticketCapReason(result.handoff, { short: wordCount(message) <= SHORT_MESSAGE_WORDS }));
         if (!(await store.takeTicketSlot(sql, { ipKey, now, perIp: caps.perIp, global: caps.global, sub: caps.sub }))) {
           // Over a daily ticket cap: nothing is sent, the reply gives the address.
           await store.finishTicket(sql, { conversationId: conversation.id, filed: false });
@@ -304,4 +303,4 @@ async function handleChat({ body, session, clientIp, env, getSql, deliver, state
   return handleSupportMessage({ body, session, clientIp, env, sql: getSql(), deliver, fetch: fetchImpl, now });
 }
 
-module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, MIN_WORDS_FOR_UNSUPPORTED_TICKET, MIN_WORDS_FOR_NOT_UNDERSTOOD_TICKET, filesTicket, ipKeyFor, statelessKeyFor, messageOf };
+module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, SHORT_MESSAGE_WORDS, ACKNOWLEDGEMENTS, saysNothing, filesTicket, ipKeyFor, statelessKeyFor, messageOf };

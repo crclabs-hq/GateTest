@@ -39,7 +39,6 @@ describe('(1) a question that names its fact with one distinctive word gets that
   // Each answered on main before PR 7007 and lost it to the 2-word rule
   // (one of its two words matches the right fact).
   const lost = [
-    ['free plan?', 'refunds.free-cli-tool'],
     ['Is there a free version?', 'refunds.free-cli-tool'],
     ['monthly plan price', 'price.continuous'],
     ['monthly plan price', 'price.mcp'],
@@ -58,6 +57,16 @@ describe('(1) a question that names its fact with one distinctive word gets that
       assert.ok(body.citations.map((c) => c.id).some(is(id)), JSON.stringify(body.citations));
     });
   }
+
+  // Round 4 of PR 7291: "free plan?" names a thing sold and is no template ("is there a free plan" is), so retrieval still finds
+  // the fact and a person answers.
+  it('"free plan?" still retrieves refunds.free-cli-tool, and is a person\'s: the commerce is template-only', async () => {
+    assert.ok(ids('free plan?').includes('refunds.free-cli-tool'));
+    const body = await statelessReply('free plan?');
+    assert.equal(body.state, 'handoff');
+    assert.deepEqual(body.citations, []);
+    assert.equal((await statelessReply('is there a free plan?')).state, 'facts_only');
+  });
 
   it('the words the fallback uses are one definition in terms()', () => {
     assert.deepEqual(terms('monthly'), ['month']);
@@ -103,8 +112,10 @@ describe('(1) the labelled question set: accuracy is pinned, so retrieval cannot
   // failed-scan question and a per-seat-fees question, both money-category
   // facts and not anchored templates) now reach a person; the other floor,
   // in support-retrieval-heldout.test.js, asserts the drop is only theirs.
-  const ANSWERED_FLOOR = 73;
-  const EXACT_FLOOR = 67;
+  // Round 4 (the commerce is template-only): 73 -> 70 and exact 67 -> 66, by the three entries labelled `toPerson` that are new
+  // ("MCP?", "free plan?", "billing errors"); support-retrieval-heldout.test.js asserts each reaches a person.
+  const ANSWERED_FLOOR = 70;
+  const EXACT_FLOOR = 66;
 
   it('is a realistic set of 60+ scored questions, including every one the review of PR 7007 named', () => {
     const scored = SET.questions.filter((e) => e.facts !== null);

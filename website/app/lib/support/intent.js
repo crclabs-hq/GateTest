@@ -501,14 +501,17 @@ function notMoneyTemplate(message) {
  * the money rules unchanged. Fail toward a person: only an exact shape of
  * plain question is released; anything else, in any script, is not.
  */
-const PAY_FRAME = String.raw`(?:(?:how\s+(?:do|can|should|would)\s+(?:i|we)|how\s+to|can\s+(?:i|we)|could\s+(?:i|we)|is\s+it\s+possible\s+to|i\s+want\s+to|i'?d\s+like\s+to|where\s+(?:do|can|should)\s+(?:i|we))\s+)?`;
+// A question about HOW to pay: a question frame is required. "i want to pay" and "pay" are requests to pay, not questions
+// (round 4 of PR 7291), so they are no template and go to a person. Without a frame, a METHOD is the question ("pay by credit card").
+const PAY_FRAME = String.raw`(?:how\s+(?:do|can|should|would)\s+(?:i|we)|how\s+to|can\s+(?:i|we)|could\s+(?:i|we)|is\s+it\s+possible\s+to|where\s+(?:do|can|should)\s+(?:i|we))\s+`;
 const PAY_FOR = String.raw`(?:\s+for\s+(?:a|an|the)\s+(?:(?:quick|full|forensic|website|wordpress|continuous|mcp)\s+)?(?:scans?|reports?|health\s*check|plan|subscription|scan\s*\+\s*fix|scan\s+and\s+fix)|\s+for\s+it)?`;
 const PAY_METHOD = String.raw`(?:\s+(?:by|with|via|using|through)\s+(?:an?\s+)?(?:credit\s+card|debit\s+card|card|paypal|apple\s+pay|google\s+pay|bank\s+transfer|wire(?:\s+transfer)?|crypto(?:currency)?|bitcoin|invoice|purchase\s+order|stripe))?`;
+const PAY_METHOD_REQUIRED = PAY_METHOD.replace(/\)\?$/, ')');
 const PAY_END = String.raw`(?:\s+(?:please|pls))?\s*[?.!]*\s*$`;
 const END_CJK = String.raw`[？?。！!\s]*$`;
 const PLAIN_TEMPLATES = Object.freeze({
   // "can I pay by credit card", "how do I pay for a full scan with a card"
-  howToPay: new RegExp(String.raw`^${PAY_FRAME}(?:pay|paying)${PAY_FOR}${PAY_METHOD}${PAY_END}`, 'i'),
+  howToPay: new RegExp(String.raw`^(?:${PAY_FRAME}(?:pay|paying)${PAY_FOR}${PAY_METHOD}|(?:pay|paying)${PAY_FOR}${PAY_METHOD_REQUIRED})${PAY_END}`, 'i'),
   // "如何取消正在运行的扫描", "スキャンをキャンセルするには", "스캔을 취소하려면 어떻게 해야 하나요"
   cjkCancelScan: new RegExp(
     '^(?:' + [

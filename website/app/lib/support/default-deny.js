@@ -19,9 +19,19 @@
  *      content word in it (a leftover word is something we did not read).
  *   2. It carries no money signal (intent.js classify; money-signal.js stays
  *      as defence in depth, not as the gate). Checked before this gate.
- *   3. No money-category fact is cited — in the retrieval answer, and also
- *      when a model chose the facts: a money fact may be cited only for a
- *      TEMPLATE message and only if retrieval itself found it.
+ *   3. No commerce fact is cited — in the retrieval answer, and also
+ *      when a model chose the facts: a commerce fact (pricing, refunds, a tier
+ *      and what it includes, the sales status, the customer's own
+ *      subscription) may be cited only for a TEMPLATE message and only if the
+ *      verdict itself allowed it.
+ *
+ * Round 4 of PR 7291 made the commerce template-only: a message that holds
+ * ANY term of the commerce lexicon (commerce.js: purchase, order, plan,
+ * subscription, sign up, upgrade, credit, code, key, licence, invoice,
+ * billing ... and the name of everything sold) is answered only when the
+ * WHOLE message is an anchored template. Nothing is listed about the frames
+ * ("help with", "I'm on", "about", "question"): a frame added to a template is
+ * no template, so it cannot matter what the frame is.
  *
  * Everything else goes to a PERSON: a real hand-off (engine.js personHandoff)
  * that files the ticket in the agent path and gives the address in the
@@ -35,9 +45,14 @@
 const { answerTemplate, PRICE_AMOUNT, unreadShape, wideSignal, foldMixedScript, despace, leetFold } = require('./money-signal');
 const { plainTemplate } = require('./intent');
 const { SHEET, terms, factVocabulary, compoundWords, moneyQuestionTerms, GENERIC } = require('./facts');
+const { isCommerce } = require('./commerce');
 
-/** Topics whose facts move no money: what a scan does, the engine, data, the law, support, sign-in. */
-const SAFE_TOPICS = Object.freeze(new Set(['plans', 'product', 'privacy', 'legal', 'support', 'account']));
+/**
+ * Topics whose facts are not about the commerce: what the engine does, data, the law, support, sign-in.
+ * "plans" is NOT here (round 4 of PR 7291): what a tier includes is a fact about what is sold, and the
+ * commerce is template-only (commerce.js), so it is quoted only for a message that matched a template.
+ */
+const SAFE_TOPICS = Object.freeze(new Set(['product', 'privacy', 'legal', 'support', 'account']));
 
 /** The customer's own subscription is money-adjacent even though its topic is "account". */
 const OWN_MONEY = /^own\.continuous/;
@@ -76,8 +91,32 @@ const FRAME_WORDS = `${QUESTION_FRAME_WORDS} ${PLAIN_PRODUCT_WORDS}`;
 // How the agent reads a question: the words of the safe sheet, plus the frame.
 const FRAME_TERMS = new Set(terms(FRAME_WORDS));
 
-/** Templates that are about the product, not about money: they pass words a money rule would stop, never a money fact. */
-const PRODUCT_TEMPLATES = Object.freeze(new Set(['amountTier', 'aboutCode', 'aboutCodeIs']));
+/**
+ * Templates that are about the product, not about money: they pass words a money rule would stop, never a money fact.
+ * (amountTier is not one: "what does the $29 scan do" is about a tier, and a tier's facts are commerce facts, quoted for any template.)
+ */
+const PRODUCT_TEMPLATES = Object.freeze(new Set(['aboutCode', 'aboutCodeIs']));
+
+/**
+ * Templates that ask what a tier CONTAINS, not what it costs ("what does the full scan include", "which modules does
+ * the quick scan contain"). They may quote the tier's own facts and the sales status, never a price or a refund fact:
+ * a price is quoted only when the template asks one.
+ */
+/**
+ * The template that asks whether the commerce is open ("can I buy a scan right now", "is checkout open") is answered by
+ * the sales status and nothing else: retrieval may find a tier or a price by the name in the question, and the status
+ * is the answer to it either way (engine.js adds it, forcedFacts).
+ */
+const SALES_STATUS_TEMPLATES = Object.freeze(new Set(['buyNow']));
+const SALES_STATUS_ID = 'runtime.sales';
+
+/** The facts a template is ALWAYS answered from, whatever retrieval found: the sales status, for a sales-status question. */
+function forcedFacts(message, extra = []) {
+  return SALES_STATUS_TEMPLATES.has(unlockingTemplate(message)) ? extra.filter((f) => f.id === SALES_STATUS_ID) : [];
+}
+
+const CONTENT_TEMPLATES = Object.freeze(new Set(['tierWhat', 'tierModules', 'tierDifference', 'amountTier']));
+const isContentFact = ({ fact }) => !fact.id.startsWith('runtime.') && fact.topic !== 'pricing' && fact.topic !== 'refunds';
 
 // A customer talking about what happened to THEM and what did not: first person plus a negation
 // ("I never signed up", "my card was not refunded", "I can't find my receipt"). That is a case,
@@ -104,12 +143,19 @@ const personalMatter = (message) => {
   return POSSESSIVE_COMMERCE.test(m) || SITUATION_COMMERCE.test(m) || SIGN_UP.test(m);
 };
 
-/** Is this fact in a money category (refunds, pricing, billing, a subscription, or any topic not known safe)? */
+/**
+ * Is this fact about the commerce (refunds, pricing, billing, a tier and what it includes, the sales status,
+ * the customer's own subscription, or any topic not known safe)? Such a fact may be quoted ONLY for a message
+ * that matched an answer-template: in the stateless path (verdict.facts) and in the engine path (touchesMoney).
+ * Named isMoneyFact for the money reserve's sake; it is the commerce fact test.
+ */
 function isMoneyFact(fact) {
   if (!fact || typeof fact.id !== 'string') return true;
-  // The sales status is a status line ("paid plans are paused"), not a price or a policy.
-  if (fact.id === 'runtime.sales') return false;
+  // Runtime facts (the sales status) are the state of the commerce itself.
+  if (fact.id.startsWith('runtime.')) return true;
   if (OWN_MONEY.test(fact.id)) return true;
+  // A fact about a tier, whatever its topic ("a hosted Full Scan runs 89 modules").
+  if (typeof fact.subject === 'string' && fact.subject.startsWith('tier:')) return true;
   return !SAFE_TOPICS.has(fact.topic);
 }
 
@@ -191,28 +237,53 @@ function retrievalQuestions(message) {
 function automationVerdict(message, retrieved) {
   const unlocked = unlockingTemplate(message);
   const deny = (reason) => ({ allow: false, reason, unlocked, facts: [] });
+  // Not a template: the commerce is template-only, and anything the gate cannot read goes to a person. These
+  // run BEFORE retrieval is looked at, so the reason a person is asked for is the real one (it decides which
+  // ticket reserve the hand-off files under: budget.js MONEY_ELIGIBLE_DETAILS).
+  if (!unlocked) {
+    const why = nonTemplateDenial(message);
+    if (why) return deny(why);
+  }
   if (!Array.isArray(retrieved) || retrieved.length === 0) return deny('no-confident-match');
   if (unlocked && PRODUCT_TEMPLATES.has(unlocked)) {
-    // A product question that names an amount or a billing noun ("what does the $99 plan include"): the template lets the
+    // A product question that names an amount or a billing noun ("what does the billing module check"): the template lets the
     // words through; the facts quoted are the non-money ones it is about.
     const facts = retrieved.filter(({ fact }) => !isMoneyFact(fact));
     return facts.length > 0 ? { allow: true, reason: 'template', unlocked, facts } : deny('money-facts-only');
   }
+  if (unlocked && SALES_STATUS_TEMPLATES.has(unlocked)) {
+    const status = retrieved.filter(({ fact }) => fact.id === SALES_STATUS_ID);
+    return status.length > 0 ? { allow: true, reason: 'template', unlocked, facts: status } : deny('no-confident-match');
+  }
+  if (unlocked && CONTENT_TEMPLATES.has(unlocked)) {
+    // The tier's own facts, with the sales status beside them; no price or refund fact, and the status alone is no answer.
+    const asked = retrieved.filter(({ fact }) => fact.id.startsWith('runtime.') || isContentFact({ fact }));
+    return asked.some(isContentFact) ? { allow: true, reason: 'template', unlocked, facts: asked } : deny('money-facts-only');
+  }
   if (unlocked) return { allow: true, reason: 'template', unlocked, facts: retrieved };
-  // Not a template: money may not be asked about, and no money fact is quoted.
-  if (moneyQuestionTerms(message).length > 0) return deny('money-question');
-  // Text the gate cannot read: an unexplained number or amount, a pictograph.
-  // (And the money signal again, so the gate stands without classify.)
-  const read = despace(foldMixedScript(String(message || '').normalize('NFKC').replace(/\p{Cf}/gu, '')));
-  if (unreadShape(read) || wideSignal(read) || wideSignal(leetFold(read))) return deny('unread-symbols');
-  if (complaintShape(read)) return deny('complaint-shape');
-  // The customer's own purchase, plan or account, or signing up: a person's, whatever facts matched.
-  if (personalMatter(read)) return deny('personal-matter');
   const facts = retrieved.filter(({ fact }) => !isMoneyFact(fact));
   if (facts.length === 0) return deny('money-facts-only');
   const unknown = unknownTerms(message, facts.map(({ fact }) => fact));
   if (unknown.length > MAX_UNKNOWN_TERMS) return deny('unread-words');
   return { allow: true, reason: 'non-money-match', unlocked: null, facts };
+}
+
+/**
+ * Why a message that matched no template may not be answered, or null. The reasons in budget.js
+ * MONEY_ELIGIBLE_DETAILS are the ones that file under the money reserve.
+ */
+function nonTemplateDenial(message) {
+  // Money may not be asked about, and the commerce is template-only.
+  if (moneyQuestionTerms(message).length > 0) return 'money-question';
+  const read = despace(foldMixedScript(String(message || '').normalize('NFKC').replace(/\p{Cf}/gu, '')));
+  if (isCommerce(read) || isCommerce(leetFold(read))) return 'commerce-not-template';
+  // Text the gate cannot read: an unexplained number or amount, a pictograph.
+  // (And the money signal again, so the gate stands without classify.)
+  if (unreadShape(read) || wideSignal(read) || wideSignal(leetFold(read))) return 'unread-symbols';
+  if (complaintShape(read)) return 'complaint-shape';
+  // The customer's own purchase, plan or account, or signing up: a person's, whatever facts matched.
+  if (personalMatter(read)) return 'personal-matter';
+  return null;
 }
 
 /**
@@ -228,4 +299,4 @@ function touchesMoney(ids, factsById, { unlocked, retrievedIds }) {
   return ids.some((id) => isMoneyFact(factsById.get(id)) && !(unlocked && retrievedIds.has(id)));
 }
 
-module.exports = { isMoneyFact, unlockingTemplate, retrievalQuestions, automationVerdict, touchesMoney, SAFE_TOPICS, MAX_UNKNOWN_TERMS, FRAME_WORDS, unknownTerms };
+module.exports = { isMoneyFact, forcedFacts, unlockingTemplate, retrievalQuestions, automationVerdict, touchesMoney, SAFE_TOPICS, MAX_UNKNOWN_TERMS, FRAME_WORDS, unknownTerms };

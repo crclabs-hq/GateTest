@@ -74,25 +74,34 @@ describe('money categories are derived, never listed per question', () => {
     assert.equal(dd.isMoneyFact(fact('future.x', 'something-new')), true);
     assert.equal(dd.isMoneyFact(fact('own.continuous', 'account')), true, 'the customer\'s own subscription');
     assert.equal(dd.isMoneyFact(null), true);
-    assert.equal(dd.isMoneyFact(fact('runtime.sales', 'pricing')), false, 'a status line is not a price');
+    // Round 4 of PR 7291: the commerce is template-only, and the sales status and a tier's facts are the commerce.
+    assert.equal(dd.isMoneyFact(fact('runtime.sales', 'pricing')), true, 'the sales status is quoted only for a template');
+    assert.equal(dd.isMoneyFact(fact('tier.x', 'plans')), true, 'what a tier includes is a fact about what is sold');
+    assert.equal(dd.isMoneyFact({ ...fact('modules.x', 'product'), subject: 'tier:full' }), true, 'a product fact about one tier');
+    assert.equal(dd.isMoneyFact(fact('modules.x', 'product')), false, 'a product fact about the engine is not');
+    assert.equal(dd.SAFE_TOPICS.has('plans'), false);
     for (const topic of dd.SAFE_TOPICS) assert.equal(dd.isMoneyFact(fact(`${topic}.x`, topic)), false, topic);
   });
 
-  it('every generated fact is classified, and the money ones are exactly the refund and price facts', () => {
+  it('every generated fact is classified, and the money ones are exactly the refund, price and tier facts', () => {
     const money = SHEET.facts.filter((f) => dd.isMoneyFact(f)).map((f) => f.id);
     assert.ok(money.length > 0);
-    for (const id of money) assert.match(id, /^(?:refunds|price)\./, id);
-    for (const f of SHEET.facts.filter((f) => /^(?:refunds|price)\./.test(f.id))) assert.ok(dd.isMoneyFact(f), f.id);
+    // The tier facts are read by subject (tier:*), so a fact about a tier in the product topic is one too.
+    for (const id of money) assert.match(id, /^(?:refunds|price|tier)\.|^modules\.full_suite$/, id);
+    for (const f of SHEET.facts.filter((f) => /^(?:refunds|price|tier)\./.test(f.id) || String(f.subject).startsWith('tier:'))) assert.ok(dd.isMoneyFact(f), f.id);
+    for (const f of SHEET.facts.filter((f) => !dd.isMoneyFact(f))) assert.ok(!String(f.subject).startsWith('tier:') && ['product', 'privacy', 'legal', 'support', 'account'].includes(f.topic), f.id);
   });
 
   it('a money fact is cited only for a template message, and only if retrieval itself found it', () => {
     const facts = new Map(SHEET.facts.map((f) => [f.id, f]));
     const found = new Set(['price.full']);
-    assert.equal(dd.touchesMoney(['tier.full'], facts, { unlocked: null, retrievedIds: found }), false);
+    assert.equal(dd.touchesMoney(['session.length'], facts, { unlocked: null, retrievedIds: found }), false);
+    assert.equal(dd.touchesMoney(['tier.full'], facts, { unlocked: null, retrievedIds: found }), true, 'a tier fact is the commerce: no template, no citation');
+    assert.equal(dd.touchesMoney(['runtime.sales'], new Map([...facts, ['runtime.sales', { id: 'runtime.sales', topic: 'pricing', subject: 'sales' }]]), { unlocked: null, retrievedIds: found }), true, 'the sales status too');
     assert.equal(dd.touchesMoney(['price.full'], facts, { unlocked: null, retrievedIds: found }), true, 'no template');
     assert.equal(dd.touchesMoney(['price.full'], facts, { unlocked: 'priceHowMuch', retrievedIds: found }), false, 'template and found');
     assert.equal(dd.touchesMoney(['price.quick'], facts, { unlocked: 'priceHowMuch', retrievedIds: found }), true, 'a template does not unlock a fact retrieval did not find');
-    assert.equal(dd.touchesMoney(['refunds.chargebacks', 'tier.full'], facts, { unlocked: null, retrievedIds: found }), true, 'one money fact among safe ones');
+    assert.equal(dd.touchesMoney(['refunds.chargebacks', 'session.length'], facts, { unlocked: null, retrievedIds: found }), true, 'one money fact among safe ones');
   });
 
   it('with a model: a money fact chosen for a plain question goes to a person whatever its intent or confidence', async () => {
@@ -210,7 +219,17 @@ describe('plain product questions stay answered when they confidently match a no
     // failed-scan refund fact quoted for it) and "what happens if my scan
     // fails" (the same refund fact, a money category now). Default-deny
     // answers 25: the 25 that were answers.
-    assert.ok(answered >= 25, `answered ${answered}/40:\n${rows.filter((r) => !r.answered).map((r) => r.q).join('\n')}`);
+    // Round 4 of PR 7291 (the commerce is template-only): 25 -> 24. The one it gives up is `toPerson` below: it names a thing
+    // sold ("continuous") and is no template, so a person has it. The floor falls by exactly that one entry, and the entry is
+    // asserted to reach a person.
+    const TO_PERSON = ['does continuous cover every repo in my org'];
+    assert.ok(answered >= 25 - TO_PERSON.length, `answered ${answered}/40:\n${rows.filter((r) => !r.answered).map((r) => r.q).join('\n')}`);
+    for (const q of TO_PERSON) {
+      const body = await stateless(q);
+      assert.equal(body.state, 'handoff', q);
+      assert.equal(body.handoff.reason, 'not_understood', q);
+      assert.deepEqual(body.citations, [], q);
+    }
   });
 });
 

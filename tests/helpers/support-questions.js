@@ -209,7 +209,7 @@ const CASES = [
   // ── Escalation criteria ──
   { id: 'e1-low-confidence', message: 'What does the Full Scan include?', script: [
     choose(['tier.full'], { confidence: 'low' }),
-    choose(['modules.full_suite', 'tier.scan_fix']),
+    choose(['tier.full']),
   ], expect: { state: 'answered', calls: 2, models: [HAIKU, OPUS] } },
   { id: 'e1-low-needs-person', message: 'What does Continuous include?', script: [
     choose([], { intent: 'needs_person', confidence: 'low' }),

@@ -56,7 +56,7 @@
 
 const { classify } = require('./intent');
 const { retrieve, runtimeFacts, factMap } = require('./facts');
-const { automationVerdict, retrievalQuestions, touchesMoney } = require('./default-deny');
+const { automationVerdict, retrievalQuestions, forcedFacts, touchesMoney } = require('./default-deny');
 const budget = require('./budget');
 const model = require('./model');
 const { COPY } = require('./copy');
@@ -141,6 +141,8 @@ function withSalesStatus(retrieved, runtime) {
 /** What retrieval finds for a message: the union over the questions default-deny.js reads it as (usually just the message). */
 function retrieveAll(message, extra) {
   const seen = new Map();
+  // A sales-status question is answered from the status whatever the words in it retrieved (default-deny.js forcedFacts).
+  for (const fact of forcedFacts(message, extra)) seen.set(fact.id, { fact, score: Infinity });
   for (const q of retrievalQuestions(message)) {
     for (const hit of retrieve(q, { extra })) if (!seen.has(hit.fact.id) || seen.get(hit.fact.id).score < hit.score) seen.set(hit.fact.id, hit);
   }
@@ -195,12 +197,13 @@ async function answerQuestion(input, deps) {
   const own = ownFactsFrom(input.account);
   const extra = [...runtime, ...own];
   const facts = factMap(extra);
-  const retrieved = triage.intent === 'question' || triage.intent === 'money_action'
+  const retrieved = triage.intent === 'question'
     ? withSalesStatus(retrieveAll(input.message, extra), runtime)
     : [];
 
-  // The policy facts beside any money hand-off (triage's or the model's).
-  const moneyBody = () => factsOnlyBody(retrieved.filter(({ fact }) => fact.topic === 'refunds' || fact.topic === 'pricing'), COPY.moneyAction, { cannotAnswer: false });
+  // A money hand-off quotes NO fact (round 4 of PR 7291): a message that asks for money to move matched no answer-template,
+  // and the commerce (pricing, refunds, tiers, the sales status) is quoted only for a template. The line says what happens next.
+  const moneyBody = () => ({ text: COPY.moneyAction, citations: [] });
 
   switch (triage.intent) {
     case 'empty': return result('invalid', { text: COPY.empty, intent: triage.intent });
@@ -289,8 +292,9 @@ async function answerQuestion(input, deps) {
    */
   const decide = ({ parsed, checked }, tierName) => {
     if (!checked.ok) return null; // E2
-    // A money fact the message did not earn, whatever the model said it was.
-    if (touchesMoney(checked.ids, facts, { unlocked: verdict.unlocked, retrievedIds: new Set(retrieved.map(({ fact }) => fact.id)) })) return moneyHandoff();
+    // A commerce fact (pricing, refunds, a tier, the sales status) the message did not earn - one that is not an answer-template's
+    // own to quote - whatever the model said it was. Only the facts the verdict itself allowed count as retrieved.
+    if (touchesMoney(checked.ids, facts, { unlocked: verdict.unlocked, retrievedIds: new Set(verdict.facts.map(({ fact }) => fact.id)) })) return moneyHandoff();
     if (parsed.intent === 'out_of_scope') return personHandoff(COPY.notUnderstood, 'model-out-of-scope');
     if (parsed.intent === 'money_action') return moneyHandoff();
     if (parsed.confidence !== 'high') return null; // E1

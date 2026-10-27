@@ -152,7 +152,7 @@ describe('the reservation is the binding check (support part 2)', () => {
   });
 
   it('every sent call is settled with what it actually cost, and the hold is released', async () => {
-    const deps = armedDeps({ script: [choose(['tier.full'], { confidence: 'low' }), choose(['price.quick'])] });
+    const deps = armedDeps({ script: [choose(['price.quick'], { confidence: 'low' }), choose(['price.quick'])] });
     await answerQuestion({ ...INPUT, message: 'Price of Quick?' }, deps);
     assert.equal(deps.counters.state.settled, 2);
     assert.equal(deps.counters.state.heldMicros, 0);
@@ -283,7 +283,7 @@ describe('own-account facts (the hook step 2 fills)', () => {
 
 describe('metering: every model call is booked under a support: route, per attempt', () => {
   it('a two-call turn books one answer row and one escalate row with real token counts', async () => {
-    const deps = armedDeps({ script: [choose(['tier.full'], { confidence: 'low' }), choose(['price.quick'])] });
+    const deps = armedDeps({ script: [choose(['price.quick'], { confidence: 'low' }), choose(['price.quick'])] });
     await answerQuestion({ ...INPUT, message: 'Price of Quick?' }, deps);
     const rows = deps.sql.state.usage;
     assert.deepEqual(rows.map((r) => r.suite), [budget.ROUTE_ANSWER, budget.ROUTE_ESCALATE]);

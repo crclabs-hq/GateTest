@@ -103,7 +103,8 @@ describe('1. a message about the customer\'s own purchase, plan or sign-up is a 
       for (const f of [tier, session]) {
         const v = dd.automationVerdict(m, [{ fact: f, score: 9 }]);
         assert.equal(v.allow, false, m);
-        assert.ok(['personal-matter', 'unread-words', 'complaint-shape'].includes(v.reason), `${m}: ${v.reason}`);
+        // Round 4: the commerce is template-only, so most of these are denied as commerce-not-template; the older reasons still stand behind it.
+        assert.ok(['commerce-not-template', 'personal-matter', 'unread-words', 'complaint-shape'].includes(v.reason), `${m}: ${v.reason}`);
       }
     }
   });
@@ -123,7 +124,9 @@ describe('1. a message about the customer\'s own purchase, plan or sign-up is a 
 
   it('CONTROL: a personal frame without a commerce noun is not a personal matter (the noun is what makes it a case)', () => {
     assert.equal(dd.automationVerdict('how do I turn off telemetry', retrieve('how do I turn off telemetry')).allow, true);
-    assert.equal(dd.automationVerdict('I want to know what the quick scan checks', retrieve('what the quick scan checks')).allow, true);
+    // Round 4: "the quick scan" is a thing sold, so the same words about it are a person's unless the message is a template.
+    assert.equal(dd.automationVerdict('I want to know what the hosted engine skips', retrieve('what the hosted engine skips')).allow, true);
+    assert.equal(dd.automationVerdict('I want to know what the quick scan checks', retrieve('what the quick scan checks')).reason, 'commerce-not-template');
   });
 
   it('every shape of the frame goes to a person: possessive, situation, sign-up, in either order, either quote mark', async () => {
@@ -148,7 +151,10 @@ describe('2. a one-word money message files a ticket; a greeting does not', () =
     for (const m of MONEY_WORDS) assert.equal(filesTicket(nu, m), true, m);
     assert.equal(filesTicket(nu, 'asdf'), true, 'anything not known to be a greeting is a person\'s');
     for (const m of ['hi', 'Hi!', 'hello', 'thanks', 'THANKS.', 'ok', 'hey', '你好', '?', '...', '  ']) assert.equal(filesTicket(nu, m), false, JSON.stringify(m));
-    assert.equal(filesTicket(nu, 'hi there'), true, 'two words already filed');
+    // Round 4: the greeting check is script-aware and covers the common two-word greetings; anything else of two words files.
+    assert.equal(filesTicket(nu, 'hi there'), false, 'a two-word greeting says nothing');
+    assert.equal(filesTicket(nu, 'refund pls'), true);
+    assert.equal(filesTicket(nu, 'do something'), true);
   });
 
   for (const m of MONEY_WORDS) {
@@ -176,6 +182,9 @@ describe('2. a one-word money message files a ticket; a greeting does not', () =
 });
 
 // -------------------------------------------------------------------- 3
+/** A letters-only suffix that makes a message unique without a digit (a digit is an unread symbol, which files as a money case). */
+const letters = (n) => (n === 0 ? 'a' : (() => { let out = ''; for (let k = n; k > 0; k = Math.floor(k / 26)) out = String.fromCharCode(97 + (k % 26)) + out; return out; })());
+
 describe('3. money tickets have a reserved share the not-understood flood cannot take', () => {
   it('the caps: a money request is tested against the whole shared cap, a sub-capped reason against it less the reserve', () => {
     const G = budget.DEFAULT_MAX_TICKETS_PER_DAY;
@@ -194,7 +203,7 @@ describe('3. money tickets have a reserved share the not-understood flood cannot
     const sql = supportSql(); const deliver = mail();
     const LONG = 'здравствуйте, я хочу вернуть деньги за подписку';
     let i = 0;
-    for (let n = 0; n < 100; n += 1) await agentTurn(sql, deliver, `Do you integrate with Bitbucket pipelines? #${n}`, i++);
+    for (let n = 0; n < 100; n += 1) await agentTurn(sql, deliver, `Do you integrate with Bitbucket pipelines? zz${letters(n)}`, i++);
     const afterNotUnderstood = deliver.sent.length;
     assert.ok(afterNotUnderstood > 0 && afterNotUnderstood <= budget.TICKET_SUB_CAPS.not_understood.global, `${afterNotUnderstood} filed`);
     for (let n = 0; n < 60; n += 1) await agentTurn(sql, deliver, `${LONG} ${n}`, i++);
