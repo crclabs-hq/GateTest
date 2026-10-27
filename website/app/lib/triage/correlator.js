@@ -221,7 +221,9 @@ function correlate(input) {
   const browserHealthy = browser.ok && errorCount(browser) === 0 && browser.failedModules === 0;
 
   // Rule 3 — browser runtime errors, source clean, server healthy → build/deploy skew
-  if (browserRuntime && !sourceErrors && serverHealthy) {
+  // "Source is clean" needs source.ok: a layer that was not checked in full (a
+  // cut run, a failed scan) has said nothing about the source HEAD.
+  if (browserRuntime && source.ok && !sourceErrors && serverHealthy) {
     return {
       layer: 'build',
       confidence: 'medium',
@@ -244,7 +246,7 @@ function correlate(input) {
 
   // Rule 5 — server has security/header findings, nothing else
   const serverSecurityIssues = hasDetailOrModule(server, RE_SECURITY_HEADER) && errorCount(server) > 0;
-  if (serverSecurityIssues && !browserRuntime && !sourceErrors) {
+  if (serverSecurityIssues && !browserRuntime && source.ok && browser.ok && !sourceErrors) {
     return {
       layer: 'server',
       confidence: 'medium',
@@ -312,8 +314,23 @@ function correlate(input) {
     };
   }
 
-  // Rule 8 — all clean
-  if (source.totalIssues === 0 && server.totalIssues === 0 && browser.totalIssues === 0) {
+  // Rule 8 — all clean. Green only when every layer was checked in full: zero
+  // findings from a layer that is not ok (cut by the time budget, failed, or
+  // never ran) is "not checked", never "clean".
+  const allZero = source.totalIssues === 0 && server.totalIssues === 0 && browser.totalIssues === 0;
+  const unchecked = [['source', source], ['server', server], ['browser', browser]].filter(([, l]) => !l.ok);
+  if (allZero && unchecked.length) {
+    const names = unchecked.map(([n]) => n);
+    const reasons = [...new Set(unchecked.map(([, l]) => l.error).filter(Boolean))];
+    return {
+      layer: 'unknown',
+      confidence: 'low',
+      headline: `No issues found, but the ${names.join(' and ')} layer${names.length > 1 ? 's were' : ' was'} not checked in full`,
+      rationale: `${reasons.join(' ') || 'The scan did not complete.'} A layer that was not checked cannot be called clean, so this is not an all-clear.`,
+      recommendedNext: `Re-run triage so the ${names.join(' and ')} layer${names.length > 1 ? 's are' : ' is'} checked in full before treating the system as green.`,
+    };
+  }
+  if (allZero) {
     return {
       layer: 'unknown',
       confidence: 'high',
@@ -332,7 +349,7 @@ function correlate(input) {
     layer: 'unknown',
     confidence: 'low',
     headline: 'Triage could not localise the problem to a single layer',
-    rationale: `None of the correlator rules matched the observed pattern (${seen.join(', ') || 'no findings'}). Operator review required.`,
+    rationale: `None of the correlator rules matched the observed pattern (${seen.join(', ') || 'no findings'}). Operator review required.${unchecked.length ? ` Not checked in full: ${unchecked.map(([n]) => n).join(', ')}.` : ''}`,
     recommendedNext: 'Inspect the per-layer findings below and decide manually which layer to address first.',
   };
 }

@@ -425,6 +425,9 @@ export default function ScanStatus() {
             <div role="status" className="mt-4 rounded-xl border border-border bg-[var(--surface-solid)] p-3 text-left text-sm text-foreground">
               <p className="font-semibold">{cut.status === "NOT_CHECKED" ? "Not checked" : "Partial scan"} — not a pass</p>
               {cut.sentence && <p className="mt-1">{cut.sentence}</p>}
+              <p className="mt-1 text-muted">
+                Questions about a partial scan: <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
+              </p>
             </div>
           )}
           {isComplete && notCheckedNotices(scanResult?.coverage).length > 0 && (

@@ -24,7 +24,8 @@ const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const gv = require('../website/app/lib/gate-verdict.js');
-const { summariseLayer } = require('../website/app/lib/triage/correlator.js');
+const { summariseLayer, correlate } = require('../website/app/lib/triage/correlator.js');
+const { buildMarkdownComment } = require('../website/app/lib/github-callback.js');
 const { runWorkerTick } = require('../website/app/lib/scan-worker.js');
 const { runFullEngine } = require('../website/app/lib/cli-engine-runner.js');
 
@@ -284,6 +285,80 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
     assert.equal(full.error, undefined);
   });
 
+  it('triage: correlate() never says "all clean" when a layer was cut — it names the layer and reuses the sentence', () => {
+    const layer = (r) => summariseLayer(body(r), { source: 'source' });
+    const clean = (name) => ({ ok: true, totalIssues: 0, failedModules: 0, topFindings: [], name });
+    const sentence = gv.partialSentence(CUT);
+
+    // The review repro: source cut, server and browser clean.
+    const cutV = correlate({ source: layer(CUT), server: clean('server'), browser: clean('browser') });
+    assert.doesNotMatch(cutV.headline, /No issues detected/);
+    assert.doesNotMatch(cutV.recommendedNext, /system is green/i);
+    assert.notEqual(cutV.confidence, 'high');
+    assert.match(cutV.headline, /source layer was not checked in full/);
+    assert.ok(cutV.rationale.includes(sentence), 'the one partial sentence, not a second wording');
+
+    // Same through the NOT_CHECKED state and when the cut layer is the server.
+    const nc = correlate({ source: layer(NOTHING), server: clean('server'), browser: clean('browser') });
+    assert.match(nc.headline, /source layer was not checked in full/);
+    assert.ok(nc.rationale.includes(gv.partialSentence(NOTHING)));
+    const srv = correlate({ source: clean('source'), server: layer(CUT), browser: clean('browser') });
+    assert.match(srv.headline, /server layer was not checked in full/);
+
+    // CONTROL: every layer checked in full and clean is unchanged — still the all-clear.
+    const fullV = correlate({ source: layer(FULL), server: clean('server'), browser: clean('browser') });
+    assert.equal(fullV.confidence, 'high');
+    assert.match(fullV.headline, /No issues detected across source, server, or browser layers/);
+    assert.equal(fullV.recommendedNext, 'Nothing to triage — system is green.');
+  });
+
+  it('triage: a layer that was not checked is never called "clean" by the rules that read the other layers', () => {
+    const layer = (r) => summariseLayer(body(r), { source: 'source' });
+    const ok0 = { ok: true, totalIssues: 0, failedModules: 0, topFindings: [] };
+    const runtime = { ok: true, totalIssues: 1, failedModules: 0, topFindings: [{ module: 'runtimeErrors', severity: 'error', detail: 'Uncaught TypeError in bundle' }] };
+    // Rule 3 ("browser runtime errors but source HEAD is clean"): needs a source layer that was checked.
+    assert.equal(correlate({ source: ok0, server: ok0, browser: runtime }).layer, 'build');
+    const cutSource = correlate({ source: layer(CUT), server: ok0, browser: runtime });
+    assert.notEqual(cutSource.layer, 'build');
+    assert.doesNotMatch(cutSource.headline, /source HEAD is clean/);
+    // Rule 5 ("source and browser layers are clean"): same.
+    const hdr = { ok: true, totalIssues: 1, failedModules: 0, topFindings: [{ module: 'headers', severity: 'error', detail: 'missing content-security-policy' }] };
+    assert.match(correlate({ source: ok0, server: hdr, browser: ok0 }).headline, /misconfigured/);
+    assert.doesNotMatch(correlate({ source: layer(CUT), server: hdr, browser: ok0 }).headline, /misconfigured/);
+  });
+
+  it('the watch tick keeps the previous last_issue_count on a cut run and stores this run\'s count on a full one (source pin)', () => {
+    const tick = read('website/app/api/watches/tick/route.ts');
+    assert.match(tick, /function keptIssueCount\(result: ScanResult, previous: number \| null\): number \| null \{\s+return result\.cut \? previous : result\.totalIssues;/);
+    assert.equal((tick.match(/last_issue_count = \$\{keptIssueCount\(result, watch\.last_issue_count\)\}/g) || []).length, 2, 'both UPDATE watches paths');
+    assert.doesNotMatch(tick, /last_issue_count = \$\{result\.totalIssues\}/, 'no path stores a cut run\'s count');
+    assert.match(tick, /cut: cutRun,/);
+    assert.match(tick, /cut: false,/, 'the server probe is never cut');
+  });
+
+  it('github-callback: a cut run never says "Passed"; a full run still says "All checks passed"', () => {
+    const run = (status) => buildMarkdownComment('o/r', 'abc1234def', {
+      ...FULL,
+      engineMeta: status === 'PARTIAL' ? CUT.engineMeta : status === 'NOT_CHECKED' ? NOTHING.engineMeta : FULL.engineMeta,
+    }, null, 'strict');
+    const head = (md) => md.split('\n')[0];
+    assert.match(head(run('PARTIAL')), /Partial scan, not a pass — 3 of 4 modules ran, 1 not checked \(time budget\)/);
+    assert.doesNotMatch(head(run('PARTIAL')), /Passed/);
+    assert.match(head(run('NOT_CHECKED')), /Not checked/);
+    assert.match(head(run('FULL')), /All checks passed/);
+    // gluecron-callback carries the partial sentence and never the word "Passed" for a cut run.
+    assert.doesNotMatch(read('website/app/lib/gluecron-callback.js'), /Passed — partial/);
+  });
+
+  it('the scan page gives a partial scan one factual next step: the support address, read from SUPPORT_EMAIL, no promise', () => {
+    const page = read('website/app/scan/status/page.tsx');
+    assert.match(page, /Questions about a partial scan: <a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>\{SUPPORT_EMAIL\}<\/a>/);
+    // It sits inside the cut notice, so a full run never shows it.
+    assert.match(page, /\{cut && \(\s+<div role="status"[\s\S]*?Questions about a partial scan[\s\S]*?<\/div>\s+\)\}/);
+    assert.doesNotMatch(page.match(/\{cut && \([\s\S]*?\n          \)\}/)[0], /refund|credit|money back|free re-?run/i, 'no refund promise (pricing and refunds are the owner\'s)');
+    assert.doesNotMatch(page, /support@gatetest/, 'no address literal on the page');
+  });
+
   it('the scan page, admin Repo Scan tab, watchdog, fleet and watch tick read the cut (source pins; the logic they call is tested above)', () => {
     const page = read('website/app/scan/status/page.tsx');
     assert.match(page, /const cut = isComplete \? cutOfResponse\(scanResult\) : null;/);
@@ -323,7 +398,12 @@ describe('GT-3.12 — v1 is documented where v1 is documented', () => {
     }
     assert.match(md, /`"full"` \\\| `"partial"` \\\| `"not_checked"`/, 'the three states, in the markdown table');
     assert.match(page, /full \| partial \| not_checked/, 'the three states, on the docs page');
-    assert.match(md, /A partial scan carries no `healthScore`/);
+    assert.match(md, /`healthScore` is absent from a scan response today: no run stores one yet/);
+    assert.match(md, /An old client reads a cut run as clean\./);
+    assert.match(md, /Read `checked` \(and `partial\.sentence`\) before treating an empty list as a pass/);
+    assert.match(page, /<code>healthScore<\/code> is absent from a scan response today: no run stores one yet/);
+    assert.match(page, /cannot tell a partial or not-checked scan from a clean one/);
+    assert.doesNotMatch(md + page, /carries no\s+(<code>)?`?healthScore/, 'the "withheld" wording is gone');
   });
 
   it('the comments that said the api-host job is not time-boxed are gone', () => {

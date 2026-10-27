@@ -256,13 +256,22 @@ export default function ApiDocs() {
                   <td className="text-xs text-[var(--v2-muted)]">
                     <code>null</code> for a full run. Otherwise <code>{`{status, ran, intended, deferred, seconds, sentence}`}</code>:
                     the modules that ran, the modules intended, those that never started, the budget in
-                    seconds, and the one sentence GateTest prints everywhere for this state. A partial
-                    scan carries no <code>healthScore</code>.
+                    seconds, and the one sentence GateTest prints everywhere for this state.
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
+          <p className="text-muted text-sm mb-3">
+            <code>healthScore</code> is absent from a scan response today: no run stores one yet. It
+            will also stay absent on a cut run, because a score over modules that never started would
+            grade a scan that did not happen.
+          </p>
+          <p className="text-muted text-sm mb-3">
+            A client that reads only <code>status: &quot;completed&quot;</code> and{" "}
+            <code>findings: []</code> cannot tell a partial or not-checked scan from a clean one. Read{" "}
+            <code>checked</code> before treating an empty <code>findings</code> list as a pass.
+          </p>
           <p className="text-muted text-sm mb-3">
             Both fields are additive: a client that ignores them still reads the same response it did
             before. Example of a scan the budget cut short:
