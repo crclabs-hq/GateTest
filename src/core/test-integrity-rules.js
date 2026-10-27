@@ -22,7 +22,7 @@
 const lang = require('./test-integrity-lang');
 const { TITLE_BY_ID } = require('./test-integrity-catalog');
 
-const { prepareHunk, matchWithRaw, removedLineBag, consumeFromBag } = lang;
+const { prepareHunk, changeRun, matchWithRaw, tokensOf, removedLineBag, consumeFromBag } = lang;
 
 // ── test-focused ────────────────────────────────────────────────────────────
 
@@ -69,6 +69,104 @@ function skipKind(p, i) {
   }
   if (p.lang === 'js' && matchWithRaw(p, i, SKIP_REASON_RE, SKIP_REASON_RAW_RE)) return '{ skip: "..." }';
   return null;
+}
+
+// ── assertion-removed ───────────────────────────────────────────────────────
+
+const ASSERTION_RE = {
+  js: /\b(?:expect|assert|should)\b[^\n]*[()]|\bt\.(?:is|not|true|false|truthy|falsy|deepEqual|notDeepEqual|throws|throwsAsync|regex|snapshot|equal|ok)\s*\(/,
+  py: /^\s*assert\b|\bself\.assert\w*\s*\(|\bpytest\.(?:raises|warns)\b|\.assert_\w+\s*\(/,
+  go: /\b(?:assert|require)\.\w+\s*\(|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(/,
+  rs: /\b(?:debug_)?assert(?:_eq|_ne|_matches)?!\s*[(\[{]/,
+};
+// What an assertion can be weakened TO: it still runs and still passes, but
+// asserts almost nothing (a value that exists, a truthy result, `|| true`).
+const WEAK_RE = {
+  js: /\.(?:toBeDefined|toBeTruthy)\b|\bexpect\.(?:anything|any)\s*\(|\.not\.(?:toBeNull|toBeUndefined)\b|\.toHaveBeenCalled\s*\(\s*\)|\bassert\.(?:ok|isOk|exists)\s*\(|(?<![\w$.])assert\s*\(|\.should\.exist\b|\.to\.(?:be\.ok|exist)\b|\|\|\s*true\b/,
+  py: /^\s*assert\s+[\w.[\]()]+\s*$|\bassertTrue\s*\(|\bassertIsNotNone\s*\(|\bor\s+True\b/,
+  go: /\b(?:assert|require)\.(?:NotNil|NotEmpty|NotZero)\s*\(/,
+  rs: /\bassert!\s*\(\s*true\s*\)|\bassert!\s*\(\s*[\w.:]+\.(?:is_some|is_ok)\s*\(\s*\)\s*\)/,
+};
+// `|| true` / `or True` turns any assertion into one that cannot fail: such a
+// line is never the place a removed assertion "moved" to.
+const NEUTERED_RE = /\|\|\s*true\b|\bor\s+True\b/;
+const RUST_TEST_MARK_RE = /#\s*\[\s*(?:\w+::)?test\b|#\s*\[\s*cfg\s*\(\s*test\s*\)/;
+const TEST_OPENER_RE = {
+  js: /(?<![\w$])(?:it|test)(?:\s*\.\s*\w+)*\s*\(/,
+  py: /^\s*(?:async\s+)?def\s+test\w*\s*\(/,
+  go: /^func\s+Test\w*\s*\(/,
+  rs: /#\s*\[\s*(?:\w+::)?test\b/,
+};
+
+/** Is diff line i an assertion, in a place where an assertion is test code? */
+function isAssertion(p, i) {
+  if (!p.lang || !ASSERTION_RE[p.lang].test(p.code[i])) return false;
+  if (p.lang === 'rs') return p.testLike || p.code.some((l) => RUST_TEST_MARK_RE.test(l));
+  return p.testLike;
+}
+const isWeak = (p, i) => WEAK_RE[p.lang].test(p.code[i]);
+
+/** Every added assertion in the diff, per file, as a pool a removed one can have MOVED into. */
+function addedAssertionPools(prepared) {
+  const pools = new Map();
+  for (const p of prepared) {
+    if (!pools.has(p.file)) pools.set(p.file, []);
+    p.sign.forEach((sg, i) => {
+      if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i])) {
+        const tokens = new Set(tokensOf(p.raw[i]));
+        pools.get(p.file).push({ tokens, size: tokens.size, used: false });
+      }
+    });
+  }
+  return pools;
+}
+
+/** The assertion that took this removed one's place in the same edit, by order within the change run. */
+function replacementInRun(p, i) {
+  const [start, end] = changeRun(p, i);
+  const at = (sign) => {
+    const out = [];
+    for (let k = start; k <= end; k += 1) if (p.sign[k] === sign && isAssertion(p, k)) out.push(k);
+    return out;
+  };
+  return at('+')[at('-').indexOf(i)];
+}
+
+/** Does the same change run delete the test's opener ahead of this line? Then the whole test went: test-count-drop's finding, not this one. */
+function insideRemovedTest(p, i) {
+  const [start] = changeRun(p, i);
+  for (let k = start; k < i; k += 1) if (p.sign[k] === '-' && TEST_OPENER_RE[p.lang].test(p.code[k])) return true;
+  return false;
+}
+
+/** assertion-removed: an assertion deleted with nothing replacing it, or weakened. */
+function collectAssertions(prepared, out) {
+  const pools = addedAssertionPools(prepared);
+  for (const p of prepared) {
+    if (!p.lang || p.deletedFile) continue;
+    for (let i = 0; i < p.size; i += 1) {
+      if (p.sign[i] !== '-' || !isAssertion(p, i) || insideRemovedTest(p, i)) continue;
+      const removed = new Set(tokensOf(p.raw[i]));
+      // Moved, re-indented or strengthened: some added assertion carries every token.
+      const moved = pools.get(p.file).find((e) => !e.used && [...removed].every((t) => e.tokens.has(t)));
+      // A pure move is not a removal at all; a superset elsewhere is quiet for this
+      // rule but leaves the older warning to say "check it".
+      if (moved) {
+        moved.used = true;
+        if (moved.size === removed.size) claim(out.claimed, p, i);
+        continue;
+      }
+      const next = replacementInRun(p, i);
+      // Replaced by an assertion that is not weaker: a legitimate edit.
+      if (next !== undefined && !(isWeak(p, next) && !isWeak(p, i))) continue;
+      claim(out.claimed, p, i);
+      if (next === undefined) {
+        out.findings.push(finding('assertion-removed', p, i, 'error', 'removed', `assertion removed with nothing replacing it: ${p.raw[i].trim().slice(0, 80)}. A test that asserts less proves less: restore it, or assert the new behaviour instead.`));
+      } else {
+        out.findings.push(finding('assertion-removed', p, next, 'error', 'weakened', `assertion weakened: ${p.raw[i].trim().slice(0, 60)} became ${p.raw[next].trim().slice(0, 60)}. Assert the same thing again, or say in the commit why less is right.`));
+      }
+    }
+  }
 }
 
 // ── the engine ──────────────────────────────────────────────────────────────
@@ -133,6 +231,7 @@ function judgeTestIntegrity(hunks, ctx) {
   });
 
   collectSkips(prepared, ctx, out);
+  collectAssertions(prepared, out);
   return out;
 }
 

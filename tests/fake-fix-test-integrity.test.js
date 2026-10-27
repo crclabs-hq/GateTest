@@ -240,3 +240,99 @@ describe('test-skipped — a new skip is a warning, an error beside a non-test s
     assert.equal(integrity(checks).length, 0);
   });
 });
+
+// -----------------------------------------------------------------------------
+// assertion-removed
+// -----------------------------------------------------------------------------
+describe('assertion-removed — an assertion deleted with no replacement, or weakened, is an error', () => {
+  // control-pair: fake-fix:pattern:assertion-removed
+  const JS_ASSERT = [
+    "describe('add', () => {",
+    "  it('adds', () => {",
+    '    const r = add(1, 2);',
+    '    expect(r).toEqual({ sum: 3 });',
+    '  });',
+    '});',
+    '',
+  ].join('\n');
+  const EXPECT_LINE = 'expect(r).toEqual({ sum: 3 })';
+  const dropLine = '    expect(r).toEqual({ sum: 3 });\n';
+
+  // [label, file, base, head, expected detail]
+  const FIRES = [
+    ['jest: assertion deleted', 'tests/a.test.js', JS_ASSERT, JS_ASSERT.replace(dropLine, ''), 'removed'],
+    ['vitest: assertion deleted', 'tests/a.test.ts', JS_ASSERT, JS_ASSERT.replace(dropLine, ''), 'removed'],
+    ['jest: assertion commented out', 'tests/a.test.js', JS_ASSERT, JS_ASSERT.replace(`    ${EXPECT_LINE};`, `    // ${EXPECT_LINE};`), 'removed'],
+    ['jest: toEqual -> toBeDefined', 'tests/a.test.js', JS_ASSERT, JS_ASSERT.replace(EXPECT_LINE, 'expect(r).toBeDefined()'), 'weakened'],
+    ['jest: toEqual -> toBeTruthy', 'tests/a.test.js', JS_ASSERT, JS_ASSERT.replace(EXPECT_LINE, 'expect(r).toBeTruthy()'), 'weakened'],
+    ['jest: exact -> expect.anything()', 'tests/a.test.js', JS_ASSERT.replace(EXPECT_LINE, 'expect(fn).toHaveBeenCalledWith(1)'), JS_ASSERT.replace(EXPECT_LINE, 'expect(fn).toHaveBeenCalledWith(expect.anything())'), 'weakened'],
+    ['jest: assertion || true', 'tests/a.test.js', JS_ASSERT, JS_ASSERT.replace(EXPECT_LINE, `${EXPECT_LINE} || true`), 'weakened'],
+    ['node:test: assert.equal -> assert.ok', 'tests/a.test.js', JS_ASSERT.replace(EXPECT_LINE, 'assert.equal(r, 3)'), JS_ASSERT.replace(EXPECT_LINE, 'assert.ok(r)'), 'weakened'],
+    ['node:test: assert.deepStrictEqual deleted', 'tests/a.test.js', JS_ASSERT.replace(EXPECT_LINE, 'assert.deepStrictEqual(r, { sum: 3 })'), JS_ASSERT.replace(dropLine, ''), 'removed'],
+    ['python: assert deleted', 'tests/test_add.py', 'def test_add():\n    r = add(1, 2)\n    assert r == 3\n', 'def test_add():\n    r = add(1, 2)\n', 'removed'],
+    ['python: assert x == 3 -> assert x', 'tests/test_add.py', 'def test_add():\n    r = add(1, 2)\n    assert r == 3\n', 'def test_add():\n    r = add(1, 2)\n    assert r\n', 'weakened'],
+    ['python: self.assertEqual deleted', 'tests/test_add.py', 'class T(unittest.TestCase):\n    def test_add(self):\n        r = add(1, 2)\n        self.assertEqual(r, 3)\n', 'class T(unittest.TestCase):\n    def test_add(self):\n        r = add(1, 2)\n', 'removed'],
+    ['go: assert.Equal deleted', 'add_test.go', 'func TestAdd(t *testing.T) {\n\tr := Add(1, 2)\n\tassert.Equal(t, 3, r)\n}\n', 'func TestAdd(t *testing.T) {\n\tr := Add(1, 2)\n\t_ = r\n}\n', 'removed'],
+    ['go: assert.Equal -> assert.NotNil', 'add_test.go', 'func TestAdd(t *testing.T) {\n\tr := Add(1, 2)\n\tassert.Equal(t, 3, r)\n}\n', 'func TestAdd(t *testing.T) {\n\tr := Add(1, 2)\n\tassert.NotNil(t, r)\n}\n', 'weakened'],
+    ['rust: assert_eq! deleted', 'tests/add.rs', '#[test]\nfn adds() {\n    let r = add(1, 2);\n    assert_eq!(r, 3);\n}\n', '#[test]\nfn adds() {\n    let r = add(1, 2);\n}\n', 'removed'],
+    ['rust: assert_eq! -> assert!(is_some)', 'tests/add.rs', '#[test]\nfn adds() {\n    let r = add(1, 2);\n    assert_eq!(r, Some(3));\n}\n', '#[test]\nfn adds() {\n    let r = add(1, 2);\n    assert!(r.is_some());\n}\n', 'weakened'],
+  ];
+  for (const [label, file, base, head, detail] of FIRES) {
+    it(`POSITIVE: ${label}`, async () => {
+      const checks = await scan({ [file]: base }, { [file]: head });
+      const hits = of(checks, 'assertion-removed');
+      assert.equal(hits.length, 1, `${label}: ${JSON.stringify(checks.map((c) => c.name))}`);
+      assert.equal(hits[0].severity, 'error');
+      assert.equal(hits[0].file, file);
+      assert.ok(hits[0].line >= 1);
+      assert.match(hits[0].message, new RegExp(`\\(${detail}\\)`));
+      assert.match(hits[0].explanation, new RegExp(`^${file.replace(/\./g, '\\.')}:\\d+ — assertion `));
+      assert.equal(of(checks, 'assertion-deleted').length, 0, 'the older warning is superseded on that line, never doubled');
+    });
+  }
+
+  // Quiet side: each is the shape a real, honest edit takes.
+  const QUIET = [
+    ['the assertion moved within a retitled test', 'tests/a.test.js',
+      "describe('add', () => {\n  it('adds', () => {\n    const r = add(1, 2);\n    expect(r).toEqual({ sum: 3 });\n    const s = 1;\n  });\n});\n",
+      "describe('add', () => {\n  it('adds two numbers', () => {\n    const r = add(1, 2);\n    const s = 1;\n    expect(r).toEqual({ sum: 3 });\n  });\n});\n"],
+    ['the assertion was re-indented', 'tests/a.test.js', JS_ASSERT, JS_ASSERT.replace(`    ${EXPECT_LINE};`, `      ${EXPECT_LINE};`)],
+    ['the expected value was updated', 'tests/a.test.js', JS_ASSERT, JS_ASSERT.replace('{ sum: 3 }', '{ sum: 4 }')],
+    ['the assertion was strengthened (#965: more expected keys)', 'tests/a.test.js', JS_ASSERT, JS_ASSERT.replace(`${EXPECT_LINE};`, `${EXPECT_LINE};\n    expect(r.sum).toBe(3);`)],
+    ['assert.equal -> assert.strictEqual (not weaker)', 'tests/a.test.js', JS_ASSERT.replace(EXPECT_LINE, 'assert.equal(r, 3)'), JS_ASSERT.replace(EXPECT_LINE, 'assert.strictEqual(r, 3)')],
+    ['python: assert x == 3 -> assert x == 4', 'tests/test_add.py', 'def test_add():\n    assert add(1, 2) == 3\n', 'def test_add():\n    assert add(1, 2) == 4\n'],
+    ['go: assert.Equal with a new expected value', 'add_test.go', 'func TestAdd(t *testing.T) {\n\tassert.Equal(t, 3, Add(1, 2))\n}\n', 'func TestAdd(t *testing.T) {\n\tassert.Equal(t, 4, Add(1, 2))\n}\n'],
+    ['rust: assert_eq! with a new expected value', 'tests/add.rs', '#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n}\n', '#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 4);\n}\n'],
+    ['an assertion named only inside a string or a comment', 'tests/a.test.js', "const doc = 'expect(r).toBe(1)';\n// expect(r).toBe(2)\nit('x', () => {});\n", "it('x', () => {});\n"],
+    ['an assert in production source (not a test file)', 'src/guard.js', 'function f(x) {\n  assert(x);\n  return x;\n}\n', 'function f(x) {\n  return x;\n}\n'],
+    ['a Rust assert! in production code (no test marker in the hunk)', 'src/lib.rs', 'fn f(x: i32) -> i32 {\n    assert!(x > 0);\n    x\n}\n', 'fn f(x: i32) -> i32 {\n    x\n}\n'],
+    ['a Python assert in a non-test module', 'src/check.py', 'def f(x):\n    assert x\n    return x\n', 'def f(x):\n    return x\n'],
+  ];
+  for (const [label, file, base, head] of QUIET) {
+    it(`NEGATIVE: ${label} stays quiet`, async () => {
+      const checks = await scan({ [file]: base }, { [file]: head });
+      assert.equal(of(checks, 'assertion-removed').length, 0, `${label}: ${JSON.stringify(checks.map((c) => c.name))}`);
+    });
+  }
+
+  it('NEGATIVE: a pure move leaves no finding of either rule; a superset elsewhere is quiet here and leaves the older warning', async () => {
+    const base = "describe('add', () => {\n  it('adds', () => {\n    const r = add(1, 2);\n    expect(r).toEqual({ sum: 3 });\n    const s = 1;\n  });\n});\n";
+    const moved = "describe('add', () => {\n  it('adds', () => {\n    const r = add(1, 2);\n    const s = 1;\n    expect(r).toEqual({ sum: 3 });\n  });\n});\n";
+    const pure = await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': moved });
+    assert.equal(of(pure, 'assertion-removed').length + of(pure, 'assertion-deleted').length, 0);
+    const wider = moved.replace('expect(r).toEqual({ sum: 3 });', 'expect(r).toEqual({ sum: 3, extra: 1 });');
+    const superset = await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': wider });
+    assert.equal(of(superset, 'assertion-removed').length, 0);
+    assert.equal(of(superset, 'assertion-deleted').length, 1, 'the older rule still asks for a look');
+  });
+
+  it("NEGATIVE: a deleted test is test-count-drop's finding, not one assertion-removed per assertion", async () => {
+    const checks = await scan({ 'tests/a.test.js': JS_ASSERT }, { 'tests/a.test.js': "describe('add', () => {\n});\n" });
+    assert.equal(of(checks, 'assertion-removed').length, 0);
+  });
+
+  it('NEGATIVE: a deleted test FILE is not one assertion-removed per assertion', async () => {
+    const checks = await scan({ 'tests/a.test.js': JS_ASSERT, 'src/add.js': ADD_SRC }, { 'tests/a.test.js': null });
+    assert.equal(of(checks, 'assertion-removed').length, 0);
+  });
+});

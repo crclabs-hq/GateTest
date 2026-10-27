@@ -979,9 +979,14 @@ describe('FakeFixDetectorModule — a replaced assertion or test title is not a 
     assert.strictEqual(findFailure(r, 'assertion-deleted'), undefined);
   });
 
+  // A removal with no replacement, or a weakened one, is now reported by the
+  // test-integrity rule (assertion-removed, error) in place of this older
+  // warning on the same line — one finding either way (GT-D.4).
+  const removal = (r) => findFailure(r, 'assertion-deleted') || findFailure(r, 'assertion-removed');
+
   it('POSITIVE CONTROL — a deleted assertion with no replacement still fires', async () => {
     const r = await scan([`-${FIVE}`, '+    const keys = Object.keys(out.body);']);
-    assert.ok(findFailure(r, 'assertion-deleted'));
+    assert.ok(removal(r));
   });
 
   it('POSITIVE CONTROL — an assertion that lost an expected value is not a superset', async () => {
@@ -992,7 +997,7 @@ describe('FakeFixDetectorModule — a replaced assertion or test title is not a 
   it('POSITIVE CONTROL — a weaker matcher, a commented-out assertion and `|| true` are removals', async () => {
     for (const added of ['    assert.ok(out.body);', `    // ${FIVE.trim()}`, `    ${FIVE.trim()} || true;`]) {
       const r = await scan([`-${FIVE}`, `+${added}`]);
-      assert.ok(findFailure(r, 'assertion-deleted'), `must fire for: ${added.trim().slice(0, 40)}`);
+      assert.ok(removal(r), `must fire for: ${added.trim().slice(0, 40)}`);
     }
   });
 
