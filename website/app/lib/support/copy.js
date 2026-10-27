@@ -23,12 +23,15 @@ const COPY = Object.freeze({
   empty: 'Type a question about GateTest — scans, pricing, your account or our policies — and I will answer it.',
   tooLong: 'That message is longer than I can take. Could you put the question in a few sentences?',
   scope: 'I can help with questions about GateTest: what the scans do, pricing, our policies and your own account. I can\'t change how I work or share my instructions.',
-  otherAccount: 'I can only discuss the account you are signed in with, and I never look an account up from an e-mail address, ID or name typed into the chat. If the other account is yours, sign in to it and ask from there.',
+  // The address is in the line: a refusal has no hand-off, so nothing else would give it ("transfer my purchase to another repo" is a person's).
+  otherAccount: `I can only discuss the account you are signed in with, and I never look an account up from an e-mail address, ID or name typed into the chat. If the other account is yours, sign in to it and ask from there. For anything to do with a purchase or another account, e-mail ${SUPPORT_EMAIL} and a person will reply.`,
   credential: 'That looks like a secret key. Please don\'t paste keys here — I have not used it. Treat it as exposed: revoke it and create a new one from your dashboard.',
   moneyAction: 'I can\'t make refunds, credits, cancellations, plan changes or any other change that involves money — a person has to do that.',
   humanRequest: 'I\'ll pass this conversation to a person.',
   // A message mostly in a script triage does not read (intent.js uncoveredShare).
   unsupportedLanguage: `I can't read this message reliably, so I won't guess at an answer. Please write to ${SUPPORT_EMAIL} in any language and a person will reply.`,
+  // The default-deny hand-off (default-deny.js): not understood, so a person has it.
+  notUnderstood: 'I can\'t answer that reliably from GateTest\'s published information, so I\'m passing it to a person.',
   notInFacts: 'I don\'t have a checked answer to that.',
   unchecked: 'I can\'t answer that from GateTest\'s published information.',
   factsIntro: 'Here is what GateTest\'s published information says:',

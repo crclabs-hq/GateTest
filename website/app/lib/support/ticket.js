@@ -29,6 +29,7 @@ const REASON_LABELS = Object.freeze({
   not_in_facts: 'Question not covered by the published facts',
   account_specific: 'Needs account access the agent does not have',
   unanswered: 'Agent could not give a checked answer',
+  not_understood: 'Agent did not positively understand the message (may be a money request)',
 });
 
 /** A plain single line: no CR/LF (header injection), no control characters. */

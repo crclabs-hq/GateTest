@@ -34,10 +34,42 @@ const { SET, HELDOUT, scoreSet } = require('./helpers/support-retrieval-score');
 // that is heldout2, written before any code changed (answered 22 -> 28 of 32,
 // exact 22 -> 28, route 29 -> 43 of 44).
 const HELDOUT2 = require('./support-retrieval-heldout2.json');
+// DEFAULT-DENY (fix/support-money-escapes round 2): the floors below are the
+// numbers measured on the default-deny gate. They are LOWER than the ones above
+// for exactly the entries labelled `toPerson` in the fixtures: a failed-scan or
+// billing question whose facts are in a money category, or one with a word no
+// non-money fact uses, now reaches a person instead of a quoted fact. Measured
+// before (main 728651f3) -> after, same scorer:
+//   tuning   answered 75 -> 73, exact 67 -> 67, route 95 -> 95
+//   heldout  answered 73 -> 66, exact 65 -> 61, route 95 -> 95 (floor stays 93)
+//   heldout2 answered 28 -> 27, exact 28 -> 27, route 43 -> 43
+// MAIN holds those "before" numbers; a floor may sit below MAIN only by the
+// number of labelled `toPerson` entries (asserted below), and every labelled
+// entry must really reach a person. Never lower a floor for any other reason.
+const MAIN = {
+  tuning: { answered: 75, exact: 67 },
+  heldout: { answered: 73, exact: 65 },
+  heldout2: { answered: 28, exact: 28 },
+};
+// Round 3 (over-routing): the plain verbs and nouns added to FRAME_WORDS ("scanner", "paused", "contain", "retain",
+// "give", "keep", "provider" ...) answer two heldout entries that default-deny had sent to a person for want of
+// those words, so their toPerson labels are gone and the heldout floor is raised, measured on the same scorer:
+//   heldout  answered 66 -> 68, exact 61 -> 63 (tuning and heldout2 unchanged)
+// Round 4 of PR 7291 (the commerce is template-only, commerce.js): a question that names a thing sold (a tier, a plan, a
+// subscription ...) is answered only when it is an anchored template, a money request quotes no fact, and the rest reach a person.
+// Measured before -> after on the same scorer (before = the head of round 3, 257d9993):
+//   tuning    answered 73 -> 70, exact 67 -> 66, route 95 -> 95
+//   heldout   answered 68 -> 65, exact 63 -> 62, route 95 -> 95
+//   heldout2  answered 27 -> 26, exact 27 -> 26, route 43 -> 43
+// Every entry given up carries a `toPerson` label in the fixture (tuning: "MCP?", "free plan?", "billing errors"; heldout: "does the
+// full scan include auto-fix", "does forensic include a CISO report", "is continuous billed monthly"; heldout2: "how many days until a
+// refund shows on my statement"), and the test below asserts each reaches a person with no fact quoted. The templates (tierWhat,
+// tierModules, tierDifference, plansList, buyNow, refundTier in money-signal.js) keep every question about a tier that a closed grammar
+// can hold ("what does X include", "which modules does X contain", "how many repos does X cover").
 const FLOORS = {
-  tuning: { set: SET, answered: 75, exact: 67, route: 95 },
-  heldout: { set: HELDOUT, answered: 73, exact: 65, route: 93 },
-  heldout2: { set: HELDOUT2, answered: 28, exact: 28, route: 43 },
+  tuning: { set: SET, answered: 70, exact: 66, route: 95 },
+  heldout: { set: HELDOUT, answered: 65, exact: 62, route: 93 },
+  heldout2: { set: HELDOUT2, answered: 26, exact: 26, route: 43 },
 };
 
 describe('the held-out set is a separate, realistic labelled set', () => {
@@ -118,3 +150,25 @@ for (const [name, floor] of Object.entries(FLOORS)) {
     });
   });
 }
+
+describe('default-deny: a floor drops only by entries labelled toPerson, and each of them reaches a person', () => {
+  for (const [name, floor] of Object.entries(FLOORS)) {
+    it(`${name}: the drop from main is fully explained by labelled entries`, async () => {
+      const r = await scoreSet({ set: floor.set });
+      assert.ok(MAIN[name].answered - floor.answered <= r.toPerson.labelledScored, `answered floor ${floor.answered} vs main ${MAIN[name].answered} with ${r.toPerson.labelledScored} labelled`);
+      assert.ok(MAIN[name].exact - floor.exact <= r.toPerson.labelledScored, `exact floor ${floor.exact} vs main ${MAIN[name].exact} with ${r.toPerson.labelledScored} labelled`);
+    });
+
+    it(`${name}: every labelled entry reaches a person (a handoff with no fact quoted), and states why`, async () => {
+      const r = await scoreSet({ set: floor.set });
+      const labelled = r.rows.filter((x) => x.toPerson);
+      assert.ok(labelled.length > 0);
+      assert.equal(r.toPerson.reached, labelled.length, labelled.filter((x) => !(x.state === 'handoff' && x.cited.length === 0)).map((x) => `${x.q} → ${x.state}`).join('\n'));
+      for (const x of labelled) assert.ok(String(x.toPerson).length > 30, `${x.q}: the reason must say why`);
+    });
+
+    it(`${name}: no labelled entry is one that main sent to a person and now answers - a labelled entry has facts that could answer it`, () => {
+      for (const e of floor.set.questions.filter((q) => q.toPerson)) assert.ok(Array.isArray(e.facts), e.q);
+    });
+  }
+});
