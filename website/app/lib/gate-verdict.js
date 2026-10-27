@@ -51,7 +51,7 @@
 
 // ONE definition of the budget-cut sentence and the state names: the engine's
 // own gate-status.js (the console banner and the CLI summary use the same).
-const { budgetVerdictSentence } = require('../../../src/core/gate-status.js');
+const { budgetVerdictSentence, cutStatusOf } = require('../../../src/core/gate-status.js');
 
 const ENFORCING_MODES = new Set(['strict', 'admin']);
 
@@ -65,8 +65,36 @@ const ENFORCING_MODES = new Set(['strict', 'admin']);
  * @returns {'PARTIAL'|'NOT_CHECKED'|null}
  */
 function partialStatusOf(scanResult) {
-  const s = scanResult && scanResult.engineMeta && scanResult.engineMeta.gateStatus;
-  return s === 'PARTIAL' || s === 'NOT_CHECKED' ? s : null;
+  // The ranking (a cut outranks report-only) is gate-status.js's, not ours.
+  return cutStatusOf(scanResult && scanResult.engineMeta);
+}
+
+/**
+ * Did the full engine NOT run this scan? The in-memory fallback runs a subset
+ * of the modules, so a result from it is `engine !== 'cli'` and is never a
+ * full pass. ONE definition: the PR comment, the commit status and the Gluecron
+ * payload all read it from here (GT-F.15 review follow-up: the comment headlined
+ * "Passed — partial scan (engine fallback)").
+ *
+ * @param {object} scanResult
+ * @returns {boolean}
+ */
+function isEngineFallback(scanResult) {
+  return typeof (scanResult && scanResult.engine) === 'string' && scanResult.engine !== 'cli';
+}
+
+/**
+ * The one sentence for an engine-fallback scan, or null for a full-engine one.
+ * It says partial and not checked — never passed.
+ *
+ * @param {object} scanResult
+ * @param {number} [moduleCount]  modules the fallback ran (default: from `modules`)
+ * @returns {string|null}
+ */
+function fallbackSentence(scanResult, moduleCount) {
+  if (!isEngineFallback(scanResult)) return null;
+  const n = typeof moduleCount === 'number' ? moduleCount : (Array.isArray(scanResult.modules) ? scanResult.modules.length : 0);
+  return `Partial scan, not a pass: the full engine was unavailable, so an in-memory fallback ran ${n} module${n === 1 ? '' : 's'} and the rest were not checked. Findings are a subset.`;
 }
 
 /**
@@ -338,4 +366,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { computeGateVerdict, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };
+module.exports = { computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };

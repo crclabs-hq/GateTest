@@ -56,7 +56,7 @@ const path = require('path');
 // whatever the gate actually ran with, which report-only inflates to
 // Infinity so nothing there ever reads as blocking).
 const { wouldBlockFinding } = require('../src/core/confidence');
-const { budgetVerdictSentence, GATE_SHAPES } = require('../src/core/gate-status');
+const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_SHAPES } = require('../src/core/gate-status');
 const { gitHostApiBase, gitHostServerUrl, repoWebUrl, API_HOST_UNKNOWN } = require('../src/core/git-host-api');
 const { ciRunUrl, runHostLabel } = require('../src/core/ci-run-url');
 // The ranked view the PR comment lists is the finding registry's (blocking
@@ -254,9 +254,14 @@ function renderFlakySection(flaky, flake) {
  * tests/post-scan-summary-comment.test.js). The grade is a health score; the
  * gate is the verdict. Read from the JSON report the gate wrote:
  *   blocked     — `gatetest.gateStatus` BLOCKED, or any blocking finding
+ *   partial     — a --budget cut left modules unrun (`gatetest.gateStatus`
+ *                 PARTIAL, or the budget numbers on a report-only run)
+ *   notChecked  — the budget ran out before any module started (NOT_CHECKED)
  *   reportOnly  — the run did not enforce (`summary.enforcing === false`)
- *   partial     — `gatetest.gateStatus` PARTIAL: a --budget cut left modules unrun
- *   notChecked  — `gatetest.gateStatus` NOT_CHECKED: the budget ran out first
+ *
+ * The order is gate-status.js's (`cutStatusOf`): a cut run is the cut even
+ * when it was also report-only — the old order put reportOnly first, so a
+ * report-only run the budget cut headlined "Not enforced · Grade A" (GT-F.15).
  *   cannotTell  — no gate status on the report, or nothing was checked
  *   passed      — `gatetest.gateStatus` PASSED with nothing blocking
  */
@@ -265,11 +270,13 @@ function gateOutcome(report) {
   const blockingCount = Number(report?.summary?.checks?.blockingErrors || 0)
     || (Array.isArray(report?.findings) ? report.findings.filter((f) => f && f.blocking === true && !f.duplicateOf).length : 0);
   if (status === 'BLOCKED' || blockingCount > 0) return 'blocked';
-  if (report?.summary?.enforcing === false || status === 'REPORT_ONLY') return 'reportOnly';
   // Move 4: a --budget cut is neither a pass nor a block — it has its own
   // verdict (src/core/gate-status.js), so the headline says what happened.
-  if (status === 'PARTIAL') return 'partial';
-  if (status === 'NOT_CHECKED') return 'notChecked';
+  // GT-F.15: ranked above report-only, by the same helper the console uses.
+  const cut = cutStatusOf({ ...(report?.summary || {}), gateStatus: status });
+  if (cut === 'PARTIAL') return 'partial';
+  if (cut === 'NOT_CHECKED') return 'notChecked';
+  if (report?.summary?.enforcing === false || status === 'REPORT_ONLY') return 'reportOnly';
   if (report?.summary?.nothingChecked === true) return 'cannotTell';
   if (status === 'PASSED') return 'passed';
   return 'cannotTell';
@@ -279,21 +286,24 @@ function gateOutcome(report) {
  * Gate outcome (+ grade, on a pass) → shape and word. Design law: severity by
  * shape and word, never hue. A pass with a weak grade is advisory, never the
  * failed mark (that would be red on a passing gate); an unknown gate is
- * "cannot tell", never a pass.
+ * "cannot tell", never a pass. A report-only run is "Not checked" (GT-F.15):
+ * it was scanned but never judged, and "Not enforced" beside a grade A read
+ * as a pass nobody had to earn.
  */
-function headlineState({ gate, grade, reportOnlyWouldBlock }) {
+function headlineState({ gate, grade }) {
   const good = grade === 'A' || grade === 'B';
   if (gate === 'blocked') return { mark: STATE_MARKS.failed, word: 'Blocked' };
-  if (gate === 'reportOnly') {
-    return reportOnlyWouldBlock
-      ? { mark: STATE_MARKS.cannotTell, word: 'Not enforced' }
-      : { mark: good ? STATE_MARKS.passed : STATE_MARKS.advisory, word: 'Not enforced' };
-  }
+  if (gate === 'reportOnly') return { mark: GATE_SHAPES.NOT_CHECKED, word: 'Not checked' };
   if (gate === 'partial') return { mark: GATE_SHAPES.PARTIAL, word: 'Partial' };
   if (gate === 'notChecked') return { mark: GATE_SHAPES.NOT_CHECKED, word: 'Not checked' };
   if (gate === 'passed') return { mark: good ? STATE_MARKS.passed : STATE_MARKS.advisory, word: 'Passed' };
   return { mark: STATE_MARKS.cannotTell, word: 'Cannot tell' };
 }
+
+/** The engine verdict each gate outcome stands for, so one helper decides grading. */
+const GATE_STATUS_OF_OUTCOME = Object.freeze({
+  partial: 'PARTIAL', notChecked: 'NOT_CHECKED', reportOnly: 'REPORT_ONLY', blocked: 'BLOCKED', passed: 'PASSED',
+});
 
 function renderBody({
   grade, runUrl, overrides, deferred, budgetLimited, rootCause,
@@ -308,10 +318,17 @@ function renderBody({
   const reportOnlyActive = enforcing === false;
   // No gate outcome supplied → "cannot tell", never a pass by default.
   const head = headlineState({
-    gate: reportOnlyActive ? 'reportOnly' : gate,
+    gate: reportOnlyActive && gate !== 'partial' && gate !== 'notChecked' && gate !== 'blocked' ? 'reportOnly' : gate,
     grade: grade.grade,
-    reportOnlyWouldBlock: Boolean(wouldBlock),
   });
+  // A cut or report-only run never wears a grade (GT-F.15) — the decision is
+  // gate-status.js's, fed the outcome this headline was built from.
+  const withheld = gradeWithheldReason({
+    gateStatus: GATE_STATUS_OF_OUTCOME[gate],
+    enforcing,
+    budgetLimited,
+  });
+  const gradeNote = withheld ? '' : ` · Grade ${grade.grade} (${grade.score}/100)`;
   const modeNote = reportOnlyActive
     ? (reportOnlyUntil && reportOnlyUntil.active
         ? ` · report-only until ${reportOnlyUntil.date} (${reportOnlyUntil.daysLeft} day${reportOnlyUntil.daysLeft === 1 ? '' : 's'} left)`
@@ -319,7 +336,7 @@ function renderBody({
     : '';
   const lines = [
     PR_COMMENT_MARKER,
-    `## ${head.mark} GateTest — ${head.word} · Grade ${grade.grade} (${grade.score}/100)${budgetNote}${modeNote}`,
+    `## ${head.mark} GateTest — ${head.word}${gradeNote}${budgetNote}${modeNote}`,
     '',
     `**${grade.passed}/${grade.total}** modules passed  |  **${grade.errors}** error(s)  |  **${grade.warnings}** warning(s)`,
     '',
@@ -508,7 +525,8 @@ function postSummary({ owner, repo, prNumber, body, request, host = 'github' }) 
 
 /**
  * `gatetest grade [--report <path>]` — prints "<grade> <score>" on stdout for
- * the latest JSON report, or nothing when there is no readable report (the
+ * the latest JSON report, or nothing when there is no readable report, or the
+ * run was report-only or cut by --budget (GT-F.15; the
  * reason goes to stderr). The action's grade step reads that one line; an
  * empty line means "no grade", which never fails the threshold gate.
  * @param {string[]} [argv]
@@ -529,6 +547,12 @@ function gradeMain(argv = [], deps = {}) {
     report = JSON.parse(fs.readFileSync(reportPath, 'utf-8'));
   } catch (err) {
     stderr.write(`[gatetest grade] not checked: ${reportPath} is not readable JSON (${err.message}) — no grade computed\n`);
+    return 0;
+  }
+  // A cut or report-only run has no grade (GT-F.15): print nothing, say why.
+  const withheld = gradeWithheldReason({ ...(report?.summary || {}), gateStatus: report?.gatetest?.gateStatus });
+  if (withheld) {
+    stderr.write(`[gatetest grade] not checked: the run was ${withheld === 'REPORT_ONLY' ? 'report-only (the gate was not applied)' : 'cut short by --budget'} — no grade computed\n`);
     return 0;
   }
   const g = computeGrade(report);

@@ -250,18 +250,21 @@ class ConsoleReporter {
     console.log('');
     console.log(`${COLORS.bold}${COLORS.cyan}----------------------------------------${COLORS.reset}`);
 
-    if (summary.gateStatus === 'REPORT_ONLY') {
+    if (budgetBannerLines(summary)) {
+      // Move 4 gap — a budget cut is PARTIAL / NOT_CHECKED, never a green
+      // banner (src/core/gate-status.js owns the words for every surface).
+      // GT-F.15: it is checked BEFORE report-only, so a report-only run the
+      // budget also cut reads as the cut (the ranking is gate-status.js's).
+      const [banner, sentence] = budgetBannerLines(summary);
+      console.log(`${COLORS.bold}  ${banner}  ${COLORS.reset}`);
+      console.log(`  ${sentence}`);
+      if (summary.gateStatus === 'REPORT_ONLY') console.log('  Report only: the gate was not applied either.');
+    } else if (summary.gateStatus === 'REPORT_ONLY') {
       // #842 DR-a — the gate was never applied, so neither PASSED nor
       // BLOCKED is true. Say the count and the fact in the headline, where
       // a skim-reader looks; the Mode line below says why.
       const errors = (summary.checks && summary.checks.errors) || 0;
       console.log(`${COLORS.bold}${COLORS.yellow}  REPORT ONLY — ${errors} error${errors === 1 ? '' : 's'}, gate not applied  ${COLORS.reset}`);
-    } else if (budgetBannerLines(summary)) {
-      // Move 4 gap — a budget cut is PARTIAL / NOT_CHECKED, never a green
-      // banner (src/core/gate-status.js owns the words for every surface).
-      const [banner, sentence] = budgetBannerLines(summary);
-      console.log(`${COLORS.bold}  ${banner}  ${COLORS.reset}`);
-      console.log(`  ${sentence}`);
     } else if (summary.gateStatus === 'PASSED') {
       console.log(`${COLORS.bold}${COLORS.bgGreen}${COLORS.white}  GATE: PASSED  ${COLORS.reset}`);
     } else {

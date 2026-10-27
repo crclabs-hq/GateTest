@@ -42,7 +42,7 @@
  *   }
  */
 
-const { computeGateVerdict, partialSentence } = require("./gate-verdict");
+const { computeGateVerdict, partialSentence, fallbackSentence } = require("./gate-verdict");
 
 /**
  * Build the payload Gluecron expects from a raw scan result.
@@ -84,6 +84,12 @@ function buildGluecronPayload({ repository, sha, ref, scanResult }) {
     // not a full pass (the sentence is gate-status.js's, not restated here).
     status = "passed";
     summary = `${partialSentence(result)} 0 issues in the ${verdict.cut.ran} module${verdict.cut.ran === 1 ? "" : "s"} that ran`;
+  } else if (fallbackSentence(result) && totalIssues === 0) {
+    // The in-memory fallback ran a subset of the modules: status stays
+    // "passed" (the receiver's contract, and no blocking finding) but the
+    // words say partial, never "N modules passed" (gate-verdict.js owns it).
+    status = "passed";
+    summary = fallbackSentence(result);
   } else if (totalIssues > 0) {
     status = "passed";
     summary = `${issuesWord}, none blocking${verdict.attributed ? " in this change" : ""} (${verdict.reason})`;
