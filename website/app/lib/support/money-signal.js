@@ -312,4 +312,4 @@ function answerTemplate(message) {
   return null;
 }
 
-module.exports = { CANCEL_NOT_MONEY, ANSWER_TEMPLATES, PRICE_AMOUNT, answerTemplate, extraSignal, wideSignal, unreadShape, foldMixedScript, despace, leetFold, AMOUNT };
+module.exports = { MONEY_LEXICONS: { EXTRA, WRONGED, SQUASH_STEMS, SKELETONS, FUZZY_STEMS }, CANCEL_NOT_MONEY, ANSWER_TEMPLATES, PRICE_AMOUNT, answerTemplate, extraSignal, wideSignal, unreadShape, foldMixedScript, despace, leetFold, AMOUNT };

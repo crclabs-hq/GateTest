@@ -68,12 +68,12 @@
 
     {"q": "how long is my code kept by the AI", "route": "question", "facts": ["privacy.ai_retention"]},
     {"q": "is zero data retention enabled", "route": "question", "facts": ["privacy.ai_retention"]},
-    {"q": "does the hosted scanner execute my tests", "route": "question", "facts": ["privacy.hosted_unsafe_modules"], "toPerson": "a word no non-money fact uses (\"scanner\"): not positively understood, so a person has it (default-deny)"},
+    {"q": "does the hosted scanner execute my tests", "route": "question", "facts": ["privacy.hosted_unsafe_modules"]},
     {"q": "can I run chaos testing on your servers", "route": "question", "facts": ["privacy.hosted_unsafe_modules"], "accept": ["tier.nuclear"]},
     {"q": "how do I disable telemetry in .gatetest.json", "route": "question", "facts": ["privacy.telemetry_opt_out"]},
     {"q": "GATETEST_NO_TELEMETRY", "route": "question", "facts": ["privacy.telemetry_opt_out"]},
     {"q": "what license is the CLI under", "route": "question", "facts": ["refunds.free-cli-tool"], "accept": ["privacy.telemetry_opt_out"]},
-    {"q": "are sales paused", "route": "question", "facts": ["runtime.sales"], "toPerson": "a word no non-money fact uses (\"paused\"): not positively understood, so a person has it (default-deny)"},
+    {"q": "are sales paused", "route": "question", "facts": ["runtime.sales"]},
     {"q": "can I purchase the forensic scan today", "route": "question", "facts": ["runtime.sales"], "accept": ["price.nuclear", "tier.nuclear"]},
 
     {"q": "do you support Bitbucket?", "route": "question", "facts": "none"},

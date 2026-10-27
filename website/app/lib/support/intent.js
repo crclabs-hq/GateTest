@@ -620,4 +620,4 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   return { intent: 'question' };
 }
 
-module.exports = { classify, moneyStemOf, foreignMoney, foreignStemOf, foldForMatch, uncoveredWord, wordCount, MIN_UNCOVERED_WORD_LETTERS, notMoneyTemplate, NOT_MONEY_TEMPLATES, plainTemplate, PLAIN_TEMPLATES, payQuestionKind, MAX_MESSAGE_CHARS };
+module.exports = { classify, MONEY_TERMS, MONEY_STEMS, moneyStemOf, foreignMoney, foreignStemOf, foldForMatch, uncoveredWord, wordCount, MIN_UNCOVERED_WORD_LETTERS, notMoneyTemplate, NOT_MONEY_TEMPLATES, plainTemplate, PLAIN_TEMPLATES, payQuestionKind, MAX_MESSAGE_CHARS };

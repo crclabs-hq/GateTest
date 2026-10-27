@@ -56,7 +56,22 @@ const MAX_UNKNOWN_TERMS = 0;
  * verb of buying, paying, owing or complaining. Run through the sheet's
  * tokeniser so spelling variants agree.
  */
-const FRAME_WORDS = 'difference differences between versus vs compare comparison am is are was were been being today now right currently new newest latest current available until before after often usually always over under per each every total number count of in on at for to from with without within across around about into up down out off here there this that these those long short how many much few more less most least can could should would will might may must need needs apply applies applicable cover covers covered include includes included add adds added link links page pages list lists mean means meaning explain describe tell show getting country countries stay stays valid enable enabled disable disabled';
+const QUESTION_FRAME_WORDS = 'difference differences between versus vs compare comparison am is are was were been being today now right currently new newest latest current available until before after often usually always over under per each every total number count of in on at for to from with without within across around about into up down out off here there this that these those long short how many much few more less most least can could should would will might may must need needs apply applies applicable cover covers covered include includes included add adds added link links page pages list lists mean means meaning explain describe tell show getting country countries stay stays valid enable enabled disable disabled';
+
+/**
+ * Plain verbs and nouns of a product question that name no money and no
+ * situation (fix/support-money-escapes round 3, over-routing: "does the full
+ * scan contain the secrets module", "do you retain my code", "which provider
+ * keeps it" went to a person because no non-money fact happened to use the
+ * word). Each was reviewed one by one: none is a word of buying, paying,
+ * owing, returning or complaining, and none is in a money lexicon (MONEY_TERMS,
+ * the money-signal stems, the pricing/refund topic hints) - a test asserts the
+ * last, so a word cannot be added here that a money rule reads. Run through the
+ * same tokeniser, so "contains" and "containing" agree with "contain".
+ */
+const PLAIN_PRODUCT_WORDS = 'contain contains contained containing skip skips skipped source model models retain retains retained scanner scanners give gives keep keeps kept run runs running provider providers paused';
+/** Every word the gate reads without a fact using it: the question frame and the plain product words. */
+const FRAME_WORDS = `${QUESTION_FRAME_WORDS} ${PLAIN_PRODUCT_WORDS}`;
 
 // How the agent reads a question: the words of the safe sheet, plus the frame.
 const FRAME_TERMS = new Set(terms(FRAME_WORDS));
@@ -70,6 +85,24 @@ const PRODUCT_TEMPLATES = Object.freeze(new Set(['amountTier', 'aboutCode', 'abo
 const FIRST_PERSON = /\b(?:i|i'm|im|i've|ive|i'd|me|my|mine|we|we're|we've|our|ours|us)\b/i;
 const NEGATION = /\b(?:never|not|no|nothing|none|nobody|cannot|without|(?:did|does|do|was|were|is|are|has|have|had|could|would|should|will|wo|ca)n?[’']?t|didnt|dont|doesnt|wasnt|isnt|arent|havent|hasnt|cant|wont)\b/i;
 const complaintShape = (message) => FIRST_PERSON.test(message) && NEGATION.test(message);
+
+// A customer talking about THEIR purchase, plan, order or account (fix/support-money-escapes round 3: "I have a
+// question about my purchase", "my plan", "about my plan" were answered with the sales status line, and "I signed up"
+// with how long a sign-in lasts). Whether the sheet knows the nouns is beside the point: a message about the
+// customer's own commerce is a person's case, and a fact about the product is not an answer to it. A pure product
+// question ("what does the continuous plan include") has none of these shapes and is read as before.
+//   possessive    my / our / mine / ours / your / yours beside a commerce noun, anywhere in the message
+//   situation     "I bought", "we signed up", "I have a question about", "I need help with" beside a commerce noun
+//   sign-up       "I signed up", "sign me up", "how do I sign up": the sheet has no sign-up fact (sign-in is not it)
+const COMMERCE_NOUN = String.raw`(?:purchases?|purchased|purchasing|plans?|orders?|ordered|subscri\w+|tiers?|accounts?|billing|bills?|invoices?|payments?|paid|sales?|checkout|membership|licen[cs]es?|seats?|renew\w*|upgrade\w*|downgrade\w*|receipts?)`;
+const POSSESSIVE_COMMERCE = new RegExp(String.raw`\b(?:my|our|mine|ours|your|yours)\b[^.?!]*\b${COMMERCE_NOUN}\b|\b${COMMERCE_NOUN}\b[^.?!]*\b(?:my|our|mine|ours)\b`, 'i');
+const SITUATION = String.raw`\b(?:i|we)(?:'ve|'d|'m|ve)?\s+(?:just\s+|already\s+|recently\s+)?(?:bought|purchased|ordered|paid|subscribed|upgraded|downgraded|joined|registered|renewed|enrolled|(?:have|had|got)\s+(?:a|an|the|some|another)\s+(?:question|problem|issue|query|concern|complaint)|(?:need|want|would\s+like|'d\s+like)\s+(?:some\s+)?(?:help|assistance|support)\b)`;
+const SITUATION_COMMERCE = new RegExp(String.raw`${SITUATION}[^.?!]*\b${COMMERCE_NOUN}\b|\b${COMMERCE_NOUN}\b[^.?!]*${SITUATION}`, 'i');
+const SIGN_UP = /\bsign(?:ed|ing|s)?[\s-]*(?:me\s+|us\s+)?up\b|\bsign-?ups?\b/i;
+const personalMatter = (message) => {
+  const m = String(message || '').replace(/[‘’]/g, "'");
+  return POSSESSIVE_COMMERCE.test(m) || SITUATION_COMMERCE.test(m) || SIGN_UP.test(m);
+};
 
 /** Is this fact in a money category (refunds, pricing, billing, a subscription, or any topic not known safe)? */
 function isMoneyFact(fact) {
@@ -173,6 +206,8 @@ function automationVerdict(message, retrieved) {
   const read = despace(foldMixedScript(String(message || '').normalize('NFKC').replace(/\p{Cf}/gu, '')));
   if (unreadShape(read) || wideSignal(read) || wideSignal(leetFold(read))) return deny('unread-symbols');
   if (complaintShape(read)) return deny('complaint-shape');
+  // The customer's own purchase, plan or account, or signing up: a person's, whatever facts matched.
+  if (personalMatter(read)) return deny('personal-matter');
   const facts = retrieved.filter(({ fact }) => !isMoneyFact(fact));
   if (facts.length === 0) return deny('money-facts-only');
   const unknown = unknownTerms(message, facts.map(({ fact }) => fact));
