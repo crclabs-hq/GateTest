@@ -43,10 +43,10 @@ const HOSTED_SCAN_BUDGET_MS = 240_000;
  * the budget stops modules that have not started, never one in flight), the
  * repo archive / base-ref reads and the host callback, and a tick that fired
  * late. The worker's repo-host job passes `enforceBudget: true`, so the
- * engine receives the budget as `budgetMs` (cli-engine-runner.js). Its
- * api-host job (POST /api/v1/scans) does not yet — GET /api/v1/scans/:id
- * would show a cut run as complete — so an api-host scan is not time-boxed
- * and one slower than this threshold can still be reclaimed (plan follow-up).
+ * engine receives the budget as `budgetMs` (cli-engine-runner.js). So does
+ * its api-host job (POST /api/v1/scans, GT-3.12): GET /api/v1/scans/:id
+ * returns the cut as `partial` / `checked`, so a git-URL scan there is
+ * time-boxed too and cannot outrun this threshold by more than the margin.
  */
 const STUCK_MARGIN_MINUTES = 6;
 /**

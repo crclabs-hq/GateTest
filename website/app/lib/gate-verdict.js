@@ -102,6 +102,123 @@ function partialSentence(scanResult) {
 }
 
 /**
+ * The budget cut as it is put on a customer-facing API response: the numbers
+ * `budgetCutOf` reads plus the ONE sentence (`partialSentence`), or null for a
+ * run that was not cut. `/api/scan/run` and `GET /api/v1/scans/:id` both
+ * return this as `partial`, so the sentence a customer reads is the sentence
+ * the PR comment and the commit status carry, never a second wording.
+ *
+ * @param {object} scanResult
+ * @returns {{status:'PARTIAL'|'NOT_CHECKED', ran:number, intended:number, deferred:number, seconds:number|null, sentence:string}|null}
+ */
+function partialSummaryOf(scanResult) {
+  const cut = budgetCutOf(scanResult);
+  if (!cut) return null;
+  return { ...cut, sentence: partialSentence(scanResult) };
+}
+
+/**
+ * How much of the intended engine this result vouches for, as the three
+ * states of Doctrine #1: `'full'` (nothing was cut for budget), `'partial'`
+ * (some modules never started) or `'not_checked'` (none did). Never says
+ * `'full'` for a cut run, whatever the finding count.
+ *
+ * @param {object} scanResult
+ * @returns {'full'|'partial'|'not_checked'}
+ */
+function checkedOf(scanResult) {
+  const status = partialStatusOf(scanResult);
+  if (status === 'NOT_CHECKED') return 'not_checked';
+  return status === 'PARTIAL' ? 'partial' : 'full';
+}
+
+/**
+ * The slice of `engineMeta` a response or a stored result carries so every
+ * consumer can render the cut: the engine's verdict, what it held back, and
+ * the budget in numbers. Null when the run had no engine verdict (the
+ * in-memory fallback), so a consumer never reads a missing field as a pass.
+ *
+ * @param {object} scanResult
+ * @returns {{gateStatus:string, deferred:Array, budget:object|null}|null}
+ */
+function budgetMetaOf(scanResult) {
+  const meta = scanResult && scanResult.engineMeta;
+  if (!meta || typeof meta !== 'object' || typeof meta.gateStatus !== 'string') return null;
+  return {
+    gateStatus: meta.gateStatus,
+    deferred: Array.isArray(meta.deferred) ? meta.deferred : [],
+    budget: meta.budget && typeof meta.budget === 'object' ? meta.budget : null,
+  };
+}
+
+/**
+ * The verdict and budget numbers as Stripe payment-intent metadata (the paid
+ * scan's only stored result), so a cut run keeps saying it was cut after the
+ * request is gone: `/api/scan/status` and the cached replay in `/api/scan/run`
+ * rebuild the same `engineMeta` from these keys. Empty for a result with no
+ * engine verdict.
+ *
+ * @param {object|undefined} engineMeta  the run's `engineMeta`
+ * @returns {Record<string,string>}  keys already in `metadata[...]` form
+ */
+function gateMetadataParams(engineMeta) {
+  const meta = budgetMetaOf({ engineMeta });
+  if (!meta) return {};
+  const out = { 'metadata[gate_status]': meta.gateStatus.slice(0, 20) };
+  const b = meta.budget;
+  if (b) {
+    const fields = [['budget_ran', 'ran'], ['budget_intended', 'intended'], ['budget_deferred', 'deferredCount'], ['budget_seconds', 'seconds']];
+    for (const [key, field] of fields) {
+      if (typeof b[field] === 'number') out[`metadata[${key}]`] = String(b[field]);
+    }
+  }
+  return out;
+}
+
+/**
+ * The inverse of `gateMetadataParams`: the `engineMeta` slice a stored paid
+ * scan's metadata describes, or null when it carries no verdict (a result
+ * stored before GT-3.12, which is then not claimed to be cut).
+ *
+ * @param {Record<string,string>|undefined} metadata  payment-intent metadata
+ * @returns {{gateStatus:string, deferred:Array, budget:object}|null}
+ */
+function engineMetaFromMetadata(metadata) {
+  const gateStatus = metadata && metadata.gate_status;
+  if (!gateStatus) return null;
+  const num = (v) => (v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined);
+  return {
+    gateStatus,
+    deferred: [],
+    budget: {
+      ran: num(metadata.budget_ran),
+      intended: num(metadata.budget_intended),
+      deferredCount: num(metadata.budget_deferred),
+      seconds: num(metadata.budget_seconds),
+    },
+  };
+}
+
+/**
+ * What the flywheel records as this scan's gate verdict. The engine's own
+ * verdict wins whenever it gave one (PASSED / BLOCKED / REPORT_ONLY / PARTIAL
+ * / NOT_CHECKED); the issue count is only the fallback for a result with no
+ * engine verdict, which is never reported as PASSED when the scan errored.
+ * Until GT-3.12 the paid route derived it from the issue count alone, so a
+ * budget-cut run with no findings was recorded PASSED and a clean run with
+ * warnings was recorded BLOCKED.
+ *
+ * @param {object} scanResult
+ * @returns {string}
+ */
+function telemetryGateStatus(scanResult) {
+  if (!scanResult || scanResult.error) return 'BLOCKED';
+  const meta = budgetMetaOf(scanResult);
+  if (meta) return meta.gateStatus;
+  return scanResult.totalIssues === 0 ? 'PASSED' : 'BLOCKED';
+}
+
+/**
  * @param {object} scanResult
  * @param {'advisory'|'strict'|'admin'} [mode='advisory']
  * @returns {{
@@ -221,4 +338,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { computeGateVerdict, partialSentence, budgetCutOf };
+module.exports = { computeGateVerdict, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };

@@ -354,16 +354,16 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // until 2026-10-27 they were all this passed, so the hosted scan budget
       // (HOSTED_SCAN_BUDGET_MS) bounded nothing.
       ...(deadlineMs ? { deadlineMs, timeBudgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
-      // Opt-in (GT-3.1): `budgetMs` makes the engine STOP starting modules once
-      // the deadline passes, reporting them as not checked. Only the queue
-      // worker's repo-host job sets `enforceBudget`, because only its surfaces
-      // (commit status, PR comment, Gluecron summary — gate-verdict.js) carry
-      // `engineMeta.gateStatus` / `deferred`. /api/scan/run, /api/scan/preview,
-      // the playground stream and the api-host job (GET /api/v1/scans/:id)
-      // drop that state, so enforcing it there would show a cut-short scan as
-      // a clean pass. Plan: "GT-3.1 follow-up: carry budget not-checked
-      // through /api/scan/run, preview, playground, /api/v1/scans", then drop
-      // this flag.
+      // Opt-in (GT-3.1, GT-3.12): `budgetMs` makes the engine STOP starting
+      // modules once the deadline passes, reporting them as not checked. Set
+      // by the callers whose surfaces render `engineMeta.gateStatus` /
+      // `deferred` / `budget` as partial or not checked, never as a pass: the
+      // queue worker's repo-host job (commit status, PR comment, Gluecron
+      // summary), its api-host job (GET /api/v1/scans/:id `partial` /
+      // `checked`) and the paid /api/scan/run (`partial` / `checked` and the
+      // scan page). Still off, until part 2 renders the cut: /api/scan/preview,
+      // the playground stream and POST /api/v1/scan — enforcing it there would
+      // show a cut-short scan as a clean pass.
       ...(enforceBudget === true && deadlineMs ? { budgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
       ...(typeof onModuleEnd === 'function' ? { onProgress: progressHook(onModuleEnd) } : {}),
     };
