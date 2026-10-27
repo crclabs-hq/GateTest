@@ -28,7 +28,7 @@
     {"q": "is there a student discount", "route": "question", "facts": "none"},
     {"q": "are you SOC 2 certified", "route": "question", "facts": "none"},
     {"q": "which cloud region do you run in", "route": "question", "facts": "none"},
-    {"q": "can I self-host GateTest", "route": "question", "facts": "none"},
+    {"q": "can I run the whole product on our own servers", "route": "question", "facts": "none"},
     {"q": "how do I cancel a stuck scan", "route": "question", "facts": "none"},
     {"q": "how much is the continuous plan per month", "route": "question", "facts": ["price.continuous"], "accept": ["tier.continuous", "price.*"]},
     {"q": "what does the WordPress report cost", "route": "question", "facts": ["price.wp_health"], "accept": ["tier.wp_health"]},
