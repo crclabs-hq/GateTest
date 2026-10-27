@@ -58,7 +58,7 @@ this chain; anything on Craig's list stops at Craig.
   an answer. Proof is the re-run.
 - A false positive in a scanner is a defect in the scanner (doctrine #9). Fix
   with a control pair, retract to the peer with the code line.
-- Usage doctrine (CLAUDE.md): at most two agents at a time, scout/builder/
+- Usage doctrine (CLAUDE.md): no fixed agent cap (Craig 2026-10-27), scout/builder/
   reviewer, no polling, a green quiet session is a valid end state. Merge only
   green; admin merges and SSH to any box are blocked for desktop sessions.
 - Public copy follows `docs/VOICE.md` and names no AI vendor; both are tests.

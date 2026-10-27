@@ -393,4 +393,111 @@ suite('scan queue on a real PostgreSQL', () => {
       /check|constraint/i,
     );
   });
+
+  // ---- GT-3.15: slot usage, read by getQueueStats and the admin Overview ----
+  // Every assertion about "dead" or "at the cap" is cross-checked against what
+  // the REAL claim does next, so the read cannot drift from the claim.
+
+  const usage = (n) => store.readSlotUsage(sql, { concurrency: n });
+
+  it('GT-3.15: an empty queue reads idle, 0 of N held, nothing deferred', async () => {
+    await reset(2, 0);
+    const u = await usage(2);
+    assert.equal(u.state, 'idle');
+    assert.deepEqual([u.cap, u.held, u.live, u.dead_worker_slots, u.deferred_at_cap], [2, 0, 0, 0, 0]);
+    assert.equal(u.oldest_heartbeat_age_s, null, 'no held slot has no heartbeat age (null, not 0)');
+  });
+
+  it('GT-3.15: a queue AT the cap with live heartbeats reads busy-at-cap, never dead, and the next tick does defer', async () => {
+    await reset(2, 4);
+    await claim(2); await claim(2);
+    for (const age of [0, STALE - 30, STALE - 5]) {
+      await ageSlots(age);
+      const u = await usage(2);
+      assert.equal(u.state, 'at_cap', `heartbeat ${age} s old`);
+      assert.equal(u.dead_worker_slots, 0, `heartbeat ${age} s old is a live worker, not a dead one`);
+      assert.deepEqual([u.held, u.live, u.deferred_at_cap, u.due_waiting], [2, 2, 2, 2]);
+      assert.ok(u.oldest_heartbeat_age_s >= age - 1 && u.oldest_heartbeat_age_s <= age + 3, `oldest heartbeat ${u.oldest_heartbeat_age_s} ~ ${age}`);
+      assert.match(u.summary, /2 of 2 slots held by live workers — at the cap, busy/);
+      assert.doesNotMatch(u.summary, /dead/);
+    }
+    assert.equal((await claim(2)).deferred, 'concurrency-cap', 'the claim agrees: deferred');
+  });
+
+  it('GT-3.15: at the cap with nothing due is busy with 0 deferred, and the claim reports idle, not deferred', async () => {
+    await reset(2, 2);
+    await claim(2); await claim(2);
+    const u = await usage(2);
+    assert.deepEqual([u.state, u.live, u.due_waiting, u.deferred_at_cap], ['at_cap', 2, 0, 0]);
+    assert.equal((await claim(2)).deferred, null);
+  });
+
+  it('GT-3.15: a slot whose heartbeat is older than the stale window reads dead_worker, and the next claim takes exactly that slot', async () => {
+    await reset(2, 3);
+    const j1 = (await claim(2)).job;
+    const j2 = (await claim(2)).job;
+    await ageSlots(STALE + 5);
+    assert.equal(await store.heartbeatSlot(sql, store.claimOf(j1), j1.id), true, 'j1 is alive and beats');
+    const u = await usage(2);
+    assert.equal(u.state, 'dead_worker');
+    assert.deepEqual([u.held, u.live, u.dead_worker_slots, u.deferred_at_cap], [2, 1, 1, 0], 'a dead slot is claimable, so nothing is deferred');
+    assert.ok(u.oldest_heartbeat_age_s >= STALE + 4, `oldest heartbeat ${u.oldest_heartbeat_age_s}`);
+    assert.match(u.summary, /1 of 2 slots held by a dead worker/);
+    const slot2 = await slotOf(j2.id);
+    const j3 = (await claim(2)).job;
+    assert.ok(j3, 'the claim took over');
+    assert.equal(await slotOf(j3.id), slot2, 'the slot the read called dead is the slot the claim took');
+    const after = await usage(2);
+    assert.deepEqual([after.state, after.dead_worker_slots, after.live], ['at_cap', 0, 2], 'once taken over, the queue reads busy at the cap again');
+  });
+
+  it('GT-3.15: both holders silent reads dead_worker x2; the boundary is the claim\'s (a beat 60 s old is alive)', async () => {
+    await reset(2, 2);
+    await claim(2); await claim(2);
+    await ageSlots(STALE - 30);
+    assert.equal((await usage(2)).dead_worker_slots, 0);
+    await ageSlots(STALE + 5);
+    const u = await usage(2);
+    assert.deepEqual([u.state, u.dead_worker_slots, u.live], ['dead_worker', 2, 0]);
+  });
+
+  it('GT-3.15: a lowered cap with a live slot above it reads draining and defers; at the cap with that slot held it still reads at_cap', async () => {
+    await reset(4, 8);
+    const jobs = [];
+    for (let i = 0; i < 4; i += 1) jobs.push((await claim(4)).job);
+    const bySlot = {};
+    for (const j of jobs) bySlot[await slotOf(j.id)] = j;
+    assert.equal((await usage(2)).state, 'at_cap', 'slots 1 and 2 are live: at the (new) cap');
+    await store.markDone(bySlot[1].id, {}, sql, { claim: store.claimOf(bySlot[1]) });
+    const u = await usage(2);
+    assert.deepEqual([u.state, u.live, u.over_cap_live], ['draining', 1, 2]);
+    assert.equal(u.deferred_at_cap, u.due_waiting, 'slot 1 is free but blocked: every due job is deferred');
+    assert.equal((await claim(2)).deferred, 'concurrency-cap', 'the claim agrees: deferred');
+  });
+
+  it('GT-3.15: a missing slot row counts as claimable (the claim recreates it); an empty table is idle, not deferred', async () => {
+    await reset(2, 2);
+    await sql`DELETE FROM scan_slots`;
+    const u = await usage(2);
+    assert.deepEqual([u.state, u.held, u.deferred_at_cap], ['idle', 0, 0]);
+    assert.ok((await claim(2)).job, 'the claim reseeds and proceeds, as the read said');
+  });
+
+  it('GT-3.15: getQueueStats carries the same slot read next to the counts; a missing scan_slots table is "not checked", never zeros', async () => {
+    await reset(2, 3);
+    await claim(2);
+    const stats = await store.getQueueStats(sql, { concurrency: 2 });
+    assert.deepEqual([stats.queued, stats.running], [2, 1]);
+    assert.deepEqual(stats.slots, await usage(2));
+    assert.equal(stats.slots.checked, true);
+
+    await sql`DROP TABLE scan_slots`;
+    const blind = await store.getQueueStats(sql, { concurrency: 2 });
+    assert.deepEqual([blind.queued, blind.running], [2, 1], 'the counts are unaffected by the slot read');
+    assert.equal(blind.slots.checked, false);
+    assert.match(blind.slots.reason, /^not checked: .*scan_slots/);
+    for (const k of ['held', 'live', 'cap', 'deferred_at_cap', 'dead_worker_slots']) {
+      assert.equal(k in blind.slots, false, `no ${k} is invented for a slot table that could not be read`);
+    }
+  });
 });
