@@ -205,7 +205,11 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   // ask runScan to check out a ref that does not exist. Default to HEAD.
   let scanResult;
   try {
-    scanResult = await runScan(targetUrl, tier, { enforceBudget: true });
+    // No enforceBudget here: GET /api/v1/scans/:id does not yet surface
+    // engineMeta.gateStatus / deferred, so a budget-cut run would read
+    // "completed" with a clean findings list (review of PR 7173). Plan
+    // follow-up with /api/scan/run, preview and the playground.
+    scanResult = await runScan(targetUrl, tier);
   } catch (err) {
     scanResult = {
       status: 'failed',

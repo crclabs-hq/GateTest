@@ -1081,6 +1081,18 @@ describe('GT-3.1 — a budget-cut scan is described as partial on every GitHub t
     assert.match(nc, /## ◐ GateTest — Not checked — time budget ran out before any module started/);
   });
 
+  it('a red check is never described as partial "none blocking", even with a budget cut on the result (review of PR 7173)', () => {
+    const blockingFinding = { module: 'secrets', severity: 'error', blocking: true, message: 'x', file: 'a.js', line: 1 };
+    const r = budgetResult('PARTIAL', 35, 42, {
+      totalIssues: 2,
+      findings: [blockingFinding, { ...blockingFinding, line: 2 }],
+      findingSummary: { total: 2, blocking: 2, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 0, hiddenLowConfidence: 0 },
+    });
+    assert.strictEqual(toCommitState(r, 'strict'), 'failure');
+    const desc = buildDescription(r, 'strict');
+    assert.doesNotMatch(desc, /none blocking|^Partial/);
+  });
+
   it('CONTROL: a PASSED run renders exactly as before', () => {
     const r = budgetResult('PASSED', 3, 3, { engineMeta: { gateStatus: 'PASSED', deferred: [] } });
     assert.strictEqual(buildDescription(r, 'strict'), 'All 3 modules passed — 0 issues found');

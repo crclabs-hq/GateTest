@@ -73,7 +73,7 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
   // runFullEngine({enforceBudget}) -> cli-engine-runner.js (engine budgetMs).
   it('the worker path threads enforceBudget all the way to runFullEngine', () => {
     const worker = read('website/app/lib/scan-worker.js');
-    assert.strictEqual((worker.match(/enforceBudget: true/g) || []).length, 2, 'repo-host job and api-host git-URL job');
+    assert.strictEqual((worker.match(/enforceBudget: true/g) || []).length, 1, 'the repo-host job only: the api-host job stays unbounded until GET /api/v1/scans/:id surfaces the cut');
     const exec = read('website/app/lib/scan-executor.ts');
     assert.match(exec, /const enforceBudget = opts\.enforceBudget === true;/);
     assert.match(exec, /runGitlabScan\(projectPath, ref, tier, startTime, enforceBudget\)/);

@@ -131,9 +131,10 @@ function buildDescription(scanResult, mode = 'advisory') {
   const suffix = (mode === 'strict' || mode === 'admin') ? '' : ' · advisory mode';
   // A scan its time budget cut short is never "All N modules passed": the
   // state stays success (we never block a customer for our own time-out),
-  // the words say it was not a full pass.
-  const cut = computeGateVerdict(scanResult, mode).cut;
-  if (cut) return partialDescription(cut, totalIssues, mode).slice(0, 140);
+  // the words say it was not a full pass. A red check still names what
+  // made it red, so a failure never takes this branch.
+  const verdict = computeGateVerdict(scanResult, mode);
+  if (verdict.cut && verdict.state !== 'failure') return partialDescription(verdict.cut, totalIssues, mode).slice(0, 140);
   if (totalIssues === 0) {
     return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
   }

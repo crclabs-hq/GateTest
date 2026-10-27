@@ -356,13 +356,14 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       ...(deadlineMs ? { deadlineMs, timeBudgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
       // Opt-in (GT-3.1): `budgetMs` makes the engine STOP starting modules once
       // the deadline passes, reporting them as not checked. Only the queue
-      // worker sets `enforceBudget`, because only its surfaces (commit status,
-      // PR comment, Gluecron summary — gate-verdict.js) carry
-      // `engineMeta.gateStatus` / `deferred`. /api/scan/run, /api/scan/preview
-      // and the playground stream also pass a deadline but drop that state, so
-      // enforcing it there would show a cut-short scan as a clean pass. Plan:
-      // "GT-3.1 follow-up: carry budget not-checked through /api/scan/run,
-      // preview, playground", then drop this flag.
+      // worker's repo-host job sets `enforceBudget`, because only its surfaces
+      // (commit status, PR comment, Gluecron summary — gate-verdict.js) carry
+      // `engineMeta.gateStatus` / `deferred`. /api/scan/run, /api/scan/preview,
+      // the playground stream and the api-host job (GET /api/v1/scans/:id)
+      // drop that state, so enforcing it there would show a cut-short scan as
+      // a clean pass. Plan: "GT-3.1 follow-up: carry budget not-checked
+      // through /api/scan/run, preview, playground, /api/v1/scans", then drop
+      // this flag.
       ...(enforceBudget === true && deadlineMs ? { budgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
       ...(typeof onModuleEnd === 'function' ? { onProgress: progressHook(onModuleEnd) } : {}),
     };
