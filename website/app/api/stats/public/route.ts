@@ -27,14 +27,37 @@ const { weeklyAdoption } = require("@/app/lib/adoption-events") as {
 
 // The repo's one per-IP limiter (lib/rate-limit.js), the same preset the other
 // public read API uses. This route is unauthenticated and each uncached GET
-// runs four aggregates, so it is limited like the rest.
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
+// runs four aggregates, so it is limited like the rest. The count lives in
+// Postgres (createFixedWindowCounter), so it holds across instances; a store
+// failure fails OPEN to the per-instance count and is logged, never silent.
+const { createLimiter, createFixedWindowCounter, PRESETS } = require("@lib/rate-limit") as {
+  createLimiter: (opts: {
+    windowMs: number;
+    maxRequests: number;
+    dbBackedFn?: (key: string, windowMs: number) => Promise<{ count: number; ttl: number }>;
+    onDbError?: (err: unknown) => void;
+  }) => {
     guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
   };
+  createFixedWindowCounter: (opts: {
+    getSql: () => unknown;
+    namespace: string;
+  }) => (key: string, windowMs: number) => Promise<{ count: number; ttl: number }>;
   PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
 };
-const _statsLimiter = createLimiter(PRESETS.publicApi);
+const _statsLimiter = createLimiter({
+  ...PRESETS.publicApi,
+  dbBackedFn: createFixedWindowCounter({
+    namespace: "stats-public",
+    getSql: () => {
+      if (!process.env.DATABASE_URL) throw new Error("persistence unavailable");
+      return getDb();
+    },
+  }),
+  onDbError: (err) => {
+    console.warn(`[stats/public] rate-limit store unavailable, limiting per instance only: ${err instanceof Error ? err.message : String(err)}`);
+  },
+});
 
 export const dynamic = "force-dynamic";
 export const revalidate = 3600; // 1-hour ISR cache

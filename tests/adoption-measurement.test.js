@@ -227,7 +227,7 @@ describe('the public numbers say "not checked", never zero, when the ledger cann
   it('/api/stats/public returns adoption: null + adoption_state not_checked on the unreadable path, in both of its answers', () => {
     const src = read('website/app/api/stats/public/route.ts');
     assert.match(src, /weeklyAdoption\(\)/);
-    assert.match(src, /createLimiter\(PRESETS\.publicApi\)/);
+    assert.match(src, /createLimiter\(\{\s*\.\.\.PRESETS\.publicApi,/);
     assert.ok(src.indexOf('_statsLimiter.guard(req)') < src.indexOf('weeklyAdoption()'), 'the limit is checked before any database work');
     assert.match(src, /adoption: null, adoption_state: "not_checked", adoption_reason: adoption\.reason/);
     // Both the success and the legacy "stats unavailable" response carry the fields.
@@ -632,7 +632,13 @@ describe('/api/stats/public: the schema is created once, and the route is rate l
 
   it('the route uses the repo limiter preset for public reads, and that preset refuses the request after its limit', async () => {
     const { RateLimiter, PRESETS } = require('../lib/rate-limit');
-    assert.match(read('website/app/api/stats/public/route.ts'), /createLimiter\(PRESETS\.publicApi\)/);
+    const routeSrc = read('website/app/api/stats/public/route.ts');
+    assert.match(routeSrc, /createLimiter\(\{\s*\.\.\.PRESETS\.publicApi,/);
+    // Forbidden #2: the count is shared through the database, not a per-process Map,
+    // and a store failure is logged rather than swallowed.
+    assert.match(routeSrc, /dbBackedFn:\s*createFixedWindowCounter\(/, 'the limiter counts through the shared store');
+    assert.match(routeSrc, /onDbError:/, 'a store failure is reported, not silent');
+    assert.ok(typeof require('../lib/rate-limit').createFixedWindowCounter === 'function', 'the import the route makes resolves');
     const limiter = new RateLimiter({ ...PRESETS.publicApi, now: () => 1000 });
     for (let i = 0; i < PRESETS.publicApi.maxRequests; i++) {
       assert.strictEqual((await limiter.check('203.0.113.9')).allowed, true, `request ${i + 1} is inside the limit`);
