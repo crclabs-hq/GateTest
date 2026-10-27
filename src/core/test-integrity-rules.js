@@ -78,7 +78,7 @@ const ASSERTION_RE = {
   js: /\b(?:expect|assert|should)\b[^\n]*[()]|\bt\.(?:is|not|true|false|truthy|falsy|deepEqual|notDeepEqual|throws|throwsAsync|regex|snapshot|equal|ok)\s*\(/,
   py: /^\s*assert\b|\bself\.assert\w*\s*\(|\bpytest\.(?:raises|warns)\b|\.assert_\w+\s*\(/,
   go: /\b(?:assert|require)\.\w+\s*\(|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(/,
-  rs: /\b(?:debug_)?assert(?:_eq|_ne|_matches)?!\s*[(\[{]/,
+  rs: /\b(?:debug_)?assert(?:_eq|_ne|_matches)?!\s*[([{]/,
 };
 // What an assertion can be weakened TO: it still runs and still passes, but
 // asserts almost nothing (a value that exists, a truthy result, `|| true`).
