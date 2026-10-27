@@ -44,15 +44,9 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { engineBuild } = require("@/app/lib/engine-build") as { engineBuild: () => string };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
-const _webScanStreamLimiter = createLimiter(PRESETS.webScan);
+const _webScanStreamLimiter = dbLimiter({ namespace: "web-scan-stream", preset: "webScan", failMode: "open" });
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

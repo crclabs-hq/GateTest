@@ -63,15 +63,9 @@ type FixReportSection =
   | { state: "ok"; markdown: string }
   | { state: "failed"; reason: string }
   | { state: "not-checked"; reason: string };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
-const _scanFixLimiter = createLimiter(PRESETS.scanFix);
+const _scanFixLimiter = dbLimiter({ namespace: "scan-fix", preset: "scanFix", failMode: "closed" });
 import { buildForensicRepoReport, forensicReportPath } from "@/app/lib/forensic-repo-report";
 import { getDb } from "@/app/lib/db";
 import { verifyMcpFixEntitlement } from "@/app/lib/mcp-fix-entitlement";

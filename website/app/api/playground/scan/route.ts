@@ -38,7 +38,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 // One free scan per IP per window — the same guard the stream and the preview use.
-const freeSuiteGuard = createFreeSuiteGuard();
+const freeSuiteGuard = createFreeSuiteGuard("free-suite-playground");
 
 // One definition of the free suite's findings (banded by the severity map,
 // src/core/severity-map.js) and of the grade — shared with

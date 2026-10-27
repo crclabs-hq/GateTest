@@ -13,15 +13,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SITE_URL } from "@/app/lib/site-url";
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
-const _portalLimiter = createLimiter(PRESETS.billingPortal);
+const _portalLimiter = dbLimiter({ namespace: "billing-portal", preset: "billingPortal", failMode: "closed" });
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

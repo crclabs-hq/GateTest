@@ -37,13 +37,7 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { engineBuild } = require("@/app/lib/engine-build") as { engineBuild: () => string };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
 // One definition each (Doctrine #4): the budget/deadline, the permalink
 // encoding (shared with UrlScanFlow.tsx) and the runtime-not-run wording.
@@ -84,7 +78,7 @@ const { RUNTIME_REASONS, DISPATCH_FAILED_PREFIX, runtimeNotRunExplanation, markR
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
 
-const _webScanLimiter = createLimiter(PRESETS.webScan);
+const _webScanLimiter = dbLimiter({ namespace: "web-scan", preset: "webScan", failMode: "open" });
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

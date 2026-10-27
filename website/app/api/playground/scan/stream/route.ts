@@ -86,7 +86,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 // One free scan per IP per window — the same guard the preview uses.
-const freeSuiteGuard = createFreeSuiteGuard();
+const freeSuiteGuard = createFreeSuiteGuard("free-suite-playground-stream");
 
 // One definition of the free suite (files, cap, finding shape) and of
 // severity — the preview API reads the same files and bands each finding the
