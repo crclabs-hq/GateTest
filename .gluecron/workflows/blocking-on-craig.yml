@@ -45,10 +45,12 @@ name: Blocking on Craig
 #      pinned slot is simply not available.
 #
 #   4. THE TOKEN is the per-job `${{ secrets.GITHUB_TOKEN }}`, minted when the
-#      job starts and revoked when it ends (workflow-token.ts "MINTING"). Its
-#      default is contents:read, so the `permissions:` block asks for
-#      `issues: write` and nothing else. It reaches the script only through
-#      that step's `env:` (workflow-runner.ts declaredStepEnv, :1308).
+#      job starts and revoked when it ends (workflow-token.ts "MINTING"). An
+#      explicit `permissions:` block replaces the default grant, so it asks for
+#      `issues: write` (the sync) and `contents: read` (the docs audit's
+#      unshallow fetch; without it the fetch is refused, run 636f55f2). It
+#      reaches a step only through that step's `env:` (workflow-runner.ts
+#      declaredStepEnv, :1308), and the audit step unsets it after the fetch.
 #
 #   5. THE DOCS AUDIT RIDES THIS RUN (GT-P.5, 2026-10-27). No second schedule:
 #      this one is already daily, which is what a nightly audit needs, and the
@@ -76,6 +78,7 @@ on:
       - scripts/ops/blocking-on-craig.js
       - scripts/ops/forge-rest.js
       - scripts/ops/docs-audit.js
+      - scripts/ops/docs-audit-deps.js
       - scripts/ops/doc-truth.js
       - .gluecron/workflows/blocking-on-craig.yml
   schedule:
@@ -83,8 +86,13 @@ on:
     - cron: '0 7 * * *'
   workflow_dispatch: {}
 
+# contents: read — the docs audit deepens the shallow checkout with the job
+# token; without it the git server answers "Repository not found" and every
+# living doc reads NOT CHECKED (dispatch run 636f55f2, 2026-10-27). Read only:
+# this workflow never commits or pushes.
 permissions:
   issues: write
+  contents: read
 
 # One live run at a time; a run already started is not cancelled
 # (Gluecron's runner reads no cancel-in-progress key).
@@ -113,6 +121,20 @@ jobs:
             export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
             export GIT_CONFIG_VALUE_0="Authorization: Bearer ${GITHUB_TOKEN}"
             git fetch --quiet --unshallow "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git" main || echo "could not deepen the shallow checkout; stale docs may say NOT CHECKED"
+          fi
+          # The token's only use is that fetch: nothing installed or run below sees it.
+          unset GITHUB_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          # The cadence checker parses workflow YAML and this job installs
+          # nothing. docs-audit-deps.js writes a lockfile holding only js-yaml's
+          # closure, copied from package-lock.json, so `npm ci` refuses any
+          # tarball whose hash differs from ours; install scripts are off. A full
+          # npm ci for one parser costs minutes. If either fails, the cadence
+          # section says NOT CHECKED.
+          DEPS="${RUNNER_TEMP:-/tmp}/docs-audit-deps"
+          if node scripts/ops/docs-audit-deps.js "$DEPS" js-yaml && (cd "$DEPS" && npm ci --silent --ignore-scripts --no-audit --no-fund); then
+            export NODE_PATH="$DEPS/node_modules"
+          else
+            echo "could not install js-yaml to the lockfile's hashes; the cadence section will say NOT CHECKED"
           fi
           rc=0
           node scripts/ops/docs-audit.js > docs-audit.md || rc=$?
