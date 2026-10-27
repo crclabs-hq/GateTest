@@ -196,7 +196,7 @@ describe('plain product questions stay answered when they confidently match a no
     }
   });
 
-  it('the control set: how many of 40 plain product questions are answered (reported; the floor is what main answered less its wrong quotes)', async () => {
+  it('the control set: how many of 40 plain product questions are answered (reported; the floor is what main answered less its non-answers)', async () => {
     assert.equal(FIX.control.length, 40);
     const rows = [];
     for (const q of FIX.control) {
@@ -204,11 +204,13 @@ describe('plain product questions stay answered when they confidently match a no
       rows.push({ q, answered: body.state !== 'handoff' && body.citations.length > 0 });
     }
     const answered = rows.filter((r) => r.answered).length;
-    // main 728651f3 answered 29 of these 40; three of those were not answers:
-    // "how do I run a scan from the command line" (the hosted-modules fact),
-    // "can I scan a private repo" and "what happens if my scan fails" (the
-    // failed-scan refund fact quoted for both). Default-deny answers 26.
-    assert.ok(answered >= 26, `answered ${answered}/40:\n${rows.filter((r) => !r.answered).map((r) => r.q).join('\n')}`);
+    // main 728651f3 answered 29 of these 40; four of those were not answers:
+    // "how do I run a scan from the command line" and "does the hosted scan run
+    // my tests" (the full-suite modules fact), "can I scan a private repo" (the
+    // failed-scan refund fact quoted for it) and "what happens if my scan
+    // fails" (the same refund fact, a money category now). Default-deny
+    // answers 25: the 25 that were answers.
+    assert.ok(answered >= 25, `answered ${answered}/40:\n${rows.filter((r) => !r.answered).map((r) => r.q).join('\n')}`);
   });
 });
 

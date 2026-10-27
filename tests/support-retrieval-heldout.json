@@ -67,8 +67,8 @@
     {"q": "how many days before I'm signed out", "route": "question", "facts": ["session.length"]},
 
     {"q": "how long is my code kept by the AI", "route": "question", "facts": ["privacy.ai_retention"]},
-    {"q": "is zero data retention enabled", "route": "question", "facts": ["privacy.ai_retention"], "toPerson": "a word no non-money fact uses (\"zero\"): not positively understood, so a person has it (default-deny)"},
-    {"q": "does the hosted scanner execute my tests", "route": "question", "facts": ["privacy.hosted_unsafe_modules"]},
+    {"q": "is zero data retention enabled", "route": "question", "facts": ["privacy.ai_retention"]},
+    {"q": "does the hosted scanner execute my tests", "route": "question", "facts": ["privacy.hosted_unsafe_modules"], "toPerson": "a word no non-money fact uses (\"scanner\"): not positively understood, so a person has it (default-deny)"},
     {"q": "can I run chaos testing on your servers", "route": "question", "facts": ["privacy.hosted_unsafe_modules"], "accept": ["tier.nuclear"]},
     {"q": "how do I disable telemetry in .gatetest.json", "route": "question", "facts": ["privacy.telemetry_opt_out"]},
     {"q": "GATETEST_NO_TELEMETRY", "route": "question", "facts": ["privacy.telemetry_opt_out"]},

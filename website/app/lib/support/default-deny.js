@@ -56,13 +56,20 @@ const MAX_UNKNOWN_TERMS = 0;
  * verb of buying, paying, owing or complaining. Run through the sheet's
  * tokeniser so spelling variants agree.
  */
-const FRAME_WORDS = 'difference differences between versus vs compare comparison am is are was were been being today now right currently still again also only other another same new newest latest current available until before after often usually always ever never over under per each every total number count of in on at for to from with without within across around about into up down out off here there this that these those long short how many much few more less most least can could should would will might may must need needs apply applies applicable cover covers covered include includes included add adds added link links page pages list lists mean means meaning explain describe tell show getting country countries stay stays valid enable enabled disable disabled';
+const FRAME_WORDS = 'difference differences between versus vs compare comparison am is are was were been being today now right currently new newest latest current available until before after often usually always over under per each every total number count of in on at for to from with without within across around about into up down out off here there this that these those long short how many much few more less most least can could should would will might may must need needs apply applies applicable cover covers covered include includes included add adds added link links page pages list lists mean means meaning explain describe tell show getting country countries stay stays valid enable enabled disable disabled';
 
 // How the agent reads a question: the words of the safe sheet, plus the frame.
 const FRAME_TERMS = new Set(terms(FRAME_WORDS));
 
 /** Templates that are about the product, not about money: they pass words a money rule would stop, never a money fact. */
 const PRODUCT_TEMPLATES = Object.freeze(new Set(['amountTier', 'aboutCode', 'aboutCodeIs']));
+
+// A customer talking about what happened to THEM and what did not: first person plus a negation
+// ("I never signed up", "my card was not refunded", "I can't find my receipt"). That is a case,
+// not a question about the product, whatever words in it the sheet knows.
+const FIRST_PERSON = /\b(?:i|i'm|im|i've|ive|i'd|me|my|mine|we|we're|we've|our|ours|us)\b/i;
+const NEGATION = /\b(?:never|not|no|nothing|none|nobody|cannot|without|(?:did|does|do|was|were|is|are|has|have|had|could|would|should|will|wo|ca)n?[’']?t|didnt|dont|doesnt|wasnt|isnt|arent|havent|hasnt|cant|wont)\b/i;
+const complaintShape = (message) => FIRST_PERSON.test(message) && NEGATION.test(message);
 
 /** Is this fact in a money category (refunds, pricing, billing, a subscription, or any topic not known safe)? */
 function isMoneyFact(fact) {
@@ -73,22 +80,27 @@ function isMoneyFact(fact) {
   return !SAFE_TOPICS.has(fact.topic);
 }
 
-// The vocabulary of the safe (non-money) sheet; runtime and account facts the call carries join it per call.
-let SAFE_VOCAB = null;
-function safeVocabulary() {
-  if (SAFE_VOCAB) return SAFE_VOCAB;
-  SAFE_VOCAB = new Set();
-  for (const fact of SHEET.facts) if (!isMoneyFact(fact)) for (const t of factVocabulary(fact)) SAFE_VOCAB.add(t);
-  return SAFE_VOCAB;
+// What the safe (non-money) sheet NAMES: the words of its titles, names and
+// topic hints - the subjects a question can be about - and not the words that
+// merely appear in a sentence of some fact's text ("never", "up").
+let SAFE_SUBJECTS = null;
+function safeSubjects() {
+  if (SAFE_SUBJECTS) return SAFE_SUBJECTS;
+  SAFE_SUBJECTS = new Set();
+  for (const fact of SHEET.facts) if (!isMoneyFact(fact)) for (const t of factVocabulary(fact, { text: false })) SAFE_SUBJECTS.add(t);
+  return SAFE_SUBJECTS;
 }
 
 /**
- * The content words of the message that no safe fact uses and that are not
- * question framing. `chosen` (the retrieved non-money facts, which include
- * runtime and account facts) widens the vocabulary for this message only.
+ * The content words of the message that the chosen facts do not use, that the
+ * safe sheet does not name, and that are not question framing. A word that
+ * only occurs in the text of some OTHER fact does not make a message
+ * understood ("how long does a sign-in last, I never signed up" is a sign-in
+ * question with a complaint on it). `chosen` is the retrieved non-money facts
+ * (runtime and account facts included), in full.
  */
 function unknownTerms(message, chosen = []) {
-  const vocab = new Set(safeVocabulary());
+  const vocab = new Set(safeSubjects());
   for (const fact of chosen) for (const t of factVocabulary(fact)) vocab.add(t);
   // "auto-fix" is one word the sheet indexes joined: its halves are known when the whole is.
   const known = new Set(compoundWords(message).filter((c) => vocab.has(c.joined)).flatMap((c) => c.parts));
@@ -160,6 +172,7 @@ function automationVerdict(message, retrieved) {
   // (And the money signal again, so the gate stands without classify.)
   const read = despace(foldMixedScript(String(message || '').normalize('NFKC').replace(/\p{Cf}/gu, '')));
   if (unreadShape(read) || wideSignal(read) || wideSignal(leetFold(read))) return deny('unread-symbols');
+  if (complaintShape(read)) return deny('complaint-shape');
   const facts = retrieved.filter(({ fact }) => !isMoneyFact(fact));
   if (facts.length === 0) return deny('money-facts-only');
   const unknown = unknownTerms(message, facts.map(({ fact }) => fact));

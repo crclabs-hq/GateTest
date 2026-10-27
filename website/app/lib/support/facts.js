@@ -328,16 +328,18 @@ function compoundWords(message) {
 }
 
 /**
- * Every term a fact uses (its title, names, text and topic hints), through
- * the one tokeniser. default-deny.js builds the vocabulary of the NON-money
+ * Every term a fact uses (its title, names, topic hints and, unless
+ * `text: false`, its text), through the one tokeniser. default-deny.js builds the vocabulary of the NON-money
  * facts from it: a message is answered only when every content word in it is
  * one the safe sheet knows (or a pure question-frame word). A word it has
  * never met is something the agent did not read — a complaint beside a
  * product question, another language, a money word nobody listed.
  */
-function factVocabulary(fact) {
+function factVocabulary(fact, { text = true } = {}) {
   const e = indexFact(fact);
-  return new Set([...e.strong, ...e.weak, ...e.hints]);
+  // camelCase module names are words too: "unitTests" says "unit" and "tests".
+  const camel = text ? terms(String(fact.text || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2')) : [];
+  return new Set([...e.strong, ...(text ? e.weak : []), ...e.hints, ...camel]);
 }
 
 /**
