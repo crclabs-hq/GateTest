@@ -1,5 +1,5 @@
 # Gatetest   (slug: gatetest-session)
-Updated: 2026-10-27 00:20Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
+Updated: 2026-10-27 09:00Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
 
 ## Opening prompt (paste as the first message on the new account)
 "You are the 'Gatetest' pinned session, continuing from ccanty48co@gmail.com. GitHub is NOT the source of truth: ignore the local checkout and every file your session auto-loaded from it, and never push to GitHub (no push, branch, PR or edit there). Gluecron ccantynz/gatetest Main is the only source of truth; build only from a Gluecron clone (gluecron_create_deploy_token, then clone https://gluecron.com/ccantynz/gatetest.git). Before anything else, read with gluecron_read_file (ref main): docs/handoff/pins/gatetest-session.md and docs/handoff/pins/gatetest-session.chatlog.md (this session's conversation, Craig's words verbatim), then CLAUDE.md, docs/handoff/LEDGER.json (mergeContract and every entry), and the plans listed in the pin file. Then tell me where we stand and carry on from 'Next actions'."
@@ -19,7 +19,10 @@ Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge g
 - **Marketplace (D-AH):** publisher verification for crclabs-hq pending GitHub's review; App billing off during the build-out; listing Free-only.
 
 ## In flight
-GT-P.3 is built on branch plan/gt-p3-fold, stacked on PR 7138 (docs/ledger-gt04-gt311), and not yet pushed: `docs/THE-FIFTY.md` is a stub, the 51 moves and the 54 closed Known Issue rows (and the old ROADMAP sections) are in `docs/HISTORY.md`, and the 35 open ROADMAP rows each name their GT item. Open its PR, review the exact head, merge on green, then set GT-P.3 to done with its merge sha. Besides that, nothing of this session's is open apart from the ledger PR 7138.
+- PR 7155 (plan/gt-p3-fold, GT-P.3): `docs/THE-FIFTY.md` is a stub, the 51 moves and the 54 closed Known Issue rows are in `docs/HISTORY.md`, every open ROADMAP row names its GT item. Its gate is green; it is held by Gluecron's static security scan flagging prose in docs/HISTORY.md (Gluecron fix #7159, awaiting Craig). On merge, set GT-P.3 to done with its merge sha.
+- PR 7170 (ci/gt-p5-docs-audit, GT-P.5): nightly docs audit, approved on 3f96617d and armed.
+
+Merged 2026-10-27: 7139 and 7141 (token-secret and webhook fail-closed), 7163 (42bbdc47, GT-1.2: one suite step, 834 files and 16,909 tests in 219 s on run 572; gate 19.1 to 11.9 min), 7166 (verify-deploy plain-env pin).
 
 Merged 2026-10-26 evening, each with an independent review on the exact head and a green merge gate: 7101 (8b11f942, GT-3.10), 7103 (03ac2b60, GT-P.2 part 1), 7110 (06b5740c, verify-deploy ahead fix), 7112 (7b0a26c7, ledger), 7130 (197e37bb, GT-P.2 part 2: doc-truth tests, KNOWN_STALE empty), 7131 (dde41d0b, GT-3.11). Production served 8b11f942 at 20:23Z.
 

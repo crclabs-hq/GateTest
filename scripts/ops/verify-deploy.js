@@ -119,6 +119,8 @@ if (require.main === module) {
   main();
 }
 
-// parseArgs is the only export with a reader (tests/verify-deploy.test.js);
-// the git adapter and the annotation writer are CLI-internal.
-module.exports = { parseArgs };
+// parseArgs and annotate have readers (tests/verify-deploy.test.js): annotate
+// so its plain-environment branch (no GITHUB_ACTIONS: print nothing, write
+// nothing) is pinned by a test that sets its own env (GT-1.2 review). The git
+// adapter stays CLI-internal.
+module.exports = { parseArgs, annotate };

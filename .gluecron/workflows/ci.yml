@@ -14,10 +14,12 @@ name: CI — merge gate
 # GateTest Quality Gate and GateTest Full Scan, with TypeScript (website) as
 # their prerequisite. Their steps are folded in here once each:
 #   - `npm test` and the sweep's "All tests pass" are the same command, so
-#     it runs once — and then once more under the Actions environment
-#     (GITHUB_ACTIONS=true CI=true), because src/index.js attaches two
-#     reporters only under that env and bugs keyed on it are invisible to a
-#     plain run (CLAUDE.md sweep item 2; the 2026-09-05 four-reporter red).
+#     it runs once, under the Actions environment (GITHUB_ACTIONS=true
+#     CI=true): src/index.js attaches two reporters only under that env, the
+#     env customers run in, and bugs keyed on it are invisible to a plain run
+#     (CLAUDE.md sweep item 2; the 2026-09-05 four-reporter red). The plain
+#     pass was dropped by GT-1.2: plain-only behaviour is pinned by tests
+#     that set their own env, so nothing is lost.
 #   - The website builds once via `npm run build` (NOT bare `next build`:
 #     the prebuild stamps build-info and the changelog, and its failure
 #     modes were blocking on GitHub).
@@ -228,19 +230,34 @@ jobs:
           echo "chromium ready for the suite: $(( $(date +%s) - START )) s"
 
       # `npm test` (Test + Build) and "All tests pass" (Pre-Merge Sweep) are
-      # this one command. scripts/run-tests.js runs one `node --test` per file,
-      # fails a file whose stream ends without a summary, and lists every
-      # skipped test with its reason under the totals. --timings writes one
+      # this one command, run ONCE under the Actions environment (GT-1.2).
+      # Until 2026-10-27 the suite ran twice, plain and then under that env,
+      # about a third of the gate. Customers run under Actions, and src/index.js
+      # attaches GithubAnnotationsReporter + CiSummaryReporter only when
+      # GITHUB_ACTIONS=true, so a bug keyed on that env (the issue-#677 class,
+      # the 2026-09-05 four-reporter red) must stay visible to the gate. What
+      # only shows in a PLAIN environment is pinned by tests that set their
+      # own env, never the outer one (tests/reporter-auto-attach.test.js,
+      # console-reporter, github-annotations-reporter, ci-run-url, cli-args,
+      # ci-security, unknown-run-name); measured on 833 files, the plain and
+      # the Actions run gave identical per-file results and test counts.
+      # No GITHUB_RUN_ID: it differs between two runs of the same tree and
+      # would defeat proven-tree reuse (GT-0.3); tests that need a run id set
+      # their own. The values below are fixed text, not read from the run.
+      # scripts/run-tests.js runs one `node --test` per file, fails a file
+      # whose stream ends without a summary, and lists every skipped test
+      # with its reason under the totals. --timings writes one
       # { file, ms, status } record per file and --slowest 15 prints the 15
       # slowest under the totals (GT-0.2: the gate's cost is measured before it
       # is cut; scripts/ci-numbers.js and docs/ops/CI-NUMBERS.md).
-      # GATETEST_REQUIRE_BABEL=1 (both suite steps): the AST fixer's @babel/*
+      # GATETEST_REQUIRE_BABEL=1 (the suite step): the AST fixer's @babel/*
       # comes from website/'s install above, so a missing Babel FAILS its
       # tests instead of skipping them (tests/helpers/babel.js). Until
       # 2026-10-25 those 11 suites + 1 test skipped on every gate run.
       - name: All tests pass
         run: |
           set -o pipefail
+          export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
@@ -251,27 +268,6 @@ jobs:
             echo "  TEST FAILURES (extracted for log-tail visibility):"
             echo "=========================================================="
             grep -A 14 "^✗ " /tmp/test-suite.tap || echo "(no failing file block found; failure may be a process-level error)"
-            exit "$STATUS"
-          fi
-
-      # CLAUDE.md sweep item 2: the same suite under the Actions env.
-      # src/index.js auto-attaches GithubAnnotationsReporter + CiSummaryReporter
-      # only when GITHUB_ACTIONS=true; customers run under Actions, so a bug
-      # keyed on that env (the issue-#677 class) must stay visible to the gate.
-      - name: All tests pass under the Actions environment
-        run: |
-          set -o pipefail
-          export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
-          export GATETEST_REQUIRE_BABEL=1
-          export GATETEST_REQUIRE_BROWSER=1
-          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings-ci.json --slowest 15 tests/*.test.js | tee /tmp/test-suite-ci.tap
-          STATUS=${PIPESTATUS[0]}
-          if [ "$STATUS" -ne 0 ]; then
-            echo "=========================================================="
-            echo "  TEST FAILURES under GITHUB_ACTIONS=true:"
-            echo "=========================================================="
-            grep -A 14 "^✗ " /tmp/test-suite-ci.tap || echo "(no failing file block found; failure may be a process-level error)"
             exit "$STATUS"
           fi
 
