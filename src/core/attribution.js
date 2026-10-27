@@ -7,16 +7,23 @@
  * A channel names WHERE a link was printed, never who followed it: a PR
  * comment, a README badge, a share page, a report. The same list names the
  * local surfaces (cli, mcp, action, vscode) because an install's channel is
- * the surface it ran on. The website reads the channel back from `?ref=`,
- * keeps it in a short first-party cookie (website/app/lib/adoption-ref.js)
- * and books it with the funnel event it led to (adoption-events.js).
+ * the surface it ran on. A GateTest page reads the channel from its own
+ * `?ref=`, keeps it in memory (no cookie, no storage) and repeats it in the
+ * REF_HEADER request header on the calls that book a funnel step
+ * (website/app/lib/adoption-client.ts); the route books it with the event it
+ * led to (adoption-ref.js, adoption-events.js).
  *
  * The domain is NOT decided here. Callers build the URL with siteUrl() /
  * badgeUrl() (src/core/site-url.js, website/app/lib/site-url.js) and pass it
  * to withRef(); this file never names a host.
  *
- * Plain CJS, zero dependencies: the npm package ships src/ without website/,
- * and the website re-exports this file (website/app/lib/attribution.js).
+ * Plain CJS, zero dependencies. THREE places hold this file, byte for byte:
+ * src/core/attribution.js (this one, the source: the npm package ships src/
+ * without website/), website/app/lib/attribution.js (the website cannot be
+ * required from the engine, and lib/ is flat, so a shim that reaches into src/
+ * cannot be synced) and lib/attribution.js (scripts/sync-lib.js). Edit THIS
+ * file, then `cp` it over the website copy and run `node scripts/sync-lib.js`;
+ * tests/adoption-measurement.test.js fails if the copies differ.
  */
 
 /** The query parameter that carries the channel. */

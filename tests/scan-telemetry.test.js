@@ -529,12 +529,15 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
 
   function build({ auth, store, sql }) {
     const ledger = require(path.join(APP, 'lib', 'usage-ledger.js'));
-    const calls = { auth: 0, usage: 0 };
+    const calls = { auth: 0, usage: 0, install: [] };
     const route = loadRoute({
       'next/server': { NextResponse: { json: (body, init = {}) => ({ body, status: init.status ?? 200, headers: init.headers || {} }) } },
       '@/app/lib/scan-telemetry-store': { recordScanBatch: async () => store },
       '@/app/lib/api-key': { authenticateTelemetryKey: async () => { calls.auth++; return auth; } },
       '@/app/lib/scan-telemetry-sanitize': require(path.join(APP, 'lib', 'scan-telemetry-sanitize.js')),
+      '@/app/lib/adoption-events': {
+        recordLocalInstall: async (input) => { calls.install.push(input); return { state: 'recorded' }; },
+      },
       '@/app/lib/usage-ledger': {
         recordLocalSurfaceUsage: (input) => { calls.usage++; return ledger.recordLocalSurfaceUsage(input, { sql }); },
       },
@@ -591,6 +594,25 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
     assert.deepEqual(res.body, { ok: true, accepted: 1, rejected: 0 });
     assert.equal(calls.auth, 0);
     assert.equal(sql.inserts.length, 0);
+    assert.deepEqual(calls.install, [], 'no install id on the upload -> nothing is counted as an install');
+  });
+
+  it('an upload with an install id books the install from the SANITIZED records, after the telemetry persisted (GT-D.1)', async () => {
+    const { POST, calls } = build({ auth: { ok: true, key: KEY_ROW }, store: STORE_OK, sql: ledgerSql() });
+    const id = '0d9f6a1e-5b3c-4e2a-9f10-6a7b8c9d0e1f';
+    const res = await POST(request({ records: [record(), { repo: 'o/r', surface: 'cli' }], installId: id }));
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.install, { state: 'recorded' });
+    assert.equal(calls.install.length, 1);
+    assert.equal(calls.install[0].installId, id);
+    assert.deepEqual(calls.install[0].records.map((r) => r.surface), ['mcp'], 'the record carrying a repo was rejected, never passed on');
+  });
+
+  it('a store that did not persist (503) counts no install, so the re-send cannot double-count', async () => {
+    const { POST, calls } = build({ auth: { ok: true, key: KEY_ROW }, store: { ok: false, accepted: 0, rejected: 0, reason: 'persistence-unavailable' }, sql: ledgerSql() });
+    const res = await POST(request({ records: [record()], installId: '0d9f6a1e-5b3c-4e2a-9f10-6a7b8c9d0e1f' }));
+    assert.equal(res.status, 503);
+    assert.deepEqual(calls.install, []);
   });
 
   it('valid key but the ledger write fails -> response still succeeds, one warning, three-state says failed', async () => {
@@ -741,6 +763,7 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
         '@/app/lib/scan-telemetry-store': { recordScanBatch: async () => STORE_OK },
         '@/app/lib/api-key': real,
         '@/app/lib/scan-telemetry-sanitize': require(path.join(APP, 'lib', 'scan-telemetry-sanitize.js')),
+        '@/app/lib/adoption-events': { recordLocalInstall: async () => ({ state: 'no_install_id' }) },
         '@/app/lib/usage-ledger': { recordLocalSurfaceUsage: (input) => ledger.recordLocalSurfaceUsage(input, { sql }) },
         '@lib/rate-limit': { createLimiter: () => ({ guard: async () => ({ allowed: true }) }), PRESETS: { telemetry: { windowMs: 1, maxRequests: 1 } } },
       });
