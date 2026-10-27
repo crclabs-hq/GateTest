@@ -40,9 +40,6 @@ const {
   STUCK_RUNNING_MINUTES,
   STUCK_MARGIN_MINUTES,
   HOSTED_SCAN_BUDGET_MS,
-  DEFAULT_SCAN_CONCURRENCY,
-  countActiveRunning,
-  resolveScanConcurrency,
 } = require(path.resolve(
   __dirname,
   '..',
@@ -493,32 +490,6 @@ describe('reclaimStuck', () => {
 
   it('DOES reclaim a row past budget + margin (a dead worker is still recovered)', async () => {
     assert.strictEqual(await reclaimedAt(budgetMin + STUCK_MARGIN_MINUTES + 1), true);
-  });
-});
-
-describe('scan concurrency cap', () => {
-  it('resolveScanConcurrency: positive integer wins, everything else is the default', () => {
-    assert.strictEqual(DEFAULT_SCAN_CONCURRENCY, 2);
-    assert.strictEqual(resolveScanConcurrency({}), 2);
-    assert.strictEqual(resolveScanConcurrency({ GATETEST_SCAN_CONCURRENCY: '4' }), 4);
-    assert.strictEqual(resolveScanConcurrency({ GATETEST_SCAN_CONCURRENCY: ' 1 ' }), 1);
-    for (const bad of ['', '0', '-3', '2.5', 'abc', '3x', '1e3', '9999999']) {
-      assert.strictEqual(resolveScanConcurrency({ GATETEST_SCAN_CONCURRENCY: bad }), 2, `"${bad}" falls back`);
-    }
-  });
-
-  it('countActiveRunning counts only running rows younger than the stuck threshold', async () => {
-    const sql = makeFakeSql([[{ n: 3 }]]);
-    assert.strictEqual(await countActiveRunning(sql), 3);
-    const call = sql.calls[0];
-    assert.match(call.text, /status = 'running'/);
-    assert.match(call.text, />= NOW\(\) - make_interval\(mins => \?::int\)/);
-    assert.deepStrictEqual(call.values, [STUCK_RUNNING_MINUTES]);
-  });
-
-  it('countActiveRunning is 0 for an empty result and rejects without sql', async () => {
-    assert.strictEqual(await countActiveRunning(makeFakeSql([[]])), 0);
-    await assert.rejects(() => countActiveRunning(), /sql tagged-template is required/);
   });
 });
 

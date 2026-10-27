@@ -213,7 +213,8 @@ async function runGitlabScan(
   projectPath: string,
   ref: string,
   tier: string,
-  startTime: number
+  startTime: number,
+  enforceBudget = false
 ): Promise<ScanResult> {
   const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
@@ -262,6 +263,7 @@ async function runGitlabScan(
     files,
     fileContents,
     deadlineMs,
+    enforceBudget,
   });
 
   return {
@@ -291,9 +293,12 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; baseRef?: string } = {}
+  opts: { ref?: string; baseRef?: string; enforceBudget?: boolean } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
+  // Queue-worker callers set this so a scan past HOSTED_SCAN_BUDGET_MS stops
+  // starting modules and reports the rest not checked (GT-3.1). Others don't.
+  const enforceBudget = opts.enforceBudget === true;
   // Scan the commit that was pushed, not whatever HEAD is by the time the
   // worker gets to the job — a status posted on SHA X must describe SHA X.
   const ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
@@ -309,7 +314,7 @@ export async function runScan(
     if (!projectPath || !projectPath.includes("/")) {
       return emptyResult(startTime, "Invalid gitlab.com repository URL (expected gitlab.com/<group>[/<subgroup>...]/<project>)");
     }
-    return runGitlabScan(projectPath, ref, tier, startTime);
+    return runGitlabScan(projectPath, ref, tier, startTime, enforceBudget);
   }
 
   // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
@@ -408,6 +413,7 @@ export async function runScan(
     fileContents,
     token,
     deadlineMs,
+    enforceBudget,
   });
   if (engineTier && engineUsed !== "cli") {
     // eslint-disable-next-line no-console

@@ -35,12 +35,12 @@ const MAX_ATTEMPTS = 5;
 const HOSTED_SCAN_BUDGET_MS = 240_000;
 /**
  * Minutes a scan may run PAST its budget before its row is called orphaned.
- * Covers a module dispatched just before the deadline (the engine's default
- * per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS),
- * the archive / base-ref reads, markDone, and a tick that fired late. It is
- * deliberately generous: the hosted engine run does not yet receive the
- * budget (cli-engine-runner.js passes deadlineMs/timeBudgetMs, but the runner
- * reads `budgetMs`), so until it does the budget alone bounds nothing.
+ * Covers one module dispatched just before the deadline (the engine's default
+ * per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS —
+ * the budget stops modules that have not started, never one in flight), the
+ * repo archive / base-ref reads and the host callback, and a tick that fired
+ * late. The worker passes `enforceBudget: true`, so the engine receives the
+ * budget as `budgetMs` (cli-engine-runner.js).
  */
 const STUCK_MARGIN_MINUTES = 6;
 /**
@@ -56,13 +56,6 @@ const STUCK_MARGIN_MINUTES = 6;
  * read "Gate held" for up to 24 h).
  */
 const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_MARGIN_MINUTES;
-/**
- * How many scans one box runs at once. The tick claims one job per call and
- * fires every 2 minutes, so a scan longer than that already overlaps the next
- * tick; this caps how far the overlap can pile up. Env
- * GATETEST_SCAN_CONCURRENCY (positive integer); anything else is the default.
- */
-const DEFAULT_SCAN_CONCURRENCY = 2;
 const RETRY_BACKOFF_SECONDS = [30, 120, 300, 900, 1800]; // 30s, 2m, 5m, 15m, 30m
 
 /**
@@ -501,41 +494,6 @@ async function reclaimStuck(sql) {
 }
 
 /**
- * The scan concurrency cap: GATETEST_SCAN_CONCURRENCY when it is a positive
- * integer, DEFAULT_SCAN_CONCURRENCY otherwise (unset, zero, negative,
- * fractional or non-numeric all fall back — a typo must not stop the queue).
- *
- * @param {Record<string, string|undefined>} [env]
- * @returns {number}
- */
-function resolveScanConcurrency(env = process.env) {
-  const raw = String((env && env.GATETEST_SCAN_CONCURRENCY) ?? '').trim();
-  if (!/^[1-9]\d{0,5}$/.test(raw)) return DEFAULT_SCAN_CONCURRENCY;
-  return Number(raw);
-}
-
-/**
- * Rows genuinely in flight: status='running' and NOT yet past the stuck
- * threshold. Call after reclaimStuck, so a dead worker's row (which would
- * count forever) has already been requeued.
- *
- * @param {Function} sql
- * @returns {Promise<number>}
- */
-async function countActiveRunning(sql) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('countActiveRunning: sql tagged-template is required');
-  }
-  const rows = await sql`
-    SELECT COUNT(*)::int AS n FROM scan_queue
-    WHERE status = 'running'
-      AND COALESCE(started_at, NOW()) >= NOW() - make_interval(mins => ${STUCK_RUNNING_MINUTES}::int)
-  `;
-  const n = Array.isArray(rows) && rows[0] ? rows[0].n : 0;
-  return typeof n === 'number' ? n : 0;
-}
-
-/**
  * Terminal-vs-retryable classification (2026-08-18 audit advancement #11).
  * A repo that returns 404, dead credentials, or "empty repository" will
  * fail identically on every attempt — retrying burns MAX_ATTEMPTS ticks
@@ -595,8 +553,6 @@ module.exports = {
   getQueueDepth,
   getQueueStats,
   reclaimStuck,
-  countActiveRunning,
-  resolveScanConcurrency,
   isTerminalScanError,
   normalizeHost,
   publicStatusFor,
@@ -608,6 +564,5 @@ module.exports = {
   STUCK_RUNNING_MINUTES,
   STUCK_MARGIN_MINUTES,
   HOSTED_SCAN_BUDGET_MS,
-  DEFAULT_SCAN_CONCURRENCY,
   RETRY_BACKOFF_SECONDS,
 };

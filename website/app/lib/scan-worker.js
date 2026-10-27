@@ -9,10 +9,10 @@
  * scan executor, gluecron callback) is injected.
  *
  * v1 design (per E1):
- *   - Tick runs ONE job per invocation, and claims none while
- *     GATETEST_SCAN_CONCURRENCY scans are already in flight. The 2-minute
- *     cron plus inline kicks drain the queue; a scan may legitimately run
- *     longer than one tick (scan-queue-store.js HOSTED_SCAN_BUDGET_MS).
+ *   - Tick runs ONE job per invocation. The 2-minute cron drains the queue;
+ *     inline kicks absorb bursts. A scan may legitimately outlast a tick
+ *     (scan-queue-store.js HOSTED_SCAN_BUDGET_MS), which is why the stuck
+ *     threshold is derived from that budget and not from the tick interval.
  *   - Every call reclaims stuck rows first, so a previous tick that
  *     was killed mid-scan (Vercel cold-stop) can't permanently orphan
  *     a job.
@@ -205,7 +205,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   // ask runScan to check out a ref that does not exist. Default to HEAD.
   let scanResult;
   try {
-    scanResult = await runScan(targetUrl, tier, {});
+    scanResult = await runScan(targetUrl, tier, { enforceBudget: true });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -350,26 +350,6 @@ async function runWorkerTick({
     );
   }
 
-  // Concurrency cap: do not start another scan while the box already runs
-  // `cap` of them (GATETEST_SCAN_CONCURRENCY, default 2). Checked after
-  // reclaimStuck so a dead worker's row cannot hold a slot. Reported as
-  // `deferred`, never `idle` — the queue has work, it is waiting for a slot
-  // (Doctrine #1). Fail-open: a failed count must not stop the queue.
-  if (typeof queueStore.countActiveRunning === 'function' && typeof queueStore.resolveScanConcurrency === 'function') {
-    try {
-      const cap = queueStore.resolveScanConcurrency(env);
-      const running = await queueStore.countActiveRunning(sql);
-      if (running >= cap) {
-        return { ok: true, deferred: true, reason: 'concurrency-cap', running, cap, reclaimed };
-      }
-    } catch (err) {
-      console.error(
-        '[scan-worker] concurrency check failed (continuing):',
-        err && err.message ? err.message : err
-      );
-    }
-  }
-
   let job;
   try {
     job = await queueStore.claimNextJob(sql);
@@ -475,7 +455,9 @@ async function runWorkerTick({
   try {
     // Pass the pushed SHA so the scan describes the commit the status is
     // posted on, not whatever HEAD has moved to since the push.
-    scanResult = await runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined });
+    // enforceBudget: this path's surfaces (gate-verdict.js) say "partial, not a
+    // pass"; other runScan callers do not yet (GT-3.1 follow-up).
+    scanResult = await runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, enforceBudget: true });
   } catch (err) {
     scanResult = {
       status: 'failed',

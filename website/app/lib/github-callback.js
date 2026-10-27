@@ -22,7 +22,7 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
-const { computeGateVerdict } = require('./gate-verdict');
+const { computeGateVerdict, partialSentence } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -102,6 +102,20 @@ function toCommitState(scanResult, mode = 'advisory') {
 }
 
 /**
+ * The status description of a budget-cut scan (the caller truncates to 140).
+ * Leads with the verdict, then the counts, then why — the part a GitHub
+ * status line cuts off first is the least important one.
+ */
+function partialDescription(cut, totalIssues, mode) {
+  const advisory = (mode === 'strict' || mode === 'admin') ? '' : ' · advisory mode';
+  if (cut.status === 'NOT_CHECKED') {
+    return `Not checked — the time budget ran out before any of ${cut.intended} modules started${advisory}`;
+  }
+  const found = totalIssues > 0 ? `${totalIssues} issue${totalIssues === 1 ? '' : 's'}, ` : '';
+  return `Partial — ${cut.ran} of ${cut.intended} modules ran, ${found}none blocking; ${cut.deferred} not checked (budget)${advisory}`;
+}
+
+/**
  * Build the short status description (max 140 chars).
  * @param {object} scanResult
  * @param {'advisory'|'strict'} [mode='advisory']
@@ -115,6 +129,11 @@ function buildDescription(scanResult, mode = 'advisory') {
   const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
   const moduleCount = modules.length;
   const suffix = (mode === 'strict' || mode === 'admin') ? '' : ' · advisory mode';
+  // A scan its time budget cut short is never "All N modules passed": the
+  // state stays success (we never block a customer for our own time-out),
+  // the words say it was not a full pass.
+  const cut = computeGateVerdict(scanResult, mode).cut;
+  if (cut) return partialDescription(cut, totalIssues, mode).slice(0, 140);
   if (totalIssues === 0) {
     return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
   }
@@ -241,6 +260,8 @@ function notCheckedLines(scanResult, modules) {
   if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
     out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed — the repository is over the per-scan file cap, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
   }
+  const budgetLine = partialSentence(scanResult);
+  if (budgetLine) out.push(`> ${budgetLine}`);
   const deferred = scanResult.engineMeta && Array.isArray(scanResult.engineMeta.deferred) ? scanResult.engineMeta.deferred : [];
   const skipped = modules.filter((m) => m && (m.status === 'skipped' || m.status === 'deferred')).map((m) => m.name);
   const notRun = [
@@ -295,11 +316,22 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   const heldBack = verdict.enforced && state === 'success' && totalIssues > 0;
   // A pass from the in-memory fallback is a pass over a subset of modules
   // — it may not wear the green tick (move 17).
-  const partial = typeof (scanResult && scanResult.engine) === 'string' && scanResult.engine !== 'cli';
+  const fallbackPartial = typeof (scanResult && scanResult.engine) === 'string' && scanResult.engine !== 'cli';
+  // Same rule for a scan the time budget cut short: success state, never the
+  // green mark, and the headline names the budget (not an engine fallback).
+  const budgetCut = state === 'success' ? verdict.cut : null;
+  const partial = fallbackPartial || !!budgetCut;
   const icon = headlineMark(state, advisoryWithFindings || partial);
+  const budgetHeadline = budgetCut
+    ? (budgetCut.status === 'NOT_CHECKED'
+      ? 'Not checked — time budget ran out before any module started'
+      : `Passed — partial scan (time budget ran out, ${budgetCut.deferred} of ${budgetCut.intended} modules not checked)`)
+    : null;
   const headline = state === 'error'
     ? 'Scan error'
-    : advisoryWithFindings
+    : budgetHeadline
+      ? budgetHeadline
+      : advisoryWithFindings
       ? `${totalIssues} finding${totalIssues === 1 ? '' : 's'} (advisory)`
       : state === 'failure'
         ? `${verdict.blockingInChange} blocking finding${verdict.blockingInChange === 1 ? '' : 's'}${verdict.attributed ? ' in this change' : ''}`

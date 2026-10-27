@@ -1041,3 +1041,51 @@ describe('buildMarkdownComment — says what it did not check', () => {
     assert.match(body, /> \*\*Not checked:\*\* `mutation` \(runs in nightly CI\), `e2e`/);
   });
 });
+
+describe('GT-3.1 — a budget-cut scan is described as partial on every GitHub text surface', () => {
+  const budgetResult = (status, ran, intended, over = {}) => ({
+    status: 'complete', totalIssues: 0, duration: 100, engine: 'cli',
+    modules: Array.from({ length: ran }, (_, i) => ({ name: `m${i}`, status: 'passed', checks: 1, issues: 0, duration: 1, details: [] })),
+    findings: [], findingSummary: { total: 0, blocking: 0, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 0, hiddenLowConfidence: 0 },
+    engineMeta: { gateStatus: status, deferred: [], budget: { seconds: 240, intended, ran, deferredCount: intended - ran, deferred: [] } },
+    ...over,
+  });
+
+  it('PARTIAL: the commit state stays success, the description says partial and not "passed"', () => {
+    const r = budgetResult('PARTIAL', 35, 42);
+    assert.strictEqual(toCommitState(r, 'strict'), 'success');
+    const desc = buildDescription(r, 'strict');
+    assert.strictEqual(desc, 'Partial — 35 of 42 modules ran, none blocking; 7 not checked (budget)');
+    assert.doesNotMatch(desc, /All \d+ modules? passed/);
+    assert.ok(desc.length <= 140);
+  });
+
+  it('PARTIAL with findings and advisory mode still fits 140 chars and says partial', () => {
+    const r = budgetResult('PARTIAL', 35, 42, { totalIssues: 12 });
+    const desc = buildDescription(r, 'advisory');
+    assert.match(desc, /^Partial — 35 of 42 modules ran, 12 issues, none blocking; 7 not checked \(budget\)/);
+    assert.ok(desc.length <= 140);
+  });
+
+  it('NOT_CHECKED: the description says nothing was checked', () => {
+    const desc = buildDescription(budgetResult('NOT_CHECKED', 0, 42), 'strict');
+    assert.strictEqual(desc, 'Not checked — the time budget ran out before any of 42 modules started');
+  });
+
+  it('the PR comment wears the non-green mark and names the budget, not an engine fallback', () => {
+    const body = buildMarkdownComment('o/r', 'abc1234def', budgetResult('PARTIAL', 35, 42), null, 'strict');
+    assert.match(body, /## ◐ GateTest — Passed — partial scan \(time budget ran out, 7 of 42 modules not checked\)/);
+    assert.match(body, /> ◐ Partial: 35 of 42 modules ran and none blocked; 7 never started before the 240s budget ran out — this is not a pass\./);
+    assert.doesNotMatch(body, /engine fallback|All checks passed/);
+    const nc = buildMarkdownComment('o/r', 'abc1234def', budgetResult('NOT_CHECKED', 0, 42), null, 'strict');
+    assert.match(nc, /## ◐ GateTest — Not checked — time budget ran out before any module started/);
+  });
+
+  it('CONTROL: a PASSED run renders exactly as before', () => {
+    const r = budgetResult('PASSED', 3, 3, { engineMeta: { gateStatus: 'PASSED', deferred: [] } });
+    assert.strictEqual(buildDescription(r, 'strict'), 'All 3 modules passed — 0 issues found');
+    const body = buildMarkdownComment('o/r', 'abc1234def', r, null, 'strict');
+    assert.match(body, /## ● GateTest — All checks passed/);
+    assert.doesNotMatch(body, /Partial|Not checked|not a pass/);
+  });
+});

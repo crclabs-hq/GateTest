@@ -47,8 +47,6 @@ function makeQueueStore({
   reclaimThrows = null,
   nextJob = null,
   claimThrows = null,
-  active = undefined,
-  activeThrows = null,
 } = {}) {
   const calls = {
     reclaimStuck: 0,
@@ -78,14 +76,6 @@ function makeQueueStore({
     markNotChecked: async (id, reason, _sql) => {
       calls.markNotChecked.push({ id, reason });
     },
-    // Present only when a test asks for the concurrency gate (`active` set).
-    ...(active === undefined ? {} : {
-      resolveScanConcurrency: (env) => Number((env || {}).GATETEST_SCAN_CONCURRENCY) || 2,
-      countActiveRunning: async () => {
-        if (activeThrows) throw activeThrows;
-        return active;
-      },
-    }),
   };
 }
 
@@ -288,6 +278,7 @@ describe('runWorkerTick — api-host rows with a git URL (KI #113 Phase 2)', () 
     });
 
     assert.strictEqual(scanArgs.repoUrl, 'https://github.com/alice/webapp', 'the same URL the caller submitted, not a reconstructed one');
+    assert.strictEqual(scanArgs.opts.enforceBudget, true, 'the worker is the one caller that enforces the scan time budget (GT-3.1)');
     assert.strictEqual(callbackCalls, 0, 'api rows have no callback consumer');
     assert.strictEqual(qs.calls.markDone.length, 1);
     assert.strictEqual(qs.calls.markDone[0].id, 42);
@@ -621,43 +612,6 @@ describe('runWorkerTick — reclaim-stuck path', () => {
     assert.strictEqual(result.reclaimed, 3);
     assert.strictEqual(qs.calls.reclaimStuck, 1);
     assert.strictEqual(qs.calls.claimNextJob, 1);
-  });
-});
-
-describe('runWorkerTick — concurrency cap', () => {
-  const run = (qs, env) => runWorkerTick({
-    sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback: async () => ({}), env,
-  });
-
-  it('at the cap: claims nothing and says deferred, not idle', async () => {
-    const qs = makeQueueStore({ active: 2, nextJob: { id: 5 } });
-    const result = await run(qs, {});
-    assert.strictEqual(qs.calls.claimNextJob, 0, 'no new scan while the box is full');
-    assert.strictEqual(result.ok, true);
-    assert.strictEqual(result.deferred, true);
-    assert.strictEqual(result.reason, 'concurrency-cap');
-    assert.strictEqual(result.idle, undefined, 'a full box is not an idle queue');
-    assert.deepStrictEqual([result.running, result.cap], [2, 2]);
-  });
-
-  it('below the cap: claims as before', async () => {
-    const qs = makeQueueStore({ active: 1, nextJob: null });
-    const result = await run(qs, {});
-    assert.strictEqual(qs.calls.claimNextJob, 1);
-    assert.strictEqual(result.idle, true);
-  });
-
-  it('GATETEST_SCAN_CONCURRENCY raises the cap', async () => {
-    const qs = makeQueueStore({ active: 2, nextJob: null });
-    await run(qs, { GATETEST_SCAN_CONCURRENCY: '3' });
-    assert.strictEqual(qs.calls.claimNextJob, 1);
-  });
-
-  it('a failing count is fail-open: the queue still drains', async () => {
-    const qs = makeQueueStore({ active: 9, activeThrows: new Error('db blip'), nextJob: null });
-    const result = await run(qs, {});
-    assert.strictEqual(qs.calls.claimNextJob, 1);
-    assert.strictEqual(result.idle, true);
   });
 });
 

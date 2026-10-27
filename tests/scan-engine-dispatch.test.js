@@ -61,9 +61,35 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
 
   it('runScan scans the pushed SHA, and the worker passes it', () => {
     const exec = read('website/app/lib/scan-executor.ts');
-    assert.match(exec, /opts: \{ ref\?: string; baseRef\?: string \} = \{\}/);
+    assert.match(exec, /opts: \{ ref\?: string; baseRef\?: string; enforceBudget\?: boolean \} = \{\}/);
     const worker = read('website/app/lib/scan-worker.js');
-    assert.match(worker, /runScan\(repoUrl, scanTier, \{ ref: job\.sha \|\| undefined, baseRef: job\.base_sha \|\| undefined \}\)/);
+    assert.match(worker, /runScan\(repoUrl, scanTier, \{ ref: job\.sha \|\| undefined, baseRef: job\.base_sha \|\| undefined, enforceBudget: true \}\)/);
+  });
+
+  // GT-3.1: the scan time budget is enforced ONLY on the worker path, whose
+  // surfaces (gate-verdict.js) report "partial, not a pass". Trace of the flag:
+  // scan-worker.js runScan(..., {enforceBudget:true}) -> scan-executor.ts
+  // runScan -> runEngineForTier({enforceBudget}) -> scan-engine-dispatch.ts
+  // runFullEngine({enforceBudget}) -> cli-engine-runner.js (engine budgetMs).
+  it('the worker path threads enforceBudget all the way to runFullEngine', () => {
+    const worker = read('website/app/lib/scan-worker.js');
+    assert.strictEqual((worker.match(/enforceBudget: true/g) || []).length, 2, 'repo-host job and api-host git-URL job');
+    const exec = read('website/app/lib/scan-executor.ts');
+    assert.match(exec, /const enforceBudget = opts\.enforceBudget === true;/);
+    assert.match(exec, /runGitlabScan\(projectPath, ref, tier, startTime, enforceBudget\)/);
+    assert.strictEqual((exec.match(/^\s+enforceBudget,$/gm) || []).length, 2, 'gitlab and github engine calls');
+    const dispatch = read('website/app/lib/scan-engine-dispatch.ts');
+    assert.match(dispatch, /runFullEngine\(\{[\s\S]*?deadlineMs,\s+enforceBudget,/);
+  });
+
+  it('CONTROL: the other routes that pass a deadline do NOT enforce it (they drop the not-checked state)', () => {
+    for (const rel of ['website/app/api/scan/run/route.ts', 'website/app/api/scan/preview/route.ts', 'website/app/api/playground/scan/stream/route.ts', 'website/app/api/v1/scan/route.ts', 'website/app/api/playground/scan/route.ts']) {
+      assert.doesNotMatch(read(rel), /enforceBudget/, `${rel} must not enforce the budget until it renders engineMeta.gateStatus / deferred`);
+    }
+    // runScanDirect (Zoobicon API) never sets it either.
+    const exec = read('website/app/lib/scan-executor.ts');
+    const direct = exec.slice(exec.indexOf('export async function runScanDirect'), exec.indexOf('const GITLAB_URL_RE'));
+    assert.doesNotMatch(direct, /enforceBudget/);
   });
 
   it('the worker defaults to the deterministic tier (full engine, no AI spend), escalating to full only with allowance', () => {
