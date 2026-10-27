@@ -1020,8 +1020,9 @@ describe('buildMarkdownComment — says what it did not check', () => {
 
   it('an engine fallback cannot wear the green tick', () => {
     const body = buildMarkdownComment('o/r', 'abc1234def', base({ engine: 'runTier' }), null, 'strict');
-    assert.match(body, /## ◐ GateTest — Passed — partial scan \(engine fallback\)/);
-    assert.match(body, /> ◌ \*\*Partial scan\.\*\* The full engine was unavailable/);
+    assert.match(body, /## ◐ GateTest — Partial scan, not a pass — engine fallback/);
+    assert.doesNotMatch(body, /Passed/, 'a fallback ran a subset: partial, never Passed (GT-F.15)');
+    assert.match(body, /> ◌ \*\*Partial scan, not a pass: the full engine was unavailable/);
   });
 
   it('truncated coverage says how many files were not read', () => {
