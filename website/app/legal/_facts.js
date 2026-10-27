@@ -15,6 +15,7 @@
  */
 const { SUPPORT_EMAIL, siteUrl, siteHost } = require('../lib/site-url');
 const { PLATFORM_NAME, PLATFORM_ENTITY, PLATFORM_SITE_URL } = require('../lib/platform-config');
+const { ADOPTION_RETENTION_MONTHS } = require('../lib/adoption-retention');
 
 /** Trading name used in every document. Registered entity + postal address
  *  are supplied by the operator; until then documents identify the trading
@@ -41,12 +42,16 @@ const ADMIN_COOKIE_HOURS = 24; // admin-auth.ts COOKIE_MAX_AGE
 const AUDIT_LOG_YEARS = 7; // audit-log-store.js DEFAULT_RETENTION_YEARS
 const REPO_SNAPSHOT_SECONDS = 120; // gluecron-client.ts SNAPSHOT_TTL_MS
 const AI_PROVIDER_RETENTION_DAYS = 30; // engine-models.js — standard retention, NOT zero-data-retention
+// ADOPTION_RETENTION_MONTHS (imported above, not typed here): lib/adoption-retention.js, the window
+// adoption-retention-job.js purges adoption_events to (Craig 2026-10-27: "privacy OK, 13 months retention").
 
 /** Telemetry opt-outs honoured by the CLI / engine (scan-telemetry.js). */
 const TELEMETRY_OPT_OUT_ENV = 'GATETEST_NO_TELEMETRY';
 const TELEMETRY_OPT_OUT_CONFIG = '"telemetry": false';
 /** The account key the uploader attaches to a telemetry upload (telemetry-uploader.js resolveUploadKey). */
 const TELEMETRY_ACCOUNT_KEY_ENV = 'GATETEST_API_KEY';
+/** Where the anonymous install id lives (src/core/install-id.js installIdFile; telemetry-notice.js says the same). */
+const TELEMETRY_INSTALL_ID_PATH = '~/.gatetest/install-id';
 
 /** Modules the HOSTED engine never runs on our infrastructure, because they
  *  would execute customer-controlled code (cli-engine-runner.js). Kept in
@@ -114,7 +119,7 @@ module.exports = {
   LEGAL_ENTITY, POSTAL_ADDRESS, GOVERNING_LAW, VENUE, ARBITRATION_SEAT,
   EFFECTIVE_DATE, LIABILITY_FLOOR_USD, LIABILITY_LOOKBACK_MONTHS,
   SESSION_DAYS, OAUTH_STATE_MINUTES, ADMIN_COOKIE_HOURS, AUDIT_LOG_YEARS,
-  REPO_SNAPSHOT_SECONDS, AI_PROVIDER_RETENTION_DAYS,
-  TELEMETRY_OPT_OUT_ENV, TELEMETRY_OPT_OUT_CONFIG, TELEMETRY_ACCOUNT_KEY_ENV,
+  REPO_SNAPSHOT_SECONDS, AI_PROVIDER_RETENTION_DAYS, ADOPTION_RETENTION_MONTHS,
+  TELEMETRY_OPT_OUT_ENV, TELEMETRY_OPT_OUT_CONFIG, TELEMETRY_ACCOUNT_KEY_ENV, TELEMETRY_INSTALL_ID_PATH,
   HOSTED_UNSAFE_MODULES, SUB_PROCESSORS, COOKIES,
 };

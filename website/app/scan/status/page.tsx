@@ -12,6 +12,7 @@ import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
+import { refHeaders } from "@/app/lib/adoption-client";
 
 interface ModuleResult {
   name: string;
@@ -312,7 +313,7 @@ export default function ScanStatus() {
     try {
       const res = await fetch("/api/checkout", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...refHeaders() },
         body: JSON.stringify({ tier: upgradeTier, repoUrl: params.repo }),
       });
       const data = await res.json() as { checkoutUrl?: string; error?: string };

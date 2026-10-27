@@ -83,6 +83,7 @@ const { aiFix } = require('../src/core/ai-fix-engine.js');
 const { MemoryStore } = require('../src/core/memory.js');
 const { computeSmartSuite } = require('../src/core/smart-suite-selector.js');
 const { apiBaseUrl, siteUrl } = require('../src/core/site-url.js');
+const { withRef } = require('../src/core/attribution.js');
 const { budgetVerdictSentence, GATE_LABELS } = require('../src/core/gate-status.js');
 const { applyEmbedderArtifactPolicy, resolveVisualStorage, artifactsDisabled } = require('../src/core/report-paths.js');
 
@@ -189,7 +190,7 @@ function gateDenied(toolName) {
       text: [
         `🔒 **${toolName}** requires a GateTest MCP subscription ($29/mo).`,
         '',
-        `Subscribe at **${siteUrl('/mcp')}** — API key delivered by email instantly.`,
+        `Subscribe at **${withRef(siteUrl('/mcp'), 'mcp')}** — API key delivered by email instantly.`,
         '',
         'Then add the key and restart:',
         '```',
@@ -1481,7 +1482,7 @@ async function handleGetBadge(args) {
     return { content: [{ type: 'text', text: 'Error: owner and repo are both required' }], isError: true };
   }
   const badgeUrl = `${API_BASE_URL}/badge/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  const markdown = `[![GateTest](${badgeUrl})](${API_BASE_URL})`;
+  const markdown = `[![GateTest](${badgeUrl})](${withRef(API_BASE_URL, 'badge')})`;
   return {
     content: [{
       type: 'text',

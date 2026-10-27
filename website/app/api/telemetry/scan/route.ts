@@ -23,6 +23,7 @@ import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 import { authenticateTelemetryKey } from "@/app/lib/api-key";
 import { sanitizeRecord } from "@/app/lib/scan-telemetry-sanitize";
 import { recordLocalSurfaceUsage } from "@/app/lib/usage-ledger";
+import { recordLocalInstall } from "@/app/lib/adoption-events";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
   createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
@@ -51,7 +52,7 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  let body: { records?: unknown[] };
+  let body: { records?: unknown[]; installId?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -69,11 +70,16 @@ export async function POST(req: NextRequest) {
     // Written only after the telemetry itself persisted: a 503 makes the client
     // keep and re-send the batch, and a row written before that would double.
     const usage = await _recordLocalUsage(req, records);
+    // The anonymous install id (src/core/install-id.js) books the install and
+    // its first scan once. Absent from an opted-out or older client, in which
+    // case nothing is counted and the response shape is unchanged.
+    const install = await _recordInstall(body.installId, records);
     return NextResponse.json({
       ok: true,
       accepted: result.accepted,
       rejected: result.rejected,
       ...(usage ? { usage } : {}),
+      ...(install ? { install } : {}),
     });
   }
 
@@ -118,5 +124,29 @@ async function _recordLocalUsage(
   } catch (err) { // error-ok — usage is observability; the telemetry is already accepted
     console.warn("[telemetry/scan] usage write skipped:", (err as Error)?.message);
     return { state: "failed", written: 0 };
+  }
+}
+
+/**
+ * Adoption count for an upload that carries an install id. Null when none was
+ * sent (the common case for an older or opted-out client). Never throws; the
+ * telemetry is already accepted.
+ */
+async function _recordInstall(
+  installId: unknown,
+  records: unknown[],
+): Promise<{ state: string } | null> {
+  if (typeof installId !== "string") return null;
+  try {
+    const clean: object[] = [];
+    for (const raw of records) {
+      const r = sanitizeRecord(raw);
+      if (r.ok && r.record) clean.push(r.record);
+    }
+    const out = await recordLocalInstall({ installId, records: clean as Array<{ surface?: string }> });
+    return { state: out.state };
+  } catch (err) { // error-ok — adoption counting is observability; the telemetry is already accepted
+    console.warn("[telemetry/scan] install count skipped:", (err as Error)?.message);
+    return { state: "not_recorded" };
   }
 }

@@ -17,6 +17,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getDb } from "../../../lib/db";
+import { trackInstallation, verifyInstallation, installationIdOf } from "../../../lib/adoption-track";
 // Redirects MUST be built on the public origin, never on `req.url`. Behind
 // the box's reverse proxy `req.url` is the INTERNAL origin, and the live
 // endpoint answered every install with a 307 to a private 10.x address —
@@ -78,7 +79,11 @@ async function storeInstallation(
  * successful install into an error page. Failures are logged; the customer
  * still lands on the confirmation page, and their next push scans as usual.
  */
-async function startFirstScans(installationId: string): Promise<void> {
+async function startFirstScans(
+  installationId: string,
+  req: NextRequest,
+  verify: (id: string) => Promise<"verified" | "not_verified" | "not_checked">,
+): Promise<void> {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { enqueueFirstScans } = require("../../../lib/onboarding") as {
@@ -117,6 +122,12 @@ async function startFirstScans(installationId: string): Promise<void> {
       console.log(
         `[onboarding] installation ${installationId}: queued ${result.queued.length}, skipped ${result.skipped.length}`,
       );
+      // GT-D.1: App install -> first scan. Booked when the first scan is QUEUED
+      // for this installation (the worker, which runs it, is outside this
+      // path), once per VERIFIED installation (same check as app_install).
+      if (result.queued.length > 0) {
+        await trackInstallation(req, "app_first_scan", installationId, verify);
+      }
     }
     // Deliberate swallow, and the one place in this file it is correct: the
     // customer is mid-redirect on a SUCCESSFUL install. Their App is
@@ -128,18 +139,42 @@ async function startFirstScans(installationId: string): Promise<void> {
   }
 }
 
+/**
+ * One GitHub round trip per callback: the verdict for this installation id,
+ * wrapped as the `verify` the two bookings take. A malformed id is never sent
+ * to GitHub; it is "not_verified" and books nothing.
+ */
+async function memoVerify(installationId: string) {
+  const id = installationIdOf(installationId);
+  let verdict: "verified" | "not_verified" | "not_checked" = "not_verified";
+  if (id) {
+    try {
+      verdict = await verifyInstallation(id);
+    } catch {
+      verdict = "not_checked"; // error-ok: booked as "not counted" by trackInstallation
+    }
+  }
+  return async () => verdict;
+}
+
 export async function GET(req: NextRequest) {
   const installationId = req.nextUrl.searchParams.get("installation_id");
   const setupAction = req.nextUrl.searchParams.get("setup_action");
 
   if (setupAction === "install" && installationId) {
     await storeInstallation(installationId, setupAction);
+    // GT-D.1: App install, counted once per installation, and only for an
+    // installation GitHub confirms exists: this callback is an unauthenticated
+    // GET, so `installation_id` is a claim until checked. GitHub is asked once
+    // and the answer is shared with the first-scan booking below.
+    const verify = await memoVerify(installationId);
+    await trackInstallation(req, "app_install", installationId, verify);
     // Onboarding: queue a scan of their most active repos NOW, so results
     // are waiting when they land. Before this, installing produced nothing
     // until the customer went away, wrote code and pushed it — the one
     // moment they were paying attention delivered no evidence the product
     // works. Best-effort by design; see startFirstScans().
-    await startFirstScans(installationId);
+    await startFirstScans(installationId, req, verify);
     return NextResponse.redirect(siteUrl("/github/installed"));
   }
 

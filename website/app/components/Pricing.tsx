@@ -10,6 +10,7 @@ import { useState } from "react";
 // what the customer gets. module-count-sync.test.js only guards three-digit
 // claims, so a two-digit stale number slipped through it (2026-08-04).
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { refHeaders } from "@/app/lib/adoption-client";
 
 export const pricingScans = [
   {
@@ -126,7 +127,7 @@ async function startCheckout(tier: string, repoUrl?: string): Promise<string> {
   try {
     const res = await fetch("/api/checkout", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...refHeaders() },
       body: JSON.stringify(repoUrl ? { tier, repoUrl } : { tier }),
     });
     const data = (await res.json()) as { checkoutUrl?: string; error?: string };

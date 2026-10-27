@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { siteUrl } = require('../core/site-url');
+const { withRef } = require('../core/attribution');
 // The SARIF driver version is shown next to every alert in GitHub Security.
 // It was hardcoded at '1.1.0' while the product shipped 1.61.0 — customers
 // reading their own security tab saw a version that never existed in this
@@ -351,7 +352,7 @@ class SarifReporter {
           driver: {
             name: 'GateTest',
             version: PKG_VERSION,
-            informationUri: siteUrl(),
+            informationUri: withRef(siteUrl(), 'sarif'),
             rules,
           },
         },

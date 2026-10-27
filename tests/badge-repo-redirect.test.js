@@ -47,7 +47,8 @@ describe('free-scan results end with the repo badge', () => {
   it('derive owner/repo, render the badge image and the markdown to copy', () => {
     assert.match(src, /const repoSlug = /);
     assert.match(src, /badgeUrlFor\(`\/badge\/\$\{repoSlug\}\.svg`\)/);
-    assert.match(src, /\[!\[GateTest\]\(\$\{badgeImage\}\)\]\(\$\{siteUrl\(`\/score\/\$\{repoSlug\}`\)\}\)/);
+    // The link target names its channel (?ref=badge, GT-D.1).
+    assert.match(src, /\[!\[GateTest\]\(\$\{badgeImage\}\)\]\(\$\{withRef\(siteUrl\(`\/score\/\$\{repoSlug\}`\), "badge"\)\}\)/);
     assert.match(src, /<CopyButton text=\{badgeMarkdown\} \/>/);
   });
   it('shows nothing when the repo cannot be identified', () => {

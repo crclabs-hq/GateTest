@@ -22,6 +22,8 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
+// Every link the comment carries names its channel (?ref=, GT-D.1).
+const { withRef } = require('./attribution');
 const { computeGateVerdict, partialSentence, isEngineFallback, fallbackSentence } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
@@ -507,7 +509,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
 
   if (targetUrl) {
     lines.push('');
-    lines.push(`[View full report](${targetUrl})`);
+    lines.push(`[View full report](${withRef(targetUrl, 'pr-comment')})`);
   }
 
   // Auto-fix CTA — only on gate failure, only when scanResult doesn't
@@ -554,8 +556,8 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   // channels — the in-thread suppression command for "this finding is
   // noise", email for everything else.
   lines.push(githubHost
-    ? `*Posted by [GateTest](${siteUrl()}) — unified code quality · wrong or unhelpful result? reply \`@gatetest ignore <module:rule>\` or tell us: ${SUPPORT_EMAIL}*`
-    : `*Posted by [GateTest](${siteUrl()}) — unified code quality · wrong or unhelpful result? tell us: ${SUPPORT_EMAIL}*`);
+    ? `*Posted by [GateTest](${withRef(siteUrl(), 'pr-comment')}) — unified code quality · wrong or unhelpful result? reply \`@gatetest ignore <module:rule>\` or tell us: ${SUPPORT_EMAIL}*`
+    : `*Posted by [GateTest](${withRef(siteUrl(), 'pr-comment')}) — unified code quality · wrong or unhelpful result? tell us: ${SUPPORT_EMAIL}*`);
   // Idempotency marker — postPrComment looks for this string to find a
   // prior bot comment and PATCH it in place instead of stacking duplicates
   // on every push (Known Issue #23). Hidden HTML comment, customer-invisible.
@@ -759,7 +761,7 @@ async function sendGithubCallback(opts) {
 
   const doFetch = opts.fetchImpl || fetch;
   const baseUrl = resolveSiteUrl(env);
-  const targetUrl = `${baseUrl}/scan/status`;
+  const targetUrl = withRef(`${baseUrl}/scan/status`, 'report');
 
   // Read repo's gate mode. Fresh installs default to 'advisory' so a
   // mature codebase isn't spammed red on install day. Customer opts in

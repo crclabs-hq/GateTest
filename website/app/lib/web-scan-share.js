@@ -13,6 +13,7 @@
  * same thing, and no second store exists.
  */
 
+const { withRef } = require('./attribution');
 const SHARE_EXPIRY_MS = 48 * 60 * 60 * 1000;
 
 /**
@@ -50,15 +51,17 @@ function decodeShareData(encoded) {
  * @returns {string}
  */
 function buildReportUrl(result, origin) {
-  const base = `${origin}/web?s=`;
-  const full = base + encodeShareData(result);
+  // The link names its channel (?ref=share, GT-D.1). `s` stays FIRST so the
+  // page and anything splitting on `?s=` keep reading it; the ref follows it.
+  const link = (data) => withRef(`${origin}/web?s=${data}`, 'share');
+  const full = link(encodeShareData(result));
   if (full.length <= MAX_REPORT_URL_LENGTH) return full;
   const findings = Array.isArray(result.findings)
     ? result.findings.map((f) => ({ ...f, body: '' }))
     : result.findings;
   const rest = { ...result };
   delete rest.moduleChecks;
-  return base + encodeShareData({ ...rest, findings });
+  return link(encodeShareData({ ...rest, findings }));
 }
 
 module.exports = { SHARE_EXPIRY_MS, MAX_REPORT_URL_LENGTH, encodeShareData, decodeShareData, buildReportUrl };
