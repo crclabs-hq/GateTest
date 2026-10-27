@@ -94,6 +94,9 @@ const CREDENTIAL = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ];
 
+// What leaving can be about without being a cancel request: switching off a collection or a mailing.
+const OPT_OUT_TOPIC = String.raw`(?:telemetry|tracking|analytics|data\s+collection|newsletter|mailing\s+list|marketing|e-?mails?|notifications?)`;
+
 // Anything that moves money or changes what a customer pays.
 // Money said without a money word: "my $99 back", "stop billing me", "I paid twice".
 const MONEY_PHRASES = [
@@ -134,6 +137,10 @@ const MONEY_PHRASES = [
   /\breturn(?:ed)?\s+(?:my|our|the)\s+money\b/i,
   // A request made of us: "can you waive the fee", "could you refund the $99?".
   new RegExp(String.raw`\b(?:can|could|would|will)\s+(?:you|u|ya|someone|somebody)\s+(?:please\s+|pls\s+)?(?:refund|reimburse|cancel\b${CANCEL_NOT_MONEY}|credit|waive|comp|discount|upgrade|downgrade|reverse|bill|invoice|dispute)\b`, 'i'),
+  // Wanting out, said without a money word (round 6 of PR 7291): "I want out", "get me out", "get me out of this" matched the telemetry
+  // "opt out" fact on the word "out" and were answered with it. They are plausibly a cancel request, so a person has them. Getting out of
+  // telemetry, tracking or a mailing list is a question and stays one.
+  new RegExp(String.raw`\b(?:i|we)\s+(?:just\s+)?(?:want|wanna|need|would\s+like|'d\s+like|gotta|have\s+to|got\s+to)\s+(?:to\s+)?(?:get\s+)?out\b(?!\s+of\s+(?:the\s+|your\s+)?${OPT_OUT_TOPIC})|\b(?:get|let|take|pull)\s+(?:me|us)\s+(?:out|off)\b(?!\s+(?:of\s+)?(?:the\s+|your\s+)?${OPT_OUT_TOPIC})`, 'i'),
   // A message that is only a money word: "refunds pls", "cancellation", "money back".
   /^\s*(?:please\s+|pls\s+|plz\s+)?(?:refund\w*|refnd|refun|reimburs\w*|cancell?ation|cancelation|cancel\w*|cancle\w*|money back|charge ?backs?|unsubscribe|downgrade|upgrade|billing (?:issue|problem|error|question)s?)\s*(?:please|pls|plz|now|asap|thanks|thank you)?\s*[.!?]*\s*$/i,
 ];

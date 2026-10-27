@@ -138,9 +138,12 @@ const POSSESSIVE_COMMERCE = new RegExp(String.raw`\b(?:my|our|mine|ours|your|you
 const SITUATION = String.raw`\b(?:i|we)(?:'ve|'d|'m|ve)?\s+(?:just\s+|already\s+|recently\s+)?(?:bought|purchased|ordered|paid|subscribed|upgraded|downgraded|joined|registered|renewed|enrolled|(?:have|had|got)\s+(?:a|an|the|some|another)\s+(?:question|problem|issue|query|concern|complaint)|(?:need|want|would\s+like|'d\s+like)\s+(?:some\s+)?(?:help|assistance|support)\b)`;
 const SITUATION_COMMERCE = new RegExp(String.raw`${SITUATION}[^.?!]*\b${COMMERCE_NOUN}\b|\b${COMMERCE_NOUN}\b[^.?!]*${SITUATION}`, 'i');
 const SIGN_UP = /\bsign(?:ed|ing|s)?[\s-]*(?:me\s+|us\s+)?up\b|\bsign-?ups?\b/i;
+// How long the customer has left of something: a trial, a refund window, a plan, a sign-in. "how long do I have" matched the sign-in length
+// fact and was answered with it (round 6 of PR 7291); what is left of the customer's own time is a person's case.
+const TIME_LEFT = /\bhow\s+(?:long|much\s+time)\b[^.?!]*\b(?:do|have|am|are|will|would)\s+(?:i|we)\s+(?:still\s+)?(?:have|got|left)\b|\b(?:i|we)(?:'ve|\s+have)\s+(?:got\s+)?(?:how\s+long|how\s+much\s+time|(?:much\s+)?time\s+left)\b/i;
 const personalMatter = (message) => {
   const m = String(message || '').replace(/[‘’]/g, "'");
-  return POSSESSIVE_COMMERCE.test(m) || SITUATION_COMMERCE.test(m) || SIGN_UP.test(m);
+  return POSSESSIVE_COMMERCE.test(m) || SITUATION_COMMERCE.test(m) || SIGN_UP.test(m) || TIME_LEFT.test(m);
 };
 
 /**
