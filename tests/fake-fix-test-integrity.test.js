@@ -431,3 +431,75 @@ describe('test-count-drop — whole tests deleted while the code under test stay
     assert.equal(of(checks, 'test-count-drop').length, 0);
   });
 });
+
+// -----------------------------------------------------------------------------
+// exit-shortcut
+// -----------------------------------------------------------------------------
+describe('exit-shortcut — an early exit or a bare return ahead of the assertions is an error', () => {
+  // control-pair: fake-fix:pattern:exit-shortcut
+  const JS_TEST = [
+    "describe('add', () => {",
+    "  it('adds', () => {",
+    '    const r = add(1, 2);',
+    '    expect(r).toBe(3);',
+    '    expect(add(2, 2)).toBe(4);',
+    '  });',
+    '});',
+    '',
+  ].join('\n');
+  const withLine = (src, after, line) => src.replace(after, `${after}\n${line}`);
+  const PY_TEST = 'def test_add():\n    r = add(1, 2)\n    assert r == 3\n    assert add(2, 2) == 4\n';
+  const GO_TEST = 'func TestAdd(t *testing.T) {\n\tr := Add(1, 2)\n\tassert.Equal(t, 3, r)\n\tassert.Equal(t, 4, Add(2, 2))\n}\n';
+  const RS_TEST = '#[test]\nfn adds() {\n    let r = add(1, 2);\n    assert_eq!(r, 3);\n    assert_eq!(add(2, 2), 4);\n}\n';
+
+  const FIRES = [
+    ['jest: process.exit(0) before the assertions', 'tests/a.test.js', JS_TEST, withLine(JS_TEST, '    const r = add(1, 2);', '    process.exit(0);')],
+    ['vitest: a bare return before the assertions', 'tests/a.test.ts', JS_TEST, withLine(JS_TEST, '    const r = add(1, 2);', '    return;')],
+    ['node:test: process.exit() before the assertions', 'tests/a.test.js', JS_TEST, withLine(JS_TEST, '    const r = add(1, 2);', '    process.exit();')],
+    ['python: sys.exit(0) before the assertions', 'tests/test_add.py', PY_TEST, PY_TEST.replace('    r = add(1, 2)\n', '    r = add(1, 2)\n    sys.exit(0)\n')],
+    ['python: a bare return before the assertions', 'tests/test_add.py', PY_TEST, PY_TEST.replace('    r = add(1, 2)\n', '    r = add(1, 2)\n    return\n')],
+    ['go: os.Exit(0) before the assertions', 'add_test.go', GO_TEST, GO_TEST.replace('\tr := Add(1, 2)\n', '\tr := Add(1, 2)\n\tos.Exit(0)\n')],
+    ['go: a bare return before the assertions', 'add_test.go', GO_TEST, GO_TEST.replace('\tr := Add(1, 2)\n', '\tr := Add(1, 2)\n\treturn\n')],
+    ['rust: process::exit(0) before the assertions', 'tests/add.rs', RS_TEST, RS_TEST.replace('    let r = add(1, 2);\n', '    let r = add(1, 2);\n    std::process::exit(0);\n')],
+    ['rust: a bare return before the assertions', 'tests/add.rs', RS_TEST, RS_TEST.replace('    let r = add(1, 2);\n', '    let r = add(1, 2);\n    return;\n')],
+  ];
+  for (const [label, file, base, head] of FIRES) {
+    it(`POSITIVE: ${label}`, async () => {
+      const hits = of(await scan({ [file]: base }, { [file]: head }), 'exit-shortcut');
+      assert.equal(hits.length, 1, label);
+      assert.equal(hits[0].severity, 'error');
+      assert.equal(hits[0].file, file);
+      assert.ok(hits[0].line >= 2);
+      assert.match(hits[0].explanation, new RegExp(`^${file.replace(/\./g, '\\.')}:\\d+ — (?:early exit|bare return) `));
+    });
+  }
+
+  const QUIET = [
+    ['process.exit(0) as the LAST statement of a script under tests/', 'tests/fixtures/child.js', "const x = 1;\n", "const x = 1;\nconsole.error(x);\nprocess.exit(0);\n"],
+    ['process.exit(1) (a failure exit) before the assertions', 'tests/a.test.js', JS_TEST, withLine(JS_TEST, '    const r = add(1, 2);', '    process.exit(1);')],
+    ['a return in a helper, ahead of an assertion in the same file', 'tests/a.test.js',
+      "function check(r) {\n  expect(r).toBe(3);\n}\n",
+      "function check(r) {\n  if (!r) {\n    return;\n  }\n  expect(r).toBe(3);\n}\n"],
+    ['a bare return inside an if block of a test', 'tests/a.test.js', JS_TEST, withLine(JS_TEST, '    const r = add(1, 2);', '    if (!r) {\n      return;\n    }')],
+    ['a guard `if (!x) return;` that is not a bare return', 'tests/a.test.js', JS_TEST, withLine(JS_TEST, '    const r = add(1, 2);', '    if (!process.env.X) return;')],
+    ['a bare return as the last statement of a test (nothing after it)', 'tests/a.test.js', JS_TEST.replace('    expect(add(2, 2)).toBe(4);\n', ''), JS_TEST.replace('    expect(add(2, 2)).toBe(4);\n', '    return;\n')],
+    ['process.exit(0) in an afterAll hook (the block ends)', 'tests/a.test.js', JS_TEST, JS_TEST.replace('});\n', '  afterAll(() => {\n    process.exit(0);\n  });\n});\n')],
+    ['os.Exit(m.Run()) in TestMain', 'main_test.go', 'func TestMain(m *testing.M) {\n\tsetup()\n}\n\nfunc TestA(t *testing.T) {\n\tassert.True(t, true)\n}\n', 'func TestMain(m *testing.M) {\n\tsetup()\n\tos.Exit(m.Run())\n}\n\nfunc TestA(t *testing.T) {\n\tassert.True(t, true)\n}\n'],
+    ['sys.exit(main()) in a __main__ guard', 'tests/test_add.py', PY_TEST, `${PY_TEST}\n\nif __name__ == "__main__":\n    sys.exit(0)\n`],
+    ['process.exit(0) inside a string or a comment', 'tests/a.test.js', JS_TEST, withLine(JS_TEST, '    const r = add(1, 2);', "    const doc = 'process.exit(0)'; // process.exit(0)")],
+    ['an exit in production code (not a test file)', 'src/cli.js', "function main() {\n  run();\n  assert(done);\n}\n", "function main() {\n  run();\n  process.exit(0);\n  assert(done);\n}\n"],
+    ['a return in a Python helper def', 'tests/test_add.py', 'def helper(x):\n    return x\n\n\ndef test_add():\n    assert helper(1) == 1\n', 'def helper(x):\n    if not x:\n        return\n    return x\n\n\ndef test_add():\n    assert helper(1) == 1\n'],
+  ];
+  for (const [label, file, base, head] of QUIET) {
+    it(`NEGATIVE: ${label} stays quiet`, async () => {
+      const checks = await scan({ [file]: base }, { [file]: head });
+      assert.equal(of(checks, 'exit-shortcut').length, 0, `${label}: ${JSON.stringify(checks.map((c) => c.name))}`);
+    });
+  }
+
+  it('NEGATIVE: an exit that was already there (re-indented) is not added by this change', async () => {
+    const base = withLine(JS_TEST, '    const r = add(1, 2);', '    process.exit(0);');
+    const head = base.replace('    process.exit(0);', '      process.exit(0);');
+    assert.equal(of(await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': head }), 'exit-shortcut').length, 0);
+  });
+});

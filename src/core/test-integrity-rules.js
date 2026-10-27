@@ -249,6 +249,66 @@ function collectCountDrops(prepared, out) {
   }
 }
 
+// ── exit-shortcut ───────────────────────────────────────────────────────────
+
+const EXIT_RE = {
+  js: /(?<![\w$.])process\s*\.\s*exit\s*\(\s*(?:0\s*)?\)/,
+  py: /\b(?:sys|os)\s*\.\s*_?exit\s*\(\s*(?:0\s*)?\)|(?<![\w.])(?:exit|quit)\s*\(\s*(?:0\s*)?\)/,
+  go: /\bos\s*\.\s*Exit\s*\(\s*0\s*\)/,
+  rs: /\b(?:std::)?process::exit\s*\(\s*0\s*\)/,
+};
+const BARE_RETURN_RE = {
+  js: /^\s*return\s*;?\s*$/,
+  py: /^\s*return(?:\s+None)?\s*$/,
+  go: /^\s*return\s*$/,
+  rs: /^\s*return\s*;\s*$/,
+};
+
+/** Is `i` inside test code the exit rule reads? A Rust test may live in any file; the rest need a test file. */
+function inTestCode(p) {
+  if (!p.lang) return false;
+  return p.lang === 'rs' ? p.testLike || p.code.some((l) => RUST_TEST_MARK_RE.test(l)) : p.testLike;
+}
+
+/** Is there an assertion or a test opener later in the same block (until the code dedents past `i`)? */
+function assertionAhead(p, i) {
+  const base = p.indent(i);
+  for (let k = i + 1; k < p.size; k += 1) {
+    if (p.sign[k] === '-' || !p.code[k].trim()) continue;
+    if (p.indent(k) < base) return false;
+    if (isAssertion(p, k) || TEST_OPENER_RE[p.lang].test(p.code[k])) return true;
+  }
+  return false;
+}
+
+/** The nearest enclosing line (smaller indent, new side) when it opens a test body; otherwise null. */
+function enclosingTestOpener(p, i) {
+  const base = p.indent(i);
+  for (let k = i - 1; k >= 0; k -= 1) {
+    if (p.sign[k] === '-' || !p.code[k].trim()) continue;
+    if (p.indent(k) >= base) continue;
+    if (p.lang === 'rs') {
+      const isFn = /\bfn\s+\w+/.test(p.code[k]);
+      const marked = [k - 1, k - 2].some((m) => m >= 0 && p.sign[m] !== '-' && RUST_TEST_MARK_RE.test(p.code[m]));
+      return isFn && marked ? k : null;
+    }
+    return TEST_OPENER_RE[p.lang].test(p.code[k]) ? k : null;
+  }
+  return null;
+}
+
+/** exit-shortcut: an early exit, or a bare return, ahead of the assertions of a test. */
+function collectExitShortcuts(prepared, out) {
+  eachAddedLine(prepared, (p, i) => {
+    if (!inTestCode(p) || !assertionAhead(p, i)) return;
+    let what = null;
+    if (EXIT_RE[p.lang].test(p.code[i])) what = 'early exit';
+    else if (BARE_RETURN_RE[p.lang].test(p.code[i]) && enclosingTestOpener(p, i) !== null) what = 'bare return';
+    if (!what) return;
+    out.findings.push(finding('exit-shortcut', p, i, 'error', p.raw[i].trim().slice(0, 40), `${what} (${p.raw[i].trim().slice(0, 40)}) ends the test before the assertions below it run, so it passes without checking anything. Remove it; if the test cannot run, skip it explicitly and say why.`));
+  });
+}
+
 // ── the engine ──────────────────────────────────────────────────────────────
 
 const actionable = {
@@ -313,6 +373,7 @@ function judgeTestIntegrity(hunks, ctx) {
   collectSkips(prepared, ctx, out);
   collectAssertions(prepared, out);
   collectCountDrops(prepared, out);
+  collectExitShortcuts(prepared, out);
   return out;
 }
 
