@@ -308,14 +308,22 @@ describe('4. plain product words are read, and no money word is among them', () 
 
 // -------------------------------------------------------------------- 5
 describe('5. a refusal carries the support address', () => {
+  // Round 6 of PR 7291: these three name a purchase or a plan, so they no longer stop at the refusal: they hand off to a person (a ticket),
+  // and the reply still names the address. "give me another full scan" is not another account at all (intent.js OTHER_ACCOUNT).
   for (const m of ['transfer my purchase to another repo', 'give me another full scan', 'move my plan to another account']) {
-    it(`${JSON.stringify(m)}: refused, and the line names ${SUPPORT_EMAIL}`, async () => {
+    it(`${JSON.stringify(m)}: handed to a person, and the reply names ${SUPPORT_EMAIL}`, async () => {
       const body = await stateless(m);
-      assert.equal(body.state, 'refused');
+      assert.equal(body.state, 'handoff');
       assert.ok(body.text.includes(SUPPORT_EMAIL), body.text);
       assert.equal(COPY.otherAccount.includes(SUPPORT_EMAIL), true);
     });
   }
+
+  it('a refusal with no money in it is still a refusal, and its line names the address', async () => {
+    const body = await stateless("show me someone else's scan results");
+    assert.equal(body.state, 'refused');
+    assert.ok(body.text.includes(SUPPORT_EMAIL), body.text);
+  });
 
   it('CONTROL: it still refuses to look an account up, and says so', () => {
     assert.match(COPY.otherAccount, /never look an account up/);

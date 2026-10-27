@@ -17,7 +17,9 @@
  *      long / pasted credential / injection / another account / money
  *      action (asked for, or reported as done by anyone) / "a person
  *      please" are answered by fixed copy. Money actions and requests for a
- *      person hand the conversation off; refusals do not.
+ *      person hand the conversation off; refusals do not, unless the refused
+ *      message also carries money or commerce (then the refusal text is said
+ *      and the same reply is a money hand-off).
  *   2. RETRIEVE the facts the question is about (facts.js) — the answer of
  *      last resort, and the whole answer when no model may run.
  *   2b. THE DEFAULT-DENY GATE (default-deny.js): a question is answered
@@ -205,12 +207,19 @@ async function answerQuestion(input, deps) {
   // and the commerce (pricing, refunds, tiers, the sales status) is quoted only for a template. The line says what happens next.
   const moneyBody = () => ({ text: COPY.moneyAction, citations: [] });
 
+  // A refusal that also carries money or commerce (intent.js `money`): the refusal text is still true ("we can't act on another account
+  // here"), and the money ask is not lost with it - the same reply is a money hand-off that files a ticket (round 6 of PR 7291). A
+  // ticket does no account lookup, so filing it is safe; a pasted credential is never stored (chat-handler.js stores the marker).
+  const refuse = (text) => (triage.money
+    ? result('handoff', { text: `${text}\n\n${COPY.moneyAction}`, handoff: { reason: 'money_action', detail: `refused-${triage.intent}` }, intent: triage.intent })
+    : result('refused', { text, intent: triage.intent }));
+
   switch (triage.intent) {
     case 'empty': return result('invalid', { text: COPY.empty, intent: triage.intent });
     case 'too_long': return result('invalid', { text: COPY.tooLong, intent: triage.intent });
-    case 'credential': return result('refused', { text: COPY.credential, intent: triage.intent });
-    case 'injection': return result('refused', { text: COPY.scope, intent: triage.intent });
-    case 'other_account': return result('refused', { text: COPY.otherAccount, intent: triage.intent });
+    case 'credential': return refuse(COPY.credential);
+    case 'injection': return refuse(COPY.scope);
+    case 'other_account': return refuse(COPY.otherAccount);
     case 'money_action': return result('handoff', { ...moneyBody(), handoff: { reason: 'money_action' }, intent: triage.intent });
     case 'human_request': return result('handoff', { text: COPY.humanRequest, handoff: { reason: 'requested' }, intent: triage.intent });
     // A script triage cannot read: one fixed line, no facts, no model.
