@@ -29,7 +29,7 @@ const path = require('node:path');
 
 const CodeQualityModule = require('../src/modules/code-quality');
 const { GateTestConfig } = require('../src/core/config');
-const { computedHiddenCall, foldValue } = require('../src/core/js-computed-calls');
+const { computedHiddenCall, computedHiddenReason, foldValue, COMPUTED_ACCESS_WHY } = require('../src/core/js-computed-calls');
 
 const EV = ['ev', 'al'].join('');
 const FN = ['Func', 'tion'].join('');
@@ -161,6 +161,39 @@ describe('computedHiddenCall — judged on the per-file state', () => {
     assert.strictEqual(computedHiddenCall(st(`globalThis['${EV}'](x)`)), true);
     assert.strictEqual(computedHiddenCall(st("table[kind](x)")), false);
     assert.strictEqual(computedHiddenCall(st("const a = [1, 2]; a[0]")), false);
+  });
+
+  it('says WHY: an unfolded key off the global object names the access and the reason, with its line', () => {
+    const r = computedHiddenReason(st('const a = 1;\nreturn window[fnName](x);\n'));
+    assert.strictEqual(r.kind, 'computed-global-access');
+    assert.strictEqual(r.line, 2);
+    assert.match(r.why, /window\[fnName\]/);
+    assert.ok(r.why.includes(COMPUTED_ACCESS_WHY));
+    assert.strictEqual(COMPUTED_ACCESS_WHY, 'computed global access — cannot prove it isn\'t eval');
+    assert.strictEqual(computedHiddenReason(st('globalThis[name](x)')).kind, 'computed-global-access');
+  });
+
+  it('says WHY: a key that folds to the eval name is code-from-string, a different reason', () => {
+    const r = computedHiddenReason(st(`globalThis['${EV}'](x)`));
+    assert.strictEqual(r.kind, 'code-from-string');
+    assert.match(r.why, /code built from a string/);
+  });
+
+  it('CONTROL: a lookup table, a constant that is not a runner, a write, a local named self — no reason', () => {
+    assert.strictEqual(computedHiddenReason(st('handlers[type](x)')), null);
+    assert.strictEqual(computedHiddenReason(st('const name = "innerWidth"; window[name]')), null);
+    assert.strictEqual(computedHiddenReason(st('globalThis[key] = v;')), null);
+    assert.strictEqual(computedHiddenReason(st('const self = {};\nself[key](x);')), null);
+  });
+
+  it('js-flag-callers records the reason on the file state when the proof is voided by a computed global access', () => {
+    const state = { code: 'window[fnName](x);', raw: 'window[fnName](x);', repo: null, blocks: [], exported: false };
+    // The proof function reads state.hiddenCall first: run the state through the same path the flag proof takes.
+    const { callersLeaveOff } = require('../src/core/js-flag-callers');
+    const info = { exported: false, nameAt: 0, fnName: 'f' };
+    assert.strictEqual(callersLeaveOff(state, info, 0, [], 0, new Set()), false);
+    assert.strictEqual(state.hiddenWhy && state.hiddenWhy.kind, 'computed-global-access');
+    assert.ok(state.hiddenWhy.why.includes(COMPUTED_ACCESS_WHY));
   });
 
   it('is cheap on a file of many distinct keys (the lookup budget bounds the work)', () => {

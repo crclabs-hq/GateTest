@@ -57,7 +57,7 @@
 
 const { matchForward } = require('./js-functions');
 const { functionParams, flagWrittenOn, enclosingBlocks, FALSY_LITERAL_RE, esc } = require('./js-flag-owner');
-const { computedHiddenCall } = require('./js-computed-calls');
+const { computedHiddenReason } = require('./js-computed-calls');
 
 const MAX_DEPTH = 24;
 // A file that is a module: its top-level functions are not globals.
@@ -217,7 +217,14 @@ function callersLeaveOff(state, info, index, keys, depth, seen) {
 
 function callersLeaveOffOnce(state, info, index, keys, depth, seen) {
   if (info.exported) return false;
-  if (state.hiddenCall === undefined) state.hiddenCall = HIDDEN_CALL_RE.test(state.code) || computedHiddenCall(state);
+  if (state.hiddenCall === undefined) {
+    state.hiddenCall = HIDDEN_CALL_RE.test(state.code);
+    // Why the proof is void when it is a COMPUTED name: `{ kind, line, why }` on
+    // `state.hiddenWhy`, for whoever reports the finding to say (`window[fnName]`:
+    // "computed global access — cannot prove it isn't eval").
+    state.hiddenWhy = state.hiddenCall ? null : computedHiddenReason(state);
+    if (state.hiddenWhy) state.hiddenCall = true;
+  }
   if (state.hiddenCall) return false;
   if (enclosingBlocks(state.blocks, info.nameAt).length === 0 && !MODULE_RE.test(state.code)) return false;
   for (const m of mentions(state.code, info.fnName, info.nameAt)) {

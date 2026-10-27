@@ -267,14 +267,25 @@ function runsString(val, code, close) {
   return STRING_RUNNERS.has(val) && /^\s*\(\s*['"`]/.test(code.slice(close + 1, close + 40));
 }
 
+/** The words a user can act on when a computed global access voided the flag proof. */
+const COMPUTED_ACCESS_WHY = 'computed global access — cannot prove it isn\'t eval';
+
 /**
- * Does this file reach code-from-string through a computed name? See the
- * file comment. `state.code` is the masked text and `state.raw` the raw one.
+ * Does this file reach code-from-string through a computed name, and which
+ * form is it? `null` when it does not; otherwise `{ kind, line, why }`:
+ * `kind` is `'code-from-string'` (the key folds to the eval name, the Function
+ * constructor or a string-running timer) or `'computed-global-access'` (a key
+ * that does not fold, read from the global object: not proven, never clean;
+ * see the file comment). `why` is the sentence for a finding, so a user who
+ * sees the proof void knows what to change: fold the key to a constant, or
+ * stop reading the global object by a computed name.
+ * `state.code` is the masked text and `state.raw` the raw one.
  */
-function computedHiddenCall(state) {
+function computedHiddenReason(state) {
   const { code, raw } = state;
   const seen = new Set();
   const fold = (x) => foldValue(x, state, 0, seen);
+  const found = (kind, at, why) => ({ kind, line: raw.slice(0, at).split('\n').length, why });
   for (let open = code.indexOf('['); open !== -1; open = code.indexOf('[', open + 1)) {
     const kind = bracketKind(code, open);
     if (!kind) continue;
@@ -285,16 +296,26 @@ function computedHiddenCall(state) {
     if (kind === 'key' && !/^\s*:/.test(code.slice(close + 1, close + 20))) continue;
     const val = fold(key);
     if (typeof val === 'string') {
-      if (kind === 'key' ? CODE_FROM_STRING.has(val) && inPattern(code, open) : runsString(val, code, close)) return true;
-    } else if (kind === 'member' && !/^\s*=(?!=)/.test(code.slice(close + 1, close + 6)) && readsGlobalObject(state, open)) return true;
+      if (kind === 'key' ? CODE_FROM_STRING.has(val) && inPattern(code, open) : runsString(val, code, close)) {
+        return found('code-from-string', open, `[${key.trim()}] reaches ${val}, code built from a string, through a computed name`);
+      }
+    } else if (kind === 'member' && !/^\s*=(?!=)/.test(code.slice(close + 1, close + 6)) && readsGlobalObject(state, open)) {
+      const receiver = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*$/.exec(code.slice(Math.max(0, open - 80), open));
+      return found('computed-global-access', open, `${receiver ? receiver[1] : 'globalThis'}[${key.trim()}]: ${COMPUTED_ACCESS_WHY}`);
+    }
   }
   for (const m of code.matchAll(/(?<![\w$.])Reflect\s*\.\s*get\s*\(/g)) {
     const close = matchForward(code, m.index + m[0].length - 1);
     const args = close < 0 ? null : splitArgs(raw.slice(m.index + m[0].length, close));
     const val = args && args[1] !== undefined ? fold(args[1]) : null;
-    if (typeof val === 'string' && CODE_FROM_STRING.has(val)) return true;
+    if (typeof val === 'string' && CODE_FROM_STRING.has(val)) return found('code-from-string', m.index, `Reflect.get reaches ${val}, code built from a string, through a computed name`);
   }
-  return false;
+  return null;
 }
 
-module.exports = { computedHiddenCall, foldValue };
+/** Does this file reach code-from-string through a computed name? See the file comment and `computedHiddenReason`. */
+function computedHiddenCall(state) {
+  return computedHiddenReason(state) !== null;
+}
+
+module.exports = { computedHiddenCall, computedHiddenReason, foldValue, COMPUTED_ACCESS_WHY };
