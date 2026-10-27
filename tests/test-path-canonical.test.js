@@ -76,6 +76,14 @@ describe('BaseModule._isTestPath — canonical predicate', () => {
     'testsuite/run.js',
     'src/test-suite/a.js',
     'java/test_suites/AllTests.java',
+    // Go's tool finds tests by BASENAME: `go test` compiles every `<name>_test.go`
+    // beside the code it tests (GT-D.4 review, 2026-10-27 — the test-integrity
+    // rules kept a private `_test.go` check because this list did not know it).
+    'add_test.go',
+    'pkg/server_test.go',
+    'cmd/app/main_test.go',
+    'internal/db/db_test.go',
+    'PKG/Server_Test.GO',
   ];
   const NO_MATCH = [
     'src/app.js',
@@ -110,6 +118,16 @@ describe('BaseModule._isTestPath — canonical predicate', () => {
     // carrying them stays application code, and `docs/` is not a harness.
     'lib/benchmark.js',
     'src/benchmarking/timer.js',
+    // The Go basename is a whole word at end-of-path too: the test word inside
+    // an identifier, a bare `test.go`, or a `_test.go` that is not the basename's end.
+    'src/contest.go',
+    'src/latest.go',
+    'src/attest.go',
+    'src/greatest.go',
+    'src/testing.go',
+    'src/test.go',
+    'src/main_test.go.bak',
+    'a/foo_test.go/b.go',
     'src/testsuitebuilder.js',   // a file name, not a directory segment
     'src/mytestsuite/x.js',      // no separator before the test word
     'docs/api.js',
@@ -195,6 +213,42 @@ describe('KI #77 — the drift cannot come back', () => {
       }
     }
     assert.deepStrictEqual(offenders, [], 'use this._isTestPath() / isTestPath() instead of a local copy');
+  });
+
+  it('no module or core file carries its own `_test.go` check — the canonical predicate knows it', () => {
+    // The test-integrity rules had `basename.endsWith('_test.go')` beside the
+    // canonical predicate: a second answer to "is this a Go test file". The
+    // shape (the literal, plain or escaped) is forbidden outside the home;
+    // comments may name it.
+    const offenders = [];
+    for (const dir of SCANNED_DIRS) {
+      for (const f of fs.readdirSync(dir)) {
+        if (!f.endsWith('.js')) continue;
+        const rel = path.relative(path.join(__dirname, '..'), path.join(dir, f)).replace(/\\/g, '/');
+        if (rel === 'src/core/test-paths.js') continue;
+        fs.readFileSync(path.join(dir, f), 'utf8').split('\n').forEach((line, i) => {
+          if (/^\s*(?:\/\/|\*|\/\*)/.test(line)) return;
+          if (/_test(?:\\\.|\.)go\b/.test(line)) offenders.push(`${rel}:${i + 1} ${line.trim().slice(0, 80)}`);
+        });
+      }
+    }
+    assert.deepStrictEqual(offenders, [], 'use isTestPath() from src/core/test-paths.js');
+  });
+
+  it('POSITIVE CONTROL: the guard above sees the shape it forbids', () => {
+    for (const line of ["return base.endsWith('_test.go');", 'const re = /_test\\.go$/;']) {
+      assert.ok(/_test(?:\\\.|\.)go\b/.test(line), line);
+    }
+    assert.ok(!/_test(?:\\\.|\.)go\b/.test('const x = isTestPath(file);'));
+  });
+
+  it('the test-integrity rules read the canonical predicate, the extension table and the stem grammar from their homes', () => {
+    const lang = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'test-integrity-lang.js'), 'utf8');
+    const rules = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'test-integrity-rules.js'), 'utf8');
+    assert.match(lang, /require\('\.\/source-extensions'\)/);
+    assert.doesNotMatch(lang, /LANG_BY_EXT\s*=/, 'the extension table has one home: source-extensions.js');
+    assert.match(rules, /testSubjectStem[\s\S]*require\('\.\/test-paths'\)|require\('\.\/test-paths'\)[\s\S]*testSubjectStem/);
+    assert.doesNotMatch(rules, /function\s+stemOf\b/, 'the test-filename grammar has one home: test-paths.js');
   });
 
   it('base-module imports the definition rather than declaring it', () => {
