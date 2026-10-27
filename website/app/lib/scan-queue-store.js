@@ -337,29 +337,92 @@ function publicStatusFor(internalStatus) {
 }
 
 /**
+ * The claim token a worker holds for the row it claimed: `attempts`, as
+ * returned by claimNextJob. claimNextJob increments it on every claim and
+ * nothing else ever writes it, so (id, attempts) names exactly one run of
+ * one row — a reclaimed-then-reclaimed row hands the second worker a larger
+ * number than the first worker holds. (`started_at` is not used: the claim
+ * does not return it, and a timestamptz that round-trips through a JS Date
+ * loses its microseconds, so an equality guard on it would call every
+ * current run stale.)
+ *
+ * A write that carries a claim only lands while the row is still `running`
+ * under THAT attempt. Without it, a worker whose row was reclaimed
+ * (reclaimStuck) and re-claimed could still finish and overwrite the newer
+ * run's state — mark it done mid-flight, or mark it failed and requeue it.
+ *
+ * @param {{attempts:number}|null|undefined} claim
+ * @param {string} op  caller name, for the error
+ * @returns {number|null} attempts, or null when no claim was given (legacy,
+ *   unguarded write). A claim that is present but malformed THROWS: silently
+ *   dropping to an unguarded write would reopen the overwrite this prevents.
+ */
+function claimAttempts(claim, op) {
+  if (claim === null || claim === undefined) return null;
+  const n = claim.attempts;
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`${op}: claim.attempts must be a positive integer`);
+  }
+  return n;
+}
+
+/**
+ * Report what a guarded write did. A write that matched no row is a STALE
+ * run (its claim was superseded) and is returned and logged — never a silent
+ * success (Doctrine #1). Logs the job id and token, never the result.
+ *
+ * @returns {{updated:boolean, stale:boolean}}
+ */
+function writeOutcome(rows, id, attempts, op) {
+  if (attempts === null) return { updated: true, stale: false };
+  if (Array.isArray(rows) && rows.length > 0) return { updated: true, stale: false };
+  console.warn(`[scan-queue] ${op}: stale write ignored (job ${id}, claim attempts=${attempts}) — the row was reclaimed or finished by a newer run`);
+  return { updated: false, stale: true };
+}
+
+/**
+ * The claim token for a row claimNextJob returned — what a worker passes to
+ * markDone / markFailed / markNotChecked as `{ claim }`. One definition so the
+ * worker never rebuilds the token by hand.
+ *
+ * @param {{attempts:number}} job
+ * @returns {{attempts:number}}
+ */
+function claimOf(job) {
+  return { attempts: job && job.attempts };
+}
+
+/**
  * Mark a job as successfully done. Stores the result JSON payload and
  * stamps completed_at.
  *
  * @param {number} id
  * @param {object} resultJson
  * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  the claimed row's token; with
+ *   it the write only lands while the row is still `running` under that attempt
+ * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
-async function markDone(id, resultJson, sql) {
+async function markDone(id, resultJson, sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('markDone: sql tagged-template is required');
   }
   if (id === null || id === undefined) {
     throw new Error('markDone: id is required');
   }
+  const attempts = claimAttempts(opts && opts.claim, 'markDone');
   const json = JSON.stringify(resultJson || {});
-  await sql`
+  const rows = await sql`
     UPDATE scan_queue
     SET status = 'done',
         result_json = ${json}::jsonb,
         completed_at = NOW(),
         last_error = NULL
-    WHERE id = ${id}
+    WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
+      AND id = ${id}
+    RETURNING id
   `;
+  return writeOutcome(rows, id, attempts, 'markDone');
 }
 
 /**
@@ -370,8 +433,10 @@ async function markDone(id, resultJson, sql) {
  * @param {string|Error} error
  * @param {boolean} willRetry
  * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  see markDone
+ * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
-async function markFailed(id, error, willRetry, sql) {
+async function markFailed(id, error, willRetry, sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('markFailed: sql tagged-template is required');
   }
@@ -382,32 +447,43 @@ async function markFailed(id, error, willRetry, sql) {
     error && error.message ? error.message : error || 'unknown error'
   ).slice(0, 1000);
 
+  const claimed = claimAttempts(opts && opts.claim, 'markFailed');
+
   if (willRetry) {
-    // Load current attempts to compute backoff. Fall back to the last entry
-    // of the backoff table for any attempts value past the end.
-    const rows = await sql`SELECT attempts FROM scan_queue WHERE id = ${id}`;
-    const attempts =
-      Array.isArray(rows) && rows.length > 0 && typeof rows[0].attempts === 'number'
-        ? rows[0].attempts
-        : 1;
+    // Backoff comes from the attempt this worker holds; an unclaimed (legacy)
+    // write loads it. Fall back to the last entry of the backoff table for
+    // any attempts value past the end.
+    let attempts = claimed;
+    if (attempts === null) {
+      const rows = await sql`SELECT attempts FROM scan_queue WHERE id = ${id}`;
+      attempts =
+        Array.isArray(rows) && rows.length > 0 && typeof rows[0].attempts === 'number'
+          ? rows[0].attempts
+          : 1;
+    }
     const backoffIdx = Math.min(attempts - 1, RETRY_BACKOFF_SECONDS.length - 1);
     const backoffSec = RETRY_BACKOFF_SECONDS[Math.max(0, backoffIdx)];
-    await sql`
+    const rows = await sql`
       UPDATE scan_queue
       SET status = 'queued',
           last_error = ${errText},
           next_run_at = NOW() + (${backoffSec} || ' seconds')::interval
-      WHERE id = ${id}
+      WHERE (${claimed}::int IS NULL OR (status = 'running' AND attempts = ${claimed}::int))
+        AND id = ${id}
+      RETURNING id
     `;
-  } else {
-    await sql`
-      UPDATE scan_queue
-      SET status = 'dead',
-          last_error = ${errText},
-          completed_at = NOW()
-      WHERE id = ${id}
-    `;
+    return writeOutcome(rows, id, claimed, 'markFailed');
   }
+  const rows = await sql`
+    UPDATE scan_queue
+    SET status = 'dead',
+        last_error = ${errText},
+        completed_at = NOW()
+    WHERE (${claimed}::int IS NULL OR (status = 'running' AND attempts = ${claimed}::int))
+      AND id = ${id}
+    RETURNING id
+  `;
+  return writeOutcome(rows, id, claimed, 'markFailed');
 }
 
 /**
@@ -423,24 +499,30 @@ async function markFailed(id, error, willRetry, sql) {
  * @param {number} id
  * @param {string} reason  short machine-readable code, e.g. 'web-runtime:not-configured'
  * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  see markDone
+ * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
-async function markNotChecked(id, reason, sql) {
+async function markNotChecked(id, reason, sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('markNotChecked: sql tagged-template is required');
   }
   if (id === null || id === undefined) {
     throw new Error('markNotChecked: id is required');
   }
+  const attempts = claimAttempts(opts && opts.claim, 'markNotChecked');
   const reasonText = String(reason || 'not-checked').slice(0, 200);
   const json = JSON.stringify({ notChecked: true, reason: reasonText, findings: [] });
-  await sql`
+  const rows = await sql`
     UPDATE scan_queue
     SET status = 'not_checked',
         result_json = ${json}::jsonb,
         completed_at = NOW(),
         last_error = NULL
-    WHERE id = ${id}
+    WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
+      AND id = ${id}
+    RETURNING id
   `;
+  return writeOutcome(rows, id, attempts, 'markNotChecked');
 }
 
 /**
@@ -449,9 +531,10 @@ async function markNotChecked(id, reason, sql) {
  * @param {number} id
  * @param {string|Error} error
  * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  see markDone
  */
-async function deadLetter(id, error, sql) {
-  return markFailed(id, error, false, sql);
+async function deadLetter(id, error, sql, opts = {}) {
+  return markFailed(id, error, false, sql, opts);
 }
 
 /**
@@ -548,6 +631,7 @@ module.exports = {
   ensureScanQueueTable,
   enqueueScan,
   claimNextJob,
+  claimOf,
   getScanByEventId,
   markDone,
   markFailed,

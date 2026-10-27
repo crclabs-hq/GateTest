@@ -23,6 +23,7 @@ const {
   ensureScanQueueTable,
   enqueueScan,
   claimNextJob,
+  claimOf,
   markDone,
   markFailed,
   markNotChecked,
@@ -358,6 +359,113 @@ describe('markDone / markFailed / deadLetter', () => {
     const sql = makeFakeSql([[]]);
     await deadLetter(11, 'gave up', sql);
     assert.match(sql.calls[0].text, /SET status = 'dead'/);
+  });
+});
+
+// ── Claim token (GT-3.1 follow-up): a reclaimed run's stale worker must not
+// overwrite the newer run. The fake sql cannot evaluate WHERE, so — like the
+// rest of this file — these assert the SQL text and the bound values; the
+// stale/current distinction is driven by whether the UPDATE ... RETURNING
+// hands a row back, exactly what Postgres does when the guard rejects.
+describe('claim token — a stale worker cannot overwrite a newer run', () => {
+  const GUARD = /WHERE \(\$?\?::int IS NULL OR \(status = 'running' AND attempts = \?::int\)\)\s+AND id = \?/;
+
+  function silenceWarn() {
+    const warnings = [];
+    const orig = console.warn;
+    console.warn = (...a) => warnings.push(a.join(' '));
+    return { warnings, restore: () => { console.warn = orig; } };
+  }
+
+  it('claimOf carries the attempts the claim returned', () => {
+    assert.deepStrictEqual(claimOf({ id: 1, attempts: 3, repository: 'a/b' }), { attempts: 3 });
+  });
+
+  it('CONTROL — markDone with the current token: guarded on status=running + attempts, binds the token, reports updated', async () => {
+    const sql = makeFakeSql([[{ id: 7 }]]);
+    const out = await markDone(7, { totalIssues: 0 }, sql, { claim: { attempts: 3 } });
+    const call = sql.calls[0];
+    assert.match(call.text, GUARD);
+    assert.match(call.text, /RETURNING id/);
+    assert.strictEqual(call.values.filter((v) => v === 3).length, 2, 'attempts bound for both the null-check and the equality');
+    assert.strictEqual(call.values[call.values.length - 1], 7);
+    assert.deepStrictEqual(out, { updated: true, stale: false });
+  });
+
+  it('STALE — markDone with an older token matches no row: nothing updated, reported stale, warned with job id + token and NOT the result', async () => {
+    const w = silenceWarn();
+    try {
+      const sql = makeFakeSql([[]]); // the guard rejected: UPDATE ... RETURNING gives back no row
+      const out = await markDone(7, { secret: 'RESULT-BODY' }, sql, { claim: { attempts: 1 } });
+      assert.deepStrictEqual(out, { updated: false, stale: true });
+      assert.strictEqual(w.warnings.length, 1);
+      assert.match(w.warnings[0], /job 7/);
+      assert.match(w.warnings[0], /attempts=1/);
+      assert.doesNotMatch(w.warnings[0], /RESULT-BODY/);
+    } finally { w.restore(); }
+  });
+
+  it('markDone without a claim keeps today\'s behaviour: unguarded by status, binds a null token, never stale', async () => {
+    const sql = makeFakeSql([[]]); // even an empty RETURNING is not "stale" without a claim
+    const out = await markDone(7, {}, sql);
+    assert.strictEqual(sql.calls[0].values.filter((v) => v === null).length, 2);
+    assert.deepStrictEqual(out, { updated: true, stale: false });
+  });
+
+  it('CONTROL — markFailed(retry) with the current token: backoff from the claim (no SELECT), guarded UPDATE', async () => {
+    const sql = makeFakeSql([[{ id: 9 }]]);
+    const out = await markFailed(9, 'boom', true, sql, { claim: { attempts: 2 } });
+    assert.strictEqual(sql.calls.length, 1, 'no attempts SELECT — the worker already holds it');
+    assert.match(sql.calls[0].text, /SET status = 'queued'/);
+    assert.match(sql.calls[0].text, GUARD);
+    assert.ok(sql.calls[0].values.includes(120), 'attempt 2 -> 120s backoff');
+    assert.deepStrictEqual(out, { updated: true, stale: false });
+  });
+
+  it('STALE — markFailed(retry) with an older token does not requeue the newer run; reported stale', async () => {
+    const w = silenceWarn();
+    try {
+      const sql = makeFakeSql([[]]);
+      const out = await markFailed(9, 'boom', true, sql, { claim: { attempts: 1 } });
+      assert.deepStrictEqual(out, { updated: false, stale: true });
+      assert.match(w.warnings[0], /job 9/);
+    } finally { w.restore(); }
+  });
+
+  it('CONTROL / STALE — markFailed(dead-letter) is guarded the same way', async () => {
+    const ok = makeFakeSql([[{ id: 10 }]]);
+    assert.deepStrictEqual(await markFailed(10, 'x', false, ok, { claim: { attempts: 5 } }), { updated: true, stale: false });
+    assert.match(ok.calls[0].text, /SET status = 'dead'/);
+    assert.match(ok.calls[0].text, GUARD);
+
+    const w = silenceWarn();
+    try {
+      const stale = makeFakeSql([[]]);
+      assert.deepStrictEqual(await markFailed(10, 'x', false, stale, { claim: { attempts: 4 } }), { updated: false, stale: true });
+    } finally { w.restore(); }
+  });
+
+  it('deadLetter forwards the claim', async () => {
+    const sql = makeFakeSql([[{ id: 11 }]]);
+    await deadLetter(11, 'gave up', sql, { claim: { attempts: 5 } });
+    assert.match(sql.calls[0].text, GUARD);
+  });
+
+  it('markNotChecked is guarded and reports stale the same way', async () => {
+    const ok = makeFakeSql([[{ id: 12 }]]);
+    assert.deepStrictEqual(await markNotChecked(12, 'r', ok, { claim: { attempts: 2 } }), { updated: true, stale: false });
+    assert.match(ok.calls[0].text, GUARD);
+    const w = silenceWarn();
+    try {
+      assert.deepStrictEqual(await markNotChecked(12, 'r', makeFakeSql([[]]), { claim: { attempts: 1 } }), { updated: false, stale: true });
+    } finally { w.restore(); }
+  });
+
+  it('a malformed claim throws instead of silently degrading to an unguarded write', async () => {
+    for (const bad of [{}, { attempts: 0 }, { attempts: '2' }, { attempts: 1.5 }]) {
+      await assert.rejects(() => markDone(1, {}, makeFakeSql([[]]), { claim: bad }), /claim\.attempts/);
+      await assert.rejects(() => markFailed(1, 'x', true, makeFakeSql([[]]), { claim: bad }), /claim\.attempts/);
+    }
   });
 });
 
