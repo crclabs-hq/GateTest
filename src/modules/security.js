@@ -37,6 +37,7 @@ const { scanHardcodedHosts } = require('../core/hardcoded-host-rules');
 const { scanLifecycle } = require('../core/lifecycle-rules');
 const { isTestPath } = require('../core/test-paths');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
+const { findMarkedSanitize } = require('../core/marked-sanitize');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
@@ -378,6 +379,9 @@ class SecurityModule extends BaseModule {
       // (src/core/password-rules.js). Last, so the walk it adds can never
       // push an older check past the deadline.
       ['plaintext passwords', () => this._checkPasswordHandling(projectRoot, result)],
+      // marked's own `sanitize` option — documented as not secure
+      // (src/core/marked-sanitize.js). Also last, for the same reason.
+      ['unsafe markdown sanitiser', () => this._checkMarkedSanitize(projectRoot, result)],
     ];
     const skipped = [];
     for (const [label, fn] of fileScans) {
@@ -1128,6 +1132,38 @@ class SecurityModule extends BaseModule {
         const at = f.line - 1;
         if (/gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || ''))) continue;
         result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
+          file: relPath,
+          line: f.line,
+          severity: 'error',
+          impact: 'high',
+          message: `${relPath}:${f.line} HIGH: ${f.message}`,
+          suggestion: f.fix,
+        });
+      }
+    }
+  }
+
+  /**
+   * `marked`'s `sanitize` option turned on (src/core/marked-sanitize.js): the
+   * library itself documents it as not secure (and removed it in 8.0.0, where
+   * it is ignored), so user markdown rendered behind it can carry script.
+   * Application code only; suppress a reviewed line with
+   * `// gatetest-pattern-ok`. OWASP NodeGoat A9, server.js:127.
+   */
+  _checkMarkedSanitize(projectRoot, result) {
+    const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
+    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    for (const file of files) {
+      const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
+      if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
+      let content;
+      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      if (content.length > 2 * 1024 * 1024 || !/marked/.test(content)) continue;
+      const lines = content.split(/\r?\n/);
+      for (const f of findMarkedSanitize(content)) {
+        const at = f.line - 1;
+        if (/gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || ''))) continue;
+        result.addCheck(`security:marked-sanitize-option:${relPath}:${f.line}`, false, {
           file: relPath,
           line: f.line,
           severity: 'error',
