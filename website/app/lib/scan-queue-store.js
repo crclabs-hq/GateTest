@@ -15,6 +15,7 @@
  * Status lifecycle:
  *   queued      → claimed by claimNextJob (→ running, started_at stamped)
  *   running     → markDone / markFailed / markNotChecked / reclaimStuck
+ *                 (reclaimStuck requeues below MAX_ATTEMPTS, dead-letters at it)
  *   done        → terminal (result_json retained for debugging / audit)
  *   failed      → terminal-but-retryable if attempts < 5
  *   dead        → terminal; exceeded retry budget, error callback sent
@@ -238,6 +239,11 @@ async function enqueueScan({
  * LOCKED so concurrent worker ticks can't claim the same row. Bumps the
  * row to status='running', increments attempts, stamps started_at.
  *
+ * Never claims a row whose `attempts` already reached MAX_ATTEMPTS — defence
+ * in depth behind reclaimStuck, which dead-letters such a row instead of
+ * requeueing it. (A row like that is left for reclaimStuck to dead-letter;
+ * claiming it would run it a sixth time.)
+ *
  * Returns the claimed job or null when the queue is idle.
  *
  * @param {Function} sql
@@ -255,6 +261,7 @@ async function claimNextJob(sql) {
     WITH next AS (
       SELECT id FROM scan_queue
       WHERE status = 'queued' AND next_run_at <= NOW()
+        AND attempts < ${MAX_ATTEMPTS}::int
       ORDER BY next_run_at ASC, id ASC
       FOR UPDATE SKIP LOCKED
       LIMIT 1
@@ -555,28 +562,79 @@ async function getQueueDepth(sql) {
 }
 
 /**
+ * What the dead-letter error says when the row's worker kept disappearing.
+ * Built in SQL from the row's own `attempts` (so the number is the row's, not
+ * a count a caller guessed), from these two pieces — exported so a test and
+ * any reader can match the text without a second copy. It names the worker,
+ * not the customer's code: a lost worker is not a finding.
+ */
+const WORKER_LOST_PREFIX = 'scan abandoned: the worker running it was lost ';
+const WORKER_LOST_SUFFIX = ` times without reporting a result (limit ${MAX_ATTEMPTS} attempts). This is not a finding in your code.`;
+/** The same, for a row found QUEUED with its budget already spent (left by the
+ *  pre-2026-10-27 reclaim, which requeued without looking at attempts). */
+const ATTEMPTS_SPENT_PREFIX = 'scan abandoned: ';
+const ATTEMPTS_SPENT_SUFFIX = ` attempts were used (limit ${MAX_ATTEMPTS}) and none finished. This is not a finding in your code.`;
+
+/**
  * Reclaim jobs that have been in status='running' for longer than the
  * stuck threshold (STUCK_RUNNING_MINUTES = the hosted scan budget plus its
  * overrun margin). A worker killed mid-scan (process restart, OOM, a deploy)
  * leaves its row orphaned; a scan that is merely slow must not be reclaimed,
  * or it runs twice.
  *
+ * Reclaim respects MAX_ATTEMPTS. `claimNextJob` bumps `attempts` on every
+ * claim, so a row whose worker keeps dying (OOM on a huge repo, a crash loop)
+ * arrives here with `attempts` already at the cap. Before 2026-10-27 it was
+ * requeued regardless and re-run forever — compute and AI budget spent each
+ * time, no terminal answer for the customer. Now:
+ *   attempts <  MAX_ATTEMPTS → requeued, as before
+ *   attempts >= MAX_ATTEMPTS → status 'dead' (the state markFailed(willRetry
+ *                              = false) writes), completed_at stamped, and
+ *                              last_error says the worker was lost N times
+ * The same statement also dead-letters any QUEUED row already at the cap
+ * (what the old reclaim left behind), since claimNextJob refuses such a row
+ * and it would otherwise sit queued for ever.
+ *
+ * One statement, so the status change IS the exactly-once ticket: the
+ * RETURNING set holds precisely the rows THIS call moved. A concurrent tick's
+ * statement re-checks `status` after the row lock and moves nothing it did
+ * not move itself. The caller sends the host callback for every row in
+ * `deadLettered` and for no other.
+ *
  * @param {Function} sql
- * @returns {Promise<number>} number of rows reclaimed
+ * @returns {Promise<{requeued:number, deadLettered:Array<{id:number, event_id:string, repository:string, sha:string, ref:string|null, pull_request_number:number|null, host:string, base_sha:string|null, triggered_by:string|null, metadata:object|null, attempts:number, last_error:string}>}>}
  */
 async function reclaimStuck(sql) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('reclaimStuck: sql tagged-template is required');
   }
   const rows = await sql`
-    UPDATE scan_queue
-    SET status = 'queued',
-        last_error = COALESCE(last_error, 'reclaimed from stuck running state')
-    WHERE status = 'running'
-      AND started_at < NOW() - make_interval(mins => ${STUCK_RUNNING_MINUTES}::int)
-    RETURNING id
+    WITH due AS (
+      SELECT id FROM scan_queue
+      WHERE (status = 'running'
+             AND started_at < NOW() - make_interval(mins => ${STUCK_RUNNING_MINUTES}::int))
+         OR (status = 'queued' AND attempts >= ${MAX_ATTEMPTS}::int)
+      FOR UPDATE SKIP LOCKED
+    )
+    UPDATE scan_queue q
+    SET status = CASE WHEN q.attempts >= ${MAX_ATTEMPTS}::int THEN 'dead' ELSE 'queued' END,
+        completed_at = CASE WHEN q.attempts >= ${MAX_ATTEMPTS}::int THEN NOW() ELSE q.completed_at END,
+        last_error = CASE
+          WHEN q.attempts < ${MAX_ATTEMPTS}::int
+            THEN COALESCE(q.last_error, 'reclaimed from stuck running state')
+          WHEN q.status = 'running'
+            THEN ${WORKER_LOST_PREFIX}::text || q.attempts::text || ${WORKER_LOST_SUFFIX}::text
+          ELSE ${ATTEMPTS_SPENT_PREFIX}::text || q.attempts::text || ${ATTEMPTS_SPENT_SUFFIX}::text
+        END
+    FROM due
+    WHERE q.id = due.id
+    RETURNING q.id, q.event_id, q.repository, q.sha, q.ref,
+              q.pull_request_number, q.host, q.base_sha, q.triggered_by,
+              q.metadata, q.attempts, q.status, q.last_error
   `;
-  return Array.isArray(rows) ? rows.length : 0;
+  const moved = Array.isArray(rows) ? rows : [];
+  const deadLettered = moved.filter((r) => r && r.status === 'dead');
+  return { requeued: moved.length - deadLettered.length, deadLettered };
 }
 
 /**
@@ -648,6 +706,8 @@ module.exports = {
   REPO_HOSTS,
   DEFAULT_HOST,
   MAX_ATTEMPTS,
+  WORKER_LOST_PREFIX,
+  WORKER_LOST_SUFFIX,
   STUCK_RUNNING_MINUTES,
   STUCK_MARGIN_MINUTES,
   HOSTED_SCAN_BUDGET_MS,

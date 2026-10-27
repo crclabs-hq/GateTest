@@ -41,6 +41,8 @@ const {
   STUCK_RUNNING_MINUTES,
   STUCK_MARGIN_MINUTES,
   HOSTED_SCAN_BUDGET_MS,
+  WORKER_LOST_PREFIX,
+  WORKER_LOST_SUFFIX,
 } = require(path.resolve(
   __dirname,
   '..',
@@ -308,6 +310,14 @@ describe('claimNextJob', () => {
     assert.match(call.text, /attempts = q\.attempts \+ 1/);
   });
 
+  it('never claims a row whose attempts already reached MAX_ATTEMPTS (defence in depth)', async () => {
+    const sql = makeFakeSql([[]]);
+    await claimNextJob(sql);
+    const call = sql.calls[0];
+    assert.match(call.text, /AND attempts < \?::int/);
+    assert.deepStrictEqual(call.values, [MAX_ATTEMPTS]);
+  });
+
   it('returns null when the queue is empty', async () => {
     const sql = makeFakeSql([[]]);
     const job = await claimNextJob(sql);
@@ -554,25 +564,66 @@ describe('getQueueDepth', () => {
 });
 
 describe('reclaimStuck', () => {
-  it('requeues rows stuck in running past the threshold and returns the count', async () => {
-    const sql = makeFakeSql([[{ id: 1 }, { id: 2 }]]);
-    const n = await reclaimStuck(sql);
-    assert.strictEqual(n, 2);
+  it('requeues rows stuck in running past the threshold and returns the counts', async () => {
+    const sql = makeFakeSql([[
+      { id: 1, status: 'queued', attempts: 1 },
+      { id: 2, status: 'queued', attempts: 3 },
+    ]]);
+    const out = await reclaimStuck(sql);
+    assert.deepStrictEqual(out, { requeued: 2, deadLettered: [] });
     const call = sql.calls[0];
     assert.match(call.text, /UPDATE scan_queue/i);
-    assert.match(call.text, /SET status = 'queued'/);
+    assert.match(call.text, /THEN 'dead' ELSE 'queued' END/);
     assert.match(call.text, /status = 'running'/);
     // One definition: the threshold is the exported constant the admin
     // Overview's worker panel also judges by (admin-overview.ts), not a
     // literal only this statement knows.
     assert.match(call.text, /started_at < NOW\(\) - make_interval\(mins => \?::int\)/);
-    assert.deepStrictEqual(call.values, [STUCK_RUNNING_MINUTES]);
+    assert.strictEqual(call.values[0], STUCK_RUNNING_MINUTES);
   });
 
-  it('returns 0 when nothing was reclaimed', async () => {
+  it('returns zero requeued and nothing dead-lettered when nothing was reclaimed', async () => {
     const sql = makeFakeSql([[]]);
-    const n = await reclaimStuck(sql);
-    assert.strictEqual(n, 0);
+    assert.deepStrictEqual(await reclaimStuck(sql), { requeued: 0, deadLettered: [] });
+  });
+
+  // GT-3.14 control pair. The fake sql cannot evaluate the CASE, so the
+  // statement's cap is checked from the values it binds (the same constant
+  // claimNextJob binds) and the split is checked from the rows it returns.
+  // The CASE itself was run against a real Postgres 16 (claim -> age ->
+  // reclaim, MAX_ATTEMPTS times); that evidence is in the PR body.
+  it('CONTROL — a stuck row below MAX_ATTEMPTS comes back requeued, not dead-lettered', async () => {
+    const sql = makeFakeSql([[{ id: 7, status: 'queued', attempts: MAX_ATTEMPTS - 1, last_error: 'reclaimed from stuck running state' }]]);
+    const out = await reclaimStuck(sql);
+    assert.strictEqual(out.requeued, 1);
+    assert.deepStrictEqual(out.deadLettered, []);
+  });
+
+  it('DEAD-LETTER — a stuck row at MAX_ATTEMPTS comes back dead-lettered, not requeued', async () => {
+    const lost = { id: 8, event_id: 'e8', repository: 'o/r', sha: 'a'.repeat(40), host: 'github',
+      status: 'dead', attempts: MAX_ATTEMPTS, last_error: `${WORKER_LOST_PREFIX}${MAX_ATTEMPTS}${WORKER_LOST_SUFFIX}` };
+    const sql = makeFakeSql([[{ id: 7, status: 'queued', attempts: 1 }, lost]]);
+    const out = await reclaimStuck(sql);
+    assert.strictEqual(out.requeued, 1, 'only the row below the cap is requeued');
+    assert.deepStrictEqual(out.deadLettered, [lost]);
+  });
+
+  it('the statement binds MAX_ATTEMPTS as the cap and sends the dead-letter text pieces', async () => {
+    const sql = makeFakeSql([[]]);
+    await reclaimStuck(sql);
+    const { text, values } = sql.calls[0];
+    assert.ok(values.includes(MAX_ATTEMPTS), 'cap is the exported constant');
+    assert.ok(values.includes(WORKER_LOST_PREFIX) && values.includes(WORKER_LOST_SUFFIX));
+    assert.match(text, /attempts >= \?::int THEN 'dead'/);
+    assert.match(text, /status = 'queued' AND attempts >= \?::int/, 'also sweeps a queued row already at the cap');
+    assert.match(text, /completed_at = CASE WHEN q\.attempts >= \?::int THEN NOW\(\)/);
+  });
+
+  it('the dead-letter error says the worker was lost N times and never blames a finding', () => {
+    const text = `${WORKER_LOST_PREFIX}${MAX_ATTEMPTS}${WORKER_LOST_SUFFIX}`;
+    assert.match(text, new RegExp(`worker running it was lost ${MAX_ATTEMPTS} times`));
+    assert.match(text, /not a finding/i);
+    assert.doesNotMatch(text, /scan failed|findings? (?:found|blocked)/i);
   });
 
   // GT-3.1 control pair. The fake sql cannot evaluate the WHERE clause, so the

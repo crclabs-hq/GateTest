@@ -15,7 +15,9 @@
  *     threshold is derived from that budget and not from the tick interval.
  *   - Every call reclaims stuck rows first, so a previous tick that
  *     was killed mid-scan (Vercel cold-stop) can't permanently orphan
- *     a job.
+ *     a job. A row whose worker has been lost MAX_ATTEMPTS times is
+ *     dead-lettered instead of requeued, and its host gets the error
+ *     callback from this same tick (notifyReclaimDeadLetters).
  *   - On success: markDone + callback to Gluecron.
  *   - On failure: markFailed(willRetry = attempts < MAX_ATTEMPTS). If
  *     dead, send an error callback so Gluecron doesn't wait forever.
@@ -325,6 +327,72 @@ function isAuthorisedTick({ cronHeader, isAdmin, env }) {
 }
 
 /**
+ * The scan result a customer's host is told when a row was dead-lettered
+ * without a scan result of its own — the worker running it was lost. Same
+ * shape as the crashed-scan result above (status 'failed', `error` set), so
+ * both callbacks render it as an error verdict, never as findings and never
+ * as a clean pass.
+ */
+function workerLostScanResult(error) {
+  return {
+    status: 'failed',
+    modules: [],
+    totalModules: 0,
+    completedModules: 0,
+    totalIssues: 0,
+    totalFixed: 0,
+    duration: 0,
+    error: String(error || 'scan abandoned: the worker running it was lost').slice(0, 1000),
+  };
+}
+
+/**
+ * Send the terminal callback for every row reclaimStuck just dead-lettered.
+ *
+ * Exactly once: `rows` is the RETURNING set of the single UPDATE that moved
+ * them running -> dead (scan-queue-store.js reclaimStuck). A row is in that
+ * set for exactly one call; the next tick's statement finds it already
+ * 'dead' and returns nothing for it. This is the same contract the in-run
+ * dead-letter relies on (markFailed's claim guard decides which run owns the
+ * transition), applied to the transition reclaim makes.
+ *
+ * Only repository-host rows have a consumer waiting: `api` rows are polled
+ * (GET /api/v1/scans/:id reads the 'dead' row as 'failed'), and other hosts
+ * have nothing to call. Best-effort like every callback here: a failure after
+ * retries is logged and the tick goes on — it is lost, never duplicated.
+ *
+ * @returns {Promise<{sent:number, failed:number, skipped:number}>}
+ */
+async function notifyReclaimDeadLetters({ rows, sendCallback }) {
+  const out = { sent: 0, failed: 0, skipped: 0 };
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const host = row.host || DEFAULT_HOST;
+    if (!sendCallback || !REPO_HOSTS.includes(host)) {
+      out.skipped += 1;
+      continue;
+    }
+    try {
+      await callWithRetry(() => sendCallback({
+        repository: row.repository,
+        sha: row.sha,
+        ref: row.ref,
+        pullRequestNumber: row.pull_request_number,
+        host,
+        scanResult: workerLostScanResult(row.last_error),
+      }));
+      out.sent += 1;
+    } catch (err) {
+      out.failed += 1;
+      console.error(
+        '[scan-worker] reclaim dead-letter callback failed after retries:',
+        err && err.message ? err.message : err
+      );
+    }
+  }
+  return out;
+}
+
+/**
  * Orchestrate one worker tick. Reclaims stuck rows, claims one job,
  * runs the scan, writes result + callback.
  *
@@ -369,16 +437,37 @@ async function runWorkerTick({
     return { ok: false, error: 'queueStore and runScan are required' };
   }
 
-  // Reclaim first so an orphaned row can be re-picked immediately.
+  // Reclaim first so an orphaned row can be re-picked immediately. Rows whose
+  // worker was lost MAX_ATTEMPTS times come back dead-lettered instead of
+  // requeued; each of them gets its terminal callback here, once (below).
   let reclaimed = 0;
+  let deadLettered = [];
   try {
-    reclaimed = await queueStore.reclaimStuck(sql);
+    const outcome = await queueStore.reclaimStuck(sql);
+    reclaimed = Number(outcome && outcome.requeued) || 0;
+    deadLettered = outcome && Array.isArray(outcome.deadLettered) ? outcome.deadLettered : [];
   } catch (err) {
     console.error(
       '[scan-worker] reclaimStuck failed:',
       err && err.message ? err.message : err
     );
   }
+  const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback });
+
+  const result = await claimAndRunNextJob({
+    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed,
+  });
+  // Reported only when something was dead-lettered, so an ordinary tick's
+  // payload is unchanged.
+  return deadLettered.length > 0
+    ? { ...result, deadLettered: deadLettered.length, deadLetterCallbacks: notified }
+    : result;
+}
+
+/** Everything after the reclaim: claim one job, run it, record and report it. */
+async function claimAndRunNextJob({
+  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed,
+}) {
 
   let job;
   try {
