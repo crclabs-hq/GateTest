@@ -210,7 +210,9 @@ function extraSignal(text, folded, priceQuestion) {
 
 const END = String.raw`(?:\s+(?:please|pls))?\s*[?.!]*\s*$`;
 const ASK = String.raw`(?:(?:what(?:'s|\s+is|\s+are)|whats|tell\s+me\s+about|explain|describe|show\s+me|where\s+(?:is|can\s+i\s+(?:find|read|see)))\s+)?`;
-const WHO = String.raw`(?:your|the|a|an|our)\s+`;
+// No template names anything the CUSTOMER owns (round 6 of PR 7291): "our plan" and "my plan" are a case, not a question. "your" is
+// GateTest's own word in the customer's mouth ("what is your refund policy"), the only possessive a template holds.
+const WHO = String.raw`(?:your|the|a|an)\s+`;
 const TOPIC = String.raw`(?:refund|cancell?ation|chargeback|billing|discount|vat|invoice|receipt)`;
 const KIND = String.raw`(?:student|annual|yearly|nonprofit|non-profit|education|team|volume|open[- ]source)`;
 const PRODUCT = String.raw`(?:(?:quick|full|forensic|website|wordpress|continuous|mcp|clean|paid|one-time|monthly|annual|failed|unfinished|incomplete)\s+)*(?:scans?|reports?|subscriptions?|plans?|fix(?:es)?|purchases?)`;
@@ -229,7 +231,7 @@ const CODE_TOPIC = String.raw`(?:(?:stripe|billing|payment|charge|invoice|refund
 // naming a product ("the hosted MCP", "scan + fix", "website scan full report").
 // The tier names are read from the tier facts (commerce.js TIER_WORD_SOURCE), never typed here.
 const IW = String.raw`(?:${TIER_WORD_SOURCE}|hosted|health|check|cheapest|scans?|reports?|plans?|tiers?|subscriptions?|fix(?:es)?|one-time|monthly|annual|paid|server|cli|local|gatetest|suite|engine)`;
-const ITEM = String.raw`(?:(?:a|an|the|your|our)\s+)?${IW}(?:(?:\s*\+\s*|\s+(?:(?:and|plus)\s+)?)${IW}){0,5}`;
+const ITEM = String.raw`(?:(?:a|an|the|your)\s+)?${IW}(?:(?:\s*\+\s*|\s+(?:(?:and|plus)\s+)?)${IW}){0,5}`;
 // Two named things compared: "quick scan vs full scan".
 const ITEMS = String.raw`${ITEM}(?:\s+(?:vs\.?|versus|or|and|compared\s+to)\s+${ITEM})?`;
 const TIER_VERB = String.raw`(?:contain|contains|run|runs|skip|skips|include|includes|check|checks|cover|covers|have|has|scan|scans|offer|offers|add|adds|unlock|unlocks|show|shows|give|gives|support|supports)`;
@@ -270,7 +272,7 @@ const ANSWER_TEMPLATES = Object.freeze({
   // "what happens if the monthly payment fails" - the policy, in the third person: never "my payment"
   paymentFails: new RegExp(String.raw`^what\s+happens\s+(?:if|when)\s+(?:the|a)\s+(?:monthly\s+|subscription\s+)?payment\s+fails${END}`, 'i'),
   // "pricing", "price list", "what are your fees", "show me all your prices"
-  priceBare: new RegExp(String.raw`^${WHAT_IS}(?:(?:all\s+)?(?:of\s+)?(?:your|the|our)\s+)?(?:(?:all\s+)?(?:prices?|pricing|fees|rates)(?:\s+list)?|(?:price|pricing)\s+list|plans?\s+(?:and|&)\s+(?:prices?|pricing)|prices?\s+(?:and|&)\s+plans?)${END}`, 'i'),
+  priceBare: new RegExp(String.raw`^${WHAT_IS}(?:(?:all\s+)?(?:of\s+)?(?:your|the)\s+)?(?:(?:all\s+)?(?:prices?|pricing|fees|rates)(?:\s+list)?|(?:price|pricing)\s+list|plans?\s+(?:and|&)\s+(?:prices?|pricing)|prices?\s+(?:and|&)\s+plans?)${END}`, 'i'),
   // "how much does it cost", "how much is a quick scan", "how much for the website report", "how much is the continuous plan per month"
   priceHowMuch: new RegExp(String.raw`^how\s+much\s+(?:(?:is|are)\s+(?:it|that|this|everything|${ITEM})(?:\s+cost)?|(?:does|do|will|would)\s+(?:it|that|this|${ITEM})\s+cost|for\s+${ITEM}|to\s+(?:buy|get|use)\s+${ITEM})${UNIT}${END}`, 'i'),
   // "what does a full scan cost", "what does the hosted MCP cost", "what's the cost of a quick scan"
@@ -290,7 +292,7 @@ const ANSWER_TEMPLATES = Object.freeze({
   // "what's the difference between quick and full", "difference between the full scan and scan + fix", "compare quick vs full"
   tierDifference: new RegExp(String.raw`^(?:(?:what(?:'s|\s+is)\s+the\s+)?difference\s+between\s+${ITEM}\s+(?:and|vs\.?|versus)\s+${ITEM}|compare\s+${ITEM}\s+(?:and|vs\.?|versus|with|to)\s+${ITEM}|${ITEM}\s+(?:and|vs\.?|versus)\s+${ITEM}\s+(?:difference|comparison))${END}`, 'i'),
   // "what plans do you have", "which tiers are available", "do you have any plans", "your plans", "plans", "list your plans"
-  plansList: new RegExp(String.raw`^(?:(?:(?:what|which)\s+(?:plans?|tiers?|scans?|options?|subscriptions?|packages?|products?)\s+(?:do\s+you\s+(?:have|offer|sell|provide)|are\s+(?:there|available|offered)|exist))|(?:(?:do\s+you\s+have|is\s+there|are\s+there)\s+(?:any\s+)?(?:other\s+)?(?:plans?|tiers?|options?|subscriptions?))|(?:(?:what\s+are\s+)?(?:(?:all\s+)?(?:of\s+)?(?:your|the|our)\s+)(?:plans?|tiers?|subscriptions?|options?|packages?))|(?:(?:list|show\s+me|see|view)\s+(?:all\s+)?(?:of\s+)?(?:your|the|our)?\s*(?:plans?|tiers?|subscriptions?))|plans?|tiers?)${END}`, 'i'),
+  plansList: new RegExp(String.raw`^(?:(?:(?:what|which)\s+(?:plans?|tiers?|scans?|options?|subscriptions?|packages?|products?)\s+(?:do\s+you\s+(?:have|offer|sell|provide)|are\s+(?:there|available|offered)|exist))|(?:(?:do\s+you\s+have|is\s+there|are\s+there)\s+(?:any\s+)?(?:other\s+)?(?:plans?|tiers?|options?|subscriptions?))|(?:(?:what\s+are\s+)?(?:(?:all\s+)?(?:of\s+)?(?:your|the)\s+)(?:plans?|tiers?|subscriptions?|options?|packages?))|(?:(?:list|show\s+me|see|view)\s+(?:all\s+)?(?:of\s+)?(?:your|the)?\s*(?:plans?|tiers?|subscriptions?))|plans?|tiers?)${END}`, 'i'),
   // "can I buy a scan right now", "is checkout open", "are paid plans available" - whether it can be bought, not a request to buy
   buyNow: new RegExp(String.raw`^(?:(?:can|could)\s+(?:i|we)\s+(?:buy|purchase|order)\s+${ITEM}(?:\s+(?:right\s+now|now|today|at\s+the\s+moment|currently))?|(?:is|are)\s+(?:checkout|ordering|purchasing|buying|sales?|paid\s+plans?|paid\s+scans?|${ITEM})\s+(?:open|available|live|paused|working|enabled|on(?:line)?)(?:\s+(?:right\s+now|now|today|at\s+the\s+moment|currently))?)${END}`, 'i'),
   // "do you refund the full scan", "do you refund subscriptions", "is the forensic scan refundable"
