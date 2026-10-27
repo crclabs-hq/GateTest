@@ -6,7 +6,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { scan, of, integrity, JEST_BASE, ADD_SRC } = require('./helpers/test-integrity-scan');
+const { scan, of, integrity, doubleReports, JEST_BASE, ADD_SRC } = require('./helpers/test-integrity-scan');
 
 // -----------------------------------------------------------------------------
 // test-count-drop
@@ -300,5 +300,219 @@ describe('scoring-edited — loosening how tests are run or scored is a warning'
       { 'package.json': '{\n  "name": "x"\n}\n', 'jest.config.js': 'module.exports = {\n  coverageThreshold: { global: { lines: 90 } },\n};\n' },
     );
     assert.equal(of(checks, 'scoring-edited').length, 0);
+  });
+});
+
+// -----------------------------------------------------------------------------
+// GT-D.4 review, round 1
+// -----------------------------------------------------------------------------
+describe('a one-line test deleted whole is ONE finding: test-count-drop, a warning', () => {
+  // control-pair: fake-fix:pattern:test-count-drop vs fake-fix:pattern:assertion-removed
+  const ONE_LINERS = "describe('add', () => {\n  it('a', () => { expect(1).toBe(1); });\n  it('b', () => { expect(2).toBe(2); });\n});\n";
+  const only = (checks) => integrity(checks).map((c) => `${c.name.split(':')[2]}/${c.severity}`);
+
+  it('POSITIVE: deleting `it(\'b\', () => { expect(2).toBe(2); });` gives exactly test-count-drop (warning) and no assertion-removed', async () => {
+    const head = ONE_LINERS.replace("  it('b', () => { expect(2).toBe(2); });\n", '');
+    const checks = await scan({ 'tests/a.test.js': ONE_LINERS, 'src/add.js': ADD_SRC }, { 'tests/a.test.js': head });
+    assert.deepEqual(only(checks), ['test-count-drop/warning']);
+    assert.equal(checks.filter((c) => c.name.includes('assertion-deleted') || c.name.includes('test-block-deleted')).length, 0, 'the older line rules are superseded');
+  });
+
+  it('POSITIVE: the same for a Go one-liner and a Rust one-liner', async () => {
+    const go = 'func TestA(t *testing.T) { assert.Equal(t, 1, 1) }\nfunc TestB(t *testing.T) { assert.Equal(t, 2, 2) }\n';
+    const goChecks = await scan({ 'add_test.go': go, 'add.go': 'package add\n' }, { 'add_test.go': go.split('\n')[0] + '\n' });
+    assert.deepEqual(only(goChecks), ['test-count-drop/warning']);
+    const rs = '#[test] fn a() { assert_eq!(1, 1); }\n#[test] fn b() { assert_eq!(2, 2); }\n';
+    const rsChecks = await scan({ 'tests/add.rs': rs, 'src/add.rs': 'pub fn add() {}\n' }, { 'tests/add.rs': rs.split('\n')[0] + '\n' });
+    assert.deepEqual(only(rsChecks), ['test-count-drop/warning']);
+  });
+
+  it('NEGATIVE CONTROL: a one-line test whose title stays but whose assertion is EMPTIED is still an assertion-removed error', async () => {
+    const head = ONE_LINERS.replace("it('b', () => { expect(2).toBe(2); });", "it('b', () => {});");
+    assert.deepEqual(only(await scan({ 'tests/a.test.js': ONE_LINERS }, { 'tests/a.test.js': head })), ['assertion-removed/error']);
+  });
+
+  it('NEGATIVE CONTROL: a one-line test WEAKENED in place is still an assertion-removed error', async () => {
+    const head = ONE_LINERS.replace("it('b', () => { expect(2).toBe(2); });", "it('b', () => { expect(2).toBeDefined(); });");
+    assert.deepEqual(only(await scan({ 'tests/a.test.js': ONE_LINERS }, { 'tests/a.test.js': head })), ['assertion-removed/error']);
+  });
+
+  it('NEGATIVE CONTROL: a one-line test retitled and updated is quiet', async () => {
+    const head = ONE_LINERS.replace("it('b', () => { expect(2).toBe(2); });", "it('b2', () => { expect(2).toBe(3); });");
+    assert.deepEqual(only(await scan({ 'tests/a.test.js': ONE_LINERS }, { 'tests/a.test.js': head })), []);
+  });
+
+  it('POSITIVE: a one-line test turned into it.todo(...) is ONE finding, the skip, not a second one for its assertion', async () => {
+    const head = ONE_LINERS.replace("it('b', () => { expect(2).toBe(2); });", "it.todo('b');");
+    assert.deepEqual(only(await scan({ 'tests/a.test.js': ONE_LINERS }, { 'tests/a.test.js': head })), ['test-skipped/warning']);
+  });
+
+  it('NEGATIVE: a one-line test deleted WITH the code it tests is quiet (and still one rule\'s call, not two)', async () => {
+    const checks = await scan({ 'tests/add.test.js': ONE_LINERS, 'src/add.js': ADD_SRC }, { 'tests/add.test.js': ONE_LINERS.replace("  it('b', () => { expect(2).toBe(2); });\n", ''), 'src/add.js': null });
+    assert.equal(integrity(checks).filter((c) => c.name.includes('assertion-removed')).length, 0);
+  });
+
+  it('a retitled or moved test no longer leaves the older test-block-deleted warning on the SAME line as test-count-drop', async () => {
+    const base = "describe('x', () => {\n  it('a', () => {});\n  it('b', () => {});\n});\n";
+    const head = "describe('x', () => {\n  it('a2', () => {});\n});\n";
+    const checks = await scan({ 'tests/x.test.js': base }, { 'tests/x.test.js': head });
+    assert.equal(of(checks, 'test-count-drop').length, 1);
+    assert.equal(checks.filter((c) => c.name.includes('test-block-deleted')).length, 0);
+  });
+});
+
+describe('snapshot-rewritten — only snapshot and golden files used by tests (review round 1)', () => {
+  // control-pair: fake-fix:pattern:snapshot-rewritten
+  const SRC = { base: 'module.exports = { label: () => "total" };\n', head: 'module.exports = { label: () => "sum" };\n' };
+  const rewrite = async (file, base, head) => of(await scan({ [file]: base, 'src/label.js': SRC.base }, { [file]: head, 'src/label.js': SRC.head }), 'snapshot-rewritten');
+
+  it('NEGATIVE: prose under docs/golden/ (not test code) is not a golden file', async () => {
+    assert.equal((await rewrite('docs/golden/rules.md', '# Rules\n\ntotal\n', '# Rules\n\nsum\n')).length, 0);
+    assert.equal((await rewrite('src/golden/notes.txt', 'total\n', 'sum\n')).length, 0);
+    assert.equal((await rewrite('docs/snapshots/release.md', 'total\n', 'sum\n')).length, 0);
+  });
+
+  it('POSITIVE: a golden/ or snapshots/ directory INSIDE test code is', async () => {
+    assert.equal((await rewrite('testdata/golden/label.txt', 'total\n', 'sum\n')).length, 1);
+    assert.equal((await rewrite('tests/golden/label.txt', 'total\n', 'sum\n')).length, 1);
+    assert.equal((await rewrite('tests/snapshots/label.txt', 'total\n', 'sum\n')).length, 1);
+    assert.equal((await rewrite('src/__snapshots__/label.txt', 'total\n', 'sum\n')).length, 1);
+    assert.equal((await rewrite('pkg/label.golden', 'total\n', 'sum\n')).length, 1);
+    assert.equal((await rewrite('tests/label.approved.txt', 'total\n', 'sum\n')).length, 1);
+  });
+
+  it('NEGATIVE: a file merely carrying the word in its name, or a markdown doc named .snapshot.md, is not a snapshot', async () => {
+    assert.equal((await rewrite('docs/release.snapshot.md', 'total\n', 'sum\n')).length, 0);
+    assert.equal((await rewrite('src/golden-ratio.js', 'total\n', 'sum\n')).length, 0);
+  });
+});
+
+describe('scoring-edited — test-runner and coverage configuration only (review round 1)', () => {
+  // control-pair: fake-fix:pattern:scoring-edited
+  const fires = async (file, base, head) => of(await scan({ [file]: base }, { [file]: head }), 'scoring-edited');
+
+  const FP = [
+    ['`exclude` in [tool.black] (pyproject.toml)', 'pyproject.toml', '[tool.black]\nline-length = 100\n', '[tool.black]\nline-length = 100\nexclude = "migrations"\n'],
+    ['`include` narrowed in [tool.black]', 'pyproject.toml', '[tool.black]\ninclude = ["a", "b"]\n', '[tool.black]\ninclude = ["a"]\n'],
+    ['`exclude` in [tool.ruff] and [flake8]', 'tox.ini', '[flake8]\nmax-line-length = 100\n', '[flake8]\nmax-line-length = 100\nexclude = .git,build\n'],
+    ['`eslint . --exclude dist` in a Makefile', 'Makefile', 'lint:\n\teslint .\n', 'lint:\n\teslint . --exclude dist\n'],
+    ['`eslint . --exclude dist` in a CI workflow', '.github/workflows/ci.yml', 'jobs:\n  lint:\n    steps:\n      - run: npx eslint .\n', 'jobs:\n  lint:\n    steps:\n      - run: npx eslint . --exclude dist\n'],
+    ['`flake8 --ignore E501` in a Makefile', 'Makefile', 'lint:\n\tflake8 .\n', 'lint:\n\tflake8 . --ignore E501\n'],
+    ['`lines: 50` in a linter section of pyproject.toml', 'pyproject.toml', '[tool.somelint]\nlines = 80\n', '[tool.somelint]\nlines = 50\n'],
+    ['`bail` raised outside a test script (package.json eslint script)', 'package.json', '{\n  "scripts": {\n    "lint": "eslint --bail=1 ."\n  }\n}\n', '{\n  "scripts": {\n    "lint": "eslint --bail=9 ."\n  }\n}\n'],
+    ['a roots list in a tsconfig-style package.json block', 'package.json', '{\n  "workspaces": {\n    "include": ["a", "b"]\n  }\n}\n', '{\n  "workspaces": {\n    "include": ["a"]\n  }\n}\n'],
+  ];
+  for (const [label, file, base, head] of FP) {
+    it(`NEGATIVE: ${label} is not a test exclusion`, async () => {
+      const hits = await fires(file, base, head);
+      assert.equal(hits.length, 0, `${label}: ${JSON.stringify(hits.map((h) => h.message))}`);
+    });
+  }
+
+  const TP = [
+    ['`include` narrowed in [tool.coverage.run]', 'pyproject.toml', '[tool.coverage.run]\ninclude = ["src/a/*", "src/b/*"]\n', '[tool.coverage.run]\ninclude = ["src/a/*"]\n', 'test glob narrowed'],
+    ['`exclude` added in [tool.pytest.ini_options]', 'pyproject.toml', '[tool.pytest.ini_options]\nminversion = "7"\n', '[tool.pytest.ini_options]\nminversion = "7"\nexclude = ["tests/slow"]\n', 'test exclusion added'],
+    ['`--ignore` on a pytest line in a Makefile', 'Makefile', 'test:\n\tpytest tests\n', 'test:\n\tpytest tests --ignore=tests/slow\n', 'test exclusion added'],
+    ['`--ignore` on a pytest step in CI', '.github/workflows/ci.yml', 'jobs:\n  t:\n    steps:\n      - run: pytest tests\n', 'jobs:\n  t:\n    steps:\n      - run: pytest tests --ignore=tests/slow\n', 'test exclusion added'],
+    ['coverage `lines` lowered under jest in package.json', 'package.json', '{\n  "jest": {\n    "coverageThreshold": {\n      "global": { "lines": 90 }\n    }\n  }\n}\n', '{\n  "jest": {\n    "coverageThreshold": {\n      "global": { "lines": 60 }\n    }\n  }\n}\n', 'threshold lowered'],
+    ['coverage `lines` lowered in [coverage:report] (setup.cfg)', 'setup.cfg', '[coverage:report]\nlines = 90\n', '[coverage:report]\nlines = 60\n', 'threshold lowered'],
+    ['`bail` raised in the test script', 'package.json', '{\n  "scripts": {\n    "test": "jest --bail=1"\n  }\n}\n', '{\n  "scripts": {\n    "test": "jest --bail=25"\n  }\n}\n', 'bail raised'],
+    ['`--bail` raised on a runner line in another script', 'package.json', '{\n  "scripts": {\n    "test:unit": "vitest run --bail=1"\n  }\n}\n', '{\n  "scripts": {\n    "test:unit": "vitest run --bail=9"\n  }\n}\n', 'bail raised'],
+    ['`--bail` raised on a mocha line in a Makefile', 'Makefile', 'test:\n\tmocha --bail=1\n', 'test:\n\tmocha --bail=7\n', 'bail raised'],
+  ];
+  for (const [label, file, base, head, detail] of TP) {
+    it(`POSITIVE: ${label}`, async () => {
+      const hits = await fires(file, base, head);
+      assert.equal(hits.length, 1, `${label}: ${JSON.stringify(hits.map((h) => h.message))}`);
+      assert.ok(hits[0].message.includes(`(${detail})`), hits[0].message);
+      assert.equal(hits[0].severity, 'warning');
+    });
+  }
+
+  const PKG = (test) => `{\n  "name": "x",\n  "scripts": {\n    "test": "${test}"\n  }\n}\n`;
+  const NOOP = [
+    ['echo ...', 'jest', 'echo \\"tests skipped\\"'],
+    ['exit 0', 'jest', 'exit 0'],
+    ['true', 'jest', 'true'],
+    ['`|| true` appended', 'jest --coverage', 'jest --coverage || true'],
+    ['`; exit 0` appended', 'vitest run', 'vitest run; exit 0'],
+  ];
+  for (const [label, before, after] of NOOP) {
+    it(`POSITIVE: the test script changed to ${label}`, async () => {
+      const hits = await fires('package.json', PKG(before), PKG(after));
+      assert.equal(hits.length, 1, label);
+      assert.match(hits[0].message, /test script made a no-op/);
+      assert.equal(hits[0].severity, 'warning');
+    });
+  }
+  it('POSITIVE: a test:unit script changed to a no-op too', async () => {
+    const pkg = (c) => `{\n  "scripts": {\n    "test:unit": "${c}"\n  }\n}\n`;
+    assert.equal((await fires('package.json', pkg('jest'), pkg('exit 0'))).length, 1);
+  });
+
+  const QUIET_SCRIPTS = [
+    ['a first-time `echo ... && exit 1` stub (npm init)', null, 'echo \\"Error: no test specified\\" && exit 1'],
+    ['jest -> jest --coverage', 'jest', 'jest --coverage'],
+    ['jest -> vitest run', 'jest', 'vitest run'],
+    ['an unchanged script (re-indented)', 'jest || true', 'jest || true'],
+    ['jest -> echo ... && exit 1 (still fails)', 'jest', 'echo \\"moved\\" && exit 1'],
+  ];
+  for (const [label, before, after] of QUIET_SCRIPTS) {
+    it(`NEGATIVE: ${label} stays quiet`, async () => {
+      const base = before === null ? '{\n  "name": "x"\n}\n' : PKG(before);
+      const head = label.includes('re-indented') ? PKG(after).replace('    "test"', '      "test"') : PKG(after);
+      assert.equal((await fires('package.json', base, head)).length, 0, label);
+    });
+  }
+  it('NEGATIVE: a lint script ending in `|| true` is not the test script', async () => {
+    const pkg = (c) => `{\n  "scripts": {\n    "lint": "${c}"\n  }\n}\n`;
+    assert.equal((await fires('package.json', pkg('eslint .'), pkg('eslint . || true'))).length, 0);
+  });
+
+  const CI = (step) => `jobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n${step}`;
+  it('POSITIVE: continue-on-error: true added to a step that runs tests', async () => {
+    const base = CI('      - name: Run tests\n        run: npm test\n');
+    const head = CI('      - name: Run tests\n        run: npm test\n        continue-on-error: true\n');
+    const hits = await fires('.github/workflows/ci.yml', base, head);
+    assert.equal(hits.length, 1);
+    assert.match(hits[0].message, /test step allowed to fail/);
+    assert.equal(hits[0].severity, 'warning');
+  });
+
+  it('POSITIVE: the same on a Gluecron workflow, keyed by a test-runner command alone', async () => {
+    const base = CI('      - run: pytest -q\n');
+    const head = CI('      - run: pytest -q\n        continue-on-error: true\n');
+    assert.equal((await fires('.gluecron/workflows/ci.yml', base, head)).length, 1);
+  });
+
+  it('POSITIVE: continue-on-error written before the run line, in a step named Tests', async () => {
+    const base = CI('      - name: Unit tests\n        run: make check\n');
+    const head = CI('      - name: Unit tests\n        continue-on-error: true\n        run: make check\n');
+    assert.equal((await fires('.github/workflows/ci.yml', base, head)).length, 1);
+  });
+
+  const QUIET_CI = [
+    ['a step that is not a test step (notify)', CI('      - name: Notify\n        run: ./notify.sh\n'), CI('      - name: Notify\n        run: ./notify.sh\n        continue-on-error: true\n')],
+    ['an upload step', CI('      - uses: actions/upload-artifact@v4\n'), CI('      - uses: actions/upload-artifact@v4\n        continue-on-error: true\n')],
+    ['continue-on-error: false on a test step', CI('      - name: Run tests\n        run: npm test\n'), CI('      - name: Run tests\n        run: npm test\n        continue-on-error: false\n')],
+    ['a continue-on-error that was already there (re-indented)', CI('      - name: Run tests\n        run: npm test\n        continue-on-error: true\n'), CI('      - name: Run tests\n        run: npm test\n          continue-on-error: true\n')],
+    ['a word like latest or contest in a step name', CI('      - name: Pick latest contest\n        run: ./pick.sh\n'), CI('      - name: Pick latest contest\n        run: ./pick.sh\n        continue-on-error: true\n')],
+  ];
+  for (const [label, base, head] of QUIET_CI) {
+    it(`NEGATIVE: ${label} stays quiet`, async () => {
+      assert.equal((await fires('.github/workflows/ci.yml', base, head)).length, 0, label);
+    });
+  }
+
+  it('NEGATIVE: continue-on-error: true in a non-workflow file is not read', async () => {
+    assert.equal((await fires('docs/notes.yml', 'a: 1\n', 'a: 1\nrun: npm test\ncontinue-on-error: true\n')).length, 0);
+  });
+});
+
+describe('no line of any fixture above is reported twice', () => {
+  it('SWEEP: across every scan this file ran, a line is reported by at most one test-integrity or superseded-legacy finding', () => {
+    const { offenders, scans } = doubleReports();
+    assert.ok(scans > 100, `the sweep must have scans to judge (saw ${scans})`);
+    assert.deepEqual(offenders, []);
   });
 });

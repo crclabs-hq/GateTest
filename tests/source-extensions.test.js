@@ -138,3 +138,21 @@ describe('code-quality — forbidden patterns reach .mjs and .cjs', () => {
     assert.ok(patterns.some((p) => /innerHTML/.test(p.pattern.source)));
   });
 });
+
+describe('sourceLanguageOf — one extension table for the rule engines that read a file as a language', () => {
+  const { sourceLanguageOf, LANGUAGE_BY_EXT } = require('../src/core/source-extensions');
+
+  it('every JS source extension is the js family — a new JS extension needs no second edit', () => {
+    for (const ext of JS_SOURCE_EXTS) assert.strictEqual(sourceLanguageOf(`a/b${ext}`), 'js', ext);
+    assert.strictEqual(LANGUAGE_BY_EXT['.mjs'], 'js');
+  });
+
+  it('py, go and rs, case-insensitively; a file in no such language is null', () => {
+    assert.strictEqual(sourceLanguageOf('tests/test_a.py'), 'py');
+    assert.strictEqual(sourceLanguageOf('add_test.go'), 'go');
+    assert.strictEqual(sourceLanguageOf('src/lib.RS'), 'rs');
+    for (const f of ['package.json', 'README.md', 'Makefile', 'a.test.snap', '', null, undefined, 'src.js/readme']) {
+      assert.strictEqual(sourceLanguageOf(f), null, String(f));
+    }
+  });
+});

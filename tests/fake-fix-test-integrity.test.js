@@ -17,7 +17,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { scan, of, integrity, JEST_BASE, ADD_SRC } = require('./helpers/test-integrity-scan');
+const { scan, of, integrity, doubleReports, JEST_BASE, ADD_SRC } = require('./helpers/test-integrity-scan');
 const FakeFixDetector = require('../src/modules/fake-fix-detector');
 const { TestResult } = require('../src/core/runner');
 const { GateTestConfig } = require('../src/core/config');
@@ -403,5 +403,186 @@ describe('a full (non-diff) scan: the rules say "no diff", they never report cle
     } finally {
       if (saved === undefined) delete process.env.GITHUB_BASE_REF; else process.env.GITHUB_BASE_REF = saved;
     }
+  });
+});
+
+// -----------------------------------------------------------------------------
+// GT-D.4 review, round 1
+// -----------------------------------------------------------------------------
+describe('assertion-removed — an assertion is a CALL or a matcher use, never an import or a declaration', () => {
+  // control-pair: fake-fix:pattern:assertion-removed
+  const A = (extra) => `${extra}describe('add', () => {\n  it('adds', () => {\n    const r = add(1, 2);\n    expect(r).toEqual({ sum: 3 });\n  });\n});\n`;
+
+  // The line deleted is the import / require / destructure / declaration: not an assertion.
+  const QUIET = [
+    ['an unused `const assert = require("node:assert")`', "const assert = require('node:assert');\n"],
+    ['an unused `const assert = require("assert").strict`', "const assert = require('assert').strict;\n"],
+    ['an unused `const { expect } = require("chai")`', "const { expect } = require('chai');\n"],
+    ['an unused `const expect = chai.expect`', 'const expect = chai.expect;\n'],
+    ['an unused `import { expect } from "vitest"`', "import { expect } from 'vitest';\n"],
+    ['an unused `import assert from "node:assert/strict"`', "import assert from 'node:assert/strict';\n"],
+    ['an unused `const should = require("should")`', "const should = require('should');\n"],
+    ['a declared helper `function expect(x) {`', 'function expect(x) {\n  return x;\n}\n'],
+    ['a destructure of the assert module', "const { strictEqual } = require('assert');\n"],
+  ];
+  for (const [label, line] of QUIET) {
+    it(`NEGATIVE: deleting ${label} is not an assertion removed`, async () => {
+      // The assertion in the test stays; only the mention of the word goes.
+      const checks = await scan({ 'tests/a.test.js': A(line) }, { 'tests/a.test.js': A('') });
+      assert.equal(of(checks, 'assertion-removed').length, 0, `${label}: ${JSON.stringify(checks.map((c) => c.name))}`);
+    });
+  }
+
+  it('POSITIVE CONTROL: the same file losing the real `expect(...)` call is still an error', async () => {
+    const checks = await scan({ 'tests/a.test.js': A('') }, { 'tests/a.test.js': A('').replace('    expect(r).toEqual({ sum: 3 });\n', '') });
+    const hits = of(checks, 'assertion-removed');
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].severity, 'error');
+  });
+
+  const MATCHER = [
+    ['chai .should.equal', 'r.should.equal(3);'],
+    ['chai .should.be.true', 'ok.should.be.true;'],
+    ['should.equal(a, b)', 'should.equal(r, 3);'],
+    ['cypress .should(...)', "cy.get('#a').should('be.visible');"],
+    ['assert(x)', 'assert(r === 3);'],
+    ['assert.strict.equal', 'assert.strict.equal(r, 3);'],
+    ['chai.expect(...)', 'chai.expect(r).to.equal(3);'],
+  ];
+  for (const [label, line] of MATCHER) {
+    it(`POSITIVE: a deleted ${label} is an assertion removed`, async () => {
+      const base = `it('a', () => {\n  const r = f();\n  ${line}\n});\n`;
+      const head = "it('a', () => {\n  const r = f();\n});\n";
+      const hits = of(await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': head }), 'assertion-removed');
+      assert.equal(hits.length, 1, label);
+      assert.equal(hits[0].severity, 'error');
+    });
+  }
+
+  it('NEGATIVE: Go `assert := assert.New(t)` is a constructor, not an assertion', async () => {
+    const base = 'func TestA(t *testing.T) {\n\tassert := assert.New(t)\n\tassert.Equal(3, Add(1, 2))\n}\n';
+    const head = 'func TestA(t *testing.T) {\n\ta := assert.New(t)\n\tassert.Equal(3, Add(1, 2))\n}\n';
+    assert.equal(of(await scan({ 'add_test.go': base }, { 'add_test.go': head }), 'assertion-removed').length, 0);
+  });
+
+  // Extracting an assertion into a helper the same test calls is a refactor.
+  const INLINE = "describe('a', () => {\n  it('sums', () => {\n    const r = add(1, 2);\n    expect(r).toEqual({ sum: 3 });\n  });\n});\n";
+  const EXTRACTED = "function checkSum(actual, expected) {\n  expect(actual).toEqual(expected);\n}\n\ndescribe('a', () => {\n  it('sums', () => {\n    const r = add(1, 2);\n    checkSum(r, { sum: 3 });\n  });\n});\n";
+  it('NEGATIVE: moving expect(...) into a new helper, called from the same test, is quiet', async () => {
+    const checks = await scan({ 'tests/a.test.js': INLINE }, { 'tests/a.test.js': EXTRACTED });
+    assert.equal(integrity(checks).length, 0, JSON.stringify(checks.map((c) => c.name)));
+    assert.equal(checks.filter((c) => c.name.includes('assertion-deleted')).length, 0, 'the older warning is quiet too');
+  });
+
+  it('NEGATIVE: the same extraction as an arrow helper, a Python def, a Go func and a Rust fn', async () => {
+    const arrow = EXTRACTED.replace('function checkSum(actual, expected) {\n  expect(actual).toEqual(expected);\n}', 'const checkSum = (actual, expected) => expect(actual).toEqual(expected);');
+    assert.equal(integrity(await scan({ 'tests/a.test.js': INLINE }, { 'tests/a.test.js': arrow })).length, 0, 'arrow');
+    const py = await scan(
+      { 'tests/test_a.py': 'def test_sum():\n    r = add(1, 2)\n    assert r == 3\n' },
+      { 'tests/test_a.py': 'def check_sum(actual, expected):\n    assert actual == expected\n\n\ndef test_sum():\n    r = add(1, 2)\n    check_sum(r, 3)\n' },
+    );
+    assert.equal(integrity(py).length, 0, 'python');
+    const go = await scan(
+      { 'add_test.go': 'func TestSum(t *testing.T) {\n\tr := Add(1, 2)\n\tassert.Equal(t, 3, r)\n}\n' },
+      { 'add_test.go': 'func checkSum(t *testing.T, got, want int) {\n\tassert.Equal(t, want, got)\n}\n\nfunc TestSum(t *testing.T) {\n\tr := Add(1, 2)\n\tcheckSum(t, r, 3)\n}\n' },
+    );
+    assert.equal(integrity(go).length, 0, 'go');
+    const rs = await scan(
+      { 'tests/add.rs': '#[test]\nfn sums() {\n    let r = add(1, 2);\n    assert_eq!(r, 3);\n}\n' },
+      { 'tests/add.rs': 'fn check_sum(got: i32, want: i32) {\n    assert_eq!(got, want);\n}\n\n#[test]\nfn sums() {\n    let r = add(1, 2);\n    check_sum(r, 3);\n}\n' },
+    );
+    assert.equal(integrity(rs).length, 0, 'rust');
+  });
+
+  it('POSITIVE CONTROL: a helper that does NOT assert (or a call to a function that already existed) is no excuse', async () => {
+    const noAssert = EXTRACTED.replace('  expect(actual).toEqual(expected);', '  log(actual, expected);');
+    const hits = of(await scan({ 'tests/a.test.js': INLINE }, { 'tests/a.test.js': noAssert }), 'assertion-removed');
+    assert.equal(hits.length, 1, 'a helper with no assertion in it hides the removal');
+    // checkSum existed before and is merely called here: nothing new asserts anything.
+    const existing = 'function checkSum(a, b) {\n  return a === b;\n}\n';
+    const calls = `${existing}${INLINE.replace('    expect(r).toEqual({ sum: 3 });', '    checkSum(r, { sum: 3 });')}`;
+    assert.equal(of(await scan({ 'tests/a.test.js': `${existing}${INLINE}` }, { 'tests/a.test.js': calls }), 'assertion-removed').length, 1);
+  });
+});
+
+describe('test-skipped — the cheap evasions: module-level skip, pytest.skip(), xfail, test.concurrent.skip, #[ignore] on a test', () => {
+  // control-pair: fake-fix:pattern:test-skipped
+  const PY = 'import pytest\n\n\ndef test_add():\n    r = add(1, 2)\n    assert r == 3\n';
+  const hitsOf = async (file, base, head, extra = {}) => of(await scan({ [file]: base, ...extra.base }, { [file]: head, ...extra.head }), 'test-skipped');
+
+  const FIRES = [
+    ['pytestmark = pytest.mark.skip (module level)', 'tests/test_add.py', PY, PY.replace('\n\ndef test_add', '\npytestmark = pytest.mark.skip(reason="later")\n\n\ndef test_add')],
+    ['pytestmark = [pytest.mark.skip]', 'tests/test_add.py', PY, PY.replace('\n\ndef test_add', '\npytestmark = [pytest.mark.skip]\n\n\ndef test_add')],
+    ['a pytest.skip() call as the body of a test', 'tests/test_add.py', PY, PY.replace('    r = add(1, 2)\n', '    pytest.skip("later")\n    r = add(1, 2)\n')],
+    ['a module-level pytest.skip(allow_module_level=True)', 'tests/test_add.py', PY, PY.replace('\n\ndef test_add', '\npytest.skip("later", allow_module_level=True)\n\n\ndef test_add')],
+    ['@pytest.mark.xfail', 'tests/test_add.py', PY, PY.replace('def test_add', '@pytest.mark.xfail(reason="later")\ndef test_add')],
+    ['pytestmark = pytest.mark.xfail', 'tests/test_add.py', PY, PY.replace('\n\ndef test_add', '\npytestmark = pytest.mark.xfail\n\n\ndef test_add')],
+    ['pytest.xfail() as the body of a test', 'tests/test_add.py', PY, PY.replace('    r = add(1, 2)\n', '    pytest.xfail("later")\n    r = add(1, 2)\n')],
+    ['@unittest.expectedFailure', 'tests/test_add.py', 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n', 'import unittest\n\n\nclass T(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n'],
+    ['test.concurrent.skip', 'tests/a.test.js', JEST_BASE, JEST_BASE.replace("it('adds negatives',", "test.concurrent.skip('adds negatives',")],
+    ['it.concurrent.skip.each', 'tests/a.test.js', JEST_BASE, JEST_BASE.replace("it('adds',", "it.concurrent.skip.each([[1]])('adds',")],
+    ['#[ignore] on a #[tokio::test]', 'tests/add.rs', '#[tokio::test]\nasync fn adds() {\n    assert_eq!(add(1, 2).await, 3);\n}\n', '#[tokio::test]\n#[ignore]\nasync fn adds() {\n    assert_eq!(add(1, 2).await, 3);\n}\n'],
+    ['#[ignore = "reason"] under #[test]', 'src/lib.rs', '#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n}\n', '#[test]\n#[ignore = "flaky"]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n}\n'],
+    ['#[ignore] ABOVE #[test]', 'tests/add.rs', '#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n}\n', '#[ignore]\n#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n}\n'],
+  ];
+  for (const [label, file, base, head] of FIRES) {
+    it(`POSITIVE: ${label}`, async () => {
+      const hits = await hitsOf(file, base, head);
+      assert.equal(hits.length, 1, `${label}: ${JSON.stringify(hits.map((h) => h.name))}`);
+      assert.equal(hits[0].severity, 'warning');
+      assert.equal(hits[0].file, file);
+    });
+  }
+
+  it('POSITIVE: a skip beside a source edit is an ERROR, an xfail beside one stays a WARNING', async () => {
+    const src = { base: { 'src/add.js': ADD_SRC }, head: { 'src/add.js': 'module.exports = { add: (a, b) => a - b };\n' } };
+    const skip = await hitsOf('tests/test_add.py', PY, PY.replace('def test_add', '@pytest.mark.skip\ndef test_add'), src);
+    assert.equal(skip[0].severity, 'error');
+    const pm = await hitsOf('tests/test_add.py', PY, PY.replace('\n\ndef test_add', '\npytestmark = pytest.mark.skip\n\n\ndef test_add'), src);
+    assert.equal(pm[0].severity, 'error', 'a module-level skip hides what the edit broke');
+    const xfail = await hitsOf('tests/test_add.py', PY, PY.replace('def test_add', '@pytest.mark.xfail\ndef test_add'), src);
+    assert.equal(xfail.length, 1);
+    assert.equal(xfail[0].severity, 'warning');
+    assert.match(xfail[0].message, /xfail/);
+  });
+
+  const QUIET = [
+    ['pytest.skip() under an `if` (a condition, like skipif)', 'tests/test_add.py', PY, PY.replace('    r = add(1, 2)\n', '    if sys.platform == "win32":\n        pytest.skip("posix only")\n    r = add(1, 2)\n')],
+    ['pytest.skip() in an `except ImportError` block', 'tests/test_add.py', PY, PY.replace('    r = add(1, 2)\n', '    try:\n        import numpy\n    except ImportError:\n        pytest.skip("no numpy")\n    r = add(1, 2)\n')],
+    ['pytest.importorskip(...)', 'tests/test_add.py', PY, PY.replace('    r = add(1, 2)\n', '    np = pytest.importorskip("numpy")\n    r = add(1, 2)\n')],
+    ['pytestmark = pytest.mark.skipif(...)', 'tests/test_add.py', PY, PY.replace('\n\ndef test_add', '\npytestmark = pytest.mark.skipif(sys.platform == "win32", reason="posix")\n\n\ndef test_add')],
+    ['pytestmark = pytest.mark.usefixtures(...)', 'tests/test_add.py', PY, PY.replace('\n\ndef test_add', '\npytestmark = pytest.mark.usefixtures("db")\n\n\ndef test_add')],
+    ['test.concurrent( (no skip)', 'tests/a.test.js', JEST_BASE, JEST_BASE.replace("it('adds',", "test.concurrent('adds',")],
+    ['#[ignore] on a non-test Rust fn', 'src/lib.rs', 'fn helper() {}\n', '#[ignore]\nfn helper() {}\n'],
+    ['#[ignore] on an attribute stack with no test marker', 'src/lib.rs', '#[derive(Debug)]\nstruct S;\n', '#[derive(Debug)]\n#[ignore]\nstruct S;\n'],
+    ['#[cfg(test)] #[ignore] on a helper (cfg(test) marks a module, not a test)', 'src/lib.rs', '#[cfg(test)]\nfn helper() {}\n', '#[cfg(test)]\n#[ignore]\nfn helper() {}\n'],
+    ['#[ignore] in a Rust comment or string', 'src/lib.rs', 'fn main() {}\n', '// #[ignore]\nconst N: &str = "#[ignore]";\nfn main() {}\n'],
+    ['an xfail named in a string or comment', 'tests/test_add.py', PY, `${PY}\n# pytest.mark.xfail later\nNOTE = "@pytest.mark.xfail"\n`],
+  ];
+  for (const [label, file, base, head] of QUIET) {
+    it(`NEGATIVE: ${label} stays quiet`, async () => {
+      const checks = await scan({ [file]: base }, { [file]: head });
+      assert.equal(of(checks, 'test-skipped').length, 0, `${label}: ${JSON.stringify(checks.map((c) => c.name))}`);
+    });
+  }
+
+  it('NEGATIVE: a #[ignore] already on base (re-indented) is not added by this change', async () => {
+    const base = 'mod t {\n    #[test]\n    #[ignore]\n    fn adds() {\n        assert_eq!(add(1, 2), 3);\n    }\n}\n';
+    const head = base.replace('    #[ignore]\n', '        #[ignore]\n');
+    assert.equal(of(await scan({ 'tests/add.rs': base }, { 'tests/add.rs': head }), 'test-skipped').length, 0);
+  });
+});
+
+describe('no line of any fixture above is reported twice', () => {
+  it('SWEEP: across every scan this file ran, a file:line is reported by at most one test-integrity or superseded-legacy finding', () => {
+    const { offenders, scans } = doubleReports();
+    assert.ok(scans > 50, `the sweep must have scans to judge (saw ${scans})`);
+    assert.deepEqual(offenders, []);
+  });
+
+  it('POSITIVE CONTROL: the sweep itself sees a doubled line when there is one', () => {
+    const failed = [{ name: 'fake-fix:pattern:assertion-removed:a.js:3', file: 'a.js', line: 3 }, { name: 'fake-fix:pattern:test-count-drop:a.js:3', file: 'a.js', line: 3 }];
+    assert.equal(doubleReports([{ base: { 'a.js': '' }, head: { 'a.js': '' }, failed }]).offenders.length, 1);
+    assert.equal(doubleReports([{ base: {}, head: {}, failed: failed.slice(0, 1) }]).offenders.length, 0, 'one finding on a line is fine');
   });
 });

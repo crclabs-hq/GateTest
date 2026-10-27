@@ -36,6 +36,14 @@ const TEST_PATH_RE =
   // public assertion mixin. Matching it would silence checks on files that
   // exist precisely because they run tests, not because they are tests.
   //
+  // `[^/]*_test\.go` — Go's tool finds tests by BASENAME too: `go test`
+  // compiles every `<name>_test.go` beside the code it tests (there is no
+  // `tests/` directory convention). Same end-of-path rule as the Python
+  // basenames: `contest.go`, `latest.go`, `attest.go` carry the word inside an
+  // identifier and stay application code; the whole basename must end in
+  // `_test.go`. The test-integrity rules kept a private `_test.go` check
+  // because this predicate did not know it (GT-D.4 review, 2026-10-27).
+  //
   // `benchmarks?|bench` — a benchmark is the same KIND of code as a test: a
   // harness that measures the library and never ships (the engine already
   // said so twice — `HARNESS_DIR_RE` in scan-scope.js and `NOT_SHIPPED_RE`
@@ -59,7 +67,7 @@ const TEST_PATH_RE =
   // pins that trpcContract still reads a router there — and KI #77 recorded
   // why folding docs/ in would silence every module under it. Sample code
   // is a per-module judgement (claude-compliance makes it), not a harness.
-  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:test_[^/]*|[^/]*_test|tests|conftest)\.py$/i;
+  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:(?:test_[^/]*|[^/]*_test|tests|conftest)\.py|[^/]*_test\.go)$/i;
 
 // ---------------------------------------------------------------------------
 // A root-level `integration/` directory is a harness only when the repo says
@@ -134,4 +142,21 @@ function isTestPath(relPath, harnessDirs) {
   return Array.isArray(harnessDirs) && harnessDirs.some((d) => unix.startsWith(`${d}/`));
 }
 
-module.exports = { TEST_PATH_RE, isTestPath, harnessRootDirs };
+/**
+ * The code a test file is named for: `add.test.js`, `add.spec.ts`, `add_test.go`,
+ * `test_add.py`, `add_test.py`, `add_spec.rb` all give `add`. The filename
+ * grammar lives here, next to the predicate that decides what a test file is,
+ * so the two cannot drift (the test-integrity rules had a private copy).
+ * @param {string} file
+ * @returns {string}
+ */
+function testSubjectStem(file) {
+  const base = String(file || '').replace(/\\/g, '/').split('/').pop();
+  return base
+    .replace(/\.[^.]+$/, '')
+    .replace(/\.(?:test|spec|e2e)$/, '')
+    .replace(/_(?:test|spec)$/, '')
+    .replace(/^test_/, '');
+}
+
+module.exports = { TEST_PATH_RE, isTestPath, harnessRootDirs, testSubjectStem };

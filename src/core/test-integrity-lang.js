@@ -12,30 +12,14 @@
  * test-integrity-config.js take diff hunks (fake-fix-detector `_parseDiff`)
  * and return findings.
  */
-const path = require('path');
 const { maskSource } = require('./source-strip');
-
-const LANG_BY_EXT = {
-  js: 'js', mjs: 'js', cjs: 'js', jsx: 'js', ts: 'js', mts: 'js', cts: 'js', tsx: 'js',
-  py: 'py', go: 'go', rs: 'rs',
-};
-
-/** 'js' (JS and TS), 'py', 'go', 'rs' — or null for a file the rules do not read. */
-function languageOf(file) {
-  const ext = path.extname(String(file || '')).slice(1).toLowerCase();
-  return LANG_BY_EXT[ext] || null;
-}
+const { sourceLanguageOf } = require('./source-extensions');
 
 /**
- * Is this file test code? The canonical predicate (`isTestPath`, passed in by
- * the module as `this._isTestPath`) plus the one convention it does not know:
- * a Go test is `<name>_test.go` beside the code it tests. Compared on the
- * BASENAME's end, never as a substring of the path.
+ * 'js' (JS and TS), 'py', 'go', 'rs' — or null for a file the rules do not
+ * read. The extension table is source-extensions.js's, the one home.
  */
-function isTestLikeFile(file, isTestPath) {
-  if (isTestPath(file)) return true;
-  return languageOf(file) === 'go' && path.basename(String(file)).endsWith('_test.go');
-}
+const languageOf = sourceLanguageOf;
 
 const leadingSpace = (s) => (s.match(/^[ \t]*/) || [''])[0].length;
 
@@ -71,7 +55,8 @@ function prepareHunk(hunk, isTestPath) {
     hunk,
     file: hunk.file,
     lang,
-    testLike: isTestLikeFile(hunk.file, isTestPath),
+    // The canonical predicate alone (test-paths.js): it knows Go's `_test.go`.
+    testLike: isTestPath(hunk.file),
     sign,
     raw,
     code,
@@ -140,7 +125,6 @@ function consumeFromBag(bag, text) {
 
 module.exports = {
   languageOf,
-  isTestLikeFile,
   prepareHunk,
   changeRun,
   matchWithRaw,
