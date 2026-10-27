@@ -16,7 +16,7 @@ const { guarded } = require('./util');
 
 const DAY_MS = 86400000;
 
-async function gatherFacts({ source, stamp, lastPullDeploy, loadSupportStore, spend, webBase, now }) {
+async function gatherFacts({ source, stamp, lastPullDeploy, sql, env, spend, webBase, now }) {
   const notChecked = [];
   const commits = await guarded(notChecked, 'production_behind', () => source.mainCommits(100));
   const behind = commits ? behindOf(commits, stamp.commit) : { behindBy: null, oldestAt: null };
@@ -27,7 +27,7 @@ async function gatherFacts({ source, stamp, lastPullDeploy, loadSupportStore, sp
     found.notChecked.forEach((n) => notChecked.push(`unapproved_merge: ${n}`));
     return found.unapprovedMerges;
   });
-  const support = await buildSupport({ loadStore: loadSupportStore });
+  const support = await buildSupport({ sql, env, now });
   if (support.notChecked) notChecked.push(`ticket_opened: ${support.notChecked.join('; ')}`);
   const recent = support.tickets.filter((t) => now.getTime() - Date.parse(t.createdAt) < DAY_MS);
   const spendBody = await guarded(notChecked, 'spend_cap', spend);

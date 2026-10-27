@@ -20,7 +20,7 @@
  *   headers   Headers-like (.get)
  *   path      request pathname, exactly as signed
  *   deps      { source, stamp, lastPullDeploy, dbPing, fetchSibling,
- *               loadSupportStore, webBase, env, http2 }
+ *               webBase, env, http2 }
  *
  * Every response body is data the owner may see on their own phone; none
  * contains a token, a hash, a key, or another device's anything.
@@ -112,7 +112,7 @@ const owner = async (ctx, _device) => ({ status: 200, body: await buildOwner({ s
 const ownerDone = async (ctx, device, id) =>
   markOwnerDone({ source: ctx.deps.source, id, now: ctx.now, audit: quietAudit(auditFor(ctx, device, 'owner_done', id)) });
 
-const support = async (ctx, _device) => ({ status: 200, body: await buildSupport({ loadStore: ctx.deps.loadSupportStore }) });
+const support = async (ctx, _device) => ({ status: 200, body: await buildSupport({ sql: ctx.sql, env: ctx.deps.env, now: ctx.now }) });
 
 const spend = async (ctx, _device) => ({ status: 200, body: await buildSpend({ sql: ctx.sql, env: ctx.deps.env, now: ctx.now }) });
 
@@ -143,7 +143,7 @@ const alertsTick = async (ctx) => {
   const d = ctx.deps;
   try {
     const body = await runTick({
-      sql: ctx.sql, source: d.source, stamp: d.stamp, lastPullDeploy: d.lastPullDeploy, loadSupportStore: d.loadSupportStore,
+      sql: ctx.sql, source: d.source, stamp: d.stamp, lastPullDeploy: d.lastPullDeploy, env: d.env,
       webBase: d.webBase, now: ctx.now, spend: () => buildSpend({ sql: ctx.sql, env: d.env, now: ctx.now }),
       notify: (alert) => notifyAdmins(alert, { sql: ctx.sql, env: d.env, http2: d.http2, now: ctx.now }),
     });

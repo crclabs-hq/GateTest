@@ -275,7 +275,7 @@ describe('runAlertTick: at most once per condition', () => {
 
 describe('POST /alerts/tick', () => {
   const run = (headers, deps) => guarded.alertsTick({ sql: deps.sql, headers: headersOf(headers), method: 'POST', path: '/api/admin/app/alerts/tick', rawBody: '', now: NOW, deps });
-  const depsFor = (sql, env) => ({ env, sql, http2: fakeHttp2(), webBase: 'https://gluecron.test', loadSupportStore: () => null,
+  const depsFor = (sql, env) => ({ env, sql, http2: fakeHttp2(), webBase: 'https://gluecron.test',
     stamp: { commit: 'b'.repeat(40) }, lastPullDeploy: { result: 'failed', at: '2026-10-22T17:00:00Z', reason: 'build error' },
     source: makeSource({ main: [{ sha: 'b'.repeat(40), date: NOW.toISOString() }], runs: [], merged: [] }) });
 
@@ -294,7 +294,7 @@ describe('POST /alerts/tick', () => {
     const first = await run({ authorization: 'Bearer s3cret-value' }, deps);
     assert.equal(first.status, 200);
     assert.equal(first.body.sent, 1, 'deploy_failed');
-    assert.ok(first.body.notChecked.some((n) => n.startsWith('ticket_opened: support-store not deployed')));
+    assert.ok(first.body.notChecked.some((n) => n === 'ticket_opened: support agent disabled (GATETEST_SUPPORT_AGENT_ENABLED off)'));
     const second = await run({ authorization: 'Bearer s3cret-value' }, deps);
     assert.equal(second.body.sent, 0);
     assert.equal(second.body.skipped, 1);

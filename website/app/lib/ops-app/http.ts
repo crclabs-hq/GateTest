@@ -62,16 +62,6 @@ async function fetchSibling(id: string): Promise<Record<string, unknown>> {
   return (await res.json()) as Record<string, unknown>;
 }
 
-function loadSupportStore(): unknown {
-  try {
-    // Present once feat/support-agent-store is merged; absent until then.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require("@/app/lib/support-store");
-  } catch {
-    return null;
-  }
-}
-
 function buildDeps(sql: ReturnType<typeof getDb>): Record<string, unknown> {
   return {
     source: createGluecronSource({ api: gluecronApi }),
@@ -81,7 +71,6 @@ function buildDeps(sql: ReturnType<typeof getDb>): Record<string, unknown> {
       try { await sql`SELECT 1`; return true; } catch { return false; }
     },
     fetchSibling,
-    loadSupportStore,
     webBase: gluecronWebBase(),
     env: process.env,
   };
