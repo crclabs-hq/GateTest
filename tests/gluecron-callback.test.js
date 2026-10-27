@@ -268,3 +268,35 @@ describe('sendGluecronCallback — env spellings', () => {
     assert.strictEqual(resolveCallbackTarget({ GLUECRON_URL: 'not a url', GLUECRON_CALLBACK_SECRET: 'x' }), null);
   });
 });
+
+describe('buildGluecronPayload — a budget-cut scan is never "N modules passed"', () => {
+  const cutResult = (status, ran, intended) => ({
+    status: 'complete', totalIssues: 0, duration: 100, engine: 'cli',
+    modules: Array.from({ length: ran }, (_, i) => ({ name: `m${i}`, status: 'passed', checks: 1, issues: 0, duration: 1 })),
+    findings: [], findingSummary: { total: 0, blocking: 0, softErrors: 0 },
+    engineMeta: { gateStatus: status, deferred: [], budget: { seconds: 240, intended, ran, deferredCount: intended - ran, deferred: [] } },
+  });
+  const sha = 'a'.repeat(40);
+
+  it('PARTIAL: status stays "passed" (the receiver has no neutral value; we never fail a push for our own time-out) but the summary says partial', () => {
+    const p = buildGluecronPayload({ repository: 'o/r', sha, scanResult: cutResult('PARTIAL', 35, 42) });
+    assert.strictEqual(p.status, 'passed');
+    assert.match(p.summary, /Partial: 35 of 42 modules ran and none blocked; 7 never started before the 240s budget ran out — this is not a pass\./);
+    assert.doesNotMatch(p.summary, /modules? passed/);
+  });
+
+  it('NOT_CHECKED: the summary says nothing was inspected', () => {
+    const p = buildGluecronPayload({ repository: 'o/r', sha, scanResult: cutResult('NOT_CHECKED', 0, 42) });
+    assert.strictEqual(p.status, 'passed');
+    assert.match(p.summary, /Not checked: the 240s budget ran out before any of 42 modules started/);
+    assert.doesNotMatch(p.summary, /0 modules passed/);
+  });
+
+  it('CONTROL: a PASSED run keeps the exact old summary', () => {
+    const r = cutResult('PASSED', 3, 3);
+    r.engineMeta = { gateStatus: 'PASSED', deferred: [] };
+    const p = buildGluecronPayload({ repository: 'o/r', sha, scanResult: r });
+    assert.strictEqual(p.status, 'passed');
+    assert.strictEqual(p.summary, '3 modules passed, 0 issues');
+  });
+});

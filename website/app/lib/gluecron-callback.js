@@ -42,7 +42,7 @@
  *   }
  */
 
-const { computeGateVerdict } = require("./gate-verdict");
+const { computeGateVerdict, partialSentence } = require("./gate-verdict");
 
 /**
  * Build the payload Gluecron expects from a raw scan result.
@@ -77,6 +77,13 @@ function buildGluecronPayload({ repository, sha, ref, scanResult }) {
   } else if (verdict.state === "failure") {
     status = "failed";
     summary = `${verdict.reason} — ${issuesWord}`;
+  } else if (verdict.cut && totalIssues === 0) {
+    // Cut short by the time budget: the receiver's contract has only
+    // passed | failed | error, and we never fail a push for our own
+    // time-out, so the status stays "passed" and the summary says it was
+    // not a full pass (the sentence is gate-status.js's, not restated here).
+    status = "passed";
+    summary = `${partialSentence(result)} 0 issues in the ${verdict.cut.ran} module${verdict.cut.ran === 1 ? "" : "s"} that ran`;
   } else if (totalIssues > 0) {
     status = "passed";
     summary = `${issuesWord}, none blocking${verdict.attributed ? " in this change" : ""} (${verdict.reason})`;

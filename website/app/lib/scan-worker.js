@@ -9,9 +9,10 @@
  * scan executor, gluecron callback) is injected.
  *
  * v1 design (per E1):
- *   - Tick runs ONE job per invocation so a 60s Vercel function budget
- *     is never over-committed. The 1-minute cron drains the queue at
- *     ~60 jobs/hour steady state; inline kicks absorb bursts.
+ *   - Tick runs ONE job per invocation. The 2-minute cron drains the queue;
+ *     inline kicks absorb bursts. A scan may legitimately outlast a tick
+ *     (scan-queue-store.js HOSTED_SCAN_BUDGET_MS), which is why the stuck
+ *     threshold is derived from that budget and not from the tick interval.
  *   - Every call reclaims stuck rows first, so a previous tick that
  *     was killed mid-scan (Vercel cold-stop) can't permanently orphan
  *     a job.
@@ -204,7 +205,11 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   // ask runScan to check out a ref that does not exist. Default to HEAD.
   let scanResult;
   try {
-    scanResult = await runScan(targetUrl, tier, {});
+    // No enforceBudget here: GET /api/v1/scans/:id does not yet surface
+    // engineMeta.gateStatus / deferred, so a budget-cut run would read
+    // "completed" with a clean findings list (review of PR 7173). Plan
+    // follow-up with /api/scan/run, preview and the playground.
+    scanResult = await runScan(targetUrl, tier);
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -454,7 +459,9 @@ async function runWorkerTick({
   try {
     // Pass the pushed SHA so the scan describes the commit the status is
     // posted on, not whatever HEAD has moved to since the push.
-    scanResult = await runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined });
+    // enforceBudget: this path's surfaces (gate-verdict.js) say "partial, not a
+    // pass"; other runScan callers do not yet (GT-3.1 follow-up).
+    scanResult = await runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, enforceBudget: true });
   } catch (err) {
     scanResult = {
       status: 'failed',

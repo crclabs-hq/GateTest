@@ -18,6 +18,7 @@ import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth } from "./gluecron-
 import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
+import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 
 /** Safe set of tier names — anything outside this set falls back to "quick". */
 const KNOWN_TIERS = new Set(Object.keys(TIERS));
@@ -27,8 +28,10 @@ const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 const QUICK_MAX_FILES = 60;
 /** CLI-engine tiers: the whole repo, bounded by the engine's own budget. */
 const ENGINE_MAX_FILES = 4000;
-/** Wall-clock budget for one hosted engine run (worker tick / Stripe job). */
-const ENGINE_TIME_BUDGET_MS = 240_000;
+/** Wall-clock budget for one hosted engine run (worker tick / Stripe job).
+ *  One definition with the queue's stuck threshold (scan-queue-store.js
+ *  STUCK_RUNNING_MINUTES is derived from it): a slow scan is never reclaimed. */
+const ENGINE_TIME_BUDGET_MS: number = HOSTED_SCAN_BUDGET_MS;
 
 /** Files that must be present for monorepo/workspace discovery and the
  *  modules that read conventions — loaded first when any cap applies. */
@@ -210,7 +213,8 @@ async function runGitlabScan(
   projectPath: string,
   ref: string,
   tier: string,
-  startTime: number
+  startTime: number,
+  enforceBudget = false
 ): Promise<ScanResult> {
   const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
@@ -259,6 +263,7 @@ async function runGitlabScan(
     files,
     fileContents,
     deadlineMs,
+    enforceBudget,
   });
 
   return {
@@ -288,9 +293,12 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; baseRef?: string } = {}
+  opts: { ref?: string; baseRef?: string; enforceBudget?: boolean } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
+  // Queue-worker callers set this so a scan past HOSTED_SCAN_BUDGET_MS stops
+  // starting modules and reports the rest not checked (GT-3.1). Others don't.
+  const enforceBudget = opts.enforceBudget === true;
   // Scan the commit that was pushed, not whatever HEAD is by the time the
   // worker gets to the job — a status posted on SHA X must describe SHA X.
   const ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
@@ -306,7 +314,7 @@ export async function runScan(
     if (!projectPath || !projectPath.includes("/")) {
       return emptyResult(startTime, "Invalid gitlab.com repository URL (expected gitlab.com/<group>[/<subgroup>...]/<project>)");
     }
-    return runGitlabScan(projectPath, ref, tier, startTime);
+    return runGitlabScan(projectPath, ref, tier, startTime, enforceBudget);
   }
 
   // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
@@ -405,6 +413,7 @@ export async function runScan(
     fileContents,
     token,
     deadlineMs,
+    enforceBudget,
   });
   if (engineTier && engineUsed !== "cli") {
     // eslint-disable-next-line no-console

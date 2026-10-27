@@ -27,14 +27,38 @@
 
 const MAX_ATTEMPTS = 5;
 /**
+ * Wall-clock budget for ONE hosted scan, in ms — the engine run a worker tick
+ * performs for a claimed job. One definition (Doctrine #4): scan-executor.ts
+ * imports it as its ENGINE_TIME_BUDGET_MS, and the stuck threshold below is
+ * derived from it, so the two cannot drift apart again.
+ */
+const HOSTED_SCAN_BUDGET_MS = 240_000;
+/**
+ * Minutes a scan may run PAST its budget before its row is called orphaned.
+ * Covers one module dispatched just before the deadline (the engine's default
+ * per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS —
+ * the budget stops modules that have not started, never one in flight), the
+ * repo archive / base-ref reads and the host callback, and a tick that fired
+ * late. The worker's repo-host job passes `enforceBudget: true`, so the
+ * engine receives the budget as `budgetMs` (cli-engine-runner.js). Its
+ * api-host job (POST /api/v1/scans) does not yet — GET /api/v1/scans/:id
+ * would show a cut run as complete — so an api-host scan is not time-boxed
+ * and one slower than this threshold can still be reclaimed (plan follow-up).
+ */
+const STUCK_MARGIN_MINUTES = 6;
+/**
  * A row in status='running' longer than this is stuck: its worker is gone.
+ * Derived as the scan budget plus the margin — a legitimately slow scan is
+ * never handed to a second worker (before 2026-10-27 this was a flat 5
+ * minutes, shorter than a 4-minute budget plus its overrun, so a slow scan
+ * was reclaimed on the next 2-minute tick, ran twice and spent twice).
  * One definition — reclaimStuck requeues by it, and the admin Overview's
  * worker panel (admin-overview.ts → classifyWorker) judges a running row by
  * it, so "busy on a long job" can never outlive what the queue itself calls
  * stuck (review of Gluecron #6490, 2026-10-16: a worker that died mid-job
  * read "Gate held" for up to 24 h).
  */
-const STUCK_RUNNING_MINUTES = 5;
+const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_MARGIN_MINUTES;
 const RETRY_BACKOFF_SECONDS = [30, 120, 300, 900, 1800]; // 30s, 2m, 5m, 15m, 30m
 
 /**
@@ -449,8 +473,10 @@ async function getQueueDepth(sql) {
 
 /**
  * Reclaim jobs that have been in status='running' for longer than the
- * stuck threshold (STUCK_RUNNING_MINUTES). Vercel kills functions at 60s, but retries,
- * network blips, or a crashed tick can leave a row orphaned.
+ * stuck threshold (STUCK_RUNNING_MINUTES = the hosted scan budget plus its
+ * overrun margin). A worker killed mid-scan (process restart, OOM, a deploy)
+ * leaves its row orphaned; a scan that is merely slow must not be reclaimed,
+ * or it runs twice.
  *
  * @param {Function} sql
  * @returns {Promise<number>} number of rows reclaimed
@@ -539,5 +565,7 @@ module.exports = {
   DEFAULT_HOST,
   MAX_ATTEMPTS,
   STUCK_RUNNING_MINUTES,
+  STUCK_MARGIN_MINUTES,
+  HOSTED_SCAN_BUDGET_MS,
   RETRY_BACKOFF_SECONDS,
 };

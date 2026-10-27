@@ -278,13 +278,16 @@ function translateResult(r) {
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
+ * @param {boolean} [opts.enforceBudget=false]  stop starting modules once `deadlineMs`
+ *   passes (engine `budgetMs`); skipped modules come back in `engineMeta.deferred`.
+ *   Only for callers whose surfaces render that (the queue worker).
  * @param {(module: ModuleResultEnvelope) => void} [opts.onModuleEnd]  called as each
  *   module finishes, with the same envelope the result will carry — for a
  *   streaming caller (the /playground SSE route). A throwing callback never
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, enforceBudget = false }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -344,7 +347,24 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // nowhere else, so CLI users are unaffected.
       hosted: true,
       // Pass-through hooks for budgets when the runner supports them.
+      // `budgetMs` is the ONE option the runner reads (src/core/runner.js
+      // `options.budgetMs` → _budgetExhausted): modules not yet started when
+      // it runs out are reported in `summary.deferred` (not checked), never
+      // as passed. `deadlineMs` / `timeBudgetMs` are not read by the runner;
+      // until 2026-10-27 they were all this passed, so the hosted scan budget
+      // (HOSTED_SCAN_BUDGET_MS) bounded nothing.
       ...(deadlineMs ? { deadlineMs, timeBudgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
+      // Opt-in (GT-3.1): `budgetMs` makes the engine STOP starting modules once
+      // the deadline passes, reporting them as not checked. Only the queue
+      // worker's repo-host job sets `enforceBudget`, because only its surfaces
+      // (commit status, PR comment, Gluecron summary — gate-verdict.js) carry
+      // `engineMeta.gateStatus` / `deferred`. /api/scan/run, /api/scan/preview,
+      // the playground stream and the api-host job (GET /api/v1/scans/:id)
+      // drop that state, so enforcing it there would show a cut-short scan as
+      // a clean pass. Plan: "GT-3.1 follow-up: carry budget not-checked
+      // through /api/scan/run, preview, playground, /api/v1/scans", then drop
+      // this flag.
+      ...(enforceBudget === true && deadlineMs ? { budgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
       ...(typeof onModuleEnd === 'function' ? { onProgress: progressHook(onModuleEnd) } : {}),
     };
 
@@ -407,6 +427,10 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         // so the PR comment can say what was NOT checked (move 17) instead
         // of letting "86 modules" read as "the whole engine ran".
         deferred: Array.isArray(summary.deferred) ? summary.deferred : [],
+        // The budget cut as data (runner.js summary.budget: seconds, intended,
+        // ran, deferredCount) — what gate-verdict.js builds the "partial, not
+        // a pass" sentence from. Null when no budget was set.
+        budget: summary.budget || null,
       },
     };
   } finally {

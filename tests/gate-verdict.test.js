@@ -226,3 +226,72 @@ describe('finding registry — suppressed checks never reach the verdict', () =>
     assert.deepStrictEqual(f.map((x) => x.id), ['security:exec']);
   });
 });
+
+// GT-3.1: the hosted scan budget is enforced, so a scan can end PARTIAL /
+// NOT_CHECKED. The state stays success (never block a customer for our own
+// time-out) but nothing may call it a pass.
+describe('gate verdict — a budget-cut scan is never described as a pass', () => {
+  const cut = (status, ran, intended, over = {}) => engineResult([], {
+    modules: Array.from({ length: ran }, (_, i) => ({ name: `m${i}`, status: 'passed', checks: 1, issues: 0, duration: 1 })),
+    engineMeta: {
+      gateStatus: status, deferred: [],
+      budget: { seconds: 240, intended, ran, deferredCount: intended - ran, deferred: [] },
+    },
+    ...over,
+  });
+
+  it('PARTIAL: state stays success, partial is set, reason says "not a pass"', () => {
+    const v = computeGateVerdict(cut('PARTIAL', 35, 42), 'strict');
+    assert.strictEqual(v.state, 'success');
+    assert.strictEqual(v.blocking, 0);
+    assert.strictEqual(v.partial, 'PARTIAL');
+    assert.deepStrictEqual([v.cut.ran, v.cut.intended, v.cut.deferred], [35, 42, 7]);
+    assert.match(v.reason, /Partial: 35 of 42 modules ran and none blocked; 7 never started before the 240s budget ran out — this is not a pass\./);
+  });
+
+  it('NOT_CHECKED: state stays success, reason says nothing was inspected', () => {
+    const v = computeGateVerdict(cut('NOT_CHECKED', 0, 42), 'strict');
+    assert.strictEqual(v.state, 'success');
+    assert.strictEqual(v.partial, 'NOT_CHECKED');
+    assert.match(v.reason, /Not checked: the 240s budget ran out before any of 42 modules started — nothing was inspected, this is not a pass\./);
+  });
+
+  it('without a findings registry the engine verdict itself is recognised (source engine, blocking 0)', () => {
+    const r = cut('PARTIAL', 35, 42);
+    delete r.findings; delete r.findingSummary;
+    const v = computeGateVerdict(r, 'strict');
+    assert.strictEqual(v.source, 'engine');
+    assert.strictEqual(v.blocking, 0);
+    assert.strictEqual(v.partial, 'PARTIAL');
+  });
+
+  it('the registry path keeps the partial flag (findings present, none blocking)', () => {
+    const warn = finding({ severity: 'warning', blocking: false });
+    const r = engineResult([warn], { engineMeta: { gateStatus: 'PARTIAL', deferred: [], budget: { seconds: 240, intended: 10, ran: 6, deferredCount: 4, deferred: [] } } });
+    const v = computeGateVerdict(r, 'strict');
+    assert.strictEqual(v.source, 'registry');
+    assert.strictEqual(v.partial, 'PARTIAL');
+    assert.match(v.reason, /not a pass/);
+  });
+
+  it('a result recorded before engineMeta.budget existed still says partial (counts the deferred entries)', () => {
+    const r = cut('PARTIAL', 3, 5);
+    r.engineMeta = { gateStatus: 'PARTIAL', deferred: [{ module: 'a', reason: 'budget 240s exhausted after 3 of 5 modules' }, { module: 'b', reason: 'budget 240s exhausted after 3 of 5 modules' }] };
+    const v = computeGateVerdict(r, 'strict');
+    assert.deepStrictEqual([v.cut.ran, v.cut.intended, v.cut.deferred], [3, 5, 2]);
+  });
+
+  it('CONTROL: a PASSED run is unchanged — no partial flag, reason has no budget wording', () => {
+    const v = computeGateVerdict(engineResult([]), 'strict');
+    assert.strictEqual(v.partial, null);
+    assert.strictEqual(v.cut, null);
+    assert.strictEqual(v.reason, 'no blocking findings');
+    assert.doesNotMatch(v.reason, /Partial|Not checked|not a pass/);
+  });
+
+  it('CONTROL: a BLOCKED run still fails and is not labelled partial', () => {
+    const v = computeGateVerdict(engineResult([finding()]), 'strict');
+    assert.strictEqual(v.state, 'failure');
+    assert.strictEqual(v.partial, null);
+  });
+});

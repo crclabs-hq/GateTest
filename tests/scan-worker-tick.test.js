@@ -278,6 +278,7 @@ describe('runWorkerTick — api-host rows with a git URL (KI #113 Phase 2)', () 
     });
 
     assert.strictEqual(scanArgs.repoUrl, 'https://github.com/alice/webapp', 'the same URL the caller submitted, not a reconstructed one');
+    assert.notStrictEqual(scanArgs.opts && scanArgs.opts.enforceBudget, true, 'the api-host job does not enforce the budget until GET /api/v1/scans/:id surfaces the cut (review of PR 7173)');
     assert.strictEqual(callbackCalls, 0, 'api rows have no callback consumer');
     assert.strictEqual(qs.calls.markDone.length, 1);
     assert.strictEqual(qs.calls.markDone[0].id, 42);

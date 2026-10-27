@@ -10,7 +10,8 @@
 //     SKIP LOCKED
 //   - markDone / markFailed / deadLetter update the right columns
 //   - getQueueDepth returns the count of queued rows
-//   - reclaimStuck requeues rows that have been running > 5 minutes
+//   - reclaimStuck requeues rows running past the scan budget + margin
+//     (STUCK_RUNNING_MINUTES), never a legitimately slow scan
 //   - Contract guards: missing sql, missing required fields throw
 // ============================================================================
 
@@ -37,6 +38,8 @@ const {
   DEFAULT_HOST,
   MAX_ATTEMPTS,
   STUCK_RUNNING_MINUTES,
+  STUCK_MARGIN_MINUTES,
+  HOSTED_SCAN_BUDGET_MS,
 } = require(path.resolve(
   __dirname,
   '..',
@@ -443,7 +446,7 @@ describe('getQueueDepth', () => {
 });
 
 describe('reclaimStuck', () => {
-  it('requeues rows stuck in running > 5 minutes and returns the count', async () => {
+  it('requeues rows stuck in running past the threshold and returns the count', async () => {
     const sql = makeFakeSql([[{ id: 1 }, { id: 2 }]]);
     const n = await reclaimStuck(sql);
     assert.strictEqual(n, 2);
@@ -456,13 +459,37 @@ describe('reclaimStuck', () => {
     // literal only this statement knows.
     assert.match(call.text, /started_at < NOW\(\) - make_interval\(mins => \?::int\)/);
     assert.deepStrictEqual(call.values, [STUCK_RUNNING_MINUTES]);
-    assert.strictEqual(STUCK_RUNNING_MINUTES, 5);
   });
 
   it('returns 0 when nothing was reclaimed', async () => {
     const sql = makeFakeSql([[]]);
     const n = await reclaimStuck(sql);
     assert.strictEqual(n, 0);
+  });
+
+  // GT-3.1 control pair. The fake sql cannot evaluate the WHERE clause, so the
+  // predicate is applied here to the interval the real statement binds:
+  // reclaimed <=> started_at < NOW() - interval <=> ageMin > interval.
+  async function reclaimedAt(ageMin) {
+    const sql = makeFakeSql([[]]);
+    await reclaimStuck(sql);
+    const [minutes] = sql.calls[0].values;
+    return ageMin > minutes;
+  }
+  const budgetMin = HOSTED_SCAN_BUDGET_MS / 60000;
+
+  it('threshold is the scan budget plus its margin (derived, not a literal)', () => {
+    assert.strictEqual(STUCK_RUNNING_MINUTES, Math.ceil(budgetMin) + STUCK_MARGIN_MINUTES);
+    assert.ok(STUCK_RUNNING_MINUTES > budgetMin, 'a scan inside its budget can never be stuck');
+  });
+
+  it('does NOT reclaim a slow scan still inside budget + margin (fails with the old flat 5)', async () => {
+    assert.strictEqual(await reclaimedAt(budgetMin - 1), false, 'budget - 1 min');
+    assert.strictEqual(await reclaimedAt(budgetMin + STUCK_MARGIN_MINUTES - 1), false, 'budget + margin - 1 min');
+  });
+
+  it('DOES reclaim a row past budget + margin (a dead worker is still recovered)', async () => {
+    assert.strictEqual(await reclaimedAt(budgetMin + STUCK_MARGIN_MINUTES + 1), true);
   });
 });
 
