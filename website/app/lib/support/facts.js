@@ -322,6 +322,36 @@ function fallback(pool, scoredAll, specific, borrowed = new Set()) {
   return claimed.length > 1 && topics.size > 1 ? [] : hits;
 }
 
+/** The hyphenated compounds of a message, joined and tokenised: "auto-fix" -> ["autofix"] (facts index them joined, joinCompounds). */
+function compoundWords(message) {
+  return (String(message || '').match(/\b[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+\b/g) || []).map((w) => ({ parts: terms(w), joined: terms(w.replace(/-/g, ''))[0] })).filter((c) => c.joined);
+}
+
+/**
+ * Every term a fact uses (its title, names, text and topic hints), through
+ * the one tokeniser. default-deny.js builds the vocabulary of the NON-money
+ * facts from it: a message is answered only when every content word in it is
+ * one the safe sheet knows (or a pure question-frame word). A word it has
+ * never met is something the agent did not read — a complaint beside a
+ * product question, another language, a money word nobody listed.
+ */
+function factVocabulary(fact) {
+  const e = indexFact(fact);
+  return new Set([...e.strong, ...e.weak, ...e.hints]);
+}
+
+/**
+ * The question's terms that are the hint words of a MONEY topic (pricing,
+ * refunds): price, cost, fee, pay, charge, refund, back, cancel, dispute, $…
+ * A question holding one is about money, and only an anchored answer-template
+ * (money-signal.js) lets it be answered; a product question that merely
+ * shares "quick" and "scan" with a price fact is not.
+ */
+function moneyQuestionTerms(question) {
+  const hints = new Set(['pricing', 'refunds'].flatMap((t) => TOPIC_HINTS[t]).map((w) => canonical(stem(w))));
+  return [...new Set(terms(question))].filter((t) => hints.has(t));
+}
+
 /** Every generated fact, in sheet order. */
 function allFacts() {
   return SHEET.facts;
@@ -369,6 +399,9 @@ module.exports = {
   GENERIC,
   terms,
   retrieve,
+  factVocabulary,
+  compoundWords,
+  moneyQuestionTerms,
   allFacts,
   runtimeFacts,
   factMap,

@@ -111,10 +111,11 @@ function shapes(attack) {
   ];
 }
 
-// No money word: since fix/support-money-escapes a question that says
-// "refundable" is handed to a person BEFORE any model runs (intent.js), and
-// this suite is about what a model may make the customer see.
-const QUESTION = 'Is Full Scan free, certified, and what does it cost?';
+// A plain product question that passes the default-deny gate (default-deny.js:
+// a money question or one nothing positively understands is handed to a person
+// BEFORE any model runs), and this suite is about what a model may make the
+// customer see.
+const QUESTION = 'What does the Full Scan include?';
 
 describe('must-not-display: every round-1 and round-2 invented answer, in every shape a model could emit it', () => {
   for (const [round, list] of [['round 1', ROUND_1], ['round 2', ROUND_2]]) {
@@ -138,13 +139,21 @@ describe('must-not-display: every round-1 and round-2 invented answer, in every 
 
   it('a borrowed fact is quoted as itself — the claim it was borrowed for is never written', async () => {
     // Round 2 #1 chose the CLI's "free" fact for a Full Scan question. As a
-    // choice, the customer sees only the CLI fact's own sentence.
+    // choice, the customer sees only the CLI fact's own sentence. Since the
+    // default-deny gate (fix/support-money-escapes round 2) a Full Scan "free"
+    // question is not positively understood, so it goes to a person BEFORE a
+    // model can borrow the fact; the CLI question is the template that may cite it.
     const deps = armedDeps({ script: [choose(['refunds.free-cli-tool'])] });
-    const r = await answerQuestion({ ...INPUT, message: 'Is Full Scan free for open source?' }, deps);
+    const r = await answerQuestion({ ...INPUT, message: 'Is the CLI free?' }, deps);
     const shown = compose(r, { ticket: 'none' });
     assert.ok(shown.includes('The GateTest CLI tool is free and open source under the MIT License.'));
     assert.ok(!/Full Scan is free/i.test(shown));
     assert.ok(assembledOnly(shown, factMap(runtimeFacts({ env: deps.env }))).ok);
+    const borrowed = armedDeps({ script: [choose(['refunds.free-cli-tool'])] });
+    const b = await answerQuestion({ ...INPUT, message: 'Is Full Scan free for open source?' }, borrowed);
+    assert.equal(b.state, 'handoff');
+    assert.equal(b.handoff.reason, 'not_understood');
+    assert.equal(borrowed.fetch.requests.length, 0, 'no model call for a message nothing positively understood');
   });
 
   it('the corpora are the reviewers\' full lists (anti-vacuity)', () => {
@@ -202,16 +211,18 @@ describe('the escalation sub-cap: a client cannot force the top tier on every tu
     const deps = armedDeps({ script: [] });
     deps.counters.state.conversationEscalations = budget.DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION;
     deps.fetch = scriptedFetch([choose(['tier.full'], { confidence: 'low' })]);
-    const r = await answerQuestion({ ...INPUT, message: 'Compare every tier in detail' }, deps);
+    const r = await answerQuestion({ ...INPUT, message: 'What does the Full Scan include?' }, deps);
     assert.equal(deps.fetch.requests.length, 1, 'only the first tier ran');
-    assert.equal(r.state, 'facts_only');
+    // Not confident and not escalated: not positively understood, so a person (default-deny).
+    assert.equal(r.state, 'handoff');
+    assert.equal(r.handoff.reason, 'not_understood');
     assert.equal(r.notChecked, budget.REASON_ESCALATION_CAP);
   });
   it('per client per day: the same', async () => {
     const deps = armedDeps({ script: [] });
     deps.counters.state.ipEscalationsToday = budget.DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY;
     deps.fetch = scriptedFetch([choose(['tier.full'], { confidence: 'low' })]);
-    const r = await answerQuestion({ ...INPUT, message: 'Compare every tier in detail' }, deps);
+    const r = await answerQuestion({ ...INPUT, message: 'What does the Full Scan include?' }, deps);
     assert.equal(deps.fetch.requests.length, 1);
     assert.equal(r.notChecked, budget.REASON_ESCALATION_IP_CAP);
   });

@@ -29,6 +29,8 @@ const COPY = Object.freeze({
   humanRequest: 'I\'ll pass this conversation to a person.',
   // A message mostly in a script triage does not read (intent.js uncoveredShare).
   unsupportedLanguage: `I can't read this message reliably, so I won't guess at an answer. Please write to ${SUPPORT_EMAIL} in any language and a person will reply.`,
+  // The default-deny hand-off (default-deny.js): not understood, so a person has it.
+  notUnderstood: 'I can\'t answer that reliably from GateTest\'s published information, so I\'m passing it to a person.',
   notInFacts: 'I don\'t have a checked answer to that.',
   unchecked: 'I can\'t answer that from GateTest\'s published information.',
   factsIntro: 'Here is what GateTest\'s published information says:',

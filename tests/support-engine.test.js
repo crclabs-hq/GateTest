@@ -131,9 +131,11 @@ describe('the escalation gate is re-checked: an escalation that would bust the c
     const deps = armedDeps({ script: [choose(['tier.full'], { confidence: 'low' })] });
     // $0.20 cap: room for a Haiku call, none for an Opus one with a fallback attempt.
     deps.env.GATETEST_SUPPORT_DAILY_AI_BUDGET_USD = '0.2';
-    const r = await answerQuestion({ ...INPUT, message: 'Which tier suits a monorepo?' }, deps);
+    const r = await answerQuestion({ ...INPUT, message: 'What does the Full Scan include?' }, deps);
     assert.equal(deps.fetch.requests.length, 1);
-    assert.equal(r.state, 'facts_only');
+    // Tier 1 was not confident and the escalation cannot be paid for: not positively understood, so a person (default-deny).
+    assert.equal(r.state, 'handoff');
+    assert.equal(r.handoff.reason, 'not_understood');
     assert.equal(r.notChecked, budget.REASON_DAILY_CAP);
   });
 });
@@ -176,7 +178,7 @@ describe('the reservation is the binding check (support part 2)', () => {
 });
 
 describe('the request contract (claude-api reference, 2026-10-25)', () => {
-  async function requestsFor(script, message = 'Which tier suits a monorepo?', input = {}) {
+  async function requestsFor(script, message = 'What does the Full Scan include?', input = {}) {
     const deps = armedDeps({ script });
     await answerQuestion({ ...INPUT, message, ...input }, deps);
     return deps.fetch.requests;

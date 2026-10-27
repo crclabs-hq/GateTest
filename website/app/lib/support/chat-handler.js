@@ -52,7 +52,7 @@ function supportAgentEnabled(env) {
 }
 
 /** Hand-offs that file a ticket by themselves: the customer asked for a person, for something only a person can do, or wrote in a script only a person can read. */
-const TICKET_REASONS = Object.freeze(['requested', 'money_action', 'unsupported_language']);
+const TICKET_REASONS = Object.freeze(['requested', 'money_action', 'unsupported_language', 'not_understood']);
 
 /**
  * A message in a script the agent cannot read files a ticket only when it
@@ -61,10 +61,18 @@ const TICKET_REASONS = Object.freeze(['requested', 'money_action', 'unsupported_
  */
 const MIN_WORDS_FOR_UNSUPPORTED_TICKET = 3;
 
+/**
+ * A message the agent did not positively understand (default-deny.js) files a
+ * ticket when it has at least this many words: "hi" is a greeting, not a
+ * case, and the reply still gives the support address.
+ */
+const MIN_WORDS_FOR_NOT_UNDERSTOOD_TICKET = 2;
+
 /** Does this hand-off file a ticket by itself? */
 function filesTicket(handoff, message) {
   if (!handoff || !TICKET_REASONS.includes(handoff.reason)) return false;
   if (handoff.reason === 'unsupported_language') return wordCount(message) >= MIN_WORDS_FOR_UNSUPPORTED_TICKET;
+  if (handoff.reason === 'not_understood') return wordCount(message) >= MIN_WORDS_FOR_NOT_UNDERSTOOD_TICKET;
   return true;
 }
 
@@ -270,4 +278,4 @@ async function handleChat({ body, session, clientIp, env, getSql, deliver, state
   return handleSupportMessage({ body, session, clientIp, env, sql: getSql(), deliver, fetch: fetchImpl, now });
 }
 
-module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, MIN_WORDS_FOR_UNSUPPORTED_TICKET, filesTicket, ipKeyFor, statelessKeyFor, messageOf };
+module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, MIN_WORDS_FOR_UNSUPPORTED_TICKET, MIN_WORDS_FOR_NOT_UNDERSTOOD_TICKET, filesTicket, ipKeyFor, statelessKeyFor, messageOf };

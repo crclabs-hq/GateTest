@@ -154,11 +154,19 @@ describe('GT-F.13 item 3: "how do I pay" is a question, and a payment problem is
     for (const m of PAY_MONEY) assert.equal(plainTemplate(m), null, m);
   });
 
-  it('end to end: a how-to-pay question is answered from the fact sheet or the can\'t-answer line, never the money hand-off', async () => {
-    for (const m of ['can I pay by credit card', 'how do I pay for a full scan with a credit card', '怎么付款', '결제 방법이 뭐예요']) {
+  it('end to end: a how-to-pay question is answered from the payment-model fact, or goes to a person when no fact covers it - never the money hand-off', async () => {
+    // Default-deny (fix/support-money-escapes round 2): the generic question matches the payment-model fact, so it is answered;
+    // one that names a method, or is in CJK, has no fact behind it and is a hand-off to a person (reason not_understood, never money_action).
+    for (const m of ['how do I pay for a full scan', 'how do I pay', 'where do I pay']) {
       const r = await reply(m);
       assert.notEqual(r.body.state, 'handoff', m);
-      assert.notEqual((r.body.handoff || {}).reason, 'money_action', m);
+      assert.deepEqual(r.body.citations.map((c) => c.id), ['refunds.payment-model'], m);
+    }
+    for (const m of ['can I pay by credit card', 'how do I pay for a full scan with a credit card', '怎么付款', '결제 방법이 뭐예요']) {
+      const r = await reply(m);
+      assert.equal(r.body.state, 'handoff', m);
+      assert.equal(r.body.handoff.reason, 'not_understood', m);
+      assert.deepEqual(r.body.citations, [], m);
     }
   });
 });

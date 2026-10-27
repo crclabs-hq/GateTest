@@ -264,7 +264,18 @@ const EXAMPLES = {
   freeOffer: ['is there a free scan?', 'is there a free trial'],
   processor: ['which payment processor do you use'],
   paymentFails: ['what happens if the monthly payment fails'],
-  aboutCode: ['what does the billing module check', 'how does the upgrade checker module work', 'does gatetest detect stripe charge bugs'],
+  aboutCode: ['what does the billing module check', 'how does the upgrade checker module work', 'does gatetest detect stripe charge bugs', 'does gatetest check stripe webhooks'],
+  // Added with the default-deny gate (fix/support-money-escapes round 2): the price, free-tool and code-topic questions it lets through.
+  priceBare: ['pricing?', 'what are your fees', 'show me all your prices', 'price list'],
+  priceHowMuch: ['how much does it cost?', 'how much is a quick scan?', 'how much for the website report', 'how much is the continuous plan per month', 'how much does nuclear cost now?'],
+  priceWhatCost: ['what does a full scan cost', 'what does the hosted mcp cost?'],
+  priceOf: ['forensic scan price', 'wordpress report cost', 'monthly plan price', 'quick scan vs full scan price'],
+  priceCheapest: ['what is the cheapest plan?'],
+  priceDiff: ['difference in price between full and scan + fix?'],
+  freeTool: ['is the mcp server free', 'is the cli open source?', 'is the local mcp server free'],
+  licence: ['what license is the cli under'],
+  amountTier: ['what does the $29 scan do', 'what is included in the $99 plan'],
+  aboutCodeIs: ['what is the billing module'],
 };
 
 describe('a template cannot be widened by what a customer adds to it', () => {

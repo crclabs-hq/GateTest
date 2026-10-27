@@ -65,8 +65,9 @@ describe('(1) a question that names its fact with one distinctive word gets that
     assert.deepEqual(terms('cheapest'), ['price']);
   });
 
-  // A question about something the sheet does not cover gets the can't-answer
-  // line, whatever single word it shares with a fact.
+  // A question about something the sheet does not cover is handed to a person
+  // (default-deny, fix/support-money-escapes round 2: it used to get the
+  // can't-answer line), whatever single word it shares with a fact.
   const unrelated = [
     'Does GateTest scan COBOL?',
     'the weather in Paris tomorrow',
@@ -80,10 +81,12 @@ describe('(1) a question that names its fact with one distinctive word gets that
     'What session musicians played on the album?',
   ];
   for (const q of unrelated) {
-    it(`can't-answer, nothing cited: ${JSON.stringify(q)}`, async () => {
+    it(`a person, nothing cited: ${JSON.stringify(q)}`, async () => {
       assert.deepEqual(ids(q), []);
       const body = await statelessReply(q);
-      assert.equal(body.text.split('\n')[0], COPY.unchecked, body.text);
+      assert.equal(body.text.split('\n')[0], COPY.notUnderstood, body.text);
+      assert.equal(body.state, 'handoff');
+      assert.equal(body.handoff.reason, 'not_understood');
       assert.ok(body.text.includes(SUPPORT_EMAIL));
       assert.deepEqual(body.citations, []);
     });
@@ -95,7 +98,12 @@ describe('(1) the labelled question set: accuracy is pinned, so retrieval cannot
   // 21e534a6 answered 66/77 and was exact on 51/77; this branch answers
   // 74/77 and is exact on 67/77. A floor, not a target: raise it when a
   // change answers more, never lower it to let one in.
-  const ANSWERED_FLOOR = 74;
+  // Default-deny (fix/support-money-escapes round 2): 74 -> 73. The two
+  // questions labelled `toPerson` in tests/support-retrieval-set.json (a
+  // failed-scan question and a per-seat-fees question, both money-category
+  // facts and not anchored templates) now reach a person; the other floor,
+  // in support-retrieval-heldout.test.js, asserts the drop is only theirs.
+  const ANSWERED_FLOOR = 73;
   const EXACT_FLOOR = 67;
 
   it('is a realistic set of 60+ scored questions, including every one the review of PR 7007 named', () => {

@@ -38,10 +38,11 @@ describe('(1) no wrong fact quoted with confidence', () => {
     ['effective date of the privacy policy', 'refunds.effective'], // the REFUND policy's date
   ];
   for (const [q, was] of wrong) {
-    it(`${JSON.stringify(q)}: can't-answer, not ${was}`, async () => {
+    it(`${JSON.stringify(q)}: handed to a person (default-deny), not ${was}`, async () => {
       assert.deepEqual(ids(q), []);
       const body = await statelessReply(q);
-      assert.equal(body.text.split('\n')[0], COPY.unchecked, body.text);
+      assert.equal(body.text.split('\n')[0], COPY.notUnderstood, body.text);
+      assert.equal(body.handoff.reason, 'not_understood');
       assert.deepEqual(body.citations, []);
     });
   }

@@ -86,6 +86,127 @@ const FOREIGN_PAY = /\b(?:pag(?:o|os|ou|ue|uei|ar\w*|and\w*|ad\w*|am\w*|ament\w*
 // Paying, in CJK and Hangul (billing nouns are already money: CJK_BILLING).
 const CJK_PAY = /付费|付費|付钱|付錢|払っ|払う|払え|払い(?!戻)|지불|입금|지급/;
 
+// ------------------------------------------------- the wider signal (round 2)
+//
+// Round 2 of the review (fix/support-money-escapes, 361 variants, 173 still
+// automated) measured that a word list will never be finished. The gate is
+// now default-deny (default-deny.js): a message is answered only when it is
+// POSITIVELY understood. This signal stays as defence in depth, for the one
+// shape the gate alone cannot see — a money complaint beside a product
+// question the retrieval DOES understand ("what does the quick scan check,
+// I lost my 29"). It reads shapes of text, not a vocabulary of complaints:
+//   - any currency sign, or any money emoji, anywhere;
+//   - any currency code or "kr" beside or apart from a number;
+//   - any money stem inside the message with every non-letter taken out
+//     ("ref und", "ref.und", "refu*nd") or within one edit / with the vowels
+//     dropped ("chrged", "paymnt", "rfnd", "reeefund");
+//   - a handful of words for being wronged or for the money's place
+//     (card, bank, statement, debit, owed, stole, thief, lawsuit...).
+
+const CURRENCY_SIGN = /\p{Sc}/u;
+// Money as emoji (classify's signal). ANY pictograph is unread text to the
+// gate (UNREAD_SHAPE below): a message in emoji is not positively understood.
+const MONEY_EMOJI = /[\u{1F4B0}-\u{1F4B8}\u{1F911}\u{1FA99}\u{1F3E7}\u{1F9FE}\u{1F4B2}]/u;
+const PICTOGRAPH = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
+const CURRENCY_CODE = /(?<![a-z])(?:usd|eur|gbp|nzd|aud|cad|chf|jpy|cny|rmb|inr|sek|nok|dkk|pln|czk|huf|brl|mxn|zar|krw|sgd|hkd|thb|aed|sar|ils|rub|uah|idr|myr|vnd|twd|kr|zl|kc)(?![a-z])/i;
+const NUMBER_WORD = /\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|grand|dozen|million)\b/i;
+// A number next to the thing it counts (product facts, not money), a version,
+// a duration. Everything else that holds a digit or a number word is an amount.
+const COUNTED = String.raw`(?:modules?|checks?|repos?|repositories|languages?|files?|findings?|rules?|tools?|seats?|users?|branches|commits|lines|pages?|urls?|days?|hours?|minutes?|seconds?|months?|years?|weeks?)`;
+const SAFE_NUMBER = new RegExp([
+  String.raw`\bv\d+(?:\.(?:\d+|x))*(?![\d.])`,
+  String.raw`\b\d+\.x\b`,
+  String.raw`\b\d+\.\d+\.\d+(?:\.\d+)*(?![\d.])`,
+  String.raw`\bnode(?:\.?js)?\s+\d+(?![\d.])`,
+  // Standards and identifiers a product question names (SOC 2, ISO 27001, OWASP Top 10, Python 3, ES2022, HTTP/2, S3).
+  String.raw`\bsoc\s?[123]\b`,
+  String.raw`\biso\s?\d{4,5}\b`,
+  String.raw`\btop\s?10\b`,
+  String.raw`\b(?:python|es|vue|angular|oauth|http|html|css|ipv|utf|sha|md|base|web|mp|k8s|s3|ec2|x86)\s?\/?\d*\b(?<=\d)`,
+  String.raw`\b(?:\d+|${NUMBER_WORD.source.replace(/^\\b|\\b$/g, '')})\s+${COUNTED}\b`,
+].join('|'), 'gi');
+
+// Where the money is, and being wronged, in a few plain words. Not the gate.
+const WRONGED = /\b(?:card|cards|bank|banks|statement|debit(?:ed|s)?|credited|stole|stolen|steal|thief|thieves|theft|ripped|robbed?|swindl\w*|cheat\w*|conned?|owed|owing|settle|settled|settlement|overdue|late\s+fee|penalt(?:y|ies)|lawsuit|sue|suing|sued|lawyer|attorney|solicitor|consumer\s+rights?|small\s+claims?|rescind\w*|reclaim\w*|recover\w*|reverse[ds]?|authori[sz]e[ds]?|unauthori[sz]ed|payed|hit\s+my|took\s+my|taken\s+from|(?:give|put|take|send|bring|pay|get|want)\s+(?:it|them|that|this)\s+back|end\s+my\s+(?:plan|subscription|membership|account))\b/i;
+
+// Stems of the words a money request is made of, and the shapes a hurried or
+// hostile spelling takes. SQUASH_STEMS: 6+ letters, found inside the message
+// with everything but letters removed. SKELETONS: the consonants of a stem
+// (4+), found as a whole word ("rfnd", "chrgd", "pymnt").
+// "cancel" and "subscription" are not here: cancelling a scan and asking what a
+// subscription is are plain questions (intent.js CANCEL_NOT_MONEY, and the gate
+// keeps a subscription fact with a person unless the message is a template).
+const SQUASH_STEMS = ['refund', 'reimburse', 'charge', 'payment', 'billing', 'invoice', 'chargeback', 'credit', 'overcharge', 'transaction', 'money'];
+const SKELETONS = new Set(['rfnd', 'chrg', 'pymnt', 'bllng', 'rmbrs', 'chrgbck', 'trnsctn', 'crdt']);
+const FUZZY_STEMS = ['refund', 'charge', 'charged', 'payment', 'payments', 'billing', 'invoice', 'credit', 'money', 'overcharged'];
+// Ordinary words one edit from a stem above, and "mony"-style four-letter typos.
+const NOT_A_MISSPELLING = new Set(['change', 'changed', 'changes', 'charger', 'chargers', 'willing', 'killing', 'filling', 'milling', 'honey', 'monkey', 'pavement', 'pavements', 'credits', 'refunds']);
+const MONEY_TYPOS = new Set(['mony', 'monney', 'mnoey', 'moeny', 'monei', 'monie']);
+
+const skeletonOf = (w) => w.replace(/[aeiouy]/g, '').replace(/(.)\1+/g, '$1');
+const collapse = (w) => w.replace(/(.)\1+/g, '$1');
+
+/** Optimal-string-alignment distance, stopping past `max`. */
+function distance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...new Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/** A word that is a money stem misspelt: one edit away (five letters or more), or the stem with vowels or repeats dropped. */
+function misspeltMoneyWord(word) {
+  const w = String(word || '').toLowerCase();
+  if (!/^[a-z]+$/.test(w)) return false;
+  if (MONEY_TYPOS.has(w)) return true;
+  if (NOT_A_MISSPELLING.has(w)) return false;
+  // Vowels dropped: at most one left ("rfnd", "chrgd"), so "refined" is not "refund".
+  if (w.length >= 4 && (w.match(/[aeiou]/g) || []).length <= 1 && SKELETONS.has(skeletonOf(w))) return true;
+  const c = collapse(w);
+  if (c !== w && FUZZY_STEMS.some((s) => collapse(s) === c)) return true;
+  if (w.length < 5) return false;
+  return FUZZY_STEMS.some((s) => s.length >= 5 && distance(w, s, 1) <= 1);
+}
+
+/** Any money stem in the message with every non-letter removed, or any word that is one misspelt. */
+function hiddenMoneyStem(text) {
+  const letters = String(text || '').toLowerCase().replace(/[^a-z]+/g, '');
+  if (SQUASH_STEMS.some((s) => letters.includes(s))) return true;
+  return (String(text || '').toLowerCase().match(/[a-z]+/g) || []).some(misspeltMoneyWord);
+}
+
+/** A digit, number word or amount that is not in a context that counts a product thing or names a version. */
+function unexplainedNumber(text) {
+  const rest = String(text || '').replace(SAFE_NUMBER, ' ');
+  return /\d/.test(rest) || NUMBER_WORD.test(rest);
+}
+
+/** The wider signal (classify): shapes of text that say money, whatever words they are written in. */
+function wideSignal(text) {
+  const t = String(text || '').normalize('NFKC');
+  return CURRENCY_SIGN.test(t) || MONEY_EMOJI.test(t) || CURRENCY_CODE.test(t) || WRONGED.test(t) || hiddenMoneyStem(t);
+}
+
+/**
+ * What the GATE reads as text it did not understand (default-deny.js): a
+ * number or amount that no product-count context explains, a pictograph of any
+ * kind. A message that has one is answered only when it is a template. These
+ * are not "money signals" (a version or a stack trace is not money), so
+ * classify leaves them to the gate — which is where a message nothing
+ * understands goes to a person.
+ */
+function unreadShape(text) {
+  const t = String(text || '').normalize('NFKC');
+  return PICTOGRAPH.test(t) || unexplainedNumber(t);
+}
+
 /**
  * Does the message carry a money signal MONEY_TERMS does not already hold?
  *
@@ -94,7 +215,7 @@ const CJK_PAY = /付费|付費|付钱|付錢|払っ|払う|払え|払い(?!戻)|
  * @param {boolean} priceQuestion the message asks what something costs, in another language
  */
 function extraSignal(text, folded, priceQuestion) {
-  if (AMOUNT.test(text) || EXTRA.test(text)) return true;
+  if (AMOUNT.test(text) || EXTRA.test(text) || wideSignal(text)) return true;
   return !priceQuestion && (FOREIGN_PAY.test(folded) || CJK_PAY.test(folded));
 }
 
@@ -111,10 +232,23 @@ const METHOD = String.raw`(?:credit\s+cards?|debit\s+cards?|cards?|paypal|apple\
 
 // A thing GateTest sells, as a customer names it: "a full scan", "the Continuous plan", "scan + fix".
 const SELLS = String.raw`(?:(?:a|an|the)\s+)?(?:(?:quick|full|forensic|website|wordpress|continuous|mcp|one-time|monthly|annual|paid)\s+)*(?:scans?|reports?|plans?|tiers?|subscriptions?|scan\s*\+\s*fix|fix(?:es)?|continuous|mcp|health\s*check)`;
-const UNIT = String.raw`(?:\s+(?:per|a|each|every)\s+(?:month|year|scan|repo|repository|seat|user)|\s+monthly|\s+annually|\s+in\s+(?:dollars|usd|euros?|pounds?|eur|gbp|us\s+dollars))?`;
+const UNIT = String.raw`(?:\s+(?:per|a|each|every)\s+(?:month|year|scan|repo|repository|seat|user)|\s+monthly|\s+annually|\s+in\s+(?:dollars|usd|euros?|pounds?|eur|gbp|us\s+dollars)|\s+(?:now|today|currently|right\s+now|at\s+the\s+moment))?`;
 const FAIL = String.raw`(?:fails?|crashes|errors?|times\s+out|does\s+not\s+(?:complete|finish|start)|never\s+finishes|is\s+incomplete)`;
 // What GateTest scans FOR: its money-ish nouns name the customer's code, not the customer's money.
 const CODE_TOPIC = String.raw`(?:(?:stripe|billing|payment|charge|invoice|refund|pricing|checkout|subscription|paypal|upgrade)\s+){1,2}`;
+
+// What GateTest sells or ships, named by words from a CLOSED vocabulary: no
+// money word, amount or complaint is in it, so a message that fits is only
+// naming a product ("the hosted MCP", "scan + fix", "website scan full report").
+const IW = String.raw`(?:quick|full|forensic|nuclear|website|wordpress|continuous|mcp|hosted|health|check|cheapest|scans?|reports?|plans?|tiers?|subscriptions?|fix(?:es)?|one-time|monthly|annual|paid|server|cli|local|gatetest)`;
+const ITEM = String.raw`(?:(?:a|an|the|your|our)\s+)?${IW}(?:(?:\s*\+\s*|\s+(?:and\s+)?)${IW}){0,5}`;
+// Two named things compared: "quick scan vs full scan".
+const ITEMS = String.raw`${ITEM}(?:\s+(?:vs\.?|versus|or|and|compared\s+to)\s+${ITEM})?`;
+const WHAT_IS = String.raw`(?:(?:what(?:'s|\s+is|\s+are)|whats|show\s+me|tell\s+me|list|see|view)\s+)?`;
+// An amount as the price lists print it: "$29", "US$99", "$199.00".
+const PRICE_AMOUNT = String.raw`(?:us\s?)?\$\s?\d{2,3}(?:\.\d\d)?(?:\s*(?:usd|dollar)s?)?`;
+const OFFER_NOUN = String.raw`(?:scan|plan|tier|report|subscription)`;
+const TOOL_NAME = String.raw`(?:(?:the|a)\s+)?(?:(?:gatetest|local|hosted|free|open[- ]source)\s+)*(?:cli|command[- ]line(?:\s+tool)?|mcp(?:\s+server)?|github\s+action|action|npm\s+package|library|extension|tool|gatetest|wordpress(?:\s+(?:health\s+check|report|scan))?)`;
 
 /** Whole-message answers to a question that names a money topic without asking for money to move. */
 const ANSWER_TEMPLATES = Object.freeze({
@@ -141,13 +275,34 @@ const ANSWER_TEMPLATES = Object.freeze({
   // "how much do I pay for a full scan", "what do you charge for a quick scan", "cost of the forensic scan in dollars"
   priceAsk: new RegExp(String.raw`^(?:how\s+much\s+(?:do|would|will)\s+(?:i|we)\s+(?:have\s+to\s+)?pay\s+(?:for|per)\s+${SELLS}|what\s+(?:do|does|will)\s+you\s+charge\s+(?:for|per)\s+${SELLS}|(?:the\s+)?(?:cost|price|pricing)\s+of\s+${SELLS})${UNIT}${END}`, 'i'),
   // "is there a free scan?", "is there a free trial"
-  freeOffer: new RegExp(String.raw`^(?:is|are)\s+there\s+(?:a|any)\s+free\s+(?:scans?|trials?|credits?|months?)${END}`, 'i'),
+  freeOffer: new RegExp(String.raw`^(?:(?:is|are)\s+there\s+(?:a|an|any)\s+|(?:do|does)\s+(?:you|gatetest)\s+(?:have|offer)\s+(?:a|an|any)\s+)?free\s+(?:scans?|trials?|credits?|months?|plans?|tiers?|versions?|editions?)${END}`, 'i'),
   // "which payment processor do you use"
   processor: new RegExp(String.raw`^(?:which|what)\s+payment\s+(?:processor|provider|gateway|system|platform|service)\s+do\s+you\s+use${END}`, 'i'),
   // "what happens if the monthly payment fails" - the policy, in the third person: never "my payment"
   paymentFails: new RegExp(String.raw`^what\s+happens\s+(?:if|when)\s+(?:the|a)\s+(?:monthly\s+|subscription\s+)?payment\s+fails${END}`, 'i'),
+  // "pricing", "price list", "what are your fees", "show me all your prices"
+  priceBare: new RegExp(String.raw`^${WHAT_IS}(?:(?:all\s+)?(?:of\s+)?(?:your|the|our)\s+)?(?:(?:all\s+)?(?:prices?|pricing|fees|rates)(?:\s+list)?|(?:price|pricing)\s+list|plans?\s+(?:and|&)\s+(?:prices?|pricing)|prices?\s+(?:and|&)\s+plans?)${END}`, 'i'),
+  // "how much does it cost", "how much is a quick scan", "how much for the website report", "how much is the continuous plan per month"
+  priceHowMuch: new RegExp(String.raw`^how\s+much\s+(?:(?:is|are)\s+(?:it|that|this|everything|${ITEM})(?:\s+cost)?|(?:does|do|will|would)\s+(?:it|that|this|${ITEM})\s+cost|for\s+${ITEM}|to\s+(?:buy|get|use)\s+${ITEM})${UNIT}${END}`, 'i'),
+  // "what does a full scan cost", "what does the hosted MCP cost", "what's the cost of a quick scan"
+  priceWhatCost: new RegExp(String.raw`^what\s+(?:does|do|will|would)\s+(?:it|that|this|${ITEM})\s+cost${UNIT}${END}`, 'i'),
+  // "forensic scan price", "WordPress report cost", "monthly plan price", "cost of the forensic scan in dollars"
+  priceOf: new RegExp(String.raw`^(?:${WHAT_IS}(?:the\s+)?(?:cost|price|pricing)\s+of\s+${ITEMS}|${ITEMS}\s+(?:price|cost|pricing|fees?))${UNIT}${END}`, 'i'),
+  // "difference in price between Full and Scan + Fix"
+  priceDiff: new RegExp(String.raw`^(?:what(?:'s|\s+is)\s+the\s+)?(?:price\s+|cost\s+)?difference\s+(?:in\s+)?(?:price|cost|pricing)\s+between\s+${ITEM}\s+(?:and|vs\.?|versus)\s+${ITEM}${END}`, 'i'),
+  // "what's the cheapest plan\", "what is the cheapest scan"
+  priceCheapest: new RegExp(String.raw`^(?:what(?:'s|\s+is)|which\s+is)\s+the\s+(?:cheapest|lowest[- ]priced|least\s+expensive)\s+(?:plan|scan|tier|option|report)${END}`, 'i'),
+  // "is the MCP server free", "is the CLI free", "is the local MCP server open source", "is the full scan free", "is wordpress free"
+  freeTool: new RegExp(String.raw`^(?:is|are)\s+(?:${TOOL_NAME}|${ITEM})\s+(?:completely\s+|totally\s+|really\s+|actually\s+)?(?:free(?:\s+to\s+use)?|free\s+and\s+open[- ]source|open[- ]source|mit(?:\s+licensed)?)${END}`, 'i'),
+  // "what license is the CLI under"
+  licence: new RegExp(String.raw`^what\s+(?:licen[cs]e|licen[cs]ing)\s+(?:is|does)\s+(?:${TOOL_NAME})\s+(?:under|use|have)${END}`, 'i'),
+  // "what does the $29 scan do", "what is included in the $99 plan" (the amount is a tier's own price; default-deny.js reads it as that tier)
+  amountTier: new RegExp(String.raw`^what\s+(?:(?:does|do)\s+the\s+${PRICE_AMOUNT}\s+${OFFER_NOUN}\s+(?:do|include|check|cover|offer)|(?:is|are)\s+(?:included|covered)\s+in\s+the\s+${PRICE_AMOUNT}\s+${OFFER_NOUN}|(?:do|will)\s+i\s+get\s+(?:with|from|in)\s+the\s+${PRICE_AMOUNT}\s+${OFFER_NOUN})${END}`, 'i'),
+  // "what is the billing module"
+  aboutCodeIs: new RegExp(String.raw`^what\s+(?:is|are)\s+(?:the\s+|gatetest'?s?\s+)?${CODE_TOPIC}(?:module|checker|check|scanner|detector)s?${END}`, 'i'),
   // "what does the billing module check", "does gatetest detect stripe charge bugs"
-  aboutCode: new RegExp(String.raw`^(?:(?:what|how)\s+does\s+(?:the\s+|gatetest'?s?\s+)?${CODE_TOPIC}(?:(?:checker|scanner|detector)\s+)?(?:module|checker|check|scanner|detector)\s+(?:check|work|do|detect|find|scan)(?:\s+for)?|(?:does|can)\s+(?:gatetest|the\s+(?:cli|scanner|engine))\s+(?:detect|find|catch|check\s+for|scan\s+for|flag)\s+${CODE_TOPIC}(?:bugs?|issues?|errors?|vulnerabilities|problems?|code|integrations?|webhooks?|misconfigurations?))${END}`, 'i'),
+
+  aboutCode: new RegExp(String.raw`^(?:(?:what|how)\s+does\s+(?:the\s+|gatetest'?s?\s+)?${CODE_TOPIC}(?:(?:checker|scanner|detector)\s+)?(?:module|checker|check|scanner|detector)\s+(?:check|work|do|detect|find|scan)(?:\s+for)?|(?:does|can)\s+(?:gatetest|the\s+(?:cli|scanner|engine))\s+(?:detect|find|catch|check(?:\s+for)?|scan(?:\s+for)?|flag)\s+${CODE_TOPIC}(?:bugs?|issues?|errors?|vulnerabilities|problems?|code|integrations?|webhooks?|misconfigurations?))${END}`, 'i'),
 });
 
 /** The name of the answer-template the whole message matches, or null. */
@@ -157,4 +312,4 @@ function answerTemplate(message) {
   return null;
 }
 
-module.exports = { CANCEL_NOT_MONEY, ANSWER_TEMPLATES, answerTemplate, extraSignal, foldMixedScript, despace, leetFold, AMOUNT };
+module.exports = { CANCEL_NOT_MONEY, ANSWER_TEMPLATES, PRICE_AMOUNT, answerTemplate, extraSignal, wideSignal, unreadShape, foldMixedScript, despace, leetFold, AMOUNT };

@@ -235,7 +235,9 @@ const FOREIGN_AMBIGUOUS_LATIN = [
 // A word for money itself, in a language the rules above do not read as
 // English (GT-F.13): "dinero devuelto", "dinheiro devolta". Payment nouns
 // (pago, pagamento, Zahlung) are NOT here — "¿cómo pago?" asks how to pay.
-const FOREIGN_MONEY_NOUN = /\b(?:dinero|dinheiro|argent|geld|denaro|soldi)\b/i;
+// Round 2 (default-deny): Polish, Czech, Slovak and Scandinavian "money" joined
+// the list; the gate would send them to a person anyway, this makes it a money ticket.
+const FOREIGN_MONEY_NOUN = /\b(?:dinero|dinheiro|argent|geld|denaro|soldi|pieniadz\w*|pieniedz\w*|penez\w*|penize|peniaze|pengar|penge|penger)\b/i;
 const FOREIGN_BILLING_LATIN = /\b(?:factur\w*|fatura\w*|rechnung\w*|fattur\w*|factuur\w*|cobranca\w*|cobro|cobros|faktur\w*|platnosc\w*|odeme\w*|tagihan\w*|pembayaran\w*|hoa\s+don|thanh\s+toan)\b/i;
 
 // CJK and Hangul money stems — matched as substrings (no word boundaries).
