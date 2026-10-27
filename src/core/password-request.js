@@ -62,4 +62,34 @@ function storedFieldVersusRequest(names) {
   return `(?<![\\w$.])${field}${op}${requestPassword(names)}|${requestPassword(names)}${op}(?<![\\w$.])${field}`;
 }
 
-module.exports = { valueIsRequestPassword, boundFromRequest, storedFieldVersusRequest, NOT_A_RECORD_RE, requestPassword };
+/**
+ * Does this masked text REWRITE the request's own password with a hash — the
+ * middleware that answers a `User.create({ password: req.body.password })`
+ * written in another file (review of PR 7295, round 1)?
+ *
+ *   req.body.password = await bcrypt.hash(req.body.password, 12)
+ *   req.body = { ...req.body, password: await argon2.hash(req.body.password) }
+ *   Object.assign(req.body, { password: await hashPassword(req.body.password) })
+ *
+ * `hashCall` is src/core/password-rules.js HASH_CALL_RE, passed in: what a hash
+ * call IS has one definition and this file does not restate it. The hash must
+ * sit on the right-hand side of THAT assignment (to its `;`, or 300 characters),
+ * so a request field assigned something else, or a hash somewhere else in the
+ * file, proves nothing here. Every assignment is judged, not the first.
+ */
+function rewritesRequestPasswordWithHash(masked, names, hashCall) {
+  const field = new RegExp(`${REQ_ROOT}\\s*\\.\\s*(?:${names})\\b\\s*=(?!=)`, 'gi');
+  const whole = new RegExp(`(?:Object\\s*\\.\\s*assign\\s*\\(\\s*${REQ_ROOT}\\s*,|${REQ_ROOT}\\s*=(?!=))`, 'gi');
+  const key = new RegExp(`(?<![\\w$.])(?:${names})\\s*:\\s*`, 'gi');
+  const rhs = (from) => { const end = masked.indexOf(';', from); return masked.slice(from, end === -1 || end - from > 300 ? from + 300 : end); };
+  let m;
+  while ((m = field.exec(masked)) !== null) if (hashCall.test(rhs(m.index + m[0].length))) return true;
+  while ((m = whole.exec(masked)) !== null) {
+    const text = rhs(m.index + m[0].length);
+    key.lastIndex = 0;
+    for (let k = key.exec(text); k !== null; k = key.exec(text)) if (hashCall.test(text.slice(k.index + k[0].length, k.index + k[0].length + 160))) return true;
+  }
+  return false;
+}
+
+module.exports = { valueIsRequestPassword, boundFromRequest, storedFieldVersusRequest, NOT_A_RECORD_RE, requestPassword, rewritesRequestPasswordWithHash };

@@ -59,7 +59,7 @@
 
 const { maskSource } = require('./source-strip');
 const { findFunctions, matchForward } = require('./js-functions');
-const { valueIsRequestPassword, boundFromRequest, storedFieldVersusRequest, NOT_A_RECORD_RE } = require('./password-request');
+const { valueIsRequestPassword, boundFromRequest, storedFieldVersusRequest, NOT_A_RECORD_RE, rewritesRequestPasswordWithHash } = require('./password-request');
 
 const PASSWORD_NAME = 'password|passwd|pass|pwd';
 const PASSWORD_IDENT_RE = new RegExp(`^(?:${PASSWORD_NAME})$`, 'i');
@@ -80,18 +80,18 @@ const COMPARATOR_NAME_RE = /^(?:(?:compare|check|verify|match|validate|equals?|t
 // A hash hook / a model hashing its own credential field. Strings are masked
 // in `masked`, so `pre('save'` is read from raw at a position masked shows as
 // code; decorators and hook names survive masking.
-const HASH_HOOK_RE = /@\s*(?:BeforeInsert|BeforeUpdate)\b|\b(?:beforeCreate|beforeUpdate|beforeSave|beforeInsert|beforeValidate)\b|\.\s*pre\s*\(\s*(['"`])(?:save|validate)\1|\bthis\s*\.\s*(?:password|passwd|pwd|passwordHash)\s*=\s*(?:await\s+)?[^;\n]*(?:\b(?:bcrypt\w*|argon2\w*|scrypt\w*|pbkdf2\w*)\s*\.\s*\w+|\bhash\w*)\s*\(/g;
+const HASH_HOOK_RE = /@\s*(?:BeforeInsert|BeforeUpdate)\b|\b(?:beforeCreate|beforeUpdate|beforeSave|beforeInsert|beforeValidate|beforeChange)\b|\.\s*pre\s*\(\s*(['"`])(?:save|validate)\1|\bthis\s*\.\s*(?:password|passwd|pwd|passwordHash)\s*=\s*(?:await\s+)?[^;\n]*(?:\b(?:bcrypt\w*|argon2\w*|scrypt\w*|pbkdf2\w*)\s*\.\s*\w+|\bhash\w*)\s*\(/g;
 
-/**
- * Does this file hash a password on the MODEL / in a lifecycle hook — the
- * answer to a `repo.save({ email, password })` written in another file?
- * Pure; the caller (src/modules/security.js) asks it of every scanned file
- * and passes the repo-wide answer to `findPasswordDefects` as `repoHashes`.
- */
-function hashesPasswordOnModel(raw) {
-  const text = String(raw);
-  if (!new RegExp(PASSWORD_NAME, 'i').test(text)) return false;
-  const masked = maskSource(text);
+// Sequelize registers a hook by NAME: `User.addHook('beforeCreate', fn)`. The
+// name is a string, which the mask blanks, so it is read from the raw text at a
+// position the mask shows as code (the `.addHook(` call itself).
+const ADD_HOOK_RE = /\.\s*(?:addHook|hook)\s*\(\s*(['"`])(?:beforeCreate|beforeUpdate|beforeSave|beforeBulkCreate|beforeValidate|beforeUpsert)\1/g;
+
+const PASSWORD_TOKENS = new Set(['password', 'passwd', 'pwd']);
+const namesPassword = (name) => nameTokens(name).some((t) => PASSWORD_TOKENS.has(t));
+
+/** The hook proofs of the lifecycle-hook idioms (`@BeforeInsert`, `pre('save')`, `this.password = hash(…)`, a hook name + a hash call in the file). */
+function hashHookProof(text, masked) {
   HASH_HOOK_RE.lastIndex = 0;
   let m;
   while ((m = HASH_HOOK_RE.exec(text)) !== null) {
@@ -101,6 +101,100 @@ function hashesPasswordOnModel(raw) {
     return true;
   }
   return false;
+}
+
+/**
+ * `User.addHook('beforeCreate', async (u) => { u.password = await bcrypt.hash(…) })`
+ * — the hook name is the one string argument read here. The callback itself
+ * must hash; a callback passed by name (`addHook('beforeCreate', hashIt)`) is
+ * answered by a hash call anywhere in the file, as every other hook is.
+ * Every registration is judged, not the first.
+ */
+function addHookProof(text, masked) {
+  ADD_HOOK_RE.lastIndex = 0;
+  let m;
+  while ((m = ADD_HOOK_RE.exec(text)) !== null) {
+    if (masked[m.index] !== text[m.index]) continue;
+    const open = text.indexOf('(', m.index);
+    const close = matchBrace(masked, open);
+    if (close === -1) continue;
+    if (HASH_CALL_RE.test(masked.slice(open, close + 1))) return true;
+    if (/^\s*,\s*[A-Za-z_$][\w$]*\s*\)$/.test(text.slice(m.index + m[0].length, close + 1)) && HASH_CALL_RE.test(masked)) return true;
+  }
+  return false;
+}
+
+/** Mongoose: `password: { type: String, set: (v) => bcrypt.hashSync(v) }` — a setter on the password field that hashes. */
+function schemaSetterProof(masked) {
+  const KEY_RE = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*:\s*\{/g;
+  let m;
+  while ((m = KEY_RE.exec(masked)) !== null) {
+    if (!namesPassword(m[1])) continue;
+    const open = m.index + m[0].length - 1;
+    const close = matchBrace(masked, open);
+    const obj = close === -1 ? '' : masked.slice(open, close + 1);
+    if (/(?<![\w$.])set\s*(?::|\()/.test(obj) && HASH_CALL_RE.test(obj)) return true;
+  }
+  return false;
+}
+
+/**
+ * TypeORM: `@Column({ transformer: { to: (v) => bcrypt.hashSync(v) } }) password` (or the
+ * EntitySchema form `password: { transformer: … }`) — a column transformer that hashes,
+ * on a password-named column. A transformer on any other column proves nothing.
+ */
+function columnTransformerProof(masked) {
+  const KEY_RE = /(?<![\w$.])transformer\s*:\s*/g;
+  let m;
+  while ((m = KEY_RE.exec(masked)) !== null) {
+    const at = m.index + m[0].length;
+    const open = /^[{[(]/.test(masked.slice(at)) ? at : -1;
+    const close = open === -1 ? -1 : matchBrace(masked, open);
+    const value = close === -1 ? masked.slice(at, at + 200).split(/[,\n]/)[0] : masked.slice(open, close + 1);
+    if (!HASH_CALL_RE.test(value)) continue;
+    // The options object the transformer sits in, then what that object belongs to.
+    let depth = 0;
+    let obj = -1;
+    for (let i = m.index - 1; i >= 0; i -= 1) {
+      if (masked[i] === '}') depth += 1;
+      else if (masked[i] === '{') { if (depth === 0) { obj = i; break; } depth -= 1; }
+    }
+    if (obj === -1) continue;
+    const owner = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*:\s*$/.exec(masked.slice(Math.max(0, obj - 80), obj));
+    if (owner && namesPassword(owner[1])) return true;
+    const end = matchBrace(masked, obj);
+    const prop = end === -1 ? null : /^\s*\)\s*(?:(?:public|private|protected|readonly)\s+)*([A-Za-z_$][\w$]*)/.exec(masked.slice(end + 1, end + 120));
+    if (prop && namesPassword(prop[1])) return true;
+  }
+  return false;
+}
+
+/**
+ * Does this file hash a password on the MODEL / in a lifecycle hook / in the
+ * request pipeline — the answer to a `repo.save({ email, password })` (or
+ * `User.create({ email, password: req.body.password })`) written in another
+ * file? Pure; the caller (src/modules/security.js) asks it of every scanned
+ * file and passes the repo-wide answer to `findPasswordDefects` as
+ * `repoHashes`. The proofs, each reading a hash call through the one
+ * HASH_CALL_RE: a lifecycle hook (`@BeforeInsert`, `pre('save')`,
+ * `this.password = hash(…)`, `beforeChange`), a Sequelize `addHook('beforeCreate', …)`,
+ * a Mongoose `set:` on the password field, a TypeORM `transformer` on the
+ * password column, and middleware that rewrites `req.body.password` with a hash.
+ * A proof that throws proves nothing: the finding stays.
+ */
+function hashesPasswordOnModel(raw) {
+  const text = String(raw);
+  if (!new RegExp(PASSWORD_NAME, 'i').test(text)) return false;
+  let masked;
+  try { masked = maskSource(text); } catch { return false; }
+  const proofs = [
+    () => hashHookProof(text, masked),
+    () => addHookProof(text, masked),
+    () => schemaSetterProof(masked),
+    () => columnTransformerProof(masked),
+    () => rewritesRequestPasswordWithHash(masked, PASSWORD_NAME, HASH_CALL_RE),
+  ];
+  return proofs.some((proof) => { try { return proof(); } catch { return false; } });
 }
 
 // Identity-provider receivers: the provider stores and hashes the credential,
@@ -354,4 +448,4 @@ function findPasswordDefects(raw, opts = {}) {
   ];
 }
 
-module.exports = { findPasswordDefects, hashesPasswordOnModel, minLengthOf, enclosingFn, lineOf, COMPARATOR_NAME_RE };
+module.exports = { findPasswordDefects, hashesPasswordOnModel, minLengthOf, enclosingFn, lineOf, nameTokens, COMPARATOR_NAME_RE };

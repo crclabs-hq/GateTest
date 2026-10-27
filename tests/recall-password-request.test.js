@@ -28,7 +28,7 @@ const os = require('os');
 const SecurityModule = require('../src/modules/security');
 const LogPiiModule = require('../src/modules/log-pii');
 const AuthBypassModule = require('../src/modules/auth-bypass');
-const { findPasswordDefects } = require('../src/core/password-rules');
+const { findPasswordDefects, hashesPasswordOnModel } = require('../src/core/password-rules');
 const { boundFromRequest, valueIsRequestPassword } = require('../src/core/password-request');
 
 const rules = (src, opts) => findPasswordDefects(src, opts).map((d) => `${d.rule}:${d.line}`);
@@ -190,7 +190,117 @@ describe('GT-F.16 — a logger call with a template literal is not structured lo
     assert.deepStrictEqual(await logHits('logger.info(`using ${process.env.API_TOKEN}`);'), []);
   });
 
+  it('NEGATIVE (review of PR 7295): a chain through a label, a validation structure or an error is text, not a credential', async () => {
+    for (const hole of [
+      'errors.password', 'errors.secret', 'error.password', 'messages.password', 'labels.secret', 'user.errors.password',
+      'form.fields.password', 'schema.password', 'rules.password', 'i18n.password', 't.password', 'user.mask.password',
+      'req.body.errors.password', 'user.placeholder.password', 'fieldErrors.password', 'userSchema.password', 'err.secret',
+      'result.pass', 'validation.rules.apiKey',
+    ]) {
+      assert.deepStrictEqual(await logHits(`logger.warn(\`invalid: \${${hole}}\`);`), [], hole);
+    }
+  });
+
+  it('CONTROL PAIR: the same credential names off a root that holds a runtime value still fire', async () => {
+    for (const hole of [
+      'req.body.password', 'request.body.password', 'user.password', 'account.secret', 'session.accessToken', 'credentials.apiKey',
+      'params.password', 'input.password', 'data.refresh_token', 'userData.password', 'req.user.password', 'this.password', 'body.secret',
+    ]) {
+      assert.deepStrictEqual(await logHits(`logger.warn(\`invalid: \${${hole}}\`);`), ['error:log-pii:sensitive-interp'], hole);
+    }
+  });
+
+  it('DECISION: a configured credential read by name is a true positive (the live secret reaches the log), and a label chain beside it does not hide it', async () => {
+    assert.deepStrictEqual(await logHits('logger.info(`using ${config.secret}`);'), ['error:log-pii:sensitive-interp']);
+    assert.deepStrictEqual(await logHits('logger.info(`using ${settings.apiKey}`);'), ['error:log-pii:sensitive-interp']);
+    // every hole on the line is judged: the exempt one first, the credential second
+    assert.deepStrictEqual(await logHits('logger.info(`bad ${errors.password} then ${req.body.password}`);'), ['error:log-pii:sensitive-interp']);
+    assert.deepStrictEqual(await logHits('logger.info(`bad ${errors.password} then ${messages.secret}`);'), []);
+  });
+
   it('NEGATIVE: `// log-safe` on the line suppresses a reviewed call', async () => {
     assert.deepStrictEqual(await logHits('logger.info(`pw ${req.body.password}`); // log-safe — redacted upstream'), []);
+  });
+});
+
+// ── the hash lives in another file (review of PR 7295, finding 1) ───────────
+//
+// `User.create({ email, password: req.body.password })` is not a plaintext
+// store when the repository hashes the password somewhere else: a middleware
+// that rewrites the request, a Mongoose setter, a TypeORM transformer, a
+// Sequelize hook registered by name, a Payload hook. `hashesPasswordOnModel`
+// is the one repo-wide answer; each proof reads a hash call through
+// HASH_CALL_RE. The same gap existed for the PARAMETER form on main
+// (`create({ email, password })` with `password` a parameter): the test below
+// runs both forms through the same proofs.
+describe('GT-F.16 — a password hashed in another file answers the store (control pair per proof)', () => {
+  const H = ['bc', 'rypt'].join('');
+  const STORE = handler('await User.create({ email: req.body.email, password: req.body.password });');
+  const PARAM_STORE = 'async function register(email, password) {\n  return User.create({ email, password });\n}\n';
+  // [name, the file that hashes, the SAME shape that does not hash]
+  const PROOFS = [
+    ['middleware that rewrites req.body.password',
+      `app.use(async (req, res, next) => { req.body.password = await ${H}.hash(req.body.password, 12); next(); });\n`,
+      'app.use((req, res, next) => { req.body.password = req.body.password.trim(); next(); });\n'],
+    ['middleware that rebuilds req.body with a hashed password',
+      'app.use(async (req, res, next) => { req.body = { ...req.body, password: await argon2.hash(req.body.password) }; next(); });\n',
+      'app.use((req, res, next) => { req.body = { ...req.body, password: req.body.password.trim() }; next(); });\n'],
+    ['Object.assign onto req.body',
+      'Object.assign(req.body, { password: await hashPassword(req.body.password) });\n',
+      'Object.assign(req.body, { password: req.body.password.trim() });\n'],
+    ['Mongoose schema setter on the password field',
+      `const schema = new Schema({ email: String, password: { type: String, set: (v) => ${H}.hashSync(v, 10) } });\n`,
+      'const schema = new Schema({ email: String, password: { type: String, set: (v) => v.trim() } });\n'],
+    ['TypeORM column transformer on the password column',
+      `class User {\n  @Column({ transformer: { to: (v) => ${H}.hashSync(v, 10), from: (v) => v } })\n  password: string;\n}\n`,
+      'class User {\n  @Column({ transformer: { to: (v) => v, from: (v) => v } })\n  password: string;\n}\n'],
+    ['TypeORM EntitySchema column transformer',
+      `const User = new EntitySchema({ columns: { password: { type: String, transformer: { to: (v) => ${H}.hashSync(v) } } } });\n`,
+      'const User = new EntitySchema({ columns: { password: { type: String, transformer: { to: (v) => v } } } });\n'],
+    ['Sequelize addHook by name',
+      `User.addHook('beforeCreate', async (user) => { user.password = await ${H}.hash(user.password, 10); });\n`,
+      "User.addHook('beforeCreate', (user) => { user.email = user.email.toLowerCase(); }); // password\n"],
+    ['Sequelize addHook with a named hashing callback',
+      `function hashIt(u) { u.password = ${H}.hashSync(u.password); }\nUser.addHook('beforeUpdate', hashIt);\n`,
+      "function tidy(u) { u.email = u.email.trim(); } // password\nUser.addHook('beforeUpdate', tidy);\n"],
+    ['Payload hooks.beforeChange',
+      `const Users = { hooks: { beforeChange: [async ({ data }) => { data.password = await ${H}.hash(data.password, 10); return data; }] } };\n`,
+      'const Users = { hooks: { beforeChange: [({ data }) => data] } }; // password\n'],
+  ];
+
+  for (const [name, hashes, plain] of PROOFS) {
+    it(`${name}: the hashing file answers it; the same shape without a hash does not`, () => {
+      assert.strictEqual(hashesPasswordOnModel(hashes), true, 'hashing file');
+      assert.strictEqual(hashesPasswordOnModel(plain), false, 'twin without a hash');
+      for (const store of [STORE, PARAM_STORE]) {
+        assert.deepStrictEqual(rules(store, { repoHashes: hashesPasswordOnModel(hashes) }), [], 'quiet beside the hashing file');
+        assert.strictEqual(rules(store, { repoHashes: hashesPasswordOnModel(plain) }).length, 1, 'fires beside the twin');
+      }
+    });
+  }
+
+  it('a proof must be on the PASSWORD: a setter / transformer / request field that hashes something else proves nothing', () => {
+    assert.strictEqual(hashesPasswordOnModel(`const s = new Schema({ name: { type: String, set: (v) => ${H}.hashSync(v) }, password: { type: String } });\n`), false);
+    assert.strictEqual(hashesPasswordOnModel(`class U {\n  @Column({ transformer: { to: (v) => ${H}.hashSync(v) } })\n  nickname: string;\n  password: string;\n}\n`), false);
+    assert.strictEqual(hashesPasswordOnModel(`app.use((req, res, next) => { req.body.nickname = ${H}.hashSync(req.body.nickname); const password = 1; next(); });\n`), false);
+    assert.strictEqual(hashesPasswordOnModel(`// req.body.password = await ${H}.hash(req.body.password)\nconst password = 1;\n`), false);
+  });
+
+  it('a proof that cannot be read keeps the finding: unparseable input never reads as hashed', () => {
+    assert.strictEqual(hashesPasswordOnModel('password: { set: ('), false);
+    assert.strictEqual(hashesPasswordOnModel("User.addHook('beforeCreate', (u) => {\npassword"), false);
+  });
+
+  it('module level: the middleware in one file answers the store in another; without it the store is an error', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f16-hash-'));
+    try {
+      write(tmp, 'src/routes/signup.js', STORE);
+      write(tmp, 'src/middleware/hash.js', 'app.use((req, res, next) => { req.body.password = req.body.password.trim(); next(); });\n');
+      const open = (await run(SecurityModule, tmp)).filter((c) => /^security:plaintext-password-stored:/.test(c.name));
+      assert.deepStrictEqual(open.map((c) => c.name), ['security:plaintext-password-stored:src/routes/signup.js:2']);
+      write(tmp, 'src/middleware/hash.js', `app.use(async (req, res, next) => { req.body.password = await ${H}.hash(req.body.password, 12); next(); });\n`);
+      const closed = (await run(SecurityModule, tmp)).filter((c) => /^security:plaintext-password-stored:/.test(c.name));
+      assert.deepStrictEqual(closed.map((c) => c.name), []);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 });
