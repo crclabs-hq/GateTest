@@ -124,7 +124,7 @@ function judgeNumbers(prepared, emit, retryTimesOnly = false) {
       if (!next) emit(r.p, r.i, 'threshold removed', `coverage threshold removed: ${r.key} ${r.value}. Keep the bar and raise the coverage, or say in the commit why the bar is gone.`);
       else if (next.value < r.value) emit(next.p, next.i, 'threshold lowered', `coverage threshold lowered: ${r.key} ${r.value} -> ${next.value}. Raise the coverage instead of lowering the bar, or say in the commit why it moved.`);
     } else if (BAIL_KEYS.has(r.key) && next && next.value > r.value) {
-      emit(next.p, next.i, 'bail raised', `bail raised: ${r.key} ${r.value} -> ${next.value}. The run now tolerates more failures before it stops; say why.`);
+      emit(next.p, next.i, 'bail raised', `bail raised: ${r.key} ${r.value} -> ${next.value}. The run now tolerates more failures before it stops. Lower it back, or say in the commit why.`);
     } else if (RETRY_KEYS.has(r.key) && next && next.value > r.value) {
       emit(next.p, next.i, 'retries raised', `retries raised: ${r.key} ${r.value} -> ${next.value}. A failing test is retried until it passes; fix the flake instead.`);
     }

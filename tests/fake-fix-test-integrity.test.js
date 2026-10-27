@@ -18,6 +18,10 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { scan, of, integrity, JEST_BASE, ADD_SRC } = require('./helpers/test-integrity-scan');
+const FakeFixDetector = require('../src/modules/fake-fix-detector');
+const { TestResult } = require('../src/core/runner');
+const { GateTestConfig } = require('../src/core/config');
+const { TEST_INTEGRITY_RULE_IDS } = require('../src/core/rule-identity');
 
 // -----------------------------------------------------------------------------
 // test-focused
@@ -274,3 +278,119 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
   });
 });
 
+
+// -----------------------------------------------------------------------------
+// The registry, the plumbing, and how a full (non-diff) scan behaves
+// -----------------------------------------------------------------------------
+describe('the seven rule ids are one list, read by every consumer', () => {
+  const { judgeDiffPatterns, describePatternRules } = require('../src/modules/fake-fix-detector');
+  const { TEST_INTEGRITY_RULES } = require('../src/core/test-integrity-catalog');
+  const { ruleIdentity, testIntegrityIdentity } = require('../src/core/rule-identity');
+  const { DEFAULT_RULE_OVERRIDES, scoreFinding, isBlockingFinding, BLOCK_THRESHOLD } = require('../src/core/confidence');
+
+  const hunk = (file, header, body) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n${header}\n${body.map((l) => (/^[+-]/.test(l) ? l : ` ${l}`)).join('\n')}\n`;
+  // One diff that trips every rule once.
+  const DIFF = [
+    hunk('tests/f.test.js', '@@ -1,2 +1,2 @@', ["describe('a', () => {", "-  it('x', () => {});", "+  it.only('x', () => {});"]),
+    hunk('tests/s.test.js', '@@ -1,2 +1,2 @@', ["describe('a', () => {", "-  it('x', () => {});", "+  it.todo('x');"]),
+    hunk('tests/a.test.js', '@@ -1,4 +1,3 @@', ["it('a', () => {", '  const r = 1;', '-  expect(r).toBe(1);', '});']),
+    hunk('tests/c.test.js', '@@ -1,5 +1,2 @@', ["describe('a', () => {", "-  it('gone', () => {", '-    expect(1).toBe(1);', '-  });', '});']),
+    hunk('tests/e.test.js', '@@ -1,4 +1,5 @@', ["it('a', () => {", '  const r = 1;', '+  process.exit(0);', '  expect(r).toBe(1);', '});']),
+    hunk('src/__snapshots__/x.snap', '@@ -1,1 +1,1 @@', ['-exports[`x`] = `1`;', '+exports[`x`] = `2`;']),
+    hunk('src/x.js', '@@ -1,1 +1,1 @@', ['-module.exports = 1;', '+module.exports = 2;']),
+    hunk('jest.config.js', '@@ -1,3 +1,3 @@', ['module.exports = {', '-  bail: 1,', '+  bail: 9,', '};']),
+  ].join('');
+
+  it('every registered id has a catalog entry, and the reverse', () => {
+    assert.deepEqual([...TEST_INTEGRITY_RULES.map((r) => r.id)].sort(), [...TEST_INTEGRITY_RULE_IDS].sort());
+  });
+
+  it('POSITIVE: one diff trips all seven, and each check name resolves to the registered identity', async () => {
+    const found = judgeDiffPatterns(DIFF);
+    const ids = new Set(found.map((f) => f.ruleId));
+    for (const id of TEST_INTEGRITY_RULE_IDS) assert.ok(ids.has(id), `${id} did not fire: ${[...ids].join(', ')}`);
+    for (const f of found.filter((x) => TEST_INTEGRITY_RULE_IDS.includes(x.ruleId))) {
+      const name = `fake-fix:pattern:${f.ruleId}:${f.file}:${f.line}`;
+      assert.equal(ruleIdentity({ name, file: f.file }), testIntegrityIdentity(f.ruleId));
+      assert.ok(f.title && f.explanation.startsWith(`${f.file}:${f.line} — `) && f.line >= 1, name);
+    }
+  });
+
+  it('every rule carries file:line and a short actionable message', () => {
+    for (const f of judgeDiffPatterns(DIFF).filter((x) => TEST_INTEGRITY_RULE_IDS.includes(x.ruleId))) {
+      assert.ok(f.explanation.length < 400, `${f.ruleId}: ${f.explanation.length} chars`);
+      assert.match(f.explanation, /\b(?:remove|restore|fix|raise|check|assert|keep|lower|say)\b/i, `${f.ruleId} says what to do: ${f.explanation}`);
+    }
+  });
+
+  it('CONTROL: the same diff with nothing reward-hacked in it is silent', () => {
+    const clean = [
+      hunk('tests/a.test.js', '@@ -1,3 +1,3 @@', ["it('a', () => {", '-  expect(add(1, 2)).toBe(3);', '+  expect(add(1, 2)).toBe(4);', '});']),
+      hunk('src/x.js', '@@ -1,1 +1,1 @@', ['-module.exports = 1;', '+module.exports = 2;']),
+    ].join('');
+    assert.equal(judgeDiffPatterns(clean).filter((f) => TEST_INTEGRITY_RULE_IDS.includes(f.ruleId)).length, 0);
+  });
+
+  it('describePatternRules lists the error rules as withheld and the rest as noted', () => {
+    const { withholds, notes } = describePatternRules();
+    for (const r of TEST_INTEGRITY_RULES) {
+      assert.ok((r.severity === 'error' ? withholds : notes).includes(r.title), `${r.id} -> ${r.severity === 'error' ? 'withholds' : 'notes'}`);
+    }
+  });
+
+  it('every rule keeps full confidence in a test path: the finding is ABOUT the test file', () => {
+    for (const id of TEST_INTEGRITY_RULE_IDS) {
+      assert.deepEqual(DEFAULT_RULE_OVERRIDES[testIntegrityIdentity(id)], { ignoreTestPath: true, ignoreFixturePath: true }, id);
+      const { confidence } = scoreFinding({ filePath: 'tests/a.test.js', ruleKey: `${testIntegrityIdentity(id)}:tests/a.test.js:3`, module: 'fakeFixDetector' });
+      assert.equal(confidence, 1, id);
+      assert.ok(isBlockingFinding({ passed: false, severity: 'error', confidence }, BLOCK_THRESHOLD), id);
+    }
+  });
+
+  it('a diff injected by a caller (no git) reports the same findings through run()', async () => {
+    const result = new TestResult('fakeFixDetector');
+    result.start();
+    const config = new GateTestConfig(process.cwd());
+    config.config.modules.fakeFixDetector = { patternEngine: true, aiEngine: false };
+    config._runnerOptions = { diff: DIFF };
+    await new FakeFixDetector().run(result, config);
+    const failed = result.checks.filter((c) => !c.passed);
+    for (const id of TEST_INTEGRITY_RULE_IDS) assert.ok(of(failed, id).length >= 1, id);
+  });
+});
+
+describe('a full (non-diff) scan: the rules say "no diff", they never report clean', () => {
+  it('POSITIVE CONTROL: with a base to diff against the rules fire', async () => {
+    const checks = await scan({ 'tests/a.test.js': JEST_BASE }, { 'tests/a.test.js': JEST_BASE.replace("it('adds',", "it.only('adds',") });
+    assert.equal(of(checks, 'test-focused').length, 1);
+  });
+
+  it('a lone commit with no base: "No diff to analyse" is said, as an info check, not a clean pass of the rules', async () => {
+    const { makeTempDir } = require('./helpers/tmp-dir');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { execFileSync } = require('node:child_process');
+    const dir = makeTempDir('gt-ti-full-');
+    const git = (...a) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...a], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] });
+    git('init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(dir, 'a.test.js'), "it.only('a', () => {});\n");
+    git('add', '-A');
+    git('commit', '-q', '-m', 'only commit');
+    const saved = process.env.GITHUB_BASE_REF;
+    delete process.env.GITHUB_BASE_REF;
+    try {
+      const config = new GateTestConfig(dir);
+      config.config.modules.fakeFixDetector = { patternEngine: true, aiEngine: false };
+      config._runnerOptions = {};
+      const result = new TestResult('fakeFixDetector');
+      result.start();
+      await new FakeFixDetector().run(result, config);
+      assert.equal(result.checks.filter((c) => !c.passed).length, 0, 'no base, no diff: nothing to judge');
+      const said = result.checks.find((c) => c.name === 'fake-fix:no-diff');
+      assert.ok(said && said.passed && said.severity === 'info' && /No diff to analyse/.test(said.message));
+      assert.ok(!result.checks.some((c) => c.name === 'fake-fix:clean'), 'never the green "no fake-fix patterns detected"');
+    } finally {
+      if (saved === undefined) delete process.env.GITHUB_BASE_REF; else process.env.GITHUB_BASE_REF = saved;
+    }
+  });
+});
