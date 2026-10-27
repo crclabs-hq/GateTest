@@ -88,6 +88,7 @@ const OPTIONAL = [
   "GLUECRON_OAUTH_CLIENT_SECRET", "GLUECRON_OAUTH_BASE_URL",
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
+  "GATETEST_SCAN_CONCURRENCY",
   // Added 2026-09-30 by the catalogue drift test: credentials the web app
   // already reads that no list named, so the secrets panel could not show them.
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
@@ -159,6 +160,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "ROLLBAR_READ_TOKEN", why: "production-error correlation skips Rollbar" },
   { name: "GATETEST_FIX_MODEL", why: "fix model override — unset uses the engine default" },
   { name: "CONTINUOUS_AI_BUDGET_USD", why: "Continuous tier monthly AI allowance — unset defaults to 10 USD" },
+  { name: "GATETEST_SCAN_CONCURRENCY", why: "hosted scans the box runs at once (scan_slots in scan-queue-store.js) — unset, blank or invalid uses 2, values above 32 are clamped; a bad value never stops the queue" },
   { name: "GITHUB_WEBHOOK_SECRET", why: "GitHub App webhook deliveries (/api/webhook) are refused with 503 — no push/PR scans from GitHub" },
   { name: "GITHUB_MARKETPLACE_WEBHOOK_SECRET", why: "GitHub Marketplace purchase webhook fails closed with 503" },
   { name: "GITHUB_TOKEN", why: "server GitHub token for fleet scans, build status and the watch tick (GATETEST_GITHUB_TOKEN is tried first in some routes)" },
