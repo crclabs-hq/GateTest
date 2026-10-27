@@ -1,0 +1,320 @@
+// =============================================================================
+// SUPPORT — a payment card number is never stored, mailed or shown (PCI)
+// =============================================================================
+// Before: "my card is 4242 4242 4242 4242" was stored as typed in
+// support_messages and quoted as typed in the ticket mail, the Ops ticket
+// summary and the admin escalation list. The one redactor
+// (lib/feedback-redact.js, which the support store already used for e-mail
+// addresses) now also removes a Luhn-valid 13-19 digit number and the CVV /
+// expiry written next to it, and the store, the ticket and both reads call it.
+//
+// Control pairs: every blocked shape beside the look-alikes that must stay
+// (a Luhn-invalid number, a timestamp, a phone number, an order id, "node 18").
+// Test card numbers are the documented processor ones, built at runtime.
+// =============================================================================
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { redactCardData, redactFeedbackText, luhnValid } = require('../website/app/lib/feedback-redact');
+const { handleChat, AGENT_ENABLED_ENV } = require('../website/app/lib/support/chat-handler');
+const { buildTicket } = require('../website/app/lib/support/ticket');
+const { buildSupport } = require('../website/app/lib/ops-app/support');
+const store = require('../website/app/lib/support/store');
+const adminReport = require('../website/app/lib/support/admin-report');
+const { supportSql } = require('./helpers/support-sql');
+const { scriptedFetch } = require('./helpers/support-deps');
+const { RateLimiter, PRESETS } = require('../lib/rate-limit');
+
+const NOW = new Date('2026-10-27T09:00:00Z');
+const SECRET = 'test-session-secret-not-real'; // gluecron:allow-secret
+const CARD = '[redacted-card]';
+
+// The documented test numbers, assembled so no literal sits in the source.
+const RAW = ['4242424242424242', '4000056655665556', '5555555555554444', '378282246310005'];
+const GROUPS = {
+  '4242424242424242': [4, 4, 4, 4], '4000056655665556': [4, 4, 4, 4], '5555555555554444': [4, 4, 4, 4], '378282246310005': [4, 6, 5],
+};
+const spaced = (n, sep) => { const g = GROUPS[n]; let i = 0; return g.map((len) => { const s = n.slice(i, i + len); i += len; return s; }).join(sep); };
+const FORMS = RAW.flatMap((n) => [['spaces', n, spaced(n, ' ')], ['dashes', n, spaced(n, '-')], ['plain', n, n]]);
+
+/** Independent of the redactor under test: every Luhn-valid 13-19 digit window in a string's digit groups. */
+function luhnRunsIn(text) {
+  const found = [];
+  for (const m of String(text).matchAll(/\d+(?:[  -]\d+)*/g)) {
+    const groups = [...m[0].matchAll(/\d+/g)].map((g) => g[0]);
+    for (let a = 0; a < groups.length; a++) {
+      let d = '';
+      for (let b = a; b < groups.length && d.length + groups[b].length <= 19; b++) {
+        d += groups[b];
+        if (d.length >= 13 && luhnValid(d)) found.push(d);
+      }
+    }
+  }
+  return found;
+}
+
+function mail() {
+  const sent = [];
+  const deliver = async (m) => { sent.push(m); return { ok: true, id: `m${sent.length}` }; };
+  deliver.sent = sent;
+  return deliver;
+}
+const env = () => ({ SESSION_SECRET: SECRET, GATETEST_SALES_PAUSED: '0', [AGENT_ENABLED_ENV]: '1' });
+const limiter = () => new RateLimiter({ ...PRESETS.chat, now: () => NOW.getTime() });
+let ipCounter = 0;
+function turn(sql, body, deliver = mail()) {
+  ipCounter += 1;
+  const ip = `203.0.113.${ipCounter % 250}`;
+  const now = new Date(NOW.getTime() + ipCounter * 61_000);
+  return handleChat({ body, session: null, clientIp: () => ip, env: env(), getSql: () => sql, deliver, statelessLimiter: limiter(), fetch: scriptedFetch([]), now });
+}
+const userTurns = (sql) => sql.state.messages.filter((m) => m.role === 'user').map((m) => m.content);
+
+describe('the card redactor: what goes', () => {
+  for (const [shape, n, typed] of FORMS) {
+    it(`${n.slice(0, 4)}…${n.slice(-4)} typed with ${shape}`, () => {
+      assert.equal(redactCardData(typed), CARD);
+      assert.equal(redactCardData(`my card is ${typed} please help`), `my card is ${CARD} please help`);
+      assert.ok(!redactFeedbackText(`pay with ${typed}.`).includes(n.slice(0, 6)));
+    });
+  }
+
+  it('a card with its expiry and CVV is one redaction, whichever way round', () => {
+    const n = spaced(RAW[0], ' ');
+    for (const typed of [
+      `${n} exp 12/28 cvv 123`, `${n}, expiry 12/2028, cvc 123`, `${n} 12/28`, `cvv 123 exp 12/28 ${n}`,
+      `card: ${n} (exp: 12 / 28, CVV: 1234)`, `${n} expires 12-28 security code 123`,
+    ]) {
+      const out = redactCardData(typed);
+      assert.ok(out.includes(CARD), typed);
+      assert.ok(!/12\s*[/-]\s*(28|2028)|\b1234?\b/.test(out.replace(/\[redacted-card\]/g, '')), `${typed} -> ${out}`);
+    }
+    assert.equal(redactCardData(`card ${n} exp 12/28 cvv 123 thanks`), `card ${CARD} thanks`);
+  });
+
+  it('two cards in one message are both redacted, and a stray number in front does not shield one', () => {
+    assert.equal(redactCardData(`${spaced(RAW[0], ' ')} ${spaced(RAW[2], ' ')}`), `${CARD} ${CARD}`);
+    assert.ok(!luhnRunsIn(redactCardData(`order 12345 ${spaced(RAW[0], ' ')} x`)).length);
+    assert.ok(!luhnRunsIn(redactCardData(`${RAW[1]} and ${RAW[3]}`)).length);
+  });
+
+  it('a labelled CVV is authentication data even with no number beside it', () => {
+    assert.equal(redactCardData('my cvv is 123'), `my ${CARD}`);
+  });
+
+  it('redactFeedbackText (the feedback loop and the support turn) uses the same path', () => {
+    assert.equal(redactFeedbackText(`card ${spaced(RAW[0], ' ')} exp 12/28`), `card ${CARD}`);
+  });
+});
+
+describe('the card redactor: what stays (the transcript stays useful)', () => {
+  const stays = [
+    ['a Luhn-invalid 16-digit number', '4242 4242 4242 4243'],
+    ['a Luhn-invalid 16-digit number, no separators', '4242424242424241'],
+    ['a 13-digit timestamp', '1730000000000'],
+    ['a phone number', 'call me on +64 21 123 4567'],
+    ['a long phone number with dashes', 'ring 0800-123-456'],
+    ['an order id', 'order 4411 is missing'],
+    ['a version', 'we run node 18'],
+    ['a date', 'it broke on 2026-10-25 at 09:00'],
+    ['an expiry with no card beside it', 'my plan expires 12/28'],
+    ['a 20-digit id', 'ref 12345678901234567890'],
+  ];
+  for (const [name, text] of stays) {
+    it(name, () => {
+      assert.equal(redactCardData(text), text);
+      assert.equal(redactFeedbackText(text), text);
+    });
+  }
+
+  it('the detector the sweep uses finds a card in every form (positive control for the sweep)', () => {
+    for (const [, n, typed] of FORMS) assert.deepEqual(luhnRunsIn(typed), [n]);
+    assert.deepEqual(luhnRunsIn('order 4411, node 18, 1730000000000'), []);
+  });
+
+  it('non-string input is not a crash', () => {
+    assert.equal(redactCardData(null), '');
+    assert.equal(redactCardData(undefined), '');
+  });
+});
+
+describe('stored turns (support_messages)', () => {
+  it('a card typed into chat is stored redacted, in the user turn, for every shape', async () => {
+    const sql = supportSql();
+    for (const [shape, n, typed] of FORMS) {
+      const r = await turn(sql, { message: `my card is ${typed}, can you check it` });
+      assert.equal(r.status, 200, shape);
+    }
+    const stored = userTurns(sql);
+    assert.equal(stored.length, FORMS.length);
+    for (const t of stored) { assert.ok(t.includes(CARD), t); assert.deepEqual(luhnRunsIn(t), [], t); }
+    for (const [, n] of FORMS) assert.ok(!JSON.stringify(sql.state.messages).includes(n), 'the plain number appears nowhere');
+  });
+
+  it('card plus expiry plus CVV is stored as one redaction', async () => {
+    const sql = supportSql();
+    await turn(sql, { message: `charge ${spaced(RAW[1], ' ')} exp 12/28 cvv 123 please` });
+    assert.deepEqual(userTurns(sql), [`charge ${CARD} please`]);
+  });
+
+  it('look-alikes are stored as typed', async () => {
+    const sql = supportSql();
+    const messages = ['order 4411 is missing', 'we run node 18 on the box', 'it failed at 1730000000000', `ref ${'4242 4242 4242 4243'}`];
+    for (const message of messages) await turn(sql, { message });
+    assert.deepEqual(userTurns(sql), messages);
+  });
+
+  it('the store itself refuses a card, whoever calls it (assistant turns too)', async () => {
+    const sql = supportSql();
+    await store.ensureSupportSchema(sql);
+    const id = await store.createConversation(sql, { channel: 'web', ownerKey: null, contactEmail: null, ipKey: 'ip:x', now: NOW });
+    await store.appendMessage(sql, { conversationId: id, role: 'user', content: `card ${RAW[0]}`, now: NOW });
+    await store.appendMessage(sql, { conversationId: id, role: 'assistant', content: `you typed ${spaced(RAW[2], '-')}`, now: NOW });
+    assert.deepEqual(sql.state.messages.map((m) => m.content), [`card ${CARD}`, `you typed ${CARD}`]);
+  });
+
+  it('a row stored before this fix is redacted on the way out of historyOf', async () => {
+    const sql = supportSql();
+    await store.ensureSupportSchema(sql);
+    const id = await store.createConversation(sql, { channel: 'web', ownerKey: null, contactEmail: null, ipKey: 'ip:x', now: NOW });
+    sql.state.messages.push({ id: 99, conversation_id: id, created_at: NOW, role: 'user', content: `old ${RAW[0]}`, state: null, model_state: null, citations: null });
+    assert.deepEqual(await store.historyOf(sql, id), [{ role: 'user', content: `old ${CARD}` }]);
+  });
+});
+
+describe('the model is never sent a card', () => {
+  it('the message the engine and the model see carries [redacted-card]', async () => {
+    const sql = supportSql();
+    const seen = [];
+    const fetchSpy = async (url, init) => { seen.push(String(init && init.body)); throw new Error('no network in tests'); };
+    ipCounter += 1;
+    const e = { ...env(), ANTHROPIC_API_KEY: 'k', GATETEST_SUPPORT_DAILY_AI_BUDGET_USD: '10' }; // gluecron:allow-secret
+    await handleChat({
+      body: { message: `how do I fix my scan, my card is ${spaced(RAW[0], ' ')}` }, session: null, clientIp: () => '198.51.100.9', env: e,
+      getSql: () => sql, deliver: mail(), statelessLimiter: limiter(), fetch: fetchSpy, now: NOW,
+    });
+    for (const body of seen) assert.deepEqual(luhnRunsIn(body), [], 'a request to the model carried a card');
+  });
+});
+
+describe('the ticket mail (support@)', () => {
+  it('a hand-off with a card in the conversation mails it redacted: subject, body, every turn', async () => {
+    const sql = supportSql();
+    const deliver = mail();
+    const r = await turn(sql, { message: `Can I talk to a person? My card ${spaced(RAW[3], ' ')} exp 01/29 cvv 1234 was declined`, contactEmail: 'c@example.com' }, deliver);
+    assert.equal(r.body.handoff.ticket, 'filed');
+    assert.equal(deliver.sent.length, 1);
+    const m = deliver.sent[0];
+    assert.ok(m.text.includes(CARD), m.text);
+    assert.deepEqual(luhnRunsIn(`${m.subject}\n${m.text}`), []);
+    assert.ok(!/01\/29|1234/.test(m.text), 'expiry and CVV are gone from the mail');
+  });
+
+  it('buildTicket redacts on its own, for a transcript that was never redacted (user and agent turns)', () => {
+    const t = buildTicket({
+      conversationId: 'sc_x', channel: 'web', reason: 'requested', contactEmail: 'c@example.com', signedIn: false,
+      transcript: [{ role: 'user', content: `pay ${RAW[0]} exp 12/28\nline two ${spaced(RAW[1], '-')}` }, { role: 'assistant', content: `I see ${spaced(RAW[2], ' ')}` }],
+    });
+    assert.deepEqual(luhnRunsIn(t.text), []);
+    assert.ok(t.text.includes(`> pay ${CARD}`));
+    assert.ok(t.text.includes(`> line two ${CARD}`), 'the quoting keeps its line structure');
+  });
+
+  it('buildTicket leaves ids and numbers that fail Luhn as they were', () => {
+    const t = buildTicket({
+      conversationId: 'sc_x', channel: 'web', reason: 'requested', signedIn: false,
+      transcript: [{ role: 'user', content: 'order 4411, node 18, 1730000000000, 4242 4242 4242 4243' }],
+    });
+    assert.ok(t.text.includes('> order 4411, node 18, 1730000000000, 4242 4242 4242 4243'));
+  });
+});
+
+describe('what the Ops app and the admin report show', () => {
+  const ON = { GATETEST_SUPPORT_AGENT_ENABLED: '1' };
+
+  it('the Ops ticket summary is redacted even when the stored first message is not (a pre-fix row)', async () => {
+    const row = { id: 'sc_aaaaaaaaaaaaaaaaaaaaaa', ticket_status: 'filed', at: NOW, contact_email: 'j@example.com', first_message: `refund me, card ${spaced(RAW[0], ' ')} exp 12/28` };
+    const sql = async (strings) => {
+      const text = strings.join('?').replace(/\s+/g, ' ').trim();
+      if (/^SELECT c\.id, c\.ticket_status/.test(text)) return [row];
+      if (/^SELECT ticket_status, COUNT/.test(text) || /^SELECT rating, COUNT/.test(text)) return [];
+      throw new Error(`unhandled ${text.slice(0, 60)}`);
+    };
+    const out = await buildSupport({ sql, env: ON, now: NOW });
+    assert.equal(out.tickets[0].summary, `refund me, card ${CARD}`);
+  });
+
+  it('the Ops ticket summary keeps look-alikes', async () => {
+    const row = { id: 'sc_bbbbbbbbbbbbbbbbbbbbbb', ticket_status: 'filed', at: NOW, contact_email: null, first_message: 'order 4411 on node 18 at 1730000000000' };
+    const sql = async (strings) => {
+      const text = strings.join('?').replace(/\s+/g, ' ').trim();
+      if (/^SELECT c\.id, c\.ticket_status/.test(text)) return [row];
+      return [];
+    };
+    const out = await buildSupport({ sql, env: ON, now: NOW });
+    assert.equal(out.tickets[0].summary, row.first_message);
+  });
+
+  it('the Ops summary reads the stored (already redacted) turn for a conversation filed through the handler', async () => {
+    const sql = supportSql();
+    await turn(sql, { message: `Can I talk to a person? card ${spaced(RAW[0], '-')}`, contactEmail: 'c@example.com' });
+    const [conv] = [...sql.state.conversations.values()];
+    const first = sql.state.messages.find((m) => m.conversation_id === conv.id && m.role === 'user').content;
+    assert.deepEqual(luhnRunsIn(first), []);
+  });
+
+  it('the admin escalation list is redacted on read', async () => {
+    const sql = supportSql();
+    await turn(sql, { message: 'Can I talk to a person?', contactEmail: 'c@example.com' });
+    const [conv] = [...sql.state.conversations.values()];
+    sql.state.messages.find((m) => m.conversation_id === conv.id && m.role === 'user').content = `old row ${RAW[0]}`;
+    const rep = await adminReport.supportReport({ sql, env: env(), now: NOW });
+    const recent = rep.escalations.recent;
+    assert.ok(recent.length > 0, 'the escalation is listed');
+    for (const e of recent) assert.deepEqual(luhnRunsIn(e.firstMessage || ''), []);
+    assert.ok(recent.some((e) => e.firstMessage === `old row ${CARD}`));
+  });
+});
+
+describe('sweep: nothing the support tests type is stored with a Luhn-valid 13-19 digit run', () => {
+  /** Every string in every support corpus, recursively. */
+  function strings(v, out = []) {
+    if (typeof v === 'string') out.push(v);
+    else if (Array.isArray(v)) v.forEach((x) => strings(x, out));
+    else if (v && typeof v === 'object') Object.values(v).forEach((x) => strings(x, out));
+    return out;
+  }
+  const dir = __dirname;
+  const corpora = fs.readdirSync(dir).filter((f) => /^support-.*\.json$/.test(f));
+  const corpus = [...new Set(corpora.flatMap((f) => strings(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')))))]
+    .filter((s) => s.length > 0 && s.length <= 400);
+
+  it('finds the corpora (the sweep is not vacuous)', () => {
+    assert.ok(corpora.length >= 3, corpora.join(','));
+    assert.ok(corpus.length >= 100, `${corpus.length} messages`);
+  });
+
+  it('every corpus message, bare and with a card typed into it, stored through the handler', async () => {
+    const sql = supportSql();
+    const typed = [];
+    corpus.forEach((q, i) => {
+      typed.push(q);
+      const [, , shaped] = FORMS[i % FORMS.length];
+      typed.push(`${q} my card is ${shaped} exp 12/28 cvv 123`);
+    });
+    // Bounded: the shared per-IP limiter is rotated per turn, so every one is accepted.
+    for (const message of typed) {
+      const r = await turn(sql, { message, contactEmail: 'sweep@example.com' });
+      assert.ok(r.status === 200 || r.status === 429, `${r.status} for ${message.slice(0, 40)}`);
+    }
+    assert.ok(sql.state.messages.length >= typed.length, 'turns were stored');
+    for (const m of sql.state.messages) {
+      assert.deepEqual(luhnRunsIn(m.content), [], `${m.role}: ${m.content.slice(0, 80)}`);
+    }
+    const withCard = sql.state.messages.filter((m) => m.role === 'user' && m.content.includes(CARD));
+    assert.ok(withCard.length >= corpus.length, 'the card-bearing variants were redacted, not dropped');
+  });
+});

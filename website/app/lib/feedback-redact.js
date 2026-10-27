@@ -58,6 +58,84 @@ const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi;
 const LONG_OPAQUE_RE = /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{40,}\b/g;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
+// Payment cards (PCI: a card number is never stored, mailed or logged). A
+// candidate is a run of digit groups joined by a single space, dash or
+// no-break space; it is a card only when 13-19 of its digits, starting and
+// ending on a group boundary, pass the Luhn check. A long number that fails
+// Luhn (order id, timestamp, phone) is prose and stays.
+const CARD_RUN_RE = /\d+(?:[  -]\d+)*/g;
+// Card data written next to a number: a labelled CVV/CVC or expiry.
+const CARD_CUE = String.raw`(?:cvv2?|cvc2?|security\s+code|exp(?:iry|iration|ires)?(?:\s+date)?)`;
+const CARD_CUE_VALUE = String.raw`${CARD_CUE}\s*(?:is|[:=#])?\s*(?:\d{1,2}\s*[/-]\s*\d{2,4}|\d{3,4})(?!\d)`;
+const CARD_SIDE = String.raw`[\s,;:/(-]*(?:and\s+)?${CARD_CUE_VALUE}`;
+const CARD_BARE_EXPIRY = String.raw`[\s,;(]*(?:0[1-9]|1[0-2])\s*/\s*(?:\d{4}|\d{2})(?!\d)`;
+const CARD_AFTER_RE = new RegExp(String.raw`^(?:${CARD_SIDE}|${CARD_BARE_EXPIRY})+`, 'i');
+const CARD_BEFORE_RE = new RegExp(String.raw`(?:\b${CARD_CUE_VALUE}[\s,;:/-]*(?:and\s+)?)+$`, 'i');
+// A labelled CVV is authentication data wherever it appears, card number or not.
+const CVV_ALONE_RE = /\b(?:cvv2?|cvc2?|security\s+code)\s*(?:is|[:=#])?\s*\d{3,4}(?!\d)/gi;
+
+/** Luhn check over a string of ASCII digits. */
+function luhnValid(digits) {
+  let sum = 0;
+  let dbl = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = digits.charCodeAt(i) - 48;
+    if (dbl) { d *= 2; if (d > 9) d -= 9; }
+    sum += d;
+    dbl = !dbl;
+  }
+  return sum % 10 === 0;
+}
+
+/**
+ * Absolute [start, end) spans of the digit-group runs inside one candidate
+ * that pass Luhn at 13-19 digits. Every valid window counts and overlapping
+ * windows merge: a stray leading group ("order 12345 4242 ...") that happens
+ * to make a shorter window valid can never leave part of the real card
+ * showing.
+ */
+function cardSpansIn(run, offset) {
+  const groups = [...run.matchAll(/\d+/g)].map((m) => ({ start: offset + m.index, end: offset + m.index + m[0].length, digits: m[0] }));
+  const spans = [];
+  for (let a = 0; a < groups.length; a++) {
+    let digits = '';
+    for (let b = a; b < groups.length && digits.length + groups[b].digits.length <= 19; b++) {
+      digits += groups[b].digits;
+      if (digits.length < 13 || !luhnValid(digits)) continue;
+      const last = spans[spans.length - 1];
+      if (last && groups[a].start <= last[1]) last[1] = Math.max(last[1], groups[b].end);
+      else spans.push([groups[a].start, groups[b].end]);
+    }
+  }
+  return spans;
+}
+
+/**
+ * Replace every payment-card number (and the CVV / expiry written next to
+ * it) with [redacted-card]. The ONE card redactor: redactFeedbackText runs it
+ * for the feedback and support-turn path, and the support store, the ticket
+ * mail and the Ops reads call it on whatever they persist, send or show. It
+ * collapses no whitespace and caps no length — callers keep their layout.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function redactCardData(raw) {
+  const s = typeof raw === 'string' ? raw : String(raw == null ? '' : raw);
+  const spans = [];
+  for (const m of s.matchAll(CARD_RUN_RE)) spans.push(...cardSpansIn(m[0], m.index));
+  let out = '';
+  let last = 0;
+  spans.forEach(([start, end], i) => {
+    const before = CARD_BEFORE_RE.exec(s.slice(last, start));
+    const after = CARD_AFTER_RE.exec(s.slice(end));
+    const limit = i + 1 < spans.length ? spans[i + 1][0] : s.length;
+    out += s.slice(last, before ? start - before[0].length : start) + '[redacted-card]';
+    last = Math.min(after ? end + after[0].length : end, limit);
+  });
+  return (out + s.slice(last)).replace(CVV_ALONE_RE, '[redacted-card]');
+}
+
 /**
  * Strip anything that looks like a credential or an e-mail address, then
  * cap the result. Returns null for empty / non-string input.
@@ -75,6 +153,7 @@ function redactFeedbackText(raw) {
   s = s.replace(URL_USERINFO_RE, '$1[redacted]@');
   s = s.replace(IDENTIFIER_KEYED_RE, '$1=[redacted]');
   s = s.replace(EMAIL_RE, '[redacted-email]');
+  s = redactCardData(s);
   s = s.replace(LONG_OPAQUE_RE, '[redacted]');
   s = s.replace(/\s+/g, ' ').trim();
   if (!s) return null;
@@ -130,6 +209,8 @@ function validateFeedbackBody(body) {
 
 module.exports = {
   redactFeedbackText,
+  redactCardData,
+  luhnValid,
   validateFeedbackBody,
   MAX_TEXT_LEN,
   RATINGS,
