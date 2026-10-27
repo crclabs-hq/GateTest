@@ -19,6 +19,7 @@
 const SHEET = require('../../data/support-facts.json');
 const { factClaims } = require('./numbers');
 const { salesPaused, SALES_PAUSED_MESSAGE, SALES_OPEN_LINE } = require('../sales-pause');
+const { payQuestionKind } = require('./intent');
 
 const STOPWORDS = new Set((
   'a an and are as at be but by can could do does did for from get got had has have how i if in into is it its ' +
@@ -30,7 +31,13 @@ const STOPWORDS = new Set((
   'hi hello hey hiya thanks thank cheers wondering wonder question there ' +
   // "Does it work with X?": no fact is ABOUT working, but one says "work"
   // in passing, and "Does the scan work offline?" quoted it.
-  'work works working worked'
+  'work works working worked ' +
+  // Contractions split at the apostrophe leave a stem that is not a word
+  // ("doesn't" -> "doesn"), which counted as a term no fact has (GT-F.13).
+  'doesn didn don isn aren wasn weren won wouldn couldn shouldn hasn haven hadn ' +
+  // Asking for a list of what the sheet holds: "show me all your prices",
+  // "price list". The thing asked for is the other word.
+  'all every show list'
 ).split(' '));
 
 /**
@@ -54,7 +61,21 @@ const GENERIC = new Set(['plan', 'version', 'tier', 'option', 'edition', 'packag
  * charges are refund facts, not prices.
  */
 const PRICE_PHRASES = /\b(?:how much|charge for|charges for)\b/g;
+// A policy's start date is asked as "take effect" / "come into effect"; the
+// fact's title says "effective" (GT-F.13). Folded like PRICE_PHRASES, on
+// both sides. A login is a sign-in, which is what the session facts say.
+const EFFECT_PHRASES = /\b(?:takes?|taking|took|comes?|coming|came|goes|going|went|go)\s+(?:in)?(?:to\s+)?effect\b/g;
+const LOGIN_PHRASES = /\b(?:logins?|log-in|signins?|sign-in)\b/g;
+// How long a session lasts, asked as its timeout or expiry. Only beside a
+// session / login / sign-in: a bare "timeout" or "expire" ("does my API key
+// expire") says nothing about sessions and quoted the AI retention fact.
+const SESSION_NOUN = String.raw`(?:session|login|log[- ]?in|sign[- ]?in)s?`;
+const SESSION_EXPIRY = new RegExp(String.raw`\b(?:${SESSION_NOUN}\s+(?:time[- ]?outs?|expir\w+|validity)|(?:time[- ]?outs?|expir\w+)\s+(?:of\s+)?(?:the\s+|my\s+|a\s+)?${SESSION_NOUN})\b`, 'g');
 const SYNONYMS = Object.freeze({
+  // A scan "finishing" is it completing (GT-F.13): the word the fact's title
+  // uses. It opens nothing by itself (coverage still needs two of the
+  // question's words).
+  finish: 'complete',
   cost: 'price', pric: 'price', fee: 'price', pay: 'price',
   // "the cheapest plan" asks for prices.
   cheap: 'price', cheaper: 'price', cheapest: 'price', expensive: 'price',
@@ -81,6 +102,9 @@ function terms(text) {
   return String(text || '')
     .toLowerCase()
     .replace(PRICE_PHRASES, ' price ')
+    .replace(EFFECT_PHRASES, ' effective ')
+    .replace(SESSION_EXPIRY, ' session long ')
+    .replace(LOGIN_PHRASES, ' sign in ')
     .replace(/[^a-z0-9+$]+/g, ' ')
     .split(' ')
     // A lone letter ("what's" → "what", "s") says nothing about the question.
@@ -211,6 +235,14 @@ function retrieve(question, { limit = 4, extra = [] } = {}) {
   const q = terms(question);
   if (q.length === 0) return [];
   const pool = [...index(), ...extra.map(indexFact)];
+  // How to pay (GT-F.13): the payment-model fact, or nothing when a method is
+  // named - never a fact that only shares the words "credit card".
+  const pay = payQuestionKind(question);
+  if (pay === 'method') return [];
+  if (pay === 'generic') {
+    const model = pool.find(({ fact }) => fact.id === 'refunds.payment-model');
+    return model ? [{ fact: model.fact, score: MIN_SCORE }] : [];
+  }
   const specific = new Set(q.filter((t) => !GENERIC.has(t)));
   // A question of generic words only ("plans?") is about them.
   const needed = specific.size === 0 ? 1 : Math.min(MIN_TERMS_MATCHED, specific.size);
@@ -231,6 +263,15 @@ function retrieve(question, { limit = 4, extra = [] } = {}) {
   const named = [...specific].filter((t) => subjectTerms().has(t));
   const mentions = (e, t) => e.strong.has(t) || e.weak.has(t) || e.hints.has(t);
   if (named.some((t) => !picked.some(({ entry }) => mentions(entry, t)))) picked = [];
+  // And a fact of ANOTHER topic that mentions none of the named subjects does
+  // not ride along with one that does (GT-F.13): "when does the privacy
+  // policy take effect" quoted the REFUND policy's date beside the legal
+  // pages. Same-topic facts stay ("difference between quick scan and full
+  // scan": both plan facts).
+  else if (named.length > 0) {
+    const topics = new Set(picked.filter(({ entry }) => named.some((t) => mentions(entry, t))).map(({ entry }) => entry.fact.topic));
+    picked = picked.filter(({ entry }) => topics.has(entry.fact.topic) || named.some((t) => mentions(entry, t)));
+  }
   return picked
     .map(({ entry, score }) => ({ fact: entry.fact, score }))
     .sort((a, b) => b.score - a.score || a.fact.id.localeCompare(b.fact.id))
@@ -241,7 +282,17 @@ function fallback(pool, scoredAll, specific) {
   const known = (t) => pool.some((e) => e.strong.has(t) || e.weak.has(t) || e.hints.has(t));
   if (![...specific].every(known)) return [];
   const distinctive = [...specific].filter((t) => pool.filter((e) => e.strong.has(t)).length <= FALLBACK_MAX_FACTS_PER_TERM);
-  return scoredAll.filter(({ entry, score }) => score >= MIN_SCORE && distinctive.some((t) => entry.strong.has(t)));
+  const hits = scoredAll.filter(({ entry, score }) => score >= MIN_SCORE && distinctive.some((t) => entry.strong.has(t)));
+  // Two different words each pulling a DIFFERENT fact is not one answer
+  // (GT-F.13): "is my code used to train models" quoted the hosted-modules
+  // fact on "code" and the payment model on "model" — no fact covers both
+  // words (that is why the coverage rule failed), so each is a wrong fact
+  // beside a question about neither. The can't-answer line instead. Facts of
+  // ONE topic stay ("do you keep my code": the AI retention and the hosted
+  // modules, both privacy).
+  const claimed = distinctive.filter((t) => hits.some(({ entry }) => entry.strong.has(t)));
+  const topics = new Set(hits.map(({ entry }) => entry.fact.topic));
+  return claimed.length > 1 && topics.size > 1 ? [] : hits;
 }
 
 /** Every generated fact, in sheet order. */

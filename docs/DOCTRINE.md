@@ -220,7 +220,8 @@ equivalence (old walk vs new, file set vs file set) rather than asserting it.
 **Method.** Agents get: the exact files they may touch, the tests they must
 run, the control they must show, and "do not commit". The orchestrator runs
 the full suite, the self-scan and the corpus once everything lands, and
-commits in coherent units. Never let two agents edit the same file.
+commits in coherent units. Never let two agents edit the same file: each agent gets a disjoint file set.
+There is no cap on how many agents run at once (Craig 2026-10-27: "we shouldnt have a two agent limit ive said many times if we need more agents then lets run them rather than starving production"); the cheapest model that passes the control pair and no polling still apply. The earlier two-agent limit is withdrawn.
 A brief for a PR that may be armed also says: never push to an armed PR's head — the orchestrator disarms first, because Gluecron does not disarm on a push (`docs/handoff/LEDGER.json` `mergeContract`).
 
 **Proven again 2026-10-21/22 (three lessons, each paid for):**
