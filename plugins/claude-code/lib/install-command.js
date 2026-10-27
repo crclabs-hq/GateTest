@@ -27,16 +27,25 @@ const PIP_VALUE_FLAGS = new Set([
   '--install-option', '--progress-bar', '--report', '--cert', '--client-cert', '--use-feature', '--exists-action', '--python',
 ]);
 const PIP_NON_REGISTRY_FLAGS = new Set(['-i', '--index-url', '--extra-index-url', '-f', '--find-links']);
+// pip flags whose VALUE is where the packages come from: not a registry name, so never looked up, but said.
+const PIP_SOURCE_FLAGS = new Map([['-r', 'requirements file'], ['--requirement', 'requirements file'], ['-e', 'editable install'], ['--editable', 'editable install']]);
+// pnpm and yarn: -w / --workspace-root (-W for yarn) is a switch there; only npm's -w takes a workspace name.
+const NODE_VALUE_FLAGS_BY_MANAGER = {
+  npm: NODE_VALUE_FLAGS,
+  pnpm: new Set([...NODE_VALUE_FLAGS].filter((f) => f !== '-w')),
+  yarn: new Set([...NODE_VALUE_FLAGS].filter((f) => f !== '-w')),
+};
 const CARGO_VALUE_FLAGS = new Set([
   '-F', '--features', '-p', '--package', '--rename', '--registry', '--manifest-path', '--git', '--branch',
   '--tag', '--rev', '--path', '--target', '-Z', '--color',
 ]);
 const CARGO_NON_REGISTRY_FLAGS = new Set(['--git', '--path', '--registry']);
 
-/** Positional words and the flags seen, given which flags consume a value. */
+/** Positional words, the flags seen and each flag's value, given which flags consume a value. */
 function splitArgs(args, valueFlags) {
   const positional = [];
   const flags = new Set();
+  const values = [];
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
     if (a === '--') { positional.push(...args.slice(i + 1)); break; }
@@ -44,12 +53,13 @@ function splitArgs(args, valueFlags) {
       const eq = a.indexOf('=');
       const flag = eq === -1 ? a : a.slice(0, eq);
       flags.add(flag);
-      if (eq === -1 && valueFlags.has(flag)) i += 1;
+      if (eq !== -1) values.push([flag, a.slice(eq + 1)]);
+      else if (valueFlags.has(flag)) { values.push([flag, args[i + 1]]); i += 1; }
       continue;
     }
     positional.push(a);
   }
-  return { positional, flags };
+  return { positional, flags, values };
 }
 
 /** First positional word of a package-manager command, skipping global options. */
@@ -92,13 +102,14 @@ function classify(positional, toName) {
 }
 
 function nodeInstall(prog, argv) {
-  const found = subcommand(argv.slice(1), NODE_VALUE_FLAGS);
+  const valueFlags = NODE_VALUE_FLAGS_BY_MANAGER[prog];
+  const found = subcommand(argv.slice(1), valueFlags);
   if (!found) return null;
   const adds = prog === 'npm' ? ['install', 'i', 'add'] : prog === 'yarn' ? ['add'] : ['add', 'install', 'i'];
-  const global = prog === 'yarn' && found.sub === 'global' ? subcommand(found.rest, NODE_VALUE_FLAGS) : null;
+  const global = prog === 'yarn' && found.sub === 'global' ? subcommand(found.rest, valueFlags) : null;
   const target = global || found;
   if (!adds.includes(target.sub)) return null;
-  const { positional, flags } = splitArgs(target.rest, NODE_VALUE_FLAGS);
+  const { positional, flags } = splitArgs(target.rest, valueFlags);
   const customRegistry = flags.has('--registry') || found.before.includes('--registry');
   const { names, skipped } = classify(positional, npmName);
   return { ecosystem: 'npm', manager: prog, names: customRegistry ? [] : names, skipped: customRegistry ? positional : skipped, note: customRegistry ? 'custom registry' : null };
@@ -107,10 +118,19 @@ function nodeInstall(prog, argv) {
 function pipInstall(args) {
   const found = subcommand(args, new Set());
   if (!found || found.sub !== 'install') return null;
-  const { positional, flags } = splitArgs(found.rest, PIP_VALUE_FLAGS);
+  const { positional, flags, values } = splitArgs(found.rest, PIP_VALUE_FLAGS);
   const customSource = [...flags].some((f) => PIP_NON_REGISTRY_FLAGS.has(f));
   const { names, skipped } = classify(positional, pipName);
-  return { ecosystem: 'pypi', manager: 'pip', names: customSource ? [] : names, skipped: customSource ? positional : skipped, note: customSource ? 'custom package index' : null };
+  const notes = customSource ? ['custom package index'] : [];
+  const fromFiles = [];
+  for (const [flag, value] of values) {
+    const kind = PIP_SOURCE_FLAGS.get(flag);
+    if (!kind) continue;
+    fromFiles.push(value === undefined || value === '' ? kind : value);
+    if (!notes.includes(kind)) notes.push(kind);
+  }
+  const skippedAll = [...(customSource ? positional : skipped), ...fromFiles];
+  return { ecosystem: 'pypi', manager: 'pip', names: customSource ? [] : names, skipped: skippedAll, note: notes.length ? notes.join(' / ') : null };
 }
 
 function cargoAdd(argv) {

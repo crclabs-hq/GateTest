@@ -78,6 +78,29 @@ describe('install command parsing is token-wise', () => {
   });
 });
 
+describe('install flag table', () => {
+  const names = (c) => installActions(c).flatMap((a) => a.names);
+  it('pnpm -w / --workspace-root is a switch: the package after it is still read; npm -w takes a workspace', () => {
+    assert.deepEqual(names('pnpm add -w foo'), ['foo']);
+    assert.deepEqual(names('pnpm add --workspace-root foo'), ['foo']);
+    assert.deepEqual(names('pnpm -w add foo'), ['foo']);
+    assert.deepEqual(names('yarn add -W foo'), ['foo']);
+    // Control: npm's -w consumes its value, so only the package is a name.
+    assert.deepEqual(names('npm install -w pkg-a foo'), ['foo']);
+    assert.deepEqual(names('pnpm add --filter pkg-a foo'), ['foo']);
+  });
+  it('pip -r / -e are returned as skipped with their kind, not as nothing', () => {
+    const req = installActions('pip install -r req.txt');
+    assert.deepEqual([req[0].names, req[0].skipped, req[0].note], [[], ['req.txt'], 'requirements file']);
+    const edit = installActions('pip install -e .');
+    assert.deepEqual([edit[0].names, edit[0].skipped, edit[0].note], [[], ['.'], 'editable install']);
+    assert.equal(installActions('pip install --requirement=r.txt')[0].note, 'requirements file');
+    assert.match(installActions('pip install -r a.txt -e .')[0].note, /requirements file \/ editable install/);
+    // Control: a named package alongside still comes through as a name.
+    assert.deepEqual(names('pip install -r req.txt requests'), ['requests']);
+  });
+});
+
 describe('registry check (injected fetcher, no network)', () => {
   it('a name the registry has never heard of is "missing"', async () => {
     const { fetchJson } = fakeFetch(NPM_TABLE);
@@ -149,6 +172,17 @@ describe('guard-install run() with an injected registry', () => {
     const out = await guard.run(input('npm install real-pkg'), { env: ON, fetchJson: async () => { throw new Error('ENOTFOUND'); } });
     assert.equal(h.decisionOf(out), undefined);
     assert.match(out.systemMessage, /install not checked — real-pkg \(npm\) \(registry unreachable\)/);
+  });
+  it('pip -r / -e: "not checked" says so, and no registry call is made for them', async () => {
+    for (const [command, kind] of [['pip install -r req.txt', 'requirements file'], ['pip install -e .', 'editable install']]) {
+      const { out, calls } = await run(command);
+      assert.match(out.systemMessage, new RegExp(`install not checked — .*\\(${kind}\\)`), command);
+      assert.equal(calls.length, 0, command);
+    }
+  });
+  it('pnpm add -w <invented>: the name after -w is looked up and denied', async () => {
+    assert.equal(h.decisionOf((await run('pnpm add -w invented-pkg-xyz')).out), 'deny');
+    assert.equal((await run('pnpm add -w real-pkg')).out, null);
   });
   it('a git URL is said to be not checked, not looked up', async () => {
     const { out, calls } = await run('npm i git+https://example.invalid/x.git');
