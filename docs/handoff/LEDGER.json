@@ -566,8 +566,8 @@
       "title": "Phase D growth plan, decisions D-AK to D-AO, GT-3.16 done, CI-speed pause",
       "ref": "Gluecron PR 7246 (branch feat/ledger-growth-plan)",
       "head": "9ef1eeff7a3666042746f734c836211d34c86517",
-      "state": "Independent APPROVE on 9ef1eeff after one REQUEST_CHANGES round (D-AL now amends D-2 explicitly; D-AO holds the Boss Rule items); armed; merges itself when its merge gate is green.",
-      "nextAction": "Confirm it merged; then merge the handoff PR stacked on it (docs/handoff-2026-10-27-ccantynz)."
+      "state": "MERGED 2026-10-27: main fast-forwarded to 9ef1eeff after an independent APPROVE on that head (one REQUEST_CHANGES round first: D-AL now amends D-2 explicitly; D-AO holds the Boss Rule items) and a green merge gate.",
+      "nextAction": "None; record only. Remove this entry in the next docs pass."
     },
     {
       "id": "build-gt-d3",
@@ -583,7 +583,7 @@
       "kind": "branch",
       "owner": "any session",
       "title": "GT-D.4 test-integrity (reward-hacking) rules in fake-fix-detector",
-      "ref": "branch feat/d4-test-integrity (empty); brief docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md",
+      "ref": "branch feat/d4-test-integrity, not yet on the remote: create it from main; brief docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md",
       "state": "Not started (the builder was stopped before writing anything).",
       "nextAction": "Build from the brief: rules plus control pairs, precision corpus at ceilings, determinism check; PR, review, arm."
     },
@@ -592,7 +592,7 @@
       "kind": "branch",
       "owner": "any session",
       "title": "GT-3.12 part 1: scan budget on /api/scan/run and the v1 API with an honest partial",
-      "ref": "branch fix/gt-3.12-budget-paid-and-v1 (empty); brief docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md",
+      "ref": "branch fix/gt-3.12-budget-paid-and-v1, not yet on the remote: create it from main; brief docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md",
       "state": "Not started (the builder ended before writing anything).",
       "nextAction": "Build from the brief; control pair per surface; PR, review, arm."
     },
@@ -601,7 +601,7 @@
       "kind": "branch",
       "owner": "any session",
       "title": "GT-P.4a CLAUDE.md as a short current-truth rulebook",
-      "ref": "branch docs/gt-p4a-rulebook (empty); brief docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md",
+      "ref": "branch docs/gt-p4a-rulebook, not yet on the remote: create it from main; brief docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md",
       "state": "Not started (the builder ended before writing anything). Craig 2026-10-27: once all pins have saved, make sure all md's and doctrine are up to date — this and GT-P.4b are that pass.",
       "nextAction": "After the handoff PR merges: run docs-audit and session-end-docs, then build GT-P.4a from the brief, then GT-P.4b (DOCTRINE, ENGINEERING_STANDARD)."
     },

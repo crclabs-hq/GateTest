@@ -27,7 +27,7 @@ Craig keeps the same pinned set on every account. Start each one as a new sessio
 
 ### Main and production
 
-- **Main** is `2e2a4eb5`. Production deploys from Gluecron main by pull-deploy.
+- **Main** is `9ef1eeff` (PR 7246, on top of `2e2a4eb5`). Production deploys from Gluecron main by pull-deploy.
 - **Merged on 2026-10-27,** each with an independent review on the exact head and a green gate:
   - 7139, 7141: fail-closed fixes.
   - 7163: GT-1.2, one test pass.
@@ -43,8 +43,8 @@ Craig keeps the same pinned set on every account. Start each one as a new sessio
 
 ### Open PRs and branches
 
-- **https://gluecron.com/ccantynz/gatetest/pulls/7246:** phase D growth plan, decisions D-AK to D-AO, GT-3.16 marked done, and the CI pause. Independent APPROVE on `9ef1eeff`; armed; merges itself when its gate goes green.
-- **This handoff PR:** stacked on 7246.
+- **https://gluecron.com/ccantynz/gatetest/pulls/7246:** phase D growth plan, decisions D-AK to D-AO, GT-3.16 marked done, and the CI pause. **MERGED**: main fast-forwarded to `9ef1eeff` after an independent APPROVE on that head.
+- **https://gluecron.com/ccantynz/gatetest/pulls/7251:** this handoff.
 - **`feat/d3-claude-plugin`:** GT-D.3 WIP snapshot `8c4fe219`. Unreviewed and untested, with no PR. Resume from the brief.
 - **No work yet** (stopped before writing anything; restart from the briefs):
   - GT-D.4 test-integrity;
@@ -87,16 +87,13 @@ He approved the growth plan with four answers, recorded verbatim as decisions D-
 
 ## Account-bound things the new account must redo
 
-- **Re-message the Gluecron session from the new account.** GT-D.10 (the native Gluecron app) is waiting on 9 questions that were sent to it on 2026-10-27, and the reply would have come back to the old session. The questions are listed under GT-D.10 in `docs/plans/build-plan.json`:
-  - per-install tokens;
-  - per-tenant signing secrets;
-  - the install event;
-  - required checks;
-  - the comment PATCH route;
-  - the push file list;
-  - the pullRequestNumber field;
-  - first-install advisory mode;
-  - what "Disabled in settings" reads.
+- **GT-D.10 (the native Gluecron app): the Gluecron session has answered.** Its 2026-10-27 answers are recorded in GT-D.10's `note` in `docs/plans/build-plan.json`. In short:
+  - per-repo opt-in already exists;
+  - required checks work today;
+  - there are no per-install tokens and no app-webhook delivery yet;
+  - the shared hook secret is being tightened.
+
+  Gluecron proposed builds A1–A5 on its side, and each needs Craig's go. From the new account, open a new conversation with the Gluecron session so later replies reach you.
 - **Scheduled check-ins:** none of this account's are still pending; all have fired.
 - **Gluecron MCP and GitHub connectors:** attach them to the new account's environment (`docs/handoff/ACCOUNT_HANDOFF.md` §1).
 - **Cloud → Mac messaging:** needs Craig's one-time trusted-device approval again.

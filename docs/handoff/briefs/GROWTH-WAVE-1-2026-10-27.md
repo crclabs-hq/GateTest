@@ -69,7 +69,7 @@ Also show the Stop hook's JSON output by hand against a scratch git repo, for bo
 
 ## GT-D.4: test-integrity (reward-hacking) rules
 
-**Branch:** `feat/d4-test-integrity` (no work yet).
+**Branch:** `feat/d4-test-integrity` (no work yet; create the branch from main).
 
 **Constraint:** extend `src/modules/fake-fix-detector.js`. Do not add a new module, because the module count of 122 drives Sync-Rule copy. Register rule IDs where rule identity lives (`src/core/rule-identity.js`). Rules run on the diff against base, in `--diff` / `--pr` mode.
 
@@ -94,7 +94,7 @@ Also show the Stop hook's JSON output by hand against a scratch git repo, for bo
 
 ## GT-3.12 part 1: scan budget on paid scans and the v1 API, with an honest "partial"
 
-**Branch:** `fix/gt-3.12-budget-paid-and-v1` (no work yet).
+**Branch:** `fix/gt-3.12-budget-paid-and-v1` (no work yet; create the branch from main).
 
 **Background.** `runFullEngine` passes `budgetMs` to the engine only when `enforceBudget === true`. Today only the queue worker's repo-host job sets it. Surfaces that render a cut-short run honestly:
 - `website/app/lib/gate-verdict.js` (`partialSentence`, `budgetCutOf`; the sentence comes from `src/core/gate-status.js` `budgetVerdictSentence`);
@@ -120,7 +120,7 @@ Reuse that one sentence.
 
 ## GT-P.4a: CLAUDE.md as a short current-truth rulebook
 
-**Branch:** `docs/gt-p4a-rulebook` (no work yet).
+**Branch:** `docs/gt-p4a-rulebook` (no work yet; create the branch from main).
 
 **Goal:** CLAUDE.md under about 450 lines, down from 914, never at the cost of a rule.
 

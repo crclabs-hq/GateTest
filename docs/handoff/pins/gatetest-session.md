@@ -12,7 +12,7 @@ Live build plan: `docs/plans/build-plan.json` (reasons in `docs/BUILD-PLAN.md`) 
 Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge green PRs under the merge contract, and drive precision, recall, CI truth and the support agent forward — with builders and an independent reviewer, at most two agents at a time.
 
 ## Where it stands (measured 2026-10-27 06:45Z)
-- Main is `2e2a4eb5` on Gluecron. Every merge below had an independent review on the exact head (recorded on the PR) and a green merge gate. The merge train merged each once it was armed. Records: LEDGER `record-merge-pass-2026-10-27` and `record-merge-pass-2026-10-27b`.
+- Main is `9ef1eeff` on Gluecron (PR 7246 on top of `2e2a4eb5`). Every merge below had an independent review on the exact head (recorded on the PR) and a green merge gate. The merge train merged each once it was armed. Records: LEDGER `record-merge-pass-2026-10-27` and `record-merge-pass-2026-10-27b`.
 - **Plan:** `docs/plans/build-plan.json` is the one work queue. THE-FIFTY and the closed Known Issues are dated record in `docs/HISTORY.md` (GT-P.3, done). Gluecron's handover reads the plan by `idPrefix` GT (Gluecron CAP-P.3). Gluecron items we wait on: CAP-0.6/0.7 (off-box backup, GT-3.8) and CAP-0.8 (outage mode, GT-3.9).
 - **Docs hygiene (GT-P.2, GT-P.5 done):** the doc-impact gate runs in ci.yml, the doc-truth tests and the session-end hook are in place, and the nightly docs audit rides the daily 07:00Z "Blocking on Craig" run and writes its section into issue #14778. It is proven on the runner (dispatch 335e4cad: all 5 sections clean).
 - **CI (GT-1.1, GT-1.2 done):** installs are under 60 s warm on the platform cache, and the suite runs once under the Actions env (834 files, 16,909 tests in 219 s; gate 19.1 to 11.9 min on the slow in-box lane). The merge train is on (GT-0.4): arm a PR and it merges itself.
@@ -22,8 +22,8 @@ Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge g
 - **Marketplace (D-AH):** publisher verification for crclabs-hq pending GitHub's review; App billing off during the build-out; listing Free-only.
 
 ## In flight
-- PR 7246 (branch feat/ledger-growth-plan): phase D recorded; APPROVE on 9ef1eeff, armed.
-- The account-move handoff PR (branch docs/handoff-2026-10-27-ccantynz), stacked on 7246.
+- PR 7246 (phase D recorded) MERGED: main is 9ef1eeff.
+- PR 7251, the account-move handoff (branch docs/handoff-2026-10-27-ccantynz).
 - GT-D.0 pre-publication audit: DONE, report at docs/handoff/audits/PRE-PUBLICATION-AUDIT-2026-10-27.md, waiting on Craig.
 - GT-D.3: WIP snapshot on feat/d3-claude-plugin (unreviewed). GT-D.4, GT-3.12 part 1 and GT-P.4a: not started; briefs in docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md.
 

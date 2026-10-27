@@ -36,10 +36,10 @@ No PEM body exists anywhere in history. No real `.env`, `*.pem`, `*.key` or dump
 | Sentry-shaped tokens | tests/external-integrations-store.test.js:68, 165 | 893c447067 | "Real-shaped" fixture |
 | JWT-shaped | tests/feedback-loop.test.js:79 | 3788d7419b | Fixture |
 | whsec-shaped | tests/secrets.test.js:289 | 412482d2a1 | Fixture |
-| sk_live-shaped | tests/infra-scanner.test.js:91; tests/health-composite.test.js:162; tests/secrets-reference-not-literal.test.js:56 | various | Fixtures |
+| sk_live-shaped | tests/infra-scanner.test.js:91; tests/health-composite.test.js:201; tests/secrets-reference-not-literal.test.js:56 | various | Fixtures |
 | npm-token-shaped | tests/npm-release.test.js:38; tests/corpus-express-blockers.test.js:67 | various | Fixtures |
 | Planted API key | benchmarks/bench-target/src/auth/login.js:9 | c6a33cd2cc | Deliberately planted bug |
-| Literal default Postgres password, 28 chars | docker-compose.yml:14, 44, 72 | 1164435dbc | **A real committed default, not a placeholder.** The DB port binds to 127.0.0.1, but the app binds `3000:3000` on all interfaces. |
+| Default Postgres password, 8 chars | docker-compose.yml:14, 44, 72 | 1164435dbc | An env-overridable fallback (`${POSTGRES_PASSWORD:-…}`), the same word as the default user and database name. Weak but not a secret by itself; it matters only if a deployed database kept the default. The DB port binds to 127.0.0.1, but the app binds `3000:3000` on all interfaces. |
 
 **History-only values, no longer in HEAD.** All look like placeholders by shape:
 - a `DATABASE_URL` with an 8-char password (1164435dbc);
@@ -52,8 +52,8 @@ Once history is public, anything ever committed counts as exposed.
 
 1. **CRON_SECRET.** It was pasted into chat on about 2026-10-19 (redacted in the chat log; rotated at the time per the log). Confirm the old value is dead.
 2. **The AKIA-shaped ID** at tests/secrets-interpolated-credentials.test.js:118. Confirm it is inactive in AWS.
-3. **The compose default Postgres password** (docker-compose.yml:14). Rotate any database that ever used it, and change the default.
-4. **The 8-char DATABASE_URL password in history** (1164435dbc). Rotate it if it was ever live.
+3. **The compose default Postgres password** (docker-compose.yml:14, an 8-char `${POSTGRES_PASSWORD:-…}` fallback). Confirm no deployed database kept the default; consider removing the fallback so the variable must be set.
+4. **The 8-char DATABASE_URL password in history** (1164435dbc). Probably the same compose default as item 3; covered by the same check.
 
 No real Anthropic, Stripe, GitHub, Resend or npm credential was found.
 
@@ -69,8 +69,8 @@ No real Anthropic, Stripe, GitHub, Resend or npm credential was found.
 - **Every commit carries personal author emails.**
 
 **Internal hosts:**
-- The Tailscale IP 100.109.131.122 (54 hits) and 10.0.1.1 (48).
-- Public box IPs (66.42.121.161, 64.177.13.38, 149.28.119.158). These appear in scripts/deploy/**, docs/deploy/**, docs/ops/**, LEDGER.json, website/app/lib/platform-config.js and tests.
+- A Tailscale IP (54 hits) and the private bind address 10.0.1.1 (48).
+- Three public box IPs. These appear in scripts/deploy/**, docs/deploy/**, docs/ops/**, LEDGER.json, website/app/lib/platform-config.js and tests.
 
 **Third-party personal data:** docs/trainer/*hacker-news* holds about 1,854 HN usernames and their comment text. Move it private.
 
@@ -78,7 +78,7 @@ No real Anthropic, Stripe, GitHub, Resend or npm credential was found.
 - "AlecRae" (94 hits, including in src/core/gitignore.js and src/core/operator-cli.js).
 - "Holden Mercer" (.holdenmercer/).
 
-**IDs (not secrets):** GitHub App ID 3766251 and the App client ID.
+**IDs (not secrets):** the GitHub App ID and the App client ID.
 
 **Legal drafts:**
 - docs/legal/** contains `[LEGAL ENTITY NAME]`.
@@ -91,12 +91,12 @@ No real Anthropic, Stripe, GitHub, Resend or npm credential was found.
 - The root LICENSE is MIT, "Copyright (c) 2026 GateTest". The holder is a trading name, not a registered entity.
 - The nested LICENSE files are all MIT, and every `package.json` that declares a licence says MIT.
 - The site claims MIT in several places, including:
-  - the terms pages (terms-content.ts:28, 57);
+  - the terms pages (website/app/legal/terms/terms-content.ts:28, 57);
   - Pricing.tsx:267;
   - pricing/page.tsx:38;
   - lib/distribution.ts:109;
   - several "CLI is MIT-licensed" pages.
-- **Conflict.** The root MIT licence has no carve-out for `website/` (the hosted service). terms-content.ts:118 says the hosted Service may not be copied. Carve out `website/` or move it before publishing.
+- **Conflict.** The root MIT licence has no carve-out for `website/` (the hosted service). website/app/legal/terms/terms-content.ts:118 says the hosted Service may not be copied. Carve out `website/` or move it before publishing.
 
 ## 4. Third-party code
 
