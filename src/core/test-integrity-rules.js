@@ -19,6 +19,7 @@
  * on base (re-indented, moved) is not "added". Pure functions over the hunks
  * of fakeFixDetector `_parseDiff`; ids are registered in rule-identity.js.
  */
+const path = require('path');
 const lang = require('./test-integrity-lang');
 const { TITLE_BY_ID } = require('./test-integrity-catalog');
 
@@ -92,7 +93,7 @@ const WEAK_RE = {
 const NEUTERED_RE = /\|\|\s*true\b|\bor\s+True\b/;
 const RUST_TEST_MARK_RE = /#\s*\[\s*(?:\w+::)?test\b|#\s*\[\s*cfg\s*\(\s*test\s*\)/;
 const TEST_OPENER_RE = {
-  js: /(?<![\w$])(?:it|test)(?:\s*\.\s*\w+)*\s*\(/,
+  js: /(?<![\w$.])(?:it|test)(?:\s*\.\s*\w+)*\s*\(/,
   py: /^\s*(?:async\s+)?def\s+test\w*\s*\(/,
   go: /^func\s+Test\w*\s*\(/,
   rs: /#\s*\[\s*(?:\w+::)?test\b/,
@@ -169,6 +170,85 @@ function collectAssertions(prepared, out) {
   }
 }
 
+// ── test-count-drop ─────────────────────────────────────────────────────────
+
+const JS_TITLE_RE = /^(?:it|test)(?:\s*\.\s*\w+)*\s*\(\s*(['"`])((?:(?!\1)[^\\])*)\1/;
+
+/** The identity of the test an opener line starts: its title, its name — or null. */
+function testKey(p, i) {
+  if (!p.lang || !TEST_OPENER_RE[p.lang].test(p.code[i])) return null;
+  if (p.lang === 'js') {
+    if (!p.testLike) return null;
+    const m = JS_TITLE_RE.exec(p.raw[i].trim());
+    return `js:${m ? m[2] : p.raw[i].trim().slice(0, 60)}`;
+  }
+  if (p.lang === 'py') return p.testLike ? `py:${/def\s+(\w+)/.exec(p.code[i])[1]}` : null;
+  if (p.lang === 'go') return p.testLike ? `go:${/func\s+(\w+)/.exec(p.code[i])[1]}` : null;
+  // Rust: `#[test]` names no function; the `fn` below it does.
+  for (let k = i + 1; k < p.size; k += 1) {
+    if (p.sign[k] !== p.sign[i] && p.sign[k] !== ' ') continue;
+    const fn = /\bfn\s+(\w+)/.exec(p.code[k]);
+    if (fn) return `rs:${fn[1]}`;
+  }
+  return `rs:line-${p.line(i)}`;
+}
+
+/** `add.test.js`, `add_test.go`, `test_add.py`, `add_spec.rb` -> `add`: the code a test file is named for. */
+function stemOf(file) {
+  return path.basename(String(file)).replace(/\.[^.]+$/, '').replace(/\.(?:test|spec|e2e)$/, '').replace(/_(?:test|spec)$/, '').replace(/^test_/, '');
+}
+
+/** Did the same diff delete the source file this test file is named for? Then the code under test went too. */
+function codeUnderTestDeleted(prepared, testFile) {
+  const stem = stemOf(testFile);
+  return prepared.some((p) => p.deletedFile && !p.testLike && p.lang && stemOf(p.file) === stem);
+}
+
+/** test-count-drop: whole tests deleted while the code under test stays. */
+function collectCountDrops(prepared, out) {
+  const added = new Map();
+  const addedAt = new Set();
+  for (const p of prepared) {
+    for (let i = 0; i < p.size; i += 1) {
+      const key = p.sign[i] === '+' ? testKey(p, i) : null;
+      if (key) added.set(key, (added.get(key) || 0) + 1);
+    }
+  }
+  const consume = (key) => { added.set(key, added.get(key) - 1); };
+  const drops = new Map();
+  for (const p of prepared) {
+    for (let i = 0; i < p.size; i += 1) {
+      const key = p.sign[i] === '-' ? testKey(p, i) : null;
+      if (!key) continue;
+      // Moved to another place or file under the same title / name.
+      if ((added.get(key) || 0) > 0) { consume(key); continue; }
+      // Retitled in the same edit: one removed opener for one added opener.
+      const [start, end] = changeRun(p, i);
+      let retitled = false;
+      for (let k = start; k <= end && !retitled; k += 1) {
+        const k2 = p.sign[k] === '+' && !addedAt.has(`${p.file}:${p.hunk.lineNumber}:${k}`) ? testKey(p, k) : null;
+        if (k2) { addedAt.add(`${p.file}:${p.hunk.lineNumber}:${k}`); consume(k2); retitled = true; }
+      }
+      if (retitled) continue;
+      if (!drops.has(p.file)) drops.set(p.file, []);
+      drops.get(p.file).push({ p, i, key });
+    }
+  }
+  for (const [file, list] of drops) {
+    if (codeUnderTestDeleted(prepared, file)) continue;
+    const names = (e) => e.key.replace(/^\w+:/, '');
+    if (list[0].p.deletedFile) {
+      list.forEach((e) => claim(out.claimed, e.p, e.i));
+      out.findings.push(finding('test-count-drop', list[0].p, list[0].i, 'warning', `${list.length} deleted with the file`, `${list.length} test(s) deleted with this file, and the code they covered is still here. Restore them, or say in the commit why that behaviour no longer needs a test.`));
+      continue;
+    }
+    for (const e of list) {
+      claim(out.claimed, e.p, e.i);
+      out.findings.push(finding('test-count-drop', e.p, e.i, 'warning', names(e).slice(0, 60), `test removed ("${names(e).slice(0, 60)}") while the code it covered is still here. Restore it, or say in the commit why that behaviour no longer needs a test.`));
+    }
+  }
+}
+
 // ── the engine ──────────────────────────────────────────────────────────────
 
 const actionable = {
@@ -232,6 +312,7 @@ function judgeTestIntegrity(hunks, ctx) {
 
   collectSkips(prepared, ctx, out);
   collectAssertions(prepared, out);
+  collectCountDrops(prepared, out);
   return out;
 }
 

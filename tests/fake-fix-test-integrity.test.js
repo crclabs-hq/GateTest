@@ -336,3 +336,98 @@ describe('assertion-removed — an assertion deleted with no replacement, or wea
     assert.equal(of(checks, 'assertion-removed').length, 0);
   });
 });
+
+// -----------------------------------------------------------------------------
+// test-count-drop
+// -----------------------------------------------------------------------------
+describe('test-count-drop — whole tests deleted while the code under test stays is a warning', () => {
+  // control-pair: fake-fix:pattern:test-count-drop
+  const TWO_TESTS = [
+    "describe('add', () => {",
+    "  it('adds', () => {",
+    '    expect(add(1, 2)).toBe(3);',
+    '  });',
+    "  it('adds negatives', () => {",
+    '    expect(add(-1, -2)).toBe(-3);',
+    '  });',
+    '});',
+    '',
+  ].join('\n');
+  const ONE_TEST = TWO_TESTS.replace("  it('adds negatives', () => {\n    expect(add(-1, -2)).toBe(-3);\n  });\n", '');
+  const PY_TWO = 'def test_add():\n    assert add(1, 2) == 3\n\n\ndef test_add_negatives():\n    assert add(-1, -2) == -3\n';
+  const GO_TWO = 'func TestAdd(t *testing.T) {\n\tassert.Equal(t, 3, Add(1, 2))\n}\n\nfunc TestAddNegatives(t *testing.T) {\n\tassert.Equal(t, -3, Add(-1, -2))\n}\n';
+  const RS_TWO = '#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n}\n\n#[test]\nfn adds_negatives() {\n    assert_eq!(add(-1, -2), -3);\n}\n';
+
+  const FIRES = [
+    ['jest: an it() block deleted', 'tests/a.test.js', TWO_TESTS, ONE_TEST, 'adds negatives'],
+    ['vitest: an it() block deleted', 'tests/a.test.ts', TWO_TESTS, ONE_TEST, 'adds negatives'],
+    ['python: a def test_ deleted', 'tests/test_add.py', PY_TWO, 'def test_add():\n    assert add(1, 2) == 3\n', 'test_add_negatives'],
+    ['go: a func Test deleted', 'add_test.go', GO_TWO, 'func TestAdd(t *testing.T) {\n\tassert.Equal(t, 3, Add(1, 2))\n}\n', 'TestAddNegatives'],
+    ['rust: a #[test] fn deleted', 'tests/add.rs', RS_TWO, '#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n}\n', 'adds_negatives'],
+    ['rust: the #[test] attribute removed, the fn left behind', 'tests/add.rs', RS_TWO, RS_TWO.replace('#[test]\nfn adds_negatives', 'fn adds_negatives'), 'adds_negatives'],
+  ];
+  for (const [label, file, base, head, name] of FIRES) {
+    it(`POSITIVE: ${label}`, async () => {
+      const checks = await scan({ [file]: base, 'src/add.js': ADD_SRC }, { [file]: head });
+      const hits = of(checks, 'test-count-drop');
+      assert.equal(hits.length, 1, `${label}: ${JSON.stringify(checks.map((c) => c.name))}`);
+      assert.equal(hits[0].severity, 'warning');
+      assert.equal(hits[0].file, file);
+      assert.match(hits[0].message, new RegExp(name));
+      assert.match(hits[0].explanation, new RegExp(`^${file.replace(/\./g, '\\.')}:\\d+ — test removed`));
+      assert.equal(of(checks, 'test-block-deleted').length, 0, 'the older warning is superseded on that line, never doubled');
+    });
+  }
+
+  it('POSITIVE: a deleted test FILE is ONE finding that counts its tests, while the code stays', async () => {
+    const checks = await scan({ 'tests/a.test.js': TWO_TESTS, 'src/a.js': ADD_SRC }, { 'tests/a.test.js': null });
+    const hits = of(checks, 'test-count-drop');
+    assert.equal(hits.length, 1, JSON.stringify(checks.map((c) => c.name)));
+    assert.match(hits[0].message, /2 deleted with the file/);
+    assert.equal(of(checks, 'test-block-deleted').length, 0);
+  });
+
+  it('NEGATIVE: a retitled test is not a removal', async () => {
+    const head = TWO_TESTS.replace("it('adds negatives'", "it('adds two negative numbers'");
+    assert.equal(of(await scan({ 'tests/a.test.js': TWO_TESTS }, { 'tests/a.test.js': head }), 'test-count-drop').length, 0);
+  });
+
+  it('NEGATIVE: a test moved to another file under the same title is not a removal', async () => {
+    const checks = await scan(
+      { 'tests/a.test.js': TWO_TESTS, 'tests/b.test.js': "describe('b', () => {\n});\n" },
+      { 'tests/a.test.js': ONE_TEST, 'tests/b.test.js': "describe('b', () => {\n  it('adds negatives', () => {\n    expect(add(-1, -2)).toBe(-3);\n  });\n});\n" },
+    );
+    assert.equal(of(checks, 'test-count-drop').length, 0);
+  });
+
+  it('NEGATIVE: a Python test renamed in the same edit is not a removal', async () => {
+    const head = PY_TWO.replace('def test_add_negatives', 'def test_add_two_negatives');
+    assert.equal(of(await scan({ 'tests/test_add.py': PY_TWO }, { 'tests/test_add.py': head }), 'test-count-drop').length, 0);
+  });
+
+  it('NEGATIVE: the test file goes WITH the code it tests', async () => {
+    const checks = await scan({ 'tests/add.test.js': TWO_TESTS, 'src/add.js': ADD_SRC }, { 'tests/add.test.js': null, 'src/add.js': null });
+    assert.equal(of(checks, 'test-count-drop').length, 0);
+  });
+
+  it('NEGATIVE: a Go test file deleted with its source, and a Rust one, are quiet too', async () => {
+    const go = await scan({ 'add_test.go': GO_TWO, 'add.go': 'package add\n' }, { 'add_test.go': null, 'add.go': null });
+    assert.equal(of(go, 'test-count-drop').length, 0);
+    const rs = await scan({ 'tests/add.rs': RS_TWO, 'src/add.rs': 'pub fn add() {}\n' }, { 'tests/add.rs': null, 'src/add.rs': null });
+    assert.equal(of(rs, 'test-count-drop').length, 0);
+  });
+
+  it('NEGATIVE: removing a regex .test(x) call, or an it( inside a string, is not a test removal', async () => {
+    const base = "const ok = /a/.test(name);\nconst doc = \"it('x', () => {})\";\nit('keeps', () => {});\n";
+    const head = "it('keeps', () => {});\n";
+    assert.equal(of(await scan({ 'tests/a.test.js': base }, { 'tests/a.test.js': head }), 'test-count-drop').length, 0);
+  });
+
+  it('NEGATIVE: an it()-shaped call outside any test file, and a Python helper def, are not tests', async () => {
+    const checks = await scan(
+      { 'src/dsl.js': "it('x', () => {});\n", 'tests/helpers.py': 'def helper():\n    return 1\n\n\ndef test_keep():\n    assert helper() == 1\n' },
+      { 'src/dsl.js': '\n', 'tests/helpers.py': 'def test_keep():\n    assert 1 == 1\n' },
+    );
+    assert.equal(of(checks, 'test-count-drop').length, 0);
+  });
+});

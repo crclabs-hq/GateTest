@@ -1014,13 +1014,17 @@ describe('FakeFixDetectorModule — a replaced assertion or test title is not a 
     assert.strictEqual(findFailure(r, 'test-block-deleted'), undefined);
   });
 
+  // Reported as test-count-drop (warning) in place of this older rule on the
+  // same line: one finding either way (GT-D.4).
+  const blockDeleted = (r) => findFailure(r, 'test-block-deleted') || findFailure(r, 'test-count-drop');
+
   it('POSITIVE CONTROL — a deleted it() block with no opener added still fires', async () => {
     const r = await scan(["-  it('rejects bad tokens', () => {", "-    expect(verify(BAD)).toBe(false);", "-  });"]);
-    assert.ok(findFailure(r, 'test-block-deleted'));
+    assert.ok(blockDeleted(r));
   });
 
   it('POSITIVE CONTROL — two openers removed, one added: one removal is still reported', async () => {
     const r = await scan(["-  it('a', () => {});", "-  it('b', () => {});", "+  it('a2', () => {});"]);
-    assert.ok(findFailure(r, 'test-block-deleted'));
+    assert.ok(blockDeleted(r));
   });
 });
