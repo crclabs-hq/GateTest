@@ -45,11 +45,11 @@ function fakeSql(opts = {}) {
   const sql = async (strings, ...values) => {
     if (opts.failWith) throw new Error(opts.failWith);
     const text = strings.join('?');
-    if (/^\s*CREATE /i.test(text)) return [];
+    if (/^\s*CREATE /i.test(text)) { sql.ddl += 1; return []; }
     if (/INSERT INTO adoption_events/i.test(text)) {
-      const [event, channel, subject] = values;
+      const [event, channel, subject, occurredAt] = values;
       if (subject && rows.some((r) => r.event === event && r.subject === subject)) return [];
-      rows.push({ id: ++id, occurred_at: new Date(), event, channel, subject });
+      rows.push({ id: ++id, occurred_at: new Date(occurredAt), event, channel, subject });
       return [{ id }];
     }
     if (/FROM adoption_events/i.test(text)) {
@@ -72,6 +72,7 @@ function fakeSql(opts = {}) {
     throw new Error(`unexpected query: ${text.slice(0, 60)}`);
   };
   sql.rows = rows;
+  sql.ddl = 0; // CREATE statements issued
   return sql;
 }
 
@@ -226,6 +227,8 @@ describe('the public numbers say "not checked", never zero, when the ledger cann
   it('/api/stats/public returns adoption: null + adoption_state not_checked on the unreadable path, in both of its answers', () => {
     const src = read('website/app/api/stats/public/route.ts');
     assert.match(src, /weeklyAdoption\(\)/);
+    assert.match(src, /createLimiter\(PRESETS\.publicApi\)/);
+    assert.ok(src.indexOf('_statsLimiter.guard(req)') < src.indexOf('weeklyAdoption()'), 'the limit is checked before any database work');
     assert.match(src, /adoption: null, adoption_state: "not_checked", adoption_reason: adoption\.reason/);
     // Both the success and the legacy "stats unavailable" response carry the fields.
     assert.strictEqual((src.match(/\.\.\.adoptionFields/g) || []).length, 2);
@@ -477,8 +480,8 @@ describe('funnel hooks are wired where the step happens', () => {
     ['playground stream', 'website/app/api/playground/scan/stream/route.ts', /trackFunnel\(req, "playground"/],
     ['claim', 'website/app/api/scans/claim/route.ts', /trackFunnel\(req, "claim"/],
     ['checkout', 'website/app/api/checkout/route.ts', /trackFunnel\(req, "checkout", \{ kind: "checkout", id: session\.id \}\)/],
-    ['App install', 'website/app/api/github/callback/route.ts', /trackFunnel\(req, "app_install"/],
-    ['App first scan', 'website/app/api/github/callback/route.ts', /trackFunnel\(req, "app_first_scan"/],
+    ['App install', 'website/app/api/github/callback/route.ts', /trackInstallation\(req, "app_install", installationId, verify\)/],
+    ['App first scan', 'website/app/api/github/callback/route.ts', /trackInstallation\(req, "app_first_scan", installationId, verify\)/],
     ['telemetry ingest', 'website/app/api/telemetry/scan/route.ts', /recordLocalInstall\(/],
   ];
   for (const [label, rel, re] of HOOKS) {
@@ -494,5 +497,204 @@ describe('funnel hooks are wired where the step happens', () => {
   it('the telemetry ingest books the install only after the telemetry itself persisted', () => {
     const src = read('website/app/api/telemetry/scan/route.ts');
     assert.ok(src.indexOf('recordScanBatch(records)') < src.indexOf('_recordInstall(body.installId'));
+  });
+});
+
+// ── review fixes (PR 7285) ────────────────────────────────────────────────
+
+/** Capture console.warn for the duration of fn (so refusals are asserted, not printed). */
+async function withWarnings(fn) {
+  const saved = console.warn;
+  const lines = [];
+  console.warn = (...a) => lines.push(a.join(' '));
+  try { await fn(lines); } finally { console.warn = saved; }
+}
+
+/** A stand-in for GitHub's `GET /app/installations/{id}`: only the `real` ids exist. */
+function fakeGithub(real, calls = []) {
+  return {
+    createAppJwt: () => 'app.jwt.stub',
+    githubApi: async (method, p, token) => {
+      calls.push({ method, p, token });
+      const id = Number(p.split('/').pop());
+      return real.includes(id) ? { status: 200, data: { id } } : { status: 404, data: { message: 'Not Found' } };
+    },
+  };
+}
+
+describe('an App install is booked only for an installation GitHub confirms', () => {
+  it('the verifier asks GitHub with the App JWT, and maps 200 / 404 / unreachable to verified / not_verified / not_checked', async () => {
+    const calls = [];
+    const verify = adoptionRef.makeInstallationVerifier(fakeGithub([777], calls));
+    assert.strictEqual(await verify('777'), 'verified');
+    assert.deepStrictEqual(calls[0], { method: 'GET', p: '/app/installations/777', token: 'app.jwt.stub' });
+    assert.strictEqual(await verify('778'), 'not_verified');
+    const noKey = adoptionRef.makeInstallationVerifier({ createAppJwt: () => { throw new Error('GATETEST_APP_ID is not set'); }, githubApi: async () => ({ status: 200, data: { id: 777 } }) });
+    assert.strictEqual(await noKey('777'), 'not_checked', 'no App credentials: cannot verify, so not "verified"');
+    const badJwt = adoptionRef.makeInstallationVerifier({ createAppJwt: () => 'x', githubApi: async () => ({ status: 401, data: {} }) });
+    assert.strictEqual(await badJwt('777'), 'not_checked', 'our own credential rejected is not evidence the installation is fake');
+    const mismatch = adoptionRef.makeInstallationVerifier({ createAppJwt: () => 'x', githubApi: async () => ({ status: 200, data: { id: 5 } }) });
+    assert.strictEqual(await mismatch('777'), 'not_checked', 'a 200 that does not echo the id is not a confirmation');
+  });
+
+  it('a random id books nothing (and says it was not counted); a verified one books once', async () => {
+    const sql = fakeSql();
+    const verify = adoptionRef.makeInstallationVerifier(fakeGithub([777]));
+    const headers = { get: (n) => (n === attribution.REF_HEADER ? 'pr-comment' : null) };
+    await withWarnings(async (warns) => {
+      for (const forged of ['1', '42', '999999', '123456789']) {
+        const out = await adoptionRef.trackInstallation(headers, 'app_install', forged, verify, { sql });
+        assert.deepStrictEqual(out, { recorded: false, reason: 'not-verified' });
+      }
+      assert.strictEqual(sql.rows.length, 0, 'unlimited forged ids book nothing');
+      assert.ok(warns.length === 4 && warns.every((w) => /app_install not counted: not-verified/.test(w)), 'each refusal is logged as not counted');
+      // control: the same call with a real installation id books, and only once
+      const first = await adoptionRef.trackInstallation(headers, 'app_install', '777', verify, { sql });
+      const replay = await adoptionRef.trackInstallation(headers, 'app_install', '777', verify, { sql });
+      assert.deepStrictEqual(first, { recorded: true });
+      assert.deepStrictEqual(replay, { recorded: false, duplicate: true });
+    });
+    assert.strictEqual(sql.rows.length, 1);
+    assert.strictEqual(sql.rows[0].subject, adoption.subjectOf('installation', '777'), 'the dedupe key is the verified installation id');
+    assert.strictEqual(sql.rows[0].channel, 'pr-comment');
+  });
+
+  it('the first-scan event takes the same gate, with its own dedupe row per installation, unattributed without a channel header', async () => {
+    const sql = fakeSql();
+    const verify = adoptionRef.makeInstallationVerifier(fakeGithub([777]));
+    await withWarnings(async () => {
+      assert.strictEqual((await adoptionRef.trackInstallation(null, 'app_first_scan', '31337', verify, { sql })).recorded, false);
+      assert.strictEqual((await adoptionRef.trackInstallation(null, 'app_first_scan', '777', verify, { sql })).recorded, true);
+      assert.strictEqual((await adoptionRef.trackInstallation(null, 'app_install', '777', verify, { sql })).recorded, true);
+    });
+    assert.deepStrictEqual(sql.rows.map((r) => r.event).sort(), ['app_first_scan', 'app_install']);
+    assert.ok(sql.rows.every((r) => r.channel === 'unattributed'), 'GitHub\'s redirect carries no channel, so these are unattributed');
+  });
+
+  it('a malformed id never reaches GitHub or the table; non-canonical spellings of a real id cannot dodge the dedupe', async () => {
+    const sql = fakeSql();
+    const calls = [];
+    const verify = adoptionRef.makeInstallationVerifier(fakeGithub([777], calls));
+    await withWarnings(async () => {
+      for (const bad of ['', 'abc', '0777', '777.0', '7e2', ' 777', '777 ', '-777', '0', '1234567890123456', '777\n', null, undefined, 777]) {
+        const out = await adoptionRef.trackInstallation(null, 'app_install', bad, verify, { sql });
+        assert.deepStrictEqual(out, { recorded: false, reason: 'invalid-installation-id' }, JSON.stringify(bad));
+      }
+    });
+    assert.strictEqual(calls.length, 0, 'no GitHub call for a malformed id');
+    assert.strictEqual(sql.rows.length, 0);
+    assert.strictEqual(adoptionRef.installationIdOf('777'), '777', 'control: the canonical form passes');
+    assert.strictEqual(adoptionRef.installationIdOf('123456789012345'), '123456789012345');
+  });
+
+  it('an installation that cannot be verified (no App credentials) books nothing and says "not checked"', async () => {
+    const sql = fakeSql();
+    const verify = adoptionRef.makeInstallationVerifier({ createAppJwt: () => { throw new Error('no key'); }, githubApi: async () => ({ status: 200, data: { id: 777 } }) });
+    await withWarnings(async (warns) => {
+      const out = await adoptionRef.trackInstallation(null, 'app_install', '777', verify, { sql });
+      assert.deepStrictEqual(out, { recorded: false, reason: 'not-checked' });
+      assert.match(warns[0], /not counted: not-checked/);
+    });
+    assert.strictEqual(sql.rows.length, 0);
+  });
+
+  it('the callback books through the gate only (never trackFunnel), and asks GitHub once per callback', () => {
+    const src = read('website/app/api/github/callback/route.ts');
+    assert.doesNotMatch(src, /trackFunnel/);
+    assert.strictEqual((src.match(/verifyInstallation\(/g) || []).length, 1, 'one GitHub round trip, shared by both bookings');
+    assert.ok(src.indexOf('memoVerify(installationId)') < src.indexOf('trackInstallation(req, "app_install"'));
+  });
+});
+
+describe('/api/stats/public: the schema is created once, and the route is rate limited', () => {
+  it('the DDL is not issued on a second read, nor on a write after it', async () => {
+    const sql = fakeSql();
+    const first = await adoption.weeklyAdoption({}, { sql });
+    assert.strictEqual(first.state, 'checked');
+    assert.strictEqual(sql.ddl, 3, 'first read: the table and its two indexes');
+    await adoption.weeklyAdoption({}, { sql });
+    await adoption.recordAdoptionEvent({ event: 'playground' }, { sql });
+    await adoption.weeklyAdoption({}, { sql });
+    assert.strictEqual(sql.ddl, 3, 'no CREATE on later reads or writes');
+  });
+
+  it('control: a failed DDL is not remembered, so the next call tries again and succeeds', async () => {
+    const base = fakeSql();
+    let fail = true;
+    const sql = async (strings, ...values) => {
+      if (fail && /^\s*CREATE /i.test(strings.join('?'))) { fail = false; throw new Error('boom'); }
+      return base(strings, ...values);
+    };
+    assert.strictEqual((await adoption.weeklyAdoption({}, { sql })).state, 'not_checked');
+    assert.strictEqual((await adoption.weeklyAdoption({}, { sql })).state, 'checked');
+    assert.strictEqual(base.ddl, 3);
+  });
+
+  it('the route uses the repo limiter preset for public reads, and that preset refuses the request after its limit', async () => {
+    const { RateLimiter, PRESETS } = require('../lib/rate-limit');
+    assert.match(read('website/app/api/stats/public/route.ts'), /createLimiter\(PRESETS\.publicApi\)/);
+    const limiter = new RateLimiter({ ...PRESETS.publicApi, now: () => 1000 });
+    for (let i = 0; i < PRESETS.publicApi.maxRequests; i++) {
+      assert.strictEqual((await limiter.check('203.0.113.9')).allowed, true, `request ${i + 1} is inside the limit`);
+    }
+    assert.strictEqual((await limiter.check('203.0.113.9')).allowed, false, 'the next one is refused');
+    assert.strictEqual((await limiter.check('203.0.113.10')).allowed, true, 'control: another client is unaffected');
+  });
+});
+
+describe('the table keeps the week, never the moment (the privacy copy says "the week")', () => {
+  it('weekStartOf is Monday 00:00:00.000 UTC for any moment in that week, including the edges', () => {
+    const monday = '2026-10-26T00:00:00.000Z';
+    for (const t of ['2026-10-26T00:00:00.000Z', '2026-10-28T15:42:11.123Z', '2026-11-01T23:59:59.999Z']) {
+      assert.strictEqual(adoption.weekStartOf(new Date(t)), monday, t);
+    }
+    assert.strictEqual(adoption.weekStartOf(new Date('2026-11-02T00:00:00.000Z')), '2026-11-02T00:00:00.000Z', 'control: the next Monday starts the next week');
+  });
+
+  it('a stored row has no time of day, whatever time it was booked, and still counts in its week', async () => {
+    const sql = fakeSql();
+    for (const t of ['2026-10-26T00:00:01.000Z', '2026-10-27T09:15:42.500Z', '2026-10-31T23:59:59.999Z']) {
+      await adoption.recordAdoptionEvent({ event: 'playground', channel: 'badge' }, { sql, now: new Date(t) });
+    }
+    assert.strictEqual(sql.rows.length, 3);
+    for (const r of sql.rows) {
+      assert.strictEqual(r.occurred_at.toISOString(), '2026-10-26T00:00:00.000Z');
+    }
+    const weeks = adoption.shapeWeekly([{ week: '2026-10-26', channel: 'badge', event: 'playground', n: sql.rows.length }]);
+    assert.strictEqual(weeks[0].channels.badge.playground, 3);
+  });
+
+  it('the SQL cannot store a moment: the INSERT passes the truncated week, and the column default is truncated too', () => {
+    const src = read('website/app/lib/adoption-events.js');
+    assert.match(src, /VALUES \(\$\{row\.event\}, \$\{row\.channel\}, \$\{row\.subject\}, \$\{weekStartOf\(opts\.now\)\}::timestamptz\)/);
+    assert.match(src, /occurred_at TIMESTAMPTZ NOT NULL DEFAULT \(date_trunc\('week'/);
+    assert.doesNotMatch(src.replace(/\/\*[\s\S]*?\*\//g, ''), /DEFAULT NOW\(\)/);
+  });
+});
+
+describe('the funnel copy says what the code does', () => {
+  const funnel = () => read('website/app/legal/privacy/privacy-content.ts').split('\n').find((l) => l.includes('**Website funnel counts.**'));
+
+  it('says the week, not the day or the time of day (pinned to weekStartOf above)', () => {
+    assert.match(funnel(), /the start date of the week the event happened in \(not the day or the time of day\)/);
+  });
+
+  it('says a scan counts as saved when the save is requested, and the claim route books before sign-in (pending)', () => {
+    assert.match(funnel(), /counted as saved when the save is requested, including when you have not yet signed in/);
+    const src = read('website/app/api/scans/claim/route.ts');
+    const anon = src.slice(src.indexOf('const signed = claimLib.signClaim'));
+    const booked = anon.indexOf('trackFunnel(req, "claim"');
+    assert.ok(booked > -1 && booked < anon.indexOf('state: "pending"'), 'booked on the pending path, before the account exists');
+  });
+
+  it('says App installs are GitHub-verified and unattributed, and claims no channel for them', () => {
+    assert.match(funnel(), /only after GitHub confirms the installation exists/);
+    assert.match(funnel(), /counted as \\`unattributed\\` rather than against a channel/);
+    assert.doesNotMatch(funnel(), /installation is counted the same way/);
+  });
+
+  it('adds no retention claim: no window is stated for this table (D-E is open)', () => {
+    assert.doesNotMatch(funnel(), /retain|retention|deleted after|for \d+ (days|months|years)/i);
+    assert.doesNotMatch(read('website/app/legal/_facts.js'), /adoption_events|funnel/i);
   });
 });

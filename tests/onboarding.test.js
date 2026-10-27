@@ -158,7 +158,7 @@ describe('onboarding — wired into the install callback', () => {
   );
 
   it('the install branch actually calls it', () => {
-    assert.match(src, /await startFirstScans\(installationId, req\)/);
+    assert.match(src, /await startFirstScans\(installationId, req, verify\)/);
   });
 
   it('the callback still redirects even if onboarding fails', () => {

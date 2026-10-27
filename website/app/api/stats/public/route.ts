@@ -8,7 +8,7 @@
  * Falls back gracefully when DATABASE_URL is not set (e.g. preview deploys).
  */
 
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 // A saved free scan (lib/scan-claim.js) is never an account scan: it moves no
 // badge and no public count. One definition of its tier, passed as a value.
@@ -18,7 +18,6 @@ const { FREE_TIER } = require("@/app/lib/scan-claim") as { FREE_TIER: string };
 // Weekly installs, first scans and funnel steps per channel (GT-D.1). The
 // reader answers `checked` with numbers or `not_checked` with a reason: it
 // never turns an unreadable ledger into zeros.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { weeklyAdoption } = require("@/app/lib/adoption-events") as {
   weeklyAdoption: (input?: { weeks?: number }) => Promise<
     | { state: "checked"; window_weeks: number; weeks: Array<{ week_start: string; channels: Record<string, Record<string, number>> }> }
@@ -26,10 +25,28 @@ const { weeklyAdoption } = require("@/app/lib/adoption-events") as {
   >;
 };
 
+// The repo's one per-IP limiter (lib/rate-limit.js), the same preset the other
+// public read API uses. This route is unauthenticated and each uncached GET
+// runs four aggregates, so it is limited like the rest.
+const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
+  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
+    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
+  };
+  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
+};
+const _statsLimiter = createLimiter(PRESETS.publicApi);
+
 export const dynamic = "force-dynamic";
 export const revalidate = 3600; // 1-hour ISR cache
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const _rl = await _statsLimiter.guard(req);
+  if (!_rl.allowed) {
+    return NextResponse.json(_rl.body ?? { error: "Too many requests" }, {
+      status: _rl.status ?? 429,
+      headers: _rl.headers,
+    });
+  }
   const adoption = await weeklyAdoption();
   // `adoption` is the object when read, null when not; `adoption_state` says which
   // (and why), so a consumer never has to read a missing number as zero.

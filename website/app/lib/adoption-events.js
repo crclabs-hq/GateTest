@@ -6,7 +6,7 @@
  *
  *   adoption_events(
  *     id          BIGSERIAL PRIMARY KEY,
- *     occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ *     occurred_at TIMESTAMPTZ NOT NULL,   -- the START OF THE ISO WEEK (Monday 00:00 UTC), never a time of day
  *     event       TEXT NOT NULL,      -- one of EVENTS
  *     channel     TEXT NOT NULL,      -- a ?ref= channel or 'unattributed' (src/core/attribution.js)
  *     subject     TEXT                -- sha256 of the thing counted once (an install id, a scan id,
@@ -20,6 +20,11 @@
  * and must stay free of identity. This table holds only an event name, a
  * channel from a closed list and, where an event must count once, a SHA-256
  * of the id. The create follows the repo's CREATE TABLE IF NOT EXISTS pattern.
+ *
+ * The week, not the moment. The only time a row keeps is the Monday that
+ * starts its week (weekStartOf), truncated before the INSERT, so the table
+ * cannot answer "at what time of day" and the privacy page says "the week"
+ * truthfully. The reader only ever groups by week, so nothing is lost.
  *
  * "Counted once" is the database's job, not the caller's: a unique index on
  * (event, subject) makes a re-sent upload or a replayed webhook book
@@ -56,6 +61,7 @@ const EVENTS = Object.freeze([
 
 const SUBJECT_SALT = 'gatetest:adoption_events:v1';
 const DEFAULT_WEEKS = 8;
+const DAY_MS = 86400000;
 const MAX_WEEKS = 52;
 
 /** The channel to book: a known ?ref= channel, else 'unattributed'. Never free text. */
@@ -81,10 +87,22 @@ function normalizeAdoptionEvent(e) {
   };
 }
 
+/**
+ * The start of the ISO week (Monday 00:00:00.000 UTC) containing `now`, as an
+ * ISO string. The ONLY time value a row is given.
+ * @param {Date|number} [now]
+ */
+function weekStartOf(now = new Date()) {
+  const t = new Date(now);
+  const day = Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate());
+  const sinceMonday = (new Date(day).getUTCDay() + 6) % 7;
+  return new Date(day - sinceMonday * DAY_MS).toISOString();
+}
+
 async function ensureSchema(sql) {
   await sql`CREATE TABLE IF NOT EXISTS adoption_events (
     id BIGSERIAL PRIMARY KEY,
-    occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT (date_trunc('week', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),
     event TEXT NOT NULL,
     channel TEXT NOT NULL DEFAULT 'unattributed',
     subject TEXT
@@ -94,6 +112,21 @@ async function ensureSchema(sql) {
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_adoption_events_subject
     ON adoption_events (event, subject)
     WHERE subject IS NOT NULL`;
+}
+
+/**
+ * The DDL once per process (and per database), not once per request: it is
+ * three IF NOT EXISTS statements, and the public stats route used to issue
+ * all three on every GET. Idempotent, so a process that restarts or a second
+ * instance simply runs it once itself; nothing here is state a request needs.
+ * A failed run is not remembered, so the next call tries again.
+ */
+const _schemaDone = new Set();
+async function ensureSchemaOnce(sql, opts) {
+  const key = opts && typeof opts.sql === 'function' ? opts.sql : process.env.DATABASE_URL;
+  if (_schemaDone.has(key)) return;
+  await ensureSchema(sql);
+  _schemaDone.add(key);
 }
 
 function _sql(opts) {
@@ -110,7 +143,7 @@ function _sql(opts) {
  *   { recorded: false, reason }                 not booked: 'no-database' | 'invalid-event' | 'write-failed'
  *
  * @param {{ event: string, channel?: string, subject?: string|null }} event
- * @param {{ sql?: Function }} [opts]
+ * @param {{ sql?: Function, now?: Date|number }} [opts]  `now` is for tests; the row keeps only its week
  */
 async function recordAdoptionEvent(event, opts = {}) {
   try {
@@ -118,9 +151,9 @@ async function recordAdoptionEvent(event, opts = {}) {
     if (!row) return { recorded: false, reason: 'invalid-event' };
     const sql = _sql(opts);
     if (!sql) return { recorded: false, reason: 'no-database' };
-    await ensureSchema(sql);
-    const rows = await sql`INSERT INTO adoption_events (event, channel, subject)
-      VALUES (${row.event}, ${row.channel}, ${row.subject})
+    await ensureSchemaOnce(sql, opts);
+    const rows = await sql`INSERT INTO adoption_events (event, channel, subject, occurred_at)
+      VALUES (${row.event}, ${row.channel}, ${row.subject}, ${weekStartOf(opts.now)}::timestamptz)
       ON CONFLICT DO NOTHING
       RETURNING id`;
     if (rows && rows[0]) return { recorded: true };
@@ -189,7 +222,7 @@ async function weeklyAdoption(input = {}, opts = {}) {
   try {
     const sql = _sql(opts);
     if (!sql) return { state: 'not_checked', reason: 'no-database' };
-    await ensureSchema(sql);
+    await ensureSchemaOnce(sql, opts);
     const days = weeks * 7;
     const rows = await sql`SELECT to_char(date_trunc('week', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS week,
         channel, event, COUNT(*)::int AS n
@@ -209,6 +242,7 @@ module.exports = {
   channelOf,
   subjectOf,
   normalizeAdoptionEvent,
+  weekStartOf,
   recordAdoptionEvent,
   recordLocalInstall,
   shapeWeekly,
