@@ -307,6 +307,6 @@ describe('gitlab.com fetch-layer wiring', () => {
   it('scan-worker routes a notChecked git-URL scan to markNotChecked, never markFailed/retry', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', 'scan-worker.js'), 'utf8');
     assert.match(src, /scanResult\.notChecked/);
-    assert.match(src, /queueStore\.markNotChecked\(job\.id, reason, sql\)/);
+    assert.match(src, /queueStore\.markNotChecked\(job\.id, reason, sql[,)]/);
   });
 });

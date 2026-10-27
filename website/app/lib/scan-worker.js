@@ -23,7 +23,7 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST } = require('./scan-queue-store');
+const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
@@ -93,6 +93,22 @@ function parseJobMetadata(job) {
     }
   }
   return null;
+}
+
+/**
+ * A queue write that carried this job's claim and matched no row means the
+ * row was reclaimed and re-claimed (or finished) by a NEWER run. This run is
+ * stale: its result must not be recorded, and nothing may be posted to the
+ * host on its behalf — the newer run owns the commit status / PR comment.
+ * A store double that returns nothing is not stale.
+ */
+function isStale(outcome) {
+  return Boolean(outcome && outcome.stale === true);
+}
+
+/** The tick's report for a stale run: handled, nothing recorded or posted. */
+function staleTickResult(job, reclaimed) {
+  return { ok: true, stale: true, jobId: job.id, attempts: job.attempts, reclaimed };
 }
 
 /**
@@ -172,7 +188,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   if (!targetUrl) {
     const errMsg = '[terminal] api row has no metadata.url to scan';
     try {
-      await queueStore.markFailed(job.id, errMsg, false, sql);
+      if (isStale(await queueStore.markFailed(job.id, errMsg, false, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) { // error-ok — the terminal result below is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markFailed (api, no url) failed:', err && err.message ? err.message : err);
     }
@@ -190,7 +208,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     }
     const reason = missing.length > 0 ? 'web-runtime:not-configured' : 'web-runtime:not-wired';
     try {
-      await queueStore.markNotChecked(job.id, reason, sql);
+      if (isStale(await queueStore.markNotChecked(job.id, reason, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) { // error-ok — the not-checked outcome below is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markNotChecked failed:', err && err.message ? err.message : err);
     }
@@ -232,7 +252,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   if (scanResult && scanResult.notChecked) {
     const reason = String(scanResult.notCheckedReason || 'not-accessible').slice(0, 200);
     try {
-      await queueStore.markNotChecked(job.id, reason, sql);
+      if (isStale(await queueStore.markNotChecked(job.id, reason, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) { // error-ok — the not-checked outcome below is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markNotChecked (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -243,7 +265,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
 
   if (!scanFailed) {
     try {
-      await queueStore.markDone(job.id, scanResult, sql);
+      if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -257,7 +281,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
   const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
   try {
-    await queueStore.markFailed(job.id, errMsg, willRetry, sql);
+    if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
+      return staleTickResult(job, reclaimed);
+    }
   } catch (err) { // error-ok — the failure outcome below is returned to the caller regardless; a lost write is logged, not fatal to the tick
     console.error('[scan-worker] markFailed (api-git) failed:', err && err.message ? err.message : err);
   }
@@ -391,7 +417,9 @@ async function runWorkerTick({
   if (!REPO_HOSTS.includes(jobHost)) {
     const errMsg = `[terminal] host '${jobHost}' rows are not executed by the queue worker: no repository source to fetch and no host callback to post to`;
     try {
-      await queueStore.markFailed(job.id, errMsg, false, sql);
+      if (isStale(await queueStore.markFailed(job.id, errMsg, false, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) {
       console.error(
         '[scan-worker] markFailed (non-repo host) failed:',
@@ -501,7 +529,12 @@ async function runWorkerTick({
 
   if (!scanFailed) {
     try {
-      await queueStore.markDone(job.id, scanResult, sql);
+      // A stale run (row reclaimed and re-claimed while this scan ran) records
+      // nothing and posts nothing: no usage row (the newer run's is the one
+      // that counts) and no commit status / PR comment over the newer run's.
+      if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) {
       console.error(
         '[scan-worker] markDone failed:',
@@ -584,7 +617,11 @@ async function runWorkerTick({
   const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
 
   try {
-    await queueStore.markFailed(job.id, errMsg, willRetry, sql);
+    // Stale: the newer run owns this row. Do not requeue it, and do not send
+    // the dead-letter notification for a run that is not the current one.
+    if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
+      return staleTickResult(job, reclaimed);
+    }
   } catch (err) {
     console.error(
       '[scan-worker] markFailed failed:',

@@ -47,6 +47,9 @@ function makeQueueStore({
   reclaimThrows = null,
   nextJob = null,
   claimThrows = null,
+  staleDone = false,
+  staleFailed = false,
+  staleNotChecked = false,
 } = {}) {
   const calls = {
     reclaimStuck: 0,
@@ -67,14 +70,17 @@ function makeQueueStore({
       if (claimThrows) throw claimThrows;
       return nextJob;
     },
-    markDone: async (id, result, _sql) => {
-      calls.markDone.push({ id, result });
+    markDone: async (id, result, _sql, opts) => {
+      calls.markDone.push({ id, result, claim: opts && opts.claim });
+      return staleDone ? { updated: false, stale: true } : { updated: true, stale: false };
     },
-    markFailed: async (id, err, willRetry, _sql) => {
-      calls.markFailed.push({ id, err: String(err), willRetry });
+    markFailed: async (id, err, willRetry, _sql, opts) => {
+      calls.markFailed.push({ id, err: String(err), willRetry, claim: opts && opts.claim });
+      return staleFailed ? { updated: false, stale: true } : { updated: true, stale: false };
     },
-    markNotChecked: async (id, reason, _sql) => {
-      calls.markNotChecked.push({ id, reason });
+    markNotChecked: async (id, reason, _sql, opts) => {
+      calls.markNotChecked.push({ id, reason, claim: opts && opts.claim });
+      return staleNotChecked ? { updated: false, stale: true } : { updated: true, stale: false };
     },
   };
 }
@@ -895,5 +901,73 @@ describe('callback retry', () => {
     });
     assert.strictEqual(result.ok, true);
     assert.strictEqual(calls, 3, 'callback must be retried through transient failures');
+  });
+});
+
+// ── GT-3.1 follow-up: a reclaimed run's stale worker must not overwrite or
+// out-post the newer run. The store reports stale when its claim-guarded write
+// matched no row; the worker then records nothing more and calls nobody back.
+describe('stale run (row reclaimed and re-claimed while this scan ran)', () => {
+  function recorder() {
+    const callbackCalls = [];
+    return { callbackCalls, sendCallback: async (a) => { callbackCalls.push(a); } };
+  }
+
+  it('CONTROL — a current run passes its claim token to markDone, calls back, and is not stale', async () => {
+    const qs = makeQueueStore({ nextJob: makeJob({ attempts: 3 }) });
+    const usage = makeUsageStore();
+    const { callbackCalls, sendCallback } = recorder();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult(), sendCallback, usageStore: usage });
+    assert.deepStrictEqual(qs.calls.markDone[0].claim, { attempts: 3 }, 'worker hands over the attempts the claim returned');
+    assert.strictEqual(result.stale, undefined);
+    assert.strictEqual(result.ran, 42);
+    assert.strictEqual(callbackCalls.length, 1);
+    assert.strictEqual(usage.calls.recordUsage.length, 1);
+  });
+
+  it('STALE markDone — no host callback, no usage row, tick reports { ok:true, stale:true }', async () => {
+    const qs = makeQueueStore({ nextJob: makeJob({ attempts: 1 }), staleDone: true });
+    const usage = makeUsageStore();
+    const { callbackCalls, sendCallback } = recorder();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult(), sendCallback, usageStore: usage });
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.stale, true);
+    assert.strictEqual(result.jobId, 42);
+    assert.strictEqual(result.ran, undefined, 'a stale run is not reported as having run the job');
+    assert.strictEqual(callbackCalls.length, 0, 'the newer run owns the commit status / PR comment');
+    assert.strictEqual(usage.calls.recordUsage.length, 0);
+  });
+
+  it('STALE markFailed on the final attempt — no dead-letter callback', async () => {
+    const qs = makeQueueStore({ nextJob: makeJob({ attempts: MAX_ATTEMPTS }), staleFailed: true });
+    const { callbackCalls, sendCallback } = recorder();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult({ status: 'failed', error: 'permanent failure' }), sendCallback });
+    assert.deepStrictEqual(qs.calls.markFailed[0].claim, { attempts: MAX_ATTEMPTS });
+    assert.strictEqual(result.stale, true);
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(callbackCalls.length, 0);
+  });
+
+  it('STALE api-host markDone — no usage row, reported stale', async () => {
+    const qs = makeQueueStore({
+      nextJob: makeJob({ host: 'api', attempts: 2, metadata: { url: 'https://github.com/a/b' }, triggered_by: 'api_key:k1' }),
+      staleDone: true,
+    });
+    const usage = makeUsageStore();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult(), sendCallback: async () => {}, usageStore: usage });
+    assert.deepStrictEqual(qs.calls.markDone[0].claim, { attempts: 2 });
+    assert.strictEqual(result.stale, true);
+    assert.strictEqual(usage.calls.recordUsage.length, 0);
+  });
+
+  it('STALE api-host markNotChecked — reported stale, claim passed', async () => {
+    const qs = makeQueueStore({
+      nextJob: makeJob({ host: 'api', attempts: 2, metadata: { url: 'https://example.com' } }),
+      staleNotChecked: true,
+    });
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult(), sendCallback: async () => {}, env: {} });
+    assert.deepStrictEqual(qs.calls.markNotChecked[0].claim, { attempts: 2 });
+    assert.strictEqual(result.stale, true);
+    assert.strictEqual(result.notChecked, undefined);
   });
 });
