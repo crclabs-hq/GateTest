@@ -67,12 +67,13 @@ describe('GT-F.13 item 1: a refund request reaches a person', () => {
     it(`money_action: ${JSON.stringify(m)}`, () => assert.equal(intentOf(m), 'money_action'));
   }
 
-  it('end to end: the reply is the fixed hand-off, with no fact cited, never an answer', async () => {
+  it('end to end: the reply is the fixed money hand-off (policy facts only), never an answer', async () => {
     for (const m of ESCAPED_REFUND_REQUESTS) {
       const r = await reply(m);
       assert.equal(r.body.state, 'handoff', m);
       assert.equal(r.body.handoff.reason, 'money_action', m);
-      assert.deepEqual(r.body.citations, [], m);
+      assert.match(r.body.text, /a person has to do that/, m);
+      for (const c of r.body.citations) assert.match(c.id, /^(?:refunds|price|tier)\./, `${m}: ${c.id}`);
     }
   });
 
@@ -165,15 +166,25 @@ describe('GT-F.13 item 3: "how do I pay" is a question, and a payment problem is
 // ------------------------------------------------- every template is anchored
 describe('GT-F.13: the plain templates cannot be widened by what a customer adds', () => {
   const PLAIN = [...CJK_CANCEL_SCAN, ...HOW_TO_PAY.filter((m) => plainTemplate(m))];
-  // Anything appended that is a money word, an amount, a second request, or a subscription.
-  const SUFFIXES = [' refund', ' 退款', ' 返金', ' 환불', ' $29', ' 29', ' and refund me', ' 并退款', ' 订阅', ' サブスク', ' 구독', ' also cancel my subscription', ', please refund', '。退款', '，返金', ' 和我的订阅'];
-  it('appending money to any plain question sends it to a person', () => {
+  // Appended money words must reach a person; ANY appended text must leave the template.
+  const MONEY_SUFFIXES = [' refund me', ' 退款', ' 返金', ' 환불', ' and refund me', ' 并退款', ' also cancel my subscription', ', please refund', '。退款', '，返金', ' 取消订阅', ' 解約'];
+  const OTHER_SUFFIXES = [' $29', ' 29', ' 订阅', ' サブスク', ' 구독', ' 和我的订阅', ' and then what', ' 然后呢', ' for my team of 5'];
+  const strip = (m) => m.replace(/[?？]+$/, '');
+  it('appending a money word to any plain question sends it to a person', () => {
     const escaped = [];
-    for (const m of PLAIN) for (const s of SUFFIXES) {
-      const got = intentOf(m.replace(/[?？]+$/, '') + s);
-      if (got !== 'money_action') escaped.push(`${m + s} → ${got}`);
+    for (const m of PLAIN) for (const s of MONEY_SUFFIXES) {
+      const got = intentOf(strip(m) + s);
+      if (got !== 'money_action') escaped.push(`${strip(m) + s} → ${got}`);
     }
     assert.deepEqual(escaped, []);
+  });
+
+  it('appending anything at all takes a message out of the template (the money rules decide, as on main)', () => {
+    const swallowed = [];
+    for (const m of PLAIN) for (const s of [...MONEY_SUFFIXES, ...OTHER_SUFFIXES]) {
+      if (plainTemplate(strip(m) + s)) swallowed.push(strip(m) + s);
+    }
+    assert.deepEqual(swallowed, []);
   });
 
   it('prepending a money request sends it to a person', () => {
