@@ -394,6 +394,8 @@ describe('.gluecron/workflows/blocking-on-craig.yml runs the audit without a new
     // The deepening fetch uses the job token; without contents: read the server says
     // "Repository not found" and every living doc reads NOT CHECKED (run 636f55f2).
     if (/--unshallow/.test(run(audit_)) && !/^(read|write)$/.test(String((doc.permissions || {}).contents))) found.push('the job token cannot read the repo (permissions has no contents: read), so the unshallow fetch fails');
+    // The job installs nothing; the cadence checker needs js-yaml (run 4c699da0: "Cannot find module").
+    if (!/js-yaml@\$\{YAML_V\}/.test(run(audit_)) || !/--ignore-scripts/.test(run(audit_)) || !/NODE_PATH=/.test(run(audit_))) found.push('the audit step does not provide js-yaml (lockfile version, scripts off, on NODE_PATH)');
     const crons = (doc.on.schedule || []).map((s) => s.cron);
     if (JSON.stringify(crons) !== JSON.stringify(['0 7 * * *'])) found.push(`schedule is ${JSON.stringify(crons)}: the audit reuses the one daily run`);
     return found;
@@ -416,6 +418,7 @@ describe('.gluecron/workflows/blocking-on-craig.yml runs the audit without a new
     assert.ok(violations(real.replace("cron: '0 7 * * *'", "cron: '0 7 * * *'\n    - cron: '30 19 * * *'")).some((v) => /schedule is/.test(v)));
     assert.ok(violations(real.replace('Docs audit verdict', 'Docs audit renamed')).some((v) => /steps are/.test(v)));
     assert.ok(violations(real.replace('  contents: read\n', '')).some((v) => /contents: read/.test(v)));
+    assert.ok(violations(real.replace(' --ignore-scripts', '')).some((v) => /provide js-yaml/.test(v)));
   });
 
   it('the audit step is given only the token it needs to deepen a shallow checkout, and no other step gets a secret it does not use', () => {

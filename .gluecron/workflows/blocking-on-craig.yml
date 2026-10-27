@@ -119,6 +119,16 @@ jobs:
             export GIT_CONFIG_VALUE_0="Authorization: Bearer ${GITHUB_TOKEN}"
             git fetch --quiet --unshallow "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git" main || echo "could not deepen the shallow checkout; stale docs may say NOT CHECKED"
           fi
+          # The cadence checker parses workflow YAML. This job installs nothing,
+          # so fetch only js-yaml, at the lockfile's exact version, into a temp
+          # prefix with install scripts off (a full npm ci for one parser costs
+          # minutes). If it fails, the cadence section says NOT CHECKED.
+          YAML_V=$(node -p "require('./package-lock.json').packages['node_modules/js-yaml'].version" 2>/dev/null || true)
+          if [ -n "$YAML_V" ] && npm install --silent --no-save --no-package-lock --ignore-scripts --no-audit --no-fund --prefix "${RUNNER_TEMP:-/tmp}/docs-audit-deps" "js-yaml@${YAML_V}"; then
+            export NODE_PATH="${RUNNER_TEMP:-/tmp}/docs-audit-deps/node_modules"
+          else
+            echo "could not install js-yaml; the cadence section will say NOT CHECKED"
+          fi
           rc=0
           node scripts/ops/docs-audit.js > docs-audit.md || rc=$?
           printf '\n_docs-audit.js exit code %s (0 clean, 1 findings, 2 not checked)._\n' "$rc" >> docs-audit.md
