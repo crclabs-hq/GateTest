@@ -289,7 +289,7 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
     assert.match(page, /const cut = isComplete \? cutOfResponse\(scanResult\) : null;/);
     assert.match(page, /\? \(cut \? \(cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan"\) : "All Clear"\)/, 'no "All Clear" on a cut run');
     assert.match(page, /\(scanResult\?\.totalIssues \|\| 0\) === 0 && !cut/, 'no green "passed all checks" card or "Clean across" upsell on a cut run');
-    assert.match(page, /\{cut\?\.sentence && <li>\{cut\.sentence\}<\/li>\}/);
+    assert.match(page, /\{cut && \(\s+<div role="status"[^>]*>\s+<p className="font-semibold">\{cut\.status === "NOT_CHECKED" \? "Not checked" : "Partial scan"\} — not a pass<\/p>\s+\{cut\.sentence && <p className="mt-1">\{cut\.sentence\}<\/p>\}/, 'the engine sentence is printed under the headline');
 
     const tab = read('website/app/admin/tabs/RepoScanTab.tsx');
     assert.match(tab, /cutOfResponse\(result\)/);

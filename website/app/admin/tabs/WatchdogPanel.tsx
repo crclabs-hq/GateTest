@@ -389,7 +389,7 @@ export function WatchdogPanel() {
                   </a>
                 )}
                 {state?.status === "done" && !state.prUrl && state.issues === 0 && state.notChecked && (
-                  <span className="text-xs text-amber-600 font-medium">{state.notChecked}</span>
+                  <span className="text-xs text-gray-700 font-medium">{state.notChecked}</span>
                 )}
                 {state?.status === "done" && !state.prUrl && state.issues === 0 && !state.notChecked && (
                   <span className="text-xs text-emerald-600 font-medium">✓ No issues found</span>

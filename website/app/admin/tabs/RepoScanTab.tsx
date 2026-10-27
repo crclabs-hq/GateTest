@@ -204,7 +204,7 @@ export function RepoScanTab({ onScanRecorded }: { onScanRecorded: () => void }) 
                     ? String(result.error || "The scan did not finish.")
                     : <>{repoName} &middot; {modules.length} modules &middot; {result.duration as number}ms</>}
                 </p>
-                {cut && cut.sentence && <p className="text-sm text-amber-700 mt-1" role="status">{cut.sentence}</p>}
+                {cut && cut.sentence && <p className="text-sm text-gray-700 font-medium mt-1" role="status">{cut.sentence}</p>}
               </div>
               <span className={`gt-admin-badge ${badge.cls}`}>{badge.word}</span>
             </div>

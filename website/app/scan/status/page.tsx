@@ -385,14 +385,14 @@ export default function ScanStatus() {
         {/* Header */}
         <div className="text-center mb-8">
           <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium mb-5 ${
-            cut ? "bg-amber-50 border border-amber-200 text-amber-700" :
+            cut ? "bg-slate-50 border border-slate-200 text-slate-700" :
             isComplete ? "bg-green-50 border border-green-200 text-green-700" :
             isExpired ? "bg-slate-50 border border-slate-200 text-slate-700" :
             isFailed ? "bg-amber-50 border border-amber-200 text-amber-700" :
             "bg-amber-50 border border-amber-200 text-amber-700"
           }`}>
             <span className={`w-2 h-2 rounded-full ${
-              cut ? "bg-amber-500" :
+              cut ? "bg-slate-400" :
               isComplete ? "bg-green-500" :
               isExpired ? "bg-slate-400" :
               isFailed ? "bg-amber-500" : "bg-amber-500 animate-pulse"
@@ -421,11 +421,16 @@ export default function ScanStatus() {
             🔒 Your source is held only while the scan runs and never stored; findings stay in your scan history.
           </p>
           {/* Not checked — a fallback engine or the file cap must never wear "All Clear" unqualified. */}
-          {isComplete && (cut || notCheckedNotices(scanResult?.coverage).length > 0) && (
+          {cut && (
+            <div role="status" className="mt-4 rounded-xl border border-border bg-[var(--surface-solid)] p-3 text-left text-sm text-foreground">
+              <p className="font-semibold">{cut.status === "NOT_CHECKED" ? "Not checked" : "Partial scan"} — not a pass</p>
+              {cut.sentence && <p className="mt-1">{cut.sentence}</p>}
+            </div>
+          )}
+          {isComplete && notCheckedNotices(scanResult?.coverage).length > 0 && (
             <div role="status" className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-left text-sm text-foreground">
               <p className="font-semibold">Not everything was checked</p>
               <ul className="mt-1 list-disc pl-5 space-y-1">
-                {cut?.sentence && <li>{cut.sentence}</li>}
                 {notCheckedNotices(scanResult?.coverage).map((line: string) => <li key={line}>{line}</li>)}
               </ul>
             </div>

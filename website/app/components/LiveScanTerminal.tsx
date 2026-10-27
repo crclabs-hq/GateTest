@@ -110,7 +110,7 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
     switch (type) {
       case "module-fail": return "text-danger";
       case "issue": return "text-white/70";
-      case "complete": return outcome === "issues" ? "text-white font-bold" : outcome === "partial" ? "text-amber-300 font-bold" : "text-emerald-400 font-bold";
+      case "complete": return outcome === "issues" || outcome === "partial" ? "text-white font-bold" : "text-emerald-400 font-bold";
       case "error": return "text-danger font-bold";
       default: return "text-white/50";
     }
@@ -132,10 +132,10 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
     : "PASSED";
   const statusClass = running
     ? "text-emerald-400 animate-pulse"
-    : outcome === "failed" ? "text-danger" : outcome === "issues" ? "text-white" : outcome === "partial" ? "text-amber-300" : "text-emerald-400";
+    : outcome === "failed" ? "text-danger" : outcome === "issues" ? "text-white" : outcome === "partial" ? "text-white" : "text-emerald-400";
   const barClass = running
     ? "w-full bg-emerald-400/40 animate-pulse"
-    : outcome === "failed" ? "w-full bg-danger" : outcome === "partial" ? "w-full bg-amber-300" : "w-full bg-emerald-400";
+    : outcome === "failed" ? "w-full bg-danger" : outcome === "partial" ? "w-full bg-white/60" : "w-full bg-emerald-400";
 
   return (
     <div className="rounded-xl border border-white/10 overflow-hidden bg-[#0a0a12] shadow-2xl">
