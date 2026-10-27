@@ -17,7 +17,7 @@ import { getDb } from "../../../lib/db";
 
 // One definition of "this stored scan was cut short" (gate-verdict.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { partialSummaryOf, checkedOf, budgetMetaOf, engineMetaFromMetadata } = require("@lib/gate-verdict") as {
+const { partialSummaryOf, checkedOf, budgetMetaOf, engineMetaFromMetadata } = require("@/app/lib/gate-verdict") as {
   partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
   checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
   budgetMetaOf: (r: unknown) => { gateStatus: string; deferred: unknown[]; budget: Record<string, unknown> | null } | null;
