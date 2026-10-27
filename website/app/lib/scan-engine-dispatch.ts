@@ -57,6 +57,13 @@ interface EngineDispatchInput {
   fileContents: RepoFile[];
   token?: string;
   deadlineMs?: number;
+  /** Stop starting modules past `deadlineMs` and report them not checked.
+   *  Set ONLY by the queue worker path (GT-3.1) — see cli-engine-runner.js. */
+  enforceBudget?: boolean;
+  /** Called as each module finishes, with the envelope the result will
+   *  carry — the /playground stream's progress events. Either engine calls
+   *  it; a throwing callback never stops the scan. */
+  onModuleEnd?: (module: ModuleResultEnvelope) => void;
 }
 
 export interface RankedFinding {
@@ -66,6 +73,8 @@ export interface RankedFinding {
   severity: "error" | "warning" | "info";
   confidence: number;
   blocking: boolean;
+  /** move 14: "model" when a model's judgment produced it (labelled on the PR comment) */
+  verdictSource?: "deterministic" | "model";
   file: string | null;
   line: number | null;
   message: string;
@@ -84,6 +93,14 @@ export interface FindingSummary {
   hiddenLowConfidence: number;
 }
 
+/** Why a BLOCKED run blocked (src/core/root-cause.js, made hosted-true by cli-engine-runner). */
+export interface RootCause {
+  why: string;
+  since: { sha: string | null; subject: string | null; author: string | null; date: string | null };
+  sinceText: string;
+  replay: string;
+}
+
 interface EngineDispatchResult {
   modules: ModuleResultEnvelope[];
   totalIssues: number;
@@ -92,6 +109,8 @@ interface EngineDispatchResult {
   /** ranked + deduped (CLI engine only; the in-memory runTier has no registry) */
   findings?: RankedFinding[];
   findingSummary?: FindingSummary | null;
+  /** CLI engine, BLOCKED runs only */
+  rootCause?: RootCause | null;
 }
 
 interface CliEngineRunner {
@@ -99,7 +118,9 @@ interface CliEngineRunner {
     fileContents: RepoFile[];
     suite: string;
     deadlineMs?: number;
+    enforceBudget?: boolean;
     skipModules?: string[];
+    onModuleEnd?: (module: ModuleResultEnvelope) => void;
   }) => Promise<{
     modules: ModuleResultEnvelope[];
     totalIssues: number;
@@ -108,6 +129,7 @@ interface CliEngineRunner {
     engineMeta?: Record<string, unknown>;
     findings?: RankedFinding[];
     findingSummary?: FindingSummary | null;
+    rootCause?: RootCause | null;
   }>;
 }
 
@@ -181,7 +203,13 @@ export function hostedModulesForTier(tier: string): string[] | null {
 }
 
 export async function runEngineForTier(input: EngineDispatchInput): Promise<EngineDispatchResult> {
-  const { tier, owner, repo, files, fileContents, token, deadlineMs } = input;
+  const { tier, owner, repo, files, fileContents, token, deadlineMs, enforceBudget, onModuleEnd } = input;
+  // A progress listener that throws must not take the scan down with it.
+  const notify = onModuleEnd
+    ? (m: ModuleResultEnvelope) => {
+        try { onModuleEnd(m); } catch { /* error-ok — the caller's progress hook failing is not a failed scan */ }
+      }
+    : undefined;
   const cliEnabled = process.env.GATETEST_DISABLE_CLI_ENGINE !== "1" && CLI_ENGINE_TIERS.has(tier);
 
   if (cliEnabled) {
@@ -192,7 +220,9 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
         fileContents,
         suite: engineSuiteForTier(tier),
         deadlineMs,
+        enforceBudget,
         skipModules: skipModulesForTier(tier),
+        onModuleEnd: notify,
       });
       if (cliResult.modules.length > 0) {
         return {
@@ -202,6 +232,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
           engineMeta: cliResult.engineMeta,
           findings: cliResult.findings || [],
           findingSummary: cliResult.findingSummary || null,
+          rootCause: cliResult.rootCause || null,
         };
       }
       // eslint-disable-next-line no-console
@@ -212,6 +243,6 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
     }
   }
 
-  const fallback = await runTier(tier, { owner, repo, files, fileContents, token, deadlineMs });
+  const fallback = await runTier(tier, { owner, repo, files, fileContents, token, deadlineMs }, notify);
   return { modules: fallback.modules, totalIssues: fallback.totalIssues, engineUsed: "runTier" };
 }

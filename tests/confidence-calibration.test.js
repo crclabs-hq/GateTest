@@ -91,10 +91,30 @@ describe('findingsFromReport', () => {
       { name: 'empty', module: 'empty', checks: [] },
     ] };
     assert.deepEqual(findingsFromReport(report, ruleIdentity), [
-      { rule: 'secrets:aws', confidence: 0.4, module: 'secrets' },
-      { rule: 'secrets:aws', confidence: 1, module: 'secrets' },
+      { rule: 'secrets:aws', confidence: 0.4, module: 'secrets', blocking: false, file: 'src/a.js', line: null, foldedInto: null },
+      { rule: 'secrets:aws', confidence: 1, module: 'secrets', blocking: true, file: 'src/b.js', line: null, foldedInto: null },
     ]);
     assert.deepEqual(findingsFromReport(null, ruleIdentity), []);
+  });
+
+  // `blocking` is the runner's own predicate (src/core/runner.js
+  // blockingErrorChecks): not suppressed, not overridden by an accepted risk,
+  // and isBlockingFinding at the threshold — so the real-world corpus can
+  // tell which error findings made up the "Errors: N blocking" line
+  // (PR 6974 review b51e6448).
+  it('marks each finding with whether it blocked, by the runner\'s predicate', () => {
+    const check = (extra) => ({ name: 'x:y', severity: 'error', confidence: 1, ...extra });
+    const report = { results: [{ module: 'm', checks: [
+      check({}),
+      check({ confidence: 0.69 }),
+      check({ confidence: 0.7 }),
+      check({ suppressed: true }),
+      check({ overriddenBy: 'risk-1' }),
+      check({ verdictSource: 'model' }),
+    ] }] };
+    assert.deepEqual(findingsFromReport(report, ruleIdentity).map((f) => f.blocking), [true, false, true, false, false, false]);
+    // a stricter threshold, if a caller passes one
+    assert.deepEqual(findingsFromReport(report, ruleIdentity, { threshold: 0.9 }).map((f) => f.blocking), [true, false, false, false, false, false]);
   });
 });
 

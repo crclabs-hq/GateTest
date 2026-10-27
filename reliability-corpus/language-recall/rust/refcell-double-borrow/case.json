@@ -1,0 +1,16 @@
+{
+  "title": "two live borrow_mut() on one RefCell",
+  "source": {
+    "title": "The Rust Programming Language — RefCell<T> and the interior mutability pattern",
+    "url": "https://doc.rust-lang.org/book/ch15-05-interior-mutability.html"
+  },
+  "cwe": "CWE-248",
+  "bad": [
+    "bad.rs"
+  ],
+  "quiet": [
+    "quiet.rs"
+  ],
+  "quietIdiom": "the first borrow dropped in its own scope before the second",
+  "lineRuleLimit": "The panic needs both borrows alive at once; knowing the first guard is still in scope on the second line is ownership analysis, which a per-line rule cannot do."
+}

@@ -20,11 +20,15 @@
  *   normalizeFindings(results, opts)  → structured, deduped, ranked list
  *   summarizeFindings(findings)       → counts for headlines / footers
  *   annotateDuplicates(results)       → sets check.duplicateOf in place
+ *   defectKey(finding)                → the ONE "same defect" identity
+ *   propagateOverrides(results)       → an accepted risk covers the whole
+ *                                       duplicate group, not one module's copy
  */
 
-const { BLOCK_THRESHOLD, isBlockingFinding } = require('./confidence');
+const { BLOCK_THRESHOLD, isBlockingFinding, foldBlockingChecks } = require('./confidence');
 const { suggestLine } = require('./ignore-file');
 const { toPosix } = require('./repo-path');
+const { bandOf } = require('./severity-map');
 
 const SEVERITY_RANK = { error: 0, warning: 1, info: 2 };
 
@@ -96,6 +100,9 @@ function normalizeFindings(results, opts = {}) {
   const threshold = typeof opts.threshold === 'number' ? opts.threshold : BLOCK_THRESHOLD;
   const modelVerdictsBlock = opts.modelVerdictsBlock === true;
   const findings = [];
+  // The blocking findings with the check each came from: the gate's fold
+  // (confidence.js foldBlockingChecks) reads the check, not the finding.
+  const blockingEntries = [];
   for (const r of results || []) {
     const mod = r.module || r.name || 'unknown';
     for (const c of r.checks || []) {
@@ -122,8 +129,20 @@ function normalizeFindings(results, opts = {}) {
         // gate itself does not block on it (a model-judged finding by
         // default). See `isBlockingFinding` / `gate.modelVerdictsBlock`.
         wouldBlock: c.wouldBlock === true,
+        // An ACTIVE accepted-risk override (src/core/accept-risk.js, set on
+        // the check by runner.js) keeps the finding visible but off the
+        // gate — exactly `blockingErrorChecks`'s rule. Until move 3's audit
+        // (2026-10-15) this line ignored it: an override that PASSED the
+        // gate still printed `blocking: true` in `--format json`, and the
+        // hosted verdict (website/app/lib/gate-verdict.js) counts
+        // `f.blocking`, so the same scan read BLOCKED there.
         blocking: severity === 'error'
+          && !c.overriddenBy
           && isBlockingFinding({ severity, confidence, verdictSource }, threshold, modelVerdictsBlock),
+        // The override record's id when one is active on this finding (its
+        // own, or its duplicate group's — see propagateOverrides); null
+        // otherwise. An expired override is NOT here: it blocks again.
+        overriddenBy: c.overriddenBy && typeof c.overriddenBy.id === 'string' ? c.overriddenBy.id : null,
         file,
         line,
         // Per-page crawl attribution (#815): every crawled page URL this
@@ -145,9 +164,11 @@ function normalizeFindings(results, opts = {}) {
         // offer the same line, and one the matcher is known to honour.
         ignoreLine: suggestLine({ module: mod, name: c.name, ruleKey: ruleKeyOf(c.name, c.file), file }),
       });
+      const added = findings[findings.length - 1];
+      if (added.blocking) blockingEntries.push({ finding: added, check: c });
     }
   }
-  markDuplicates(findings);
+  markDuplicates(findings, blockingEntries);
   return rank(findings);
 }
 
@@ -156,12 +177,34 @@ function ownerRank(module) {
   return i === -1 ? OWNER_PRIORITY.length : i;
 }
 
-/** Same file + line + class from different modules → keep one, mark the rest. */
-function markDuplicates(findings) {
+/**
+ * The ONE answer to "is this the same defect?" — same repo-relative file,
+ * same line, same defect class, whichever module said it. Null when any
+ * part is unknown: a finding without a line or a class is never folded
+ * into another, and never inherits another's override.
+ * @param {{file?:string|null, line?:number|null, class?:string|null}} f  a normalized finding
+ * @returns {string|null}
+ */
+function defectKey(f) {
+  if (!f || !f.file || !f.line || !f.class) return null;
+  return `${f.file}:${f.line}:${f.class}`;
+}
+
+/**
+ * Presentation grouping: same `defectKey` (file + line + message class) from
+ * different modules → the first by severity / confidence / owner is the
+ * primary. Pure: returns id → primary id. Looser than the gate's fold — a
+ * class read off the message — so it is used ONLY for findings that do not
+ * block (markDuplicates) and for override coverage (propagateOverrides),
+ * never for a count the gate decides on.
+ * @returns {Map<string, string>}
+ */
+function classDuplicates(findings) {
+  const out = new Map();
   const groups = new Map();
   for (const f of findings) {
-    if (!f.file || !f.line || !f.class) continue;
-    const key = `${f.file}:${f.line}:${f.class}`;
+    const key = defectKey(f);
+    if (!key) continue;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(f);
   }
@@ -174,8 +217,33 @@ function markDuplicates(findings) {
     const primary = group[0];
     for (const dup of group.slice(1)) {
       if (dup.module === primary.module) continue; // same module twice is its own bug, not a cross-module dup
-      dup.duplicateOf = primary.id;
+      out.set(dup.id, primary.id);
     }
+  }
+  return out;
+}
+
+/**
+ * Mark duplicates in place. A BLOCKING finding is folded only by the gate's
+ * own definition (src/core/confidence.js `foldBlockingChecks`, which the
+ * runner's blocking count and the real-world corpus also use), so the
+ * ranked view's `blocking` count is the gate's count — the class grouping
+ * below once folded a secret into an eval() on the same line of `eval.js`,
+ * because the file name matched the eval class. A finding that does not
+ * block may still be folded by class, for presentation only.
+ */
+function markDuplicates(findings, blockingEntries = []) {
+  const fold = foldBlockingChecks(blockingEntries.map((e) => ({ id: e.finding.id, module: e.finding.module, check: e.check })));
+  blockingEntries.forEach((e, i) => {
+    const p = fold.primaryOf[i];
+    if (p !== -1) e.finding.duplicateOf = blockingEntries[p].finding.id;
+  });
+  const byId = new Map(findings.map((f) => [f.id, f]));
+  for (const [id, primaryId] of classDuplicates(findings)) {
+    const dup = byId.get(id);
+    if (!dup || dup.blocking || dup.duplicateOf) continue;
+    const primary = byId.get(primaryId);
+    dup.duplicateOf = (primary && primary.duplicateOf) || primaryId;
   }
 }
 
@@ -205,6 +273,8 @@ function summarizeFindings(findings) {
   const s = {
     total: 0, blocking: 0, softErrors: 0, warnings: 0, info: 0,
     duplicatesCollapsed: 0, hiddenLowConfidence: 0,
+    // Findings an active accepted-risk override keeps off the gate.
+    overridden: 0,
     // The Fifty, move 14: model-judged findings — never in `blocking` unless
     // the gate opted in — counted separately from `softErrors` so a model
     // opinion held back by POLICY is never reported as "low confidence".
@@ -217,10 +287,22 @@ function summarizeFindings(findings) {
       s.modelJudged++;
       if (f.wouldBlock) s.modelJudgedWouldBlock++;
     }
-    if (f.severity === 'error') {
-      if (f.blocking) s.blocking++;
-      else if (f.verdictSource !== 'model') { s.softErrors++; s.hiddenLowConfidence++; }
-    } else if (f.severity === 'warning') s.warnings++;
+    if (f.overriddenBy) {
+      // Accepted risk: real, recorded, not blocking — and NOT "low
+      // confidence" either, so an overridden error never lands in
+      // softErrors. A warning/info keeps its own bucket. This runs BEFORE
+      // the band bucketing below: an overridden error is never blocking,
+      // so bandOf would file it as 'held' and wrongly count a softError.
+      s.overridden++;
+      if (f.severity === 'error') continue;
+    }
+    // The band is the severity map's answer (src/core/severity-map.js), the
+    // same one the PR comment and the hosted free suite print per finding.
+    const band = bandOf(f);
+    if (band === 'blocking') s.blocking++;
+    else if (band === 'held') {
+      if (f.verdictSource !== 'model') { s.softErrors++; s.hiddenLowConfidence++; }
+    } else if (band === 'warning') s.warnings++;
     else s.info++;
   }
   return s;
@@ -246,4 +328,75 @@ function annotateDuplicates(results, opts = {}) {
   return stamped;
 }
 
-module.exports = { normalizeFindings, summarizeFindings, annotateDuplicates, classify, ruleKeyOf, CLASS_PATTERNS };
+/**
+ * In-place: an ACTIVE accepted-risk override on any member of a duplicate
+ * group (same `defectKey`) covers every member of that group.
+ *
+ * Why (move 3 audit, reproduced 2026-10-15 on a one-line `eval(input)` gluecron:allow-static-scan - comment describing the eval fixture, not code
+ * fixture, `--suite standard`): security and codeQuality both report the
+ * line; the registry folds codeQuality's copy under security's, so
+ * `--format json` shows ONE issue, `security:security:eval():src/a.js:2`.
+ * Accepting THAT id left the hidden codeQuality copy blocking — BLOCKED,
+ * with the only id the customer could see already overridden. An override
+ * is a decision about a defect, not about which module happened to say it.
+ *
+ * A member's OWN record wins: one with its own active override keeps it,
+ * and one with its own EXPIRED override keeps blocking (the expiry is the
+ * owner's explicit "stop accepting this"). Suppressed checks are out of
+ * every count already and are left alone.
+ *
+ * Returns the module names whose checks gained an override, so the runner
+ * can settle their pass/fail state again.
+ *
+ * @param {Array<{module:string, checks?:Array}>} results  live results (checks by reference)
+ * @param {{ threshold?: number, modelVerdictsBlock?: boolean }} [opts]
+ * @returns {{ covered: number, modules: string[] }}
+ */
+function propagateOverrides(results, opts = {}) {
+  const findings = normalizeFindings(results, opts);
+  const checkById = new Map();
+  for (const r of results || []) {
+    const mod = r.module || r.name || 'unknown';
+    for (const c of r.checks || []) {
+      if (c && !c.passed && !c.suppressed) {
+        const id = `${mod}:${c.name}`;
+        if (!checkById.has(id)) checkById.set(id, { check: c, module: mod });
+      }
+    }
+  }
+  // group id = the primary's id; the primary is its own group. The class
+  // grouping, not the ranked view's `duplicateOf`: an override is a decision
+  // about a defect, and this coverage predates (and is unchanged by) the
+  // gate's stricter fold of the blocking count.
+  const classDup = classDuplicates(findings);
+  const groups = new Map();
+  for (const f of findings) {
+    if (!defectKey(f)) continue;
+    const gid = classDup.get(f.id) || f.id;
+    if (!groups.has(gid)) groups.set(gid, []);
+    groups.get(gid).push(f.id);
+  }
+  let covered = 0;
+  const modules = new Set();
+  for (const ids of groups.values()) {
+    if (ids.length < 2) continue;
+    const entries = ids.map((id) => checkById.get(id)).filter(Boolean);
+    const source = entries.find((e) => e.check.overriddenBy);
+    if (!source) continue;
+    for (const e of entries) {
+      if (e.check.overriddenBy || e.check.expiredOverride) continue;
+      e.check.overriddenBy = source.check.overriddenBy;
+      // Which finding carried the record — so a reader of THIS check can
+      // see it was covered through its duplicate, not by its own id.
+      e.check.overrideVia = `${source.module}:${source.check.name}`;
+      covered++;
+      modules.add(e.module);
+    }
+  }
+  return { covered, modules: [...modules] };
+}
+
+module.exports = {
+  normalizeFindings, summarizeFindings, annotateDuplicates, propagateOverrides,
+  defectKey, classify, ruleKeyOf, CLASS_PATTERNS,
+};

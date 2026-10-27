@@ -21,6 +21,7 @@
  */
 
 const { describe, it, before, after } = require('node:test');
+const { makeTempDir, tempDirEnv } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const os = require('node:os');
@@ -70,10 +71,15 @@ function serve(site) {
   }));
 }
 
+// `--crawl --no-artifacts` writes its report to <os.tmpdir()>/gatetest-crawl by
+// design (src/modules/live-crawler-report.js). The CLI gets a temp dir of this
+// file's own, so that report is removed with it instead of piling up in /tmp.
+const CLI_TMP_ENV = tempDirEnv(makeTempDir('gt-crawl-cli-tmp-'));
+
 function runCli(args, { timeoutMs = 40000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [GATETEST_BIN, ...args], {
-      env: { ...process.env, GATETEST_NO_TELEMETRY: '1', CI: '' },
+      env: { ...process.env, GATETEST_NO_TELEMETRY: '1', CI: '', ...CLI_TMP_ENV },
     });
     let stdout = '';
     let stderr = '';

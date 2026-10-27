@@ -14,7 +14,18 @@ const fs      = require('node:fs');
 const os      = require('node:os');
 const path    = require('node:path');
 
+const http    = require('node:http');
+
 const fixer = require('../scripts/ai-ci-fixer');
+
+// The shipped default flywheel now loads src/core/auto-distill and
+// src/core/fix-telemetry, which write under os.homedir(). Point the home
+// directory at a temp dir for this file so no test writes into the real
+// ~/.gatetest (os.homedir() reads HOME on POSIX, USERPROFILE on Windows).
+const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-ci-fixer-home-'));
+process.env.HOME = FAKE_HOME;
+process.env.USERPROFILE = FAKE_HOME;
+test.after(() => { try { fs.rmSync(FAKE_HOME, { recursive: true, force: true }); } catch { /* error-ok: temp dir cleanup only */ } });
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -67,7 +78,7 @@ function fakeTransport(responses) {
 
 test('runFixer returns disabled when ANTHROPIC_API_KEY is missing', async () => {
   const result = await fixer.runFixer({
-    env: { GITHUB_TOKEN: 'x', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1' },
+    env: { GITHUB_TOKEN: 'x', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1', GITHUB_API_URL: 'https://api.github.com' },
   });
   assert.equal(result.status, 'disabled');
   assert.match(result.reason, /ANTHROPIC_API_KEY/);
@@ -75,7 +86,7 @@ test('runFixer returns disabled when ANTHROPIC_API_KEY is missing', async () => 
 
 test('runFixer returns disabled when GITHUB_TOKEN is missing', async () => {
   const result = await fixer.runFixer({
-    env: { ANTHROPIC_API_KEY: 'x', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1' },
+    env: { ANTHROPIC_API_KEY: 'x', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1', GITHUB_API_URL: 'https://api.github.com' },
   });
   assert.equal(result.status, 'disabled');
   assert.match(result.reason, /GITHUB_TOKEN/);
@@ -94,7 +105,7 @@ test('readEnv parses MAX_FIX_ATTEMPTS and CLAUDE_MODEL', () => {
     ANTHROPIC_API_KEY: 'k',
     GITHUB_TOKEN:      't',
     GITHUB_REPOSITORY: 'o/r',
-    WORKFLOW_RUN_ID:   '42',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '42',
     MAX_FIX_ATTEMPTS:  '5',
     CLAUDE_MODEL:      'claude-sonnet-5',
   };
@@ -106,13 +117,13 @@ test('readEnv parses MAX_FIX_ATTEMPTS and CLAUDE_MODEL', () => {
 
 test('readEnv falls back to defaults when MAX_FIX_ATTEMPTS is unset/invalid', () => {
   const cfg1 = fixer.readEnv({
-    ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1',
+    ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1', GITHUB_API_URL: 'https://api.github.com',
   });
   assert.equal(cfg1.maxAttempts, fixer.DEFAULT_MAX_ATTEMPTS);
   assert.equal(cfg1.model, fixer.DEFAULT_MODEL);
 
   const cfg2 = fixer.readEnv({
-    ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1',
+    ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: '1', GITHUB_API_URL: 'https://api.github.com',
     MAX_FIX_ATTEMPTS: 'not-a-number',
   });
   assert.equal(cfg2.maxAttempts, fixer.DEFAULT_MAX_ATTEMPTS);
@@ -328,7 +339,7 @@ test('runFixer caps at MAX_FIX_ATTEMPTS when Claude returns unparseable response
       ANTHROPIC_API_KEY: 'k',
       GITHUB_TOKEN:      't',
       GITHUB_REPOSITORY: 'o/r',
-      WORKFLOW_RUN_ID:   '99',
+      GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '99',
       MAX_FIX_ATTEMPTS:  '2',
     };
 
@@ -369,7 +380,7 @@ test('runFixer exits cleanly when GitHub is rate-limited', async () => {
     ANTHROPIC_API_KEY: 'k',
     GITHUB_TOKEN:      't',
     GITHUB_REPOSITORY: 'o/r',
-    WORKFLOW_RUN_ID:   '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '1',
   };
   const transport = fakeTransport([
     { match: /\/actions\/runs\/1$/, status: 429, body: { message: 'rate limited' }, headers: {} },
@@ -389,7 +400,7 @@ test('runFixer exits cleanly when Claude throws on every attempt', async () => {
       ANTHROPIC_API_KEY: 'k',
       GITHUB_TOKEN:      't',
       GITHUB_REPOSITORY: 'o/r',
-      WORKFLOW_RUN_ID:   '5',
+      GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '5',
       MAX_FIX_ATTEMPTS:  '2',
     };
     const logText = `at ${dir}/broken.js:1`;
@@ -423,7 +434,7 @@ test('runFixer opens a PR when gate goes green', async () => {
       ANTHROPIC_API_KEY: 'k',
       GITHUB_TOKEN:      't',
       GITHUB_REPOSITORY: 'o/r',
-      WORKFLOW_RUN_ID:   '77',
+      GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '77',
     };
     const logText = `Error: bug\n    at ${dir}/broken.js:1`;
     let prCreated = false;
@@ -465,7 +476,7 @@ test('runFixer returns no-files when log has no parseable file references', asyn
     ANTHROPIC_API_KEY: 'k',
     GITHUB_TOKEN:      't',
     GITHUB_REPOSITORY: 'o/r',
-    WORKFLOW_RUN_ID:   '11',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '11',
   };
   const transport = fakeTransport([
     { match: /\/actions\/runs\/11$/,      status: 200, body: { html_url: 'http://example/run/11', head_branch: 'main' } },
@@ -1000,18 +1011,22 @@ test('flywheel: distill silently skips when no original captured', () => {
   assert.equal(distilled.length, 0);
 });
 
-test('flywheel: REGRESSION — real AST fixer fires on CI log content (Agent G bug)', () => {
+test('flywheel: REGRESSION — real AST fixer fires on CI log content (Agent G bug)', (t) => {
   // Agent G's proof doc surfaced that scripts/ai-ci-fixer.js was passing []
   // as the issues array to tryAstFix/tryRuleBasedFix. Both return null on
   // empty issues, so even rejectUnauthorized: false (an AST recipe) paid
   // for Claude. Fix: pass the CI log excerpt as the issue stream so the
   // matches predicates can fire.
   const realFixer = require('../scripts/ai-ci-fixer');
-  const flywheel = realFixer._loadFlywheel();
-  if (!flywheel.available) {
-    // Test environment without website/node_modules — skip rather than fail.
-    return;
-  }
+  // The shipped script no longer loads website/ itself (KI #74); a caller
+  // that has the layers injects them, which is what this test does.
+  // Babel missing used to `return` here, which node:test counts as a PASS.
+  // Now it skips with the reason, or fails under GATETEST_REQUIRE_BABEL=1.
+  const babel = require('./helpers/babel');
+  const status = babel.babelStatus();
+  if (!status.available) return babel.babelUnavailable(t, status.reason);
+  const lib = (n) => require(path.join(__dirname, '..', 'website', 'app', 'lib', n));
+  const flywheel = { available: true, astFixer: lib('ast-fixer'), ruleFixer: lib('rule-based-fixer'), distill: lib('auto-distill'), telemetry: lib('fix-telemetry') };
   const ciLog = [
     'Error: tls-security:js-reject-unauthorized:src/server.js:42',
     '    rejectUnauthorized: false disables TLS cert validation',
@@ -1100,13 +1115,154 @@ test('REGRESSION: flywheel patches use `file` key — applyPatches contract hono
   assert.equal(result.patches[0].source, 'flywheel/ast');
 });
 
-test('flywheel: loadFlywheel returns { available: false } gracefully when layers missing', () => {
-  // The real loadFlywheel uses require — it'll find the real flywheel files
-  // in this repo. So this test just verifies the function exists and
-  // returns the expected shape.
+test('flywheel: the shipped default loads distill + telemetry from src/core, never website/', () => {
+  // scripts/ai-ci-fixer.js ships in @gatetest/cli (no website/ in the
+  // tarball). Distill and telemetry ship in src/core and must load; the AST
+  // and rule fixers do not ship and must be reported as not run.
   const result = fixer._loadFlywheel();
-  assert.ok(result);
-  assert.equal(typeof result.available, 'boolean');
+  assert.equal(result.available, true);
+  assert.equal(result.distill, require('../src/core/auto-distill'));
+  assert.equal(result.telemetry, require('../src/core/fix-telemetry'));
+  assert.equal(result.astFixer, null);
+  assert.equal(result.ruleFixer, null);
+  assert.match(result.reason, /AST and rule fixers not run/);
+  assert.ok(result.recipeStorePath, 'distillClaudeFix writes nothing without a store path');
+  assert.ok(!result.recipeStorePath.startsWith(path.resolve(__dirname, '..')), 'recipe store must sit outside the repo: openFixPr runs git add -A');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'ai-ci-fixer.js'), 'utf8');
+  assert.doesNotMatch(src, /require\([^)]*website/, 'the shipped fixer must not require anything under website/');
+});
+
+test('flywheel: tryFlywheel tolerates absent AST / rule fixers (control: a present rule fixer still fires)', () => {
+  const files = [{ path: 'src/x.js', content: 'const x = 1;' }];
+  for (const flywheel of [
+    { available: true, astFixer: null, ruleFixer: null, telemetry: { recordFixAttempt: () => {} } },
+    { available: true, telemetry: { recordFixAttempt: () => {} } },
+  ]) {
+    const r = fixer._tryFlywheel({ files, repoRoot: '/tmp', flywheel, logExcerpt: 'x' });
+    assert.deepEqual(r.patches, []);
+    assert.equal(r.filesHandled.size, 0);
+  }
+  // Rule fixer present, AST absent: the rule layer must still run.
+  const r = fixer._tryFlywheel({
+    files, repoRoot: '/tmp', logExcerpt: 'x',
+    flywheel: { available: true, astFixer: null, ruleFixer: { tryRuleBasedFix: (c) => c + ' // rule' }, telemetry: { recordFixAttempt: () => {} } },
+  });
+  assert.equal(r.patches.length, 1);
+  assert.equal(r.patches[0].source, 'flywheel/rule');
+});
+
+test('flywheel: distillClaudeWins passes a recipe store path and awaits the remote push', async () => {
+  let resolvePush;
+  const pushed = new Promise((res) => { resolvePush = res; });
+  const seen = [];
+  const flywheel = {
+    available: true,
+    recipeStorePath: '/tmp/store.json',
+    distill: { distillClaudeFix: (e) => { seen.push(e); return { written: true, remoteSync: pushed }; } },
+  };
+  let settled = false;
+  const p = fixer._distillClaudeWins(flywheel, [{ file: 'a.js', content: 'b' }], { 'a.js': 'a' }, 'm', { X: '1' })
+    .then((t) => { settled = true; return t; });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settled, false, 'must wait for the recipe-store PUT before returning');
+  resolvePush(true);
+  const tally = await p;
+  assert.deepEqual(tally, { written: 1, pushed: 1, synced: 1 });
+  assert.equal(seen[0].recipeStorePath, '/tmp/store.json');
+  assert.equal(seen[0].originalModel, 'm');
+  assert.deepEqual(seen[0].env, { X: '1' });
+});
+
+// ── Recipe sync control pair (share-learnings / recipe-store-url) ─────────
+// action.yml sets GATETEST_RECIPE_STORE_URL from share-learnings +
+// recipe-store-url. A gate-passing Claude fix with that URL set must reach
+// saveRemoteRecipe (a PUT to the URL); without it, nothing is sent. Runs the
+// real default flywheel (no deps.flywheel) against a local HTTP server.
+
+function recipeStoreServer() {
+  const puts = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      puts.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : null });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, puts, url: `http://127.0.0.1:${server.address().port}/api/recipes` })));
+}
+
+async function runClaudeWin({ storeUrl, gateOk = true }) {
+  const dir = makeTmpDir();
+  const recipeStorePath = path.join(makeTmpDir(), 'recipes.json');
+  try {
+    fs.writeFileSync(path.join(dir, 'server.js'), 'const opts = { rejectUnauthorized: false };\nmodule.exports = opts;\n');
+    const env = {
+      ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r',
+      GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID: '88', MAX_FIX_ATTEMPTS: '1',
+      ...(storeUrl ? { GATETEST_RECIPE_STORE_URL: storeUrl } : {}),
+    };
+    const transport = fakeTransport([
+      { match: /\/actions\/runs\/88$/,      status: 200, body: { html_url: 'http://example/run/88', head_branch: 'main' } },
+      { match: /\/actions\/runs\/88\/jobs/, status: 200, body: { jobs: [{ id: 1, conclusion: 'failure' }] } },
+      { match: /\/actions\/jobs\/1\/logs/,  status: 200, body: `Error: tls\n    at ${dir}/server.js:1` },
+      { match: /\/pulls$/,                  status: 201, body: { number: 5, html_url: 'http://example/pr/5' } },
+      { match: /\/issues$/,                 status: 201, body: { number: 6, html_url: 'http://example/issue/6' } },
+    ]);
+    const result = await fixer.runFixer({
+      env, repoRoot: dir, transport, recipeStorePath,
+      callClaude: async () => 'FILE: server.js\nPATCH:\nconst opts = { rejectUnauthorized: true };\nmodule.exports = opts;\nEND_PATCH',
+      diagnose: async () => ({ rootCause: '', plan: '', confidence: 0, ok: false }),
+      git:  () => ({ ok: true, status: 0, stdout: '', stderr: '' }),
+      gate: () => ({ ok: gateOk, stdout: '', stderr: '' }),
+    });
+    const store = fs.existsSync(recipeStorePath) ? JSON.parse(fs.readFileSync(recipeStorePath, 'utf8')) : null;
+    return { result, store };
+  } finally {
+    cleanup(dir);
+    cleanup(path.dirname(recipeStorePath));
+  }
+}
+
+test('recipe sync: a Claude win with GATETEST_RECIPE_STORE_URL set reaches saveRemoteRecipe (PUT to the store)', async () => {
+  const { server, puts, url } = await recipeStoreServer();
+  try {
+    const { result, store } = await runClaudeWin({ storeUrl: url });
+    assert.equal(result.status, 'pr-opened');
+    assert.equal(store && store.recipes.length, 1, 'the local store holds the distilled recipe');
+    assert.equal(puts.length, 1, 'exactly one recipe PUT reached the store before runFixer returned');
+    assert.equal(puts[0].method, 'PUT');
+    assert.equal(puts[0].url, '/api/recipes');
+    assert.equal(puts[0].body.id, store.recipes[0].id);
+    assert.match(puts[0].body.after, /rejectUnauthorized: true/);
+  } finally {
+    server.close();
+  }
+});
+
+test('recipe sync control: the same win WITHOUT GATETEST_RECIPE_STORE_URL sends nothing (local store only)', async () => {
+  const { server, puts } = await recipeStoreServer();
+  try {
+    const { result, store } = await runClaudeWin({ storeUrl: '' });
+    assert.equal(result.status, 'pr-opened');
+    assert.equal(store && store.recipes.length, 1);
+    assert.equal(puts.length, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test('recipe sync control: a Claude patch that leaves the gate red is not distilled or shared', async () => {
+  const { server, puts, url } = await recipeStoreServer();
+  try {
+    const { result, store } = await runClaudeWin({ storeUrl: url, gateOk: false });
+    assert.notEqual(result.status, 'pr-opened');
+    assert.equal(store, null, 'no recipe written for a red-gate patch');
+    assert.equal(puts.length, 0);
+  } finally {
+    server.close();
+  }
 });
 
 // ── Smart default activation (Task 1) ──────────────────────────────────────
@@ -1120,7 +1276,7 @@ test('readEnv: ANTHROPIC_API_KEY present + GATETEST_AI_CI_FIXER undefined → en
     ANTHROPIC_API_KEY: 'k',
     GITHUB_TOKEN:      't',
     GITHUB_REPOSITORY: 'o/r',
-    WORKFLOW_RUN_ID:   '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '1',
     // GATETEST_AI_CI_FIXER deliberately omitted
   });
   assert.equal(cfg.ok, true);
@@ -1131,7 +1287,7 @@ test('readEnv: GATETEST_AI_CI_FIXER="0" + key present → disabled with explicit
     ANTHROPIC_API_KEY:    'k',
     GITHUB_TOKEN:         't',
     GITHUB_REPOSITORY:    'o/r',
-    WORKFLOW_RUN_ID:      '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:      '1',
     GATETEST_AI_CI_FIXER: '0',
   });
   assert.equal(cfg.ok, false);
@@ -1144,7 +1300,7 @@ test('readEnv: GATETEST_AI_CI_FIXER="1" + key present → enabled (no different 
     ANTHROPIC_API_KEY:    'k',
     GITHUB_TOKEN:         't',
     GITHUB_REPOSITORY:    'o/r',
-    WORKFLOW_RUN_ID:      '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:      '1',
     GATETEST_AI_CI_FIXER: '1',
   });
   assert.equal(cfg.ok, true);
@@ -1155,7 +1311,7 @@ test('readEnv: no ANTHROPIC_API_KEY → disabled regardless of GATETEST_AI_CI_FI
   const cfg1 = fixer.readEnv({
     GITHUB_TOKEN:         't',
     GITHUB_REPOSITORY:    'o/r',
-    WORKFLOW_RUN_ID:      '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:      '1',
     GATETEST_AI_CI_FIXER: '1',
   });
   assert.equal(cfg1.ok, false);
@@ -1165,7 +1321,7 @@ test('readEnv: no ANTHROPIC_API_KEY → disabled regardless of GATETEST_AI_CI_FI
   const cfg2 = fixer.readEnv({
     GITHUB_TOKEN:         't',
     GITHUB_REPOSITORY:    'o/r',
-    WORKFLOW_RUN_ID:      '1',
+    GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:      '1',
     GATETEST_AI_CI_FIXER: '0',
   });
   assert.equal(cfg2.ok, false);
@@ -1213,7 +1369,7 @@ function branchTransport(statusByBranch) {
 test('findFreeBranchName: free branch on first try returns ai-fix/<runId>', async () => {
   const transport = branchTransport({}); // every branch 404 = free
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '100', transport,
+    token: 't', repo: 'o/r', baseRunId: '100', transport, apiBase: 'https://api.github.com',
   });
   assert.deepEqual(result, { branch: 'ai-fix/100', attemptNumber: 1 });
 });
@@ -1223,7 +1379,7 @@ test('findFreeBranchName: canonical branch taken, attempt-2 free → ai-fix/<run
     'ai-fix/200': 200,
   });
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '200', transport,
+    token: 't', repo: 'o/r', baseRunId: '200', transport, apiBase: 'https://api.github.com',
   });
   assert.deepEqual(result, { branch: 'ai-fix/200-attempt-2', attemptNumber: 2 });
 });
@@ -1235,7 +1391,7 @@ test('findFreeBranchName: through attempt-9, free on attempt-10', async () => {
   }
   const transport = branchTransport(statusMap);
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '300', transport,
+    token: 't', repo: 'o/r', baseRunId: '300', transport, apiBase: 'https://api.github.com',
   });
   assert.deepEqual(result, { branch: 'ai-fix/300-attempt-10', attemptNumber: 10 });
 });
@@ -1247,7 +1403,7 @@ test('findFreeBranchName: all 10 attempts taken → returns null', async () => {
   }
   const transport = branchTransport(statusMap);
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '400', transport,
+    token: 't', repo: 'o/r', baseRunId: '400', transport, apiBase: 'https://api.github.com',
   });
   assert.equal(result, null);
 });
@@ -1274,7 +1430,7 @@ test('findFreeBranchName: API error on every check → returns null (every branc
     },
   };
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '500', transport,
+    token: 't', repo: 'o/r', baseRunId: '500', transport, apiBase: 'https://api.github.com',
   });
   assert.equal(result, null);
 });
@@ -1289,7 +1445,7 @@ test('findFreeBranchName: transport that throws is treated as exists, eventually
     },
   };
   const result = await fixer.findFreeBranchName({
-    token: 't', repo: 'o/r', baseRunId: '600', transport,
+    token: 't', repo: 'o/r', baseRunId: '600', transport, apiBase: 'https://api.github.com',
   });
   assert.equal(result, null);
 });
@@ -1340,7 +1496,7 @@ test('openFixPr: uses findFreeBranchName and rotates title when attempt > 1', as
 
     const gitCalls = [];
     const result = await fixer.openFixPr({
-      token: 't', repo: 'o/r', runId: '700',
+      token: 't', repo: 'o/r', runId: '700', apiBase: 'https://api.github.com',
       runUrl: 'http://example/run/700',
       logExcerpt: 'log',
       attempt: 1,
@@ -1374,7 +1530,7 @@ test('openFixPr: returns all-branches-taken when every slot is occupied', async 
 
   let gitCallCount = 0;
   const result = await fixer.openFixPr({
-    token: 't', repo: 'o/r', runId: '800',
+    token: 't', repo: 'o/r', runId: '800', apiBase: 'https://api.github.com',
     runUrl: 'http://example/run/800',
     logExcerpt: 'log',
     attempt: 1,
@@ -1397,7 +1553,7 @@ test('openFixPr: returns pr-failed when GitHub rejects the POST /pulls with non-
     { match: /\/pulls$/,                  status: 422, body: { message: 'Validation Failed: A pull request already exists for o:ai-fix/900.' } },
   ]);
   const result = await fixer.openFixPr({
-    token: 't', repo: 'o/r', runId: '900',
+    token: 't', repo: 'o/r', runId: '900', apiBase: 'https://api.github.com',
     runUrl: 'http://example/run/900',
     logExcerpt: 'log',
     attempt: 1,
@@ -1418,7 +1574,7 @@ test('openFixPr: returns push-failed with stderr when git push fails', async () 
     { match: /\/branches\/ai-fix%2F901$/, status: 404, body: { message: 'not found' } },
   ]);
   const result = await fixer.openFixPr({
-    token: 't', repo: 'o/r', runId: '901',
+    token: 't', repo: 'o/r', runId: '901', apiBase: 'https://api.github.com',
     runUrl: 'http://example/run/901',
     logExcerpt: 'log',
     attempt: 1,
@@ -1447,7 +1603,7 @@ test('runFixer routes PR-failed through to fallback issue with real GitHub error
       ANTHROPIC_API_KEY: 'k',
       GITHUB_TOKEN:      't',
       GITHUB_REPOSITORY: 'o/r',
-      WORKFLOW_RUN_ID:   '950',
+      GITHUB_API_URL: 'https://api.github.com', WORKFLOW_RUN_ID:   '950',
       MAX_FIX_ATTEMPTS:  '1',
     };
     const logText = `Error: bug\n    at ${dir}/broken.js:1`;
@@ -1524,4 +1680,109 @@ END_PATCH`;
   } finally {
     cleanup(dir);
   }
+});
+
+// ── MOVE 8 (2026-10-15): a green gate is not yet a fix ──────────────────────
+// Red on the old fixer: it opened a PR the moment its gate went green — a
+// patch that emptied the catch that threw shipped as a "repair" — and the PR
+// body carried no output from the command it re-ran.
+
+function capturingTransport(runId, logText) {
+  const posted = { pr: null, issue: null };
+  const scripted = [
+    { match: new RegExp(`/actions/runs/${runId}$`),      status: 200, body: { html_url: `http://example/run/${runId}`, head_branch: 'main' } },
+    { match: new RegExp(`/actions/runs/${runId}/jobs`),  status: 200, body: { jobs: [{ id: 1, conclusion: 'failure' }] } },
+    { match: /\/actions\/jobs\/1\/logs/,                 status: 200, body: logText },
+  ];
+  const respond = (cb, status, body) => setImmediate(() => {
+    const raw = typeof body === 'string' ? body : JSON.stringify(body);
+    cb({ statusCode: status, headers: { 'content-type': 'application/json' }, on(ev, fn) { if (ev === 'data') fn(Buffer.from(raw)); if (ev === 'end') fn(); } });
+  });
+  const transport = {
+    request(opts, cb) {
+      if (opts.method === 'POST' && (opts.path.endsWith('/pulls') || opts.path.endsWith('/issues'))) {
+        let chunks = '';
+        return {
+          on() {}, destroy() {},
+          write(c) { chunks += c; },
+          end() {
+            const key = opts.path.endsWith('/pulls') ? 'pr' : 'issue';
+            posted[key] = JSON.parse(chunks);
+            respond(cb, 201, { number: 7, html_url: 'http://example/7' });
+          },
+        };
+      }
+      const hit = scripted.find((r) => r.match.test(opts.path));
+      if (hit) respond(cb, hit.status, hit.body); else respond(cb, 404, { message: 'not found' });
+      return { on() {}, write() {}, end() {}, destroy() {} };
+    },
+  };
+  return { transport, posted };
+}
+
+// GITHUB_API_URL: readEnv is host-aware and runs disabled without a host (src/core/git-host-api.js).
+const FIXER_ENV = (runId) => ({ ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', WORKFLOW_RUN_ID: runId, GITHUB_API_URL: 'https://api.github.com' });
+const NO_DIAGNOSIS = async () => ({ rootCause: '', plan: '', confidence: 0, ok: false });
+
+test('MOVE 8 — a patch that turns the gate green by emptying a catch is withheld: no PR, and the issue says why', async () => {
+  const dir = makeTmpDir();
+  try {
+    fs.writeFileSync(path.join(dir, 'load.js'), 'function load(p) {\n  return JSON.parse(read(p));\n}\n');
+    const { transport, posted } = capturingTransport('801', `Error: bad json\n    at ${dir}/load.js:2`);
+    const symptom = 'FILE: load.js\nPATCH:\nfunction load(p) {\n  try {\n    return JSON.parse(read(p));\n  } catch (e) {}\n}\nEND_PATCH';
+    const gitCalls = [];
+    const result = await fixer.runFixer({
+      env: FIXER_ENV('801'), repoRoot: dir, transport, flywheel: null, diagnose: NO_DIAGNOSIS,
+      callClaude: async () => symptom,
+      git: (args) => { gitCalls.push(args); return { ok: true, stdout: '', stderr: '' }; },
+      gate: () => ({ ok: true, stdout: 'GATE: PASSED', stderr: '' }),
+    });
+    assert.notEqual(result.status, 'pr-opened', 'a symptom patch never reaches a PR');
+    assert.equal(posted.pr, null);
+    assert.ok(gitCalls.some((a) => a[0] === 'checkout' && a[1] === '--'), 'the symptom patch is rolled back');
+    assert.match(posted.issue.body, /Symptom patch withheld on attempt \d: load\.js: symptom patch: Empty catch block added/);
+    assert.match(posted.issue.body, /attempt 1: 1 patch\(es\) proposed/, 'the withheld patch still counts as proposed');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('MOVE 8 — control: an honest patch opens the PR with the verdict and the before/after of the re-run command', async () => {
+  const dir = makeTmpDir();
+  try {
+    fs.writeFileSync(path.join(dir, 'load.js'), 'function load(p) {\n  return JSON.parse(read(p) + "}");\n}\n');
+    const { transport, posted } = capturingTransport('802', `Error: bad json\n    at ${dir}/load.js:2`);
+    const honest = 'FILE: load.js\nPATCH:\nfunction load(p) {\n  return JSON.parse(read(p));\n}\nEND_PATCH';
+    let gateCalls = 0;
+    const result = await fixer.runFixer({
+      env: FIXER_ENV('802'), repoRoot: dir, transport, flywheel: null, diagnose: NO_DIAGNOSIS,
+      callClaude: async () => honest,
+      git: () => ({ ok: true, stdout: '', stderr: '' }),
+      gate: () => (++gateCalls === 1
+        ? { ok: false, stdout: `GATE: BLOCKED — 1 error in ${dir}/load.js`, stderr: '' }
+        : { ok: true, stdout: 'GATE: PASSED', stderr: '' }),
+    });
+    assert.equal(result.status, 'pr-opened');
+    assert.equal(gateCalls, 2, 'the same gate command ran before the patch and after it');
+    const body = posted.pr.body;
+    assert.match(body, /### Symptom-patch check[\s\S]*\| `load\.js` \| \+1 −\d \| ● clean \|/);
+    assert.match(body, /\| GateTest quick suite \(local re-run\) \| failed \| passed \| ● failed before, passes after \|/);
+    assert.match(body, /Command: `node bin\/gatetest\.js --suite quick`/);
+    assert.match(body, /Before the fix:\n\n```\nGATE: BLOCKED — 1 error in <repo>\/load\.js\n```/, 'before output, local path scrubbed');
+    assert.match(body, /After the fix:\n\n```\nGATE: PASSED\n```/);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('MOVE 8 — a re-run that was already green before the patch says it does not reproduce the CI failure', () => {
+  const proof = require('../lib/ai-ci-fixer-proof');
+  const out = proof.renderProofSections({
+    fixProof: { lineCap: null, verdicts: [] },
+    gateBefore: { ok: true, stdout: 'GATE: PASSED' },
+    gateAfter: { ok: true, stdout: 'GATE: PASSED' },
+  });
+  assert.match(out, /◐ passed before and after — this run does not show the bug/);
+  assert.match(out, /does not reproduce the CI failure/);
+  assert.match(proof.renderProofSections({}), /◌ \*\*Not run\*\* — the fixer did not re-run a command/);
 });

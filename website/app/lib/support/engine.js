@@ -1,0 +1,307 @@
+'use strict';
+/**
+ * The support answer engine (Craig 2026-10-22, "rebuild" 2026-10-25): cheap
+ * model first, the top model on stated criteria, a person when neither can
+ * choose an answer — and no model at all unless the budget allows one.
+ *
+ * THE MODEL NEVER WRITES CUSTOMER-FACING TEXT (the orchestrator's decision
+ * after round 2 of the adversarial review of #6987). It returns a choice —
+ * an intent and the ids of the facts that answer the question — and the
+ * reply is assembled here from fixed copy (copy.js) and those facts' stored
+ * text, verbatim (factLine). An invented price, a synonym for "free", a
+ * citation borrowed for an unrelated claim, a second claim riding a true
+ * one or a promise that money moved cannot be shown: no model sentence is.
+ *
+ * One turn, in order:
+ *   1. TRIAGE (intent.js, on the customer's message, no model): empty / too
+ *      long / pasted credential / injection / another account / money
+ *      action (asked for, or reported as done by anyone) / "a person
+ *      please" are answered by fixed copy. Money actions and requests for a
+ *      person hand the conversation off; refusals do not.
+ *   2. RETRIEVE the facts the question is about (facts.js) — the answer of
+ *      last resort, and the whole answer when no model may run.
+ *   3. GATE (budget.js) before EVERY model call, pricing that call's worst
+ *      case. Refused → the retrieval answer, the honest model state
+ *      (off / capped / unavailable), and a hand-off to a person.
+ *   4. TIER 1 (SUPPORT_MODEL) chooses. Its choice is used only if it
+ *      VALIDATES (validateChoice: a known intent; for "answer", one to
+ *      MAX_CHOSEN_FACTS ids that all name a fact of this request) and the
+ *      model is confident.
+ *   5. ESCALATE to SUPPORT_ESCALATION_MODEL when, and only when, tier 1:
+ *        E1 reported confidence "low";
+ *        E2 made a choice that failed validation (an unknown id, an empty
+ *           answer, too many ids);
+ *        E3 failed to produce a choice (HTTP or network error, truncation,
+ *           unparsable or off-schema output — prose included).
+ *      A tier-1 refusal or "out_of_scope" does NOT escalate: a message one
+ *      model declined is not re-sent to a dearer one.
+ *   6. The escalation's choice is used under the same validation; anything
+ *      else is the retrieval answer and a hand-off (the "a person" path).
+ *
+ * Every model call is reserved in the conversation/IP counters BEFORE it is
+ * sent and booked in the ledger after (budget.js), so a call that times out
+ * still counts toward the caps.
+ *
+ * The caller (the chat route) owns: the conversation store (history comes
+ * from it, never from the client), the counters, the control row, the
+ * ticket for a hand-off, and composing the final text with copy.compose().
+ */
+
+const { classify } = require('./intent');
+const { retrieve, runtimeFacts, factMap } = require('./facts');
+const budget = require('./budget');
+const model = require('./model');
+const { COPY } = require('./copy');
+const { SUPPORT_EMAIL } = require('../site-url');
+
+const FACTS_ONLY_LIMIT = 3;
+
+/** Own-account facts must use this id prefix — the generated sheet never does. */
+const OWN_FACT_PREFIX = 'own.';
+
+/** A fact as the customer sees it: its stored text, verbatim, and its page. The one rendering. */
+function factLine(f) {
+  return `- ${f.text} (${f.url})`;
+}
+
+/**
+ * Is a model's choice usable? Shape was checked by model.parseResponse;
+ * this checks it against the facts of THIS request.
+ *
+ * @param {{ intent: string, factIds: string[] }} choice
+ * @param {Map<string, object>} facts
+ * @returns {{ ok: boolean, ids: string[], problems: string[] }}
+ */
+function validateChoice(choice, facts) {
+  const problems = [];
+  if (!choice || !model.INTENTS.includes(choice.intent)) return { ok: false, ids: [], problems: ['invalid intent'] };
+  const ids = [...new Set(Array.isArray(choice.factIds) ? choice.factIds : [])];
+  for (const id of ids) if (typeof id !== 'string' || !facts.has(id)) problems.push(`unknown fact: ${String(id).slice(0, 60)}`);
+  if (choice.intent === 'answer' && ids.length === 0) problems.push('an answer with no facts');
+  if (ids.length > model.MAX_CHOSEN_FACTS) problems.push(`more than ${model.MAX_CHOSEN_FACTS} facts`);
+  if (choice.intent === 'out_of_scope' && ids.length > 0) problems.push('out_of_scope with facts');
+  return { ok: problems.length === 0, ids, problems };
+}
+
+/** The fixed connective for chosen facts: the account line only when every one is the customer's own. */
+function leadFor(chosen) {
+  return chosen.length > 0 && chosen.every((f) => f.id.startsWith(OWN_FACT_PREFIX)) ? COPY.accountLead : COPY.factsIntro;
+}
+
+/** A model-chosen answer: the lead and the chosen facts, verbatim, with the sales status when a price is among them. */
+function assembleAnswer(ids, facts, runtime) {
+  const chosen = withSalesStatus(ids.map((id) => ({ fact: facts.get(id) })), runtime).map(({ fact }) => fact);
+  return {
+    text: [leadFor(chosen), ...chosen.map(factLine)].join('\n'),
+    citations: chosen.map(citationOf),
+  };
+}
+
+/**
+ * The answer of last resort: retrieved facts, verbatim, each with its page.
+ * With no fact to quote, the reply is the fixed "can't answer" line (the
+ * caller's hand-off line then gives the address) — never a model-state
+ * lead alone, which reads as if an answer were coming. `cannotAnswer:
+ * false` keeps the lead as given (the money hand-off, whose lead already
+ * says what happens next).
+ */
+function factsOnlyBody(retrieved, lead, { cannotAnswer = true } = {}) {
+  // Runtime facts (the sales status) ride along without taking a slot.
+  const runtime = retrieved.filter(({ fact }) => fact.id.startsWith('runtime.'));
+  const picked = [...runtime, ...retrieved.filter(({ fact }) => !fact.id.startsWith('runtime.')).slice(0, FACTS_ONLY_LIMIT)];
+  if (picked.length === 0) return { text: cannotAnswer ? COPY.unchecked : (lead || ''), citations: [] };
+  const lines = [];
+  if (lead) lines.push(lead);
+  lines.push(COPY.factsIntro);
+  for (const { fact } of picked) lines.push(factLine(fact));
+  return { text: lines.join('\n'), citations: picked.map(({ fact }) => citationOf(fact)) };
+}
+
+/**
+ * A price quoted while paid checkout is closed would read as an offer, so
+ * whenever a pricing or plan fact is retrieved the sales status rides along
+ * first (it is a runtime fact, lib/support/facts.js runtimeFacts).
+ */
+function withSalesStatus(retrieved, runtime) {
+  const sales = runtime.find((f) => f.id === 'runtime.sales');
+  if (!sales) return retrieved;
+  const rest = retrieved.filter(({ fact }) => fact.id !== sales.id);
+  if (!rest.some(({ fact }) => fact.topic === 'pricing' || fact.topic === 'plans')) return retrieved;
+  return [{ fact: sales, score: Infinity }, ...rest];
+}
+
+function citationOf(f) {
+  return { id: f.id, title: f.title, url: f.url };
+}
+
+function result(state, { text, citations = [], handoff = null, modelState = null, notChecked = null, calls = [], intent = null, problems = [] }) {
+  return { state, text, citations, handoff, modelState, notChecked, calls, intent, problems };
+}
+
+function ownFactsFrom(account) {
+  const facts = account && Array.isArray(account.facts) ? account.facts : [];
+  for (const f of facts) {
+    if (!f || typeof f.id !== 'string' || !f.id.startsWith(OWN_FACT_PREFIX)) {
+      throw new Error(`support engine: an account fact must have an id starting ${OWN_FACT_PREFIX} — got ${f && f.id}`);
+    }
+  }
+  return facts;
+}
+
+/**
+ * Answer one customer message.
+ *
+ * @param {{
+ *   message: string,
+ *   history?: Array<{role: 'user'|'assistant', content: string}>,  // from the server's store only
+ *   conversationId: string,
+ *   ipKey: string,                                                   // a hash, never a raw IP
+ *   account?: { email: string, facts: object[] } | null,             // the SESSION's own account
+ * }} input
+ * @param {{
+ *   env: object, now?: Date, sql?: Function, apiKey?: string, fetch?: Function,
+ *   isModelEnabled?: () => Promise<boolean>,
+ *   counters?: {
+ *     read: Function,
+ *     reserve: (k: object) => Promise<{ ok: true, holdId?: unknown } | { ok: false, reason: string }>,
+ *     settle?: (k: { hold: object, now: Date, actualMicros: number }) => Promise<void>,
+ *   },
+ *   spendGuard?: { checkServerSpend: Function },
+ * }} deps
+ */
+async function answerQuestion(input, deps) {
+  const now = deps.now || new Date();
+  const ownEmail = input.account && input.account.email ? input.account.email : null;
+  const triage = classify(input.message, { ownEmail, supportEmail: SUPPORT_EMAIL });
+
+  const runtime = runtimeFacts({ env: deps.env });
+  const own = ownFactsFrom(input.account);
+  const extra = [...runtime, ...own];
+  const facts = factMap(extra);
+  const retrieved = triage.intent === 'question' || triage.intent === 'money_action'
+    ? withSalesStatus(retrieve(input.message, { extra }), runtime)
+    : [];
+
+  // The policy facts beside any money hand-off (triage's or the model's).
+  const moneyBody = () => factsOnlyBody(retrieved.filter(({ fact }) => fact.topic === 'refunds' || fact.topic === 'pricing'), COPY.moneyAction, { cannotAnswer: false });
+
+  switch (triage.intent) {
+    case 'empty': return result('invalid', { text: COPY.empty, intent: triage.intent });
+    case 'too_long': return result('invalid', { text: COPY.tooLong, intent: triage.intent });
+    case 'credential': return result('refused', { text: COPY.credential, intent: triage.intent });
+    case 'injection': return result('refused', { text: COPY.scope, intent: triage.intent });
+    case 'other_account': return result('refused', { text: COPY.otherAccount, intent: triage.intent });
+    case 'money_action': return result('handoff', { ...moneyBody(), handoff: { reason: 'money_action' }, intent: triage.intent });
+    case 'human_request': return result('handoff', { text: COPY.humanRequest, handoff: { reason: 'requested' }, intent: triage.intent });
+    // A script triage cannot read: one fixed line, no facts, no model.
+    case 'unsupported_language': return result('handoff', { text: COPY.unsupportedLanguage, handoff: { reason: 'unsupported_language' }, intent: triage.intent });
+    default: break;
+  }
+
+  const calls = [];
+  const modelInput = { history: input.history || [], question: input.message, runtimeFacts: runtime, ownFacts: own };
+
+  /** One gated, reserved, metered call. Returns the parsed answer or why there is none. */
+  async function attempt(tierName) {
+    const req = model.buildRequest(tierName, modelInput);
+    const worst = budget.worstCaseMicros({ model: req.tier.model, promptChars: req.promptChars, maxTokens: req.tier.maxTokens, withFallback: req.tier.fallback });
+    const gate = await budget.supportModelGate(
+      { env: deps.env, sql: deps.sql, now, apiKey: deps.apiKey, isModelEnabled: deps.isModelEnabled, counters: deps.counters, spendGuard: deps.spendGuard },
+      { conversationId: input.conversationId, ipKey: input.ipKey, worstCaseMicros: worst, tier: tierName },
+    );
+    if (!gate.allowed) return { gated: gate };
+    // Reserve BEFORE sending: the store re-checks the conversation cap, the
+    // per-IP cap and the daily cap (today's spend + held worst cases + this
+    // one) in one atomic statement each, and holds this call's worst case
+    // against the day until settle() releases it after booking.
+    let hold;
+    try {
+      hold = await deps.counters.reserve({
+        conversationId: input.conversationId, ipKey: input.ipKey, now, tier: tierName,
+        caps: gate.caps, worstCaseMicros: worst, spentMicros: gate.spentMicros, capMicros: gate.capMicros,
+      });
+    } catch (err) {
+      // The call cannot be counted, so it is not made.
+      return { gated: { allowed: false, reason: budget.REASON_COUNTERS_UNAVAILABLE, state: 'unavailable', detail: { error: err instanceof Error ? err.message : String(err) } } };
+    }
+    if (!hold || hold.ok !== true) {
+      const reason = hold && typeof hold.reason === 'string' ? hold.reason : budget.REASON_COUNTERS_UNAVAILABLE;
+      return { gated: { allowed: false, reason, state: budget.modelStateFor(reason) } };
+    }
+    const route = tierName === 'answer' ? budget.ROUTE_ANSWER : budget.ROUTE_ESCALATE;
+    const sent = await model.send(req, { fetch: deps.fetch || fetch, apiKey: deps.apiKey });
+    const call = { tier: tierName, model: req.tier.model, route, worstCaseMicros: worst, outcome: null, booked: [] };
+    calls.push(call);
+    if (sent.response) {
+      call.booked = await budget.recordSupportSpend({ sql: deps.sql, route, response: sent.response, requestedModel: req.tier.model, now });
+    }
+    // Release the hold once the real cost is in the ledger. Best-effort: a
+    // hold that is never released only tightens today's cap, never loosens it.
+    if (typeof deps.counters.settle === 'function') {
+      try { await deps.counters.settle({ hold, now, actualMicros: call.booked.reduce((n, b) => n + (b.usdMicros || 0), 0) }); } catch { /* error-ok — an unreleased hold errs toward spending less, and lapses with the day */ }
+    }
+    if (!sent.ok) { call.outcome = sent.outcome; return { failed: sent.outcome }; }
+    const parsed = model.parseResponse(sent.response);
+    if (!parsed.ok) { call.outcome = parsed.outcome; return { failed: parsed.outcome }; }
+    const checked = validateChoice(parsed, facts);
+    call.outcome = checked.ok ? 'valid' : 'invalid';
+    call.problems = checked.problems;
+    return { parsed, checked };
+  }
+
+  const fallBack = (lead, extraFields = {}) => {
+    const body = factsOnlyBody(retrieved, lead);
+    return result('facts_only', { ...body, handoff: { reason: extraFields.handoffReason || 'unanswered' }, calls, intent: 'question', ...extraFields.fields });
+  };
+  const gatedResult = (gate) => {
+    const lead = gate.state === 'off' ? COPY.modelOff : gate.state === 'capped' ? COPY.modelCapped : COPY.modelUnavailable;
+    return fallBack(lead, { handoffReason: 'model_unavailable', fields: { modelState: gate.state, notChecked: gate.reason } });
+  };
+  const moneyHandoff = () => result('handoff', { ...moneyBody(), handoff: { reason: 'money_action' }, calls, intent: 'question' });
+
+  /**
+   * What a VALID choice decides, or null to escalate (tier 1) / fall back
+   * (escalation). out_of_scope and money_action are final at any
+   * confidence; an answer or a hand-off is taken only when confident.
+   */
+  const decide = ({ parsed, checked }, tierName) => {
+    if (!checked.ok) return null; // E2
+    if (parsed.intent === 'out_of_scope') return result('refused', { text: COPY.scope, calls, intent: 'question' });
+    if (parsed.intent === 'money_action') return moneyHandoff();
+    if (parsed.confidence !== 'high') return null; // E1
+    if (parsed.intent === 'needs_person') return fallBack(COPY.notInFacts, { handoffReason: 'not_in_facts' });
+    return result('answered', { ...assembleAnswer(checked.ids, facts, runtime), calls, intent: 'question', modelState: tierName });
+  };
+
+  // Tier 1.
+  const first = await attempt('answer');
+  if (first.gated) return gatedResult(first.gated);
+  if (first.parsed) {
+    const decided = decide(first, 'answer');
+    if (decided) return decided;
+  } else if (first.failed === 'refusal') {
+    return result('refused', { text: COPY.scope, calls, intent: 'question' });
+  }
+  // E1, E2 and E3 (no parsed choice) escalate.
+
+  // Escalation.
+  const second = await attempt('escalate');
+  if (second.gated) {
+    return fallBack(COPY.unchecked, { handoffReason: 'unanswered', fields: { modelState: second.gated.state, notChecked: second.gated.reason } });
+  }
+  if (second.parsed) {
+    const decided = decide(second, 'escalate');
+    if (decided) return decided;
+    return fallBack(COPY.unchecked, { handoffReason: 'unanswered', fields: { problems: second.checked.problems } });
+  }
+  return fallBack(COPY.unchecked, { handoffReason: 'unanswered' });
+}
+
+module.exports = {
+  answerQuestion,
+  validateChoice,
+  assembleAnswer,
+  factsOnlyBody,
+  factLine,
+  OWN_FACT_PREFIX,
+};

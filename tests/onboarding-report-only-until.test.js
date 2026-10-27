@@ -11,9 +11,9 @@
  */
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -30,7 +30,7 @@ const BIN = path.join(ROOT, 'bin', 'gatetest.js');
 const BLOCKING_SECRET = 'AKIAIOSFODNN7EXAMPLE';
 
 function tmpRepo() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-onboard-'));
+  const root = makeTempDir('gt-onboard-');
   fs.writeFileSync(path.join(root, 'app.js'), `const AWS_KEY = '${BLOCKING_SECRET}';\n`);
   return root;
 }

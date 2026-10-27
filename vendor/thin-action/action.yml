@@ -1,0 +1,166 @@
+# =============================================================================
+# GateTest — composite action (thin)
+# =============================================================================
+# `uses: crclabs-hq/GateTest@v1` on Gluecron or GitHub Actions.
+#
+# This repository holds no engine. The one step below runs scripts/run.sh,
+# which runs the published CLI:
+#   npx --yes -p @gatetest/cli@<cli-version.txt> gatetest <flags from inputs>
+#
+# Inputs and outputs are the same as the full-source action this replaces, so
+# existing workflows keep working; `cli-version` is the one addition. Features
+# that need helper scripts the npm package does not ship (grade, PR summary
+# comment, auto-fix, inline suggestions, issue tracking) print "not available
+# in this version" in the log. They never turn a blocked gate into a pass.
+#
+# Only `run:` steps — no nested `uses:` — so the action resolves the same way
+# on any host that runs composite actions.
+# =============================================================================
+
+name: 'GateTest Quality Gate'
+description: 'Quality gate for every pull request: security, tests and code health, blocking on new findings only.'
+author: 'GateTest (gatetest.io)'
+
+branding:
+  icon: 'shield'
+  color: 'purple'
+
+inputs:
+  suite:
+    description: 'Which GateTest suite to run: quick / standard / full / nuclear. Unknown values fall back to standard.'
+    required: false
+    default: 'quick'
+  diff-only:
+    description: 'On pull_request events, scan only the files the PR changes (vs the base branch). Set to false to scan the whole repo on every event. Non-PR events always scan the full repo.'
+    required: false
+    default: 'true'
+  auto-fix:
+    description: 'When true and the gate blocks, propose a fix. Not available in this version: the fixer is not shipped in @gatetest/cli, so the log says so and the gate verdict stands.'
+    required: false
+    default: 'false'
+  node-version:
+    description: 'Node.js version GateTest expects (20 or newer). This action uses the runner''s own Node and prints a notice when it differs; add a Node setup step before it to pin one.'
+    required: false
+    default: '22'
+  github-token:
+    description: 'Token for the PR summary comment, inline suggestions, auto-repair PRs and issue tracking. Accepted for compatibility; not used by this version, which never passes it to the CLI.'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Directory to scan. Defaults to the repository root.'
+    required: false
+    default: '.'
+  compliance:
+    description: 'When true, also write the compliance evidence pack (OWASP Top 10 2021 and CIS Controls v8, control by control) to .gatetest/reports/gatetest-compliance-*.json and .md. Upload .gatetest/reports as an artifact to keep it.'
+    required: false
+    default: 'false'
+  report-format:
+    description: 'Report format produced by the gate: console / json / sarif / junit.'
+    required: false
+    default: 'console'
+  fail-on-warning:
+    description: 'When true, warning-severity findings also block the gate (default is errors-only).'
+    required: false
+    default: 'false'
+  track-non-fixable:
+    description: 'Open an issue per error-severity finding the fixer could not resolve. Not available in this version: the log says so and no issue is opened.'
+    required: false
+    default: 'false'
+  threshold:
+    description: 'Minimum acceptable letter grade (A/B/C/D). Not available in this version: the grade is not computed, so the log says the grade gate did not run; the error-count gate still decides.'
+    required: false
+    default: ''
+  summary-comment:
+    description: 'Post one PR comment with the grade, counts and top findings. Not available in this version: the log and the job summary carry the verdict and counts instead.'
+    required: false
+    default: 'true'
+  block:
+    description: 'When true (the default), the gate fails the workflow on a confident error finding. Pull requests are scoped by diff-only; full-repo runs grandfather existing findings into .gatetest/baseline.json on their first run, so only new findings block. Set to false for report-only.'
+    required: false
+    default: 'true'
+  share-learnings:
+    description: 'Opt-in sync of anonymised fix recipes to gatetest.io. Not available in this version (it belongs to auto-fix); nothing is sent.'
+    required: false
+    default: 'false'
+  recipe-store-url:
+    description: 'HTTP endpoint for fix recipes when share-learnings is true. Not available in this version; nothing is sent.'
+    required: false
+    default: ''
+  mutation:
+    description: 'Run mutation testing after the gate. Runs your test suite once per mutant.'
+    required: false
+    default: 'false'
+  chaos:
+    description: 'Run live-browser chaos / runtime checks against chaos-url. Installs Playwright Chromium.'
+    required: false
+    default: 'false'
+  chaos-url:
+    description: 'Live URL to chaos-test (deployed staging or prod, not localhost). Required when chaos is true.'
+    required: false
+    default: ''
+  mutation-blocks-merge:
+    description: 'When true, a failing mutation score fails the workflow. Default false: mutation is coaching, not a gate.'
+    required: false
+    default: 'false'
+  chaos-blocks-merge:
+    description: 'When true, chaos / runtime failures fail the workflow. Default false: they surface as warnings.'
+    required: false
+    default: 'false'
+  cli-version:
+    description: 'The @gatetest/cli version to run (e.g. 1.62.0, or latest). Empty uses the version pinned in this release''s cli-version.txt.'
+    required: false
+    default: ''
+
+outputs:
+  gate-status:
+    description: 'The gate verdict: "passed" or "blocked".'
+    value: ${{ steps.gate.outputs.gate-status }}
+  error-count:
+    description: 'Number of error-severity findings from the scan.'
+    value: ${{ steps.gate.outputs.error-count }}
+  warning-count:
+    description: 'Number of warning-severity findings from the scan.'
+    value: ${{ steps.gate.outputs.warning-count }}
+  blocking-error-count:
+    description: 'Number of error-severity findings confident enough to block the gate. All three counts are read from the JSON report the engine writes, not parsed from console output.'
+    value: ${{ steps.gate.outputs.blocking-error-count }}
+  report-path:
+    description: 'Filesystem path to the generated report (empty when report-format is "console").'
+    value: ${{ steps.gate.outputs.report-path }}
+  grade:
+    description: 'Letter grade (A-F). Empty in this version: the grade computation is not shipped in @gatetest/cli.'
+    value: ${{ steps.gate.outputs.grade }}
+  score:
+    description: 'Numeric 0-100 score behind the grade. Empty in this version, as grade.'
+    value: ${{ steps.gate.outputs.score }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run GateTest gate (${{ inputs.suite }})
+      id: gate
+      shell: bash
+      env:
+        GT_SUITE: ${{ inputs.suite }}
+        GT_DIFF_ONLY: ${{ inputs.diff-only }}
+        GT_AUTO_FIX: ${{ inputs.auto-fix }}
+        GT_NODE_VERSION: ${{ inputs.node-version }}
+        GT_TOKEN_SUPPLIED: ${{ inputs.github-token != '' }}
+        GT_WORKDIR: ${{ inputs.working-directory }}
+        GT_COMPLIANCE: ${{ inputs.compliance }}
+        GT_REPORT_FORMAT: ${{ inputs.report-format }}
+        GT_FAIL_ON_WARNING: ${{ inputs.fail-on-warning }}
+        GT_TRACK_NON_FIXABLE: ${{ inputs.track-non-fixable }}
+        GT_THRESHOLD: ${{ inputs.threshold }}
+        GT_SUMMARY_COMMENT: ${{ inputs.summary-comment }}
+        GT_BLOCK: ${{ inputs.block }}
+        GT_SHARE_LEARNINGS: ${{ inputs.share-learnings }}
+        GT_RECIPE_STORE_URL: ${{ inputs.recipe-store-url }}
+        GT_MUTATION: ${{ inputs.mutation }}
+        GT_CHAOS: ${{ inputs.chaos }}
+        GT_CHAOS_URL: ${{ inputs.chaos-url }}
+        GT_MUTATION_BLOCKS: ${{ inputs.mutation-blocks-merge }}
+        GT_CHAOS_BLOCKS: ${{ inputs.chaos-blocks-merge }}
+        GT_CLI_VERSION: ${{ inputs.cli-version }}
+        GT_ACTION_PATH: ${{ github.action_path }}
+      run: bash "${GITHUB_ACTION_PATH:-$GT_ACTION_PATH}/scripts/run.sh"

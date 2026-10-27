@@ -304,6 +304,37 @@ describe('runFullEngine — end-to-end', () => {
     );
   });
 
+  // GT-3.1: the hosted scan budget must reach the engine as `budgetMs` (the
+  // only option runner.js reads). Control pair: an exhausted deadline defers
+  // every module as NOT CHECKED; a generous one defers none for budget.
+  const BUDGET_FIXTURE = [
+    { path: 'README.md', content: '# project\n' },
+    { path: 'src/index.js', content: 'module.exports = function add(a, b) { return a + b; };\n' },
+  ];
+
+  it('an exhausted deadline stops modules from starting and reports them not checked, never passed', async () => {
+    const out = await runFullEngine({ suite: 'quick', fileContents: BUDGET_FIXTURE, deadlineMs: Date.now() - 1, enforceBudget: true });
+    assert.equal(out.modules.length, 0, 'no module may start once the budget is spent');
+    const deferred = out.engineMeta.deferred.filter((d) => /^budget \d+s exhausted/.test(d.reason));
+    assert.ok(deferred.length >= 10, `the suite's modules are listed as budget-deferred, got ${deferred.length}`);
+    assert.equal(out.engineMeta.gateStatus, 'NOT_CHECKED');
+    assert.notEqual(out.engineMeta.gateStatus, 'PASSED');
+  });
+
+  it('CONTROL: without enforceBudget an exhausted deadline still runs the modules (today\'s behaviour on the routes that cannot render a partial verdict)', async () => {
+    const out = await runFullEngine({ suite: 'quick', fileContents: BUDGET_FIXTURE, deadlineMs: Date.now() - 1 });
+    assert.ok(out.modules.length >= 10, `modules must run, got ${out.modules.length}`);
+    assert.equal(out.engineMeta.deferred.filter((d) => /^budget /.test(d.reason)).length, 0);
+    assert.notEqual(out.engineMeta.gateStatus, 'NOT_CHECKED');
+  });
+
+  it('a generous deadline runs the modules and defers none for budget', async () => {
+    const out = await runFullEngine({ suite: 'quick', fileContents: BUDGET_FIXTURE, deadlineMs: Date.now() + 120_000, enforceBudget: true });
+    assert.ok(out.modules.length >= 10);
+    assert.equal(out.engineMeta.deferred.filter((d) => /^budget /.test(d.reason)).length, 0);
+    assert.notEqual(out.engineMeta.gateStatus, 'NOT_CHECKED');
+  });
+
   it('returns empty result for empty fileContents', async () => {
     const out = await runFullEngine({
       suite: 'quick',

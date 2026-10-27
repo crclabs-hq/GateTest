@@ -209,10 +209,20 @@ async function readDeploy({ readLastPullDeploy, now }) {
     to: d.to || null,
     consecutiveFailures: d.consecutiveFailures ?? null,
     firstFailedAt: d.firstFailedAt || null,
+    builtCommit: d.builtCommit || null,
+    servingCommit: d.servingCommit || null,
+    failedStep: d.failedStep || null,
+    failedAttempts: d.failedAttempts ?? null,
+    nextRetryAt: d.nextRetryAt || null,
+    // The failing step's redacted output — admin only (pull-deploy-status.js
+    // never returns it to the public endpoint).
+    logTail: d.logTail || null,
   };
   const ageS = body.at ? Math.max(0, Math.floor((now.getTime() - Date.parse(body.at)) / 1000)) : null;
   const findings = [];
-  if (body.result === 'failed' || (body.consecutiveFailures != null && body.consecutiveFailures > 0)) {
+  // "backoff" is a held retry after failed deploys — never healthy, whatever
+  // the count says.
+  if (body.result === 'failed' || body.result === 'backoff' || (body.consecutiveFailures != null && body.consecutiveFailures > 0)) {
     const n = body.consecutiveFailures != null ? body.consecutiveFailures : 1;
     const since = body.firstFailedAt ? ` since ${body.firstFailedAt}` : '';
     findings.push({ state: 'fail', reason: `${n} consecutive failed deploy(s)${since}: ${body.detail || 'no reason recorded'}` });
@@ -226,9 +236,10 @@ async function readDeploy({ readLastPullDeploy, now }) {
 
 // ── AI spend (server key, the metered ceiling) ──────────────────────────────
 
-function startOfUtcDay(d) {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-}
+// One definition of the UTC day boundary — usage-ledger.js's, the same one
+// server-spend-guard.js and medic/budget.js import (re-review of PR 6956,
+// note on this file's own copy; pinned by tests/usage-ledger.test.js).
+const { startOfUtcDay } = require('./usage-ledger');
 
 async function readSpend({ sql, sqlReason, checkServerSpend, summarizeUsage, serverAccountKey, now }) {
   const guard = await checkServerSpend({ sql: sql || undefined, now });
@@ -325,7 +336,10 @@ async function buildOpsSnapshot(deps) {
 function defaultDeps() {
   const { getQueueStats } = require('./scan-queue-store');
   const { getLaunchMetrics } = require('./launch-metrics');
-  const { readLastPullDeploy } = require('./pull-deploy-status');
+  const pullDeployStatus = require('./pull-deploy-status');
+  // This snapshot is admin-only (/api/admin/ops), so it is the one reader
+  // that asks for the failing step's log tail.
+  const readLastPullDeploy = () => pullDeployStatus.readLastPullDeploy({ includeLogTail: true });
   const { checkServerSpend, SERVER_ACCOUNT_KEY } = require('./server-spend-guard');
   const { summarizeUsage } = require('./usage-ledger');
   return {

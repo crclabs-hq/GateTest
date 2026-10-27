@@ -217,7 +217,7 @@ function _buildRecord(summary, { source, suite, surface }, env = process.env) {
     source:     _sanitiseModuleName(source) || 'unknown', // cli | website | mcp | action
     surface:    detectSurface({ surface, source }, env),  // cli | mcp | action | vscode
     suite:      _sanitiseModuleName(suite) || _sanitiseModuleName(summary && summary.suite) || 'unknown',
-    // PASSED / BLOCKED / REPORT_ONLY (src/core/report-schema.js); anything else is BLOCKED, never a fake pass.
+    // A GATE_STATUSES value (src/core/report-schema.js); anything else is BLOCKED, never a fake pass.
     gateStatus: summary && GATE_STATUSES.includes(summary.gateStatus) ? summary.gateStatus : 'BLOCKED',
     durationMs: _int(summary && summary.duration),
     totalErrors:   _int(summary && summary.checks && summary.checks.errors),

@@ -1,10 +1,9 @@
 'use strict';
 
 const { describe, it, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const http = require('node:http');
-const os = require('node:os');
-const fs = require('node:fs');
 const path = require('node:path');
 
 const LiveCrawlerModule = require('../src/modules/live-crawler');
@@ -72,7 +71,7 @@ describe('live-crawler HTTP engine — missing-title control pair end-to-end (#6
     const mod = new LiveCrawlerModule();
     const checks = [];
     const result = { addCheck: (name, passed, details) => checks.push({ name, passed, details }) };
-    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-title-'));
+    const projectRoot = makeTempDir('gt-crawl-title-');
     const config = {
       projectRoot,
       getModuleConfig: () => ({
@@ -155,7 +154,7 @@ describe('live-crawler — favicon control pair end-to-end (#641)', () => {
     const mod = new LiveCrawlerModule();
     const checks = [];
     const result = { addCheck: (name, passed, details) => checks.push({ name, passed, details }) };
-    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-favicon-'));
+    const projectRoot = makeTempDir('gt-crawl-favicon-');
     const config = {
       projectRoot,
       getModuleConfig: () => ({

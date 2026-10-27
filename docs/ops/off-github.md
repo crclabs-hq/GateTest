@@ -1,146 +1,301 @@
-# Off GitHub — what GateTest still needs from GitHub, and what moved to Gluecron
+# Off GitHub — every GitHub workflow, where it runs, and what is not on Tallrig yet
 
-**Why:** GitHub Actions stopped allocating runners for `crclabs-hq/GateTest` at
-about 05:20Z on 2026-10-08. Every Actions-based thing stopped with it: the
-merge gate, the deploy check, and the scheduled bots. Craig's call: move
-GateTest's CI, deploy source and bots to Gluecron (`gluecron.com`, our own git
-host), repository `ccantynz/gatetest`.
+**Why:** GitHub Actions stopped allocating runners for `crclabs-hq/GateTest`
+at about 05:20Z on 2026-10-08. Craig's call (2026-10-11): GateTest's CI,
+deploy source and bots run on Gluecron (`gluecron.com`, our own git host),
+repository `ccantynz/gatetest`. Craig, 2026-10-15: "stop focusing on GitHub
+— we run on Gluecron for repo and Tallrig for anything else". GitHub
+(`crclabs-hq/GateTest`) main is FROZEN at `9b42cb60` (2026-10-12) and no
+longer synced; the production box pull-deploys Gluecron main since its
+origin flip (`docs/deploy/PULL-DEPLOY.md`; measured 2026-10-23, ledger
+`codeOfRecord`). GitHub stays the customer distribution channel (App,
+Marketplace, public Action, npm provenance).
 
-**Status words used below**
+**Refreshed 2026-10-16 from code, not from the 2026-10-11 version of this
+page.** Gluecron facts are read from Gluecron's own `main`
+(`ccantynz/Gluecron.com`) with file:line, and checked against what
+gluecron.com serves: `GET https://gluecron.com/api/version` answered
+`sha 880e73b`, built `2026-10-15T20:12:29Z`, runner tools
+`node 22.23.3, npm 10.9.9, python3 3.13.5, pip 25.1.1, php 8.4.26, git,
+curl, jq, gcc, make, psql` — and **no `docker`, no `gh`**.
 
-- **moved** — runs on Gluecron today.
-- **ready to switch** — built and tested here; waits on the named Craig step.
-- **blocked on Gluecron** — needs a Gluecron feature that does not exist yet.
-- **stays on GitHub by design** — a GitHub product sold to GitHub customers.
-- **not ported** — GitHub-only mechanics with no Gluecron path yet; listed so
-  the gap is visible, not hidden.
+**This page is checked.** `tests/off-github-inventory.test.js` (via
+`scripts/ops/off-github-inventory.js`) fails when a file in
+`.github/workflows/` has no row below, when a row names a workflow that no
+longer exists, when a `moved` row names a `.gluecron/workflows` file that
+does not exist, when a `blocked` row names no capability from the
+capability table, and when a file cited in the Tallrig table is missing or
+shorter than the cited line. Run it alone with
+`node scripts/ops/off-github-inventory.js`.
 
-Gluecron facts are from Gluecron's own source on its `main`
-(`ccantynz/Gluecron.com`), checked 2026-10-08, with file:line.
+## Status words
 
-## Gluecron workflow facts this rests on
-
-| Fact | Evidence (Gluecron repo) |
+| Status | Meaning |
 |---|---|
-| Workflows live in `.gluecron/workflows/*.yml`; GitHub-Actions-shaped YAML | `src/lib/push-workflow-sync.ts:41` (`WORKFLOWS_DIR`), `src/lib/workflow-parser.ts:1-27` |
-| `on: schedule` is supported: 5-field UTC cron (numbers, `*`, ranges, `/n`, lists; no `@hourly`, no named days/months, no `L W # ?`) | `src/lib/workflow-parser.ts:755` (`extractSchedules`), `src/lib/cron.ts:1-20` |
-| Schedules fire from the autopilot tick (about 5 min on prod, so `*/5` is the floor); missed minutes collapse into one run; at most one run per workflow per tick and 50 scheduled runs per tick platform-wide | `src/lib/scheduled-workflows.ts:1-31`, `:49` (`MAX_RUNS_PER_TICK = 50`) |
-| A scheduled run builds the default branch's HEAD | `src/lib/scheduled-workflows.ts:277` |
-| A push to ANY branch upserts the workflow catalogue (keyed by repo + path), so a schedule on a feature branch is registered at once and fires against main; a run executes the file at its commit and fails `workflow_missing` when main lacks it | `src/lib/push-workflow-sync.ts:190`, `src/lib/workflow-runner.ts:2355` |
-| Secrets: `${{ secrets.NAME }}` is substituted in `run:` and in a STEP's `env:` only; job- and workflow-level `env:` are dropped; a missing name stays as literal text | `src/lib/workflow-runner.ts:1308` (`declaredStepEnv`), `:1486`; `src/lib/workflow-secrets.ts:198-205` |
-| Secrets are set in the UI (`/ccantynz/gatetest/settings/secrets`); name grammar `^[A-Z_][A-Z0-9_]*$`; org secrets merge under repo secrets | `src/routes/workflow-secrets.tsx:365`, `src/lib/workflow-secrets.ts:17` |
-| Steps see `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_REPOSITORY` (= `ccantynz/gatetest`, not the GitHub name), `GITHUB_EVENT_NAME` and `GLUECRON_*` twins; no `GITHUB_OUTPUT`, `GITHUB_ENV`, `GITHUB_STEP_SUMMARY`, `RUNNER_TEMP` | `src/lib/workflow-runner.ts:1265` (`stepGitEnv`) — the only CI variables it exports |
-| `workflow_dispatch` inputs reach a step as `INPUT_<NAME>` | `src/lib/workflow-dispatch-inputs.ts:223` |
-| Step `if:` (incl. `always()`), job `needs`, matrix and `concurrency` (retires QUEUED runs only) work | `src/__tests__/reland-5634-workflow-env-and-step-if.test.ts`, `src/lib/workflow-parser.ts` (concurrency) |
-| `continue-on-error` is parsed but not acted on | `src/lib/workflow-parser-ext.ts:590`; no reader in `src/lib/workflow-runner.ts` |
-| Only `run:` steps execute on the shared runner; `uses:` steps (checkout, setup-node, upload-artifact, cache, github-script) are skipped | `src/lib/workflow-runner.ts:1430`, `:2127`; `src/lib/runner-placement.ts:410` |
-| Per-step default 10 min; `timeout-minutes` raises it, but no step may exceed 30 min and any run still running after 60 min is reaped | `src/lib/workflow-runner.ts:128`, `:136`, `:576` |
-| Runner image: Node 22 / npm 10, bun 1.3, git, curl; 8 CPU, 12 GiB (measured by the dispatched CI run). No Docker in steps. | run of `.gluecron/workflows/ci.yml` on 6fccbea2 |
-| Runs API, GitHub-shaped: `GET /api/v2/repos/:o/:r/actions/workflows/:file/runs?head_sha=` → `{ workflow_runs: [{ head_sha, status, conclusion, html_url, … }] }`; a private repo needs a user with read access | `src/routes/api-v2.ts:3383-3450`, `:3247` (`serializeRun`) |
-| API auth is a personal access token or a session; PAT scopes are only `repo`, `user`, `admin` (no repository-scoped PAT) | `src/middleware/api-auth.ts:30-127`, `src/routes/tokens.tsx:1003` |
-| Deploy tokens (`gcdt_…`, Settings → Deploy keys) are repository-scoped, read-only by default, and work for git over HTTPS only | `src/lib/deploy-keys.ts:250`, `:310`; sole consumer `src/lib/git-push-auth.ts:232` |
-| Commit statuses API: reads on a private repo are OWNER-only (not collaborators), so it cannot serve a low-privilege deploy reader | `src/routes/commit-statuses.ts:130`, `:150` |
-| `on: push` fires on every push; `on: pull_request` fires only when a PR is opened in the web UI; the required-check name is the workflow `name:` | Gluecron session verification, 2026-10-08 (run bd3fb25f on 6fccbea2) |
-| Outgoing webhooks are signed `X-Gluecron-Signature: sha256=<hmac>` with payload `{branch, oldSha, newSha}` (not GitHub-shaped), 6 retries | Gluecron session verification, 2026-10-08 |
-| Gluecron's npm registry (`https://gluecron.com/npm/`) works but has no npmjs proxy | Gluecron session verification, 2026-10-08 |
+| **moved** | Runs on Gluecron from the named `.gluecron/workflows` file. The GitHub original stays until a later PR deletes it. |
+| **portable** | Every Gluecron capability it needs exists on Gluecron `main` today; nobody has written the Gluecron file yet. The row says what the port must change. |
+| **blocked** | Needs a Gluecron capability that does not exist; the `Needs` column names it from the capability table. |
+| **stays** | Stays on GitHub by design: a GitHub product sold to GitHub customers, or a channel that only exists there. |
+| **retire** | No longer needed. Delete with Craig's OK; nothing replaces it. |
+| **native** | Born on Gluecron: the first cell is the `.gluecron/workflows` file's own name, there is no GitHub file and never was. The row exists so the inventory stays a complete list of what runs on Gluecron. |
 
-## Dependency table
+A row may be **moved** or **portable** and still name a capability in
+`Needs`: that is the part that does not come across yet.
 
-### Deploy and merge gate
+## What changed on Gluecron since 2026-10-11 (why most "blocked" rows moved)
 
-| What | Where | Status |
+The 2026-10-11 page listed five Gluecron blockers. Four are closed on
+Gluecron `main`:
+
+| Was blocked on | Now | Evidence (Gluecron repo) |
 |---|---|---|
-| Merge gate ("CI — merge gate") | `.gluecron/workflows/ci.yml` (PR #994) | **moved** — every blocking step of `.github/workflows/ci.yml`; proved green on 6fccbea2. **Needs Craig:** on Gluecron, protect `main` with "CI — merge gate" as the required check (the name must match the workflow `name:` exactly); auto-merge is Gluecron's merge train (`automation.mergeTrainMode=auto`). |
-| Production deploy source | `scripts/deploy/pull-deploy.sh` | **ready to switch** — accepts `https://gluecron.com/ccantynz/gatetest` beside GitHub, and on that origin deploys only a commit whose "CI — merge gate" run succeeded, pinned to that commit (`docs/deploy/PULL-DEPLOY.md` "Deploying from Gluecron"; `tests/pull-deploy-gluecron.test.js`). **Needs Craig:** the box switch in that section — a deploy token for git and a read PAT for the runs API on the box, then `git remote set-url`. **And a decision:** which host's `main` is the source of truth once the box follows Gluecron (see "Source of truth" below). |
-| Repo-scoped read credential for the runs API | — | **blocked on Gluecron** — a deploy token cannot call the API and PATs are account-wide. Worked around with a separate Gluecron user that is only a read collaborator. Feature request: let a deploy token (or a fine-grained PAT) read `actions/runs` of its one repository. |
-| Push-side deploy check + "Production deploy stalled" issue | `.github/workflows/deploy-box.yml` (`poll-pull-deploy`), `scripts/ops/deploy-stalled-issue.js` | **not ported** — opens/closes a GitHub issue. Drift is still caught every 30 min by the Gluecron readiness probe (below), as a red run. |
-| SSH deploy | `.github/workflows/deploy-box.yml` (`deploy`) | **retired already** — port 22 is closed; the box pulls. |
-| Commit status back on GitHub PRs | — | **not built** — Gluecron posts nothing to GitHub. If GitHub PRs still need a green tick from the Gluecron gate, add a last step to `ci.yml` that `curl`s `api.github.com/repos/crclabs-hq/GateTest/statuses/<sha>` with a GitHub token secret (`GITHUB_STATUS_TOKEN`). Only worth it while PRs are reviewed on GitHub. |
+| No bot token to open issues / PRs or push | Every job gets a `GITHUB_TOKEN` (`gcwt_…`), widened by `permissions:`; `GITHUB_API_URL` points at Gluecron's GitHub-compatible `/api/v3`. **Measured live:** GateTest run #1711 (Cron Ticks, 2026-10-16T14:52Z) logs `[runner] GITHUB_TOKEN: metadata:read, contents:read`. A push or PR made with the token starts no run (same as GitHub); `workflow_dispatch` is the exception. | `src/lib/workflow-token.ts:437` (`classifyWorkflowTokenRequest`), `docs/RUNNER.md:264`, `:287` |
+| 30-min step / 60-min run cap | `timeout-minutes` honoured up to `RUNNER_MAX_RUN_MINUTES`, default **480**; the reaper waits for the declared time | `src/lib/run-timeouts.ts:29` |
+| No artifacts, `uses:` skipped | `setup-node` / `setup-python`, `actions/cache`, `upload-artifact`, `download-artifact` (same run) run on the runner; local composites (`uses: ./path`) run | `docs/RUNNER.md:77`, `src/lib/local-composite-actions.ts:99` |
+| No `GITHUB_OUTPUT` / `GITHUB_ENV` / `GITHUB_STEP_SUMMARY` / `continue-on-error` | All four work | Gluecron `BUILD_BIBLE.md:785`, `src/__tests__/actions-runtime-compat.test.ts` |
+| Python / Semgrep / PHP not on the image | `python3` + `pip` and `php` CLI on the image (measured live, `/api/version`) | `docs/RUNNER.md` tool table |
+| No repo-scoped read credential for the runs API | Fine-grained repository tokens (`gcft_…`): one repository, per-scope read/write incl. `actions`, expiry ≤ 1 year | `src/lib/repo-tokens.ts`, `drizzle/0186` |
 
-### Publishing
+What a port still has to do by hand: `gh` is not on the runner, so every
+`gh issue …` / `gh pr …` / `gh api …` step becomes `curl` against
+`$GITHUB_API_URL` with `Authorization: Bearer $GH_TOKEN`; a script that
+hard-codes `https://api.github.com` (e.g. `scripts/pr-overlap-check.js:50`)
+must read `GITHUB_API_URL` instead. An unknown third-party `uses:` is
+**skipped, not failed** (`src/lib/uses-dispatch.ts:20`), so a port must never
+rely on one — it would pass having done nothing.
 
-| What | Where | Status |
-|---|---|---|
-| npm `@gatetest/cli`, `@gatetest/mcp-server` | `.github/workflows/publish.yml` (tag push; npm OIDC trusted publishing, provenance) | **stays on GitHub by design** — the public packages live on npmjs, and Gluecron's npm registry has no npmjs proxy. OIDC trusted publishing is tied to GitHub Actions, so **no release can ship while Actions is down.** Fallback if needed: a Gluecron workflow on tag push running `npm publish` with an npm automation token (`NPM_TOKEN`), losing provenance — needs Craig to mint the token and accept that trade. Not written. |
-| Public Action `uses: crclabs-hq/GateTest@v1` and the `v1` tag move | `action.yml`, `publish.yml` | **stays on GitHub by design** — a GitHub product for GitHub customers. The tag move runs in `publish.yml`, so it also waits for Actions. |
-| Docker images (`ghcr.io/crclabs-hq/gatetest`) | `.github/workflows/docker-publish.yml`, `docker-build.yml` (weekly + PR) | **stays on GitHub by design** — Docker is not available in Gluecron steps; ghcr stays the registry. |
-| VS Code / Open VSX extension | `.github/workflows/publish-vscode.yml` (manual; `VSCE_PAT`, `OVSX_PAT`) | **not ported** — plain Node, so it could run on Gluecron as a manual workflow with those two secrets; not needed until the next extension release. |
-| WordPress plugin | `.github/workflows/wp-plugin.yml` (zip + checks), zip shipped by `publish.yml` | **stays with publish.yml** — the zip is a GitHub release asset. Its checks are plain Node and could join the Gluecron gate. |
-| GitHub release notes / assets | `publish.yml` (`softprops/action-gh-release`) | **stays on GitHub by design.** |
+A tag push fires a workflow whose `on.push.tags` glob matches; a filter
+naming only `tags` never fires on a branch push. The glob knows `*`, `**`
+and `?` only — `[0-9]` and `+` are literal, so GitHub's
+`v[0-9]+.[0-9]+.[0-9]+` never matches: a port filters on `v*` and checks
+the tag's shape itself (`src/lib/workflow-dag.ts:41` (`refGlobMatch`), `:78`
+(`selectPushWorkflow`), `src/lib/push-workflow-sync.ts:285`; checked
+2026-10-16).
 
-### GitHub products GateTest sells
+## Public Action distribution (PR 6535, decided 2026-10-16; PR 6546)
 
-| What | Where | Status |
-|---|---|---|
-| GitHub App (installs, push/PR webhooks, commit statuses, PR comments) | `website/app/api/webhook`, `src/core/github-bridge.js` | **stays on GitHub by design** — served by gatetest.io, not by Actions, so it is unaffected by the outage. |
-| Marketplace listing + Marketplace webhook | `integrations/marketplace/`, `/api/marketplace/webhook` | **stays on GitHub by design.** |
-| Gluecron push events into the scan queue | `/api/events/push`, `src/core/gluecron-bridge.js` | already live (dual host since 2026-04-22). |
+The public Action `uses: crclabs-hq/GateTest@v1` and the `v1` tag move:
+**decided 2026-10-16 (Craig); Not live yet.** The published action is a thin
+public repository on Gluecron (`action.yml` + `scripts/run.sh` running
+`npx -p @gatetest/cli gatetest …`; no engine), named in
+`vendor/thin-action/SOURCE.json` (`https://gluecron.com/crclabs-hq/GateTest`,
+tag `v1`), then mirrored to GitHub for the Marketplace. It is built locally
+(directory `gatetest-action`) and has never been pushed: Gluecron cannot yet
+create an org-owned repository, `https://gluecron.com/crclabs-hq/GateTest`
+returned HTTP 404 on 2026-10-20, and `@v1` is served as before.
+`tests/thin-action-sync.test.js` keeps its inputs in step with the root
+`action.yml`. `publish.yml` still moves `v1` on this repository until the
+GitHub mirror sequence in `docs/marketplace/THIN-ACTION.md` is done.
 
-### Scheduled bots
+The thin action ships nothing of its own: a customer gets whatever
+`@gatetest/cli` on npm carries. The helper steps it needs — `gatetest grade` /
+`comment-summary` / `ci-fix` / `suggestions` / `track-non-fixable`, the step
+table in `src/core/action-steps.js` — are in the package from the release
+after 1.62.0 (PR 6546 lists the scripts in package.json `files`; the helpers
+post to the host in `GITHUB_API_URL`, GitHub or Gluecron, so the thin action
+needs no host switch).
 
-Each Gluecron file sits next to its GitHub original, which stays until the
-Gluecron one is proven (a later PR removes the GitHub files).
+**Needs the next `@gatetest/cli` release.** 1.62.0 on npm has none of the
+helper steps, so until a release carries them the thin action prints "not
+available in this version" for the grade, the PR summary comment, auto-fix,
+inline suggestions and issue tracking. Release path: `publish.yml` (above;
+waits for GitHub Actions), or the Gluecron tag-push publish workflow (PR g2)
+once Craig sets `NPM_TOKEN` in Gluecron secrets. Then the thin action calls
+the same `gatetest <step>` lines `action.yml` calls and pins
+`cli-version.txt` to that release.
 
-| Bot | GitHub file | Gluecron file | Status | Gluecron secrets |
+## Workflow inventory
+
+One row per file in `.github/workflows/` (28 on 2026-10-16), plus one
+**native** row per workflow born on Gluecron with no GitHub twin. Test-enforced.
+
+| GitHub workflow | Status | Gluecron file | Needs | What it does and what is left |
 |---|---|---|---|---|
-| Cron ticks (drains the scan queue, runs watches; `*/5`) | `cron-ticks.yml` | `cron-ticks.yml` | **ready to switch** — red until the secret exists, exactly as on GitHub | `CRON_SECRET` |
-| Empire smoke (estate uptime; `*/5`) | `empire-smoke.yml` | `empire-smoke.yml` | **ready** — no secrets; report printed to the log (no artifacts) | none |
-| Readiness probe (`*/30`) | `readiness-probe.yml` | `readiness-probe.yml` | **ready** — probe + deploy drift; the "deploy stalled" GitHub issue step **not ported** | none |
-| Weekly digest (Mon 08:00) | `digest-weekly.yml` | `digest-weekly.yml` | **ready to switch** | `GATETEST_ADMIN_PASSWORD` |
-| Nightly quarantine sweep (06:00) | `nightly-quarantine.yml` | `nightly-quarantine.yml` | **ready** — goes red naming a quarantined test that now passes (was: a GitHub issue) | none |
-| Fleet crawl (05:53) | `fleet-crawl.yml` | `fleet-crawl.yml` | **ready** — crawl + verdicts; "two misses" escalation **not ported** (GitHub issue + previous run's artifact); crawl step capped at 30 min (was 45) | none |
-| Flywheel training (hourly) | `flywheel-train.yml` | `flywheel-train.yml` | **ready** — schedule + manual only (push trigger dropped); no artifacts, metrics in the log | none |
-| Dogfood nightly (03:15) | `dogfood-nightly.yml` | `dogfood-nightly.yml` | **partly ported** — marketing-claim check (red on drift) and the single-module self-scans. **Not ported:** the rolling site-stats/precision/changelog PR, the issues, and the full sweep + full scan (the merge gate runs those on every push; together they exceed the 60-min run cap) | none |
-| Trainer nightly (03:00) | `trainer-nightly.yml` | — | **not ported** — its whole output is a rolling PR of trainer reports. Needs a Gluecron PR path: a bot write token secret + `POST /api/v2/repos/…/pulls`, and the source-of-truth decision. Also uses `DATABASE_URL`. | (would need `DATABASE_URL`, a Gluecron bot token) |
-| Mutation nightly (04:15, 330 min) | `mutation-nightly.yml` | — | **blocked on Gluecron** — a run longer than 60 min is reaped and a step longer than 30 min is killed (`workflow-runner.ts:136`, `:576`). Needs long-run support or a self-hosted runner lane with a higher cap. | — |
-| Head to head (Mon 05:00, 420 min) | `head-to-head.yml` | — | **blocked on Gluecron** — same run cap; also needs Python, Semgrep and the CodeQL bundle (not on the runner image), and its output is a rolling PR. | — |
-| Blocking on Craig (07:00 + push) | `blocking-on-craig.yml` | — | **not ported** — creates/pins/closes a GitHub issue and commits the rendered markdown back to main. Needs a Gluecron issues path + bot token. | — |
-| Pre-listing chase (Mon 09:00) | `pre-listing-chase.yml` | — | **not ported, retire with GitHub** — every item it chases (Marketplace webhook secret, GitHub repo secrets, issue #627 comments) is a GitHub item. | — |
-| Post-publish smoke (every 6 h + after publish) | `post-publish-smoke.yml` | — | **not assessed** — follows `publish.yml`, which stays on GitHub. | — |
+| `action-dogfood.yml` | **stays** | — | — | Runs the public Action (`uses: ./`) the way a GitHub customer does. What it proves is GitHub's runtime and GitHub's PR-comment token, so it only means something on GitHub. |
+| `ai-ci-fixer-remote.yml` | **stays** | — | `G-THIRD-PARTY-ACTIONS` | The GitHub App's CI fixer for CUSTOMER repos, dispatched by `website/app/api/scan/ci-fix/route.ts:37`; mints an App installation token with `actions/create-github-app-token`. A GitHub App product. Calls the model provider directly (Tallrig table). |
+| `ai-ci-fixer.yml` | **blocked** | — | `G-WORKFLOW-RUN-TRIGGER` | Fires on a failed run of GitHub's `CI` workflow — which is no longer the gate, so on GitHub it now watches a non-gate. On Gluecron it needs `on: workflow_run`. Its `gh api` rate check becomes `curl`. Calls the model provider directly (Tallrig table). |
+| `blocking-on-craig.yml` | **moved** | `.gluecron/workflows/blocking-on-craig.yml` | `G-ISSUE-PIN` | Validates `docs/ops/blocking-on-craig.json`, then keeps ONE open `craig-only` issue in step with it (`scripts/ops/blocking-on-craig.js --sync-issue` over the REST API, no `gh`); on push to main touching the queue files (or the docs-audit scripts), daily 07:00 UTC, and manual. **Also runs the docs audit (GT-P.5, 2026-10-27):** before the sync, `scripts/ops/docs-audit.js` runs every doc-truth checker (`scripts/ops/doc-truth.js`: cadences, bind address, cited paths and links, retired names) plus the living docs in `docs/LIVING-DOCS.json` untouched for 30 days, with no AI call, and `--sync-issue --append docs-audit.md` puts its section in the issue under the queue (no audit file: the issue says `docs audit: not checked`). The audit step cannot fail the sync; a final verdict step turns the run red when the audit exits 1 (findings) or 2 (not checked). No new schedule: this daily run is the nightly audit. Permissions are `issues: write` and `contents: read`: the audit deepens the shallow checkout with the job token, which without `contents: read` gets "Repository not found" (dispatch run 636f55f2, 2026-10-27). The job installs nothing, so the audit step unsets the token after the fetch, then `scripts/ops/docs-audit-deps.js` writes a lockfile holding only `js-yaml`'s closure copied from `package-lock.json`, and `npm ci --ignore-scripts` installs it into a temp prefix on `NODE_PATH` (a tarball whose hash differs from ours is refused); if that fails, the cadence section says NOT CHECKED (dispatch run 4c699da0; review of PR 7176). Not carried over: **no commit of the rendered markdown to main** (the Gluecron file's header: which host's main is the source of truth is undecided; render on demand with `--markdown`), and **no pin** — Gluecron has no pin endpoint (`G-ISSUE-PIN`). Exits 3, red, with `NOT CHECKED` when the token is missing, refused or the host unreachable. The GitHub original stays beside it until this one is proven. |
+| `ci.yml` | **moved** | `.gluecron/workflows/ci.yml` | — | Merge gate: every blocking step (#994). Since GT-3.16 (2026-10-27) it also runs `tests/heavy/scan-queue-real-postgres.test.js` against a throwaway PostgreSQL with `GATETEST_REQUIRE_PG=1`, so a runner without the server binaries fails the gate rather than skipping it. Left on GitHub only: SARIF upload to GitHub code scanning (`github/codeql-action/upload-sarif`) and the advisory heavy-tests job. |
+| `cron-ticks.yml` | **retire** | — | — | **Deleted from Gluecron 2026-10-26 (Craig, decision D-F; GT-0.6).** It drained the scan queue and ran the watches every 5 min (two POSTs: `/api/scan/worker/tick`, `/api/watches/tick`) as an off-box secondary driver: 288 runs a day on the shared CI lane. It had turned green by 2026-10-26 (the `CRON_SECRET` was set), but the box's own systemd timers (`scripts/deploy/systemd/gatetest-tick.timer`, `gatetest-watches.timer`) are the driver, and the estate probe's readiness steps catch a dead queue. The GitHub original stays only as the frozen mirror. |
+| `deploy-box.yml` | **retire** | — | — | SSH deploy: port 22 is closed and the box pulls (`scripts/deploy/pull-deploy.sh`). Its push-side stall check is covered by the Gluecron readiness probe's drift step; its "deploy stalled" issue could be added there with the workflow token. |
+| `digest-weekly.yml` | **moved** | `.gluecron/workflows/digest-weekly.yml` | — | Monday digest. Needs `GATETEST_ADMIN_PASSWORD` in Gluecron secrets; whether it is set was not measured this pass. |
+| `docker-build.yml` | **blocked** | `.gluecron/workflows/docker-build.yml` | `G-DOCKER` | Ported, and **red by design until a runner carries the `docker` label**: `runs-on: [self-hosted, docker]`, `docker build` with no push, start the image, ask `/api/health`. Rootless docker in CI steps shipped on Gluecron 2026-10-18 (#6551) but is opt-in, and per the file's header no runner holds the label yet and a runner needs rootless podman (a box step pending with Craig). **On demand only (GT-0.1, 2026-10-26):** the weekly schedule (Mon 04:30 UTC) is removed — every scheduled run was red by design and failed in about 5 s (measured on the Gluecron runs API, run of 2026-10-26T04:34Z), so it bought one guaranteed-red run a week and no information. The file stays because the image is a shipped surface (the README tells customers to `docker run ghcr.io/crclabs-hq/gatetest`); the inventory has no `retired` status (`retire` means "delete with Craig's OK"), so the row keeps `blocked`. A `pull_request` trigger blocked every PR it touched, so schedule and trigger are both restored when a docker runner exists (the file lists the paths). **Not ported, not run anywhere:** the `docker compose config` step (`docker compose` is unsupported in Gluecron steps). |
+| `docker-publish.yml` | **stays** | — | `G-DOCKER` | Publishes `ghcr.io/crclabs-hq/gatetest`, the image the README tells customers to `docker run`. ghcr is the public registry by design; a move would also need Docker. |
+| `dogfood-nightly.yml` | **moved** | `.gluecron/workflows/dogfood-nightly.yml` | — | Marketing-claim check and single-module self-scans moved. **Portable remainder:** the rolling site-stats PR and issues (workflow token, `pull-requests: write`, then `workflow_dispatch` the gate on the branch because token-made PRs start no run) and the full sweep (fits the 480-min cap). |
+| `e2e.yml` | **native** | `.gluecron/workflows/e2e.yml` | — | The website Playwright matrix (512 tests / 21 files on 2026-10-24) nightly at 04:00 UTC and on dispatch (`subset` full/matrix/system, `workers`, `probe_only`), against a production build, **non-blocking** and red by design: anything that did not run (Chromium install or launch, build, server, results) is `NOT CHECKED` and the verdict step is red; no stored secrets. Born on Gluecron 2026-10-24 — never had a GitHub file. The first dispatch (`probe_only=true`) is the runner's Chromium probe and seeds the browser cache. Page: [e2e-nightly.md](e2e-nightly.md). |
+| `empire-smoke.yml` | **moved** | `.gluecron/workflows/estate-probe.yml` | — | Estate uptime, now the **Empire** steps of `estate-probe.yml` (every 30 min, with the readiness and medic probes; merged 2026-10-26, GT-0.1). Report in the log; `upload-artifact` now works if wanted. The box timer is the tight cadence. |
+| `estate-probe.yml` | **native** | `.gluecron/workflows/estate-probe.yml` | — | ONE run every 30 min (:11 and :41) in place of three: **Readiness** (production probe, deploy drift, JSON report, the "Production deploy stalled" issue — the old `readiness-probe.yml`), **Empire** (estate uptime with one retry, JSON report — the old `empire-smoke.yml`) and **Medic** (the medic's OUTSIDE monitor, docs/ROADMAP.md KI #119 phase 2 rung d: `GET gatetest.io/api/medic/heartbeat`, red unless the last sweep is fresh — the old `medic-heartbeat.yml`, born on Gluecron 2026-10-23, never had a GitHub file). Each probe is its own step; every step after the first runs under `if: always()` so one red never hides the next, and the run is red when any step is. Merged 2026-10-26 (GT-0.1): 144 scheduled runs a day became 48. The old run names end at the merge; nothing in this repo looks a run up by them (the ops app matches only "merge gate"). The issue step keeps its own `GITHUB_TOKEN` env and the job asks for `issues: write` only. |
+| `fleet-crawl.yml` | **moved** | `.gluecron/workflows/fleet-crawl.yml` | — | Crawl + verdicts moved. **Portable remainder:** the "two misses" escalation read the PREVIOUS run's artifact; Gluecron's `download-artifact` is same-run only (`docs/RUNNER.md` built-ins table), so the port keeps the miss count in the escalation issue instead. |
+| `flywheel-train.yml` | **moved** | `.gluecron/workflows/flywheel-train.yml` | — | **Daily at 02:20 UTC** since 2026-10-26 (GT-0.1; it ran hourly, 24 full installs a day). Nothing reads its output but the run log, so no consumer needs a faster cadence. Green on Gluecron (workflow `173782c1…`, success runs 2026-10-12 → 10-26). |
+| `head-to-head.yml` | **portable** | — | — | Weekly corpus vs other scanners, 420 min. Fits 480; Semgrep installs with `pip`; the CodeQL CLI bundle is not on the image and is downloaded per run (size and time not measured on Gluecron). Rolling PR via the workflow token + `workflow_dispatch` of the gate. |
+| `holden-mercer-gate.yml` | **retire** | — | — | Gate for an external "Holden Mercer" dashboard's `claude/**`, `holden/**`, `hm/**` branches. Last task file in `.holdenmercer/tasks/` is dated 2026-05-06; nothing in code dispatches it. Needs Craig: confirm the dashboard is gone. |
+| `holden-mercer-task.yml` | **retire** | — | — | That dashboard's 6-hour agent loop: commits with `GITHUB_TOKEN`, calls the model provider directly (`holden-mercer-task.yml:63`). Same Craig confirmation. |
+| `mutation-nightly.yml` | **moved** | `.gluecron/workflows/mutation-nightly.yml` | — | **Born again on Gluecron 2026-10-26: from 2026-10-08 mutation ran in no gate** (`quick` defers it, the Gluecron merge gate passes `--skip-module mutation`). Nightly at 06:02 UTC and on dispatch (`max_mutants`, `budget_minutes`): `bin/gatetest.js --module mutation --format json`, 400-minute job, three-state verdict (no score = `NOT CHECKED`, score under 80 = `FAIL`, both red; a run that stopped at its cap prints `SAMPLE`). The port fixed what the GitHub file never did: it left `timeBudgetMs` at the module's 120 s default and the runner's 10-minute heavy-module timeout in force (so the "uncapped" nightly was a two-minute sample), wrote a `baselineTimeoutMs` nothing reads, and saved console text as `mutation-run.json`. **Not verified:** that Gluecron lets a single step run for hours (precision.yml and fleet-crawl.yml cite a 30-minute step cap; this page says `timeout-minutes` is honoured up to 480): the first run decides, and a stopped step is `NOT CHECKED`, red. **Not ported:** the "score dropped" GitHub issue (`gh` is not on the runner; the red run is the signal). **Module limit, open:** the module walks source files in a fixed order with no rotation or shard option, so a capped run measures the same first files every night. |
+| `nightly-quarantine.yml` | **moved** | `.gluecron/workflows/nightly-quarantine.yml` | — | Goes red naming a quarantined test that now passes. |
+| `post-publish-smoke.yml` | **portable** | — | `G-WORKFLOW-RUN-TRIGGER` | Installs every published artifact anonymously (npm, VS Code, ghcr, Action listing) every 6 h. The schedule half is portable (anonymous, plain Node; issue via token). The "right after publish" half needs `on: workflow_run`; partly covered meanwhile: the Gluecron `publish.yml` checks after each publish that npm serves exactly the tagged version, not the fresh-install smoke of every channel (`scripts/ops/smoke-published.js`) or its issue. |
+| `pre-listing-chase.yml` | **stays** | — | — | Chases GitHub Marketplace pre-listing items on GitHub issue 627. Every item is a GitHub item; retire it with the listing work. |
+| `publish-vscode.yml` | **portable** | — | — | Manual `vsce` / `ovsx` publish of `vscode-extension/`; plain Node, secrets `VSCE_PAT`, `OVSX_PAT`. Not needed until the next extension release. |
+| `publish.yml` | **moved** | `.gluecron/workflows/publish.yml` | `G-THIRD-PARTY-ACTIONS` | npm publish of `@gatetest/cli` and `@gatetest/mcp-server` on a release tag pushed to Gluecron (`v*` filter; the preflight admits only `vX.Y.Z[-pre]`): the GitHub file's pre-publish checks, then `npm publish --access public` per package (skipped when npm already has that version) and after each publish a check that npm serves exactly the tagged version (`scripts/release/npm-release.js`; pinned by `tests/gluecron-publish-workflow.test.js`, `tests/npm-release.test.js`). Authenticates with an npm token, so **no provenance** — npm's OIDC trusted publishing accepts GitHub Actions and GitLab CI only; Craig's trade. A pre-release goes to the `next` dist-tag. **Needs Craig:** `NPM_TOKEN` in Gluecron secrets ([npm releases from Gluecron](#npm-releases-from-gluecron)); until it is set every run, dry or tag, is red at the publish step and no release can ship — the GitHub file needs Actions. **Not carried over:** the `v1` tag move for the public Action (a manual push to the GitHub mirror after each stable release, step 6 there), the GitHub Release and its assets (`softprops/action-gh-release`), the WordPress zip asset and the customer release e-mail — each lives on GitHub or needs a GitHub token. The GitHub original stays until GitHub is retired; if the same tag reaches both hosts with Actions alive, the second run finds the version on npm and skips it. |
+| `readiness-probe.yml` | **moved** | `.gluecron/workflows/estate-probe.yml` | — | Production probe + deploy drift every 30 min, now the **Readiness** steps of `estate-probe.yml` (merged 2026-10-26, GT-0.1), including the "Production deploy stalled" issue step. |
+| `reliability-corpus.yml` | **moved** | `.gluecron/workflows/precision.yml` | — | **The false-positive gate (Doctrine §2).** Until 2026-10-24 the biggest gap on this page: the Gluecron merge gate runs none of it, so from 2026-10-11 a rule change could merge without the corpus. Now nightly at 05:00 UTC and on dispatch (`job` all/known/determinism/real-world, `shards` 1–4): known-good and known-bad corpus (strict), determinism, and the 20-repo real-world corpus as shard steps (a step is capped at 30 min; `--shard k/N`, every repo in exactly one shard), judged by `scripts/ops/precision-verdict.js` — a repo no shard measured is `NOT CHECKED` and the verdict is red. `npm audit` and `unit-tests:run` findings are printed and not judged (not evidence about rule precision). **Still not ported:** the GitHub `push`/`pull_request` trigger — on Gluecron this is a non-blocking nightly, not a PR gate; the ratchet stays a whole-corpus run on the merged tree. Page: [precision-nightly.md](precision-nightly.md). |
+| `trainer-nightly.yml` | **moved** | `.gluecron/workflows/trainer-nightly.yml` | — | Nightly 03:00 UTC and manual: ingest 30 days of git history, run the trainers (pattern-miner, recipe-promoter, regression-test-generator, adversarial-mutator, recipe-auto-promoter, cross-repo-promoter, confidence-calibrator, hacker-news-monitor), then open or update one rolling PR over the REST API (branch pushed with the job token, in a fresh clone under `$RUNNER_TEMP`) and dispatch `ci.yml` on it. **No auto-merge** (the merge contract needs a green gate run and an independent review) and no artifact upload (the reports are committed under `docs/trainer/` in the PR). Reads `DATABASE_URL` from Gluecron secrets — Craig's call, since it is production's credential; unset, the calibrator report is empty and the run goes red with `NOT CHECKED`. The GitHub original stays beside it until this one is proven. |
+| `work-claims.yml` | **portable** | — | — | Backstop for the medic/session overlap rule. `scripts/pr-overlap-check.js:50` hard-codes `https://api.github.com`; port reads `GITHUB_API_URL` and runs on Gluecron `pull_request` with `pull-requests: read`. |
+| `wp-plugin.yml` | **portable** | — | `G-THIRD-PARTY-ACTIONS` | `php -l` over the plugin + the zip build. `php` 8.4 is on the runner; `shivammathur/setup-php` (the 7.4–8.3 matrix) is a third-party action and would be skipped, so the port lints on 8.4 only. The package pins (`tests/wp-plugin-package.test.js`) already run in the Gluecron gate via `tests/*.test.js`. |
+
+## Gluecron capabilities still missing
+
+Each one is engineered on Gluecron, not routed around through GitHub.
+
+| Id | Capability | Evidence (Gluecron repo / live) | Rows it blocks |
+|---|---|---|---|
+| `G-DOCKER` | Docker (`docker build`, `docker compose`) inside a job | `docs/RUNNER.md:69` ("Not installed: Docker"); live `/api/version` tools list has no docker (2026-10-16). Since 2026-10-18 (#6551) rootless docker steps exist but only for a job on a runner labelled `docker`; none is registered, and `docker compose` is unsupported (`.gluecron/workflows/docker-build.yml` header, 2026-10-19) | docker-build, docker-publish |
+| `G-THIRD-PARTY-ACTIONS` | Running third-party JavaScript / Docker actions (`docker/*`, `softprops/action-gh-release`, `github/codeql-action/*`, `actions/create-github-app-token`, `shivammathur/setup-php`) | `docs/RUNNER.md:77` ("no third-party action code runs"); `src/lib/local-composite-actions.ts:99` refuses JavaScript and Docker actions; unknown `uses:` are skipped (`src/lib/uses-dispatch.ts:20`). Gluecron's 2026-10-15 handoff lists "run `.github/workflows` unmodified, including third-party actions, pinned by content hash" as a direction Craig agreed to explore | docker-build, docker-publish (if moved), publish (the GitHub Release and its assets only — the npm publish moved), ai-ci-fixer-remote, wp-plugin (PHP matrix) |
+| `G-WORKFLOW-RUN-TRIGGER` | `on: workflow_run` (start a workflow when another finishes) | Not on Gluecron `main`: PR #6365 ("workflow_run, issues and other triggers") awaits the owner (`docs/handoff/2026-10-14-gluecron-overnight.md:45`). Only an outgoing `workflow_run` webhook exists (`src/lib/workflow-run-webhook.ts`) | ai-ci-fixer, post-publish-smoke (after-publish half) |
+| `G-ISSUE-PIN` | Pinning an issue (GitHub `gh issue pin`) | No pin route or table on Gluecron `main` (code search `pinIssue` / `issues/:number/pin` / `pinned_issues`: 0 matches, 2026-10-16) | blocking-on-craig (the pin only) |
+
+## Tallrig — what is still on another vendor in code
+
+The platform is Tallrig (`website/app/lib/platform-config.js`; box-side flip
+in `docs/ops/tallrig-cutover.md`). Read from code on 2026-10-16. Each row
+moves only in a commit that also changes the legal sub-processor list
+(`website/app/legal/_facts.js`), per the Sync Rule. None of these is a
+session's own initiative: each is a Craig-sequenced migration.
+
+| Vendor | Where in code | What it does | Switch it needs |
+|---|---|---|---|
+| Resend (e-mail) | `website/app/lib/mail-transport.js:134` (`api.resend.com/emails`), provider choice `website/app/lib/mail-transport.js:63`; `website/app/lib/digest-mailer.js:256` (`RESEND_FROM`); legal row `website/app/legal/_facts.js:79` | Every transactional mail (receipts, API keys, digests) while `MAIL_PROVIDER` is unset and `RESEND_API_KEY` is present | Already built: `MAIL_PROVIDER=tallrig` + `TALLRIG_API_KEY` on the box after `node scripts/ops/mail-test.js` proves a send (`docs/ops/tallrig-cutover.md` §2). Then remove `RESEND_API_KEY` from the box and the Resend legal row. **Craig.** |
+| Neon (database) | `website/app/lib/db.ts:9` (`@neondatabase/serverless`), plus four files that import the driver directly instead of `db.ts`: `website/app/api/score/route.ts:22`, `website/app/lib/audit-log-store.js:299`, `website/app/lib/server-spend-guard.js:94`, `website/app/lib/usage-ledger.js:374`; ops `scripts/ops/secrets-common.js:40`; legal row `website/app/legal/_facts.js:73` | All persistent data | PostgreSQL on the box (127.0.0.1) needs a `pg`-class driver — a new dependency (Boss Rule 2, **Craig**) — and a data migration. Dependency-free first step a session can do: route the four direct importers through `db.ts` so the switch is one file (the heal webhook moved onto `db.ts` on 2026-10-24, KI #119 rung a). |
+| Sentry (errors) | `website/sentry.server.config.ts:19`, `website/sentry.edge.config.ts:15`, `website/instrumentation-client.ts:20` (`SENTRY_DSN`, `NEXT_PUBLIC_SENTRY_DSN`); inbound `website/app/api/heal/sentry-webhook/route.ts:21`; legal row `website/app/legal/_facts.js:78` | Error reports and sampled session replay | Tallrig has no error-intake API named in this repo (`platform-config.js` knows mail and status only). Needs Tallrig to name one; until then unsetting both DSNs on the box should stop sending (`Sentry.init` is given `dsn: undefined`; not verified on the box). **Craig + Tallrig.** |
+| Model provider, called directly with our key | `website/app/lib/anthropic-config.js:27` (default base URL), override read at `website/app/lib/anthropic-config.js:43` (`ANTHROPIC_BASE_URL`); callers: `website/app/lib/scan-modules/ai.ts`, `website/app/api/scan/fix`, `scan/server-fix`, `scan/guidance`, `chat`, `watches/tick` (which carries the medic surgeon rung, `website/app/lib/heal/diagnose.js`), `admin/health`, `website/app/lib/try-fix.js`, `website/app/lib/secrets/liveness.js`; workflows `.github/workflows/ai-ci-fixer.yml:31`, `.github/workflows/ai-ci-fixer-remote.yml:43`, `.github/workflows/holden-mercer-task.yml:63`; legal row `website/app/legal/_facts.js:71` | AI review and fixes on the hosted paths, metered by the daily budget | One env var: point `ANTHROPIC_BASE_URL` at Tallrig's AI gateway once Tallrig confirms a provider-compatible route (the code already accepts a gateway prefix). Not verified that the route exists. **Craig + Tallrig.** The engine's own copy (`src/core/anthropic-config.js:27`) runs on the CUSTOMER's machine with the customer's key — not ours to move, listed so it is not mistaken for a gap. |
+| Cloudflare (DNS, registrar) | No code. Legal row `website/app/legal/_facts.js:75`. (`src/runtime/cache-manager.js:102` purges a CUSTOMER's Cloudflare zone with their `CF_ZONE_ID` — a product feature, not our vendor.) | `gatetest.io` DNS, DNS-only (not proxied) | Domain/DNS change: Boss Rule 4, **Craig only**. |
+
+## Deploy and merge gate
+
+| What | Status |
+|---|---|
+| Merge gate ("CI — merge gate", `.gluecron/workflows/ci.yml`) | **moved.** Merge contract: a recorded green run of this workflow on the exact head + an independent review recorded on the PR; the orchestrator arms auto-merge on the reviewed head; see `docs/handoff/LEDGER.json` `mergeContract`. **Needs Craig:** protect `main` on Gluecron with "CI — merge gate" as a required check (Gluecron has branch protection over REST with `require_pr_run`); read 2026-10-25: `protected: false`. |
+| Production deploy source (`scripts/deploy/pull-deploy.sh`) | **moved** — the box deploys from `https://gluecron.com/ccantynz/gatetest` only a commit whose "CI — merge gate" run succeeded (`tests/pull-deploy-gluecron.test.js`). Measured 2026-10-23T23:14Z: `/api/platform-status` commit `304e8c27` (the PR 6541 merge) within ~2 minutes of the merge, healthy. Every merge to main is a production deploy. |
+| Commit status back on GitHub PRs | Not built; only worth it while PRs are reviewed on GitHub, which they no longer are. |
 
 **Secrets to set in Gluecron** (`https://gluecron.com/ccantynz/gatetest/settings/secrets`, names only):
-`CRON_SECRET` (same value as production), `GATETEST_ADMIN_PASSWORD` (same
-value as production). The merge gate and the other ported bots need none.
+`CRON_SECRET` (no longer read by any Gluecron workflow since cron-ticks was
+deleted 2026-10-26; it still guards the tick endpoints on the box), `GATETEST_ADMIN_PASSWORD` (same value as production),
+`NPM_TOKEN` (npm releases, below).
 
-**Credentials for the box** (files on the box, not Gluecron secrets — see
-`docs/deploy/PULL-DEPLOY.md`): a Gluecron deploy token (git fetch) and a
-read collaborator's PAT (runs API).
+## npm releases from Gluecron
 
-## Before the schedules fire: they register from any branch
+`.gluecron/workflows/publish.yml` publishes `@gatetest/cli` and
+`@gatetest/mcp-server` when a release tag (`vX.Y.Z` or `vX.Y.Z-pre`) is
+pushed to `ccantynz/gatetest` on Gluecron. The steps are those of the GitHub
+`publish.yml`: the tag must equal `package.json`'s version, then install,
+`--list`, the full fast suite, then `npm publish --access public` for each
+package (skipped when npm already has that version), and after each publish
+a check that npm serves exactly that version
+(`scripts/release/npm-release.js`).
 
-Gluecron registers a workflow the moment any branch containing it is pushed,
-and fires schedules against `main`'s HEAD (facts table). So pushing this
-branch to Gluecron registers the eight schedules immediately; until the files
-are on Gluecron's `main`, each fire ends `workflow_missing` without running a
-step (no secrets read, nothing called). Merging to Gluecron's `main` ends
-that; so does disabling those workflows in Gluecron's Actions UI. Once on
-`main`, cron-ticks and digest-weekly stay red until their secret is set —
-deliberately, as their GitHub originals did.
+**What it does not do, and why**
 
-**Two such registrations are ALREADY failing** (measured 2026-10-11): ids
-`48526966-5739-4c05-801f-ab88cda6f840` and
-`fbe027be-309f-4ac9-ade9-dd7654fde75a`, each red with `workflow_missing`
-every ~5 minutes since 2026-10-10 (~576 failed runs/day combined) — stale
-registrations from an earlier branch push. The registration catalogue is
-keyed repo+path, so merging this PR fixes them ONLY if its workflow paths
-match the registered ones. **Post-merge verification step (owner of this
-PR's merge):** after Gluecron `main` carries these files, confirm the two
-ids stop failing on the next scheduled fire; if either still fires
-`workflow_missing`, its registered path no longer exists in this tree and
-it must be disabled in Gluecron's Actions UI by id.
+- **No provenance.** The GitHub workflow publishes with `--provenance` through
+  npm's OIDC trusted publishing. npm accepts OIDC (and so provenance) only
+  from GitHub Actions and GitLab CI, so a Gluecron run authenticates with a
+  token and the npm page shows no provenance badge for those versions.
+- **No `v1` move, GitHub Release, WordPress zip asset or customer release
+  e-mail.** Each lives on GitHub or needs a GitHub token. The `v1` move is
+  step 6 below.
+- **A pre-release goes to the `next` dist-tag**, not `latest` (the GitHub file
+  let npm point `latest` at it).
+
+**Craig's steps (once)**
+
+1. npmjs.com, signed in as the owner of both packages → avatar → **Access
+   Tokens** → **Generate New Token** → **Granular Access Token**. Name it
+   `gluecron-gatetest-release`. **Packages and scopes:** *Read and write*,
+   *Only select packages*: `@gatetest/cli` and `@gatetest/mcp-server`. Tick
+   **Bypass two-factor authentication** — without it every publish fails
+   `EOTP`, as the token attempts of 2026-07-24 did. Expiration: the longest
+   npm offers for a write token, with a reminder to renew before it lapses.
+   (npm retired classic "automation" tokens in late 2025; the granular token
+   with 2FA bypass is the replacement. Labels are from npm's docs as of then —
+   follow the page if they differ.)
+2. On each package → **Settings** → **Publishing access**: anything except
+   "Require two-factor authentication and disallow tokens". The trusted
+   publisher entry for GitHub can stay — it does not block token publishes.
+3. Gluecron → `https://gluecron.com/ccantynz/gatetest/settings/secrets` → new
+   secret **`NPM_TOKEN`**, value pasted from npm. Keyboard to settings page
+   only; never through chat, a file or a commit.
+4. **Proof the secret works, before any release:** Gluecron → ccantynz/gatetest
+   → Actions → **Publish to npm** → the **Run** button. It queues the run
+   on `main` with no inputs (Gluecron event name `manual`), and a `manual` run
+   is always a dry run — it cannot publish, and the page has no `dry_run`
+   field to set. Green means: both publish steps print `auth: ok — the token
+   publishes as <npm user>` and pack the tarball; both smoke steps print
+   `NOT CHECKED — a dry run published nothing`. Red at a publish step names
+   the cause (`NPM_TOKEN is not set`, `EOTP`, `E401`, `E403`) and what fixes
+   it. Red at **Run test suite** means no publish step ran at all: Gluecron
+   skips every step after a failed one, so a red suite blocks the release as
+   surely as a bad token. The suite has to pass on Gluecron's runner, which
+   exports `GITHUB_SERVER_URL=https://gluecron.com` and `GITHUB_ACTIONS=true`
+   into every step — a test that reads a `GITHUB_*` variable without setting
+   it turns every release red (PR #6543 fixed the one that did).
+
+**Each release**
+
+5. Bump `package.json` (and `packages/mcp-server/package.json` if the proxy
+   changed), add `docs/releases/vX.Y.Z.md`, merge. Then tag the merged commit
+   and push the tag to Gluecron:
+   `git tag vX.Y.Z <sha> && git push gcom vX.Y.Z`.
+   The run is done when both smoke steps print `ok — npm serves …`; confirm by
+   hand with `npm view @gatetest/cli version`.
+   **Finishing a release that stopped part-way** (for example one that failed
+   `E403` on the MCP package, or ran before `NPM_TOKEN` existed): press
+   **Re-run** on that tag's run. A re-run keeps the original ref and has no
+   inputs, so on a release tag it publishes only what npm is missing (both
+   publish steps are idempotent). A re-run of the **Run button's** dry run (on
+   `main`) stays a dry run, and a re-run of a dispatch that passed
+   `dry_run: true` keeps that input and stays a dry run. **Caution:** a re-run of
+   a dispatch that passed *no* inputs carries none, and Gluecron does not tell it
+   from a re-run of a tag push, so Re-run on an API/MCP dispatch *with `dry_run`
+   omitted whose ref was a release tag* publishes. It only publishes a real release tag whose version matches
+   `package.json`, and what npm already has is skipped, but it is a publish —
+   do not press Re-run on a tag-ref dry run expecting another dry run.
+   **A real publish without pushing a tag** (rare): the Run button cannot do
+   it — it has no ref and no inputs. Dispatch through the API/MCP with the
+   full ref and the input, e.g. the `gluecron_trigger_workflow` tool with
+   `filename: "publish.yml"`, `ref: "refs/tags/vX.Y.Z"` (the full form: a bare
+   `vX.Y.Z` is read as the branch `refs/heads/vX.Y.Z`) and
+   `inputs: {"dry_run": false}`; the same body to
+   `POST /api/v2/repos/ccantynz/gatetest/actions/workflows/publish.yml/dispatches`.
+6. **Stable releases only — advance the Action tag on the GitHub mirror**
+   (after the mirror has the commit):
+   `git tag -f v1 vX.Y.Z && git push -f origin refs/tags/v1`.
+   Never push `v1` to Gluecron: the workflow's `v*` filter admits it and the
+   preflight refuses it (`not a release tag`), leaving a red run.
+
+The GitHub `publish.yml` stays until GitHub is retired. If the same tag ever
+reaches both hosts with Actions alive, the second run finds the version on
+npm and skips it.
+
+## The 2026-10-11 stale-registration note, re-measured
+
+The previous page reported two schedule registrations failing
+`workflow_missing` every ~5 min (`48526966-…`, `fbe027be-…`). Gluecron has
+since retired schedules whose file is absent at the default branch head
+(Gluecron #6236, #6246, #6454). Measured 2026-10-16: `48526966-…` is now
+**Cron Ticks running on main** — the secondary driver of the tick endpoints; the
+box's systemd timer is the primary — and failing for the missing `CRON_SECRET`
+(run #1711), not `workflow_missing`. `fbe027be-…` was not re-measured.
+(2026-10-26: the Gluecron `cron-ticks.yml` was deleted under decision D-F, so
+that registration retires with it; the systemd timers are the only driver.)
 
 ## Source of truth
 
-Today Gluecron's `main` is GitHub's `main` plus the Gluecron CI commit, and
-PRs are reviewed and merged on GitHub. The moment the box deploys from
-Gluecron, production follows **Gluecron's** `main`. Before switching, Craig
-decides one of:
-
-1. **Gluecron primary**: merge on Gluecron (merge train), mirror Gluecron →
-   GitHub for the public Action, npm releases and the Marketplace; or
-2. **GitHub primary, Gluecron CI**: keep merging on GitHub and mirror
-   GitHub → Gluecron on every push, so the Gluecron gate and the box see the
-   same commits (the gate's result does not reach GitHub PRs unless the status
-   step above is added).
-
-The deploy code works either way; only which `main` moves differs.
+The 2026-10-11 page left Craig a choice: Gluecron primary, or GitHub
+primary with Gluecron CI. Since 2026-10-15 sessions are told Gluecron's
+`main` is the code of record ("stop focusing on GitHub"), which is option 1;
+Craig confirms it on this PR. GitHub's `crclabs-hq/GateTest` stays the
+distribution channel for the App, Marketplace listing, public Action and
+npm provenance; its `main` is frozen at `9b42cb60` (2026-10-12) and no
+longer synced. The box flip has run: production deploys from Gluecron
+`main`, so a merge on Gluecron reaches production within minutes (measured
+2026-10-23, above). *Until the flip, this paragraph said production deployed
+from GitHub `main` after a sync.*

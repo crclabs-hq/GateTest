@@ -4,8 +4,8 @@
 // Calls the REAL handlers via dynamic import (the .mjs guards its stdio
 // connect behind an entrypoint check). get_visual_diff is pure fs — fully
 // tested against a synthetic baseline tree. capture_screenshot's browser
-// path skips gracefully when chromium can't launch in this environment
-// (same posture as the visual modules themselves).
+// path skips with the reason when chromium can't launch in this environment,
+// and FAILS instead under GATETEST_REQUIRE_BROWSER=1 (tests/helpers/browser.js).
 // ============================================================================
 
 const { describe, it, before, after } = require('node:test');
@@ -14,6 +14,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { PNG } = require('pngjs');
+const { useProcessTempDir } = require('./helpers/tmp-dir');
+const { browserUnavailable } = require('./helpers/browser');
 
 let mcp;
 
@@ -133,7 +135,13 @@ describe('get_visual_diff — synthetic baseline tree', () => {
   });
 });
 
-describe('capture_screenshot — validation + real-browser (skips without chromium)', () => {
+describe('capture_screenshot — validation + real-browser (skips without chromium, fails under GATETEST_REQUIRE_BROWSER=1)', () => {
+  // The handler closes its browser in a finally, but a launch that fails or
+  // times out (a loaded CI runner, run 451) leaves Playwright's
+  // playwright-artifacts-* / playwright_chromiumdev_profile-* dirs with no
+  // browser to close — so the capture runs in a temp dir this file owns.
+  before(() => { useProcessTempDir('gt-eyes-pw-'); });
+
   it('rejects a missing url', async () => {
     const res = await mcp.handleCaptureScreenshot({});
     assert.strictEqual(res.isError, true);
@@ -149,7 +157,8 @@ describe('capture_screenshot — validation + real-browser (skips without chromi
     });
     const text = textOf(res);
     if (/Screenshot unavailable/.test(text)) {
-      t.skip(`no browser in this environment: ${text.split('\n')[0]}`);
+      // Skips with the reason locally; FAILS under GATETEST_REQUIRE_BROWSER=1 (CI).
+      browserUnavailable(t, text.split('\n')[0]);
       return;
     }
     const img = imageOf(res);

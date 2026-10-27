@@ -19,10 +19,12 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/admin/triage", label: "Triage" },
   { href: "/admin/compliance", label: "Compliance" },
   { href: "/admin/feedback", label: "Feedback" },
+  { href: "/admin/support", label: "Support" },
   { href: "/admin/learning", label: "Learning" },
   { href: "/admin/pipeline-trace", label: "Pipeline trace" },
   { href: "/admin/integrations/tallrig", label: "Integrations" },
   { href: "/admin/secrets", label: "Secrets" },
+  { href: "/admin/devices", label: "Ops app" },
   { href: "/admin/hn-launch", label: "Launch" },
 ];
 

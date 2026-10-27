@@ -20,7 +20,8 @@
  *
  * Called from deploy-box.yml (poll-pull-deploy: missed merge, then catch-up)
  * and readiness-probe.yml (deploy/fresh CRITICAL, #700) — on GitHub Actions
- * and, since 2026-10-18, from .gluecron/workflows/readiness-probe.yml.
+ * and, since 2026-10-18, from .gluecron/workflows/estate-probe.yml (Readiness steps; it was
+ * readiness-probe.yml until 2026-10-26).
  *
  * TWO HOSTS, one script. The API base is `GITHUB_API_URL` when the runner sets
  * it (Gluecron exports `<gluecron>/api/v3` into every step, lib/workflow-token.ts:570

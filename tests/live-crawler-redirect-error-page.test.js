@@ -1,10 +1,9 @@
 'use strict';
 
 const { describe, it, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const http = require('node:http');
-const os = require('node:os');
-const fs = require('node:fs');
 const path = require('node:path');
 
 const LiveCrawlerModule = require('../src/modules/live-crawler');
@@ -63,7 +62,7 @@ describe('live-crawler - redirect that carries an error page (#812)', () => {
     const checks = [];
     const result = { addCheck: (name, passed, details) => checks.push({ name, passed, details }) };
     const config = {
-      projectRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-rep-')),
+      projectRoot: makeTempDir('gt-crawl-rep-'),
       getModuleConfig: () => ({
         url: `${baseUrl}/`, maxPages: 10, timeout: 5000, browser: false,
         checkExternal: false, checkSitemap: false, checkRobotsTxt: false, checkFavicon: false,

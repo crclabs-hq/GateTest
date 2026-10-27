@@ -15,7 +15,8 @@
  * We run exactly what matters.
  */
 
-const { execSync } = require('child_process');
+const { gitSync } = require('./hosted-mode');
+const { isSafeRevision } = require('./diff-base');
 
 // ── Affinity rules ────────────────────────────────────────────────────────────
 // Each rule: { test: RegExp, modules: string[], weight: number }
@@ -209,20 +210,27 @@ function selectModules(changedFiles, opts = {}) {
  *
  * @param {string}  projectRoot — repo root
  * @param {string}  [base]      — explicit base ref (e.g. "main", "HEAD~3")
+ * @param {boolean} [hosted]    — a hosted scan: git goes through the hosted guard (GT-3.11)
  * @returns {string[]}
  */
-function getChangedFiles(projectRoot, base) {
+function getChangedFiles(projectRoot, base, hosted = false) {
+  // An option-shaped base (`--output=…`) is a ref that does not resolve, and a
+  // named base that does not resolve never falls back to the other strategies.
+  if (base && !isSafeRevision(base)) return [];
+  // argv, not a shell string: `base` is a ref name from a flag or the
+  // environment and may legally hold `$(` or a backtick.
   const strategies = base
-    ? [`git diff --name-only ${base}...HEAD`]
+    ? [['diff', '--name-only', `${base}...HEAD`]]
     : [
-        'git diff --cached --name-only',      // staged (pre-push check)
-        'git diff --name-only HEAD~1..HEAD',  // last commit
-        'git diff --name-only HEAD',          // working tree vs HEAD
+        ['diff', '--cached', '--name-only'],      // staged (pre-push check)
+        ['diff', '--name-only', 'HEAD~1..HEAD'],  // last commit
+        ['diff', '--name-only', 'HEAD'],          // working tree vs HEAD
       ];
 
-  for (const cmd of strategies) {
+  for (const args of strategies) {
     try {
-      const out = execSync(cmd, {
+      const out = gitSync(args, {
+        hosted,
         cwd: projectRoot,
         timeout: 10_000,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -247,6 +255,7 @@ function getChangedFiles(projectRoot, base) {
  * @param {string}   [opts.base]         — git base ref to diff against
  * @param {number}   [opts.max]          — max dynamic modules (default 22)
  * @param {object}   [opts.memoryBoosts] — { moduleName: extraWeight } from persistent-memory
+ * @param {boolean}  [opts.hosted]       — a hosted scan: git goes through the hosted guard (GT-3.11)
  * @returns {{ modules: string[], changedFiles: string[], selectionReason: string, scores: object }}
  */
 function computeSmartSuite(opts = {}) {
@@ -256,18 +265,21 @@ function computeSmartSuite(opts = {}) {
     base,
     max,
     memoryBoosts = {},
+    hosted = false,
   } = opts;
 
   const changedFiles = (files && files.length > 0)
     ? files
-    : getChangedFiles(projectRoot, base);
+    : getChangedFiles(projectRoot, base, hosted === true);
 
   if (changedFiles.length === 0) {
-    // No diff detected — signal caller to fall back
+    // No diff detected — signal caller to fall back. An unsafe base never
+    // reached git, so say that rather than claim there was no diff.
+    const unsafeBase = !(files && files.length > 0) && base && !isSafeRevision(base);
     return {
       modules:         null,
       changedFiles:    [],
-      selectionReason: 'no-diff-detected',
+      selectionReason: unsafeBase ? 'unsafe-base-ignored' : 'no-diff-detected',
       scores:          {},
     };
   }

@@ -1,10 +1,9 @@
 'use strict';
 
 const { describe, it, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const http = require('node:http');
-const os = require('node:os');
-const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
@@ -66,7 +65,7 @@ describe('live-crawler — concurrent runs never read each other\'s report', () 
     });
     urlB = `http://127.0.0.1:${serverB.address().port}/`;
 
-    projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-concurrency-'));
+    projectRoot = makeTempDir('gt-crawl-concurrency-');
   }
 
   after(() => {
@@ -115,7 +114,7 @@ describe('live-crawler — a timed-out run never prints a prior run\'s stale rep
     hangServer.on('connection', (socket) => hangingSockets.add(socket));
     hangUrl = `http://127.0.0.1:${hangServer.address().port}/`;
 
-    projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-timeout-'));
+    projectRoot = makeTempDir('gt-crawl-timeout-');
   }
 
   after(() => {

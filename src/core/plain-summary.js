@@ -17,6 +17,9 @@
 const fs = require('fs');
 const { baselinePath } = require('./baseline');
 const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
+const { budgetVerdictSentence, emptyScanVerdictLine } = require('./gate-status');
+const { formatWarning: formatIgnoreWarning } = require('./ignore-file');
+const { describeNotChecked } = require('./scan-limits');
 
 const ANSI = { g: '\x1b[32m', y: '\x1b[33m', r: '\x1b[31m', b: '\x1b[36m', bold: '\x1b[1m', dim: '\x1b[2m', off: '\x1b[0m' };
 const PLAIN = { g: '', y: '', r: '', b: '', bold: '', dim: '', off: '' };
@@ -92,17 +95,41 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
     lines.push(`  ${c.dim}${ignoreSuppressed} findings suppressed by ignore (config + .gatetestignore)${c.off}`);
   }
 
+  // A dead ignore line must not look like a live one: it suppresses nothing,
+  // and the user who wrote it believes otherwise.
+  for (const w of summary.ignoreWarnings || []) {
+    lines.push(`  ${c.y}Warning: ${formatIgnoreWarning(w)}${c.off}`);
+  }
+
+  // Files the size ceiling kept out of the scan: a file that was not read must
+  // not read as a file that was clean (Doctrine #6).
+  if (summary.fileSizeLimit && summary.fileSizeLimit.warning) {
+    lines.push(`  ${c.y}Warning: ${summary.fileSizeLimit.warning}${c.off}`);
+  }
+  // Header only: the per-file lines are in the report above (and the JSON).
+  for (const l of describeNotChecked(summary, 0).slice(0, 1)) lines.push(`  ${c.y}${l}${c.off}`);
+
   // An empty scan is not a clean one. No source file under the root means
   // every module passed by default; say that INSTEAD of "You're good", and
-  // under --strict (the gate is BLOCKED with zero findings) say why.
+  // say what actually decided the verdict.
+  if (summary.nothingChecked && summary.nothingCheckedWhy) {
+    // Not an empty tree: every module asked for could not run here (the
+    // history checks with no history, src/core/git-history.js).
+    lines.push(`  ${c.y}${c.bold}⚠ Nothing was checked:${c.off} ${summary.nothingCheckedWhy}.`);
+    lines.push(summary.gateStatus === 'PASSED'
+      ? `  ${c.dim}The gate passed by default, not by inspection. Pass --strict to make a run that checked nothing fail.${c.off}`
+      : `  ${c.r}${c.bold}✗ Blocked under --strict:${c.off} a run that checked nothing enforces nothing.`, '');
+    return lines;
+  }
   if (summary.nothingChecked) {
     const where = summary.projectRoot || 'the project root';
     lines.push(`  ${c.y}${c.bold}⚠ Nothing was checked.${c.off} No source files found under ${where}.`);
-    if (summary.gateStatus === 'PASSED') {
-      lines.push(`  ${c.dim}The gate passed by default, not by inspection. Check the --project path; pass --strict to make an empty scan fail.${c.off}`, '');
-    } else {
-      lines.push(`  ${c.r}${c.bold}✗ Blocked under --strict:${c.off} an empty scan enforces nothing. Check the --project path.`, '');
-    }
+    // The budget states keep their own sentence (how much never ran); then
+    // the one empty-scan line, switched on each verdict explicitly
+    // (src/core/gate-status.js) — never "blocked under --strict" unless it was.
+    const budgetLine = budgetVerdictSentence(summary);
+    if (budgetLine) lines.push(`  ${c.bold}${budgetLine}${c.off}`);
+    lines.push(`  ${c.dim}${emptyScanVerdictLine(summary)}${c.off}`, '');
     return lines;
   }
 
@@ -112,6 +139,15 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
     const errors = (summary.checks && summary.checks.errors) || 0;
     lines.push(`  ${c.y}${c.bold}Report only — ${errors} error${errors === 1 ? '' : 's'} found, gate not applied.${c.off}`);
     lines.push(`  ${c.dim}Findings are listed above. Drop --report-only (or pass --strict) to enforce.${c.off}`, '');
+    return lines;
+  }
+
+  // Move 4 gap (2026-10-15): a budget cut is never "You're good" — the
+  // modules that might have blocked never ran. Say how much was cut and the
+  // way to get a real verdict.
+  if (summary.gateStatus === 'PARTIAL' || summary.gateStatus === 'NOT_CHECKED') {
+    lines.push(`  ${c.bold}${budgetVerdictSentence(summary)}${c.off}`);
+    lines.push(`  ${c.dim}Next: rerun the same command without --budget (or with a higher one) to get a verdict.${c.off}`, '');
     return lines;
   }
 

@@ -13,6 +13,14 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { planTestRun } = require('../core/test-impact');
 
+// The three script names this module runs, each with its fixed command. A literal
+// per name (not `npm run ${name}`): nothing is interpolated into the shell string.
+const NPM_RUN_COMMANDS = {
+  'test:integration': 'npm run test:integration 2>&1',
+  'test:int': 'npm run test:int 2>&1',
+  'test:api': 'npm run test:api 2>&1',
+};
+
 // One grammar for "this line registers a route" (src/core/route-grammar.js),
 // with captures for the verb and the path. Until 2026-09-05 this module
 // knew `app.`/`router.` and five Express verbs: a Fastify, Hono, Koa or
@@ -166,7 +174,7 @@ class IntegrationTestsModule extends BaseModule {
         }
         // `--diff`: only the integration test files the import graph says the
         // diff can touch (src/core/test-impact.js); null when not narrowed.
-        let command = `npm run ${scriptName} 2>&1`;
+        let command = NPM_RUN_COMMANDS[scriptName];
         let narrowed = false;
         const owned = new Set(testInfo.testFiles.map((f) => repoRelative(projectRoot, f)));
         const plan = planTestRun({

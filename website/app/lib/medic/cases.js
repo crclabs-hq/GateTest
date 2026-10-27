@@ -3,19 +3,33 @@
  * Medic case registry — the platform self-test board's probes.
  *
  * Each case watches a GATETEST-OWN surface (the queue, the readiness route,
- * the medic's own liveness, the escalation path) — never a customer target;
+ * the medic's own liveness, the escalation path, the production-error
+ * intake) — never a customer target;
  * customer targets already have the watchdog (/api/watches/tick). Every
  * probe answers three-state (pass | fail | not_checked) with the reason and
  * machine evidence, is time-boxed by the runner, and never throws: a probe
  * that cannot run reports not_checked, because "could not look" must never
  * read as "looked and found nothing" (Doctrine #1).
  *
- * Pure + DI: deps = { sql, fetchJson(url), now, env }. No module-scope
- * state (serverless rules).
+ * Pure + DI: deps = { sql, fetchJson(url), now, env, gluecron }. No
+ * module-scope state (serverless rules).
  */
+
+const { runsFromAnswer, latestCompletedRun, classifyRun } = require('../heal/ci-run');
 
 /** Oldest queued row may wait this long before the queue counts as stuck. */
 const QUEUE_STUCK_MINUTES = 15;
+
+/**
+ * The merge gate's workflow FILE on Gluecron (its load-bearing `name:` is
+ * GLUECRON_MERGE_GATE in scripts/ops/required-checks.js; tests/
+ * medic-fixer.test.js pins this file to that workflow). The branch the
+ * gate protects, and how many runs the ci:main-red probe reads to find the
+ * latest completed one (a queued or running newest run must not hide it).
+ */
+const MERGE_GATE_WORKFLOW_FILE = 'ci.yml';
+const MERGE_GATE_BRANCH = 'main';
+const MERGE_GATE_RUNS_PAGE = 20;
 
 /** The medic itself must have swept within this window (3× the cadence). */
 const HEARTBEAT_STALE_MINUTES = 90;
@@ -400,6 +414,117 @@ function syncVerdict(sync, stored, envPath) {
 }
 
 /**
+ * errors:production — production errors the Sentry webhook has observed and
+ * nobody has yet acted on (heal_log status `observed`; lib/heal/store.js is
+ * the one definition of that table). KI #119 rung (a), 2026-10-24: the
+ * webhook used to diagnose synchronously on the platform key and open a
+ * GitHub issue on a frozen repository; it now only observes, and this red
+ * is what hands the row to the surgeon rung (lib/medic/surgeon.js) under
+ * the medic's budgets — or, when that rung is off or capped, to a human.
+ * Evidence is the count, the oldest observation and a capped sample of
+ * rows (id, file, error type, Sentry id). A heal_log that cannot be read is
+ * not_checked, never pass. Sentry rows only (kind 'sentry'): the fixer's
+ * ci rows are the ci:main-red case's, never this one's.
+ */
+async function probeProductionErrors(deps) {
+  const healStore = require('../heal/store');
+  let summary;
+  try {
+    summary = await healStore.observedSummary(deps.sql, { sample: healStore.OBSERVED_EVIDENCE_CAP, kind: healStore.HEAL_KIND_SENTRY });
+  } catch (err) {
+    return verdict('not_checked', 'could not read heal_log', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  if (summary.observed === 0) return verdict('pass', 'no observed production errors');
+  const nowMs = deps.now instanceof Date ? deps.now.getTime() : Date.now();
+  const oldestMinutes = summary.oldestObservedAt
+    ? Math.max(0, Math.round((nowMs - summary.oldestObservedAt.getTime()) / 60000))
+    : null;
+  return verdict(
+    'fail',
+    `${summary.observed} observed production error(s) awaiting the surgeon${oldestMinutes === null ? '' : `, oldest ${oldestMinutes} min ago`}`,
+    {
+      observed: summary.observed,
+      oldestObservedAt: summary.oldestObservedAt ? summary.oldestObservedAt.toISOString() : null,
+      sampleCap: healStore.OBSERVED_EVIDENCE_CAP,
+      rows: summary.rows.map((r) => ({ id: r.id, file: r.filePath, errorType: r.errorType, sentryId: r.sentryId })),
+    },
+  );
+}
+
+/**
+ * ci:main-red — the latest COMPLETED run of the merge gate on main
+ * concluded failure. KI #119 rung (a) part 2, 2026-10-24: this red is what
+ * hands the run to the fixer rung (lib/medic/fixer.js) under the medic's
+ * budgets — or, when that rung is off or capped, to a human. Read from
+ * Gluecron's runs listing for the one workflow file (per-workflow, so the
+ * 5-minute schedules cannot push the gate off page 1 — docs/handoff/
+ * LEDGER.json watch-runs-listing-pagination) through the git-host client
+ * the tick builds; GitHub-only auth is not_checked, GitHub main being
+ * frozen. A cancelled / skipped / runner-restarted run did not judge the
+ * code: not_checked, never pass. Evidence is the run (id, number, sha,
+ * started / finished, event, conclusion); the failed step names come from
+ * the run's logs, which the fixer reads — the probe reads no logs and
+ * spends nothing. Requires: lib/medic/budget.js (the repo), lib/heal/
+ * ci-run.js (the one reader of the listing).
+ */
+async function probeMainRed(deps) {
+  const budget = require('./budget');
+  const client = deps.gluecron;
+  if (!client || typeof client.resolveRepoAuth !== 'function' || typeof client.listWorkflowRuns !== 'function') {
+    return verdict('not_checked', 'git host client cannot list workflow runs');
+  }
+  const repoCfg = budget.medicRepo(deps.env);
+  if (!repoCfg.ok) return verdict('not_checked', repoCfg.reason);
+
+  let auth;
+  try {
+    auth = await client.resolveRepoAuth(repoCfg.owner, repoCfg.repo);
+  } catch (err) {
+    return verdict('not_checked', 'git host auth threw', { error: err instanceof Error ? err.message : String(err) });
+  }
+  if (!auth || !auth.token) return verdict('not_checked', `no git host auth: ${(auth && auth.error) || 'unknown'}`);
+  if (auth.source !== 'gluecron') {
+    return verdict('not_checked', `git host auth resolved to ${auth.source}; the merge gate runs on Gluecron`);
+  }
+
+  let res;
+  try {
+    res = await client.listWorkflowRuns(
+      repoCfg.owner, repoCfg.repo,
+      { workflow: MERGE_GATE_WORKFLOW_FILE, branch: MERGE_GATE_BRANCH, perPage: MERGE_GATE_RUNS_PAGE },
+    );
+  } catch (err) {
+    return verdict('not_checked', 'runs API threw', { error: err instanceof Error ? err.message : String(err) });
+  }
+  if (!res || res.status !== 200) return verdict('not_checked', `runs API answered HTTP ${res && res.status}`);
+  const runs = runsFromAnswer(res.data);
+  if (!runs) return verdict('not_checked', 'runs answer has no run list');
+  const pick = latestCompletedRun(runs, { branch: MERGE_GATE_BRANCH });
+  if (!pick.run) return verdict('not_checked', pick.reason, { listed: runs.length });
+
+  const run = pick.run;
+  const evidence = {
+    workflow: MERGE_GATE_WORKFLOW_FILE,
+    runId: run.id,
+    runNumber: run.runNumber,
+    sha: run.sha,
+    event: run.event,
+    status: run.status,
+    conclusion: run.conclusion,
+    startedAt: run.startedAt,
+    finishedAt: run.finishedAt,
+    htmlUrl: run.htmlUrl,
+  };
+  const judged = classifyRun(run);
+  const label = `run ${run.runNumber ?? run.id}${run.sha ? ` (${run.sha.slice(0, 12)})` : ''}`;
+  if (judged.status === 'fail') return verdict('fail', `merge gate red on ${MERGE_GATE_BRANCH}: ${label} ${judged.reason}`, evidence);
+  if (judged.status === 'pass') return verdict('pass', `merge gate green on ${MERGE_GATE_BRANCH}: ${label}`, evidence);
+  return verdict('not_checked', `latest completed ${label} ${judged.reason}`, evidence);
+}
+
+/**
  * The board — ORDER IS THE ID LIST the status route and tests pin.
  * Adding a case here is the whole registration.
  */
@@ -410,6 +535,8 @@ const MEDIC_CASES = Object.freeze([
   Object.freeze({ id: 'medic:heartbeat', title: 'Medic sweep cadence', probe: probeHeartbeat }),
   Object.freeze({ id: 'escalation:path', title: 'Escalation channel live', probe: probeEscalationPath }),
   Object.freeze({ id: 'secrets:apply-chain', title: 'Secrets panel delivery chain', probe: probeSecretsApplyChain }),
+  Object.freeze({ id: 'errors:production', title: 'Observed production errors', probe: probeProductionErrors }),
+  Object.freeze({ id: 'ci:main-red', title: 'Merge gate on main', probe: probeMainRed }),
 ]);
 
 module.exports = {
@@ -419,4 +546,7 @@ module.exports = {
   SECRETS_APPLY_WORST_CASE,
   secretsApplyBoundSeconds,
   SECRETS_APPLY_BOUND_SECONDS,
+  MERGE_GATE_WORKFLOW_FILE,
+  MERGE_GATE_BRANCH,
+  MERGE_GATE_RUNS_PAGE,
 };

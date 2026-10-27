@@ -23,9 +23,9 @@
  */
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const readline = require('readline');
+const { telemetryDir } = require('./telemetry-home');
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -51,7 +51,9 @@ function warnOnce(msg) {
 // ---------------------------------------------------------------------------
 
 function defaultTelemetryPath() {
-  return path.join(os.homedir(), '.gatetest', 'telemetry', 'fix-attempts.jsonl');
+  // telemetryDir(): ~/.gatetest in production, a temp dir inside a test run
+  // (src/core/telemetry-home.js — test runs polluted the trainer's store).
+  return path.join(telemetryDir(), 'telemetry', 'fix-attempts.jsonl');
 }
 
 function ensureDir(filePath) {

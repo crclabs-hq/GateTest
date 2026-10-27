@@ -44,6 +44,10 @@ At version 1, `deprecated` is empty.
 - `findings` - ranked, cross-module-deduplicated findings; what to display.
 - `findingSummary` - counts over `findings` (may be `null` if the registry failed).
 - `overrides` - accepted-risk overrides that applied this run; never merged into `findings`.
+  Each carries `until` and `untilSource` (`explicit`, `default` — 90 days, printed —
+  `legacy-default` or `undated`, both warned), `expired`, and `findings` / `modules`:
+  every report of the defect it covered, across modules. A finding it covers has
+  `overriddenBy` set and `blocking: false`.
 - `flaky` - tests the flaky-test ledger measured as flaky that failed this run
   (`name`, `state`, `flips`, `runs`, `expiresAt`, ...). `state` is `quarantined`
   (the failure is a warning, not a block), `expired` (blocking again),
@@ -57,11 +61,18 @@ At version 1, `deprecated` is empty.
 
 - `version` - engine version that produced the report.
 - `timestamp` - ISO timestamp of the run.
-- `gateStatus` - the verdict: `PASSED`, `BLOCKED` or `REPORT_ONLY`.
+- `gateStatus` - the verdict: `PASSED`, `BLOCKED`, `REPORT_ONLY`, `PARTIAL`
+  or `NOT_CHECKED`.
   `REPORT_ONLY` means the gate was not applied (`--report-only`, or an active
   `--report-only-until` window): findings are reported, the exit code is 0,
   and no verdict was made - it is present whether or not errors were found.
-  Added at version 1 as an additive enum member (see below).
+  `PARTIAL` means a whole-run `--budget` stopped some modules from starting
+  and none of the modules that ran blocked: not a pass, exit code 0 (2 under
+  `--strict`). `NOT_CHECKED` means the budget ran out before any module
+  started: nothing was inspected, exit code 3 (2 under `--strict`). A
+  blocking finding in a module that ran is still `BLOCKED` (exit 1). A
+  budget-limited run is never `PASSED`. All three were added at version 1 as
+  additive enum members (see below).
 
 ### `summary`
 
@@ -71,7 +82,9 @@ At version 1, `deprecated` is empty.
 - `modelVerdictsBlock` - whether model-judged findings may block this run.
 - `nothingChecked` - true when no source file was found; a `PASSED` then means nothing was inspected.
 - `deferred` - modules deliberately not run (suite deferral or budget).
-- `budgetLimited` - true when `--budget` cut modules; the verdict covers only those that ran.
+- `budgetLimited` - true when `--budget` cut modules; the verdict is then `PARTIAL`, `NOT_CHECKED` or `BLOCKED`, never `PASSED`.
+- `budget` - `null` when no `--budget` was set, else `{ seconds, intended, ran, deferredCount, deferred }`:
+  the budget, how many modules the run meant to start, how many ran, and the names of the ones it never started.
 - `rootCause` - why, since which commit, and how to replay a `BLOCKED` run; `null` when passed.
 - `enforcing` - false under report-only mode, where `PASSED` is advisory.
 - `reportOnlyUntil` - the report-only window, or `null`.

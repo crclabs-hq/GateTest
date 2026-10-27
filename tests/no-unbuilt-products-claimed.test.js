@@ -75,10 +75,6 @@ const ALLOWLIST = {
   'website/app/regulation/catalog.ts': [
     { includes: 'Penetration testing (Req. 11.4) — human red-team work.', reason: 'PCI DSS outOfScopeForGateTest list: pen testing is human work GateTest does NOT do' },
   ],
-  'website/app/lib/chat-system-prompt.js': [
-    { includes: '- No SOC2 / HIPAA certification yet.', reason: 'support bot "what we don\'t have" list: no SOC 2 certification' },
-    { includes: '- No penetration testing and no SOC 2 compliance scan or SOC 2 mapping in', reason: 'support bot is told neither product exists and never to offer them' },
-  ],
   'website/app/lib/hn-reply-assistant/drafter.js': [
     { includes: 'Penetration testing and SOC 2 compliance scanning are separate future products — not built, not sold today.', reason: 'honest-limitations line fed to the HN reply drafter' },
   ],
@@ -100,7 +96,7 @@ const ALLOWLIST = {
     { includes: 'Want to hear if the penetration-testing product launches?', reason: 'only rendered for the NOT-available category; says the product has not launched' },
   ],
   'website/app/lib/notify-store.js': [
-    { includes: "const VALID_TOPICS = new Set(['pentest']);", reason: 'topic id for the "Penetration Testing — coming soon" notify-me list; stores emails, sells nothing' },
+    { includes: "const VALID_TOPICS = new Set(['pentest', 'gluecron']);", reason: 'topic id for the "Penetration Testing — not available" notify-me list (gluecron is the Gluecron door); stores emails, sells nothing' },
   ],
   'website/app/lib/mcp-remote-modules.json': [
     { includes: '(dormant — not run by any scan; reserved for a future penetration-testing product)', reason: 'generated from the five dormant src/modules/live-*.js probes; says they are NOT run and NOT sold' },

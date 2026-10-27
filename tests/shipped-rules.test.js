@@ -1,6 +1,7 @@
 'use strict';
 
 const { describe, it, before, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -21,7 +22,7 @@ const {
 // ---------------------------------------------------------------------------
 
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-shipped-rules-'));
+  return makeTempDir('gatetest-shipped-rules-');
 }
 
 function writeRule(dir, name, obj) {

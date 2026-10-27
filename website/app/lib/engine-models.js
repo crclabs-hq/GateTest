@@ -43,6 +43,13 @@ const FIX_MODEL = process.env.GATETEST_FIX_MODEL || 'claude-fable-5';
 const CHEAP_MODEL = process.env.GATETEST_CHEAP_MODEL || 'claude-sonnet-5';
 const FALLBACK_MODEL = process.env.GATETEST_FALLBACK_MODEL || 'claude-opus-4-8';
 
+// The support agent (lib/support/engine.js), Craig 2026-10-22: "a cheaper
+// model answers first; hard questions escalate" to the top Opus. Fixed ids,
+// no env override: the pair is Craig's decision, and the support budget
+// (lib/support/budget.js) prices every call from these exact ids.
+const SUPPORT_MODEL = 'claude-haiku-5-5';
+const SUPPORT_ESCALATION_MODEL = 'claude-opus-5-5';
+
 // Tiers whose deliverable is deep enough (and priced high enough) to fund Fable.
 const FIX_TIERS = new Set(['scan_fix', 'nuclear', 'forensic']);
 
@@ -132,6 +139,8 @@ module.exports = {
   FIX_MODEL,
   CHEAP_MODEL,
   FALLBACK_MODEL,
+  SUPPORT_MODEL,
+  SUPPORT_ESCALATION_MODEL,
   FIX_TIERS,
   ALLOWED_FIX_MODELS,
   allowedModelIds,

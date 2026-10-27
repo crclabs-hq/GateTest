@@ -21,19 +21,45 @@ if [ "$count" -ge "$MAX_REWAKES" ]; then
   exit 0
 fi
 
+# Docs hygiene (Craig 2026-10-21: "we can never rely on docs if you dont update
+# them every session"; GT-P.2 / D-7, 2026-10-26: a hard gate plus this hook).
+# scripts/ops/session-end-docs.js checks the owner docs are dated today (the
+# old owner-docs-fresh.js check, imported), that every living doc moved with
+# the code it covers (docs/LIVING-DOCS.json), and that a plan status change
+# moved the handoff ledger and the pin. Exit 0 clean, 1 drift, 2 not checked;
+# anything non-zero is a finding. Checked BEFORE the clean-tree skip below: a
+# session that only read and measured is exactly the one that used to leave
+# the ledger and the owner queue describing a box that no longer exists.
+docs_finding=""
+docs_out=$(node scripts/ops/session-end-docs.js 2>&1)
+docs_rc=$?
+if [ "$docs_rc" -ne 0 ]; then
+  docs_finding=$'\n- Docs drifted or could not be checked (exit '"$docs_rc"$'; the date in an owner doc means "checked", not "edited"):\n'"$(echo "$docs_out" | sed 's/^/    /')"$'\n  Re-measure what this session can (gatetest.io/api/platform-status, npm view,\n  git), record anything Craig told you, set LEDGER.json asOf and\n  blocking-on-craig.json updated to today, update each doc named above (or add a\n  "Docs-Reviewed: <doc> - <reason>" commit trailer), and move the ledger and pin\n  when a plan item changed status. Ship it as a PR.'
+fi
+
 # Usage Doctrine (2026-09-16): a session that changed nothing has nothing to
 # sweep. Skip the suite, the build and the rewake when the tree is clean and
-# HEAD is already on origin/main — every rewake is a full model turn.
+# HEAD is already a remote's main — every rewake is a full model turn. Any
+# remote counts: since 2026-10-12 the code of record is Gluecron main and a
+# clone's origin may be the frozen GitHub mirror, so "equals origin/main"
+# alone ran the full suite on every stop of a clean Gluecron checkout.
+# When only the owner docs are stale, report that alone: no code changed, so
+# the suite and the build have nothing new to judge.
+clean_tree=0
 if git rev-parse --git-dir >/dev/null 2>&1; then
   if [ -z "$(git status --porcelain 2>/dev/null)" ] \
-     && [ -n "$(git rev-parse --verify -q origin/main)" ] \
-     && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
-    rm -f "$SENTINEL"
-    exit 0
+     && git for-each-ref --format='%(objectname)' 'refs/remotes/*/main' \
+          | grep -qx "$(git rev-parse HEAD)"; then
+    clean_tree=1
   fi
 fi
-findings=""
+if [ "$clean_tree" -eq 1 ] && [ -z "$docs_finding" ]; then
+  rm -f "$SENTINEL"
+  exit 0
+fi
+findings="$docs_finding"
 
+if [ "$clean_tree" -eq 0 ]; then
 # 1. Tests — through the project runner (Bible sweep checklist, 2026-09-05):
 # the bare `node --test` form hangs for hours on a leaked handle, and the
 # `--test-force-exit` form exits before every file has reported.
@@ -85,6 +111,7 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
     fi
   fi
 fi
+fi # clean_tree -eq 0
 
 if [ -z "$findings" ]; then
   rm -f "$SENTINEL"

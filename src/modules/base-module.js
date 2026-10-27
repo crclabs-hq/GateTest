@@ -4,14 +4,80 @@
 
 // "Is this a test path" has ONE definition, src/core/test-paths.js; this
 // class exposes it to every module as `_isTestPath` and `TEST_PATH_RE`.
-const { TEST_PATH_RE, isTestPath } = require('../core/test-paths');
+const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-paths');
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
+// Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
+const { isHosted, assertHostedExec, isAllowedHostedExec, hostedGitEnv } = require('../core/hosted-mode');
+
+// Shared by `_exec` and `_execFile` so the two return exactly the same shape.
+function execOptions(options) {
+  return {
+    encoding: 'utf-8',
+    timeout: options.timeout || 60000,
+    cwd: options.cwd || process.cwd(),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    maxBuffer: options.maxBuffer || 10 * 1024 * 1024,
+    ...(options.env ? { env: options.env } : {}),
+  };
+}
+
+function execSuccess(stdout) {
+  return { stdout, stderr: '', exitCode: 0, signal: null, timedOut: false };
+}
+
+/**
+ * A hosted scan's git call the guard refuses (an argument it will not pass,
+ * e.g. a repo file named `a::b.js`) answers like a failed git command, never a
+ * thrown error: git refusing is "no answer", which every caller already
+ * handles. 2026-10-26, review of PR 7131: the throw escaped secretRotation and
+ * flipped a hosted gate to BLOCKED on a file name. Anything other than git
+ * still throws (a hosted scan must never run it, and a "failed" tsc would read
+ * as compile errors).
+ */
+function refusedGit(isGit, check) {
+  if (!isGit || check()) return null;
+  return { stdout: '', stderr: 'not checked: refused by the hosted-scan guard (src/core/hosted-mode.js)', exitCode: 1, signal: null, timedOut: false, refused: true };
+}
+
+function execFailure(err) {
+  // execSync/execFileSync kill the child on timeout: status is null, signal is
+  // SIGTERM, code is ETIMEDOUT. Without surfacing this, callers can't
+  // tell "the tool crashed" from "we killed it after our own timeout" —
+  // and the two need very different messages (see lint.js self-scan
+  // 2026-07-15: a real ESLint timeout on a large Next.js app was
+  // reported to the user as "ESLint crashed. stderr: " with zero
+  // diagnostic value).
+  return {
+    stdout: err.stdout || '',
+    stderr: err.stderr || '',
+    exitCode: err.status || 1,
+    signal: err.signal || null,
+    timedOut: err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM',
+    // The tool itself could not run (ENOENT: binary missing; EACCES…) —
+    // `exitCode` above is a synthetic 1 in that case, indistinguishable
+    // from a real "answered no" exit 1 without this. A caller that
+    // treats exit 1 as a verdict (git ls-files: "not tracked") must
+    // check it, or a missing git turns into a silent false negative.
+    spawnError: err.status == null && !err.signal && typeof err.code === 'string' ? err.code : null,
+  };
+}
 
 class BaseModule {
   constructor(name, description) {
     this.name = name;
     this.description = description;
+  }
+
+  /**
+   * Is this a hosted scan (our box, the customer's repository)? The runner sets
+   * `this.hosted` on every module; `config._runnerOptions.hosted` is the same
+   * answer for a module called with a hand-built config. One definition:
+   * src/core/hosted-mode.js. In hosted mode a module must not execute anything
+   * the scanned repository controls — skip that part and say "not checked".
+   */
+  _isHosted(config) {
+    return this.hosted === true || isHosted(config);
   }
 
   /**
@@ -200,6 +266,7 @@ class BaseModule {
    * setting `this._respectsIncremental = false` in their constructor.
    */
   _collectFiles(projectRoot, patterns, excludes = []) {
+    this._testRoot = projectRoot;
     const fs = require('fs');
     const path = require('path');
     const files = [];
@@ -252,54 +319,91 @@ class BaseModule {
 
     // Incremental filter — applied AFTER the walk so the exclude rules
     // and extension matching still hold. Cheap set intersection.
+    let inScope = files;
     if (
       this._respectsIncremental !== false &&
       this._incrementalContext &&
       this._incrementalContext.changedFilesAbs instanceof Set
     ) {
       const changed = this._incrementalContext.changedFilesAbs;
-      return files.filter((f) => changed.has(f));
+      inScope = files.filter((f) => changed.has(f));
     }
 
-    return files;
+    // Size ceiling (src/core/scan-limits.js): a file over it is not read as
+    // source and is reported as "not checked" — only files that were otherwise
+    // in scope, so the notice never names a path the scan was not going to read.
+    return this._sizeLimits(projectRoot).filter(inScope, projectRoot);
+  }
+
+  /**
+   * The size ceiling for this scan: the runner's (config-aware, with the
+   * ledger the reporters read), or the default for a module run on its own.
+   * Private walkers call this too, so there is one answer to "too big?".
+   */
+  _sizeLimits(projectRoot) {
+    if (this._scanLimits) return this._scanLimits;
+    const { ScanLimits } = require('../core/scan-limits');
+    return new ScanLimits({ projectRoot });
+  }
+
+  /**
+   * The spawn options for `_exec` / `_execFile`. On a hosted scan the child
+   * gets `hostedGitEnv` (no `GIT_*` variable of the box's, GT-3.11); otherwise
+   * the options are exactly what the caller asked for.
+   */
+  _spawnOptions(options) {
+    const opts = execOptions(options);
+    if (this.hosted === true) opts.env = hostedGitEnv(options.env);
+    return opts;
   }
 
   /**
    * Run a shell command and return { stdout, stderr, exitCode }.
+   *
+   * The command is a SHELL STRING: only ever pass a fixed literal or a command
+   * the project itself configures (a test script from package.json). A value
+   * that came from the repository being scanned (a file name, a git ref, a
+   * path) must go through `_execFile` — `a"; touch x; ".js` and `main$(id)` are
+   * legal names, and interpolating them into this string runs them.
+   * `tests/exec-argv-guard.test.js` fails on a template literal here.
    */
   _exec(command, options = {}) {
+    // Hosted scans run only `git …` (see src/core/hosted-mode.js); anything else throws.
+    if (this.hosted === true) {
+      const refused = refusedGit(/^\s*git\s/.test(String(command)), () => isAllowedHostedExec(command));
+      if (refused) return refused;
+      assertHostedExec(command);
+    }
     const { execSync } = require('child_process');
     try {
-      const stdout = execSync(command, {
-        encoding: 'utf-8',
-        timeout: options.timeout || 60000,
-        cwd: options.cwd || process.cwd(),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        maxBuffer: options.maxBuffer || 10 * 1024 * 1024,
-        ...(options.env ? { env: options.env } : {}),
-      });
-      return { stdout, stderr: '', exitCode: 0, signal: null, timedOut: false };
+      return execSuccess(execSync(command, this._spawnOptions(options)));
     } catch (err) {
-      // execSync kills the child on timeout: status is null, signal is
-      // SIGTERM, code is ETIMEDOUT. Without surfacing this, callers can't
-      // tell "the tool crashed" from "we killed it after our own timeout" —
-      // and the two need very different messages (see lint.js self-scan
-      // 2026-07-15: a real ESLint timeout on a large Next.js app was
-      // reported to the user as "ESLint crashed. stderr: " with zero
-      // diagnostic value).
-      return {
-        stdout: err.stdout || '',
-        stderr: err.stderr || '',
-        exitCode: err.status || 1,
-        signal: err.signal || null,
-        timedOut: err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM',
-        // The tool itself could not run (ENOENT: binary missing; EACCES…) —
-        // `exitCode` above is a synthetic 1 in that case, indistinguishable
-        // from a real "answered no" exit 1 without this. A caller that
-        // treats exit 1 as a verdict (git ls-files: "not tracked") must
-        // check it, or a missing git turns into a silent false negative.
-        spawnError: err.status == null && !err.signal && typeof err.code === 'string' ? err.code : null,
-      };
+      return execFailure(err);
+    }
+  }
+
+  /**
+   * Run a program with an argv — no shell, so no value in `args` is ever
+   * parsed as syntax. Returns the same shape as `_exec` (one definition of
+   * success/failure below, so the two cannot drift). Put `--` before any
+   * user-supplied path. `options.shell` exists only for Windows `.cmd` shims
+   * (`npx.cmd`, `tsc.cmd`), which Node refuses to spawn without one; the args
+   * of such a call must then be fixed literals.
+   */
+  _execFile(file, args, options = {}) {
+    if (this.hosted === true) {
+      const refused = refusedGit(file === 'git', () => isAllowedHostedExec(file, args));
+      if (refused) return refused;
+      assertHostedExec(file, args);
+    }
+    const { execFileSync } = require('child_process');
+    try {
+      return execSuccess(execFileSync(file, args, {
+        ...this._spawnOptions(options),
+        ...(options.shell ? { shell: true } : {}),
+      }));
+    } catch (err) {
+      return execFailure(err);
     }
   }
 
@@ -346,7 +450,22 @@ class BaseModule {
    * @returns {boolean}
    */
   _isTestPath(relPath) {
-    return isTestPath(relPath);
+    return isTestPath(relPath, this._harnessDirs());
+  }
+
+  /**
+   * Root-level directories the PROJECT proves are test harnesses (an
+   * `integration/` holding runner files or run by a test script). Read once
+   * per root, from the root `_collectFiles` last walked; no walk yet means no
+   * proof, so the answer is the plain path predicate (src/core/test-paths.js).
+   */
+  _harnessDirs() {
+    const root = this._testRoot;
+    if (!root) return undefined;
+    if (!this._harnessCache || this._harnessCache.root !== root) {
+      this._harnessCache = { root, dirs: harnessRootDirs(root) };
+    }
+    return this._harnessCache.dirs;
   }
 
   /**

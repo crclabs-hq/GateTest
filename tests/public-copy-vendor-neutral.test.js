@@ -84,7 +84,8 @@ const SCOPE_FILES = [
   'vscode-extension/package.json',
   'bin/gatetest.js',
   'bin/gatetest-mcp.mjs',
-  'website/app/lib/chat-system-prompt.js', // the chat widget's self-description reaches the customer
+  'website/app/lib/support/copy.js',       // the support agent's fixed replies reach the customer
+  'website/app/lib/support/ticket.js',     // the hand-off ticket a person reads
   'website/app/lib/checkout-tiers.ts',     // tier descriptions render on /checkout and on the Stripe receipt
   'website/app/lib/mcp-remote-core.cjs',   // hosted MCP tool descriptions + server instructions, shown by every MCP client
   // Engine output — what the engine writes for a customer (see the header).
@@ -148,6 +149,9 @@ const CLIENT_NAME_ALLOW = [
 const MODEL_VALUE_TOKENS = [
   "'claude-sonnet-5'", "'claude-opus-5'", "'claude-opus-4-8'", "'claude-fable-5'", "'claude-mythos-5'", "'claude-haiku-4-5'",
   "'sonnet'", "'sonnet-5'", "'opus'", "'opus-5'", "'opus-4-8'", "'opus-4.8'", "'fable'", "'fable-5'",
+  // The support agent's two model ids (website/app/lib/engine-models.js SUPPORT_MODEL /
+  // SUPPORT_ESCALATION_MODEL) — request values, never rendered.
+  "'claude-haiku-5-5'", "'claude-opus-5-5'",
 ];
 const FILE_ALLOW = {
   // `--model` alias values are CLI flag values, not prose. The descriptions
@@ -352,12 +356,31 @@ describe('customer-facing API messages are vendor-neutral', () => {
     const src = read('website/app/api/status/route.ts');
     assert.match(src, /GATETEST_STATUS_TOKEN/, 'the only lock is the optional operator token — so the masking below must hold');
     // Every list that reaches the response goes through publicName().
-    assert.match(src, /const publicName = \(name: string\) => \(\/ANTHROPIC\|OPENAI\|CLAUDE\/i\.test\(name\) \? "AI_PROVIDER_API_KEY" : name\)/);
-    assert.ok(src.includes('const missing = REQUIRED.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));'));
+    // One namer (review of #6490): the console id from env-catalogue.js, the
+    // same name the admin Overview and /admin/secrets/<id> use — never a
+    // second, route-private rename (was: AI_PROVIDER_API_KEY here, AI_API_KEY
+    // on the Overview, and /admin/secrets/AI_PROVIDER_API_KEY resolved nothing).
+    assert.match(src, /const publicName = \(name: string\) => catalogue\.catalogueId\(name\);/);
+    assert.doesNotMatch(src, /AI_PROVIDER_API_KEY/);
+    // Required-missing comes from env-catalogue ready() (admin PR #6: one definition of Ready, shared with /admin/health).
+    assert.ok(src.includes('const verdict = catalogue.ready(process.env as Record<string, string | undefined>);'));
+    assert.ok(src.includes('const missing = verdict.missing.map((v) => ({ name: publicName(v.name), why: v.why }));'));
     assert.ok(src.includes('const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));'));
     assert.ok(src.includes('const optionalMissing = OPTIONAL.filter((n) => !isSet(n)).map(publicName);'));
     // The entry itself survives (readiness probe + marketplace preflight still fail on it) — only the name is neutral.
     assert.match(src, /missing_required: missing\.map\(\(v\) => \(\{ name: v\.name, why: v\.why \}\)\)/);
+    // invalid_placeholders carries names too: it goes through the same namer.
+    assert.match(src, /invalid_placeholders: placeholders\.map\(\(p: \{ name: string; reason: string \}\) => \(\{ \.\.\.p, name: publicName\(p\.name\) \}\)\)/);
+  });
+
+  it('every vendor-named catalogue variable has a vendor-neutral console id that /admin/secrets/<id> resolves', () => {
+    const catalogue = require(path.join(ROOT, 'website', 'app', 'lib', 'env-catalogue.js'));
+    const names = [...catalogue.catalogueEntries().map((e) => e.name), 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'];
+    for (const n of names) {
+      const id = catalogue.catalogueId(n);
+      assert.doesNotMatch(id, /ANTHROPIC|OPENAI|CLAUDE/i, `${n} → ${id}`);
+      assert.equal(catalogue.nameForCatalogueId(id), n, `${id} resolves back to ${n}`);
+    }
   });
 });
 

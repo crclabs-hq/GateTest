@@ -20,7 +20,8 @@
  *               for this website (runtime-injected, the engine reading a
  *               CUSTOMER's environment, tunables). Only the drift test reads
  *               it: a `process.env.X` in website/app or src that is in none
- *               of these lists fails tests/env-catalogue-drift.test.js.
+ *               of these lists fails the 'env catalogue drift' block in
+ *               tests/admin-secrets-wiring.test.js.
  */
 
 const { inspectEnvValue } = require('./env-placeholder');
@@ -87,6 +88,7 @@ const OPTIONAL = [
   "GLUECRON_OAUTH_CLIENT_SECRET", "GLUECRON_OAUTH_BASE_URL",
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
+  "GATETEST_SCAN_CONCURRENCY",
   // Added 2026-09-30 by the catalogue drift test: credentials the web app
   // already reads that no list named, so the secrets panel could not show them.
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
@@ -108,6 +110,22 @@ const OPTIONAL = [
   "TALLRIG_PUSH_KEY_ID", "TALLRIG_API_KEY", "MAIL_PROVIDER", "MAIL_FROM",
   "GATETEST_HMAC_SECRET", "GATETEST_ADMIN_ORGS",
   "SENTRY_ORG", "SENTRY_PROJECT", "DATADOG_APP_KEY", "DD_SITE", "DD_SERVICE",
+  // The GateTest Ops iPhone app's push sender (lib/ops-app/apns.js, 2026-10-22).
+  "APNS_KEY_P8", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_BUNDLE_ID",
+  // The medic surgeon rung's own caps (KI #119 rung a, lib/medic/budget.js).
+  // Read through the medic's injected `env`; listed here, not in IGNORED,
+  // so the secrets panel can show and set them: unset DISABLES the rung.
+  "GATETEST_MEDIC_DAILY_AI_BUDGET_USD", "GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP", "GATETEST_MEDIC_SURGEON_REPO",
+  // The support agent's own caps (lib/support/budget.js). Read through the
+  // agent's injected `env`; unset cap means the agent never calls a model.
+  "GATETEST_SUPPORT_DAILY_AI_BUDGET_USD", "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION", "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY",
+  "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_CONVERSATION", "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_IP_PER_DAY",
+  "GATETEST_SUPPORT_RETENTION_DAYS",
+  "GATETEST_SUPPORT_AGENT_ENABLED", "GATETEST_SUPPORT_MAX_TICKETS_PER_DAY", "GATETEST_SUPPORT_MAX_TICKETS_PER_IP_PER_DAY",
+  // Which forwarded-for entry is the client (lib/client-ip.js, read from
+  // the repo-root lib/, so the drift walk below does not see it —
+  // tests/client-ip.test.js pins these two names instead).
+  "GATETEST_TRUSTED_PROXY_HOPS", "GATETEST_TRUSTED_PROXY_CIDRS",
 ];
 
 // One `why` per OPTIONAL name — the secrets panel shows it next to the row.
@@ -128,6 +146,10 @@ const OPTIONAL_WHY_LIST = [
   { name: "DATADOG_APP_KEY", why: "pairs with DATADOG_API_KEY — Datadog requires both to read errors" },
   { name: "DD_SITE", why: "Datadog site (e.g. datadoghq.eu) — unset uses datadoghq.com" },
   { name: "DD_SERVICE", why: "Datadog service name to read errors for" },
+  { name: "APNS_KEY_P8", why: "Ops app push: the Apple .p8 auth key (PEM) — unset, alerts to the iPhone app are reported not-configured instead of sent" },
+  { name: "APNS_KEY_ID", why: "pairs with APNS_KEY_P8 — the 10-character key id shown beside the key in the Apple developer portal" },
+  { name: "APNS_TEAM_ID", why: "pairs with APNS_KEY_P8 — the 10-character Apple team id" },
+  { name: "APNS_BUNDLE_ID", why: "Ops app push topic — unset uses io.gatetest.ops" },
   { name: "SLACK_WEBHOOK_URL", why: "scan-result notifications to Slack are skipped" },
   { name: "GITLAB_CLIENT_ID", why: "customer 'Sign in with GitLab' disabled" },
   { name: "GITLAB_CLIENT_SECRET", why: "pairs with GITLAB_CLIENT_ID" },
@@ -138,10 +160,23 @@ const OPTIONAL_WHY_LIST = [
   { name: "ROLLBAR_READ_TOKEN", why: "production-error correlation skips Rollbar" },
   { name: "GATETEST_FIX_MODEL", why: "fix model override — unset uses the engine default" },
   { name: "CONTINUOUS_AI_BUDGET_USD", why: "Continuous tier monthly AI allowance — unset defaults to 10 USD" },
+  { name: "GATETEST_SCAN_CONCURRENCY", why: "hosted scans the box runs at once (scan_slots in scan-queue-store.js) — unset, blank or invalid uses 2, values above 32 are clamped; a bad value never stops the queue" },
   { name: "GITHUB_WEBHOOK_SECRET", why: "GitHub App webhook deliveries (/api/webhook) are refused with 503 — no push/PR scans from GitHub" },
   { name: "GITHUB_MARKETPLACE_WEBHOOK_SECRET", why: "GitHub Marketplace purchase webhook fails closed with 503" },
   { name: "GITHUB_TOKEN", why: "server GitHub token for fleet scans, build status and the watch tick (GATETEST_GITHUB_TOKEN is tried first in some routes)" },
-  { name: "GATETEST_GITHUB_TOKEN", why: "preferred server GitHub token for fleet/heal routes — falls back to GITHUB_TOKEN" },
+  { name: "GATETEST_GITHUB_TOKEN", why: "preferred server GitHub token for the fleet routes and gluecron-client's GitHub fallback — falls back to GITHUB_TOKEN (the Sentry heal webhook stopped reading it on 2026-10-24: it observes, the medic acts)" },
+  { name: "GATETEST_MEDIC_DAILY_AI_BUDGET_USD", why: "the medic's OWN daily AI cap in USD for the surgeon rung (KI 119 rung a) — unset means the rung is disabled with reason 'medic AI budget not configured'; it sits under GATETEST_DAILY_API_BUDGET_USD, never beside it" },
+  { name: "GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP", why: "observed production errors the surgeon rung diagnoses per sweep — unset uses the default in website/app/lib/medic/budget.js (DEFAULT_SURGEON_MAX_PER_SWEEP)" },
+  { name: "GATETEST_MEDIC_SURGEON_REPO", why: "owner/repo on Gluecron the surgeon rung opens draft PRs against — unset uses the code of record (DEFAULT_SURGEON_REPO in website/app/lib/medic/budget.js)" },
+  { name: "GATETEST_SUPPORT_DAILY_AI_BUDGET_USD", why: "the support agent's OWN daily AI cap in USD (lib/support/budget.js) — unset means the agent makes no model call at all: it answers from the generated fact sheet only and hands the conversation to a person; it sits under GATETEST_DAILY_API_BUDGET_USD, never beside it" },
+  { name: "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION", why: "model calls one support conversation may make — unset uses DEFAULT_MAX_CALLS_PER_CONVERSATION in website/app/lib/support/budget.js; past it the agent answers from the fact sheet only" },
+  { name: "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY", why: "model calls one client IP may cause per UTC day across its support conversations — unset uses DEFAULT_MAX_CALLS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
+  { name: "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_CONVERSATION", why: "escalation-tier model calls one support conversation may make — unset uses DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION in website/app/lib/support/budget.js; past it a hard question is answered from the fact sheet and handed to a person" },
+  { name: "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_IP_PER_DAY", why: "escalation-tier model calls one client IP may cause per UTC day — unset uses DEFAULT_MAX_ESCALATIONS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
+  { name: "GATETEST_SUPPORT_AGENT_ENABLED", why: "the support agent's privacy gate (lib/support/chat-handler.js) — unless exactly 1, the chat answers statelessly from the fact sheet and stores nothing (no conversation, no ticket, no model call); set it only once the privacy text and a retention window exist" },
+  { name: "GATETEST_SUPPORT_MAX_TICKETS_PER_DAY", why: "support@ hand-off tickets the agent may send per UTC day in total — unset uses DEFAULT_MAX_TICKETS_PER_DAY in website/app/lib/support/budget.js; past it the reply gives the address instead" },
+  { name: "GATETEST_SUPPORT_MAX_TICKETS_PER_IP_PER_DAY", why: "support@ hand-off tickets one client may cause per UTC day — unset uses DEFAULT_MAX_TICKETS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
+  { name: "GATETEST_SUPPORT_RETENTION_DAYS", why: "days a support conversation is kept after its last message (lib/support/store.js) — unset keeps everything; no deletion job runs yet, the purge exists for when Craig sets the window" },
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
   { name: "GLUECRON_CALLBACK_SECRET", why: "bearer for the scan-result callback to Gluecron — without it (or GLUECRON_CALLBACK_URL) the callback is skipped" },
   { name: "GLUECRON_CALLBACK_URL", why: "where scan results are posted back to Gluecron — unset skips the callback" },
@@ -165,6 +200,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SSH_PASSWORD", why: "self-heal SSH password fallback" },
   { name: "GATETEST_SSH_HOSTNAMES", why: "comma list of the public hostnames GATETEST_SSH_HOST serves — self-heal runs only for a scan of one of these; unset means it never runs (so scanning someone else's domain cannot run playbooks on our box)" },
   { name: "GATETEST_SECRETS_MASTER_KEY_NEXT", why: "only during a master-key rotation: new writes use it, reads accept both (docs/ops/secrets-panel.md)" },
+  { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (coolify Traefik alone, Cloudflare DNS-only). Accepted 1-16; 0 or anything else is refused (warning) and 1 is used. Set 2 only if a second proxy of ours (a gateway in front of Traefik, or Cloudflare proxying) appends too" },
+  { name: "GATETEST_TRUSTED_PROXY_CIDRS", why: "alternative to the hop count: comma list of our proxies' addresses/CIDRs (e.g. a CDN's published ranges); the forwarded-for chain is walked from the right past them. When set it replaces GATETEST_TRUSTED_PROXY_HOPS; unset uses the hop count" },
 ];
 const OPTIONAL_WHY = Object.freeze(Object.fromEntries(OPTIONAL_WHY_LIST.map((v) => [v.name, v.why])));
 
@@ -188,15 +225,19 @@ const ALIASES = {
 
 /**
  * Names the code reads that are deliberately NOT in the catalogue, grouped by
- * reason. Read only by tests/env-catalogue-drift.test.js.
+ * reason. Read only by the 'env catalogue drift' block in
+ * tests/admin-secrets-wiring.test.js.
  */
 const IGNORED = [
   {
     reason: 'injected by the runtime / build / CI, never set by an operator in the app env file',
     names: ['NODE_ENV', 'PORT', 'HOME', 'VERCEL_ENV', 'APP_VERSION', 'GIT_COMMIT', 'GITHUB_ACTIONS',
       'GITHUB_REPOSITORY', 'GITHUB_WORKSPACE', 'GITHUB_SHA', 'PULL_DEPLOY_STATUS_FILE',
-      'GITHUB_RUN_ID', 'GITHUB_SERVER_URL', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH', 'GITHUB_BASE_REF', 'CI',
+      'GITHUB_RUN_ID', 'GITHUB_SERVER_URL', 'GITHUB_API_URL', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH', 'GITHUB_BASE_REF', 'CI',
       'NO_COLOR', 'FORCE_COLOR', 'NODE_TEST_CONTEXT', 'GATETEST_BUILD_COMMIT',
+      // Set by scripts/run-tests.js per test file so test runs never write
+      // into the flywheel store the nightly trainer reads (src/core/telemetry-home.js).
+      'GATETEST_TELEMETRY_DIR',
       // Node's own extra-CA variable, read (never set) by src/core/tls-intercept.js
       // to tell a local intercepting proxy's certificate from the site's.
       'NODE_EXTRA_CA_CERTS'],
@@ -252,12 +293,67 @@ function isSet(name, env) {
   });
 }
 
+/**
+ * The ONE definition of "Ready": every REQUIRED variable is genuinely set
+ * (isSet — a placeholder does not count). /api/status (and through it the
+ * admin Overview) and the /admin/health self-test both call this. Until
+ * 2026-10-15 the self-test had its own env list, where the AI key was
+ * optional, and called itself ready when no check failed — so the two pages
+ * could disagree about the same deployment (docs/admin-audit/01-measure.md,
+ * "Health": "'Ready' defined differently from Overview").
+ *
+ * @param {Record<string, string|undefined>} [env]
+ * @returns {{ ready: boolean, missing: Array<{ name: string, why: string }> }}
+ */
+function ready(env) {
+  const source = env || process.env;
+  const missing = REQUIRED.filter((v) => !isSet(v.name, source)).map((v) => ({ name: v.name, why: v.why }));
+  return { ready: missing.length === 0, missing };
+}
+
 /** Tier of a name in the catalogue, or null when the catalogue does not know it. */
 function tierOf(name) {
   if (REQUIRED.some((v) => v.name === name)) return 'required';
   if (IMPORTANT.some((v) => v.name === name)) return 'important';
   if (OPTIONAL.includes(name)) return 'optional';
   return null;
+}
+
+/**
+ * Catalogue ids — the name the owner console SHOWS and LINKS by.
+ *
+ * For almost every entry the id is the variable's own name. A variable named
+ * after an AI vendor gets a neutral id instead, because console copy never
+ * names a vendor (Craig 2026-09-14). The id is a key, not a description: it
+ * is unique, it round-trips (nameForCatalogueId(catalogueId(n)) === n), and
+ * /admin/secrets/<id> resolves it back to the variable the env file holds.
+ *
+ * Defect this replaces (docs/admin-audit/01-measure.md, Overview): /api/status
+ * reports a missing vendor-named key under a renamed label, and the Overview
+ * matched that body against the RAW name — so a missing AI key read
+ * "present". The Overview now reads the catalogue itself and only DISPLAYS
+ * through this id; nothing is matched by display name any more.
+ */
+// [variable name, console id] pairs. Written as pairs, not as an object keyed
+// by the variable name: the secrets rule keys off an api-key identifier
+// followed by a quoted value and read these ids as two credentials, blocking
+// the self-scan (quick suite on Gluecron #6490, 2026-10-16). Both values are
+// identifiers, never secrets; the rule gap is logged for a corpus-checked fix.
+const CATALOGUE_ID_PAIRS = Object.freeze([
+  ['ANTHROPIC_API_KEY', 'AI_API_KEY'],
+  ['OPENAI_API_KEY', 'AI_SECOND_OPINION_API_KEY'],
+]);
+const CATALOGUE_IDS = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS));
+const NAMES_BY_ID = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS.map(([n, id]) => [id, n])));
+
+/** The id the console shows for a variable name. */
+function catalogueId(name) {
+  return CATALOGUE_IDS[name] || name;
+}
+
+/** The variable name behind a console id (an unknown id is taken as a name). */
+function nameForCatalogueId(id) {
+  return NAMES_BY_ID[id] || id;
 }
 
 /** Catalogue entries in display order: required, important, optional. */
@@ -271,5 +367,5 @@ function catalogueEntries() {
 
 module.exports = {
   REQUIRED, IMPORTANT, OPTIONAL, OPTIONAL_WHY, ALIASES, IGNORED,
-  isSet, tierOf, catalogueEntries,
+  isSet, ready, tierOf, catalogueEntries, catalogueId, nameForCatalogueId,
 };

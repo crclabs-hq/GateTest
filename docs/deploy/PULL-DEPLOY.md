@@ -89,112 +89,96 @@ verification (`required_signatures` on the branch protection rule, or
 deploying). Not implemented here — flagged for Craig, since it changes what a
 contributor's local git setup must do to land a change at all.
 
-## Deploying from Gluecron (2026-10-08)
+## Deploying from Gluecron
 
-GitHub Actions stopped allocating runners for this repository at about
-05:20Z on 2026-10-08, so the merge gate now runs on Gluecron
-(`.gluecron/workflows/ci.yml`, check name "CI — merge gate") and the box can
-pull from `https://gluecron.com/ccantynz/gatetest` instead of GitHub. The full
-inventory of what still depends on GitHub is `docs/ops/off-github.md`.
+The box pulls `https://gluecron.com/ccantynz/gatetest` and deploys a commit
+only after Gluecron's merge gate (`.gluecron/workflows/ci.yml`, "CI — merge
+gate") has passed on that exact commit.
 
-**What changes in `pull-deploy.sh` on a Gluecron origin.** The allowlist holds
-exactly two repositories: GitHub's `crclabs-hq/GateTest` (https or ssh form)
-and Gluecron's `ccantynz/gatetest`. A credential inside the URL
-(`https://deploy:<token>@gluecron.com/...`) is ignored when comparing and is
-masked in the journal and the status file. When the origin is Gluecron:
+**One credential.** The box holds one Gluecron credential: a read-only
+**deploy token** (`gcdt_…`) for `ccantynz/gatetest`, in
+`/etc/gatetest/gluecron-ci-read.token` (root only). It is used twice:
 
-1. After the fast-forward check, the box asks Gluecron's runs API
-   (`GET /api/v2/repos/ccantynz/gatetest/actions/workflows/ci.yml/runs?head_sha=<new main>`)
-   whether the merge gate succeeded on **exactly** the new commit
-   (`scripts/deploy/gluecron-ci-verdict.js`: status and conclusion both
-   `success`; a "not needed" skip, a cancelled run or another commit's run do
-   not count).
-2. Green: it deploys that commit, pinned. `deploy-on-box.sh` gets
-   `PULL_DEPLOY_TARGET_COMMIT=<sha>` and resets to it rather than to whatever
-   `origin/main` is by then, so main moving during the check cannot deploy an
-   unchecked commit. The pin must be on `origin/main` (exit 14 otherwise).
-3. Red: `result: "failed"`, reason names the run; production stays where it
-   is until main is green.
-4. Queued, running or no run yet: `result: "waiting-for-ci"`, exit 0, checked
-   again next tick. After `PULL_DEPLOY_CI_MAX_WAIT_MIN` (default 180) minutes
-   without a verdict it becomes `failed`, so a stalled Gluecron runner cannot
-   look like a quiet box.
-5. No read token, an API that cannot be reached, or an answer that is not a
-   runs list: `failed` with the reason — never "deploy anyway".
+- `git fetch` reads the file through a git credential helper (username
+  `deploy`, password = the file). The token is never in `.git/config`, the
+  remote URL, a command argument or the journal.
+- `pull-deploy.sh` sends it to Gluecron's runs API as a Bearer token on
+  curl's stdin. Gluecron accepts a deploy token there for exactly three
+  reads of its own repository's CI runs. Every other route and every other
+  repository is refused (Gluecron PR #6842, `src/lib/deploy-token-api.ts`).
 
-The GitHub origin is unchanged: no API call, no pin, because branch
-protection already guarantees every commit on GitHub's main passed its
-required checks (see "Security model").
+**What `pull-deploy.sh` does on a Gluecron origin**, after the provenance
+checks in "Security model":
 
-**Why the box needs two Gluecron credentials, not one.** A Gluecron deploy
-token (`gcdt_…`, Settings → Deploy keys) is the right credential for
-`git fetch`: one repository, read-only. But Gluecron accepts a deploy token
-only on its git routes (`src/lib/git-push-auth.ts` is its one consumer);
-the runs API authenticates personal access tokens and sessions only
-(`src/middleware/api-auth.ts`), and Gluecron has no repository-scoped PAT
-(scopes are `repo`, `user`, `admin` — `src/routes/tokens.tsx`). So the CI check
-needs a PAT. To keep that PAT from reaching Craig's other 50 repositories,
-mint it as a separate Gluecron user that is only a **read collaborator** on
-`ccantynz/gatetest`. (A repo-scoped read token for the API is a Gluecron
-feature request — `docs/ops/off-github.md`.)
+1. It asks
+   `GET /api/v2/repos/ccantynz/gatetest/actions/workflows/ci.yml/runs?head_sha=<new main>`
+   whether the gate passed on **exactly** that commit
+   (`scripts/deploy/gluecron-ci-verdict.js`). Status and conclusion must both
+   be `success`. A skipped run, a cancelled run or a run on another commit
+   does not count.
+2. **Green:** it deploys that commit, pinned. `deploy-on-box.sh` gets
+   `PULL_DEPLOY_TARGET_COMMIT=<sha>`, so main moving during the check cannot
+   deploy an unchecked commit (exit 14 if the pin is not on `origin/main`).
+3. **Red:** `result: "failed"`, and the reason names the run. Production stays
+   where it is.
+4. **Queued, running or no run yet:** `result: "waiting-for-ci"`, exit 0, and
+   it checks again next tick. After `PULL_DEPLOY_CI_MAX_WAIT_MIN` (default
+   180) minutes with no verdict, the result becomes `failed`.
+5. **No token, API unreachable, or an answer that is not a runs list:**
+   `failed` with the reason. The box never deploys anyway.
 
 ### The box-side switch (Craig runs these; an agent never does)
 
-Run them in order; each one says what it proves. Secret values are pasted
-into a `cat` on the box (they travel inside the SSH session, never as a
-command argument and never through chat).
+**Before you start (browser, one minute):** open
+`https://gluecron.com/ccantynz/gatetest/settings/keys`. Under **Deploy tokens
+(HTTPS)**, enter the title `prod deploy box` and choose Expires **No
+expiration**. Leave **Allow write access** unticked and press **Create deploy
+token**. Copy the `gcdt_…` value; it is shown once.
+
+Run the commands below in order. The token is pasted into a `cat` on the box,
+so it travels inside the SSH session and is never a command argument or a
+chat message.
 
 ```bash
-# 0. The box must already run the pull-deploy.sh that knows Gluecron — i.e.
-#    the PR that added this section is merged on GitHub and deployed. Expect a
-#    number above 0 and the helper to exist:
-ssh jarvis "grep -c gluecron_ci_gate /opt/gatetest/scripts/deploy/pull-deploy.sh && test -f /opt/gatetest/scripts/deploy/gluecron-ci-verdict.js && echo helper-present"
+# 0. The box runs the Gluecron-aware pull-deploy.sh.
+#    You should see:  2   and then   9b42cb6 2026-10-12   (or a later commit/date).
+ssh jarvis "grep -c gluecron_ci_gate /opt/gatetest/scripts/deploy/pull-deploy.sh; sudo git -C /opt/gatetest log -1 --format='%h %cs'"
 
-# 1. In Gluecron (browser), as ccantynz:
-#    a. ccantynz/gatetest → Settings → Deploy keys → create a deploy TOKEN,
-#       read-only ("write" unchecked), no expiry. Copy the gcdt_ value.
-#    b. Create a second Gluecron user (e.g. gatetest-deploy), add it to
-#       ccantynz/gatetest as a READ collaborator, sign in as it, and mint a
-#       personal access token at /settings/tokens, scope "repo", never
-#       expires. Copy the glc_ value.
+# 1. Put the deploy token on the box, root only. Run this, paste the gcdt_
+#    value, press Enter, then Ctrl-D.
+#    You should see:  gcdt_
+ssh -t jarvis "sudo install -d -m 700 /etc/gatetest && sudo sh -c 'umask 077; cat > /etc/gatetest/gluecron-ci-read.token' && sudo cut -c1-5 /etc/gatetest/gluecron-ci-read.token"
 
-# 2. Put the two credentials on the box, root-only. Paste, Enter, Ctrl-D.
-ssh -t jarvis "sudo install -d -m 700 /etc/gatetest && sudo sh -c 'umask 077; cat > /etc/gatetest/gluecron-ci-read.token'"
-#    (paste the glc_ PAT from 1b)
-ssh -t jarvis "sudo sh -c 'umask 077; cat > /etc/gatetest/gluecron-git-credentials'"
-#    (paste ONE line:  https://deploy:<the gcdt_ token from 1a>@gluecron.com )
+# 2. Point the checkout at Gluecron. git reads the same token file through a
+#    credential helper. Then check the switch is a fast-forward of what is
+#    deployed.
+#    You should see git's fetch lines, then:  FAST-FORWARD-OK
+ssh jarvis 'cd /opt/gatetest && sudo git config --replace-all credential.https://gluecron.com.helper "!f() { test \"\$1\" = get || exit 0; echo username=deploy; printf password=; tr -d \"[:space:]\" < /etc/gatetest/gluecron-ci-read.token; echo; }; f" && sudo git remote set-url origin https://gluecron.com/ccantynz/gatetest.git && sudo env GIT_TERMINAL_PROMPT=0 git fetch origin main && sudo git merge-base --is-ancestor HEAD origin/main && echo FAST-FORWARD-OK'
 
-# 3. Point the checkout at Gluecron, fetching through the credential file (the
-#    token stays out of .git/config and out of the remote URL), and prove the
-#    switch is a fast-forward of what is deployed. FAST-FORWARD-OK or stop.
-ssh jarvis "cd /opt/gatetest && sudo git config credential.https://gluecron.com.helper 'store --file=/etc/gatetest/gluecron-git-credentials' && sudo git remote set-url origin https://gluecron.com/ccantynz/gatetest.git && sudo env GIT_TERMINAL_PROMPT=0 git fetch origin main && sudo git merge-base --is-ancestor HEAD origin/main && echo FAST-FORWARD-OK"
-
-# 4. One tick by hand, then read what it decided. Expect up-to-date,
-#    waiting-for-ci (the gate is still running on the newest commit) or
-#    deployed — and the reason when it is not.
+# 3. Run one tick by hand and read what it decided. A deploy takes a few minutes.
+#    You should see one JSON line with "result":"deployed", "waiting-for-ci"
+#    (the gate is still running on the newest commit) or "up-to-date".
 ssh jarvis "sudo systemctl start gatetest-pull-deploy.service; tail -n1 /var/lib/gatetest/pull-deploy-status.json"
-
-# Back to GitHub at any time (the credential files can stay; nothing reads
-# them on a GitHub origin) — WITH ONE ASYMMETRY: once the box has deployed
-# even one commit that exists only on Gluecron's main, flipping back makes
-# every tick refuse with the not-a-fast-forward provenance error (loud and
-# safe, but deploys stop). Recovery: mirror Gluecron main to GitHub main
-# first so the deployed commit is on both, or use DEPLOY_RECOVER per the
-# provenance section.
-ssh jarvis "cd /opt/gatetest && sudo git remote set-url origin https://github.com/crclabs-hq/GateTest.git && sudo git fetch origin main"
 ```
 
-If step 3 does not print `FAST-FORWARD-OK`, Gluecron's main does not contain
-the deployed commit: run the "back to GitHub" line and make Gluecron's main
-current first. If step 4 says `HTTP 404`, the PAT's user cannot read the
-repository (step 1b's collaborator grant); `HTTP 401`, the PAT was revoked or
-mistyped.
+**If something else appears:**
 
-**Before relying on it:** once the box deploys from Gluecron, a change reaches
-production only by landing on **Gluecron's** main. If PRs are still merged on
-GitHub, something must carry GitHub's main to Gluecron's main (today it is a
-mirror) — decide which host is the source of truth before switching; see
-`docs/ops/off-github.md`.
+- **Step 0 prints `0`, or a date before 2026-10-11:** the box's script does not
+  know Gluecron yet. Do steps 1 and 2. Then, before step 3, run
+  `ssh jarvis "cd /opt/gatetest && sudo git merge --ff-only 9b42cb6"`; you
+  should see `Fast-forward`. That moves the checkout to a commit that has the
+  Gluecron-aware script. The next tick deploys Gluecron's main.
+- **Step 2 stops before `FAST-FORWARD-OK`:** `Authentication failed` means the
+  token in step 1 was mistyped; re-run step 1. No `FAST-FORWARD-OK` after a
+  good fetch means Gluecron's main does not contain the deployed commit. Stop
+  and ask for it to be fixed.
+- **Step 3 says `HTTP 401`:** the token was revoked or mistyped, or Gluecron
+  does not accept deploy tokens on the runs API yet (PR #6842 not live).
+  **`HTTP 403`:** the token belongs to another repository. **`HTTP 404`:**
+  the repository or workflow is not readable with this token.
+
+From then on a change reaches production by merging to Gluecron's main and
+passing the merge gate. The 5-minute timer does the rest.
 
 ## One-time install (someone with mesh access to the box, as root)
 
@@ -258,6 +242,25 @@ with router `gatetest-web` → service `gatetest-web` → a **single-server**
 `loadBalancer` pointed at `http://10.0.1.1:<port>`. (This is a factual
 correction to this runbook, not to `CLAUDE.md` — the doctrine there still
 describes the intended Tallrig end state and is left as-is.)
+
+**The client IP depends on this topology.** Every per-IP limit and the admin
+lockout key on `lib/client-ip.js`, which reads X-Forwarded-For from the
+RIGHT and skips `GATETEST_TRUSTED_PROXY_HOPS` proxies (default 1: Traefik
+alone, Cloudflare DNS-only). Traefik appends the TCP peer it accepted, so the
+last entry is the client no matter what the client sent. **Any change to the
+front door changes that number in the same step:** a second proxy of ours
+that appends (the Tallrig gateway placed in FRONT of Traefik, or Cloudflare
+proxying turned on) → `GATETEST_TRUSTED_PROXY_HOPS=2`, or list its ranges in
+`GATETEST_TRUSTED_PROXY_CIDRS`; the gateway REPLACING Traefik → still 1.
+Too low a number keys every request on the proxy's own address (one shared
+bucket); too high lets a client choose its key again. The accepted range is
+1–16 (there is no 0: route handlers have no socket, and with no proxy Next
+fills the header itself). When the computed key is loopback, private
+(including the Docker bridge gateway), CGNAT, link-local, unique-local or
+`unknown`, the app logs `[client-ip] … GATETEST_TRUSTED_PROXY_HOPS /
+GATETEST_TRUSTED_PROXY_CIDRS …` once per kind — in production that line means
+the number no longer matches the front door. Limits and the lockout key IPv6
+clients on their /64; audit rows keep the full address.
 
 `blue-green-restart.sh` calls an external command,
 `PULL_DEPLOY_PROXY_SWITCH_CMD` (default `scripts/deploy/switch-proxy.sh`),
@@ -391,6 +394,68 @@ paths, so a staging build does not rewrite a tracked file (the dirty-tree
 check, exit 11); `.next-staging/` and `.next-prev/` are gitignored.
 `tests/deploy-build-swap.test.js` runs the script's own swap block.
 
+## The build's Node floor (2026-10-25)
+
+The box builds with its **own system Node**, not a pinned one. On 2026-10-25
+PR 6987 put a generator that needs Node 22.15+ (`module.registerHooks`) in
+the website `prebuild`, and every production deploy failed for an hour
+("deploy-on-box.sh exited 1") while the repository declared only
+`engines ">=20"` and nobody had measured the box's Node.
+
+Now:
+
+- `deploy-on-box.sh` step `toolchain` (before `build-lock`, before any
+  install) prints `[deploy] toolchain: node <v>, npm <v>` and **exits 17**
+  when that Node is below `website/package.json` `engines.node` (which must be
+  exactly `>=X.Y.Z`; any other shape, or an unreadable Node, is also 17). The
+  floor is read from the checkout it just synced to, so the commit being
+  built declares what it needs.
+- A commit with **no** `engines.node` (every commit before PR 7013) is not
+  refused: the step prints `[deploy] toolchain: no engines.node in this
+  commit — floor not checked` and builds, and the status line records
+  `nodeFloor: "unchecked"`. Refusing those blocked every rollback to them
+  (review of PR 7013). Only a *missing* field is waved through — no
+  `engines`, or an `engines` object without `node`. A *present* but malformed
+  one (`"^20"`, `null`, an `engines` that is not an object) or a
+  `package.json` that cannot be read is still exit 17: a real config error,
+  so the step stays fail-closed.
+- A successful build writes `GATETEST_BUILT_TOOLCHAIN` (`node=`, `npm=`)
+  beside `GATETEST_BUILT_COMMIT`; it moves with the build through the swap.
+- `pull-deploy.sh` adds four fields to the status line, and
+  `/api/platform-status` returns them under `lastPullDeploy` (version strings
+  or null, nothing else from the environment): `buildNode` / `buildNpm` (what
+  made the build on disk) and `deployNode` / `deployNpm` (what the last
+  deploy attempt ran with, carried from tick to tick, so a refused or failed
+  build still names the box's Node). Plus `nodeFloor`: the floor the last
+  attempt checked its Node against (`"20.9.0"`), `"unchecked"` when that
+  commit declared none, or null when no attempt has said.
+
+**Why the floor is `>=20.9.0`** (`website/package.json`, private — the
+published CLI's root `engines` stays `>=20.0.0`, since the CLI does not run
+the website build). Measured 2026-10-25 by building this repository the way
+the box does (`npm run prebuild`, then `NEXT_DIST_DIR=… npm run build
+--ignore-scripts`) under the official nodejs.org linux-x64 tarballs, each
+checked against its `SHASUMS256.txt`:
+
+| Node (npm) | prebuild | next build |
+|---|---|---|
+| v20.8.1 (10.1.0) | exit 0 | **exit 1**: `You are using Node.js 20.8.1. For Next.js, Node.js version ">=20.9.0" is required.` |
+| v20.9.0 (10.1.0) | exit 0 | exit 0, `BUILD_ID` written |
+| v20.10.0 (10.2.3) | exit 0 | exit 0 |
+| v20.11.0 (10.2.4) | exit 0 | exit 0 |
+| v20.18.0 (10.8.2) | exit 0 | exit 0 |
+
+A fresh `npm ci` of the root and of `website/` under v20.9.0 / npm 10.1.0
+exits 0 (one `EBADENGINE` warning, for `eslint-visitor-keys`, a lint-only
+dependency the deploy never runs). The binding constraint is Next 16's own
+`engines.node` (`>=20.9.0`). The build-time scripts were read for newer
+APIs: the prebuild chain (`generate-build-info.js`, `generate-changelog.js`,
+`generate-fp-ledger-stats.js`) uses only `fs`, `path` and `child_process`;
+`next.config.ts` uses `import.meta.dirname` (Node 20.11 natively), but Next
+compiles the config itself, and the v20.9.0 and v20.10.0 builds pass. The
+Node-22.15 generator is no longer in the build (PR 6993). `tests/pull-deploy.test.js`
+fails if the installed Next ever declares a higher floor than ours.
+
 ## Recommended hardening: run as non-root
 
 **Today's default is `User=root`**, because `/opt/gatetest` is root-owned and
@@ -429,7 +494,59 @@ a script that runs unattended every 5 minutes.
 
 **Status file** — one line of JSON, `at` / `before` / `after` / `result`
 (`up-to-date` | `deployed` | `failed` | `waiting-for-ci`, the last only on a
-Gluecron origin) / `reason`:
+Gluecron origin) / `reason`, plus (2026-10-25) `built` (the commit of the
+build on disk, from the `website/.next/GATETEST_BUILT_COMMIT` marker a
+successful build leaves), `serving` (the last commit a deploy verified the
+public site reporting, carried from line to line), `step` and `logTail` (when
+`deploy-on-box.sh` failed: the failing step and its last 20 lines, redacted):
+
+**`up-to-date` means built and serving, not checked out.** `deploy-on-box.sh`
+resets the checkout to the target before it builds, so a failed build leaves
+the checkout current and the old build serving. On 2026-10-25 that read as
+`up-to-date` with the failure count reset to 0 while production stayed on the
+old commit. A tick now reports `up-to-date` only when the checkout, `built`
+and `serving` are all `origin/main`; otherwise it rebuilds (`--force-build`)
+and a failed rebuild extends `consecutiveFailures`. Only `deployed` and
+`up-to-date` reset the count; `waiting-for-ci` carries it unchanged. When the
+build on disk already is `origin/main` and only `serving` is unverified, the
+tick re-verifies (deploy-on-box.sh without `--force-build`: the marker plus one
+request to the public site) instead of rebuilding.
+
+**Backoff.** A commit whose deploy keeps failing is not rebuilt every tick.
+Each attempt is recorded in `/var/lib/gatetest/pull-deploy-status.json.attempt`
+before it runs (so a killed run counts); after the n-th failed attempt at the
+same commit the next waits `PULL_DEPLOY_BACKOFF_BASE_S` (300) × 2^(n−1),
+capped at `PULL_DEPLOY_BACKOFF_MAX_S` (3600): retries after 1, 2, 4, 8 ticks,
+then hourly. A held tick writes `result: "backoff"` with the streak, the
+failing step and tail carried, `attempts` and `nextRetryAt`, and exits 75 — a
+failure everywhere it is read (admin ops, the readiness probe). origin/main
+moving ends the backoff at once. After fixing the box by hand,
+`sudo PULL_DEPLOY_RETRY_NOW=1 /opt/gatetest/scripts/deploy/pull-deploy.sh`
+retries immediately.
+
+**A held tick still looks** (review of PR 6994). Holding runs no deploy, but
+it does the cheap check: when the checkout is `main` at the target and the
+build marker (`built`) is the target, it makes one request to the public
+`/api/platform-status` (the same host and field `deploy-on-box.sh`'s health
+step reads). If that reports the target too — a manual deploy, or a fix on
+the box that brought the site up — the tick records `result: "deployed"`
+with reason `verified while held: …`, sets `serving`, resets
+`consecutiveFailures` and deletes the attempt record; nothing is rebuilt. If
+either check fails it stays `backoff`, and the reason adds what the site
+reported. Before this, the status read `backoff` for up to an hour after a
+good manual deploy.
+
+**Which step failed** — `reason` reads `deploy-on-box.sh exited N at step S`,
+where S is one of `sync`, `toolchain`, `build-lock`, `npm-install-root`,
+`npm-install-website`, `prebuild`, `build`, `swap`, `restart`, `health`
+(`deploy-on-box.sh` prints `[deploy] step: S` at each; the list lives in
+`scripts/deploy/deploy-log-tail.js`). The public `/api/platform-status`
+shows `lastPullDeploy.failedStep` / `builtCommit` / `servingCommit` (and the toolchain fields above) but never
+the log tail: build output can carry paths and hosts no redaction pattern
+knows. The tail is on the admin surface only — `/api/admin/ops` →
+`deploy.logTail`, shown under "Last deploy failure" in the admin Live
+operations panel. The full raw output of the last deploy is on the box at
+`/var/lib/gatetest/pull-deploy-status.json.deploy.log` (owner-only).
 
 ```bash
 cat /var/lib/gatetest/pull-deploy-status.json
@@ -447,8 +564,11 @@ exit code, so each refusal has its own:
 | 12 | a `next build` is still running after the wait | `pgrep -af "next build"` |
 | 13 | `systemctl list-unit-files` failed | systemd health |
 | 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Gluecron origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
+| 15 | the build stamped a different commit into `build-info.json` than the checkout it built | `GIT_COMMIT` / `VERCEL_GIT_COMMIT_SHA` set in the deploy's environment |
+| 16 | after the restart the public `/api/platform-status` does not report the deployed commit | the restart did not take, or no restart mechanism was found — `systemctl status gatetest-web*`. If the message names `.env.local` or `platform.env`, a non-blank `GIT_COMMIT` there overrides the commit the build stamped (`website/app/lib/engine-build.js`): remove it |
+| 17 | step `toolchain`: the box's Node is older than `website/package.json` `engines.node`, or the Node, the `package.json` or a present `engines.node` cannot be read; nothing was installed or built. (A *missing* `engines.node` is not 17: it warns and builds.) | `lastPullDeploy.deployNode` on `/api/platform-status` names the box's Node; install a Node at or above the floor (see "The build's Node floor") |
 | 128 | a git command failed | the journal names it |
-| 1 | the install or build failed (npm / next) | the journal |
+| 1 | the install or build failed (npm / next) | the step in the reason and `logTail` on `/api/admin/ops`; the journal |
 
 **The OnFailure safety net** (`gatetest-pull-deploy-onfailure.service`,
 `scripts/deploy/pull-deploy-onfailure.sh`) appends its "killed before it could
@@ -459,6 +579,13 @@ line, and the safety net appends only if that is not the failed unit's
 refusal or failure that `pull-deploy.sh` already explained (such as "not a
 fast-forward") is left exactly as written; if systemd cannot say which
 invocation failed, the appended line says so instead of guessing a cause.
+The appended line carries the record forward like every other non-success
+line (review of PR 6994): `consecutiveFailures` is the previous line's + 1
+(the killed run is one more failure) with `firstFailedAt` kept, and
+`serving`, `built`, `deployNode` and `deployNpm` are copied from the previous
+line — each only in its own well-formed shape, otherwise empty (a count is
+read as decimal, at most 9 digits). `built` is
+copied, not measured (the unit has no app dir); the next tick measures it.
 
 **Logs** — everything `pull-deploy.sh` and (when it runs)
 `deploy-on-box.sh` printed:
@@ -510,6 +637,34 @@ sudo systemctl disable --now gatetest-pull-deploy.timer
 Re-enable with `sudo systemctl enable --now gatetest-pull-deploy.timer`, or
 re-run `install-pull-deploy.sh`.
 
+**Rolling back to an older commit.** The timer always moves the box to
+`origin/main`, so a rollback that should last is a revert on `main` (a
+reviewed PR); the next tick deploys it. To put an older commit on the box by
+hand, stop the timer first (or the next tick moves it back to `main`), then
+run `main`'s deploy script pinned to that commit, with the same environment
+`pull-deploy.sh` gives it for a blue/green deploy (its `git show
+origin/main:scripts/deploy/deploy-on-box.sh | env … bash -s` call). The
+commit must be on `origin/main`, or the script exits 14:
+
+```bash
+sudo systemctl disable --now gatetest-pull-deploy.timer
+sudo git -C /opt/gatetest fetch origin main
+sudo git -C /opt/gatetest show origin/main:scripts/deploy/deploy-on-box.sh | \
+  sudo PULL_DEPLOY_TARGET_COMMIT=<sha> GATETEST_APP_DIR=/opt/gatetest \
+    GATETEST_RESTART_CMD=/opt/gatetest/scripts/deploy/blue-green-restart.sh \
+    PULL_DEPLOY_EXPECTED_COMMIT=<sha> bash -s
+```
+
+When the timer is re-enabled, its next tick deploys `origin/main` again.
+
+**Commits from before PR 7013 deploy too.** Their `website/package.json` has
+no `engines` field, so the `toolchain` step prints `[deploy] toolchain: no
+engines.node in this commit — floor not checked` and builds without a Node
+floor check (the status line records `nodeFloor: "unchecked"` when the timer
+deploys one). Check the box's Node by hand first: such a commit still needs
+Node ≥ 20.9.0 for Next 16 (see "The build's Node floor"). A commit whose
+`engines.node` is present but malformed is still refused (exit 17).
+
 ## Why `deploy-box.yml` no longer turns red on every push
 
 `.github/workflows/deploy-box.yml`'s `deploy` job (the SSH path) now only runs
@@ -520,3 +675,20 @@ instead triggers `poll-pull-deploy`, which polls `/api/platform-status` (the
 and carries no commit stamp at all) for up to 15 minutes via
 `scripts/ops/verify-deploy.js`, and goes red only if the pull timer has not
 picked up the pushed commit in that window.
+
+## History
+
+Until 2026-10-08 the box pulled from GitHub (`crclabs-hq/GateTest`), where
+branch protection's required checks stood in for the Gluecron CI check. The
+allowlist still accepts that origin. The first Gluecron switch (2026-10-11)
+needed a deploy token for git plus a PAT minted as a second Gluecron user,
+because Gluecron's runs API did not accept deploy tokens until PR #6842.
+
+To point the box back at the old origin:
+`ssh jarvis "cd /opt/gatetest && sudo git remote set-url origin https://github.com/crclabs-hq/GateTest.git && sudo git fetch origin main"`.
+The token file and credential helper can stay; nothing reads them on that
+origin. Once the box has deployed a commit that exists only on Gluecron, that
+origin's main no longer contains the deployed commit, and every tick refuses
+with the not-a-fast-forward error. That is loud and safe, but deploys stop
+until the commit is on both, or until a deliberate `DEPLOY_RECOVER` ("How
+recovery differs").

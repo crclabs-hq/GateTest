@@ -30,7 +30,16 @@ const { siteUrl } = require('./core/site-url');
 // of webhook-supplied owner/repo/branch text. Deliberately not importing
 // execSync, so reaching for it is a visible change rather than a one-liner.
 const { execFileSync } = require('child_process');
-const { blocksGate } = require('./core/report-schema');
+const { gateExitCode } = require('./core/report-schema');
+// A budget-cut verdict (PARTIAL / NOT_CHECKED) exits 0 or 3 by contract, but
+// its commit status must never read "All clear" (gate-status.js): the same
+// sentence the console prints is the status description.
+const { budgetVerdictSentence, GATE_LABELS } = require('./core/gate-status');
+const { isolatedChildReport } = require('./core/report-paths');
+// The ONE GateTest PR comment (marker + find-and-update), shared with the
+// Action, the hosted App, the HostBridge and the Gluecron path. Until
+// 2026-10-15 this server POSTed a new comment on every PR event.
+const { PR_COMMENT_MARKER, STATE_MARKS, upsertPrComment, githubCommentPort, describeUpsert } = require('../lib/pr-comment');
 
 const PORT = process.env.PORT || 3333;
 const APP_ID = process.env.GATETEST_APP_ID;
@@ -102,6 +111,11 @@ function createJWT() {
 // ============================================================
 
 function githubApi(method, urlPath, token, body) {
+  return githubApiWithStatus(method, urlPath, token, body).then((r) => r.data);
+}
+
+/** Same request, answering `{status, data}` — what lib/pr-comment.js ports need. */
+function githubApiWithStatus(method, urlPath, token, body) {
   return new Promise((resolve, reject) => {
     const options = {
       hostname: 'api.github.com',
@@ -125,7 +139,9 @@ function githubApi(method, urlPath, token, body) {
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf-8');
-        try { resolve(JSON.parse(raw)); } catch { resolve(raw); }
+        let data;
+        try { data = JSON.parse(raw); } catch { data = raw; } // error-ok — a non-JSON body is returned raw, the status says what happened
+        resolve({ status: res.statusCode, data });
       });
     });
     req.on('error', reject);
@@ -197,14 +213,15 @@ async function handlePush(event, token) {
   await githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, {
     state: result.passed ? 'success' : 'failure',
     context: 'GateTest',
-    description: result.reportOnly
-      ? `Report only — ${result.issuesFound} issues found, gate not applied`
-      : result.passed
-        ? `All clear — ${result.checksPassed} checks passed`
-        : `${result.issuesFound} issues found (${result.checksPassed}/${result.checksTotal} passed)`,
+    description: statusDescription(result)
+      || (result.reportOnly
+        ? `Report only — ${result.issuesFound} issues found, gate not applied`
+        : result.passed
+          ? `All clear — ${result.checksPassed} checks passed`
+          : `${result.issuesFound} issues found (${result.checksPassed}/${result.checksTotal} passed)`),
   });
 
-  console.log(`[GateTest] ${owner}/${name}: ${result.passed ? 'PASSED' : 'BLOCKED'} — ${result.issuesFound} issues`);
+  console.log(`[GateTest] ${owner}/${name}: ${gateLabel(result)} — ${result.issuesFound} issues`);
 }
 
 async function handlePullRequest(event, token) {
@@ -229,24 +246,54 @@ async function handlePullRequest(event, token) {
   // Clone and scan
   const result = await cloneAndScan(owner, name, branch, token);
 
-  // Post PR comment with results
-  const comment = formatPrComment(result);
-  await githubApi('POST', `/repos/${owner}/${name}/issues/${pr.number}/comments`, token, {
-    body: comment,
+  // The ONE GateTest comment on this PR — updated in place on every push.
+  const upsert = await upsertPrComment({
+    port: githubCommentPort({
+      request: (method, apiPath, payload) => githubApiWithStatus(method, apiPath, token, payload),
+      owner,
+      repo: name,
+      prNumber: pr.number,
+    }),
+    body: formatPrComment(result),
   });
+  const commentLine = `[GateTest] PR #${pr.number} comment: ${describeUpsert(upsert)}`;
+  if (upsert.ok) console.log(commentLine);
+  else console.error(commentLine);
 
   // Set final status
   await githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, {
     state: result.passed ? 'success' : 'failure',
     context: 'GateTest',
-    description: result.passed
-      ? `All clear — ${result.checksPassed} checks passed`
-      : `${result.issuesFound} issues found`,
+    description: statusDescription(result)
+      || (result.passed
+        ? `All clear — ${result.checksPassed} checks passed`
+        : `${result.issuesFound} issues found`),
   });
+}
+
+/**
+ * The commit-status description for a budget-cut run, or null when the gate
+ * verdict was a full one. PARTIAL exits 0 (the modules that ran were clean),
+ * so `state` stays `success`, but the words must say what did not run —
+ * "All clear" would be a fake pass (move 4). One definition: the console's
+ * own sentence from gate-status.js.
+ */
+function statusDescription(result) {
+  if (!result.gateStatus) return null;
+  return budgetVerdictSentence({ gateStatus: result.gateStatus, budget: result.budget, modules: { total: result.modulesTotal } });
+}
+
+function gateLabel(result) {
+  if (result.gateStatus && GATE_LABELS[result.gateStatus]) return GATE_LABELS[result.gateStatus];
+  return result.passed ? 'PASSED' : 'BLOCKED';
 }
 
 async function cloneAndScan(owner, name, branch, token) {
   const tmpDir = path.join('/tmp', `gatetest-${owner}-${name}-${Date.now()}`);
+  // This scan's own report dir, passed to the child as --report-dir: never
+  // the ambient GATETEST_REPORT_DIR, which concurrent scans for different
+  // customers would share (report-paths.js isolatedChildReport).
+  const childReport = isolatedChildReport('webhook');
 
   try {
     // Clone — array-args execFileSync, no shell, so an attacker-controlled
@@ -268,15 +315,16 @@ async function cloneAndScan(owner, name, branch, token) {
       // deployment-controlled and may contain spaces.
       output = execFileSync(
         process.execPath,
-        [path.join(GATETEST_DIR, 'bin/gatetest.js'), '--suite', 'standard', '--project', tmpDir],
-        { stdio: 'pipe', timeout: 120000, encoding: 'utf-8' }
+        [path.join(GATETEST_DIR, 'bin/gatetest.js'), '--suite', 'standard', '--project', tmpDir, ...childReport.args],
+        { stdio: 'pipe', timeout: 120000, encoding: 'utf-8', env: { ...process.env, ...childReport.env } }
       );
     } catch (e) {
       output = e.stdout || '';
     }
 
     // Parse results from JSON report
-    const reportPath = path.join(tmpDir, '.gatetest/reports/gatetest-report-latest.json');
+    // Where THIS child was told to write it — nothing another scan can touch.
+    const reportPath = childReport.latestReport;
     let report = null;
     if (fs.existsSync(reportPath)) {
       try { report = JSON.parse(fs.readFileSync(reportPath, 'utf-8')); } catch {} // error-ok — malformed JSON treated as missing report
@@ -292,7 +340,12 @@ async function cloneAndScan(owner, name, branch, token) {
       return {
         // REPORT_ONLY (#842 DR-a) is not a failure — the customer asked for
         // advisory mode — but the status text must not read as clean.
-        passed: !blocksGate(report.gatetest.gateStatus),
+        // NOT_CHECKED (nothing ran) is never a success status (gate-status.js).
+        passed: gateExitCode(report.gatetest.gateStatus) === 0,
+        gateStatus: report.gatetest.gateStatus,
+        // The --budget record (json-reporter.js `summary.budget`), null when
+        // no budget was set; statusDescription() reads it for PARTIAL.
+        budget: report.summary.budget || null,
         reportOnly: report.gatetest.gateStatus === 'REPORT_ONLY',
         issuesFound: report.summary.checks.failed - infoFindings,
         checksPassed: report.summary.checks.passed,
@@ -308,7 +361,8 @@ async function cloneAndScan(owner, name, branch, token) {
     // Fallback: parse console output
     const issueMatch = output.match(/Checks:\s+(\d+)\/(\d+)/);
     return {
-      passed: !output.includes('BLOCKED'),
+      // A console that printed "GATE: ◌ NOT CHECKED" is not a pass either.
+      passed: !/BLOCKED|NOT CHECKED/.test(output),
       issuesFound: issueMatch ? (parseInt(issueMatch[2]) - parseInt(issueMatch[1])) : 0,
       checksPassed: issueMatch ? parseInt(issueMatch[1]) : 0,
       checksTotal: issueMatch ? parseInt(issueMatch[2]) : 0,
@@ -326,11 +380,16 @@ async function cloneAndScan(owner, name, branch, token) {
     // sink to interpolate untrusted text into. It is also no longer
     // POSIX-only, and no longer silently a no-op on Windows.
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} // error-ok — cleanup in finally; failure is harmless
+    childReport.cleanup();
   }
 }
 
 function formatPrComment(result) {
-  const status = result.passed ? '### ✅ GateTest: PASSED' : '### ❌ GateTest: BLOCKED';
+  // Shape, never hue (design law): the check and cross emoji this
+  // replaced paint in the font's own colours in every theme.
+  const status = result.passed
+    ? `### ${STATE_MARKS.passed} GateTest: PASSED`
+    : `### ${STATE_MARKS.failed} GateTest: BLOCKED`;
   const summary = `| Metric | Value |
 |--------|-------|
 | Pass Rate | ${result.checksTotal > 0 ? Math.round((result.checksPassed / result.checksTotal) * 100) : 0}% |
@@ -371,7 +430,7 @@ function formatPrComment(result) {
     }
   }
 
-  return `${status}\n\n${summary}${failureList}${issueDetails}\n\n---\n*Scanned by [GateTest](${siteUrl()}) — the QA gate for AI-generated code*`;
+  return `${status}\n\n${summary}${failureList}${issueDetails}\n\n---\n*Scanned by [GateTest](${siteUrl()}) — the QA gate for AI-generated code*\n\n${PR_COMMENT_MARKER}`;
 }
 
 // ============================================================
@@ -401,9 +460,19 @@ const server = http.createServer(async (req, res) => {
     req.on('end', async () => {
       const body = Buffer.concat(chunks).toString('utf-8');
 
-      // Verify signature
+      // Verify signature. Fail closed: with no secret configured nothing is
+      // verifiable, so refuse every event (503 says "not configured", not
+      // "your signature is wrong"). Until 2026-10-26 the `WEBHOOK_SECRET &&`
+      // guard here skipped verification when the secret was unset, which made
+      // verifySignature's own fail-closed check dead code.
       const sig = req.headers['x-hub-signature-256'];
-      if (WEBHOOK_SECRET && !verifySignature(body, sig)) {
+      if (!WEBHOOK_SECRET) {
+        console.log('[GateTest] Webhook refused: GATETEST_WEBHOOK_SECRET is not set');
+        res.writeHead(503);
+        res.end('Webhook secret not configured');
+        return;
+      }
+      if (!verifySignature(body, sig)) {
         console.log('[GateTest] Invalid webhook signature — rejected');
         res.writeHead(401);
         res.end('Invalid signature');

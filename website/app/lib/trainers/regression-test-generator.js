@@ -34,6 +34,7 @@ const os = require('os');
 const path = require('path');
 
 const PatternMiner = require('./pattern-miner.js');
+const { notCheckedLines, carryForward } = require('./not-checked.js');
 
 const MIN_FIXES_FOR_DRAFT = 3;
 const MAX_DRAFTS = 20;
@@ -210,6 +211,8 @@ async function generate(opts = {}) {
 
   return {
     generatedAt: new Date().toISOString(),
+    // Targets come from the session-fix corpus only; a gap there is a gap here.
+    notChecked: carryForward(report, ['session-fixes']),
     underTestedTargets: targets.length,
     draftsTotal: drafts.length,
     drafted: drafts.filter((d) => d.status === 'drafted').length,
@@ -227,6 +230,11 @@ function renderMarkdown(report) {
   lines.push('');
   lines.push(`Under-tested targets: **${report.underTestedTargets}** — drafted: **${report.drafted}**, skipped: **${report.skipped}**, failed: **${report.failed}**`);
   lines.push('');
+  lines.push(...notCheckedLines(report.notChecked));
+  if (report.drafts.length === 0 && (report.notChecked || []).length > 0) {
+    lines.push('_NOT CHECKED: no targets, because the input listed above was not there._');
+    return lines.join('\n');
+  }
   if (report.drafts.length === 0) {
     lines.push('_No under-tested modules met the threshold._');
     return lines.join('\n');

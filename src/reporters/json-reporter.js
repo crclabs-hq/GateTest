@@ -10,7 +10,7 @@ const path = require('path');
 // so deriving it makes it meaningful rather than decorative.
 const PKG_VERSION = require('../../package.json').version;
 const { buildProvenance, signatureFor } = require('../core/report-provenance');
-const { resolveReportDir } = require('../core/report-paths');
+const { resolveReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 const { REPORT_SCHEMA_VERSION, REPORT_DEPRECATED } = require('../core/report-schema');
 
 class JsonReporter {
@@ -48,6 +48,9 @@ class JsonReporter {
         duration: summary.duration,
         modules: summary.modules,
         checks: summary.checks,
+        // The duplicate fold (src/core/confidence.js foldBlockingChecks):
+        // each entry names the primary and the reports folded into it.
+        blockingFolds: Array.isArray(summary.blockingFolds) ? summary.blockingFolds : [],
         // The Fifty, move 14: whether `gate.modelVerdictsBlock` was on for
         // this run — a consumer reading `checks.blockingErrorsModelJudged: 0`
         // needs this to tell "no model findings qualified" from "the policy
@@ -63,6 +66,10 @@ class JsonReporter {
         // either kind honestly (Forbidden #16 — never a fake pass).
         deferred: Array.isArray(summary.deferred) ? summary.deferred : [],
         budgetLimited: summary.budgetLimited === true,
+        // Which modules the --budget never started, as data — null when no
+        // budget was set (runner.js `_buildSummary`; `gateStatus` is then
+        // PARTIAL or NOT_CHECKED, never PASSED).
+        budget: summary.budget || null,
         // Root cause on every red run (move 12) — why, which commit
         // introduced the first blocking finding (or an honest "not
         // checked"/"unknown"), and the exact replay command. Null on a
@@ -77,6 +84,12 @@ class JsonReporter {
         enforcing: summary.reportOnly !== true,
         reportOnlyUntil: summary.reportOnlyUntil || null,
         flake: summary.flake || null,
+        // Ignore lines that suppress nothing (always an array) — see runner.js.
+        ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+        // Files the size ceiling kept out of the scan (always an array) and
+        // the ceiling that applied — see src/core/scan-limits.js.
+        notChecked: Array.isArray(summary.notChecked) ? summary.notChecked : [],
+        fileSizeLimit: summary.fileSizeLimit || null,
       },
       results: summary.results,
       failures: summary.failedModules,
@@ -115,7 +128,7 @@ class JsonReporter {
     fs.writeFileSync(filepath, JSON.stringify(report, null, 2));
 
     // Also write a "latest" symlink / copy
-    const latestPath = path.join(absDir, 'gatetest-report-latest.json');
+    const latestPath = path.join(absDir, REPORT_FILE_NAMES.latestJson);
     fs.writeFileSync(latestPath, JSON.stringify(report, null, 2));
   }
 }

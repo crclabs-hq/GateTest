@@ -114,7 +114,8 @@ const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
-const { classifyEmptyCatch, enclosingContext, isTeardownName, tryBlockBefore } = require('../core/guarded-catch');
+const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
+const { classifyEmptyCatch, enclosingContext, isTeardownName, nameWords, tryBlockBefore } = require('../core/guarded-catch');
 const { createNeverRejects } = require('../core/never-rejects');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
@@ -222,6 +223,49 @@ const MKDIR_ARG_STOP = new Set(['join', 'resolve', 'dirname', 'path', 'recursive
 // filesystem remove (temp-dir teardown).
 const SETTLE_WAIT_STMT_RE = /^(?:await\s+)?[\w$.]+\.(?:waitForLoadState|waitForTimeout)\s*\(/;
 const FS_REMOVE_STMT_RE = /^(?:await\s+)?(?:[\w$]+\.)*(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)\s*\(/;
+// A try body that is ONE `….stderr.write(…)` call: a best-effort notice on
+// the diagnostic channel. prisma `reporting.ts:89` prints a first-run notice
+// and moves on; if stderr itself is closed there is no other channel left to
+// report on. STDOUT is deliberately not here — that is the program's output.
+const STDERR_WRITE_HEAD_RE = /^(?:[\w$]+\??\.)*stderr\.write\s*\(/;
+
+/** Is `body` exactly one call whose head matches `headRe` — its `(` closing at the very end? */
+function isSingleCall(body, headRe) {
+  const head = headRe.exec(body);
+  if (!head) return false;
+  let depth = 1;
+  for (let k = head[0].length; k < body.length; k += 1) {
+    if (body[k] === '(') depth += 1;
+    else if (body[k] === ')') {
+      depth -= 1;
+      if (depth === 0) return body.slice(k + 1).trim() === '';
+    }
+  }
+  return false;
+}
+
+// A stream reader being cancelled is teardown (fastify `reply.js:778,799`:
+// `reader.cancel().catch(noop)` from the response's end-of-stream handler).
+// The RECEIVER must name a stream by word — `reader`, `stream`, `readable` —
+// so a business `order.cancel()` and `spreader.cancel()` keep blocking.
+const STREAM_RECEIVER_WORDS = new Set(['reader', 'stream', 'readable']);
+const CANCEL_CALL_RE = /([A-Za-z_$][\w$]*)\s*\??\.cancel\s*\(\s*\)\s*$/;
+function isStreamCancel(before) {
+  const m = CANCEL_CALL_RE.exec(before);
+  return Boolean(m) && nameWords(m[1]).some((w) => STREAM_RECEIVER_WORDS.has(w));
+}
+
+// A fuzz driver generates inputs to break the code under test; it is a
+// harness the way `tests/` and `benchmarks/` are (zod `scripts/compile-fuzz.ts`
+// builds debug text for a failure report with `let code = ""; try { … } catch
+// {}`). Decided on WORDS of the file name and the directory segments, so
+// `fuzzy-matcher.ts` is not a fuzz driver. The one home for harness
+// DIRECTORIES stays `HARNESS_DIR_RE` in src/core/scan-scope.js; a fuzz driver
+// is a FILE by word, which that directory regex cannot express.
+const FUZZ_WORDS = new Set(['fuzz', 'fuzzer', 'fuzzers', 'fuzzing']);
+function isFuzzDriver(relPosix) {
+  return relPosix.split('/').some((seg) => nameWords(seg.replace(/\.[A-Za-z0-9]+$/, '')).some((w) => FUZZ_WORDS.has(w)));
+}
 
 class ErrorSwallowModule extends BaseModule {
   constructor() {
@@ -311,12 +355,15 @@ class ErrorSwallowModule extends BaseModule {
 
     const rel = repoRelative(projectRoot, file);
     const relPosix = rel.replace(/\\/g, '/');
+    // Another project's build copied into the repo (src/core/vendored.js):
+    // every finding in this file is a warning that says whose code it is.
+    this._vendored = { rel, bundle: vendoredBundle(projectRoot, relPosix, content) };
     // A benchmark is the same KIND of code as a test: a harness, not something
     // that ships. `HARNESS_DIR_RE` is the engine's single definition of that
     // (src/core/scan-scope.js) — this module used to know only about tests, so
     // zod's `packages/zod/src/v3/benchmarks/` measured the throw path 22 times
     // and was told 22 times that it had erased an error.
-    const isHarness = this._isTestPath(relPosix) || HARNESS_DIR_RE.test(relPosix);
+    const isHarness = this._isTestPath(relPosix) || HARNESS_DIR_RE.test(relPosix) || isFuzzDriver(relPosix);
     const lines = content.split(/\r?\n/);
     // Masked copy (string, regex and comment CONTENT blanked, offsets
     // preserved): every pattern below matches on it, and the structural
@@ -774,6 +821,8 @@ class ErrorSwallowModule extends BaseModule {
       }
     }
 
+    if (isStreamCancel(before)) return { guarded: true, shape: 'cleanup', context: 'a stream `.cancel()`' };
+
     // cleanup: `x.close().catch(...)` / `destroyPool(...).catch(...)`.
     const callee = this._calleeBefore(before);
     if (callee && isTeardownName(callee)) return { guarded: true, shape: 'cleanup', context: `${callee}()` };
@@ -853,6 +902,7 @@ class ErrorSwallowModule extends BaseModule {
     if (!body || body.includes(';')) return { guarded: false };
     if (SETTLE_WAIT_STMT_RE.test(body)) return { guarded: true, shape: 'tolerated-timeout' };
     if (FS_REMOVE_STMT_RE.test(body)) return { guarded: true, shape: 'cleanup', context: 'a filesystem remove' };
+    if (isSingleCall(body, STDERR_WRITE_HEAD_RE)) return { guarded: true, shape: 'best-effort-notice' };
     return { guarded: false };
   }
 
@@ -951,6 +1001,8 @@ class ErrorSwallowModule extends BaseModule {
         observer: 'the try/catch is the whole body of an anonymous async function that only awaits — a rejection observer marking the promise handled, the same standing as `.catch(noop)` on a promise held elsewhere',
         'tolerated-timeout': 'the try block is one settle-wait (`waitForLoadState` / `waitForTimeout`) - a timeout is the tolerated outcome and the page state is judged elsewhere',
         'result-return': 'the try block returns on its success paths and the code after the catch returns its own value — the caller receives the outcome',
+        'predicate-return': `the try only computes \`${guard.target}\`, a yes/no answer that starts falsy and is returned — a failed attempt reads as "no"`,
+        'best-effort-notice': 'the try block is one write to stderr — a best-effort notice; if the diagnostic channel itself is closed there is nowhere else to report it',
       }[guard.shape];
       return {
         severity: 'warning',
@@ -1054,7 +1106,8 @@ class ErrorSwallowModule extends BaseModule {
   }
 
   _flag(result, name, details) {
-    result.addCheck(name, false, details);
+    const v = this._vendored;
+    result.addCheck(name, false, v && v.bundle && details && details.file === v.rel ? asVendoredFinding(details, v.bundle) : details);
     return 1;
   }
 }

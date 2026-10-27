@@ -72,10 +72,14 @@ describe('fail-closed auth', () => {
     const g = read('website/app/api/scan/guidance/route.ts');
     assert.match(g, /_guidanceLimiter\.guard\(req\)/);
   });
-  it('chat rate limiter is module-scoped (a per-request limiter never accumulates)', () => {
+  it('chat rate limit is durable: no per-process limiter in the route, the handler takes a Postgres slot (support agent part 2)', () => {
+    // 2026-08-18 fixed a per-request limiter that never accumulated; the
+    // module-scoped one that replaced it was still per process. The support
+    // store's takeMessageSlot counts in Postgres (tests/support-store.test.js).
     const src = read('website/app/api/chat/route.ts');
-    assert.match(src, /^const _chatLimiter = _createChatLimiter\(/m);
-    assert.doesNotMatch(src, /const limiter = createLimiter\(PRESETS\.chat/);
+    assert.doesNotMatch(src, /createLimiter|_chatLimiter/);
+    const handler = read('website/app/lib/support/chat-handler.js');
+    assert.match(handler, /store\.takeMessageSlot\(sql, \{ ipKey, max: messagesPerMinute\(\), now \}\)/);
   });
   it('GitHub webhook route returns the handler status (401/503/429/400 visible in the delivery log)', () => {
     const src = read('website/app/api/webhook/route.ts');

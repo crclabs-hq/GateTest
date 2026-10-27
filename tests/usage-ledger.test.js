@@ -369,6 +369,46 @@ describe('summarizeUsage', () => {
     await assert.rejects(Ledger.summarizeUsage(fakeSql(), [], WINDOW), /accountKey is required/);
     await assert.rejects(Ledger.summarizeUsage(fakeSql(), '', WINDOW), /accountKey is required/);
   });
+
+  // The medic's own daily cap (lib/medic/budget.js) reads its spend back
+  // from this ledger by route prefix — the one per-route filter, 2026-10-24.
+  test('suitePrefix narrows the SELECT with an escaped LIKE prefix; without it the query is unchanged', async () => {
+    const withPrefix = fakeSql([[]]);
+    await Ledger.summarizeUsage(withPrefix, [EMAIL_KEY], { ...WINDOW, suitePrefix: 'medic:' });
+    const narrowed = withPrefix.queries.find((q) => q.text.startsWith('SELECT'));
+    assert.ok(narrowed.text.includes('AND suite LIKE ?'), narrowed.text);
+    assert.strictEqual(narrowed.values[3], 'medic:%');
+
+    const plain = fakeSql([[]]);
+    await Ledger.summarizeUsage(plain, [EMAIL_KEY], WINDOW);
+    const wide = plain.queries.find((q) => q.text.startsWith('SELECT'));
+    assert.ok(!wide.text.includes('suite LIKE'), 'control: no prefix, no suite clause');
+    assert.strictEqual(wide.values.length, 3);
+
+    assert.strictEqual(Ledger.likePrefixPattern('a_b%c\\'), 'a\\_b\\%c\\\\%', 'LIKE metacharacters are literal in a prefix');
+  });
+
+  // One definition of the UTC day boundary (Doctrine #4): server-spend-guard,
+  // medic/budget and admin-ops all import this one; a second copy drifts.
+  test('startOfUtcDay is defined ONCE, here, and exported', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.join(__dirname, '..');
+    const defs = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== '.next') walk(full); continue; }
+        if (!/\.(js|ts|tsx|mjs|cjs)$/.test(e.name)) continue;
+        if (/function startOfUtcDay\b|const startOfUtcDay\s*=/.test(fs.readFileSync(full, 'utf8'))) defs.push(path.relative(ROOT, full));
+      }
+    };
+    walk(path.join(ROOT, 'website', 'app'));
+    walk(path.join(ROOT, 'src'));
+    assert.deepStrictEqual(defs, ['website/app/lib/usage-ledger.js']);
+    assert.strictEqual(typeof Ledger.startOfUtcDay, 'function');
+    assert.strictEqual(Ledger.startOfUtcDay(new Date('2026-10-24T23:59:59Z')).toISOString(), '2026-10-24T00:00:00.000Z');
+  });
 });
 
 // ---------------------------------------------------------------------------

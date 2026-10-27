@@ -650,16 +650,25 @@ function aggregateUsageRows(rows, window) {
  * Totals + per-surface breakdown + per-day series for one customer over a
  * window. One grouped query (day × surface × key_owner), aggregated in JS.
  *
+ * `suitePrefix` narrows the sum to rows whose `suite` starts with it — the
+ * ONE per-route filter on this ledger (Doctrine #4), added 2026-10-24 for
+ * the medic's own daily cap: server-spend-guard.js books a server-key call
+ * with the route in `suite`, the medic rungs book under `medic:…`, and the
+ * medic reads its own spend back from these same rows rather than keeping
+ * a second ledger. Without it the query is byte-for-byte what it was.
+ *
  * @param {Function} sql
  * @param {string|string[]} accountKey   every key the caller owns
- * @param {{ from?: Date, to?: Date }} [opts]
+ * @param {{ from?: Date, to?: Date, suitePrefix?: string }} [opts]
  */
 async function summarizeUsage(sql, accountKey, opts = {}) {
   if (!sql || typeof sql !== 'function') throw new Error('sql is required');
   const keys = normaliseAccountKeys(accountKey);
   const window = resolveWindow(opts);
+  const suitePrefix = typeof opts.suitePrefix === 'string' && opts.suitePrefix !== '' ? opts.suitePrefix : null;
   await ensureSchema(sql);
-  const rows = await sql`SELECT
+  const rows = suitePrefix === null
+    ? await sql`SELECT
       to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
       surface,
       key_owner,
@@ -676,6 +685,25 @@ async function summarizeUsage(sql, accountKey, opts = {}) {
       AND occurred_at >= ${window.from.toISOString()}
       AND occurred_at <= ${window.to.toISOString()}
     GROUP BY 1, 2, 3
+    ORDER BY 1 ASC`
+    : await sql`SELECT
+      to_char(date_trunc('day', occurred_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+      surface,
+      key_owner,
+      COUNT(*)::int AS events,
+      COALESCE(SUM(modules_run), 0)::bigint AS modules_run,
+      COALESCE(SUM(findings_total), 0)::bigint AS findings_total,
+      COALESCE(SUM(findings_blocking), 0)::bigint AS findings_blocking,
+      COALESCE(SUM(ai_calls), 0)::bigint AS ai_calls,
+      COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
+      COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
+      COALESCE(SUM(usd_estimated), 0)::double precision AS usd_estimated
+    FROM usage_events
+    WHERE account_key = ANY(${keys})
+      AND occurred_at >= ${window.from.toISOString()}
+      AND occurred_at <= ${window.to.toISOString()}
+      AND suite LIKE ${likePrefixPattern(suitePrefix)}
+    GROUP BY 1, 2, 3
     ORDER BY 1 ASC`;
   const agg = aggregateUsageRows(rows || [], window);
   return {
@@ -684,6 +712,14 @@ async function summarizeUsage(sql, accountKey, opts = {}) {
     bySurface: agg.bySurface,
     series: agg.series,
   };
+}
+
+/**
+ * `prefix%` with LIKE's own metacharacters escaped (Doctrine #5: a prefix
+ * is a prefix, not a pattern — `medic:` must not match `medicX`).
+ */
+function likePrefixPattern(prefix) {
+  return `${String(prefix).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 }
 
 function resolveWindow(opts) {
@@ -946,6 +982,8 @@ module.exports = {
   usageEventForLocalRecord,
   recordLocalSurfaceUsage,
   parseUsageWindow,
+  startOfUtcDay,
+  likePrefixPattern,
   aggregateUsageRows,
   summarizeUsage,
   listUsage,

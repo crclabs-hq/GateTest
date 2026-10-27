@@ -41,9 +41,14 @@ The base image is pinned to a Node minor and its digest
 (`node:22.23.2-alpine@sha256:…`). To bump: `docker pull node:22-alpine`,
 read the version and digest, change both in the `FROM` line.
 
-`.github/workflows/docker-build.yml` builds the image (no push) on every PR
-that touches the Dockerfile, the website, the engine or the scripts, and
-every Monday, then starts it and waits for `/api/health`.
+`.gluecron/workflows/docker-build.yml` builds the image (no push), starts it
+and waits for `/api/health` — on dispatch only (its weekly schedule was removed
+2026-10-26: every scheduled run was red by design and failed in about 5 s), and
+red by design until a Gluecron runner carries the `docker` label
+(`docs/ops/off-github.md`, row `docker-build.yml`, `G-DOCKER`). Until
+2026-10-08 the GitHub original also ran on every PR touching the
+Dockerfile, the website, the engine or the scripts; that PR trigger is
+restored when a docker runner exists.
 
 ## Environment variables
 

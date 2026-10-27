@@ -1,18 +1,20 @@
 /**
  * GateTest Cache - Skips re-checking unchanged files.
  * Uses content hashes (SHA-256) to detect changes.
- * Cache is stored in .gatetest/cache.json.
+ * Cache is stored in <artifact root>/cache.json (`.gatetest/` by default —
+ * see src/core/report-paths.js).
  */
 
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
+const { resolveMemoryRoot, artifactsDisabled } = require('./report-paths');
 const crypto = require('crypto');
 
 class GateTestCache {
   constructor(projectRoot) {
     this.projectRoot = projectRoot;
-    this.cachePath = path.join(projectRoot, '.gatetest', 'cache.json');
+    this.cachePath = path.join(resolveMemoryRoot(projectRoot), 'cache.json');
     this.cache = this._load();
   }
 
@@ -63,9 +65,11 @@ class GateTestCache {
   }
 
   /**
-   * Save cache to disk.
+   * Save cache to disk — the artifact root (`report-paths.js`); nothing
+   * under --no-artifacts.
    */
   save() {
+    if (artifactsDisabled()) return;
     const dir = path.dirname(this.cachePath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });

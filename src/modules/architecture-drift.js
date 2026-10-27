@@ -20,7 +20,7 @@
 
 'use strict';
 
-const { execSync } = require('child_process');
+const { gitSync } = require('../core/hosted-mode');
 const https  = require('https');
 const fs     = require('fs');
 const path   = require('path');
@@ -74,10 +74,12 @@ function callAnthropic(apiKey, systemPrompt, userMessage) {
   });
 }
 
-function safeExec(cmd, cwd) {
+// argv through the hosted guard (GT-3.11): a hosted scan holds git to the
+// allow-list and a scrubbed environment; `hosted` is explicit, never global.
+function safeGit(args, cwd, hosted) {
   try {
-    return execSync(cmd, { encoding: 'utf-8', timeout: 15000, cwd, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
-  } catch { return ''; }
+    return gitSync(args, { hosted, encoding: 'utf-8', timeout: 15000, cwd, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  } catch { return ''; } // error-ok — no repo, no parent commit or a refused call: no diff to read, reported as skipped below
 }
 
 // ─── doc loader ───────────────────────────────────────────────────────────
@@ -154,8 +156,9 @@ class ArchitectureDrift extends BaseModule {
     }
 
     // Get diff
-    let diff = safeExec('git diff HEAD~1..HEAD', projectRoot);
-    if (!diff) diff = safeExec('git diff --staged', projectRoot);
+    const hosted = this.hosted === true;
+    let diff = safeGit(['diff', 'HEAD~1..HEAD'], projectRoot, hosted);
+    if (!diff) diff = safeGit(['diff', '--staged'], projectRoot, hosted);
 
     if (!diff || diff.trim().length < 30) {
       result.addCheck('architecture-drift:no-diff', true, {

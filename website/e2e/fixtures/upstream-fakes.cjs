@@ -23,25 +23,20 @@
  * It switches on only when all three hold: GATETEST_E2E_FAKE_UPSTREAMS=1,
  * the site's own URL (NEXT_PUBLIC_BASE_URL) is localhost, and DATABASE_URL
  * names a host under the reserved `.invalid` TLD, which no real database can
- * have. So a local `next start` of a test build can use it, and a real box
- * never can, whatever else is set. Nothing here ships: it lives under e2e/
+ * have (fixture-server.cjs, the one definition of that rule). So a local
+ * `next start` of a test build can use it, and a real box never can,
+ * whatever else is set. Nothing here ships: it lives under e2e/
  * and no app code imports it.
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- a --require preload must be CommonJS
 const fs = require('fs');
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- a --require preload must be CommonJS
+const { isFixtureServer } = require('./fixture-server.cjs');
 
-function localTestServer() {
-  try {
-    const site = new URL(process.env.NEXT_PUBLIC_BASE_URL || '');
-    const db = new URL(process.env.DATABASE_URL || '');
-    return ['localhost', '127.0.0.1'].includes(site.hostname) && db.hostname.endsWith('.invalid');
-  } catch {
-    return false;
-  }
-}
-
-const ON = process.env.GATETEST_E2E_FAKE_UPSTREAMS === '1' && localTestServer();
+// The localhost + `.invalid` rule lives in fixture-server.cjs (one definition,
+// shared with e2e-env.ts, which mints the throwaway admin password by it).
+const ON = process.env.GATETEST_E2E_FAKE_UPSTREAMS === '1' && isFixtureServer(process.env);
 
 const GITHUB_USER = { login: 'e2e-octo', email: 'octo@e2e.test' };
 const DB_FILE = process.env.GATETEST_E2E_FAKE_DB_FILE || '';

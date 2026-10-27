@@ -32,47 +32,80 @@
 
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const core = require('../lib/ai-ci-fixer-core');
 const diagnoseLib = require('../lib/ai-ci-fixer-diagnose');
+const proofLib = require('../lib/ai-ci-fixer-proof');
 
-// Flywheel layers — try deterministic fixes BEFORE paying for Claude.
-// Imports are wrapped because they live under website/app/lib/ which may
-// not exist in every checkout (e.g. test contexts that stub the script).
-function loadFlywheel() {
+// Flywheel layers: deterministic fixers tried BEFORE paying for Claude, plus
+// the two layers that learn from a Claude win.
+//
+//   distill   - src/core/auto-distill.js: turns a templatey Claude fix into a
+//               recipe in the local store and, when GATETEST_RECIPE_STORE_URL
+//               is set (the Action's share-learnings / recipe-store-url
+//               inputs), PUTs it to that store.
+//   telemetry - src/core/fix-telemetry.js: which layer handled each attempt.
+//   astFixer / ruleFixer - website/app/lib (AST needs @babel/*). NOT shipped.
+//
+// distill and telemetry live in src/core, which ships in @gatetest/cli, so
+// they load here on every install. The AST and rule fixers stay out: this
+// file ships in the tarball and must not reach into website/ (KI #74: a
+// wrapped require of a file that is not there turned "not installed" into
+// "found nothing" for months; tests/lib-shims.test.js guards it). A caller
+// that has them injects them as `deps.flywheel`; tryFlywheel skips a layer
+// that is absent and the log says so.
+const DETERMINISTIC_NOT_SHIPPED = 'flywheel: AST and rule fixers not run (they live in website/app/lib, which @gatetest/cli does not ship); recipe distill + telemetry are on';
+
+// Local recipe store. Outside the repo on purpose: openFixPr runs `git add -A`,
+// so a store under the working tree would be committed into the fix PR.
+function defaultRecipeStorePath() {
+  return path.join(os.homedir(), '.gatetest', 'recipes', 'ci-fix-recipes.json');
+}
+
+function loadFlywheel({ recipeStorePath } = {}) {
+  let distill, telemetry;
   try {
-    const astFixer  = require('../website/app/lib/ast-fixer');
-    const ruleFixer = require('../website/app/lib/rule-based-fixer');
-    const distill   = require('../website/app/lib/auto-distill');
-    const telemetry = require('../website/app/lib/fix-telemetry');
-    // ast-fixer lazy-loads @babel/parser inside getBabel(). The module
-    // require above doesn't surface that — verify here so callers can
-    // trust `available: true` means the AST path will actually run.
-    try {
-      require.resolve('@babel/parser');
-      require.resolve('@babel/traverse');
-      require.resolve('@babel/generator');
-    } catch (_e) {
-      core.logErr('flywheel layers loaded but @babel/* not resolvable — falling back to Claude-only', _e);
-      return { available: false };
-    }
-    return { astFixer, ruleFixer, distill, telemetry, available: true };
+    distill   = require('../src/core/auto-distill');
+    telemetry = require('../src/core/fix-telemetry');
   } catch (err) {
-    core.logErr('flywheel layers not available — falling back to Claude-only', err);
-    return { available: false };
+    // src/core ships beside this file; reaching here is a broken install,
+    // not "nothing to learn". Say so instead of returning a quiet empty.
+    core.logErr('flywheel: src/core/auto-distill or fix-telemetry failed to load; recipe distill and telemetry OFF', err);
+    return { available: false, reason: `flywheel not run: src/core failed to load (${err && err.message})` };
   }
+  return {
+    available: true,
+    astFixer: null,
+    ruleFixer: null,
+    distill,
+    telemetry,
+    recipeStorePath: recipeStorePath || defaultRecipeStorePath(),
+    reason: DETERMINISTIC_NOT_SHIPPED,
+  };
 }
 
 const USAGE = `\
 ai-ci-fixer — watches for failing CI runs and proposes a Claude-generated fix.
 
 Usage:
-  node scripts/ai-ci-fixer.js
+  gatetest ci-fix                          log mode: repair a FAILED workflow run
+  gatetest ci-fix --from-report [<path>]   report mode: repair the blocking findings
+                                           of a gate report (what action.yml runs)
+  node scripts/ai-ci-fixer.js              (same code, from a source checkout)
 
 Environment:
   ANTHROPIC_API_KEY   Required. If missing, the fixer exits 0 (disabled).
-  GITHUB_TOKEN        Required.
+  GITHUB_TOKEN        Required — the job token of the git host.
   GITHUB_REPOSITORY   owner/repo
-  WORKFLOW_RUN_ID     Numeric id of the failed workflow run.
+  GITHUB_API_URL      The git host's REST API (GitHub or Gluecron), or
+                      GITHUB_SERVER_URL to derive it. Neither → disabled.
+  WORKFLOW_RUN_ID     Log mode: numeric id of the failed workflow run.
+                      Report mode: optional (GITHUB_RUN_ID names the branch).
+  GATETEST_FIX_REPORT Report mode without the flag: path to the gate's JSON
+                      report (default .gatetest/reports/gatetest-report-latest.json
+                      when the flag is given with no path).
+  GATETEST_FIX_SUITE  Report mode: suite the verification re-run uses
+                      (the Action passes its own suite input; default quick).
   MAX_FIX_ATTEMPTS    Default 3.
   CLAUDE_MODEL        Default ${core.DEFAULT_MODEL}.
 
@@ -91,10 +124,10 @@ The fixer NEVER blocks CI. On any error it logs and exits 0.
  * If all 10 attempts are taken, we return `{ status: 'all-branches-taken' }`
  * and let the orchestrator open a fallback issue instead.
  */
-async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, model, baseRef, git: _git, transport, diagnosis, patches }) {
+async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, model, baseRef, git: _git, transport, apiBase, diagnosis, patches, proofMarkdown, unstage = [] }) {
   // Pick a non-colliding branch name first. If every attempt slot is taken,
   // bail out gracefully so the caller can open an issue.
-  const free = await core.findFreeBranchName({ token, repo, baseRunId: runId, transport });
+  const free = await core.findFreeBranchName({ token, repo, baseRunId: runId, transport, apiBase });
   if (!free) {
     core.log(`branch ai-fix/${runId} and all attempt-2..${core.MAX_BRANCH_ATTEMPTS} variants are taken — giving up on PR`);
     return { status: 'all-branches-taken' };
@@ -112,6 +145,9 @@ async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, mode
 
   const add = _git(['add', '-A']);
   if (!add.ok) core.logErr('git add failed', new Error(add.stderr));
+  // Report mode runs in the customer's checkout, where the gate has just
+  // written its own reports under .gatetest/. They are not part of the fix.
+  for (const dir of unstage) _git(['reset', '-q', '--', dir]);
 
   const commit = _git(['commit', '-m', `AI CI-fixer: repair workflow run ${runUrl} (attempt ${attempt})`]);
   if (!commit.ok) {
@@ -141,8 +177,8 @@ async function openFixPr({ token, repo, runId, runUrl, logExcerpt, attempt, mode
   const prResp = await core.createPullRequest({
     token, repo, head: branch, base: baseRef || 'main',
     title: `${titlePrefix}AI CI-fixer: repair workflow run #${runId}${titleSuffix}`,
-    body:  core.buildPrBody({ runUrl, logExcerpt, attempt, model, diagnosis, patches }),
-    opts:  { transport },
+    body:  core.buildPrBody({ runUrl, logExcerpt, attempt, model, diagnosis, patches, proofMarkdown }),
+    opts:  { transport, apiBase },
   });
   // GitHub returns 201 on a freshly-created PR. Anything else (401 invalid
   // token, 403 missing `pull-requests: write` scope, 422 head ref not found /
@@ -183,18 +219,34 @@ function issuesFromLog(logExcerpt, filePath) {
   return lines.slice(0, 80);
 }
 
+// A deterministic layer counts only when its entry point is a function: the
+// shipped default has neither (both null), and an injected caller may have one.
+function astLayer(flywheel) {
+  const a = flywheel && flywheel.astFixer;
+  return a && typeof a.applyAstTransforms === 'function' ? a : null;
+}
+function ruleLayer(flywheel) {
+  const r = flywheel && flywheel.ruleFixer;
+  return r && typeof r.tryRuleBasedFix === 'function' ? r : null;
+}
+function hasDeterministicLayer(flywheel) {
+  return !!(flywheel && flywheel.available && (astLayer(flywheel) || ruleLayer(flywheel)));
+}
+
 /**
  * Try deterministic flywheel layers (AST + Rule) per-file BEFORE Claude.
  * Returns the patch list (possibly empty) and a flag of whether any
  * layer fired. Telemetry is recorded for every attempt regardless of
- * outcome — see `website/app/lib/fix-telemetry.js`.
+ * outcome — see `src/core/fix-telemetry.js`.
  *
  * Each failing file is tried independently. A win on one file is kept
  * even if other files still need Claude — the orchestrator concatenates
  * the deterministic wins with the eventual Claude patches.
  */
 function tryFlywheel({ files, repoRoot, flywheel, logExcerpt }) {
-  if (!flywheel || !flywheel.available) return { patches: [], filesHandled: new Set() };
+  if (!hasDeterministicLayer(flywheel)) return { patches: [], filesHandled: new Set() };
+  const astFixer  = astLayer(flywheel);
+  const ruleFixer = ruleLayer(flywheel);
 
   const patches = [];
   const filesHandled = new Set();
@@ -212,10 +264,10 @@ function tryFlywheel({ files, repoRoot, flywheel, logExcerpt }) {
     // is right for curated issue lists but wrong for raw log excerpts.
     // Here we accept any successfully applied transform, regardless of
     // how many log lines were "unhandled" — those are noise, not bugs.
-    if (flywheel.astFixer.isJsOrTs && flywheel.astFixer.isJsOrTs(filePath)) {
+    if (astFixer && astFixer.isJsOrTs && astFixer.isJsOrTs(filePath)) {
       const t0 = Date.now();
       try {
-        const ast = flywheel.astFixer.applyAstTransforms(content, filePath, issues);
+        const ast = astFixer.applyAstTransforms(content, filePath, issues);
         if (ast && ast.content !== content && ast.handled && ast.handled.length > 0) {
           patches.push({ file: f.path, content: ast.content, source: 'flywheel/ast' });
           filesHandled.add(f.path);
@@ -231,9 +283,10 @@ function tryFlywheel({ files, repoRoot, flywheel, logExcerpt }) {
     }
 
     // Rule layer — language-agnostic regex.
+    if (!ruleFixer) continue;
     const t0 = Date.now();
     try {
-      const fixed = flywheel.ruleFixer.tryRuleBasedFix(content, filePath, issues);
+      const fixed = ruleFixer.tryRuleBasedFix(content, filePath, issues);
       if (fixed && fixed !== content) {
         patches.push({ file: f.path, content: fixed, source: 'flywheel/rule' });
         filesHandled.add(f.path);
@@ -252,37 +305,79 @@ function tryFlywheel({ files, repoRoot, flywheel, logExcerpt }) {
 }
 
 function recordTelemetry(flywheel, entry) {
+  if (!flywheel || !flywheel.available || !flywheel.telemetry) return;
   try { flywheel.telemetry.recordFixAttempt({ ...entry, issueRuleKey: 'ci-failure', module: 'ai-ci-fixer' }); }
   catch { /* error-ok — telemetry is best-effort; the fix result is already returned */ }
 }
 
 /**
- * After a successful Claude fix, distill it into a recipe so the next
+ * After a Claude fix passes the gate, distill it into a recipe so the next
  * time the same pattern fires, the recipe-store layer can serve it for
  * free. Honest scope: only distills when the diff is "templatey" per
- * the auto-distill heuristic.
+ * the auto-distill heuristic. When GATETEST_RECIPE_STORE_URL is set in `env`,
+ * auto-distill also PUTs each NEW recipe there; this resolves once every such
+ * push has settled (each bounded by recipe-store-remote's own 10 s timeout),
+ * because `gatetest ci-fix` calls process.exit as soon as the fixer returns
+ * and would otherwise kill the PUT mid-flight. Never rejects.
+ *
+ * @returns {Promise<{ written: number, pushed: number, synced: number }>}
  */
-function distillClaudeWins(flywheel, patches, originalContents, model) {
-  if (!flywheel || !flywheel.available || !flywheel.distill) return;
+async function distillClaudeWins(flywheel, patches, originalContents, model, env) {
+  const tally = { written: 0, pushed: 0, synced: 0 };
+  if (!flywheel || !flywheel.available || !flywheel.distill) return tally;
+  const pending = [];
   for (const p of patches) {
     const original = originalContents[p.file];
     if (!original) continue;
     try {
-      flywheel.distill.distillClaudeFix({
+      const r = flywheel.distill.distillClaudeFix({
         issue: { ruleKey: 'ci-failure', module: 'ai-ci-fixer', file: p.file },
         originalContent: original,
         patchedContent: p.content,
+        // Without a store path distillClaudeFix returns 'no-store-path' and
+        // writes nothing, which is what every call here did before.
+        recipeStorePath: flywheel.recipeStorePath,
+        originalModel: model,
         provenance: { originalModel: model, originalRuleKey: 'ci-failure' },
+        env: env || process.env,
       });
+      if (r && r.written) tally.written += 1;
+      if (r && r.remoteSync && typeof r.remoteSync.then === 'function') {
+        tally.pushed += 1;
+        pending.push(Promise.resolve(r.remoteSync).then((ok) => { if (ok) tally.synced += 1; }, () => {})); // error-ok: remoteSync never rejects; this keeps one bad push from failing the tally
+      }
     } catch (err) {
       core.logErr(`auto-distill on ${p.file}`, err);
     }
   }
+  if (pending.length) await Promise.all(pending);
+  if (tally.written || tally.pushed) {
+    core.log(`auto-distill: ${tally.written} new recipe(s)` + (tally.pushed ? `; recipe store accepted ${tally.synced}/${tally.pushed}` : ''));
+  }
+  return tally;
+}
+
+/**
+ * A green gate is not yet a fix (MOVE 8): judge the patches with the
+ * fake-fix detector. A symptom patch — the gate went green because a test
+ * was skipped or a catch was emptied — is rolled back and the attempt fails
+ * with the reason; it never reaches a PR. Returns the attempt result.
+ */
+function judgeGreenAttempt({ patches, gate, originalContents, attempt, deps, extra = {} }) {
+  const verdict = proofLib.judgePatches(patches, originalContents);
+  if (verdict.withheld.length > 0) {
+    deps.git(['checkout', '--', '.']);
+    const why = verdict.withheld.map((w) => `${w.file}: ${w.reason}`).join('; ');
+    core.log(`attempt ${attempt}: gate green but the patch is a symptom patch — withheld (${why})`);
+    return { ok: false, patches, gate, error: new Error(`Symptom patch withheld on attempt ${attempt}: ${why}`) };
+  }
+  return { ok: true, patches, gate, fixProof: verdict.proof, ...extra };
 }
 
 /**
  * Try one fix-attempt: flywheel deterministic layers → Claude (if needed)
- * → apply → run gate. Returns { ok, patches, gate, response, error }.
+ * → apply → run gate → symptom-patch check. Returns { ok, patches, gate,
+ * fixProof, error }.
  */
 async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
   // Capture original contents per-file for auto-distill after a Claude win.
@@ -292,7 +387,7 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
   // ── Layer 1+2: flywheel (AST + Rule) ──
   let allPatches = [];
   let claudeNeeded = files;
-  if (deps.flywheel && deps.flywheel.available) {
+  if (hasDeterministicLayer(deps.flywheel)) {
     const flywheelResult = tryFlywheel({ files, repoRoot: deps.repoRoot, flywheel: deps.flywheel, logExcerpt });
     allPatches = flywheelResult.patches;
     claudeNeeded = files.filter((f) => !flywheelResult.filesHandled.has(f.path));
@@ -304,7 +399,10 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
       const written = core.applyPatches(allPatches, deps.repoRoot);
       core.log(`attempt ${attempt}: applied ${written.length} flywheel patch(es), no Claude call`);
       const gateResult = deps.gate();
-      if (gateResult.ok) return { ok: true, patches: allPatches, gate: gateResult, flywheelOnly: true };
+      if (gateResult.ok) {
+        const judged = judgeGreenAttempt({ patches: allPatches, gate: gateResult, originalContents, attempt, deps, extra: { flywheelOnly: true } });
+        if (judged.ok) return judged;
+      }
       // Flywheel patches didn't make the gate green — roll back and fall through to Claude on ALL files.
       deps.git(['checkout', '--', '.']);
       allPatches = [];
@@ -314,10 +412,10 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
   }
 
   // ── Layer 4: Claude ──
-  // Note: we don't have a recipe-store layer wired here yet (the recipe
-  // layer needs the gate's structured findings, which the CI log doesn't
-  // give us). Recipe-store activation comes from website/app/lib/try-fix
-  // when called from the scan/fix route — see auto-distill flow above.
+  // Note: recipes are WRITTEN from here (distillClaudeWins below) but not
+  // READ back yet: replaying one needs the gate's structured findings, which
+  // the CI log doesn't give us. The scan/fix route (website/app/lib/try-fix)
+  // and `gatetest --fix` (src/core/cli-fix-orchestrator) are the readers.
   const user = core.buildClaudePrompt(logExcerpt, claudeNeeded);
   let responseText;
   const t0 = Date.now();
@@ -362,47 +460,104 @@ async function tryAttempt({ cfg, files, logExcerpt, attempt, deps }) {
 
   const gateResult = deps.gate();
 
-  // Auto-distill Claude wins regardless of gate outcome — even partial
-  // wins teach the flywheel. The distiller's templatey-heuristic decides
-  // what's worth keeping.
+  // Distill only a Claude fix the gate passed. Recipes are really written
+  // now and, with share-learnings on, PUT to a store other repos read; a
+  // patch that left the gate red is not a fix to teach anyone. Awaited so
+  // the PUT finishes before `gatetest ci-fix` exits the process.
   if (claudePatches.length > 0) {
-    distillClaudeWins(deps.flywheel, claudePatches, originalContents, cfg.model);
+    if (gateResult.ok) await distillClaudeWins(deps.flywheel, claudePatches, originalContents, cfg.model, deps.env);
     recordTelemetry(deps.flywheel, { layer: 'claude', success: gateResult.ok, file: '<batch>', durationMs: Date.now() - t0, model: cfg.model });
   }
 
-  return { ok: gateResult.ok, patches, gate: gateResult };
+  if (!gateResult.ok) return { ok: false, patches, gate: gateResult };
+  return judgeGreenAttempt({ patches, gate: gateResult, originalContents, attempt, deps });
 }
 
-// ── Orchestrator ────────────────────────────────────────────────────────────
+// ── Failure-set sources ─────────────────────────────────────────────────────
 
 /**
- * End-to-end orchestrator. All branches return cleanly — the fixer NEVER
- * blocks CI. Returns {status, reason} for callers/tests.
+ * Report mode: load the gate report and build the failure set from its
+ * blocking findings. Returns `{ status }` (exit 0, with the line that says
+ * why nothing was attempted) or the source for the shared fix loop.
  */
-async function runFixer(deps = {}) {
-  const env       = deps.env       || process.env;
-  const repoRoot  = deps.repoRoot  || process.cwd();
-  const transport = deps.transport || null;
-  const _git      = deps.git       || ((args, opts) => core.git(args, repoRoot, { ...opts, runner: deps.runner }));
-  const _gate     = deps.gate      || ((opts) => core.runGate(repoRoot, { ...opts, runner: deps.runner }));
-  const _callClaude = deps.callClaude || core.callClaude;
-
-  const cfg = core.readEnv(env);
-  if (!cfg.ok) {
-    core.log(cfg.reason);
-    return { status: 'disabled', reason: cfg.reason };
+function reportSource({ reportPath, repoRoot, env = process.env }) {
+  const resolved = reportPath === true ? core.defaultReportPath(repoRoot) : reportPath;
+  const shown = path.relative(repoRoot, path.resolve(repoRoot, resolved)) || resolved;
+  const loaded = core.loadReportFindings(resolved, repoRoot);
+  if (loaded.state === 'not-checked') {
+    core.log(`not checked: ${loaded.reason} — nothing to repair from`);
+    return { status: 'no-report', reason: loaded.reason };
   }
+  const fresh = core.checkReportFresh(resolved, repoRoot, env);
+  if (fresh.state === 'stale') {
+    core.log(`not checked: ${fresh.reason} — nothing to repair from`);
+    return { status: 'stale-report', reason: fresh.reason };
+  }
+  if (fresh.state === 'unknown') core.log(`report age not checked: ${fresh.reason}`);
+  if (loaded.state === 'clean') {
+    core.log(`gate report ${shown} has no blocking findings — nothing to repair, no model call made`);
+    return { status: 'no-blocking-findings' };
+  }
+  const set = core.failureSetFromFindings(loaded.findings);
+  core.log(`gate report ${shown}: ${loaded.findings.length} blocking finding(s) in ${set.files.length} file(s)`);
+  if (set.repoWide > 0) core.log(`${set.repoWide} repo-wide finding(s) name no file and cannot be patched by file — left for a human`);
+  if (set.filesBeyondCap > 0) core.log(`${set.filesBeyondCap} more file(s) with blocking findings are not attempted this run (cap ${core.MAX_REPORT_FILES} files)`);
+  const files = core.readFilesForClaude(set.files, repoRoot);
+  if (files.length === 0) {
+    core.log('no readable file named by a blocking finding — exiting 0');
+    return { status: 'no-files' };
+  }
+  return { reportPath: shown, logExcerpt: set.logExcerpt, files };
+}
 
-  core.log(`starting fixer for ${cfg.repo} run #${cfg.runId} (model: ${cfg.model}, maxAttempts: ${cfg.maxAttempts})`);
+/**
+ * pull_request events: `actions/checkout` leaves the MERGE ref checked out, so
+ * the fix branch must be cut from the PR's own head commit or the fix PR would
+ * carry the base branch's changes. Move the tree to that commit (fetching it
+ * if the shallow checkout lacks it) and keep only the files whose content is
+ * identical there: a finding's line came from the merge ref, and a file the
+ * base side also changed cannot take the patch cleanly. Never throws.
+ *
+ * @returns {{ state: 'on-head'|'moved'|'not-checked', files: object[], origSha?: string, reason?: string }}
+ */
+function moveToPrHead({ head, files, repoRoot, git }) {
+  const cur = git(['rev-parse', 'HEAD']);
+  const origSha = (cur.stdout || '').trim();
+  if (!cur.ok || !origSha) return { state: 'not-checked', files: [], reason: 'could not read the checked-out commit' };
+  if (origSha === head.sha) return { state: 'on-head', files, origSha };
+  if (!git(['cat-file', '-e', `${head.sha}^{commit}`]).ok) {
+    const fetched = git(['fetch', '--no-tags', '--depth=1', 'origin', head.sha]);
+    if (!fetched.ok) return { state: 'not-checked', files: [], reason: `could not fetch the PR head ${head.sha.slice(0, 12)} (${(fetched.stderr || '').trim().slice(0, 200)})` };
+  }
+  const merged = new Map(files.map((f) => [f.path, f.content]));
+  const co = git(['checkout', '-q', '--detach', head.sha]);
+  if (!co.ok) return { state: 'not-checked', files: [], reason: `could not check out the PR head ${head.sha.slice(0, 12)} (${(co.stderr || '').trim().slice(0, 200)})` };
+  const onHead = core.readFilesForClaude(files.map((f) => f.path), repoRoot);
+  const kept = onHead.filter((f) => merged.get(f.path) === f.content);
+  for (const f of files) {
+    if (!kept.some((k) => k.path === f.path)) core.log(`not attempted: ${f.path} differs between the merge ref and the PR head (the base branch changed it), so the finding's line may not match and the patch may not apply cleanly`);
+  }
+  return { state: 'moved', files: kept, origSha };
+}
 
-  // Fetch run + logs
+/** Run url + base branch for a report-mode PR, from the job's own env — no run fetch. */
+function withRunInfo(source, cfg, env) {
+  return {
+    ...source,
+    runUrl:  cfg.serverUrl ? `${cfg.serverUrl}/${cfg.repo}/actions/runs/${cfg.runId}` : `run #${cfg.runId}`,
+    baseRef: env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || 'main',
+  };
+}
+
+/** Log mode: fetch the failed run's log and pick the failing files from it. */
+async function logSource({ cfg, repoRoot, transport }) {
   let runResp, logsResp;
   try {
-    runResp = await core.fetchWorkflowRun(cfg.token, cfg.repo, cfg.runId, { transport });
+    runResp = await core.fetchWorkflowRun(cfg.token, cfg.repo, cfg.runId, { transport, apiBase: cfg.apiBase });
     if (core.isRateLimited(runResp)) { core.log('GitHub API rate-limited — exiting 0'); return { status: 'rate-limited' }; }
     if (runResp.status !== 200)      { core.log(`could not fetch run (${runResp.status}) — exiting 0`); return { status: 'no-run' }; }
 
-    logsResp = await core.fetchWorkflowLogs(cfg.token, cfg.repo, cfg.runId, { transport });
+    logsResp = await core.fetchWorkflowLogs(cfg.token, cfg.repo, cfg.runId, { transport, apiBase: cfg.apiBase });
     if (logsResp && logsResp.response && core.isRateLimited(logsResp.response)) {
       core.log('GitHub API rate-limited fetching logs — exiting 0');
       return { status: 'rate-limited' };
@@ -412,7 +567,10 @@ async function runFixer(deps = {}) {
     return { status: 'github-error' };
   }
 
-  const runUrl     = runResp.body?.html_url || `https://github.com/${cfg.repo}/actions/runs/${cfg.runId}`;
+  // The host's own link first; else built on the job's server URL — never
+  // a link to a host other than the one this run lives on.
+  const runUrl     = runResp.body?.html_url
+    || (cfg.serverUrl ? `${cfg.serverUrl}/${cfg.repo}/actions/runs/${cfg.runId}` : `run #${cfg.runId}`);
   const logExcerpt = core.tailLines(logsResp.text || '', core.MAX_LOG_LINES);
 
   // Identify failing files
@@ -423,13 +581,92 @@ async function runFixer(deps = {}) {
     core.log('no readable failing files identified — exiting 0');
     return { status: 'no-files' };
   }
+  return { runUrl, logExcerpt, files, baseRef: runResp.body?.head_branch || 'main' };
+}
+
+// ── Orchestrator ────────────────────────────────────────────────────────────
+
+/**
+ * End-to-end orchestrator. All branches return cleanly — the fixer NEVER
+ * blocks CI. Returns {status, reason} for callers/tests.
+ */
+async function runFixer(deps = {}) {
+  const ctx = {};
+  try { return await runFixerCore(deps, ctx); }
+  finally { if (ctx.restore) ctx.restore(); }
+}
+
+async function runFixerCore(deps, ctx) {
+  const env       = deps.env       || process.env;
+  const repoRoot  = deps.repoRoot  || process.cwd();
+  const transport = deps.transport || null;
+  const _git      = deps.git       || ((args, opts) => core.git(args, repoRoot, { ...opts, runner: deps.runner }));
+  let   _gate     = deps.gate      || ((opts) => core.runGate(repoRoot, { ...opts, runner: deps.runner }));
+  const _callClaude = deps.callClaude || core.callClaude;
+
+  // Report mode (KI #120): the failure set is the gate's own report, not a
+  // CI log. The Action's job is still in progress, so there is no failed-job
+  // log to fetch. Everything after this block is shared by both modes.
+  const reportPath = deps.fromReport !== undefined ? deps.fromReport : (env.GATETEST_FIX_REPORT || null);
+  const reportMode = Boolean(reportPath);
+  let source;
+  let reportGateInfo;
+  if (reportMode) {
+    source = reportSource({ reportPath, repoRoot, env });
+    if (source.status) return source;
+  }
+  const cfg = core.readEnv(env, { reportMode });
+  if (!cfg.ok) {
+    core.log(cfg.reason);
+    return { status: 'disabled', reason: cfg.reason };
+  }
+  if (reportMode) {
+    core.log(`starting fixer for ${cfg.repo} from gate report ${source.reportPath} (model: ${cfg.model}, maxAttempts: ${cfg.maxAttempts})`);
+    source = withRunInfo(source, cfg, env);
+    const prHead = core.readPullRequestHead(env);
+    const refusal = core.forkRefusal(prHead);
+    if (refusal) {
+      core.log(refusal);
+      return { status: 'fork-pr', reason: refusal };
+    }
+    if (prHead) {
+      const moved = moveToPrHead({ head: prHead, files: source.files, repoRoot, git: _git });
+      if (moved.state === 'not-checked') {
+        core.log(`not checked: ${moved.reason} — no fix branch is cut from the merge ref`);
+        return { status: 'pr-head-unavailable', reason: moved.reason };
+      }
+      if (moved.state === 'moved') {
+        core.log(`fix branch is cut from the PR head ${prHead.sha.slice(0, 12)}, not the merge ref ${moved.origSha.slice(0, 12)}`);
+        ctx.restore = () => {
+          const back = _git(['checkout', '-q', '--detach', moved.origSha]);
+          if (!back.ok) core.log(`workspace left on the PR head: could not return to ${moved.origSha.slice(0, 12)} (${(back.stderr || '').trim().slice(0, 120)})`);
+        };
+      }
+      if (moved.files.length === 0) return { status: 'no-files' };
+      source = { ...source, files: moved.files, baseRef: prHead.ref };
+    }
+    reportGateInfo = proofLib.reportGate(env.GATETEST_FIX_SUITE, source.files.map((f) => f.path));
+    if (!deps.gate) _gate = () => core.runReportGate(repoRoot, { files: source.files.map((f) => f.path), suite: env.GATETEST_FIX_SUITE || 'quick', runner: deps.runner });
+  } else {
+    core.log(`starting fixer for ${cfg.repo} run #${cfg.runId} (model: ${cfg.model}, maxAttempts: ${cfg.maxAttempts})`);
+    source = await logSource({ cfg, repoRoot, transport });
+    if (source.status) return source;
+  }
+  const { runUrl, logExcerpt, files, baseRef } = source;
 
   // Attempt loop — wire the flywheel so deterministic layers fire BEFORE
   // paying for Claude. Tests can override via `deps.flywheel`.
-  const flywheel = deps.flywheel !== undefined ? deps.flywheel : loadFlywheel();
+  const flywheel = deps.flywheel !== undefined ? deps.flywheel : loadFlywheel({ recipeStorePath: deps.recipeStorePath });
+  if (!flywheel || !flywheel.available) core.log((flywheel && flywheel.reason) || 'flywheel not run');
+  else if (!hasDeterministicLayer(flywheel)) core.log(flywheel.reason || DETERMINISTIC_NOT_SHIPPED);
+  if (flywheel && flywheel.available && flywheel.distill) {
+    core.log(env.GATETEST_RECIPE_STORE_URL
+      ? 'auto-distill: on; new recipes sync to the recipe store (GATETEST_RECIPE_STORE_URL)'
+      : 'auto-distill: on; local recipe store only (GATETEST_RECIPE_STORE_URL not set)');
+  }
   const attempted = [];
   let lastError = null;
-  const tryDeps = { callClaude: _callClaude, git: _git, gate: _gate, transport, repoRoot, flywheel };
+  const tryDeps = { callClaude: _callClaude, git: _git, gate: _gate, transport, repoRoot, flywheel, env };
 
   // Diagnosis step — runs ONCE before the fix loop. The structured
   // root-cause + confidence-score output lands in the PR body so reviewers
@@ -449,6 +686,13 @@ async function runFixer(deps = {}) {
   } else {
     core.log('diagnosis: skipped or unparseable — proceeding without it');
   }
+  // The "before" half of the proof: the same gate command on the unpatched
+  // tree, so the PR body can show before/after output of one command — and
+  // say so when the command was green before the patch too (then it does
+  // not reproduce the CI failure and proves nothing about the fix).
+  const gateBefore = _gate();
+  core.log(`baseline: ${reportGateInfo ? reportGateInfo.command : proofLib.GATE_COMMAND} ${gateBefore.ok ? 'passed' : 'failed'} before any patch`);
+
   for (let attempt = 1; attempt <= cfg.maxAttempts; attempt++) {
     core.log(`attempt ${attempt}/${cfg.maxAttempts}`);
     const r = await tryAttempt({ cfg, files, logExcerpt, attempt, deps: tryDeps });
@@ -460,10 +704,12 @@ async function runFixer(deps = {}) {
       const prResp = await openFixPr({
         token: cfg.token, repo: cfg.repo, runId: cfg.runId, runUrl, logExcerpt,
         attempt, model: cfg.model,
-        baseRef: runResp.body?.head_branch || 'main',
-        git: _git, transport,
+        baseRef,
+        git: _git, transport, apiBase: cfg.apiBase,
         diagnosis,
+        unstage: reportMode ? ['.gatetest'] : [],
         patches: r.patches,
+        proofMarkdown: proofLib.renderProofSections({ fixProof: r.fixProof, gateBefore, gateAfter: r.gate, repoRoot, gate: reportGateInfo }),
       });
       // Each openFixPr failure mode must route to the fallback-issue branch
       // with a real error message — otherwise the customer sees the
@@ -504,7 +750,7 @@ async function runFixer(deps = {}) {
       token: cfg.token, repo: cfg.repo,
       title: `AI CI-fixer couldn't repair workflow run #${cfg.runId}`,
       body:  core.buildIssueBody({ runUrl, logExcerpt, attempted, lastError, model: cfg.model }),
-      opts:  { transport },
+      opts:  { transport, apiBase: cfg.apiBase },
     });
     return { status: 'gave-up', issue: issueResp, attempted };
   } catch (err) {
@@ -515,13 +761,29 @@ async function runFixer(deps = {}) {
 
 // ── Entry point ─────────────────────────────────────────────────────────────
 
-async function main() {
-  if (process.argv.includes('--help') || process.argv.includes('-h')) {
+/**
+ * `--from-report <path>` / `--from-report=<path>`; the flag alone means the
+ * default report location. undefined = flag absent (log mode, or the env var).
+ */
+function parseFromReport(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--from-report=')) return a.slice('--from-report='.length) || true;
+    if (a === '--from-report') return argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : true;
+  }
+  return undefined;
+}
+
+/** `gatetest ci-fix [--from-report [<path>]] [--help]`. Always resolves 0 — the fixer never blocks CI. */
+async function main(argv = process.argv.slice(2), deps = {}) {
+  if (argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(USAGE);
     return 0;
   }
+  let fromReport;
   try {
-    const result = await runFixer();
+    fromReport = parseFromReport(argv);
+    const result = await runFixer(fromReport === undefined ? deps : { ...deps, fromReport });
     core.log(`done: ${result.status}`);
     return 0;
   } catch (err) {
@@ -538,13 +800,16 @@ if (require.main === module) {
 
 module.exports = {
   ...core,
+  main,
   runFixer,
+  parseFromReport,
   openFixPr,
   tryAttempt,
   // exposed for tests
   _tryFlywheel: tryFlywheel,
   _distillClaudeWins: distillClaudeWins,
   _loadFlywheel: loadFlywheel,
+  _defaultRecipeStorePath: defaultRecipeStorePath,
 };
 
 // Suppress "fs is unused" lint warning — kept for future patch-validation hook

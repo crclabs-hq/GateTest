@@ -21,7 +21,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRoute } from "@/app/lib/admin-guard";
 import { getAdminLoginFromCookies } from "@/app/lib/admin-session";
-import { clientIp } from "@/app/lib/admin-lockout";
+import { clientIp } from "@lib/client-ip";
 import { getDb } from "@/app/lib/db";
 import { createSecretsStore } from "./store";
 import { createPgAdapter } from "./store-pg";
@@ -60,7 +60,7 @@ export function actorOf(req: NextRequest): { actor: string; ip: string } {
   const login = getAdminLoginFromCookies(req.cookies);
   // An allowlisted customer sign-in is labelled by its email (admin-session.ts).
   const actor = !login || login === "admin" ? "admin" : login.includes("@") ? `email:${login}` : `github:${login}`;
-  return { actor, ip: clientIp(req.headers) };
+  return { actor, ip: clientIp(req) };
 }
 
 /** The store over Postgres, or null when DATABASE_URL is not configured. */

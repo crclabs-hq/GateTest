@@ -14,10 +14,12 @@ name: CI — merge gate
 # GateTest Quality Gate and GateTest Full Scan, with TypeScript (website) as
 # their prerequisite. Their steps are folded in here once each:
 #   - `npm test` and the sweep's "All tests pass" are the same command, so
-#     it runs once — and then once more under the Actions environment
-#     (GITHUB_ACTIONS=true CI=true), because src/index.js attaches two
-#     reporters only under that env and bugs keyed on it are invisible to a
-#     plain run (CLAUDE.md sweep item 2; the 2026-09-05 four-reporter red).
+#     it runs once, under the Actions environment (GITHUB_ACTIONS=true
+#     CI=true): src/index.js attaches two reporters only under that env, the
+#     env customers run in, and bugs keyed on it are invisible to a plain run
+#     (CLAUDE.md sweep item 2; the 2026-09-05 four-reporter red). The plain
+#     pass was dropped by GT-1.2: plain-only behaviour is pinned by tests
+#     that set their own env, so nothing is lost.
 #   - The website builds once via `npm run build` (NOT bare `next build`:
 #     the prebuild stamps build-info and the changelog, and its failure
 #     modes were blocking on GitHub).
@@ -34,18 +36,49 @@ name: CI — merge gate
 # (`runs-on: self`). Steps run in order and the first non-zero exit fails
 # the job. There is no continue-on-error, so nothing advisory belongs here.
 # The runner image (Dockerfile.runner) is Debian with git, curl, bun 1.3 and
-# Node 22 with npm. `uses:` steps do not run on a runner with its own
-# checkout, so every step here is a plain `run:`. Env is exported inside
-# each step because job-level `env:` support is not verified.
+# Node 22 with npm. Every step here is a plain `run:` except the Chromium
+# cache, which is Gluecron's built-in `actions/cache` (it runs on the runner
+# against the job's checkout and a cache problem is never a step failure —
+# measured on the Website E2E nightly, run 1, 2026-10-24). Env is exported
+# inside each step because job-level `env:` support is not verified; a value
+# one step hands the next goes through $GITHUB_ENV (docs/ops/off-github.md).
+#
+# Real-browser tests (tests/helpers/browser.js): the suite steps export
+# GATETEST_REQUIRE_BROWSER=1, so a browser test that cannot launch Chromium
+# FAILS here instead of skipping. Chromium comes from the same install the
+# Website E2E nightly uses, one definition: scripts/ops/playwright-chromium.sh,
+# into website/.pw, cached under the Playwright version + Chromium revision.
+# Before 2026-10-25 this gate installed no browser, so those tests always
+# skipped and nothing said so (run 453: `# skipped 5`; 2 with a browser).
 #
 # timeout-minutes: without it each step is capped at 10 minutes. Declaring
 # it gives the job one 60-minute budget, so a slow step (tests, next build)
 # is not killed at 10 minutes.
 #
-# Enforcement: there is no Gluecron-side required-check binding yet. The
-# merge contract is process-level — a PR merges only against a recorded
-# GREEN run id of this workflow on the exact head, plus an independent
-# review, both recorded on the PR (see GitHub PR #994).
+# Enforcement (2026-10-15, per the Gluecron session, verified on Gluecron
+# 43615ef): Gluecron fires `pull_request` for PRs opened by MCP, REST or
+# the web UI and on every push to the head (synchronize), and its required
+# check counts any GREEN run on the head sha of the workflow named EXACTLY
+# "CI — merge gate". The `name:` above is therefore load-bearing: its one
+# definition is GLUECRON_MERGE_GATE in scripts/ops/required-checks.js, and
+# tests/gluecron-merge-gate.test.js fails on a rename or a dropped trigger.
+# The PR, the independent review comment and the merge (`merge_pr`) all
+# live on Gluecron. The box pull-deploys Gluecron main (the origin flip is
+# done; GitHub main is frozen at 9b42cb60 since 2026-10-12), so every merge
+# is a production deploy. The full contract has one home: docs/handoff/LEDGER.json
+# `mergeContract`. (It replaces the process-level contract of GitHub PR
+# #994, under which merges executed on GitHub.)
+
+# Proven-tree reuse (Gluecron src/lib/proven-tree.ts `workflowIsPure`):
+# this gate reads nothing that differs between two commits with the same
+# tree, so a green result on an identical tree answers a later run in
+# seconds instead of re-running ~12 minutes. Above all, the push-to-main run
+# after a fast-forward merge reuses the PR run's green (one gate per merge,
+# not two; GT-0.3). The vouch is needed only because of the branch filter
+# below. Keep the job free of commit identity (`rev-parse HEAD`,
+# GITHUB_SHA/REF/RUN_ID, github.sha/ref/event), `secrets.`, `inputs`, and
+# network calls, or Gluecron silently stops reusing it.
+reuse-results: true
 
 on:
   push:
@@ -75,7 +108,7 @@ jobs:
           grep -E "MemTotal|MemAvailable" /proc/meminfo || true
           echo "cgroup memory.max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo unreadable)"
           echo "nproc=$(nproc)"; df -h . | tail -1
-          echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+          echo "tree=$(git log -1 --format=%T 2>/dev/null || echo unknown)"
 
       # prSize soft-passes with "PR-size check skipped" when no merge-base
       # with main resolves (src/modules/pr-size.js) — the exact KI #107
@@ -102,6 +135,16 @@ jobs:
             echo "FAIL: no merge-base between HEAD and origin/main — prSize would report 'skipped' instead of judging the diff (KI #107)" >&2
             exit 1
           fi
+
+      # GT-P.2 (decision D-7): a living doc changes with the code it covers.
+      # docs/LIVING-DOCS.json lists each doc and its globs; a change to covered
+      # code must change the doc or carry "Docs-Reviewed: <doc> - <reason>" in a
+      # commit message. Reads only the checkout and the refs the step above
+      # proved resolve, so the workflow stays pure. On a push to main the
+      # range is empty and the step reports ok; an unresolvable base prints
+      # NOT CHECKED rather than passing quietly.
+      - name: Docs change with the code they describe (doc-impact)
+        run: node scripts/ops/doc-impact.js --base origin/main
 
       # Same installer GitHub CI uses: npm ci in every package.json dir that
       # has a lockfile (root, website/, integrations), with retries.
@@ -144,13 +187,81 @@ jobs:
           fi
           echo "no secret-shape strings found"
 
+      # Chromium for the suite's real-browser tests. The key is the
+      # @playwright/test version + the Chromium revision it pins, written to
+      # $GITHUB_ENV for the cache step.
+      - name: Chromium cache key
+        run: bash scripts/ops/playwright-chromium.sh key
+
+      # A miss or a cache error is not a step failure; the install step says
+      # which. Gluecron saves the path only after a fully green job.
+      # Exact key only, no `restore-keys`: a prefix restore after a Playwright
+      # upgrade brought back the old revision, the install added the new one
+      # beside it, and the saved website/.pw grew by a browser per upgrade
+      # (review of PR 7006, e7152c09).
+      # It has never hit on Gluecron (runs 456, 460, 463, 466: "cache miss for
+      # key=pw-chromium-1.60.0-r1223-linux"), and it cannot today, for two
+      # reasons on Gluecron's side (measured 2026-10-25, PR body "Item 3c"):
+      # the post-job save reads the step's RAW `with.key` — the unexpanded
+      # `${{ env.PW_CACHE_KEY }}` — so it would store under that literal
+      # string; and website/.pw r1223 is 279 MB as tar.gz, over the cache's
+      # 100 MiB cap (MAX_CACHE_BYTES), so the store answers 413. Both
+      # failures are logged only on the Gluecron server, never in this job.
+      # The step stays: it is correct as written and starts hitting when
+      # Gluecron fixes the save (the install then only checks the revision).
+      - name: Chromium cache
+        uses: actions/cache@v4
+        with:
+          path: website/.pw
+          key: ${{ env.PW_CACHE_KEY }}
+
+      # Install (a restored cache makes this a check of the revision dir)
+      # and launch once headless. Only after both succeed is the browsers
+      # path handed to the later steps — a broken install leaves the suite
+      # with no browser, and GATETEST_REQUIRE_BROWSER=1 turns that red.
+      - name: Chromium install and launch probe
+        run: |
+          set -euo pipefail
+          START=$(date +%s)
+          export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"
+          bash scripts/ops/playwright-chromium.sh install
+          bash scripts/ops/playwright-chromium.sh probe
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+          echo "chromium ready for the suite: $(( $(date +%s) - START )) s"
+
       # `npm test` (Test + Build) and "All tests pass" (Pre-Merge Sweep) are
-      # this one command. scripts/run-tests.js runs one `node --test` per file
-      # and fails a file whose stream ends without a summary.
+      # this one command, run ONCE under the Actions environment (GT-1.2).
+      # Until 2026-10-27 the suite ran twice, plain and then under that env,
+      # about a third of the gate. Customers run under Actions, and src/index.js
+      # attaches GithubAnnotationsReporter + CiSummaryReporter only when
+      # GITHUB_ACTIONS=true, so a bug keyed on that env (the issue-#677 class,
+      # the 2026-09-05 four-reporter red) must stay visible to the gate. What
+      # only shows in a PLAIN environment is pinned by tests that set their
+      # own env, never the outer one (tests/reporter-auto-attach.test.js,
+      # console-reporter, github-annotations-reporter, ci-run-url, cli-args,
+      # ci-security, unknown-run-name); measured on 833 files, the plain and
+      # the Actions run gave identical per-file results and test counts.
+      # No GITHUB_RUN_ID: it differs between two runs of the same tree and
+      # would defeat proven-tree reuse (GT-0.3); tests that need a run id set
+      # their own. The values below are fixed text, not read from the run.
+      # scripts/run-tests.js runs one `node --test` per file, fails a file
+      # whose stream ends without a summary, and lists every skipped test
+      # with its reason under the totals. --timings writes one
+      # { file, ms, status } record per file and --slowest 15 prints the 15
+      # slowest under the totals (GT-0.2: the gate's cost is measured before it
+      # is cut; scripts/ci-numbers.js and docs/ops/CI-NUMBERS.md).
+      # GATETEST_REQUIRE_BABEL=1 (the suite step): the AST fixer's @babel/*
+      # comes from website/'s install above, so a missing Babel FAILS its
+      # tests instead of skipping them (tests/helpers/babel.js). Until
+      # 2026-10-25 those 11 suites + 1 test skipped on every gate run.
       - name: All tests pass
         run: |
           set -o pipefail
-          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite.tap
+          export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
+          export GATETEST_REQUIRE_BABEL=1
+          export GATETEST_REQUIRE_BROWSER=1
+          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
+          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js | tee /tmp/test-suite.tap
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
@@ -160,29 +271,27 @@ jobs:
             exit "$STATUS"
           fi
 
-      # CLAUDE.md sweep item 2: the same suite under the Actions env.
-      # src/index.js auto-attaches GithubAnnotationsReporter + CiSummaryReporter
-      # only when GITHUB_ACTIONS=true; customers run under Actions, so a bug
-      # keyed on that env (the issue-#677 class) must stay visible to the gate.
-      - name: All tests pass under the Actions environment
-        run: |
-          set -o pipefail
-          export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest GITHUB_RUN_ID=1
-          node scripts/run-tests.js --timeout 60000 tests/*.test.js | tee /tmp/test-suite-ci.tap
-          STATUS=${PIPESTATUS[0]}
-          if [ "$STATUS" -ne 0 ]; then
-            echo "=========================================================="
-            echo "  TEST FAILURES under GITHUB_ACTIONS=true:"
-            echo "=========================================================="
-            grep -A 14 "^✗ " /tmp/test-suite-ci.tap || echo "(no failing file block found; failure may be a process-level error)"
-            exit "$STATUS"
-          fi
-
       - name: Published package actually runs (npm pack smoke)
         run: node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js
 
       - name: No module flags inert code (false-positive gate)
         run: node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js
+
+      # GT-3.16: the scan queue's own SQL (claim token, MAX_ATTEMPTS
+      # dead-letter, the scan_slots cap and its heartbeat, the concurrency
+      # races) against a throwaway PostgreSQL started by tests/helpers/pg-local.js.
+      # The unit suite only sees that SQL as text. GATETEST_REQUIRE_PG=1 turns
+      # "not checked: no PostgreSQL binaries" into a failure, so a runner image
+      # that loses the server package goes red here instead of passing quietly.
+      - name: Scan queue SQL holds on a real PostgreSQL
+        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/scan-queue-real-postgres.test.js
+
+      # The pipelines `gatetest --ci-init` writes for customers (GitHub,
+      # GitLab, CircleCI, Bitbucket, Gluecron), every shell line executed on
+      # a fixture clone, plus a planted-credential control. Until 2026-10-15
+      # none had ever run, and every one ran the wrong npm package.
+      - name: Customer CI templates run end to end
+        run: node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js
 
       # CLAUDE.md's "self-scan LAST" rule is about judging the tree as pushed:
       # everything after this step either writes gitignored output (.gatetest/,

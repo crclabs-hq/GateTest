@@ -31,8 +31,37 @@
  * result it had, and the runner reads that summary before ending it. Only
  * a parent that still prints nothing is killed outright, as "did not finish".
  *
+ * Every file also runs with its OWN temp dir (TMPDIR / TMP / TEMP point at a
+ * fresh directory under one runner-owned root). When the file is done, that
+ * directory must be empty: anything left in it is a temp dir or file the
+ * test (or a CLI it spawned) never removed, and the file FAILS with the
+ * names listed. The runner then deletes the directory either way, so a
+ * leaking test cannot pile entries up in the real /tmp. Measured 2026-10-25:
+ * one full run left 307 entries in a fresh TMPDIR, and ~55,000 had piled up
+ * in /tmp across runs and once filled the disk. TMP_ALLOW lists the names a
+ * file may legitimately leave, each with its reason. `--shared-tmp` turns
+ * the isolation and the check off (the files then share the caller's TMPDIR).
+ *
+ * A skip is never silent either. Every result line carrying a TAP `# SKIP`
+ * directive is listed under the totals with its file, its test path and its
+ * reason — Node's own `# skipped` count leaves out skipped SUITES (a
+ * `describe(…, { skip })` hides every test in it and counts 0), and the
+ * count alone never said WHICH tests did not run. Measured 2026-10-25: the
+ * Gluecron merge gate (run 453) reported `# skipped 5` and the same tree
+ * with a browser `# skipped 2`; the three real-browser tests had skipped on
+ * every gate run, and no log said so.
+ *
+ * Timings are opt-in. `--timings <path>` writes one JSON record per file,
+ * `{ file, ms, status }` (wall clock from spawn to the end of its stream;
+ * status `pass`, `fail` or `unfinished`), and `--slowest <n>` prints the n
+ * slowest files under the totals. Neither changes a verdict or the exit code;
+ * they are how the gate's cost is measured (docs/ops/CI-NUMBERS.md) and how
+ * shards will be cut. A timings file that could not be written is reported on
+ * stderr as NOT CHECKED, never as a file that was written.
+ *
  * Usage: node scripts/run-tests.js [--timeout ms] [--file-timeout ms]
- *          [--concurrency n] [--out path] <files or globs…>
+ *          [--concurrency n] [--out path] [--shared-tmp] [--timings path]
+ *          [--slowest n] <files or globs…>
  * Globs are expanded here: cmd.exe hands `tests/*.test.js` to node as a
  * literal, and Node's own `--test` then ran all 486 files as ONE file of
  * this runner (`# files 1`) — every per-file verdict gone on Windows.
@@ -48,6 +77,16 @@ const RESULT_RE = /^\s*(not )?ok \d+ - (.*)$/;
 const GLOB_RE = /[*?]/;
 const WIN = process.platform === 'win32';
 const SUMMARY_GRACE_MS = 5000;
+
+/**
+ * Names a test file may leave in its temp dir without failing. Each entry is
+ * something that is meant to outlive the process that made it — never a
+ * scratch dir a test forgot. The runner still deletes them with the file's
+ * temp dir.
+ */
+const TMP_ALLOW = new Map([
+  ['node-compile-cache', "Node's module.enableCompileCache() default location (TypeScript's tsc turns it on): a shared cache keyed by content, reused across processes by design"],
+]);
 
 /**
  * A literal path is kept as it is. A pattern with `*` / `?` in its last
@@ -74,13 +113,20 @@ function expandGlob(arg) {
 }
 
 function parseArgs(argv) {
-  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, files: [] };
+  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, timings: null, slowest: 0, files: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '--timeout') opts.timeout = Number(argv[++i]);
+    if (a === '--timings') {
+      opts.timings = argv[++i];
+      if (!opts.timings || opts.timings.startsWith('--')) throw new Error('--timings needs a path to write');
+    } else if (a === '--slowest') {
+      opts.slowest = Number(argv[++i]);
+      if (!Number.isInteger(opts.slowest) || opts.slowest < 1) throw new Error('--slowest needs a whole number of files, 1 or more');
+    } else if (a === '--timeout') opts.timeout = Number(argv[++i]);
     else if (a === '--file-timeout') opts.fileTimeout = Number(argv[++i]);
     else if (a === '--concurrency') opts.concurrency = Number(argv[++i]);
     else if (a === '--out') opts.out = argv[++i];
+    else if (a === '--shared-tmp') opts.sharedTmp = true;
     else opts.files.push(...expandGlob(a));
   }
   if (!opts.files.length) opts.files = fs.readdirSync('tests').filter((f) => f.endsWith('.test.js')).map((f) => path.join('tests', f));
@@ -146,12 +192,19 @@ function endTestProcess(child) {
 }
 
 /** Spawn one plain `node --test` for a file, TAP on stdout. */
-function spawnTestFile(file, opts) {
+function spawnTestFile(file, opts, tmpDir, telemetryDir) {
   // NODE_TEST_CONTEXT is what a `node --test` parent stamps on its children;
   // inherited here it makes the child refuse to run ("called recursively").
   // Dropping it lets this runner be invoked from inside a test.
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
+  if (tmpDir) { env.TMPDIR = tmpDir; env.TMP = tmpDir; env.TEMP = tmpDir; }
+  // The flywheel telemetry a test writes (fix attempts, session fixes, fix
+  // events, the MCP tool log) goes to a directory of this file's own, never
+  // to ~/.gatetest: the nightly trainer reads that store, and on 2026-10-25
+  // its top rule keys were this suite's fixtures (src/core/telemetry-home.js).
+  // A sibling of tmpDir, not inside it, so a telemetry write is not a leak.
+  if (telemetryDir) env.GATETEST_TELEMETRY_DIR = telemetryDir;
   return spawn(process.execPath, ['--test', `--test-timeout=${opts.timeout}`, '--test-reporter=tap', file], {
     stdio: ['ignore', 'pipe', 'pipe'], env, detached: !WIN,
   });
@@ -160,15 +213,42 @@ function spawnTestFile(file, opts) {
 // Children in flight — an interrupted runner takes them down with it, since
 // a detached process group would otherwise outlive it.
 const live = new Set();
+// The runner-owned root every file's temp dir lives under (null with
+// --shared-tmp). Removed when the runner ends, however it ends.
+let tmpRoot = null;
+// mkdtemp makes 0700 dirs. A test that runs a helper as another account
+// (tests/heavy/support-store-pg.test.js runs initdb as `postgres` when the
+// suite runs as root) must be able to pass through them to its own subdir:
+// 0711 grants traverse, not listing.
+const TMP_DIR_MODE = 0o711;
+function makeTmp(parent, prefix) {
+  const dir = fs.mkdtempSync(path.join(parent, prefix));
+  try { fs.chmodSync(dir, TMP_DIR_MODE); } catch { /* error-ok — no POSIX modes (Windows); nothing to widen */ }
+  return dir;
+}
+function removeTmp(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* error-ok — a handle still open on Windows; the root sweep at exit retries */ }
+}
+process.on('exit', () => { if (tmpRoot) removeTmp(tmpRoot); });
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => { for (const c of live) killTree(c); process.exit(sig === 'SIGINT' ? 130 : 143); });
+}
+
+/** What a file left in its temp dir, minus TMP_ALLOW. */
+function tmpLeftovers(dir) {
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  return names.filter((n) => !TMP_ALLOW.has(n)).sort();
 }
 
 /** Run one file; resolve with its parsed result. Never rejects. */
 function runFile(file, opts) {
   return new Promise((resolve) => {
-    const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, finished: false, exitCode: null, lines: [], selfKey: pathKey(file) };
-    const child = spawnTestFile(file, opts);
+    const res = { file, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, named: 0, finished: false, exitCode: null, lines: [], selfKey: pathKey(file), tmpLeft: [] };
+    const tmpDir = tmpRoot ? makeTmp(tmpRoot, 'f') : null;
+    const telemetryDir = tmpRoot ? makeTmp(tmpRoot, 't') : null;
+    const startedAt = Date.now();
+    const child = spawnTestFile(file, opts, tmpDir, telemetryDir);
     live.add(child);
     let buf = '';
     let done = false;
@@ -180,6 +260,9 @@ function runFile(file, opts) {
       clearTimeout(timer);
       clearTimeout(grace);
       res.why = why;
+      res.ms = Date.now() - startedAt;
+      if (tmpDir) { res.tmpLeft = tmpLeftovers(tmpDir); removeTmp(tmpDir); }
+      if (telemetryDir) removeTmp(telemetryDir);
       resolve(res);
     };
     const timer = setTimeout(() => {
@@ -204,14 +287,92 @@ function runFile(file, opts) {
   });
 }
 
+// `ok 3 - name # SKIP reason` (any indent). The TAP reporter escapes `#` in
+// a name as `\#`, so the directive is the first UNESCAPED ` # SKIP`.
+const SKIP_RE = /^(\s*)(?:not )?ok \d+ - (.*?)(?<!\\) # SKIP(?:\s+(.*))?$/i;
+const SUBTEST_RE = /^(\s*)# Subtest: (.*)$/;
+const SUITE_TYPE_RE = /^\s*type: 'suite'$/;
+
+/**
+ * Every skipped result in one file's TAP lines, as
+ * { name: 'outer › inner › test', reason, suite } — suite is true when the
+ * skipped entry is a describe block (its tests never ran and Node does not
+ * count them). Lines the runner added (`stderr: …`, `# runner: …`) are
+ * ignored. Pure, so it is tested on canned TAP.
+ */
+function skipsFromTap(lines) {
+  const stack = [];
+  const skips = [];
+  let last = null;
+  for (const line of lines) {
+    if (line.startsWith('stderr: ')) continue;
+    const sub = SUBTEST_RE.exec(line);
+    if (sub) {
+      const depth = Math.floor(sub[1].length / 4);
+      stack.length = depth;
+      stack[depth] = tapUnescape(sub[2]);
+      last = null;
+      continue;
+    }
+    const m = SKIP_RE.exec(line);
+    if (m) {
+      const depth = Math.floor(m[1].length / 4);
+      last = { name: [...stack.slice(0, depth), tapUnescape(m[2])].join(' › '), reason: (m[3] || '').trim() || '(no reason given)', suite: false };
+      skips.push(last);
+      continue;
+    }
+    if (RESULT_RE.test(line)) { last = null; continue; }
+    if (last && SUITE_TYPE_RE.test(line)) last.suite = true;
+  }
+  return skips;
+}
+
+/** The summary block listing every skip; '' when nothing was skipped. */
+function renderSkips(results) {
+  const rows = [];
+  for (const r of results) for (const s of skipsFromTap(r.lines)) rows.push(`#   ${r.file} › ${s.name}${s.suite ? ' [suite: none of its tests ran]' : ''} — ${s.reason}`);
+  if (!rows.length) return '# skipped tests listed 0\n';
+  return `# skipped tests listed ${rows.length} (every result with a SKIP directive, suites included, each with its reason):\n${rows.join('\n')}\n`;
+}
+
 const LEAK = 'a leaked timer, socket or child kept its event loop alive';
 
 function verdict(r) {
+  const reason = testVerdict(r);
+  if (!r.tmpLeft.length) return reason;
+  const shown = r.tmpLeft.slice(0, 8).join(', ') + (r.tmpLeft.length > 8 ? `, … ${r.tmpLeft.length - 8} more` : '');
+  const leak = `left ${r.tmpLeft.length} entr${r.tmpLeft.length === 1 ? 'y' : 'ies'} in its temp dir (${shown}) — remove them in after()/t.after() or a finally, e.g. with makeTempDir() from tests/helpers/tmp-dir.js`;
+  return reason ? `${reason}; also ${leak}` : leak;
+}
+
+function testVerdict(r) {
   if (!r.finished) return r.timedOut ? `did not finish within the file timeout` : `ended before its summary (exit ${r.exitCode}${r.signal ? `, ${r.signal}` : ''}) — its tests are NOT counted`;
   if (r.timedOut) return `${r.fail} failing, ${r.cancelled} cancelled — still running at the file timeout, so its test process was ended and the results it had are counted (${LEAK}, or a test never ended — run it alone to tell which)`;
   if (r.fail > 0 || r.cancelled > 0) return `${r.fail} failing, ${r.cancelled} cancelled${r.cancelled ? ` (Node cancels a file when --test-timeout elapses for the file itself: ${LEAK}, or its tests took longer than the timeout — run it alone to tell which)` : ''}`;
   if (r.tests === 0 || r.named === 0) return 'reported zero tests';
   return null;
+}
+
+/**
+ * One `{ file, ms, status }` record per file, in run order. `status` is `pass`
+ * when the file earned no verdict, `unfinished` when its summary was never
+ * read, `fail` otherwise (a failing test, zero tests, or a leaked temp entry).
+ * Pure, so it is tested on canned results.
+ */
+function timingsRecords(results) {
+  return results.map((r) => ({
+    file: r.file,
+    ms: r.ms,
+    status: !verdict(r) ? 'pass' : (r.finished ? 'fail' : 'unfinished'),
+  }));
+}
+
+/** The n slowest records as text lines under a count; '' when n is 0. */
+function renderSlowest(records, n) {
+  if (!n) return '';
+  const top = [...records].sort((a, b) => b.ms - a.ms || a.file.localeCompare(b.file)).slice(0, n);
+  const rows = top.map((t) => `#   ${String(t.ms).padStart(7)} ms  ${t.status === 'pass' ? '' : `[${t.status}] `}${t.file}`);
+  return `# slowest ${top.length} of ${records.length} file(s), wall clock per file:\n${rows.join('\n')}\n`;
 }
 
 function printFailure(r, reason) {
@@ -238,18 +399,31 @@ async function pool(items, n, fn) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
+  if (!opts.sharedTmp) tmpRoot = makeTmp(os.tmpdir(), 'gt-rt-');
   const results = await pool(opts.files, opts.concurrency, (f) => runFile(f, opts));
-  const totals = { files: results.length, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, unfinished: 0, failedFiles: 0 };
+  const totals = { files: results.length, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, unfinished: 0, failedFiles: 0, tmpLeaking: 0 };
   let bad = 0;
   for (const r of results) {
     for (const k of ['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo']) totals[k] += r[k];
     if (!r.finished) totals.unfinished += 1;
+    if (r.tmpLeft.length) totals.tmpLeaking += 1;
     const reason = verdict(r);
     if (reason) { bad += 1; totals.failedFiles += 1; printFailure(r, reason); }
   }
   if (opts.out) fs.writeFileSync(opts.out, results.map((r) => `# ${r.file}\n${r.lines.join('\n')}\n`).join('\n'));
+  const records = timingsRecords(results);
+  if (opts.timings) {
+    try {
+      fs.mkdirSync(path.dirname(path.resolve(opts.timings)), { recursive: true });
+      fs.writeFileSync(opts.timings, `${JSON.stringify(records, null, 1)}\n`);
+    } catch (err) {
+      process.stderr.write(`run-tests: NOT CHECKED — the timings file ${opts.timings} was not written (${err.message}); no file durations were recorded\n`);
+    }
+  }
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
-  process.stdout.write(`\n# files ${totals.files}\n# tests ${totals.tests}\n# pass ${totals.pass}\n# fail ${totals.fail}\n# cancelled ${totals.cancelled}\n# skipped ${totals.skipped}\n# todo ${totals.todo}\n# files that did not finish ${totals.unfinished}\n# duration_s ${secs}\n`);
+  process.stdout.write(`\n# files ${totals.files}\n# tests ${totals.tests}\n# pass ${totals.pass}\n# fail ${totals.fail}\n# cancelled ${totals.cancelled}\n# skipped ${totals.skipped}\n# todo ${totals.todo}\n# files that did not finish ${totals.unfinished}\n${opts.sharedTmp ? '' : `# files that left temp entries ${totals.tmpLeaking}\n`}# duration_s ${secs}\n`);
+  process.stdout.write(`\n${renderSkips(results)}`);
+  if (opts.slowest) process.stdout.write(`\n${renderSlowest(records, opts.slowest)}`);
   if (bad) {
     process.stdout.write(`\nSUITE: FAILED — ${bad} of ${totals.files} file(s) failed or did not finish\n`);
     process.exitCode = 1;
@@ -258,4 +432,8 @@ async function main() {
   }
 }
 
-main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
+if (require.main === module) {
+  main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
+}
+
+module.exports = { skipsFromTap, renderSkips, timingsRecords, renderSlowest };

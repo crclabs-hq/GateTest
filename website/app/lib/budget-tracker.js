@@ -58,6 +58,12 @@ const MODEL_PRICING = {
                          output: Number(process.env.GATETEST_FABLE_OUTPUT_USD_PER_MTOK) || 50 },
   'claude-opus-5':     { input: 5, output: 25 },
   'claude-opus-4-8':   { input: 5, output: 25 },
+  // The support agent's two tiers (lib/support/engine.js), list prices per
+  // the claude-api reference 2026-10-25. Haiku 5.5's rate is for prompts up
+  // to 100K tokens; the support prompt is bounded far below that
+  // (tests/support-engine.test.js pins the bound).
+  'claude-opus-5-5':   { input: 4, output: 20 },
+  'claude-haiku-5-5':  { input: 0.1, output: 0.5 },
   'claude-haiku-4-5':  { input: 1, output: 5 },
 };
 

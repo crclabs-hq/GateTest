@@ -25,142 +25,28 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
-const ROOT = path.resolve(__dirname, '..');
-const SCRIPT_PATH = path.join(ROOT, 'scripts', 'deploy', 'pull-deploy.sh');
-const bashCheck = spawnSync('bash', ['--version'], { encoding: 'utf8' });
-const HAVE_BASH = bashCheck.status === 0;
-// flock (util-linux) is what pull-deploy.sh uses to serialize ticks — real on
-// every Linux box and on GitHub's ubuntu-latest runners, but absent from Git
-// for Windows, which this repo is also authored and tested on. Skip with a
-// reason rather than pass vacuously: without flock, `flock -n 200` itself
-// fails with "command not found", which pull-deploy.sh's `if ! flock -n 200`
-// guard cannot tell apart from a real held lock — every test would silently
-// exercise the wrong branch instead of the deploy path it is supposed to.
-const flockCheck = HAVE_BASH ? spawnSync('bash', ['-c', 'command -v flock'], { encoding: 'utf8' }) : { status: 1 };
-const HAVE_FLOCK = flockCheck.status === 0;
-const SKIP_REAL_RUN = !HAVE_BASH ? 'bash not available' : (!HAVE_FLOCK ? 'flock not available (Linux/util-linux only — this box cannot exercise the real deploy path)' : false);
-
-const NEW_STUB = `#!/usr/bin/env bash
-set -euo pipefail
-: "\${STUB_RECORD_FILE:?STUB_RECORD_FILE not set}"
-{
-  echo "GATETEST_APP_DIR=\${GATETEST_APP_DIR:-}"
-  echo "DEPLOY_RECOVER=\${DEPLOY_RECOVER:-<unset>}"
-  echo "ARGS=$*"
-} > "$STUB_RECORD_FILE"
-if [ "\${STUB_EXIT:-0}" != "0" ]; then
-  exit "\${STUB_EXIT}"
-fi
-git fetch origin main
-git reset --hard origin/main
-exit 0
-`;
-
-const OLD_STUB = `#!/usr/bin/env bash
-# The box's OWN stale copy — pull-deploy.sh must never run this one. If it
-# ever does, the marker file below proves it.
-echo "OLD STUB RAN — pull-deploy used the box's stale copy, not origin/main" > "\${OLD_STUB_MARKER:?}"
-exit 42
-`;
-
-function git(cwd, ...args) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
-  assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
-  return r.stdout.trim();
-}
-
-/**
- * origin (bare) at v1 with OLD_STUB, box cloned from it (so the box's own
- * on-disk copy of deploy-on-box.sh is OLD_STUB). Returns paths + helpers;
- * `advance()` pushes v2 with NEW_STUB onto origin so the box is one commit
- * behind with a fast-forward available.
- */
-function makeBoxAtV1() {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-pull-deploy-'));
-  const origin = path.join(tmp, 'origin.git');
-  const box = path.join(tmp, 'box');
-  git(tmp, 'init', '-q', '--bare', '-b', 'main', origin);
-  git(tmp, 'clone', '-q', origin, box);
-  git(box, 'config', 'user.email', 't@example.invalid');
-  git(box, 'config', 'user.name', 't');
-  fs.mkdirSync(path.join(box, 'scripts', 'deploy'), { recursive: true });
-  fs.writeFileSync(path.join(box, 'app.txt'), 'v1\n');
-  fs.writeFileSync(path.join(box, 'scripts', 'deploy', 'deploy-on-box.sh'), OLD_STUB);
-  git(box, 'add', '-A');
-  git(box, 'commit', '-q', '-m', 'v1');
-  git(box, 'push', '-q', 'origin', 'main');
-  const originUrl = git(box, 'remote', 'get-url', 'origin');
-  return { tmp, box, origin, originUrl };
-}
-
-/** Push a v2 commit onto origin: app.txt changes, deploy-on-box.sh becomes NEW_STUB. Fast-forward from v1. */
-function advanceOriginLinear(tmp, origin) {
-  const up = path.join(tmp, 'up-linear');
-  git(tmp, 'clone', '-q', origin, up);
-  git(up, 'config', 'user.email', 't@example.invalid');
-  git(up, 'config', 'user.name', 't');
-  fs.mkdirSync(path.join(up, 'scripts', 'deploy'), { recursive: true });
-  fs.writeFileSync(path.join(up, 'app.txt'), 'v2\n');
-  fs.writeFileSync(path.join(up, 'scripts', 'deploy', 'deploy-on-box.sh'), NEW_STUB);
-  git(up, 'add', '-A');
-  git(up, 'commit', '-q', '-m', 'v2');
-  git(up, 'push', '-q', 'origin', 'main');
-  return git(up, 'rev-parse', 'HEAD');
-}
-
-/** Rewrite origin's history so the box's v1 is NOT an ancestor of the new tip (force-push simulation). */
-function rewriteOriginHistory(tmp, origin) {
-  const up = path.join(tmp, 'up-rewrite');
-  git(tmp, 'clone', '-q', origin, up);
-  git(up, 'config', 'user.email', 't@example.invalid');
-  git(up, 'config', 'user.name', 't');
-  // Amending the sole (root) commit produces an unrelated SHA — no ancestry
-  // link to the box's v1, exactly like a force-pushed / rebased main.
-  fs.writeFileSync(path.join(up, 'app.txt'), 'v1-rewritten\n');
-  git(up, 'add', '-A');
-  git(up, 'commit', '-q', '--amend', '-m', 'v1 rewritten (force-push simulation)');
-  git(up, 'push', '-q', '--force', 'origin', 'main');
-  return git(up, 'rev-parse', 'HEAD');
-}
-
-function envFor(box, tmp, extra) {
-  const statusFile = path.join(tmp, 'status.json');
-  const lockFile = path.join(tmp, 'pull-deploy.lock');
-  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
-  return {
-    env: {
-      ...process.env,
-      GATETEST_APP_DIR: box,
-      PULL_DEPLOY_STATUS_FILE: statusFile,
-      PULL_DEPLOY_LOCK: lockFile,
-      ...extra,
-    },
-    statusFile,
-    lockFile,
-  };
-}
-
-function run(box, tmp, extra = {}) {
-  const { env, statusFile, lockFile } = envFor(box, tmp, extra);
-  const r = spawnSync('bash', [SCRIPT_PATH], { cwd: box, encoding: 'utf8', env });
-  return { r, statusFile, lockFile };
-}
-
-// The status file is one JSON object per line, written fresh each tick — but
-// pull-deploy-onfailure.sh appends rather than replaces, so a killed run
-// between two ordinary ticks can leave more than one line behind. Read the
-// LAST non-empty line only, same as pull-deploy-status.js and pull-deploy.sh's
-// own `tail -n1` — parsing the whole file broke on exactly that appended shape
-// ("Unexpected non-whitespace character after JSON at position ... line 2").
-function readStatus(statusFile) {
-  const raw = fs.readFileSync(statusFile, 'utf8');
-  const lastLine = raw
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .pop();
-  return JSON.parse(lastLine);
-}
+// The shared harness (throwaway origin + box, the stubs, the fakes): one
+// definition for this file, tests/pull-deploy-build.test.js and
+// tests/pull-deploy-followups.test.js.
+const {
+  ROOT,
+  SCRIPT_PATH,
+  HAVE_BASH,
+  SKIP_REAL_RUN,
+  git,
+  makeBoxAtV1,
+  advanceOriginLinear,
+  rewriteOriginHistory,
+  envFor,
+  run,
+  readStatus,
+  markBuilt,
+  seedStatus,
+  ONFAILURE_PATH,
+  runOnFailure,
+  olderRunLine,
+  lastLineOf,
+} = require('./helpers/pull-deploy-harness');
 
 // ── up to date: one fetch, no build ─────────────────────────────────────────
 
@@ -168,19 +54,21 @@ test('up to date: no deploy runs, exits 0, status "up-to-date"', { skip: SKIP_RE
   const { tmp, box, originUrl } = makeBoxAtV1();
   try {
     const recordFile = path.join(tmp, 'stub-record.txt');
-    // A production build exists on this box (the marker next build writes last).
-    const buildMarker = path.join(tmp, 'BUILD_ID');
-    fs.writeFileSync(buildMarker, 'test-build\n');
+    // The box's build is of HEAD and a deploy verified HEAD serving.
+    const head = git(box, 'rev-parse', 'HEAD');
+    seedStatus(tmp, { after: head, serving: head });
     const { r, statusFile } = run(box, tmp, {
       PULL_DEPLOY_EXPECTED_ORIGIN: originUrl,
       STUB_RECORD_FILE: recordFile,
-      PULL_DEPLOY_BUILD_MARKER: buildMarker,
+      PULL_DEPLOY_BUILT_COMMIT_FILE: markBuilt(tmp, head),
     });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /up to date at/);
     assert.equal(fs.existsSync(recordFile), false, 'the stub must never run when already up to date');
     const status = readStatus(statusFile);
     assert.equal(status.result, 'up-to-date');
+    assert.equal(status.built, head);
+    assert.equal(status.serving, head);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
@@ -218,13 +106,13 @@ test('up to date with the deploy script\'s own dirty files present (build-info.j
     assert.notEqual(dirty, '', 'the self-dirtied files must actually be dirty for this test to mean anything');
 
     const recordFile = path.join(tmp, 'stub-record.txt');
-    // A production build exists on this box (the marker next build writes last).
-    const buildMarker = path.join(tmp, 'BUILD_ID');
-    fs.writeFileSync(buildMarker, 'test-build\n');
+    // The box's build is of HEAD and a deploy verified HEAD serving.
+    const head = git(box, 'rev-parse', 'HEAD');
+    seedStatus(tmp, { after: head, serving: head });
     const { r, statusFile } = run(box, tmp, {
       PULL_DEPLOY_EXPECTED_ORIGIN: originUrl,
       STUB_RECORD_FILE: recordFile,
-      PULL_DEPLOY_BUILD_MARKER: buildMarker,
+      PULL_DEPLOY_BUILT_COMMIT_FILE: markBuilt(tmp, head),
     });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /up to date at/);
@@ -248,20 +136,21 @@ test('up to date but no production build on disk: runs origin\'s deploy script w
     git(box, 'reset', '-q', '--hard', 'origin/main');
     assert.equal(git(box, 'rev-parse', 'HEAD'), tip);
     const recordFile = path.join(tmp, 'stub-record.txt');
-    const missingMarker = path.join(tmp, 'BUILD_ID'); // never created
+    const missingMarker = path.join(tmp, 'build', 'GATETEST_BUILT_COMMIT'); // never created
+    seedStatus(tmp, { after: tip, serving: tip });
     const { r, statusFile } = run(box, tmp, {
       PULL_DEPLOY_EXPECTED_ORIGIN: originUrl,
       STUB_RECORD_FILE: recordFile,
-      PULL_DEPLOY_BUILD_MARKER: missingMarker,
+      PULL_DEPLOY_BUILT_COMMIT_FILE: missingMarker,
     });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /no production build on disk .* rebuilding/);
+    assert.match(r.stdout, /build on disk is missing or unmarked .* rebuilding/);
     assert.equal(fs.existsSync(recordFile), true, 'the deploy script must run when the box is current but unbuilt');
     const record = fs.readFileSync(recordFile, 'utf8');
     assert.match(record, /^ARGS=--force-build$/m, 'the deploy script must be told to build despite BEFORE == AFTER');
     const status = readStatus(statusFile);
     assert.equal(status.result, 'deployed');
-    assert.match(status.reason, /rebuilt: build output was missing/);
+    assert.match(status.reason, /^rebuilt: the checkout is at .* but the build on disk is missing or unmarked/);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
@@ -517,6 +406,9 @@ test('a failed git fetch is named from its own stderr, status "failed", consecut
 test('consecutiveFailures increments across ticks, firstFailedAt stays fixed, and a later success resets both', { skip: SKIP_REAL_RUN }, () => {
   const { tmp, box, origin, originUrl } = makeBoxAtV1();
   try {
+    // Before the trouble: HEAD built and verified serving.
+    const head = git(box, 'rev-parse', 'HEAD');
+    seedStatus(tmp, { after: head, serving: head });
     fs.rmSync(origin, { recursive: true, force: true });
 
     const first = run(box, tmp, { PULL_DEPLOY_EXPECTED_ORIGIN: originUrl });
@@ -530,16 +422,16 @@ test('consecutiveFailures increments across ticks, firstFailedAt stays fixed, an
     const s2 = readStatus(second.statusFile);
     assert.equal(s2.consecutiveFailures, 2);
     assert.equal(s2.firstFailedAt, s1.firstFailedAt, 'firstFailedAt must not move while the streak continues');
+    assert.equal(s2.serving, head, 'a failed tick still names what production was last verified serving');
 
     // Recreate origin as a bare clone of the box's own (unchanged) HEAD, so
     // the next tick's fetch succeeds and there is genuinely nothing to
     // deploy — the success path that must reset both fields.
     git(tmp, 'clone', '-q', '--bare', box, origin);
-    // A build exists on this box, so "nothing to deploy" is genuinely nothing
-    // to do (an unbuilt box would rebuild instead — its own test above).
-    const buildMarker = path.join(tmp, 'BUILD_ID');
-    fs.writeFileSync(buildMarker, 'test-build\n');
-    const third = run(box, tmp, { PULL_DEPLOY_EXPECTED_ORIGIN: originUrl, PULL_DEPLOY_BUILD_MARKER: buildMarker });
+    // HEAD's build is on disk and the carried "serving" says HEAD, so
+    // "nothing to deploy" is genuinely nothing to do (an unbuilt or
+    // unverified box would rebuild instead — the 2026-10-25 tests below).
+    const third = run(box, tmp, { PULL_DEPLOY_EXPECTED_ORIGIN: originUrl, PULL_DEPLOY_BUILT_COMMIT_FILE: markBuilt(tmp, head) });
     assert.equal(third.r.status, 0, third.r.stdout + third.r.stderr);
     const s3 = readStatus(third.statusFile);
     assert.equal(s3.result, 'up-to-date');
@@ -592,41 +484,6 @@ test('gatetest-pull-deploy-onfailure.service is a tiny oneshot that runs the onf
 // wrong cause for three days. The script now compares the failed unit's systemd
 // InvocationID with the "run" pull-deploy.sh wrote. `systemctl` is faked on
 // PATH (the real one has no unit to show on a test machine, and Windows has none).
-const ONFAILURE_PATH = path.join(ROOT, 'scripts', 'deploy', 'pull-deploy-onfailure.sh');
-const FAKE_SYSTEMCTL = `#!/usr/bin/env bash
-# fake: systemctl show -p PROPERTY --value UNIT
-case "\${3:-}" in
-  InvocationID) printf '%s\\n' "\${FAKE_INVOCATION_ID:-}" ;;
-  Result) printf '%s\\n' "\${FAKE_RESULT:-}" ;;
-esac
-`;
-
-function fakeSystemctlDir(tmp) {
-  const dir = path.join(tmp, 'fakebin');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'systemctl'), FAKE_SYSTEMCTL, { mode: 0o755 });
-  return dir;
-}
-
-/** Run the OnFailure script as systemd would, with the failed unit reporting `invocationId` / `result`. */
-function runOnFailure(tmp, statusFile, { invocationId = '', result = '' } = {}) {
-  const binDir = fakeSystemctlDir(tmp);
-  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH';
-  const env = { ...process.env, PULL_DEPLOY_STATUS_FILE: statusFile, FAKE_INVOCATION_ID: invocationId, FAKE_RESULT: result };
-  env[pathKey] = binDir + path.delimiter + (process.env[pathKey] || '');
-  return spawnSync('bash', [ONFAILURE_PATH], { encoding: 'utf8', env });
-}
-
-const olderRunLine = (run) => JSON.stringify({
-  at: '2026-01-01T00:00:00Z', before: 'a', after: 'a', result: 'up-to-date', reason: '',
-  consecutiveFailures: 0, firstFailedAt: '', run,
-});
-
-function lastLineOf(statusFile) {
-  const lines = fs.readFileSync(statusFile, 'utf8').split('\n').filter((l) => l.trim());
-  return { lines, last: JSON.parse(lines[lines.length - 1]) };
-}
-
 test('pull-deploy.sh and pull-deploy-onfailure.sh pass `bash -n`', { skip: !HAVE_BASH && 'bash not available' }, () => {
   for (const script of [SCRIPT_PATH, ONFAILURE_PATH]) {
     const r = spawnSync('bash', ['-n', script], { encoding: 'utf8' });

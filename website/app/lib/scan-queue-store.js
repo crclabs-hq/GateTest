@@ -15,6 +15,9 @@
  * Status lifecycle:
  *   queued      → claimed by claimNextJob (→ running, started_at stamped)
  *   running     → markDone / markFailed / markNotChecked / reclaimStuck
+ *                 (reclaimStuck requeues below MAX_ATTEMPTS, dead-letters at it)
+ *                 A running row holds one scan_slots slot (GT-3.13, below);
+ *                 every one of those exits frees the slot in the SAME statement.
  *   done        → terminal (result_json retained for debugging / audit)
  *   failed      → terminal-but-retryable if attempts < 5
  *   dead        → terminal; exceeded retry budget, error callback sent
@@ -26,7 +29,140 @@
  */
 
 const MAX_ATTEMPTS = 5;
+/**
+ * Wall-clock budget for ONE hosted scan, in ms — the engine run a worker tick
+ * performs for a claimed job. One definition (Doctrine #4): scan-executor.ts
+ * imports it as its ENGINE_TIME_BUDGET_MS, and the stuck threshold below is
+ * derived from it, so the two cannot drift apart again.
+ */
+const HOSTED_SCAN_BUDGET_MS = 240_000;
+/**
+ * Minutes a scan may run PAST its budget before its row is called orphaned.
+ * Covers one module dispatched just before the deadline (the engine's default
+ * per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS —
+ * the budget stops modules that have not started, never one in flight), the
+ * repo archive / base-ref reads and the host callback, and a tick that fired
+ * late. The worker's repo-host job passes `enforceBudget: true`, so the
+ * engine receives the budget as `budgetMs` (cli-engine-runner.js). Its
+ * api-host job (POST /api/v1/scans) does not yet — GET /api/v1/scans/:id
+ * would show a cut run as complete — so an api-host scan is not time-boxed
+ * and one slower than this threshold can still be reclaimed (plan follow-up).
+ */
+const STUCK_MARGIN_MINUTES = 6;
+/**
+ * A row in status='running' longer than this is stuck: its worker is gone.
+ * Derived as the scan budget plus the margin — a legitimately slow scan is
+ * never handed to a second worker (before 2026-10-27 this was a flat 5
+ * minutes, shorter than a 4-minute budget plus its overrun, so a slow scan
+ * was reclaimed on the next 2-minute tick, ran twice and spent twice).
+ * One definition — reclaimStuck requeues by it, and the admin Overview's
+ * worker panel (admin-overview.ts → classifyWorker) judges a running row by
+ * it, so "busy on a long job" can never outlive what the queue itself calls
+ * stuck (review of Gluecron #6490, 2026-10-16: a worker that died mid-job
+ * read "Gate held" for up to 24 h).
+ */
+const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_MARGIN_MINUTES;
 const RETRY_BACKOFF_SECONDS = [30, 120, 300, 900, 1800]; // 30s, 2m, 5m, 15m, 30m
+
+/**
+ * GT-3.13 — an atomic global cap on concurrent hosted scans.
+ *
+ * `scan_slots` holds one row per unit of capacity. A job may only be claimed
+ * together with a free slot, in the SAME statement (claimNextJobOutcome), and
+ * a job leaves `running` together with its slot being freed (markDone /
+ * markFailed / markNotChecked / reclaimStuck). Capacity is therefore a set of
+ * row locks, not a count: the Neon driver is one HTTP request per statement
+ * (no session locks, no multi-statement transaction), and under READ COMMITTED
+ * a `SELECT COUNT(*) ... running` — in an earlier statement, or inside the
+ * claim's own CTE — is read from a snapshot that N concurrent kicks all share,
+ * so all of them see room. A `FOR UPDATE SKIP LOCKED` row lock is re-checked
+ * against the newest row version, which is what makes the slot, and not a
+ * count, the thing that is atomic.
+ *
+ * GATETEST_SCAN_CONCURRENCY is the cap N. Slots 1..N are claimable; a slot
+ * numbered above N (left over after N was lowered) is never handed out, and
+ * while one is still held by a running scan no new claim starts at all, so a
+ * lowered cap is honoured by every scan that STARTS after the change (scans
+ * already running cannot be recalled).
+ */
+const SCAN_CONCURRENCY_DEFAULT = 2;
+/** Upper bound — a typo like 2000 must not seed two thousand rows or lift the cap. */
+const SCAN_CONCURRENCY_MAX = 32;
+/**
+ * Slot heartbeat. The worker that holds a slot refreshes its `claimed_at`
+ * every SLOT_HEARTBEAT_SECONDS while the scan runs (heartbeatSlot, keyed on
+ * the claim token), and a slot whose `claimed_at` is older than
+ * SLOT_STALE_SECONDS — three missed beats — is free to the next claim.
+ *
+ * Why: the box restarts `gatetest-web` on every deploy without draining
+ * in-flight ticks, which orphans the slots of whatever was running. If a slot
+ * stayed held until its job became reclaimable (STUCK_RUNNING_MINUTES = 10),
+ * a deploy during two running scans would stop ALL throughput for ~12 minutes.
+ * With the heartbeat, a dead worker's slot frees ~90 s after its last beat.
+ * Job reclaim (reclaimStuck, on started_at) keeps its own 10-minute threshold:
+ * a slow scan is never handed to a second worker, but it no longer holds
+ * capacity hostage after its worker is gone.
+ *
+ * The staleness test reads ONLY the slot's own row. That is what keeps it safe
+ * under READ COMMITTED snapshots: a slot that was just claimed, or just
+ * heartbeated by a commit after this statement's snapshot, is re-read at its
+ * newest version when the row lock is taken (the same re-check that stops two
+ * claims taking one slot), and that version is fresh, so it is not stale.
+ * (An earlier draft also freed a slot whose job row was no longer running. The
+ * heartbeat makes that redundant — a lost release stops being beaten and goes
+ * stale by itself — and it was the one test that read another table's
+ * possibly-stale snapshot, so it was removed rather than kept.)
+ *
+ * TRADE-OFF: a LIVE scan whose event loop is blocked for more than
+ * SLOT_STALE_SECONDS (a CPU-bound synchronous module) cannot send its beats,
+ * loses its slot, and the cap can briefly be exceeded by one. Capacity is
+ * soft-bounded in that case; the alternative — holding a dead worker's slot —
+ * stalls the queue, which is worse. When the late worker's next beat finds its
+ * slot gone it logs that (heartbeatSlot returns false); its writes stay
+ * guarded by the claim token as before.
+ */
+const SLOT_HEARTBEAT_SECONDS = 30;
+const SLOT_STALE_SECONDS = 90;
+/** The tick result's `deferred` value when due work is waiting for a free slot. */
+const DEFERRED_CONCURRENCY_CAP = 'concurrency-cap';
+
+/**
+ * The cap, from GATETEST_SCAN_CONCURRENCY. One definition (Doctrine #4):
+ * the claim and the slot seeding both read it here. Unset / blank → the
+ * default; a value that is not a positive integer → the default, with a
+ * warning (never a silent change, never a stopped queue); above the maximum →
+ * the maximum, with a warning.
+ *
+ * @param {Record<string,string|undefined>} [env]
+ * @returns {number}
+ */
+function scanConcurrency(env = process.env) {
+  const raw = env && env.GATETEST_SCAN_CONCURRENCY;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return SCAN_CONCURRENCY_DEFAULT;
+  const text = String(raw).trim();
+  if (!/^[1-9]\d*$/.test(text)) {
+    console.warn(`[scan-queue] GATETEST_SCAN_CONCURRENCY=${JSON.stringify(text.slice(0, 40))} is not a positive integer — using ${SCAN_CONCURRENCY_DEFAULT}`);
+    return SCAN_CONCURRENCY_DEFAULT;
+  }
+  const n = Number(text);
+  if (n > SCAN_CONCURRENCY_MAX) {
+    console.warn(`[scan-queue] GATETEST_SCAN_CONCURRENCY=${n} exceeds ${SCAN_CONCURRENCY_MAX} — using ${SCAN_CONCURRENCY_MAX}`);
+    return SCAN_CONCURRENCY_MAX;
+  }
+  return n;
+}
+
+/** A caller-supplied cap (tests, or a caller that already resolved it): same bounds as the env. */
+function resolveConcurrency(opts, op) {
+  if (opts && opts.concurrency !== undefined && opts.concurrency !== null) {
+    const n = opts.concurrency;
+    if (!Number.isInteger(n) || n < 1 || n > SCAN_CONCURRENCY_MAX) {
+      throw new Error(`${op}: concurrency must be an integer from 1 to ${SCAN_CONCURRENCY_MAX}`);
+    }
+    return n;
+  }
+  return scanConcurrency(opts && opts.env);
+}
 
 /**
  * Where a queue row came from — the ONE definition (Doctrine #4).
@@ -76,8 +212,9 @@ function normalizeHost(host) {
  * /api/db/init/route.ts — keep in sync.
  *
  * @param {Function} sql - tagged-template SQL function
+ * @param {{concurrency?:number, env?:object}} [opts]  the slot cap to seed (default: GATETEST_SCAN_CONCURRENCY)
  */
-async function ensureScanQueueTable(sql) {
+async function ensureScanQueueTable(sql, opts = {}) {
   await sql`CREATE TABLE IF NOT EXISTS scan_queue (
     id BIGSERIAL PRIMARY KEY,
     event_id TEXT UNIQUE NOT NULL,
@@ -111,6 +248,36 @@ async function ensureScanQueueTable(sql) {
     ON scan_queue (status, next_run_at)`;
   await sql`CREATE INDEX IF NOT EXISTS idx_scan_queue_repo_sha
     ON scan_queue (repository, sha)`;
+  await ensureScanSlots(sql, opts);
+}
+
+/**
+ * Ensure the `scan_slots` capacity table exists and slots 1..N are seeded.
+ * Idempotent (CREATE TABLE IF NOT EXISTS + INSERT ... ON CONFLICT DO NOTHING).
+ * Raising N adds slots; lowering N removes none — the extra rows stay, are
+ * never claimable (the claim only takes `slot <= N`), and drain as their
+ * scans finish. A slot is free when job_id IS NULL; job_id / attempts /
+ * claimed_at are all NULL or all set (the CHECK), `attempts` being the claim
+ * token of the run that holds it.
+ *
+ * @param {Function} sql
+ * @param {{concurrency?:number, env?:object}} [opts]
+ */
+async function ensureScanSlots(sql, opts = {}) {
+  if (!sql || typeof sql !== 'function') {
+    throw new Error('ensureScanSlots: sql tagged-template is required');
+  }
+  const n = resolveConcurrency(opts, 'ensureScanSlots');
+  await sql`CREATE TABLE IF NOT EXISTS scan_slots (
+    slot INT PRIMARY KEY,
+    job_id BIGINT,
+    attempts INT,
+    claimed_at TIMESTAMPTZ,
+    CHECK ((job_id IS NULL) = (attempts IS NULL) AND (job_id IS NULL) = (claimed_at IS NULL))
+  )`;
+  await sql`INSERT INTO scan_slots (slot)
+    SELECT g FROM generate_series(1, ${n}::int) AS g
+    ON CONFLICT (slot) DO NOTHING`;
 }
 
 /**
@@ -201,44 +368,146 @@ async function enqueueScan({
 }
 
 /**
- * Atomically claim the next ready job. Uses SELECT ... FOR UPDATE SKIP
- * LOCKED so concurrent worker ticks can't claim the same row. Bumps the
- * row to status='running', increments attempts, stamps started_at.
+ * Atomically claim the next ready job AND a free capacity slot for it —
+ * ONE statement, so "room under the cap" and "the job is mine" are decided
+ * together (see the SCAN_CONCURRENCY block above for why a count cannot be).
  *
- * Returns the claimed job or null when the queue is idle.
+ *   cfg    the cap and thresholds, bound once
+ *   slot   lock one free slot: slot <= N, FOR UPDATE SKIP LOCKED, lowest first.
+ *          "Free" is either: never taken; or not heartbeated for
+ *          SLOT_STALE_SECONDS (its worker is gone — a deploy, a crash — so a
+ *          lost release or an orphaned scan can never shrink capacity for
+ *          good). Nothing is claimed while a live slot numbered above N is
+ *          still held (N was lowered).
+ *   next   lock the oldest due job, only if a slot was found
+ *   claimed  status='running', attempts + 1 (the claim token), started_at
+ *   taken    point the slot at that job and attempt
+ *
+ * Two concurrent statements cannot take one slot: the second finds it locked
+ * (skipped) or, if the first has already committed, re-checks it against the
+ * new row and finds it taken. N statements can therefore hold at most N slots
+ * and start at most N jobs, whatever snapshot each read.
+ *
+ * Never claims a row whose `attempts` already reached MAX_ATTEMPTS — defence
+ * in depth behind reclaimStuck, which dead-letters such a row instead of
+ * requeueing it. (Claiming it would run it a sixth time.)
+ *
+ * Outcomes:
+ *   { job }                           a job was claimed
+ *   { job: null, deferred: 'concurrency-cap' }
+ *                                     due work exists but every slot is taken
+ *                                     — NOT idle; the caller must say so
+ *   { job: null }                     nothing due (idle)
+ *
+ * Self-healing: if scan_slots does not exist yet, or holds fewer than N slot
+ * rows (an ensure that failed), the slots are created and the claim retried
+ * once, so a failed migration can neither stop the queue nor leave it at zero
+ * capacity behind a "concurrency-cap" report.
  *
  * @param {Function} sql
- * @returns {Promise<null | {id:number, event_id:string, repository:string, sha:string, ref:string|null, pull_request_number:number|null, attempts:number}>}
+ * @param {{concurrency?:number, env?:object}} [opts]
+ * @returns {Promise<{job: null | object, deferred: null | 'concurrency-cap', concurrency: number}>}
  */
-async function claimNextJob(sql) {
+async function claimNextJobOutcome(sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('claimNextJob: sql tagged-template is required');
   }
+  const concurrency = resolveConcurrency(opts, 'claimNextJob');
 
-  // Single-statement CTE: pick the oldest ready row with SKIP LOCKED, then
-  // update it in place, returning the claimed row. This avoids a round-trip
-  // and keeps the FOR UPDATE lock scoped to one transaction.
-  const rows = await sql`
-    WITH next AS (
-      SELECT id FROM scan_queue
-      WHERE status = 'queued' AND next_run_at <= NOW()
-      ORDER BY next_run_at ASC, id ASC
-      FOR UPDATE SKIP LOCKED
+  let rows;
+  try {
+    rows = await runSlotClaim(sql, concurrency);
+  } catch (err) {
+    if (!isMissingSlotsTable(err)) throw err;
+    await ensureScanSlots(sql, { concurrency });
+    rows = await runSlotClaim(sql, concurrency);
+  }
+  let outcome = interpretClaim(rows);
+  if (outcome.deferred && outcome.slots < concurrency) {
+    await ensureScanSlots(sql, { concurrency });
+    outcome = interpretClaim(await runSlotClaim(sql, concurrency));
+  }
+  return { job: outcome.job, deferred: outcome.deferred, concurrency };
+}
+
+/** Legacy contract: the claimed job, or null (idle OR deferred — use claimNextJobOutcome to tell them apart). */
+async function claimNextJob(sql, opts = {}) {
+  return (await claimNextJobOutcome(sql, opts)).job;
+}
+
+function isMissingSlotsTable(err) {
+  const msg = String(err && err.message ? err.message : err);
+  return /scan_slots/.test(msg) && /does not exist/i.test(msg);
+}
+
+function interpretClaim(rows) {
+  const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  if (!row) return { job: null, deferred: null, slots: 0 };
+  if (row.outcome === 'at-cap') {
+    return { job: null, deferred: DEFERRED_CONCURRENCY_CAP, slots: Number(row.slots) || 0 };
+  }
+  // eslint-disable-next-line no-unused-vars
+  const { outcome, slots, ...job } = row;
+  return { job, deferred: null, slots: 0 };
+}
+
+function runSlotClaim(sql, concurrency) {
+  return sql`
+    WITH cfg AS (
+      SELECT ${concurrency}::int AS n,
+             ${SLOT_STALE_SECONDS}::int AS stale_s,
+             ${MAX_ATTEMPTS}::int AS max_attempts
+    ), slot AS (
+      SELECT s.slot FROM scan_slots s, cfg
+      WHERE s.slot <= cfg.n
+        AND (s.job_id IS NULL
+             OR s.claimed_at < NOW() - make_interval(secs => cfg.stale_s))
+        AND NOT EXISTS (
+          SELECT 1 FROM scan_slots o
+          WHERE o.slot > cfg.n AND o.job_id IS NOT NULL
+            AND o.claimed_at >= NOW() - make_interval(secs => cfg.stale_s))
+      ORDER BY s.slot
+      FOR UPDATE OF s SKIP LOCKED
       LIMIT 1
+    ), next AS (
+      SELECT id FROM scan_queue, cfg
+      WHERE EXISTS (SELECT 1 FROM slot)
+        AND status = 'queued' AND next_run_at <= NOW()
+        AND attempts < cfg.max_attempts
+      ORDER BY next_run_at ASC, id ASC
+      FOR UPDATE OF scan_queue SKIP LOCKED
+      LIMIT 1
+    ), claimed AS (
+      UPDATE scan_queue q
+      SET status = 'running',
+          attempts = q.attempts + 1,
+          started_at = NOW()
+      FROM next
+      WHERE q.id = next.id
+      RETURNING q.id, q.event_id, q.repository, q.sha, q.ref,
+                q.pull_request_number, q.host, q.attempts, q.base_sha,
+                q.triggered_by, q.metadata
+    ), taken AS (
+      UPDATE scan_slots s
+      SET job_id = claimed.id, attempts = claimed.attempts, claimed_at = NOW()
+      FROM slot, claimed
+      WHERE s.slot = slot.slot
+      RETURNING s.slot
     )
-    UPDATE scan_queue q
-    SET status = 'running',
-        attempts = q.attempts + 1,
-        started_at = NOW()
-    FROM next
-    WHERE q.id = next.id
-    RETURNING q.id, q.event_id, q.repository, q.sha, q.ref,
-              q.pull_request_number, q.host, q.attempts, q.base_sha,
-              q.triggered_by, q.metadata
+    SELECT 'claimed' AS outcome, c.id, c.event_id, c.repository, c.sha, c.ref,
+           c.pull_request_number, c.host, c.attempts, c.base_sha,
+           c.triggered_by, c.metadata, NULL::int AS slots
+    FROM claimed c
+    UNION ALL
+    SELECT 'at-cap', NULL::bigint, NULL::text, NULL::text, NULL::text, NULL::text,
+           NULL::int, NULL::text, NULL::int, NULL::text, NULL::text, NULL::jsonb,
+           (SELECT COUNT(*)::int FROM scan_slots z WHERE z.slot <= (SELECT n FROM cfg))
+    WHERE NOT EXISTS (SELECT 1 FROM slot)
+      AND EXISTS (
+        SELECT 1 FROM scan_queue d
+        WHERE d.status = 'queued' AND d.next_run_at <= NOW()
+          AND d.attempts < (SELECT max_attempts FROM cfg))
   `;
-
-  if (!Array.isArray(rows) || rows.length === 0) return null;
-  return rows[0];
 }
 
 /**
@@ -304,29 +573,139 @@ function publicStatusFor(internalStatus) {
 }
 
 /**
+ * The claim token a worker holds for the row it claimed: `attempts`, as
+ * returned by claimNextJob. claimNextJob increments it on every claim and
+ * nothing else ever writes it, so (id, attempts) names exactly one run of
+ * one row — a reclaimed-then-reclaimed row hands the second worker a larger
+ * number than the first worker holds. (`started_at` is not used: the claim
+ * does not return it, and a timestamptz that round-trips through a JS Date
+ * loses its microseconds, so an equality guard on it would call every
+ * current run stale.)
+ *
+ * A write that carries a claim only lands while the row is still `running`
+ * under THAT attempt. Without it, a worker whose row was reclaimed
+ * (reclaimStuck) and re-claimed could still finish and overwrite the newer
+ * run's state — mark it done mid-flight, or mark it failed and requeue it.
+ *
+ * @param {{attempts:number}|null|undefined} claim
+ * @param {string} op  caller name, for the error
+ * @returns {number|null} attempts, or null when no claim was given (legacy,
+ *   unguarded write). A claim that is present but malformed THROWS: silently
+ *   dropping to an unguarded write would reopen the overwrite this prevents.
+ */
+function claimAttempts(claim, op) {
+  if (claim === null || claim === undefined) return null;
+  const n = claim.attempts;
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`${op}: claim.attempts must be a positive integer`);
+  }
+  return n;
+}
+
+/**
+ * Report what a guarded write did. A write that matched no row is a STALE
+ * run (its claim was superseded) and is returned and logged — never a silent
+ * success (Doctrine #1). Logs the job id and token, never the result.
+ *
+ * @returns {{updated:boolean, stale:boolean}}
+ */
+function writeOutcome(rows, id, attempts, op) {
+  if (attempts === null) return { updated: true, stale: false };
+  if (Array.isArray(rows) && rows.length > 0) return { updated: true, stale: false };
+  console.warn(`[scan-queue] ${op}: stale write ignored (job ${id}, claim attempts=${attempts}) — the row was reclaimed or finished by a newer run`);
+  return { updated: false, stale: true };
+}
+
+/**
+ * Refresh the capacity slot a running scan holds: `claimed_at = NOW()` for the
+ * slot whose job_id AND attempts are this run's (id + claim token). A worker
+ * that no longer holds its slot — it went stale and was taken over, or the
+ * job was released/reclaimed — touches nothing, so a late beat can never
+ * extend somebody else's hold.
+ *
+ * Never throws for a database failure: a missed beat is logged and reported as
+ * `false` (three in a row and the slot is legitimately given away), and must
+ * never fail the scan it is only there to protect.
+ *
+ * @param {Function} sql
+ * @param {{attempts:number}} claim  the claim token (claimOf(job))
+ * @param {number|string} id         the claimed job's id
+ * @returns {Promise<boolean>} true when the slot was refreshed
+ */
+async function heartbeatSlot(sql, claim, id) {
+  if (!sql || typeof sql !== 'function') {
+    throw new Error('heartbeatSlot: sql tagged-template is required');
+  }
+  if (id === null || id === undefined) {
+    throw new Error('heartbeatSlot: id is required');
+  }
+  const attempts = claimAttempts(claim, 'heartbeatSlot');
+  if (attempts === null) throw new Error('heartbeatSlot: a claim is required');
+  try {
+    const rows = await sql`
+      UPDATE scan_slots
+      SET claimed_at = NOW()
+      WHERE job_id = ${id} AND attempts = ${attempts}::int
+      RETURNING slot
+    `;
+    return Array.isArray(rows) && rows.length > 0;
+  } catch (err) { // error-ok — a missed beat must never fail the scan; it is reported as false and logged
+    console.warn(`[scan-queue] heartbeatSlot: job ${id} (claim attempts=${attempts}) failed:`, err && err.message ? err.message : err);
+    return false;
+  }
+}
+
+/**
+ * The claim token for a row claimNextJob returned — what a worker passes to
+ * markDone / markFailed / markNotChecked as `{ claim }`. One definition so the
+ * worker never rebuilds the token by hand.
+ *
+ * @param {{attempts:number}} job
+ * @returns {{attempts:number}}
+ */
+function claimOf(job) {
+  return { attempts: job && job.attempts };
+}
+
+/**
  * Mark a job as successfully done. Stores the result JSON payload and
  * stamps completed_at.
  *
  * @param {number} id
  * @param {object} resultJson
  * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  the claimed row's token; with
+ *   it the write only lands while the row is still `running` under that attempt
+ * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
-async function markDone(id, resultJson, sql) {
+async function markDone(id, resultJson, sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('markDone: sql tagged-template is required');
   }
   if (id === null || id === undefined) {
     throw new Error('markDone: id is required');
   }
+  const attempts = claimAttempts(opts && opts.claim, 'markDone');
   const json = JSON.stringify(resultJson || {});
-  await sql`
-    UPDATE scan_queue
-    SET status = 'done',
-        result_json = ${json}::jsonb,
-        completed_at = NOW(),
-        last_error = NULL
-    WHERE id = ${id}
+  const rows = await sql`
+    WITH moved AS (
+      UPDATE scan_queue
+      SET status = 'done',
+          result_json = ${json}::jsonb,
+          completed_at = NOW(),
+          last_error = NULL
+      WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
+        AND id = ${id}
+      RETURNING id, attempts
+    ), released AS (
+      UPDATE scan_slots s
+      SET job_id = NULL, attempts = NULL, claimed_at = NULL
+      FROM moved
+      WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+    )
+    SELECT id FROM moved
   `;
+  return writeOutcome(rows, id, attempts, 'markDone');
 }
 
 /**
@@ -337,8 +716,10 @@ async function markDone(id, resultJson, sql) {
  * @param {string|Error} error
  * @param {boolean} willRetry
  * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  see markDone
+ * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
-async function markFailed(id, error, willRetry, sql) {
+async function markFailed(id, error, willRetry, sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('markFailed: sql tagged-template is required');
   }
@@ -349,32 +730,59 @@ async function markFailed(id, error, willRetry, sql) {
     error && error.message ? error.message : error || 'unknown error'
   ).slice(0, 1000);
 
+  const claimed = claimAttempts(opts && opts.claim, 'markFailed');
+
   if (willRetry) {
-    // Load current attempts to compute backoff. Fall back to the last entry
-    // of the backoff table for any attempts value past the end.
-    const rows = await sql`SELECT attempts FROM scan_queue WHERE id = ${id}`;
-    const attempts =
-      Array.isArray(rows) && rows.length > 0 && typeof rows[0].attempts === 'number'
-        ? rows[0].attempts
-        : 1;
+    // Backoff comes from the attempt this worker holds; an unclaimed (legacy)
+    // write loads it. Fall back to the last entry of the backoff table for
+    // any attempts value past the end.
+    let attempts = claimed;
+    if (attempts === null) {
+      const rows = await sql`SELECT attempts FROM scan_queue WHERE id = ${id}`;
+      attempts =
+        Array.isArray(rows) && rows.length > 0 && typeof rows[0].attempts === 'number'
+          ? rows[0].attempts
+          : 1;
+    }
     const backoffIdx = Math.min(attempts - 1, RETRY_BACKOFF_SECONDS.length - 1);
     const backoffSec = RETRY_BACKOFF_SECONDS[Math.max(0, backoffIdx)];
-    await sql`
-      UPDATE scan_queue
-      SET status = 'queued',
-          last_error = ${errText},
-          next_run_at = NOW() + (${backoffSec} || ' seconds')::interval
-      WHERE id = ${id}
+    const rows = await sql`
+      WITH moved AS (
+        UPDATE scan_queue
+        SET status = 'queued',
+            last_error = ${errText},
+            next_run_at = NOW() + (${backoffSec} || ' seconds')::interval
+        WHERE (${claimed}::int IS NULL OR (status = 'running' AND attempts = ${claimed}::int))
+          AND id = ${id}
+        RETURNING id, attempts
+      ), released AS (
+        UPDATE scan_slots s
+        SET job_id = NULL, attempts = NULL, claimed_at = NULL
+        FROM moved
+        WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+      )
+      SELECT id FROM moved
     `;
-  } else {
-    await sql`
+    return writeOutcome(rows, id, claimed, 'markFailed');
+  }
+  const rows = await sql`
+    WITH moved AS (
       UPDATE scan_queue
       SET status = 'dead',
           last_error = ${errText},
           completed_at = NOW()
-      WHERE id = ${id}
-    `;
-  }
+      WHERE (${claimed}::int IS NULL OR (status = 'running' AND attempts = ${claimed}::int))
+        AND id = ${id}
+      RETURNING id, attempts
+    ), released AS (
+      UPDATE scan_slots s
+      SET job_id = NULL, attempts = NULL, claimed_at = NULL
+      FROM moved
+      WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+    )
+    SELECT id FROM moved
+  `;
+  return writeOutcome(rows, id, claimed, 'markFailed');
 }
 
 /**
@@ -390,24 +798,38 @@ async function markFailed(id, error, willRetry, sql) {
  * @param {number} id
  * @param {string} reason  short machine-readable code, e.g. 'web-runtime:not-configured'
  * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  see markDone
+ * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
-async function markNotChecked(id, reason, sql) {
+async function markNotChecked(id, reason, sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('markNotChecked: sql tagged-template is required');
   }
   if (id === null || id === undefined) {
     throw new Error('markNotChecked: id is required');
   }
+  const attempts = claimAttempts(opts && opts.claim, 'markNotChecked');
   const reasonText = String(reason || 'not-checked').slice(0, 200);
   const json = JSON.stringify({ notChecked: true, reason: reasonText, findings: [] });
-  await sql`
-    UPDATE scan_queue
-    SET status = 'not_checked',
-        result_json = ${json}::jsonb,
-        completed_at = NOW(),
-        last_error = NULL
-    WHERE id = ${id}
+  const rows = await sql`
+    WITH moved AS (
+      UPDATE scan_queue
+      SET status = 'not_checked',
+          result_json = ${json}::jsonb,
+          completed_at = NOW(),
+          last_error = NULL
+      WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
+        AND id = ${id}
+      RETURNING id, attempts
+    ), released AS (
+      UPDATE scan_slots s
+      SET job_id = NULL, attempts = NULL, claimed_at = NULL
+      FROM moved
+      WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+    )
+    SELECT id FROM moved
   `;
+  return writeOutcome(rows, id, attempts, 'markNotChecked');
 }
 
 /**
@@ -416,9 +838,10 @@ async function markNotChecked(id, reason, sql) {
  * @param {number} id
  * @param {string|Error} error
  * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  see markDone
  */
-async function deadLetter(id, error, sql) {
-  return markFailed(id, error, false, sql);
+async function deadLetter(id, error, sql, opts = {}) {
+  return markFailed(id, error, false, sql, opts);
 }
 
 /**
@@ -439,26 +862,90 @@ async function getQueueDepth(sql) {
 }
 
 /**
+ * What the dead-letter error says when the row's worker kept disappearing.
+ * Built in SQL from the row's own `attempts` (so the number is the row's, not
+ * a count a caller guessed), from these two pieces — exported so a test and
+ * any reader can match the text without a second copy. It names the worker,
+ * not the customer's code: a lost worker is not a finding.
+ */
+const WORKER_LOST_PREFIX = 'scan abandoned: the worker running it was lost ';
+const WORKER_LOST_SUFFIX = ` times without reporting a result (limit ${MAX_ATTEMPTS} attempts). This is not a finding in your code.`;
+/** The same, for a row found QUEUED with its budget already spent (left by the
+ *  pre-2026-10-27 reclaim, which requeued without looking at attempts). */
+const ATTEMPTS_SPENT_PREFIX = 'scan abandoned: ';
+const ATTEMPTS_SPENT_SUFFIX = ` attempts were used (limit ${MAX_ATTEMPTS}) and none finished. This is not a finding in your code.`;
+
+/**
  * Reclaim jobs that have been in status='running' for longer than the
- * stuck threshold (5 minutes). Vercel kills functions at 60s, but retries,
- * network blips, or a crashed tick can leave a row orphaned.
+ * stuck threshold (STUCK_RUNNING_MINUTES = the hosted scan budget plus its
+ * overrun margin). A worker killed mid-scan (process restart, OOM, a deploy)
+ * leaves its row orphaned; a scan that is merely slow must not be reclaimed,
+ * or it runs twice.
+ *
+ * Reclaim respects MAX_ATTEMPTS. `claimNextJob` bumps `attempts` on every
+ * claim, so a row whose worker keeps dying (OOM on a huge repo, a crash loop)
+ * arrives here with `attempts` already at the cap. Before 2026-10-27 it was
+ * requeued regardless and re-run forever — compute and AI budget spent each
+ * time, no terminal answer for the customer. Now:
+ *   attempts <  MAX_ATTEMPTS → requeued, as before
+ *   attempts >= MAX_ATTEMPTS → status 'dead' (the state markFailed(willRetry
+ *                              = false) writes), completed_at stamped, and
+ *                              last_error says the worker was lost N times
+ * The same statement also dead-letters any QUEUED row already at the cap
+ * (what the old reclaim left behind), since claimNextJob refuses such a row
+ * and it would otherwise sit queued for ever.
+ *
+ * Every row it moves out of `running` frees the capacity slot that run held
+ * (`released`, same statement), matched on the claim token (job id + attempts):
+ * the slot of a newer run of the same row is never touched.
+ *
+ * One statement, so the status change IS the exactly-once ticket: the
+ * RETURNING set holds precisely the rows THIS call moved. A concurrent tick's
+ * statement re-checks `status` after the row lock and moves nothing it did
+ * not move itself. The caller sends the host callback for every row in
+ * `deadLettered` and for no other.
  *
  * @param {Function} sql
- * @returns {Promise<number>} number of rows reclaimed
+ * @returns {Promise<{requeued:number, deadLettered:Array<{id:number, event_id:string, repository:string, sha:string, ref:string|null, pull_request_number:number|null, host:string, base_sha:string|null, triggered_by:string|null, metadata:object|null, attempts:number, last_error:string}>}>}
  */
 async function reclaimStuck(sql) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('reclaimStuck: sql tagged-template is required');
   }
   const rows = await sql`
-    UPDATE scan_queue
-    SET status = 'queued',
-        last_error = COALESCE(last_error, 'reclaimed from stuck running state')
-    WHERE status = 'running'
-      AND started_at < NOW() - INTERVAL '5 minutes'
-    RETURNING id
+    WITH due AS (
+      SELECT id FROM scan_queue
+      WHERE (status = 'running'
+             AND started_at < NOW() - make_interval(mins => ${STUCK_RUNNING_MINUTES}::int))
+         OR (status = 'queued' AND attempts >= ${MAX_ATTEMPTS}::int)
+      FOR UPDATE SKIP LOCKED
+    ), moved AS (
+      UPDATE scan_queue q
+      SET status = CASE WHEN q.attempts >= ${MAX_ATTEMPTS}::int THEN 'dead' ELSE 'queued' END,
+          completed_at = CASE WHEN q.attempts >= ${MAX_ATTEMPTS}::int THEN NOW() ELSE q.completed_at END,
+          last_error = CASE
+            WHEN q.attempts < ${MAX_ATTEMPTS}::int
+              THEN COALESCE(q.last_error, 'reclaimed from stuck running state')
+            WHEN q.status = 'running'
+              THEN ${WORKER_LOST_PREFIX}::text || q.attempts::text || ${WORKER_LOST_SUFFIX}::text
+            ELSE ${ATTEMPTS_SPENT_PREFIX}::text || q.attempts::text || ${ATTEMPTS_SPENT_SUFFIX}::text
+          END
+      FROM due
+      WHERE q.id = due.id
+      RETURNING q.id, q.event_id, q.repository, q.sha, q.ref,
+                q.pull_request_number, q.host, q.base_sha, q.triggered_by,
+                q.metadata, q.attempts, q.status, q.last_error
+    ), released AS (
+      UPDATE scan_slots s
+      SET job_id = NULL, attempts = NULL, claimed_at = NULL
+      FROM moved
+      WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+    )
+    SELECT * FROM moved
   `;
-  return Array.isArray(rows) ? rows.length : 0;
+  const moved = Array.isArray(rows) ? rows : [];
+  const deadLettered = moved.filter((r) => r && r.status === 'dead');
+  return { requeued: moved.length - deadLettered.length, deadLettered };
 }
 
 /**
@@ -511,8 +998,13 @@ async function getQueueStats(sql) {
 
 module.exports = {
   ensureScanQueueTable,
+  ensureScanSlots,
+  scanConcurrency,
   enqueueScan,
   claimNextJob,
+  claimNextJobOutcome,
+  claimOf,
+  heartbeatSlot,
   getScanByEventId,
   markDone,
   markFailed,
@@ -529,5 +1021,15 @@ module.exports = {
   REPO_HOSTS,
   DEFAULT_HOST,
   MAX_ATTEMPTS,
+  SCAN_CONCURRENCY_DEFAULT,
+  SCAN_CONCURRENCY_MAX,
+  SLOT_HEARTBEAT_SECONDS,
+  SLOT_STALE_SECONDS,
+  DEFERRED_CONCURRENCY_CAP,
+  WORKER_LOST_PREFIX,
+  WORKER_LOST_SUFFIX,
+  STUCK_RUNNING_MINUTES,
+  STUCK_MARGIN_MINUTES,
+  HOSTED_SCAN_BUDGET_MS,
   RETRY_BACKOFF_SECONDS,
 };

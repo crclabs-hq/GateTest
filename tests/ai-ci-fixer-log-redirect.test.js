@@ -81,7 +81,7 @@ not ok 1 - add: positive integers
     },
   ]);
 
-  const result = await fixer.fetchWorkflowLogs('token', 'owner/repo', '99', { transport });
+  const result = await fixer.fetchWorkflowLogs('token', 'owner/repo', '99', { transport, apiBase: 'https://api.github.com' });
   assert.equal(result.ok, true);
   assert.equal(result.followedRedirect, true);
   assert.match(result.text, /not ok 1/);
@@ -113,7 +113,7 @@ test('fetchWorkflowLogs returns empty text gracefully if redirect-follow fails',
     },
   ]);
 
-  const result = await fixer.fetchWorkflowLogs('token', 'owner/repo', '99', { transport });
+  const result = await fixer.fetchWorkflowLogs('token', 'owner/repo', '99', { transport, apiBase: 'https://api.github.com' });
   // Still resolves; text is the 404 body (no error thrown). The fixer's
   // downstream regex will simply match 0 files — same graceful-no-op as
   // before, just without silently swallowing a real log on 302.
@@ -141,7 +141,7 @@ test('fetchWorkflowLogs reads body directly when log endpoint returns 200', asyn
     },
   ]);
 
-  const result = await fixer.fetchWorkflowLogs('token', 'owner/repo', '99', { transport });
+  const result = await fixer.fetchWorkflowLogs('token', 'owner/repo', '99', { transport, apiBase: 'https://api.github.com' });
   assert.equal(result.ok, true);
   assert.equal(result.followedRedirect, undefined);
   assert.match(result.text, /inline log content/);
@@ -156,7 +156,7 @@ test('fetchWorkflowLogs returns ok=true with empty text when no jobs failed', as
       body:     { jobs: [{ id: 42, conclusion: 'success' }] },
     },
   ]);
-  const result = await fixer.fetchWorkflowLogs('token', 'owner/repo', '99', { transport });
+  const result = await fixer.fetchWorkflowLogs('token', 'owner/repo', '99', { transport, apiBase: 'https://api.github.com' });
   assert.equal(result.ok, true);
   assert.equal(result.text, '');
   assert.deepEqual(result.failedJobs, []);
@@ -233,7 +233,7 @@ not ok 1 - add: positive integers
     },
   ]);
 
-  const result = await fixer.fetchWorkflowLogs('token', 'owner/repo', '99', { transport });
+  const result = await fixer.fetchWorkflowLogs('token', 'owner/repo', '99', { transport, apiBase: 'https://api.github.com' });
   // Sanity: log content reached us
   assert.match(result.text, /math\.test\.js/);
   // The orchestrator's extractor recognises this shape — pre-redirect-fix

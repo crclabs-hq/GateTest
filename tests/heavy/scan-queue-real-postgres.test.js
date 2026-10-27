@@ -1,0 +1,396 @@
+// =============================================================================
+// THE HOSTED SCAN QUEUE ON A REAL POSTGRES (GT-3.16)
+// =============================================================================
+// tests/scan-queue-*.test.js assert the TEXT of the queue's statements through
+// a fake `sql`. A wrong CASE, lock or guard still passes them. This file runs
+// the store's OWN exported functions against a real throwaway PostgreSQL
+// (tests/helpers/pg-local.js: initdb + a private unix socket, untyped
+// parameters like the Neon driver) and fires them from real concurrent
+// sessions. It proves the three queue fixes that were only ever proven by
+// scratch harnesses:
+//   - claim token on markDone / markFailed / markNotChecked (a stale worker's
+//     write updates 0 rows, the current token updates)
+//   - reclaimStuck requeues below MAX_ATTEMPTS and dead-letters at it; the
+//     claim never takes a row at the cap
+//   - an atomic scan_slots cap (cap N, many claimers, exactly N running) with
+//     a heartbeat that frees a dead worker's slot after SLOT_STALE_SECONDS
+// When no PostgreSQL 16+ can be started the suite is SKIPPED with a
+// "not checked: <reason>" and the runner lists it; it never passes silently.
+// Control pairs (a planted SQL defect in scan-queue-store.js that each test
+// below must catch) are recorded in the commit message for GT-3.16.
+// =============================================================================
+
+'use strict';
+
+const { describe, it, before, after, mock } = require('node:test');
+const assert = require('node:assert/strict');
+
+const { startLocalPg } = require('../helpers/pg-local');
+const store = require('../../website/app/lib/scan-queue-store.js');
+
+const pg = startLocalPg();
+const skip = pg.available ? false : `not checked: ${pg.reason}`;
+if (skip) process.stdout.write(`# scan-queue-real-postgres: ${skip}\n`);
+
+// Unavailable: ONE skipped test, not a skipped suite. The runner counts a file
+// whose only result is a skipped suite as "reported zero tests" and fails it;
+// a skipped test is listed with its reason and counted as skipped.
+// GATETEST_REQUIRE_PG=1 (set by a gate whose runner is known to have the
+// PostgreSQL server binaries) turns "not checked" into a FAILURE, the way
+// GATETEST_REQUIRE_BABEL / _BROWSER do, so a runner that loses them cannot
+// quietly stop proving the queue.
+const required = process.env.GATETEST_REQUIRE_PG === '1';
+const suite = !skip
+  ? describe
+  : (name) => (required
+    ? it(name, () => { assert.fail(`GATETEST_REQUIRE_PG=1 but ${skip}`); })
+    : it(name, { skip }, () => {}));
+
+suite('scan queue on a real PostgreSQL', () => {
+  const { sql } = pg;
+  const SHA = 'a'.repeat(40);
+  const STALE = store.SLOT_STALE_SECONDS;
+  const MAX = store.MAX_ATTEMPTS;
+
+  after(() => pg.stop());
+  before(() => { assert.equal(STALE, 90, 'the heartbeat timings below are written for a 90 s staleness window'); });
+
+  // ---- helpers -------------------------------------------------------------
+
+  /** Fresh tables, cap `n`, `jobs` due jobs. */
+  async function reset(n, jobs) {
+    await sql`DROP TABLE IF EXISTS scan_slots`;
+    await sql`DROP TABLE IF EXISTS scan_queue`;
+    await store.ensureScanQueueTable(sql, { concurrency: n });
+    for (let i = 0; i < jobs; i += 1) {
+      await store.enqueueScan({ eventId: `e${i}`, repository: `o/r${i}`, sha: SHA, sql });
+    }
+  }
+  const claim = (n) => store.claimNextJobOutcome(sql, { concurrency: n });
+  const rowOf = async (id) => (await sql`
+    SELECT status, attempts, last_error, result_json,
+           completed_at IS NOT NULL AS has_completed, next_run_at > NOW() AS backoff
+    FROM scan_queue WHERE id = ${id}`)[0];
+  const slots = () => sql`SELECT slot, job_id, attempts FROM scan_slots ORDER BY slot`;
+  const heldJobs = async () => (await slots()).filter((s) => s.job_id !== null).map((s) => s.job_id).sort();
+  const slotOf = async (jobId) => ((await slots()).find((s) => s.job_id === jobId) || {}).slot ?? null;
+  const countRunning = async () => (await sql`SELECT COUNT(*)::int AS n FROM scan_queue WHERE status = 'running'`)[0].n;
+  const ageJob = (id) => sql`UPDATE scan_queue SET started_at = NOW() - make_interval(mins => ${store.STUCK_RUNNING_MINUTES + 1}::int) WHERE id = ${id}`;
+  const ageSlots = (secs) => sql`UPDATE scan_slots SET claimed_at = NOW() - make_interval(secs => ${secs}::int) WHERE job_id IS NOT NULL`;
+  const ageSlotOf = (secs, jobId) => sql`UPDATE scan_slots SET claimed_at = NOW() - make_interval(secs => ${secs}::int) WHERE job_id = ${jobId}`;
+  async function insertRow(eventId, status, attempts, { aged = false, future = false } = {}) {
+    const [r] = await sql`INSERT INTO scan_queue (event_id, repository, sha, host, status, attempts)
+      VALUES (${eventId}, ${'o/' + eventId}, ${SHA}, 'github', ${status}, ${attempts}::int) RETURNING id`;
+    if (aged) await ageJob(r.id);
+    if (future) await sql`UPDATE scan_queue SET next_run_at = NOW() + interval '1 hour' WHERE id = ${r.id}`;
+    return r.id;
+  }
+  /** Add a pg_sleep between the claim's snapshot and its slot lock (the READ COMMITTED stale-snapshot path). */
+  const delayAfterSnapshot = (secs) => (text) => {
+    if (!text.includes('WITH cfg AS')) return text;
+    const out = text.replace('WHERE s.slot <= cfg.n', `WHERE pg_sleep(${secs}) IS NOT NULL AND s.slot <= cfg.n`);
+    assert.notEqual(out, text, 'the claim statement lost its "WHERE s.slot <= cfg.n" anchor — this test would no longer exercise the stale-snapshot path');
+    return out;
+  };
+  /** K pre-connected sessions (the barrier), then every claim fired together. */
+  async function race(K, n, { hold, stagger } = {}) {
+    const sessions = Array.from({ length: K }, () => pg.openSession());
+    try {
+      await Promise.all(sessions.map((s) => s.ready));
+      return await Promise.all(sessions.map((s, i) => store.claimNextJobOutcome(
+        s.sql({ hold, rewrite: stagger ? delayAfterSnapshot((i * 0.1).toFixed(2)) : undefined }),
+        { concurrency: n },
+      )));
+    } finally {
+      await Promise.all(sessions.map((s) => s.close()));
+    }
+  }
+  const tally = (rs) => ({ claimed: rs.filter((r) => r.job).length, deferred: rs.filter((r) => r.deferred).length });
+
+  // ---- the claim token -----------------------------------------------------
+
+  const FINISHERS = [
+    ['markDone', (id, claim) => store.markDone(id, { verdict: 'secret-result' }, sql, { claim }), 'done'],
+    ['markFailed (retry)', (id, claim) => store.markFailed(id, 'boom', true, sql, { claim }), 'queued'],
+    ['markFailed (dead-letter)', (id, claim) => store.markFailed(id, 'boom', false, sql, { claim }), 'dead'],
+    ['markNotChecked', (id, claim) => store.markNotChecked(id, 'no browser', sql, { claim }), 'not_checked'],
+  ];
+  for (const [name, finish, finalStatus] of FINISHERS) {
+    it(`${name}: a stale claim updates 0 rows and frees nothing; the current claim updates and frees its slot`, async () => {
+      const warn = mock.method(console, 'warn', () => {});
+      try {
+        await reset(2, 1);
+        const first = (await claim(2)).job;
+        assert.equal(first.attempts, 1);
+        await ageJob(first.id);
+        assert.equal((await store.reclaimStuck(sql)).requeued, 1);
+        const second = (await claim(2)).job;
+        assert.equal(second.id, first.id);
+        assert.equal(second.attempts, 2);
+
+        // The first (hung) worker finally reports: with its own token, and with a token from the future.
+        for (const stale of [store.claimOf(first), { attempts: 3 }]) {
+          assert.deepEqual(await finish(first.id, stale), { updated: false, stale: true });
+        }
+        let row = await rowOf(first.id);
+        assert.equal(row.status, 'running', 'the second run is still in flight');
+        assert.equal(row.attempts, 2);
+        assert.equal(row.result_json, null);
+        assert.equal(row.has_completed, false);
+        assert.deepEqual(await heldJobs(), [first.id], 'the stale writes freed no slot');
+        assert.equal((await slots()).find((s) => s.job_id === first.id).attempts, 2);
+
+        // The current worker reports.
+        assert.deepEqual(await finish(second.id, store.claimOf(second)), { updated: true, stale: false });
+        row = await rowOf(first.id);
+        assert.equal(row.status, finalStatus);
+        assert.deepEqual(await heldJobs(), [], 'the current claim freed its slot in the same statement');
+        if (finalStatus === 'queued') assert.equal(row.backoff, true, 'a retry waits out its backoff');
+        else assert.equal(row.has_completed, true);
+
+        // A second report on a finished (or requeued) row is stale too.
+        assert.deepEqual(await finish(second.id, store.claimOf(second)), { updated: false, stale: true });
+        assert.ok(warn.mock.calls.length >= 3, 'every refused write is warned about');
+        assert.ok(warn.mock.calls.every((c) => !String(c.arguments.join(' ')).includes('secret-result')), 'the warning never carries the result');
+      } finally {
+        warn.mock.restore();
+      }
+    });
+  }
+
+  it('a write with no claim is unguarded (legacy callers) and still frees the slot', async () => {
+    await reset(2, 1);
+    const job = (await claim(2)).job;
+    assert.deepEqual(await store.markDone(job.id, { v: 1 }, sql), { updated: true, stale: false });
+    assert.equal((await rowOf(job.id)).status, 'done');
+    assert.deepEqual(await heldJobs(), []);
+  });
+
+  // ---- reclaim and the attempts cap ----------------------------------------
+
+  it('reclaimStuck requeues below MAX_ATTEMPTS and dead-letters at it; fresh, queued-below-cap and finished rows are untouched', async () => {
+    await reset(3, 0);
+    const requeue = await insertRow('below-cap', 'running', MAX - 1, { aged: true });
+    const atCap = await insertRow('at-cap', 'running', MAX, { aged: true });
+    const pastCap = await insertRow('past-cap', 'running', MAX + 1, { aged: true });
+    const queuedAtCap = await insertRow('queued-at-cap', 'queued', MAX);
+    const queuedBelow = await insertRow('queued-below', 'queued', MAX - 1, { future: true });
+    const fresh = await insertRow('fresh', 'running', MAX);
+    const done = await insertRow('done', 'done', MAX);
+    const dead = await insertRow('dead', 'dead', MAX);
+
+    const out = await store.reclaimStuck(sql);
+    assert.equal(out.requeued, 1);
+    assert.deepEqual(out.deadLettered.map((r) => r.id).sort(), [atCap, pastCap, queuedAtCap].sort());
+
+    const rq = await rowOf(requeue);
+    assert.equal(rq.status, 'queued');
+    assert.equal(rq.attempts, MAX - 1);
+    assert.match(rq.last_error, /reclaimed from stuck running state/);
+    assert.equal(rq.has_completed, false);
+    for (const id of [atCap, pastCap]) {
+      const r = await rowOf(id);
+      assert.equal(r.status, 'dead');
+      assert.equal(r.has_completed, true);
+      assert.ok(r.last_error.startsWith(store.WORKER_LOST_PREFIX), r.last_error);
+      assert.match(r.last_error, /not a finding in your code/);
+    }
+    const spent = await rowOf(queuedAtCap);
+    assert.equal(spent.status, 'dead');
+    assert.match(spent.last_error, /attempts were used/);
+    assert.equal((await rowOf(queuedBelow)).status, 'queued');
+    assert.equal((await rowOf(fresh)).status, 'running', 'a running row inside the threshold is not reclaimed');
+    assert.equal((await rowOf(done)).status, 'done');
+    assert.equal((await rowOf(dead)).status, 'dead');
+  });
+
+  it('claim never takes a queued row at the cap, and does take one a single attempt below it', async () => {
+    await reset(2, 0);
+    const spent = await insertRow('spent', 'queued', MAX);
+    let o = await claim(2);
+    assert.deepEqual([o.job, o.deferred], [null, null], 'a row at the cap is idle work, not a deferral');
+    let row = await rowOf(spent);
+    assert.equal(row.status, 'queued');
+    assert.equal(row.attempts, MAX);
+    assert.deepEqual(await heldJobs(), [], 'no slot was taken for it');
+
+    const last = await insertRow('last-try', 'queued', MAX - 1);
+    o = await claim(2);
+    assert.equal(o.job.id, last);
+    assert.equal(o.job.attempts, MAX);
+    row = await rowOf(spent);
+    assert.equal(row.status, 'queued', 'the at-cap row stayed untouched behind it');
+  });
+
+  // ---- the atomic cap, with real concurrency --------------------------------
+
+  it('cap 2, 8 barrier-started claimers holding transactions open, 10 due jobs: exactly 2 running', async () => {
+    await reset(2, 10);
+    const rs = await race(8, 2, { hold: 1 });
+    assert.deepEqual(tally(rs), { claimed: 2, deferred: 6 });
+    assert.equal(await countRunning(), 2);
+    assert.equal((await heldJobs()).length, 2);
+    assert.deepEqual(await heldJobs(), rs.filter((r) => r.job).map((r) => r.job.id).sort(), 'each slot points at a job that was actually claimed');
+  });
+
+  it('cap 2, 8 claimers whose snapshots predate each other\'s commits (stale-snapshot path): exactly 2 running', async () => {
+    await reset(2, 10);
+    const rs = await race(8, 2, { stagger: true });
+    assert.deepEqual(tally(rs), { claimed: 2, deferred: 6 });
+    assert.equal(await countRunning(), 2);
+    assert.equal((await heldJobs()).length, 2);
+  });
+
+  it('cap 3, 5 rounds of 12 simultaneous claimers: never more than 3 running', async () => {
+    await reset(3, 40);
+    let worst = 0;
+    for (let round = 0; round < 5; round += 1) {
+      const rs = await race(12, 3);
+      assert.equal(tally(rs).claimed, 3, `round ${round}`);
+      worst = Math.max(worst, await countRunning());
+      await sql`UPDATE scan_queue SET status = 'done' WHERE status = 'running'`;
+      await sql`UPDATE scan_slots SET job_id = NULL, attempts = NULL, claimed_at = NULL`;
+    }
+    assert.equal(worst, 3);
+  });
+
+  // ---- releasing slots ------------------------------------------------------
+
+  it('every exit frees exactly its own slot; a stale release frees nothing', async () => {
+    await reset(2, 4);
+    const j1 = (await claim(2)).job;
+    const j2 = (await claim(2)).job;
+    const slot1 = await slotOf(j1.id);
+    const slot2 = await slotOf(j2.id);
+    assert.notEqual(slot1, slot2);
+    assert.equal((await claim(2)).deferred, 'concurrency-cap');
+
+    const warn = mock.method(console, 'warn', () => {});
+    try {
+      assert.deepEqual(await store.markDone(j1.id, {}, sql, { claim: { attempts: j1.attempts + 1 } }), { updated: false, stale: true });
+    } finally { warn.mock.restore(); }
+    assert.deepEqual(await heldJobs(), [j1.id, j2.id].sort(), 'a stale markDone freed nothing');
+
+    assert.deepEqual(await store.markDone(j1.id, {}, sql, { claim: store.claimOf(j1) }), { updated: true, stale: false });
+    assert.deepEqual(await heldJobs(), [j2.id], 'markDone freed j1\'s slot and only that');
+    assert.equal(await slotOf(j2.id), slot2);
+
+    const j3 = (await claim(2)).job;
+    assert.equal(await slotOf(j3.id), slot1, 'the freed slot is the one the next claim takes');
+
+    await store.markFailed(j2.id, 'boom', true, sql, { claim: store.claimOf(j2) });
+    assert.deepEqual(await heldJobs(), [j3.id], 'markFailed (retry) freed j2\'s slot only');
+    const j4 = (await claim(2)).job;
+    assert.notEqual(j4.id, j2.id, 'j2 is waiting out its backoff');
+    await store.markFailed(j3.id, 'boom', false, sql, { claim: store.claimOf(j3) });
+    assert.deepEqual(await heldJobs(), [j4.id], 'markFailed (dead) freed j3\'s slot only');
+    await store.markNotChecked(j4.id, 'no browser', sql, { claim: store.claimOf(j4) });
+    assert.deepEqual(await heldJobs(), [], 'markNotChecked freed j4\'s slot');
+  });
+
+  it('reclaimStuck frees the slots of what it requeues and dead-letters; the old run\'s late writes cannot touch the new run\'s slot', async () => {
+    await reset(2, 2);
+    const r1 = (await claim(2)).job;
+    const r2 = (await claim(2)).job;
+    await ageJob(r1.id);
+    await ageJob(r2.id);
+    await sql`UPDATE scan_queue SET attempts = ${MAX}::int WHERE id = ${r2.id}`;
+    await sql`UPDATE scan_slots SET attempts = ${MAX}::int WHERE job_id = ${r2.id}`;
+    const out = await store.reclaimStuck(sql);
+    assert.deepEqual([out.requeued, out.deadLettered.length], [1, 1]);
+    assert.deepEqual(await heldJobs(), [], 'both slots were freed');
+
+    const again = (await claim(2)).job;
+    assert.equal(again.id, r1.id);
+    assert.equal(again.attempts, 2);
+    mock.method(console, 'warn', () => {});
+    try {
+      assert.equal((await store.markDone(r1.id, {}, sql, { claim: { attempts: 1 } })).stale, true);
+    } finally { console.warn.mock.restore(); }
+    assert.equal(await store.heartbeatSlot(sql, { attempts: 1 }, r1.id), false);
+    const held = (await slots()).filter((s) => s.job_id !== null);
+    assert.deepEqual(held.map((s) => [s.job_id, s.attempts]), [[r1.id, 2]], 'the new run keeps its slot');
+  });
+
+  // ---- the heartbeat --------------------------------------------------------
+
+  it('a slot is reusable only once its beat is more than 90 s old; a live beat keeps it', async () => {
+    await reset(2, 4);
+    const j1 = (await claim(2)).job;
+    const j2 = (await claim(2)).job;
+    await ageSlots(STALE - 30);
+    assert.equal((await claim(2)).deferred, 'concurrency-cap', '60 s since the last beat: both workers presumed alive');
+
+    await ageSlots(STALE + 5);
+    assert.equal(await store.heartbeatSlot(sql, store.claimOf(j1), j1.id), true, 'j1 beats just in time');
+    const slot2 = await slotOf(j2.id);
+    const j3 = (await claim(2)).job;
+    assert.ok(j3, 'j2\'s silent slot is taken over');
+    assert.equal(await slotOf(j3.id), slot2);
+    assert.equal(await slotOf(j2.id), null);
+    assert.equal(await countRunning(), 3, 'j2 is still "running" until reclaim; only its capacity was freed');
+    assert.equal((await claim(2)).deferred, 'concurrency-cap', 'j1 (beating) and j3 (new) hold both slots');
+
+    // Beats from the wrong owner touch nothing; the holders' own beats land.
+    assert.equal(await store.heartbeatSlot(sql, store.claimOf(j2), j2.id), false, 'the displaced job\'s late beat');
+    assert.equal(await store.heartbeatSlot(sql, { attempts: j1.attempts + 1 }, j1.id), false, 'a wrong token');
+    assert.equal(await store.heartbeatSlot(sql, store.claimOf(j3), j3.id), true);
+
+    // The displaced job is later reclaimed: that must not free j3's slot.
+    await ageJob(j2.id);
+    assert.equal((await store.reclaimStuck(sql)).requeued, 1);
+    assert.equal(await slotOf(j3.id), slot2, 'reclaim of the orphan left the new holder\'s slot alone');
+  });
+
+  it('a slot that is stale in the claimer\'s snapshot but heartbeated before its lock is not taken', async () => {
+    await reset(1, 2);
+    const live = (await claim(1)).job;
+    await ageSlots(STALE + 1);
+    const s = pg.openSession();
+    try {
+      await s.ready;
+      const racing = store.claimNextJobOutcome(s.sql({ rewrite: delayAfterSnapshot(1.0) }), { concurrency: 1 });
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(await store.heartbeatSlot(sql, store.claimOf(live), live.id), true, 'the beat commits while the claimer sleeps');
+      const out = await racing;
+      assert.equal(out.deferred, 'concurrency-cap');
+      assert.equal(await countRunning(), 1);
+      assert.deepEqual(await heldJobs(), [live.id]);
+    } finally { await s.close(); }
+  });
+
+  // ---- cap changes and self-healing -----------------------------------------
+
+  it('lowering the cap: nothing new starts while a live slot above the new cap is held', async () => {
+    await reset(4, 8);
+    const jobs = [];
+    for (let i = 0; i < 4; i += 1) jobs.push((await claim(4)).job);
+    assert.equal(await countRunning(), 4);
+    assert.equal((await claim(2)).deferred, 'concurrency-cap');
+    const bySlot = {};
+    for (const j of jobs) bySlot[await slotOf(j.id)] = j;
+    const done = (j) => store.markDone(j.id, {}, sql, { claim: store.claimOf(j) });
+    await done(bySlot[1]);
+    assert.equal((await claim(2)).deferred, 'concurrency-cap', 'slot 1 is free but slots 3 and 4 are still held');
+    await done(bySlot[3]);
+    assert.equal((await claim(2)).deferred, 'concurrency-cap');
+    await done(bySlot[4]);
+    assert.ok((await claim(2)).job, 'the above-cap holders drained and slot 1 is free');
+    assert.equal(await countRunning(), 2);
+    assert.equal((await claim(2)).deferred, 'concurrency-cap');
+  });
+
+  it('a missing or empty scan_slots table is recreated and reseeded by the claim; the CHECK rejects a half-filled slot', async () => {
+    await reset(2, 2);
+    await sql`DROP TABLE scan_slots`;
+    assert.ok((await claim(2)).job, 'scan_slots missing: the claim creates it and proceeds');
+    await sql`DELETE FROM scan_slots`;
+    await sql`UPDATE scan_queue SET status = 'queued', attempts = 0`;
+    assert.ok((await claim(2)).job, 'scan_slots empty: the claim reseeds and proceeds');
+    assert.equal((await slots()).length, 2);
+    await assert.rejects(
+      () => sql`UPDATE scan_slots SET job_id = 1 WHERE slot = (SELECT MIN(slot) FROM scan_slots WHERE job_id IS NULL)`,
+      /check|constraint/i,
+    );
+  });
+});

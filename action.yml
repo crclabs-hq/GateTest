@@ -4,9 +4,29 @@
 # Lets any repo run the GateTest gate (122-module engine) with a single
 # `uses: crclabs-hq/GateTest@v1` line in their workflow.
 #
+# PLANNED HOME (decided 2026-10-16) — Not live yet: customers'
+# `uses: crclabs-hq/GateTest@v1` is to resolve to a thin public repository
+# that runs @gatetest/cli from npm, named once in vendor/thin-action/SOURCE.json.
+# That repository was built locally and never pushed (HTTP 404 on 2026-10-20),
+# so today this file is what `@v1` serves. It is also the full-source action
+# this repository dogfoods. Add or change an input here
+# and tests/thin-action-sync.test.js fails until the thin repository has it
+# too (docs/marketplace/THIN-ACTION.md).
+#
 # Optional AI auto-repair: when `auto-fix: true` AND the gate blocks AND
 # the workflow exposes ANTHROPIC_API_KEY, the action invokes the AI
-# CI-fixer (scripts/ai-ci-fixer.js) to propose a patch.
+# CI-fixer (`gatetest ci-fix --from-report`) to propose a patch. It reads the
+# gate's own JSON report (the blocking findings, with file and line), because
+# the job running this action is still in progress and has no failed-job log.
+# The fixer runs on the repository's own key; nothing is sent to GateTest.
+#
+# Every helper step runs a `gatetest <step>` subcommand — grade,
+# comment-summary, ci-fix, suggestions, track-non-fixable — defined once in
+# src/core/action-steps.js and shipped in @gatetest/cli. The public thin
+# action (crclabs-hq/gatetest-action) runs the same subcommands through
+# npx, so the two actions cannot drift apart; tests/action-entry-points.test.js
+# fails the suite if a step called here is not in the npm tarball. The
+# helpers post to the host named by GITHUB_API_URL (GitHub or Gluecron).
 #
 # The gate verdict is the source of truth — auto-repair NEVER masks a
 # failing gate (Bible Forbidden #24). On any auto-repair failure the
@@ -31,7 +51,7 @@ inputs:
     required: false
     default: 'true'
   auto-fix:
-    description: 'When true and the gate blocks, run the AI CI-fixer to propose a patch (requires ANTHROPIC_API_KEY).'
+    description: 'When true and the gate blocks, run the AI CI-fixer: it reads the gate''s own report, asks your model (ANTHROPIC_API_KEY, your key, required) to repair the files holding the blocking findings, re-runs the engine on those files, and opens a fix PR only if no blocking finding remains in them. It says "not checked" and changes nothing when the key or the report is missing, or no finding names a file. On pull_request events the fix branch is cut from the PR head commit and the fix PR targets the PR branch. The gate verdict is never changed by it. The job needs `permissions: contents: write, pull-requests: write` to push the fix branch and open the PR.'
     required: false
     default: 'false'
   node-version:
@@ -75,11 +95,11 @@ inputs:
     required: false
     default: 'true'
   share-learnings:
-    description: 'OPT-IN: sync successful fix recipes (anonymised — no paths, no repo names, no source code outside the 2KB before/after snippet) to gatetest.io so every other customer benefits from this fix. Default off. See https://gatetest.io/trust for what is and is not shared.'
+    description: 'OPT-IN: sync successful fix recipes (anonymised — no paths, no repo names, no source code outside the 2KB before/after snippet) to gatetest.io so every other customer benefits from this fix. Default off. See https://gatetest.io/trust for what is and is not shared. Recipes come from the auto-repair step (auto-fix: true): each fix that passes the engine re-run is distilled and, when it is templatey enough to reuse, the new recipe is PUT to the recipe store before the step ends.'
     required: false
     default: 'false'
   recipe-store-url:
-    description: 'HTTP endpoint to sync fix recipes to. Defaults to https://gatetest.io/api/recipes when share-learnings is true. Set to your own URL for a private recipe store (the Action will sync there instead).'
+    description: 'HTTP endpoint to sync fix recipes to. Defaults to https://gatetest.io/api/recipes when share-learnings is true. Set to your own URL for a private recipe store (the Action will sync there instead). Used only when share-learnings is true; recipes are synced by the auto-repair step (auto-fix: true).'
     required: false
     default: ''
   mutation:
@@ -141,14 +161,13 @@ runs:
     # 2. Install GateTest — from the action's own checkout.
     # A composite action runs from a full checkout of this repo at the ref
     # the user pinned (`uses: crclabs-hq/GateTest@vX`), so the engine AND
-    # the helper scripts (scripts/ai-ci-fixer.js, post-scan-summary-comment,
-    # suggestions, issue tracking) are already on disk at MATCHING versions.
-    # Do NOT swap this for `npm install -g @gatetest/cli`: the npm package
-    # ships only bin/ + src/ + lib/ (no scripts/), so an npm install leaves
-    # GATETEST_HOME unset and silently disables auto-repair, grades, and
-    # every PR-comment feature — exactly the bug this step used to have.
-    # Using the checkout also keeps the gate version-pinned instead of
-    # cloning mutable main at CI time.
+    # the helper steps are already on disk at MATCHING versions, and the
+    # gate stays version-pinned instead of cloning mutable main at CI time.
+    # Every later step calls `${GATETEST_BIN} <step>`. Since 2026-10-16 the
+    # npm package ships the helper scripts too (package.json "files"), so
+    # `npx -p @gatetest/cli gatetest <step>` — what the thin action runs —
+    # reaches the same code; before that an npm install silently lost the
+    # grade, the PR comment, auto-repair, suggestions and issue tracking.
     # ----------------------------------------------------------------------
     - name: Install GateTest
       shell: bash
@@ -166,6 +185,10 @@ runs:
         # `gatetest` call (bare GITHUB_ACTIONS is set by every CI). Read by
         # src/core/scan-telemetry.js detectSurface; labels the usage row only.
         echo "GATETEST_SURFACE=action" >> "$GITHUB_ENV"
+        # When this job began. Auto-repair refuses a gate report written before
+        # it (a reused self-hosted workspace can hold the last run's), and says
+        # so; lib/ai-ci-fixer-core.js checkReportFresh.
+        echo "GATETEST_JOB_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
         echo "GateTest engine + scripts loaded from the pinned action checkout."
 
     # ----------------------------------------------------------------------
@@ -347,21 +370,17 @@ runs:
       run: |
         set -uo pipefail
         cd "${{ inputs.working-directory }}"
-        SCRIPT="$GATETEST_HOME/scripts/post-scan-summary-comment.js"
-        if [ -z "${GATETEST_HOME:-}" ] || [ ! -f "$SCRIPT" ]; then
+        if [ -z "${GATETEST_BIN:-}" ]; then
+          echo "::warning::GATETEST_BIN is not set — the install step did not run, so no grade was computed"
           echo "grade=" >> "$GITHUB_OUTPUT"
           echo "score=" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        RESULT=$(node -e "
-          const { computeGrade } = require(process.argv[1]);
-          const fs = require('fs');
-          const path = '.gatetest/reports/gatetest-report-latest.json';
-          if (!fs.existsSync(path)) { console.log(''); process.exit(0); }
-          const report = JSON.parse(fs.readFileSync(path, 'utf-8'));
-          const g = computeGrade(report);
-          console.log(g.grade + ' ' + g.score);
-        " "$SCRIPT" 2>/dev/null | tail -n 1 || echo "")
+        # `gatetest grade` prints "<grade> <score>" for the latest JSON report,
+        # or nothing (reason on stderr, visible in the log) when there is none.
+        RESULT=$(${GATETEST_BIN} grade) && rc=0 || rc=$?
+        if [ "$rc" -ne 0 ]; then echo "::warning::gatetest grade exited $rc — no grade this run; the error-count gate still decides"; RESULT=""; fi
+        RESULT=$(printf '%s\n' "$RESULT" | tail -n 1)
         GRADE=$(echo "$RESULT" | awk '{print $1}')
         SCORE=$(echo "$RESULT" | awk '{print $2}')
         echo "grade=$GRADE" >> "$GITHUB_OUTPUT"
@@ -386,18 +405,26 @@ runs:
       run: |
         set -uo pipefail
         cd "${{ inputs.working-directory }}"
-        if [ -z "${GATETEST_HOME:-}" ]; then
+        if [ -z "${GATETEST_BIN:-}" ]; then
+          echo "::warning::GATETEST_BIN is not set — the install step did not run, so no summary comment was posted"
           exit 0
         fi
         # Non-blocking by design — a comment poster must never fail the gate —
         # but a crash is recorded, not swallowed (KI #108).
-        node "$GATETEST_HOME/scripts/post-scan-summary-comment.js" && rc=0 || rc=$?
-        if [ "$rc" -ne 0 ]; then echo "::warning::post-scan-summary-comment.js exited $rc — the summary comment may be missing; the gate verdict is unaffected"; fi
+        ${GATETEST_BIN} comment-summary && rc=0 || rc=$?
+        if [ "$rc" -ne 0 ]; then echo "::warning::gatetest comment-summary exited $rc — the summary comment may be missing; the gate verdict is unaffected"; fi
         exit 0
 
     # ----------------------------------------------------------------------
     # 4. Optional AI auto-repair. Runs ONLY when the gate is blocked,
     # auto-fix is on, and ANTHROPIC_API_KEY is exposed to the action.
+    #
+    # Report mode (KI #120): `gatetest ci-fix --from-report` takes the failure
+    # set from the gate's own JSON report. The log-driven mode it replaces here
+    # needs WORKFLOW_RUN_ID and the FAILED jobs of that run, and this job is
+    # still running, so it could never find a log. Missing key, missing report
+    # or no blocking finding is said in the log ("not checked: ..."), never
+    # a silent no-op.
     # ----------------------------------------------------------------------
     - name: GateTest AI auto-repair
       if: ${{ steps.gate.outputs.gate-status == 'blocked' && inputs.auto-fix == 'true' }}
@@ -405,11 +432,16 @@ runs:
       env:
         ANTHROPIC_API_KEY: ${{ env.ANTHROPIC_API_KEY }}
         GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
+        # The suite the gate ran: the fixer re-runs the engine at this suite on
+        # the files it patched, so a finding only a deeper suite reports is
+        # re-checked by that suite, not by `quick`.
+        GATETEST_FIX_SUITE: ${{ inputs.suite }}
         # Memory-as-a-Service opt-in. When share-learnings is on, point the
-        # local recipe store at gatetest.io/api/recipes (or the customer's
-        # own URL if they supplied one). The remote-store glue
-        # (website/app/lib/recipe-store-remote.js) reads this env var and
-        # syncs successful fixes there. Off by default — strictly opt-in.
+        # recipe sync at gatetest.io/api/recipes (or the customer's own URL
+        # if they supplied one). `gatetest ci-fix` distills each fix that
+        # passed the gate (src/core/auto-distill.js) and PUTs new recipes to
+        # this URL via src/core/recipe-store-remote.js, waiting for the PUT
+        # before it exits. Off by default — strictly opt-in.
         # See https://gatetest.io/trust for the privacy guarantees.
         GATETEST_RECIPE_STORE_URL: ${{ inputs.share-learnings == 'true' && (inputs.recipe-store-url != '' && inputs.recipe-store-url || 'https://gatetest.io/api/recipes') || '' }}
       run: |
@@ -418,14 +450,15 @@ runs:
           echo "::warning title=GateTest auto-repair skipped::auto-fix=true but ANTHROPIC_API_KEY is not set. Add the secret to enable auto-repair."
           exit 0
         fi
-        if [ -z "${GATETEST_HOME:-}" ]; then
-          echo "::warning title=GateTest auto-repair skipped::GateTest was installed via npm (no source clone) so the AI CI-fixer script is unavailable. Pin to the source-clone install path to enable auto-repair."
+        if [ -z "${GATETEST_BIN:-}" ]; then
+          echo "::warning title=GateTest auto-repair skipped::GATETEST_BIN is not set — the install step did not run."
           exit 0
         fi
         cd "${{ inputs.working-directory }}"
         # Run the AI CI-fixer NON-blocking — its own contract is "never block CI".
+        # The report is the one the gate step above wrote (see LATEST_REPORT).
         set +e
-        node "$GATETEST_HOME/scripts/ai-ci-fixer.js" 2>&1
+        ${GATETEST_BIN} ci-fix --from-report .gatetest/reports/gatetest-report-latest.json 2>&1
         FIX_EXIT=$?
         set -e
         if [ "$FIX_EXIT" -ne 0 ]; then
@@ -454,25 +487,22 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
       run: |
         set -uo pipefail
-        if [ -z "${GATETEST_HOME:-}" ]; then
-          # npm-install branch — script not on disk. Inline suggestions
-          # only ship on the source-clone install path until @gatetest/cli
-          # is published. Quiet skip — auto-repair PR still ships.
+        if [ -z "${GATETEST_BIN:-}" ]; then
+          echo "::warning::GATETEST_BIN is not set — the install step did not run, so no inline suggestions were posted"
           exit 0
         fi
         cd "${{ inputs.working-directory }}"
         # Non-blocking by design; a crash is recorded, not swallowed (KI #108).
-        node "$GATETEST_HOME/scripts/post-suggestions-from-snapshot.js" && rc=0 || rc=$?
-        if [ "$rc" -ne 0 ]; then echo "::warning::post-suggestions-from-snapshot.js exited $rc — inline suggestions may be missing; the auto-repair PR is unaffected"; fi
+        ${GATETEST_BIN} suggestions && rc=0 || rc=$?
+        if [ "$rc" -ne 0 ]; then echo "::warning::gatetest suggestions exited $rc — inline suggestions may be missing; the auto-repair PR is unaffected"; fi
         exit 0
 
     # ----------------------------------------------------------------------
     # 4c. Track non-fixable findings as GitHub Issues. Opt-in via
     # `track-non-fixable: true`. Runs whenever the gate has produced a
     # JSON report (gate passed OR blocked — every error-severity finding
-    # gets surfaced), gated on a GITHUB_TOKEN being present and the
-    # source-clone install path (npm install of @gatetest/cli ships the
-    # CLI binary but not the tracking script).
+    # gets surfaced), gated on a GITHUB_TOKEN being present (the job token
+    # of whichever host runs the workflow — GitHub or Gluecron).
     #
     # Idempotency: every issue carries a signature marker derived from
     # (module, file, line, check) — re-scans match the marker and SKIP
@@ -489,16 +519,14 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token || env.GITHUB_TOKEN || github.token }}
       run: |
         set -uo pipefail
-        if [ -z "${GATETEST_HOME:-}" ]; then
-          # npm-install branch — script not on disk. Quiet skip; the
-          # consolidated PR / inline suggestions still cover the
-          # auto-fixable surface.
+        if [ -z "${GATETEST_BIN:-}" ]; then
+          echo "::warning::GATETEST_BIN is not set — the install step did not run, so no issues were filed"
           exit 0
         fi
         cd "${{ inputs.working-directory }}"
         # Non-blocking by design; a crash is recorded, not swallowed (KI #108).
-        node "$GATETEST_HOME/scripts/track-non-fixable.js" && rc=0 || rc=$?
-        if [ "$rc" -ne 0 ]; then echo "::warning::track-non-fixable.js exited $rc — some findings may not have been filed as issues; the gate verdict is unaffected"; fi
+        ${GATETEST_BIN} track-non-fixable && rc=0 || rc=$?
+        if [ "$rc" -ne 0 ]; then echo "::warning::gatetest track-non-fixable exited $rc — some findings may not have been filed as issues; the gate verdict is unaffected"; fi
         exit 0
 
     # ----------------------------------------------------------------------

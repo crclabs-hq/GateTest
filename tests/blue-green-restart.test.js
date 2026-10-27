@@ -26,6 +26,7 @@
 // =============================================================================
 
 const { test } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -138,7 +139,7 @@ function readLines(p) {
  * where the active-port file already flipped the roles.
  */
 function run(envOverrides, { prevPort = '3000', newPort = '3001', initialActivePort } = {}) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-bluegreen-'));
+  const tmp = makeTempDir('gt-bluegreen-');
   const binDir = path.join(tmp, 'bin');
   fs.mkdirSync(binDir);
   writeStub(binDir, 'curl', CURL_STUB);

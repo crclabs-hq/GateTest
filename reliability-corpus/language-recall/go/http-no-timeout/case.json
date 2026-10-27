@@ -1,0 +1,15 @@
+{
+  "title": "HTTP server with no timeouts",
+  "source": {
+    "title": "Cloudflare — The complete guide to Go net/http timeouts",
+    "url": "https://blog.cloudflare.com/the-complete-guide-to-golang-net-http-timeouts/"
+  },
+  "cwe": "CWE-400",
+  "bad": [
+    "bad.go"
+  ],
+  "quiet": [
+    "quiet.go"
+  ],
+  "quietIdiom": "an http.Server value with read and write timeouts, then its own ListenAndServe"
+}

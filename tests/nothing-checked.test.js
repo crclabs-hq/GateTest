@@ -122,7 +122,7 @@ describe('plain summary — the recap says it instead of "You\'re good"', () => 
 
   it('BLOCKED + nothingChecked: says why, does not say "0 issues are blocking"', () => {
     const text = plainSummaryLines({ ...base, gateStatus: 'BLOCKED', nothingChecked: true }, {}, { color: false }).join('\n');
-    assert.match(text, /Blocked under --strict/);
+    assert.match(text, /BLOCKED because --strict was set/);
     assert.doesNotMatch(text, /0 issues are blocking/);
   });
 

@@ -1,9 +1,9 @@
 'use strict';
 
 const { describe, it, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const http = require('node:http');
-const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -51,7 +51,7 @@ describe('live-crawler — wall-clock budget control pair (#640)', () => {
     const mod = new LiveCrawlerModule();
     const checks = [];
     const result = { addCheck: (name, passed, details) => checks.push({ name, passed, details }) };
-    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-budget-'));
+    const projectRoot = makeTempDir('gt-crawl-budget-');
     const config = {
       projectRoot,
       _moduleTimeoutMs: assignedTimeoutMs,
@@ -156,7 +156,7 @@ describe('live-crawler — runner integration (#640)', () => {
 
   it('a tight explicit moduleTimeouts override does not fail the module — it completes with a partial/clean result', async () => {
     await setup();
-    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-runner-budget-'));
+    const projectRoot = makeTempDir('gt-crawl-runner-budget-');
     const config = new GateTestConfig(projectRoot);
     config.config.modules.liveCrawler = {
       url: baseUrl, maxPages: 5, timeout: 2000, pageTimeout: 500,

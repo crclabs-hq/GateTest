@@ -35,10 +35,9 @@
  */
 
 const { describe, it, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const os = require('node:os');
-const fs = require('node:fs');
 const path = require('node:path');
 
 const LiveCrawlerModule = require('../src/modules/live-crawler.js');
@@ -104,7 +103,7 @@ describe('live-crawler + health-score — determinism against a fixture site (#6
     const mod = new LiveCrawlerModule();
     const checks = [];
     const result = { addCheck: (name, passed, details) => checks.push({ name, passed, details }) };
-    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-determinism-'));
+    const projectRoot = makeTempDir('gt-crawl-determinism-');
     const config = {
       projectRoot,
       // Comfortably inside budget for 4 fast local pages — the #640

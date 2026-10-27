@@ -42,6 +42,9 @@
 "use strict";
 
 const { SITE_URL } = require("../site-url");
+const { redactSecrets } = require("../../../../src/modules/secrets");
+const { maskForPush } = require("./push-scan-policy");
+const { notCheckedLines } = require("./not-checked");
 
 const HN_ALGOLIA_BASE = "https://hn.algolia.com/api/v1/search_by_date";
 
@@ -169,6 +172,10 @@ async function searchHN({
     hitsPerPage: String(Math.min(hitsPerPage, 1000)),
     numericFilters: `created_at_i>${sinceUnix}`,
     tags: "(story,comment)",
+    // Exact words only. With Algolia's default typo tolerance, "Snyk"
+    // matched "Skyking", "Snake" and the authors dns_snek / shykes: the
+    // 2026-10-25 report's 14 Snyk "mentions" were all of that.
+    typoTolerance: "false",
   });
   const url = `${HN_ALGOLIA_BASE}?${params.toString()}`;
   const res = await fetchImpl(url);
@@ -219,6 +226,7 @@ function stripHtml(s) {
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
+    .replace(/&#x2F;/gi, "/")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -233,20 +241,55 @@ function hitText(hit) {
   return stripHtml(raw);
 }
 
+// Scraped text is not ours and goes into the repository (the nightly's
+// docs/trainer/*-hacker-news.json). On 2026-10-24 Gluecron's push scan
+// refused the rolling branch on a story URL, so the whole night's report was
+// lost. Every string that came from HN passes through the engine's own
+// secret table (one definition: a real credential becomes its type) and then
+// through the host's push-scan policy (the host's extra shapes, named as
+// such) before it is kept.
+const keep = (value) => maskForPush(redactSecrets(value));
 function normaliseHit(hit) {
   return {
     objectId: hit.objectID || null,
-    author: hit.author || "unknown",
+    author: keep(hit.author || "unknown"),
     type: hit.comment_text ? "comment" : "story",
-    title: hit.title ? stripHtml(hit.title) : null,
-    text: hitText(hit),
-    url: hit.url || (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : null),
+    title: hit.title ? keep(stripHtml(hit.title)) : null,
+    text: keep(hitText(hit)),
+    url: keep(hit.url || (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : null)),
     points: typeof hit.points === "number" ? hit.points : null,
     numComments: typeof hit.num_comments === "number" ? hit.num_comments : null,
     storyId: hit.story_id || null,
     createdAt: hit.created_at || null,
     createdAtUnix: typeof hit.created_at_i === "number" ? hit.created_at_i : null,
   };
+}
+
+/**
+ * Does the hit's own content name `term` as a word? Algolia also matches on
+ * the author, the parent story's title and near-spellings, so a search hit
+ * is a candidate, not a mention. Checked against the normalised hit's title,
+ * text and url, case-insensitive, on word boundaries ("Snyk's" counts,
+ * "Skyking" does not; "codeql-action" counts, "codeless" does not).
+ *
+ * @param {{ title?: string|null, text?: string|null, url?: string|null }} hit
+ * @param {string} term
+ */
+function mentionsTerm(hit, term) {
+  if (!hit || !term) return false;
+  const escaped = String(term).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, "i");
+  return [hit.title, hit.text, hit.url].some((s) => typeof s === "string" && re.test(s));
+}
+
+/** searchHN, with a failure (non-OK answer or a thrown fetch) turned into a reason. */
+async function searchOrReason(args) {
+  try {
+    const r = await searchHN(args);
+    return r.error ? { hits: [], error: r.error } : r;
+  } catch (err) {
+    return { hits: [], error: (err && err.message) || String(err) };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -352,9 +395,12 @@ async function monitor({
   const gatetestHits = [];
   const competitorHits = {};
   const allHits = [];
+  const notChecked = [];
+  let searchHitsDiscarded = 0;
 
   for (const q of queries.gatetest || []) {
-    const { hits } = await searchHN({ query: q, windowHours, _fetch, _now });
+    const { hits, error } = await searchOrReason({ query: q, windowHours, _fetch, _now });
+    if (error) notChecked.push({ input: "hn-algolia", reason: `search for "${q}" failed (${error}), so its mentions were not read` });
     for (const raw of hits) {
       const hit = normaliseHit(raw);
       const text = hit.text.toLowerCase();
@@ -366,15 +412,22 @@ async function monitor({
           draftResponse: draftResponse({ ...hit, intent }),
         });
         allHits.push(hit);
+      } else {
+        searchHitsDiscarded += 1;
       }
     }
   }
 
   for (const competitor of queries.competitors || []) {
-    const { hits } = await searchHN({ query: competitor, windowHours, _fetch, _now });
+    const { hits, error } = await searchOrReason({ query: competitor, windowHours, _fetch, _now });
+    if (error) notChecked.push({ input: "hn-algolia", reason: `search for "${competitor}" failed (${error}), so its mentions were not read` });
     competitorHits[competitor] = [];
     for (const raw of hits) {
       const hit = normaliseHit(raw);
+      if (!mentionsTerm(hit, competitor)) {
+        searchHitsDiscarded += 1;
+        continue;
+      }
       const intent = classifyIntent(hit.text);
       competitorHits[competitor].push({ ...hit, intent });
       allHits.push(hit);
@@ -393,8 +446,11 @@ async function monitor({
   return {
     generatedAt: new Date(now).toISOString(),
     windowHours,
+    notChecked,
     summary: {
       totalUniqueHits: dedupedHits.size,
+      // Search results that did not name the term in their own content.
+      searchHitsDiscarded,
       gatetestMentions: gatetestHits.length,
       competitorMentions: Object.fromEntries(
         Object.entries(competitorHits).map(([k, v]) => [k, v.length])
@@ -428,8 +484,10 @@ function renderMarkdown(report) {
   lines.push(`Generated: ${report.generatedAt} · window: last ${report.windowHours}h`);
   lines.push('');
   const s = report.summary || {};
+  lines.push(...notCheckedLines(report.notChecked));
   lines.push(`- **GateTest mentions:** ${s.gatetestMentions || 0}`);
   lines.push(`- **Unique hits scanned:** ${s.totalUniqueHits || 0}`);
+  if (s.searchHitsDiscarded) lines.push(`- **Search hits discarded (term not in the post itself):** ${s.searchHitsDiscarded}`);
   lines.push(`- **Competitor pain-points found:** ${s.painPointsFound || 0}`);
   lines.push('');
 
@@ -444,6 +502,9 @@ function renderMarkdown(report) {
       lines.push(`**Suggested draft:** ${a.suggestedDraftResponse}`);
       lines.push('');
     }
+  } else if ((report.notChecked || []).length > 0) {
+    lines.push('_NOT CHECKED: at least one search failed (listed above), so "no mentions" is not known._');
+    lines.push('');
   } else {
     lines.push('_No GateTest bug / criticism / feature-request mentions in this window._');
     lines.push('');
@@ -509,6 +570,7 @@ module.exports = {
   draftResponse,
   aggregatePainPoints,
   normaliseHit,
+  mentionsTerm,
   stripHtml,
   hitText,
   DEFAULT_QUERIES,

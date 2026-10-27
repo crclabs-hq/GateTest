@@ -13,9 +13,10 @@
  *
  * RELIABILITY CONTRACT:
  *   - Hard 12s deadline (Vercel-safe even on cold start).
- *   - Per-IP rate limit (1 preview per 10 seconds, in-memory best-effort
- *     since serverless doesn't share state — cold starts effectively reset
- *     the counter; that's an acceptable abuse-vs-reliability trade).
+ *   - Per-IP rate limit — the one free-suite guard (app/lib/free-suite-limit.ts,
+ *     `PRESETS.freeSuite` in lib/rate-limit.js), shared with /playground.
+ *     In-process best-effort: a restart resets the counter, an acceptable
+ *     abuse-vs-reliability trade.
  *   - Hosted infra-only: never executes code, never reads private repos
  *     (uses the same Gluecron-or-GitHub-token auth as /api/scan/run).
  *   - Always returns 200 with { ok, findings, total } on success OR
@@ -29,15 +30,28 @@ import { NextRequest, NextResponse } from "next/server";
 import { type RepoFile } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
 import { loadRepoFiles, resolveRepoAuth } from "@/app/lib/gluecron-client";
-import { parseDetail, fromRankedFinding, type PreviewFinding } from "@/app/lib/preview-finding";
+import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
+import { createFreeSuiteGuard, freeSuiteLimitWords, FREE_SUITE_RATE_LIMIT_MS } from "@/app/lib/free-suite-limit";
+
+// One definition of the free suite (file selection, cap, finding shape) and
+// of severity (src/core/severity-map.js) — shared with /playground, so the
+// two free surfaces read the same files and band each finding the same way
+// (onboarding PR 12).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const freeSuite = require("@/app/lib/free-suite") as {
+  FREE_SUITE_LABEL: string;
+  FREE_SUITE_TIER: string;
+  FREE_SUITE_MAX_FILES: number;
+  isFreeSuiteSource: (path: string) => boolean;
+  tallyBands: (findings: PreviewFinding[]) => Record<SeverityBand, number>;
+};
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
 
 const HARD_DEADLINE_MS = 12_000;
-const MAX_FILES_TO_READ = 60;
 const TOP_FINDINGS = 5;
 
 /** The free local run every next step points at (synthesis §1, CLI door). */
@@ -54,40 +68,24 @@ function freeNextStep(total: number): { message: string; command: string; url: s
   return { message, command: LOCAL_CLI, url: "/playground" };
 }
 
-// Best-effort per-IP throttle. Map is reset on every cold start so this is
-// not a hard limit — it's a "don't accidentally hammer Anthropic / Gluecron
-// from one tab" guard. Real abuse protection comes from Vercel's edge layer.
-const PREVIEW_RATE_LIMIT_MS = 10_000;
-const recentPreviews = new Map<string, number>();
-
-function tooSoon(ip: string): boolean {
-  const now = Date.now();
-  const last = recentPreviews.get(ip) || 0;
-  if (now - last < PREVIEW_RATE_LIMIT_MS) return true;
-  recentPreviews.set(ip, now);
-  // Cap map size — drop the oldest entries periodically.
-  if (recentPreviews.size > 5000) {
-    const entries = [...recentPreviews.entries()].sort((a, b) => a[1] - b[1]);
-    for (const [k] of entries.slice(0, 1000)) recentPreviews.delete(k);
-  }
-  return false;
-}
+// Best-effort per-IP throttle — the one free-suite guard, shared with
+// /playground (until 2026-10-16 this was a private Map here, and /playground
+// ran the same engine work with no limit at all).
+const freeSuiteGuard = createFreeSuiteGuard();
 
 
 export async function POST(req: NextRequest) {
   // Per-IP throttle — best effort.
-  const ip =
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    req.headers.get("x-real-ip") ||
-    "unknown";
-  if (tooSoon(ip)) {
+  const limit = await freeSuiteGuard(req);
+  if (!limit.allowed) {
+    const seconds = Math.round(FREE_SUITE_RATE_LIMIT_MS / 1000);
     return NextResponse.json(
       {
         ok: false,
-        error: "rate limit — wait 10 seconds between previews",
-        hint: `Free preview is throttled to 1 request per 10s per IP. Wait 10 seconds, or run it locally: ${LOCAL_CLI}`,
+        error: `rate limit — wait ${seconds} seconds between previews`,
+        hint: `Free preview is throttled to ${freeSuiteLimitWords()}. Wait ${seconds} seconds, or run it locally: ${LOCAL_CLI}`,
       },
-      { status: 429 }
+      { status: 429, headers: limit.headers }
     );
   }
 
@@ -143,25 +141,15 @@ export async function POST(req: NextRequest) {
   const token = auth.token || "";
 
   // One archive read for tree + contents (credentialed → anonymous → per-blob
-  // API), capped to the quick-tier sample. Replaces `git/trees` + 60 blob calls.
-  const sourceExts = [".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".java", ".rb", ".md", ".json", ".yml", ".yaml"];
-  // Dotfiles the engine judges BY CONTENT — a config-only `.npmrc` is clean,
-  // one carrying `_authToken` is a leaked credential; `.gitignore` decides
-  // whether an `.env` next to it is tracked. Without them in the workspace the
-  // secrets module can only infer from the path, which is the false positive
-  // this route shipped until 2026-09-13.
-  const contentJudgedNames = [".npmrc", ".gitignore", ".nvmrc", ".env", ".env.example", ".env.sample"];
-  const isPreviewSource = (f: string) =>
-    (sourceExts.some((ext) => f.endsWith(ext)) || contentJudgedNames.includes(f.split("/").pop() || "")) &&
-    !f.includes("node_modules") &&
-    !f.includes(".next") &&
-    !f.includes("dist/");
+  // API), capped to the free suite's file budget. The selection — sources plus
+  // the dotfiles the engine judges by content — is free-suite.js's, the same
+  // one /playground reads.
   let files: string[] = [];
   let fileContents: RepoFile[] = [];
   try {
     const loaded = await loadRepoFiles(owner, repo, "HEAD", token, {
-      maxFiles: MAX_FILES_TO_READ,
-      filter: isPreviewSource,
+      maxFiles: freeSuite.FREE_SUITE_MAX_FILES,
+      filter: freeSuite.isFreeSuiteSource,
       deadlineMs: deadline,
     });
     files = loaded.paths;
@@ -202,7 +190,7 @@ export async function POST(req: NextRequest) {
   let scanResult;
   try {
     scanResult = await runEngineForTier({
-      tier: "quick",
+      tier: freeSuite.FREE_SUITE_TIER,
       owner,
       repo,
       files,
@@ -221,33 +209,14 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const findings: PreviewFinding[] = [];
-  if (scanResult.engineUsed === "cli" && Array.isArray(scanResult.findings)) {
-    // Ranked + deduped by the engine, with severity and confidence intact.
-    for (const f of scanResult.findings) {
-      if (f.duplicateOf) continue;
-      findings.push(fromRankedFinding(f));
-    }
-  } else {
-    for (const m of scanResult.modules) {
-      if (!m.details || m.details.length === 0) continue;
-      for (const d of m.details) findings.push(parseDetail(d, m.name));
-    }
-  }
-  const blocking = findings.filter((f) => f.severity === "error").length;
-
-  // Sort: errors first, then warnings, then info; within each, file then line.
-  // The secondary key is what makes the top-5 selection deterministic — module
-  // completion order varies run to run, so without it the same repo can show a
-  // different sample each time and look flaky to a customer evaluating us.
-  const severityRank = { error: 0, warning: 1, info: 2 } as const;
-  findings.sort((a, b) => {
-    const bySeverity = severityRank[a.severity] - severityRank[b.severity];
-    if (bySeverity !== 0) return bySeverity;
-    const byFile = (a.file || "").localeCompare(b.file || "");
-    if (byFile !== 0) return byFile;
-    return (a.line ?? 0) - (b.line ?? 0);
-  });
+  // Ranked + deduped by the engine, banded by the severity map, most severe
+  // first (band, file, line — deterministic, so the same repo shows the same
+  // top five every run). The fallback path has no per-finding severity; its
+  // findings are classified from the detail text and the response's
+  // `engine: "runTier"` says which engine ran.
+  const findings: PreviewFinding[] = freeSuiteResultFindings(scanResult);
+  const counts = freeSuite.tallyBands(findings);
+  const blocking = counts.blocking;
   const top = findings.slice(0, TOP_FINDINGS);
 
   return NextResponse.json({
@@ -264,9 +233,13 @@ export async function POST(req: NextRequest) {
       status: m.status,
       issues: m.issues || 0,
     })),
+    suite: freeSuite.FREE_SUITE_LABEL,
     findings: top,
     total: findings.length,
     blocking,
+    // Every finding by severity band (src/core/severity-map.js), not only
+    // the top five: the same counts /playground shows for the same files.
+    counts,
     truncated: findings.length > TOP_FINDINGS,
     nextStep: freeNextStep(findings.length),
     // Launch feedback channel: the first strangers hit exactly this
@@ -285,10 +258,11 @@ export async function GET() {
   const modulesRun = hostedModulesForTier("quick");
   return NextResponse.json({
     description: "Free preview scan endpoint. POST with { repoUrl } to use.",
-    rateLimit: `1 per ${PREVIEW_RATE_LIMIT_MS / 1000}s per IP`,
+    rateLimit: freeSuiteLimitWords(),
     deadline: `${HARD_DEADLINE_MS / 1000}s hard timeout`,
     engine: "cli",
-    suite: "quick",
+    // "free suite" is the hosted run; "quick" is the CLI suite only.
+    suite: freeSuite.FREE_SUITE_LABEL,
     modulesRun: modulesRun || [],
     notRun: "lint (loads your ESLint config, which is code — runs in the CLI and the GitHub Action, not on our host)",
     tier: "free",

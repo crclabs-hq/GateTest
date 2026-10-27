@@ -1,0 +1,308 @@
+name: Mutation testing — Nightly
+
+# GATE RULES #5 ("TEST THE TESTS: mutation testing validates tests catch
+# bugs"), run on Gluecron every night and on demand. NON-BLOCKING: it is not
+# the merge gate (.gluecron/workflows/ci.yml, which passes `--skip-module
+# mutation`) and no PR waits on it.
+#
+# Why this file exists: mutation re-runs the whole test suite once per mutant
+# (7559 tests / ~70 s, measured 2026-09-04), so it cannot fit an interactive
+# scan and was deferred out of `quick` and `full` (src/core/config.js
+# SUITE_DEFERRALS, disclosed in every scan's "Deferred:" line). Its home was
+# .github/workflows/mutation-nightly.yml, on GitHub Actions, which stopped
+# allocating runners on 2026-10-08 (docs/ops/off-github.md). From that day
+# mutation ran in NO gate, anywhere. The GitHub file stays beside this one as
+# the frozen mirror.
+#
+# What the GitHub file got wrong, found by running the module while porting
+# (each is a "reports success while doing nothing" defect, Doctrine #1):
+#   1. It never set `timeBudgetMs`, so the module kept its 120-second default
+#      (src/modules/mutation.js) and stopped after ~2 mutants on this repo,
+#      reporting a "SAMPLE". The "uncapped" nightly was a two-minute sample.
+#   2. The runner races every module against a wall-clock limit
+#      (HEAVY_MODULE_TIMEOUT_MS, 10 minutes, src/core/runner.js) unless
+#      GATETEST_HEAVY_MODULE_TIMEOUT_MS is set, so even with (1) fixed the
+#      module was killed at ten minutes. Set below, from the budget.
+#   3. It wrote `baselineTimeoutMs`, which no code reads (the baseline limit
+#      is a constant 120 s in the module). Not written here: a setting that
+#      does nothing is a claim, not a control.
+#   4. It saved the console text as `mutation-run.json`; the run here uses
+#      `--format json` and judges the module's own checks.
+#   5. A run whose baseline was skipped (suite red in the sandbox, no
+#      node_modules) exits 0 with no `mutation:score` check at all. That is
+#      NOT CHECKED here, red on purpose, never a green night.
+#
+# THREE STATES (docs/DOCTRINE.md #1, #6; the precision nightly's discipline):
+#   - NOT CHECKED, red: no score was produced (install failed, baseline
+#     skipped, the run hit its time limit or the runner's module timeout, the
+#     report is missing, or most mutants were inconclusive).
+#   - FAIL, red: a score was produced and is below the threshold (80).
+#   - PASS, green: a score at or above the threshold. When the module stopped
+#     at its mutant cap or time budget the verdict prints SAMPLE and how many
+#     mutants it covered: the module walks source files in a fixed order, so
+#     a capped run measures the SAME first files every night and says nothing
+#     about the rest of the repo. That limit is the module's (no rotation or
+#     shard option exists); it is printed, not hidden.
+#
+# Facts this file relies on (Gluecron; precision.yml and trainer-nightly.yml
+# headers carry the sources):
+#   - `runs-on: self` shares one checkout, so config the run edits is put
+#     back in an always-step. The mutants themselves are applied to a sandbox
+#     copy (copyTreeForSandbox), never to the checkout.
+#   - Dispatch inputs arrive as INPUT_<NAME>; a schedule run has none, so the
+#     first step defaults them, validates them once and writes them down.
+#   - Workflow-level `env:` is dropped, so settings are exported per step.
+#   - No secrets are referenced. No GitHub issue is opened (the GitHub file
+#     used `gh`, which is not on the runner): the red run is the signal.
+#   - TIME CAPS ARE NOT VERIFIED FOR THIS RUN. precision.yml and
+#     fleet-crawl.yml cite a 30-minute step / 60-minute run cap
+#     (workflow-runner.ts STEP_BUDGET_HARD_CAP_MS, STUCK_RUN_MS);
+#     docs/ops/off-github.md says `timeout-minutes` is honoured up to 480.
+#     This file is built to the second reading: a full pass is hours in one
+#     step. If the first nightly is stopped at 30 or 60 minutes the mutation
+#     step ends 124/137 and the verdict says so (NOT CHECKED, red). Dispatch
+#     with a small `budget_minutes` first to see the SAMPLE verdict cheaply.
+
+on:
+  schedule:
+    # 06:02 UTC: after the 05:00 precision nightly (about 20 minutes of work,
+    # deadline 45) and the 03:00/03:15/04:00 nightlies, and two minutes off
+    # the hour so it does not queue with the :00 jobs. It runs alone for the
+    # next ~5 hours; the other schedules that overlap it are the light ones.
+    - cron: '2 6 * * *'
+  workflow_dispatch:
+    inputs:
+      max_mutants:
+        description: 'Mutant cap for this run (1-2000; blank = 200, which fits the default budget at ~70 s a mutant)'
+        type: string
+        default: ''
+      budget_minutes:
+        description: 'Wall-clock minutes the mutation module may spend (5-330; blank = 300). A small value gives a quick SAMPLE run.'
+        type: string
+        default: ''
+
+jobs:
+  mutation:
+    name: Mutation pass
+    runs-on: self
+    # install (<=25) + baseline + budget (<=330) + reserve for the verdict.
+    timeout-minutes: 400
+    steps:
+      # Proves: what ran tonight, and the inputs are valid. Clears last
+      # night's state (gitignored, under .gatetest/). Records the deadline
+      # every later step caps itself against.
+      - name: Runner facts
+        run: |
+          set -o pipefail
+          echo "node=$(node --version 2>/dev/null || echo none) npm=$(npm --version 2>/dev/null || echo none)"
+          echo "git=$(git --version)"
+          if [ -r /proc/meminfo ]; then grep -E "MemTotal|MemAvailable" /proc/meminfo; fi
+          echo "nproc=$(nproc)"; df -h . | tail -1
+          echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown) user=$(id -un)"
+          D=.gatetest/mutation-nightly
+          rm -rf "$D"
+          mkdir -p "$D/reports" "$D/artifact"
+          : > "$D/not-checked.txt"
+          MAX="${INPUT_MAX_MUTANTS:-200}"
+          BUDGET="${INPUT_BUDGET_MINUTES:-300}"
+          echo "inputs: max_mutants=$MAX budget_minutes=$BUDGET event=${GITHUB_EVENT_NAME:-unknown}"
+          if ! [[ "$MAX" =~ ^[0-9]+$ ]] || [ "$MAX" -lt 1 ] || [ "$MAX" -gt 2000 ]; then
+            echo "FAIL: max_mutants must be a whole number from 1 to 2000, got '$MAX'" >&2
+            exit 1
+          fi
+          if ! [[ "$BUDGET" =~ ^[0-9]+$ ]] || [ "$BUDGET" -lt 5 ] || [ "$BUDGET" -gt 330 ]; then
+            echo "FAIL: budget_minutes must be a whole number from 5 to 330, got '$BUDGET'" >&2
+            exit 1
+          fi
+          echo "$MAX" > "$D/max-mutants"
+          echo "$BUDGET" > "$D/budget-minutes"
+          # 400-minute job budget less a 25-minute reserve for Collect,
+          # Upload, Restore and the Verdict.
+          echo $(( $(date +%s) + (400 - 25) * 60 )) > "$D/deadline"
+          echo "deadline: work must end by $(date -u -d "@$(cat "$D/deadline")" +%H:%M:%SZ)"
+
+      # Proves: every workspace installs. Mutation needs an INSTALLED, GREEN
+      # suite or it correctly refuses to measure; website/node_modules matters
+      # too (without it the TypeScript-parsing tests fail and the baseline
+      # goes red, verified 2026-09-04).
+      - name: Install all workspaces
+        run: |
+          D=.gatetest/mutation-nightly
+          if [ ! -f "$D/budget-minutes" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 1; fi
+          RC=0
+          timeout -k 30 1500 bash scripts/install-workspaces.sh || RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "install: install-workspaces.sh failed (exit $RC), so no mutant was run" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: the workspaces did not install (exit $RC)"
+            exit 1
+          fi
+          touch "$D/installed"
+
+      # Proves: the module is told the budget this job actually has. Written
+      # to .gatetest.json's modules.mutation block, where getModuleConfig
+      # reads it; the tracked file is saved first and put back below.
+      - name: Configure the nightly budget
+        if: always()
+        run: |
+          D=.gatetest/mutation-nightly
+          if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
+          if [ -f .gatetest.json ]; then cp .gatetest.json "$D/gatetest.json.orig"; fi
+          MAX="$(cat "$D/max-mutants")" BUDGET="$(cat "$D/budget-minutes")" node - <<'JS'
+          const fs = require('fs');
+          const p = '.gatetest.json';
+          const cfg = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : {};
+          cfg.modules = cfg.modules || {};
+          cfg.modules.mutation = Object.assign({}, cfg.modules.mutation, {
+            maxMutants: Number(process.env.MAX),
+            timeBudgetMs: Number(process.env.BUDGET) * 60000,
+          });
+          fs.writeFileSync(p, JSON.stringify(cfg, null, 2));
+          console.log('mutation config:', JSON.stringify(cfg.modules.mutation));
+          JS
+          touch "$D/configured"
+
+      # Proves: the mutation module's verdict on this repo's own suite. The
+      # runner's per-module limit is raised above the budget (see header,
+      # point 2), and the whole step is wrapped in `timeout` so a hang is
+      # exit 124 here, which the verdict names, not a stuck run.
+      - name: Run mutation testing
+        if: always()
+        run: |
+          D=.gatetest/mutation-nightly
+          if [ ! -f "$D/configured" ]; then echo "skipped: the budget was not configured (NOT CHECKED by the verdict)"; exit 0; fi
+          BUDGET="$(cat "$D/budget-minutes")"
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          CAP=$(( (BUDGET + 30) * 60 ))
+          if [ "$LEFT" -lt 600 ]; then
+            echo "mutation: the job's time budget was spent before the run started, so whether the tests catch bugs is unknown" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: no time left in the job budget"
+            exit 0
+          fi
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
+          export GATETEST_NO_TELEMETRY=1
+          export GATETEST_HEAVY_MODULE_TIMEOUT_MS=$(( (BUDGET + 20) * 60000 ))
+          START=$(date +%s)
+          RC=0
+          timeout -k 60 "$CAP" node bin/gatetest.js --module mutation --format json \
+            --report-dir "$D/reports" > "$D/run.json" 2> "$D/run.log" || RC=$?
+          echo "$RC" > "$D/mutation.exit"
+          echo "mutation: exit $RC after $(( $(date +%s) - START )) s (cap ${CAP} s)"
+          tail -40 "$D/run.log" || true
+
+      # Proves nothing about the code: gathers the evidence for the human
+      # reading a red run.
+      - name: Collect evidence
+        if: always()
+        run: |
+          D=.gatetest/mutation-nightly
+          for f in run.json run.log not-checked.txt mutation.exit; do
+            if [ -f "$D/$f" ]; then cp "$D/$f" "$D/artifact/"; fi
+          done
+          for f in "$D"/reports/mutation-report.json "$D"/reports/gatetest-report-latest.json; do
+            if [ -f "$f" ]; then cp "$f" "$D/artifact/"; fi
+          done
+          echo "artifact: $(find "$D/artifact" -type f | wc -l) files"
+
+      # Proves nothing about the code. continue-on-error so an upload that
+      # fails cannot change the verdict's answer; timeout-minutes because the
+      # built-in has no timeout of its own and sits inside the 25-minute
+      # reserve (whether it bounds a built-in `uses:` step is not verified,
+      # same note as precision.yml).
+      - name: Upload evidence
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-nightly
+          path: .gatetest/mutation-nightly/artifact
+
+      # Proves nothing about the code: leaves the shared checkout as found.
+      # .gatetest.json is tracked and the Configure step rewrote it.
+      - name: Restore tracked files (shared checkout)
+        if: always()
+        run: |
+          D=.gatetest/mutation-nightly
+          if [ -f "$D/gatetest.json.orig" ]; then
+            cp "$D/gatetest.json.orig" .gatetest.json && echo "restored .gatetest.json"
+          fi
+          if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo "not a git checkout; nothing more to restore"; exit 0; fi
+          mapfile -t CHANGED < <(git diff --name-only)
+          if [ "${#CHANGED[@]}" -eq 0 ]; then echo "no tracked file changed"; exit 0; fi
+          echo "tracked files the run rewrote (checked out again):"
+          for f in "${CHANGED[@]}"; do
+            if git checkout -- "$f"; then echo "  - $f"; else echo "  - $f (could NOT be checked out; the next job sees it changed)"; fi
+          done
+
+      # Proves: the three states. Red on purpose when no score was produced
+      # (NOT CHECKED) and when the score is below the threshold (FAIL); green
+      # only for a score at or above it, and then SAMPLE says when the module
+      # stopped before covering the repo.
+      - name: Verdict — what was NOT checked
+        if: always()
+        run: |
+          D=.gatetest/mutation-nightly
+          NC="$D/not-checked.txt"
+          if [ ! -f "$D/budget-minutes" ] || [ ! -f "$NC" ]; then
+            echo "NOT CHECKED: Runner facts never validated the inputs, so nothing about tonight's run is known"
+            exit 1
+          fi
+          D="$D" node - <<'JS'
+          const fs = require('fs');
+          const D = process.env.D;
+          const read = (f) => { try { return fs.readFileSync(`${D}/${f}`, 'utf8').trim(); } catch { return null; } };
+          const json = (f) => { try { return JSON.parse(fs.readFileSync(`${D}/${f}`, 'utf8')); } catch { return null; } };
+          const notChecked = (read('not-checked.txt') || '').split('\n').filter(Boolean);
+          const note = (m) => notChecked.push(m);
+          const rc = read('mutation.exit');
+          if (!fs.existsSync(`${D}/installed`) && !notChecked.some((l) => l.startsWith('install:'))) {
+            note('install: the install step never finished, so no mutant was run');
+          }
+          if (rc === null && !notChecked.some((l) => l.startsWith('mutation:'))) {
+            note('mutation: the run step never finished, so whether the tests catch bugs is unknown');
+          } else if (rc === '124' || rc === '137') {
+            note(`mutation: stopped by its time limit (exit ${rc}: the step's timeout or the run deadline), so no score was produced`);
+          }
+          let verdict = 'none';
+          const report = json('reports/gatetest-report-latest.json');
+          const mod = report && Array.isArray(report.results) ? report.results.find((r) => r.module === 'mutation') : null;
+          const checks = mod && Array.isArray(mod.checks) ? mod.checks : [];
+          const score = checks.find((c) => c.name === 'mutation:score');
+          const stats = json('reports/mutation-report.json');
+          if (rc !== null && rc !== '124' && rc !== '137') {
+            if (!mod) {
+              note('mutation: the report has no mutation module result, so nothing was measured');
+            } else if (!score) {
+              const why = checks.filter((c) => c.name !== 'mutation:sandbox').map((c) => c.message).filter(Boolean).join(' | ');
+              const err = mod.error ? ` (module error: ${String(mod.error).slice(0, 200)})` : '';
+              note(`mutation: no score was produced — ${why || 'the module recorded no reason'}${err}`);
+            } else if (/not measured/.test(score.message || '')) {
+              note(`mutation: ${score.message}`);
+            } else if (!stats || typeof stats.score !== 'number' || typeof stats.threshold !== 'number') {
+              note('mutation: the score check exists but mutation-report.json is missing or unreadable, so the numbers cannot be judged');
+            } else {
+              const inconclusive = Number((/(\d+) inconclusive/.exec(score.message) || [])[1] || 0);
+              const total = (stats.mutants && stats.mutants.total) || 0;
+              console.log(score.message);
+              console.log(`mutants: ${total} generated, ${stats.mutants.killed} killed, ${stats.mutants.survived} survived, ${inconclusive} inconclusive (excluded from the score)`);
+              if (total > 0 && inconclusive * 2 > total) {
+                note(`mutation: ${inconclusive} of ${total} mutants were inconclusive (timed out), so the score of ${stats.score}% rests on the minority that finished`);
+              } else if (stats.score < stats.threshold) {
+                verdict = 'fail';
+                console.log(`FAIL: mutation score ${stats.score}% is below the ${stats.threshold}% threshold; survivors are in the mutation-nightly artifact`);
+              } else {
+                verdict = 'pass';
+                console.log(`PASS: mutation score ${stats.score}% is at or above the ${stats.threshold}% threshold`);
+              }
+              if (/SAMPLE/.test(score.message)) {
+                console.log(`SAMPLE: the module stopped at its mutant cap or time budget after ${total} mutants. It walks source files in a fixed order, so this is the same first files every night; the rest of the repo is NOT measured by this run.`);
+              }
+            }
+          }
+          if (notChecked.length) {
+            console.log('NOT CHECKED tonight. This run is red on purpose, so a gap is not read as a clean night:');
+            for (const l of notChecked) console.log(`  - ${l}`);
+            process.exit(1);
+          }
+          process.exit(verdict === 'pass' ? 0 : 1);
+          JS

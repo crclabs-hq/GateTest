@@ -9,20 +9,27 @@
  * scan executor, gluecron callback) is injected.
  *
  * v1 design (per E1):
- *   - Tick runs ONE job per invocation so a 60s Vercel function budget
- *     is never over-committed. The 1-minute cron drains the queue at
- *     ~60 jobs/hour steady state; inline kicks absorb bursts.
+ *   - Tick runs ONE job per invocation. The 2-minute cron drains the queue;
+ *     inline kicks absorb bursts. A scan may legitimately outlast a tick
+ *     (scan-queue-store.js HOSTED_SCAN_BUDGET_MS), which is why the stuck
+ *     threshold is derived from that budget and not from the tick interval.
  *   - Every call reclaims stuck rows first, so a previous tick that
  *     was killed mid-scan (Vercel cold-stop) can't permanently orphan
- *     a job.
+ *     a job. A row whose worker has been lost MAX_ATTEMPTS times is
+ *     dead-lettered instead of requeued, and its host gets the error
+ *     callback from this same tick (notifyReclaimDeadLetters).
  *   - On success: markDone + callback to Gluecron.
  *   - On failure: markFailed(willRetry = attempts < MAX_ATTEMPTS). If
  *     dead, send an error callback so Gluecron doesn't wait forever.
- *   - Never throws to the caller — callers get { ok, ran?, idle?, error? }.
+ *   - At most GATETEST_SCAN_CONCURRENCY scans run at once across every tick
+ *     (scan-queue-store.js slots, claimed atomically with the job). A tick
+ *     that finds work due but no free slot returns
+ *     { ok: true, deferred: 'concurrency-cap', concurrency } — never "idle".
+ *   - Never throws to the caller — callers get { ok, ran?, idle?, deferred?, error? }.
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST } = require('./scan-queue-store');
+const { MAX_ATTEMPTS, isTerminalScanError, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
@@ -95,6 +102,22 @@ function parseJobMetadata(job) {
 }
 
 /**
+ * A queue write that carried this job's claim and matched no row means the
+ * row was reclaimed and re-claimed (or finished) by a NEWER run. This run is
+ * stale: its result must not be recorded, and nothing may be posted to the
+ * host on its behalf — the newer run owns the commit status / PR comment.
+ * A store double that returns nothing is not stale.
+ */
+function isStale(outcome) {
+  return Boolean(outcome && outcome.stale === true);
+}
+
+/** The tick's report for a stale run: handled, nothing recorded or posted. */
+function staleTickResult(job, reclaimed) {
+  return { ok: true, stale: true, jobId: job.id, attempts: job.attempts, reclaimed };
+}
+
+/**
  * Record a completed `api`-host scan on the API caller's usage ledger.
  * Identity: the API key id parsed out of `triggered_by` ("api_key:<id>",
  * written by POST /api/v1/scans) — the SAME account-key scheme every other
@@ -164,14 +187,16 @@ async function recordApiUsage({ sql, usageStore, job, scanResult, repo }) {
  * No callback is ever sent for `api` rows — there is no Gluecron/GitHub
  * consumer waiting on one; the caller polls GET /api/v1/scans/:id instead.
  */
-async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env = process.env }) {
+async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env = process.env, timers }) {
   const metadata = parseJobMetadata(job);
   const targetUrl = metadata && typeof metadata.url === 'string' ? metadata.url : null;
 
   if (!targetUrl) {
     const errMsg = '[terminal] api row has no metadata.url to scan';
     try {
-      await queueStore.markFailed(job.id, errMsg, false, sql);
+      if (isStale(await queueStore.markFailed(job.id, errMsg, false, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) { // error-ok — the terminal result below is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markFailed (api, no url) failed:', err && err.message ? err.message : err);
     }
@@ -189,7 +214,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     }
     const reason = missing.length > 0 ? 'web-runtime:not-configured' : 'web-runtime:not-wired';
     try {
-      await queueStore.markNotChecked(job.id, reason, sql);
+      if (isStale(await queueStore.markNotChecked(job.id, reason, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) { // error-ok — the not-checked outcome below is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markNotChecked failed:', err && err.message ? err.message : err);
     }
@@ -204,7 +231,11 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   // ask runScan to check out a ref that does not exist. Default to HEAD.
   let scanResult;
   try {
-    scanResult = await runScan(targetUrl, tier, {});
+    // No enforceBudget here: GET /api/v1/scans/:id does not yet surface
+    // engineMeta.gateStatus / deferred, so a budget-cut run would read
+    // "completed" with a clean findings list (review of PR 7173). Plan
+    // follow-up with /api/scan/run, preview and the playground.
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier) });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -227,7 +258,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   if (scanResult && scanResult.notChecked) {
     const reason = String(scanResult.notCheckedReason || 'not-accessible').slice(0, 200);
     try {
-      await queueStore.markNotChecked(job.id, reason, sql);
+      if (isStale(await queueStore.markNotChecked(job.id, reason, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) { // error-ok — the not-checked outcome below is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markNotChecked (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -238,7 +271,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
 
   if (!scanFailed) {
     try {
-      await queueStore.markDone(job.id, scanResult, sql);
+      if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -252,7 +287,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
   const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
   try {
-    await queueStore.markFailed(job.id, errMsg, willRetry, sql);
+    if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
+      return staleTickResult(job, reclaimed);
+    }
   } catch (err) { // error-ok — the failure outcome below is returned to the caller regardless; a lost write is logged, not fatal to the tick
     console.error('[scan-worker] markFailed (api-git) failed:', err && err.message ? err.message : err);
   }
@@ -265,6 +302,57 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     reclaimed,
     error: String(errMsg).slice(0, 500),
   };
+}
+
+/**
+ * Run a claimed job's scan while keeping its capacity slot alive (GT-3.13).
+ *
+ * Every SLOT_HEARTBEAT_SECONDS the slot is refreshed (queueStore.heartbeatSlot,
+ * keyed on the claim token), so a worker that dies — a deploy restarting the
+ * service mid-scan — frees its slot ~SLOT_STALE_SECONDS later instead of
+ * holding it for the 10-minute reclaim threshold. The scan runs in this very
+ * process (the box's long-lived `next start`; both the repo-host and the
+ * api-host path call it here), so the timer fires on the same event loop the
+ * scan yields to. The interval is unref'd (it never keeps the process alive)
+ * and ALWAYS cleared in `finally` — success, throw, or stale. A beat that
+ * fails or finds the slot already taken is logged and never reaches the scan;
+ * a store without heartbeatSlot (test doubles) simply runs the scan.
+ *
+ * @param {object} args
+ * @param {object} args.job          the claimed row
+ * @param {Function} args.sql
+ * @param {object} args.queueStore
+ * @param {() => Promise<any>} args.run  the scan
+ * @param {{setInterval:Function, clearInterval:Function}} [args.timers]  injected for tests
+ */
+async function withSlotHeartbeat({ job, sql, queueStore, run, timers }) {
+  if (!queueStore || typeof queueStore.heartbeatSlot !== 'function') return run();
+  const t = timers || { setInterval, clearInterval };
+  let inFlight = false;
+  let lostLogged = false;
+  const beat = () => {
+    if (inFlight) return; // the previous beat is still on the wire
+    inFlight = true;
+    Promise.resolve()
+      .then(() => queueStore.heartbeatSlot(sql, claimOf(job), job.id))
+      .then((touched) => {
+        if (touched === false && !lostLogged) {
+          lostLogged = true;
+          console.warn(`[scan-worker] job ${job.id} no longer holds its capacity slot (missed heartbeats or slot reclaimed) — the cap may be exceeded by one until it finishes`);
+        }
+      })
+      .catch((err) => { // error-ok — a heartbeat must never fail the scan
+        console.warn('[scan-worker] slot heartbeat failed (scan continues):', err && err.message ? err.message : err);
+      })
+      .finally(() => { inFlight = false; });
+  };
+  const timer = t.setInterval(beat, SLOT_HEARTBEAT_SECONDS * 1000);
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  try {
+    return await run();
+  } finally {
+    t.clearInterval(timer);
+  }
 }
 
 /**
@@ -294,6 +382,72 @@ function isAuthorisedTick({ cronHeader, isAdmin, env }) {
 }
 
 /**
+ * The scan result a customer's host is told when a row was dead-lettered
+ * without a scan result of its own — the worker running it was lost. Same
+ * shape as the crashed-scan result above (status 'failed', `error` set), so
+ * both callbacks render it as an error verdict, never as findings and never
+ * as a clean pass.
+ */
+function workerLostScanResult(error) {
+  return {
+    status: 'failed',
+    modules: [],
+    totalModules: 0,
+    completedModules: 0,
+    totalIssues: 0,
+    totalFixed: 0,
+    duration: 0,
+    error: String(error || 'scan abandoned: the worker running it was lost').slice(0, 1000),
+  };
+}
+
+/**
+ * Send the terminal callback for every row reclaimStuck just dead-lettered.
+ *
+ * Exactly once: `rows` is the RETURNING set of the single UPDATE that moved
+ * them running -> dead (scan-queue-store.js reclaimStuck). A row is in that
+ * set for exactly one call; the next tick's statement finds it already
+ * 'dead' and returns nothing for it. This is the same contract the in-run
+ * dead-letter relies on (markFailed's claim guard decides which run owns the
+ * transition), applied to the transition reclaim makes.
+ *
+ * Only repository-host rows have a consumer waiting: `api` rows are polled
+ * (GET /api/v1/scans/:id reads the 'dead' row as 'failed'), and other hosts
+ * have nothing to call. Best-effort like every callback here: a failure after
+ * retries is logged and the tick goes on — it is lost, never duplicated.
+ *
+ * @returns {Promise<{sent:number, failed:number, skipped:number}>}
+ */
+async function notifyReclaimDeadLetters({ rows, sendCallback }) {
+  const out = { sent: 0, failed: 0, skipped: 0 };
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const host = row.host || DEFAULT_HOST;
+    if (!sendCallback || !REPO_HOSTS.includes(host)) {
+      out.skipped += 1;
+      continue;
+    }
+    try {
+      await callWithRetry(() => sendCallback({
+        repository: row.repository,
+        sha: row.sha,
+        ref: row.ref,
+        pullRequestNumber: row.pull_request_number,
+        host,
+        scanResult: workerLostScanResult(row.last_error),
+      }));
+      out.sent += 1;
+    } catch (err) {
+      out.failed += 1;
+      console.error(
+        '[scan-worker] reclaim dead-letter callback failed after retries:',
+        err && err.message ? err.message : err
+      );
+    }
+  }
+  return out;
+}
+
+/**
  * Orchestrate one worker tick. Reclaims stuck rows, claims one job,
  * runs the scan, writes result + callback.
  *
@@ -313,6 +467,7 @@ function isAuthorisedTick({ cronHeader, isAdmin, env }) {
  *                                                          (surface 'push'; ai_calls 0 for deterministic scans).
  *                                                          Best-effort — a ledger failure is one warning, never a
  *                                                          failed tick. Omitted → no ledger write.
+ * @param {{setInterval:Function, clearInterval:Function}} [args.timers]  injected for tests (the slot heartbeat's interval)
  * @param {string}   [args.tier]                          defaults to 'deterministic' — the FULL engine with the
  *                                                          Anthropic-calling modules skipped. Until 2026-08-18 this
  *                                                          defaulted to 'quick' (4 in-memory modules on ≤50 files),
@@ -330,6 +485,7 @@ async function runWorkerTick({
   usageStore,
   tier = 'deterministic',
   env = process.env,
+  timers,
 }) {
   if (!sql || typeof sql !== 'function') {
     return { ok: false, error: 'sql tagged-template is required' };
@@ -338,20 +494,51 @@ async function runWorkerTick({
     return { ok: false, error: 'queueStore and runScan are required' };
   }
 
-  // Reclaim first so an orphaned row can be re-picked immediately.
+  // Reclaim first so an orphaned row can be re-picked immediately. Rows whose
+  // worker was lost MAX_ATTEMPTS times come back dead-lettered instead of
+  // requeued; each of them gets its terminal callback here, once (below).
   let reclaimed = 0;
+  let deadLettered = [];
   try {
-    reclaimed = await queueStore.reclaimStuck(sql);
+    const outcome = await queueStore.reclaimStuck(sql);
+    reclaimed = Number(outcome && outcome.requeued) || 0;
+    deadLettered = outcome && Array.isArray(outcome.deadLettered) ? outcome.deadLettered : [];
   } catch (err) {
     console.error(
       '[scan-worker] reclaimStuck failed:',
       err && err.message ? err.message : err
     );
   }
+  const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback });
 
+  const result = await claimAndRunNextJob({
+    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed, timers,
+  });
+  // Reported only when something was dead-lettered, so an ordinary tick's
+  // payload is unchanged.
+  return deadLettered.length > 0
+    ? { ...result, deadLettered: deadLettered.length, deadLetterCallbacks: notified }
+    : result;
+}
+
+/** Everything after the reclaim: claim one job, run it, record and report it. */
+async function claimAndRunNextJob({
+  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed, timers,
+}) {
+
+  // The outcome form says WHY nothing was claimed: idle (nothing due) and
+  // deferred (work is due but every capacity slot is taken, GT-3.13) are
+  // different answers and must not both read "idle". A queue-store double
+  // without it falls back to the legacy job-or-null claim.
   let job;
+  let deferred = null;
+  let concurrency;
   try {
-    job = await queueStore.claimNextJob(sql);
+    if (typeof queueStore.claimNextJobOutcome === 'function') {
+      ({ job, deferred, concurrency } = await queueStore.claimNextJobOutcome(sql));
+    } else {
+      job = await queueStore.claimNextJob(sql);
+    }
   } catch (err) {
     return {
       ok: false,
@@ -361,6 +548,9 @@ async function runWorkerTick({
   }
 
   if (!job) {
+    if (deferred) {
+      return { ok: true, deferred, concurrency, reclaimed };
+    }
     return { ok: true, idle: true, reclaimed };
   }
 
@@ -373,7 +563,7 @@ async function runWorkerTick({
   // branch below rather than falling into it.
   const jobHost = job.host || DEFAULT_HOST;
   if (jobHost === 'api') {
-    return runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env });
+    return runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, reclaimed, env, timers });
   }
 
   // Only rows from a REPOSITORY host can be fetched and called back. A row
@@ -386,7 +576,9 @@ async function runWorkerTick({
   if (!REPO_HOSTS.includes(jobHost)) {
     const errMsg = `[terminal] host '${jobHost}' rows are not executed by the queue worker: no repository source to fetch and no host callback to post to`;
     try {
-      await queueStore.markFailed(job.id, errMsg, false, sql);
+      if (isStale(await queueStore.markFailed(job.id, errMsg, false, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) {
       console.error(
         '[scan-worker] markFailed (non-repo host) failed:',
@@ -454,7 +646,12 @@ async function runWorkerTick({
   try {
     // Pass the pushed SHA so the scan describes the commit the status is
     // posted on, not whatever HEAD has moved to since the push.
-    scanResult = await runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined });
+    // enforceBudget: this path's surfaces (gate-verdict.js) say "partial, not a
+    // pass"; other runScan callers do not yet (GT-3.1 follow-up).
+    scanResult = await withSlotHeartbeat({
+      job, sql, queueStore, timers,
+      run: () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, enforceBudget: true }),
+    });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -494,7 +691,12 @@ async function runWorkerTick({
 
   if (!scanFailed) {
     try {
-      await queueStore.markDone(job.id, scanResult, sql);
+      // A stale run (row reclaimed and re-claimed while this scan ran) records
+      // nothing and posts nothing: no usage row (the newer run's is the one
+      // that counts) and no commit status / PR comment over the newer run's.
+      if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
+        return staleTickResult(job, reclaimed);
+      }
     } catch (err) {
       console.error(
         '[scan-worker] markDone failed:',
@@ -577,7 +779,11 @@ async function runWorkerTick({
   const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
 
   try {
-    await queueStore.markFailed(job.id, errMsg, willRetry, sql);
+    // Stale: the newer run owns this row. Do not requeue it, and do not send
+    // the dead-letter notification for a run that is not the current one.
+    if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
+      return staleTickResult(job, reclaimed);
+    }
   } catch (err) {
     console.error(
       '[scan-worker] markFailed failed:',

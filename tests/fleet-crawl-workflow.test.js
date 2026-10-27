@@ -16,9 +16,9 @@
 // =============================================================================
 
 const { describe, it } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
@@ -258,7 +258,7 @@ function stubHost({ previous, existing = [], listFails = false, artifacts = [art
 }
 
 async function runMain(current, stub, extraArgs = []) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-esc-'));
+  const dir = makeTempDir('fleet-esc-');
   const file = path.join(dir, 'current.json');
   fs.writeFileSync(file, JSON.stringify(current));
   const lines = [];
@@ -344,7 +344,7 @@ describe('fleet-crawl-escalate: two misses in a row open ONE issue', () => {
   });
 
   it('--dry-run reads fixtures, prints the plan and exits 0 without touching GitHub', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-dry-'));
+    const dir = makeTempDir('fleet-dry-');
     const cur = path.join(dir, 'cur.json'); const prev = path.join(dir, 'prev.json'); const existing = path.join(dir, 'existing.json');
     fs.writeFileSync(cur, JSON.stringify(runResult(['tallrig.com', 'gluecron.com'])));
     fs.writeFileSync(prev, JSON.stringify(runResult(['tallrig.com', 'gluecron.com'])));
@@ -362,7 +362,7 @@ describe('fleet-crawl-escalate: two misses in a row open ONE issue', () => {
 describe('fleet-crawl-run: sequential, time-boxed, always exits 0', () => {
   const driver = path.join(ROOT, 'scripts/ops/fleet-crawl-run.js');
   const runDriver = (targets, extra = []) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-run-'));
+    const dir = makeTempDir('fleet-run-');
     const t = path.join(dir, 'targets.json'); const out = path.join(dir, 'out.json');
     fs.writeFileSync(t, JSON.stringify({ crawlMaxPages: 3, crawlPageTimeoutMs: 3000, probeTimeoutSeconds: 60, crawlTimeoutSeconds: 60, notChecked: [], ...targets }));
     return new Promise((resolve) => {
@@ -391,7 +391,7 @@ describe('fleet-crawl-run: sequential, time-boxed, always exits 0', () => {
   });
 
   it('kills a hung child at its time-box and records NOT CHECKED, still exit 0', async () => {
-    const hang = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-hang-')), 'hang.js');
+    const hang = path.join(makeTempDir('fleet-hang-'), 'hang.js');
     fs.writeFileSync(hang, 'setInterval(() => {}, 1000);\n');
     const { code, result } = await runDriver({ platforms: [{ name: 'hung', url: 'http://127.0.0.1:1' }], probeTimeoutSeconds: 1, crawlTimeoutSeconds: 1 }, ['--bin', hang]);
     assert.equal(code, 0);

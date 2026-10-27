@@ -22,7 +22,29 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
-const { computeGateVerdict } = require('./gate-verdict');
+const { computeGateVerdict, partialSentence } = require('./gate-verdict');
+// The ONE PR-comment definition (marker, find-and-update, marks, root
+// cause) — shared with the Action, the App server, the HostBridge and the
+// Gluecron path. Relative require: this file also runs under plain node in
+// tests, where the `@lib/*` alias does not resolve.
+const {
+  PR_COMMENT_MARKER,
+  STATE_MARKS,
+  findingMark,
+  modelJudgedTag,
+  renderRootCauseLines,
+  upsertPrComment,
+  githubCommentPort,
+  commentAuthor,
+  COMMENTS_PER_PAGE,
+  MAX_COMMENT_PAGES,
+} = require('../../../lib/pr-comment');
+
+// The gate-summary marker — the ONE definition lives in lib/pr-comment.js
+// (Action, App, App server, HostBridge and the Gluecron path all write it).
+// Until 2026-10-15 this file held a private copy "kept in sync" by comment,
+// and the Action wrote a different marker altogether.
+const GATETEST_PR_COMMENT_MARKER = PR_COMMENT_MARKER;
 
 const GITHUB_API = 'https://api.github.com';
 const STATUS_CONTEXT = 'gatetest / scan';
@@ -80,6 +102,20 @@ function toCommitState(scanResult, mode = 'advisory') {
 }
 
 /**
+ * The status description of a budget-cut scan (the caller truncates to 140).
+ * Leads with the verdict, then the counts, then why — the part a GitHub
+ * status line cuts off first is the least important one.
+ */
+function partialDescription(cut, totalIssues, mode) {
+  const advisory = (mode === 'strict' || mode === 'admin') ? '' : ' · advisory mode';
+  if (cut.status === 'NOT_CHECKED') {
+    return `Not checked — the time budget ran out before any of ${cut.intended} modules started${advisory}`;
+  }
+  const found = totalIssues > 0 ? `${totalIssues} issue${totalIssues === 1 ? '' : 's'}, ` : '';
+  return `Partial — ${cut.ran} of ${cut.intended} modules ran, ${found}none blocking; ${cut.deferred} not checked (budget)${advisory}`;
+}
+
+/**
  * Build the short status description (max 140 chars).
  * @param {object} scanResult
  * @param {'advisory'|'strict'} [mode='advisory']
@@ -93,6 +129,12 @@ function buildDescription(scanResult, mode = 'advisory') {
   const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
   const moduleCount = modules.length;
   const suffix = (mode === 'strict' || mode === 'admin') ? '' : ' · advisory mode';
+  // A scan its time budget cut short is never "All N modules passed": the
+  // state stays success (we never block a customer for our own time-out),
+  // the words say it was not a full pass. A red check still names what
+  // made it red, so a failure never takes this branch.
+  const verdict = computeGateVerdict(scanResult, mode);
+  if (verdict.cut && verdict.state !== 'failure') return partialDescription(verdict.cut, totalIssues, mode).slice(0, 140);
   if (totalIssues === 0) {
     return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
   }
@@ -177,9 +219,11 @@ async function fetchRepoMode(owner, repo, token, fetchImpl = fetch, env = proces
  * @param {string} owner
  * @param {string} repo
  * @param {string} sha
+ * @param {string} [webBase]  the host's web origin — github.com, or the
+ *   Gluecron origin (same `/:owner/:repo/blob/:sha/:path` shape)
  * @returns {string} markdown
  */
-function linkifyFinding(detail, owner, repo, sha) {
+function linkifyFinding(detail, owner, repo, sha, webBase = 'https://github.com') {
   // Pattern: optional leading whitespace, then a path-like token
   // (letters/digits/underscores/dots/slashes/hyphens) ending in .ext,
   // followed by :line[:col]. Captures: path, line.
@@ -188,7 +232,7 @@ function linkifyFinding(detail, owner, repo, sha) {
   );
   if (!m || !owner || !repo || !sha) return detail;
   const [matchedStr, lead, filePath, lineNum] = m;
-  const url = `https://github.com/${owner}/${repo}/blob/${sha}/${filePath}#L${lineNum}`;
+  const url = `${String(webBase).replace(/\/+$/, '')}/${owner}/${repo}/blob/${sha}/${filePath}#L${lineNum}`;
   const link = `[\`${filePath}:${lineNum}\`](${url})`;
   return detail.replace(matchedStr, `${lead}${link}`);
 }
@@ -212,11 +256,13 @@ function notCheckedLines(scanResult, modules) {
   const out = [];
   if (!scanResult) return out;
   if (typeof scanResult.engine === 'string' && scanResult.engine !== 'cli') {
-    out.push(`> ⚠️ **Partial scan.** The full engine was unavailable for this run; an in-memory fallback ran ${modules.length} module${modules.length === 1 ? '' : 's'}. Findings are a subset — do not read a pass here as a full verdict. The next push re-runs the full engine.`);
+    out.push(`> ${STATE_MARKS.cannotTell} **Partial scan.** The full engine was unavailable for this run; an in-memory fallback ran ${modules.length} module${modules.length === 1 ? '' : 's'}. Findings are a subset — do not read a pass here as a full verdict. The next push re-runs the full engine.`);
   }
   if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
     out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed — the repository is over the per-scan file cap, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
   }
+  const budgetLine = partialSentence(scanResult);
+  if (budgetLine) out.push(`> ${budgetLine}`);
   const deferred = scanResult.engineMeta && Array.isArray(scanResult.engineMeta.deferred) ? scanResult.engineMeta.deferred : [];
   const skipped = modules.filter((m) => m && (m.status === 'skipped' || m.status === 'deferred')).map((m) => m.name);
   const notRun = [
@@ -228,7 +274,34 @@ function notCheckedLines(scanResult, modules) {
   return out;
 }
 
-function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'advisory') {
+/**
+ * The headline mark (design law: shape, never hue). A scan error is
+ * "cannot tell" — never a pass; findings shown but not enforced, or a pass
+ * from the in-memory fallback, are the half mark — never the full one.
+ */
+function headlineMark(state, notFullPass) {
+  if (state === 'error') return STATE_MARKS.cannotTell;
+  if (state === 'failure') return STATE_MARKS.failed;
+  return notFullPass ? STATE_MARKS.advisory : STATE_MARKS.passed;
+}
+
+/**
+ * @param {string} repository  "owner/name"
+ * @param {string} sha
+ * @param {object} scanResult
+ * @param {string|null} [targetUrl]
+ * @param {'advisory'|'strict'|'admin'} [mode]
+ * @param {{ webBase?: string, host?: 'github'|'gluecron' }} [opts]  host web
+ *   origin for file links (github.com by default; the Gluecron origin on
+ *   that path) and which host's affordances the comment may offer
+ * @returns {string}
+ */
+function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'advisory', opts = {}) {
+  const webBase = (opts && opts.webBase) || 'https://github.com';
+  // The `@gatetest ignore` reply and the Actions-secret CTA work on GitHub
+  // only (github-events.js reads the reply; Gluecron has no handler yet) —
+  // a Gluecron comment never offers an affordance that does nothing.
+  const githubHost = !(opts && opts.host === 'gluecron');
   const ownerRepoParts = String(repository || '').split('/');
   const owner = ownerRepoParts[0] || '';
   const repoName = ownerRepoParts[1] || '';
@@ -244,11 +317,22 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   const heldBack = verdict.enforced && state === 'success' && totalIssues > 0;
   // A pass from the in-memory fallback is a pass over a subset of modules
   // — it may not wear the green tick (move 17).
-  const partial = typeof (scanResult && scanResult.engine) === 'string' && scanResult.engine !== 'cli';
-  const icon = state === 'error' ? '⚠️' : (advisoryWithFindings || (partial && state === 'success')) ? '🟡' : state === 'failure' ? '❌' : '✅';
+  const fallbackPartial = typeof (scanResult && scanResult.engine) === 'string' && scanResult.engine !== 'cli';
+  // Same rule for a scan the time budget cut short: success state, never the
+  // green mark, and the headline names the budget (not an engine fallback).
+  const budgetCut = state === 'success' ? verdict.cut : null;
+  const partial = fallbackPartial || !!budgetCut;
+  const icon = headlineMark(state, advisoryWithFindings || partial);
+  const budgetHeadline = budgetCut
+    ? (budgetCut.status === 'NOT_CHECKED'
+      ? 'Not checked — time budget ran out before any module started'
+      : `Passed — partial scan (time budget ran out, ${budgetCut.deferred} of ${budgetCut.intended} modules not checked)`)
+    : null;
   const headline = state === 'error'
     ? 'Scan error'
-    : advisoryWithFindings
+    : budgetHeadline
+      ? budgetHeadline
+      : advisoryWithFindings
       ? `${totalIssues} finding${totalIssues === 1 ? '' : 's'} (advisory)`
       : state === 'failure'
         ? `${verdict.blockingInChange} blocking finding${verdict.blockingInChange === 1 ? '' : 's'}${verdict.attributed ? ' in this change' : ''}`
@@ -316,17 +400,24 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
       const top = ranked.slice(0, PR_COMMENT_TOP_FINDINGS);
       const inDiffCount = attributed ? ranked.length - preExisting : null;
       lines.push(attributed
-        ? `### What matters — ${inDiffCount} in this change, ${preExisting} pre-existing (${Math.min(top.length, ranked.length)} of ${ranked.length} shown, ranked)`
-        : `### What matters (${Math.min(top.length, ranked.length)} of ${ranked.length}, ranked)`);
+        ? `### What matters — ${inDiffCount} in this change, ${preExisting} pre-existing (${Math.min(top.length, ranked.length)} of ${ranked.length} shown, blocking first)`
+        : `### What matters (${Math.min(top.length, ranked.length)} of ${ranked.length}, blocking first)`);
       lines.push('');
       for (const f of top) {
-        const sev = f.blocking ? '🔴' : f.severity === 'error' ? '🟠' : f.severity === 'warning' ? '🟡' : '🔵';
-        const where = f.file ? linkifyFinding(`${f.file}${f.line ? `:${f.line}` : ''}`, owner, repoName, sha) : '';
+        // Severity by shape + word from the ONE PR-comment definition
+        // (lib/pr-comment.js findingMark), whose band is the severity map's
+        // (src/core/severity-map.js) — the same band the CLI's JSON and the
+        // hosted free suite give this finding — and a model's judgment
+        // labelled as one (move 14), the same two the Action comment prints.
+        // Until 2026-10-15 this was four coloured dots, a second severity
+        // vocabulary that a reader without colour could not read.
+        const mark = findingMark(f);
+        const where = f.file ? linkifyFinding(`${f.file}${f.line ? `:${f.line}` : ''}`, owner, repoName, sha, webBase) : '';
         const conf = typeof f.confidence === 'number' && f.confidence < 1 ? ` · confidence ${Math.round(f.confidence * 100)}%` : '';
         const tag = attributed
           ? (f.inDiff ? ' `in this change`' : f.inChangedFile ? ' `pre-existing, in a changed file`' : ' `pre-existing`')
           : '';
-        lines.push(`- ${sev} **${f.rule || f.module}**${tag} ${where ? `${where} — ` : ''}${String(f.message || '').slice(0, 200)}${conf}`);
+        lines.push(`- ${mark.glyph} ${mark.label} **${f.rule || f.module}**${modelJudgedTag(f)}${tag} ${where ? `${where} — ` : ''}${String(f.message || '').slice(0, 200)}${conf}`);
         // Evidence-attached (advancement #5): the verified quote, so an
         // AI finding is never taken on faith. One line, hard-truncated.
         if (f.evidence) {
@@ -336,7 +427,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
         // The exact suppression for THIS finding, as the reply that applies
         // it (move 25). The engine computed and verified the line; the
         // reader copies, never composes.
-        if (typeof f.ignoreLine === 'string' && f.ignoreLine) {
+        if (githubHost && typeof f.ignoreLine === 'string' && f.ignoreLine) {
           lines.push(`  <sub>wrong? reply \`@gatetest ignore ${f.ignoreLine.replace(/[`\n]/g, '')}\`</sub>`);
         }
       }
@@ -350,7 +441,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
       if (verdict.source === 'registry' && !verdict.attributed && verdict.blocking > 0) notes.push('base commit unknown, so the whole repository was enforced rather than just this change');
       // Suppression in place (advancement #13): the dismissal affordance
       // lives where the reviewer already is.
-      notes.push('disagree with a finding? reply `@gatetest ignore <module:rule>` — it lands in `.gatetestignore` on this branch and tunes GateTest\'s precision');
+      if (githubHost) notes.push('disagree with a finding? reply `@gatetest ignore <module:rule>` — it lands in `.gatetestignore` on this branch and tunes GateTest\'s precision');
       if (notes.length) { lines.push(''); lines.push(`<sub>${notes.join(' · ')}</sub>`); }
       lines.push('');
     }
@@ -369,7 +460,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
         for (const d of details.slice(0, 3)) {
           // Linkify any leading "path:line" so the reader can click
           // straight to the offending line in the GitHub diff view.
-          const linkified = linkifyFinding(String(d).slice(0, 240), owner, repoName, sha);
+          const linkified = linkifyFinding(String(d).slice(0, 240), owner, repoName, sha, webBase);
           lines.push(`  - ${linkified}`);
         }
         if (details.length > 3) {
@@ -388,12 +479,24 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
 
     if (passed.length > 0) {
       lines.push('');
-      lines.push(`<details><summary>✅ ${passed.length} module${passed.length === 1 ? '' : 's'} passed</summary>`);
+      lines.push(`<details><summary>${STATE_MARKS.passed} ${passed.length} module${passed.length === 1 ? '' : 's'} passed</summary>`);
       lines.push('');
       lines.push(passed.map((m) => `\`${m.name}\``).join(', '));
       lines.push('');
       lines.push('</details>');
     }
+  }
+
+  // Root cause on a red check (move 12) — why it blocked, the commit git
+  // blame resolves it to (or the engine's honest "not checked"), and the
+  // replay command; the same renderer the Action comment uses. Until
+  // 2026-10-15 the hosted comment never carried it: cli-engine-runner
+  // dropped `summary.rootCause`. A red check without one says so.
+  if (state === 'failure') {
+    const rc = renderRootCauseLines(scanResult && scanResult.rootCause);
+    lines.push('');
+    if (rc.length > 0) lines.push(...rc);
+    else lines.push('> **Root cause:** not checked — the engine did not classify this run.');
   }
 
   if (targetUrl) {
@@ -422,11 +525,11 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
     lines.push('</details>');
   }
 
-  if (toCommitState(scanResult, mode) === 'failure' && !scanResult?.autoFixPrUrl) {
+  if (githubHost && toCommitState(scanResult, mode) === 'failure' && !scanResult?.autoFixPrUrl) {
     lines.push('');
     lines.push('<details><summary>Want these fixed automatically?</summary>');
     lines.push('');
-    lines.push('Add `ANTHROPIC_API_KEY` as a repository or organisation secret. GateTest will diagnose every finding with Claude, write the fix, generate a regression test, and open a follow-up PR — all before you next refresh.');
+    lines.push('Add `ANTHROPIC_API_KEY` as a repository or organisation secret. GateTest will diagnose every finding, write the fix, generate a regression test, and open a follow-up PR — all before you next refresh.');
     lines.push('');
     lines.push('1. Repo Settings → Secrets and variables → Actions → New repository secret');
     lines.push('2. Name: `ANTHROPIC_API_KEY` (get one at https://console.anthropic.com)');
@@ -435,7 +538,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
     lines.push('</details>');
   } else if (scanResult?.autoFixPrUrl) {
     lines.push('');
-    lines.push(`🤖 **Auto-fix PR opened:** ${scanResult.autoFixPrUrl}`);
+    lines.push(`**Auto-fix PR opened:** ${scanResult.autoFixPrUrl}`);
   }
 
   lines.push('');
@@ -444,7 +547,9 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   // what is wrong exactly here, in the PR, or not at all. One line, two
   // channels — the in-thread suppression command for "this finding is
   // noise", email for everything else.
-  lines.push(`*Posted by [GateTest](${siteUrl()}) — unified code quality · wrong or unhelpful result? reply \`@gatetest ignore <module:rule>\` or tell us: ${SUPPORT_EMAIL}*`);
+  lines.push(githubHost
+    ? `*Posted by [GateTest](${siteUrl()}) — unified code quality · wrong or unhelpful result? reply \`@gatetest ignore <module:rule>\` or tell us: ${SUPPORT_EMAIL}*`
+    : `*Posted by [GateTest](${siteUrl()}) — unified code quality · wrong or unhelpful result? tell us: ${SUPPORT_EMAIL}*`);
   // Idempotency marker — postPrComment looks for this string to find a
   // prior bot comment and PATCH it in place instead of stacking duplicates
   // on every push (Known Issue #23). Hidden HTML comment, customer-invisible.
@@ -490,139 +595,105 @@ async function postCommitStatus({ owner, repo, sha, state, description, targetUr
   }
 }
 
-// Signature marker placed in every GateTest PR comment. Used to find a
-// prior comment via list-then-PATCH so busy PRs don't accumulate
-// duplicate bot comments on every push (Known Issue #23). Mirrors
-// src/core/host-bridge.js GATETEST_PR_COMMENT_MARKER — duplicated here
-// because the website worker doesn't import src/* (lives in a different
-// runtime). Keep in sync if either side changes.
-const GATETEST_PR_COMMENT_MARKER = '<!-- gatetest-bot:gate-summary:v1 -->';
-
 /**
- * POST a PR comment to GitHub.
- *
- * Idempotency (Manifest #20 / Known Issue #23): if `idempotencyTag` is
- * supplied, the function first lists existing PR comments and looks for
- * a marker `<!-- gatetest-tag:<tag> -->` in the body. If found, that
- * comment is PATCHed in place instead of a new comment being POSTed.
- * Without the tag, falls back to the original POST-only behaviour for
- * backward compat with callers that haven't opted in yet.
- *
- * Why: HN users repeatedly cite "noisy PRs full of identical bot
- * comments" as the #1 reason they uninstall a GitHub App. One comment
- * per scan-shape per PR — the customer always sees the latest result.
- *
- * @returns {Promise<{ok: boolean, status?: number, reason?: string, mode?: 'created'|'updated'}>}
+ * GitHub REST transport for lib/pr-comment.js ports: `(method, path, body)`
+ * → `{status, data}`. Never throws on an HTTP status; a network error
+ * rejects and the upsert reports it.
  */
-async function postPrComment({ owner, repo, prNumber, body, token, fetchImpl, idempotencyTag }) {
-  // Two ways to trigger idempotent find-then-PATCH-or-POST:
-  //   1. Pass `idempotencyTag` — function appends `<!-- gatetest-tag:<tag> -->`
-  //      to the body and uses that as the search marker. Legacy path.
-  //   2. Pass a body that already contains GATETEST_PR_COMMENT_MARKER —
-  //      function uses the literal marker as the search key. Canonical
-  //      path; buildMarkdownComment embeds the marker automatically.
-  // Look-up failure NEVER blocks — we log and POST so the customer still
-  // gets a comment.
-  const tagMarker = idempotencyTag ? `<!-- gatetest-tag:${idempotencyTag} -->` : null;
-  const taggedBody = idempotencyTag ? `${body}\n\n${tagMarker}\n` : body;
-  const searchMarker = tagMarker
-    || (typeof body === 'string' && body.includes(GATETEST_PR_COMMENT_MARKER) ? GATETEST_PR_COMMENT_MARKER : null);
-  const isIdempotent = searchMarker !== null;
-  const sendBody = idempotencyTag ? taggedBody : body;
-
-  if (isIdempotent) {
-    try {
-      const existing = await findExistingComment({
-        owner, repo, prNumber, token, fetchImpl, marker: searchMarker,
-      });
-      if (existing) {
-        const updateRes = await fetchImpl(
-          `${GITHUB_API}/repos/${owner}/${repo}/issues/comments/${existing.id}`,
-          {
-            signal: fetchTimeoutSignal(),
-            method: 'PATCH',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              Accept: 'application/vnd.github+json',
-              'X-GitHub-Api-Version': '2022-11-28',
-              'Content-Type': 'application/json',
-              'User-Agent': USER_AGENT,
-            },
-            body: JSON.stringify({ body: sendBody }),
-          },
-        );
-        if (updateRes.status !== 200) {
-          console.error(`[github-callback] patchPrComment non-200: ${updateRes.status} for ${owner}/${repo}#${prNumber}`);
-          return { ok: false, status: updateRes.status, reason: 'patch-non-200' };
-        }
-        return { ok: true, status: 200, action: 'updated' };
-      }
-    } catch (err) { // error-ok — log-and-continue is intentional; failure here must not block the caller
-      // Look-up failure should NOT block the new-comment fallback — log
-      // and fall through to POST so the customer still sees something.
-      console.warn('[github-callback] idempotency lookup failed, falling back to POST:', err && err.message);
-    }
-  }
-
-  try {
-    const res = await fetchImpl(`${GITHUB_API}/repos/${owner}/${repo}/issues/${prNumber}/comments`, {
+function githubRequestVia(fetchImpl, token) {
+  return async (method, apiPath, payload) => {
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': USER_AGENT,
+    };
+    if (payload) headers['Content-Type'] = 'application/json';
+    const res = await fetchImpl(`${GITHUB_API}${apiPath}`, {
       signal: fetchTimeoutSignal(),
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'Content-Type': 'application/json',
-        'User-Agent': USER_AGENT,
-      },
-      body: JSON.stringify({ body: sendBody }),
+      method,
+      headers,
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
     });
-    if (res.status !== 201) {
-      console.error(`[github-callback] addPrComment non-201: ${res.status} for ${owner}/${repo}#${prNumber}`);
-      return { ok: false, status: res.status, reason: 'non-201' };
-    }
-    return { ok: true, status: 201, action: 'created' };
-  } catch (err) {
-    console.error('[github-callback] addPrComment fetch error:', err && err.message ? err.message : err);
-    return { ok: false, reason: 'fetch-error' };
-  }
+    let data = null;
+    try { data = await res.json(); } catch { data = null; } // error-ok — a body-less response (204, HTML error page) is reported by status
+    return { status: res.status, data };
+  };
 }
 
 /**
- * Find a previous bot comment with our marker. Walks paginated comments
- * (`per_page=100`) until it finds the tag or exhausts the list.
+ * Post or update the GateTest comment on a PR.
+ *
+ * A body carrying GATETEST_PR_COMMENT_MARKER (every buildMarkdownComment
+ * body) goes through the shared find-and-update (lib/pr-comment.js): every
+ * page searched, the App's own comment PATCHed in place, its duplicates
+ * collapsed — never a human's comment, never the Action's (each gate owns
+ * its own comment; move-7 review 2026-10-16). `idempotencyTag` keeps the
+ * same behaviour for a caller-named comment kind (`<!-- gatetest-tag:<t> -->`).
+ * A body with neither is a plain POST.
+ *
+ * Why: noisy PRs full of identical bot comments are the #1 reason a GitHub
+ * App is uninstalled. One comment per kind per PR — always the latest.
+ *
+ * @returns {Promise<{ok: boolean, status?: number, reason?: string, action?: 'created'|'updated'|'unchanged'}>}
+ */
+async function postPrComment({ owner, repo, prNumber, body, token, fetchImpl, idempotencyTag }) {
+  const request = githubRequestVia(fetchImpl, token);
+  const marker = idempotencyTag
+    ? `<!-- gatetest-tag:${idempotencyTag} -->`
+    : (typeof body === 'string' && body.includes(GATETEST_PR_COMMENT_MARKER) ? GATETEST_PR_COMMENT_MARKER : null);
+
+  if (!marker) {
+    try {
+      const res = await request('POST', `/repos/${owner}/${repo}/issues/${prNumber}/comments`, { body });
+      if (res.status !== 201) {
+        console.error(`[github-callback] addPrComment non-201: ${res.status} for ${owner}/${repo}#${prNumber}`);
+        return { ok: false, status: res.status, reason: 'non-201' };
+      }
+      return { ok: true, status: 201, action: 'created' };
+    } catch (err) {
+      console.error('[github-callback] addPrComment fetch error:', err && err.message ? err.message : err);
+      return { ok: false, reason: 'fetch-error' };
+    }
+  }
+
+  const result = await upsertPrComment({
+    port: githubCommentPort({ request, owner, repo, prNumber }),
+    body: idempotencyTag ? `${body}\n\n${marker}\n` : body,
+    marker,
+  });
+  if (result.lookup === 'failed') {
+    console.warn('[github-callback] comment lookup failed, posted a new comment instead:', result.reason);
+  }
+  if (!result.ok) {
+    console.error(`[github-callback] PR comment not written for ${owner}/${repo}#${prNumber}: ${result.reason || result.action}`);
+    return { ok: false, ...(typeof result.status === 'number' ? { status: result.status } : {}), reason: result.reason || 'write-failed' };
+  }
+  return { ok: true, status: result.status, action: result.action };
+}
+
+/**
+ * Find a previous bot comment with our marker, walking every page through
+ * the same port the upsert uses. Only a bot/App author counts (a human
+ * comment quoting the marker is not ours — move-7 review 2026-10-16). Null
+ * when none, or when a page cannot be read (the caller then posts — a fresh
+ * verdict beats none).
  *
  * @returns {Promise<{id: number, body: string} | null>}
  */
 async function findExistingComment({ owner, repo, prNumber, token, fetchImpl, marker, tag }) {
-  // `marker` is the literal HTML-comment marker to search for. Callers
-  // that pass `tag` (legacy) get the marker built for them.
   const searchMarker = marker || `<!-- gatetest-tag:${tag} -->`;
-  let page = 1;
-  while (page <= 10) { // cap at 1000 comments to avoid runaway walking
-    const res = await fetchImpl(
-      `${GITHUB_API}/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`,
-      {
-        signal: fetchTimeoutSignal(),
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': USER_AGENT,
-        },
-      },
-    );
-    if (res.status !== 200) return null;
-    const batch = await res.json();
-    if (!Array.isArray(batch) || batch.length === 0) return null;
-    for (const c of batch) {
-      if (c && typeof c.body === 'string' && c.body.includes(searchMarker)) {
-        return { id: c.id, body: c.body };
+  const port = githubCommentPort({ request: githubRequestVia(fetchImpl, token), owner, repo, prNumber });
+  try {
+    for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
+      const batch = await port.listPage(page, COMMENTS_PER_PAGE);
+      for (const c of batch) {
+        if (c && typeof c.body === 'string' && c.body.includes(searchMarker) && commentAuthor(c).bot) return { id: c.id, body: c.body };
       }
+      if (batch.length < COMMENTS_PER_PAGE) return null;
     }
-    if (batch.length < 100) return null;
-    page += 1;
+  } catch { // error-ok — an unreadable page means "not found"; the caller posts
+    return null;
   }
   return null;
 }

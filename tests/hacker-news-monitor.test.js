@@ -363,3 +363,59 @@ test("monitor: never auto-posts — draftResponse banner is on every mention", a
     assert.match(m.draftResponse, /DO NOT POST/);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Scraped text never carries a credential into docs/trainer/ (2026-10-24: a
+// story's sk-… string made Gluecron's push scan refuse the rolling branch).
+// ---------------------------------------------------------------------------
+
+test("normaliseHit redacts credential-shaped strings in text, title and url", () => {
+  const key = "sk-" + "Q".repeat(40);   // gluecron:allow-secret — synthetic, built at runtime
+  const pat = "ghp_" + "r".repeat(40);  // gluecron:allow-secret — synthetic, built at runtime
+  const n = normaliseHit({
+    objectID: "77",
+    author: "bob",
+    comment_text: `found this in a gist: ${key} — anyone else?`,
+    title: `leaked ${pat}`,
+    url: `https://example.test/?token=${key}`,
+  });
+  assert.equal(n.text.includes("sk-Q"), false);
+  assert.match(n.text, /\[REDACTED OpenAI\/Stripe Key\]/);
+  assert.equal(n.title.includes("ghp_"), false);
+  assert.match(n.title, /\[REDACTED GitHub PAT\]/);
+  assert.equal(n.url.includes("sk-Q"), false);
+  assert.equal(JSON.stringify(n).includes("sk-Q"), false, "nothing in the stored object carries the value");
+});
+
+test("control: a clean hit normalises byte-identically to before", () => {
+  const n = normaliseHit({ objectID: "78", author: "alice", comment_text: "Tried GateTest, got a false positive on line 42", url: "https://example.test/post" });
+  assert.equal(n.text, "Tried GateTest, got a false positive on line 42");
+  assert.equal(n.url, "https://example.test/post");
+  assert.equal(n.author, "alice");
+});
+
+// ---------------------------------------------------------------------------
+// The host's push scan refuses shapes this engine does not call credentials
+// (2026-10-24: a wsj.com "sk-hynix-…" story slug, runs 5 and 6). Those are
+// masked by the separately named push-scan policy, after real redaction.
+// ---------------------------------------------------------------------------
+
+test("a hyphenated sk- URL slug is masked for the push scan, naming the host, and the item link survives", () => {
+  const slug = "sk-hynix-" + "a-b".repeat(14);   // 42 chars of [A-Za-z0-9-] after sk-hynix-: Gluecron's shape, not ours
+  const n = normaliseHit({ objectID: "90", author: "carol", title: "SK Hynix results", url: `https://www.wsj.com/tech/${slug}` });
+  assert.equal(n.url.includes("sk-hynix"), false);
+  assert.match(n.url, /^https:\/\/www\.wsj\.com\/tech\/\[MASKED for gluecron push scan: OpenAI-key shape \(hyphens allowed\)\]$/);
+  assert.equal(n.title, "SK Hynix results", "prose that is not the shape is untouched");
+});
+
+test("control: a short sk- slug and an ordinary URL pass through byte-identically", () => {
+  const n = normaliseHit({ objectID: "91", author: "dan", url: "https://www.wsj.com/tech/sk-hynix-q3", comment_text: "sk-hynix beat estimates" });
+  assert.equal(n.url, "https://www.wsj.com/tech/sk-hynix-q3");
+  assert.equal(n.text, "sk-hynix beat estimates");
+});
+
+test("a real credential is still reported as its type (redaction runs before the push-scan mask)", () => {
+  const key = "sk-" + "K".repeat(40);   // gluecron:allow-secret — synthetic, built at runtime
+  const n = normaliseHit({ objectID: "92", author: "eve", comment_text: `leaked ${key}` });
+  assert.equal(n.text, "leaked [REDACTED OpenAI/Stripe Key]");
+});

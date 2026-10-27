@@ -29,6 +29,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
+// One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
+const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
+const { bandCountsOfResult } = require('./severity-map');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
@@ -67,6 +70,19 @@ function isPathSafe(workspaceRoot, candidatePath) {
   return resolved === root || resolved.startsWith(root + path.sep);
 }
 
+/**
+ * Does this repo-relative path have a `.git` SEGMENT? A customer-supplied
+ * `.git/config` survives `git init` (it re-initialises, keeping the config) and
+ * `core.fsmonitor` / `core.hooksPath` / `core.sshCommand` in it run commands the
+ * moment seedGitRepo's `git add` or any module's `git` call touches the index —
+ * verified 2026-10-26 (GT-3.7). The workspace's `.git` is the one WE create.
+ * Segment match, not substring: `.github` and `.gitignore` are ordinary files.
+ * Case-folded: a case-insensitive filesystem would treat `.GIT` as `.git`.
+ */
+function hasGitSegment(relPath) {
+  return String(relPath).split(/[\\/]+/).some((segment) => segment.toLowerCase() === '.git');
+}
+
 function writeFilesToWorkspace(workspaceRoot, fileContents) {
   let bytesWritten = 0;
   let filesWritten = 0;
@@ -78,6 +94,11 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
     }
     if (!isPathSafe(workspaceRoot, relPath)) {
       console.warn(`[cli-engine-runner] dropped unsafe path: ${relPath}`);
+      filesSkipped += 1;
+      continue;
+    }
+    if (hasGitSegment(relPath)) {
+      console.warn(`[cli-engine-runner] dropped .git path: ${relPath}`);
       filesSkipped += 1;
       continue;
     }
@@ -100,18 +121,47 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
   return { filesWritten, filesSkipped, bytesWritten };
 }
 
+/**
+ * The engine's root cause (src/core/root-cause.js), made true for a hosted
+ * scan. Two of its three fields describe the scanner's temp workspace, not
+ * the customer's repository: `since` blames into the one synthetic
+ * "scan seed" commit below (it would name that commit as the culprit), and
+ * the local replay command carries the temp path. `since` becomes an honest
+ * "not checked"; the replay runs from the customer's checkout root.
+ * `why` is the engine's own classification and passes through unchanged.
+ *
+ * @param {object|null|undefined} rootCause
+ * @param {string} workspaceRoot
+ * @returns {{why: string, since: object, sinceText: string, replay: string}|null}
+ */
+function hostedRootCause(rootCause, workspaceRoot) {
+  if (!rootCause || typeof rootCause !== 'object' || !rootCause.why) return null;
+  const notChecked = 'not checked — a hosted scan reads a snapshot of the files, not the repository history';
+  const replay = typeof rootCause.replay === 'string'
+    ? rootCause.replay.split(workspaceRoot).join('.')
+    : null;
+  return {
+    why: String(rootCause.why),
+    since: { sha: null, subject: notChecked, author: null, date: null },
+    sinceText: notChecked,
+    replay: replay || 'gatetest --suite full --project .',
+  };
+}
+
 function seedGitRepo(workspaceRoot) {
   // Lightweight git seed so modules that need `HEAD~1` or `origin/main` have
   // something to diff against. Failure is non-fatal — git-dependent modules
   // will just return their "no git" info-level fallback.
+  // Hosted path: the seed's git children get the scrubbed env too (GT-3.11).
+  const opts = { cwd: workspaceRoot, stdio: 'pipe', env: hostedGitEnv(process.env) };
   try {
-    execSync('git init -q -b main', { cwd: workspaceRoot, stdio: 'pipe' });
-    execSync('git config user.email "scan@gatetest.io"', { cwd: workspaceRoot, stdio: 'pipe' });
-    execSync('git config user.name "GateTest Scanner"', { cwd: workspaceRoot, stdio: 'pipe' });
-    execSync('git config commit.gpgsign false', { cwd: workspaceRoot, stdio: 'pipe' });
+    execSync('git init -q -b main', opts);
+    execSync('git config user.email "scan@gatetest.io"', opts);
+    execSync('git config user.name "GateTest Scanner"', opts);
+    execSync('git config commit.gpgsign false', opts);
     // Initial seed commit so HEAD~1 exists. Empty allowed.
-    execSync('git add -A', { cwd: workspaceRoot, stdio: 'pipe' });
-    execSync('git commit -q --allow-empty -m "scan seed"', { cwd: workspaceRoot, stdio: 'pipe' });
+    execSync('git add -A', opts);
+    execSync('git commit -q --allow-empty -m "scan seed"', opts);
     return true;
   } catch (err) {
     console.warn(`[cli-engine-runner] git seed failed (non-fatal): ${err.message || err}`);
@@ -141,54 +191,79 @@ function translateSummary(summary) {
   const modules = [];
   let totalIssues = 0;
   for (const r of summary.results || []) {
-    const errors = r.errors || 0;
-    const warnings = r.warnings || 0;
-    const info = r.info || 0;
-    const passedChecks = r.passed || 0;
-    const totalChecksForModule = errors + warnings + info + passedChecks;
-    const issues = errors + warnings;
-    totalIssues += issues;
-
-    let status;
-    if (r.skipped) status = 'skipped';
-    else if (errors > 0) status = 'failed';
-    else if (totalChecksForModule === 0) status = 'skipped';
-    else if (warnings > 0) status = 'passed'; // warnings don't block
-    else status = 'passed';
-
-    // Convert failed checks → human-readable details for the website UI
-    const failedChecks = Array.isArray(r.checks)
-      ? r.checks.filter((c) => c && c.passed === false)
-      : [];
-    let details;
-    if (failedChecks.length > 0) {
-      const lines = failedChecks.slice(0, DETAIL_CAP_PER_MODULE).map((c) => {
-        const sev = (c.severity || 'info').toLowerCase();
-        const where = c.details && c.details.file
-          ? ` (${c.details.file}${c.details.line ? `:${c.details.line}` : ''})`
-          : '';
-        const msg = (c.details && c.details.message) || c.name || '(no message)';
-        return `[${sev}] ${msg}${where}`;
-      });
-      if (failedChecks.length > DETAIL_CAP_PER_MODULE) {
-        lines.push(
-          `info: ${failedChecks.length - DETAIL_CAP_PER_MODULE} more finding(s) not shown — re-scan with the CLI for the full list (gatetest --module ${r.module} --reporter json)`
-        );
-      }
-      details = lines;
-    }
-
-    modules.push({
-      name: r.module || r.name || 'unknown',
-      status,
-      checks: totalChecksForModule,
-      issues,
-      duration: r.duration || 0,
-      details,
-      ...(r.skipped ? { skipped: r.skipped } : {}),
-    });
+    const mod = translateResult(r);
+    totalIssues += mod.issues;
+    modules.push(mod);
   }
   return { modules, totalIssues };
+}
+
+/** A non-negative integer count, or 0. */
+function count(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+}
+
+/**
+ * One engine module result (`TestResult.toJSON()`) → one website envelope.
+ *
+ * The engine names its clean and info counts `passedChecks` and
+ * `infoFindings` (src/core/runner.js `toJSON`). Until 2026-10-15 this read
+ * `r.passed` and `r.info`, which the engine never sets, so every module that
+ * ran and found nothing had 0 checks and was reported `skipped`: a clean
+ * `syntax` run read as "not run" on every hosted result (measured on a
+ * five-file fixture: syntax `skipped`, 0 checks). The old names are still
+ * read as a fallback for callers that hand-build the shape.
+ *
+ * `bands` is the severity map's count of this module's findings
+ * (src/core/severity-map.js), so a module card can say "1 blocking" or
+ * "3 warnings" from the same answer the finding list uses.
+ */
+function translateResult(r) {
+  const errors = count(r.errors);
+  const warnings = count(r.warnings);
+  const info = count(r.infoFindings !== undefined ? r.infoFindings : r.info);
+  const passedChecks = count(r.passedChecks !== undefined ? r.passedChecks : r.passed);
+  const totalChecksForModule = errors + warnings + info + passedChecks;
+  const issues = errors + warnings;
+
+  let status;
+  if (r.skipped) status = 'skipped';
+  else if (errors > 0) status = 'failed';
+  else if (totalChecksForModule === 0) status = 'skipped';
+  else status = 'passed'; // warnings don't block
+
+  // Convert failed checks → human-readable details for the website UI
+  const failedChecks = Array.isArray(r.checks)
+    ? r.checks.filter((c) => c && c.passed === false)
+    : [];
+  let details;
+  if (failedChecks.length > 0) {
+    const lines = failedChecks.slice(0, DETAIL_CAP_PER_MODULE).map((c) => {
+      const sev = (c.severity || 'info').toLowerCase();
+      const where = c.details && c.details.file
+        ? ` (${c.details.file}${c.details.line ? `:${c.details.line}` : ''})`
+        : '';
+      const msg = (c.details && c.details.message) || c.name || '(no message)';
+      return `[${sev}] ${msg}${where}`;
+    });
+    if (failedChecks.length > DETAIL_CAP_PER_MODULE) {
+      lines.push(
+        `info: ${failedChecks.length - DETAIL_CAP_PER_MODULE} more finding(s) not shown — re-scan with the CLI for the full list (gatetest --module ${r.module} --reporter json)`
+      );
+    }
+    details = lines;
+  }
+
+  return {
+    name: r.module || r.name || 'unknown',
+    status,
+    checks: totalChecksForModule,
+    issues,
+    duration: r.duration || 0,
+    details,
+    bands: bandCountsOfResult(r),
+    ...(r.skipped ? { skipped: r.skipped } : {}),
+  };
 }
 
 /**
@@ -203,9 +278,16 @@ function translateSummary(summary) {
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
+ * @param {boolean} [opts.enforceBudget=false]  stop starting modules once `deadlineMs`
+ *   passes (engine `budgetMs`); skipped modules come back in `engineMeta.deferred`.
+ *   Only for callers whose surfaces render that (the queue worker).
+ * @param {(module: ModuleResultEnvelope) => void} [opts.onModuleEnd]  called as each
+ *   module finishes, with the same envelope the result will carry — for a
+ *   streaming caller (the /playground SSE route). A throwing callback never
+ *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [] }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, enforceBudget = false }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -260,8 +342,30 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
 
     const opts = {
       silent: true,
+      // GT-3.7: the one switch that makes the engine refuse to execute
+      // anything from this workspace (src/core/hosted-mode.js). Set here and
+      // nowhere else, so CLI users are unaffected.
+      hosted: true,
       // Pass-through hooks for budgets when the runner supports them.
+      // `budgetMs` is the ONE option the runner reads (src/core/runner.js
+      // `options.budgetMs` → _budgetExhausted): modules not yet started when
+      // it runs out are reported in `summary.deferred` (not checked), never
+      // as passed. `deadlineMs` / `timeBudgetMs` are not read by the runner;
+      // until 2026-10-27 they were all this passed, so the hosted scan budget
+      // (HOSTED_SCAN_BUDGET_MS) bounded nothing.
       ...(deadlineMs ? { deadlineMs, timeBudgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
+      // Opt-in (GT-3.1): `budgetMs` makes the engine STOP starting modules once
+      // the deadline passes, reporting them as not checked. Only the queue
+      // worker's repo-host job sets `enforceBudget`, because only its surfaces
+      // (commit status, PR comment, Gluecron summary — gate-verdict.js) carry
+      // `engineMeta.gateStatus` / `deferred`. /api/scan/run, /api/scan/preview,
+      // the playground stream and the api-host job (GET /api/v1/scans/:id)
+      // drop that state, so enforcing it there would show a cut-short scan as
+      // a clean pass. Plan: "GT-3.1 follow-up: carry budget not-checked
+      // through /api/scan/run, preview, playground, /api/v1/scans", then drop
+      // this flag.
+      ...(enforceBudget === true && deadlineMs ? { budgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
+      ...(typeof onModuleEnd === 'function' ? { onProgress: progressHook(onModuleEnd) } : {}),
     };
 
     // Save process.exitCode around the run — the CLI engine sets exitCode=1
@@ -308,6 +412,10 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // above lose all of that). Consumers render THIS when present.
       findings: Array.isArray(summary.findings) ? summary.findings.slice(0, 500) : [],
       findingSummary: summary.findingSummary || null,
+      // Root cause of a BLOCKED run (move 12), so the hosted PR comment can
+      // say why — until 2026-10-15 it was dropped here and only the Action
+      // comment ever carried one. Null on a passed run.
+      rootCause: hostedRootCause(summary.rootCause, workspaceRoot),
       duration: Date.now() - started,
       engine: 'cli',
       engineMeta: {
@@ -319,6 +427,10 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         // so the PR comment can say what was NOT checked (move 17) instead
         // of letting "86 modules" read as "the whole engine ran".
         deferred: Array.isArray(summary.deferred) ? summary.deferred : [],
+        // The budget cut as data (runner.js summary.budget: seconds, intended,
+        // ran, deferredCount) — what gate-verdict.js builds the "partial, not
+        // a pass" sentence from. Null when no budget was set.
+        budget: summary.budget || null,
       },
     };
   } finally {
@@ -331,12 +443,28 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
   }
 }
 
+/**
+ * The engine's `onProgress(event, payload)` → `onModuleEnd(envelope)`.
+ * `module:end` carries the live TestResult; its toJSON() is the same shape
+ * `summary.results` holds, so the streamed envelope and the final one match.
+ */
+function progressHook(onModuleEnd) {
+  return (event, payload) => {
+    if (event !== 'module:end' || !payload) return;
+    const json = typeof payload.toJSON === 'function' ? payload.toJSON() : payload;
+    onModuleEnd(translateResult(json));
+  };
+}
+
 module.exports = {
   runFullEngine,
+  translateResult,
   // Exposed for tests
   translateSummary,
   writeFilesToWorkspace,
+  hasGitSegment,
   isPathSafe,
+  hostedRootCause,
   DEFAULT_SUITE,
   MAX_WORKSPACE_BYTES,
   DETAIL_CAP_PER_MODULE, HOSTED_UNSAFE_MODULES };

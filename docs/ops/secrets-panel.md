@@ -40,11 +40,17 @@ closed rather than copied.
 - `next start` then fills only names NOT already in `process.env` (Next 16
   docs, "Environment Variable Load Order": `process.env` first, then the .env
   files, stopping at the first hit). Next never overrides systemd.
-- The panel still flags `shadowed` when the running process has a different
-  value than the store — the restart has not happened or failed, or the
-  instance was started by a unit without the `platform.env` line. It names the
-  winner: `app-env-file` (the `.env.local` line) or `process-env` (anything
-  else).
+- When the running process still holds an EARLIER stored value (a rotation
+  whose restart has not happened or failed), the row reads "Waiting for the
+  restart", not shadowed: the listing reads the store's own fingerprint
+  history from the audited sets (review of #6541, 2026-10-16).
+- The panel flags `shadowed` when the running process has a value the store's
+  history does not account for — usually an instance started by a unit
+  without the `platform.env` line. It names the winner: `app-env-file` (the
+  `.env.local` line, also when that line equals an earlier stored value) or
+  `process-env` (anything else — shown as "a different value", never with an
+  origin the server cannot know). If the audit cannot be read, a rotated row
+  stays shadowed: "not running" is never downgraded to a pass.
 
 ## Install (owner, on the box, once)
 

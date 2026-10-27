@@ -14,6 +14,9 @@ website/.next/
 website/node_modules/
 website/test-results/
 website/playwright-report/
+# Playwright's Chromium download when .gluecron/workflows/e2e.yml sets PLAYWRIGHT_BROWSERS_PATH inside the checkout (cacheable), and that workflow's run state
+website/.pw/
+.gatetest-e2e/
 # Playwright journey screenshots (admin PRs) — evidence for the PR body, not source.
 # Onboarding matrix screenshots (website/e2e/helpers/onboarding.ts saveScreen): full-page PNGs, regenerated per run
 website/e2e/__screens__/

@@ -2,6 +2,9 @@
   "name": "website",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=20.9.0"
+  },
   "scripts": {
     "dev": "next dev",
     "prebuild": "node ../scripts/generate-build-info.js && node ../scripts/generate-changelog.js --if-full-history && node ../scripts/generate-fp-ledger-stats.js --website-only",
@@ -10,6 +13,10 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@babel/generator": "7.29.8",
+    "@babel/parser": "7.29.8",
+    "@babel/traverse": "7.29.8",
+    "@babel/types": "7.29.8",
     "@neondatabase/serverless": "^1.0.2",
     "@sentry/nextjs": "^10.51.0",
     "class-variance-authority": "^0.7.1",

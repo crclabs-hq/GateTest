@@ -7,10 +7,9 @@
 // helpers.js) are the one definition both engines import.
 
 const { describe, it, after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert');
 const http = require('node:http');
-const os = require('node:os');
-const fs = require('node:fs');
 const path = require('node:path');
 
 const LiveCrawlerModule = require('../src/modules/live-crawler');
@@ -43,7 +42,7 @@ async function crawl(routes, { seedWithoutSlash = false } = {}) {
   const checks = [];
   const result = { addCheck: (name, passed, details) => checks.push({ name, passed, details }) };
   const config = {
-    projectRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'gt-crawl-canonical-')),
+    projectRoot: makeTempDir('gt-crawl-canonical-'),
     getModuleConfig: () => ({
       url: seedWithoutSlash ? `http://127.0.0.1:${port}` : `http://127.0.0.1:${port}/`,
       maxPages: 10, timeout: 5000, browser: false,

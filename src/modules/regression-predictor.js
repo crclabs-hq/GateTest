@@ -20,7 +20,7 @@
 
 'use strict';
 
-const { execSync } = require('child_process');
+const { gitSync } = require('../core/hosted-mode');
 const https  = require('https');
 const fs     = require('fs');
 const path   = require('path');
@@ -73,29 +73,25 @@ function callAnthropic(apiKey, systemPrompt, userMessage) {
   });
 }
 
-function safeExec(cmd, cwd) {
+// argv through the hosted guard (GT-3.11): a hosted scan holds git to the
+// allow-list and a scrubbed environment; `hosted` is explicit, never global.
+function safeGit(args, cwd, hosted = false) {
   try {
-    return execSync(cmd, { encoding: 'utf-8', timeout: 15000, cwd, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
-  } catch { return ''; }
+    return gitSync(args, { hosted, encoding: 'utf-8', timeout: 15000, cwd, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  } catch { return ''; } // error-ok — no repo, no history or a refused call: no signal, reported as skipped by the caller
 }
 
 // ─── co-change coupling ────────────────────────────────────────────────────
 
-function getCoChangedFiles(changedFiles, projectRoot, lookback = 50) {
+function getCoChangedFiles(changedFiles, projectRoot, lookback = 50, hosted = false) {
   const coupling = new Map(); // file → count
 
   for (const file of changedFiles.slice(0, 10)) { // cap to 10 files
-    const log = safeExec(
-      `git log --format="%H" --follow -n ${lookback} -- "${file}"`,
-      projectRoot
-    );
+    const log = safeGit(['log', '--format=%H', '--follow', '-n', String(lookback), '--', file], projectRoot, hosted);
     const commits = log.split(/\r?\n/).filter(Boolean);
 
     for (const commit of commits.slice(0, lookback)) {
-      const filesInCommit = safeExec(
-        `git diff-tree --no-commit-id -r --name-only "${commit}"`,
-        projectRoot
-      ).split(/\r?\n/).filter(Boolean);
+      const filesInCommit = safeGit(['diff-tree', '--no-commit-id', '-r', '--name-only', commit], projectRoot, hosted).split(/\r?\n/).filter(Boolean);
 
       for (const f of filesInCommit) {
         if (changedFiles.includes(f)) continue;
@@ -161,9 +157,10 @@ class RegressionPredictor extends BaseModule {
     const projectRoot = config.projectRoot;
 
     // Get changed files
-    let changedFiles = safeExec('git diff --name-only HEAD~1..HEAD', projectRoot).split(/\r?\n/).filter(Boolean);
+    const hosted = this.hosted === true;
+    let changedFiles = safeGit(['diff', '--name-only', 'HEAD~1..HEAD'], projectRoot, hosted).split(/\r?\n/).filter(Boolean);
     if (!changedFiles.length) {
-      changedFiles = safeExec('git diff --name-only --staged', projectRoot).split(/\r?\n/).filter(Boolean);
+      changedFiles = safeGit(['diff', '--name-only', '--staged'], projectRoot, hosted).split(/\r?\n/).filter(Boolean);
     }
 
     if (!changedFiles.length) {
@@ -180,7 +177,7 @@ class RegressionPredictor extends BaseModule {
     });
 
     // Get co-change coupling
-    const coupled = getCoChangedFiles(changedFiles, projectRoot);
+    const coupled = getCoChangedFiles(changedFiles, projectRoot, 50, hosted);
 
     // Find missing test coverage
     const missingTests = changedFiles.filter(f => {
@@ -189,8 +186,8 @@ class RegressionPredictor extends BaseModule {
     });
 
     // Build diff summary (light — just filenames + stat)
-    const diffStat = safeExec('git diff --stat HEAD~1..HEAD', projectRoot) ||
-                     safeExec('git diff --stat --staged', projectRoot);
+    const diffStat = safeGit(['diff', '--stat', 'HEAD~1..HEAD'], projectRoot, hosted) ||
+                     safeGit(['diff', '--stat', '--staged'], projectRoot, hosted);
 
     try {
       const systemPrompt = `You are a senior software engineer doing regression risk analysis. You output JSON only. Be concise and precise.`;
@@ -263,3 +260,5 @@ Limit top_risk_files to 8 entries. Focus on files not in the diff that are likel
 }
 
 module.exports = RegressionPredictor;
+// Exposed for tests
+module.exports.getCoChangedFiles = getCoChangedFiles;

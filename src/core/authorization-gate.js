@@ -245,14 +245,28 @@ async function authorize(args) {
   return { granted: true, receipt };
 }
 
+/** Shortest signing secret the gate accepts (256 bits as 32 characters). */
+const MIN_TOKEN_SECRET_LENGTH = 32;
+
 /**
  * Generate the customer token (signed). Customer adds this to DNS TXT
  * and we verify it at probe time.
+ *
+ * Fails closed: no secret, a short one, or the old placeholder throws. Until
+ * 2026-10-26 a missing secret fell back to the public string
+ * 'dev-secret-change-me', so anyone could mint a valid token (Gluecron issue
+ * #16448 on ccantynz/gatetest). Latent then, because only tests called it,
+ * but a safety device must not have a default key.
  */
 function generateCustomerToken(customerId, url, secret) {
+  if (typeof secret !== 'string' || secret.length < MIN_TOKEN_SECRET_LENGTH || secret === 'dev-secret-change-me') {
+    throw new AuthorizationRefusedError('token-secret-missing-or-weak', {
+      message: `generateCustomerToken needs a signing secret of at least ${MIN_TOKEN_SECRET_LENGTH} characters; there is no default`,
+    });
+  }
   const payload = `${customerId}|${normalizeUrl(url)}|${Date.now()}`;
   return crypto
-    .createHmac('sha256', secret || 'dev-secret-change-me')
+    .createHmac('sha256', secret)
     .update(payload)
     .digest('hex');
 }
@@ -260,6 +274,7 @@ function generateCustomerToken(customerId, url, secret) {
 module.exports = {
   authorize,
   generateCustomerToken,
+  MIN_TOKEN_SECRET_LENGTH,
   verifyDomainOwnership,
   AuthorizationRefusedError,
   ARMED_ENV,

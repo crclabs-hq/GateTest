@@ -49,7 +49,57 @@
  * Pure. No I/O. Both host callbacks and the tests read from here.
  */
 
+// ONE definition of the budget-cut sentence and the state names: the engine's
+// own gate-status.js (the console banner and the CLI summary use the same).
+const { budgetVerdictSentence } = require('../../../src/core/gate-status.js');
+
 const ENFORCING_MODES = new Set(['strict', 'admin']);
+
+/**
+ * Was this scan cut short by its time budget? `'PARTIAL'` (some modules never
+ * started), `'NOT_CHECKED'` (none did) or null. Read from the engine's own
+ * verdict, `engineMeta.gateStatus`; a result without one (the in-memory
+ * fallback, hand-built results) is null.
+ *
+ * @param {object} scanResult
+ * @returns {'PARTIAL'|'NOT_CHECKED'|null}
+ */
+function partialStatusOf(scanResult) {
+  const s = scanResult && scanResult.engineMeta && scanResult.engineMeta.gateStatus;
+  return s === 'PARTIAL' || s === 'NOT_CHECKED' ? s : null;
+}
+
+/**
+ * The budget cut in numbers — `{status, ran, intended, deferred, seconds}` —
+ * or null for a full run. Prefers `engineMeta.budget` (runner summary.budget);
+ * falls back to counting the budget entries in `engineMeta.deferred` for a
+ * result recorded before that field existed.
+ */
+function budgetCutOf(scanResult) {
+  const status = partialStatusOf(scanResult);
+  if (!status) return null;
+  const meta = scanResult.engineMeta;
+  const b = meta.budget && typeof meta.budget === 'object' ? meta.budget : null;
+  const budgetEntries = (Array.isArray(meta.deferred) ? meta.deferred : []).filter((d) => d && /^budget \d+s/.test(String(d.reason)));
+  const ran = b && typeof b.ran === 'number' ? b.ran : (Array.isArray(scanResult.modules) ? scanResult.modules.length : 0);
+  const deferred = b && typeof b.deferredCount === 'number' ? b.deferredCount : budgetEntries.length;
+  const intended = b && typeof b.intended === 'number' ? b.intended : ran + deferred;
+  const seconds = b && typeof b.seconds === 'number' ? b.seconds : null;
+  return { status, ran, intended, deferred, seconds };
+}
+
+/**
+ * The one sentence every text surface prints for a budget-cut scan, or null.
+ * Built by src/core/gate-status.js (budgetVerdictSentence), never restated.
+ */
+function partialSentence(scanResult) {
+  const cut = budgetCutOf(scanResult);
+  if (!cut) return null;
+  return budgetVerdictSentence({
+    gateStatus: cut.status,
+    budget: { seconds: cut.seconds === null ? undefined : cut.seconds, intended: cut.intended, ran: cut.ran, deferredCount: cut.deferred },
+  });
+}
 
 /**
  * @param {object} scanResult
@@ -64,6 +114,8 @@ const ENFORCING_MODES = new Set(['strict', 'admin']);
  *   blockingPreExisting: number,
  *   softErrors: number,
  *   wouldFail: boolean,
+ *   partial: 'PARTIAL'|'NOT_CHECKED'|null,
+ *   cut: {status:string, ran:number, intended:number, deferred:number, seconds:number|null}|null,
  *   reason: string,
  * }}
  */
@@ -99,7 +151,15 @@ function computeGateVerdict(scanResult, mode = 'advisory') {
   else reason = `${counts.blocking} blocking finding(s) (base unknown — whole repo enforced)`;
   if (!enforced && wouldFail) reason += ' · advisory mode, not enforced';
 
-  return { ...base, ...counts, state, wouldFail, reason };
+  // A budget-cut run keeps its state (we never block a customer for our own
+  // time-out, Forbidden #25) but is never described as a pass: the reason
+  // leads with the engine's own "not a pass" sentence, on every path (the
+  // registry path returns before the gateStatus check in countBlocking).
+  const cut = budgetCutOf(scanResult);
+  const sentence = partialSentence(scanResult);
+  if (sentence) reason = `${sentence} · ${reason}`;
+
+  return { ...base, ...counts, state, wouldFail, partial: cut ? cut.status : null, cut, reason };
 }
 
 function countBlocking(scanResult) {
@@ -118,13 +178,17 @@ function countBlocking(scanResult) {
       blocking: blockingList.length,
       blockingInChange,
       blockingPreExisting: attributed ? blockingList.length - blockingInChange : 0,
-      softErrors: live.filter((f) => f.severity === 'error' && !f.blocking).length,
+      // An accepted-risk override (`f.overriddenBy`, engine
+      // finding-registry) is a recorded decision, not low confidence — it
+      // is never reported as "held back".
+      softErrors: live.filter((f) => f.severity === 'error' && !f.blocking && !f.overriddenBy).length,
     };
   }
 
   const gateStatus = scanResult.engineMeta && scanResult.engineMeta.gateStatus;
   // REPORT_ONLY (engine #842 DR-a): the gate was not applied; nothing blocked.
-  if (gateStatus === 'PASSED' || gateStatus === 'BLOCKED' || gateStatus === 'REPORT_ONLY') {
+  // PARTIAL / NOT_CHECKED: the budget cut the run; nothing that ran blocked.
+  if (gateStatus === 'PASSED' || gateStatus === 'BLOCKED' || gateStatus === 'REPORT_ONLY' || gateStatus === 'PARTIAL' || gateStatus === 'NOT_CHECKED') {
     const blocking = gateStatus === 'BLOCKED' ? 1 : 0;
     return { source: 'engine', attributed: false, blocking, blockingInChange: blocking, blockingPreExisting: 0, softErrors: 0 };
   }
@@ -157,4 +221,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { computeGateVerdict };
+module.exports = { computeGateVerdict, partialSentence, budgetCutOf };

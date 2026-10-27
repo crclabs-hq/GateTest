@@ -37,7 +37,10 @@
  *     (dated DONE evidence), LAUNCH_READY.md, docs/legal/**, docs/pr-*-audit.md,
  *     docs/superiority-plan-2026-06.md and the archived first-name briefs.
  *     CLAUDE.md sync rule: never rewrite dated evidence.
- *   - CLAUDE.md — owner-only file.
+ *   - CLAUDE.md, docs/DOCTRINE.md, docs/ENGINEERING_STANDARD.md, .claude/agents/*.md and
+ *     docs/handoff/pins/*.md ARE scanned since GT-P.2 part 2 (2026-10-26), against the shrink-only
+ *     KNOWN_RETIRED allow-list below: today's hits are listed, never edited away from here, and a
+ *     new hit fails. CLAUDE.md is owner-edited; its listed hits are for the owner to fix.
  *   - tests/** — fixtures that need a realistic retired/foreign host (e.g. the
  *     estate unexpected-ip fixture, the legacy env-alias tests).
  *   - config/retired-names.json — the list itself.
@@ -56,37 +59,10 @@ const CONFIG = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
 
 /** This platform's id in the `scope` arrays. */
 const PLATFORM = 'gatetest';
-/** Tallrig's per-line opt-out marker; the reason follows it. */
-const OPT_OUT_MARKER = 'retired-ok:';
-/** Tallrig's frozen-history banner, tested against the first line only. */
-const ARCHIVED_BANNER = /archived\s+snapshot/i;
-
-/** Compile the entries that apply to `platform` (no scope, or a scope naming it). */
-function tokensFor(retired, platform = PLATFORM) {
-  return retired
-    .filter((e) => !e.scope || e.scope.includes(platform))
-    .map((e) => ({ id: e.id, re: new RegExp(e.regex, `${e.flags}g`), replacement: e.replacement }));
-}
-
-function isArchivedSnapshot(source) {
-  return ARCHIVED_BANNER.test(source.split('\n', 1)[0] || '');
-}
-
-/** Every un-opted-out retired token on every line of one file (Tallrig's findHits). */
-function findHits(rel, source, tokens) {
-  if (isArchivedSnapshot(source)) return [];
-  const hits = [];
-  source.split(/\r?\n/).forEach((line, i) => {
-    if (line.includes(OPT_OUT_MARKER)) return;
-    for (const t of tokens) {
-      t.re.lastIndex = 0;
-      for (const m of line.matchAll(t.re)) {
-        hits.push({ file: rel, line: i + 1, id: t.id, text: m[0], replacement: t.replacement, src: line.trim().slice(0, 140) });
-      }
-    }
-  });
-  return hits;
-}
+// The detector (compile the applicable entries, find hits per line, honour `retired-ok:` and the
+// ARCHIVED SNAPSHOT banner) has one home, scripts/ops/doc-truth.js, so the nightly docs audit
+// (GT-P.5) runs the same code this test does.
+const { retiredTokens: tokensFor, findRetiredHits: findHits, diffAllowList } = require('../scripts/ops/doc-truth');
 
 const TOKENS = tokensFor(CONFIG.retired);
 
@@ -119,7 +95,27 @@ const LIVING = [
   ['docs/deploy', ['.md']],
   ['docs/integrations', ['.md']],
   ['docs/launch', ['.md']],
+  // Added GT-P.2 part 2: the docs every session reads first.
+  ['CLAUDE.md'],
+  ['docs/DOCTRINE.md'],
+  ['docs/ENGINEERING_STANDARD.md'],
+  ['.claude/agents', ['.md']],
+  ['docs/handoff/pins', ['.md']],
 ];
+
+/**
+ * Retired names that were already in those docs when they came under the scan (2026-10-26).
+ * Shrink-only: one entry per (file, retired id, matched text) with the lines it sits on today
+ * (informational; the key is what matches). A hit not listed fails the test; a listed hit that is
+ * gone fails it too, so fixing the doc means deleting the entry here. Do not add to this list.
+ */
+const KNOWN_RETIRED = [
+  { file: 'CLAUDE.md', id: 'crontech', text: 'Crontech', lines: [303, 383, 404, 574], reason: 'rename history ("had a name change") and the protected-platforms prose' },
+  { file: 'CLAUDE.md', id: 'crontech', text: 'Crontech.ai', lines: [380], reason: 'rename history in the protected-platforms table' },
+  { file: 'CLAUDE.md', id: 'github-code-of-record', text: 'github.com/ccantynz-alt/Vapron', lines: [380], reason: 'repo URL in the protected-platforms table' },
+  { file: 'docs/handoff/pins/gatetest-session.chatlog.md', id: 'crontech', text: 'crontech', lines: [3291], reason: 'verbatim chat log' },
+];
+const hitKey = (h) => `${h.file}|${h.id}|${h.text}`;
 
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git']);
 
@@ -239,14 +235,16 @@ describe('retired names — living files (Craig, 2026-10-07; list from Tallrig C
     }
   });
 
-  it('no living doc or runtime file names a retired thing', () => {
-    const offenders = [];
-    for (const rel of files) {
-      const text = fs.readFileSync(path.join(REPO, rel), 'utf8');
-      for (const h of findHits(rel.split(path.sep).join('/'), text, TOKENS)) {
-        offenders.push(`${h.file}:${h.line} [${h.id}] "${h.text}" -> use: ${h.replacement} | ${h.src}`);
-      }
-    }
+  const observed = () => files.flatMap((rel) =>
+    findHits(rel.split(path.sep).join('/'), fs.readFileSync(path.join(REPO, rel), 'utf8'), TOKENS));
+  const allowed = KNOWN_RETIRED.map((e) => ({ key: hitKey(e), count: e.lines.length }));
+
+  it('no living doc or runtime file names a retired thing, beyond the shrink-only KNOWN_RETIRED list', () => {
+    const hits = observed();
+    const { unlisted } = diffAllowList(hits.map(hitKey), allowed);
+    const offenders = hits
+      .filter((h) => unlisted.some((u) => u.startsWith(`${hitKey(h)} (`)))
+      .map((h) => `${h.file}:${h.line} [${h.id}] "${h.text}" -> use: ${h.replacement} | ${h.src}`);
     assert.deepEqual(
       offenders,
       [],
@@ -254,6 +252,27 @@ describe('retired names — living files (Craig, 2026-10-07; list from Tallrig C
         'thing — platform values come from website/app/lib/platform-config.js — or, for a line that is ' +
         'deliberately about the retirement or a dated record, add `retired-ok: <reason>` to that line.',
     );
+  });
+
+  it('KNOWN_RETIRED only shrinks: every entry is still a hit (fixed a doc? delete its entry)', () => {
+    assert.deepEqual(diffAllowList(observed().map(hitKey), allowed).stale, []);
+  });
+
+  it('the docs read first are in the scanned set', () => {
+    for (const must of ['CLAUDE.md', 'docs/DOCTRINE.md', 'docs/ENGINEERING_STANDARD.md', '.claude/agents/builder.md', 'docs/handoff/pins/gatetest-session.md']) {
+      assert.ok(files.includes(path.normalize(must)), `${must} is not in the scanned set`);
+    }
+  });
+
+  it('control: a retired name planted in a newly covered doc is caught; a listed one is not; a fixed one frees its entry', () => {
+    const planted = findHits('CLAUDE.md', 'The box moved to Hetzner last week.\n', TOKENS).map(hitKey);
+    assert.deepEqual(planted, ['CLAUDE.md|hetzner|Hetzner']);
+    const grown = diffAllowList([...planted, 'CLAUDE.md|crontech|Crontech'], [{ key: 'CLAUDE.md|crontech|Crontech', count: 1 }]);
+    assert.deepEqual(grown, { unlisted: ['CLAUDE.md|hetzner|Hetzner (x1)'], stale: [] });
+    const fixed = diffAllowList([], [{ key: 'CLAUDE.md|crontech|Crontech', count: 1 }]);
+    assert.deepEqual(fixed, { unlisted: [], stale: ['CLAUDE.md|crontech|Crontech (x1)'] });
+    // The same count that is listed passes both ways.
+    assert.deepEqual(diffAllowList(['k', 'k'], [{ key: 'k', count: 2 }]), { unlisted: [], stale: [] });
   });
 
   it('the empire smoke has no legacy-domain probe', () => {

@@ -223,10 +223,10 @@ describe('Gluecron ports — workflow shape', () => {
     assert.match(blockingText, /cron: '0 7 \* \* \*'/);
   });
 
-  it('least privilege: the trainer asks for contents, pull-requests and actions; blocking-on-craig for issues only', () => {
+  it('least privilege: the trainer asks for contents, pull-requests and actions; blocking-on-craig for issues, and contents read-only (its docs audit deepens the checkout)', () => {
     const block = (text) => (text.match(/^permissions:\n((?:  .+\n)+)/m) || [])[1].trim().split('\n').map((l) => l.trim()).sort();
     assert.deepEqual(block(trainerText), ['actions: write', 'contents: write', 'pull-requests: write']);
-    assert.deepEqual(block(blockingText), ['issues: write']);
+    assert.deepEqual(block(blockingText), ['contents: read', 'issues: write']);
   });
 
   it('no `gh`, no `uses:` step, in executable lines', () => {
@@ -240,10 +240,10 @@ describe('Gluecron ports — workflow shape', () => {
     assert.doesNotMatch(code(trainerText), /merge\s+--auto|pr merge|pr ready|auto-merge|\/merge\b/);
   });
 
-  it('blocking-on-craig never writes to main: no commit, no push, no contents permission', () => {
+  it('blocking-on-craig never writes to main: no commit, no push, no contents write permission', () => {
     const c = code(blockingText);
     assert.doesNotMatch(c, /git (commit|push|add)|BLOCKING-ON-CRAIG\.md/);
-    assert.doesNotMatch(c, /contents:/);
+    assert.doesNotMatch(c, /contents:\s*write/);
   });
 
   it('secrets reach steps only as `NAME: ${{ secrets.NAME }}` env entries', () => {

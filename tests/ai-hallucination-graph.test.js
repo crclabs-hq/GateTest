@@ -15,6 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const AiHallucination = require('../src/modules/ai-hallucination');
+const { ScanLimits } = require('../src/core/scan-limits');
 
 let root;
 function write(rel, body) {
@@ -24,7 +25,12 @@ function write(rel, body) {
 }
 async function scan() {
   const r = { checks: [], addCheck(n, p, d = {}) { this.checks.push({ name: n, passed: p, ...d }); } };
-  await new AiHallucination().run(r, { projectRoot: root });
+  // This file exercises the GRAPH's own 2 MB cap, so the file must reach it:
+  // the scan-wide ceiling (src/core/scan-limits.js, 1 MiB by default) would
+  // otherwise keep src/huge.js out of every module's file set first.
+  const mod = new AiHallucination();
+  mod._scanLimits = new ScanLimits({ maxFileSize: 0, projectRoot: root });
+  await mod.run(r, { projectRoot: root });
   return r.checks;
 }
 const unknown = (checks) => checks.filter((c) => !c.passed && c.name.startsWith('ai-hallucination:unknown-pkg:'));

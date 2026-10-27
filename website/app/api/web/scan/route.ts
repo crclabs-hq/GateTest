@@ -375,6 +375,9 @@ export async function POST(req: NextRequest) {
   try {
     const gt = new GateTest(workspace, {
       silent: true,
+      // GT-3.7: hosted mode, same switch as cli-engine-runner.js. The workspace is
+      // empty today; this keeps the no-exec guard on if that ever changes.
+      hosted: true,
       // Soft budget for the engine (stops STARTING modules once spent — also
       // what stops an abandoned run after the deadline below has answered).
       budgetMs: deadline.remainingMs(),

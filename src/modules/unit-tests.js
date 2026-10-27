@@ -256,7 +256,7 @@ class UnitTestsModule extends BaseModule {
       if (!parsed.format) {
         return { state: 'unreadable', reason: `${this._runnerName || 'this runner'}'s output is not per-test readable (node:test only), so flakes are not measured`, cfg };
       }
-      const rec = flakyLedger.recordRun(projectRoot, parsed, { cfg, now: this._flakyNow(), commit: this._commitOverride });
+      const rec = flakyLedger.recordRun(projectRoot, parsed, { cfg, now: this._flakyNow(), commit: this._commitOverride, hosted: this.hosted === true });
       return { state: 'recorded', reason: null, cfg, parsed, verdicts: rec.verdicts, ambiguous: rec.ambiguous, flake: rec.flake };
     } catch (err) {
       return { state: 'error', reason: `the ledger could not be updated (${String(err && err.message).slice(0, 80)})`, cfg };
@@ -444,9 +444,11 @@ class UnitTestsModule extends BaseModule {
 
   _binaryAvailable(bin) {
     try {
-      const { execSync } = require('child_process');
-      const probe = process.platform === 'win32' ? `where ${bin}` : `command -v ${bin}`;
-      execSync(probe, { stdio: 'ignore', timeout: 5000, shell: true });
+      const { execFileSync } = require('child_process');
+      // argv, no shell: `bin` is never parsed as syntax. POSIX `command -v` is
+      // a shell builtin, so it runs inside a fixed `sh -c` with `bin` as $1.
+      if (process.platform === 'win32') execFileSync('where', [bin], { stdio: 'ignore', timeout: 5000 });
+      else execFileSync('sh', ['-c', 'command -v "$1"', 'sh', bin], { stdio: 'ignore', timeout: 5000 });
       return true;
     } catch {
       return false;

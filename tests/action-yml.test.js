@@ -399,8 +399,10 @@ test('action.yml swallows no exit code — no `|| true` in any run: block (KI #1
 
 test('action.yml: the three PR-comment / issue posters still exit 0 and record a crash as a warning', () => {
   const text = RAW;
-  for (const script of ['post-scan-summary-comment.js', 'post-suggestions-from-snapshot.js', 'track-non-fixable.js']) {
-    const at = text.indexOf(`node "$GATETEST_HOME/scripts/${script}"`); // the invocation, not the SCRIPT= probe above it
+  // The posters are `gatetest <step>` subcommands (src/core/action-steps.js)
+  // since 2026-10-16, so the thin action runs the same entry points.
+  for (const script of ['comment-summary', 'suggestions', 'track-non-fixable']) {
+    const at = text.indexOf(`\${GATETEST_BIN} ${script} && rc=0`); // the invocation, not a mention in a comment
     assert.ok(at > 0, script);
     const after = text.slice(at, at + 600);
     assert.match(after, /&& rc=0 \|\| rc=\$\?/, `${script}: exit code captured`);

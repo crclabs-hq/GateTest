@@ -256,6 +256,39 @@ test('a running merge gate waits: status "waiting-for-ci", exit 0, deploy never 
   } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
 });
 
+// 2026-10-25: a commit waiting for CI says nothing about the failed deploy
+// before it. Resetting the streak there hid a box stuck on an old build.
+test('waiting-for-ci carries an open failure streak unchanged — it neither resets nor extends it', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeBox();
+  try {
+    fs.writeFileSync(path.join(b.tmp, 'status.json'), `${JSON.stringify({
+      at: '2026-10-25T06:43:26Z', before: 'x', after: 'x', result: 'failed', reason: 'deploy-on-box.sh exited 1 at step build',
+      consecutiveFailures: 2, firstFailedAt: '2026-10-25T06:38:32Z', run: '', serving: SHA_A,
+    })}\n`);
+    const out = runDeploy(b, { runs: [{ ...greenRun(b.after)[0], status: 'running', conclusion: null }] });
+    assert.equal(out.r.status, 0, out.r.stdout + out.r.stderr);
+    assert.equal(out.status.result, 'waiting-for-ci');
+    assert.equal(out.status.consecutiveFailures, 2);
+    assert.equal(out.status.firstFailedAt, '2026-10-25T06:38:32Z');
+    assert.equal(out.status.serving, SHA_A, 'still names what production was last verified serving');
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
+test('a rebuild of the checked-out commit is not re-gated but IS pinned to that commit', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeBox();
+  try {
+    // The checkout already reached b.after through a gated deploy; its build
+    // never landed (no marker), so this tick rebuilds.
+    git(b.box, 'fetch', '-q', 'origin');
+    git(b.box, 'reset', '-q', '--hard', 'origin/main');
+    const out = runDeploy(b, { runs: [], extra: { PULL_DEPLOY_BUILT_COMMIT_FILE: path.join(b.tmp, 'no-build', 'GATETEST_BUILT_COMMIT') } });
+    assert.equal(out.r.status, 0, out.r.stdout + out.r.stderr);
+    assert.equal(out.curlArgv, null, 'the gate already passed this commit; it is not asked again');
+    assert.match(out.stubRecord, new RegExp(`^PULL_DEPLOY_TARGET_COMMIT=${b.after}$`, 'm'), 'pinned: never whatever main moved to since');
+    assert.match(out.stubRecord, /^ARGS=--force-build$/m);
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
 test('no verdict past the wait limit is a failure, not an endless quiet wait', { skip: SKIP_REAL_RUN }, () => {
   const b = makeBox();
   try {
@@ -337,6 +370,119 @@ test('a credential in the origin URL never reaches the status file', { skip: SKI
     assert.match(out.status.reason, /origin remote is not the expected/);
     assert.doesNotMatch(JSON.stringify(out.status) + out.r.stderr, /gcdt_leak_me/); // gluecron:allow-secret
   } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
+// ── ONE credential: the deploy token serves git AND the runs API ─────────────
+// docs/deploy/PULL-DEPLOY.md "Deploying from Gluecron": the box holds a single
+// read-only Gluecron deploy token in the token file. pull-deploy.sh sends it
+// to the runs API (Gluecron PR #6842 accepts it there, read-only, own repo),
+// and git fetch reads the SAME file through the credential helper the
+// runbook's step 2 installs. Before 2026-10-22 the runbook needed a second
+// credential (a PAT minted as a second Gluecron user) for the API call.
+
+const DOC_TEXT = fs.readFileSync(path.join(ROOT, 'docs', 'deploy', 'PULL-DEPLOY.md'), 'utf8').replace(/\r\n/g, '\n');
+const DEFAULT_TOKEN_FILE = '/etc/gatetest/gluecron-ci-read.token';
+
+/** The runbook's numbered commands, as Craig copies them: `# N. ...` then the ssh line. */
+function runbookSteps() {
+  const sec = DOC_TEXT.slice(DOC_TEXT.indexOf('### The box-side switch'));
+  const block = sec.slice(sec.indexOf('```bash\n') + 8, sec.indexOf('\n```', sec.indexOf('```bash\n') + 8));
+  const steps = [];
+  let cur = null;
+  for (const line of block.split('\n')) {
+    const head = line.match(/^# (\d+)\. /);
+    if (head) { cur = { n: Number(head[1]), comment: line, cmd: '' }; steps.push(cur); continue; }
+    if (!cur) continue;
+    if (line.startsWith('#')) cur.comment += '\n' + line;
+    else if (line.startsWith('ssh ')) cur.cmd = line;
+  }
+  return steps;
+}
+
+test('ONE credential: a read-only deploy token in the token file is the Bearer the runs API gets', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeBox();
+  try {
+    fs.writeFileSync(b.tokenFile, 'gcdt_test_not_a_real_token\n', { mode: 0o600 }); // gluecron:allow-secret
+    const out = runDeploy(b, { runs: greenRun(b.after) });
+    assert.equal(out.r.status, 0, out.r.stdout + out.r.stderr);
+    assert.equal(out.status.result, 'deployed');
+    assert.match(out.curlStdin, /^header = "Authorization: Bearer gcdt_test_not_a_real_token"$/m); // gluecron:allow-secret
+    assert.doesNotMatch(out.curlArgv, /gcdt_test_not_a_real_token/); // gluecron:allow-secret
+    // The default token file is the one the runbook writes.
+    assert.ok(SCRIPT_TEXT.includes(`PULL_DEPLOY_GLUECRON_TOKEN_FILE:-${DEFAULT_TOKEN_FILE}`));
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
+test('HTTP 403 (a deploy token for a different repository) refuses and says so', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeBox();
+  try {
+    const out = runDeploy(b, { runs: greenRun(b.after), code: '403' });
+    assert.equal(out.r.status, 1);
+    assert.match(out.status.reason, /HTTP 403.*different repository/);
+    assert.equal(out.stubRan, false);
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
+test('runbook: four numbered ssh commands (0-3), each saying what you should see; no secret in any command', () => {
+  const steps = runbookSteps();
+  assert.deepEqual(steps.map((s) => s.n), [0, 1, 2, 3]);
+  for (const s of steps) {
+    assert.match(s.cmd, /^ssh (-t )?jarvis /, `step ${s.n} is one ssh jarvis command`);
+    assert.match(s.comment, /You should see/, `step ${s.n} says what you should see`);
+    assert.doesNotMatch(s.cmd, /gc(dt|ft)_|glc_/, `step ${s.n} must not carry a token`);
+  }
+  // The token is pasted into a cat on the box, into the file the script reads.
+  assert.match(steps[1].cmd, new RegExp(`cat > ${DEFAULT_TOKEN_FILE.replace(/\./g, '\\.')}`));
+  // Gluecron-first: the steps never point at GitHub.
+  assert.doesNotMatch(steps.map((s) => s.cmd).join('\n'), /github/i);
+});
+
+test('runbook step 2: the git credential helper answers git with the SAME token file (username deploy)', { skip: !HAVE_BASH && 'bash not available' }, () => {
+  const step2 = runbookSteps().find((s) => s.n === 2);
+  const m = step2.cmd.match(/^ssh jarvis '([^']*)'$/);
+  assert.ok(m, 'step 2 is single-quoted, so the local shell passes it through untouched');
+  // Only the credential-helper part runs here; the rest needs the real box.
+  const configPart = m[1].split(' && sudo git remote set-url ')[0];
+  assert.match(configPart, /git config --replace-all credential\.https:\/\/gluecron\.com\.helper /);
+  // A clean git environment: a CI runner may inject config through the
+  // environment (GIT_CONFIG_PARAMETERS / GIT_CONFIG_COUNT, e.g. an empty
+  // credential.helper that clears every helper), which the box does not.
+  const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  Object.assign(gitEnv, { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-cred-helper-'));
+  try {
+    const repo = path.join(tmp, 'repo');
+    git(tmp, 'init', '-q', repo);
+    const tokenFile = path.join(tmp, 'token');
+    fs.writeFileSync(tokenFile, ' gcdt_test_not_a_real_token \n', { mode: 0o600 }); // gluecron:allow-secret
+    const local = configPart
+      .replace('cd /opt/gatetest', `cd '${repo}'`)
+      .split(DEFAULT_TOKEN_FILE).join(tokenFile)
+      .replace(/\bsudo /g, '');
+    const set = spawnSync('bash', ['-c', local], { encoding: 'utf8', env: gitEnv });
+    assert.equal(set.status, 0, set.stderr);
+    const fill = spawnSync('git', ['credential', 'fill'], {
+      cwd: repo,
+      encoding: 'utf8',
+      input: 'protocol=https\nhost=gluecron.com\npath=ccantynz/gatetest.git\n\n',
+      env: gitEnv,
+    });
+    assert.equal(fill.status, 0, fill.stderr);
+    assert.match(fill.stdout, /^username=deploy$/m);
+    assert.match(fill.stdout, /^password=gcdt_test_not_a_real_token$/m); // gluecron:allow-secret
+    // Another host is not answered by this helper.
+    const other = spawnSync('git', ['credential', 'fill'], {
+      cwd: repo,
+      encoding: 'utf8',
+      input: 'protocol=https\nhost=example.invalid\n\n',
+      env: { ...gitEnv, GIT_ASKPASS: 'false', SSH_ASKPASS: 'false' },
+    });
+    assert.doesNotMatch(other.stdout, /gcdt_test_not_a_real_token/); // gluecron:allow-secret
+    // Re-running step 2 replaces the helper instead of failing on a second value.
+    const again = spawnSync('bash', ['-c', local], { encoding: 'utf8', env: gitEnv });
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(git(repo, 'config', '--get-all', 'credential.https://gluecron.com.helper').split('\n').length, 1);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
 // ── deploy-on-box.sh honours the pin ─────────────────────────────────────────

@@ -197,8 +197,10 @@ describe('gateStatus REPORT_ONLY — the gate was not applied (#842 DR-a)', () =
     });
   }
 
-  it('the enum is additive: three members, only BLOCKED fails the process', () => {
-    assert.deepStrictEqual([...GATE_STATUSES], ['PASSED', 'BLOCKED', 'REPORT_ONLY']);
+  it('the enum is additive: only BLOCKED fails the process with exit 1', () => {
+    // PARTIAL / NOT_CHECKED (2026-10-15, move 4 gap) appended after the
+    // original three — order is part of the additive contract.
+    assert.deepStrictEqual([...GATE_STATUSES], ['PASSED', 'BLOCKED', 'REPORT_ONLY', 'PARTIAL', 'NOT_CHECKED']);
     assert.strictEqual(REPORT_SCHEMA_VERSION, 1, 'an enum addition never bumps the version');
     assert.strictEqual(blocksGate('BLOCKED'), true);
     assert.strictEqual(blocksGate('PASSED'), false);

@@ -44,9 +44,13 @@ const { MAX_ATTEMPTS } = require(path.resolve(
 
 function makeQueueStore({
   reclaimCount = 0,
+  reclaimDead = [],
   reclaimThrows = null,
   nextJob = null,
   claimThrows = null,
+  staleDone = false,
+  staleFailed = false,
+  staleNotChecked = false,
 } = {}) {
   const calls = {
     reclaimStuck: 0,
@@ -60,21 +64,24 @@ function makeQueueStore({
     reclaimStuck: async () => {
       calls.reclaimStuck++;
       if (reclaimThrows) throw reclaimThrows;
-      return reclaimCount;
+      return { requeued: reclaimCount, deadLettered: reclaimDead };
     },
     claimNextJob: async () => {
       calls.claimNextJob++;
       if (claimThrows) throw claimThrows;
       return nextJob;
     },
-    markDone: async (id, result, _sql) => {
-      calls.markDone.push({ id, result });
+    markDone: async (id, result, _sql, opts) => {
+      calls.markDone.push({ id, result, claim: opts && opts.claim });
+      return staleDone ? { updated: false, stale: true } : { updated: true, stale: false };
     },
-    markFailed: async (id, err, willRetry, _sql) => {
-      calls.markFailed.push({ id, err: String(err), willRetry });
+    markFailed: async (id, err, willRetry, _sql, opts) => {
+      calls.markFailed.push({ id, err: String(err), willRetry, claim: opts && opts.claim });
+      return staleFailed ? { updated: false, stale: true } : { updated: true, stale: false };
     },
-    markNotChecked: async (id, reason, _sql) => {
-      calls.markNotChecked.push({ id, reason });
+    markNotChecked: async (id, reason, _sql, opts) => {
+      calls.markNotChecked.push({ id, reason, claim: opts && opts.claim });
+      return staleNotChecked ? { updated: false, stale: true } : { updated: true, stale: false };
     },
   };
 }
@@ -278,6 +285,7 @@ describe('runWorkerTick — api-host rows with a git URL (KI #113 Phase 2)', () 
     });
 
     assert.strictEqual(scanArgs.repoUrl, 'https://github.com/alice/webapp', 'the same URL the caller submitted, not a reconstructed one');
+    assert.notStrictEqual(scanArgs.opts && scanArgs.opts.enforceBudget, true, 'the api-host job does not enforce the budget until GET /api/v1/scans/:id surfaces the cut (review of PR 7173)');
     assert.strictEqual(callbackCalls, 0, 'api rows have no callback consumer');
     assert.strictEqual(qs.calls.markDone.length, 1);
     assert.strictEqual(qs.calls.markDone[0].id, 42);
@@ -599,6 +607,215 @@ describe('runWorkerTick — dead-letter', () => {
   });
 });
 
+// GT-3.13: at most GATETEST_SCAN_CONCURRENCY scans run at once. A tick that
+// finds work due but every slot taken must say so — "idle" would read as
+// "nothing to do" while a backlog grows (Doctrine #1: the third answer).
+describe('runWorkerTick — concurrency cap (GT-3.13)', () => {
+  function withOutcome(qs, outcome) {
+    qs.calls.claimNextJobOutcome = 0;
+    qs.claimNextJobOutcome = async () => {
+      qs.calls.claimNextJobOutcome++;
+      return outcome;
+    };
+    return qs;
+  }
+  const noScan = async () => { throw new Error('no scan may run'); };
+  const noCallback = async () => { throw new Error('no callback may be sent'); };
+
+  it('DEFERRED — due work but no free slot: { ok, deferred: "concurrency-cap", concurrency, reclaimed }, not idle', async () => {
+    const qs = withOutcome(makeQueueStore({ reclaimCount: 1 }), { job: null, deferred: 'concurrency-cap', concurrency: 2 });
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: noScan, sendCallback: noCallback });
+    assert.deepStrictEqual(result, { ok: true, deferred: 'concurrency-cap', concurrency: 2, reclaimed: 1 });
+    assert.strictEqual(result.idle, undefined, 'a deferral is never reported as idle');
+    assert.strictEqual(qs.calls.claimNextJobOutcome, 1);
+    assert.strictEqual(qs.calls.claimNextJob, 0, 'the outcome form is used when the store has it');
+    assert.strictEqual(qs.calls.markDone.length + qs.calls.markFailed.length + qs.calls.markNotChecked.length, 0);
+  });
+
+  it('CONTROL — nothing due is still idle (and carries no deferral)', async () => {
+    const qs = withOutcome(makeQueueStore(), { job: null, deferred: null, concurrency: 2 });
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: noScan, sendCallback: noCallback });
+    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0 });
+  });
+
+  it('CONTROL — a claimed job still runs normally through the outcome form', async () => {
+    const job = makeJob();
+    const qs = withOutcome(makeQueueStore(), { job, deferred: null, concurrency: 2 });
+    const sent = [];
+    const result = await runWorkerTick({
+      sql: SQL,
+      queueStore: qs,
+      runScan: async () => makeScanResult(),
+      sendCallback: async (a) => { sent.push(a); },
+    });
+    assert.strictEqual(result.ran, job.id);
+    assert.strictEqual(qs.calls.markDone.length, 1);
+    assert.deepStrictEqual(qs.calls.markDone[0].claim, { attempts: job.attempts }, 'the claim token still travels');
+    assert.strictEqual(sent.length, 1);
+  });
+
+  it('a deferral still reports the rows this tick dead-lettered (the extension, not a replacement)', async () => {
+    const dead = [{ id: 7, repository: 'o/r', sha: 'a'.repeat(40), host: 'github', attempts: 5, last_error: 'lost' }];
+    const qs = withOutcome(makeQueueStore({ reclaimDead: dead }), { job: null, deferred: 'concurrency-cap', concurrency: 1 });
+    const sent = [];
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: noScan, sendCallback: async (a) => { sent.push(a); } });
+    assert.strictEqual(result.deferred, 'concurrency-cap');
+    assert.strictEqual(result.deadLettered, 1);
+    assert.strictEqual(sent.length, 1);
+  });
+
+  it('a claim error is still { ok: false } — never turned into a deferral or idle', async () => {
+    const qs = makeQueueStore();
+    qs.claimNextJobOutcome = async () => { throw new Error('relation "scan_slots" does not exist'); };
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: noScan, sendCallback: noCallback });
+    assert.strictEqual(result.ok, false);
+    assert.match(result.error, /scan_slots/);
+  });
+
+  it('a queue-store double without claimNextJobOutcome falls back to claimNextJob (job or null)', async () => {
+    const qs = makeQueueStore({ nextJob: null });
+    assert.strictEqual(qs.claimNextJobOutcome, undefined);
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: noScan, sendCallback: noCallback });
+    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0 });
+    assert.strictEqual(qs.calls.claimNextJob, 1);
+  });
+
+  it('the real store module exports the outcome form the worker prefers', () => {
+    const real = require(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'scan-queue-store.js'));
+    assert.strictEqual(typeof real.claimNextJobOutcome, 'function');
+    assert.strictEqual(real.DEFERRED_CONCURRENCY_CAP, 'concurrency-cap');
+  });
+});
+
+// GT-3.13 slot heartbeat: while a claimed job's scan runs, its slot is
+// refreshed on an unref'd interval that is always cleared. The interval is
+// injected (`timers`) so no real 30 s wait is needed.
+describe('runWorkerTick — slot heartbeat (GT-3.13)', () => {
+  function fakeTimers() {
+    const t = { started: [], cleared: [], fns: [] };
+    t.setInterval = (fn, ms) => {
+      const handle = { unrefCalled: false, unref() { this.unrefCalled = true; return this; } };
+      t.started.push({ ms, handle }); t.fns.push(fn);
+      return handle;
+    };
+    t.clearInterval = (h) => { t.cleared.push(h); };
+    t.fire = () => t.fns.forEach((f) => f());
+    return t;
+  }
+  function storeWithHeartbeat(opts) {
+    const qs = makeQueueStore(opts);
+    qs.calls.heartbeat = [];
+    qs.heartbeatResult = true;
+    qs.heartbeatSlot = async (_sql, claim, id) => {
+      qs.calls.heartbeat.push({ claim, id });
+      if (qs.heartbeatThrows) throw qs.heartbeatThrows;
+      return qs.heartbeatResult;
+    };
+    return qs;
+  }
+  const tick = (qs, timers, runScan, job) => runWorkerTick({
+    sql: SQL, queueStore: qs, runScan, sendCallback: async () => ({}), timers,
+  });
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  it('repo-host, success: beats every 30 s with the claim token, the interval is unref\'d and cleared', async () => {
+    const job = makeJob();
+    const qs = storeWithHeartbeat({ nextJob: job });
+    const timers = fakeTimers();
+    const result = await tick(qs, timers, async () => {
+      timers.fire(); await flush(); timers.fire(); await flush(); // two beats while the scan runs
+      return makeScanResult();
+    });
+    assert.strictEqual(result.ran, job.id);
+    assert.strictEqual(timers.started.length, 1);
+    assert.strictEqual(timers.started[0].ms, 30_000);
+    assert.strictEqual(timers.started[0].handle.unrefCalled, true);
+    assert.deepStrictEqual(qs.calls.heartbeat, [
+      { claim: { attempts: job.attempts }, id: job.id },
+      { claim: { attempts: job.attempts }, id: job.id },
+    ]);
+    assert.deepStrictEqual(timers.cleared, [timers.started[0].handle]);
+  });
+
+  it('repo-host, scan throws: the interval is still cleared', async () => {
+    const qs = storeWithHeartbeat({ nextJob: makeJob() });
+    const timers = fakeTimers();
+    await tick(qs, timers, async () => { throw new Error('engine exploded'); });
+    assert.strictEqual(timers.cleared.length, 1);
+    assert.strictEqual(timers.cleared[0], timers.started[0].handle);
+    assert.strictEqual(qs.calls.markFailed.length, 1, 'the failure is still recorded');
+  });
+
+  it('repo-host, stale run (row reclaimed while it ran): the interval is cleared and the result is still stale', async () => {
+    const qs = storeWithHeartbeat({ nextJob: makeJob(), staleDone: true });
+    const timers = fakeTimers();
+    const result = await tick(qs, timers, async () => makeScanResult());
+    assert.strictEqual(result.stale, true);
+    assert.strictEqual(timers.cleared.length, 1);
+  });
+
+  it('api-host (git URL): the same heartbeat wraps the scan and is cleared', async () => {
+    const job = makeJob({ host: 'api', metadata: { url: 'https://github.com/o/r' }, triggered_by: 'api_key:k' });
+    const qs = storeWithHeartbeat({ nextJob: job });
+    const timers = fakeTimers();
+    let beats = 0;
+    const result = await tick(qs, timers, async () => { timers.fire(); await flush(); beats = qs.calls.heartbeat.length; return makeScanResult(); });
+    assert.strictEqual(result.ran, job.id);
+    assert.strictEqual(beats, 1);
+    assert.deepStrictEqual(qs.calls.heartbeat[0], { claim: { attempts: job.attempts }, id: job.id });
+    assert.strictEqual(timers.cleared.length, 1);
+  });
+
+  it('api-host row that never scans (bare URL, not-checked) starts no interval at all', async () => {
+    const job = makeJob({ host: 'api', metadata: { url: 'https://example.com' } });
+    const qs = storeWithHeartbeat({ nextJob: job });
+    const timers = fakeTimers();
+    await tick(qs, timers, async () => { throw new Error('no scan'); });
+    assert.strictEqual(timers.started.length, 0);
+  });
+
+  it('a heartbeat that THROWS does not fail the scan (warned, scan result unchanged)', async () => {
+    const qs = storeWithHeartbeat({ nextJob: makeJob() });
+    qs.heartbeatThrows = new Error('neon down');
+    const timers = fakeTimers();
+    const warns = []; const w = console.warn; console.warn = (...a) => warns.push(a.join(' '));
+    let result;
+    try {
+      result = await tick(qs, timers, async () => { timers.fire(); await flush(); return makeScanResult(); });
+    } finally { console.warn = w; }
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(qs.calls.markDone.length, 1);
+    assert.ok(warns.some((m) => /slot heartbeat failed/.test(m) && /neon down/.test(m)));
+  });
+
+  it('a heartbeat that finds the slot gone is warned once and the scan still completes', async () => {
+    const qs = storeWithHeartbeat({ nextJob: makeJob() });
+    qs.heartbeatResult = false;
+    const timers = fakeTimers();
+    const warns = []; const w = console.warn; console.warn = (...a) => warns.push(a.join(' '));
+    let result;
+    try {
+      result = await tick(qs, timers, async () => { timers.fire(); await flush(); timers.fire(); await flush(); return makeScanResult(); });
+    } finally { console.warn = w; }
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(warns.filter((m) => /no longer holds its capacity slot/.test(m)).length, 1);
+  });
+
+  it('CONTROL — a store without heartbeatSlot (the legacy double) runs the scan with no timer', async () => {
+    const qs = makeQueueStore({ nextJob: makeJob() });
+    const timers = fakeTimers();
+    const result = await tick(qs, timers, async () => makeScanResult());
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(timers.started.length, 0);
+  });
+
+  it('the real store exports heartbeatSlot and the worker uses the store\'s beat interval', () => {
+    const real = require(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'scan-queue-store.js'));
+    assert.strictEqual(typeof real.heartbeatSlot, 'function');
+    assert.strictEqual(real.SLOT_HEARTBEAT_SECONDS, 30);
+  });
+});
+
 describe('runWorkerTick — reclaim-stuck path', () => {
   it('calls reclaimStuck before claimNextJob and reports the count', async () => {
     const qs = makeQueueStore({ reclaimCount: 3, nextJob: null });
@@ -894,5 +1111,160 @@ describe('callback retry', () => {
     });
     assert.strictEqual(result.ok, true);
     assert.strictEqual(calls, 3, 'callback must be retried through transient failures');
+  });
+});
+
+// ── GT-3.1 follow-up: a reclaimed run's stale worker must not overwrite or
+// out-post the newer run. The store reports stale when its claim-guarded write
+// matched no row; the worker then records nothing more and calls nobody back.
+describe('stale run (row reclaimed and re-claimed while this scan ran)', () => {
+  function recorder() {
+    const callbackCalls = [];
+    return { callbackCalls, sendCallback: async (a) => { callbackCalls.push(a); } };
+  }
+
+  it('CONTROL — a current run passes its claim token to markDone, calls back, and is not stale', async () => {
+    const qs = makeQueueStore({ nextJob: makeJob({ attempts: 3 }) });
+    const usage = makeUsageStore();
+    const { callbackCalls, sendCallback } = recorder();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult(), sendCallback, usageStore: usage });
+    assert.deepStrictEqual(qs.calls.markDone[0].claim, { attempts: 3 }, 'worker hands over the attempts the claim returned');
+    assert.strictEqual(result.stale, undefined);
+    assert.strictEqual(result.ran, 42);
+    assert.strictEqual(callbackCalls.length, 1);
+    assert.strictEqual(usage.calls.recordUsage.length, 1);
+  });
+
+  it('STALE markDone — no host callback, no usage row, tick reports { ok:true, stale:true }', async () => {
+    const qs = makeQueueStore({ nextJob: makeJob({ attempts: 1 }), staleDone: true });
+    const usage = makeUsageStore();
+    const { callbackCalls, sendCallback } = recorder();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult(), sendCallback, usageStore: usage });
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.stale, true);
+    assert.strictEqual(result.jobId, 42);
+    assert.strictEqual(result.ran, undefined, 'a stale run is not reported as having run the job');
+    assert.strictEqual(callbackCalls.length, 0, 'the newer run owns the commit status / PR comment');
+    assert.strictEqual(usage.calls.recordUsage.length, 0);
+  });
+
+  it('STALE markFailed on the final attempt — no dead-letter callback', async () => {
+    const qs = makeQueueStore({ nextJob: makeJob({ attempts: MAX_ATTEMPTS }), staleFailed: true });
+    const { callbackCalls, sendCallback } = recorder();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult({ status: 'failed', error: 'permanent failure' }), sendCallback });
+    assert.deepStrictEqual(qs.calls.markFailed[0].claim, { attempts: MAX_ATTEMPTS });
+    assert.strictEqual(result.stale, true);
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(callbackCalls.length, 0);
+  });
+
+  it('STALE api-host markDone — no usage row, reported stale', async () => {
+    const qs = makeQueueStore({
+      nextJob: makeJob({ host: 'api', attempts: 2, metadata: { url: 'https://github.com/a/b' }, triggered_by: 'api_key:k1' }),
+      staleDone: true,
+    });
+    const usage = makeUsageStore();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult(), sendCallback: async () => {}, usageStore: usage });
+    assert.deepStrictEqual(qs.calls.markDone[0].claim, { attempts: 2 });
+    assert.strictEqual(result.stale, true);
+    assert.strictEqual(usage.calls.recordUsage.length, 0);
+  });
+
+  it('STALE api-host markNotChecked — reported stale, claim passed', async () => {
+    const qs = makeQueueStore({
+      nextJob: makeJob({ host: 'api', attempts: 2, metadata: { url: 'https://example.com' } }),
+      staleNotChecked: true,
+    });
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult(), sendCallback: async () => {}, env: {} });
+    assert.deepStrictEqual(qs.calls.markNotChecked[0].claim, { attempts: 2 });
+    assert.strictEqual(result.stale, true);
+    assert.strictEqual(result.notChecked, undefined);
+  });
+});
+
+// ── GT-3.14: a row whose worker keeps dying is dead-lettered by reclaim, and
+// the customer's host is told — once. The store decides (reclaimStuck returns
+// the rows it moved running -> dead); the tick sends their callback.
+describe('runWorkerTick — reclaim dead-letters (worker lost MAX_ATTEMPTS times)', () => {
+  const LOST = `scan abandoned: the worker running it was lost ${MAX_ATTEMPTS} times without reporting a result (limit ${MAX_ATTEMPTS} attempts). This is not a finding in your code.`;
+  const deadRow = (overrides = {}) => ({
+    id: 77, event_id: 'evt-77', repository: 'alice/huge-repo', sha: 'd'.repeat(40),
+    ref: 'refs/heads/main', pull_request_number: 12, host: 'github',
+    attempts: MAX_ATTEMPTS, status: 'dead', last_error: LOST, ...overrides,
+  });
+  function recorder() {
+    const calls = [];
+    return { calls, sendCallback: async (a) => { calls.push(a); } };
+  }
+
+  it('CONTROL — rows reclaimed below the cap are requeued: no callback, payload unchanged', async () => {
+    const qs = makeQueueStore({ reclaimCount: 2, reclaimDead: [], nextJob: null });
+    const { calls, sendCallback } = recorder();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback });
+    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 2 });
+    assert.strictEqual(calls.length, 0, 'a requeued row is still in flight; nobody is told anything');
+  });
+
+  it('DEAD-LETTER — a row at the cap gets its error callback, with the worker-lost text, not a findings verdict', async () => {
+    const qs = makeQueueStore({ reclaimDead: [deadRow()], nextJob: null });
+    const { calls, sendCallback } = recorder();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback });
+    assert.strictEqual(calls.length, 1, 'exactly one callback for the one dead-lettered row');
+    assert.strictEqual(calls[0].repository, 'alice/huge-repo');
+    assert.strictEqual(calls[0].sha, 'd'.repeat(40));
+    assert.strictEqual(calls[0].host, 'github');
+    assert.strictEqual(calls[0].pullRequestNumber, 12);
+    assert.strictEqual(calls[0].scanResult.status, 'failed');
+    assert.strictEqual(calls[0].scanResult.error, LOST);
+    assert.strictEqual(calls[0].scanResult.totalIssues, 0);
+    assert.match(calls[0].scanResult.error, /worker running it was lost/);
+    assert.strictEqual(result.deadLettered, 1);
+    assert.deepStrictEqual(result.deadLetterCallbacks, { sent: 1, failed: 0, skipped: 0 });
+    assert.strictEqual(result.ok, true);
+  });
+
+  it('EXACTLY ONCE — a second tick gets an empty dead-letter set from the store and sends nothing more', async () => {
+    // The store hands a row to exactly one reclaimStuck call (the UPDATE moves
+    // it out of 'running'); model that: the first tick receives it, the second
+    // receives nothing.
+    const sets = [[deadRow()], []];
+    const qs = makeQueueStore({ nextJob: null });
+    qs.reclaimStuck = async () => ({ requeued: 0, deadLettered: sets.shift() });
+    const { calls, sendCallback } = recorder();
+    await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback });
+    await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback });
+    assert.strictEqual(calls.length, 1);
+  });
+
+  it('api-host and non-repo-host dead rows get no callback (their caller polls), and are counted as skipped', async () => {
+    const qs = makeQueueStore({ reclaimDead: [deadRow({ host: 'api' }), deadRow({ id: 78, host: 'other' })], nextJob: null });
+    const { calls, sendCallback } = recorder();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback });
+    assert.strictEqual(calls.length, 0);
+    assert.deepStrictEqual(result.deadLetterCallbacks, { sent: 0, failed: 0, skipped: 2 });
+  });
+
+  it('a callback that fails every retry is reported as failed, never thrown, and the tick still claims the next job', async () => {
+    const qs = makeQueueStore({ reclaimDead: [deadRow()], nextJob: makeJob() });
+    let attempts = 0;
+    // The dead-letter's 3 tries fail; the next job's callback succeeds.
+    const sendCallback = async () => { attempts += 1; if (attempts <= 3) throw new Error('host down'); };
+    const origError = console.error; console.error = () => {};
+    let result;
+    try {
+      result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => makeScanResult(), sendCallback });
+    } finally { console.error = origError; }
+    assert.strictEqual(result.deadLetterCallbacks.failed, 1);
+    assert.strictEqual(result.ran, 42, 'the next job still ran');
+    assert.strictEqual(qs.calls.claimNextJob, 1);
+  });
+
+  it('a store double that still returns a bare number is treated as that many requeued, nothing dead-lettered', async () => {
+    const qs = makeQueueStore({ nextJob: null });
+    qs.reclaimStuck = async () => 0;
+    const { calls, sendCallback } = recorder();
+    const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: async () => ({}), sendCallback });
+    assert.deepStrictEqual(result, { ok: true, idle: true, reclaimed: 0 });
+    assert.strictEqual(calls.length, 0);
   });
 });

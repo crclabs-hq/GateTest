@@ -14,8 +14,9 @@ const { siteUrl } = require('../core/site-url');
 // SARIF SPEC version and must stay fixed.)
 const PKG_VERSION = require('../../package.json').version;
 const { isBlockingFinding } = require('../core/confidence');
-const { REPORT_SCHEMA_VERSION, blocksGate } = require('../core/report-schema');
+const { REPORT_SCHEMA_VERSION, gateExitCode } = require('../core/report-schema');
 const { getComplianceMapping, hasExplicitMapping } = require('../core/compliance-mappings');
+const { writableReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 
 // Module → CWE / security-severity mapping. The OWASP category is NOT here:
 // it comes from src/core/compliance-mappings.js, the one table the CISO
@@ -170,13 +171,14 @@ class SarifReporter {
   }
 
   _onSuiteEnd(summary) {
+    // Move 17: through the one report-location definition, so --report-dir
+    // and --no-artifacts reach SARIF too (it hardcoded
+    // <project>/.gatetest/reports until 2026-10-15 and wrote into the
+    // checkout under --report-dir).
+    const reportDir = writableReportDir(this.config);
+    if (!reportDir) return;
     const sarif = this._buildSarif(summary);
-    const reportDir = path.join(this.config.projectRoot, '.gatetest', 'reports');
-    if (!fs.existsSync(reportDir)) {
-      fs.mkdirSync(reportDir, { recursive: true });
-    }
-
-    const outputPath = path.join(reportDir, 'gatetest-results.sarif');
+    const outputPath = path.join(reportDir, REPORT_FILE_NAMES.sarif);
     fs.writeFileSync(outputPath, JSON.stringify(sarif, null, 2));
   }
 
@@ -355,8 +357,9 @@ class SarifReporter {
         },
         results,
         invocations: [{
-          // REPORT_ONLY (#842 DR-a) ran to completion with exit 0; only BLOCKED is a failed invocation.
-          executionSuccessful: !blocksGate(summary.gateStatus),
+          // REPORT_ONLY (#842 DR-a) and PARTIAL ran to completion with exit 0; BLOCKED and
+          // NOT_CHECKED (a --budget cut before any module ran — nothing was analysed) did not.
+          executionSuccessful: gateExitCode(summary.gateStatus) === 0,
           startTimeUtc: summary.timestamp,
         }],
         // Root cause on every red run (move 12) — same why/since/replay the

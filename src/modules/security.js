@@ -4,10 +4,10 @@
  */
 
 // Soft file-scan time budget (move 1, launch-board, 2026-09-25; pattern
-// follows #650's typescript-strict:budget in src/modules/syntax.js). The six
+// follows #650's typescript-strict:budget in src/modules/syntax.js). The
 // checks below each walk EVERY source file in the tree independently
 // (source patterns, SQL injection, weak hashing, prototype pollution, path
-// traversal, secret scan), so their combined cost scales with repo size. On
+// traversal, secret scan, credential exposure, plaintext passwords), so their combined cost scales with repo size. On
 // a very large tree that can approach the runner's per-module wall-clock
 // timeout (DEFAULT_MODULE_TIMEOUT_MS, src/core/runner.js) — and a timeout
 // there throws, which the runner counts as the whole module FAILING and
@@ -21,10 +21,13 @@ const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 const BaseModule = require('./base-module');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
-const { innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
+const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
+const { bindingIsInert } = require('../core/inert-binding');
+const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { literalKindAt } = require('../core/source-strip');
 const { scanDisclosure, buildDisclosureContext } = require('../core/disclosure-rules');
 const { retentionNeverScheduled, internalPricingExposure } = require('../core/retention-rules');
@@ -33,10 +36,14 @@ const { scanAccountState } = require('../core/account-state-rules');
 const { scanHardcodedHosts } = require('../core/hardcoded-host-rules');
 const { scanLifecycle } = require('../core/lifecycle-rules');
 const { isTestPath } = require('../core/test-paths');
+const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
+const { isIllustrationPath } = require('../core/scan-scope');
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
+const { valueNamesSomething } = require('../core/secret-value-shape');
+const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
 
@@ -257,17 +264,26 @@ function mathRandomIsSecuritySensitive(line) {
 // `${entry.literal}` are NOT constants and still fire; a splice that mixes
 // a constant with anything else still fires (`"${VALUE_COLUMN}" ${columnType}`
 // at postgres-codec-testkit/src/index.ts:337 is reported — correctly).
+// `${i}` is NOT a constant, but it is not input either when `i` is the
+// integer counter of the loop around the query (or a const built only from
+// literals and such a counter): `inert` asks src/core/inert-binding.js, which
+// reads the declaration above the use and says "no" to anything else — a
+// parameter, a reassigned `let`, a counter whose loop already closed
+// (prisma cli/scripts/record.ts:435-436, :448, 2026-10-21).
 // Four more were `rawSql()\`SELECT … ${1}\`` — a tagged template whose tag is
 // a CALL, which the `(?<![\w$])` tag exclusion could not see. `)` or `]`
 // immediately before a backtick is only ever a tag in JavaScript.
 // ---------------------------------------------------------------------------
 const SQL_CONSTANT_SPLICE_RE = /^\s*(?:[A-Z][A-Z0-9_]+|\d+(?:\.\d+)?)\s*$/;
 
-function sqlSpliceIsConstantOnly(line, match) {
+const SQL_PLAIN_IDENT_RE = /^[A-Za-z_$][\w$]*$/;
+
+function sqlSpliceIsConstantOnly(line, match, inert = () => false) {
+  const isInert = (s) => SQL_CONSTANT_SPLICE_RE.test(s) || (SQL_PLAIN_IDENT_RE.test(s.trim()) && inert(s.trim()));
   const text = match[0];
   if (text.startsWith('`')) {
     const splices = [...text.matchAll(/\$\{([^}]*)\}/g)].map((s) => s[1]);
-    return splices.length > 0 && splices.every((s) => SQL_CONSTANT_SPLICE_RE.test(s));
+    return splices.length > 0 && splices.every(isInert);
   }
   // Concat form: the match ends at the first `+ ident`; walk the rest of the
   // `+` chain on the line. Anything that is not a constant, a literal or a
@@ -282,12 +298,27 @@ function sqlSpliceIsConstantOnly(line, match) {
     if (!p) break;
     if (p[1] !== undefined) {
       sawIdent = true;
-      if (!SQL_CONSTANT_SPLICE_RE.test(p[1])) return false;
+      if (!isInert(p[1])) return false;
     }
     rest = rest.slice(p[0].length);
   }
   if (/^\s*\+/.test(rest)) return false; // a `+ something` we could not parse
   return sawIdent;
+}
+
+// Every SQL-looking splice on a line, concat form and template form, in
+// source order. A fresh global regex per call: the shared ones are stateless.
+function sqlMatchesOnLine(line) {
+  const out = [];
+  for (const re of [SQL_CONCAT_RE, SQL_TEMPLATE_RE]) {
+    const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    let m;
+    while ((m = g.exec(line)) !== null) {
+      out.push(m);
+      if (m[0] === '') g.lastIndex += 1;
+    }
+  }
+  return out.sort((a, b) => a.index - b.index);
 }
 
 // The first createHash(...) on the masked line whose raw text names a weak
@@ -314,7 +345,7 @@ class SecurityModule extends BaseModule {
     const projectRoot = config.projectRoot;
 
     // Dependency vulnerability scan
-    this._checkDependencies(projectRoot, result);
+    this._checkDependencies(projectRoot, result, this._isHosted(config));
 
     // The six checks below each walk every source file independently — the
     // combined cost that can approach the runner's per-module timeout on a
@@ -343,6 +374,10 @@ class SecurityModule extends BaseModule {
       // Session tokens in URLs, configuration facts in responses, keys made
       // by hashing a secret — src/core/disclosure-rules.js
       ['credential exposure', () => this._checkDisclosure(projectRoot, result)],
+      // Password stored / compared as typed; a password rule shorter than 8
+      // (src/core/password-rules.js). Last, so the walk it adds can never
+      // push an older check past the deadline.
+      ['plaintext passwords', () => this._checkPasswordHandling(projectRoot, result)],
     ];
     const skipped = [];
     for (const [label, fn] of fileScans) {
@@ -384,11 +419,24 @@ class SecurityModule extends BaseModule {
     await this._checkSecurityHeaders(config, result);
   }
 
-  _checkDependencies(projectRoot, result) {
+  _checkDependencies(projectRoot, result, hosted = false) {
     const pkgPath = path.join(projectRoot, 'package.json');
 
     if (!fs.existsSync(pkgPath)) {
       result.addCheck('security:dependencies', true, { message: 'No package.json — skipping dep scan' });
+      return;
+    }
+
+    // Hosted (GT-3.7): `npm audit` reads the PROJECT's .npmrc. Env-var
+    // interpolation there (`_authToken=${ANY_VAR}`) sends the box's environment
+    // to whatever registry the customer names. Verified 2026-10-26: the
+    // interpolated value arrived as a Bearer token at a local sink. Not run.
+    if (hosted) {
+      result.addCheck('security:npm-audit:not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        message: hostedNotCheckedReason('Dependency vulnerability audit (npm audit)', 'npm would read your repository\'s .npmrc'),
+      });
       return;
     }
 
@@ -478,8 +526,8 @@ class SecurityModule extends BaseModule {
     return splitTopLevel(expr, sep);
   }
 
-  _innerHtmlAssignmentIsSafe(line) {
-    return innerHtmlAssignmentIsSafe(line);
+  _innerHtmlAssignmentIsSafe(line, lines, at) {
+    return innerHtmlAssignmentIsSafe(line, lines, at);
   }
 
   _checkSourcePatterns(projectRoot, result) {
@@ -495,7 +543,12 @@ class SecurityModule extends BaseModule {
       //
       // A leading `.` is deliberately NOT excluded, so genuine indirect calls
       // (`window.eval(...)`, `globalThis.eval(...)`) still fire.
-      { regex: /(?<![\w$])eval\s*\(/g, name: 'eval()', severity: 'critical' },
+      //
+      // `eval("require('crypto')")` — every eval on the line takes ONE fixed
+      // string literal — runs text the author wrote (rails activestorage.js
+      // vendored bundle, 2026-10-21). One predicate, shared with codeQuality's
+      // eval rule: src/core/static-literal.js.
+      { regex: /(?<![\w$])eval\s*\(/g, name: 'eval()', severity: 'critical', safeIf: (line) => everyEvalIsFixedLiteral(line) },
       { regex: /new\s+Function\s*\(/g, name: 'Function constructor', severity: 'critical' },
       // Fires on the SINK, then clears the ones that provably cannot inject.
       // As a bare `.innerHTML =` match this reported `el.innerHTML = ''`
@@ -510,10 +563,10 @@ class SecurityModule extends BaseModule {
       // because `b` is unescaped. A static literal cannot carry user input
       // at all. Everything else still reports.
       {
-        regex: /\.innerHTML\s*=(?!=)/g,
+        regex: new RegExp(INNER_HTML_ASSIGN_RE.source, 'g'),
         name: 'innerHTML assignment',
         severity: 'high',
-        safeIf: (line) => this._innerHtmlAssignmentIsSafe(line),
+        safeIf: (line, allLines, at) => this._innerHtmlAssignmentIsSafe(line, allLines, at),
       },
       { regex: /document\.write\s*\(/g, name: 'document.write()', severity: 'high' },
       { regex: /child_process.*exec\s*\(/g, name: 'shell exec without sanitization', severity: 'high' },
@@ -645,6 +698,9 @@ class SecurityModule extends BaseModule {
       // per-line quote counter this replaced (2026-09-05) could not see a
       // template or a block comment that spans lines.
       const masked = this._maskedLines(content);
+      // Another project's build copied into the repo (src/core/vendored.js):
+      // its source-pattern findings are warnings that say whose code it is.
+      const bundle = vendoredBundle(projectRoot, normalisedPath, content);
 
       // Test files don't wire the app — and their fixtures legitimately
       // contain the keywords (a ZAP test with `_csrf` URL-encoded in a
@@ -705,8 +761,8 @@ class SecurityModule extends BaseModule {
             // rule is looking for. Controls live in
             // tests/security-innerhtml-escaping.test.js — a suppression with
             // no positive control is indistinguishable from a broken rule.
-            if (pattern.safeIf && pattern.safeIf(line)) continue;
-            result.addCheck(`security:${pattern.name}:${relPath}:${i + 1}`, false, {
+            if (pattern.safeIf && pattern.safeIf(line, lines, i)) continue;
+            result.addCheck(`security:${pattern.name}:${relPath}:${i + 1}`, false, asVendoredFinding({
               file: relPath,
               line: i + 1,
               ...(pattern.identifierKeyed && this._isTestPath(normalisedPath) ? { severity: 'warning' } : {}),
@@ -721,7 +777,7 @@ class SecurityModule extends BaseModule {
               impact: pattern.severity,
               message: `${pattern.severity.toUpperCase()}: ${pattern.name} detected`,
               suggestion: `Review and replace ${pattern.name} with a safe alternative`,
-            });
+            }, bundle));
           }
         }
       }
@@ -782,10 +838,12 @@ class SecurityModule extends BaseModule {
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const match = SQL_CONCAT_RE.exec(line) || SQL_TEMPLATE_RE.exec(line);
-        if (!match) continue;
-        if (this._insideLiteral(masked, lines, i, match.index)) continue;
-        if (sqlSpliceIsConstantOnly(line, match)) continue;
+        // EVERY splice on the line is judged: a line holding two queries is
+        // clean only when each one is (a constant-only first query used to
+        // vouch for a request-input second one — review of #6803).
+        const inert = (id) => bindingIsInert(lines, masked, i, id);
+        const live = sqlMatchesOnLine(line).some((m) => !this._insideLiteral(masked, lines, i, m.index) && !sqlSpliceIsConstantOnly(line, m, inert));
+        if (!live) continue;
 
         // Built and used at a sink on the same line — flag directly.
         if (SQL_SINK_RE.test(line)) {
@@ -813,9 +871,12 @@ class SecurityModule extends BaseModule {
         message: `Scanned ${files.length} source files for SQL injection — none found`,
       });
     } else {
+      // Severity and confidence come from the strongest live constituent
+      // (`_strongestLiveConstituent`): a count never blocks on its own.
       result.addCheck('security:sql-injection-scan', false, {
         message: `Found ${reported} potential SQL injection pattern(s)`,
         suggestion: 'Use parameterised queries (placeholders + a values array) or a tagged-template SQL builder instead of concatenating/interpolating identifiers into SQL text',
+        ...this._rollupStrength(result, 'security:sql-injection:'),
       });
     }
   }
@@ -847,20 +908,48 @@ class SecurityModule extends BaseModule {
   }
 
   /**
-   * Highest confidence among the live (unsuppressed, failing) checks under
-   * `prefix`, or null when none carries a scored confidence — a rollup must
-   * not block harder than the findings it counts. See the secrets rollup.
+   * The strongest live (unsuppressed, failing) constituent under `prefix`,
+   * as `{ severity, confidence }`, or null when there is none — the ONE
+   * definition both pathless rollups (`security:secrets-scan`,
+   * `security:sql-injection-scan`) take their severity and confidence from.
+   *
+   * A rollup is a count, not new evidence. With no file it was scored 1.0
+   * and defaulted to `error`, so it blocked on constituents the gate had
+   * already judged too weak to block: prisma @HEAD (2026-10-24 verdicts,
+   * #93) BLOCKED on "Found 7 potential SQL injection pattern(s)" where six
+   * were test-file hits at 0.6, and django's secrets rollup took
+   * confidence 1.0 from one finding while 17 were test-file warnings.
+   *
+   * "Strongest" is ONE constituent, chosen by severity first (error, then
+   * warning, then info) and confidence second — never the maximum of each
+   * taken separately, which would build an error at 1.0 out of an error at
+   * 0.6 and a warning at 1.0, a rollup stronger than anything it counts.
+   * The rollup therefore blocks exactly when at least one constituent
+   * blocks, and is never more severe or more confident than that one.
+   * `confidence` is null when the chosen constituent carries none (a bare
+   * stub result in unit tests); the caller then leaves the default.
    */
-  _maxLiveConfidence(result, prefix) {
+  _strongestLiveConstituent(result, prefix) {
     if (!result || !Array.isArray(result.checks)) return null;
-    let max = null;
+    const RANK = { error: 0, warning: 1, info: 2 };
+    const rank = (c) => (RANK[c.severity] === undefined ? RANK.error : RANK[c.severity]);
+    const conf = (c) => (typeof c.confidence === 'number' ? c.confidence : null);
+    let best = null;
     for (const c of result.checks) {
       if (!c || c.passed !== false || c.suppressed) continue;
       if (typeof c.name !== 'string' || !c.name.startsWith(prefix)) continue;
-      if (typeof c.confidence !== 'number') continue;
-      if (max === null || c.confidence > max) max = c.confidence;
+      if (!best || rank(c) < rank(best)
+        || (rank(c) === rank(best) && (conf(c) ?? -1) > (conf(best) ?? -1))) best = c;
     }
-    return max;
+    if (!best) return null;
+    return { severity: Object.keys(RANK)[rank(best)], confidence: conf(best) };
+  }
+
+  /** `addCheck` details a rollup inherits from `_strongestLiveConstituent`. */
+  _rollupStrength(result, prefix) {
+    const s = this._strongestLiveConstituent(result, prefix);
+    if (!s) return {};
+    return { severity: s.severity, ...(s.confidence === null ? {} : { confidence: s.confidence }) };
   }
 
   _reportSqlInjection(result, relPath, lineNo) {
@@ -1004,6 +1093,48 @@ class SecurityModule extends BaseModule {
           suggestion: 'Use a deliberately slow, salted KDF: bcrypt, scrypt, or argon2id. Switching to SHA-256 does NOT fix this — the problem is speed, not collision resistance.',
         });
         break; // one finding per file; the remedy is the same throughout
+      }
+    }
+  }
+
+  /**
+   * A login system's own credential handling (src/core/password-rules.js):
+   * a password written to the database as received, compared as stored with
+   * `===`, or validated by a rule that accepts fewer than 8 characters. Each
+   * rule needs two or more facts only the defect produces together — see
+   * that file. Application code only: tests and example/demo directories
+   * build these shapes on purpose. Suppress a reviewed line with
+   * `// gatetest-pattern-ok`.
+   */
+  _checkPasswordHandling(projectRoot, result) {
+    const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
+    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const sources = [];
+    for (const file of files) {
+      const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
+      if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
+      let content;
+      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      if (content.length > 2 * 1024 * 1024) continue;
+      sources.push({ relPath, content });
+    }
+    // A hash hook or a model that hashes its own password ANYWHERE in the
+    // repo (`@BeforeInsert`, `pre('save')`, `this.password = await bcrypt…`)
+    // answers a `repo.save({ email, password })` written in another file.
+    const repoHashes = sources.some((s) => hashesPasswordOnModel(s.content));
+    for (const { relPath, content } of sources) {
+      const lines = content.split(/\r?\n/);
+      for (const f of findPasswordDefects(content, { repoHashes })) {
+        const at = f.line - 1;
+        if (/gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || ''))) continue;
+        result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
+          file: relPath,
+          line: f.line,
+          severity: 'error',
+          impact: 'high',
+          message: `${relPath}:${f.line} HIGH: ${f.message}`,
+          suggestion: f.fix,
+        });
       }
     }
   }
@@ -1261,15 +1392,26 @@ class SecurityModule extends BaseModule {
     // "Names a credential" is a SHAPE, not a substring: snake/kebab case,
     // no digits, and either the bare word (`"secret"`, what Django's
     // fixtures use) or a separator on either side (`_password_reset_token`,
-    // `set-password`). `mysecretkey2024` and `secretpass1` are values that
+    // `set-password`; a dot separates too — `action_controller.csrf_token`,
+    // rails request_forgery_protection.rb:72, 2026-10-21). `mysecretkey2024` and `secretpass1` are values that
     // happen to contain the word, and they still fire — the first cut of
     // this rule skipped them, which is the recall hole this comment guards.
     const CREDENTIAL_WORD = 'password|passwd|secret|token|api[_-]?key|credential';
     const LABEL_RE = new RegExp(
-      `^(?:${CREDENTIAL_WORD})$|^[a-z]*[_-][a-z_-]*(?:${CREDENTIAL_WORD})[a-z_-]*$|^[a-z_-]*(?:${CREDENTIAL_WORD})[a-z_-]*[_-][a-z_-]*$`, 'i');
+      `^(?:${CREDENTIAL_WORD})$|^[a-z]*[_.-][a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*$|^[a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*[_.-][a-z_.-]*$`, 'i');
+    // A value that names a FILE (`token = "make.bat"`, django
+    // docs/_ext/djangodocs.py:287 — the loop variable of a command-line
+    // rewriter) or a credential slot is a name, not a credential. The one
+    // definition is src/core/secret-value-shape.js, shared with secrets.js,
+    // whose own comment cites this exact line; this rule never applied it,
+    // so the line blocked here (and took the rollup with it) after secrets:
+    // had learned to let it through (verdicts #90/#91, 2026-10-24). Its
+    // entropy guard means no credential-shaped value is ever quieted.
+    // LABEL_RE stays this rule's own: it also accepts the bare word
+    // (`password = "secret"`), which secrets.js deliberately keeps firing.
     const labelValue = (matched) => {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
-      return q ? LABEL_RE.test(q[1]) : false;
+      return q ? LABEL_RE.test(q[1]) || valueNamesSomething(q[1]) : false;
     };
 
     let totalFindings = 0;
@@ -1418,15 +1560,16 @@ class SecurityModule extends BaseModule {
       // which let it BLOCK on findings the same layer had already judged
       // too weak to block (one soft 0.40 finding in src/modules/ took the
       // full suite red, 2026-09-14). The rollup is a count, not new
-      // evidence: it inherits the confidence of its most confident live
-      // constituent, so it can never block harder than the findings it
-      // summarises. (A bare stub result in unit tests carries no
-      // confidence; then the default stands, as before.)
-      const inherited = this._maxLiveConfidence(result, 'security:secret:');
+      // evidence: it takes severity AND confidence from its strongest live
+      // constituent (`_strongestLiveConstituent`), so it can never block
+      // harder than the findings it summarises. Until 2026-10-24 it took
+      // the confidence only, and stayed `error` over warning-only findings.
+      // (A bare stub result in unit tests carries neither; then the
+      // defaults stand, as before.)
       result.addCheck('security:secrets-scan', false, {
         message: `Found ${reported} potential secret(s) across scanned files`,
         suggestion: 'Review all findings and move secrets to environment variables or a secrets manager',
-        ...(typeof inherited === 'number' ? { confidence: inherited } : {}),
+        ...this._rollupStrength(result, 'security:secret:'),
       });
     }
   }
@@ -1698,7 +1841,7 @@ class SecurityModule extends BaseModule {
       // Check if file is tracked by git
       // No shell redirect: stderr is piped by _exec, and `2>/dev/null` under
       // cmd.exe is a real file that concurrent probes collide on (secrets.js).
-      const { exitCode } = this._exec(`git ls-files --error-unmatch "${envFile}"`, {
+      const { exitCode } = this._execFile('git', ['ls-files', '--error-unmatch', '--', envFile], {
         cwd: projectRoot,
       });
 

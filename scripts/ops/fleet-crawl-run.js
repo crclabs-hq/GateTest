@@ -105,18 +105,25 @@ function main(argv = process.argv.slice(2)) {
   save(opts.out, result);
 
   cfg.platforms.forEach((target, i) => {
+    // The crawl's --report-dir is a sink: the verdict comes from the engine's
+    // stdout, nothing reads the dir afterwards. Removed once the crawl is
+    // classified (until 2026-10-25 every platform left one in /tmp per run).
     const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-crawl-'));
-    const calls = lib.buildInvocations(target, cfg, reportDir);
     const slot = result.platforms[i];
+    try {
+      const calls = lib.buildInvocations(target, cfg, reportDir);
 
-    const probeStart = new Date().toISOString();
-    const probe = lib.classifyProbe(runEngine(opts.bin, calls.probe, cfg.probeTimeoutSeconds, target.url), cfg.probeTimeoutSeconds);
-    slot.probe = withEvidenceHeader(probe, calls.probe, probeStart);
-    save(opts.out, result);
+      const probeStart = new Date().toISOString();
+      const probe = lib.classifyProbe(runEngine(opts.bin, calls.probe, cfg.probeTimeoutSeconds, target.url), cfg.probeTimeoutSeconds);
+      slot.probe = withEvidenceHeader(probe, calls.probe, probeStart);
+      save(opts.out, result);
 
-    const crawlStart = new Date().toISOString();
-    const crawl = lib.classifyCrawl(runEngine(opts.bin, calls.crawl, cfg.crawlTimeoutSeconds, target.url), cfg.crawlTimeoutSeconds);
-    slot.crawl = withEvidenceHeader(crawl, calls.crawlRepro, crawlStart);
+      const crawlStart = new Date().toISOString();
+      const crawl = lib.classifyCrawl(runEngine(opts.bin, calls.crawl, cfg.crawlTimeoutSeconds, target.url), cfg.crawlTimeoutSeconds);
+      slot.crawl = withEvidenceHeader(crawl, calls.crawlRepro, crawlStart);
+    } finally {
+      fs.rmSync(reportDir, { recursive: true, force: true });
+    }
     result.platforms[i] = lib.finalizePlatform(slot);
     save(opts.out, result);
     console.log(`${target.name}: probe ${slot.probe.state}${slot.probe.miss ? ' (MISS)' : ''}, crawl ${slot.crawl.state}, verdict ${result.platforms[i].verdict}`);
