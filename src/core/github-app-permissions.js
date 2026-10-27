@@ -129,11 +129,38 @@ const WEBHOOK_EVENTS = ['push', 'pull_request', 'workflow_run', 'issue_comment']
 const PATH_SCOPES = [
   { re: /\/statuses(\/|$)/, key: 'statuses' },
   { re: /\/issues\/[^/]+\/comments|\/issues\/comments\//, key: 'issues' },
+  // The issue itself (`/issues`, `/issues/{n}`): the same `issues` permission
+  // as its comments, so this names no scope the App does not already declare.
+  { re: /\/issues(\/[^/]+)?$/, key: 'issues' },
   { re: /\/pulls(\/|\?|$)/, key: 'pull_requests' },
   // `git/ref` (singular, the read form) as well as `git/refs` — the bridge
   // uses both, and matching only the plural let a real call site through.
   { re: /\/git\/(refs?|commits|trees|blobs)|\/tarball|\/zipball|\/contents\/|\/commits(\/|\?|$)|\/branches(\/|\?|$)/, key: 'contents' },
   { re: /^\/repos\/[^/]+\/[^/]+$/, key: 'metadata' },
+];
+
+/**
+ * GitHub endpoints that need NO installation permission, so they appear in no
+ * `APP_PERMISSIONS` row and must not be mistaken for an undeclared scope.
+ *
+ * Two kinds, both authenticated by something other than a permission grant:
+ *   - app-level (App JWT): `/app`, `/app/installations/*`, and
+ *     `/repos/{owner}/{repo}/installation`, which exist to find or mint an
+ *     installation token;
+ *   - installation-level, permission-free: `/installation/repositories` lists
+ *     the repos an installation token can already see.
+ *
+ * `tests/marketplace-sync.test.js` walks every GitHub REST call in the shipped
+ * code. A call that maps to no declared scope and is not in this list fails
+ * the test, so this is the ONE place a permission-free call is allowed in.
+ * Adding an endpoint here that DOES need a permission would hide an
+ * undisclosed scope — the exact drift the test exists to catch.
+ */
+const APP_LEVEL_ENDPOINTS = [
+  'POST /app/installations/{id}/access_tokens',
+  'GET /repos/{owner}/{repo}/installation',
+  'GET /app',
+  'GET /installation/repositories',
 ];
 
 /** Read is satisfied by write; write is not satisfied by read. */
@@ -153,6 +180,13 @@ function scopeForRequest(method, apiPath) {
   if (!match) return null;
   const level = String(method).toUpperCase() === 'GET' ? 'read' : 'write';
   return { key: match.key, level };
+}
+
+/** True when `METHOD /path` is one of `APP_LEVEL_ENDPOINTS` (placeholders compare structurally). */
+function isAppLevelRequest(method, apiPath) {
+  const norm = (p) => p.replace(/\{[^}]*\}/g, '{x}');
+  const wanted = `${String(method).toUpperCase()} ${norm(apiPath)}`;
+  return APP_LEVEL_ENDPOINTS.some((e) => norm(e) === wanted);
 }
 
 /** True when the declared scope covers the required one. */
@@ -197,6 +231,8 @@ module.exports = {
   APP_PERMISSIONS,
   WEBHOOK_EVENTS,
   PATH_SCOPES,
+  APP_LEVEL_ENDPOINTS,
+  isAppLevelRequest,
   APP_SLUG,
   APP_ID,
   appInstallUrl,

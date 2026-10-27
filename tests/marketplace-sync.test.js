@@ -20,8 +20,9 @@
  * A note asking someone to check is not enforcement. This is.
  *
  * ── The direction drift actually travels ────────────────────────────────────
- * The highest-value assertion here is `every endpoint the bridge calls is a
- * scope we declare`. Copy going stale is the symptom; code quietly gaining an
+ * The highest-value assertion here is `every GitHub endpoint the shipped code
+ * calls is a scope we declare, an app-level endpoint, or a registered non-App
+ * call`. Copy going stale is the symptom; code quietly gaining an
  * API call that needs a scope nobody disclosed is the cause. That one fails
  * BEFORE the App 403s in a customer's repo.
  */
@@ -38,6 +39,7 @@ const {
   APP_ID,
   permission,
   scopeForRequest,
+  isAppLevelRequest,
   satisfies,
   permissionTableRows,
 } = require('../src/core/github-app-permissions.js');
@@ -51,78 +53,341 @@ const SETUP_PAGE = 'website/app/github/setup/page.tsx';
 const PREFLIGHT = 'scripts/marketplace-preflight.js';
 
 /**
- * Files that reach GitHub's API with an installation token. Each one's call
- * sites are proof of what the App must be granted.
+ * Where GitHub REST calls can live. Every non-test source file under these
+ * roots that mentions the GitHub API is scanned — discovered, not listed, so a
+ * new file that starts calling GitHub is inside the net the day it lands.
+ *
+ * (Until 2026-10-27 this test read ONE file, `src/core/github-bridge.js`, so
+ * the `access_tokens` mint in `src/app-server.js` and `website/app/lib/
+ * github-app.ts`, the statuses / contents / comments calls in
+ * `website/app/lib/github-callback.js` and `suppression-command.js`, and the
+ * workflow dispatch in `website/app/api/scan/ci-fix/route.ts` were all outside
+ * the proof that "every endpoint we call is a scope we declare".)
  */
-// pr-pruner.js was listed here until 2026-09-05; deadCode's orphan-file rule
-// (KI #96) showed nothing imported it, and a file that never runs calls no API.
-const BRIDGE_FILES = ['src/core/github-bridge.js'];
+const WALK_ROOTS = ['src', 'bin', 'lib', 'website/app', 'packages'];
+const SKIP_DIRS = new Set([
+  'node_modules', '.next', 'tests', '__tests__', 'test', 'fixtures', 'dist', 'build', '.git',
+]);
+/**
+ * Files that call GitHub through an injected transport and so never write the
+ * host name: lib/pr-comment.js builds `request('GET', `${base}/issues/...`)`
+ * for both GitHub and Gluecron. Listed because no marker can find them.
+ */
+const EXTRA_FILES = ['lib/pr-comment.js'];
+/** A file is a GitHub caller when it names the host, its URL constant, or a request helper. */
+const GITHUB_MARKER = /api\.github\.com|\bGITHUB_API\b|\bGH_API\b|\b(?:githubApi|githubRequest|githubFetch)\(/;
+const METHOD = '(GET|POST|PATCH|PUT|DELETE)';
 
-/** `this._api('POST', `/repos/...`)` / `this._req('DELETE', `/repos/...`)`. */
-const CALL_RE = /_(?:api|req)\(\s*'(GET|POST|PATCH|PUT|DELETE)'\s*,\s*`([^`]+)`/g;
+/** Call forms. Each yields `{ method, apiPath }`; `shapeOf` makes paths comparable. */
+const FORM_HELPER = new RegExp(
+  `\\b(?:githubApi|_api|_req|request)\\(\\s*['"\`]${METHOD}['"\`]\\s*,\\s*[\`'"]([^\`'"]+)[\`'"]`, 'g');
+const FORM_TOKEN_FIRST = new RegExp(
+  `\\bgithubRequest\\(\\s*\\w+\\s*,\\s*['"\`]${METHOD}['"\`]\\s*,\\s*[\`'"]([^\`'"]+)[\`'"]`, 'g');
+const FORM_URL = /(?:https:\/\/api\.github\.com|\$\{(?:GITHUB_API|GH_API)\})(\/[^`'"\s]*)/g;
+const FORM_GET_HELPER = /\bgithubFetch\(\s*([`'"])(\/[^`'"]*)\1/g;
+const FORM_URLPATH = /\burlPath\s*=\s*`(\/[^`]+)`/g;
+const FORM_REQUEST_PATH = /\bpath:\s*[`'"](\/[^`'"]*)[`'"]/g;
+const METHOD_OPTION = new RegExp(`\\bmethod:\\s*['"\`]${METHOD}['"\`]`);
 
-/** Strip `${...}` interpolation so paths compare structurally. */
-const shape = (p) => p.replace(/\$\{[^}]*\}/g, '{x}').split('?')[0];
+/**
+ * Strip `${...}` interpolation so paths compare structurally, and normalise
+ * the three spellings of the same repo path the code uses:
+ *   - `/repos/${fullName}/x` (one variable holding "owner/repo") -> two segments;
+ *   - `${base}/issues/..` (pr-comment's repo base) -> `/repos/{x}/{x}/issues/..`;
+ *   - `/api/v2|v3/...` (Gluecron / GHES spelling of the same REST path).
+ */
+function shapeOf(p) {
+  let s = p.replace(/\$\{[^}]*\}/g, '{x}').split('?')[0];
+  s = s.replace(/^\/api\/v\d+(?=\/)/, '');
+  s = s.replace(/^\{x\}(?=\/)/, '/repos/{x}/{x}');
+  return s.replace(/^\/repos\/\{x\}(?=\/(?!\{x\})|$)/, '/repos/{x}/{x}');
+}
+
+/** Blank whole-line comments, keeping line numbers, so prose cannot look like a call. */
+function withoutCommentLines(src) {
+  return src.split('\n').map((l) => (/^\s*(\/\/|\*|\/\*)/.test(l) ? '' : l)).join('\n');
+}
+
+/** Every GitHub REST call in one file's source. */
+function extractCalls(file, rawSource) {
+  const src = withoutCommentLines(rawSource.replace(/\r\n?/g, '\n'));
+  const lineAt = (i) => src.slice(0, i).split('\n').length;
+  const calls = [];
+  const add = (index, method, apiPath, form) => {
+    calls.push({ file, line: lineAt(index), method, apiPath: shapeOf(apiPath), form });
+  };
+  for (const m of src.matchAll(FORM_HELPER)) add(m.index, m[1], m[2], 'helper');
+  for (const m of src.matchAll(FORM_TOKEN_FIRST)) add(m.index, m[1], m[2], 'helper');
+  for (const m of src.matchAll(FORM_URL)) {
+    // The method sits in the options object that follows the URL. Look from the
+    // end of the URL to the next URL (or 600 chars); GET if none is named. A
+    // neighbour's `method:` can only over-state the need (write), never hide one.
+    const from = m.index + m[0].length;
+    const rest = src.slice(from, from + 600);
+    const next = rest.search(/api\.github\.com|\$\{(?:GITHUB_API|GH_API)\}/);
+    const opt = METHOD_OPTION.exec(next < 0 ? rest : rest.slice(0, next));
+    add(m.index, opt ? opt[1] : 'GET', m[1], 'url');
+  }
+  for (const m of src.matchAll(FORM_GET_HELPER)) add(m.index, 'GET', m[2], 'githubFetch');
+  for (const m of src.matchAll(FORM_URLPATH)) add(m.index, 'GET', m[1], 'urlPath');
+  for (const m of src.matchAll(FORM_REQUEST_PATH)) {
+    // node:https options: only the `path:` that follows `hostname: 'api.github.com'`
+    // (admin-callback.js also posts to github.com/login/oauth, which is not REST).
+    if (!/hostname:\s*['"]api\.github\.com['"]/.test(src.slice(Math.max(0, m.index - 150), m.index))) continue;
+    const opt = METHOD_OPTION.exec(src.slice(m.index, m.index + 200));
+    add(m.index, opt ? opt[1] : 'GET', m[1], 'node-https');
+  }
+  return calls;
+}
+
+function walkSources(dir, out) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (!SKIP_DIRS.has(e.name)) walkSources(full, out);
+    } else if (/\.(js|cjs|mjs|ts|tsx)$/.test(e.name) && !/\.test\.|\.d\.ts$/.test(e.name)) {
+      out.push(path.relative(REPO, full).split(path.sep).join('/'));
+    }
+  }
+}
+
+/** Files scanned, and the calls found in them. */
+function scanRepo() {
+  const files = [];
+  for (const root of WALK_ROOTS) walkSources(path.join(REPO, root), files);
+  const calls = [];
+  const callers = [];
+  const noCalls = [];
+  for (const file of files) {
+    const src = read(file);
+    if (!GITHUB_MARKER.test(withoutCommentLines(src)) && !EXTRA_FILES.includes(file)) continue;
+    callers.push(file);
+    const found = extractCalls(file, src);
+    if (found.length === 0) noCalls.push(file);
+    calls.push(...found);
+  }
+  return { callers, calls, noCalls };
+}
+
+/**
+ * Calls made with a token that is NOT a GitHub App installation token, so no
+ * App permission governs them: an operator PAT (`GATETEST_GITHUB_TOKEN`), a
+ * signed-in user's OAuth token, a CI job token, or no token at all. They are
+ * listed file by file and call by call — a new call in one of these files
+ * still fails until someone says which token it carries.
+ */
+const NON_INSTALLATION_CALLS = {
+  'src/core/github-bridge.js': { token: 'PAT / OAuth identity probe (an installation token is refused it)', calls: ['GET /user'] },
+  'lib/pr-comment.js': { token: 'comment-author probe; an installation token is refused it and posts as the bot', calls: ['GET /user'] },
+  'src/core/ci-doctor/diagnose.js': { token: 'caller-supplied / operator PAT or none', calls: ['GET /repos/{x}/{x}/actions/runs'] },
+  'src/core/ci-doctor/github-actions-fetcher.js': {
+    token: 'caller-supplied / operator PAT or none',
+    calls: ['GET /repos/{x}/{x}/actions/runs/{x}', 'GET /repos/{x}/{x}/actions/runs/{x}/jobs', 'GET /repos/{x}/{x}/actions/jobs/{x}/logs'],
+  },
+  'lib/github-runs.js': {
+    token: 'replay CLI: caller PAT or none',
+    calls: ['GET /repos/{x}/{x}/actions/runs/{x}', 'GET /repos/{x}/{x}/actions/runs/{x}/jobs', 'GET /repos/{x}/{x}/actions/jobs/{x}/logs'],
+  },
+  'lib/ai-ci-fixer-core.js': {
+    token: 'the CI job token of the repo being fixed',
+    calls: ['GET /repos/{x}/{x}/actions/runs/{x}', 'GET /repos/{x}/{x}/actions/runs/{x}/jobs', 'GET /repos/{x}/{x}/actions/jobs/{x}/logs'],
+  },
+  'website/app/api/admin/github-profiles/route.ts': { token: 'admin-pasted PAT', calls: ['GET /user'] },
+  'website/app/api/admin/repos/route.ts': {
+    token: 'operator PAT (getBestGitHubToken)',
+    calls: ['GET /user/repos', 'GET /user/orgs', 'GET /orgs/{x}/repos', 'GET /repos/{x}/{x}/actions/runs'],
+  },
+  'website/app/api/admin/triage/pipeline/route.ts': {
+    token: 'operator PAT (getBestGitHubToken)',
+    calls: [
+      'GET /repos/{x}/{x}/actions/runs', 'GET /repos/{x}/{x}/actions/runs/{x}/jobs',
+      'GET /repos/{x}/{x}/deployments', 'GET /repos/{x}/{x}/deployments/{x}/statuses',
+      'GET /repos/{x}/{x}/compare/{x}...{x}',
+    ],
+  },
+  'website/app/api/auth/callback/route.ts': { token: "signed-in user's OAuth token", calls: ['GET /user', 'GET /user/emails'] },
+  'website/app/api/github/admin-callback/route.ts': { token: "admin's OAuth token", calls: ['GET /user'] },
+  'website/app/api/scan/fix/route.ts': { token: 'no token (public release list)', calls: ['GET /repos/{x}/{x}/releases'] },
+  'website/app/api/scan/fleet/route.ts': { token: 'operator PAT or none', calls: ['GET /users/{x}/repos'] },
+  'website/app/lib/admin-build-status.ts': { token: 'operator PAT or none', calls: ['GET /repos/{x}/{x}/compare/main...{x}'] },
+};
+
+/**
+ * Installation-scoped calls the code makes that NO declared scope covers.
+ *
+ * This is not a way to declare them. Each entry is an open disclosure gap that
+ * needs Craig: the App's permissions live on github.com and cannot be changed
+ * from this repo (CLAUDE.md, Sync Rule, surface 4). Pinned here so the test is
+ * green only while the gap is exactly this one; it fails when the gap is
+ * closed (delete the entry) or when a second one appears (it is not listed).
+ */
+const KNOWN_UNDECLARED = {
+  'website/app/api/scan/ci-fix/route.ts': {
+    calls: ['POST /repos/{x}/{x}/actions/workflows/{x}/dispatches'],
+    needs: 'actions:write',
+    why: 'resolveGithubToken() prefers GITHUB_TOKEN but falls back to a minted App installation token, '
+      + 'and the workflow dispatch is `actions: write`, which APP_PERMISSIONS does not declare.',
+  },
+};
+
+/** Files that name the GitHub API without calling its REST endpoints, and why. */
+const NO_CALL_FILES = {
+  'website/app/lib/csp.js': 'names api.github.com in connect-src; no request is made',
+};
+
+/** Classify one call. `unknown` and `undeclared-scope` are the failures. */
+function classify(call) {
+  const { file, method, apiPath } = call;
+  if (isAppLevelRequest(method, apiPath)) return { kind: 'app-level' };
+  const required = scopeForRequest(method, apiPath);
+  if (required) {
+    const declared = permission(required.key);
+    if (!declared) return { kind: 'undeclared-scope', required, detail: `needs '${required.key}', which APP_PERMISSIONS does not declare` };
+    if (!satisfies(declared.level, required.level)) {
+      return {
+        kind: 'undeclared-scope', required,
+        detail: `needs ${required.key}:${required.level}, but APP_PERMISSIONS declares ${required.key}:${declared.level}`,
+      };
+    }
+    return { kind: 'scoped', required };
+  }
+  const id = `${method} ${apiPath}`;
+  if (NON_INSTALLATION_CALLS[file] && NON_INSTALLATION_CALLS[file].calls.includes(id)) return { kind: 'non-installation' };
+  if (KNOWN_UNDECLARED[file] && KNOWN_UNDECLARED[file].calls.includes(id)) return { kind: 'known-undeclared' };
+  return { kind: 'unknown', detail: 'no scope rule matches, it is not an app-level endpoint, and it is not registered' };
+}
+
+const where = (c) => `${c.file}:${c.line} — ${c.method} ${c.apiPath}`;
 
 describe('marketplace sync — code, listing, install page, and App agree', () => {
   describe('the declared scopes cover what the code actually calls', () => {
-    const calls = [];
-    for (const file of BRIDGE_FILES) {
-      const src = read(file);
-      for (const m of src.matchAll(CALL_RE)) {
-        calls.push({ file, method: m[1], apiPath: shape(m[2]) });
-      }
-    }
+    const { callers, calls, noCalls } = scanRepo();
+    const classified = calls.map((c) => ({ call: c, ...classify(c) }));
 
-    it('finds real call sites — the scan is not vacuous', () => {
-      // Without this, a rename of `_api` would silently make every assertion
+    it('finds real call sites in many files — the scan is not vacuous', () => {
+      // Without this, a rename of a helper would silently make every assertion
       // below pass by matching nothing.
+      const bridge = calls.filter((c) => c.file === 'src/core/github-bridge.js');
       assert.ok(
-        calls.length > 10,
-        `expected to find the bridge's GitHub calls; found ${calls.length}. `
-        + 'Did the request helper get renamed? Update CALL_RE.',
+        bridge.length > 10,
+        `expected to find the bridge's GitHub calls; found ${bridge.length}. Did the request helper get renamed? Update the call forms.`,
+      );
+      assert.ok(calls.length > 60, `expected the whole repo's GitHub calls; found ${calls.length}.`);
+      for (const f of ['src/app-server.js', 'website/app/lib/github-app.ts', 'website/app/lib/github-callback.js',
+        'website/app/lib/suppression-command.js', 'website/app/api/github/callback/route.ts', 'lib/pr-comment.js']) {
+        assert.ok(callers.includes(f) && calls.some((c) => c.file === f), `${f} was not scanned or yielded no call.`);
+      }
+    });
+
+    it('every GitHub call in every scanned file is declared, app-level, or registered', () => {
+      const bad = classified.filter((x) => x.kind === 'unknown' || x.kind === 'undeclared-scope')
+        .map((x) => `${where(x.call)} — ${x.detail}`);
+      assert.deepStrictEqual(
+        bad, [],
+        'The code calls a GitHub endpoint nothing accounts for. Installation-scoped: add or raise the scope in '
+        + 'src/core/github-app-permissions.js and grant it on the live App (a disclosure change — Craig). '
+        + 'App-level (JWT, no permission): add it to APP_LEVEL_ENDPOINTS there. Made with a PAT / OAuth / CI '
+        + 'token: register it in NON_INSTALLATION_CALLS above with the token it carries. '
+        + 'This does not fail in CI — a missing scope fails as a 403 in a customer\'s repo, after they installed us.',
       );
     });
 
-    it('every endpoint the bridge calls maps to a scope we declare', () => {
-      const undeclared = [];
-      for (const c of calls) {
-        const required = scopeForRequest(c.method, c.apiPath);
-        if (!required) {
-          undeclared.push(`${c.file}: ${c.method} ${c.apiPath} — no scope rule matches`);
-          continue;
-        }
-        const declared = permission(required.key);
-        if (!declared) {
-          undeclared.push(`${c.file}: ${c.method} ${c.apiPath} — needs '${required.key}', which APP_PERMISSIONS does not declare`);
-        } else if (!satisfies(declared.level, required.level)) {
-          undeclared.push(
-            `${c.file}: ${c.method} ${c.apiPath} — needs ${required.key}:${required.level}, `
-            + `but APP_PERMISSIONS declares ${required.key}:${declared.level}`,
-          );
+    it('files that name the GitHub API but yield no call are accounted for', () => {
+      const stray = noCalls.filter((f) => !NO_CALL_FILES[f]);
+      assert.deepStrictEqual(
+        stray, [],
+        'These files name api.github.com (or its constant) but the scan found no call in them, so a call form is '
+        + 'unrecognised or the file is host-only. Teach extractCalls the form, or list it in NO_CALL_FILES with the reason.',
+      );
+      const gone = Object.keys(NO_CALL_FILES).filter((f) => !noCalls.includes(f));
+      assert.deepStrictEqual(gone, [], 'NO_CALL_FILES lists a file that now has calls or no longer names the API — delete the entry.');
+    });
+
+    it('every registered exception still matches a real call', () => {
+      // Registry entries that outlive their call are how an allowlist turns into
+      // a hiding place: the next call to that path would pass unseen.
+      const live = new Set(calls.map((c) => `${c.file} ${c.method} ${c.apiPath}`));
+      const stale = [];
+      for (const [reg, name] of [[NON_INSTALLATION_CALLS, 'NON_INSTALLATION_CALLS'], [KNOWN_UNDECLARED, 'KNOWN_UNDECLARED']]) {
+        for (const [file, entry] of Object.entries(reg)) {
+          for (const id of entry.calls) if (!live.has(`${file} ${id}`)) stale.push(`${name}: ${file} ${id}`);
         }
       }
+      assert.deepStrictEqual(stale, [], 'These registry entries match no call in the code. Delete them.');
+    });
+
+    it('the open undeclared-scope gap is exactly the one Craig has been told about', () => {
+      const open = classified.filter((x) => x.kind === 'known-undeclared').map((x) => where(x.call));
       assert.deepStrictEqual(
-        undeclared, [],
-        'The App calls an endpoint it has not been granted. This does not fail in CI — it fails as a '
-        + '403 in a customer\'s repo, silently, after they installed us.\n'
-        + 'Fix: add or raise the scope in src/core/github-app-permissions.js, then grant it on the live App.',
+        open,
+        ['website/app/api/scan/ci-fix/route.ts:91 — POST /repos/{x}/{x}/actions/workflows/{x}/dispatches'],
+        'The set of installation-scoped calls that no declared scope covers changed. If one was closed (declared on the live '
+        + 'App and in APP_PERMISSIONS, or removed), delete it from KNOWN_UNDECLARED. If a new one appeared, it is a '
+        + 'disclosure change: report it, do not list it here.',
       );
     });
 
     it('declares no scope the code does not use', () => {
       // Over-broad scope is its own rejection risk: reviewers ask why a code
       // quality tool wants permissions it never exercises.
-      const used = new Set();
-      for (const c of calls) {
-        const required = scopeForRequest(c.method, c.apiPath);
-        if (required) used.add(required.key);
-      }
+      const used = new Set(classified.filter((x) => x.kind === 'scoped').map((x) => x.required.key));
       const unused = APP_PERMISSIONS.map((p) => p.key).filter((k) => !used.has(k));
       assert.deepStrictEqual(
         unused, [],
         'Scope declared but never called — drop it rather than ask a reviewer to justify it.',
       );
+    });
+
+    describe('controls — the scan sees new files and new call forms', () => {
+      const fixture = (file, src) => extractCalls(file, src).map((c) => ({ call: c, ...classify(c) }));
+
+      it('positive control: an undeclared installation-scoped call in a NEW file is flagged by file and line', () => {
+        const [hit] = fixture(
+          'website/app/lib/brand-new-feature.ts',
+          "const a = 1;\nawait githubApi('POST', `/repos/${o}/${r}/actions/runs/${id}/rerun`, token);\n",
+        );
+        assert.strictEqual(hit.kind, 'unknown');
+        assert.strictEqual(where(hit.call), 'website/app/lib/brand-new-feature.ts:2 — POST /repos/{x}/{x}/actions/runs/{x}/rerun');
+      });
+
+      it('positive control: a write call against a read-only declared scope is flagged', () => {
+        const [hit] = fixture('src/new.js', "await githubApi('PATCH', `/repos/${o}/${r}`, token, {});");
+        assert.strictEqual(hit.kind, 'undeclared-scope');
+        assert.match(hit.detail, /metadata:write/);
+      });
+
+      it('positive control: a URL-literal call outside the helper forms is flagged, with its method read from the options', () => {
+        const [hit] = fixture(
+          'website/app/lib/other.ts',
+          'const r = await fetch(`https://api.github.com/repos/${o}/${r}/deployments`, {\n  method: "POST",\n});',
+        );
+        assert.strictEqual(hit.call.method, 'POST');
+        assert.strictEqual(hit.kind, 'unknown');
+      });
+
+      it('control: declared, app-level and registered idioms stay quiet', () => {
+        const quiet = [
+          ...fixture('a.ts', 'await githubApi("POST", `/app/installations/${id}/access_tokens`, jwt);'),
+          ...fixture('a.ts', "await githubApi('GET', `/repos/${o}/${r}/installation`, jwt);"),
+          ...fixture('a.js', "fetch(`${GITHUB_API}/repos/${o}/${r}/statuses/${sha}`, { method: 'POST' });"),
+          ...fixture('a.js', "await githubFetch(`/repos/${o}/${r}/issues`, t);"),
+          ...fixture('lib/pr-comment.js', "await request('GET', '/api/v3/user');"),
+        ];
+        assert.strictEqual(quiet.length, 5);
+        assert.deepStrictEqual(quiet.map((x) => x.kind), ['app-level', 'app-level', 'scoped', 'scoped', 'non-installation']);
+      });
+
+      it('control: the same path is quiet in a registered file and loud in an unregistered one', () => {
+        const src = "await githubFetch(`/repos/${o}/${r}/actions/runs`, t);";
+        assert.strictEqual(fixture('website/app/api/admin/repos/route.ts', src)[0].kind, 'non-installation');
+        assert.strictEqual(fixture('website/app/api/admin/new-route.ts', src)[0].kind, 'unknown');
+      });
+
+      it('control: a comment is not a call', () => {
+        assert.deepStrictEqual(extractCalls('x.js', "// githubApi('POST', `/repos/o/r/hooks`)\n * request('GET', '/user')\n"), []);
+      });
     });
   });
 
