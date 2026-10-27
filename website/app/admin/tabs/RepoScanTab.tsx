@@ -4,7 +4,7 @@ import { useState } from "react";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
 import type { UnparseableIssue } from "@/app/lib/issue-extractor";
 import { TIERS } from "@/app/lib/checkout-tiers";
-import { readJsonBody, repoScanTierKeys, scanTierLabel } from "@/app/lib/scan-outcome";
+import { cutOfResponse, readJsonBody, repoScanTierKeys, scanTierLabel } from "@/app/lib/scan-outcome";
 import { useAutoFix, parseIssues, parseUnparseableIssues } from "./useAutoFix";
 import { maxPullRequests } from "./auto-fix-logic";
 import { FixProgressCard, FixResultCard } from "./FixResultCard";
@@ -129,8 +129,11 @@ export function RepoScanTab({ onScanRecorded }: { onScanRecorded: () => void }) 
     URL.revokeObjectURL(url);
   }
 
-  const headline = scanFailed ? "Scan failed" : totalIssues === 0 ? "All Clear" : `${totalIssues} Issues Found`;
-  const badge = scanFailed ? { cls: "bad", word: "FAILED" } : totalIssues === 0 ? { cls: "ok", word: "PASSED" } : { cls: "warn", word: `${totalIssues} ISSUES` };
+  // A run the time budget cut short is never "All Clear" / PASSED (GT-3.12).
+  const cut = scanFailed ? null : cutOfResponse(result);
+  const cutWord = cut && cut.status === "NOT_CHECKED" ? "NOT CHECKED" : "PARTIAL";
+  const headline = scanFailed ? "Scan failed" : totalIssues === 0 ? (cut ? (cut.status === "NOT_CHECKED" ? "Not Checked" : "Partial Scan") : "All Clear") : `${totalIssues} Issues Found${cut ? " (partial scan)" : ""}`;
+  const badge = scanFailed ? { cls: "bad", word: "FAILED" } : totalIssues === 0 ? (cut ? { cls: "warn", word: cutWord } : { cls: "ok", word: "PASSED" }) : { cls: "warn", word: `${totalIssues} ISSUES` };
   const prCap = maxPullRequests(fixableFiles);
 
   return (
@@ -201,6 +204,7 @@ export function RepoScanTab({ onScanRecorded }: { onScanRecorded: () => void }) 
                     ? String(result.error || "The scan did not finish.")
                     : <>{repoName} &middot; {modules.length} modules &middot; {result.duration as number}ms</>}
                 </p>
+                {cut && cut.sentence && <p className="text-sm text-amber-700 mt-1" role="status">{cut.sentence}</p>}
               </div>
               <span className={`gt-admin-badge ${badge.cls}`}>{badge.word}</span>
             </div>

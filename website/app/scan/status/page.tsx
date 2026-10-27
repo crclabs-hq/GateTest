@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
+import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import FindingsPanel, { type Finding } from "@/app/components/FindingsPanel";
@@ -43,6 +44,9 @@ interface ScanResult {
   fixableIssues?: FixableIssue[];
   /** What the engine actually covered — /api/scan/run `coverage`. */
   coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null };
+  /** GT-3.12: the time budget cut the run. `partial.sentence` is the one sentence every surface prints. */
+  partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; sentence: string } | null;
+  checked?: "full" | "partial" | "not_checked";
 }
 
 interface BudgetSummary {
@@ -342,6 +346,9 @@ export default function ScanStatus() {
 
   const isComplete = scanResult?.status === "complete";
   const isFailed = scanResult?.status === "failed";
+  // A run the time budget cut short is neither "Scan Complete" nor "All Clear":
+  // it says what ran and what did not, and never reads as passed, whatever the count.
+  const cut = isComplete ? cutOfResponse(scanResult) : null;
   const isExpired = scanResult?.status === "expired";
   const isEndState = isComplete || isFailed || isExpired;
   const loading = !hydrated || (!scanResult && !params.repo);
@@ -378,17 +385,20 @@ export default function ScanStatus() {
         {/* Header */}
         <div className="text-center mb-8">
           <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium mb-5 ${
+            cut ? "bg-amber-50 border border-amber-200 text-amber-700" :
             isComplete ? "bg-green-50 border border-green-200 text-green-700" :
             isExpired ? "bg-slate-50 border border-slate-200 text-slate-700" :
             isFailed ? "bg-amber-50 border border-amber-200 text-amber-700" :
             "bg-amber-50 border border-amber-200 text-amber-700"
           }`}>
             <span className={`w-2 h-2 rounded-full ${
+              cut ? "bg-amber-500" :
               isComplete ? "bg-green-500" :
               isExpired ? "bg-slate-400" :
               isFailed ? "bg-amber-500" : "bg-amber-500 animate-pulse"
             }`} />
-            {isComplete ? "Scan Complete" :
+            {cut ? (cut.status === "NOT_CHECKED" ? "Not checked" : "Partial scan") :
+             isComplete ? "Scan Complete" :
              isExpired ? "Session Expired" :
              isFailed ? "Scan Failed" :
              loading ? "Loading scan" : "Scanning..."}
@@ -397,8 +407,8 @@ export default function ScanStatus() {
           <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight mb-3 text-foreground">
             {isComplete ? (
               (scanResult?.totalIssues || 0) === 0
-                ? "All Clear"
-                : `${scanResult?.totalIssues} Issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} Found`
+                ? (cut ? (cut.status === "NOT_CHECKED" ? "Not Checked" : "Partial Scan") : "All Clear")
+                : `${scanResult?.totalIssues} Issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} Found${cut ? " (partial scan)" : ""}`
             ) : isExpired ? "Session Expired" :
                isFailed ? "Scan Failed" :
                loading ? "Loading your scan" : "Scanning..."}
@@ -411,10 +421,11 @@ export default function ScanStatus() {
             🔒 Your source is held only while the scan runs and never stored; findings stay in your scan history.
           </p>
           {/* Not checked — a fallback engine or the file cap must never wear "All Clear" unqualified. */}
-          {isComplete && notCheckedNotices(scanResult?.coverage).length > 0 && (
+          {isComplete && (cut || notCheckedNotices(scanResult?.coverage).length > 0) && (
             <div role="status" className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-left text-sm text-foreground">
               <p className="font-semibold">Not everything was checked</p>
               <ul className="mt-1 list-disc pl-5 space-y-1">
+                {cut?.sentence && <li>{cut.sentence}</li>}
                 {notCheckedNotices(scanResult?.coverage).map((line: string) => <li key={line}>{line}</li>)}
               </ul>
             </div>
@@ -579,13 +590,15 @@ export default function ScanStatus() {
           <div className="space-y-4">
             {/* Result summary */}
             <div className={`p-5 rounded-xl border ${
-              (scanResult?.totalIssues || 0) === 0
+              (scanResult?.totalIssues || 0) === 0 && !cut
                 ? "bg-green-50 border-green-200"
                 : "bg-amber-50 border-amber-200"
             }`}>
               <p className="font-bold text-foreground">
                 {(scanResult?.totalIssues || 0) === 0
-                  ? "Your code passed all checks."
+                  ? (cut
+                    ? (cut.sentence || "The scan was cut short by its time budget — this is not a pass.")
+                    : "Your code passed all checks.")
                   : `${scanResult?.totalIssues} issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} need attention.`}
               </p>
               <p className="text-sm text-muted mt-1">
@@ -952,7 +965,7 @@ export default function ScanStatus() {
               </div>
             )}
 
-            {(scanResult?.totalIssues || 0) === 0 && (
+            {(scanResult?.totalIssues || 0) === 0 && !cut && (
               <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)]text-center">
                 <p className="text-sm text-muted mb-4">
                   {params.tier === "quick"

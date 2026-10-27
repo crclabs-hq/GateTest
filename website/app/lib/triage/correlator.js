@@ -63,7 +63,14 @@ function summariseLayer(raw, opts) {
     return { ok: false, totalIssues: 0, failedModules: 0, topFindings: [], error: 'no response' };
   }
 
-  const ok = raw.ok !== false && !raw.error;
+  // A scan the time budget cut short (/api/scan/run `checked`, GT-3.12) did not
+  // check this layer in full: it is "not checked" (ok false, with the server's
+  // one sentence as the reason), never a layer that was looked at and is healthy.
+  const cutRun = raw.checked === 'partial' || raw.checked === 'not_checked';
+  const cutReason = cutRun
+    ? ((raw.partial && typeof raw.partial.sentence === 'string' && raw.partial.sentence) || `scan ${raw.checked}`)
+    : undefined;
+  const ok = raw.ok !== false && !raw.error && !cutRun;
   const totalIssues =
     Number.isFinite(raw.totalIssues) ? raw.totalIssues :
     Number.isFinite(raw.errorCount) ? raw.errorCount + (raw.warningCount || 0) :
@@ -167,7 +174,7 @@ function summariseLayer(raw, opts) {
     failedModules,
     topFindings: pool.slice(0, 50),
     modulesBrief,
-    error: raw.error || (ok ? undefined : 'scan failed'),
+    error: raw.error || cutReason || (ok ? undefined : 'scan failed'),
   };
 }
 

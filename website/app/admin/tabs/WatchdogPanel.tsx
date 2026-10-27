@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { cutOfResponse } from "@/app/lib/scan-outcome";
 
 // Watchdog Panel — multi-repo CI health + batch scan-and-fix
 
@@ -29,6 +30,8 @@ interface RepoScanState {
   prUrl?: string;
   error?: string;
   issues?: number;
+  /** The time budget cut the scan and nothing it ran found an issue: not a pass (GT-3.12). */
+  notChecked?: string;
 }
 
 // Parse a JSON body without letting a non-JSON error page (a proxy 502, an
@@ -114,7 +117,9 @@ export function WatchdogPanel() {
       const issues = scanData.totalIssues;
 
       if (issues === 0) {
-        setScanStates((s) => ({ ...s, [repo.full_name]: { status: "done", issues: 0 } }));
+        // A cut run with no findings checked less than it was asked to: say so, never "No issues found".
+        const cut = cutOfResponse(scanData);
+        setScanStates((s) => ({ ...s, [repo.full_name]: { status: "done", issues: 0, ...(cut ? { notChecked: cut.sentence || (cut.status === "NOT_CHECKED" ? "Not checked" : "Partial") } : {}) } }));
         return;
       }
 
@@ -383,7 +388,10 @@ export function WatchdogPanel() {
                     View Fix PR →
                   </a>
                 )}
-                {state?.status === "done" && !state.prUrl && state.issues === 0 && (
+                {state?.status === "done" && !state.prUrl && state.issues === 0 && state.notChecked && (
+                  <span className="text-xs text-amber-600 font-medium">{state.notChecked}</span>
+                )}
+                {state?.status === "done" && !state.prUrl && state.issues === 0 && !state.notChecked && (
                   <span className="text-xs text-emerald-600 font-medium">✓ No issues found</span>
                 )}
                 {state?.status === "done" && !state.prUrl && (state.issues || 0) > 0 && (

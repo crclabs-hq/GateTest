@@ -216,9 +216,13 @@ async function scanRepo(target: string, baseUrl: string): Promise<ScanResult | n
     });
     if (!res.ok) return null;
     const data = await res.json();
+    // GT-3.12: a scan the time budget cut short that found nothing in the
+    // modules that ran has not shown the target healthy: its status is
+    // "unknown" (the state the watch panels already render for no verdict).
+    const cutRun = data.checked === "partial" || data.checked === "not_checked";
     return {
       totalIssues: Number(data.totalIssues || 0),
-      status: data.totalIssues === 0 ? "healthy" : "degraded",
+      status: data.totalIssues === 0 ? (cutRun ? "unknown" : "healthy") : "degraded",
       modules: data.modules || [],
     };
   } catch {
