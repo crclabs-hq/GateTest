@@ -223,6 +223,18 @@ function startLocalPg() {
   }
   // A test that dies before its `after` hook must not leave a server running.
   process.on('exit', () => { try { stop(); } catch { /* error-ok — exit path, nothing left to report to */ } });
+  // 'exit' does not fire on a signal: scripts/run-tests.js sends SIGTERM on a
+  // timeout and a cancelled CI job does the same, which left a postgres and
+  // its dir behind per hang (review of PR 7194). Stop, then re-raise so the
+  // process still dies of the signal it was sent. SIGKILL cannot be caught.
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    const onSignal = () => {
+      try { stop(); } catch { /* error-ok — dying anyway; the signal is re-raised below */ }
+      process.removeListener(sig, onSignal);
+      process.kill(process.pid, sig);
+    };
+    process.once(sig, onSignal);
+  }
 
   return { available: true, sql, openSession, stop };
 }
