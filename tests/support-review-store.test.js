@@ -69,7 +69,19 @@ describe('1. privacy gate: the agent stores nothing until GATETEST_SUPPORT_AGENT
     assert.equal(r.body.mode, 'stateless');
     assert.equal(r.body.conversationId, null);
     assert.equal(r.body.needsContact, false);
-    assert.match(r.body.text, /US\$99/);
+    // The message carries a name and an address: default-deny reads none of it, so a person has it (nothing is filed here).
+    assert.equal(r.body.state, 'handoff');
+    assert.equal(r.body.handoff.ticket, 'none');
+    // The plain question beside it is still answered from the facts.
+    const plain = await handleChat({
+      body: { message: 'how much is Full Scan?', contactEmail: 'jane@example.com' },
+      session: null, clientIp: () => '198.51.100.1', env: offEnv({ GATETEST_SUPPORT_DAILY_AI_BUDGET_USD: '10', ANTHROPIC_API_KEY: 'k' }),
+      getSql: () => { gotSql += 1; return sql; }, deliver, statelessLimiter: limiter(), fetch: async () => { throw new Error('no model'); }, now: NOW,
+    });
+    assert.match(plain.body.text, /US\$99/);
+    assert.equal(gotSql, 0);
+    assert.equal(sql.log.length, 0);
+    assert.equal(deliver.sent.length, 0);
   });
 
   it('flag unset: a refund request still says a person is needed, with the address, and files nothing', async () => {
@@ -117,9 +129,23 @@ describe('2. tickets: only on an explicit request, under durable daily caps', ()
     const sql = supportSql();
     const deliver = mail();
     for (let i = 0; i < 40; i += 1) {
-      await turn(sql, { ip: `203.0.113.${i}`, deliver, body: { message: `How much is Full Scan? #${i}`, contactEmail: `victim${i}@example.com` }, now: new Date(NOW.getTime() + i * 1000) });
+      await turn(sql, { ip: `203.0.113.${i}`, deliver, body: { message: 'How much is Full Scan?', contactEmail: `victim${i}@example.com` }, now: new Date(NOW.getTime() + i * 1000) });
     }
     assert.equal(deliver.sent.length, 0);
+  });
+
+  it('40 fresh conversations whose message nothing understood file at most the not_understood daily cap, and at most one per client per cap', async () => {
+    // Default-deny (fix/support-money-escapes round 2): a message the agent did not understand opens a ticket when
+    // there is an address, under its OWN sub-cap, so a flood cannot use up the tickets money requests share.
+    const sql = supportSql();
+    const deliver = mail();
+    for (let i = 0; i < 40; i += 1) {
+      await turn(sql, { ip: `203.0.113.${i}`, deliver, body: { message: `Do you integrate with Bitbucket pipelines? #${i}`, contactEmail: `victim${i}@example.com` }, now: new Date(NOW.getTime() + i * 1000) });
+    }
+    const caps = budget.supportTicketCaps({}, 'not_understood');
+    assert.ok(deliver.sent.length <= caps.sub.global, `${deliver.sent.length} tickets filed`);
+    assert.ok(deliver.sent.length <= caps.global);
+    assert.ok(deliver.sent.length > 0, 'the hand-off does open the ticket');
   });
 
   it('explicit requests file, up to the per-client daily cap; past it the reply gives the address', async () => {

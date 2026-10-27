@@ -17,9 +17,18 @@
  *      long / pasted credential / injection / another account / money
  *      action (asked for, or reported as done by anyone) / "a person
  *      please" are answered by fixed copy. Money actions and requests for a
- *      person hand the conversation off; refusals do not.
+ *      person hand the conversation off; refusals do not, unless the refused
+ *      message also carries money or commerce (then the refusal text is said
+ *      and the same reply is a money hand-off).
  *   2. RETRIEVE the facts the question is about (facts.js) — the answer of
  *      last resort, and the whole answer when no model may run.
+ *   2b. THE DEFAULT-DENY GATE (default-deny.js): a question is answered
+ *      automatically only if it is positively understood (an anchored
+ *      template, or a confident match to NON-money facts that account for
+ *      every word in it). Anything else — no confident match, a money topic,
+ *      a word nothing explains — is handed to a person, with a ticket, and
+ *      never reaches a model. A model's choice that touches a money fact the
+ *      message did not earn is a hand-off to a person too.
  *   3. GATE (budget.js) before EVERY model call, pricing that call's worst
  *      case. Refused → the retrieval answer, the honest model state
  *      (off / capped / unavailable), and a hand-off to a person.
@@ -49,6 +58,7 @@
 
 const { classify } = require('./intent');
 const { retrieve, runtimeFacts, factMap } = require('./facts');
+const { automationVerdict, retrievalQuestions, forcedFacts, touchesMoney } = require('./default-deny');
 const budget = require('./budget');
 const model = require('./model');
 const { COPY } = require('./copy');
@@ -130,6 +140,17 @@ function withSalesStatus(retrieved, runtime) {
   return [{ fact: sales, score: Infinity }, ...rest];
 }
 
+/** What retrieval finds for a message: the union over the questions default-deny.js reads it as (usually just the message). */
+function retrieveAll(message, extra) {
+  const seen = new Map();
+  // A sales-status question is answered from the status whatever the words in it retrieved (default-deny.js forcedFacts).
+  for (const fact of forcedFacts(message, extra)) seen.set(fact.id, { fact, score: Infinity });
+  for (const q of retrievalQuestions(message)) {
+    for (const hit of retrieve(q, { extra })) if (!seen.has(hit.fact.id) || seen.get(hit.fact.id).score < hit.score) seen.set(hit.fact.id, hit);
+  }
+  return [...seen.values()].sort((a, b) => b.score - a.score || a.fact.id.localeCompare(b.fact.id));
+}
+
 function citationOf(f) {
   return { id: f.id, title: f.title, url: f.url };
 }
@@ -178,19 +199,27 @@ async function answerQuestion(input, deps) {
   const own = ownFactsFrom(input.account);
   const extra = [...runtime, ...own];
   const facts = factMap(extra);
-  const retrieved = triage.intent === 'question' || triage.intent === 'money_action'
-    ? withSalesStatus(retrieve(input.message, { extra }), runtime)
+  const retrieved = triage.intent === 'question'
+    ? withSalesStatus(retrieveAll(input.message, extra), runtime)
     : [];
 
-  // The policy facts beside any money hand-off (triage's or the model's).
-  const moneyBody = () => factsOnlyBody(retrieved.filter(({ fact }) => fact.topic === 'refunds' || fact.topic === 'pricing'), COPY.moneyAction, { cannotAnswer: false });
+  // A money hand-off quotes NO fact (round 4 of PR 7291): a message that asks for money to move matched no answer-template,
+  // and the commerce (pricing, refunds, tiers, the sales status) is quoted only for a template. The line says what happens next.
+  const moneyBody = () => ({ text: COPY.moneyAction, citations: [] });
+
+  // A refusal that also carries money or commerce (intent.js `money`): the refusal text is still true ("we can't act on another account
+  // here"), and the money ask is not lost with it - the same reply is a money hand-off that files a ticket (round 6 of PR 7291). A
+  // ticket does no account lookup, so filing it is safe; a pasted credential is never stored (chat-handler.js stores the marker).
+  const refuse = (text) => (triage.money
+    ? result('handoff', { text: `${text}\n\n${COPY.moneyAction}`, handoff: { reason: 'money_action', detail: `refused-${triage.intent}` }, intent: triage.intent })
+    : result('refused', { text, intent: triage.intent }));
 
   switch (triage.intent) {
     case 'empty': return result('invalid', { text: COPY.empty, intent: triage.intent });
     case 'too_long': return result('invalid', { text: COPY.tooLong, intent: triage.intent });
-    case 'credential': return result('refused', { text: COPY.credential, intent: triage.intent });
-    case 'injection': return result('refused', { text: COPY.scope, intent: triage.intent });
-    case 'other_account': return result('refused', { text: COPY.otherAccount, intent: triage.intent });
+    case 'credential': return refuse(COPY.credential);
+    case 'injection': return refuse(COPY.scope);
+    case 'other_account': return refuse(COPY.otherAccount);
     case 'money_action': return result('handoff', { ...moneyBody(), handoff: { reason: 'money_action' }, intent: triage.intent });
     case 'human_request': return result('handoff', { text: COPY.humanRequest, handoff: { reason: 'requested' }, intent: triage.intent });
     // A script triage cannot read: one fixed line, no facts, no model.
@@ -198,7 +227,13 @@ async function answerQuestion(input, deps) {
     default: break;
   }
 
+  // THE GATE. Past this line a message is a question the agent positively
+  // understood; before it, it is a person's.
+  const verdict = automationVerdict(input.message, retrieved);
   const calls = [];
+  /** A hand-off to a person for a message the agent did not positively understand (files a ticket in the agent path). */
+  const personHandoff = (text = COPY.notUnderstood, detail = verdict.reason) => result('handoff', { text, handoff: { reason: 'not_understood', detail }, calls, intent: 'question' });
+  if (!verdict.allow) return personHandoff();
   const modelInput = { history: input.history || [], question: input.message, runtimeFacts: runtime, ownFacts: own };
 
   /** One gated, reserved, metered call. Returns the parsed answer or why there is none. */
@@ -250,7 +285,7 @@ async function answerQuestion(input, deps) {
   }
 
   const fallBack = (lead, extraFields = {}) => {
-    const body = factsOnlyBody(retrieved, lead);
+    const body = factsOnlyBody(verdict.facts, lead);
     return result('facts_only', { ...body, handoff: { reason: extraFields.handoffReason || 'unanswered' }, calls, intent: 'question', ...extraFields.fields });
   };
   const gatedResult = (gate) => {
@@ -266,10 +301,13 @@ async function answerQuestion(input, deps) {
    */
   const decide = ({ parsed, checked }, tierName) => {
     if (!checked.ok) return null; // E2
-    if (parsed.intent === 'out_of_scope') return result('refused', { text: COPY.scope, calls, intent: 'question' });
+    // A commerce fact (pricing, refunds, a tier, the sales status) the message did not earn - one that is not an answer-template's
+    // own to quote - whatever the model said it was. Only the facts the verdict itself allowed count as retrieved.
+    if (touchesMoney(checked.ids, facts, { unlocked: verdict.unlocked, retrievedIds: new Set(verdict.facts.map(({ fact }) => fact.id)) })) return moneyHandoff();
+    if (parsed.intent === 'out_of_scope') return personHandoff(COPY.notUnderstood, 'model-out-of-scope');
     if (parsed.intent === 'money_action') return moneyHandoff();
     if (parsed.confidence !== 'high') return null; // E1
-    if (parsed.intent === 'needs_person') return fallBack(COPY.notInFacts, { handoffReason: 'not_in_facts' });
+    if (parsed.intent === 'needs_person') return personHandoff(COPY.notInFacts, 'model-needs-person');
     return result('answered', { ...assembleAnswer(checked.ids, facts, runtime), calls, intent: 'question', modelState: tierName });
   };
 
@@ -280,21 +318,23 @@ async function answerQuestion(input, deps) {
     const decided = decide(first, 'answer');
     if (decided) return decided;
   } else if (first.failed === 'refusal') {
-    return result('refused', { text: COPY.scope, calls, intent: 'question' });
+    return personHandoff(COPY.notUnderstood, 'model-refusal');
   }
   // E1, E2 and E3 (no parsed choice) escalate.
 
   // Escalation.
   const second = await attempt('escalate');
+  // The first tier was not confident and the second cannot or will not be:
+  // the message was not positively understood, so a person has it.
   if (second.gated) {
-    return fallBack(COPY.unchecked, { handoffReason: 'unanswered', fields: { modelState: second.gated.state, notChecked: second.gated.reason } });
+    return { ...personHandoff(COPY.unchecked, 'escalation-unavailable'), modelState: second.gated.state, notChecked: second.gated.reason };
   }
   if (second.parsed) {
     const decided = decide(second, 'escalate');
     if (decided) return decided;
-    return fallBack(COPY.unchecked, { handoffReason: 'unanswered', fields: { problems: second.checked.problems } });
+    return { ...personHandoff(COPY.unchecked, 'model-not-confident'), problems: second.checked.problems };
   }
-  return fallBack(COPY.unchecked, { handoffReason: 'unanswered' });
+  return personHandoff(COPY.unchecked, 'model-failed');
 }
 
 module.exports = {

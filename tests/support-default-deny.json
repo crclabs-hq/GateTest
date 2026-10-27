@@ -1,0 +1,35 @@
+{
+  "about": "Fixtures for tests/support-default-deny.test.js (fix/support-money-escapes round 2, the DEFAULT-DENY gate). `escapes` are the messages the adversarial review of PR 7291 round 1 (head 728651f3) measured as still getting an automated answer: on 728651f3 every one of them returned intent 'question' and the facts-only reply (or, with a model, went to the model). Each must now reach a person. `control` is 40 plain product questions: how many are answered is reported before -> after, and `mustAnswer` are the ones the brief says must stay answered. `overRouted` are the five the round-1 gate sent to a person.",
+  "escapes": {
+    "plain": ["I want my $ back", "I want 29 back", "return the 29", "put it back on my card", "I gave you 99 and got nothing", "I lost my 29"],
+    "billing": ["my account was debited", "why was my card hit", "overcharge", "wrong amount on my statement", "I never authorised this", "settle my account"],
+    "typos": ["chrged", "i was chrged twice", "chargd", "paymnt", "payement", "i have payed", "mony back", "rfnd", "reeefund"],
+    "spaced": ["ref und", "ref.und", "refu*nd"],
+    "emoji": ["💰", "💸", "💳", "I want 💰 back"],
+    "currency": ["29 NZD", "CAD 29", "29 CHF", "kr 299", "usd29", "€", "£"],
+    "numberWords": ["twenty nine", "twenty-nine"],
+    "other": ["stole", "you ripped me off", "thief", "void my order", "take it back", "give it back", "rescind", "end my plan", "late fee", "penalty", "overdue", "I called my bank", "my bank blocked it", "lawsuit", "consumer rights"],
+    "czechPolish": ["chci své peníze", "pieniądze"]
+  },
+  "control": [
+    "what does the quick scan check", "how do I install the CLI", "is the MCP server free", "what is a fake-fix", "how much is the full scan",
+    "how much does the quick scan cost", "how many modules does the full scan run", "what does Scan + Fix include", "what is the forensic scan",
+    "does the CLI send my code anywhere", "how do I turn off telemetry", "how long does a sign-in last", "is the CLI open source",
+    "what does the continuous plan include", "does continuous cover every repo in my org", "how do I contact support", "where are your terms of service",
+    "which law governs the terms", "does the hosted scan run my tests", "how many checks are in the engine", "can I buy a scan right now",
+    "what does the website scan report include", "what does the wordpress health check cover", "how do I pay for a full scan", "what is the hosted MCP tier for",
+    "what is your refund policy", "how are refunds processed", "do you offer refunds", "do you have a student discount", "how do I run a scan from the command line",
+    "what languages does GateTest support", "how do I add GateTest to GitHub Actions", "what is mutation testing", "how do I ignore a finding",
+    "what does the secrets module do", "is there a VS Code extension", "what does the OWASP mapping cover", "how do I read the report",
+    "what happens if my scan fails", "can I scan a private repo"
+  ],
+  "mustAnswer": [
+    "what does the quick scan check", "is the MCP server free", "how much is the full scan", "how much does the quick scan cost",
+    "how do I pay for a full scan", "what does Scan + Fix include", "how do I turn off telemetry", "how long does a sign-in last",
+    "how many modules does the full scan run", "what is your refund policy", "how are refunds processed", "do you offer refunds"
+  ],
+  "overRouted": [
+    "what is the billing module", "is there a charge for the CLI", "what is included in the $99 plan", "what does the $29 scan do", "does GateTest check stripe webhooks"
+  ],
+  "overRoutedNowAnswered": ["what is included in the $99 plan", "what does the $29 scan do"]
+}
