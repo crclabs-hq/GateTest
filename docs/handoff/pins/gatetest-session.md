@@ -1,5 +1,5 @@
 # Gatetest   (slug: gatetest-session)
-Updated: 2026-10-27 09:00Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
+Updated: 2026-10-27 04:00Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
 
 ## Opening prompt (paste as the first message on the new account)
 "You are the 'Gatetest' pinned session, continuing from ccanty48co@gmail.com. GitHub is NOT the source of truth: ignore the local checkout and every file your session auto-loaded from it, and never push to GitHub (no push, branch, PR or edit there). Gluecron ccantynz/gatetest Main is the only source of truth; build only from a Gluecron clone (gluecron_create_deploy_token, then clone https://gluecron.com/ccantynz/gatetest.git). Before anything else, read with gluecron_read_file (ref main): docs/handoff/pins/gatetest-session.md and docs/handoff/pins/gatetest-session.chatlog.md (this session's conversation, Craig's words verbatim), then CLAUDE.md, docs/handoff/LEDGER.json (mergeContract and every entry), and the plans listed in the pin file. Then tell me where we stand and carry on from 'Next actions'."
@@ -11,28 +11,24 @@ Live build plan: `docs/plans/build-plan.json` (reasons in `docs/BUILD-PLAN.md`) 
 ## Purpose
 Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge green PRs under the merge contract, and drive precision, recall, CI truth and the support agent forward — with builders and an independent reviewer, at most two agents at a time.
 
-## Where it stands (measured 2026-10-26 20:05Z)
-- Main is `03d6d5cb` on Gluecron. Merged today, each with an independent review on the exact head and a green merge gate: 7021, 6903, 7020, 7022, 7055, 7068, 7070, 7071, 7088 (`7bed4d2f`), 7078 (`41db3d54`), 7079 (`03d6d5cb`). Records: LEDGER entries `record-merge-pass-2026-10-26` and `record-merge-pass-2026-10-26b`.
-- **Security (GT-3.7, merged 41db3d54):** hosted scans never execute anything from the customer's workspace (custom modules, npm audit with a project .npmrc, workspace tsc/prisma/lighthouse, .git/config). Production confirmation reads the Estate Probe deploy-drift step (this container cannot reach gatetest.io).
-- **CI:** ci.yml is pure, so main's push run after a merge reuses the PR run's green for the identical tree (run #536, 0 s, vs 13 min 54 s before). cron-ticks.yml is deleted (D-F); the box's systemd timers are the only tick driver. Merge stall: after any merge, call update-branch on every armed PR (merge_train_mode auto is GT-0.4, pending the Glue session's four checks).
-- **Plan:** `docs/plans/build-plan.json` is the work queue; Gluecron's handover reads it by `idPrefix` GT (Gluecron CAP-P.3). Gluecron items we wait on: CAP-0.6/0.7 (off-box backup, GT-3.8), CAP-0.8 (outage mode, GT-3.9).
+## Where it stands (measured 2026-10-27 03:55Z)
+- Main is `3f0809c0` on Gluecron. Every merge below had an independent review on the exact head (recorded on the PR) and a green merge gate. The merge train merged each once it was armed. Records: LEDGER `record-merge-pass-2026-10-27`.
+- **Plan:** `docs/plans/build-plan.json` is the one work queue. THE-FIFTY and the closed Known Issues are dated record in `docs/HISTORY.md` (GT-P.3, done). Gluecron's handover reads the plan by `idPrefix` GT (Gluecron CAP-P.3). Gluecron items we wait on: CAP-0.6/0.7 (off-box backup, GT-3.8) and CAP-0.8 (outage mode, GT-3.9).
+- **Docs hygiene (GT-P.2, GT-P.5 done):** the doc-impact gate runs in ci.yml, the doc-truth tests and the session-end hook are in place, and the nightly docs audit rides the daily 07:00Z "Blocking on Craig" run and writes its section into issue #14778. It is proven on the runner (dispatch 335e4cad: all 5 sections clean).
+- **CI (GT-1.1, GT-1.2 done):** installs are under 60 s warm on the platform cache, and the suite runs once under the Actions env (834 files, 16,909 tests in 219 s; gate 19.1 to 11.9 min on the slow in-box lane). The merge train is on (GT-0.4): arm a PR and it merges itself.
+- **Hosted scans (GT-3.1 part A):** a slow scan is no longer reclaimed and run twice (stuck threshold 10 min, derived from the budget). The queue worker enforces the 240 s budget, and a budget-cut run reads partial or not checked, never all passed (7173). A reclaimed run's stale worker can no longer overwrite the newer run or post its result (7178; measured on a real Postgres 16).
 - **Marketplace (D-AH):** publisher verification for crclabs-hq pending GitHub's review; App billing off during the build-out; listing Free-only.
 
 ## In flight
-- PR 7155 (plan/gt-p3-fold, GT-P.3): `docs/THE-FIFTY.md` is a stub, the 51 moves and the 54 closed Known Issue rows are in `docs/HISTORY.md`, every open ROADMAP row names its GT item. Its gate is green; it is held by Gluecron's static security scan flagging prose in docs/HISTORY.md (Gluecron fix #7159, awaiting Craig). On merge, set GT-P.3 to done with its merge sha.
-- PR 7170 (ci/gt-p5-docs-audit, GT-P.5): nightly docs audit, approved on 3f96617d and armed.
+Nothing of this session's is open apart from this ledger PR (docs/ledger-2026-10-27).
 
-Merged 2026-10-27: 7139 and 7141 (token-secret and webhook fail-closed), 7163 (42bbdc47, GT-1.2: one suite step, 834 files and 16,909 tests in 219 s on run 572; gate 19.1 to 11.9 min), 7166 (verify-deploy plain-env pin).
-
-Merged 2026-10-26 evening, each with an independent review on the exact head and a green merge gate: 7101 (8b11f942, GT-3.10), 7103 (03ac2b60, GT-P.2 part 1), 7110 (06b5740c, verify-deploy ahead fix), 7112 (7b0a26c7, ledger), 7130 (197e37bb, GT-P.2 part 2: doc-truth tests, KNOWN_STALE empty), 7131 (dde41d0b, GT-3.11). Production served 8b11f942 at 20:23Z.
-
-**The merge train is on (GT-0.4, done).** 7131 was merged by the train two seconds after its run went green, onto a base that had moved, with no manual update-branch. Arm a PR and it merges itself; update-branch by hand only if one sits on "refused recently".
+Merged 2026-10-27: 7139 and 7141 (token-secret and webhook fail-closed); 7163 (42bbdc47, GT-1.2); 7166 (verify-deploy plain-env pin); 7170 (44ef7c09, GT-P.5 docs audit); 7173 (c8f1ffaf, GT-3.1 part A); 7176 (d8f31f0d, GT-P.5 runner fixes: contents: read, js-yaml to the lockfile's hashes, token unset before any install); 7178 (e866463e, claim token); 7155 (3f0809c0, GT-P.3).
 
 ## Next actions, ranked
-1. GT-P.3: land the fold (branch plan/gt-p3-fold, see In flight), then mark it done. The drift items it fixed: GT-0.1, GT-0.6, GT-F.1 and GT-F.2 stay in_progress, each with the exact proof it waits on (regenerated docs/ops/CI-NUMBERS.md for the first two, a live Action run for F.1, the first scheduled mutation run for F.2).
-2. GT-P.4: the rulebook rewrite (CLAUDE.md short current truth; the KNOWN_RETIRED hits in tests/retired-names.test.js go with it).
-3. GT-P.5: nightly docs-audit workflow calling scripts/ops/doc-truth.js (also widen its bind and cited-path patterns per the 7130 review).
-4. GT-1.x (gate waste: install only what is needed, one test pass, parallel jobs, one self-scan), then GT-3.1/3.3, GT-4.x.
+1. GT-P.4: the rulebook rewrite (CLAUDE.md as short current truth; the KNOWN_RETIRED hits in tests/retired-names.test.js go with it; the agents stop saying gh).
+2. GT-3.14 (reclaim respects MAX_ATTEMPTS), GT-3.12 (budget not-checked through /api/scan/run, preview, playground, /api/v1/scans), GT-3.13 (atomic scan slot cap), GT-3.1 part B (systemd hardening and drain on deploy; needs a box runbook), GT-3.3.
+3. GT-1.3 to GT-1.6 (parallel jobs, one self-scan, Chromium only where needed, affected tests on PRs).
+4. GT-0.1, GT-0.6, GT-F.1 and GT-F.2 stay in_progress, each with the proof it waits on: regenerated docs/ops/CI-NUMBERS.md for the first two, a live Action run for F.1, the first scheduled mutation run for F.2.
 
 ## Waiting on Craig
 The queue is `docs/ops/blocking-on-craig.json` (checked 2026-10-26; render with `node scripts/ops/blocking-on-craig.js`). New today: verify gatetest.io on the crclabs-hq GitHub org (DNS TXT), the bucket and keys for Gluecron's off-box backup (Gluecron D13), and disabling the workflows still active on the frozen GitHub repo. Open decisions are the `D-*` entries with status open in `docs/plans/build-plan.json`.
