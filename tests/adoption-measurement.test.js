@@ -415,10 +415,10 @@ describe('?ref= is on every emitted link type', () => {
     assert.match(body, /<a href="https?:\/\/[^"]+\?ref=pr-comment">GateTest<\/a>/);
   });
 
-  it('share page: the report URL carries ref=share and still ends with the share data', () => {
+  it('share page: the report URL carries ref=share after the share data, so `?s=` readers still work', () => {
     const { buildReportUrl } = require('../website/app/lib/web-scan-share');
     const url = buildReportUrl({ a: 1 }, 'https://example.test');
-    assert.match(url, /^https:\/\/example\.test\/web\?ref=share&s=[A-Za-z0-9_-]+/);
+    assert.match(url, /^https:\/\/example\.test\/web\?s=[A-Za-z0-9_-]+&ref=share$/);
   });
 
   // The badge, playground, preview, score, MCP, usage and SARIF call sites are
