@@ -25,6 +25,8 @@
  */
 
 const https = require('https');
+// ONE definition of "this scan may not wear a grade" and its sentence.
+const { ungradedLine } = require('./gate-verdict');
 
 // ── Block Kit builders ────────────────────────────────────────────────────────
 
@@ -86,7 +88,14 @@ function buildScanCompleteBlocks(result, opts = {}) {
   const failed   = (result.modules || []).filter(m => m.status !== 'passed').length;
   const duration = result.duration ? `${(result.duration / 1000).toFixed(1)}s` : '—';
 
-  const status = result.totalIssues === 0 ? ':white_check_mark: Clean' : `:red_circle: ${result.totalIssues} issue(s) found`;
+  // A scan that may not wear a grade (budget cut, fallback subset, report-only)
+  // is never "Clean" and never carries the Health line: it reads the engine's
+  // own "not a pass" sentence (GT-F.15, gate-verdict.js).
+  const ungraded = ungradedLine(result);
+  const found = result.totalIssues === 0 ? '' : `:red_circle: ${result.totalIssues} issue(s) found`;
+  const status = ungraded
+    ? (found ? `${found}\n${ungraded}` : `:white_circle: ${ungraded}`)
+    : (result.totalIssues === 0 ? ':white_check_mark: Clean' : found);
 
   const blocks = [];
 
@@ -97,7 +106,7 @@ function buildScanCompleteBlocks(result, opts = {}) {
 
   // Status summary
   let summaryText = `*${label}*\n${status}`;
-  if (grade && score != null) summaryText += `\n*Health:* ${_gradeEmoji(grade)} ${grade} (${score}/100)`;
+  if (!ungraded && grade && score != null) summaryText += `\n*Health:* ${_gradeEmoji(grade)} ${grade} (${score}/100)`;
   if (opts.mention) summaryText += `\n${opts.mention}`;
   blocks.push(_section(summaryText));
 
@@ -258,9 +267,11 @@ async function notifyScanComplete(result, opts = {}) {
   const blocks  = buildScanCompleteBlocks(result, opts);
   const label   = result.repo_url || result.project || 'scan';
   const issues  = result.totalIssues || 0;
-  const fallback = issues === 0
-    ? `GateTest: ${label} is clean!`
-    : `GateTest: ${label} has ${issues} issue(s)`;
+  // The plain-text fallback (push notification / screen reader) must not call a
+  // cut or report-only scan "clean" either (GT-F.15).
+  let fallback = `GateTest: ${label} has ${issues} issue(s)`;
+  if (ungradedLine(result)) fallback = `GateTest: ${label} is partial / not checked — not a pass${issues ? `, ${issues} issue(s) found so far` : ''}`;
+  else if (issues === 0) fallback = `GateTest: ${label} is clean!`;
 
   return postToWebhook(webhookUrl, blocks, fallback);
 }

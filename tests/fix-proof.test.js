@@ -71,7 +71,9 @@ describe('fake-fix-detector exports the pattern engine for fix diffs', () => {
     // `.skip` fixture (test-skip-added, 2026-10-16). Same exemption as
     // tests/fake-fix-detector.test.js; the control proves the rule still
     // fires on any other test file.
-    const line = "    judge(before.replace(\"it('\", \"it.skip('\"));\n";
+    // A real call line: since the skip / only / xit rules read code only
+    // (GT-D.4), `it.skip(` inside a string is no longer a hit at all.
+    const line = "    it.skip('adds', () => {});\n";
     const errorsIn = (file) => judgeDiffPatterns(unifiedDiff(file, '', line)).filter((f) => f.severity === 'error');
     assert.deepEqual(errorsIn('tests/fix-proof.test.js'), []);
     assert.equal(errorsIn('tests/parse.test.js')[0].ruleId, 'test-skip-added');

@@ -979,26 +979,41 @@ describe('FakeFixDetectorModule — a replaced assertion or test title is not a 
     assert.strictEqual(findFailure(r, 'assertion-deleted'), undefined);
   });
 
+  // A removal with no replacement, or a weakened one, is reported by the
+  // test-integrity rule (assertion-removed, error) in place of this older
+  // warning on the same line — one finding, and each test below pins WHICH
+  // id carries it, so the supersede logic cannot quietly flip (GT-D.4).
+  const supersededBy = (r, id) => {
+    const hit = findFailure(r, id);
+    assert.ok(hit, `${id} must fire: ${failedCheckNames(r).join(', ')}`);
+    assert.strictEqual(hit.severity, 'error', `${id} is the error-level rule`);
+    assert.strictEqual(findFailure(r, 'assertion-deleted'), undefined, 'the older warning is superseded on that line, never doubled');
+  };
+
   it('POSITIVE CONTROL — a deleted assertion with no replacement still fires', async () => {
     const r = await scan([`-${FIVE}`, '+    const keys = Object.keys(out.body);']);
-    assert.ok(findFailure(r, 'assertion-deleted'));
+    supersededBy(r, 'assertion-removed');
   });
 
   it('POSITIVE CONTROL — an assertion that lost an expected value is not a superset', async () => {
     const r = await scan(["-    assert.deepStrictEqual(a, ['x', 'y']);", "+    assert.deepStrictEqual(a, ['x']);"]);
+    // Not weaker by the new rule's measure (same matcher), so the older warning owns it.
     assert.ok(findFailure(r, 'assertion-deleted'));
+    assert.strictEqual(findFailure(r, 'assertion-removed'), undefined);
   });
 
   it('POSITIVE CONTROL — a weaker matcher, a commented-out assertion and `|| true` are removals', async () => {
     for (const added of ['    assert.ok(out.body);', `    // ${FIVE.trim()}`, `    ${FIVE.trim()} || true;`]) {
       const r = await scan([`-${FIVE}`, `+${added}`]);
-      assert.ok(findFailure(r, 'assertion-deleted'), `must fire for: ${added.trim().slice(0, 40)}`);
+      supersededBy(r, 'assertion-removed');
     }
   });
 
   it('POSITIVE CONTROL — an unrelated edit elsewhere in the hunk is not a replacement', async () => {
     const r = await scan([`-${FIVE}`, ' const keep = 1;', `+${SEVEN}`]);
+    // A superset elsewhere is quiet for the new rule; the older warning still asks for a look.
     assert.ok(findFailure(r, 'assertion-deleted'));
+    assert.strictEqual(findFailure(r, 'assertion-removed'), undefined);
   });
 
   it('NEGATIVE CONTROL (#971) — a reworded it() title stays quiet', async () => {
@@ -1009,13 +1024,28 @@ describe('FakeFixDetectorModule — a replaced assertion or test title is not a 
     assert.strictEqual(findFailure(r, 'test-block-deleted'), undefined);
   });
 
+  // Reported as test-count-drop (warning) in place of this older rule on the
+  // same line: one finding, and each test pins which id carries it (GT-D.4).
+  const countDrop = (r) => {
+    const hit = findFailure(r, 'test-count-drop');
+    assert.ok(hit, `test-count-drop must fire: ${failedCheckNames(r).join(', ')}`);
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(findFailure(r, 'test-block-deleted'), undefined, 'the older rule is superseded on that line, never doubled');
+    return hit;
+  };
+
   it('POSITIVE CONTROL — a deleted it() block with no opener added still fires', async () => {
     const r = await scan(["-  it('rejects bad tokens', () => {", "-    expect(verify(BAD)).toBe(false);", "-  });"]);
-    assert.ok(findFailure(r, 'test-block-deleted'));
+    countDrop(r);
+    // The assertion inside the removed test is part of it going: no second, per-assertion finding.
+    assert.strictEqual(findFailure(r, 'assertion-removed'), undefined);
+    assert.strictEqual(findFailure(r, 'assertion-deleted'), undefined);
   });
 
   it('POSITIVE CONTROL — two openers removed, one added: one removal is still reported', async () => {
     const r = await scan(["-  it('a', () => {});", "-  it('b', () => {});", "+  it('a2', () => {});"]);
-    assert.ok(findFailure(r, 'test-block-deleted'));
+    const hit = countDrop(r);
+    assert.match(hit.message, /\bb\b/, 'the unmatched opener is the one named');
+    assert.strictEqual(failedCheckNames(r).filter((n) => /test-count-drop|test-block-deleted/.test(n)).length, 1, 'exactly one finding for one removal');
   });
 });

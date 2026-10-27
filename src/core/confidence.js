@@ -27,6 +27,7 @@
 
 'use strict';
 const { maskSource, literalKindAt } = require('./source-strip');
+const { TEST_INTEGRITY_RULE_IDS, testIntegrityIdentity } = require('./rule-identity');
 
 const DEFAULT_CONFIDENCE = 1.0;
 const BLOCK_THRESHOLD = 0.7;
@@ -48,6 +49,10 @@ const DEFAULT_RULE_OVERRIDES = Object.freeze({
   'fake-fix:pattern:test-skip-added': { ignoreTestPath: true, ignoreFixturePath: true },
   'fake-fix:pattern:test-xit-added': { ignoreTestPath: true, ignoreFixturePath: true },
   'fake-fix:pattern:test-only-added': { ignoreTestPath: true, ignoreFixturePath: true },
+  // The test-integrity rules (GT-D.4) are about test files and the config that
+  // scores them — every finding sits in a test path or a snapshot. Keyed from
+  // the registered ids (rule-identity.js), never typed here.
+  ...Object.fromEntries(TEST_INTEGRITY_RULE_IDS.map((id) => [testIntegrityIdentity(id), { ignoreTestPath: true, ignoreFixturePath: true }])),
   // Test-coverage gate cares about test files
   unitTests: { ignoreTestPath: true },
   integrationTests: { ignoreTestPath: true },

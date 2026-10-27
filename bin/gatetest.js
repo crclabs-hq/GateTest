@@ -93,6 +93,11 @@ const HELP = `
                                      named by GITHUB_API_URL (GitHub or
                                      Gluecron); each exits 0 and says why when
                                      it posts nothing.
+                                     'grade' prints "<letter> <score>" on stdout
+                                     for a full, enforced scan and NOTHING on
+                                     stdout for a report-only run, a run cut
+                                     short by --budget, or a missing report; a
+                                     "not checked" line on stderr says why.
     gatetest replay <run-url>        Reproduce a failing CI run locally
                                      (run 'gatetest replay --help' for detail)
     gatetest fix --apply [options]   Run AI fix engine and apply changes directly

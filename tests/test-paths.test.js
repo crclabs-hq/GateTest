@@ -82,3 +82,33 @@ describe('test-paths — a repo-root integration/ harness is proven by the proje
     }
   });
 });
+
+describe('test-paths — Go test files, and the stem a test file is named for (GT-D.4 review)', () => {
+  const { testSubjectStem } = require('../src/core/test-paths');
+
+  it('isTestPath knows `<name>_test.go`, and the word inside an identifier stays application code', () => {
+    for (const p of ['add_test.go', 'pkg/add_test.go', 'internal\\db\\db_test.go']) assert.strictEqual(isTestPath(p), true, p);
+    for (const p of ['add.go', 'src/contest.go', 'src/latest.go', 'src/test.go', 'src/testing.go']) assert.strictEqual(isTestPath(p), false, p);
+  });
+
+  it('testSubjectStem names the code a test file is for, across the conventions the predicate knows', () => {
+    const CASES = [
+      ['tests/add.test.js', 'add'],
+      ['src/add.spec.ts', 'add'],
+      ['e2e/add.e2e.js', 'add'],
+      ['pkg/add_test.go', 'add'],
+      ['tests/test_add.py', 'add'],
+      ['tests/add_test.py', 'add'],
+      ['spec/add_spec.rb', 'add'],
+      ['src/add.js', 'add'],
+      ['pkg\\add_test.go', 'add'],
+    ];
+    for (const [file, stem] of CASES) assert.strictEqual(testSubjectStem(file), stem, file);
+  });
+
+  it('CONTROL: a test file and the source it is named for share a stem; unrelated files do not; junk is empty, never a throw', () => {
+    assert.strictEqual(testSubjectStem('tests/add.test.js'), testSubjectStem('src/add.js'));
+    assert.notStrictEqual(testSubjectStem('tests/add.test.js'), testSubjectStem('src/sub.js'));
+    for (const v of [undefined, null, '', 0]) assert.strictEqual(testSubjectStem(v), '');
+  });
+});

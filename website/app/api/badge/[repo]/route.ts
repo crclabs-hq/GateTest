@@ -19,6 +19,9 @@ import { scoreToGrade } from "../../../lib/badge-svg";
 // badge and no public count. One definition of its tier, passed as a value.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { FREE_TIER } = require("@/app/lib/scan-claim") as { FREE_TIER: string };
+// A scan with no stored score was cut short, ran a fallback subset or was
+// report-only (GT-F.15): the badge says so, never a letter.
+const { ungradedBadgeText } = require("@/app/lib/gate-verdict") as { ungradedBadgeText: () => string };
 
 export const dynamic = "force-dynamic";
 
@@ -62,30 +65,33 @@ export async function GET(req: NextRequest) {
   }
 
   let score: number | null = null;
+  let ungraded = false;
   try {
     const sql = getDb();
     const rows = await sql`
       SELECT score FROM scans
       WHERE repo_url LIKE ${"%" + repo}
         AND status = 'completed'
-        AND score IS NOT NULL
         AND tier <> ${FREE_TIER}
       ORDER BY created_at DESC
       LIMIT 1
     `;
     if (rows.length > 0) {
-      score = rows[0].score as number;
+      score = (rows[0].score as number | null) ?? null;
+      ungraded = score === null;
     }
   } catch {
     // error-ok — DB not available — show "not scanned"
   }
 
   let svg: string;
-  if (score !== null) {
+  if (score !== null && !ungraded) {
     const grade = scoreToGrade(score);
     svg = renderBadge("GateTest", `${grade.letter} (${score})`, grade.color, grade.bgColor);
   } else {
-    svg = renderBadge("GateTest", "not scanned", "#fff", "#999");
+    // No score: either never scanned, or the latest scan was cut short / ran a
+    // fallback subset / was report-only — "partial / not checked", never a letter.
+    svg = renderBadge("GateTest", ungraded ? ungradedBadgeText() : "not scanned", "#fff", "#999");
   }
 
   return new NextResponse(svg, {

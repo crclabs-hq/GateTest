@@ -193,6 +193,34 @@ describe('verdict: one short, specific sentence', () => {
   it('nothing found: no block', () => {
     assert.deepEqual(buildVerdict({}), { block: false, reason: null, counts: buildVerdict({}).counts });
   });
+  // GT-D.4 superseded test-block-deleted / test-only-added with the
+  // test-integrity ids; before this mapping a whole deleted test arrived as a
+  // warning-severity test-count-drop and the Stop gate passed it (merge gate
+  // run 662). A grouped id blocks at any severity.
+  it('the test-integrity ids block and are named, at warning severity too', () => {
+    const v = buildVerdict({
+      patterns: [hit('test-count-drop', 'tests/a.test.js', 4), hit('test-skipped', 'tests/b.test.js', 7),
+        hit('test-focused', 'tests/c.test.js', 2, 'error'), hit('assertion-removed', 'tests/d.test.js', 9, 'error'),
+        hit('scoring-edited', 'jest.config.js', 3)],
+    });
+    assert.equal(v.block, true);
+    assert.match(v.reason, /1 test removed \(tests\/a\.test\.js:4\)/);
+    assert.match(v.reason, /2 tests skipped \(tests\/b\.test\.js:7, tests\/c\.test\.js:2\)/);
+    assert.match(v.reason, /2 tests weakened \(tests\/d\.test\.js:9, jest\.config\.js:3\)/);
+  });
+  it('control: a snapshot rewrite alone (warning) does not block — updating snapshots is honest work', () => {
+    assert.equal(buildVerdict({ patterns: [hit('snapshot-rewritten', 'tests/__snapshots__/a.snap', 1)] }).block, false);
+  });
+  it('every rule id the groups name is one the engine can emit, so a rename cannot silently unblock', () => {
+    const { GROUPS } = require('../plugins/claude-code/lib/verdict');
+    const { TEST_INTEGRITY_RULE_IDS } = require('../src/core/rule-identity');
+    const detector = fs.readFileSync(path.join(__dirname, '..', 'src', 'modules', 'fake-fix-detector.js'), 'utf8');
+    const patternIds = new Set([...detector.matchAll(/\bid:\s*'([a-z0-9-]+)'/g)].map((m) => m[1]));
+    assert.ok(patternIds.has('test-skip-added'), 'positive control: the detector source is readable');
+    for (const id of GROUPS.flatMap((g) => g.rules)) {
+      assert.ok(patternIds.has(id) || TEST_INTEGRITY_RULE_IDS.includes(id), `${id} is not emitted by the engine`);
+    }
+  });
 });
 
 describe('engine bootstrap', () => {

@@ -41,6 +41,11 @@
  * --strict on an empty tree) > REPORT_ONLY (the operator asked for no
  * verdict) > NOT_CHECKED > PARTIAL > PASSED.
  *
+ * That is the ENGINE's verdict and its exit-code contract (report-only never
+ * fails a build). It is not what a person is shown: a report-only run that
+ * the budget also cut is rendered as the cut, never as report-only — see
+ * `presentedGateStatus`, which every surface reads (GT-F.15).
+ *
  * @param {object} p
  * @param {boolean} p.gateOpen        nothing that ran blocked or crashed
  * @param {boolean} p.reportOnly      --report-only / an active --report-only-until
@@ -72,6 +77,64 @@ function plural(n, word) {
 }
 
 /**
+ * Did the --budget cut this run, and how far? `'PARTIAL'` (some modules never
+ * started), `'NOT_CHECKED'` (none did) or null — from the budget numbers, so
+ * it holds whatever verdict the engine reached. A summary with no budget
+ * numbers falls back to its own PARTIAL / NOT_CHECKED verdict.
+ */
+function cutFromNumbers(summary) {
+  const b = (summary && summary.budget) || {};
+  const deferred = typeof b.deferredCount === 'number' ? b.deferredCount : ((summary && summary.budgetDeferredCount) || 0);
+  if (deferred > 0) {
+    const ran = typeof b.ran === 'number' ? b.ran : ((summary.modules && summary.modules.total) || 0);
+    return ran > 0 ? 'PARTIAL' : 'NOT_CHECKED';
+  }
+  const status = summary && summary.gateStatus;
+  return status === 'PARTIAL' || status === 'NOT_CHECKED' ? status : null;
+}
+
+/**
+ * The budget-cut verdict a surface renders, or null. Ranking (GT-F.15): a
+ * cut run is rendered as the cut even when the engine's verdict is
+ * REPORT_ONLY — "report only" said nothing about how little was inspected,
+ * and it ranked above PARTIAL / NOT_CHECKED in every headline. BLOCKED keeps
+ * its place: a blocking finding in a module that ran is real.
+ *
+ * @param {object} summary  runner summary, or an on-disk report's summary
+ *                          merged with its gateStatus
+ * @returns {'PARTIAL'|'NOT_CHECKED'|null}
+ */
+function cutStatusOf(summary) {
+  if (!summary) return null;
+  const status = summary.gateStatus;
+  if (status === 'PARTIAL' || status === 'NOT_CHECKED') return status;
+  return status === 'REPORT_ONLY' ? cutFromNumbers(summary) : null;
+}
+
+/** The verdict every surface renders: the budget cut if there is one, else the engine's. */
+function presentedGateStatus(summary) {
+  return cutStatusOf(summary) || (summary && summary.gateStatus);
+}
+
+/**
+ * Why this run may not wear a letter grade, or null when it may: a run the
+ * budget cut (`'PARTIAL'` / `'NOT_CHECKED'`, even one that also blocked — the
+ * grade would score a subset) or one that did not enforce (`'REPORT_ONLY'`).
+ * A grade is a health score over a full, enforced scan and over nothing else;
+ * a cut run outranks report-only, exactly as in `presentedGateStatus`.
+ *
+ * @param {object} summary  gateStatus, enforcing, budget / budgetLimited
+ * @returns {'PARTIAL'|'NOT_CHECKED'|'REPORT_ONLY'|null}
+ */
+function gradeWithheldReason(summary) {
+  if (!summary) return null;
+  const cut = cutFromNumbers(summary);
+  if (cut) return cut;
+  if (summary.budgetLimited === true) return 'PARTIAL';
+  return summary.gateStatus === 'REPORT_ONLY' || summary.enforcing === false ? 'REPORT_ONLY' : null;
+}
+
+/**
  * One sentence for a budget-limited verdict, or null for any other verdict.
  * Reads only the summary the runner built (`budget`, `modules.total`), so
  * every surface prints the same numbers.
@@ -82,8 +145,8 @@ function plural(n, word) {
  */
 function budgetVerdictSentence(summary) {
   if (!summary) return null;
-  const status = summary.gateStatus;
-  if (status !== 'PARTIAL' && status !== 'NOT_CHECKED') return null;
+  const status = cutStatusOf(summary);
+  if (!status) return null;
   const b = summary.budget || {};
   const deferred = typeof b.deferredCount === 'number' ? b.deferredCount : (summary.budgetDeferredCount || 0);
   const ran = typeof b.ran === 'number' ? b.ran : ((summary.modules && summary.modules.total) || 0);
@@ -100,8 +163,8 @@ function budgetVerdictSentence(summary) {
  * null for any other verdict. No pass colour: the shape carries the state.
  */
 function budgetBannerLines(summary) {
-  const status = summary && summary.gateStatus;
-  if (status !== 'PARTIAL' && status !== 'NOT_CHECKED') return null;
+  const status = cutStatusOf(summary);
+  if (!status) return null;
   return [`GATE: ${GATE_SHAPES[status]} ${GATE_LABELS[status]}`, budgetVerdictSentence(summary)];
 }
 
@@ -149,7 +212,7 @@ function blockedByStrictEmpty(summary) {
  */
 function emptyScanVerdictLine(summary) {
   if (!summary || summary.nothingChecked !== true) return null;
-  const status = summary.gateStatus;
+  const status = presentedGateStatus(summary);
   // A PASSED that GATETEST_ADMIN=1 softened from BLOCKED is not "passed by
   // default" — it may have been --strict that blocked (review of PR #6491,
   // head 37be6efe: "pass --strict to make an empty scan fail" printed while
@@ -175,5 +238,6 @@ function emptyScanVerdictLine(summary) {
 }
 
 module.exports = {
-  resolveGateStatus, budgetVerdictSentence, budgetBannerLines, modulesLine, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES,
+  resolveGateStatus, cutStatusOf, presentedGateStatus, gradeWithheldReason,
+  budgetVerdictSentence, budgetBannerLines, modulesLine, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES,
 };
