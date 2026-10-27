@@ -93,6 +93,28 @@ const SYNONYMS = Object.freeze({
   refundable: 'refund', nonrefundable: 'refund',
 });
 
+/**
+ * Synonyms that reach a fact without any money word in the question:
+ * "finish" is "complete". The scan-did-not-complete refund fact therefore
+ * answered "does the scan finish offline" (scan + the borrowed "complete":
+ * two words, so the coverage rule was met) — a refund policy quoted at a
+ * question about neither money nor failure (fix/support-money-escapes).
+ * The money synonyms (price: cost, fee, pay; refund: refundable) are not
+ * here: a question using one HAS a money word.
+ */
+const NEUTRAL_SYNONYMS = new Set(['finish']);
+// A question that asks about a scan going wrong: the one case where "finish"
+// is a refund-policy question ("what if my scan never finishes").
+const FAILURE_CUE = /\b(?:never|fail\w*|crash\w*|stuck|hang\w*|hung|freez\w*|froze\w*|broke\w*|error\w*|time[- ]?out\w*|timed\s+out|abort\w*|incomplete)\b|n['’]t\b|\bnot\b/i;
+
+/** The canonical terms a question holds ONLY through a neutral synonym: its literal words do not include them. */
+function borrowedTerms(question) {
+  const literal = new Set(String(question || '').toLowerCase().replace(/[^a-z0-9+$]+/g, ' ').split(' ').filter(Boolean).map(stem));
+  const out = new Set();
+  for (const k of NEUTRAL_SYNONYMS) if (literal.has(stem(k)) && !literal.has(SYNONYMS[k])) out.add(SYNONYMS[k]);
+  return out;
+}
+
 function canonical(stemmed) {
   return Object.prototype.hasOwnProperty.call(SYNONYMS, stemmed) ? SYNONYMS[stemmed] : stemmed;
 }
@@ -248,13 +270,18 @@ function retrieve(question, { limit = 4, extra = [] } = {}) {
   const needed = specific.size === 0 ? 1 : Math.min(MIN_TERMS_MATCHED, specific.size);
   const scoredAll = pool.map((entry) => ({ entry, ...scoreEntry(entry, q) }));
   let picked = scoredAll.filter(({ score, matched }) => score >= MIN_SCORE && (specific.size === 0 ? score > 0 : matched.size >= needed));
+  // No fact is quoted through a neutral synonym alone (fix/support-money-escapes).
+  const borrowed = borrowedTerms(question);
+  if (borrowed.size > 0 && !FAILURE_CUE.test(String(question))) {
+    picked = picked.filter(({ matched }) => [...matched].filter((t) => !borrowed.has(t)).length >= needed);
+  }
   // A fact whose title names fewer of the question's words than the best
   // one's is a weaker answer, not a second one: "How much is a Quick Scan?"
   // quoted the Full and Forensic prices beside the Quick Scan's on "price"
   // + "scan". Titles, not text: a long fact mentions many words in passing.
   const best = Math.max(0, ...picked.map(({ titled }) => titled.size));
   picked = picked.filter(({ titled }) => titled.size === best);
-  if (picked.length === 0 && specific.size > 1) picked = fallback(pool, scoredAll, specific);
+  if (picked.length === 0 && specific.size > 1) picked = fallback(pool, scoredAll, specific, FAILURE_CUE.test(String(question)) ? new Set() : borrowed);
   // A question that names a subject the chosen facts never mention is about
   // that subject, and they do not answer it: "is wordpress free" quoted the
   // free CLI (the WordPress report costs US$19), "effective date of the
@@ -278,10 +305,10 @@ function retrieve(question, { limit = 4, extra = [] } = {}) {
     .slice(0, limit);
 }
 
-function fallback(pool, scoredAll, specific) {
+function fallback(pool, scoredAll, specific, borrowed = new Set()) {
   const known = (t) => pool.some((e) => e.strong.has(t) || e.weak.has(t) || e.hints.has(t));
   if (![...specific].every(known)) return [];
-  const distinctive = [...specific].filter((t) => pool.filter((e) => e.strong.has(t)).length <= FALLBACK_MAX_FACTS_PER_TERM);
+  const distinctive = [...specific].filter((t) => !borrowed.has(t) && pool.filter((e) => e.strong.has(t)).length <= FALLBACK_MAX_FACTS_PER_TERM);
   const hits = scoredAll.filter(({ entry, score }) => score >= MIN_SCORE && distinctive.some((t) => entry.strong.has(t)));
   // Two different words each pulling a DIFFERENT fact is not one answer
   // (GT-F.13): "is my code used to train models" quoted the hosted-modules
