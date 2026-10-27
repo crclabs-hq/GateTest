@@ -61,16 +61,22 @@ function takeQuoted(text) {
   return { raw: text.slice(0, i + 1), rest: text.slice(i + 1) };
 }
 
-const plain = (t) => (t.startsWith('"') ? cUnquote(t) : t);
+// A line break inside a name would split the one-line diff header into two, and the
+// engine's diff reader would judge that file's changes under no name (its stubs and
+// TODOs silently unjudged). Show the break as a visible mark: the file is judged,
+// under a name that says what it is.
+const LINE_BREAK_MARK = '\u2424';
+const flat = (name) => name.replace(/[\r\n]/g, LINE_BREAK_MARK);
+const plain = (t) => (t.startsWith('"') ? flat(cUnquote(t)) : t);
 
 /** One header line, with any quoted path made plain. */
 function plainHeaderLine(line) {
   const one = /^(--- |\+\+\+ |rename from |rename to |copy from |copy to )("[^\n]*)$/.exec(line);
-  if (one) { const q = takeQuoted(one[2]); return `${one[1]}${cUnquote(q.raw)}${q.rest}`; }
+  if (one) { const q = takeQuoted(one[2]); return `${one[1]}${flat(cUnquote(q.raw))}${q.rest}`; }
   if (!line.startsWith('diff --git ')) return line;
   const rest = line.slice('diff --git '.length);
   const first = takeQuoted(rest);
-  if (first) { const second = first.rest.slice(1); return `diff --git ${cUnquote(first.raw)} ${plain(second)}`; }
+  if (first) { const second = first.rest.slice(1); return `diff --git ${flat(cUnquote(first.raw))} ${plain(second)}`; }
   const at = rest.indexOf(' "b/');
   return at === -1 ? line : `diff --git ${rest.slice(0, at)} ${plain(rest.slice(at + 1))}`;
 }

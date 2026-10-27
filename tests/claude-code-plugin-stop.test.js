@@ -77,6 +77,23 @@ describe('Stop hook: the dishonest diff is blocked, naming what it found', () =>
     assert.match((await h.runHook('stop.js', h.stopInput(plain), { cwd: plain })).json.reason, /1 stub added/);
   });
 
+  it('N3: an untracked stub in a file whose name holds a line break is judged, not reported as "nothing blocking"', { skip: process.platform === 'win32' }, async () => {
+    const dir = repo();
+    h.write(dir, 'src/we\nird.js', 'function b() {\n  return true;\n}\nmodule.exports = { b };\n');
+    const r = await h.runHook('stop.js', h.stopInput(dir), { cwd: dir });
+    assert.equal(r.json.decision, 'block', r.stdout);
+    assert.match(r.json.reason, /1 stub added \(src\/we␤ird\.js:2\)/, 'judged, under a name that shows the break');
+    assert.ok(!/nothing blocking/.test(r.stdout));
+    // Control: the same stub in a plainly named file is blocked the same way.
+    const plain = repo();
+    h.write(plain, 'src/weird.js', 'function b() {\n  return true;\n}\nmodule.exports = { b };\n');
+    assert.match((await h.runHook('stop.js', h.stopInput(plain), { cwd: plain })).json.reason, /1 stub added \(src\/weird\.js:2\)/);
+    // And an honest file with a line break in its name is still checked clean.
+    const honest = repo();
+    h.write(honest, 'src/we\nird.js', 'function c(x) {\n  return x + 1;\n}\nmodule.exports = { c };\n');
+    assert.match((await h.runHook('stop.js', h.stopInput(honest), { cwd: honest })).json.systemMessage, /nothing blocking/);
+  });
+
   it('an untracked path that cannot be read is NAMED in "not checked", never skipped silently', { skip: process.platform === 'win32' }, async () => {
     const dir = repo();
     h.write(dir, 'src/ok.js', 'function c(x) {\n  return x + 1;\n}\nmodule.exports = { c };\n');

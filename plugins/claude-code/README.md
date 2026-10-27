@@ -42,6 +42,10 @@ about 40 seconds, it says **not checked** in a message and lets the agent stop.
 Commands are read token by token: `echo "git commit"` is not a commit;
 `git -C sub commit`, `bash -c "git push"` and `a && git commit` are.
 
+Line continuations (`\` at the end of a line) are removed before the command is
+read, as a shell does. `timeout`, `nice`, `ionice`, `stdbuf`, `env`, `sudo`,
+`time`, `nohup` and `xargs` in front of a command are read through.
+
 The rules are the engine's own (the fake-fix detector and the quick suite). The
 plugin ships no rule of its own.
 
@@ -63,8 +67,23 @@ still works, and is the default.
 A name that does not exist is denied; a package first published in the
 last 30 days, or with almost no downloads, asks you to confirm; an unreachable
 registry is reported as "not checked" and the install proceeds. Requirements
-files (`pip install -r`), editable installs (`pip install -e`), git URLs, paths and
+files (`pip install -r`, also written `-rreq.txt` or `--requirement=x`), constraints
+files (`-c`), editable installs (`pip install -e`, also `-e.`), git URLs, paths and
 custom registries are not looked up, and the check says so.
+
+## Limits
+
+The commit, push and install guards read the command text; they are not a shell.
+They do not follow variable values, aliases, shell functions or programs that run
+another program they do not know about. Known, left as they are:
+
+- `g=git; $g commit`: the command word is a variable. The guard says **not
+  checked** (it never passes silently, and never denies).
+- `busybox git commit` and any other launcher that is not on the wrapper list above.
+- Aliases and shell functions that run git under another name.
+
+The **Stop** check is the backstop for all of these: whatever route the commit
+took, the diff is judged again when the agent says it is done.
 
 ## Without the plugin
 

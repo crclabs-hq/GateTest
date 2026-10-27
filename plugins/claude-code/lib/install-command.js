@@ -28,7 +28,11 @@ const PIP_VALUE_FLAGS = new Set([
 ]);
 const PIP_NON_REGISTRY_FLAGS = new Set(['-i', '--index-url', '--extra-index-url', '-f', '--find-links']);
 // pip flags whose VALUE is where the packages come from: not a registry name, so never looked up, but said.
-const PIP_SOURCE_FLAGS = new Map([['-r', 'requirements file'], ['--requirement', 'requirements file'], ['-e', 'editable install'], ['--editable', 'editable install']]);
+const PIP_SOURCE_FLAGS = new Map([
+  ['-r', 'requirements file'], ['--requirement', 'requirements file'],
+  ['-c', 'constraints file'], ['--constraint', 'constraints file'],
+  ['-e', 'editable install'], ['--editable', 'editable install'],
+]);
 // pnpm and yarn: -w / --workspace-root (-W for yarn) is a switch there; only npm's -w takes a workspace name.
 const NODE_VALUE_FLAGS_BY_MANAGER = {
   npm: NODE_VALUE_FLAGS,
@@ -41,14 +45,35 @@ const CARGO_VALUE_FLAGS = new Set([
 ]);
 const CARGO_NON_REGISTRY_FLAGS = new Set(['--git', '--path', '--registry']);
 
+/**
+ * A getopt-style short cluster (`-rreq.txt`, `-e.`, `-qr req.txt`): the flags in
+ * it, and the first value-taking one with its attached text (empty = next word).
+ */
+function shortCluster(word, valueFlags) {
+  const flags = [];
+  for (let k = 1; k < word.length; k += 1) {
+    const flag = `-${word[k]}`;
+    flags.push(flag);
+    if (valueFlags.has(flag)) return { flags, value: word.slice(k + 1) };
+  }
+  return { flags, value: null };
+}
+
 /** Positional words, the flags seen and each flag's value, given which flags consume a value. */
-function splitArgs(args, valueFlags) {
+function splitArgs(args, valueFlags, { bundled = false } = {}) {
   const positional = [];
   const flags = new Set();
   const values = [];
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
     if (a === '--') { positional.push(...args.slice(i + 1)); break; }
+    if (bundled && /^-[^-]/.test(a) && a.length > 2) {
+      const { flags: cluster, value } = shortCluster(a, valueFlags);
+      cluster.forEach((f) => flags.add(f));
+      if (value === '') { values.push([cluster[cluster.length - 1], args[i + 1]]); i += 1; }
+      else if (value !== null) values.push([cluster[cluster.length - 1], value]);
+      continue;
+    }
     if (a.startsWith('-') && a.length > 1) {
       const eq = a.indexOf('=');
       const flag = eq === -1 ? a : a.slice(0, eq);
@@ -118,7 +143,7 @@ function nodeInstall(prog, argv) {
 function pipInstall(args) {
   const found = subcommand(args, new Set());
   if (!found || found.sub !== 'install') return null;
-  const { positional, flags, values } = splitArgs(found.rest, PIP_VALUE_FLAGS);
+  const { positional, flags, values } = splitArgs(found.rest, PIP_VALUE_FLAGS, { bundled: true });
   const customSource = [...flags].some((f) => PIP_NON_REGISTRY_FLAGS.has(f));
   const { names, skipped } = classify(positional, pipName);
   const notes = customSource ? ['custom package index'] : [];

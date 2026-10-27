@@ -11,6 +11,8 @@
  * `{ git commit; }`, `if x; then git commit; fi` and `xargs git commit` are.
  * `cd other && git commit` is judged in `other`; a `cd` whose target cannot be
  * read from the text is "not checked", never a silent pass.
+ * A command word that is a bare variable (`$g commit`) cannot be read: it is
+ * said to be "not checked" (the Stop hook is the backstop).
  * Every other Bash command costs one tokenise and no output, so it proceeds
  * exactly as before.
  *
@@ -39,6 +41,9 @@ function scopeChanges(root, action, loaded) {
 
 /** Judge one action; returns an output object or null when it is fine. */
 function judge(action, cwd, env) {
+  if (action.kind === 'indirect') {
+    return note(`GateTest: command not checked — \`${action.word}\` is a variable or substitution used as the command, so whether it runs a git commit or push cannot be read from the text. The Stop check still judges the finished work.`);
+  }
   const verb = action.kind === 'push' ? 'push' : 'commit';
   // A `cd "$DIR"` before the git command: where it runs cannot be read from the text.
   if (action.dirUnknown) return note(`GateTest: ${verb} not checked — an earlier \`cd\` in the command goes somewhere that cannot be read from the text (a variable, \`~\`, or no argument), so the repository it runs in is unknown.`);

@@ -12,12 +12,18 @@
 
 const MAX_DEPTH = 5;
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
-// Wrappers that run their arguments as a command. Value = options that take a value.
+// Wrappers that run their arguments as a command. Each: the options that take a
+// value (the next word, unless attached: `-n10`, `--signal=KILL`) and how many
+// plain words follow the options before the command starts (`timeout 5 cmd`).
+const wrapper = (valueOpts = [], positionals = 0) => ({ valueOpts: new Set(valueOpts), positionals });
 const WRAPPERS = new Map([
-  ['env', new Set(['-u', '--unset', '-C', '--chdir', '-S'])],
-  ['command', new Set()], ['exec', new Set()], ['time', new Set()], ['nohup', new Set()],
-  ['sudo', new Set(['-u', '-g', '-h', '-p', '-C', '-T', '-D', '-R'])], ['nice', new Set(['-n'])],
-  ['xargs', new Set(['-a', '--arg-file', '-d', '--delimiter', '-E', '-I', '-L', '-n', '--max-args', '-P', '--max-procs', '-s', '--max-chars', '-J'])],
+  ['env', wrapper(['-u', '--unset', '-C', '--chdir', '-S'])],
+  ['command', wrapper()], ['exec', wrapper()], ['time', wrapper()], ['nohup', wrapper()],
+  ['sudo', wrapper(['-u', '-g', '-h', '-p', '-C', '-T', '-D', '-R'])], ['nice', wrapper(['-n', '--adjustment'])],
+  ['ionice', wrapper(['-c', '--class', '-n', '--classdata', '-t'])],
+  ['stdbuf', wrapper(['-i', '--input', '-o', '--output', '-e', '--error'])],
+  ['timeout', wrapper(['-s', '--signal', '-k', '--kill-after'], 1)],
+  ['xargs', wrapper(['-a', '--arg-file', '-d', '--delimiter', '-E', '-I', '-L', '-n', '--max-args', '-P', '--max-procs', '-s', '--max-chars', '-J'])],
 ]);
 // Reserved words and grouping that can stand before the command they introduce:
 // `{ git commit; }`, `if true; then git commit; fi`, `! git commit`, `while ...; do ...; done`.
@@ -71,6 +77,8 @@ function tokenize(s, depth, out) {
   let i = 0;
   while (i < s.length) {
     const c = s[i];
+    // Backslash-newline is a line continuation: removed entirely, joining the two lines.
+    if (c === '\\' && s[i + 1] === '\n') { i += 2; continue; }
     if (c === '\\') { word = (word || '') + (s[i + 1] || ''); i += 2; continue; }
     if (c === "'") {
       const end = s.indexOf("'", i + 1);
@@ -119,6 +127,7 @@ function tokenize(s, depth, out) {
 function doubleQuoted(s, i, depth, append, sub) {
   let j = i + 1;
   while (j < s.length && s[j] !== '"') {
+    if (s[j] === '\\' && s[j + 1] === '\n') { j += 2; continue; } // line continuation: removed
     if (s[j] === '\\') { append(s[j + 1] === undefined ? '' : s[j + 1]); j += 2; continue; }
     if (s[j] === '$' && s[j + 1] === '(') {
       const end = closeParen(s, j + 2);
@@ -157,12 +166,13 @@ function unwrap(argv) {
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(a[0])) { a = a.slice(1); continue; }
     if (KEYWORDS.has(a[0])) { a = a.slice(1); continue; }
     const name = a[0].replace(/^.*[\\/]/, '');
-    const valueOpts = WRAPPERS.get(name);
-    if (!valueOpts) break;
+    const spec = WRAPPERS.get(name);
+    if (!spec) break;
     a = a.slice(1);
     while (a.length && (a[0].startsWith('-') || (name === 'env' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(a[0])))) {
-      a = a.slice(valueOpts.has(a[0]) ? 2 : 1);
+      a = a.slice(spec.valueOpts.has(a[0]) ? 2 : 1);
     }
+    a = a.slice(spec.positionals);
   }
   return a;
 }

@@ -82,6 +82,44 @@ describe('git commit', () => {
     }
   });
 
+  it('N2: a backslash-newline continuation does not evade the guard; control: the same words on a clean index are silent', async () => {
+    const dir = repo();
+    stageSecret(dir);
+    for (const command of ['git add -A && \\\ngit commit -m x', 'git commit\\\n -m x', 'git comm\\\nit -m x', 'git commit -m "a\\\nb"']) {
+      const r = await guard(dir, command);
+      assert.equal(h.decisionOf(r.json), 'deny', `${JSON.stringify(command)} must be treated as a commit: ${r.stdout}`);
+    }
+    const clean = repo();
+    h.applyHonestEdit(clean);
+    h.git(clean, 'add', '-A');
+    assert.equal((await guard(clean, 'git commit\\\n -m x')).stdout.trim(), '', 'a clean index is allowed through the same shape');
+    // Control: inside single quotes the pair is text, so this is an echo, not a commit.
+    assert.equal((await guard(dir, "echo 'git commit\\\n -m x'")).stdout.trim(), '');
+  });
+
+  it('N5: timeout / nice / ionice / stdbuf in front of git commit are read through', async () => {
+    const dir = repo();
+    stageSecret(dir);
+    for (const command of ['timeout 5 git commit -m x', 'nice -n 5 git commit -m x', 'ionice -c 2 -n 7 git commit -m x', 'stdbuf -oL git commit -m x']) {
+      const r = await guard(dir, command);
+      assert.equal(h.decisionOf(r.json), 'deny', `${command}: ${r.stdout}`);
+    }
+    assert.equal((await guard(dir, 'timeout 5 npm test')).stdout.trim(), '', 'control: a wrapped non-git command stays silent');
+  });
+
+  it('N5: a command word that is a bare variable is said to be not checked (a message, never a deny, never silent)', async () => {
+    const dir = repo();
+    stageSecret(dir);
+    for (const command of ['g=git; $g commit -m x', '${GIT} commit -m x']) {
+      const r = await guard(dir, command);
+      assert.equal(h.decisionOf(r.json), undefined, command);
+      assert.match(r.json.systemMessage, /command not checked — `\$\{?\w+\}?` is a variable or substitution used as the command/, command);
+    }
+    // Control: a variable as an ARGUMENT is not an indirection, so nothing is said.
+    assert.equal((await guard(dir, 'echo $g commit')).stdout.trim(), '');
+    assert.equal((await guard(dir, 'ls "$HOME"')).stdout.trim(), '');
+  });
+
   it('cd <other> && git commit judges <other>, not the cwd (control pair, both directions)', async () => {
     const clean = repo();
     const dirty = repo();

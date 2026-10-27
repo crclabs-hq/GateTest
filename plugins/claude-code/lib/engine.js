@@ -96,7 +96,7 @@ function runQuickSuite({ root, projectRoot, files, timeoutMs, env = process.env 
   const inSet = new Set(files);
   const blocking = (report.issues || [])
     .filter((i) => i.blocking && i.file && inSet.has(String(i.file).replace(/\\/g, '/')))
-    .map((i) => ({ module: i.module, ruleId: i.ruleId, file: String(i.file).replace(/\\/g, '/'), line: lineOf(i.line), message: i.message }));
+    .map((i) => ({ module: i.module, ruleId: i.ruleId, file: String(i.file).replace(/\\/g, '/').replace(/[\r\n]/g, '\u2424'), line: lineOf(i.line), message: i.message }));
   // The engine reads every path with `\` as a separator, so a file whose NAME
   // holds a backslash (legal on POSIX) is read as a different path and never
   // scanned. Say so: callers print these under "not checked".

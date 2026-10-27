@@ -99,6 +99,23 @@ describe('install flag table', () => {
     // Control: a named package alongside still comes through as a name.
     assert.deepEqual(names('pip install -r req.txt requests'), ['requests']);
   });
+  it('N4: attached short-flag values, --requirement=x, -e. and -c are reported as not checked, never looked up as names', () => {
+    const shape = (c) => { const a = installActions(c)[0]; return [a.names, a.skipped, a.note]; };
+    assert.deepEqual(shape('pip install -rreq.txt'), [[], ['req.txt'], 'requirements file']);
+    assert.deepEqual(shape('pip install --requirement=x'), [[], ['x'], 'requirements file']);
+    assert.deepEqual(shape('pip install -e.'), [[], ['.'], 'editable install']);
+    assert.deepEqual(shape('pip install --editable=./pkg'), [[], ['./pkg'], 'editable install']);
+    assert.deepEqual(shape('pip install -c constraints.txt'), [[], ['constraints.txt'], 'constraints file']);
+    assert.deepEqual(shape('pip install --constraint=c.txt'), [[], ['c.txt'], 'constraints file']);
+    assert.deepEqual(shape('pip install -qr req.txt'), [[], ['req.txt'], 'requirements file'], 'a cluster ending in a value flag takes the next word');
+    // Controls: the named package next to any of them is still a name; a plain install and plain switches are unchanged.
+    assert.deepEqual(names('pip install -rreq.txt requests'), ['requests']);
+    assert.deepEqual(names('pip install -e. requests'), ['requests']);
+    assert.deepEqual(names('pip install -c c.txt requests'), ['requests']);
+    assert.deepEqual(names('pip install -U -q requests'), ['requests']);
+    assert.deepEqual(names('pip install -qU requests'), ['requests']);
+    assert.deepEqual(names('pip install requests'), ['requests']);
+  });
 });
 
 describe('registry check (injected fetcher, no network)', () => {
@@ -179,6 +196,14 @@ describe('guard-install run() with an injected registry', () => {
       assert.match(out.systemMessage, new RegExp(`install not checked — .*\\(${kind}\\)`), command);
       assert.equal(calls.length, 0, command);
     }
+  });
+  it('N4 via the hook: the attached forms say "not checked" and make no registry call; control: the named form is looked up', async () => {
+    for (const [command, kind] of [['pip install -rreq.txt', 'requirements file'], ['pip install --requirement=x', 'requirements file'], ['pip install -e.', 'editable install'], ['pip install -c constraints.txt', 'constraints file']]) {
+      const { out, calls } = await run(command);
+      assert.match(out.systemMessage, new RegExp(`install not checked — .*\\(${kind}\\)`), command);
+      assert.equal(calls.length, 0, command);
+    }
+    assert.equal((await run('pip install invented-pkg-xyz', NPM_TABLE)).calls.length > 0, true);
   });
   it('pnpm add -w <invented>: the name after -w is looked up and denied', async () => {
     assert.equal(h.decisionOf((await run('pnpm add -w invented-pkg-xyz')).out), 'deny');

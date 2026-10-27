@@ -13,6 +13,9 @@ const COMMIT_VALUE_SHORT = new Set(['m', 'F', 'C', 'c', 'S', 'u', 't']);
 const COMMIT_VALUE_LONG = new Set(['--message', '--file', '--author', '--date', '--reuse-message', '--reedit-message',
   '--fixup', '--squash', '--cleanup', '--template', '--trailer', '--pathspec-from-file']);
 
+// A command word that is nothing but a variable or substitution (the tokenizer writes a substitution as $SUB).
+const BARE_EXPANSION = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]*\}|[0-9@*#?$!-])$/;
+
 /** `git [globals] <sub> args` -> { sub, args, dir } or null when argv is not git. */
 function parseGit(argv) {
   if (argv[0] !== 'git') return null;
@@ -75,7 +78,10 @@ function cdTarget(argv) {
  * before it and `git -C` both count, and a subshell's `cd` does not leak out.
  * `dirUnknown` is true after a `cd` whose target cannot be read from the text.
  *
- * @returns {Array<{ kind: 'commit'|'push', scope?: string, dir: string|null, dirUnknown?: boolean }>}
+ * `kind: 'indirect'` is a command word that is a bare variable or substitution:
+ * it cannot be read, so the caller says "not checked".
+ *
+ * @returns {Array<{ kind: 'commit'|'push'|'indirect', scope?: string, word?: string, dir: string|null, dirUnknown?: boolean }>}
  */
 function gitActions(command) {
   const actions = [];
@@ -91,6 +97,12 @@ function gitActions(command) {
     if (argv[0] === 'cd' || argv[0] === 'pushd' || argv[0] === 'popd') {
       const t = cdTarget(argv);
       if (t.unknown || here.unknown) { here.unknown = true; here.dir = null; } else here.dir = composeDir(here.dir, t.dir);
+      continue;
+    }
+    // `$g commit`, `${GIT} push`, `$(which git) commit`: the program is a variable or a
+    // substitution, so whether this is a git command cannot be read from the text.
+    if (BARE_EXPANSION.test(argv[0])) {
+      actions.push({ kind: 'indirect', word: argv[0], dir: here.dir, ...(here.unknown ? { dirUnknown: true } : {}) });
       continue;
     }
     const g = parseGit(argv);

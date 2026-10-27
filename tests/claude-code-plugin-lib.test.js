@@ -65,6 +65,27 @@ describe('shell-command: what a command RUNS', () => {
     assert.deepEqual(commandsOf(''), []);
     assert.deepEqual(commandsOf(null), []);
   });
+  it('N2: backslash-newline is a line continuation, removed outside quotes and inside double quotes', () => {
+    assert.deepEqual(progs('git add -A && \\\ngit commit -m x'), ['git add -A', 'git commit -m x']);
+    assert.deepEqual(progs('git commit\\\n -m x'), ['git commit -m x']);
+    assert.deepEqual(progs('git com\\\nmit -m x'), ['git commit -m x'], 'it can split a word');
+    assert.deepEqual(progs('echo "a\\\nb"'), ['echo ab'], 'removed inside double quotes');
+    // Controls: inside single quotes it is literal; an escaped other character still escapes; a plain newline still ends a command.
+    assert.deepEqual(commandsOf("echo 'a\\\nb'"), [['echo', 'a\\\nb']]);
+    assert.deepEqual(progs('echo a\\ b'), ['echo a b']);
+    assert.deepEqual(commandsOf('echo a\\ b'), [['echo', 'a b']]);
+    assert.deepEqual(progs('git status\ngit commit -m x'), ['git status', 'git commit -m x']);
+  });
+  it('N5: timeout, nice, ionice and stdbuf are wrappers, with their own arguments', () => {
+    for (const c of ['timeout 5 git commit -m x', 'timeout -s KILL -k 3 5s git commit -m x', 'timeout --signal=KILL 5 git commit -m x',
+      'nice -n 10 git commit -m x', 'nice -10 git commit -m x', 'ionice -c 2 -n 7 git commit -m x', 'ionice -c2 git commit -m x',
+      'stdbuf -oL -eL git commit -m x', 'stdbuf -o 0 git commit -m x', 'sudo timeout 5 nice stdbuf -oL git commit -m x']) {
+      assert.deepEqual(progs(c), ['git commit -m x'], c);
+    }
+    // Controls: a wrapper does not swallow the command it runs, and its arguments are not commands.
+    assert.deepEqual(progs('timeout 5 sleep 1'), ['sleep 1']);
+    assert.deepEqual(progs('echo timeout 5 git commit'), ['echo timeout 5 git commit']);
+  });
 });
 
 describe('git-command: commits and pushes', () => {
@@ -78,6 +99,16 @@ describe('git-command: commits and pushes', () => {
     }
     // `git stash push` is a stash, not a push of commits.
     assert.deepEqual(gitActions('git stash push'), []);
+  });
+  it('N5: a command word that is a bare variable or substitution is "indirect" (not readable); control: a variable ARGUMENT is not', () => {
+    for (const c of ['$g commit -m x', 'g=git; $g commit', '${GIT} push', '$(which git) commit -m x', 'env $g commit', 'timeout 5 $g push']) {
+      assert.ok(gitActions(c).some((a) => a.kind === 'indirect'), c);
+    }
+    assert.deepEqual(gitActions('g=git; $g commit')[0].word, '$g');
+    for (const c of ['echo $g commit', 'git commit -m "$msg"', 'cd "$DIR" && git status', 'git log $ref', 'FOO=$x git status']) {
+      assert.ok(!gitActions(c).some((a) => a.kind === 'indirect'), c);
+    }
+    assert.deepEqual(gitActions('timeout 5 git commit -m x').map((a) => a.kind), ['commit']);
   });
   it('scope: staged by default, tracked for -a / -am / --all, all after a git add', () => {
     const scope = (c) => gitActions(c)[0].scope;
@@ -100,6 +131,13 @@ describe('git-state: diff headers carry the plain path', () => {
     assert.ok(plainHeaders('--- "a/back\\\\slash.js"\n+++ "b/caf\\303\\251.js"').includes('+++ b/café.js'));
     const plain = 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n@@ -1 +1 @@\n-"a"\n+"b"';
     assert.equal(plainHeaders(plain), plain);
+  });
+  it('N3: a line break in a name stays ONE header line (shown as a mark), so the file is still judged; control: other names are unchanged', () => {
+    const quoted = ['diff --git "a/we\\nird.js" "b/we\\nird.js"', '--- /dev/null', '+++ "b/we\\nird.js"', '@@ -0,0 +1 @@', '+x'].join('\n');
+    const out = plainHeaders(quoted);
+    assert.equal(out, ['diff --git a/we␤ird.js b/we␤ird.js', '--- /dev/null', '+++ b/we␤ird.js', '@@ -0,0 +1 @@', '+x'].join('\n'));
+    assert.equal(out.split('\n').length, 5, 'the header did not split into two lines');
+    assert.equal(plainHeaders('--- "a/tab\\there.js"'), '--- a/tab\there.js', 'a tab in a name is not a line break');
   });
 });
 
