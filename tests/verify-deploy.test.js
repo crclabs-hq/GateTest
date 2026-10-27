@@ -19,7 +19,7 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const vd = require('../src/core/verify-deploy');
-const { parseArgs } = require('../scripts/ops/verify-deploy');
+const { parseArgs, annotate } = require('../scripts/ops/verify-deploy');
 const { compare, formatAge, fetchPlatformStatus, withinGrace, render, EXIT } = vd;
 
 // The CLI hands verify() its parsed options plus deps; tests do the same.
@@ -481,4 +481,34 @@ test('readiness-probe.yml reports deploy/fresh CRITICAL to the "Production deplo
   assert.match(report.run, /severity === 'critical'/, 'only CRITICAL deploy\\/fresh opens/updates the issue, not WARNING');
   assert.match(report.run, /--source "readiness-probe\.yml \(deploy\/fresh\)"/);
   assert.ok(!/\|\|\s*true\b/.test(report.run), 'no swallowed-error pattern (bash-safety pipe-true)');
+});
+
+// GT-1.2: the merge gate runs the suite under GITHUB_ACTIONS=true only, so the
+// plain branch of annotate() is pinned here with an env this test builds itself.
+test('annotate: with no GITHUB_ACTIONS in the env it prints nothing and writes nothing', () => {
+  const os = require('node:os');
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vd-annotate-')), 'out.txt');
+  const logs = [];
+  const orig = console.log;
+  console.log = (...a) => logs.push(a.join(' '));
+  try {
+    annotate({ exitCode: EXIT.LAGGING, message: 'lagging by 3 commits' }, { GITHUB_OUTPUT: out });
+  } finally { console.log = orig; }
+  assert.deepEqual(logs, []);
+  assert.equal(fs.existsSync(out), false, 'no $GITHUB_OUTPUT write outside Actions');
+  fs.rmSync(path.dirname(out), { recursive: true, force: true });
+});
+
+test('control: under GITHUB_ACTIONS it annotates the lag and writes the report fields', () => {
+  const os = require('node:os');
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vd-annotate-')), 'out.txt');
+  const logs = [];
+  const orig = console.log;
+  console.log = (...a) => logs.push(a.join(' '));
+  try {
+    annotate({ exitCode: EXIT.LAGGING, message: 'lagging by 3 commits', state: 'lagging', behind: 3 }, { GITHUB_ACTIONS: 'true', GITHUB_OUTPUT: out });
+  } finally { console.log = orig; }
+  assert.match(logs.join('\n'), /::error title=Production is behind main::lagging by 3 commits/);
+  assert.match(fs.readFileSync(out, 'utf8'), /^state=lagging$/m);
+  fs.rmSync(path.dirname(out), { recursive: true, force: true });
 });
