@@ -30,8 +30,15 @@
  *   - no other text file names either file's name or its directory — a
  *     JavaScript file counts only where the name is code or a string, never a
  *     comment (a commented-out HTTPS server that reads the key is the disabled
- *     server, not its user); a documentation file (.md .html .txt .rst .adoc)
- *     is a description, not a user;
+ *     server, not its user). A DOCUMENTATION file (.md .html .txt .rst .adoc)
+ *     that names the pair DOES count (review of PR 7295, round 1): a README that
+ *     says "put your key in certs/server.key" is a documented development pair
+ *     (mkcert-style), kept on purpose, not an abandoned one. And a SHELL script
+ *     that names a file without its extension (`-key certs/server`, `$DIR/server`)
+ *     names it: the words of the script are read, comments aside;
+ *   - the pair is not a mutual-TLS CLIENT credential (`client.key`, `certs/client/`,
+ *     `mtls-client.pem`): it authenticates this program to someone else's server,
+ *     so there is no server of its own whose HTTPS could have been switched off;
  *   - every file of the repository was read (`blind` is the answer "a user
  *     could be hiding": then nothing is proven).
  *
@@ -44,11 +51,25 @@ const { readProjectTexts } = require('./caller-index');
 const { maskSource, literalKindAt } = require('./source-strip');
 const { isIllustrationPath } = require('./scan-scope');
 const { JS_SOURCE_EXTS } = require('./source-extensions');
+const { nameTokens } = require('./password-rules');
+const { isShellScript } = require('./shell-files');
 
 const PRIVATE_KEY_RE = /-----BEGIN (?:(?:RSA|EC|DSA|ENCRYPTED|PGP) )?PRIVATE KEY(?: BLOCK)?-----/;
 const CERT_RE = /-----BEGIN CERTIFICATE-----/;
 const CREDENTIAL_EXT_RE = /\.(?:key|pem|crt|cer|cert)$/i;
-const DOC_EXT_RE = /\.(?:md|markdown|html?|txt|rst|adoc)$/i;
+
+// A mutual-TLS client credential, by the NAME TOKENS of any path segment.
+const CLIENT_TOKENS = new Set(['client', 'mtls']);
+const isClientCredential = (rel) => rel.split('/').some((seg) => nameTokens(seg.replace(/\.[^.]*$/, '')).some((t) => CLIENT_TOKENS.has(t)));
+
+const stemOf = (rel) => path.posix.basename(rel).replace(/\.[^.]*$/, '');
+
+/** The words of a shell script, comments dropped: `-key "$DIR/server"` -> `-key`, `DIR`, `/server`. */
+function shellWords(text) {
+  return text.split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, '$1')).join('\n').split(/[\s'"`=:,;(){}[\]$<>|&]+/).filter(Boolean);
+}
+/** Does a shell script name the credential by its stem alone (`server` or `<path>/server`)? */
+const shellNamesStem = (text, stems) => shellWords(text).some((w) => stems.some((st) => w === st || w.endsWith(`/${st}`)));
 
 /** Does any line of a root `.gitignore` cover repo-relative `rel` (a file or any directory above it)? */
 function gitignored(rel, gitignore) {
@@ -87,7 +108,7 @@ function unusedTlsCredentials(projectRoot, isTestPath) {
   const { sources, blind } = readProjectTexts(projectRoot);
   if (blind) return { proven: false, files: [], reason: 'a file of the repository could not be read, so a user of the credentials could be hiding' };
   const gitignore = (sources.find((s) => s.rel === '.gitignore') || { text: '' }).text;
-  const candidates = sources.filter((s) => CREDENTIAL_EXT_RE.test(s.rel) && !isTestPath(s.rel) && !isIllustrationPath(s.rel.toLowerCase()) && !gitignored(s.rel, gitignore));
+  const candidates = sources.filter((s) => CREDENTIAL_EXT_RE.test(s.rel) && !isTestPath(s.rel) && !isIllustrationPath(s.rel.toLowerCase()) && !gitignored(s.rel, gitignore) && !isClientCredential(s.rel));
   const keys = candidates.filter((s) => PRIVATE_KEY_RE.test(s.text));
   const certs = candidates.filter((s) => CERT_RE.test(s.text));
   const dirOf = (rel) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
@@ -98,7 +119,8 @@ function unusedTlsCredentials(projectRoot, isTestPath) {
     const group = [...certs.filter((c) => dirOf(c.rel) === dirOf(k.rel)), k];
     const own = new Set(group.map((g) => g.rel));
     const needles = [...new Set([...group.map((g) => path.posix.basename(g.rel)), ...(dirOf(k.rel) ? [dirOf(k.rel)] : [])])];
-    const used = sources.some((s) => !own.has(s.rel) && !DOC_EXT_RE.test(s.rel) && needles.some((n) => namesLive(s.rel, s.text, n)));
+    const stems = [...new Set(group.map((g) => stemOf(g.rel)))];
+    const used = sources.some((s) => !own.has(s.rel) && (needles.some((n) => namesLive(s.rel, s.text, n)) || (isShellScript(s.file, s.rel) && shellNamesStem(s.text, stems))));
     if (used) return { proven: false, files: [], reason: `a file of the repository names ${needles.join(' or ')}: the credentials are in use` };
     group.forEach((g) => files.add(g.rel));
   }

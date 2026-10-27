@@ -105,6 +105,28 @@ describe('security:marked-sanitize-option — marked\'s own sanitiser', () => {
     assert.deepStrictEqual(findMarkedSanitize('const marked = {};\nmarked.setOptions({ sanitize: true });\n'), []);
   });
 
+  it('CONTROL PAIR: the option belongs to the call it is written in — a nested non-marked call is quiet, marked\'s own options object fires', () => {
+    const head = 'const marked = require("marked");\n';
+    const quiet = [
+      'marked(cleanup(src, { sanitize: true }));',
+      'marked.parse(prepare(src, { sanitize: true, gfm: true }));',
+      'marked(src, { renderer: build({ sanitize: true }) });',
+      'marked.use({ extensions: [{ name: "x", sanitize: true }] });',
+    ];
+    for (const line of quiet) assert.deepStrictEqual(findMarkedSanitize(`${head}${line}\n`), [], line);
+    const fires = [
+      'marked(src, { sanitize: true });',
+      'marked(cleanup(src, { gfm: true }), { sanitize: true });',
+      'marked(cleanup(src, { sanitize: true }), { sanitizer: (h) => h });',
+      'marked(src, strict ? { sanitize: true } : {});',
+      'marked.setOptions({ gfm: true, sanitize: true });',
+      'marked.use({ sanitize: true });',
+    ];
+    for (const line of fires) assert.deepStrictEqual(lines(findMarkedSanitize(`${head}${line}\n`)), [2], line);
+    // every call on a line is judged: a quiet nested option beside marked's own still fires
+    assert.deepStrictEqual(lines(findMarkedSanitize(`${head}marked(cleanup(a, { sanitize: true })); marked(b, { sanitize: true });\n`)), [2]);
+  });
+
   it('NEGATIVE: the call only in a comment or a string', () => {
     assert.deepStrictEqual(findMarkedSanitize('const marked = require("marked");\n// marked.setOptions({ sanitize: true });\nconst note = "marked.setOptions({ sanitize: true })";\nmarked(src);\n'), []);
     assert.deepStrictEqual(findMarkedSanitize('// const marked = require("marked");\nmarked.setOptions({ sanitize: true });\n'), []);
@@ -176,9 +198,71 @@ describe('cookie-sec:js-session-cleartext — an error only when the repository 
     assert.deepStrictEqual(await severities(), ERR);
   });
 
-  it('POSITIVE: a README or a tutorial page that DESCRIBES the files does not use them', async () => {
-    files({ ...PAIR, 'README.md': 'Put your key in artifacts/cert/server.key', 'tutorial/a6.html': '<code>artifacts/cert/server.crt</code>' });
+  it('POSITIVE: a README or a page that names neither the files nor their directory does not use them (NodeGoat\'s own README and tutorial)', async () => {
+    // NodeGoat\'s README names no certificate file, and its tutorial page shows `./app/cert/key.pem`, another path.
+    files({ ...PAIR, 'README.md': 'Run `npm start`; the HTTPS section is disabled.', 'app/views/tutorial/a6.html': '<code>fs.readFileSync("./app/cert/key.pem")</code>' });
     assert.deepStrictEqual(await severities(), ERR);
+  });
+
+  it('CONTROL: a README, an HTML page or a text file that NAMES the pair — a documented (mkcert-style) development pair, not an abandoned one', async () => {
+    for (const doc of [
+      { 'README.md': 'Put your key in artifacts/cert/server.key' },
+      { 'docs/https.md': 'Generate the pair with mkcert; it lands in artifacts/cert' },
+      { 'tutorial/a6.html': '<code>artifacts/cert/server.crt</code>' },
+      { 'NOTES.txt': 'server.key is the dev key' },
+    ]) {
+      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.mkdirSync(tmp, { recursive: true });
+      files({ ...PAIR, ...doc });
+      assert.deepStrictEqual(await severities(), WARN, Object.keys(doc)[0]);
+    }
+  });
+
+  it('CONTROL: a shell script that names a credential WITHOUT its extension uses it; one that does not, does not', async () => {
+    for (const script of [
+      '#!/bin/sh\nopenssl x509 -in "$CERT_DIR/server" -noout\n',
+      '#!/bin/sh\nKEY=./certs/server\nuse "$KEY"\n',
+      '#!/usr/bin/env bash\nopenssl rsa -in server -check\n',
+    ]) {
+      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.mkdirSync(tmp, { recursive: true });
+      files({ ...PAIR, 'scripts/check-cert.sh': script });
+      assert.deepStrictEqual(await severities(), WARN, script);
+    }
+    // the twin: the same script shapes with the stem only in a comment, in a longer word, or not at all
+    for (const script of [
+      '#!/bin/sh\n# restart the server after renewal\nnode server.js\n',
+      '#!/bin/sh\nnode ./servers/start.js --server-mode\n',
+    ]) {
+      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.mkdirSync(tmp, { recursive: true });
+      files({ ...PAIR, 'scripts/start.sh': script });
+      assert.deepStrictEqual(await severities(), ERR, script);
+    }
+  });
+
+  it('CONTROL: a mutual-TLS CLIENT key and certificate with no server of its own is a client credential — a warning', async () => {
+    for (const pair of [
+      { 'certs/client.key': KEY_PEM, 'certs/client.crt': CERT_PEM },
+      { 'mtls/client-key.pem': KEY_PEM, 'mtls/client-cert.pem': CERT_PEM },
+      { 'certs/client/tls.key': KEY_PEM, 'certs/client/tls.crt': CERT_PEM },
+      { 'certs/mtlsClient.key': KEY_PEM, 'certs/mtlsClient.crt': CERT_PEM },
+    ]) {
+      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.mkdirSync(tmp, { recursive: true });
+      files(pair);
+      assert.deepStrictEqual(await severities(), WARN, Object.keys(pair)[0]);
+    }
+    // the twin: the same files named for a server are the proven shape
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.mkdirSync(tmp, { recursive: true });
+    files({ 'certs/server.key': KEY_PEM, 'certs/server.crt': CERT_PEM });
+    assert.deepStrictEqual(await severities(), ERR);
+    // a server pair beside a client pair: the server pair is proven, the client files are not reported as it
+    write(tmp, 'certs/client.key', KEY_PEM);
+    write(tmp, 'certs/client.crt', CERT_PEM);
+    assert.deepStrictEqual(await severities(), ERR);
+    assert.deepStrictEqual(unusedTlsCredentials(tmp, isTestPath).files, ['certs/server.crt', 'certs/server.key']);
   });
 
   it('CONTROL: no credentials committed — the load-balancer shape stays a warning (7022\'s false positive)', async () => {

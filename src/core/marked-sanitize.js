@@ -58,6 +58,35 @@ function boundNames(clause) {
 
 const lineOf = (text, at) => text.slice(0, at).split('\n').length;
 
+const OPTION_RE = /(?<![\w$.])(?:sanitize\s*:\s*true\b|sanitizer\s*:)/g;
+
+/**
+ * Offset of the first `sanitize: true` / `sanitizer:` that is a key of an
+ * options object handed DIRECTLY to marked — an object literal that is itself
+ * one of the call's arguments (`marked(src, { sanitize: true })`, the `{…}` in
+ * `marked.setOptions({…})`, either side of `cond ? {…} : {…}`). The same
+ * words inside a nested call's own arguments belong to that call, not to
+ * marked: `marked(cleanup(src, { sanitize: true }))` configures `cleanup`
+ * (review of PR 7295). `args` is the masked text between the call's
+ * parentheses, so strings and comments are blank. -1 when there is none.
+ */
+function optionsOfMarked(args) {
+  const open = [];
+  const stack = []; // the bracket stack at every offset of `args`
+  for (let i = 0; i < args.length; i += 1) {
+    const c = args[i];
+    stack[i] = open.join('');
+    if (c === '(' || c === '[' || c === '{') open.push(c);
+    else if (c === ')' || c === ']' || c === '}') open.pop();
+  }
+  OPTION_RE.lastIndex = 0;
+  for (let m = OPTION_RE.exec(args); m !== null; m = OPTION_RE.exec(args)) {
+    // Inside exactly one `{` and nothing else: a key of the argument's own object literal.
+    if (stack[m.index] === '{') return m.index;
+  }
+  return -1;
+}
+
 /**
  * Every place the file turns on marked's own sanitiser.
  * @param {string} raw
@@ -99,9 +128,8 @@ function findMarkedSanitize(raw) {
       const open = c.index + c[0].length - 1;
       const close = matchForward(masked, open);
       if (close < 0) continue;
-      const args = masked.slice(open + 1, close);
-      const opt = /(?<![\w$.])(?:sanitize\s*:\s*true\b|sanitizer\s*:)/.exec(args);
-      if (opt) hit(open + 1 + opt.index);
+      const opt = optionsOfMarked(masked.slice(open + 1, close));
+      if (opt !== -1) hit(open + 1 + opt);
     }
     const assign = new RegExp(`(?<![\\w$.])${n}\\s*\\.\\s*defaults\\s*\\.\\s*sanitize\\s*=\\s*true\\b`, 'g');
     let a;
