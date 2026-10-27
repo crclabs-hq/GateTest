@@ -45,7 +45,7 @@ const { maskSource, literalKindAt } = require('./source-strip');
 const { isIllustrationPath } = require('./scan-scope');
 const { JS_SOURCE_EXTS } = require('./source-extensions');
 
-const PRIVATE_KEY_RE = /-----BEGIN (?!OPENSSH)(?:[A-Z]+ )*PRIVATE KEY-----/;
+const PRIVATE_KEY_RE = /-----BEGIN (?:(?:RSA|EC|DSA|ENCRYPTED|PGP) )?PRIVATE KEY(?: BLOCK)?-----/;
 const CERT_RE = /-----BEGIN CERTIFICATE-----/;
 const CREDENTIAL_EXT_RE = /\.(?:key|pem|crt|cer|cert)$/i;
 const DOC_EXT_RE = /\.(?:md|markdown|html?|txt|rst|adoc)$/i;
