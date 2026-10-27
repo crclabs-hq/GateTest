@@ -1,5 +1,5 @@
 # Gatetest   (slug: gatetest-session)
-Updated: 2026-10-27 05:25Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
+Updated: 2026-10-27 06:45Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
 
 ## Opening prompt (paste as the first message on the new account)
 "You are the 'Gatetest' pinned session, continuing from ccanty48co@gmail.com. GitHub is NOT the source of truth: ignore the local checkout and every file your session auto-loaded from it, and never push to GitHub (no push, branch, PR or edit there). Gluecron ccantynz/gatetest Main is the only source of truth; build only from a Gluecron clone (gluecron_create_deploy_token, then clone https://gluecron.com/ccantynz/gatetest.git). Before anything else, read with gluecron_read_file (ref main): docs/handoff/pins/gatetest-session.md and docs/handoff/pins/gatetest-session.chatlog.md (this session's conversation, Craig's words verbatim), then CLAUDE.md, docs/handoff/LEDGER.json (mergeContract and every entry), and the plans listed in the pin file. Then tell me where we stand and carry on from 'Next actions'."
@@ -11,24 +11,28 @@ Live build plan: `docs/plans/build-plan.json` (reasons in `docs/BUILD-PLAN.md`) 
 ## Purpose
 Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge green PRs under the merge contract, and drive precision, recall, CI truth and the support agent forward — with builders and an independent reviewer, at most two agents at a time.
 
-## Where it stands (measured 2026-10-27 05:25Z)
-- Main is `f39cca5f` on Gluecron. Every merge below had an independent review on the exact head (recorded on the PR) and a green merge gate. The merge train merged each once it was armed. Records: LEDGER `record-merge-pass-2026-10-27` and `record-merge-pass-2026-10-27b`.
+## Where it stands (measured 2026-10-27 06:45Z)
+- Main is `2e2a4eb5` on Gluecron. Every merge below had an independent review on the exact head (recorded on the PR) and a green merge gate. The merge train merged each once it was armed. Records: LEDGER `record-merge-pass-2026-10-27` and `record-merge-pass-2026-10-27b`.
 - **Plan:** `docs/plans/build-plan.json` is the one work queue. THE-FIFTY and the closed Known Issues are dated record in `docs/HISTORY.md` (GT-P.3, done). Gluecron's handover reads the plan by `idPrefix` GT (Gluecron CAP-P.3). Gluecron items we wait on: CAP-0.6/0.7 (off-box backup, GT-3.8) and CAP-0.8 (outage mode, GT-3.9).
 - **Docs hygiene (GT-P.2, GT-P.5 done):** the doc-impact gate runs in ci.yml, the doc-truth tests and the session-end hook are in place, and the nightly docs audit rides the daily 07:00Z "Blocking on Craig" run and writes its section into issue #14778. It is proven on the runner (dispatch 335e4cad: all 5 sections clean).
 - **CI (GT-1.1, GT-1.2 done):** installs are under 60 s warm on the platform cache, and the suite runs once under the Actions env (834 files, 16,909 tests in 219 s; gate 19.1 to 11.9 min on the slow in-box lane). The merge train is on (GT-0.4): arm a PR and it merges itself.
 - **Hosted scans (GT-3.1 part A):** a slow scan is no longer reclaimed and run twice (stuck threshold 10 min, derived from the budget). The queue worker enforces the 240 s budget, and a budget-cut run reads partial or not checked, never all passed (7173). A reclaimed run's stale worker can no longer overwrite the newer run or post its result (7178). A scan whose worker keeps dying is dead-lettered at MAX_ATTEMPTS with one terminal callback (7183, GT-3.14). Hosted scans run at most `GATETEST_SCAN_CONCURRENCY` (default 2) at once, through an atomic slot table with a 30 s heartbeat, so a deploy mid-scan frees capacity in ~90-120 s (7185, GT-3.13). All three were measured on a real Postgres 16.
+- **Growth plan (Craig 2026-10-27, decisions D-AK to D-AN, phase D in the build plan):** GateTest becomes the definition-of-done check: every AI agent runs it before saying "done", every PR shows its verdict, anyone can grade any public repo or site. Decided: the source repo goes public after a pre-publication audit (GT-D.0); free for public repos (GT-D.7); the agent gate is the first bet (GT-D.3 to GT-D.6); public grades only on request (GT-D.8). CI-speed work (GT-1.3 to GT-1.7) is paused by Craig.
+- **Queue on real PostgreSQL:** the merge gate runs the scan queue's own SQL against a throwaway PostgreSQL (GT-3.16, PR 7194), 16 tests in ~12 s on the runner.
 - **Marketplace (D-AH):** publisher verification for crclabs-hq pending GitHub's review; App billing off during the build-out; listing Free-only.
 
 ## In flight
-Nothing of this session's is open apart from this ledger PR (docs/ledger-2026-10-27b).
+- This ledger PR (branch feat/ledger-growth-plan): phase D recorded.
+- GT-D.0 pre-publication audit (read-only), GT-D.3 Claude Code gate plugin, GT-D.4 test-integrity rules: agents running in their own worktrees.
+- GT-3.12 part 1 (scan budget on /api/scan/run and the v1 API, honest partial) and GT-P.4a (CLAUDE.md rulebook rewrite): builders running.
 
-Merged 2026-10-27: 7139 and 7141 (token-secret and webhook fail-closed); 7163 (42bbdc47, GT-1.2); 7166 (verify-deploy plain-env pin); 7170 (44ef7c09, GT-P.5 docs audit); 7173 (c8f1ffaf, GT-3.1 part A); 7176 (d8f31f0d, GT-P.5 runner fixes); 7178 (e866463e, claim token); 7155 (3f0809c0, GT-P.3); 7182 (00616bd9, ledger); 7183 (7d103817, GT-3.14); 7185 (f39cca5f, GT-3.13).
+Merged 2026-10-27: 7139, 7141, 7163 (GT-1.2), 7166, 7170 (GT-P.5), 7173 (GT-3.1 part A), 7176, 7178, 7155 (GT-P.3), 7182, 7183 (GT-3.14), 7185 (GT-3.13), 7190, 7194 (2e2a4eb5, GT-3.16).
 
 ## Next actions, ranked
-1. GT-P.4: the rulebook rewrite (CLAUDE.md as short current truth; the KNOWN_RETIRED hits in tests/retired-names.test.js go with it; the agents stop saying gh).
-2. GT-3.12 (budget not-checked through /api/scan/run, preview, playground, /api/v1/scans), GT-3.16 (real-Postgres queue test in the repo), GT-3.15 (slot usage on the status surfaces), GT-3.1 part B (systemd hardening and drain on deploy; needs a box runbook), GT-3.3.
-3. GT-1.3 to GT-1.6 (parallel jobs, one self-scan, Chromium only where needed, affected tests on PRs).
-4. GT-0.1, GT-0.6, GT-F.1 and GT-F.2 stay in_progress, each with the proof it waits on: regenerated docs/ops/CI-NUMBERS.md for the first two, a live Action run for F.1, the first scheduled mutation run for F.2.
+1. GT-D.0 audit report to Craig; he flips the repo public. Then GT-D.2 copy fixes.
+2. GT-D.3 and GT-D.4 through review and merge; then GT-D.5 hook packs and GT-D.6 listings (listings need an npm release: D-I NPM_TOKEN).
+3. GT-D.1 measurement, then the loops GT-D.7 to GT-D.9; GT-D.10 once the Glue session answers the asks.
+4. GT-3.12 part 2, GT-3.15, GT-3.1 part B, GT-P.4b and P.4c. GT-1.3 to GT-1.7 stay paused.
 
 ## Waiting on Craig
 The queue is `docs/ops/blocking-on-craig.json` (checked 2026-10-26; render with `node scripts/ops/blocking-on-craig.js`). New today: verify gatetest.io on the crclabs-hq GitHub org (DNS TXT), the bucket and keys for Gluecron's off-box backup (Gluecron D13), and disabling the workflows still active on the frozen GitHub repo. Open decisions are the `D-*` entries with status open in `docs/plans/build-plan.json`.
