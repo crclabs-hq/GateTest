@@ -22,6 +22,7 @@
  */
 
 const { SITE_URL } = require('./site-url');
+const { withRef } = require('./attribution');
 
 /**
  * Render the per-file fix history table.
@@ -528,7 +529,7 @@ function composePrBody(opts) {
   sections.push('');
   sections.push('---');
   sections.push('');
-  sections.push(`<sub>Scanned and fixed by <a href="${SITE_URL}">GateTest</a> — 122 modules · AI-powered · verify-before-commit · per-scan pricing</sub>`);
+  sections.push(`<sub>Scanned and fixed by <a href="${withRef(SITE_URL, 'pr-comment')}">GateTest</a> — 122 modules · AI-powered · verify-before-commit · per-scan pricing</sub>`);
 
   return sections.join('\n');
 }

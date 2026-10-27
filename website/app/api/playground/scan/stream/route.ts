@@ -63,6 +63,7 @@
 
 import crypto from "crypto";
 import { NextRequest } from "next/server";
+import { trackFunnel } from "@/app/lib/adoption-track";
 import { type ModuleResultEnvelope } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
@@ -186,6 +187,9 @@ export async function POST(req: NextRequest) {
   // F2 — every completed free scan gets an id at the moment it starts, so the
   // permalink, the share link and the report header all name the same run.
   const scanId = `scn_${crypto.randomBytes(9).toString("hex")}`;
+  // GT-D.1: the first step of playground -> claim -> checkout, booked with the
+  // channel the visitor arrived by. Best effort; never fails the scan.
+  await trackFunnel(req, "playground", { kind: "scan", id: scanId });
   // F4 — resolved once per scan, off the request's own cookie. Signed-out
   // visitors and visitors without push access never see a fix CTA.
   // The catch matters: a scan that fails on the tree read never awaits this,

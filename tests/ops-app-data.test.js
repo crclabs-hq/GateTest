@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * GateTest Ops app: the owner queue, support, spend and overview assemblers.
+ * GateTest Ops app: the owner queue, spend and overview assemblers (support: ops-app-support.test.js).
  * Three-state throughout: a source that fails gives null plus a notChecked
  * line, never a made-up value.
  */
@@ -10,7 +10,6 @@ const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { NOW, createFakeSql, makePhone, pairPhone, headersOf, bearer, makeSource, guarded } = require('./ops-app-helpers');
 const { buildOwner, markOwnerDone } = require('../website/app/lib/ops-app/owner');
-const { buildSupport } = require('../website/app/lib/ops-app/support');
 const { buildSpend } = require('../website/app/lib/ops-app/spend');
 const { buildOverview, behindOf, mainCiOf } = require('../website/app/lib/ops-app/overview');
 const boc = require('../scripts/ops/blocking-on-craig');
@@ -134,33 +133,6 @@ describe('POST /owner/{id}/done', () => {
     const signed = await guarded.ownerDone({ sql, headers: headersOf({ ...bearer(paired.deviceToken), ...paired.phone.sign({ method: 'POST', path, rawBody: '{}' }) }), method: 'POST', path, rawBody: '{}', now: NOW, deps: { source } }, 'apple-key');
     assert.equal(signed.body.committed, true);
     assert.ok(sql.db.audit.some((a) => a.action === 'owner_done' && a.outcome === 'committed'));
-  });
-});
-
-describe('GET /support', () => {
-  it('module absent: empty tickets, null stats, notChecked (never zeros)', async () => {
-    const out = await buildSupport({ loadStore: () => null });
-    assert.deepEqual(out, { tickets: [], stats: null, notChecked: ['support-store not deployed'] });
-    const thrown = await buildSupport({ loadStore: () => { throw new Error("Cannot find module './support-store'"); } });
-    assert.deepEqual(thrown.notChecked, ['support-store not deployed']);
-  });
-
-  it('maps listForAdmin to tickets and stats', async () => {
-    const store = { supportStore: { listForAdmin: async () => ({
-      tickets: [{ id: 't1', conversationId: 'c', email: 'a@b.c', summary: 'Help', status: 'open', createdAt: '2026-10-22T10:00:00Z' }, { id: 't2', email: 'd@e.f', summary: 'Done', status: 'resolved', createdAt: '2026-10-21T10:00:00Z' }],
-      stats: { days: 14, byDay: [{ day: '2026-10-21', csatUp: 3, csatDown: 1 }, { day: '2026-10-22', csatUp: 2, csatDown: 0 }] },
-    }) } };
-    const out = await buildSupport({ loadStore: () => store });
-    assert.deepEqual(out.tickets[0], { id: 't1', email: 'a@b.c', summary: 'Help', status: 'open', createdAt: '2026-10-22T10:00:00Z' });
-    assert.deepEqual(out.stats, { csatUp: 5, csatDown: 1, openTickets: 1 });
-    assert.equal(out.notChecked, undefined);
-  });
-
-  it('a store that throws is notChecked, not an empty inbox', async () => {
-    const out = await buildSupport({ loadStore: () => ({ listForAdmin: async () => { throw new Error('db-unavailable'); } }) });
-    assert.deepEqual(out.tickets, []);
-    assert.equal(out.stats, null);
-    assert.match(out.notChecked[0], /db-unavailable/);
   });
 });
 
