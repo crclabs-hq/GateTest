@@ -314,3 +314,26 @@ describe('doc truth 3: every backticked repo path in a living doc is in the tree
     assert.deepEqual(here('`gatetest-web-no-such-unit.service`').map((b) => b.cited), ['gatetest-web-no-such-unit.service']);
   });
 });
+
+// Review of PR 7170: a correct statement about ANOTHER service on another port must stay quiet;
+// the same port mismatch on a line that names the web service is still a finding.
+describe('doc truth 2b: a line naming another service is not a bind claim about the web service', () => {
+  const dt = require('../scripts/ops/doc-truth');
+  const truth = dt.bindTruth();
+  it('"Postgres listens on `127.0.0.1:5432`" and "Redis bound to 127.0.0.1:6379" stay quiet', () => {
+    const text = 'PostgreSQL listens on `127.0.0.1:5432` on the box.\nRedis is bound to 127.0.0.1:6379 locally.\n';
+    assert.deepEqual(dt.bindProblems('X.md', text, truth), []);
+  });
+  it('control: the web service named with a wrong port is still caught', () => {
+    const text = `The gatetest-web service binds \`${truth.unitHost}:5432\` now.\n`;
+    assert.equal(dt.bindProblems('X.md', text, truth).length, 1);
+  });
+  it('control: a wrong port with no service named is still caught', () => {
+    const text = `It listens on \`${truth.unitHost}:5432\`.\n`;
+    assert.equal(dt.bindProblems('X.md', text, truth).length, 1);
+  });
+  it('control: a wrong host on the web port is still caught with no service named', () => {
+    const text = `It listens on \`127.0.0.1:${truth.tickPort}\`.\n`;
+    assert.equal(dt.bindProblems('X.md', text, truth).length, truth.unitHost === '127.0.0.1' ? 0 : 1);
+  });
+});

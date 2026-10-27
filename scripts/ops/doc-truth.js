@@ -210,9 +210,15 @@ function bindDefaultClaims(text) {
   });
 }
 
+// A line naming another service ("Postgres listens on `127.0.0.1:5432`") states that service's
+// address, not the web unit's: it is not a bind claim about the site (review of PR 7170).
+const OTHER_SERVICE_RE = /\b(?:postgres(?:ql)?|redis|mysql|mariadb|mongo(?:db)?|memcached|clickhouse|garage|minio)\b/i;
+
 function bindProblems(doc, text, truth) {
   const problems = [];
+  const lines = text.split('\n');
   for (const c of bindClaims(text)) {
+    if (OTHER_SERVICE_RE.test(lines[c.line - 1] || '')) continue;
     const portBad = c.port && truth.tickPort && c.port !== truth.tickPort;
     if (c.host !== truth.unitHost || portBad) {
       problems.push({ doc, line: c.line, claim: c.text, message: `${doc}:${c.line} says the service binds ${c.host}${c.port ? `:${c.port}` : ''}; the unit binds ${truth.unitHost}${truth.tickPort ? `, tick.sh hits :${truth.tickPort}` : ''}` });
