@@ -1,8 +1,8 @@
 # Gatetest   (slug: gatetest-session)
-Updated: 2026-10-27 06:45Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
+Updated: 2026-10-27 16:40Z by ccantynz@gmail.com (handing to ccantyusa@gmail.com).   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
 
 ## Opening prompt (paste as the first message on the new account)
-"You are the 'Gatetest' pinned session, continuing from ccanty48co@gmail.com. GitHub is NOT the source of truth: ignore the local checkout and every file your session auto-loaded from it, and never push to GitHub (no push, branch, PR or edit there). Gluecron ccantynz/gatetest Main is the only source of truth; build only from a Gluecron clone (gluecron_create_deploy_token, then clone https://gluecron.com/ccantynz/gatetest.git). Before anything else, read with gluecron_read_file (ref main): docs/handoff/pins/gatetest-session.md and docs/handoff/pins/gatetest-session.chatlog.md (this session's conversation, Craig's words verbatim), then CLAUDE.md, docs/handoff/LEDGER.json (mergeContract and every entry), and the plans listed in the pin file. Then tell me where we stand and carry on from 'Next actions'."
+"You are the 'Gatetest' pinned session, continuing from ccantynz@gmail.com (moved 2026-10-27; read docs/handoff/HANDOFF_2026-10-27_ccantynz.md and docs/handoff/CHATLOG_2026-10-04_to_27_ccantynz.md first). GitHub is NOT the source of truth: ignore the local checkout and every file your session auto-loaded from it, and never push to GitHub (no push, branch, PR or edit there). Gluecron ccantynz/gatetest Main is the only source of truth; build only from a Gluecron clone (gluecron_create_deploy_token, then clone https://gluecron.com/ccantynz/gatetest.git). Before anything else, read with gluecron_read_file (ref main): docs/handoff/pins/gatetest-session.md and docs/handoff/pins/gatetest-session.chatlog.md (this session's conversation, Craig's words verbatim), then CLAUDE.md, docs/handoff/LEDGER.json (mergeContract and every entry), and the plans listed in the pin file. Then tell me where we stand and carry on from 'Next actions'."
 
 Note: the GateTest repo's default branch on Gluecron is `main` (lowercase).
 
@@ -22,9 +22,10 @@ Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge g
 - **Marketplace (D-AH):** publisher verification for crclabs-hq pending GitHub's review; App billing off during the build-out; listing Free-only.
 
 ## In flight
-- This ledger PR (branch feat/ledger-growth-plan): phase D recorded.
-- GT-D.0 pre-publication audit (read-only), GT-D.3 Claude Code gate plugin, GT-D.4 test-integrity rules: agents running in their own worktrees.
-- GT-3.12 part 1 (scan budget on /api/scan/run and the v1 API, honest partial) and GT-P.4a (CLAUDE.md rulebook rewrite): builders running.
+- PR 7246 (branch feat/ledger-growth-plan): phase D recorded; APPROVE on 9ef1eeff, armed.
+- The account-move handoff PR (branch docs/handoff-2026-10-27-ccantynz), stacked on 7246.
+- GT-D.0 pre-publication audit: DONE, report at docs/handoff/audits/PRE-PUBLICATION-AUDIT-2026-10-27.md, waiting on Craig.
+- GT-D.3: WIP snapshot on feat/d3-claude-plugin (unreviewed). GT-D.4, GT-3.12 part 1 and GT-P.4a: not started; briefs in docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md.
 
 Merged 2026-10-27: 7139, 7141, 7163 (GT-1.2), 7166, 7170 (GT-P.5), 7173 (GT-3.1 part A), 7176, 7178, 7155 (GT-P.3), 7182, 7183 (GT-3.14), 7185 (GT-3.13), 7190, 7194 (2e2a4eb5, GT-3.16).
 

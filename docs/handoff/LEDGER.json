@@ -1,6 +1,6 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-10-27T06:45:00Z",
+  "asOf": "2026-10-27T16:40:00Z",
   "buildPlan": "docs/plans/build-plan.json",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced. Production deploys from Gluecron main by pull-deploy within ~2 minutes of every merge (measured 2026-10-23T23:14Z: gatetest.io/api/platform-status commit 304e8c27 = the PR 6541 merge, builtAt 23:12:46Z, healthy). Every merge to main is therefore a production deploy.",
   "mergeContract": "The PR is opened on Gluecron (ccantynz/gatetest), never on GitHub. Gate: a GREEN run of .gluecron/workflows/ci.yml, workflow name exactly \"CI — merge gate\" (scripts/ops/required-checks.js GLUECRON_MERGE_GATE), on the PR's exact head; Gluecron fires pull_request for PRs opened by MCP, REST or web and on every push to the head, and its required check counts any green run of that name on the head sha. Plus an independent review by an agent that did not write the change, posted as a comment on the Gluecron PR naming the sha it reviewed. A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR. Then merge_pr on Gluecron, or auto-merge armed — by the orchestrator only, and only after an APPROVE recorded on the exact current head. Gluecron does not disarm auto-merge on a push (an armed PR merges by itself once CI and every required check are green and no reviewer with write access has requested changes; our reviews are comments, not formal changes-requested), so the disarm is the orchestrator's step: (a) immediately before arming, the orchestrator re-reads the PR head SHA and arms only if it equals the SHA named in the APPROVE; (b) nobody pushes to an armed PR's head — to push a fix or a merge of main, first disarm (gluecron_set_auto_merge enabled:false), then push, then the re-review (or, for a head whose extra commits are only merges of main, the merge-commit check above, which keeps the approval per DOCTRINE §11), then re-arm; (c) a push to an armed head found later is disarmed at once and treated as unreviewed. Builders and reviewers never call merge, approve or auto-merge. Gluecron main is not branch-protected (read 2026-10-25: protected:false), so this paragraph is the protection. GitHub main (crclabs-hq/GateTest) was the box's mirror and is FROZEN at 9b42cb60 (2026-10-12), no longer synced; see codeOfRecord.",
@@ -558,6 +558,61 @@
       "ref": "docs/plans/build-plan.json phase D, items GT-D.0 to GT-D.14, decisions D-AK to D-AN; Craig 2026-10-27 'go where all customers are so growth has minimal effort', 'be a tool that everybody needs, requires and talks good things about'",
       "state": "Approved by Craig 2026-10-27 after seven read-only investigations (CI surfaces, Gluecron integration, adoption hooks, market, AI-agent extension points, growth loops, underserved segments). Decided: repo public after a pre-publication audit (D-AK); free for public repos (D-AL); the AI-agent definition-of-done gate first (D-AM); public grades only on request (D-AN). CI-speed work GT-1.3 to GT-1.7 paused by Craig. Also recorded: GT-3.16 done on 2e2a4eb5 (PR 7194).",
       "nextAction": "GT-D.0 audit to Craig; GT-D.3 and GT-D.4 through review and merge; then GT-D.5, GT-D.6 (needs D-I), GT-D.1, GT-D.7 to GT-D.9; GT-D.10 waits on the Glue session."
+    },
+    {
+      "id": "pr-7246-growth-plan",
+      "kind": "pr",
+      "owner": "any session",
+      "title": "Phase D growth plan, decisions D-AK to D-AO, GT-3.16 done, CI-speed pause",
+      "ref": "Gluecron PR 7246 (branch feat/ledger-growth-plan)",
+      "head": "9ef1eeff7a3666042746f734c836211d34c86517",
+      "state": "Independent APPROVE on 9ef1eeff after one REQUEST_CHANGES round (D-AL now amends D-2 explicitly; D-AO holds the Boss Rule items); armed; merges itself when its merge gate is green.",
+      "nextAction": "Confirm it merged; then merge the handoff PR stacked on it (docs/handoff-2026-10-27-ccantynz)."
+    },
+    {
+      "id": "build-gt-d3",
+      "kind": "branch",
+      "owner": "any session",
+      "title": "GT-D.3 Claude Code definition-of-done gate plugin",
+      "ref": "branch feat/d3-claude-plugin, WIP snapshot 8c4fe219; brief docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md",
+      "state": "WIP snapshot taken when the builder was stopped for the account move: plugin layout, hook scripts, lib and tests written, unreviewed and NOT run; the builder was mid-way through plugins/claude-code/lib/registry.js. The install-registry hook must ship OFF by default until D-AO.",
+      "nextAction": "Resume on that branch from the brief: finish, run every test plain and under the Actions env, show the Stop hook's block and allow JSON by hand, open the PR, independent review, arm on green."
+    },
+    {
+      "id": "build-gt-d4",
+      "kind": "branch",
+      "owner": "any session",
+      "title": "GT-D.4 test-integrity (reward-hacking) rules in fake-fix-detector",
+      "ref": "branch feat/d4-test-integrity (empty); brief docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md",
+      "state": "Not started (the builder was stopped before writing anything).",
+      "nextAction": "Build from the brief: rules plus control pairs, precision corpus at ceilings, determinism check; PR, review, arm."
+    },
+    {
+      "id": "build-gt-3-12-part1",
+      "kind": "branch",
+      "owner": "any session",
+      "title": "GT-3.12 part 1: scan budget on /api/scan/run and the v1 API with an honest partial",
+      "ref": "branch fix/gt-3.12-budget-paid-and-v1 (empty); brief docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md",
+      "state": "Not started (the builder ended before writing anything).",
+      "nextAction": "Build from the brief; control pair per surface; PR, review, arm."
+    },
+    {
+      "id": "build-gt-p4a",
+      "kind": "branch",
+      "owner": "any session",
+      "title": "GT-P.4a CLAUDE.md as a short current-truth rulebook",
+      "ref": "branch docs/gt-p4a-rulebook (empty); brief docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md",
+      "state": "Not started (the builder ended before writing anything). Craig 2026-10-27: once all pins have saved, make sure all md's and doctrine are up to date — this and GT-P.4b are that pass.",
+      "nextAction": "After the handoff PR merges: run docs-audit and session-end-docs, then build GT-P.4a from the brief, then GT-P.4b (DOCTRINE, ENGINEERING_STANDARD)."
+    },
+    {
+      "id": "decision-account-move-2026-10-27",
+      "kind": "decision",
+      "owner": "any session",
+      "title": "Account move ccantynz → ccantyusa (ccantynz usage exhausted)",
+      "ref": "docs/handoff/HANDOFF_2026-10-27_ccantynz.md; docs/handoff/CHATLOG_2026-10-04_to_27_ccantynz.md; docs/handoff/audits/PRE-PUBLICATION-AUDIT-2026-10-27.md; docs/plans/GROWTH-PLAN-2026-10-27.md; Craig 2026-10-27 'All pinned sessions must save chat history, plans, artefacts and handoffs'",
+      "state": "This session saved its chat log, plan, audit, briefs and the WIP branch to the repo. The GT-D.10 questions to the Gluecron session were sent from the old account; its reply does not reach the new one.",
+      "nextAction": "New account: read the handoff note first; re-send the GT-D.10 questions to the Gluecron session; recreate the pinned sessions; then the doc-hygiene pass Craig asked for."
     }
   ]
 }
