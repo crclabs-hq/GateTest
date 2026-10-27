@@ -1010,13 +1010,18 @@ describe('getQueueStats', () => {
       { status: 'done', n: 40, oldest_age_s: 90000 },
       { status: 'dead', n: 2, oldest_age_s: 500 },
     ];
-    const s = await getQueueStats(sql);
-    assert.deepStrictEqual(s, { queued: 3, running: 1, done: 40, dead: 2, oldest_queued_age_s: 120 });
+    const { slots, ...counts } = await getQueueStats(sql);
+    assert.deepStrictEqual(counts, { queued: 3, running: 1, done: 40, dead: 2, oldest_queued_age_s: 120 });
+    // This fake answers every statement with the status rows, so the slot read
+    // gets an answer it cannot parse: NOT CHECKED, never zeros (GT-3.15;
+    // tests/scan-queue-slot-usage.test.js has the slot assertions).
+    assert.strictEqual(slots.checked, false);
   });
 
   it('empty queue → zeros and null age', async () => {
-    const s = await getQueueStats(async () => []);
-    assert.deepStrictEqual(s, { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null });
+    const { slots, ...counts } = await getQueueStats(async () => []);
+    assert.deepStrictEqual(counts, { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null });
+    assert.strictEqual(slots.checked, false, 'no row from the slot read is not "0 slots held"');
   });
 
   it('requires sql', async () => {

@@ -118,6 +118,60 @@ export function readinessFromSecrets(s: SecretsFacts): ReadinessFacts {
 
 // ── gate path: worker, queue, git-host deliveries ─────────────────────────
 
+/**
+ * GT-3.15 — the hosted-scan capacity read: what scan-queue-store.js
+ * readSlotUsage returns (the ONE definition, shared with getQueueStats and so
+ * /api/status). `state` tells a busy queue at the cap ("at_cap": every slot
+ * held by a LIVE worker) from a slot held by a dead worker ("dead_worker":
+ * heartbeat older than the store's stale window). Field names are the store's.
+ */
+export type SlotState = "idle" | "busy" | "at_cap" | "draining" | "dead_worker";
+export interface SlotUsage {
+  checked: true;
+  state: SlotState;
+  /** The cap N (GATETEST_SCAN_CONCURRENCY, read by the store). */
+  cap: number;
+  held: number;
+  live: number;
+  dead_worker_slots: number;
+  over_cap_live: number;
+  /** Age of the oldest held slot's heartbeat; null only when nothing is held. */
+  oldest_heartbeat_age_s: number | null;
+  stale_after_s: number;
+  heartbeat_every_s: number;
+  due_waiting: number;
+  /** Due jobs the next worker tick would defer because no slot can be claimed. */
+  deferred_at_cap: number;
+  /** The store's one-sentence description of this read. */
+  summary: string;
+}
+
+const SLOT_STATES: ReadonlySet<string> = new Set(["idle", "busy", "at_cap", "draining", "dead_worker"]);
+
+export interface SlotCell {
+  /** dead-worker is a slot nobody is beating; busy is a queue at (or held to) its cap; not-checked is a read that did not happen. */
+  kind: "ok" | "busy" | "dead-worker" | "not-checked";
+  text: string;
+}
+
+/**
+ * How the Overview words the slot read. A read that failed, cannot tell, or is
+ * malformed is NOT CHECKED with its reason — never "0 of N" (Doctrine #1). A
+ * queue at the cap is "busy" and never "dead-worker": that verdict comes only
+ * from the store's own `dead_worker` state.
+ */
+export function slotCell(raw: PanelRead<SlotUsage> | undefined): SlotCell {
+  const read = checkedRead(raw);
+  if (read.state !== "ok") return { kind: "not-checked", text: `Slots not checked — ${read.reason}` };
+  const v = read.value;
+  const numbers = [v.cap, v.held, v.live, v.dead_worker_slots, v.deferred_at_cap];
+  if (!SLOT_STATES.has(String(v.state)) || !numbers.every((n) => Number.isInteger(n) && n >= 0) || typeof v.summary !== "string" || v.summary === "") {
+    return { kind: "not-checked", text: "Slots not checked — the slot read came back malformed" };
+  }
+  const kind = v.state === "dead_worker" ? "dead-worker" : v.state === "at_cap" || v.state === "draining" ? "busy" : "ok";
+  return { kind, text: `Slots: ${v.summary}` };
+}
+
 /** One aggregate row over scan_queue, parsed. */
 export interface QueueFacts {
   /** Latest started_at / completed_at — the worker's own footprint. */
@@ -133,6 +187,12 @@ export interface QueueFacts {
   oldestRunningSeconds: number | null;
   doneInWindow: number;
   deadInWindow: number;
+  /**
+   * Hosted-scan slot usage (GT-3.15): its own read, so a slot read that fails never turns the counts above into
+   * "failed". The server always sets it; a payload without it (an older server, a fixture) is worded "not checked"
+   * by slotCell, never as zero slots held.
+   */
+  slots?: PanelRead<SlotUsage>;
 }
 
 export interface WorkerFacts extends QueueFacts {
