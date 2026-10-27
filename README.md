@@ -254,7 +254,7 @@ or `.gatetest.json` (the flag wins when both are set):
 { "reportOnlyUntil": "2026-10-15" }
 ```
 
-`--strict` wins over either. Every surface says which mode ran and why: the console line ("report-only until 2026-10-15 (19 days left) — findings are shown, nothing blocks"), `--format json`'s `enforcing` / `reportOnlyUntil` fields, and the PR comment, whose grade badge never wears the same green tick as a real pass when a finding would have blocked under enforcement. An invalid date is a usage error (exit 2, UTC ISO dates only); a date that has already passed prints one warning and enforces. `gatetest baseline --init` suggests a date 14 days out.
+`--strict` wins over either. Every surface says which mode ran and why: the console line ("report-only until 2026-10-15 (19 days left) — findings are shown, nothing blocks"), `--format json`'s `enforcing` / `reportOnlyUntil` fields, and the PR comment, which headlines "Not checked" with no grade (a report-only run is not a pass, and a grade is only given to a full, enforced scan). `gatetest grade` follows the same rule: it prints `<letter> <score>` for a full, enforced scan and nothing on stdout for a report-only run, a run cut short by `--budget`, or a missing report, with one "not checked" line on stderr saying why — so the Action's `grade` and `score` outputs are empty for them, and a `threshold` is not evaluated (the step logs a warning that the grade gate did not run). An invalid date is a usage error (exit 2, UTC ISO dates only); a date that has already passed prints one warning and enforces. `gatetest baseline --init` suggests a date 14 days out.
 
 ### Testing pages behind a login — authenticated crawl
 

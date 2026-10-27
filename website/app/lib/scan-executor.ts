@@ -566,9 +566,11 @@ export async function runScanJob(params: {
   if (scanId) {
     try {
       const sql = getDb();
-      const score = result.totalIssues === 0
-        ? 100
-        : Math.max(0, 100 - result.totalIssues * 5);
+      // A budget-cut, fallback or report-only scan stores NO score: both badge
+      // routes read this column and would print a letter over a subset (GT-F.15).
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { scoreForStorage } = require("./gate-verdict") as { scoreForStorage: (r: unknown) => number | null };
+      const score = scoreForStorage(result);
       const dbStatus = result.status === "complete" && !result.error ? "completed" : "failed";
       const resultsJson = JSON.stringify(result.modules);
       const modulesRun = result.modules.map((m) => m.name);

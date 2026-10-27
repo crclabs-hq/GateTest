@@ -232,3 +232,206 @@ describe('host callbacks never headline a fallback or a cut as Passed', () => {
     assert.equal(buildGluecronPayload({ repository: 'o/r', sha: 'abc', scanResult: full() }).summary, '1 module passed, 0 issues');
   });
 });
+
+// ── Review follow-up (PR 7303, REQUEST_CHANGES) ─────────────────────────────
+
+const { loadTsRoute } = require('./helpers/load-ts-route');
+const slack = require('../website/app/lib/slack-notifier');
+
+const REPO_ROOT = path.join(__dirname, '..');
+const readRepo = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+/** A ScanResult as the engine returns it (the fields the verdict helpers read). */
+function scanResult({ gateStatus = 'PASSED', budget = null, engine = 'cli', totalIssues = 0 } = {}) {
+  return { status: 'complete', engine, totalIssues, modules: [{ name: 'a', issues: totalIssues }], engineMeta: { gateStatus, deferred: [], budget } };
+}
+const CUT_RESULT = () => scanResult({ gateStatus: 'PARTIAL', budget: BUDGET_CUT });
+
+describe('gate-verdict.js — scoreForStorage: a cut scan stores no score', () => {
+  it('a budget-cut scan with ZERO issues stores null (it was an A+ before)', () => {
+    assert.equal(gv.scoreForStorage(CUT_RESULT()), null);
+    assert.equal(gv.scoreForStorage(scanResult({ gateStatus: 'NOT_CHECKED', budget: BUDGET_ZERO })), null);
+  });
+  it('a report-only scan and an engine-fallback scan store null too', () => {
+    assert.equal(gv.scoreForStorage(scanResult({ gateStatus: 'REPORT_ONLY' })), null);
+    assert.equal(gv.scoreForStorage(scanResult({ engine: 'fallback' })), null);
+  });
+  it('a cut scan that also blocked stores null (the grade would score a subset)', () => {
+    assert.equal(gv.scoreForStorage(scanResult({ gateStatus: 'BLOCKED', budget: BUDGET_CUT, totalIssues: 3 })), null);
+  });
+  it('control: a full scan still stores its score', () => {
+    assert.equal(gv.scoreForStorage(scanResult()), 100);
+    assert.equal(gv.scoreForStorage(scanResult({ gateStatus: 'BLOCKED', totalIssues: 3 })), 85);
+    assert.equal(gv.scoreForStorage(scanResult({ totalIssues: 40 })), 0);
+  });
+  it('scan-executor stores the score through scoreForStorage, not its own 100 - 5n', () => {
+    const src = readRepo('website/app/lib/scan-executor.ts');
+    assert.match(src, /scoreForStorage\(result\)/);
+    assert.doesNotMatch(src, /100 - result\.totalIssues \* 5/);
+  });
+});
+
+describe('the two badge routes never render a letter for a cut scan', () => {
+  class FakeResponse { constructor(body, init) { this.body = body; this.init = init; } }
+  const nextServer = { NextResponse: FakeResponse, NextRequest: class {} };
+  const badgeSvg = () => loadTsRoute('app/lib/badge-svg.ts');
+  const dbWith = (rows) => ({ getDb: () => async () => rows });
+
+  function ownerRepoGet(rows) {
+    const route = loadTsRoute('app/badge/[owner]/[repo]/route.ts', {
+      'next/server': nextServer,
+      '@/app/lib/db': dbWith(rows),
+      '@/app/lib/badge-svg': badgeSvg(),
+    });
+    return route.GET({}, { params: Promise.resolve({ owner: 'o', repo: 'r' }) });
+  }
+  function apiBadgeGet(rows) {
+    const route = loadTsRoute('app/api/badge/[repo]/route.ts', {
+      'next/server': nextServer,
+      '../../../lib/db': dbWith(rows),
+      '../../../lib/badge-svg': badgeSvg(),
+    });
+    return route.GET({ nextUrl: { searchParams: new URLSearchParams('repo=o/r') } });
+  }
+  const noScore = [{ score: null, results: [{ name: 'a', issues: 0 }], completed_at: new Date().toISOString() }];
+  const withScore = [{ score: 100, results: [{ name: 'a', issues: 0 }], completed_at: new Date().toISOString() }];
+
+  it('/badge/:owner/:repo: a scan with no stored score reads "partial / not checked", no letter, no issue count', async () => {
+    const svg = (await ownerRepoGet(noScore)).body;
+    assert.match(svg, /partial \/ not checked/);
+    assert.doesNotMatch(svg, />(?:A\+|A|A-|B\+|B|B-|C\+|C|C-|D\+|D|D-|F)</);
+    assert.doesNotMatch(svg, /scored|issues? ·/);
+  });
+  it('/badge/:owner/:repo: control — a full scan still shows its letter and score', async () => {
+    const svg = (await ownerRepoGet(withScore)).body;
+    assert.match(svg, />A\+</);
+    assert.match(svg, /scored A\+ \(100\/100\)/);
+    assert.doesNotMatch(svg, /partial \/ not checked/);
+  });
+  it('/api/badge/:repo: a scan with no stored score reads "partial / not checked", no letter', async () => {
+    const svg = (await apiBadgeGet(noScore)).body;
+    assert.match(svg, /partial \/ not checked/);
+    assert.doesNotMatch(svg, /A\+|\(100\)/);
+  });
+  it('/api/badge/:repo: control — a full scan still shows its letter', async () => {
+    const svg = (await apiBadgeGet(withScore)).body;
+    assert.match(svg, /A\+ \(100\)/);
+    assert.doesNotMatch(svg, /partial/);
+  });
+  it('no scan at all is still "needs account scan" / "not scanned", not "partial"', async () => {
+    assert.match((await ownerRepoGet([])).body, /needs account scan/);
+    assert.match((await apiBadgeGet([])).body, /not scanned/);
+  });
+  it('neither route filters out the latest scan for having no score (an older A+ must not stand in for it)', () => {
+    for (const rel of ['website/app/badge/[owner]/[repo]/route.ts', 'website/app/api/badge/[repo]/route.ts']) {
+      assert.doesNotMatch(readRepo(rel), /score IS NOT NULL/, rel);
+    }
+  });
+  it('the words come from the one helper', () => {
+    assert.equal(gv.ungradedBadgeText(), 'partial / not checked');
+  });
+});
+
+describe('Slack never says "Clean" or prints a grade for a cut or report-only run', () => {
+  const text = (r) => JSON.stringify(slack.buildScanCompleteBlocks(r));
+  const base = { repo_url: 'o/r', tier: 'quick', totalIssues: 0, duration: 1000, modules: [{ name: 'a', status: 'passed' }], healthScore: { grade: 'A', score: 100 } };
+  it('a budget-cut run with 0 issues reads the partial sentence, no Clean, no Health line', () => {
+    const t = text({ ...base, partial: { status: 'PARTIAL', sentence: gv.partialSentence(CUT_RESULT()) } });
+    assert.match(t, /Partial: 4 of 10 modules ran/);
+    assert.doesNotMatch(t, /Clean|Health|white_check_mark/);
+  });
+  it('an engineMeta-carrying result and an engine-fallback result are the same', () => {
+    for (const r of [CUT_RESULT(), scanResult({ engine: 'fallback' })]) {
+      const t = text({ ...base, ...r, healthScore: base.healthScore });
+      assert.doesNotMatch(t, /Clean|Health/);
+      assert.match(t, /not a pass/);
+    }
+  });
+  it('a report-only run reads "Not checked", no Clean, no Health line', () => {
+    const t = text({ ...base, ...scanResult({ gateStatus: 'REPORT_ONLY' }), healthScore: base.healthScore });
+    assert.match(t, /Not checked/);
+    assert.doesNotMatch(t, /Clean|Health/);
+  });
+  it('a cut run WITH findings keeps the finding count and still says partial', () => {
+    const t = text({ ...base, totalIssues: 2, partial: { status: 'PARTIAL', sentence: gv.partialSentence(CUT_RESULT()) } });
+    assert.match(t, /2 issue\(s\) found/);
+    assert.match(t, /Partial:/);
+  });
+  it('control: a full clean run still says Clean and keeps its Health line', () => {
+    const t = text(base);
+    assert.match(t, /Clean/);
+    assert.match(t, /Health:\*? .*A \(100\/100\)/);
+  });
+  it('the plain-text fallback of a cut run is not "clean" either (control: a full run is)', async () => {
+    const posted = [];
+    const https = require('https');
+    const orig = https.request;
+    https.request = (_options, cb) => {
+      const req = new EventEmitter();
+      req.write = (b) => posted.push(JSON.parse(b));
+      req.end = () => { const res = new EventEmitter(); res.statusCode = 200; cb(res); res.emit('data', Buffer.from('ok')); res.emit('end'); };
+      req.setTimeout = () => {};
+      req.destroy = () => {};
+      return req;
+    };
+    try {
+      await slack.notifyScanComplete({ ...base, partial: { status: 'PARTIAL', sentence: 'x' } }, { webhookUrl: 'https://hooks.slack.test/x' });
+      await slack.notifyScanComplete(base, { webhookUrl: 'https://hooks.slack.test/x' });
+    } finally {
+      https.request = orig;
+    }
+    assert.equal(posted.length, 2);
+    assert.doesNotMatch(posted[0].text, /clean/i);
+    assert.match(posted[0].text, /partial \/ not checked/);
+    assert.match(posted[1].text, /is clean!/);
+  });
+  it('the v1 scan route hands Slack the cut (partial) it needs', () => {
+    assert.match(readRepo('website/app/api/v1/scan/route.ts'), /partial: partialSummaryOf\(result\)/);
+  });
+});
+
+describe('action.yml and the CLI docs state the `grade` contract (Sync Rule)', () => {
+  const action = readRepo('action.yml');
+  it('the grade output description says it is empty for report-only and budget-cut runs', () => {
+    const d = action.match(/\n {2}grade:\n {4}description: '([^\n]+)'/);
+    assert.ok(d, 'grade output description not found');
+    assert.match(d[1], /report-only/);
+    assert.match(d[1], /--budget/);
+  });
+  it('a set threshold with no grade logs a ::warning:: and never fails the step, for a cut AND a report-only run', () => {
+    const enforce = action.match(/- name: Enforce gate verdict[\s\S]+$/)[0];
+    const branch = enforce.match(/elif \[ -n "\$THRESHOLD" \]; then[\s\S]+?esac/);
+    assert.ok(branch, 'no elif branch for threshold-without-grade');
+    assert.match(branch[0], /budget-cut\)[\s\S]*::warning title=GateTest grade gate did not run::[^\n]*cut short by --budget/);
+    assert.match(branch[0], /report-only\)[\s\S]*::warning title=GateTest grade gate did not run::[^\n]*report-only/);
+    assert.match(branch[0], /\*\)[\s\S]*no grade was computed/);
+    assert.doesNotMatch(branch[0], /FAIL=1/, 'the grade gate must not fail on a missing grade');
+  });
+  it('control: a present grade is still compared and can still fail', () => {
+    const enforce = action.match(/- name: Enforce gate verdict[\s\S]+$/)[0];
+    assert.match(enforce, /\[ -n "\$THRESHOLD" \] && \[ -n "\$GRADE" \]/);
+    assert.match(enforce, /is below threshold[^\n]*\n\s*FAIL=1/);
+  });
+  it('the grade step reads the reason back as the grade-withheld output, and gradeMain writes the token it greps', () => {
+    assert.match(action, /grade-withheld=\$WITHHELD/);
+    const run = (r) => {
+      const dir = makeTempDir('gt-f15-token-');
+      fs.writeFileSync(path.join(dir, 'r.json'), JSON.stringify(r));
+      let err = '';
+      gradeMain(['--report', 'r.json'], { cwd: dir, stdout: { write() {} }, stderr: { write: (s) => { err += s; } } });
+      return err;
+    };
+    assert.match(run(report({ gateStatus: 'REPORT_ONLY', enforcing: false })), /not checked \(report-only\)/);
+    assert.match(run(report({ gateStatus: 'PARTIAL', budget: BUDGET_CUT })), /not checked \(budget-cut\)/);
+    assert.equal(run(report()), '');
+  });
+  it('--help and the README state the contract; README no longer says "Not enforced" / a grade badge', () => {
+    const help = readRepo('bin/gatetest.js');
+    assert.match(help, /NOTHING on\s+stdout for a report-only run, a run cut/);
+    const readme = readRepo('README.md');
+    assert.match(readme, /headlines "Not checked" with no grade/);
+    assert.match(readme, /`gatetest grade` follows the same rule/);
+    assert.doesNotMatch(readme, /grade badge never wears/);
+    assert.doesNotMatch(readme, /Not enforced/);
+  });
+});

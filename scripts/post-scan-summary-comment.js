@@ -552,7 +552,9 @@ function gradeMain(argv = [], deps = {}) {
   // A cut or report-only run has no grade (GT-F.15): print nothing, say why.
   const withheld = gradeWithheldReason({ ...(report?.summary || {}), gateStatus: report?.gatetest?.gateStatus });
   if (withheld) {
-    stderr.write(`[gatetest grade] not checked: the run was ${withheld === 'REPORT_ONLY' ? 'report-only (the gate was not applied)' : 'cut short by --budget'} — no grade computed\n`);
+    // The parenthesised token is the contract action.yml's grade step greps:
+    // "report-only" or "budget-cut" (it becomes the grade-withheld step output).
+    stderr.write(`[gatetest grade] not checked (${withheld === 'REPORT_ONLY' ? 'report-only' : 'budget-cut'}): the run was ${withheld === 'REPORT_ONLY' ? 'report-only (the gate was not applied)' : 'cut short by --budget'} — no grade computed\n`);
     return 0;
   }
   const g = computeGrade(report);
