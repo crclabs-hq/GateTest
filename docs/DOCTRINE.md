@@ -149,10 +149,12 @@ predated the edit that added an undeclared env var, and CI's self-scan blocked
 on it. "It passed for me" is only evidence about the environment it ran in and
 the moment it ran.
 
-**Method.** The sweep in the Bible runs the fast suite twice — plain and under
-the Actions environment (the Gluecron merge gate's runner exports
-`GITHUB_ACTIONS=true` into every step, so that is still the environment that
-decides) — and runs the quick self-scan **last**, before every push. A rule
+**Method.** The merge gate runs the fast suite once, under the Actions
+environment (`GITHUB_ACTIONS=true`, the environment that decides — since
+2026-10-27, GT-1.2, after a measured run showed plain and Actions results
+identical on every file; `tests/reporter-auto-attach.test.js` pins the one
+env-keyed behaviour from both sides). Locally either mode is fine; run the
+quick self-scan **last**, before every push. A rule
 change also runs the real-world corpus: locally, or by dispatching the
 Gluecron "Precision corpus — Nightly" (`.gluecron/workflows/precision.yml`)
 on the branch before merge and citing the run — the merge gate does not run
