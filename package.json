@@ -14,6 +14,7 @@
     "bin/",
     "src/",
     "lib/",
+    "plugins/claude-code/",
     "scripts/ai-ci-fixer.js",
     "scripts/post-inline-suggestions.js",
     "scripts/post-scan-summary-comment.js",
