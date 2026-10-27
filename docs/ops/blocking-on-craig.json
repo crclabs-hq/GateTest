@@ -266,6 +266,16 @@
                               "where": "https://github.com/crclabs-hq/GateTest/settings/actions",
                               "priority": 2,
                               "done": false
+                    },
+                    {
+                              "id": "d-ar-app-permission-gaps",
+                              "title": "Decide D-AR: close four undeclared GitHub App permission gaps in code, or add actions:read and actions:write to the App",
+                              "since": "2026-10-27",
+                              "unblocks": "GT-F.87 and the marketplace-sync test's KNOWN_UNDECLARED list (PR 7302, open): the test that checks the App's declared permissions against every GitHub call in the code found one workflow dispatch that needs actions:write when the ci-fix route's token falls back to an App installation token, and three actions reads in the remote AI fixer workflow that need actions:read. Declaring a permission changes what the App asks every customer to grant (Boss Rule 8 and 9), so only Craig chooses; closing the calls in code changes nothing a customer sees.",
+                              "step": "Answer D-AR in docs/plans/build-plan.json. Recommendation: in code, no App change (ci-fix uses only the operator token, and the remote fixer's App-token path is retired). If you choose to add actions:read and actions:write instead, that is an App settings change on github.com plus the listing and install page in the same commit (docs/marketplace/CRAIG-PRE-SUBMIT-CHECKLIST.md). Craig answered D-AO, D-AP and D-AQ on 2026-10-27; none of them had an item in this file.",
+                              "where": "Reply in the session, or edit D-AR in docs/plans/build-plan.json; the App itself is at https://github.com/settings/apps (App 3766251) only if you choose to add permissions",
+                              "priority": 2,
+                              "done": false
                     }
           ]
 }
