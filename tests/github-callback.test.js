@@ -1074,7 +1074,8 @@ describe('GT-3.1 — a budget-cut scan is described as partial on every GitHub t
 
   it('the PR comment wears the non-green mark and names the budget, not an engine fallback', () => {
     const body = buildMarkdownComment('o/r', 'abc1234def', budgetResult('PARTIAL', 35, 42), null, 'strict');
-    assert.match(body, /## ◐ GateTest — Passed — partial scan \(time budget ran out, 7 of 42 modules not checked\)/);
+    assert.match(body, /## ◐ GateTest — Partial scan, not a pass — 35 of 42 modules ran, 7 not checked \(time budget\)/);
+    assert.doesNotMatch(body.split('\n')[0], /Passed/, 'a cut run never says Passed in its headline');
     assert.match(body, /> ◐ Partial: 35 of 42 modules ran and none blocked; 7 never started before the 240s budget ran out — this is not a pass\./);
     assert.doesNotMatch(body, /engine fallback|All checks passed/);
     const nc = buildMarkdownComment('o/r', 'abc1234def', budgetResult('NOT_CHECKED', 0, 42), null, 'strict');

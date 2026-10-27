@@ -17,20 +17,31 @@
  *   completed:
  *     {
  *       id, status: "completed", url, suite, createdAt, completedAt,
- *       healthScore?: 73,             // (Phase 2 — not wired yet)
+ *       healthScore?: 73,             // (Phase 2 — not wired yet; never on a partial scan)
  *       summary: { errors, warnings, info, modulesRun, durationMs },
  *       findings: [
  *         { module, severity, title, body, file?, line? },
  *         ...
- *       ]
+ *       ],
+ *       checked: "full" | "partial" | "not_checked",
+ *       partial: null | { status: "PARTIAL"|"NOT_CHECKED", ran, intended,
+ *                         deferred, seconds, sentence }
  *     }
+ *   `status: "completed"` means the scan stopped, not that it covered the
+ *   suite. When the scan-time budget cut it short, `checked` is "partial"
+ *   (some modules never started) or "not_checked" (none did) and `partial`
+ *   carries the numbers and the one sentence every other surface prints;
+ *   `findings` then lists only what the modules that ran found, and an empty
+ *   list is NOT a pass. `checked: "full"` with `partial: null` is the
+ *   unchanged, uncut run (GT-3.12).
  *
  *   not_checked (KI #113 Phase 2 — an `api`-host row the worker could not
  *   execute honestly, e.g. a bare website URL needing an unconfigured
  *   browser runtime; Doctrine #1's third state, never folded into
  *   "completed" with zero findings):
  *     { id, status: "not_checked", url, suite, createdAt, completedAt,
- *       reason: "web-runtime:not-configured", findings: [] }
+ *       reason: "web-runtime:not-configured", findings: [],
+ *       checked: "not_checked", partial: null }
  *
  *   failed:
  *     { id, status: "failed", url, suite, createdAt, error: "..." }
@@ -137,7 +148,18 @@ export async function GET(req: NextRequest, ctx: Ctx) {
     response.completedAt = row.completed_at || row.updated_at;
     response.summary = result.summary || null;
     response.findings = Array.isArray(result.findings) ? result.findings : [];
-    if (typeof result.healthScore === "number") {
+    // The cut, read from the engine's own verdict stored with the result
+    // (engineMeta.gateStatus), through the one function every surface uses.
+    // A cut run carries no health score: a grade over modules that never
+    // started is a grade for a scan that did not happen.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { partialSummaryOf, checkedOf } = require("@/app/lib/gate-verdict") as {
+      partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
+      checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
+    };
+    response.checked = checkedOf(result);
+    response.partial = partialSummaryOf(result);
+    if (typeof result.healthScore === "number" && response.partial === null) {
       response.healthScore = result.healthScore;
     }
   } else if (publicStatus === "not_checked") {
@@ -149,6 +171,8 @@ export async function GET(req: NextRequest, ctx: Ctx) {
     response.reason = result.reason || null;
     response.findings = [];
     response.summary = null;
+    response.checked = "not_checked";
+    response.partial = null;
   } else if (publicStatus === "failed") {
     response.error = result.error || row.last_error || row.error_message || "Scan failed";
   }
