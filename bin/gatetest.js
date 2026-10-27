@@ -777,8 +777,15 @@ async function main() {
     const generator = new ClaudeMdGenerator(projectRoot, { siteUrl });
     const outPath = await generator.generateAndWrite();
     console.log(`\n[GateTest] CLAUDE.md generated at: ${outPath}`);
-    console.log('[GateTest] Hooks installed at: .claude/settings.json');
+    const hooks = generator.settingsReport;
+    // "Installed" only when settings.json was actually written; an unparseable one is left
+    // untouched, and a run that did not install the hooks must not say it did (or exit 0).
+    if (hooks && hooks.status === 'written') console.log('[GateTest] Hooks installed at: .claude/settings.json');
     console.log('[GateTest] Scan script created: gatetest-scan.js\n');
+    if (!hooks || hooks.status !== 'written') {
+      console.error(`[GateTest] Hooks NOT installed: ${hooks ? hooks.reason : 'settings.json was not written'}\n`);
+      process.exit(1);
+    }
     return;
   }
 

@@ -127,6 +127,29 @@ describe('gatetest --init-claude-md writes the plugin\'s hooks (one definition)'
     assert.doesNotThrow(() => new (require('node:vm').Script)(scan), 'and still parses');
   });
 
+  it('N1, through the CLI: an unparseable settings.json is not "installed" - no success line, exit 1; control: a valid one says installed, exit 0', () => {
+    const cli = path.join(__dirname, '..', 'bin', 'gatetest.js');
+    const runCli = (dir) => spawnSync(process.execPath, [cli, '--init-claude-md', '--project', dir], {
+      encoding: 'utf8', timeout: 60000, env: { ...process.env, GATETEST_NO_TELEMETRY: '1' },
+    });
+    const broken = project();
+    const text = '{\n  // my rules\n  "permissions": { "allow": ["Bash(npm test)",], },\n}\n';
+    h.write(broken, '.claude/settings.json', text);
+    const bad = runCli(broken);
+    assert.equal(bad.status, 1, `${bad.stdout}${bad.stderr}`);
+    assert.ok(!/Hooks installed/.test(bad.stdout + bad.stderr), 'no success line for a run that did not install the hooks');
+    assert.match(bad.stderr, /Hooks NOT installed: .*left untouched: it is not valid JSON/);
+    assert.equal(fs.readFileSync(path.join(broken, '.claude', 'settings.json'), 'utf8'), text, 'and the file is byte-identical');
+    assert.ok(fs.existsSync(path.join(broken, 'CLAUDE.md')), 'the rest of the init still ran');
+
+    const good = project();
+    const ok = runCli(good);
+    assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
+    assert.match(ok.stdout, /Hooks installed at: \.claude\/settings\.json/);
+    assert.ok(readJson(path.join(good, '.claude', 'settings.json')).hooks.Stop, 'the hooks really are there');
+    assert.ok(!/NOT installed/.test(ok.stdout + ok.stderr));
+  });
+
   it('mergeHooks: a group is "ours" only by a GateTest marker (control pair)', () => {
     assert.equal(isOwnGroup({ hooks: [{ command: 'node "/x/plugins/claude-code/scripts/stop.js"' }] }), true);
     assert.equal(isOwnGroup({ hooks: [{ command: 'node scripts/stop.js' }] }), false);
