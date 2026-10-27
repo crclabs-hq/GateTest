@@ -19,16 +19,17 @@ Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge g
 - **Marketplace (D-AH):** publisher verification for crclabs-hq pending GitHub's review; App billing off during the build-out; listing Free-only.
 
 ## In flight
-Nothing of this session's is open apart from this ledger PR (docs/ledger-gt04-gt311).
+- PR 7155 (plan/gt-p3-fold, GT-P.3): `docs/THE-FIFTY.md` is a stub, the 51 moves and the 54 closed Known Issue rows are in `docs/HISTORY.md`, every open ROADMAP row names its GT item. Its gate is green; it is held by Gluecron's static security scan flagging prose in docs/HISTORY.md (Gluecron fix #7159, awaiting Craig). On merge, set GT-P.3 to done with its merge sha.
+- PR 7170 (ci/gt-p5-docs-audit, GT-P.5): nightly docs audit, approved on 3f96617d and armed.
 
-GT-1.2 (one test pass in the merge gate) is in progress on branch ci/gt-1.2-one-test-pass: ci.yml runs the suite once under the Actions environment, with tests/reporter-auto-attach.test.js pinning the plain-env reporter decision.
+Merged 2026-10-27: 7139 and 7141 (token-secret and webhook fail-closed), 7163 (42bbdc47, GT-1.2: one suite step, 834 files and 16,909 tests in 219 s on run 572; gate 19.1 to 11.9 min), 7166 (verify-deploy plain-env pin).
 
 Merged 2026-10-26 evening, each with an independent review on the exact head and a green merge gate: 7101 (8b11f942, GT-3.10), 7103 (03ac2b60, GT-P.2 part 1), 7110 (06b5740c, verify-deploy ahead fix), 7112 (7b0a26c7, ledger), 7130 (197e37bb, GT-P.2 part 2: doc-truth tests, KNOWN_STALE empty), 7131 (dde41d0b, GT-3.11). Production served 8b11f942 at 20:23Z.
 
 **The merge train is on (GT-0.4, done).** 7131 was merged by the train two seconds after its run went green, onto a base that had moved, with no manual update-branch. Arm a PR and it merges itself; update-branch by hand only if one sits on "refused recently".
 
 ## Next actions, ranked
-1. GT-P.3: fold THE-FIFTY and the ROADMAP Known Issues into docs/plans/build-plan.json (THE-FIFTY and closed KIs move to HISTORY).
+1. GT-P.3: land the fold (branch plan/gt-p3-fold, see In flight), then mark it done. The drift items it fixed: GT-0.1, GT-0.6, GT-F.1 and GT-F.2 stay in_progress, each with the exact proof it waits on (regenerated docs/ops/CI-NUMBERS.md for the first two, a live Action run for F.1, the first scheduled mutation run for F.2).
 2. GT-P.4: the rulebook rewrite (CLAUDE.md short current truth; the KNOWN_RETIRED hits in tests/retired-names.test.js go with it).
 3. GT-P.5: nightly docs-audit workflow calling scripts/ops/doc-truth.js (also widen its bind and cited-path patterns per the 7130 review).
 4. GT-1.x (gate waste: install only what is needed, one test pass, parallel jobs, one self-scan), then GT-3.1/3.3, GT-4.x.
