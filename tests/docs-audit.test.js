@@ -395,7 +395,13 @@ describe('.gluecron/workflows/blocking-on-craig.yml runs the audit without a new
     // "Repository not found" and every living doc reads NOT CHECKED (run 636f55f2).
     if (/--unshallow/.test(run(audit_)) && !/^(read|write)$/.test(String((doc.permissions || {}).contents))) found.push('the job token cannot read the repo (permissions has no contents: read), so the unshallow fetch fails');
     // The job installs nothing; the cadence checker needs js-yaml (run 4c699da0: "Cannot find module").
-    if (!/js-yaml@\$\{YAML_V\}/.test(run(audit_)) || !/--ignore-scripts/.test(run(audit_)) || !/NODE_PATH=/.test(run(audit_))) found.push('the audit step does not provide js-yaml (lockfile version, scripts off, on NODE_PATH)');
+    const a = run(audit_);
+    const deps = (a.match(/^\s*DEPS="([^"]+)"$/m) || [])[1];
+    if (!deps || !a.includes('node scripts/ops/docs-audit-deps.js "$DEPS" js-yaml') || !/\(cd "\$DEPS" && npm ci [^)]*--ignore-scripts/.test(a) || !a.includes('export NODE_PATH="$DEPS/node_modules"')) found.push('the audit step does not provide js-yaml (lockfile hashes via npm ci, scripts off, the same prefix on NODE_PATH)');
+    if (/npm install/.test(a)) found.push('npm install does not check package-lock.json hashes; use npm ci in the prefix');
+    const fetchAt = a.indexOf('--unshallow');
+    const unsetAt = a.search(/unset GITHUB_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0/);
+    if (unsetAt < fetchAt || unsetAt > a.indexOf('docs-audit-deps.js')) found.push('the token is not unset between the fetch and the install');
     const crons = (doc.on.schedule || []).map((s) => s.cron);
     if (JSON.stringify(crons) !== JSON.stringify(['0 7 * * *'])) found.push(`schedule is ${JSON.stringify(crons)}: the audit reuses the one daily run`);
     return found;
@@ -419,6 +425,9 @@ describe('.gluecron/workflows/blocking-on-craig.yml runs the audit without a new
     assert.ok(violations(real.replace('Docs audit verdict', 'Docs audit renamed')).some((v) => /steps are/.test(v)));
     assert.ok(violations(real.replace('  contents: read\n', '')).some((v) => /contents: read/.test(v)));
     assert.ok(violations(real.replace(' --ignore-scripts', '')).some((v) => /provide js-yaml/.test(v)));
+    assert.ok(violations(real.replace('export NODE_PATH="$DEPS/node_modules"', 'export NODE_PATH="/elsewhere/node_modules"')).some((v) => /provide js-yaml/.test(v)));
+    assert.ok(violations(real.replace('npm ci --silent', 'npm install --silent')).some((v) => /npm install does not check/.test(v)));
+    assert.ok(violations(real.replace('          unset GITHUB_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0\n', '')).some((v) => /not unset/.test(v)));
   });
 
   it('the audit step is given only the token it needs to deepen a shallow checkout, and no other step gets a secret it does not use', () => {
