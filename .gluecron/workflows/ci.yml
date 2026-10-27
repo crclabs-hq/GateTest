@@ -277,6 +277,15 @@ jobs:
       - name: No module flags inert code (false-positive gate)
         run: node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js
 
+      # GT-3.16: the scan queue's own SQL (claim token, MAX_ATTEMPTS
+      # dead-letter, the scan_slots cap and its heartbeat, the concurrency
+      # races) against a throwaway PostgreSQL started by tests/helpers/pg-local.js.
+      # The unit suite only sees that SQL as text. GATETEST_REQUIRE_PG=1 turns
+      # "not checked: no PostgreSQL binaries" into a failure, so a runner image
+      # that loses the server package goes red here instead of passing quietly.
+      - name: Scan queue SQL holds on a real PostgreSQL
+        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/scan-queue-real-postgres.test.js
+
       # The pipelines `gatetest --ci-init` writes for customers (GitHub,
       # GitLab, CircleCI, Bitbucket, Gluecron), every shell line executed on
       # a fixture clone, plus a planted-credential control. Until 2026-10-15
