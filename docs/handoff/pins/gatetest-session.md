@@ -9,7 +9,7 @@ Note: the GateTest repo's default branch on Gluecron is `main` (lowercase).
 Live build plan: `docs/plans/build-plan.json` (reasons in `docs/BUILD-PLAN.md`) is the one register of the work and the decisions waiting on Craig; read its summary (`summarisePlan` in `src/core/build-plan.js`) after the ledger, pick the next item from it, and update it before ending the session. The ledger below keeps in-flight PR state only.
 
 ## Purpose
-Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge green PRs under the merge contract, and drive precision, recall, CI truth and the support agent forward — with builders and an independent reviewer, at most two agents at a time.
+Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge green PRs under the merge contract, and drive precision, recall, CI truth and the support agent forward — with builders and an independent reviewer, as many agents as the work needs (no fixed cap; Craig 2026-10-27).
 
 ## Where it stands (measured 2026-10-27 06:45Z)
 - Main is `9ef1eeff` on Gluecron (PR 7246 on top of `2e2a4eb5`). Every merge below had an independent review on the exact head (recorded on the PR) and a green merge gate. The merge train merged each once it was armed. Records: LEDGER `record-merge-pass-2026-10-27` and `record-merge-pass-2026-10-27b`.
@@ -66,5 +66,5 @@ The queue is `docs/ops/blocking-on-craig.json` (checked 2026-10-26; render with 
 - Full suite with CI's flags: `GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers node scripts/run-tests.js`; each test file gets its own TMPDIR and fails if it leaks.
 - Builders' long local runs die with container restarts: push every commit immediately; dispatch long corpus runs as Gluecron workflows.
 - Never dispatch the trainer workflow from a branch: it publishes to `flywheel/trainer-report`.
-- Usage doctrine: at most two agents at a time.
+- Usage doctrine: no fixed agent cap. Craig 2026-10-27: "we shouldnt have a two agent limit ive said many times if we need more agents then lets run them rather than starving production". Disjoint file sets, cheapest model that passes, no polling.
 - Support-agent money routing lesson: patching word lists kept opening escapes; whole-message templates plus the frozen money corpus guard (tests/support-money-escape.test.js) are what held.
