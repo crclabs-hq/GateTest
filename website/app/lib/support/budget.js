@@ -111,7 +111,7 @@ const TICKET_SUB_CAPS = Object.freeze({
  * messages the agent merely did not read must not use up the tickets for these (round 4 of PR 7291: after 100
  * not_understood messages, a personal-matter, complaint-shape, unread-symbols, commerce or one-word money message was
  * dropped to "e-mail us" because it shared the sub-cap). Details not listed here (no-confident-match, unread-words,
- * the model's own) are the sub-cap's.
+ * unread-shape - a bare number or a pictograph that is not money, round 6 of PR 7291 - and the model's own) are the sub-cap's.
  */
 const MONEY_ELIGIBLE_DETAILS = Object.freeze(['money-question', 'commerce-not-template', 'money-facts-only', 'personal-matter', 'complaint-shape', 'unread-symbols']);
 

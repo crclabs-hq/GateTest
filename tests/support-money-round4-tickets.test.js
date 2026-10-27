@@ -46,13 +46,15 @@ async function agentTurn(sql, deliver, message, i) {
 // -------------------------------------------------------------------------- 5
 describe('5. the money reserve: these files tickets after a not_understood flood', () => {
   const FLOOD = 100;
-  /** A letters-only suffix that makes a message unique without a digit (a digit is an unread symbol, which is a money case). */
+  /** A letters-only suffix that makes a message unique without a digit (a plain suffix keeps each message unique). */
   const letters = (n) => (n === 0 ? 'a' : (() => { let out = ''; for (let k = n; k > 0; k = Math.floor(k / 26)) out = String.fromCharCode(97 + (k % 26)) + out; return out; })());
 
   const MONEY_CASES = [
     ['personal-matter', 'about my plan'],
     ['complaint-shape', 'the report did not load for me and I never got it'],
-    ['unread-symbols', 'does the cli work on node 18 with 4 workers'],
+    // 'does the cli work on node 18 with 4 workers' was here until round 6 of PR 7291: a bare number is not an amount, so it is a plain
+    // not_understood question and files under that sub-cap (tests/support-money-round6.test.js, block 4). A currency amount still files as money:
+    ['unread-symbols', 'I was charged 29 NZD for the cli'],
     ['commerce-not-template', 'help with the full scan'],
     ['commerce-not-template', 'I\'m on continuous'],
     ['money-question', 'what does the refund page say about my scan'],

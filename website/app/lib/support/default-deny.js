@@ -42,8 +42,8 @@
  * sheet tomorrow is therefore a money topic until someone decides otherwise.
  */
 
-const { answerTemplate, PRICE_AMOUNT, unreadShape, wideSignal, foldMixedScript, despace, leetFold } = require('./money-signal');
-const { plainTemplate } = require('./intent');
+const { answerTemplate, PRICE_AMOUNT, unreadShape, extraSignal, foldMixedScript, despace, leetFold } = require('./money-signal');
+const { plainTemplate, foldForMatch } = require('./intent');
 const { SHEET, terms, factVocabulary, compoundWords, moneyQuestionTerms, GENERIC } = require('./facts');
 const { isCommerce } = require('./commerce');
 
@@ -277,9 +277,13 @@ function nonTemplateDenial(message) {
   if (moneyQuestionTerms(message).length > 0) return 'money-question';
   const read = despace(foldMixedScript(String(message || '').normalize('NFKC').replace(/\p{Cf}/gu, '')));
   if (isCommerce(read) || isCommerce(leetFold(read))) return 'commerce-not-template';
-  // Text the gate cannot read: an unexplained number or amount, a pictograph.
-  // (And the money signal again, so the gate stands without classify.)
-  if (unreadShape(read) || wideSignal(read) || wideSignal(leetFold(read))) return 'unread-symbols';
+  // Text the gate cannot read. A money SHAPE (a currency amount, sign or code, a money emoji, a money stem: the money signal again,
+  // so the gate stands without classify) may be a person's money case and files under the money reserve ('unread-symbols'). A bare
+  // number or a pictograph that is not money ("node 18 with 4 workers") is only text nothing explains: 'unread-shape', under the
+  // not_understood sub-cap, so a flood of plain questions with a digit in them cannot drain the reserve (round 6 of PR 7291).
+  const moneyShaped = (t) => extraSignal(t, foldForMatch(t), false);
+  if (moneyShaped(read) || moneyShaped(leetFold(read))) return 'unread-symbols';
+  if (unreadShape(read)) return 'unread-shape';
   if (complaintShape(read)) return 'complaint-shape';
   // The customer's own purchase, plan or account, or signing up: a person's, whatever facts matched.
   if (personalMatter(read)) return 'personal-matter';

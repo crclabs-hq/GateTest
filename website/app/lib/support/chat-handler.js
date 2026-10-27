@@ -67,6 +67,14 @@ const TICKET_REASONS = Object.freeze(['requested', 'money_action', 'unsupported_
 const SHORT_MESSAGE_WORDS = 2;
 
 /**
+ * One or two words and no number: it may be a money request in a word the agent does not read ("paise", "cashback"). A number makes it
+ * something else ("node 18", "port 8080"): only a currency amount is money, and that is read by triage before this (round 6 of PR 7291).
+ */
+function isShortMessage(message) {
+  return wordCount(message) <= SHORT_MESSAGE_WORDS && !/\p{N}/u.test(String(message || '').normalize('NFKC'));
+}
+
+/**
  * Greetings and acknowledgements, each of which says nothing and asks nothing, by script. Add a word, never a pattern;
  * saysNothing compares them in one form (askKey).
  */
@@ -202,7 +210,7 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
   if (filesTicket(result.handoff, message)) {
     if (replyTo) {
       if (await store.claimTicket(sql, { conversationId: conversation.id, now })) {
-        const caps = supportTicketCaps(env, ticketCapReason(result.handoff, { short: wordCount(message) <= SHORT_MESSAGE_WORDS }));
+        const caps = supportTicketCaps(env, ticketCapReason(result.handoff, { short: isShortMessage(message) }));
         if (!(await store.takeTicketSlot(sql, { ipKey, now, perIp: caps.perIp, global: caps.global, sub: caps.sub }))) {
           // Over a daily ticket cap: nothing is sent, the reply gives the address.
           await store.finishTicket(sql, { conversationId: conversation.id, filed: false });
@@ -303,4 +311,4 @@ async function handleChat({ body, session, clientIp, env, getSql, deliver, state
   return handleSupportMessage({ body, session, clientIp, env, sql: getSql(), deliver, fetch: fetchImpl, now });
 }
 
-module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, SHORT_MESSAGE_WORDS, ACKNOWLEDGEMENTS, saysNothing, filesTicket, ipKeyFor, statelessKeyFor, messageOf };
+module.exports = { handleChat, handleSupportMessage, handleStatelessMessage, supportAgentEnabled, AGENT_ENABLED_ENV, TICKET_REASONS, SHORT_MESSAGE_WORDS, isShortMessage, ACKNOWLEDGEMENTS, saysNothing, filesTicket, ipKeyFor, statelessKeyFor, messageOf };
