@@ -7,7 +7,9 @@
  *   3. Admin-auth'd manual trigger (for debugging)
  *
  * Responsibility:
- *   - Reclaim rows stuck in status='running' (> 5 minutes) via reclaimStuck
+ *   - Reclaim rows stuck in status='running' (older than the scan budget plus
+ *     its overrun margin, scan-queue-store.js STUCK_RUNNING_MINUTES) via reclaimStuck
+ *   - Defer (never claim) while GATETEST_SCAN_CONCURRENCY scans are in flight
  *   - Claim the next ready row via claimNextJob (FOR UPDATE SKIP LOCKED)
  *   - Run the scan via scan-executor.runScan
  *   - On success: markDone + host-aware callback

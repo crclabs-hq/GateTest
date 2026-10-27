@@ -9,9 +9,10 @@
  * scan executor, gluecron callback) is injected.
  *
  * v1 design (per E1):
- *   - Tick runs ONE job per invocation so a 60s Vercel function budget
- *     is never over-committed. The 1-minute cron drains the queue at
- *     ~60 jobs/hour steady state; inline kicks absorb bursts.
+ *   - Tick runs ONE job per invocation, and claims none while
+ *     GATETEST_SCAN_CONCURRENCY scans are already in flight. The 2-minute
+ *     cron plus inline kicks drain the queue; a scan may legitimately run
+ *     longer than one tick (scan-queue-store.js HOSTED_SCAN_BUDGET_MS).
  *   - Every call reclaims stuck rows first, so a previous tick that
  *     was killed mid-scan (Vercel cold-stop) can't permanently orphan
  *     a job.
@@ -347,6 +348,26 @@ async function runWorkerTick({
       '[scan-worker] reclaimStuck failed:',
       err && err.message ? err.message : err
     );
+  }
+
+  // Concurrency cap: do not start another scan while the box already runs
+  // `cap` of them (GATETEST_SCAN_CONCURRENCY, default 2). Checked after
+  // reclaimStuck so a dead worker's row cannot hold a slot. Reported as
+  // `deferred`, never `idle` — the queue has work, it is waiting for a slot
+  // (Doctrine #1). Fail-open: a failed count must not stop the queue.
+  if (typeof queueStore.countActiveRunning === 'function' && typeof queueStore.resolveScanConcurrency === 'function') {
+    try {
+      const cap = queueStore.resolveScanConcurrency(env);
+      const running = await queueStore.countActiveRunning(sql);
+      if (running >= cap) {
+        return { ok: true, deferred: true, reason: 'concurrency-cap', running, cap, reclaimed };
+      }
+    } catch (err) {
+      console.error(
+        '[scan-worker] concurrency check failed (continuing):',
+        err && err.message ? err.message : err
+      );
+    }
   }
 
   let job;
