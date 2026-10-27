@@ -23,7 +23,7 @@ const path = require('path');
 const lang = require('./test-integrity-lang');
 const { TITLE_BY_ID } = require('./test-integrity-catalog');
 
-const { prepareHunk, changeRun, matchWithRaw, tokensOf, removedLineBag, consumeFromBag } = lang;
+const { prepareHunk, changeRun, matchWithRaw, tokensOf, groupByFile, removedLineBag, consumeFromBag } = lang;
 
 // ── test-focused ────────────────────────────────────────────────────────────
 
@@ -337,9 +337,7 @@ function claim(claimed, p, i) {
 /** Lines added by the diff, skipping any that merely moved or re-indented (already on base). */
 function eachAddedLine(prepared, visit) {
   const bags = new Map();
-  for (const p of prepared) {
-    if (!bags.has(p.file)) bags.set(p.file, removedLineBag(prepared.filter((q) => q.file === p.file)));
-  }
+  for (const [file, group] of groupByFile(prepared)) bags.set(file, removedLineBag(group));
   for (const p of prepared) {
     for (let i = 0; i < p.size; i += 1) {
       if (p.sign[i] !== '+') continue;

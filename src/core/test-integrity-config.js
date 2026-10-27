@@ -16,7 +16,7 @@
  */
 const path = require('path');
 const { TITLE_BY_ID } = require('./test-integrity-catalog');
-const { prepareHunk, isTestLikeFile, removedLineBag, consumeFromBag } = require('./test-integrity-lang');
+const { prepareHunk, isTestLikeFile, groupByFile, removedLineBag, consumeFromBag } = require('./test-integrity-lang');
 
 // ── snapshot-rewritten ──────────────────────────────────────────────────────
 
@@ -165,7 +165,7 @@ function judgeLists(prepared, emit) {
 
 function judgeNoTests(prepared, emit) {
   const bags = new Map();
-  for (const p of prepared) if (!bags.has(p.file)) bags.set(p.file, removedLineBag(prepared.filter((q) => q.file === p.file)));
+  for (const [file, group] of groupByFile(prepared)) bags.set(file, removedLineBag(group));
   for (const p of prepared) {
     p.sign.forEach((sg, i) => {
       if (sg !== '+' || isComment(p.raw[i]) || !NO_TESTS_RE.test(p.raw[i])) return;

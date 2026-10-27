@@ -54,8 +54,12 @@ function prepareHunk(hunk, isTestPath) {
     if (sign[i] !== '+') sides.old.push(i);
     if (sign[i] !== '-') sides.neu.push(i);
   });
+  const lang = languageOf(hunk.file);
   const code = new Array(hunk.lines.length).fill('');
-  for (const [name, idxs] of Object.entries(sides)) {
+  // A file in no language the code rules read (a lockfile, a config, prose) has
+  // nothing to mask; its raw lines are what the config rules read.
+  if (!lang) raw.forEach((t, i) => { code[i] = t; });
+  for (const [name, idxs] of Object.entries(lang ? sides : {})) {
     const masked = maskSource(idxs.map((i) => raw[i]).join('\n'), hunk.file).split('\n');
     idxs.forEach((i, k) => {
       // A removed line takes the old side's masking; the new side wins for
@@ -66,7 +70,7 @@ function prepareHunk(hunk, isTestPath) {
   return {
     hunk,
     file: hunk.file,
-    lang: languageOf(hunk.file),
+    lang,
     testLike: isTestLikeFile(hunk.file, isTestPath),
     sign,
     raw,
@@ -102,6 +106,16 @@ function matchWithRaw(p, i, maskedRe, rawRe) {
 const TOKEN_RE = /[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
 const tokensOf = (raw) => raw.match(TOKEN_RE) || [];
 
+/** Group prepared hunks by file, once. */
+function groupByFile(prepared) {
+  const groups = new Map();
+  for (const p of prepared) {
+    if (!groups.has(p.file)) groups.set(p.file, []);
+    groups.get(p.file).push(p);
+  }
+  return groups;
+}
+
 /** Trimmed raw text of every removed line in a file — a line that merely moved or re-indented is not new. */
 function removedLineBag(preparedHunks) {
   const bag = new Map();
@@ -131,6 +145,7 @@ module.exports = {
   changeRun,
   matchWithRaw,
   tokensOf,
+  groupByFile,
   removedLineBag,
   consumeFromBag,
 };
