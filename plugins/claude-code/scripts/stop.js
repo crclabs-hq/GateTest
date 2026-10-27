@@ -74,7 +74,7 @@ async function run(input, deps = {}) {
   if (verdict.block) return { ...stopBlock(`${verdict.reason}${caveat}`) };
   const scope = `${plural(changes.files.length, 'file', 'files')} in the ${label}`;
   return note(notChecked.length
-    ? `GateTest: nothing blocking in ${scope}, but not fully checked —${caveat.replace(/^ Not checked:/, '')}`
+    ? `GateTest: not checked —${caveat.replace(/^ Not checked:/, '')} Nothing else blocking in ${scope}.`
     : `GateTest: ${scope} checked — nothing blocking.`);
 }
 

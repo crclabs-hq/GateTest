@@ -139,7 +139,7 @@ describe('Stop hook: a timeout is "not checked", never a silent pass', () => {
     const env = h.hookEnv({ GATETEST_ENGINE_ROOT: fakeEngine([]), GATETEST_SUITE_TIMEOUT_MS: '400' });
     const r = await h.runHook('stop.js', h.stopInput(dir), { cwd: dir, env });
     assert.notEqual(r.json.decision, 'block', r.stdout);
-    assert.match(r.json.systemMessage, /not fully checked/);
+    assert.match(r.json.systemMessage, /^GateTest: not checked — /);
     assert.match(r.json.systemMessage, /quick suite timed out/);
   });
 
