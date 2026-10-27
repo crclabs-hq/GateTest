@@ -21,7 +21,11 @@
  *   - On success: markDone + callback to Gluecron.
  *   - On failure: markFailed(willRetry = attempts < MAX_ATTEMPTS). If
  *     dead, send an error callback so Gluecron doesn't wait forever.
- *   - Never throws to the caller — callers get { ok, ran?, idle?, error? }.
+ *   - At most GATETEST_SCAN_CONCURRENCY scans run at once across every tick
+ *     (scan-queue-store.js slots, claimed atomically with the job). A tick
+ *     that finds work due but no free slot returns
+ *     { ok: true, deferred: 'concurrency-cap', concurrency } — never "idle".
+ *   - Never throws to the caller — callers get { ok, ran?, idle?, deferred?, error? }.
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -469,9 +473,19 @@ async function claimAndRunNextJob({
   sql, queueStore, runScan, sendCallback, continuousStore, usageStore, tier, env, reclaimed,
 }) {
 
+  // The outcome form says WHY nothing was claimed: idle (nothing due) and
+  // deferred (work is due but every capacity slot is taken, GT-3.13) are
+  // different answers and must not both read "idle". A queue-store double
+  // without it falls back to the legacy job-or-null claim.
   let job;
+  let deferred = null;
+  let concurrency;
   try {
-    job = await queueStore.claimNextJob(sql);
+    if (typeof queueStore.claimNextJobOutcome === 'function') {
+      ({ job, deferred, concurrency } = await queueStore.claimNextJobOutcome(sql));
+    } else {
+      job = await queueStore.claimNextJob(sql);
+    }
   } catch (err) {
     return {
       ok: false,
@@ -481,6 +495,9 @@ async function claimAndRunNextJob({
   }
 
   if (!job) {
+    if (deferred) {
+      return { ok: true, deferred, concurrency, reclaimed };
+    }
     return { ok: true, idle: true, reclaimed };
   }
 
