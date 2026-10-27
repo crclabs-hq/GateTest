@@ -25,7 +25,7 @@ are required.
 |---|---|---|
 | **Stop** | the agent is about to stop | Looks at the working tree against `HEAD` (staged, unstaged and untracked files), or at the commits since the merge-base when the tree is clean. Blocks with a short reason when it finds stubs, added TODOs, skipped or removed tests, secrets, symptom patches or other blocking findings. |
 | **PreToolUse: `git commit`, `git push`** | before the Bash call | Runs the quick suite over what is about to be committed or pushed and denies the call on a blocking finding (secrets included). |
-| **PreToolUse: package installs** | before the Bash call | **Off by default**, see below. |
+| **PreToolUse: package installs** | before the Bash call | **On by default**, see below. |
 | **SessionStart** | session start | Makes sure the engine is present. Silent when it is. |
 
 A blocked stop reads like this, and the agent keeps working:
@@ -50,18 +50,21 @@ plugin ships no rule of its own.
 `.mcp.json` registers `npx -y @gatetest/mcp-server` so the agent can also call
 GateTest's scan, explain, fix and verify tools.
 
-## Package-install check: off by default
+## Package-install check: on by default
 
 Before `npm install`, `pnpm add`, `yarn add`, `pip install` or `cargo add` runs,
-the check can ask the public registry whether each named package exists and is not
+the check asks the public registry whether each named package exists and is not
 brand-new or barely used (the signs of a hallucinated or "slopsquatted"
-dependency). It sends package names to npm, PyPI and crates.io, which is a
-third-party service, so **it does nothing until you turn it on**: set
-`GATETEST_INSTALL_CHECK=1`, or enable the plugin's `install_check` option.
+dependency). It sends the package names to npm, PyPI and crates.io. **To turn it
+off**, set `GATETEST_INSTALL_CHECK=0`, or set the plugin's `install_check` option
+to false; off, it makes no network call and prints nothing. `GATETEST_INSTALL_CHECK=1`
+still works, and is the default.
 
-When on: a name that does not exist is denied; a package first published in the
+A name that does not exist is denied; a package first published in the
 last 30 days, or with almost no downloads, asks you to confirm; an unreachable
-registry is reported as "not checked" and the install proceeds.
+registry is reported as "not checked" and the install proceeds. Requirements
+files (`pip install -r`), editable installs (`pip install -e`), git URLs, paths and
+custom registries are not looked up, and the check says so.
 
 ## Without the plugin
 
@@ -74,5 +77,5 @@ both, each hook runs twice.
 | Name | Effect |
 |---|---|
 | `GATETEST_ENGINE_ROOT` | Use this `@gatetest/cli` directory instead of searching. |
-| `GATETEST_INSTALL_CHECK=1` | Turn the package-install check on. |
+| `GATETEST_INSTALL_CHECK=0` | Turn the package-install check off (it is on by default). |
 | `GATETEST_NPM_REGISTRY`, `GATETEST_NPM_DOWNLOADS`, `GATETEST_PYPI`, `GATETEST_PYPISTATS`, `GATETEST_CRATES` | Registry base URLs, for a mirror. |

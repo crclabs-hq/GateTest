@@ -6,12 +6,13 @@
  * signature of a hallucinated dependency, and the one an attacker registers
  * afterwards ("slopsquatting").
  *
- * OFF BY DEFAULT (plan ledger D-AO: querying npm / PyPI / crates.io is a
- * third-party service the owner has not approved). Opt in with
- * GATETEST_INSTALL_CHECK=1, or the plugin's `install_check` option. Off, this
- * hook makes no registry call, prints nothing, and the install proceeds.
+ * ON BY DEFAULT (the owner approved the public-registry lookups, plan ledger
+ * D-AO, 2026-10-27). Opt out with GATETEST_INSTALL_CHECK=0, or the plugin's
+ * `install_check` option set to false. Opted out, this hook makes no registry
+ * call, prints nothing, and the install proceeds. GATETEST_INSTALL_CHECK=1
+ * still works (it is the default).
  *
- * On:
+ * Default:
  *   a name that does not exist       -> deny
  *   first published < 30 days ago, or almost no downloads -> ask (a human decides)
  *   registry unreachable / unreadable -> "not checked": a message, never a deny
@@ -24,10 +25,16 @@ const registry = require(path.join(__dirname, '..', 'lib', 'registry'));
 const MAX_PACKAGES = 10;
 const ECOSYSTEM_LABEL = { npm: 'npm', pypi: 'PyPI', crates: 'crates.io' };
 
-/** Opt-in switch. Unset = off. */
+const OFF_VALUES = /^(?:0|false|no|off)$/i;
+
+/**
+ * Opt-out switch. Unset, empty or anything else = on. The environment
+ * variable wins over the plugin option; an empty value counts as unset.
+ */
 function installCheckEnabled(env = process.env) {
-  const v = env.GATETEST_INSTALL_CHECK !== undefined ? env.GATETEST_INSTALL_CHECK : env.CLAUDE_PLUGIN_OPTION_INSTALL_CHECK;
-  return /^(?:1|true|yes|on)$/i.test(String(v === undefined ? '' : v).trim());
+  const named = (v) => (v === undefined || String(v).trim() === '' ? null : String(v).trim());
+  const v = named(env.GATETEST_INSTALL_CHECK) !== null ? named(env.GATETEST_INSTALL_CHECK) : named(env.CLAUDE_PLUGIN_OPTION_INSTALL_CHECK);
+  return v === null || !OFF_VALUES.test(v);
 }
 
 const label = (r) => `${r.name} (${ECOSYSTEM_LABEL[r.ecosystem]})`;
@@ -52,7 +59,7 @@ function decide(results, skippedNotes) {
 
 async function run(input, deps = {}) {
   const env = deps.env || process.env;
-  if (!installCheckEnabled(env)) return null; // off by default: no registry call, no output
+  if (!installCheckEnabled(env)) return null; // opted out: no registry call, no output
   if (!input || input.tool_name !== 'Bash') return null;
   const command = input.tool_input && input.tool_input.command;
   const actions = installActions(command);
@@ -72,12 +79,12 @@ async function run(input, deps = {}) {
 
 const HELP = `GateTest package-install check (PreToolUse hook, Bash)
 
-OFF BY DEFAULT. It asks the public npm / PyPI / crates.io registry whether a
-package exists, which sends package names to a third-party service the project
-has not approved. Off, it makes no network call and prints nothing.
+ON BY DEFAULT. It asks the public npm / PyPI / crates.io registry whether a
+package exists, which sends the package names to those registries.
 
-Turn it on:  GATETEST_INSTALL_CHECK=1   or the plugin option install_check
-On: a name that does not exist is denied; a package first published in the last
+Turn it off:  GATETEST_INSTALL_CHECK=0   or the plugin option install_check = false
+              (off, it makes no network call and prints nothing)
+A name that does not exist is denied; a package first published in the last
 30 days or with almost no downloads asks you to confirm; an unreachable registry
 is "not checked" and the install proceeds.
 `;

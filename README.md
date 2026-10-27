@@ -277,7 +277,7 @@ Session material is only ever sent to the target's own origin — never to third
 /plugin install gatetest@gatetest
 ```
 
-A Stop hook blocks the agent while its diff still adds a stub, a TODO, a skipped or removed test, a secret or a blocking finding; hooks on `git commit` and `git push` deny them on a blocking finding; and the MCP server below is registered for you. An optional package-install check (off by default, it queries public package registries) catches hallucinated dependency names. Anything it could not check is said, never passed. Details: [`plugins/claude-code/`](plugins/claude-code/). Without the plugin, `gatetest --init-claude-md` writes the same hooks into `.claude/settings.json`.
+A Stop hook blocks the agent while its diff still adds a stub, a TODO, a skipped or removed test, a secret or a blocking finding; hooks on `git commit` and `git push` deny them on a blocking finding; and the MCP server below is registered for you. A package-install check (on by default; it queries the public npm, PyPI and crates.io registries, and `GATETEST_INSTALL_CHECK=0` turns it off) catches hallucinated dependency names. Anything it could not check is said, never passed. Details: [`plugins/claude-code/`](plugins/claude-code/). Without the plugin, `gatetest --init-claude-md` writes the same hooks into `.claude/settings.json`.
 
 ### Claude Code / MCP — give your agent eyes, ears & hands
 

@@ -11,9 +11,9 @@
   "userConfig": {
     "install_check": {
       "type": "boolean",
-      "title": "Check packages before install (off by default)",
-      "description": "Before an install command runs, ask the public npm / PyPI / crates.io registry whether each package exists and is not brand-new. Sends package names to those registries, so it is off unless you turn it on.",
-      "default": false
+      "title": "Check packages before install (on by default)",
+      "description": "Before an install command runs, ask the public npm / PyPI / crates.io registry whether each package exists and is not brand-new. Sends package names to those registries; turn it off to stop that.",
+      "default": true
     }
   }
 }

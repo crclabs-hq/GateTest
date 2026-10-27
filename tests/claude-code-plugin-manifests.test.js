@@ -42,11 +42,12 @@ describe('plugin.json', () => {
     assert.equal(typeof pluginJson.author.name, 'string');
     assert.match(pluginJson.homepage, /^https:\/\//);
   });
-  it('declares install_check as an OFF-by-default boolean userConfig option', () => {
+  it('declares install_check as an ON-by-default boolean userConfig option', () => {
     const o = pluginJson.userConfig.install_check;
     assert.deepEqual(Object.keys(o).sort(), ['default', 'description', 'title', 'type']);
     assert.equal(o.type, 'boolean');
-    assert.equal(o.default, false);
+    assert.equal(o.default, true);
+    assert.match(o.title, /on by default/);
     assert.match(Object.keys(pluginJson.userConfig)[0], /^[A-Za-z_][A-Za-z0-9_]*$/);
   });
   it('names no AI vendor or model in customer-readable text', () => {

@@ -1,18 +1,18 @@
 'use strict';
 
 // =============================================================================
-// THE PACKAGE-INSTALL GUARD (GT-D.3) — OFF BY DEFAULT (plan ledger D-AO)
+// THE PACKAGE-INSTALL GUARD (GT-D.3) — ON BY DEFAULT (plan ledger D-AO, 2026-10-27)
 // =============================================================================
 // plugins/claude-code/scripts/guard-install.js asks a public registry whether
-// a package an agent is about to install exists. That is a third-party
-// service, so it is OFF until GATETEST_INSTALL_CHECK=1 (or the plugin's
-// install_check option). No test here touches the real network: the unit
+// a package an agent is about to install exists. The owner approved those
+// public-registry lookups, so it is ON unless GATETEST_INSTALL_CHECK=0 (or the
+// plugin's install_check option set to false). No test here touches the real network: the unit
 // tests inject a fetcher; the script tests point the registry base URLs at a
 // local server this file starts, and count the requests it receives.
 //
 // Control pairs: an invented name is denied / an existing one is allowed;
-// the same invented name is allowed, with no registry call at all, when the
-// opt-in is unset; an unreachable registry is "not checked", never a deny.
+// the same invented name is allowed, with no registry call at all, once the
+// check is opted out; an unreachable registry is "not checked", never a deny.
 // =============================================================================
 
 const { describe, it, before, after } = require('node:test');
@@ -190,18 +190,26 @@ describe('guard-install run() with an injected registry', () => {
     assert.equal(calls.length, 0);
   });
 
-  it('OFF BY DEFAULT: an invented package is allowed and NO registry call is made', async () => {
-    for (const env of [{}, { GATETEST_INSTALL_CHECK: '0' }, { GATETEST_INSTALL_CHECK: '' }]) {
+  it('ON BY DEFAULT: with nothing set (or =1, or an empty value) the registry is asked and an invented package is denied', async () => {
+    for (const env of [{}, { GATETEST_INSTALL_CHECK: '1' }, { GATETEST_INSTALL_CHECK: '' }, { CLAUDE_PLUGIN_OPTION_INSTALL_CHECK: 'true' }]) {
       const { out, calls } = await run('npm install invented-pkg-xyz', NPM_TABLE, env);
-      assert.equal(out, null, JSON.stringify(env));
-      assert.equal(calls.length, 0, `no request without the opt-in ${JSON.stringify(env)}`);
+      assert.equal(h.decisionOf(out), 'deny', JSON.stringify(env));
+      assert.ok(calls.length > 0, `a registry call is made ${JSON.stringify(env)}`);
     }
-    // The control: the same call with the opt-in denies.
-    assert.equal(h.decisionOf((await run('npm install invented-pkg-xyz')).out), 'deny');
   });
-  it('the plugin option (CLAUDE_PLUGIN_OPTION_INSTALL_CHECK) is an opt-in too', async () => {
-    const { out } = await run('npm install invented-pkg-xyz', NPM_TABLE, { CLAUDE_PLUGIN_OPTION_INSTALL_CHECK: 'true' });
-    assert.equal(h.decisionOf(out), 'deny');
+  it('OPT-OUT: GATETEST_INSTALL_CHECK=0 (or false / off / no) makes NO registry call and prints nothing', async () => {
+    for (const v of ['0', 'false', 'off', 'no', 'FALSE']) {
+      const { out, calls } = await run('npm install invented-pkg-xyz', NPM_TABLE, { GATETEST_INSTALL_CHECK: v });
+      assert.equal(out, null, v);
+      assert.equal(calls.length, 0, `no request with GATETEST_INSTALL_CHECK=${v}`);
+    }
+  });
+  it('the plugin option install_check=false is an opt-out too; the environment variable wins over it', async () => {
+    const off = await run('npm install invented-pkg-xyz', NPM_TABLE, { CLAUDE_PLUGIN_OPTION_INSTALL_CHECK: 'false' });
+    assert.equal(off.out, null);
+    assert.equal(off.calls.length, 0);
+    const forced = await run('npm install invented-pkg-xyz', NPM_TABLE, { CLAUDE_PLUGIN_OPTION_INSTALL_CHECK: 'false', GATETEST_INSTALL_CHECK: '1' });
+    assert.equal(h.decisionOf(forced.out), 'deny');
   });
 });
 
@@ -225,8 +233,8 @@ describe('guard-install.js as a hook script (stdin JSON, local registry server)'
   const env = (extra) => h.hookEnv({ GATETEST_NPM_REGISTRY: undefined, GATETEST_INSTALL_CHECK: undefined, ...extra });
   const wire = () => ({ GATETEST_NPM_REGISTRY: `${base}/npm`, GATETEST_NPM_DOWNLOADS: `${base}/dl` });
 
-  it('opted in: invented name denied, existing name allowed', async () => {
-    const e = env({ ...wire(), GATETEST_INSTALL_CHECK: '1' });
+  it('default: invented name denied, existing name allowed', async () => {
+    const e = env({ ...wire() });
     const bad = await h.runHook('guard-install.js', h.bashInput('/x', 'npm install invented-pkg-xyz'), { env: e });
     assert.equal(bad.status, 0, bad.stderr);
     assert.equal(h.decisionOf(bad.json), 'deny', bad.stdout);
@@ -235,18 +243,25 @@ describe('guard-install.js as a hook script (stdin JSON, local registry server)'
     assert.equal(good.stdout.trim(), '');
   });
 
-  it('opted in, registry unreachable: "not checked", allowed', async () => {
-    const e = env({ GATETEST_NPM_REGISTRY: 'http://127.0.0.1:1', GATETEST_NPM_DOWNLOADS: 'http://127.0.0.1:1', GATETEST_INSTALL_CHECK: '1' });
+  it('default, registry unreachable: "not checked", allowed', async () => {
+    const e = env({ GATETEST_NPM_REGISTRY: 'http://127.0.0.1:1', GATETEST_NPM_DOWNLOADS: 'http://127.0.0.1:1' });
     const r = await h.runHook('guard-install.js', h.bashInput('/x', 'npm install invented-pkg-xyz'), { env: e });
     assert.equal(h.decisionOf(r.json), undefined);
     assert.match(r.json.systemMessage, /not checked/);
   });
 
-  it('opt-in unset: the invented package is allowed and the server sees no request', async () => {
+  it('GATETEST_INSTALL_CHECK=1 still works', async () => {
+    const r = await h.runHook('guard-install.js', h.bashInput('/x', 'npm install invented-pkg-xyz'), { env: env({ ...wire(), GATETEST_INSTALL_CHECK: '1' }) });
+    assert.equal(h.decisionOf(r.json), 'deny', r.stdout);
+  });
+
+  it('opted out (=0): the invented package is allowed and the server sees no request; control: the default sees one', async () => {
     hits.length = 0;
-    const r = await h.runHook('guard-install.js', h.bashInput('/x', 'npm install invented-pkg-xyz'), { env: env(wire()) });
+    const r = await h.runHook('guard-install.js', h.bashInput('/x', 'npm install invented-pkg-xyz'), { env: env({ ...wire(), GATETEST_INSTALL_CHECK: '0' }) });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stdout.trim(), '');
-    assert.deepEqual(hits, [], 'a registry was called without the opt-in');
+    assert.deepEqual(hits, [], 'a registry was called although the check is opted out');
+    await h.runHook('guard-install.js', h.bashInput('/x', 'npm install invented-pkg-xyz'), { env: env(wire()) });
+    assert.ok(hits.length > 0, 'the default asks the registry');
   });
 });

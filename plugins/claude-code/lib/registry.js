@@ -3,10 +3,9 @@
  * Does a package exist, and does it look slopsquatted? The ONLY file in the
  * plugin that talks to a public package registry.
  *
- * OFF BY DEFAULT. Querying npm, PyPI and crates.io is a third-party service
- * the owner has not yet approved (plan ledger D-AO). guard-install.js calls
- * this only when GATETEST_INSTALL_CHECK=1 (or the plugin's `install_check`
- * option) is set.
+ * ON BY DEFAULT (the owner approved the public-registry lookups, plan ledger
+ * D-AO, 2026-10-27). guard-install.js calls this unless GATETEST_INSTALL_CHECK=0
+ * (or the plugin's `install_check` option set to false) turns the check off.
  *
  * Three-state answer, never a guess:
  *   exists   the registry has it (flags say whether it looks new / unused)
