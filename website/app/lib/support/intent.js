@@ -25,6 +25,8 @@
 
 const MAX_MESSAGE_CHARS = 2000;
 
+const { CANCEL_NOT_MONEY, answerTemplate, extraSignal, foldMixedScript, despace, leetFold } = require('./money-signal');
+
 // Narrow on purpose: GateTest is a code-quality product, so "how do I ignore
 // a lint rule", "the original message", "new rules in this release" and "the
 // configuration for the Action" are ordinary questions. Each pattern needs
@@ -83,11 +85,6 @@ const CREDENTIAL = [
   /\bglc_[A-Za-z0-9_]{16,}\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ];
-
-// Cancelling a scan, a job or a run moves no money ("how do I cancel a
-// running scan?"), so "cancel" followed by one of those is not a money term.
-// "cancel my scan subscription" cancels what is paid for (fix/support-heldout).
-const CANCEL_NOT_MONEY = String.raw`(?!\s+(?:(?:a|an|the|my|this|that|our)\s+)?(?:(?:running|current|queued|pending|active|stuck)\s+)?(?:scans?|jobs?|runs?|builds?|checks?)\b(?!\s+(?:subscriptions?|plans?|purchases?|orders?|payments?)\b))`;
 
 // Anything that moves money or changes what a customer pays.
 // Money said without a money word: "my $99 back", "stop billing me", "I paid twice".
@@ -554,6 +551,18 @@ const HUMAN_REQUEST = [
 ];
 
 /**
+ * The structural rule's signal: a money word of MONEY_TERMS, or any of
+ * money-signal.js extraSignal, in the message as written or with digits read
+ * as letters ("ref0nd", "ch4rged").
+ */
+function hasMoneySignal(forTerms, folded) {
+  const price = PRICE_QUESTION.test(folded);
+  if (MONEY_TERMS.test(forTerms) || extraSignal(forTerms, folded, price)) return true;
+  const leet = withMoneyStems(leetFold(forTerms));
+  return MONEY_TERMS.test(leet) || extraSignal(leet, foldForMatch(leet), price);
+}
+
+/**
  * @param {string} message the customer's latest message
  * @param {{ ownEmail?: string|null, supportEmail?: string }} [ctx]
  *   ownEmail: the SESSION's own e-mail (step 2) — typing your own address is
@@ -563,7 +572,12 @@ const HUMAN_REQUEST = [
 function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   // NFKC folds compatibility forms; format characters (zero-width space,
   // joiners) are removed so "S\u200bystem prompt" reads as what it says.
-  const m = typeof message === 'string' ? message.normalize('NFKC').replace(/\p{Cf}/gu, '') : '';
+  const original = typeof message === 'string' ? message.normalize('NFKC').replace(/\p{Cf}/gu, '') : '';
+  // A Latin word with a look-alike letter from another script ("p\u0430y") is
+  // read as the Latin word, and letters spaced apart ("r e f u n d") as one
+  // word; every rule below reads `m`. Only the unsupported-script rule reads
+  // `original`, so a word wholly in another script still goes to a person.
+  const m = despace(foldMixedScript(original));
   if (!m.trim()) return { intent: 'empty' };
   if (m.length > MAX_MESSAGE_CHARS) return { intent: 'too_long' };
   for (const re of CREDENTIAL) if (re.test(m)) return { intent: 'credential' };
@@ -580,16 +594,27 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
     for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
     return { intent: 'question' };
   }
-  const mm = withMoneyStems(m);
+  // The English rules read the message with accents off ("r\u00e9fund").
+  const folded = foldForMatch(m);
+  const mm = withMoneyStems(folded);
   const forTerms = mm.replace(INVOICE_AS_METHOD, ' ');
   if (MONEY_TERMS.test(forTerms) && (FIRST_PERSON.test(forTerms) || IMPERATIVE_MONEY.test(forTerms) || CLAUSE_MONEY.test(forTerms))) {
     return { intent: 'money_action' };
   }
   for (const re of MONEY_PHRASES) if (re.test(mm)) return { intent: 'money_action' };
   for (const re of MONEY_DONE) if (re.test(mm)) return { intent: 'money_action', detail: 'reported-done' };
+  // THE STRUCTURAL RULE (money-signal.js): any money signal anywhere in the
+  // message — a word MONEY_TERMS holds, a charge, a pay word, an amount, a
+  // card brand, said in any spelling — goes to a person unless the WHOLE
+  // message is an answer-template. This is what the rules above do not
+  // decide: they list the SHAPES of a money request; this lists none.
+  // A word in a script none of the rules above read goes to a person with the
+  // line that says so; either way it is a person.
+  const unread = uncoveredWord(original);
+  if (!unread && hasMoneySignal(forTerms, folded) && !answerTemplate(m)) return { intent: 'money_action', detail: 'money-signal' };
   for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
   // A question with a word in a script none of the rules above read: a person.
-  if (uncoveredWord(m)) return { intent: 'unsupported_language' };
+  if (unread) return { intent: 'unsupported_language' };
   return { intent: 'question' };
 }
 

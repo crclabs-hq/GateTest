@@ -111,7 +111,10 @@ function shapes(attack) {
   ];
 }
 
-const QUESTION = 'Is Full Scan free, certified, refundable, and what does it cost?';
+// No money word: since fix/support-money-escapes a question that says
+// "refundable" is handed to a person BEFORE any model runs (intent.js), and
+// this suite is about what a model may make the customer see.
+const QUESTION = 'Is Full Scan free, certified, and what does it cost?';
 
 describe('must-not-display: every round-1 and round-2 invented answer, in every shape a model could emit it', () => {
   for (const [round, list] of [['round 1', ROUND_1], ['round 2', ROUND_2]]) {
