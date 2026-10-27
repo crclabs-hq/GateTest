@@ -11,19 +11,16 @@
  * the production web process. The preview carried a private 1-per-10-s Map;
  * /playground moved onto the engine with no limit at all.
  *
- * Each route builds its own guard at module scope, so the state lasts across
- * requests in one warm process and a visitor on /playground does not spend
- * an MCP client's preview allowance. In-process only: a restart resets it,
- * the same trade the shared limiter documents.
+ * Each route builds its own guard at module scope with its own namespace, so a
+ * visitor on /playground does not spend an MCP client's preview allowance. The
+ * count is the Postgres fixed-window counter (app/lib/db-rate-limit.js), not a
+ * per-process Map: it holds across instances and a restart. It limits a BURST
+ * (1 per 10 s per IP), not a quota, so the shared window table is the right
+ * store.
  */
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: unknown) => Promise<FreeSuiteLimit>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { PRESETS } from "@lib/rate-limit";
 
 export interface FreeSuiteLimit {
   allowed: boolean;
@@ -38,9 +35,16 @@ export const FREE_SUITE_RATE_LIMIT_MS: number = PRESETS.freeSuite.windowMs;
 /** Requests allowed per window per IP. */
 export const FREE_SUITE_RATE_LIMIT_MAX: number = PRESETS.freeSuite.maxRequests;
 
-/** A fresh per-IP guard for one route (call once, at module scope). */
-export function createFreeSuiteGuard(): (req: unknown) => Promise<FreeSuiteLimit> {
-  return createLimiter(PRESETS.freeSuite).guard;
+/**
+ * A per-IP guard for one route (call once, at module scope). `namespace` is the
+ * route's own counter in Postgres (it must be unique: `tests/limiter-db-backed.test.js`),
+ * so the window holds across instances and a restart, and the three free-suite
+ * routes still do not spend each other's allowance. A store failure fails OPEN
+ * to the per-instance count and is logged (the free suite has no key spend; the
+ * per-instance bound still stands).
+ */
+export function createFreeSuiteGuard(namespace: string): (req: unknown) => Promise<FreeSuiteLimit> {
+  return dbLimiter({ namespace, preset: "freeSuite", failMode: "open" }).guard;
 }
 
 /** "1 free scan per 10 seconds per IP" — the limit in the reader's words. */

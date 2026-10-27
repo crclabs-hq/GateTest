@@ -26,14 +26,8 @@ import { NextRequest, NextResponse } from "next/server";
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
-const _hostScanLimiter = createLimiter(PRESETS.webScan);
+import { dbLimiter } from "@/app/lib/db-rate-limit";
+const _hostScanLimiter = dbLimiter({ namespace: "scan-nuclear", preset: "webScan", failMode: "open" });
 
 import https from "https";
 import http from "http";

@@ -463,7 +463,9 @@ describe('client-ip — wiring: every per-IP decision goes through the one defin
   const IMPORT = /from\s+["']@lib\/client-ip["']|require\(\s*["'](?:\.\/client-ip|@lib\/client-ip)["']\s*\)/;
   // Limits and the lockout key on clientKey (IPv6 /64); records keep the full
   // address from clientIp. The feedback row's ip is the limiter's key on
-  // purpose: its Postgres count backs that limiter.
+  // purpose: its Postgres count backs that limiter. (recipes keyed itself with
+  // clientKey until 2026-10-27; it now takes a dbLimiter, whose guard keys on
+  // clientKey inside lib/rate-limit.js, the first row above.)
   for (const [rel, fn] of [
     ['lib/rate-limit.js', 'clientKey'],
     ['website/app/api/admin/auth/route.ts', 'clientKey'],
@@ -472,7 +474,6 @@ describe('client-ip — wiring: every per-IP decision goes through the one defin
     ['website/app/api/auth/password/login/route.ts', 'clientKey'],
     ['website/app/api/feedback/route.ts', 'clientKey'],
     ['website/app/api/finding/dismiss/route.ts', 'clientIp'],
-    ['website/app/api/recipes/route.ts', 'clientKey'],
   ]) {
     it(`${rel} takes ${fn} from lib/client-ip`, () => {
       const src = read(rel);

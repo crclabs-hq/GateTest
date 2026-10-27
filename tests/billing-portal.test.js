@@ -224,7 +224,7 @@ describe('billing-portal — route enumeration-safety contract (source text)', (
   });
 
   it('is rate-limited with the billingPortal preset', () => {
-    assert.match(routeSrc, /PRESETS\.billingPortal/);
+    assert.match(routeSrc, /dbLimiter\(\{ namespace: "billing-portal", preset: "billingPortal", failMode: "closed" \}\)/);
   });
 
   it('never puts the portal url in the HTTP response', () => {

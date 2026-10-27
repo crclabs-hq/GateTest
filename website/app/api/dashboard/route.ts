@@ -18,15 +18,9 @@ import {
   verifyCustomerSession,
   CUSTOMER_COOKIE_NAME,
 } from "../../lib/customer-session";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
-  createLimiter: (opts: { windowMs: number; maxRequests: number }) => {
-    guard: (req: NextRequest) => Promise<{ allowed: boolean; status?: number; body?: Record<string, unknown>; headers?: Record<string, string> }>;
-  };
-  PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
-};
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 
-const _dashboardLimiter = createLimiter(PRESETS.dashboard);
+const _dashboardLimiter = dbLimiter({ namespace: "dashboard", preset: "dashboard", failMode: "open" });
 
 export const dynamic = "force-dynamic";
 
