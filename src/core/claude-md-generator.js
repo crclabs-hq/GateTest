@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { settingsHooks, mergeHooks } = require('../../plugins/claude-code/lib/hooks-config');
 
 class ClaudeMdGenerator {
   constructor(projectRoot, options = {}) {
@@ -336,32 +337,23 @@ EOJSON
     fs.writeFileSync(healthPath, healthScript);
     try { fs.chmodSync(healthPath, '755'); } catch {} // error-ok — chmod failure is harmless; script still runs
 
-    // Settings with hooks
-    const settings = {
-      hooks: {
-        SessionStart: [{
-          type: 'command',
-          command: `bash ${healthPath} 2>&1 | head -100`,
-        }],
-        PreToolUse: [{
-          type: 'command',
-          command: `if [ "$TOOL_NAME" = "Edit" ] || [ "$TOOL_NAME" = "Write" ]; then echo '{"systemMessage": "REMINDER: GateTest is ACTIVE. After this edit, run node gatetest-scan.js and SHOW results to the user."}'; fi`,
-          timeout: 3,
-        }],
-        Stop: [{
-          hooks: [{
-            type: 'command',
-            command: `cd ${this.root} && REPORT='.gatetest/reports/fix-these.md'; if [ -f "$REPORT" ]; then ISSUES=$(grep -c 'FAIL\\|ERROR\\|CRITICAL' "$REPORT" 2>/dev/null || echo 0); if [ "$ISSUES" -gt 0 ]; then echo '{"systemMessage": "GateTest report still has issues. Fix before ending."}'; else echo '{"systemMessage": "GateTest: clean."}'; fi; else echo '{"systemMessage": "No GateTest scan was run this session."}'; fi`,
-            timeout: 5,
-          }],
-        }],
-      },
-    };
+    // Settings with hooks. ONE definition of which script runs on which event:
+    // the Claude Code plugin's hooks/hooks.json (plugins/claude-code). The older
+    // advisory entries here had no nested `hooks` array and read $TOOL_NAME,
+    // which Claude Code never sets, so nothing ever blocked. Anything the user
+    // already had in settings.json stays; GateTest's own entries are replaced.
+    const settingsPath = path.join(claudeDir, 'settings.json');
+    let settings = {};
+    try { settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch { settings = {}; } // error-ok — no (or unreadable) settings.json: start from ours
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) settings = {};
+    const ours = settingsHooks();
+    ours.SessionStart = [
+      ...(ours.SessionStart || []),
+      { hooks: [{ type: 'command', command: `bash ${healthPath} 2>&1 | head -100` }] },
+    ];
+    settings.hooks = mergeHooks(settings.hooks, ours);
 
-    fs.writeFileSync(
-      path.join(claudeDir, 'settings.json'),
-      JSON.stringify(settings, null, 2)
-    );
+    fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
 
     // GateTest scan script
     const scanScript = `const { execSync } = require('child_process');

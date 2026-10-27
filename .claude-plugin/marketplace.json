@@ -1,0 +1,14 @@
+{
+  "name": "gatetest",
+  "description": "GateTest for Claude Code: the check an AI agent runs before it says it is done.",
+  "owner": { "name": "GateTest", "url": "https://gatetest.io" },
+  "plugins": [
+    {
+      "name": "gatetest",
+      "source": "./plugins/claude-code",
+      "description": "Blocks an AI agent from finishing until its work is actually done: no stubs, no skipped tests, no secrets, no blocking findings. Guards git commit and push; optional package-install check.",
+      "category": "quality",
+      "tags": ["quality-gate", "testing", "security", "stop-hook"]
+    }
+  ]
+}

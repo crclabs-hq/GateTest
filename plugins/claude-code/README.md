@@ -1,0 +1,78 @@
+# GateTest for Claude Code
+
+The check an AI coding agent runs before it says "done". Install it and the
+agent cannot finish a turn while its own diff still has a stub, a TODO, a
+skipped test, a secret or a blocking finding.
+
+## Install
+
+```
+/plugin marketplace add crclabs-hq/gatetest
+/plugin install gatetest@gatetest
+```
+
+From a local checkout: `/plugin marketplace add ./` then the same install line.
+Or load the directory for one session: `claude --plugin-dir plugins/claude-code`.
+
+No other install step. If the project has no GateTest engine the plugin installs
+`@gatetest/cli` into its own data directory in the background at session start
+(scripts off); until that finishes the hooks say "not checked". Node 20+ and git
+are required.
+
+## What it does
+
+| Hook | When | Result |
+|---|---|---|
+| **Stop** | the agent is about to stop | Looks at the working tree against `HEAD` (staged, unstaged and untracked files), or at the commits since the merge-base when the tree is clean. Blocks with a short reason when it finds stubs, added TODOs, skipped or removed tests, secrets, symptom patches or other blocking findings. |
+| **PreToolUse: `git commit`, `git push`** | before the Bash call | Runs the quick suite over what is about to be committed or pushed and denies the call on a blocking finding (secrets included). |
+| **PreToolUse: package installs** | before the Bash call | **Off by default**, see below. |
+| **SessionStart** | session start | Makes sure the engine is present. Silent when it is. |
+
+A blocked stop reads like this, and the agent keeps working:
+
+```
+GateTest: not done — 2 stubs added (src/a.js:12, src/b.js:40), 1 test skipped (tests/x.test.js:8). Fix these, then finish.
+```
+
+It never blocks on a clean or empty diff, never blocks twice in a row
+(`stop_hook_active`), and never turns a problem of its own into a block. If the
+engine is missing, git cannot produce a diff, or the quick suite takes longer than
+about 40 seconds, it says **not checked** in a message and lets the agent stop.
+
+Commands are read token by token: `echo "git commit"` is not a commit;
+`git -C sub commit`, `bash -c "git push"` and `a && git commit` are.
+
+The rules are the engine's own (the fake-fix detector and the quick suite). The
+plugin ships no rule of its own.
+
+## The MCP server
+
+`.mcp.json` registers `npx -y @gatetest/mcp-server` so the agent can also call
+GateTest's scan, explain, fix and verify tools.
+
+## Package-install check: off by default
+
+Before `npm install`, `pnpm add`, `yarn add`, `pip install` or `cargo add` runs,
+the check can ask the public registry whether each named package exists and is not
+brand-new or barely used (the signs of a hallucinated or "slopsquatted"
+dependency). It sends package names to npm, PyPI and crates.io, which is a
+third-party service, so **it does nothing until you turn it on**: set
+`GATETEST_INSTALL_CHECK=1`, or enable the plugin's `install_check` option.
+
+When on: a name that does not exist is denied; a package first published in the
+last 30 days, or with almost no downloads, asks you to confirm; an unreachable
+registry is reported as "not checked" and the install proceeds.
+
+## Without the plugin
+
+`gatetest --init-claude-md` writes the same hooks into a project's
+`.claude/settings.json` (merging with what is there). Use one or the other: with
+both, each hook runs twice.
+
+## Settings and environment
+
+| Name | Effect |
+|---|---|
+| `GATETEST_ENGINE_ROOT` | Use this `@gatetest/cli` directory instead of searching. |
+| `GATETEST_INSTALL_CHECK=1` | Turn the package-install check on. |
+| `GATETEST_NPM_REGISTRY`, `GATETEST_NPM_DOWNLOADS`, `GATETEST_PYPI`, `GATETEST_PYPISTATS`, `GATETEST_CRATES` | Registry base URLs, for a mirror. |
