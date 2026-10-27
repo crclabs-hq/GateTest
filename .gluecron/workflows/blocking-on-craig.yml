@@ -83,8 +83,13 @@ on:
     - cron: '0 7 * * *'
   workflow_dispatch: {}
 
+# contents: read — the docs audit deepens the shallow checkout with the job
+# token; without it the git server answers "Repository not found" and every
+# living doc reads NOT CHECKED (dispatch run 636f55f2, 2026-10-27). Read only:
+# this workflow never commits or pushes.
 permissions:
   issues: write
+  contents: read
 
 # One live run at a time; a run already started is not cancelled
 # (Gluecron's runner reads no cancel-in-progress key).

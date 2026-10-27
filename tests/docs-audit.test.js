@@ -391,6 +391,9 @@ describe('.gluecron/workflows/blocking-on-craig.yml runs the audit without a new
     if (!/blocking-on-craig\.js --sync-issue --append docs-audit\.md/.test(run(sync))) found.push('the sync does not append the audit');
     if (steps[verdict].if !== 'always()' || !/\[ "\$rc" = "0" \]/.test(run(verdict))) found.push('the verdict step is not always() and red on a non-zero audit');
     if (/continue-on-error/.test(text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'))) found.push('continue-on-error would hide a red step');
+    // The deepening fetch uses the job token; without contents: read the server says
+    // "Repository not found" and every living doc reads NOT CHECKED (run 636f55f2).
+    if (/--unshallow/.test(run(audit_)) && !/^(read|write)$/.test(String((doc.permissions || {}).contents))) found.push('the job token cannot read the repo (permissions has no contents: read), so the unshallow fetch fails');
     const crons = (doc.on.schedule || []).map((s) => s.cron);
     if (JSON.stringify(crons) !== JSON.stringify(['0 7 * * *'])) found.push(`schedule is ${JSON.stringify(crons)}: the audit reuses the one daily run`);
     return found;
@@ -412,6 +415,7 @@ describe('.gluecron/workflows/blocking-on-craig.yml runs the audit without a new
     assert.ok(violations(real.replace('    runs-on: self\n', '    runs-on: self\n    continue-on-error: true\n')).some((v) => /continue-on-error/.test(v)));
     assert.ok(violations(real.replace("cron: '0 7 * * *'", "cron: '0 7 * * *'\n    - cron: '30 19 * * *'")).some((v) => /schedule is/.test(v)));
     assert.ok(violations(real.replace('Docs audit verdict', 'Docs audit renamed')).some((v) => /steps are/.test(v)));
+    assert.ok(violations(real.replace('  contents: read\n', '')).some((v) => /contents: read/.test(v)));
   });
 
   it('the audit step is given only the token it needs to deepen a shallow checkout, and no other step gets a secret it does not use', () => {
