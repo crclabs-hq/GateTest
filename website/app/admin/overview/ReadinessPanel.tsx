@@ -12,7 +12,7 @@
  */
 
 import type { ReactNode } from "react";
-import { PANEL_HREFS, secretHref, type OverviewFacts, type PanelRead } from "../../lib/admin-overview-model";
+import { PANEL_HREFS, secretHref, slotCell, type OverviewFacts, type PanelRead, type SlotCell } from "../../lib/admin-overview-model";
 import { Mark, ReadStamp, RelativeTime, Stat, StatStrip, type ReadView, type StatState } from "../_ui";
 import type { MarkKind } from "../_ui/marks";
 
@@ -65,15 +65,25 @@ function workerCell(f: OverviewFacts): Cell {
   };
 }
 
+/** GT-3.15: the slot line — a dead worker's slot is marked, a queue at the cap is plain "busy", an unread stat says not checked. */
+const SLOT_MARK: Record<SlotCell["kind"], MarkKind | null> = { ok: null, busy: null, "dead-worker": "high", "not-checked": "notrun" };
+
 function queueCell(f: OverviewFacts): Cell {
   const q = f.panels.queue;
   if (q.state !== "ok") return notOkCell("Queue", q, PANEL_HREFS.queue);
   const oldest = q.value.oldestWaitingSeconds;
+  const slots = slotCell(q.value.slots);
   return {
     state: "ok",
     label: labelled(null, "Queue"),
     value: `${q.value.waiting} waiting`,
-    detail: `${q.value.running} running${oldest !== null && q.value.waiting > 0 ? ` · oldest ${Math.floor(oldest / 60)} min` : ""}`,
+    detail: (
+      <>
+        {q.value.running} running{oldest !== null && q.value.waiting > 0 ? ` · oldest ${Math.floor(oldest / 60)} min` : ""}
+        <br />
+        <span data-slots={slots.kind}>{labelled(SLOT_MARK[slots.kind], slots.text)}</span>
+      </>
+    ),
     href: PANEL_HREFS.queue,
   };
 }

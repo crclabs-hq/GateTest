@@ -178,6 +178,14 @@ export async function GET(req: NextRequest) {
   // number that says whether pushes are actually being scanned. Bounded:
   // the DB read races a 2s timeout so this probe keeps its can't-hang
   // promise; any failure degrades to an error string.
+  //
+  // GT-3.15: `queue.slots` is the hosted-scan capacity read (scan-queue-store
+  // readSlotUsage, the ONE definition the admin Overview shares): slots held
+  // out of the cap N, the oldest heartbeat age, due jobs deferred at the cap,
+  // and a `state` that tells a busy queue at the cap ("at_cap") from a slot
+  // held by a dead worker ("dead_worker"). A read that did not answer is
+  // `{ checked: false, reason }` — never zeros. When the whole queue read
+  // fails, the slots say so too instead of being silently absent.
   let queue: Record<string, unknown>;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -192,7 +200,8 @@ export async function GET(req: NextRequest) {
         setTimeout(() => reject(new Error("queue stats timed out (2s)")), 2000)),
     ])) as Record<string, unknown>;
   } catch (err) {
-    queue = { error: err instanceof Error ? err.message : "queue stats unavailable" };
+    const why = err instanceof Error ? err.message : "queue stats unavailable";
+    queue = { error: why, slots: { checked: false, reason: "not checked: the queue read failed" } };
   }
 
   return NextResponse.json(

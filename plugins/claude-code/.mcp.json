@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gatetest": {
+      "command": "npx",
+      "args": ["-y", "@gatetest/mcp-server"]
+    }
+  }
+}

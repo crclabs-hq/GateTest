@@ -326,7 +326,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   const budgetHeadline = budgetCut
     ? (budgetCut.status === 'NOT_CHECKED'
       ? 'Not checked — time budget ran out before any module started'
-      : `Passed — partial scan (time budget ran out, ${budgetCut.deferred} of ${budgetCut.intended} modules not checked)`)
+      : `Partial scan, not a pass — ${budgetCut.ran} of ${budgetCut.intended} modules ran, ${budgetCut.deferred} not checked (time budget)`)
     : null;
   const headline = state === 'error'
     ? 'Scan error'
