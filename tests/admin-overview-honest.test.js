@@ -80,6 +80,8 @@ const QUEUE_ROW = {
   done_window: 12,
   dead_window: 0,
 };
+// GT-3.15: the slot read's one statement (scan-queue-store readSlotUsage). Two held, both beating.
+const SLOTS_ROW = { seeded: 2, live: 2, dead: 0, over_cap_live: 0, oldest_beat_s: 20, due: 1 };
 const SCANS_ROW = { today: 2, this_week: 30, total_scans: 900, completed_scans: 850, billed: '199.00', avg_score: 81, total_customers: 30 };
 
 /** A fake `sql` tag: `handler(text)` answers (or throws) per statement; every statement is recorded. */
@@ -94,6 +96,7 @@ function fakeSql(handler) {
   return sql;
 }
 const healthy = (text) => {
+  if (/FROM scan_slots/.test(text)) return [SLOTS_ROW]; // before scan_queue: the slot statement also names scan_queue (its due count)
   if (/FROM scan_queue/.test(text)) return [QUEUE_ROW];
   if (/FROM scans/.test(text)) return [SCANS_ROW];
   if (/marketplace_purchases/.test(text)) return [{ last: iso(86400) }];
@@ -153,7 +156,8 @@ describe('Overview — each table read lands in one of three states', () => {
   it('one aggregate statement per table — no N+1', async () => {
     const sql = fakeSql(healthy);
     await overview({ sql }).getOverviewFacts(NOW);
-    assert.equal(sql.seen.filter((t) => /FROM scan_queue/.test(t)).length, 1);
+    assert.equal(sql.seen.filter((t) => /FROM scan_queue/.test(t) && !/FROM scan_slots/.test(t)).length, 1);
+    assert.equal(sql.seen.filter((t) => /FROM scan_slots/.test(t)).length, 1, 'GT-3.15: the slot usage is one statement too');
     assert.equal(sql.seen.filter((t) => /FROM scans/.test(t)).length, 1);
   });
 
@@ -206,7 +210,7 @@ describe('Overview — each table read lands in one of three states', () => {
   it('the queue read selects the age of the oldest running row (a job orphaned mid-run is visible)', async () => {
     const sql = fakeSql(healthy);
     await overview({ sql }).getOverviewFacts(NOW);
-    assert.match(sql.seen.find((t) => /FROM scan_queue/.test(t)), /MIN\(started_at\) FILTER \(WHERE status = 'running'\)/);
+    assert.match(sql.seen.find((t) => /FROM scan_queue/.test(t) && !/FROM scan_slots/.test(t)), /MIN\(started_at\) FILTER \(WHERE status = 'running'\)/);
   });
 
   it('a worker that died mid-job (running row held 3 h, 40 waiting) → the worker panel says the gate is not running', async () => {

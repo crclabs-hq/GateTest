@@ -21,6 +21,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { neon } from "@neondatabase/serverless";
 import { badgeUrl } from "@/app/lib/site-url";
+import { withRef } from "@/app/lib/attribution";
 import { hashRepoUrl } from "@/app/lib/scan-history-store";
 
 function computeScore(scan: {
@@ -214,6 +215,6 @@ export async function GET(req: NextRequest) {
       issues: scan.issues,
     },
     badge: badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge`),
-    readme: `[![GateTest Score](${badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge`)})](${badgeUrl(`/score/${owner}/${repo}`)})`,
+    readme: `[![GateTest Score](${badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge`)})](${withRef(badgeUrl(`/score/${owner}/${repo}`), "badge")})`,
   });
 }

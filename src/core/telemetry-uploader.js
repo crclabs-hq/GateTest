@@ -13,6 +13,8 @@
  *   - Bounded buffer: the local file is trimmed to MAX_BUFFER_LINES so an
  *     offline machine can never grow it without limit.
  *   - Zero new npm dependencies — global fetch (Node 18+) only.
+ *   - The upload body also carries `installId`, a random UUID (install-id.js)
+ *     created only when telemetry is on; see that file for the consent rule.
  *   - When GATETEST_API_KEY is set, the SAME upload carries it as a Bearer
  *     header so the server can show the scan in the customer's usage view.
  *     That is not a second call and not a second consent: it rides the
@@ -28,6 +30,7 @@ const path = require('path');
 const { SCAN_FINDINGS_FILE, telemetryEnabled } = require('./scan-telemetry');
 const { DEFAULT_SITE_URL, resolveSiteUrl } = require('./site-url');
 const { isOffline } = require('./offline');
+const { resolveInstallId } = require('./install-id');
 
 const INGEST_PATH = '/api/telemetry/scan';
 
@@ -106,6 +109,7 @@ function _writeLines(filePath, lines) {
  * @param {string} [opts.filePath]    — buffer path (default scan-findings.jsonl)
  * @param {number} [opts.batchSize]   — max records per flush
  * @param {string} [opts.projectRoot] — consent check
+ * @param {string} [opts.installIdFile] — install id path (tests)
  * @param {function} [opts._fetch]    — injectable fetch (tests)
  * @returns {Promise<{uploaded: number, remaining: number, reason?: string}>}
  */
@@ -115,6 +119,7 @@ async function flush(opts = {}) {
     filePath = SCAN_FINDINGS_FILE,
     batchSize = DEFAULT_BATCH,
     projectRoot,
+    installIdFile, // tests: where the install id lives (default: install-id.js installIdFile())
     _fetch = (typeof fetch === 'function' ? fetch : null),
   } = opts;
 
@@ -154,10 +159,13 @@ async function flush(opts = {}) {
       const headers = { 'Content-Type': 'application/json' };
       const apiKey = resolveUploadKey(process.env, target);
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      // The anonymous install id (install-id.js) rides the same upload, behind
+      // the same consent decision; absent when telemetry is off or it cannot persist.
+      const install = resolveInstallId({ projectRoot, file: installIdFile });
       const res = await _fetch(url, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ records }),
+        body: JSON.stringify(install.id ? { records, installId: install.id } : { records }),
         signal: controller.signal,
       });
       ok = res && res.status >= 200 && res.status < 300;

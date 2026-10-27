@@ -84,6 +84,10 @@ export interface ScanResult {
   findingSummary?: FindingSummary | null;
   /** why a BLOCKED CLI-engine run blocked — rendered on the hosted PR comment */
   rootCause?: RootCause | null;
+  /** the engine's own verdict + what it held back: `gateStatus`, `deferred`
+   *  and `budget` (the scan-time cut). gate-verdict.js reads it so a cut-short
+   *  run is reported partial / not checked, never passed (GT-3.12). */
+  engineMeta?: Record<string, unknown>;
   /** number of files this push/PR changed vs baseRef (null = no base known) */
   changedFiles?: number | null;
   baseRef?: string | null;
@@ -256,7 +260,7 @@ async function runGitlabScan(
   const owner = segments[0];
   const repo = segments.slice(1).join("/") || segments[0];
 
-  const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause } = await runEngineForTier({
+  const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
     repo,
@@ -282,6 +286,7 @@ async function runGitlabScan(
     findings,
     findingSummary,
     rootCause: rootCause ?? null,
+    engineMeta,
     changedFiles: null,
     baseRef: null,
   };
@@ -405,7 +410,7 @@ export async function runScan(
     return { ...f, inChangedFile, inDiff: inChangedFile && lineInChange(lines, f.line) };
   };
 
-  const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause } = await runEngineForTier({
+  const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
     repo,
@@ -436,6 +441,7 @@ export async function runScan(
     findings: findings ? findings.map(attribute) : findings,
     findingSummary,
     rootCause: rootCause ?? null,
+    engineMeta,
     changedFiles: changedFiles ? changedFiles.size : null,
     baseRef,
   };

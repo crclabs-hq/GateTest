@@ -208,8 +208,8 @@ describe('POST /api/web/scan — wall-clock budget (issue #768 item 1)', () => {
     for (const [label, get] of [['slow', () => slow], ['fast', () => fast]]) {
       it(`${label}: present, absolute, and it restores this exact result`, () => {
         const { body } = get().res;
-        assert.match(body.reportUrl, /^https?:\/\/[^/]+\/web\?s=[A-Za-z0-9_-]+$/);
-        const restored = share.decodeShareData(body.reportUrl.split('?s=')[1]);
+        assert.match(body.reportUrl, /^https?:\/\/[^/]+\/web\?s=[A-Za-z0-9_-]+&ref=share$/);
+        const restored = share.decodeShareData(body.reportUrl.split('?s=')[1].split('&')[0]);
         assert.ok(restored, 'the link must decode (and not be expired)');
         assert.equal(restored.scanId, body.scanId);
         assert.equal(restored.healthScore.grade, body.healthScore.grade);
@@ -305,7 +305,7 @@ describe('web-scan-share.js — reportUrl', () => {
   it('round-trips a result and expires after 48 h', () => {
     const url = share.buildReportUrl({ scanId: 'scn_1', findings: [] }, 'https://gatetest.example');
     assert.match(url, /^https:\/\/gatetest\.example\/web\?s=/);
-    assert.equal(share.decodeShareData(url.split('?s=')[1]).scanId, 'scn_1');
+    assert.equal(share.decodeShareData(url.split('?s=')[1].split('&')[0]).scanId, 'scn_1');
     const old = share.encodeShareData({ scanId: 'scn_old' });
     const realNow = Date.now;
     Date.now = () => realNow() + share.SHARE_EXPIRY_MS + 1000;
@@ -321,7 +321,7 @@ describe('web-scan-share.js — reportUrl', () => {
     };
     const url = share.buildReportUrl(big, 'https://gatetest.example');
     assert.ok(url.length <= share.MAX_REPORT_URL_LENGTH, `${url.length} chars`);
-    const restored = share.decodeShareData(url.split('?s=')[1]);
+    const restored = share.decodeShareData(url.split('?s=')[1].split('&')[0]);
     assert.equal(restored.findings.length, 40, 'every finding title survives');
     assert.equal(restored.findings[0].body, '');
     assert.equal(restored.healthScore.grade, 'F');
