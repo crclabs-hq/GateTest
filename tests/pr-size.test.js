@@ -167,6 +167,25 @@ describe('PrSizeModule — the repo config excludes generated recall data, not c
     }
   });
 
+  // `npm run chatlog` (scripts/lib/chatlog.js chatlogFilename) writes the
+  // handoff transcript as docs/handoff/CHATLOG_<first>[_to_<last>]_<account>.md
+  // — a record of a conversation, read for what was decided, not reviewed
+  // line by line. The 2026-10-27 handoff (PR 7251, gate run 621) carried a
+  // 4461-line transcript and crossed the 3000-line hard ceiling. The per-pin
+  // transcripts (docs/handoff/pins/*.chatlog.md) were already excluded; the
+  // handoff note, ledger and briefs beside them still count.
+  it('NEGATIVE: every generated handoff transcript name form is excluded', () => {
+    for (const p of ['docs/handoff/CHATLOG_2026-10-04_to_27_ccantynz.md', 'docs/handoff/CHATLOG_2026-10-20_to_23_ccantyusa.md', 'docs/handoff/CHATLOG_2026-10-27_ccanty48co.md', 'docs/handoff/CHATLOG_2026-09-28_to_2026-10-02_ccantynz.md', 'docs/handoff/pins/gatetest-session.chatlog.md']) {
+      assert.ok(mod._isExcluded(p, patterns), p);
+    }
+  });
+
+  it('POSITIVE: the handoff note, ledger, briefs, the generator and a non-dated CHATLOG still count', () => {
+    for (const p of ['docs/handoff/HANDOFF_2026-10-27_ccantynz.md', 'docs/handoff/LEDGER.json', 'docs/handoff/briefs/GROWTH-WAVE-1-2026-10-27.md', 'docs/handoff/pins/gatetest-session.md', 'scripts/lib/chatlog.js', 'docs/handoff/CHATLOG_notes.md', 'docs/CHATLOG_2026-10-27_ccantynz.md']) {
+      assert.ok(!mod._isExcluded(p, patterns), p);
+    }
+  });
+
   it('POSITIVE: a hand-written doc under docs/trainer/, the trainer code and the workflow still count', () => {
     for (const p of ['docs/trainer/README.md', 'docs/trainer/2026-10-24-notes.txt', 'website/app/lib/trainers/hacker-news-monitor.js', '.gluecron/workflows/trainer-nightly.yml', 'tests/auto-generated/coverage-holes.json']) {
       assert.ok(!mod._isExcluded(p, patterns), p);
