@@ -43,7 +43,7 @@ describe('the checked-in planted list', () => {
     assert.equal(data.sha, goat.sha);
   });
 
-  it('judges the sixteen vulnerabilities measured to block, each on its own line', () => {
+  it('judges the nineteen vulnerabilities measured to block, each on its own line', () => {
     assert.deepEqual(judged.map((v) => v.id), [
       'a1-ssjs-eval-pretax', 'a1-ssjs-eval-aftertax', 'a1-ssjs-eval-roth',
       'a1-nosql-where-threshold', 'a3-xss-autoescape-off', 'a4-idor-userid-from-params',
@@ -51,7 +51,11 @@ describe('the checked-in planted list', () => {
       // promoted from recall gaps 2026-10-25 (tests/recall-nodegoat-gaps.test.js)
       'a1-log-injection-username', 'a2-plaintext-password-stored', 'a2-plaintext-password-compared',
       'a2-session-not-regenerated', 'a2-weak-password-policy',
+      // promoted back 2026-10-27 on a repository fact (GT-F.17, tests/recall-nodegoat-f17.test.js)
+      'a3-session-cookie-flags', 'a6-insecure-http',
       'a7-benefits-get-no-admin-check', 'a7-benefits-post-no-admin-check',
+      // added 2026-10-27 beside the dependency line, which stays a gap
+      'a9-marked-sanitize-option',
     ]);
     const lines = new Set(judged.map((v) => `${v.file}:${v.line}`));
     assert.equal(lines.size, judged.length, 'two planted entries on one line would let one finding prove both');
@@ -71,8 +75,18 @@ describe('the checked-in planted list', () => {
     assert.match(goat.floorReason, /planted vulnerabilit/);
   });
 
-  it('the recall gaps left open are the two cleartext-transport lines (a warning since the 7022 review) and the vulnerable dependency, each with its reason', () => {
-    assert.deepEqual(planted.filter((v) => v.expect === 'not-blocking').map((v) => v.id), ['a3-session-cookie-flags', 'a6-insecure-http', 'a9-marked-xss-dependency']);
+  it('the one recall gap left open is the vulnerable dependency line, with its reason; the cleartext pair and the code that trusts marked\'s sanitiser are judged, none dropped silently', () => {
+    const open = planted.filter((v) => v.expect === 'not-blocking');
+    assert.deepEqual(open.map((v) => v.id), ['a9-marked-xss-dependency']);
+    assert.match(open[0].today, /advisory database/);
+    assert.match(open[0].today, /a9-marked-sanitize-option/);
+    // the promoted ones say what proof moved them, and the entries they came from are still present
+    for (const id of ['a3-session-cookie-flags', 'a6-insecure-http', 'a9-marked-sanitize-option']) {
+      const v = planted.find((x) => x.id === id);
+      assert.ok(v && v.expect === 'blocks' && /2026-10-27/.test(v.promoted), id);
+    }
+    assert.deepEqual(planted.filter((v) => /^(?:a3-session-cookie-flags|a6-insecure-http)$/.test(v.id)).map((v) => v.rules[0].rule),
+      ['cookie-sec:js-session-cleartext', 'cookie-sec:js-session-cleartext-listener']);
   });
 });
 

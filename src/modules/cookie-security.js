@@ -52,6 +52,13 @@
  *            `cookie-sec:js-session-cleartext:<rel>:<line>`,
  *            `cookie-sec:js-session-cleartext-listener:<rel>:<line>`)
  *
+ *   error:   those same two rules when the repository ALSO commits a TLS
+ *            private key and certificate that no live code or config names
+ *            (src/core/tls-credentials.js, GT-F.17): an app behind a load
+ *            balancer has no reason to commit the balancer's key, so the
+ *            plain listener is a switched-off HTTPS server, not a proxy
+ *            backend (OWASP NodeGoat server.js:78 and :145).
+ *
  *   error:   JS `secret: '<weak>'` where `<weak>` is a known-weak
  *            placeholder (`'changeme'`, `'secret'`, `'default'`,
  *            `'password'`, `'keyboard cat'`, `'test'`, `'mysecret'`,
@@ -108,6 +115,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
 const { isIllustrationPath } = require('../core/scan-scope');
+const { unusedTlsCredentials } = require('../core/tls-credentials');
 
 // Transport facts, read from LIVE code (a match must start where the masked
 // text shows code — a commented-out `https.createServer` is not TLS).
@@ -344,7 +352,7 @@ class CookieSecurityModule extends BaseModule {
         issues += this._scanPy(rel, text, result);
       }
     }
-    issues += this._reportSessionTransport(transport, result);
+    issues += this._reportSessionTransport(transport, result, projectRoot);
 
     result.addCheck('cookie-sec:summary', true, {
       severity: 'info',
@@ -491,16 +499,24 @@ class CookieSecurityModule extends BaseModule {
    *
    * Never the warning and the error for the same line.
    */
-  _reportSessionTransport(transport, result) {
+  _reportSessionTransport(transport, result, projectRoot) {
     const appSessions = transport.sessions.filter((s) => s.appCode);
     const proven = appSessions.length > 0 && transport.listeners.length > 0 && !transport.tls;
+    // The one fact that tells a switched-off HTTPS server from a load balancer
+    // (src/core/tls-credentials.js): the repository commits a TLS private key
+    // and certificate and no live file names them. Then the plain listener is
+    // not a proxy's backend — an ERROR; without it the warning stands.
+    const creds = proven && projectRoot ? unusedTlsCredentials(projectRoot, (rel) => this._isTestPath(rel)) : null;
+    const disabled = Boolean(creds && creds.proven);
+    const severity = disabled ? 'error' : 'warning';
+    const why = disabled ? ` The repository commits its own TLS private key and certificate (${creds.files.join(', ')}) and no live code or config loads them: the HTTPS server was switched off, not moved behind a proxy.` : '';
     let n = 0;
     for (const s of transport.sessions) {
       if (proven && s.appCode) {
         const via = transport.listeners.map((l) => `${l.rel}:${l.line}`).join(', ');
         result.addCheck(`cookie-sec:js-session-cleartext:${s.rel}:${s.line}`, false, {
-          severity: 'warning',
-          message: `session cookie never sets \`secure: true\`, and this app serves it over plain HTTP only (http.createServer at ${via}; no HTTPS/TLS server, https/tls module or \`trust proxy\` anywhere in live code) — unless a load balancer terminates TLS in front of it, the session id crosses the network in cleartext on every request (CWE-614, CWE-319)`,
+          severity,
+          message: `session cookie never sets \`secure: true\`, and this app serves it over plain HTTP only (http.createServer at ${via}; no HTTPS/TLS server, https/tls module or \`trust proxy\` anywhere in live code) — ${disabled ? 'the session id crosses the network in cleartext on every request (CWE-614, CWE-319).' + why : 'unless a load balancer terminates TLS in front of it, the session id crosses the network in cleartext on every request (CWE-614, CWE-319)'}`,
           file: s.rel,
           line: s.line,
           fix: 'Serve over TLS (`https.createServer({ key, cert }, app)`, or a TLS proxy with `app.set("trust proxy", 1)`) and set `cookie: { secure: true, httpOnly: true }` (or `secure: "auto"`).',
@@ -519,8 +535,8 @@ class CookieSecurityModule extends BaseModule {
     if (proven) {
       for (const l of transport.listeners) {
         result.addCheck(`cookie-sec:js-session-cleartext-listener:${l.rel}:${l.line}`, false, {
-          severity: 'warning',
-          message: `the app's only server is plain HTTP (http.createServer) and it issues a session cookie (${appSessions.map((x) => `${x.rel}:${x.line}`).join(', ')}) — unless a load balancer terminates TLS in front of it, logins and the session id cross the network unencrypted; no HTTPS/TLS server, https/tls module or \`trust proxy\` exists anywhere in live code (CWE-319)`,
+          severity,
+          message: `the app's only server is plain HTTP (http.createServer) and it issues a session cookie (${appSessions.map((x) => `${x.rel}:${x.line}`).join(', ')}) — ${disabled ? 'logins and the session id cross the network unencrypted' : 'unless a load balancer terminates TLS in front of it, logins and the session id cross the network unencrypted'}; no HTTPS/TLS server, https/tls module or \`trust proxy\` exists anywhere in live code (CWE-319).${why}`,
           file: l.rel,
           line: l.line,
           fix: 'Start an HTTPS server (`https.createServer({ key, cert }, app)`) or terminate TLS at a proxy and declare it (`app.set("trust proxy", 1)`), then set the session cookie `secure: true`.',
