@@ -69,6 +69,39 @@ describe('git commit', () => {
     }
   });
 
+  it('commits hidden in a group, an if, an eval string or xargs are matched; echo and grep still are not', async () => {
+    const dir = repo();
+    stageSecret(dir);
+    const evalName = ['ev', 'al'].join(''); // runtime-built: no call-shaped token in this file
+    for (const command of ['{ git commit -m x; }', 'if true; then git commit -m x; fi', `${evalName} "git commit -m x"`, 'echo msg | xargs git commit -m', 'zsh -c "git commit -m x"']) {
+      const r = await guard(dir, command);
+      assert.equal(h.decisionOf(r.json), 'deny', `${command} must be treated as a commit: ${r.stdout}`);
+    }
+    for (const command of ['echo "git commit"', "grep 'git push' README.md", 'git status # git commit']) {
+      assert.equal((await guard(dir, command)).stdout.trim(), '', `${command} stays ignored`);
+    }
+  });
+
+  it('cd <other> && git commit judges <other>, not the cwd (control pair, both directions)', async () => {
+    const clean = repo();
+    const dirty = repo();
+    stageSecret(dirty);
+    const toDirty = await guard(clean, `cd ${JSON.stringify(dirty)} && git commit -m x`);
+    assert.equal(h.decisionOf(toDirty.json), 'deny', toDirty.stdout);
+    const toClean = await guard(dirty, `cd ${JSON.stringify(clean)} && git commit -m x`);
+    assert.equal(toClean.stdout.trim(), '', 'the clean repo it cd-ed into is what gets judged, not the dirty cwd');
+  });
+
+  it('a cd whose target cannot be read is said to be not checked: a message, no deny, not silent', async () => {
+    const dir = repo();
+    stageSecret(dir);
+    const r = await guard(dir, 'cd "$TARGET_REPO" && git commit -m x');
+    assert.equal(h.decisionOf(r.json), undefined);
+    assert.match(r.json.systemMessage, /commit not checked — an earlier `cd` .* cannot be read from the text/);
+    const control = await guard(dir, 'git commit -m x');
+    assert.equal(h.decisionOf(control.json), 'deny', 'the same staged secret without the cd is denied');
+  });
+
   it('`git add . && git commit` is judged on what the add will stage', async () => {
     const dir = repo();
     h.write(dir, 'src/aws.js', `const accessKey = "${h.AWS_KEY}";\n`); // untracked, nothing staged yet
@@ -92,6 +125,36 @@ describe('git commit', () => {
     assert.equal(read.stdout.trim(), '');
     for (const command of ['ls -la', 'npm test', 'git status', 'git diff --cached']) {
       assert.equal((await guard(dir, command)).stdout.trim(), '', command);
+    }
+  });
+});
+
+describe('paths git would quote are still judged (path lists are read with -z)', () => {
+  const skip = process.platform === 'win32'; // a double quote cannot be in a Windows file name
+  it('an untracked file whose name holds a double quote is scanned', { skip }, async () => {
+    const dir = repo();
+    h.write(dir, 'src/we"ird.js', `const accessKey = "${h.AWS_KEY}";\nmodule.exports = { accessKey };\n`);
+    const r = await guard(dir, 'git add -A && git commit -m x');
+    assert.equal(h.decisionOf(r.json), 'deny', r.stdout);
+    assert.match(r.json.hookSpecificOutput.permissionDecisionReason, /1 secret in the diff \(src\/we"ird\.js:1\)/);
+  });
+  it('a backslash in a name is a file the engine cannot read: said as "not fully checked", never a silent pass', { skip }, async () => {
+    const dir = repo();
+    h.write(dir, 'src/back\\slash.js', `const accessKey = "${h.AWS_KEY}";\nmodule.exports = { accessKey };\n`);
+    const r = await guard(dir, 'git add -A && git commit -m x');
+    assert.equal(h.decisionOf(r.json), undefined);
+    assert.match(r.json.systemMessage, /commit not fully checked — src\/back\\slash\.js has a backslash in the name/);
+    // Control: an ordinary name in the same repository is checked and denied.
+    const ordinary = repo();
+    h.write(ordinary, 'src/slash.js', `const accessKey = "${h.AWS_KEY}";\n`);
+    assert.equal(h.decisionOf((await guard(ordinary, 'git add -A && git commit -m x')).json), 'deny');
+  });
+  it('a non-ASCII name is scanned too; control: the same content in a plain name is denied identically', async () => {
+    for (const name of ['src/caf\u00e9.js', 'src/plain.js']) {
+      const dir = repo();
+      h.write(dir, name, `const accessKey = "${h.AWS_KEY}";\nmodule.exports = { accessKey };\n`);
+      const r = await guard(dir, 'git add -A && git commit -m x');
+      assert.equal(h.decisionOf(r.json), 'deny', `${name}: ${r.stdout}`);
     }
   });
 });

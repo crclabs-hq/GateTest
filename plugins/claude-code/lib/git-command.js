@@ -45,24 +45,63 @@ function commitsAllTracked(args) {
   return false;
 }
 
+const path = require('path');
+
+/** Join a directory a `cd` chose with one `git -C` chose; `null` = neither was given. */
+function composeDir(base, rel) {
+  if (base === null || base === undefined) return rel;
+  if (rel === null || rel === undefined) return base;
+  return path.isAbsolute(rel) ? rel : path.join(base, rel);
+}
+
+/**
+ * Where does `cd <args>` (or `pushd`) leave the shell? `{ dir }` relative to
+ * where it was, or `{ unknown: true }` when the target is not a literal path:
+ * no argument (home), `-`, a variable, a substitution, `~`, a glob.
+ */
+function cdTarget(argv) {
+  if (argv[0] === 'popd') return { unknown: true };
+  const args = argv.slice(1).filter((w) => !/^-[LPe@]+$/.test(w) && w !== '--');
+  const target = args[0];
+  if (target === undefined || target === '-' || /[$`~*?[]/.test(target)) return { unknown: true };
+  return { dir: target };
+}
+
 /**
  * The commits and pushes a command runs, in order.
  * scope: 'staged' (the index), 'tracked' (commit -a), 'all' (a `git add`
  * ran earlier in the same command, so the index is not yet what it will be).
+ * `dir` is where the action runs, relative to the hook's cwd: a `cd <dir> &&`
+ * before it and `git -C` both count, and a subshell's `cd` does not leak out.
+ * `dirUnknown` is true after a `cd` whose target cannot be read from the text.
  *
- * @returns {Array<{ kind: 'commit'|'push', scope?: string, dir: string|null }>}
+ * @returns {Array<{ kind: 'commit'|'push', scope?: string, dir: string|null, dirUnknown?: boolean }>}
  */
 function gitActions(command) {
   const actions = [];
   let staged = false;
-  for (const argv of commandsOf(command)) {
+  const cwds = [{ dir: null, unknown: false }]; // one per open subshell / group
+  for (const argv of commandsOf(command, { scopes: true })) {
+    const here = cwds[cwds.length - 1];
+    if (!Array.isArray(argv)) {
+      if (argv.scope === 'open') cwds.push({ ...here });
+      else if (cwds.length > 1) cwds.pop();
+      continue;
+    }
+    if (argv[0] === 'cd' || argv[0] === 'pushd' || argv[0] === 'popd') {
+      const t = cdTarget(argv);
+      if (t.unknown || here.unknown) { here.unknown = true; here.dir = null; } else here.dir = composeDir(here.dir, t.dir);
+      continue;
+    }
     const g = parseGit(argv);
     if (!g) continue;
+    const dir = composeDir(here.dir, g.dir);
+    const where = here.unknown ? { dir, dirUnknown: true } : { dir };
     if (STAGERS.has(g.sub)) staged = true;
     else if (g.sub === 'commit') {
       const scope = staged ? 'all' : commitsAllTracked(g.args) ? 'tracked' : 'staged';
-      actions.push({ kind: 'commit', scope, dir: g.dir });
-    } else if (g.sub === 'push') actions.push({ kind: 'push', dir: g.dir });
+      actions.push({ kind: 'commit', scope, ...where });
+    } else if (g.sub === 'push') actions.push({ kind: 'push', ...where });
   }
   return actions;
 }

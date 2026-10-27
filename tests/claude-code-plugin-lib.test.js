@@ -43,6 +43,23 @@ describe('shell-command: what a command RUNS', () => {
     assert.deepEqual(progs('echo hi # git commit'), ['echo hi']);
     assert.deepEqual(progs('git status > out.txt 2>&1'), ['git status']);
   });
+  it('reserved words, groups and xargs introduce a command; they are not the command', () => {
+    for (const c of ['{ git commit; }', 'if true; then git commit; fi', 'while true; do git commit; done', '! git commit',
+      'xargs git commit', 'xargs -I {} git commit -m {}', 'time nohup git commit', 'if x; then command exec git commit; fi']) {
+      assert.ok(progs(c).some((p) => p.startsWith('git commit')), `${c} runs a commit: ${JSON.stringify(progs(c))}`);
+    }
+  });
+  it('the string eval and shell -c run is parsed again', () => {
+    const evalName = ['ev', 'al'].join(''); // built at runtime: no call-shaped token in this file
+    assert.ok(progs(`${evalName} "git commit"`).includes('git commit'));
+    assert.ok(progs(`${evalName} git commit -m x`).includes('git commit -m x'));
+    for (const sh of ['bash', 'sh', 'zsh']) assert.ok(progs(`${sh} -c "git commit"`).includes('git commit'), sh);
+  });
+  it('control: the same words as text stay text', () => {
+    for (const c of ['echo "git commit"', "grep 'git push' README.md", 'git status # git commit', 'echo if then git commit fi', 'echo xargs git commit']) {
+      assert.ok(!progs(c).some((p) => p.startsWith('git commit') || p.startsWith('git push')), c);
+    }
+  });
   it('an unbalanced quote does not hang or throw', () => {
     assert.doesNotThrow(() => commandsOf('echo "unterminated $(git commit'));
     assert.deepEqual(commandsOf(''), []);
@@ -72,6 +89,39 @@ describe('git-command: commits and pushes', () => {
     assert.equal(scope('git commit --message -a'), 'staged');
     assert.equal(scope('git commit -m x -a'), 'tracked');
     assert.equal(scope('git add -A && git commit -m x'), 'all');
+  });
+});
+
+describe('git-state: diff headers carry the plain path', () => {
+  const { plainHeaders } = require('../plugins/claude-code/lib/git-state');
+  it('quoted headers are unquoted (quote, backslash, octal bytes); control: plain headers are untouched', () => {
+    const quoted = ['diff --git "a/we\\"ird.js" "b/we\\"ird.js"', 'new file mode 100644', '--- /dev/null', '+++ "b/we\\"ird.js"', '@@ -0,0 +1 @@', '+x = "a/q"'].join('\n');
+    assert.equal(plainHeaders(quoted), ['diff --git a/we"ird.js b/we"ird.js', 'new file mode 100644', '--- /dev/null', '+++ b/we"ird.js', '@@ -0,0 +1 @@', '+x = "a/q"'].join('\n'));
+    assert.ok(plainHeaders('--- "a/back\\\\slash.js"\n+++ "b/caf\\303\\251.js"').includes('+++ b/café.js'));
+    const plain = 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n@@ -1 +1 @@\n-"a"\n+"b"';
+    assert.equal(plainHeaders(plain), plain);
+  });
+});
+
+describe('git-command: where the commit runs', () => {
+  const only = (c) => gitActions(c).map((a) => ({ kind: a.kind, dir: a.dir, unknown: Boolean(a.dirUnknown) }));
+  it('cd <dir> && git commit is judged in <dir>; control: no cd, no dir', () => {
+    assert.deepEqual(only('cd other && git commit -m x'), [{ kind: 'commit', dir: 'other', unknown: false }]);
+    assert.deepEqual(only('git commit -m x'), [{ kind: 'commit', dir: null, unknown: false }]);
+  });
+  it('cd and git -C compose; an absolute -C wins', () => {
+    assert.equal(gitActions('cd a && git -C b commit -m x')[0].dir, path.join('a', 'b'));
+    assert.equal(gitActions('cd a && git -C /abs commit -m x')[0].dir, '/abs');
+    assert.equal(gitActions('cd a && cd b && git push')[0].dir, path.join('a', 'b'));
+  });
+  it("a subshell's cd does not leak out of it", () => {
+    assert.deepEqual(only('(cd other && git commit -m x); git commit -m y').map((a) => a.dir), ['other', null]);
+    assert.deepEqual(only('bash -c "cd other && git commit"; git push').map((a) => a.dir), ['other', null]);
+  });
+  it('a cd whose target cannot be read is "unknown", never a guess', () => {
+    for (const c of ['cd "$TARGET" && git commit -m x', 'cd && git commit', 'cd - && git commit', 'cd ~/x && git commit', 'cd $(pwd)/x && git commit']) {
+      assert.deepEqual(only(c), [{ kind: 'commit', dir: null, unknown: true }], c);
+    }
   });
 });
 

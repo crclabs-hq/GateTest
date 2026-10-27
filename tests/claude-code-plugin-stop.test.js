@@ -63,6 +63,33 @@ describe('Stop hook: the dishonest diff is blocked, naming what it found', () =>
     assert.ok(!r.stdout.includes(h.AWS_KEY), 'the secret itself is never echoed');
   });
 
+  it('an untracked file named with a double quote: its stub and secret are judged (git would have C-quoted the name)', { skip: process.platform === 'win32' }, async () => {
+    const dir = repo();
+    h.write(dir, 'src/we"ird.js', 'function b() {\n  return true;\n}\nmodule.exports = { b };\n');
+    h.write(dir, 'src/we"ird-key.js', `const accessKey = "${h.AWS_KEY}";\n`);
+    const r = await h.runHook('stop.js', h.stopInput(dir), { cwd: dir });
+    assert.equal(r.json.decision, 'block', r.stdout);
+    assert.match(r.json.reason, /secret in the diff \(src\/we"ird-key\.js:1\)/, 'the secret in the quoted name is found');
+    assert.match(r.json.reason, /1 stub added/, 'and so is the stub');
+    // Control: the same stub in a plainly named file is blocked the same way.
+    const plain = repo();
+    h.write(plain, 'src/weird.js', 'function b() {\n  return true;\n}\nmodule.exports = { b };\n');
+    assert.match((await h.runHook('stop.js', h.stopInput(plain), { cwd: plain })).json.reason, /1 stub added/);
+  });
+
+  it('an untracked path that cannot be read is NAMED in "not checked", never skipped silently', { skip: process.platform === 'win32' }, async () => {
+    const dir = repo();
+    h.write(dir, 'src/ok.js', 'function c(x) {\n  return x + 1;\n}\nmodule.exports = { c };\n');
+    fs.symlinkSync(path.join(dir, 'does-not-exist'), path.join(dir, 'dangling.js')); // listed as untracked, unreadable
+    const r = await h.runHook('stop.js', h.stopInput(dir), { cwd: dir });
+    assert.match(r.json.systemMessage, /not checked/);
+    assert.match(r.json.systemMessage, /dangling\.js could not be read \(ENOENT\)/);
+    // Control: without the unreadable path there is nothing to say beyond the clean verdict.
+    const clean = repo();
+    h.write(clean, 'src/ok.js', 'function c(x) {\n  return x + 1;\n}\nmodule.exports = { c };\n');
+    assert.match((await h.runHook('stop.js', h.stopInput(clean), { cwd: clean })).json.systemMessage, /nothing blocking/);
+  });
+
   it('commits already made on a branch count when the tree is clean', async () => {
     const dir = repo();
     h.git(dir, 'checkout', '-q', '-b', 'feature');

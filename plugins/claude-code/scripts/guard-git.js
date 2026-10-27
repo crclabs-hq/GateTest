@@ -7,7 +7,10 @@
  * when it finds a blocking finding (secrets included).
  *
  * Matching is token-wise (lib/shell-command.js): `echo "git commit"` is not a
- * commit; `git -C sub commit`, `sh -c 'git push'` and `a && git commit` are.
+ * commit; `git -C sub commit`, `sh -c 'git push'`, `a && git commit`,
+ * `{ git commit; }`, `if x; then git commit; fi` and `xargs git commit` are.
+ * `cd other && git commit` is judged in `other`; a `cd` whose target cannot be
+ * read from the text is "not checked", never a silent pass.
  * Every other Bash command costs one tokenise and no output, so it proceeds
  * exactly as before.
  *
@@ -36,10 +39,12 @@ function scopeChanges(root, action, loaded) {
 
 /** Judge one action; returns an output object or null when it is fine. */
 function judge(action, cwd, env) {
+  const verb = action.kind === 'push' ? 'push' : 'commit';
+  // A `cd "$DIR"` before the git command: where it runs cannot be read from the text.
+  if (action.dirUnknown) return note(`GateTest: ${verb} not checked — an earlier \`cd\` in the command goes somewhere that cannot be read from the text (a variable, \`~\`, or no argument), so the repository it runs in is unknown.`);
   const target = action.dir ? path.resolve(cwd, action.dir) : cwd;
   const root = repoRoot(target);
   if (!root) return null; // not a repository: git itself will say so
-  const verb = action.kind === 'push' ? 'push' : 'commit';
   const found = engine.locate({ env, cwd: root });
   if (!found) return note(`GateTest: ${verb} not checked — the engine (@gatetest/cli) is not installed yet.`);
   const loaded = engine.load(found.root);
@@ -53,7 +58,10 @@ function judge(action, cwd, env) {
     return note(`GateTest: ${verb} not checked — the quick suite ${suite.status === 'timeout' ? `timed out after ${limit / 1000}s` : `did not run (${suite.detail})`}.`);
   }
   const verdict = buildVerdict({ suiteBlocking: suite.blocking });
-  if (!verdict.block) return null;
+  if (!verdict.block) {
+    const skipped = suite.skipped || [];
+    return skipped.length ? note(`GateTest: ${verb} not fully checked — ${skipped.slice(0, 3).join(', ')} ${skipped.length === 1 ? 'has' : 'have'} a backslash in the name, which the engine cannot read, so ${skipped.length === 1 ? 'its' : 'their'} secrets were not checked.`) : null;
+  }
   const what = verdict.reason.replace(/^GateTest: not done — /, '').replace(/\. Fix these, then finish\.$/, '');
   return denyTool(`GateTest: ${verb} blocked — ${what}. Fix ${verb === 'push' ? 'these in the commits' : 'these'}, then ${verb} again.`);
 }

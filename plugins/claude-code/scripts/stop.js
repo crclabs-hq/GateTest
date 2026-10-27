@@ -65,7 +65,10 @@ async function run(input, deps = {}) {
   const suite = remaining < 3000
     ? { status: 'timeout' }
     : engine.runQuickSuite({ root: found.root, projectRoot: root, files, timeoutMs: Math.min(engine.suiteTimeoutMs(env), remaining), env });
-  if (suite.status === 'ok') suiteBlocking = suite.blocking;
+  if (suite.status === 'ok') {
+    suiteBlocking = suite.blocking;
+    if (suite.skipped && suite.skipped.length) notChecked.push(`${suite.skipped.slice(0, 3).join(', ')} ${suite.skipped.length === 1 ? 'has' : 'have'} a backslash in the name, which the engine cannot read, so ${suite.skipped.length === 1 ? 'its' : 'their'} secrets were not checked`);
+  }
   else if (suite.status === 'timeout') notChecked.push('the quick suite timed out (secrets and other module findings were not checked)');
   else notChecked.push(`the quick suite did not run (${suite.detail})`);
 

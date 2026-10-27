@@ -75,6 +75,7 @@ const lineOf = (n) => (Number.isInteger(n) && n > 0 ? n : null);
  * The engine's quick suite over exactly these files. Blocking findings only,
  * and only in these files.
  * @returns {{ status: 'ok', blocking: Array, total: number }
+ *         (`skipped`: files the engine cannot be asked about - a backslash in the name)
  *         | { status: 'timeout' } | { status: 'failed', detail: string }}
  */
 function runQuickSuite({ root, projectRoot, files, timeoutMs, env = process.env }) {
@@ -96,7 +97,11 @@ function runQuickSuite({ root, projectRoot, files, timeoutMs, env = process.env 
   const blocking = (report.issues || [])
     .filter((i) => i.blocking && i.file && inSet.has(String(i.file).replace(/\\/g, '/')))
     .map((i) => ({ module: i.module, ruleId: i.ruleId, file: String(i.file).replace(/\\/g, '/'), line: lineOf(i.line), message: i.message }));
-  return { status: 'ok', blocking, total: files.length };
+  // The engine reads every path with `\` as a separator, so a file whose NAME
+  // holds a backslash (legal on POSIX) is read as a different path and never
+  // scanned. Say so: callers print these under "not checked".
+  const skipped = files.filter((f) => f.includes('\\'));
+  return { status: 'ok', blocking, total: files.length, skipped };
 }
 
 /**
