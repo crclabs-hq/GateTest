@@ -460,9 +460,19 @@ const server = http.createServer(async (req, res) => {
     req.on('end', async () => {
       const body = Buffer.concat(chunks).toString('utf-8');
 
-      // Verify signature
+      // Verify signature. Fail closed: with no secret configured nothing is
+      // verifiable, so refuse every event (503 says "not configured", not
+      // "your signature is wrong"). Until 2026-10-26 the `WEBHOOK_SECRET &&`
+      // guard here skipped verification when the secret was unset, which made
+      // verifySignature's own fail-closed check dead code.
       const sig = req.headers['x-hub-signature-256'];
-      if (WEBHOOK_SECRET && !verifySignature(body, sig)) {
+      if (!WEBHOOK_SECRET) {
+        console.log('[GateTest] Webhook refused: GATETEST_WEBHOOK_SECRET is not set');
+        res.writeHead(503);
+        res.end('Webhook secret not configured');
+        return;
+      }
+      if (!verifySignature(body, sig)) {
         console.log('[GateTest] Invalid webhook signature — rejected');
         res.writeHead(401);
         res.end('Invalid signature');
