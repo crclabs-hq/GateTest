@@ -75,17 +75,30 @@ const DEFAULT_MAX_TICKETS_PER_IP_PER_DAY = 3;
 /**
  * Hand-off reasons with their OWN daily ticket sub-cap, taken in the same
  * atomic statement as the shared caps (store.takeTicketSlot). A message in a
- * script the agent cannot read (unsupported_language) may be a greeting, so
- * it must not use up the tickets that money requests share (the review of
- * PR 7020, a8c5a4b8). One definition: reason → env names and defaults.
+ * script the agent cannot read (unsupported_language) may be a greeting, and
+ * one nothing understood (not_understood) may be anything, so neither may use
+ * up the tickets that money requests need (the review of PR 7020, a8c5a4b8;
+ * round 3 of PR 7291, which measured that the sub-caps alone did not do it).
+ *
+ * What is true, exactly: every ticket - a sub-capped reason's too - is counted
+ * on the one shared `global` row, so a sub-cap by itself only bounds ITS reason
+ * and leaves the rest of the shared cap to whoever comes first. Money
+ * requests (every reason WITHOUT a sub-cap: a customer's request for a person,
+ * a money action) therefore get a RESERVED share of the shared cap
+ * (MONEY_TICKET_RESERVE_SHARE): a sub-capped reason is tested against the
+ * shared row with the reserve taken off (supportTicketCaps `global`), so
+ * however many such messages arrive, the reserve is left for money. The
+ * shared per-client cap is not reserved: it bounds one client's own tickets.
+ * One definition: reason -> env names and defaults.
  */
 const MAX_UNSUPPORTED_TICKETS_PER_DAY_ENV = 'GATETEST_SUPPORT_MAX_UNSUPPORTED_TICKETS_PER_DAY';
 const MAX_UNSUPPORTED_TICKETS_PER_IP_ENV = 'GATETEST_SUPPORT_MAX_UNSUPPORTED_TICKETS_PER_IP_PER_DAY';
-// A message the agent did not positively understand (default-deny.js) files
-// a ticket too, under its own sub-cap: a flood of unreadable chat must not use
-// up the tickets money requests share.
+// A message the agent did not positively understand (default-deny.js) files a
+// ticket too, under its own sub-cap and outside the money reserve.
 const MAX_NOT_UNDERSTOOD_TICKETS_PER_DAY_ENV = 'GATETEST_SUPPORT_MAX_NOT_UNDERSTOOD_TICKETS_PER_DAY';
 const MAX_NOT_UNDERSTOOD_TICKETS_PER_IP_ENV = 'GATETEST_SUPPORT_MAX_NOT_UNDERSTOOD_TICKETS_PER_IP_PER_DAY';
+/** The share of the shared daily ticket cap only money requests (reasons with no sub-cap) may take. */
+const MONEY_TICKET_RESERVE_SHARE = 0.5;
 const TICKET_SUB_CAPS = Object.freeze({
   not_understood: Object.freeze({ globalEnv: MAX_NOT_UNDERSTOOD_TICKETS_PER_DAY_ENV, perIpEnv: MAX_NOT_UNDERSTOOD_TICKETS_PER_IP_ENV, global: 40, perIp: 2 }),
   unsupported_language: Object.freeze({ globalEnv: MAX_UNSUPPORTED_TICKETS_PER_DAY_ENV, perIpEnv: MAX_UNSUPPORTED_TICKETS_PER_IP_ENV, global: 20, perIp: 1 }),
@@ -93,19 +106,25 @@ const TICKET_SUB_CAPS = Object.freeze({
 
 /**
  * The ticket caps for a hand-off reason; a nonsense value counts as 0 (no
- * automatic tickets). `sub` is that reason's own sub-cap, or null.
+ * automatic tickets). `sub` is that reason's own sub-cap, or null. `global` is
+ * the shared daily cap this reason is tested against: the whole of it for a
+ * money request, the cap less the money reserve for a sub-capped reason.
  */
 function supportTicketCaps(env, reason = null) {
   const g = positiveIntEnv(env, MAX_TICKETS_PER_DAY_ENV, DEFAULT_MAX_TICKETS_PER_DAY);
   const ip = positiveIntEnv(env, MAX_TICKETS_PER_IP_ENV, DEFAULT_MAX_TICKETS_PER_IP_PER_DAY);
   const def = reason && Object.prototype.hasOwnProperty.call(TICKET_SUB_CAPS, reason) ? TICKET_SUB_CAPS[reason] : null;
   let sub = null;
+  const shared = g.ok ? g.value : 0;
+  // A sub-capped reason may fill the shared row only up to the cap less the money reserve; money requests up to the cap.
+  let global = shared;
   if (def) {
     const sg = positiveIntEnv(env, def.globalEnv, def.global);
     const sip = positiveIntEnv(env, def.perIpEnv, def.perIp);
     sub = { scope: reason, global: sg.ok ? sg.value : 0, perIp: sip.ok ? sip.value : 0 };
+    global = shared - Math.ceil(shared * MONEY_TICKET_RESERVE_SHARE);
   }
-  return { global: g.ok ? g.value : 0, perIp: ip.ok ? ip.value : 0, sub };
+  return { global, perIp: ip.ok ? ip.value : 0, sub };
 }
 
 /** Every support model call books its spend under a route starting with this. */
@@ -341,6 +360,7 @@ module.exports = {
   DEFAULT_MAX_TICKETS_PER_IP_PER_DAY,
   supportTicketCaps,
   TICKET_SUB_CAPS,
+  MONEY_TICKET_RESERVE_SHARE,
   MAX_UNSUPPORTED_TICKETS_PER_DAY_ENV,
   MAX_NOT_UNDERSTOOD_TICKETS_PER_DAY_ENV,
   MAX_NOT_UNDERSTOOD_TICKETS_PER_IP_ENV,

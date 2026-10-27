@@ -277,7 +277,9 @@ describe('review a8c5a4b8: unsupported_language tickets have their own cap', () 
     const caps = budget.supportTicketCaps({}, 'unsupported_language');
     assert.deepEqual(caps.sub, { scope: 'unsupported_language', global: 20, perIp: 1 });
     assert.equal(budget.supportTicketCaps({}, 'money_action').sub, null);
-    assert.equal(caps.global, budget.DEFAULT_MAX_TICKETS_PER_DAY);
+    // Round 3: money requests keep the whole shared cap; a sub-capped reason is tested against it less the money reserve.
+    assert.equal(budget.supportTicketCaps({}, 'money_action').global, budget.DEFAULT_MAX_TICKETS_PER_DAY);
+    assert.equal(caps.global, budget.DEFAULT_MAX_TICKETS_PER_DAY - Math.ceil(budget.DEFAULT_MAX_TICKETS_PER_DAY * budget.MONEY_TICKET_RESERVE_SHARE));
   });
 
   it('a client files one unsupported_language ticket a day; a money ticket after it still files', async () => {
