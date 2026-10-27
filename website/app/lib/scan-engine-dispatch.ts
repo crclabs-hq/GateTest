@@ -224,7 +224,14 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
         skipModules: skipModulesForTier(tier),
         onModuleEnd: notify,
       });
-      if (cliResult.modules.length > 0) {
+      // A run the time budget stopped before ANY module started is not a crash:
+      // it has no modules because it never started them, and the engine said so
+      // (`engineMeta.gateStatus === "NOT_CHECKED"`, GT-3.12). Falling through to
+      // the in-memory runTier would replace that honest answer with a different
+      // engine's pass. It is returned as it is: zero modules, not checked.
+      const budgetNotChecked =
+        cliResult.modules.length === 0 && cliResult.engineMeta?.gateStatus === "NOT_CHECKED";
+      if (cliResult.modules.length > 0 || budgetNotChecked) {
         return {
           modules: cliResult.modules,
           totalIssues: cliResult.totalIssues,

@@ -188,6 +188,7 @@ async function scanServer(target: string, baseUrl: string): Promise<ScanResult |
     return {
       totalIssues: issueCount,
       status: issueCount === 0 ? "healthy" : issueCount > 5 ? "down" : "degraded",
+      cut: false,
     };
   } catch {
     return null;
@@ -197,7 +198,18 @@ async function scanServer(target: string, baseUrl: string): Promise<ScanResult |
 interface ScanResult {
   totalIssues: number;
   status: string;
+  // GT-3.12: the time budget cut this run short. Its totalIssues is a count
+  // over the modules that ran, not a measurement of the target, so it is never
+  // stored as the watch's last_issue_count (the next full run compares to it).
+  cut: boolean;
   modules?: Array<{ name: string; status: string; details?: string[] }>;
+}
+
+// What a watch stores as last_issue_count after a run: this run's count, or on
+// a cut run the previous one (null stays null) so the next full run compares
+// against the last real measurement, not against a 0 the cut run never earned.
+function keptIssueCount(result: ScanResult, previous: number | null): number | null {
+  return result.cut ? previous : result.totalIssues;
 }
 
 async function scanRepo(target: string, baseUrl: string): Promise<ScanResult | null> {
@@ -216,9 +228,14 @@ async function scanRepo(target: string, baseUrl: string): Promise<ScanResult | n
     });
     if (!res.ok) return null;
     const data = await res.json();
+    // GT-3.12: a scan the time budget cut short that found nothing in the
+    // modules that ran has not shown the target healthy: its status is
+    // "unknown" (the state the watch panels already render for no verdict).
+    const cutRun = data.checked === "partial" || data.checked === "not_checked";
     return {
       totalIssues: Number(data.totalIssues || 0),
-      status: data.totalIssues === 0 ? "healthy" : "degraded",
+      status: data.totalIssues === 0 ? (cutRun ? "unknown" : "healthy") : "degraded",
+      cut: cutRun,
       modules: data.modules || [],
     };
   } catch {
@@ -369,7 +386,7 @@ export async function GET(req: NextRequest) {
     await sql`
       INSERT INTO heal_history (watch_id, action, status, before_issue_count, after_issue_count, details, completed_at)
       VALUES (${watch.id}, 'scan', 'success', ${watch.last_issue_count || 0}, ${result.totalIssues},
-              ${JSON.stringify({ durationMs, status: result.status })}, NOW())
+              ${JSON.stringify({ durationMs, status: result.status, cut: result.cut })}, NOW())
     `;
 
     // ── Intelligence layer ────────────────────────────────────────────
@@ -462,7 +479,7 @@ export async function GET(req: NextRequest) {
           UPDATE watches
           SET last_checked_at = NOW(),
               last_status = ${result.status},
-              last_issue_count = ${result.totalIssues},
+              last_issue_count = ${keptIssueCount(result, watch.last_issue_count)},
               updated_at = NOW()
           WHERE id = ${watch.id}
         `;
@@ -532,7 +549,7 @@ export async function GET(req: NextRequest) {
       UPDATE watches
       SET last_checked_at = NOW(),
           last_status = ${result.status},
-          last_issue_count = ${result.totalIssues},
+          last_issue_count = ${keptIssueCount(result, watch.last_issue_count)},
           updated_at = NOW()
       WHERE id = ${watch.id}
     `;

@@ -66,14 +66,17 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
     assert.match(worker, /runScan\(repoUrl, scanTier, \{ ref: job\.sha \|\| undefined, baseRef: job\.base_sha \|\| undefined, enforceBudget: true \}\)/);
   });
 
-  // GT-3.1: the scan time budget is enforced ONLY on the worker path, whose
-  // surfaces (gate-verdict.js) report "partial, not a pass". Trace of the flag:
+  // GT-3.1 / GT-3.12: the scan time budget is enforced ONLY where the surface
+  // renders "partial, not a pass": the worker's repo-host job (gate-verdict.js),
+  // its api-host job (GET /api/v1/scans/:id `partial` / `checked`) and the paid
+  // /api/scan/run (`partial` / `checked`, the scan page). Trace of the flag:
   // scan-worker.js runScan(..., {enforceBudget:true}) -> scan-executor.ts
   // runScan -> runEngineForTier({enforceBudget}) -> scan-engine-dispatch.ts
   // runFullEngine({enforceBudget}) -> cli-engine-runner.js (engine budgetMs).
   it('the worker path threads enforceBudget all the way to runFullEngine', () => {
     const worker = read('website/app/lib/scan-worker.js');
-    assert.strictEqual((worker.match(/enforceBudget: true/g) || []).length, 1, 'the repo-host job only: the api-host job stays unbounded until GET /api/v1/scans/:id surfaces the cut');
+    assert.strictEqual((worker.match(/enforceBudget: true/g) || []).length, 2, 'the repo-host job and the api-host job (GT-3.12 renders the cut on GET /api/v1/scans/:id)');
+    assert.match(worker, /runScan\(targetUrl, tier, \{ enforceBudget: true \}\)/, 'the api-host job');
     const exec = read('website/app/lib/scan-executor.ts');
     assert.match(exec, /const enforceBudget = opts\.enforceBudget === true;/);
     assert.match(exec, /runGitlabScan\(projectPath, ref, tier, startTime, enforceBudget\)/);
@@ -82,8 +85,31 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
     assert.match(dispatch, /runFullEngine\(\{[\s\S]*?deadlineMs,\s+enforceBudget,/);
   });
 
-  it('CONTROL: the other routes that pass a deadline do NOT enforce it (they drop the not-checked state)', () => {
-    for (const rel of ['website/app/api/scan/run/route.ts', 'website/app/api/scan/preview/route.ts', 'website/app/api/playground/scan/stream/route.ts', 'website/app/api/v1/scan/route.ts', 'website/app/api/playground/scan/route.ts']) {
+  it('scan-executor carries the engine verdict (engineMeta) into the ScanResult, on both the github and gitlab paths', () => {
+    // Until GT-3.12 runScan destructured the dispatch result WITHOUT engineMeta,
+    // so no stored result or host callback could ever see gateStatus / deferred.
+    const exec = read('website/app/lib/scan-executor.ts');
+    assert.strictEqual((exec.match(/rootCause, engineMeta \} = await runEngineForTier/g) || []).length, 2, 'both engine calls keep engineMeta');
+    assert.strictEqual((exec.match(/^\s+engineMeta,$/gm) || []).length, 2, 'the github and gitlab returns both carry it');
+    assert.match(exec, /engineMeta\?: Record<string, unknown>;/);
+  });
+
+  it('/api/scan/run enforces the budget AND renders the cut (a control pair: enforce <=> carry partial/checked/engineMeta)', () => {
+    const run = read('website/app/api/scan/run/route.ts');
+    assert.match(run, /deadlineMs: deadline,\s+\/\/[^\n]*\n(\s+\/\/[^\n]*\n)*\s+enforceBudget: true,/, 'the paid route sets the flag');
+    assert.match(run, /engineMeta: budgetMetaOf\(result\),\s+partial: partialSummaryOf\(result\),\s+checked: checkedOf\(result\),/, 'and returns what the flag can cut');
+    assert.match(run, /gateStatus: telemetryGateStatus\(result\)/, 'the flywheel records the engine verdict, not the issue count');
+    assert.doesNotMatch(run, /result\.totalIssues === 0 && !result\.error \? "PASSED" : "BLOCKED"/);
+  });
+
+  it('GET /api/v1/scans/:id renders the cut the api-host job can now produce', () => {
+    const route = read('website/app/api/v1/scans/[id]/route.ts');
+    assert.match(route, /response\.checked = checkedOf\(result\);/);
+    assert.match(route, /response\.partial = partialSummaryOf\(result\);/);
+  });
+
+  it('CONTROL: the surfaces that still drop the not-checked state do NOT enforce the budget (GT-3.12 part 2)', () => {
+    for (const rel of ['website/app/api/scan/preview/route.ts', 'website/app/api/playground/scan/stream/route.ts', 'website/app/api/v1/scan/route.ts', 'website/app/api/playground/scan/route.ts']) {
       assert.doesNotMatch(read(rel), /enforceBudget/, `${rel} must not enforce the budget until it renders engineMeta.gateStatus / deferred`);
     }
     // runScanDirect (Zoobicon API) never sets it either.

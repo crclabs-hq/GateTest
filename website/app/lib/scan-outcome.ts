@@ -11,7 +11,18 @@
 // never checked res.ok, so a 500 `{status:"failed"}` body — no modules, no
 // issues — printed "GATE: PASSED" and the admin tab showed "All Clear".
 
-export type ScanOutcomeKind = "passed" | "issues" | "failed";
+export type ScanOutcomeKind = "passed" | "issues" | "failed" | "partial";
+
+/**
+ * A scan the time budget cut short (GT-3.12): `PARTIAL` (some modules never
+ * started) or `NOT_CHECKED` (none did). `sentence` is the one sentence the
+ * server built (gate-verdict.js partialSentence) and is only ever echoed here,
+ * never reworded — null when a response said it was cut but sent no sentence.
+ */
+export interface ScanCut {
+  status: "PARTIAL" | "NOT_CHECKED";
+  sentence: string | null;
+}
 
 export interface ScanOutcome {
   kind: ScanOutcomeKind;
@@ -21,10 +32,29 @@ export interface ScanOutcome {
   moduleCount: number;
   /** Modules that neither passed nor failed (skipped) — shown, never counted as passes. */
   notChecked: number;
+  /** Set when the budget cut the run: the result is never "passed", whatever the finding count. */
+  cut?: ScanCut | null;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * The budget cut a /api/scan/run response carries (`partial`, `checked`), or
+ * null for a full run. A body with no `checked` field at all (a replay stored
+ * before GT-3.12) is read as not cut: there is nothing to say it was.
+ */
+export function cutOfResponse(body: unknown): ScanCut | null {
+  if (!isObject(body)) return null;
+  const p = isObject(body.partial) ? body.partial : null;
+  const status =
+    p && (p.status === "PARTIAL" || p.status === "NOT_CHECKED") ? p.status
+    : body.checked === "partial" ? "PARTIAL"
+    : body.checked === "not_checked" ? "NOT_CHECKED"
+    : null;
+  if (!status) return null;
+  return { status, sentence: p && typeof p.sentence === "string" && p.sentence ? p.sentence : null };
 }
 
 /**
@@ -60,13 +90,18 @@ export function classifyScanResponse(httpOk: boolean, httpStatus: number, body: 
   }
 
   const totalIssues = typeof body.totalIssues === "number" ? body.totalIssues : 0;
+  const cut = cutOfResponse(body);
   // A cached replay of an already-finished paid session carries counts but no
-  // module list; anything else with zero modules checked nothing.
-  if (mods.length === 0 && body.cached !== true) {
+  // module list; a budget-cut run that started nothing has none either, and
+  // says so (`cut`); anything else with zero modules checked nothing.
+  if (mods.length === 0 && body.cached !== true && !cut) {
     return fail("the engine returned no module results — nothing was checked");
   }
   const notChecked = mods.filter((m) => isObject(m) && m.status !== "passed" && m.status !== "failed").length;
-  return { kind: totalIssues > 0 ? "issues" : "passed", totalIssues, moduleCount: mods.length, notChecked };
+  // Findings from the modules that ran are real, so they keep the "issues"
+  // kind; a cut run with none is "partial" — never "passed".
+  const kind: ScanOutcomeKind = totalIssues > 0 ? "issues" : cut ? "partial" : "passed";
+  return { kind, totalIssues, moduleCount: mods.length, notChecked, cut };
 }
 
 /**
@@ -85,8 +120,15 @@ export function gateLine(o: ScanOutcome, durationMs: unknown): string {
   const ms = typeof durationMs === "number" ? `, ${durationMs}ms` : "";
   const skipped = o.notChecked > 0 ? ` (${o.notChecked} not checked)` : "";
   if (o.kind === "failed") return `GATE: FAILED — ${o.reason}`;
+  // The server's own sentence for a budget cut, on its own line under the
+  // verdict; without one, the bare state — still never PASSED.
+  const cutLine = o.cut && o.cut.sentence ? `\n  ${o.cut.sentence}` : "";
+  if (o.kind === "partial") {
+    const word = o.cut && o.cut.status === "NOT_CHECKED" ? "NOT CHECKED" : "PARTIAL";
+    return `GATE: ${word} — ${o.moduleCount} modules ran${ms}${cutLine}`;
+  }
   if (o.kind === "passed") return `GATE: PASSED — ${o.moduleCount} modules${skipped}${ms}`;
-  return `GATE: ${o.totalIssues} ISSUE${o.totalIssues === 1 ? "" : "S"} — ${o.moduleCount} modules${skipped}${ms}`;
+  return `GATE: ${o.totalIssues} ISSUE${o.totalIssues === 1 ? "" : "S"} — ${o.moduleCount} modules${skipped}${ms}${cutLine}`;
 }
 
 // ---------------------------------------------------------------- tiers --
