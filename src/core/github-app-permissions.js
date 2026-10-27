@@ -127,7 +127,10 @@ const WEBHOOK_EVENTS = ['push', 'pull_request', 'workflow_run', 'issue_comment']
  * in a customer's repo.
  */
 const PATH_SCOPES = [
-  { re: /\/statuses(\/|$)/, key: 'statuses' },
+  // Commit statuses only. `/deployments/{id}/statuses` is a different resource
+  // (`deployments:read`), so it must not be read as a commit-status call and
+  // counted as evidence that the `statuses` scope is used.
+  { re: /^(?!.*\/deployments\/).*\/statuses(\/|$)/, key: 'statuses' },
   { re: /\/issues\/[^/]+\/comments|\/issues\/comments\//, key: 'issues' },
   // The issue itself (`/issues`, `/issues/{n}`): the same `issues` permission
   // as its comments, so this names no scope the App does not already declare.

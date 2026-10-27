@@ -25,6 +25,18 @@
  * call`. Copy going stale is the symptom; code quietly gaining an
  * API call that needs a scope nobody disclosed is the cause. That one fails
  * BEFORE the App 403s in a customer's repo.
+ *
+ * ── Known limit: what this scan cannot see ──────────────────────────────────
+ * It reads call SITES by their written form (see the FORM_* patterns). A path
+ * assembled by string concatenation (`'/repos/' + r + '/hooks'`), a path held
+ * in a variable that is passed to a helper elsewhere, or a call built from
+ * parts in another module is invisible to it, and so is a file that never
+ * names the host, its constant or a request helper (EXTRA_FILES and
+ * PATH_VAR_FILES list the ones found by hand). A green run proves "every call
+ * written in a recognised form is accounted for", not "the code makes no other
+ * GitHub call". Write new calls in a recognised form (template literal
+ * through githubApi / githubRequest / githubFetch, or a literal URL) so they
+ * are inside the net.
  */
 
 const { describe, it } = require('node:test');
@@ -74,6 +86,16 @@ const SKIP_DIRS = new Set([
  * for both GitHub and Gluecron. Listed because no marker can find them.
  */
 const EXTRA_FILES = ['lib/pr-comment.js'];
+/**
+ * Files that build the REST path in a `const path = `/repos/...`` variable and
+ * hand it to a shared fetch helper, so the call site itself names no path.
+ * Scanned for that one form, and only in these files (the same line in a
+ * random file is not a GitHub call). website/app/testing/arena-fetch.ts reads
+ * the public arena repo's PR list through `githubGetWithAnonymousFallback`
+ * (website/app/lib/gluecron-client.ts) with a PAT or no token.
+ */
+const PATH_VAR_FILES = ['website/app/testing/arena-fetch.ts'];
+const FORM_PATH_VAR = /\bconst path\s*=\s*`(\/[^`]+)`/g;
 /** A file is a GitHub caller when it names the host, its URL constant, or a request helper. */
 const GITHUB_MARKER = /api\.github\.com|\bGITHUB_API\b|\bGH_API\b|\b(?:githubApi|githubRequest|githubFetch)\(/;
 const METHOD = '(GET|POST|PATCH|PUT|DELETE)';
@@ -137,6 +159,9 @@ function extractCalls(file, rawSource) {
     const opt = METHOD_OPTION.exec(src.slice(m.index, m.index + 200));
     add(m.index, opt ? opt[1] : 'GET', m[1], 'node-https');
   }
+  if (PATH_VAR_FILES.includes(file)) {
+    for (const m of src.matchAll(FORM_PATH_VAR)) add(m.index, 'GET', m[1], 'path-var');
+  }
   return calls;
 }
 
@@ -162,7 +187,7 @@ function scanRepo() {
   const noCalls = [];
   for (const file of files) {
     const src = read(file);
-    if (!GITHUB_MARKER.test(withoutCommentLines(src)) && !EXTRA_FILES.includes(file)) continue;
+    if (!GITHUB_MARKER.test(withoutCommentLines(src)) && !EXTRA_FILES.includes(file) && !PATH_VAR_FILES.includes(file)) continue;
     callers.push(file);
     const found = extractCalls(file, src);
     if (found.length === 0) noCalls.push(file);
@@ -190,10 +215,6 @@ const NON_INSTALLATION_CALLS = {
     token: 'replay CLI: caller PAT or none',
     calls: ['GET /repos/{x}/{x}/actions/runs/{x}', 'GET /repos/{x}/{x}/actions/runs/{x}/jobs', 'GET /repos/{x}/{x}/actions/jobs/{x}/logs'],
   },
-  'lib/ai-ci-fixer-core.js': {
-    token: 'the CI job token of the repo being fixed',
-    calls: ['GET /repos/{x}/{x}/actions/runs/{x}', 'GET /repos/{x}/{x}/actions/runs/{x}/jobs', 'GET /repos/{x}/{x}/actions/jobs/{x}/logs'],
-  },
   'website/app/api/admin/github-profiles/route.ts': { token: 'admin-pasted PAT', calls: ['GET /user'] },
   'website/app/api/admin/repos/route.ts': {
     token: 'operator PAT (getBestGitHubToken)',
@@ -203,6 +224,8 @@ const NON_INSTALLATION_CALLS = {
     token: 'operator PAT (getBestGitHubToken)',
     calls: [
       'GET /repos/{x}/{x}/actions/runs', 'GET /repos/{x}/{x}/actions/runs/{x}/jobs',
+      // `/deployments/{id}/statuses` is deployments:read, not commit statuses
+      // (PATH_SCOPES excludes it), and this route only ever carries an admin PAT.
       'GET /repos/{x}/{x}/deployments', 'GET /repos/{x}/{x}/deployments/{x}/statuses',
       'GET /repos/{x}/{x}/compare/{x}...{x}',
     ],
@@ -227,8 +250,25 @@ const KNOWN_UNDECLARED = {
   'website/app/api/scan/ci-fix/route.ts': {
     calls: ['POST /repos/{x}/{x}/actions/workflows/{x}/dispatches'],
     needs: 'actions:write',
+    conditional: 'Conditional: the route reaches the App installation-token fallback only when GITHUB_TOKEN and '
+      + 'GATETEST_GITHUB_TOKEN are both unset, GATETEST_APP_ID and GATETEST_PRIVATE_KEY are set, and the App is '
+      + 'installed on the repo.',
     why: 'resolveGithubToken() prefers GITHUB_TOKEN but falls back to a minted App installation token, '
       + 'and the workflow dispatch is `actions: write`, which APP_PERMISSIONS does not declare.',
+  },
+  'lib/ai-ci-fixer-core.js': {
+    calls: [
+      'GET /repos/{x}/{x}/actions/runs/{x}',
+      'GET /repos/{x}/{x}/actions/runs/{x}/jobs',
+      'GET /repos/{x}/{x}/actions/jobs/{x}/logs',
+    ],
+    needs: 'actions:read',
+    conditional: 'Conditional: only on the .github/workflows/ai-ci-fixer-remote.yml path.',
+    why: 'That workflow runs scripts/ai-ci-fixer.js with GITHUB_TOKEN set to an installation token minted by '
+      + 'actions/create-github-app-token from vars.GATETEST_APP_ID + secrets.GATETEST_PRIVATE_KEY, the same variable '
+      + 'names as the customer App (GATETEST_APP_ID is the gatetest-hq App the box runs, github-app-permissions.js), '
+      + 'so the three calls need actions:read, which APP_PERMISSIONS does not declare. The workflow runs on GitHub '
+      + 'Actions, which GateTest no longer uses (CLAUDE.md, Meter 2 rule 7), so the gap is dormant.',
   },
 };
 
@@ -276,7 +316,8 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
       );
       assert.ok(calls.length > 60, `expected the whole repo's GitHub calls; found ${calls.length}.`);
       for (const f of ['src/app-server.js', 'website/app/lib/github-app.ts', 'website/app/lib/github-callback.js',
-        'website/app/lib/suppression-command.js', 'website/app/api/github/callback/route.ts', 'lib/pr-comment.js']) {
+        'website/app/lib/suppression-command.js', 'website/app/api/github/callback/route.ts', 'lib/pr-comment.js',
+        'website/app/testing/arena-fetch.ts', 'lib/ai-ci-fixer-core.js']) {
         assert.ok(callers.includes(f) && calls.some((c) => c.file === f), `${f} was not scanned or yielded no call.`);
       }
     });
@@ -318,11 +359,18 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
       assert.deepStrictEqual(stale, [], 'These registry entries match no call in the code. Delete them.');
     });
 
-    it('the open undeclared-scope gap is exactly the one Craig has been told about', () => {
-      const open = classified.filter((x) => x.kind === 'known-undeclared').map((x) => where(x.call));
+    it('the open undeclared-scope gaps are exactly the ones Craig has been told about', () => {
+      // No line numbers: an unrelated edit above a call must not fail this.
+      const open = classified.filter((x) => x.kind === 'known-undeclared')
+        .map((x) => `${x.call.file} — ${x.call.method} ${x.call.apiPath}`).sort();
       assert.deepStrictEqual(
         open,
-        ['website/app/api/scan/ci-fix/route.ts:91 — POST /repos/{x}/{x}/actions/workflows/{x}/dispatches'],
+        [
+          'lib/ai-ci-fixer-core.js — GET /repos/{x}/{x}/actions/jobs/{x}/logs',
+          'lib/ai-ci-fixer-core.js — GET /repos/{x}/{x}/actions/runs/{x}',
+          'lib/ai-ci-fixer-core.js — GET /repos/{x}/{x}/actions/runs/{x}/jobs',
+          'website/app/api/scan/ci-fix/route.ts — POST /repos/{x}/{x}/actions/workflows/{x}/dispatches',
+        ],
         'The set of installation-scoped calls that no declared scope covers changed. If one was closed (declared on the live '
         + 'App and in APP_PERMISSIONS, or removed), delete it from KNOWN_UNDECLARED. If a new one appeared, it is a '
         + 'disclosure change: report it, do not list it here.',
@@ -383,6 +431,34 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
         const src = "await githubFetch(`/repos/${o}/${r}/actions/runs`, t);";
         assert.strictEqual(fixture('website/app/api/admin/repos/route.ts', src)[0].kind, 'non-installation');
         assert.strictEqual(fixture('website/app/api/admin/new-route.ts', src)[0].kind, 'unknown');
+      });
+
+      it('positive control: the arena PR list (path held in a variable) is scanned and covered', () => {
+        const [hit] = fixture('website/app/testing/arena-fetch.ts',
+          "const token = t();\nconst path = `/repos/${repo}/pulls?state=all&per_page=100`;\n");
+        assert.strictEqual(hit.call.apiPath, '/repos/{x}/{x}/pulls');
+        assert.strictEqual(hit.kind, 'scoped');
+        assert.strictEqual(hit.required.key, 'pull_requests');
+        // the form is limited to the listed files
+        assert.deepStrictEqual(extractCalls('website/app/lib/other.ts', 'const path = `/repos/${r}/hooks`;'), []);
+      });
+
+      it('control: a deployment status is not a commit status; a commit status still is', () => {
+        const dep = fixture('website/app/api/admin/new-route.ts', "await githubFetch(`/repos/${o}/${r}/deployments/${id}/statuses`, t);")[0];
+        assert.notStrictEqual(dep.kind, 'scoped', 'deployments/{id}/statuses must not satisfy the statuses scope');
+        assert.strictEqual(dep.kind, 'unknown', 'an unregistered deployment-status call must fail loudly');
+        assert.strictEqual(fixture('website/app/api/admin/triage/pipeline/route.ts',
+          "await githubFetch(`/repos/${o}/${r}/deployments/${id}/statuses`, t);")[0].kind, 'non-installation');
+        const commit = fixture('a.js', "await githubFetch(`/repos/${o}/${r}/commits/${sha}/statuses`, t);")[0];
+        assert.strictEqual(commit.kind, 'scoped');
+        assert.strictEqual(commit.required.key, 'statuses');
+      });
+
+      it('control: a NEW actions call in the ai-ci-fixer file is flagged, the registered ones are only known gaps', () => {
+        const known = fixture('lib/ai-ci-fixer-core.js', "await githubRequest(t, 'GET', `/repos/${r}/actions/runs/${id}`, null, o);")[0];
+        assert.strictEqual(known.kind, 'known-undeclared');
+        const fresh = fixture('lib/ai-ci-fixer-core.js', "await githubRequest(t, 'POST', `/repos/${r}/actions/runs/${id}/rerun`, null, o);")[0];
+        assert.strictEqual(fresh.kind, 'unknown');
       });
 
       it('control: a comment is not a call', () => {
