@@ -108,7 +108,7 @@ function collect(prepared, read) {
 }
 
 function judgeNumbers(prepared, emit, retryTimesOnly = false) {
-  const side = collect(prepared, (p, i) => numberPairs(p.raw[i], retryTimesOnly).map(([key, value]) => ({ key, value })));
+  const side = collect(prepared, (p, i) => numberPairs(retryTimesOnly ? p.code[i] : p.raw[i], retryTimesOnly).map(([key, value]) => ({ key, value })));
   // Consume equal removed/added pairs: a moved or reformatted line says nothing.
   const pool = (sg) => side[sg].map((e) => ({ ...e, used: false }));
   const removed = pool('-');

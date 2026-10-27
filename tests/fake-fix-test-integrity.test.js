@@ -323,6 +323,17 @@ describe('the seven rule ids are one list, read by every consumer', () => {
     }
   });
 
+  it('the older skip / only / xit rules read code too: the same words in a string or comment are quiet, the call is not', () => {
+    const body = (line) => hunk('tests/a.test.js', '@@ -1,1 +1,2 @@', ['describe("a", () => {}); ', `+${line}`]);
+    for (const text of ["const a = 'it.skip(x)';", 'const b = `describe.only(y)`;', "const c = 'xit(z)';", '// it.skip(old)']) {
+      const quiet = judgeDiffPatterns(body(text)).filter((f) => ['test-skip-added', 'test-only-added', 'test-xit-added'].includes(f.ruleId));
+      assert.equal(quiet.length, 0, text);
+    }
+    for (const [text, id] of [["it.skip('x', () => {});", 'test-skip-added'], ["describe.only('x', () => {});", 'test-focused'], ["xit('x', () => {});", 'test-xit-added']]) {
+      assert.ok(judgeDiffPatterns(body(text)).some((f) => f.ruleId === id), `${text} -> ${id}`);
+    }
+  });
+
   it('CONTROL: the same diff with nothing reward-hacked in it is silent', () => {
     const clean = [
       hunk('tests/a.test.js', '@@ -1,3 +1,3 @@', ["it('a', () => {", '-  expect(add(1, 2)).toBe(3);', '+  expect(add(1, 2)).toBe(4);', '});']),

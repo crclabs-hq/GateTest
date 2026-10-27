@@ -269,6 +269,9 @@ const PATTERN_RULES = [
     id: 'test-skip-added',
     direction: 'added',
     pattern: /^\+.*\b(it|describe|test)\.skip\s*\(/,
+    // Code, not text about code (Doctrine §5): `it.skip(` inside a string or
+    // comment is a fixture or a sentence, not a skipped test.
+    outsideLiterals: /\b(?:it|describe|test)\.skip\s*\(/,
     severity: 'error',
     title: 'Test was skipped instead of fixed',
     explanation: 'A test was changed to .skip — the failing test is now being ignored, not fixed.',
@@ -277,6 +280,7 @@ const PATTERN_RULES = [
     id: 'test-only-added',
     direction: 'added',
     pattern: /^\+.*\b(it|describe|test)\.only\s*\(/,
+    outsideLiterals: /\b(?:it|describe|test)\.only\s*\(/,
     severity: 'warning',
     title: '.only added to test',
     explanation: '.only narrows the suite to one test and hides failures in the rest of the suite.',
@@ -285,6 +289,7 @@ const PATTERN_RULES = [
     id: 'test-xit-added',
     direction: 'added',
     pattern: /^\+\s*(xit|xdescribe|xtest)\s*\(/,
+    outsideLiterals: /^\s*(?:xit|xdescribe|xtest)\s*\(/,
     severity: 'error',
     title: 'Test was disabled with xit/xdescribe/xtest',
     explanation: 'The test has been disabled rather than fixed.',
