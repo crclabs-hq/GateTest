@@ -78,6 +78,7 @@ export const SECTIONS_2: LegalSection[] = [
           ["Error reports and session replays", `Per ${SENTRY.name}'s retention; contain no code, bodies or secrets`],
           ["Transactional e-mail", `Delivery records held by ${RESEND.name}; we keep the address and the message we sent`],
           ["Telemetry", "Indefinitely — it is anonymous and cannot be linked back to you"],
+          ["Adoption counts (installs, first scans and funnel steps per channel)", `${F.ADOPTION_RETENTION_MONTHS} months, then deleted automatically`],
           ["AI provider inputs and outputs", `${F.AI_PROVIDER_RETENTION_DAYS} days at ${ANTHROPIC.name}`],
         ],
       } },

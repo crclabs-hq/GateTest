@@ -45,6 +45,9 @@
  * recorded; the reader says `checked` with numbers or `not_checked` with a
  * reason, and never a zero for a ledger it could not read.
  *
+ * RETENTION. Rows are deleted after ADOPTION_RETENTION_MONTHS (13, Craig
+ * 2026-10-27) by adoption-retention-job.js, once a day from the watches tick.
+ *
  * Writers never throw and never block the request they ride on. Like
  * usage-ledger.js, the caller may inject the tagged-template `sql` (tests);
  * otherwise the Neon client is built from DATABASE_URL.
@@ -59,7 +62,11 @@ const EVENTS = Object.freeze([
   'install', 'first_scan', 'playground', 'claim', 'checkout', 'app_install', 'app_first_scan',
 ]);
 
-const SUBJECT_SALT = 'gatetest:adoption_events:v1';
+// How long the rows are kept: one definition (adoption-retention.js), purged by
+// adoption-retention-job.js, and the number the privacy page prints.
+const { ADOPTION_RETENTION_MONTHS } = require('./adoption-retention');
+
+const SUBJECT_SALT ='gatetest:adoption_events:v1';
 const DEFAULT_WEEKS = 8;
 const DAY_MS = 86400000;
 const MAX_WEEKS = 52;
@@ -248,4 +255,6 @@ module.exports = {
   shapeWeekly,
   weeklyAdoption,
   ensureSchema,
+  ensureSchemaOnce,
+  ADOPTION_RETENTION_MONTHS,
 };

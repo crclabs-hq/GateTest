@@ -699,8 +699,11 @@ describe('the funnel copy says what the code does', () => {
     assert.doesNotMatch(funnel(), /installation is counted the same way/);
   });
 
-  it('adds no retention claim: no window is stated for this table (D-E is open)', () => {
+  it('the paragraph itself states no window: the window is the Data Retention row (decided in D-AQ, tests/adoption-retention.test.js)', () => {
     assert.doesNotMatch(funnel(), /retain|retention|deleted after|for \d+ (days|months|years)/i);
-    assert.doesNotMatch(read('website/app/legal/_facts.js'), /adoption_events|funnel/i);
+    // The facts file holds the window by IMPORTING it (one definition), never a typed number or a funnel claim.
+    const facts = read('website/app/legal/_facts.js');
+    assert.doesNotMatch(facts, /funnel/i);
+    assert.doesNotMatch(facts, /ADOPTION_RETENTION_MONTHS\s*=\s*\d/);
   });
 });

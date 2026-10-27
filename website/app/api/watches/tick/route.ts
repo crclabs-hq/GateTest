@@ -585,10 +585,25 @@ export async function GET(req: NextRequest) {
     medic = { ran: false, reason: "sweep errored", error: err instanceof Error ? err.message : String(err) };
   }
 
+  // ── Adoption-events retention (GT-D.1; Craig 2026-10-27: "13 months") ──
+  // Rides this tick like the medic: no new timer. It self-gates to once a day
+  // on a database marker (lib/maintenance-runs.js), deletes in bounded
+  // batches, and reports `not_checked` with the reason when it could not run.
+  let adoptionRetention: unknown = null;
+  try {
+    const { runAdoptionRetention } = require("@/app/lib/adoption-retention-job") as {
+      runAdoptionRetention: (opts: { sql: unknown; now?: Date }) => Promise<unknown>;
+    };
+    adoptionRetention = await runAdoptionRetention({ sql, now: new Date() });
+  } catch (err) {
+    adoptionRetention = { ran: false, state: "not_checked", reason: `errored: ${err instanceof Error ? err.message : String(err)}` };
+  }
+
   return NextResponse.json({
     checked: due.length,
     results,
     medic,
+    adoptionRetention,
     timestamp: new Date().toISOString(),
   });
 }
