@@ -10,6 +10,7 @@
  *   node scripts/ops/blocking-on-craig.js --json       # items + ages + summary
  *   node scripts/ops/blocking-on-craig.js --file other.json --today 2026-09-16
  *   node scripts/ops/blocking-on-craig.js --sync-issue # create/update/close the one craig-only issue
+ *   node scripts/ops/blocking-on-craig.js --sync-issue --append docs-audit.md   # ...with the docs audit under the queue
  *
  * Why this exists: every audit lists the Craig-only items, and then they sit
  * for days because a bullet in a closed PR is easy to ignore. The JSON at
@@ -27,6 +28,12 @@
  * issue carrying the marker, or close it when the queue is empty. Pinning is
  * not done (Gluecron's API has no pin endpoint).
  *
+ * --append <file> (with --sync-issue) puts the file's "Docs audit" section
+ * (scripts/ops/docs-audit.js, GT-P.5) in the issue body below the queue. The
+ * flag is three-state: a file that is missing, empty or not an audit section
+ * makes the body say "docs audit: not checked" with the reason, never a blank
+ * and never a pass. Without the flag the body is exactly what it was.
+ *
  * Exit codes: 0 valid, 1 invalid data, 2 the script could not run (bad flag,
  * unreadable file), 3 NOT CHECKED (--sync-issue only: no token, the host
  * refused it, or the host was unreachable, so the issue was not touched).
@@ -42,6 +49,9 @@ const SOURCE_REL = 'docs/ops/blocking-on-craig.json';
 
 const ISSUE_LABEL = 'craig-only';
 const ISSUE_MARKER = '<!-- blocking-on-craig:managed -->';
+const AUDIT_HEADING_RE = /^## Docs audit \(\d{4}-\d{2}-\d{2}\)\s*$/m;
+// An issue body is capped by the host (GitHub: 65536 characters); the queue needs most of it.
+const AUDIT_MAX_CHARS = 12000;
 const ISSUE_LABEL_OPTS = { color: 'B60205', description: 'Only the owner can do this: account settings, secrets, tokens, DNS' };
 
 const ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -296,14 +306,15 @@ function load(file) {
 }
 
 function parseArgs(argv) {
-  const opts = { mode: 'markdown', file: DEFAULT_FILE, today: null };
+  const opts = { mode: 'markdown', file: DEFAULT_FILE, today: null, append: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--check' || a === '--json' || a === '--markdown' || a === '--sync-issue') opts.mode = a.slice(2);
     else if (a === '--file' && argv[i + 1]) opts.file = path.resolve(argv[++i]);
     else if (a === '--today' && argv[i + 1]) opts.today = argv[++i];
+    else if (a === '--append' && argv[i + 1]) opts.append = path.resolve(argv[++i]);
     else if (a === '--help' || a === '-h') opts.mode = 'help';
-    else throw new Error(`unknown argument "${a}" (use --check, --json, --markdown, --sync-issue, --file <path>, --today YYYY-MM-DD)`);
+    else throw new Error(`unknown argument "${a}" (use --check, --json, --markdown, --sync-issue, --file <path>, --today YYYY-MM-DD, --append <file>)`);
   }
   if (opts.today !== null && !isIsoDate(opts.today)) throw new Error(`--today must be YYYY-MM-DD, got "${opts.today}"`);
   return opts;
@@ -318,7 +329,7 @@ function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
     return 2;
   }
   if (opts.mode === 'help') {
-    io.stdout.write('usage: blocking-on-craig.js [--check | --json | --markdown | --sync-issue] [--file <json>] [--today YYYY-MM-DD]\n');
+    io.stdout.write('usage: blocking-on-craig.js [--check | --json | --markdown | --sync-issue] [--file <json>] [--today YYYY-MM-DD] [--append <docs-audit.md>]\n');
     return 0;
   }
   if (opts.mode === 'sync-issue') {
@@ -357,12 +368,13 @@ function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
 // Issue sync (--sync-issue)
 // ---------------------------------------------------------------------------
 
-/** The issue body: marker, the rendered queue, and where it came from. Pure. */
-function issueBody(markdown, note) {
+/** The issue body: marker, the rendered queue, the optional docs audit section, and where it came from. Pure. */
+function issueBody(markdown, note, audit = null) {
   return [
     ISSUE_MARKER,
     '',
     markdown.trimEnd(),
+    ...(audit ? ['', audit.trimEnd()] : []),
     '',
     '---',
     `_Rendered by the Blocking on Craig workflow${note ? ` (${note})` : ''}. Edit \`${SOURCE_REL}\`, not this issue — it is overwritten daily at 07:00 UTC._`,
@@ -375,12 +387,34 @@ function runNote(env = process.env) {
   return `run ${env.GITHUB_RUN_ID}${server ? ` at ${server}/${env.GITHUB_REPOSITORY}/actions` : ''}`;
 }
 
+const AUDIT_NOT_CHECKED = (why) => `## Docs audit\n\n**docs audit: not checked** — ${why}.`;
+
+/**
+ * The docs audit section for the issue body, from the file the workflow wrote. Three states: the
+ * section itself; or "docs audit: not checked" when the file is missing, empty or holds no
+ * "## Docs audit (YYYY-MM-DD)" section. Pure apart from the read.
+ */
+function auditSection(file, readFile = (f) => fs.readFileSync(f, 'utf8')) {
+  let text;
+  try {
+    text = readFile(file);
+  } catch (err) { // error-ok — the failure is printed in the section, not swallowed
+    return AUDIT_NOT_CHECKED(`${path.basename(file)} could not be read (${String(err.code || err.message).split('\n')[0]}), so the audit did not run or wrote nothing`);
+  }
+  const at = String(text).search(AUDIT_HEADING_RE);
+  if (at < 0) return AUDIT_NOT_CHECKED(`${path.basename(file)} holds no "Docs audit" section, so the audit did not finish`);
+  const body = String(text).slice(at).trim();
+  if (body.length <= AUDIT_MAX_CHARS) return body;
+  const cut = body.slice(0, AUDIT_MAX_CHARS).replace(/\n[^\n]*$/, '');
+  return `${cut}\n\n_Truncated: ${body.length - cut.length} more characters. Run \`node scripts/ops/docs-audit.js\` for the whole section._`;
+}
+
 /**
  * Make the host's issue list match the queue. `client` is a forge-rest client
  * (injectable, so tests never touch the network). Returns what was done;
  * throws ForgeNotChecked / ForgeError from the client untouched.
  */
-async function syncIssue({ data, today, client, note = '' }) {
+async function syncIssue({ data, today, client, note = '', audit = null }) {
   const summary = summarize(data, today);
   await client.ensureLabel(ISSUE_LABEL, ISSUE_LABEL_OPTS);
   if (summary.count === 0) {
@@ -395,7 +429,7 @@ async function syncIssue({ data, today, client, note = '' }) {
     label: ISSUE_LABEL,
     marker: ISSUE_MARKER,
     title: summary.issueTitle,
-    body: issueBody(render(data, today), note),
+    body: issueBody(render(data, today), note, audit),
   });
   return { ...result, title: summary.issueTitle };
 }
@@ -432,7 +466,8 @@ async function syncMain(argv, io = { stdout: process.stdout, stderr: process.std
   const env = deps.env || process.env;
   const client = deps.client || createClient({ env });
   try {
-    const result = await syncIssue({ data, today: opts.today || todayIso(), client, note: runNote(env) });
+    const audit = opts.append ? auditSection(opts.append) : null;
+    const result = await syncIssue({ data, today: opts.today || todayIso(), client, note: runNote(env), audit });
     io.stdout.write(`blocking-on-craig: ${SYNC_LINES[result.action](result)}\n`);
     return 0;
   } catch (err) {
@@ -455,6 +490,7 @@ module.exports = {
   validate,
   main,
   issueBody,
+  auditSection,
   syncIssue,
   syncMain,
   ISSUE_LABEL,

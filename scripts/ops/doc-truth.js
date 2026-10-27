@@ -2,8 +2,8 @@
 
 /**
  * Doc truth: checkers that fail when a living doc contradicts the code.
- * GT-P.2 part 2 (Craig 2026-10-26, decision D-7). tests/doc-truth.test.js is
- * the caller today; the nightly docs audit (GT-P.5) calls the same functions.
+ * GT-P.2 part 2 (Craig 2026-10-26, decision D-7). tests/doc-truth.test.js and
+ * the nightly docs audit (scripts/ops/docs-audit.js, GT-P.5) call these same functions.
  *
  * Every function is pure (text in, problems out) except the *Truth readers,
  * which read the code the docs describe. Expected values are READ from that
@@ -179,10 +179,27 @@ function bindTruth(root = ROOT) {
   return { unitHost: unit && unit[1], tickHost: tick && tick[1], tickPort: tick && tick[2], defaults };
 }
 
-/** "the service binds `10.0.1.1:3000`" statements; "Target: bind 127.0.0.1" (a goal, no `s`) is not one. */
+const IP_RE = '(\\d{1,3}(?:\\.\\d{1,3}){3})';
+// "binds", "listens on", "bound to": a statement about what IS. "bind" (no s) and "binding" are
+// targets ("Target: bind 127.0.0.1", "Never bind 0.0.0.0"), so they are not here.
+const BIND_VERB = '(?:binds|listens\\s+on|listening\\s+on|bound\\s+to)';
+const BIND_NEGATED_RE = /\b(?:not|never|no longer|n't)\b[^.`]{0,25}$/i;
+
+/**
+ * Statements of the bind address: "the service binds `10.0.1.1:3000`", "listens on `ip:port`",
+ * "bound to ip:port", an unbackticked "binds ip:port", and a `-H ip` flag (Next's host flag, how the
+ * web unit sets it). A negated verb ("must not be bound to 0.0.0.0") is a rule, not a claim.
+ */
 function bindClaims(text) {
-  return [...text.matchAll(/\bbinds\b[^`]{0,80}`(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?`/g)]
-    .map((m) => ({ line: lineOf(text, m.index), host: m[1], port: m[2] || null, text: m[0].replace(/\s+/g, ' ') }));
+  const found = new Map();
+  const add = (m, host, port, label) => {
+    if (BIND_NEGATED_RE.test(text.slice(Math.max(0, m.index - 40), m.index))) return;
+    found.set(m.index, { line: lineOf(text, m.index), host, port: port || null, text: label.replace(/\s+/g, ' ') });
+  };
+  for (const m of text.matchAll(new RegExp(`\\b${BIND_VERB}\\b[^\`]{0,80}\`${IP_RE}(?::(\\d+))?\``, 'gi'))) add(m, m[1], m[2], m[0]);
+  for (const m of text.matchAll(new RegExp(`\\b${BIND_VERB}\\s+${IP_RE}(?::(\\d+))?(?!\\d|\\.\\d)`, 'gi'))) add(m, m[1], m[2], m[0]);
+  for (const m of text.matchAll(new RegExp(`(?<=^|[\\s\`])-H\\s+${IP_RE}(?!\\d|\\.\\d)`, 'g'))) add(m, m[1], null, m[0]);
+  return [...found.values()].sort((a, b) => a.line - b.line);
 }
 
 /** Documented `*_HOST` env defaults: table rows like "| `PULL_DEPLOY_BIND_HOST` | `10.0.1.1` |". */
@@ -193,9 +210,15 @@ function bindDefaultClaims(text) {
   });
 }
 
+// A line naming another service ("Postgres listens on `127.0.0.1:5432`") states that service's
+// address, not the web unit's: it is not a bind claim about the site (review of PR 7170).
+const OTHER_SERVICE_RE = /\b(?:postgres(?:ql)?|redis|mysql|mariadb|mongo(?:db)?|memcached|clickhouse|garage|minio)\b/i;
+
 function bindProblems(doc, text, truth) {
   const problems = [];
+  const lines = text.split('\n');
   for (const c of bindClaims(text)) {
+    if (OTHER_SERVICE_RE.test(lines[c.line - 1] || '')) continue;
     const portBad = c.port && truth.tickPort && c.port !== truth.tickPort;
     if (c.host !== truth.unitHost || portBad) {
       problems.push({ doc, line: c.line, claim: c.text, message: `${doc}:${c.line} says the service binds ${c.host}${c.port ? `:${c.port}` : ''}; the unit binds ${truth.unitHost}${truth.tickPort ? `, tick.sh hits :${truth.tickPort}` : ''}` });
@@ -218,19 +241,45 @@ const PLACEHOLDER_RE = /\b[vV]?X\.Y\.Z\b|\bYYYY\b|\bNNN\b/;
 const GENERATED_RE = /(^|\/)(node_modules|\.next|\.git)(\/|$)/;
 const DOMAIN_RE = /^[\w-]+(\.[\w-]+)*\.(com|io|ai|dev|org|net|app)$/i;
 
-/** Backticked repo-path citations outside fenced code: [{ line, cited, path }]. `topLevel` is the set of first segments in the tree. */
-function citedPaths(text, topLevel) {
+const LINK_RE = /!?\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
+
+/** Repo-relative path a markdown link target points at, or null for a URL, an anchor, a site route or a path that leaves the repo. */
+function linkTargetPath(target, docDir) {
+  if (/^(?:#|\/|[A-Za-z][\w+.-]*:)/.test(target) || PLACEHOLDER_RE.test(target)) return null;
+  const rel = target.replace(/[#?].*$/, '');
+  if (!rel) return null;
+  const p = path.posix.normalize(path.posix.join(docDir || '.', rel)).replace(/\/$/, '');
+  return p === '.' || p.startsWith('..') ? null : p;
+}
+
+/**
+ * Repo-path citations outside fenced code: [{ line, cited, path }]. Two shapes: a backticked path,
+ * and a markdown link `[x](path)` / `![x](path)` (a link target is resolved against `docDir`, the
+ * doc's own directory, because that is what a renderer does). A one-segment backticked name that
+ * ends in a known extension (`package.json`, `CLAUDE.md`, `deploy-on-box.sh`) is found by file name
+ * anywhere in the tree (`bare`), like a unit name: a doc says `pull-deploy.sh` for scripts/deploy/pull-deploy.sh.
+ * `topLevel` is the set of first segments in the tree.
+ */
+function citedPaths(text, topLevel, docDir = '') {
   const out = [];
+  const seen = new Set();
+  const push = (c) => { const k = `${c.line}|${c.path}`; if (!seen.has(k)) { seen.add(k); out.push(c); } };
   for (const { n, text: line } of proseLines(text)) {
+    for (const m of line.matchAll(LINK_RE)) {
+      const p = linkTargetPath(m[1], docDir);
+      if (p && !DOMAIN_RE.test(p.split('/')[0])) push({ line: n, cited: m[1], path: p, link: true });
+    }
     for (const m of line.matchAll(/`([^`]+)`/g)) {
       const cited = m[1].trim();
       if (/[\s*?<>{}$()|=\\,;~]|:\/\/|^[/@]|\.\.|^[A-Za-z][\w-]*:/.test(cited) || PLACEHOLDER_RE.test(cited)) continue;
       const p = cited.replace(/^\.\//, '').replace(/(?:::?[\w$.-]+|#.*)$/, '');
       const segs = p.split('/');
-      if (segs.length === 1 && BARE_UNIT_RE.test(p)) { out.push({ line: n, cited, path: p, bare: true }); continue; }
+      if (segs.length === 1 && BARE_UNIT_RE.test(p)) { push({ line: n, cited, path: p, bare: true }); continue; }
+      // `Next.js`, `Node.js`: a framework name, not a file (this repo's .js files are lowercase).
+      if (segs.length === 1 && EXT_RE.test(p) && p.replace(EXT_RE, '') && !DOMAIN_RE.test(p) && !/^[A-Z][a-z0-9]*\.js$/.test(p)) { push({ line: n, cited, path: p, bare: true }); continue; }
       if (segs.length < 2 || DOMAIN_RE.test(segs[0])) continue;
       if (!topLevel.has(segs[0]) && !EXT_RE.test(segs[segs.length - 1])) continue;
-      out.push({ line: n, cited, path: p });
+      push({ line: n, cited, path: p });
     }
   }
   return out;
@@ -255,7 +304,8 @@ function brokenCitations(doc, text, {
   exists = (p) => (p.includes('/') ? fs.existsSync(path.join(root, p)) : (basenames = basenames || trackedBasenames(root)).has(p.replace(/@[^@.]+\./, '@.'))),
   generated = (p) => GENERATED_RE.test(p) || gitIgnored(root, p),
 } = {}) {
-  return citedPaths(text, topLevel)
+  const dir = path.posix.dirname(String(doc).replace(/\\/g, '/'));
+  return citedPaths(text, topLevel, dir === '.' ? '' : dir)
     .filter((c) => !exists(c.path) && !generated(c.path))
     .map((c) => ({ doc, line: c.line, cited: c.cited, message: `${doc}:${c.line} cites \`${c.cited}\`, which is not in the tree` }));
 }
@@ -301,7 +351,74 @@ function diffAllowList(observedKeys, allowed) {
   return { unlisted, stale };
 }
 
+/* ------------------------------------------------------------------ the docs checked, and the shrink-only allow-lists */
+
+/**
+ * One definition for the nightly audit (scripts/ops/docs-audit.js) and tests/doc-truth.test.js:
+ * which docs each checker reads, and the cited-path problems already known. Both callers apply
+ * the lists the same way, so the audit cannot go red on a listed problem the test accepts.
+ */
+const CADENCE_DOCS = ['docs/ops/off-github.md', 'CLAUDE.md'];
+const BIND_DOCS = ['CLAUDE.md', 'docs/ops/TALLRIG-ONBOARDING-MANIFEST.md', 'docs/deploy/PULL-DEPLOY.md'];
+
+/** The living docs (docs/LIVING-DOCS.json) plus the three docs every session reads first. */
+function livingPaths(root = ROOT) {
+  return JSON.parse(read(root, 'docs/LIVING-DOCS.json')).docs.map((d) => d.path);
+}
+const citeDocs = (root = ROOT) => [...new Set([...livingPaths(root), 'CLAUDE.md', 'docs/DOCTRINE.md', 'docs/ENGINEERING_STANDARD.md'])];
+
+/* Real doc bugs the check finds, each to be fixed and then deleted here. Empty since 2026-10-26: the first run found 3 (CLAUDE.md x2, PULL-DEPLOY.md) and they were fixed in the same PR. */
+const KNOWN_STALE = [];
+
+/* Dated 2026-10-26 (the 2026-10-27 additions are marked below). Not stale, not checkable here: another repo's file, a file the reader is told to create, a deleted file named as history, an illustration. */
+const NOT_IN_THIS_TREE = [
+  { doc: 'docs/ops/off-github.md', cited: 'src/lib/workflow-token.ts:437', lines: [52], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'docs/RUNNER.md:264', lines: [52], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'src/lib/run-timeouts.ts:29', lines: [53], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'docs/RUNNER.md:77', lines: [54, 152], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'src/lib/local-composite-actions.ts:99', lines: [54, 152], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'src/__tests__/actions-runtime-compat.test.ts', lines: [55], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'docs/RUNNER.md', lines: [56, 128], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'src/lib/repo-tokens.ts', lines: [57], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'src/lib/uses-dispatch.ts:20', lines: [64, 152], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'src/lib/workflow-dag.ts:41', lines: [71], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'src/lib/push-workflow-sync.ts:285', lines: [72], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'scripts/run.sh', lines: [79], reason: 'the thin action in the Gluecron mirror repo' },
+  { doc: 'docs/ops/off-github.md', cited: 'medic-heartbeat.yml', lines: [127], reason: 'a deleted workflow, named as history' },
+  { doc: 'docs/ops/off-github.md', cited: 'docs/RUNNER.md:69', lines: [151], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'docs/handoff/2026-10-14-gluecron-overnight.md:45', lines: [153], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'src/lib/workflow-run-webhook.ts', lines: [153], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'src/lib/deploy-token-api.ts', lines: [108], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'gatetest-web.service', lines: [315], reason: 'the legacy single unit on the box, named as what is being migrated from' },
+  { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'scripts/deploy/RECOVER_REQUEST', lines: [606], reason: 'a file the operator is told to commit to request a recovery' },
+  { doc: 'integrations/marketplace/listing.md', cited: 'docs/GITHUB-MARKETPLACE-LISTING.md', lines: [4], reason: 'a deleted draft, named as history' },
+  { doc: 'integrations/marketplace/listing.md', cited: 'docs/marketplace-listing.md', lines: [5], reason: 'a deleted draft, named as history' },
+  { doc: 'integrations/marketplace/listing.md', cited: 'docs/marketplace/listing-draft.md', lines: [5], reason: 'a deleted draft, named as history' },
+  { doc: 'docs/ops/WORK-CLAIMS.md', cited: 'src/lib/agent-multiplayer.ts', lines: [21], reason: 'other repo (Gluecron)' },
+  { doc: 'CLAUDE.md', cited: 'docs/BUILD_BIBLE.md', lines: [384], reason: 'other repo (Vapron)' },
+  { doc: 'CLAUDE.md', cited: 'src/hooks/post-receive.ts', lines: [385], reason: 'other repo (Gluecron.com)' },
+  { doc: 'CLAUDE.md', cited: '.github/workflows/gatetest-gate.yml', lines: [407], reason: 'what the installer writes into a PROTECTED repo' },
+  { doc: 'docs/DOCTRINE.md', cited: 'src/index.html', lines: [91], reason: 'an illustration of a substring false match' },
+  { doc: 'docs/DOCTRINE.md', cited: 'src/latest/', lines: [106], reason: 'an illustration of a substring false match' },
+  /* Dated 2026-10-27, found when citedPaths learned markdown links and one-segment file names (GT-P.5). */
+  { doc: 'docs/ops/off-github.md', cited: 'BUILD_BIBLE.md:785', lines: [55], reason: 'other repo (Gluecron)' },
+  { doc: 'docs/ops/off-github.md', cited: 'cli-version.txt', lines: [105], reason: 'the version pin in the thin action in the Gluecron mirror repo' },
+  { doc: 'docs/ops/off-github.md', cited: 'mutation-run.json', lines: [133], reason: 'a report the mutation workflow writes while it runs; not committed' },
+  { doc: 'docs/deploy/PULL-DEPLOY.md', cited: 'SHASUMS256.txt', lines: [438], reason: 'the checksum file inside a Node.js release download, not a repo file' },
+  { doc: 'docs/BUILD-PLAN.md', cited: 'ESTATE_PLAN.md', lines: [93], reason: 'other repo (Tallrig)' },
+  { doc: 'docs/BUILD-PLAN.md', cited: 'COMPUTE_TIER_2026-10-23.md', lines: [93], reason: 'other repo (Tallrig)' },
+  { doc: 'CLAUDE.md', cited: 'GATETEST_HOOK.md', lines: [385], reason: 'other repo (Gluecron.com)' },
+  { doc: 'docs/DOCTRINE.md', cited: 'apps.py', lines: [82], reason: 'a Django file name given as an example of an entrypoint, not a file here' },
+  { doc: 'docs/DOCTRINE.md', cited: 'attestation.js', lines: [106], reason: 'an illustration of a substring false match' },
+  { doc: 'docs/DOCTRINE.md', cited: 'inspect.js', lines: [106], reason: 'an illustration of a substring false match' },
+];
+
+const citeKey = (c) => `${c.doc}|${c.cited}`;
+/** The allow-lists as diffAllowList wants them: [{ key, count }]. */
+const allowedCitations = () => [...KNOWN_STALE, ...NOT_IN_THIS_TREE].map((e) => ({ key: citeKey(e), count: e.lines.length }));
+
 module.exports = {
   ROOT, proseLines, expandField, cronCadence, workflowCrons, cadenceTruth, extractCadenceClaims, claimHolds, cadenceProblems,
   bindTruth, bindClaims, bindDefaultClaims, bindProblems, citedPaths, topLevelNames, brokenCitations, retiredTokens, findRetiredHits, diffAllowList,
+  CADENCE_DOCS, BIND_DOCS, livingPaths, citeDocs, KNOWN_STALE, NOT_IN_THIS_TREE, citeKey, allowedCitations,
 };
