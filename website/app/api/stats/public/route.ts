@@ -15,10 +15,27 @@ import { getDb } from "@/app/lib/db";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { FREE_TIER } = require("@/app/lib/scan-claim") as { FREE_TIER: string };
 
+// Weekly installs, first scans and funnel steps per channel (GT-D.1). The
+// reader answers `checked` with numbers or `not_checked` with a reason: it
+// never turns an unreadable ledger into zeros.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { weeklyAdoption } = require("@/app/lib/adoption-events") as {
+  weeklyAdoption: (input?: { weeks?: number }) => Promise<
+    | { state: "checked"; window_weeks: number; weeks: Array<{ week_start: string; channels: Record<string, Record<string, number>> }> }
+    | { state: "not_checked"; reason: string }
+  >;
+};
+
 export const dynamic = "force-dynamic";
 export const revalidate = 3600; // 1-hour ISR cache
 
 export async function GET() {
+  const adoption = await weeklyAdoption();
+  // `adoption` is the object when read, null when not; `adoption_state` says which
+  // (and why), so a consumer never has to read a missing number as zero.
+  const adoptionFields = adoption.state === "checked"
+    ? { adoption, adoption_state: "checked" }
+    : { adoption: null, adoption_state: "not_checked", adoption_reason: adoption.reason };
   try {
     const sql = getDb();
 
@@ -43,6 +60,7 @@ export async function GET() {
         scans_total: total,
         repos_scanned: repos,
         avg_score: avgScore,
+        ...adoptionFields,
         generated_at: new Date().toISOString(),
       },
       {
@@ -59,6 +77,7 @@ export async function GET() {
         scans_total: 0,
         repos_scanned: 0,
         avg_score: null,
+        ...adoptionFields,
         generated_at: new Date().toISOString(),
         note: "stats unavailable",
       },

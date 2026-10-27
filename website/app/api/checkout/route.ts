@@ -30,6 +30,7 @@ import https from "https";
 // next/server (which isn't resolvable outside the Next.js build).
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { SITE_URL } from "@/app/lib/site-url";
+import { trackFunnel } from "@/app/lib/adoption-track";
 // Sales pause (Craig 2026-10-01) — the one switch that stops checkout.
 import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -232,6 +233,11 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+
+    // GT-D.1: the last funnel step (playground -> claim -> checkout), booked once
+    // per Stripe session with the channel the visitor arrived by. Observability
+    // only: it reads nothing from the payment and changes nothing about it.
+    await trackFunnel(req, "checkout", { kind: "checkout", id: session.id });
 
     return NextResponse.json({
       checkoutUrl: session.url,

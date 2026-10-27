@@ -13,6 +13,7 @@
  * same thing, and no second store exists.
  */
 
+const { withRef } = require('./attribution');
 const SHARE_EXPIRY_MS = 48 * 60 * 60 * 1000;
 
 /**
@@ -50,7 +51,8 @@ function decodeShareData(encoded) {
  * @returns {string}
  */
 function buildReportUrl(result, origin) {
-  const base = `${origin}/web?s=`;
+  // The link names its channel (?ref=share, GT-D.1); `s` stays last so the long value ends the URL.
+  const base = `${withRef(`${origin}/web`, 'share')}&s=`;
   const full = base + encodeShareData(result);
   if (full.length <= MAX_REPORT_URL_LENGTH) return full;
   const findings = Array.isArray(result.findings)

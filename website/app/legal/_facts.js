@@ -47,6 +47,8 @@ const TELEMETRY_OPT_OUT_ENV = 'GATETEST_NO_TELEMETRY';
 const TELEMETRY_OPT_OUT_CONFIG = '"telemetry": false';
 /** The account key the uploader attaches to a telemetry upload (telemetry-uploader.js resolveUploadKey). */
 const TELEMETRY_ACCOUNT_KEY_ENV = 'GATETEST_API_KEY';
+/** Where the anonymous install id lives (src/core/install-id.js installIdFile; telemetry-notice.js says the same). */
+const TELEMETRY_INSTALL_ID_PATH = '~/.gatetest/install-id';
 
 /** Modules the HOSTED engine never runs on our infrastructure, because they
  *  would execute customer-controlled code (cli-engine-runner.js). Kept in
@@ -115,6 +117,6 @@ module.exports = {
   EFFECTIVE_DATE, LIABILITY_FLOOR_USD, LIABILITY_LOOKBACK_MONTHS,
   SESSION_DAYS, OAUTH_STATE_MINUTES, ADMIN_COOKIE_HOURS, AUDIT_LOG_YEARS,
   REPO_SNAPSHOT_SECONDS, AI_PROVIDER_RETENTION_DAYS,
-  TELEMETRY_OPT_OUT_ENV, TELEMETRY_OPT_OUT_CONFIG, TELEMETRY_ACCOUNT_KEY_ENV,
+  TELEMETRY_OPT_OUT_ENV, TELEMETRY_OPT_OUT_CONFIG, TELEMETRY_ACCOUNT_KEY_ENV, TELEMETRY_INSTALL_ID_PATH,
   HOSTED_UNSAFE_MODULES, SUB_PROCESSORS, COOKIES,
 };

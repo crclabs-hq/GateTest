@@ -40,6 +40,7 @@
 
 const { ANTI_INJECTION_PREAMBLE, wrapUntrusted, scanOutputForLeaks } = require('./prompt-injection-guard');
 const { SITE_URL } = require('./site-url');
+const { withRef } = require('./attribution');
 
 const REVIEW_AXES = ['correctness', 'completeness', 'readability', 'testCoverage'];
 
@@ -313,7 +314,7 @@ function renderReviewComment(reviews, averages) {
   }
   lines.push('---');
   lines.push('');
-  lines.push(`<sub>A second, independent AI reviewer scored each fix on a fixed rubric. This is part of the GateTest <a href="${SITE_URL}">$199 Scan + Fix</a> tier — pair review is included with every fix PR.</sub>`);
+  lines.push(`<sub>A second, independent AI reviewer scored each fix on a fixed rubric. This is part of the GateTest <a href="${withRef(SITE_URL, 'pr-comment')}">$199 Scan + Fix</a> tier — pair review is included with every fix PR.</sub>`);
   return lines.join('\n');
 }
 

@@ -10,7 +10,7 @@ export const SECTIONS_2: LegalSection[] = [
       { p: "Where the EU or UK GDPR applies, we rely on the following bases under Article 6(1):" },
       { list: [
         "**Contract (Art. 6(1)(b))** — account, payment, repository and scan data needed to provide what you bought and to support you.",
-        "**Legitimate interests (Art. 6(1)(f))** — securing the service and preventing abuse; rate limiting; monitoring and fixing errors; keeping an audit log of security-relevant actions; improving rule accuracy from anonymous telemetry; establishing, exercising or defending legal claims; and sending service messages. We have weighed each of these against your interests and you may object at any time (see [Your Rights](#your-rights)).",
+        "**Legitimate interests (Art. 6(1)(f))** — securing the service and preventing abuse; rate limiting; monitoring and fixing errors; keeping an audit log of security-relevant actions; improving rule accuracy and counting installs and funnel steps from anonymous telemetry; establishing, exercising or defending legal claims; and sending service messages. We have weighed each of these against your interests and you may object at any time (see [Your Rights](#your-rights)).",
         `**Consent (Art. 6(1)(a))** — optional integrations you switch on yourself (for example a ${GLUECRON.name} repository, a notification webhook, or a second-opinion AI provider). Telemetry can be switched off at any time with \`${F.TELEMETRY_OPT_OUT_ENV}=1\`. Withdrawing consent does not affect processing that already happened.`,
         "**Legal obligation (Art. 6(1)(c))** — tax and accounting records, and responding to lawful requests from authorities.",
       ] },

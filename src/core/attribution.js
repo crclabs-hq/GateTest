@@ -22,6 +22,14 @@
 /** The query parameter that carries the channel. */
 const REF_PARAM = 'ref';
 
+/**
+ * The request header a GateTest page puts the channel in when it calls its own
+ * API (a free scan, a saved scan, a checkout). No cookie and no stored value:
+ * the page reads `?ref=` off its own URL and repeats it on the calls that book
+ * a funnel step. Closed list, so a header can never put text in a table.
+ */
+const REF_HEADER = 'x-gt-ref';
+
 /** Where a link can be printed. Adding a channel is one line here. */
 const REF_CHANNELS = Object.freeze([
   'pr-comment', // the footer of a PR comment GateTest posts
@@ -78,4 +86,4 @@ function withRef(url, channel) {
   return `${slashed}?${kept.join('&')}${hash}`;
 }
 
-module.exports = { REF_PARAM, REF_CHANNELS, UNATTRIBUTED, refOf, withRef };
+module.exports = { REF_PARAM, REF_HEADER, REF_CHANNELS, UNATTRIBUTED, refOf, withRef };

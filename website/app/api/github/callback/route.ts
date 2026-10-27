@@ -17,6 +17,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getDb } from "../../../lib/db";
+import { trackFunnel } from "../../../lib/adoption-track";
 // Redirects MUST be built on the public origin, never on `req.url`. Behind
 // the box's reverse proxy `req.url` is the INTERNAL origin, and the live
 // endpoint answered every install with a 307 to a private 10.x address —
@@ -78,7 +79,7 @@ async function storeInstallation(
  * successful install into an error page. Failures are logged; the customer
  * still lands on the confirmation page, and their next push scans as usual.
  */
-async function startFirstScans(installationId: string): Promise<void> {
+async function startFirstScans(installationId: string, req: NextRequest): Promise<void> {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { enqueueFirstScans } = require("../../../lib/onboarding") as {
@@ -117,6 +118,12 @@ async function startFirstScans(installationId: string): Promise<void> {
       console.log(
         `[onboarding] installation ${installationId}: queued ${result.queued.length}, skipped ${result.skipped.length}`,
       );
+      // GT-D.1: App install -> first scan. Booked when the first scan is QUEUED
+      // for this installation (the worker, which runs it, is outside this
+      // path), once per installation, with the channel the install came by.
+      if (result.queued.length > 0) {
+        await trackFunnel(req, "app_first_scan", { kind: "installation", id: installationId });
+      }
     }
     // Deliberate swallow, and the one place in this file it is correct: the
     // customer is mid-redirect on a SUCCESSFUL install. Their App is
@@ -134,12 +141,14 @@ export async function GET(req: NextRequest) {
 
   if (setupAction === "install" && installationId) {
     await storeInstallation(installationId, setupAction);
+    // GT-D.1: App install, once per installation, with the channel it came by.
+    await trackFunnel(req, "app_install", { kind: "installation", id: installationId });
     // Onboarding: queue a scan of their most active repos NOW, so results
     // are waiting when they land. Before this, installing produced nothing
     // until the customer went away, wrote code and pushed it — the one
     // moment they were paying attention delivered no evidence the product
     // works. Best-effort by design; see startFirstScans().
-    await startFirstScans(installationId);
+    await startFirstScans(installationId, req);
     return NextResponse.redirect(siteUrl("/github/installed"));
   }
 
