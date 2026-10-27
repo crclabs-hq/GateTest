@@ -41,6 +41,24 @@ const curlFullIdem = `curl -X POST ${SITE_URL}/api/v1/scan \\
     "tier": "full"
   }'`;
 
+const scanReadExample = `{
+  "id": "scn_abc123",
+  "status": "completed",
+  "url": "https://github.com/owner/repo",
+  "suite": "full",
+  "completedAt": "2026-10-27T12:34:56.789Z",
+  "findings": [],
+  "checked": "partial",
+  "partial": {
+    "status": "PARTIAL",
+    "ran": 61,
+    "intended": 89,
+    "deferred": 28,
+    "seconds": 240,
+    "sentence": "◐ Partial: 61 of 89 modules ran and none blocked; 28 never started before the 240s budget ran out — this is not a pass."
+  }
+}`;
+
 const responseExample = `{
   "status": "complete",
   "repo_url": "https://github.com/owner/repo",
@@ -202,6 +220,54 @@ export default function ApiDocs() {
 
           <h3 className={H3}>Example response</h3>
           <pre className={CODE}>{responseExample}</pre>
+        </section>
+
+        <section className="mb-12">
+          <h2 className={H2}>GET /api/v1/scans/:id</h2>
+          <p className="text-muted mb-4">
+            Read a queued scan (created with <code className="font-mono text-sm">POST /api/v1/scans</code>).
+            A scan that finished answers <code className="font-mono text-sm">status: &quot;completed&quot;</code>,
+            which means it stopped, not that it covered the whole suite. Two fields say how much it
+            checked:
+          </p>
+          <div className="overflow-x-auto mb-6">
+            <table className="v2-table">
+              <thead>
+                <tr>
+                  <th>Field</th>
+                  <th>Value</th>
+                  <th>Meaning</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="v2-mono text-xs">checked</td>
+                  <td className="text-xs">full | partial | not_checked</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    <code>full</code>: nothing was cut. <code>partial</code>: the scan-time budget ran
+                    out and some modules never started. <code>not_checked</code>: it ran out before
+                    any module started. A partial or not-checked scan is never a pass, and its empty
+                    <code> findings</code> list is not one either.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="v2-mono text-xs">partial</td>
+                  <td className="text-xs">null | object</td>
+                  <td className="text-xs text-[var(--v2-muted)]">
+                    <code>null</code> for a full run. Otherwise <code>{`{status, ran, intended, deferred, seconds, sentence}`}</code>:
+                    the modules that ran, the modules intended, those that never started, the budget in
+                    seconds, and the one sentence GateTest prints everywhere for this state. A partial
+                    scan carries no <code>healthScore</code>.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="text-muted text-sm mb-3">
+            Both fields are additive: a client that ignores them still reads the same response it did
+            before. Example of a scan the budget cut short:
+          </p>
+          <pre className={CODE}>{scanReadExample}</pre>
         </section>
 
         <section className="mb-12">
