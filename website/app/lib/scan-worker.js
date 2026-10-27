@@ -231,11 +231,10 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   // ask runScan to check out a ref that does not exist. Default to HEAD.
   let scanResult;
   try {
-    // No enforceBudget here: GET /api/v1/scans/:id does not yet surface
-    // engineMeta.gateStatus / deferred, so a budget-cut run would read
-    // "completed" with a clean findings list (review of PR 7173). Plan
-    // follow-up with /api/scan/run, preview and the playground.
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier) });
+    // enforceBudget (GT-3.12): GET /api/v1/scans/:id returns the engine's
+    // verdict as `partial` / `checked`, so a budget-cut run reads "partial" or
+    // "not_checked" there, never a clean "completed" (review of PR 7173).
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier, { enforceBudget: true }) });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -647,7 +646,8 @@ async function claimAndRunNextJob({
     // Pass the pushed SHA so the scan describes the commit the status is
     // posted on, not whatever HEAD has moved to since the push.
     // enforceBudget: this path's surfaces (gate-verdict.js) say "partial, not a
-    // pass"; other runScan callers do not yet (GT-3.1 follow-up).
+    // pass"; so do the api-host job above (GET /api/v1/scans/:id) and the paid
+    // /api/scan/run. The preview and playground routes do not yet (GT-3.12 part 2).
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
       run: () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined, enforceBudget: true }),

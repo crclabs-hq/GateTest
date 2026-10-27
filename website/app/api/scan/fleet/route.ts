@@ -20,7 +20,7 @@ interface RepoHealth {
   score: number | null;
   grade: string;
   issues: number;
-  status: "scanned" | "failed" | "skipped";
+  status: "scanned" | "partial" | "failed" | "skipped";
   error?: string;
   duration: number;
 }
@@ -88,6 +88,23 @@ export async function POST(req: NextRequest) {
       });
       const data = await scanRes.json();
       const totalIssues = Number(data.totalIssues || 0);
+      // GT-3.12: a scan the time budget cut short has no honest score. A grade
+      // over modules that never started would rank an unchecked repo above a
+      // checked one, so it is listed as partial with no score and no grade.
+      if (data.checked === "partial" || data.checked === "not_checked") {
+        results.push({
+          name: repo.name,
+          fullName: repo.full_name,
+          url: repo.html_url,
+          score: null,
+          grade: "?",
+          issues: totalIssues,
+          status: "partial",
+          error: typeof data.partial?.sentence === "string" ? data.partial.sentence : `scan ${data.checked}`,
+          duration: Date.now() - start,
+        });
+        continue;
+      }
       const modules = (data.modules as Array<{ issues: number; status: string; details?: string[] }>) || [];
       let score = 100;
       for (const m of modules) {

@@ -15,6 +15,15 @@ import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import { getDb } from "../../../lib/db";
 
+// One definition of "this stored scan was cut short" (gate-verdict.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { partialSummaryOf, checkedOf, budgetMetaOf, engineMetaFromMetadata } = require("@/app/lib/gate-verdict") as {
+  partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
+  checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
+  budgetMetaOf: (r: unknown) => { gateStatus: string; deferred: unknown[]; budget: Record<string, unknown> | null } | null;
+  engineMetaFromMetadata: (metadata: Record<string, string> | undefined) => Record<string, unknown> | null;
+};
+
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 
 function stripeGet(path: string): Promise<Record<string, unknown>> {
@@ -256,6 +265,10 @@ export async function GET(req: NextRequest) {
     // ──────────────────────────────────────────────────
     if (piMeta.scan_status) {
       const modules = parseModulesFromMetadata(piMeta);
+      // A cut run (GT-3.12) stores its verdict and budget numbers beside the
+      // result; read back through the same functions the run route used, so
+      // this page can never call a stored cut scan "all passed".
+      const storedMeta = engineMetaFromMetadata(piMeta);
 
       return NextResponse.json({
         id: scanId,
@@ -271,6 +284,9 @@ export async function GET(req: NextRequest) {
         completedAt: piMeta.scan_completed,
         duration: parseInt(piMeta.scan_duration || "0"),
         error: piMeta.scan_status === "failed" ? (piMeta.scan_error || "Scan failed") : null,
+        engineMeta: storedMeta ? budgetMetaOf({ engineMeta: storedMeta }) : null,
+        partial: partialSummaryOf({ engineMeta: storedMeta }),
+        checked: checkedOf({ engineMeta: storedMeta }),
       });
     }
 
