@@ -50,6 +50,19 @@ name: Blocking on Craig
 #      `issues: write` and nothing else. It reaches the script only through
 #      that step's `env:` (workflow-runner.ts declaredStepEnv, :1308).
 #
+#   5. THE DOCS AUDIT RIDES THIS RUN (GT-P.5, 2026-10-27). No second schedule:
+#      this one is already daily, which is what a nightly audit needs, and the
+#      shared lane is on a diet (tests/estate-probe-workflow.test.js caps
+#      scheduled runs a day). `scripts/ops/docs-audit.js` runs every
+#      doc-truth checker over the tree plus the living docs untouched for 30
+#      days, with no AI call and no network, and `--sync-issue --append` puts
+#      its section in the issue body under the queue. The audit step ends in
+#      its exit code being SAVED, not returned: a red audit must not stop the
+#      queue reaching the issue. The verdict step after the sync turns the run
+#      red on exit 1 (findings) or 2 (not checked), so a planted
+#      contradiction still shows red. A missing audit file prints "docs audit:
+#      not checked" in the issue.
+#
 # THREE STATES (docs/DOCTRINE.md, principle 1). The script exits 0 only when
 # the host confirmed the issue is right. No token, a refused token or an
 # unreachable host prints "NOT CHECKED" and exits 3, red; an invalid JSON file
@@ -62,6 +75,8 @@ on:
       - docs/ops/blocking-on-craig.json
       - scripts/ops/blocking-on-craig.js
       - scripts/ops/forge-rest.js
+      - scripts/ops/docs-audit.js
+      - scripts/ops/doc-truth.js
       - .gluecron/workflows/blocking-on-craig.yml
   schedule:
     # 07:00 UTC daily — before the working day starts.
@@ -84,7 +99,37 @@ jobs:
       - name: Validate the queue
         run: node scripts/ops/blocking-on-craig.js --check
 
+      # Deterministic, no AI. The stale-docs check dates each living doc from
+      # git history, so a shallow checkout is deepened first (the same fetch
+      # trainer-nightly.yml uses); if that fails the audit says NOT CHECKED
+      # rather than dating a doc by the shallow boundary. Every command here is
+      # guarded, and the audit's exit code is written into the section and to
+      # docs-audit.exit, so this step cannot fail the issue sync.
+      - name: Docs audit (doc-truth checkers + stale living docs)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+            export GIT_CONFIG_VALUE_0="Authorization: Bearer ${GITHUB_TOKEN}"
+            git fetch --quiet --unshallow "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git" main || echo "could not deepen the shallow checkout; stale docs may say NOT CHECKED"
+          fi
+          rc=0
+          node scripts/ops/docs-audit.js > docs-audit.md || rc=$?
+          printf '\n_docs-audit.js exit code %s (0 clean, 1 findings, 2 not checked)._\n' "$rc" >> docs-audit.md
+          echo "$rc" > docs-audit.exit
+          cat docs-audit.md
+          echo "docs audit exit code: $rc"
+
       - name: Create, update or close the one issue
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/ops/blocking-on-craig.js --sync-issue
+        run: node scripts/ops/blocking-on-craig.js --sync-issue --append docs-audit.md
+
+      # After the sync, so the queue reaches the issue whatever the audit found.
+      - name: Docs audit verdict
+        if: always()
+        run: |
+          rc=$(cat docs-audit.exit 2>/dev/null || echo 2)
+          echo "docs audit exit code: $rc (0 clean, 1 findings, 2 not checked; a missing file counts as 2)"
+          [ "$rc" = "0" ]
