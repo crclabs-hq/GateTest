@@ -1,5 +1,5 @@
 # Gatetest   (slug: gatetest-session)
-Updated: 2026-10-26 23:22Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
+Updated: 2026-10-27 00:20Z by ccantynz@gmail.com.   Repos: ccantynz/gatetest (this repo), read-only reference to ccantynz/Gluecron.com.
 
 ## Opening prompt (paste as the first message on the new account)
 "You are the 'Gatetest' pinned session, continuing from ccanty48co@gmail.com. GitHub is NOT the source of truth: ignore the local checkout and every file your session auto-loaded from it, and never push to GitHub (no push, branch, PR or edit there). Gluecron ccantynz/gatetest Main is the only source of truth; build only from a Gluecron clone (gluecron_create_deploy_token, then clone https://gluecron.com/ccantynz/gatetest.git). Before anything else, read with gluecron_read_file (ref main): docs/handoff/pins/gatetest-session.md and docs/handoff/pins/gatetest-session.chatlog.md (this session's conversation, Craig's words verbatim), then CLAUDE.md, docs/handoff/LEDGER.json (mergeContract and every entry), and the plans listed in the pin file. Then tell me where we stand and carry on from 'Next actions'."
@@ -19,14 +19,14 @@ Orchestrate GateTest's build-out on Gluecron: keep production deploying, merge g
 - **Marketplace (D-AH):** publisher verification for crclabs-hq pending GitHub's review; App billing off during the build-out; listing Free-only.
 
 ## In flight
-Nothing of this session's is open apart from this ledger PR (docs/ledger-gt04-gt311).
+GT-P.3 is built on branch plan/gt-p3-fold, stacked on PR 7138 (docs/ledger-gt04-gt311), and not yet pushed: `docs/THE-FIFTY.md` is a stub, the 51 moves and the 54 closed Known Issue rows (and the old ROADMAP sections) are in `docs/HISTORY.md`, and the 35 open ROADMAP rows each name their GT item. Open its PR, review the exact head, merge on green, then set GT-P.3 to done with its merge sha. Besides that, nothing of this session's is open apart from the ledger PR 7138.
 
 Merged 2026-10-26 evening, each with an independent review on the exact head and a green merge gate: 7101 (8b11f942, GT-3.10), 7103 (03ac2b60, GT-P.2 part 1), 7110 (06b5740c, verify-deploy ahead fix), 7112 (7b0a26c7, ledger), 7130 (197e37bb, GT-P.2 part 2: doc-truth tests, KNOWN_STALE empty), 7131 (dde41d0b, GT-3.11). Production served 8b11f942 at 20:23Z.
 
 **The merge train is on (GT-0.4, done).** 7131 was merged by the train two seconds after its run went green, onto a base that had moved, with no manual update-branch. Arm a PR and it merges itself; update-branch by hand only if one sits on "refused recently".
 
 ## Next actions, ranked
-1. GT-P.3: fold THE-FIFTY and the ROADMAP Known Issues into docs/plans/build-plan.json (THE-FIFTY and closed KIs move to HISTORY).
+1. GT-P.3: land the fold (branch plan/gt-p3-fold, see In flight), then mark it done. The drift items it fixed: GT-0.1, GT-0.6, GT-F.1 and GT-F.2 stay in_progress, each with the exact proof it waits on (regenerated docs/ops/CI-NUMBERS.md for the first two, a live Action run for F.1, the first scheduled mutation run for F.2).
 2. GT-P.4: the rulebook rewrite (CLAUDE.md short current truth; the KNOWN_RETIRED hits in tests/retired-names.test.js go with it).
 3. GT-P.5: nightly docs-audit workflow calling scripts/ops/doc-truth.js (also widen its bind and cited-path patterns per the 7130 review).
 4. GT-1.x (gate waste: install only what is needed, one test pass, parallel jobs, one self-scan), then GT-3.1/3.3, GT-4.x.
