@@ -39,8 +39,9 @@
  *     CLAUDE.md sync rule: never rewrite dated evidence.
  *   - CLAUDE.md, docs/DOCTRINE.md, docs/ENGINEERING_STANDARD.md, .claude/agents/*.md and
  *     docs/handoff/pins/*.md ARE scanned since GT-P.2 part 2 (2026-10-26), against the shrink-only
- *     KNOWN_RETIRED allow-list below: today's hits are listed, never edited away from here, and a
- *     new hit fails. CLAUDE.md is owner-edited; its listed hits are for the owner to fix.
+ *     KNOWN_RETIRED allow-list below: a new hit fails. Since GT-P.4a (2026-10-27) the first four of
+ *     those are held at ZERO hits (a named test below), CLAUDE.md included; only the pin chat log
+ *     (a verbatim transcript) is still listed.
  *   - tests/** — fixtures that need a realistic retired/foreign host (e.g. the
  *     estate unexpected-ip fixture, the legacy env-alias tests).
  *   - config/retired-names.json — the list itself.
@@ -110,9 +111,8 @@ const LIVING = [
  * gone fails it too, so fixing the doc means deleting the entry here. Do not add to this list.
  */
 const KNOWN_RETIRED = [
-  { file: 'CLAUDE.md', id: 'crontech', text: 'Crontech', lines: [303, 383, 404, 574], reason: 'rename history ("had a name change") and the protected-platforms prose' },
-  { file: 'CLAUDE.md', id: 'crontech', text: 'Crontech.ai', lines: [380], reason: 'rename history in the protected-platforms table' },
-  { file: 'CLAUDE.md', id: 'github-code-of-record', text: 'github.com/ccantynz-alt/Vapron', lines: [380], reason: 'repo URL in the protected-platforms table' },
+  // GT-P.4a (2026-10-27): CLAUDE.md's three entries were fixed and deleted. The one line there that still
+  // names the first protected platform carries `retired-ok:` (tests/integrations.test.js requires the name).
   { file: 'docs/handoff/pins/gatetest-session.chatlog.md', id: 'crontech', text: 'crontech', lines: [3291], reason: 'verbatim chat log' },
 ];
 const hitKey = (h) => `${h.file}|${h.id}|${h.text}`;
@@ -262,6 +262,36 @@ describe('retired names — living files (Craig, 2026-10-07; list from Tallrig C
     for (const must of ['CLAUDE.md', 'docs/DOCTRINE.md', 'docs/ENGINEERING_STANDARD.md', '.claude/agents/builder.md', 'docs/handoff/pins/gatetest-session.md']) {
       assert.ok(files.includes(path.normalize(must)), `${must} is not in the scanned set`);
     }
+  });
+
+  it('the docs every session reads first are held at ZERO hits: no KNOWN_RETIRED entry may name them (GT-P.4a)', () => {
+    const readFirst = (f) => f === 'CLAUDE.md' || f === 'docs/DOCTRINE.md' || f === 'docs/ENGINEERING_STANDARD.md' || f.startsWith('.claude/agents/');
+    assert.deepEqual(KNOWN_RETIRED.filter((e) => readFirst(e.file)).map((e) => e.file), []);
+    // Positive control: the predicate does select those files, so an empty answer above is not a quiet filter.
+    for (const f of ['CLAUDE.md', 'docs/DOCTRINE.md', 'docs/ENGINEERING_STANDARD.md', '.claude/agents/builder.md']) assert.ok(readFirst(f), f);
+    assert.equal(readFirst('docs/handoff/pins/gatetest-session.chatlog.md'), false);
+    // And the scanner really reads every agent file, not just builder.md.
+    for (const f of fs.readdirSync(path.join(REPO, '.claude', 'agents')).filter((n) => n.endsWith('.md'))) {
+      assert.ok(files.includes(path.normalize(`.claude/agents/${f}`)), `.claude/agents/${f} is not in the scanned set`);
+    }
+  });
+
+  it('agent definitions name no retired tool: repo work goes through Gluecron, never gh (GT-P.4a)', () => {
+    // `gh` followed by a subcommand is a command an agent would run; the bare word in prose ("gh is retired") is not.
+    const GH_COMMAND = /(^|[\s`(])gh\s+(?:pr|issue|api|run|repo|workflow|release|auth|search)\b/;
+    const dir = path.join(REPO, '.claude', 'agents');
+    const names = fs.readdirSync(dir).filter((n) => n.endsWith('.md'));
+    assert.ok(names.length >= 4, `only ${names.length} agent files found`);
+    for (const n of names) {
+      const src = fs.readFileSync(path.join(dir, n), 'utf8');
+      assert.doesNotMatch(src, GH_COMMAND, `.claude/agents/${n} tells the agent to run gh`);
+      assert.doesNotMatch(src, /\borigin\/main\b/, `.claude/agents/${n} diffs against the frozen GitHub origin; use the Gluecron remote`);
+    }
+    // Controls: the detector catches the old instruction and stays quiet about prose.
+    assert.match('open the PR with `gh pr create` (body', GH_COMMAND);
+    assert.match('`gh ... view/list` are fine, `gh api x`', /gh\s+api\b/);
+    assert.doesNotMatch('gh is retired for repo work; use Gluecron', GH_COMMAND);
+    assert.doesNotMatch('the high-ghz box', GH_COMMAND);
   });
 
   it('control: a retired name planted in a newly covered doc is caught; a listed one is not; a fixed one frees its entry', () => {
