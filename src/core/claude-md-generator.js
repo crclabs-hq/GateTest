@@ -17,6 +17,16 @@ const fs = require('fs');
 const path = require('path');
 const { settingsHooks, mergeHooks } = require('../../plugins/claude-code/lib/hooks-config');
 
+/** POSIX single-quote a path so spaces, quotes and `$` in it stay one word. */
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+/** Text for inside a JSON string that sits in an UNQUOTED shell heredoc: JSON-escape, then shield \, $ and backtick. */
+function heredocJson(value) {
+  return JSON.stringify(String(value)).slice(1, -1).replace(/[\\$`]/g, '\\$&');
+}
+
 class ClaudeMdGenerator {
   constructor(projectRoot, options = {}) {
     this.root = projectRoot;
@@ -310,6 +320,34 @@ class ClaudeMdGenerator {
     return lines.join('\n');
   }
 
+  /**
+   * Merge our hooks into .claude/settings.json. A file that is there but cannot
+   * be read as a JSON object is NEVER rewritten (a comment or a trailing comma
+   * would otherwise cost the user their permissions): it is left byte-identical,
+   * and the hooks block is printed for them to merge by hand.
+   *
+   * @returns {{ status: 'written'|'untouched', path: string, reason?: string }}
+   */
+  _mergeSettings(settingsPath, ours) {
+    let settings = {};
+    let problem = null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) settings = parsed;
+      else problem = 'its top level is not a JSON object';
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') problem = err instanceof SyntaxError ? `it is not valid JSON (${err.message})` : `it could not be read (${err && err.message})`;
+    }
+    if (problem) {
+      const reason = `${settingsPath} was left untouched: ${problem}. Nothing was overwritten.`;
+      process.stderr.write(`\n[GateTest] ${reason}\n[GateTest] Merge this "hooks" block into it by hand:\n${JSON.stringify({ hooks: ours }, null, 2)}\n\n`);
+      return { status: 'untouched', path: settingsPath, reason };
+    }
+    settings.hooks = mergeHooks(settings.hooks, ours);
+    fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+    return { status: 'written', path: settingsPath };
+  }
+
   _writeHooks() {
     const claudeDir = path.join(this.root, '.claude');
     if (!fs.existsSync(claudeDir)) {
@@ -318,7 +356,7 @@ class ClaudeMdGenerator {
 
     // Session health check script
     const healthScript = `#!/bin/bash
-PROJECT_DIR="${this.root}"
+PROJECT_DIR=${shellQuote(this.root)}
 cd "$PROJECT_DIR" 2>/dev/null
 BRANCH=$(git branch --show-current 2>/dev/null || echo "unknown")
 LAST_5=$(git log --oneline -5 2>/dev/null || echo "no commits")
@@ -328,7 +366,7 @@ if [ -f "CLAUDE.md" ]; then CLAUDE_MD_EXISTS="true"; fi
 
 cat <<EOJSON
 {
-  "systemMessage": "SESSION START — MANDATORY COMPLIANCE CHECK\\n\\n=== PROJECT: ${this.projectName} ===\\nBranch: $BRANCH\\nCLAUDE.md exists: $CLAUDE_MD_EXISTS\\n\\nRecent commits:\\n$LAST_5\\n\\nWorking tree status:\\n$STATUS\\n\\n=== MANDATORY INSTRUCTIONS ===\\n1. READ CLAUDE.md NOW. It contains quality gate rules and project context.\\n2. Do NOT start from scratch. Continue where the last session left off.\\n3. Do NOT reorganize or refactor unless explicitly asked.\\n4. After ANY code change, run: node gatetest-scan.js\\n5. SHOW the user ALL scan results. Do not fix silently.\\n6. Do NOT say it is fixed until gatetest-scan.js returns ALL CLEAR.\\n7. Commit and push when work is complete."
+  "systemMessage": "SESSION START — MANDATORY COMPLIANCE CHECK\\n\\n=== PROJECT: ${heredocJson(this.projectName)} ===\\nBranch: $BRANCH\\nCLAUDE.md exists: $CLAUDE_MD_EXISTS\\n\\nRecent commits:\\n$LAST_5\\n\\nWorking tree status:\\n$STATUS\\n\\n=== MANDATORY INSTRUCTIONS ===\\n1. READ CLAUDE.md NOW. It contains quality gate rules and project context.\\n2. Do NOT start from scratch. Continue where the last session left off.\\n3. Do NOT reorganize or refactor unless explicitly asked.\\n4. After ANY code change, run: node gatetest-scan.js\\n5. SHOW the user ALL scan results. Do not fix silently.\\n6. Do NOT say it is fixed until gatetest-scan.js returns ALL CLEAR.\\n7. Commit and push when work is complete."
 }
 EOJSON
 `;
@@ -342,37 +380,31 @@ EOJSON
     // advisory entries here had no nested `hooks` array and read $TOOL_NAME,
     // which Claude Code never sets, so nothing ever blocked. Anything the user
     // already had in settings.json stays; GateTest's own entries are replaced.
-    const settingsPath = path.join(claudeDir, 'settings.json');
-    let settings = {};
-    try { settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch { settings = {}; } // error-ok — no (or unreadable) settings.json: start from ours
-    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) settings = {};
     const ours = settingsHooks();
     ours.SessionStart = [
       ...(ours.SessionStart || []),
-      { hooks: [{ type: 'command', command: `bash ${healthPath} 2>&1 | head -100` }] },
+      { hooks: [{ type: 'command', command: `bash ${shellQuote(healthPath)} 2>&1 | head -100` }] },
     ];
-    settings.hooks = mergeHooks(settings.hooks, ours);
-
-    fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+    this.settingsReport = this._mergeSettings(path.join(claudeDir, 'settings.json'), ours);
 
     // GateTest scan script
-    const scanScript = `const { execSync } = require('child_process');
+    const scanScript = `const { execFileSync } = require('child_process');
 const path = require('path');
 
 const GATETEST_DIR = ${JSON.stringify(path.resolve(__dirname, '..'))};
 const PROJECT_DIR = __dirname;
 ${this.siteUrl ? `const SITE_URL = ${JSON.stringify(this.siteUrl)};` : ''}
 
-console.log('[GateTest] Scanning ${this.projectName}...\\n');
+console.log(${JSON.stringify(`[GateTest] Scanning ${this.projectName}...\n`)});
 
 // Run code scan
 try {
-  execSync(\`node \${path.join(GATETEST_DIR, 'bin/gatetest.js')} --suite standard --project \${PROJECT_DIR}\`, { stdio: 'inherit' });
+  execFileSync(process.execPath, [path.join(GATETEST_DIR, 'bin/gatetest.js'), '--suite', 'standard', '--project', PROJECT_DIR], { stdio: 'inherit' });
 } catch {} // error-ok — exit code surfaces scan result; swallow to keep script running
 
 ${this.siteUrl ? `// Crawl live site
 try {
-  execSync(\`node \${path.join(GATETEST_DIR, 'src/ai-loop.js')} \${SITE_URL}\`, { stdio: 'inherit', cwd: PROJECT_DIR });
+  execFileSync(process.execPath, [path.join(GATETEST_DIR, 'src/ai-loop.js'), SITE_URL], { stdio: 'inherit', cwd: PROJECT_DIR });
 } catch {} // error-ok — crawl failure must not break the scan script` : ''}
 `;
 

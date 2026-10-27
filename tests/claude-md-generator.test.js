@@ -15,6 +15,7 @@ const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const h = require('./claude-code-plugin-helpers');
 const { ClaudeMdGenerator } = require('../src/core/claude-md-generator');
 const { mergeHooks, settingsHooks, isOwnGroup } = require('../plugins/claude-code/lib/hooks-config');
@@ -61,6 +62,69 @@ describe('gatetest --init-claude-md writes the plugin\'s hooks (one definition)'
     assert.ok(!JSON.stringify(s).includes('$TOOL_NAME'), 'the old flat advisory entry was replaced');
     await new ClaudeMdGenerator(dir).generateAndWrite();
     assert.equal(fs.readFileSync(path.join(dir, '.claude', 'settings.json'), 'utf8'), once, 'a second run changes nothing');
+  });
+
+  it('a settings.json that does not parse is left BYTE-IDENTICAL; the hooks block is printed to merge by hand', async () => {
+    const dir = project();
+    const broken = '{\n  // my rules\n  "permissions": { "allow": ["Bash(npm test)",], },\n}\n';
+    h.write(dir, '.claude/settings.json', broken);
+    const gen = new ClaudeMdGenerator(dir);
+    const written = [];
+    const real = process.stderr.write;
+    process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+    try { await gen.generateAndWrite(); } finally { process.stderr.write = real; }
+    assert.equal(fs.readFileSync(path.join(dir, '.claude', 'settings.json'), 'utf8'), broken, 'not one byte changed');
+    assert.equal(gen.settingsReport.status, 'untouched');
+    assert.match(gen.settingsReport.reason, /left untouched: it is not valid JSON/);
+    const said = written.join('');
+    assert.match(said, /left untouched/);
+    assert.ok(said.includes('plugins/claude-code/scripts/stop.js'), 'the hooks block to merge is printed');
+    assert.ok(fs.existsSync(path.join(dir, 'CLAUDE.md')), 'the rest of the init still ran');
+  });
+
+  it('a top-level JSON array is not a settings object: left untouched too', async () => {
+    const dir = project();
+    h.write(dir, '.claude/settings.json', '[1, 2]');
+    const real = process.stderr.write;
+    process.stderr.write = () => true;
+    try { await new ClaudeMdGenerator(dir).generateAndWrite(); } finally { process.stderr.write = real; }
+    assert.equal(fs.readFileSync(path.join(dir, '.claude', 'settings.json'), 'utf8'), '[1, 2]');
+  });
+
+  it('control: a valid settings.json keeps EVERY existing key (permissions.allow included)', async () => {
+    const dir = project();
+    const mine = { permissions: { allow: ['Bash(npm test)'], deny: ['Read(.env)'] }, env: { A: '1' }, model: 'x' };
+    h.write(dir, '.claude/settings.json', JSON.stringify(mine));
+    const gen = new ClaudeMdGenerator(dir);
+    await gen.generateAndWrite();
+    const s = readJson(path.join(dir, '.claude', 'settings.json'));
+    assert.deepEqual({ permissions: s.permissions, env: s.env, model: s.model }, mine);
+    assert.ok(s.hooks.Stop, 'and the hooks were added');
+    assert.equal(gen.settingsReport.status, 'written');
+  });
+
+  it('control: no settings.json at all is created', async () => {
+    const dir = project();
+    await new ClaudeMdGenerator(dir).generateAndWrite();
+    assert.ok(readJson(path.join(dir, '.claude', 'settings.json')).hooks.Stop);
+  });
+
+  it('every path in the commands it writes is quoted: a directory with spaces and a quote still works', { skip: process.platform === 'win32' }, async () => {
+    const parent = h.tmp(); made.push(parent);
+    const dir = path.join(parent, "my proj's dir");
+    fs.mkdirSync(dir);
+    h.write(dir, 'package.json', '{"name":"demo"}');
+    await new ClaudeMdGenerator(dir).generateAndWrite();
+    const settings = readJson(path.join(dir, '.claude', 'settings.json'));
+    const health = settings.hooks.SessionStart.flatMap((g) => g.hooks).map((x) => x.command).find((c) => c.includes('session-health-check.sh'));
+    assert.ok(health, 'the session check is wired');
+    const run = spawnSync('bash', ['-c', health], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /SESSION START/, `the unquoted form would split at the space: ${run.stdout}${run.stderr}`);
+    assert.match(run.stdout, /PROJECT: my proj's dir/);
+    const scan = fs.readFileSync(path.join(dir, 'gatetest-scan.js'), 'utf8');
+    assert.ok(!/execSync\(`node /.test(scan), 'the scan script runs its commands without a shell line');
+    assert.doesNotThrow(() => new (require('node:vm').Script)(scan), 'and still parses');
   });
 
   it('mergeHooks: a group is "ours" only by a GateTest marker (control pair)', () => {

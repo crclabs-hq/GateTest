@@ -20,7 +20,11 @@ const OWN_MARKERS = [
 /** hooks/hooks.json's event table, with the plugin root made concrete. */
 function settingsHooks(pluginRoot = PLUGIN_ROOT) {
   const raw = fs.readFileSync(path.join(PLUGIN_ROOT, 'hooks', 'hooks.json'), 'utf8');
-  const root = pluginRoot.replace(/\\/g, '/');
+  // The script paths sit inside "..." in a shell command inside a JSON string:
+  // escape for the shell first (backslash, quote, $, backtick), then for JSON,
+  // so a directory with any of those in its name is still one word.
+  const shellSafe = pluginRoot.replace(/\\/g, '/').replace(/(["$`\\])/g, '\\$1');
+  const root = JSON.stringify(shellSafe).slice(1, -1);
   return JSON.parse(raw.split('${CLAUDE_PLUGIN_ROOT}').join(root)).hooks;
 }
 
