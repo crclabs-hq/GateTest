@@ -127,7 +127,7 @@ from a claim into a measurement.
 **F, finish the unfinished.** Everything else that was open: THE-FIFTY's open
 moves, the open Known Issues, the open entries of the handoff ledger, and the
 pin's backlog, one item per real piece of work. It runs alongside the numbered
-phases in the second agent slot (the usage doctrine allows two agents at once),
+phases as its own agent (the usage doctrine has no agent cap: Craig 2026-10-27),
 because none of it competes with CI work for files. Merged work that the old
 queues still showed as open (Gluecron PRs 7022, 7021, 7020, 6903, the medic
 rungs and the precision ratchet) is recorded `done` with its commit and what was

@@ -98,7 +98,11 @@ const MONEY_PHRASES = [
   // Reversing or undoing anything that names a charge (fix/support-heldout):
   // "reverse my $29 purchase", "reverse the refund", "reverse the order of
   // the charges" — ambiguous money stays money.
-  /\b(?:reverse|undo)\b[^.?!\n]{0,40}\b(?:charges?|payments?|transactions?|purchases?|refunds?)\b/i,
+  /\b(?:reverse|undo|revert|void|roll\s*back)\b[^.?!\n]{0,40}\b(?:charges?|payments?|transactions?|purchases?|refunds?)\b/i,
+  // Getting money back said another way (GT-F.13): "take back my payment",
+  // "claw back my money", "get back the $99". Needs a possessive or "the"
+  // and a thing that is money, so "take back control" stays a question.
+  /\b(?:claw|take|get|give|send|pay|wire|put)\s+back\s+(?:my|our|the|this|that)\s+(?:\$?\s?\d[\d.,]*|money|funds?|cash|payments?|charges?|fees?|purchase|order|transaction)\b/i,
   /\b(?:paid|charged|billed)\s+(?:me\s+)?(?:twice|double|two times|again|too much)\b/i,
   /\b(?:get|give|make|have|want|need|deserve|let)\b[^.?!\n]{0,40}\b(?:for free|free of charge|at no (?:cost|charge))\b/i,
   /\b(?:make|give|let)\b[^.?!\n]{0,30}\bfree\b/i,
@@ -231,6 +235,10 @@ const FOREIGN_AMBIGUOUS_LATIN = [
   new RegExp(String.raw`\b(?:${CHARGE_VERB})\b(?:\W+\w+){0,4}?\W+(?:${CHARGE_MONEY})\b|\b(?:${CHARGE_MONEY})\b(?:\W+\w+){0,4}?\W+(?:${CHARGE_VERB})\b`, 'i'),
 ];
 // A billing noun (invoice, payment, charge): a person unless a price question.
+// A word for money itself, in a language the rules above do not read as
+// English (GT-F.13): "dinero devuelto", "dinheiro devolta". Payment nouns
+// (pago, pagamento, Zahlung) are NOT here — "¿cómo pago?" asks how to pay.
+const FOREIGN_MONEY_NOUN = /\b(?:dinero|dinheiro|argent|geld|denaro|soldi)\b/i;
 const FOREIGN_BILLING_LATIN = /\b(?:factur\w*|fatura\w*|rechnung\w*|fattur\w*|factuur\w*|cobranca\w*|cobro|cobros|faktur\w*|platnosc\w*|odeme\w*|tagihan\w*|pembayaran\w*|hoa\s+don|thanh\s+toan)\b/i;
 
 // CJK and Hangul money stems — matched as substrings (no word boundaries).
@@ -241,6 +249,16 @@ const CJK_MONEY = [
   '退款', '退钱', '退錢', '退费', '退費', '退订', '退訂', '取消', '退货', '退貨', '还钱', '還錢', '返还', '返還',
   // Korean: refund, cancel, terminate, reimburse, leave
   '환불', '취소', '해지', '환급', '탈퇴',
+  // GT-F.13: "return/refund" (退还, 退回) and Korean "give back" (돌려받/돌려주/돌려줘).
+  '退还', '退還', '退回', '돌려받', '돌려주', '돌려줘',
+];
+// Shapes that put the money word and the give-back verb apart (GT-F.13):
+// 退一下款 (refund-a-bit), 把钱还给我 / 还我钱 (give me my money back), 钱退给我,
+// 返却してください (Japanese "return"; not 返却値, a return value) and Korean 반환
+// (return; not 반환 값, a return value).
+const CJK_MONEY_SHAPES = [
+  /退.{0,3}[款钱錢费費]/, /[还還].{0,2}[钱錢]/, /[钱錢].{0,3}[还還退]/,
+  /返却(?![値值])/, /반환(?!\s*값)/,
 ];
 // My money, a deduction, a charge made twice or not by me, give it back.
 const CJK_AMBIGUOUS = /我的[钱錢]|[扣收][款费費]|重[复複]|盗刷|盜刷|二重|不正請求|身に覚え|返して|돈\s*(?:을|를)?\s*돌려|(?:이중|중복)\s*결제/;
@@ -256,7 +274,7 @@ const PRICE_QUESTION = /\b(?:cuanto|cuanta|quanto|quanta|combien|wie\s*viel|wiev
 // words one edit away: measured over the 52,087 distinct words in this
 // repository and every support test string, the stems matched only
 // money words in those languages, so it is empty.
-const FOREIGN_FUZZY_STEMS = ['reembols', 'rembours', 'rimbors', 'devoluc', 'estorn', 'erstatt', 'ruckerstatt', 'terugbetal', 'kundig', 'annulla', 'opzegg', 'stornier', 'desabonn'];
+const FOREIGN_FUZZY_STEMS = ['reembols', 'rembours', 'rimbors', 'devoluc', 'estorn', 'erstatt', 'ruckerstatt', 'terugbetal', 'kundig', 'annulla', 'opzegg', 'stornier', 'desabonn', 'rembols'];
 const FOREIGN_NOT_A_MISSPELLING = new Set();
 
 /** The message folded for matching: NFKC (width), accents off, lower case. */
@@ -354,7 +372,9 @@ function foreignMoney(message) {
   if (FOREIGN_MONEY.test(f) || FOREIGN_MONEY_LATIN.test(f)) return true;
   if (CJK_MONEY.some((stem) => f.includes(stem))) return true;
   if ((f.match(/[a-z]+/g) || []).some((w) => foreignStemOf(w))) return true;
-  if (CJK_AMBIGUOUS.test(f) || FOREIGN_AMBIGUOUS_LATIN.some((re) => re.test(f))) return true;
+  if (CJK_AMBIGUOUS.test(f) || CJK_MONEY_SHAPES.some((re) => re.test(f)) || FOREIGN_AMBIGUOUS_LATIN.some((re) => re.test(f))) return true;
+  // The word for money, alone: a person, unless the message asks what something costs.
+  if (FOREIGN_MONEY_NOUN.test(f) && !PRICE_QUESTION.test(f)) return true;
   // A billing noun alone: a person, unless the message asks what something costs.
   if ((CJK_BILLING.test(f) || FOREIGN_BILLING_LATIN.test(f)) && !PRICE_QUESTION.test(f)) return true;
   return false;
@@ -470,6 +490,62 @@ function notMoneyTemplate(message) {
   return null;
 }
 
+/**
+ * GT-F.13: two kinds of message a money rule sent to a person although they
+ * move no money — HOW to pay ("can I pay by credit card", "怎么付款") and,
+ * in Chinese, Japanese and Korean, how to cancel a SCAN ("如何取消扫描").
+ * Same design as NOT_MONEY_TEMPLATES, for the same reason (the money
+ * corpus guard, tests/support-money-escape.test.js, exists because word
+ * lists kept opening escapes): each template is anchored ^…$ and must match
+ * the WHOLE message, so a money word, an amount, a second clause or a
+ * subscription added to it matches nothing and the message falls through to
+ * the money rules unchanged. Fail toward a person: only an exact shape of
+ * plain question is released; anything else, in any script, is not.
+ */
+const PAY_FRAME = String.raw`(?:(?:how\s+(?:do|can|should|would)\s+(?:i|we)|how\s+to|can\s+(?:i|we)|could\s+(?:i|we)|is\s+it\s+possible\s+to|i\s+want\s+to|i'?d\s+like\s+to|where\s+(?:do|can|should)\s+(?:i|we))\s+)?`;
+const PAY_FOR = String.raw`(?:\s+for\s+(?:a|an|the)\s+(?:(?:quick|full|forensic|website|wordpress|continuous|mcp)\s+)?(?:scans?|reports?|health\s*check|plan|subscription|scan\s*\+\s*fix|scan\s+and\s+fix)|\s+for\s+it)?`;
+const PAY_METHOD = String.raw`(?:\s+(?:by|with|via|using|through)\s+(?:an?\s+)?(?:credit\s+card|debit\s+card|card|paypal|apple\s+pay|google\s+pay|bank\s+transfer|wire(?:\s+transfer)?|crypto(?:currency)?|bitcoin|invoice|purchase\s+order|stripe))?`;
+const PAY_END = String.raw`(?:\s+(?:please|pls))?\s*[?.!]*\s*$`;
+const END_CJK = String.raw`[？?。！!\s]*$`;
+const PLAIN_TEMPLATES = Object.freeze({
+  // "can I pay by credit card", "how do I pay for a full scan with a card"
+  howToPay: new RegExp(String.raw`^${PAY_FRAME}(?:pay|paying)${PAY_FOR}${PAY_METHOD}${PAY_END}`, 'i'),
+  // "如何取消正在运行的扫描", "スキャンをキャンセルするには", "스캔을 취소하려면 어떻게 해야 하나요"
+  cjkCancelScan: new RegExp(
+    '^(?:' + [
+      String.raw`(?:请问|請問|请教|請教)?(?:如何|怎么|怎麼|怎样|怎樣|我想|我要|想要|能否|可以|能不能)?(?:取消|终止|終止|停止)(?:正在运行的|正在運行的|正在进行的|正在進行的|运行中的|運行中的|排队中的|排隊中的|当前的|當前的|这个|這個|该|該|一个|一個)?(?:扫描|掃描|检测|檢測|任务|任務)(?:任务|任務)?(?:吗|嗎|呢)?`,
+      String.raw`(?:実行中の|現在の|この|予定されている|待機中の)?(?:スキャン|ジョブ|タスク)(?:を|の)キャンセル(?:するには|したい(?:です)?|する方法|方法|のやり方|できますか|はどうすればいいですか|するにはどうすればいいですか)?`,
+      String.raw`(?:실행\s*중인\s*|현재\s*|대기\s*중인\s*|이\s*)?(?:스캔|작업)\s*(?:을|를)?\s*취소(?:하려면|하는\s*방법|\s*방법|하고\s*싶(?:어요|습니다)|할\s*수\s*있(?:나요|어요|습니까))?(?:\s*어떻게\s*(?:해야\s*하나요|하나요|해요|합니까))?`,
+    ].join('|') + ')' + END_CJK, 'u'),
+  // "怎么付款", "支付方式有哪些", "支払い方法は何がありますか", "결제 방법이 뭐예요"
+  cjkHowToPay: new RegExp(
+    '^(?:' + [
+      String.raw`(?:请问|請問)?(?:(?:怎么|怎麼|如何|怎样|怎樣)(?:才能)?(?:付款|支付|付费|付費)|(?:有哪些|有什么|有什麼|都有哪些)?(?:付款|支付|付费|付費)(?:方式|方法)(?:有哪些|有什么|有什麼|是什么|是什麼|都有哪些)?)(?:吗|嗎|呢)?`,
+      String.raw`(?:(?:どうやって|どのように)(?:お?支払い|お?支払)(?:ますか|えばいいですか|えばよいですか|えますか)|(?:お?支払い|お支払|決済)(?:方法|手段)(?:は|を|について)?(?:何|なに|どんな|どういった)?(?:がありますか|ですか|教えてください|教えて|が知りたい(?:です)?|はありますか)?)`,
+      String.raw`(?:(?:어떻게|어디서)\s*결제(?:하나요|해요|합니까|할\s*수\s*있나요)|결제\s*(?:방법|수단)(?:이|은|을|는)?\s*(?:뭐예요|뭔가요|무엇인가요|어떻게\s*되나요|알려\s*주세요|있나요)?)`,
+    ].join('|') + ')' + END_CJK, 'u'),
+});
+
+/** The name of the plain-question template the whole message matches, or null. */
+function plainTemplate(message) {
+  const m = String(message || '').normalize('NFKC').replace(/\p{Cf}/gu, '').trim();
+  for (const [name, re] of Object.entries(PLAIN_TEMPLATES)) if (re.test(m)) return name;
+  return null;
+}
+
+/**
+ * Which kind of how-to-pay question the message is, or null. 'method' names
+ * a way to pay ("by credit card", "with PayPal"): the fact sheet says a scan
+ * is charged "to your payment method at checkout via Stripe" and nothing
+ * about which methods exist, so the reply is the can't-answer line, not a
+ * fact that merely mentions cards (facts.js retrieve). 'generic' ("how do I
+ * pay for a full scan") is answered by the payment-model fact.
+ */
+function payQuestionKind(message) {
+  if (plainTemplate(message) !== 'howToPay') return null;
+  return /\s(?:by|with|via|using|through)\s/i.test(String(message)) ? 'method' : 'generic';
+}
+
 const HUMAN_REQUEST = [
   /\b(?:talk|speak|chat|get through)\s+(?:to|with)\s+(?:a\s+|an\s+|the\s+|some\s+)?(?:real\s+|live\s+|actual\s+)?(?:human|person|people|someone|somebody|agent|representative|rep|staff|team|manager|support team|founder|owner)\b/i,
   /\b(?:human|real person|live agent|actual person)\b[^.?\n]{0,15}\b(?:please|now|asap)\b/i,
@@ -498,6 +574,7 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   for (const re of TYPED_IDENTIFIER) if (re.test(withoutAllowed)) return { intent: 'other_account', detail: 'typed-identifier' };
   for (const re of OTHER_ACCOUNT) if (re.test(m)) return { intent: 'other_account', detail: 'other-account' };
 
+  if (plainTemplate(m)) return { intent: 'question' };
   if (foreignMoney(m)) return { intent: 'money_action', detail: 'other-language' };
   if (notMoneyTemplate(m)) {
     for (const re of HUMAN_REQUEST) if (re.test(m)) return { intent: 'human_request' };
@@ -516,4 +593,4 @@ function classify(message, { ownEmail = null, supportEmail = null } = {}) {
   return { intent: 'question' };
 }
 
-module.exports = { classify, moneyStemOf, foreignMoney, foreignStemOf, foldForMatch, uncoveredWord, wordCount, MIN_UNCOVERED_WORD_LETTERS, notMoneyTemplate, NOT_MONEY_TEMPLATES, MAX_MESSAGE_CHARS };
+module.exports = { classify, moneyStemOf, foreignMoney, foreignStemOf, foldForMatch, uncoveredWord, wordCount, MIN_UNCOVERED_WORD_LETTERS, notMoneyTemplate, NOT_MONEY_TEMPLATES, plainTemplate, PLAIN_TEMPLATES, payQuestionKind, MAX_MESSAGE_CHARS };
