@@ -30,7 +30,9 @@ const {
   scanConcurrency,
   SCAN_CONCURRENCY_DEFAULT,
   SCAN_CONCURRENCY_MAX,
-  SLOT_SETTLE_SECONDS,
+  SLOT_HEARTBEAT_SECONDS,
+  SLOT_STALE_SECONDS,
+  heartbeatSlot,
   claimOf,
   markDone,
   markFailed,
@@ -392,7 +394,7 @@ describe('claimNextJob', () => {
     await claimNextJob(sql);
     const call = sql.calls[0];
     assert.match(call.text, /AND attempts < cfg\.max_attempts/);
-    assert.deepStrictEqual(call.values, [2, STUCK_RUNNING_MINUTES, SLOT_SETTLE_SECONDS, MAX_ATTEMPTS]);
+    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS]);
   });
 
   it('returns null when the queue is empty', async () => {
@@ -423,22 +425,26 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
     assert.match(text, /UPDATE scan_slots s\s+SET job_id = claimed\.id, attempts = claimed\.attempts, claimed_at = NOW\(\)\s+FROM slot, claimed/);
   });
 
-  it('binds the cap, the stuck threshold, the settle grace and MAX_ATTEMPTS once, in cfg', async () => {
+  it('binds the cap, the slot staleness threshold and MAX_ATTEMPTS once, in cfg', async () => {
     const sql = makeFakeSql([[]]);
     await claimNextJob(sql, { concurrency: 7 });
-    assert.deepStrictEqual(sql.calls[0].values, [7, STUCK_RUNNING_MINUTES, SLOT_SETTLE_SECONDS, MAX_ATTEMPTS]);
+    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS]);
     const sql2 = makeFakeSql([[]]);
     await claimNextJob(sql2, { env: { GATETEST_SCAN_CONCURRENCY: '3' } });
     assert.strictEqual(sql2.calls[0].values[0], 3, 'the env var is the cap');
   });
 
-  it('a slot is free when empty, expired, or held by a job that is no longer running (after the grace)', async () => {
+  it('a slot is free when empty or not heartbeated for SLOT_STALE_SECONDS — judged from the slot row ALONE', async () => {
     const sql = makeFakeSql([[]]);
     await claimNextJob(sql);
     const { text } = sql.calls[0];
-    assert.match(text, /s\.job_id IS NULL/);
-    assert.match(text, /s\.claimed_at < NOW\(\) - make_interval\(mins => cfg\.stuck_min\)/, 'expiry reads only the slot row');
-    assert.match(text, /s\.claimed_at < NOW\(\) - make_interval\(secs => cfg\.settle_s\)\s+AND NOT EXISTS \(\s*SELECT 1 FROM scan_queue r\s+WHERE r\.id = s\.job_id AND r\.status = 'running' AND r\.attempts = s\.attempts/);
+    assert.match(text, /s\.job_id IS NULL\s+OR s\.claimed_at < NOW\(\) - make_interval\(secs => cfg\.stale_s\)/);
+    // The staleness test must not read another table's (possibly stale) snapshot.
+    const slotCte = text.slice(text.indexOf('slot AS ('), text.indexOf('next AS ('));
+    assert.doesNotMatch(slotCte, /FROM scan_queue/, 'no cross-table read in the free-slot test');
+    assert.doesNotMatch(text, /stuck_min/, 'the 10-minute job-reclaim threshold no longer decides slot capacity');
+    assert.ok(SLOT_STALE_SECONDS >= 3 * SLOT_HEARTBEAT_SECONDS, 'stale = at least three missed beats');
+    assert.ok(SLOT_STALE_SECONDS < STUCK_RUNNING_MINUTES * 60, 'a dead worker frees capacity well before its job is reclaimable');
   });
 
   it('while a slot numbered above N is still held (N was lowered) nothing is claimed', async () => {
@@ -514,6 +520,47 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
   it('any other claim error propagates (never swallowed into "idle")', async () => {
     const sql = () => Promise.reject(new Error('connection reset'));
     await assert.rejects(() => claimNextJobOutcome(sql, { concurrency: 2 }), /connection reset/);
+  });
+});
+
+describe('heartbeatSlot — a running scan keeps its slot alive (GT-3.13)', () => {
+  it('refreshes claimed_at for the slot of THIS job and THIS claim token only', async () => {
+    const sql = makeFakeSql([[{ slot: 1 }]]);
+    const touched = await heartbeatSlot(sql, { attempts: 3 }, 42);
+    assert.strictEqual(touched, true);
+    assert.strictEqual(sql.calls.length, 1);
+    const { text, values } = sql.calls[0];
+    assert.match(text, /UPDATE scan_slots\s+SET claimed_at = NOW\(\)\s+WHERE job_id = \?\s+AND attempts = \?::int\s+RETURNING slot/);
+    assert.deepStrictEqual(values, [42, 3]);
+  });
+
+  it('a stale worker (slot taken over or released) touches nothing and is told so', async () => {
+    assert.strictEqual(await heartbeatSlot(makeFakeSql([[]]), { attempts: 1 }, 42), false);
+  });
+
+  it('a database failure is logged and returned as false — it never throws into the scan', async () => {
+    const warnings = []; const orig = console.warn; console.warn = (...a) => warnings.push(a.join(' '));
+    try {
+      const sql = () => Promise.reject(new Error('neon timeout'));
+      assert.strictEqual(await heartbeatSlot(sql, { attempts: 1 }, 7), false);
+      assert.strictEqual(warnings.length, 1);
+      assert.match(warnings[0], /job 7/);
+      assert.match(warnings[0], /neon timeout/);
+    } finally { console.warn = orig; }
+  });
+
+  it('programmer errors still throw: no sql, no id, no / malformed claim (an unguarded beat would extend another run)', async () => {
+    const sql = makeFakeSql();
+    await assert.rejects(() => heartbeatSlot(undefined, { attempts: 1 }, 1), /sql tagged-template is required/);
+    await assert.rejects(() => heartbeatSlot(sql, { attempts: 1 }, null), /id is required/);
+    await assert.rejects(() => heartbeatSlot(sql, null, 1), /a claim is required/);
+    await assert.rejects(() => heartbeatSlot(sql, { attempts: 0 }, 1), /positive integer/);
+    assert.strictEqual(sql.calls.length, 0);
+  });
+
+  it('the beat interval is inside the staleness window with room for two lost beats', () => {
+    assert.strictEqual(SLOT_HEARTBEAT_SECONDS, 30);
+    assert.strictEqual(SLOT_STALE_SECONDS, 90);
   });
 });
 

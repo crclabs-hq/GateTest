@@ -89,14 +89,40 @@ const SCAN_CONCURRENCY_DEFAULT = 2;
 /** Upper bound — a typo like 2000 must not seed two thousand rows or lift the cap. */
 const SCAN_CONCURRENCY_MAX = 32;
 /**
- * A slot younger than this is never judged by the job row it points at. The
- * job-state test ("is that job still running under this attempt?") reads
- * scan_queue from the statement's snapshot, which can predate the claim that
- * just took the slot; this grace is far longer than any statement, so by the
- * time the test applies the snapshot cannot be stale. (The expiry test below
- * reads only the slot's own row and has no such window.)
+ * Slot heartbeat. The worker that holds a slot refreshes its `claimed_at`
+ * every SLOT_HEARTBEAT_SECONDS while the scan runs (heartbeatSlot, keyed on
+ * the claim token), and a slot whose `claimed_at` is older than
+ * SLOT_STALE_SECONDS — three missed beats — is free to the next claim.
+ *
+ * Why: the box restarts `gatetest-web` on every deploy without draining
+ * in-flight ticks, which orphans the slots of whatever was running. If a slot
+ * stayed held until its job became reclaimable (STUCK_RUNNING_MINUTES = 10),
+ * a deploy during two running scans would stop ALL throughput for ~12 minutes.
+ * With the heartbeat, a dead worker's slot frees ~90 s after its last beat.
+ * Job reclaim (reclaimStuck, on started_at) keeps its own 10-minute threshold:
+ * a slow scan is never handed to a second worker, but it no longer holds
+ * capacity hostage after its worker is gone.
+ *
+ * The staleness test reads ONLY the slot's own row. That is what keeps it safe
+ * under READ COMMITTED snapshots: a slot that was just claimed, or just
+ * heartbeated by a commit after this statement's snapshot, is re-read at its
+ * newest version when the row lock is taken (the same re-check that stops two
+ * claims taking one slot), and that version is fresh, so it is not stale.
+ * (An earlier draft also freed a slot whose job row was no longer running. The
+ * heartbeat makes that redundant — a lost release stops being beaten and goes
+ * stale by itself — and it was the one test that read another table's
+ * possibly-stale snapshot, so it was removed rather than kept.)
+ *
+ * TRADE-OFF: a LIVE scan whose event loop is blocked for more than
+ * SLOT_STALE_SECONDS (a CPU-bound synchronous module) cannot send its beats,
+ * loses its slot, and the cap can briefly be exceeded by one. Capacity is
+ * soft-bounded in that case; the alternative — holding a dead worker's slot —
+ * stalls the queue, which is worse. When the late worker's next beat finds its
+ * slot gone it logs that (heartbeatSlot returns false); its writes stay
+ * guarded by the claim token as before.
  */
-const SLOT_SETTLE_SECONDS = 60;
+const SLOT_HEARTBEAT_SECONDS = 30;
+const SLOT_STALE_SECONDS = 90;
 /** The tick result's `deferred` value when due work is waiting for a free slot. */
 const DEFERRED_CONCURRENCY_CAP = 'concurrency-cap';
 
@@ -348,12 +374,11 @@ async function enqueueScan({
  *
  *   cfg    the cap and thresholds, bound once
  *   slot   lock one free slot: slot <= N, FOR UPDATE SKIP LOCKED, lowest first.
- *          "Free" is any of: never taken; taken longer than the stuck
- *          threshold ago (its scan is reclaimable by now anyway); or taken
- *          longer than SLOT_SETTLE_SECONDS ago by a job that is no longer
- *          running under that attempt (a release that was lost — so a lost
- *          release can never shrink capacity for good). Nothing is claimed
- *          while a slot numbered above N is still held (N was lowered).
+ *          "Free" is either: never taken; or not heartbeated for
+ *          SLOT_STALE_SECONDS (its worker is gone — a deploy, a crash — so a
+ *          lost release or an orphaned scan can never shrink capacity for
+ *          good). Nothing is claimed while a live slot numbered above N is
+ *          still held (N was lowered).
  *   next   lock the oldest due job, only if a slot was found
  *   claimed  status='running', attempts + 1 (the claim token), started_at
  *   taken    point the slot at that job and attempt
@@ -430,22 +455,17 @@ function runSlotClaim(sql, concurrency) {
   return sql`
     WITH cfg AS (
       SELECT ${concurrency}::int AS n,
-             ${STUCK_RUNNING_MINUTES}::int AS stuck_min,
-             ${SLOT_SETTLE_SECONDS}::int AS settle_s,
+             ${SLOT_STALE_SECONDS}::int AS stale_s,
              ${MAX_ATTEMPTS}::int AS max_attempts
     ), slot AS (
       SELECT s.slot FROM scan_slots s, cfg
       WHERE s.slot <= cfg.n
         AND (s.job_id IS NULL
-             OR s.claimed_at < NOW() - make_interval(mins => cfg.stuck_min)
-             OR (s.claimed_at < NOW() - make_interval(secs => cfg.settle_s)
-                 AND NOT EXISTS (
-                   SELECT 1 FROM scan_queue r
-                   WHERE r.id = s.job_id AND r.status = 'running' AND r.attempts = s.attempts)))
+             OR s.claimed_at < NOW() - make_interval(secs => cfg.stale_s))
         AND NOT EXISTS (
           SELECT 1 FROM scan_slots o
           WHERE o.slot > cfg.n AND o.job_id IS NOT NULL
-            AND o.claimed_at >= NOW() - make_interval(mins => cfg.stuck_min))
+            AND o.claimed_at >= NOW() - make_interval(secs => cfg.stale_s))
       ORDER BY s.slot
       FOR UPDATE OF s SKIP LOCKED
       LIMIT 1
@@ -594,6 +614,45 @@ function writeOutcome(rows, id, attempts, op) {
   if (Array.isArray(rows) && rows.length > 0) return { updated: true, stale: false };
   console.warn(`[scan-queue] ${op}: stale write ignored (job ${id}, claim attempts=${attempts}) — the row was reclaimed or finished by a newer run`);
   return { updated: false, stale: true };
+}
+
+/**
+ * Refresh the capacity slot a running scan holds: `claimed_at = NOW()` for the
+ * slot whose job_id AND attempts are this run's (id + claim token). A worker
+ * that no longer holds its slot — it went stale and was taken over, or the
+ * job was released/reclaimed — touches nothing, so a late beat can never
+ * extend somebody else's hold.
+ *
+ * Never throws for a database failure: a missed beat is logged and reported as
+ * `false` (three in a row and the slot is legitimately given away), and must
+ * never fail the scan it is only there to protect.
+ *
+ * @param {Function} sql
+ * @param {{attempts:number}} claim  the claim token (claimOf(job))
+ * @param {number|string} id         the claimed job's id
+ * @returns {Promise<boolean>} true when the slot was refreshed
+ */
+async function heartbeatSlot(sql, claim, id) {
+  if (!sql || typeof sql !== 'function') {
+    throw new Error('heartbeatSlot: sql tagged-template is required');
+  }
+  if (id === null || id === undefined) {
+    throw new Error('heartbeatSlot: id is required');
+  }
+  const attempts = claimAttempts(claim, 'heartbeatSlot');
+  if (attempts === null) throw new Error('heartbeatSlot: a claim is required');
+  try {
+    const rows = await sql`
+      UPDATE scan_slots
+      SET claimed_at = NOW()
+      WHERE job_id = ${id} AND attempts = ${attempts}::int
+      RETURNING slot
+    `;
+    return Array.isArray(rows) && rows.length > 0;
+  } catch (err) { // error-ok — a missed beat must never fail the scan; it is reported as false and logged
+    console.warn(`[scan-queue] heartbeatSlot: job ${id} (claim attempts=${attempts}) failed:`, err && err.message ? err.message : err);
+    return false;
+  }
 }
 
 /**
@@ -945,6 +1004,7 @@ module.exports = {
   claimNextJob,
   claimNextJobOutcome,
   claimOf,
+  heartbeatSlot,
   getScanByEventId,
   markDone,
   markFailed,
@@ -963,7 +1023,8 @@ module.exports = {
   MAX_ATTEMPTS,
   SCAN_CONCURRENCY_DEFAULT,
   SCAN_CONCURRENCY_MAX,
-  SLOT_SETTLE_SECONDS,
+  SLOT_HEARTBEAT_SECONDS,
+  SLOT_STALE_SECONDS,
   DEFERRED_CONCURRENCY_CAP,
   WORKER_LOST_PREFIX,
   WORKER_LOST_SUFFIX,
