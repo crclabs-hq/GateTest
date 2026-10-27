@@ -99,7 +99,6 @@ async function ensureSchema(sql) {
 function _sql(opts) {
   if (opts && typeof opts.sql === 'function') return opts.sql;
   if (!process.env.DATABASE_URL) return null;
-  // eslint-disable-next-line global-require
   const { neon } = require('@neondatabase/serverless');
   return neon(process.env.DATABASE_URL);
 }
