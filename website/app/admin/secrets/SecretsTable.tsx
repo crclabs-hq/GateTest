@@ -19,6 +19,9 @@ import {
 } from "./logic";
 import { Mark } from "./PanelHeader";
 import { runningMark } from "./running-logic";
+import { originView, reasonText } from "./source-logic";
+import { controlReason } from "../../lib/secrets/reasons";
+import type { SourceState } from "./api";
 
 const COLUMNS = 7;
 
@@ -30,6 +33,9 @@ export function SecretsTable({
   groups,
   now,
   storeReady,
+  storeError = null,
+  sourceState = "never",
+  localOpen = true,
   verifyingName,
   onSet,
   onReveal,
@@ -40,6 +46,11 @@ export function SecretsTable({
   groups: ReturnType<typeof groupByTier<SecretItem>>;
   now: number;
   storeReady: boolean;
+  /** Why the store is not ready (the listing's storeError code), worded by reasons.js on each disabled control. */
+  storeError?: string | null;
+  sourceState?: SourceState;
+  /** False while Tallrig is the source and the break-glass disclosure is closed: the local vault controls are not drawn. */
+  localOpen?: boolean;
   verifyingName: string | null;
   onSet: (item: SecretItem) => void;
   onReveal: (name: string) => void;
@@ -81,6 +92,9 @@ export function SecretsTable({
                 focused={item.name === focusName}
                 now={now}
                 storeReady={storeReady}
+                storeError={storeError}
+                sourceState={sourceState}
+                localOpen={localOpen}
                 verifying={verifyingName === item.name}
                 onSet={() => onSet(item)}
                 onReveal={() => onReveal(item.name)}
@@ -100,6 +114,9 @@ function SecretRow({
   focused,
   now,
   storeReady,
+  storeError,
+  sourceState,
+  localOpen,
   verifying,
   onSet,
   onReveal,
@@ -110,6 +127,9 @@ function SecretRow({
   focused: boolean;
   now: number;
   storeReady: boolean;
+  storeError: string | null;
+  sourceState: SourceState;
+  localOpen: boolean;
   verifying: boolean;
   onSet: () => void;
   onReveal: () => void;
@@ -122,6 +142,14 @@ function SecretRow({
   const inStore = item.source === "store" || item.source === "both";
   const updated = item.updatedAt ? relativeTime(item.updatedAt, now) : "";
   const running = runningMark(item.running);
+  const origin = originView(item.origin, sourceState);
+  const shownFp = fp || origin.fingerprint;
+  // Why each control is off, in words (reasons.js): never a bare code.
+  const ctx = { storeReady, storeError, inStore, state: item.state };
+  const setWhy = reasonText(controlReason("set", ctx));
+  const verifyWhy = reasonText(controlReason("verify", ctx));
+  const revealWhy = reasonText(controlReason("reveal", ctx));
+  const deleteWhy = reasonText(controlReason("delete", ctx));
 
   return (
     <>
@@ -143,7 +171,8 @@ function SecretRow({
           </span>
         </td>
         <td data-label="Source">
-          {sourceLabel(item.source)}
+          {origin.label || sourceLabel(item.source)}
+          {origin.detail ? <div className="gs-small">{origin.detail}</div> : null}
           {running ? (
             <div className="gs-small gs-running" data-running={item.running ?? "unknown"}>
               <StatusLabel kind={running.kind}>{running.label}</StatusLabel>
@@ -151,13 +180,13 @@ function SecretRow({
           ) : null}
         </td>
         <td data-label="Fingerprint">
-          {fp ? (
+          {shownFp ? (
             <span>
               <span className="gs-sr-only">fingerprint </span>
               <span className="gs-small" aria-hidden="true">
                 fingerprint{" "}
               </span>
-              <span className="gs-fp">{fp}</span>
+              <span className="gs-fp">{shownFp}</span>
             </span>
           ) : (
             <span className="gs-small">—</span>
@@ -184,18 +213,28 @@ function SecretRow({
             <span className="gs-reserved">Reserved — set in the box env file only</span>
           ) : (
             <div className="gs-actions">
-              <button type="button" className="gs-btn small" disabled={!storeReady} onClick={onSet}>
-                {item.state === "set" ? "Replace" : "Set"}
-              </button>
-              <button type="button" className="gs-btn small" disabled={verifying || item.state !== "set"} onClick={onVerify}>
+              <button type="button" className="gs-btn small" disabled={verifying || Boolean(verifyWhy)} title={verifyWhy || undefined} onClick={onVerify}>
                 {verifying ? "Verifying…" : "Verify"}
+                {verifyWhy ? <span className="gs-sr-only"> unavailable: {verifyWhy}</span> : null}
               </button>
-              <button type="button" className="gs-btn small" disabled={!storeReady || !inStore} onClick={onReveal}>
-                Reveal
-              </button>
-              <button type="button" className="gs-btn small destructive" disabled={!storeReady || !inStore} onClick={onDelete}>
-                Delete
-              </button>
+              {localOpen ? (
+                <>
+                  <button type="button" className="gs-btn small" disabled={Boolean(setWhy)} title={setWhy || undefined} onClick={onSet}>
+                    {item.state === "set" ? "Replace" : "Set"}
+                    {setWhy ? <span className="gs-sr-only"> unavailable: {setWhy}</span> : null}
+                  </button>
+                  <button type="button" className="gs-btn small" disabled={Boolean(revealWhy)} title={revealWhy || undefined} onClick={onReveal}>
+                    Reveal
+                    {revealWhy ? <span className="gs-sr-only"> unavailable: {revealWhy}</span> : null}
+                  </button>
+                  <button type="button" className="gs-btn small destructive" disabled={Boolean(deleteWhy)} title={deleteWhy || undefined} onClick={onDelete}>
+                    Delete
+                    {deleteWhy ? <span className="gs-sr-only"> unavailable: {deleteWhy}</span> : null}
+                  </button>
+                </>
+              ) : (
+                <span className="gs-small">Edit in Tallrig</span>
+              )}
             </div>
           )}
         </td>

@@ -18,6 +18,7 @@ import {
   SecretsApiError,
   applySecrets,
   listSecrets,
+  pullNow,
   verifySecret,
   type ApplyResult,
   type SecretsList,
@@ -35,6 +36,9 @@ import {
   warningCopy,
 } from "./logic";
 import { messageFor } from "./errors";
+import { localControlsHidden } from "./source-logic";
+import { reasonLine } from "../../lib/secrets/reasons";
+import { LocalOverrideDisclosure, TallrigSourceCard } from "./TallrigSourceCard";
 import { useStepUp } from "./useStepUp";
 import {
   Header,
@@ -81,6 +85,9 @@ export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
   // Names an apply refused to drop (would_drop_keys), awaiting the owner's confirm.
   const [dropNames, setDropNames] = useState<string[] | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  // The local vault's controls stay behind the break-glass disclosure while Tallrig is the source.
+  const [showLocal, setShowLocal] = useState(false);
+  const pullTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const noticeId = useRef(0);
   const stepUp = useStepUp();
   const guarded = stepUp.guarded;
@@ -98,6 +105,8 @@ export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
     return () => {
       cancelled = true;
       clearInterval(t);
+      // The ref holds the CURRENT re-read timers (replaced on each pull), so read it at cleanup time.
+      pullTimers.current.forEach(clearTimeout);
     };
   }, []);
 
@@ -199,6 +208,31 @@ export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
     }
   }
 
+  /**
+   * "Pull now" (or "Apply removals"): ask the box to pull. The 202 is a
+   * request, not a result, so the status is re-read twice; only the status
+   * file says whether a pull happened.
+   */
+  async function onPull(allowDrop: boolean) {
+    setBusy("pull");
+    try {
+      await guarded(() => pullNow(allowDrop));
+      pushNotices([
+        {
+          tone: "neutral",
+          text: `${allowDrop ? "Removal" : "Pull"} requested. The box picks it up within a few seconds; the card above shows the outcome once it has run.`,
+        },
+      ]);
+      pullTimers.current.forEach(clearTimeout);
+      pullTimers.current = [3000, 9000].map((ms) => setTimeout(() => void refresh(), ms));
+      void refresh();
+    } catch (err) {
+      pushNotices([{ tone: "attention", text: messageFor(err) }]);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const freshLabel = freshUntil && Date.parse(freshUntil) > now ? `Fresh until ${clockTime(freshUntil)}` : null;
 
   // ---- top-level states ---------------------------------------------------
@@ -208,25 +242,52 @@ export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
   const data = load.data;
   const groups = groupByTier(data.items);
   const storeReady = data.storeReady;
+  const source = data.source;
+  const localOpen = !localControlsHidden(source) || showLocal;
+  const storeWhy = storeReady ? undefined : reasonLine(data.storeError);
 
   return (
     <div className="gs-wrap">
-      <Header>
+      <Header tallrigSource={Boolean(source && source.state !== "never")}>
         <button type="button" className="gs-btn" onClick={() => setDialog({ kind: "audit" })}>
           Audit log
         </button>
-        <button
-          type="button"
-          className="gs-btn"
-          disabled={!storeReady}
-          onClick={() => setDialog({ kind: "set", mode: "add", name: "" })}
-        >
-          Add custom secret
-        </button>
-        <button type="button" className="gs-btn primary" disabled={!storeReady || busy === "apply"} onClick={() => void onApply()}>
-          {busy === "apply" ? "Applying…" : "Apply to service"}
-        </button>
+        {localOpen ? (
+          <>
+            <button
+              type="button"
+              className="gs-btn"
+              disabled={!storeReady}
+              title={storeWhy}
+              onClick={() => setDialog({ kind: "set", mode: "add", name: "" })}
+            >
+              Add custom secret
+              {storeWhy ? <span className="gs-sr-only"> unavailable: {storeWhy}</span> : null}
+            </button>
+            <button
+              type="button"
+              className="gs-btn primary"
+              disabled={!storeReady || busy === "apply"}
+              title={storeWhy}
+              onClick={() => void onApply()}
+            >
+              {busy === "apply" ? "Applying…" : "Apply to service"}
+              {storeWhy ? <span className="gs-sr-only"> unavailable: {storeWhy}</span> : null}
+            </button>
+          </>
+        ) : null}
       </Header>
+
+      {source ? (
+        <TallrigSourceCard
+          source={source}
+          now={now}
+          pulling={busy === "pull"}
+          onPull={() => void onPull(false)}
+          onApplyRemovals={() => void onPull(true)}
+        />
+      ) : null}
+      {localControlsHidden(source) ? <LocalOverrideDisclosure open={showLocal} onToggle={() => setShowLocal((v) => !v)} /> : null}
 
       <StatusCards data={data} now={now} freshLabel={freshLabel} />
 
@@ -243,6 +304,9 @@ export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
         groups={groups}
         now={now}
         storeReady={storeReady}
+        storeError={data.storeError ?? null}
+        sourceState={source?.state ?? "never"}
+        localOpen={localOpen}
         verifyingName={busy?.startsWith("verify:") ? busy.slice("verify:".length) : null}
         onSet={(item) => setDialog({ kind: "set", mode: item.state === "set" ? "replace" : "set", name: item.name })}
         onReveal={(name) => setDialog({ kind: "reveal", name })}

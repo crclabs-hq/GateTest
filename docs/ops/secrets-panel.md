@@ -4,6 +4,53 @@ Owner directive 2026-09-30: "we need our own infra secrets panel in admin — co
 Tallrig's setup." This is that panel, with the holes found in Tallrig's version
 closed rather than copied.
 
+## Source of truth: Tallrig (GT-F.96, Craig 2026-10-28)
+
+Runtime secrets are edited in Tallrig's tenant secrets page
+(`/dashboard/secrets` on the platform's site, the page `GET
+/api/platform/self/env` serves). A box timer pulls them into
+`/var/lib/gatetest/unit-env/tallrig.env`; a changed pull triggers the existing
+blue/green restart. The panel's top card shows that source, in plain words:
+
+- **Fresh** (pass mark): the last pull succeeded and the env file matches Tallrig.
+- **Stale** (half-filled mark; this panel never uses an amber hue): the last
+  pull failed. The box keeps the last good pull, and the card says why.
+- **Not set up** (hollow, grey): no pull has ever succeeded. The card lists the
+  setup steps: mint a GateTest-tenant platform key in Tallrig, add
+  `TALLRIG_ENV_PULL_KEY` to the box env file, run the installer (see
+  `docs/ops/tallrig-env-pull.md`). The local controls work as before.
+
+The card reads one file, `tallrig-pull.json`, whose paths and shape are defined
+once in `website/app/lib/secrets/tallrig-pull-contract.js`
+(`lib/secrets/tallrig-source.js` reads it). It holds names, fingerprints and
+the outcome of the last attempt, never a value, and the panel never opens
+`tallrig.env`. A missing, unreadable, malformed or newer-version file reads as
+"not set up" with the reason, never as fresh. A fresh or stale status whose
+`tallrig.env` is gone reads as stale (`env_file_missing`).
+
+Each row's Source column says where its live value comes from: **Tallrig**
+(its fingerprint matches the status file; "waiting for the restart" until the
+running process holds it), **Local override (platform.env)**, **Env file
+(.env.local)**, **Process environment** or **Not set**. A name Tallrig holds
+that the catalogue does not know is listed too.
+
+While the source is fresh or stale, the local vault's Set, Reveal, Delete, Add
+and Apply controls are hidden behind **Local break-glass override**: "Tallrig
+is the source of truth; a local value overrides it until removed." While it is
+not set up, they behave as they always did.
+
+- **Pull now** (step-up) writes a timestamp to `.pull-request` in the unit-env
+  directory (temp file, then rename); the box's path unit runs the pull. The
+  answer is 202 "requested", and the panel re-reads the status file, the only
+  proof a pull ran. An unwritable directory is a 503 with the reason, never a
+  fake success. Pulls are limited to one every 2 minutes (`rate_limited`).
+- **Apply removals** (step-up) appears when a pull stopped with
+  `would_drop_keys`: it lists the names that would be removed and writes the
+  request file with the exact content `allow-drop`.
+- Refused names show their plain reason. `not_in_catalogue` means the name is
+  not in GateTest's env catalogue: add it to `GATETEST_TALLRIG_EXTRA_NAMES` on
+  the box, or remove it in Tallrig.
+
 ## What it is
 
 - A list of every variable the site's env catalogue knows
@@ -170,7 +217,64 @@ All under `/api/admin/`, admin-only, same-origin checked when mutating,
 | `POST secrets/[name]/verify` | no | `{ liveness, checkedAt }` |
 | `POST secrets/apply` `{allowRemoving?}` | yes | `{ applied, reason?, path, count, dropped? }` |
 | `GET secrets/audit?limit=50` | no | `{ entries[], chain }` |
+| `GET secrets` also carries | no | `source` (state, reason, pulledAt, lastAttemptAt, tenant, counts, keys[name, fingerprint], wouldDrop[], refused[], unreadable[], editUrl) and `origin` on every item |
+| `POST secrets/pull` `{allowDrop?}` | yes | 202 `{ ok, requested, requestedAt }` / 503 `{ error: "pull_not_requested", reason }` |
 | `POST step-up` `{password}` | — | `{ ok, freshUntil }` / 401 `bad_password` / 429 `throttled` |
+
+## What the panel's messages mean
+
+Every reason the panel can give for a store that is not ready has a plain-words
+entry in `website/app/lib/secrets/reasons.js` (the Tallrig pull's reason codes
+are there too). The status card names the actual cause and links here.
+
+### The master key is not set
+
+`GATETEST_SECRETS_MASTER_KEY` is missing from the box env file. Add it (see
+Install), then restart the service.
+
+### The master key is not a usable key
+
+It is not 64 hex characters or base64 of 32 bytes, is the wrong length, or is
+one repeated byte. Generate a new one with `openssl rand -base64 32`.
+
+### The master key is shared or an example
+
+It equals the session secret, the admin password or a value from the example
+env file. Generate a dedicated one.
+
+### The rotation key (NEXT) is wrong
+
+`GATETEST_SECRETS_MASTER_KEY_NEXT` has one of the problems above. A
+half-configured rotation stops writes: fix or remove it, then restart.
+
+### The key that encrypted a value is not loaded
+
+A stored row was encrypted with a key this server does not have. Put the
+earlier key back as the master key (or the rotation key), then restart.
+
+### A stored value cannot be decrypted
+
+The key does not match the stored data, or a row was changed. Restore the key
+the values were saved with. Nothing is shown in the meantime.
+
+### The database is not configured
+
+`DATABASE_URL` is not set in the box env file. Set it and restart.
+
+### The database did not answer
+
+The database is down or `DATABASE_URL` is wrong. The text after the code says
+what it reported.
+
+### The audit trail could not be written
+
+No audit row, no change: the change was refused or rolled back. If the message
+says it could not be undone, check the named secret and the audit log.
+
+### Anything else
+
+The server gave a code the panel has no words for yet. The code is shown as is;
+check the service log.
 
 ## What is deliberately not done
 

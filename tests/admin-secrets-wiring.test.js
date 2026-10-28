@@ -42,8 +42,8 @@ const HTTP = read(path.join(WEB, 'app', 'lib', 'secrets', 'http.ts'));
 const GUARD = read(path.join(WEB, 'app', 'lib', 'admin-guard.ts'));
 
 describe('every secrets route is admin-gated, same-origin checked when mutating, and no-store', () => {
-  it('finds all seven route files (anti-vacuity)', () => {
-    assert.equal(ROUTES.length, 7, ROUTES.join('\n'));
+  it('finds all eight route files (anti-vacuity)', () => {
+    assert.equal(ROUTES.length, 8, ROUTES.join('\n'));
   });
 
   it('the shared guard checks the admin session first and every answer is no-store', () => {
@@ -77,11 +77,12 @@ describe('every secrets route is admin-gated, same-origin checked when mutating,
     });
   }
 
-  it('set, delete, reveal and apply require step-up; list, verify, audit and step-up itself do not', () => {
+  it('set, delete, reveal, apply and pull require step-up; list, verify, audit and step-up itself do not', () => {
     const fresh = (rel) => read(path.join(WEB, 'app', 'api', 'admin', ...rel.split('/'), 'route.ts')).match(/requireAdmin\(req, \{[^}]*fresh: true/g) || [];
     assert.equal(fresh('secrets/[name]').length, 2, 'PUT and DELETE');
     assert.equal(fresh('secrets/[name]/reveal').length, 1);
     assert.equal(fresh('secrets/apply').length, 1);
+    assert.equal(fresh('secrets/pull').length, 1, 'Pull now / Apply removals');
     assert.equal(fresh('secrets').length, 0);
     assert.equal(fresh('secrets/[name]/verify').length, 0);
     assert.equal(fresh('secrets/audit').length, 0);
