@@ -1980,7 +1980,9 @@ async function wireCrawlTarget(gatetest, url, authConfig) {
   const { fetchLivePage, applyLiveScanConfig } = require('../src/core/live-scan-config');
   const { resolveAuth, authHeadersFor } = require('../src/modules/live-crawler-auth');
   const headers = authHeadersFor(url, resolveAuth(authConfig, url));
-  const livePage = await fetchLivePage(url, { ...(headers ? { headers } : {}), timeoutMs: authConfig.pageTimeout });
+  // The CLI runs on the operator's own machine and `--crawl http://localhost:3000` is its main
+  // use, so it opts out of the hosted scan's SSRF validation (src/core/guarded-fetch.js).
+  const livePage = await fetchLivePage(url, { ...(headers ? { headers } : {}), timeoutMs: authConfig.pageTimeout, allowPrivateNetwork: true });
   applyLiveScanConfig(gatetest, { targetUrl: url, livePage });
 }
 

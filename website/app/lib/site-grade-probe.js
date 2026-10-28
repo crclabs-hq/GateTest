@@ -27,23 +27,11 @@
  */
 
 const tls = require('node:tls');
-const dns = require('node:dns');
 const net = require('node:net');
-const { isPrivateOrReservedIp } = require('./ssrf-guard');
+const { isPrivateOrReservedIp, guardedLookup } = require('./ssrf-guard');
 
 const DEFAULT_TIMEOUT_MS = 6000;
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-function guardedLookup(hostname, options, callback) {
-  dns.lookup(hostname, options, (err, address, family) => {
-    if (err) return callback(err);
-    const list = Array.isArray(address) ? address : [{ address, family }];
-    for (const a of list) {
-      if (isPrivateOrReservedIp(a.address)) return callback(new Error('resolves-to-private-address'));
-    }
-    return callback(null, address, family);
-  });
-}
 
 /**
  * Node verifies the chain by default and reports a failure as an 'error' event

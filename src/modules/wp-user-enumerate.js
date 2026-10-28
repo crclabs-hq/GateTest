@@ -28,6 +28,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { guardedFetch } = require('../core/guarded-fetch');
 
 class WpUserEnumerateModule extends BaseModule {
   constructor() {
@@ -213,12 +214,16 @@ class WpUserEnumerateModule extends BaseModule {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), opts.timeoutMs || 8000);
     try {
-      const res = await fetch(url, {
+      const init = {
         method: 'GET',
         signal: ac.signal,
-        redirect: opts.redirect === 'manual' ? 'manual' : 'follow',
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)' },
-      });
+      };
+      // `manual` answers with the 3xx itself and never follows it. Following one is
+      // re-validated hop by hop on a hosted scan (src/core/guarded-fetch.js).
+      const res = opts.redirect === 'manual'
+        ? await fetch(url, { ...init, redirect: 'manual' })
+        : (await guardedFetch(url, init, this._egress())).response;
       let body = '';
       try { body = await res.text(); } catch { /* error-ok — body read failed — status and headers are still returned */ }
       return {

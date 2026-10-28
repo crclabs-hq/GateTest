@@ -111,7 +111,8 @@ function makeResult() {
 async function scan(ModuleClass, key, url) {
   const result = makeResult();
   const moduleConfig = { url, timeoutMs: 3000 };
-  await new ModuleClass().run(result, {
+  // `hosted: false` is the CLI's explicit opt-out: these probes hit a local fixture server.
+  await Object.assign(new ModuleClass(), { hosted: false }).run(result, {
     projectRoot: __dirname,          // no WP files here, so filesystem mode finds nothing
     targetUrl: url,
     [key]: moduleConfig,

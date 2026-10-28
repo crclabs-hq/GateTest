@@ -4,7 +4,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 
-const { probe, __test__ } = require('../src/modules/ai-guardrails/probe');
+const { probe: probeGuarded, __test__ } = require('../src/modules/ai-guardrails/probe');
+
+// The fixtures below are local servers, which a hosted scan refuses; the CLI's explicit opt-out
+// (`hosted === false` in the module) is `allowPrivateNetwork: true`. The guard has its own tests
+// in tests/ssrf-egress-config-endpoints.test.js.
+const probe = (scenario, config) => probeGuarded(scenario, config, { allowPrivateNetwork: true });
 
 // ============================================================
 // Pure-helper tests (expandEnv, expandHeaders, substitutePrompt, pluckByPath)
