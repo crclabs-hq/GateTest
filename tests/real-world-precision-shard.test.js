@@ -132,30 +132,32 @@ describe('the CLI refuses a shard it cannot honour, before any clone', () => {
 // blocks, which failed the merge gate's quick self-scan. The copy is now the
 // check: ENOENT means the scan wrote no report (null, said in the log); any
 // other error is thrown, never read as "no report".
-describe('keepReport — copy the scan\'s JSON report, no check-then-act', () => {
+describe('keepReport — write the scan\'s own JSON report, no check-then-act', () => {
   const { keepReport } = require('../scripts/real-world-precision');
   const tmp = () => makeTempDir('gt-keep-');
-  it('copies an existing report to <reportsDir>/<repo>.json and returns the path', () => {
-    const clone = tmp();
+  it('writes the report text to <reportsDir>/<repo>.json and returns the path', () => {
     const out = path.join(tmp(), 'reports');
-    fs.mkdirSync(path.join(clone, '.gatetest', 'reports'), { recursive: true });
-    fs.writeFileSync(path.join(clone, '.gatetest', 'reports', 'gatetest-report-latest.json'), '{"ok":1}');
-    const dest = keepReport(clone, { name: 'gin' }, out);
+    const dest = keepReport('{"ok":1}', { name: 'gin' }, out);
     assert.equal(dest, path.join(out, 'gin.json'));
     assert.equal(fs.readFileSync(dest, 'utf8'), '{"ok":1}');
   });
-  it('a scan that wrote no report returns null and copies nothing', () => {
+  it('a scan that wrote no report returns null and writes nothing', () => {
     const out = path.join(tmp(), 'reports');
-    assert.equal(keepReport(tmp(), { name: 'gin' }, out), null);
+    assert.equal(keepReport(null, { name: 'gin' }, out), null);
+    assert.ok(!fs.existsSync(path.join(out, 'gin.json')));
+  });
+  it('a stale report committed in the clone is never kept (GT-F.28)', () => {
+    const clone = tmp();
+    fs.mkdirSync(path.join(clone, '.gatetest', 'reports'), { recursive: true });
+    fs.writeFileSync(path.join(clone, '.gatetest', 'reports', 'gatetest-report-latest.json'), '{"stale":1}');
+    const out = path.join(tmp(), 'reports');
+    assert.equal(keepReport(null, { name: 'gin' }, out), null);
     assert.ok(!fs.existsSync(path.join(out, 'gin.json')));
   });
   it('any other failure is thrown, never read as "no report"', () => {
-    const clone = tmp();
-    fs.mkdirSync(path.join(clone, '.gatetest', 'reports'), { recursive: true });
-    fs.writeFileSync(path.join(clone, '.gatetest', 'reports', 'gatetest-report-latest.json'), '{}');
     const out = path.join(tmp(), 'reports');
     fs.mkdirSync(path.join(out, 'gin.json'), { recursive: true }); // the destination is a directory
-    assert.throws(() => keepReport(clone, { name: 'gin' }, out), (err) => err.code !== 'ENOENT');
+    assert.throws(() => keepReport('{}', { name: 'gin' }, out), (err) => err.code !== 'ENOENT');
   });
   it('the source holds no existsSync-then-act on the report (the gate\'s raceCondition rule)', () => {
     const src = fs.readFileSync(SCRIPT, 'utf8');
