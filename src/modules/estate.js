@@ -163,6 +163,10 @@ class EstateModule extends BaseModule {
 
     for (const h of this._listedHosts(cfg, config.projectRoot, notes)) add(h, 'list');
 
+    // `allowPrivate` lets an operator map an internal estate. A hosted scan never honours it: the
+    // switch could arrive from the scanned repository's own config, and hosted scans reach public hosts only.
+    const allowPrivate = cfg.allowPrivate === true && !this._isHosted(config);
+
     let start = null;
     if (url) {
       try {
@@ -175,7 +179,7 @@ class EstateModule extends BaseModule {
 
     if (targetHost) {
       add(targetHost, 'target');
-      await this._discoverFromTarget({ start, targetHost, config, add, notChecked });
+      await this._discoverFromTarget({ start, targetHost, config, add, notChecked, allowPrivate });
     }
 
     for (const n of notes) notChecked('discovery', n);
@@ -197,7 +201,6 @@ class EstateModule extends BaseModule {
     const estateKeys = new Set(all.map(estateKey));
     const budgetMs = Number(cfg.budgetMs) > 0 ? Number(cfg.budgetMs) : DEFAULT_BUDGET_MS;
     const deadline = Date.now() + budgetMs;
-    const allowPrivate = cfg.allowPrivate === true;
     const resolvers = Array.isArray(cfg.resolvers) ? cfg.resolvers.map(String) : DEFAULT_CONFIRM_RESOLVERS;
 
     const outcomes = await pool(selected, CONCURRENCY, (host) => this._checkHost({
@@ -244,15 +247,16 @@ class EstateModule extends BaseModule {
     });
   }
 
-  async _discoverFromTarget({ start, targetHost, config, add, notChecked }) {
+  async _discoverFromTarget({ start, targetHost, config, add, notChecked, allowPrivate }) {
     const origin = `${start.protocol}//${start.host}`;
+    const fetchText = (u) => this.fetchText(u, { allowPrivate });
 
     // (b) sitemaps
     const queue = [];
     const seen = new Set();
     const enqueue = (u) => { if (!seen.has(u) && seen.size < MAX_SITEMAPS) { seen.add(u); queue.push(u); } };
     enqueue(`${origin}/sitemap.xml`);
-    const robots = await this.fetchText(`${origin}/robots.txt`);
+    const robots = await fetchText(`${origin}/robots.txt`);
     if (robots && robots.status === 200) {
       for (const s of parseRobotsSitemaps(robots.text)) {
         const h = normalizeHost(s);
@@ -263,7 +267,7 @@ class EstateModule extends BaseModule {
     let sitemapsRead = 0;
     while (queue.length > 0) {
       const u = queue.shift();
-      const res = await this.fetchText(u);
+      const res = await fetchText(u);
       if (!res || res.status !== 200) continue;
       sitemapsRead++;
       const { locs, isIndex } = parseSitemap(res.text);
@@ -277,7 +281,7 @@ class EstateModule extends BaseModule {
 
     // (c) TLS SAN
     if (start.protocol === 'https:') {
-      const r = await this.tlsSans(targetHost);
+      const r = await this.tlsSans(targetHost, { allowPrivate });
       if (!r || r.error) {
         notChecked('san', `TLS certificate of ${targetHost} could not be read (${(r && r.error) || 'no answer'}) — SAN discovery contributed no hosts`);
       } else {
@@ -294,7 +298,7 @@ class EstateModule extends BaseModule {
     // (d) same-site links on the start page
     let html = config.livePage && typeof config.livePage.html === 'string' ? config.livePage.html : null;
     if (html === null) {
-      const page = await this.fetchText(start.href);
+      const page = await fetchText(start.href);
       html = page && page.status === 200 ? page.text : null;
     }
     if (html === null) notChecked('links', `start page ${start.href} could not be read — link discovery contributed no hosts`);

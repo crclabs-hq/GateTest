@@ -16,13 +16,32 @@
  * ETA history landed at `OUT/reports/` while every other file sat flat in
  * `OUT/`, and the MCP server wrote 8 files into every checkout it scanned.
  *
- * THE LAYOUT — two directories, and nothing GateTest generates lives anywhere
- * else in the project:
+ * THE SPLIT — committed inputs versus generated outputs (the one statement of
+ * it; the 2026-10-28 defect below is why it is stated, not implied):
  *
- * | Directory    | Default                     | --report-dir OUT | Holds                                                         |
- * |--------------|-----------------------------|------------------|---------------------------------------------------------------|
- * | report dir   | `<project>/.gatetest/reports` | `OUT`          | JSON / HTML / SARIF / JUnit / compliance reports, scan history, ETA history, mutation + crawl reports |
- * | artifact root| `<project>/.gatetest`         | `OUT`          | memory.json, memory/, .eslintcache, sbom.cyclonedx.json, screenshots/, cache.json |
+ * | Class            | Where                          | Follows --report-dir? | Holds                                                                 |
+ * |------------------|--------------------------------|-----------------------|-----------------------------------------------------------------------|
+ * | committed input  | `<project>/.gatetest`          | NEVER                 | baseline.json, accepted-risks.json, config.json, modules/, visual-baselines/ (read AND written there) |
+ * | report dir       | `<project>/.gatetest/reports`  | yes, to `OUT`         | JSON / HTML / SARIF / JUnit / compliance reports, scan history, ETA history, mutation + crawl reports |
+ * | artifact root    | `<project>/.gatetest`          | yes, to `OUT`         | memory.json, memory/, .eslintcache, sbom.cyclonedx.json, screenshots/, cache.json |
+ *
+ * Nothing GateTest GENERATES lives anywhere else in the project, and nothing
+ * the user COMMITS ever moves. `resolveCommittedRoot` is the one answer for
+ * the first row, `resolveMemoryRoot` / `resolveReportDir` for the other two.
+ *
+ * Seeds: `memory.json` and `memory/false-positives.json` are generated
+ * (every run rewrites them) but teams also commit them, and they change the
+ * verdict (the noise model softens a chronically dismissed module). They are
+ * WRITTEN under the artifact root and READ through `resolveSeededRead`: the
+ * artifact-root copy when it exists, else the committed copy. So a first run
+ * into a fresh `--report-dir` starts from the committed state, and every
+ * later run continues from its own.
+ *
+ * Defect 2026-10-28 (reviewer's fixture): the baseline was read through
+ * `resolveMemoryRoot`, so `--report-dir <fresh>` turned a default run's
+ * `GATE: PASSED, Errors: 0` ("4 pre-existing finding(s) baselined") into
+ * `GATE: BLOCKED, Errors: 1`. Every CI that passed `--report-dir` lost its
+ * committed baseline. `tests/baseline-report-dir.test.js` pins it.
  *
  * `--no-artifacts`: neither directory is written. The crawl report is the one
  * file a run must read back (its exit code is built from it), so under
@@ -33,7 +52,7 @@
  * only visible to callers holding a `config`; a caller holding a bare
  * project root gets flag > env > default. Committed INPUTS (`.gatetest.json`,
  * `.gatetest/baseline.json`, `.gatetest/accepted-risks.json`, visual
- * baselines) are not artifacts and never move.
+ * baselines) are not artifacts and never move (see THE SPLIT above).
  *
  * `tests/report-dir-everywhere.test.js` fails on a `.gatetest` + `reports`
  * path built anywhere else under `src/` or `bin/`.
@@ -108,6 +127,19 @@ function resolveReportDir(configOrRoot) {
 }
 
 /**
+ * Absolute root of the COMMITTED inputs: `<project>/.gatetest`, always.
+ * `--report-dir` / `GATETEST_REPORT_DIR` never move it, because a file the
+ * user commits is read from, and (for `gatetest --baseline`) written to, the
+ * place they commit it. Never use `resolveMemoryRoot` for a file a person
+ * authors or commits.
+ *
+ * @param {string} projectRoot
+ */
+function resolveCommittedRoot(projectRoot) {
+  return path.join(projectRoot || process.cwd(), DEFAULT_ROOT_DIR);
+}
+
+/**
  * Absolute artifact root: memory stores, caches, the SBOM, screenshots.
  *
  * When `--report-dir` / `GATETEST_REPORT_DIR` has redirected reports away
@@ -121,6 +153,26 @@ function resolveMemoryRoot(projectRoot) {
   const override = process.env[ENV_REPORT_DIR];
   if (override) return path.resolve(projectRoot, override);
   return path.join(projectRoot, DEFAULT_ROOT_DIR);
+}
+
+/**
+ * Where to READ a generated-but-committable file (see "Seeds" above):
+ * `<artifact root>/<rel>` when it exists there, else `<committed root>/<rel>`
+ * when that exists, else the artifact-root path (so a writer and a reader
+ * that find nothing still agree on one path). Identical to the plain
+ * artifact-root join when `--report-dir` is not in play.
+ *
+ * Writers keep joining `resolveMemoryRoot`; only readers use this.
+ *
+ * @param {string} projectRoot
+ * @param {...string} segments path under the artifact root, e.g. `'memory', 'false-positives.json'`
+ * @returns {string}
+ */
+function resolveSeededRead(projectRoot, ...segments) {
+  const own = path.join(resolveMemoryRoot(projectRoot), ...segments);
+  if (fs.existsSync(own)) return own;
+  const committed = path.join(resolveCommittedRoot(projectRoot), ...segments);
+  return fs.existsSync(committed) ? committed : own;
 }
 
 /**
@@ -252,6 +304,8 @@ module.exports = {
   isolatedChildReport,
   resolveReportDir,
   resolveMemoryRoot,
+  resolveCommittedRoot,
+  resolveSeededRead,
   resolveVisualStorage,
   artifactsDisabled,
   writableReportDir,

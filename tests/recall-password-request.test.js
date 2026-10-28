@@ -187,7 +187,8 @@ describe('GT-F.16 — a logger call with a template literal is not structured lo
   it('NEGATIVE: `token` and `auth` off a non-request root are labels, not credentials (lexer, auth type)', async () => {
     assert.deepStrictEqual(await logHits('logger.error(`Unexpected token ${this.token}`);'), []);
     assert.deepStrictEqual(await logHits('logger.info(`auth ${auth.type}`);'), []);
-    assert.deepStrictEqual(await logHits('logger.info(`using ${process.env.API_TOKEN}`);'), []);
+    // DELIBERATE REVERSAL (GT-F.82): PR 7295 asserted `${process.env.API_TOKEN}` quiet; it is now a true positive (PAIRS below).
+    assert.deepStrictEqual(await logHits('logger.info(`kind ${token.type}`);'), []);
   });
 
   it('NEGATIVE (review of PR 7295): a chain through a label, a validation structure or an error is text, not a credential', async () => {
@@ -220,6 +221,121 @@ describe('GT-F.16 — a logger call with a template literal is not structured lo
 
   it('NEGATIVE: `// log-safe` on the line suppresses a reviewed call', async () => {
     assert.deepStrictEqual(await logHits('logger.info(`pw ${req.body.password}`); // log-safe — redacted upstream'), []);
+  });
+
+  // GT-F.82 — 7295 required a "runtime root" and lost every receiver it did not
+  // name. Each positive below fired on main before 7295; each has a quiet twin
+  // that differs by one thing (a label segment, a non-credential tail, or a
+  // non-credential env name), so the pair proves the rule and not "fires on everything".
+  const HIT = ['error:log-pii:sensitive-interp'];
+  const PAIRS = [
+    // [fires, quiet twin]
+    ['form.password', 'form.errors.password'],
+    ['dto.password', 'dto.passwordHash'],
+    ['payload.password', 'payload.messages.password'],
+    ['creds.password', 'creds.field.password'],
+    ['result.password', 'result.schema.password'],
+    ['process.env.SECRET', 'process.env.SECRET_PATH'],
+    ['process.env.API_KEY', 'process.env.PUBLIC_API_KEY'],
+    ['process.env.STRIPE_SECRET', 'process.env.STRIPE_SECRET_TTL'],
+    ['process.env.API_TOKEN', 'process.env.TOKEN_TTL'],
+    ['process.env.DB_PASSWORD', 'process.env.DB_PASSWORD_MIN_LENGTH'],
+    ['process.env.JWT_PRIVATE_KEY', 'process.env.JWT_PRIVATE_KEY_PATH'],
+    // review of PR 7325: label-like roots are text, `form`/`dto`/`payload`/`creds`/`result`/`state` are not
+    ['state.password', 'validation.password'],
+    ['form.password', 'validator.password'],
+    ['form.password', 'validations.secret'],
+    ['form.password', 'strings.password'],
+    ['form.password', 'translations.password'],
+    ['form.password', 'translation.password'],
+    ['form.password', 'locale.password'],
+    ['form.password', 'locales.password'],
+    ['form.password', 'copy.password'],
+    ['form.password', 'text.password'],
+    ['form.password', 'texts.password'],
+    ['form.password', 'route.password'],
+    ['form.password', 'routes.password'],
+    ['form.password', 'hint.password'],
+    ['form.password', 'hints.password'],
+    ['form.password', 'help.password'],
+    ['form.password', 'title.password'],
+    ['form.password', 'name.password'],
+    ['form.password', 'type.password'],
+    ['form.password', 'errs.password'],
+    // a trailing KEY fires only beside another credential token
+    ['process.env.API_KEY', 'process.env.CACHE_KEY'],
+    ['process.env.API_KEY', 'process.env.SORT_KEY'],
+    ['process.env.API_KEY', 'process.env.S3_KEY'],
+    ['process.env.STRIPE_KEY', 'process.env.KEY'],
+    ['process.env.JWT_SECRET_KEY', 'process.env.PUBLISHABLE_KEY'],
+    ['process.env.RECAPTCHA_SECRET_KEY', 'process.env.RECAPTCHA_SITE_KEY'],
+    ['process.env.SUPABASE_SERVICE_ROLE_KEY', 'process.env.SUPABASE_ANON_KEY'],
+    ['process.env.FIREBASE_PRIVATE_KEY', 'process.env.FIREBASE_API_KEY'],
+    ['process.env.AWS_ACCESS_KEY', 'process.env.GOOGLE_MAPS_API_KEY'],
+    ['process.env.OAUTH_CLIENT_SECRET', 'process.env.OAUTH_CLIENT_ID'],
+    // companions added in the re-review of PR 7325: a KEY beside these is a secret
+    ['process.env.SSH_KEY', 'process.env.SSH_HOST'],
+    ['process.env.HMAC_KEY', 'process.env.HMAC_ALGORITHM'],
+    ['process.env.DEPLOY_KEY', 'process.env.DEPLOY_ENV'],
+    ['process.env.APP_KEY', 'process.env.APP_NAME'],
+    ['process.env.APP_KEY', 'process.env.APP_URL'],
+    ['process.env.LICENSE_KEY', 'process.env.LICENSE_URL'],
+    // a client token silences only a trailing KEY, never a TOKEN or SECRET (MAPS_TOKEN, SITE_TOKEN: same rule, they fire)
+    ['process.env.FIREBASE_TOKEN', 'process.env.FIREBASE_API_KEY'],
+    ['process.env.FIREBASE_CI_TOKEN', 'process.env.FIREBASE_PROJECT_ID'],
+    ['process.env.MAPS_TOKEN', 'process.env.MAPS_API_KEY'],
+    ['process.env.SITE_TOKEN', 'process.env.RECAPTCHA_SITE_KEY'],
+    ['process.env.SITE_TOKEN', 'process.env.PUBLIC_SITE_TOKEN'],
+    ['process.env.FIREBASE_TOKEN', 'process.env.FIREBASE_PUBLISHABLE_TOKEN'],
+    // `route` is a label, but request data after it re-arms the chain
+    ['route.params.password', 'route.password'],
+    ['route.query.password', 'routes.password'],
+    ['routes.body.password', 'route.path.password'],
+    ['route.params.password', 'errors.params.password'],
+    ['route.params.password', 'route.errors.params.password'],
+    ['req.route.params.password', 'messages.body.password'],
+    // PASS is a credential word only as a whole token
+    ['process.env.DB_PASS', 'process.env.PASSPORT_STRATEGY'],
+    ['process.env.SMTP_PASS', 'process.env.BYPASS_AUTH'],
+    ['process.env.SMTP_PASS', 'process.env.BYPASS'],
+  ];
+  for (const [fires, quiet] of PAIRS) {
+    it(`GT-F.82 control pair: \${${fires}} fires, \${${quiet}} stays quiet`, async () => {
+      assert.deepStrictEqual(await logHits(`logger.info(\`value \${${fires}}\`);`), HIT, fires);
+      assert.deepStrictEqual(await logHits(`logger.info(\`value \${${quiet}}\`);`), [], quiet);
+    });
+  }
+
+  it('GT-F.82: the quiet controls from PR 7295 stay quiet, whatever the root is called', async () => {
+    for (const hole of [
+      'errors.password', 'field.password', 'messages.password', 'mask.password', 'err.secret',
+      'user.passwordHash', 'config.passwordPolicy.minLength', 'token.type', 'req.body.passwordResetRequested', 'user.password.length',
+      'form.password.length', 'dto.passwordPolicy', 'process.env.NODE_ENV', 'process.env.PORT', 'err.token', 'process.env.PUBLIC_KEY', 'process.env.KEY_ID',
+    ]) {
+      assert.deepStrictEqual(await logHits(`logger.warn(\`invalid: \${${hole}}\`);`), [], hole);
+    }
+    assert.deepStrictEqual(await logHits('logger.warn(`pw ${redact(form.password)} ${mask(dto.password)}`);'), []);
+  });
+
+  // KNOWN GAP (GT-F.82, reviewer's note): `${req.body.passwordResetToken}` stays quiet. `passwordResetToken`
+  // is a reset token, not the password, and no tail rule separates it from `passwordResetRequested` by name alone.
+  it('GT-F.82: a request field that merely starts with `password` stays quiet (known gap: passwordResetToken)', async () => {
+    for (const hole of ['req.body.passwordResetToken', 'req.body.passwordResetRequested']) {
+      assert.deepStrictEqual(await logHits(`logger.warn(\`x \${${hole}}\`);`), [], hole);
+    }
+  });
+
+  it('GT-F.82: public-by-design env names are quiet, `PUBLIC`/`PUBLISHABLE` win over everything, a secret-only token beats a vendor name', async () => {
+    for (const quiet of ['process.env.NEXT_PUBLIC_API_KEY', 'process.env.NEXT_PUBLIC_STRIPE_SECRET', 'process.env.STRIPE_PUBLISHABLE_KEY']) {
+      assert.deepStrictEqual(await logHits(`logger.info(\`v \${${quiet}}\`);`), [], quiet);
+    }
+    assert.deepStrictEqual(await logHits('logger.info(`v ${process.env.FIREBASE_PRIVATE_KEY}`);'), HIT);
+  });
+
+  it('GT-F.82: a label token is a token, not a substring (`terms`, `format`, `tenant` are not labels)', async () => {
+    for (const hole of ['terms.password', 'format.password', 'tenant.password', 'merror.password']) {
+      assert.deepStrictEqual(await logHits(`logger.warn(\`x \${${hole}}\`);`), HIT, hole);
+    }
   });
 });
 

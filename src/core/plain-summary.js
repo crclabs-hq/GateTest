@@ -19,6 +19,7 @@ const { baselinePath } = require('./baseline');
 const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
 const { budgetVerdictSentence, emptyScanVerdictLine, presentedGateStatus } = require('./gate-status');
 const { formatWarning: formatIgnoreWarning } = require('./ignore-file');
+const { untrustedDisclosure } = require('./trust-context');
 const { describeNotChecked } = require('./scan-limits');
 
 const ANSI = { g: '\x1b[32m', y: '\x1b[33m', r: '\x1b[31m', b: '\x1b[36m', bold: '\x1b[1m', dim: '\x1b[2m', off: '\x1b[0m' };
@@ -100,6 +101,9 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
   for (const w of summary.ignoreWarnings || []) {
     lines.push(`  ${c.y}Warning: ${formatIgnoreWarning(w)}${c.off}`);
   }
+  // GT-F.93: an untrusted scan ignored the repository's own softening; say so.
+  const notApplied = untrustedDisclosure(summary.trust);
+  if (notApplied) lines.push(`  ${c.y}Note: ${notApplied}${c.off}`);
 
   // Files the size ceiling kept out of the scan: a file that was not read must
   // not read as a file that was clean (Doctrine #6).

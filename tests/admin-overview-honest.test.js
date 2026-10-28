@@ -87,12 +87,14 @@ const SCANS_ROW = { today: 2, this_week: 30, total_scans: 900, completed_scans: 
 /** A fake `sql` tag: `handler(text)` answers (or throws) per statement; every statement is recorded. */
 function fakeSql(handler) {
   const seen = [];
-  const sql = async (strings) => {
-    const text = strings.join('?');
+  const sql = async (strings, ...values) => {
+    // Raw fragments (`sql.unsafe`) are inlined into the text, as the Neon driver does.
+    const text = strings.reduce((acc, str, i) => acc + str + (i < values.length ? (values[i] && values[i].unsafe !== undefined ? values[i].unsafe : '?') : ''), '');
     seen.push(text);
     return handler(text);
   };
   sql.seen = seen;
+  sql.unsafe = (raw) => ({ unsafe: String(raw) }); // the Neon driver's raw-fragment helper (the stored-score predicate, GT-F.90)
   return sql;
 }
 const healthy = (text) => {
@@ -159,6 +161,18 @@ describe('Overview — each table read lands in one of three states', () => {
     assert.equal(sql.seen.filter((t) => /FROM scan_queue/.test(t) && !/FROM scan_slots/.test(t)).length, 1);
     assert.equal(sql.seen.filter((t) => /FROM scan_slots/.test(t)).length, 1, 'GT-3.15: the slot usage is one statement too');
     assert.equal(sql.seen.filter((t) => /FROM scans/.test(t)).length, 1);
+  });
+
+  it('GT-F.90: the average score skips a scan that may not wear one — the stored-score predicate sits in the AVG filter, nowhere else', async () => {
+    const { storedScoreReadableSql } = require('../website/app/lib/gate-verdict');
+    const sql = fakeSql(healthy);
+    await overview({ sql }).getOverviewFacts(NOW);
+    const scans = sql.seen.find((t) => /FROM scans/.test(t));
+    assert.ok(scans.includes(`AVG(score) FILTER (WHERE status = 'completed' AND ${storedScoreReadableSql()})`), scans);
+    // control: the volume counts and the billed sum are not averages of a score: untouched
+    assert.ok(scans.includes("COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_scans"));
+    assert.ok(scans.includes("SUM(tier_price_usd) FILTER (WHERE status = 'completed')"));
+    assert.equal(sql.seen.filter((t) => t !== scans && t.includes(storedScoreReadableSql())).length, 0, 'no other statement carries it');
   });
 
   it('a missing scan_queue table → cannot tell (was: the worker card read Healthy)', async () => {

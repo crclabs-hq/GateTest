@@ -81,6 +81,16 @@ class BaseModule {
   }
 
   /**
+   * Options for src/core/guarded-fetch.js: whether this module may fetch a private address.
+   * Only a run the runner explicitly marked NOT hosted (`hosted === false`, the CLI on the
+   * operator's own machine) may. A hosted run, and a module whose runner never said (undefined),
+   * are guarded: the safe answer is the default.
+   */
+  _egress() {
+    return { allowPrivateNetwork: this.hosted === false };
+  }
+
+  /**
    * Record `<module>:not-checked` — three-state reporting (Doctrine #1:
    * clean / found / NOT CHECKED, and the third must be printed). Use this
    * when the module has NO way to look at all on this scan — e.g. a

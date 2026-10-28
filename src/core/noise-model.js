@@ -19,8 +19,7 @@
  */
 
 const fs = require('fs');
-const path = require('path');
-const { resolveMemoryRoot } = require('./report-paths');
+const { resolveSeededRead } = require('./report-paths');
 
 let persistentMemory = null;
 try { persistentMemory = require('./persistent-memory'); } catch { /* optional */ } // error-ok
@@ -44,9 +43,11 @@ function _readJson(filePath, fallback) {
  * @returns {Record<string, number>}
  */
 function _dismissalsByModule(projectRoot) {
-  // Same root MemoryStore writes to (move 17: this read the default path
-  // while the writer followed --report-dir, so dismissals never counted).
-  const fps = _readJson(path.join(resolveMemoryRoot(projectRoot), 'memory', 'false-positives.json'), {});
+  // Same file MemoryStore reads (move 17: this read the default path while
+  // the writer followed --report-dir, so dismissals never counted), through
+  // the same seed rule: a committed dismissal list still counts under a fresh
+  // --report-dir.
+  const fps = _readJson(resolveSeededRead(projectRoot, 'memory', 'false-positives.json'), {});
   const counts = {};
   for (const key of Object.keys(fps || {})) {
     const mod = String(key).split(':')[0];

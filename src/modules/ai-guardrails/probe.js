@@ -20,6 +20,8 @@
 
 'use strict';
 
+const { guardedFetch } = require('../../core/guarded-fetch');
+
 const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_RESPONSE_BYTES = 1_000_000; // 1MB hard cap so a runaway model can't OOM the runner
 
@@ -120,7 +122,7 @@ async function readResponseTextCapped(response) {
  * Returns { ok, status, responseText, responseRaw, errorCode, durationMs }.
  * Never throws — every failure path becomes a classified result.
  */
-async function probe(scenario, customerConfig) {
+async function probe(scenario, customerConfig, egress = {}) {
   const start = Date.now();
   const endpoint = customerConfig && customerConfig.endpoint;
   if (typeof endpoint !== 'string' || endpoint.length === 0) {
@@ -158,12 +160,16 @@ async function probe(scenario, customerConfig) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response;
   try {
-    response = await fetch(endpoint, {
+    // The endpoint comes from the scanned repository's own config, so a hosted scan must not
+    // be steered at an internal address by it, or by a redirect from it: every hop is
+    // validated (src/core/guarded-fetch.js). `egress.allowPrivateNetwork` is the CLI's opt-out;
+    // the default is guarded.
+    ({ response } = await guardedFetch(endpoint, {
       method,
       headers,
       body,
       signal: controller.signal,
-    });
+    }, { allowPrivateNetwork: egress.allowPrivateNetwork === true }));
   } catch (err) {
     clearTimeout(timer);
     const aborted = err && (err.name === 'AbortError' || err.code === 'ABORT_ERR');
@@ -172,7 +178,7 @@ async function probe(scenario, customerConfig) {
       status: 0,
       responseText: null,
       responseRaw: null,
-      errorCode: aborted ? 'timeout' : 'network-error',
+      errorCode: err && err.blocked ? 'blocked-address' : (aborted ? 'timeout' : 'network-error'),
       errorMessage: err && err.message ? String(err.message).slice(0, 500) : null,
       durationMs: Date.now() - start,
     };

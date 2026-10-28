@@ -27,6 +27,8 @@
  * re-export shim, the same pattern as website/app/lib/auto-distill.js.
  */
 
+const { guardedFetch } = require('./guarded-fetch');
+
 const DEFAULT_FETCH_TIMEOUT_MS = 15000;
 
 /**
@@ -72,33 +74,45 @@ function isJsonApiResponse(headers, html) {
  * their own reason rather than fabricating a pass.
  *
  * @param {string} targetUrl
- * @param {{ timeoutMs?: number, fetchImpl?: typeof fetch, headers?: Record<string, string> }} [opts]
+ * @param {{ timeoutMs?: number, fetchImpl?: typeof fetch, headers?: Record<string, string>, allowPrivateNetwork?: boolean }} [opts]
  *   `headers`: extra request headers (the CLI's same-origin --crawl-header/--crawl-cookie session)
- * @returns {Promise<{ url: string, status: number, headers: Headers, html: string, isJson: boolean } | null>}
+ *   `allowPrivateNetwork`: the CLI's explicit opt-out (an operator crawling their own localhost); every
+ *   hosted caller leaves it unset, so the target AND every redirect hop is SSRF-validated (guarded-fetch.js)
+ * @returns {Promise<{ url: string, status: number, headers: Headers, html: string, isJson: boolean, timing: { ttfbMs: number, totalMs: number } } | null>}
+ *   `timing` (GT-D.9): wall-clock ms from sending the request to the response
+ *   headers (redirects included) and to the end of the body. One sample, taken
+ *   by this scanner; the website grade's performance category reads it.
  */
 async function fetchLivePage(targetUrl, opts = {}) {
   const timeoutMs = opts.timeoutMs || DEFAULT_FETCH_TIMEOUT_MS;
-  const fetchImpl = opts.fetchImpl || fetch;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = Date.now();
     let res;
+    let finalUrl = targetUrl;
     try {
-      res = await fetchImpl(targetUrl, {
+      // Every hop goes through the SSRF validator (src/core/guarded-fetch.js): a public
+      // URL that 302s to 169.254.169.254 or 127.0.0.1 is refused, not fetched. A refused
+      // hop leaves livePage null: the modules that read it say not-checked.
+      const got = await guardedFetch(targetUrl, {
         signal: controller.signal,
-        redirect: 'follow',
         headers: { 'User-Agent': 'GateTest/1.0 Web Scanner (gatetest.io)', ...(opts.headers || {}) },
-      });
+      }, { fetchImpl: opts.fetchImpl, allowPrivateNetwork: opts.allowPrivateNetwork === true, dnsAdapter: opts.dnsAdapter, validate: opts.validate });
+      res = got.response;
+      finalUrl = res.url || got.url;
     } finally {
       clearTimeout(timer);
     }
+    const ttfbMs = Date.now() - startedAt;
     const html = await res.text().catch(() => '');
     return {
-      url: res.url || targetUrl,
+      url: finalUrl,
       status: res.status,
       headers: res.headers,
       html,
       isJson: isJsonApiResponse(res.headers, html),
+      timing: { ttfbMs, totalMs: Date.now() - startedAt },
     };
   } catch {
     // error-ok — livePage stays null; affected modules report not-checked with a reason

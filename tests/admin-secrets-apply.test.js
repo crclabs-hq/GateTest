@@ -63,7 +63,7 @@ describe('render: systemd double-quote escaping', () => {
 });
 
 describe('materialize: tmp + fsync + read-back + rename, never throws', () => {
-  it('writes the file 0600 through a tmp in the same directory, keeps a .bak, fsyncs file and dir', () => {
+  it('writes the file 0600 through a tmp in the same directory, keeps no .bak, fsyncs file and dir', () => {
     const dir = tmpDir();
     try {
       const file = path.join(dir, 'platform.env');
@@ -74,7 +74,7 @@ describe('materialize: tmp + fsync + read-back + rename, never throws', () => {
       const second = materialize({ entries: [{ name: 'A_TOKEN', value: 'two$' }], path: file, fs: spy });
       assert.equal(second.applied, true);
       assert.equal(parseEnvFile(fs.readFileSync(file, 'utf8')).get('A_TOKEN'), 'two$');
-      assert.equal(parseEnvFile(fs.readFileSync(`${file}.bak`, 'utf8')).get('A_TOKEN'), 'one');
+      assert.equal(fs.existsSync(`${file}.bak`), false, 'the previous file is not kept as a plaintext backup');
       const tmpOpen = calls.find((c) => c[0] === 'openSync' && String(c[1]).includes('.tmp-'));
       assert.ok(tmpOpen, 'a tmp file is opened');
       assert.equal(path.dirname(tmpOpen[1]), dir, 'tmp lives in the same directory');
@@ -86,7 +86,7 @@ describe('materialize: tmp + fsync + read-back + rename, never throws', () => {
       assert.ok(order.indexOf('fsyncSync') < order.indexOf('renameSync'), 'fsync before rename');
       assert.ok(calls.some((c) => c[0] === 'openSync' && c[1] === dir), 'the directory is opened for fsync after rename');
       if (!isWin) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-      assert.deepEqual(fs.readdirSync(dir).sort(), ['platform.env', 'platform.env.bak'], 'no tmp left behind');
+      assert.deepEqual(fs.readdirSync(dir).sort(), ['platform.env'], 'no tmp and no plaintext backup left behind');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 

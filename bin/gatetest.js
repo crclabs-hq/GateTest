@@ -344,7 +344,10 @@ const HELP = `
                        the default .gatetest/ inside the scanned checkout.
                        Absolute, or relative to --project. Same as
                        GATETEST_REPORT_DIR; this flag wins when both are
-                       set. Default: ${DEFAULT_REPORT_DIR} (reports) and
+                       set. Files you commit never move: .gatetest/baseline.json,
+                       accepted-risks.json and config.json are always read
+                       from <project>/.gatetest, and --baseline writes there.
+                       Default: ${DEFAULT_REPORT_DIR} (reports) and
                        ${DEFAULT_ROOT_DIR}/ (memory, caches), inside the scanned checkout —
                        add ".gatetest/" to that repo's .gitignore, or use
                        this flag / --no-artifacts, so "git status" stays
@@ -1977,7 +1980,9 @@ async function wireCrawlTarget(gatetest, url, authConfig) {
   const { fetchLivePage, applyLiveScanConfig } = require('../src/core/live-scan-config');
   const { resolveAuth, authHeadersFor } = require('../src/modules/live-crawler-auth');
   const headers = authHeadersFor(url, resolveAuth(authConfig, url));
-  const livePage = await fetchLivePage(url, { ...(headers ? { headers } : {}), timeoutMs: authConfig.pageTimeout });
+  // The CLI runs on the operator's own machine and `--crawl http://localhost:3000` is its main
+  // use, so it opts out of the hosted scan's SSRF validation (src/core/guarded-fetch.js).
+  const livePage = await fetchLivePage(url, { ...(headers ? { headers } : {}), timeoutMs: authConfig.pageTimeout, allowPrivateNetwork: true });
   applyLiveScanConfig(gatetest, { targetUrl: url, livePage });
 }
 

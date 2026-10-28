@@ -57,6 +57,11 @@ const marketplacePurchaseStore = require("@/app/lib/marketplace-purchase-store")
   summarize: (sql: unknown) => Promise<{ activeInstalls: number }>;
 };
 
+// The average skips a scan that may not wear a score (the one SQL twin of the
+// withhold rule, gate-verdict.js, GT-F.90).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { storedScoreReadableSql } = require("@/app/lib/gate-verdict") as { storedScoreReadableSql: (alias?: string) => string };
+
 export const DB_TIMEOUT_MS = 2500;
 type Sql = ReturnType<typeof getDb>;
 
@@ -180,7 +185,7 @@ async function readScans(sql: Sql): Promise<PanelRead<ScanVolume>> {
             COUNT(*)::int AS total_scans,
             COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_scans,
             COALESCE(SUM(tier_price_usd) FILTER (WHERE status = 'completed'), 0)::text AS billed,
-            ROUND(AVG(score) FILTER (WHERE status = 'completed' AND score IS NOT NULL))::int AS avg_score,
+            ROUND(AVG(score) FILTER (WHERE status = 'completed' AND ${sql.unsafe(storedScoreReadableSql())}))::int AS avg_score,
             (SELECT COUNT(*)::int FROM customers) AS total_customers
           FROM scans`,
       DB_TIMEOUT_MS,
