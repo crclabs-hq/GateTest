@@ -38,9 +38,10 @@ const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app
 // automatically on a schedule, on OUR Anthropic key. One daily ceiling
 // shared by every automatic caller; see website/app/lib/server-spend-guard.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { checkServerSpend, recordServerSpend } = require("@/app/lib/server-spend-guard") as {
+const { checkServerSpend, recordServerSpend, describeNotChecked } = require("@/app/lib/server-spend-guard") as {
   checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string }>;
   recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
+  describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
 };
 
 // Watchdog intelligence — anomaly detection + Claude diagnosis (pure JS, DI).
@@ -488,6 +489,9 @@ export async function GET(req: NextRequest) {
       }
       try {
         const fixableIssues = extractFixableIssues(result.modules);
+        const fixSpend = fixableIssues.length > 0 && process.env.ANTHROPIC_API_KEY
+          ? await checkServerSpend({ sql })
+          : null;
         if (fixableIssues.length === 0) {
           // The scan found issues but the extractor couldn't turn any of
           // them into {file, issue} triples. Log so we can see WHICH
@@ -500,6 +504,18 @@ export async function GET(req: NextRequest) {
             INSERT INTO heal_history (watch_id, action, status, details, completed_at)
             VALUES (${watch.id}, 'auto_fix_pr', 'skipped',
                     ${JSON.stringify({ reason: "no fixable issues extracted from scan", issuesFound: result.totalIssues, moduleSamples })}, NOW())
+          `;
+        } else if (fixSpend && !fixSpend.allowed) {
+          // Daily server-key ceiling (Usage Doctrine Meter 3): the scan above
+          // already ran and was recorded; only the AI fix step is skipped,
+          // and the skip is written down, never silent. The spend of a fix
+          // that does run is booked by /api/scan/fix (server-key calls only).
+          const { code, message } = describeNotChecked(fixSpend);
+          console.warn(`[watches/tick] auto-fix skipped — server spend guard: ${fixSpend.reason}`);
+          await sql`
+            INSERT INTO heal_history (watch_id, action, status, details, completed_at)
+            VALUES (${watch.id}, 'auto_fix_pr', 'skipped',
+                    ${JSON.stringify({ reason: code, notChecked: message, issuesFound: fixableIssues.length })}, NOW())
           `;
         } else {
           const fixAdminToken = deriveAdminToken();

@@ -35,6 +35,28 @@
 
 import { NextRequest, NextResponse } from "next/server";
 
+// The remote workflow spends GateTest's own key on a runner, so the dispatch is
+// the one place this route can meter it: under the same daily ceiling as every
+// other server-key caller (Usage Doctrine Meter 3, rule 9). BYOK never reaches
+// here: the workflow only ever runs on the key in GateTest's own repo.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { checkServerSpend, recordServerSpend, describeNotChecked } = require("../../../lib/server-spend-guard") as {
+  checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string }>;
+  recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
+  describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { CHEAP_MODEL } = require("../../../lib/engine-models") as { CHEAP_MODEL: string };
+
+// The runner's token use is not visible from here, so each dispatch books its
+// WORST CASE: the fixer's 3 attempts (DEFAULT_MAX_ATTEMPTS), each at its
+// 32 000-char input cap (MAX_INPUT_CHARS, about 4 chars a token) and its
+// 4096-token output cap (lib/ai-ci-fixer-claude.js). An over-estimate keeps
+// the ceiling honest; an under-estimate would let it leak.
+const CI_FIX_MAX_ATTEMPTS = 3;
+const CI_FIX_INPUT_TOKENS_PER_ATTEMPT = 8_000;
+const CI_FIX_OUTPUT_TOKENS_PER_ATTEMPT = 4_096;
+
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
@@ -141,10 +163,23 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // Daily server-key ceiling: at it (or when it cannot be read), the fixer is
+  // NOT dispatched. Say so, record it, and never answer ok (Forbidden #16).
+  const run: CiFixRun = { repository, runId, headSha, headBranch, workflowName };
+  const spendCheck = await checkServerSpend({});
+  if (!spendCheck.allowed) {
+    const { code, message } = describeNotChecked(spendCheck);
+    console.warn(`[ci-fix] not dispatched: server spend guard: ${spendCheck.reason}`);
+    await recordNotChecked(run, code);
+    return NextResponse.json(
+      { ok: false, status: "not_checked", reason: code, error: `ci-fix ${message}` },
+      { status: 503 }
+    );
+  }
+
   // Dispatch the remote workflow. Any answer but 204 (a 403 for scope, a 429 or
   // secondary rate limit, a 5xx) and any network error means CI-fix was NOT
   // started for this run: record it and say not_checked, keeping the 502.
-  const run: CiFixRun = { repository, runId, headSha, headBranch, workflowName };
   let dispatchStatus: number | null = null;
   try {
     const dispatchRes = await fetch(
@@ -186,6 +221,13 @@ export async function POST(req: NextRequest) {
       { status: 502 }
     );
   }
+
+  await recordServerSpend({
+    route: "/api/scan/ci-fix",
+    model: CHEAP_MODEL,
+    inputTokens: CI_FIX_MAX_ATTEMPTS * CI_FIX_INPUT_TOKENS_PER_ATTEMPT,
+    outputTokens: CI_FIX_MAX_ATTEMPTS * CI_FIX_OUTPUT_TOKENS_PER_ATTEMPT,
+  });
 
   // code-quality-ok — operational status log, not debug leftover
   console.log(`[ci-fix] dispatched ai-ci-fixer-remote for ${repository} run ${runId}`);

@@ -22,6 +22,9 @@
 // ANTHROPIC_VERSION reach this path too (KI #78).
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("../anthropic-config");
 const { CHEAP_MODEL } = require("../engine-models");
+// Daily server-key ceiling (Usage Doctrine Meter 3, rule 9): this caller spends
+// GateTest's own key, so it is checked before and booked after.
+const { checkServerSpend, recordServerSpend, describeNotChecked } = require("../server-spend-guard");
 
 const DRAFT_BANNER = "[DRAFT — REVIEW BEFORE POSTING]";
 const MAX_VOICE_EXAMPLES = 8;
@@ -163,6 +166,13 @@ async function defaultAnthropicCall({ systemPrompt, userPrompt }) {
   if (!fetchFn) throw new Error("no fetch available in runtime");
   const model = CHEAP_MODEL;
 
+  // At the ceiling the draft is NOT produced; both HN routes catch a throw
+  // and show it as this comment's error, so the reason reaches the operator.
+  const spendCheck = await checkServerSpend({});
+  if (!spendCheck.allowed) {
+    throw new Error(`HN reply drafting ${describeNotChecked(spendCheck).message}`);
+  }
+
   const res = await fetchFn(anthropicApiUrl(), {
     method: "POST",
     headers: {
@@ -192,6 +202,14 @@ async function defaultAnthropicCall({ systemPrompt, userPrompt }) {
   }
   if (!data || !Array.isArray(data.content)) {
     throw new Error("Anthropic API response missing content array");
+  }
+  if (data.usage) {
+    await recordServerSpend({
+      route: "hn-reply-drafter",
+      model,
+      inputTokens: data.usage.input_tokens,
+      outputTokens: data.usage.output_tokens,
+    });
   }
   const text = data.content
     .filter((c) => c && c.type === "text" && typeof c.text === "string")

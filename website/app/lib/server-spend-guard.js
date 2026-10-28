@@ -7,7 +7,9 @@
  * customer's BYOK key) — the medic surgeon rung (`medic:surgeon`, which
  * replaced the synchronous `/api/heal/sentry-webhook` diagnosis on
  * 2026-10-24), `/api/watches/tick`, `/api/chat`, `/api/scan/guidance`,
- * `/api/scan/server-fix` — sits under one
+ * `/api/scan/server-fix`, `/api/scan/ci-fix`, the hosted AI review module,
+ * the HN reply drafter, the admin AI health probe and watch auto-fix (the
+ * `/api/scan/fix` spend it triggers is booked here too) — sits under one
  * daily USD ceiling read from `GATETEST_DAILY_API_BUDGET_USD`. This module is
  * the one definition of that ceiling (Doctrine #4): callers ask
  * `checkServerSpend` before spending and call `recordServerSpend` after a
@@ -136,6 +138,25 @@ async function checkServerSpend({ sql, now = new Date() } = {}) {
   return { allowed, spentMicros, ceilingMicros, reason: allowed ? 'ok' : 'daily-budget-reached' };
 }
 
+// One definition of how a refused check is worded and coded (Doctrine #4), so
+// every caller that skips its AI step says the same honest thing: the AI step
+// was NOT CHECKED, the deterministic work still ran (Forbidden #25).
+const NOT_CHECKED = {
+  'daily-budget-reached': { code: 'daily_budget_reached', message: 'not checked: daily AI budget reached' },
+  misconfigured: { code: 'budget_misconfigured', message: 'not checked: daily AI budget is misconfigured' },
+  'ledger-unavailable': { code: 'budget_ledger_unavailable', message: 'not checked: daily AI budget could not be read' },
+};
+
+/**
+ * Wording and machine code for a refused `checkServerSpend` answer.
+ * @param {{ allowed?: boolean, reason?: string }} check
+ * @returns {{ code: string, message: string }}
+ */
+function describeNotChecked(check) {
+  const known = check && NOT_CHECKED[check.reason];
+  return known || { code: 'budget_not_verified', message: 'not checked: daily AI budget could not be verified' };
+}
+
 /**
  * Record one server-key AI call against today's ceiling. Best-effort and
  * never throws — a ledger outage must not fail the response that already
@@ -198,4 +219,5 @@ module.exports = {
   SERVER_ACCOUNT_KEY,
   checkServerSpend,
   recordServerSpend,
+  describeNotChecked,
 };

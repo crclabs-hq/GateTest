@@ -35,6 +35,29 @@ const {
 const { modelForTier, CHEAP_MODEL, needsRefusalFallback, resolveModelChoice, allowedModelIds } = require("@/app/lib/engine-models");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { recordServerSpend } = require("@/app/lib/server-spend-guard") as {
+  recordServerSpend: (opts: { route: string; model: string; inputTokens: number; outputTokens: number; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
+};
+
+/**
+ * Book a fix run's real tokens against the daily server-key ceiling (Usage
+ * Doctrine Meter 3). This route keeps its own per-request cap and is never
+ * refused by the ceiling here: a customer who paid is not blocked for our
+ * budget (Forbidden #25), and the automatic caller (watch auto-fix) is gated
+ * before it calls. Booking means the ceiling SEES this spend. BYOK is never
+ * counted. Best effort: recordServerSpend never throws.
+ */
+async function bookServerSpend(snap: { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }, model: string): Promise<void> {
+  if (!snap || !(Number(snap.callCount) > 0)) return;
+  await recordServerSpend({
+    route: "/api/scan/fix",
+    model,
+    inputTokens: Number(snap.inputTokens) || 0,
+    outputTokens: Number(snap.outputTokens) || 0,
+    isCustomerKey: Boolean(snap.byok),
+  });
+}
 import {
   CUSTOMER_COOKIE_NAME,
   getOAuthConfig,
@@ -2196,6 +2219,7 @@ export async function POST(req: NextRequest) {
   } catch (ledgerErr) { // error-ok — the ledger is observability; the fix result is already computed
     console.warn("[GateTest] usage ledger write failed (scan/fix, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
   }
+  await bookServerSpend(_budgetTracker.snapshot(), (_budgetTracker as Record<string, unknown>).fixModel as string);
 
   if (hitInvocationLimit) {
     errors.push(
@@ -2991,6 +3015,7 @@ export async function POST(req: NextRequest) {
       } catch (ledgerErr) { // error-ok — observability only; the 402 below is the customer's answer
         console.warn("[GateTest] usage ledger write failed (scan/fix 402, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
       }
+      await bookServerSpend(snap as { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }, (_budgetTracker as Record<string, unknown>).fixModel as string);
       // Friendly nothing-shipped copy (Inclusive tone spec) — fixes[] and
       // capResult are out of scope in this outer guard, so the summary is
       // built from the tracker snapshot alone (filesFixed 0 → 402 wording).
