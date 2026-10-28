@@ -300,6 +300,7 @@ describe('GT-3.12 part 2 — the paid checkout job (runScanJob) keeps the cut', 
 // so the budget cut is the engine's own, not a fixture's.
 // ---------------------------------------------------------------------------
 const { loadRoute, loadStreamPost, readSse, installTsRequire } = require('./helpers/route-harness');
+const { loadTsRoute } = require('./helpers/load-ts-route');
 
 installTsRequire();
 const realDispatch = require('../website/app/lib/scan-engine-dispatch.ts');
@@ -459,4 +460,176 @@ describe('GT-3.12 part 2 — the real POST /api/v1/scan handler, Mode A and Mode
       assert.equal(full.totalIssues, 0);
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// The paid scan's DB path. runScanJob stores the row; /api/scan/status reads it
+// first (stripe-webhook inserts the row, so this is the normal path, not the
+// fallback). Review of PR 7334: a cut paid scan was stored completed with
+// score null and read back as { status: "complete", score: 0, totalIssues: 0 }
+// with no partial, checked or engineMeta: "Scan Complete / All Clear".
+// ---------------------------------------------------------------------------
+describe('GT-3.12 part 2 — the paid scan DB branch of /api/scan/status (real handler)', () => {
+  const ran = (name, issues = 0) => ({ name, status: issues ? 'failed' : 'passed', checks: 3, issues, duration: 5 });
+
+  // The row runScanJob writes for a run: its modules plus the ones the budget never started.
+  const rowFor = (r, { score } = {}) => ({
+    id: 'scn_1', session_id: 'cs_1', repo_url: 'https://github.com/o/r', tier: 'full', status: 'completed',
+    score: score === undefined ? gv.scoreForStorage(r) : score,
+    results: JSON.parse(JSON.stringify([...r.modules, ...gv.deferredModulesForStorage(r)])),
+    summary: 'x', duration_ms: 1200, modules_run: r.modules.map((m) => m.name), created_at: new Date(), completed_at: new Date(),
+  });
+  // The route's own specifiers are mocked (tests/helpers/load-ts-route.js, the
+  // helper GT-F.84's status test uses): the DB and the response constructor.
+  class FakeResponse { static json(body, init) { return { json: body, init }; } }
+  const handler = (rows) => loadTsRoute('app/api/scan/status/route.ts', {
+    'next/server': { NextResponse: FakeResponse, NextRequest: class {} },
+    '../../../lib/db': { getDb: () => async () => rows },
+  }).GET;
+  const get = async (row) => (await handler([row])({ nextUrl: { searchParams: new URLSearchParams({ id: 'cs_1' }) } })).json;
+
+  const PAID_FULL = { modules: [ran('syntax'), ran('secrets')], totalIssues: 0, engineMeta: { gateStatus: 'PASSED', deferred: [], budget: null } };
+  const PAID_CUT = {
+    modules: [ran('syntax')], totalIssues: 0,
+    engineMeta: { gateStatus: 'PARTIAL', deferred: [{ module: 'secrets', reason: 'budget 240s exhausted' }, { module: 'headers', reason: 'budget 240s exhausted' }], budget: { seconds: 240, intended: 3, ran: 1, deferredCount: 2 } },
+  };
+  const PAID_NOTHING = {
+    modules: [], totalIssues: 0,
+    engineMeta: { gateStatus: 'NOT_CHECKED', deferred: [{ module: 'syntax', reason: 'budget 240s exhausted' }, { module: 'secrets', reason: 'budget 240s exhausted' }], budget: { seconds: 240, intended: 2, ran: 0, deferredCount: 2 } },
+  };
+
+  it('the write path keeps what the budget never started beside what ran, and withholds the score', () => {
+    const cut = rowFor(PAID_CUT);
+    assert.deepEqual(cut.results.map((m) => m.name), ['syntax', 'secrets', 'headers']);
+    assert.deepEqual(cut.results.slice(1).map((m) => m.skipped), [gv.BUDGET_SKIP_REASON, gv.BUDGET_SKIP_REASON]);
+    assert.equal(cut.score, null);
+    assert.deepEqual(cut.modules_run, ['syntax'], 'modules_run is only what ran');
+    // CONTROL: a full run stores exactly its modules.
+    const full = rowFor(PAID_FULL);
+    assert.deepEqual(full.results.map((m) => m.name), ['syntax', 'secrets']);
+    assert.equal(full.score, 100);
+    assert.deepEqual(gv.deferredModulesForStorage(PAID_FULL), []);
+    // The one function builds both the stored mark and the summary sentence's source.
+    assert.ok(read('website/app/lib/scan-executor.ts').includes('JSON.stringify([...result.modules, ...deferredModulesForStorage(result)])'));
+  });
+
+  it('a budget-cut paid row answers partial, names what did not run, has no score and is never "complete, score 0"', async () => {
+    const body = await get(rowFor(PAID_CUT));
+    assert.equal(body.status, 'complete', 'the scan stopped');
+    assert.equal(body.checked, 'partial');
+    assert.equal(body.partial.status, 'PARTIAL');
+    assert.equal(body.partial.ran, 1);
+    assert.equal(body.partial.intended, 3);
+    assert.equal(body.partial.deferred, 2);
+    assert.equal(body.partial.seconds, 240);
+    assert.match(body.partial.sentence, /Partial: 1 of 3 modules ran/);
+    assert.deepEqual(body.engineMeta.deferred.map((d) => d.module), ['secrets', 'headers']);
+    assert.equal(body.score, null);
+    assert.equal(body.gradeWithheld, 'PARTIAL');
+    assert.equal(body.completedModules, 1, 'only the module that ran counts as completed');
+    assert.equal(body.totalIssues, 0);
+  });
+
+  it('a paid row that started nothing answers not_checked (it stored results = [] before, and read as a clean empty scan)', async () => {
+    const body = await get(rowFor(PAID_NOTHING));
+    assert.equal(body.checked, 'not_checked');
+    assert.equal(body.partial.status, 'NOT_CHECKED');
+    assert.match(body.partial.sentence, /Not checked/);
+    assert.equal(body.score, null);
+    assert.equal(body.gradeWithheld, 'NOT_CHECKED');
+    assert.equal(body.completedModules, 0);
+  });
+
+  it('CONTROL: a full paid row is unchanged — checked full, partial null, the stored score', async () => {
+    const body = await get(rowFor(PAID_FULL));
+    assert.equal(body.status, 'complete');
+    assert.equal(body.checked, 'full');
+    assert.equal(body.partial, null);
+    assert.equal(body.engineMeta, null);
+    assert.equal(body.score, 100);
+    assert.equal(body.gradeWithheld, null);
+    assert.equal(body.completedModules, 2);
+    assert.equal(body.totalModules, 2);
+  });
+
+  it('CONTROL: a pending row is not cut, and a failed row is not read as one', async () => {
+    const pending = await get({ ...rowFor(PAID_CUT), status: 'pending', results: null, score: null });
+    assert.equal(pending.status, 'scanning');
+    assert.equal(pending.partial, undefined);
+    const failed = await get({ ...rowFor(PAID_CUT), status: 'failed' });
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.partial, null);
+    assert.equal(failed.checked, 'full');
+  });
+
+  it('both branches answer through one function: the same cut reads the same from the row and from the Stripe metadata fallback', () => {
+    const flat = (m) => Object.fromEntries(Object.entries(gv.gateMetadataParams(m)).map(([k, v]) => [k.replace(/^metadata\[|\]$/g, ''), v]));
+    const fromMeta = gv.verdictFieldsOf(gv.engineMetaFromMetadata(flat(PAID_CUT.engineMeta)));
+    const fromRow = gv.storedVerdictOf({ status: 'completed', score: null, results: rowFor(PAID_CUT).results });
+    assert.equal(fromMeta.checked, fromRow.checked);
+    assert.deepEqual({ ...fromMeta.partial, sentence: null }, { ...fromRow.partial, sentence: null });
+    assert.equal(fromMeta.partial.sentence, fromRow.partial.sentence, 'the same sentence');
+    const route = read('website/app/api/scan/status/route.ts');
+    assert.match(route, /\.\.\.verdictFieldsOf\(storedMeta\),/);
+    assert.match(route, /const verdict = storedVerdictOf\(\{ status: dbStatus, score: scan\.score, results \}\);/);
+    assert.match(route, /score: gradeWithheld \? null : \(scan\.score \|\| 0\),/);
+    // CONTROL: a full run is `full` from both.
+    assert.equal(gv.verdictFieldsOf(null).checked, 'full');
+    assert.equal(gv.storedVerdictOf({ status: 'completed', score: 100, results: rowFor(PAID_FULL).results }).checked, 'full');
+  });
+
+  it('the scan page shows the cut notice, which modules did not run, and rerun / refund via SUPPORT_EMAIL — and never "All Clear" for a cut row', async () => {
+    const outcome = require('../website/app/lib/scan-outcome.ts');
+    const body = await get(rowFor(PAID_CUT));
+    const cut = outcome.cutOfResponse(body);
+    assert.equal(cut.status, 'PARTIAL', 'the page derives its cut from the response the DB branch now returns');
+    assert.equal(cut.sentence, gv.partialSentence(PAID_CUT));
+    assert.equal(outcome.cutOfResponse(await get(rowFor(PAID_NOTHING))).status, 'NOT_CHECKED');
+    assert.equal(outcome.cutOfResponse(await get(rowFor(PAID_FULL))), null, 'CONTROL: a full row is not cut, so the page says what it always said');
+
+    const page = read('website/app/scan/status/page.tsx');
+    assert.match(page, /const notRun = cut \? \(scanResult\?\.engineMeta\?\.deferred \?\? \[\]\)\.map\(\(d\) => d\.module\) : \[\];/);
+    assert.match(page, /Did not run: \{notRun\.slice\(0, NOT_RUN_LISTED\)\.join\(", "\)\}/);
+    assert.match(page, /\{params\.id \? "Rerun the scan, or contact " : "Rerun the scan, or write to "\}/);
+    assert.match(page, /\{params\.id \? " for a refund\." : "\."\}/);
+    assert.match(page, /\? \(cut \? \(cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan"\) : "All Clear"\)/, 'All Clear only without a cut');
+    assert.doesNotMatch(page, /support@gatetest|Claude|Anthropic/, 'no address literal and no vendor name');
+  });
+});
+
+describe('GT-3.12 part 2 — POST /api/v1/scan Idempotency-Key replay', () => {
+  const handler = (prev) => loadRoute('website/app/api/v1/scan/route.ts', {
+    '@/app/lib/api-key': {
+      authenticateApiKey: async () => ({ ok: true, key: { id: 'k1', name: 'P', key_prefix: 'gt_live_x', tier_allowed: 'full', rate_limit_per_hour: 10 } }),
+      checkRateLimit: async () => null,
+      findIdempotentCall: async () => prev,
+      recordApiCall: async () => {},
+    },
+    '@/app/lib/scan-executor': { runScan: async () => ({ status: 'complete', modules: [], totalIssues: 0, duration: 1 }), runScanDirect: async () => ({}) },
+    '@/app/lib/slack-notifier': { notifyScanComplete: async () => {} },
+  }).POST;
+  const req = { headers: { get: (h) => (h === 'idempotency-key' ? 'k-1' : null) }, json: async () => ({ repo_url: 'https://github.com/o/r', tier: 'quick' }) };
+
+  it('a replay never reads as a clean scan: it says not_checked and why, and totalIssues keeps its meaning', async () => {
+    const res = await handler({ status_code: 200, issues_found: 0, tier: 'quick', repo_url: 'https://github.com/o/r', created_at: '2026-10-28T00:00:00Z' })(req);
+    const body = await res.json();
+    assert.equal(body.replayed, true);
+    assert.equal(body.totalIssues, 0);
+    assert.equal(body.checked, 'not_checked');
+    assert.equal(body.partial, null);
+    assert.match(body.note, /read checked and partial from the first response/);
+  });
+
+  it('CONTROL: with no previous call the same request runs the scan and answers the full payload', async () => {
+    const res = await handler(null)(req);
+    const body = await res.json();
+    assert.equal(body.replayed, undefined);
+    assert.equal(body.checked, 'full');
+    assert.equal(body.status, 'complete');
+  });
+
+  it('both docs describe the replay', () => {
+    assert.match(read('docs/api/v1.md'), /A replayed call \(same `Idempotency-Key` within 24 hours\) answers `replayed: true`/);
+    assert.match(read('website/app/docs/api/page.tsx'), /A replayed\s+call answers <code>replayed: true<\/code>/);
+  });
 });

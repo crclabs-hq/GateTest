@@ -217,7 +217,11 @@ export default function ApiDocs() {
           <h3 className={H3}>Full scan with idempotency</h3>
           <p className="text-muted text-sm mb-3">
             Pass an <code className="font-mono">Idempotency-Key</code> header to deduplicate
-            retries within 24 hours. Useful from CI where a build may retry.
+            retries within 24 hours. Useful from CI where a build may retry. A replayed
+            call answers <code>replayed: true</code> with <code>totalIssues</code> from the first call
+            and <code>checked: &quot;not_checked&quot;</code>, <code>partial: null</code>: the replay stores only
+            the issue count, so it cannot say whether the first scan was cut short. Read <code>checked</code>{" "}
+            and <code>partial</code> from the first response; a replayed <code>totalIssues: 0</code> is not a pass.
           </p>
           <pre className={`${CODE} mb-6`}>{curlFullIdem}</pre>
 

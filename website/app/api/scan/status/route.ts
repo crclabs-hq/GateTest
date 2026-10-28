@@ -17,13 +17,18 @@ import { getDb } from "../../../lib/db";
 
 // One definition of "this stored scan was cut short" (gate-verdict.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { partialSummaryOf, checkedOf, budgetMetaOf, engineMetaFromMetadata, storedGradeWithheldOf } = require("@/app/lib/gate-verdict") as {
-  storedGradeWithheldOf: (row: { status: string; score: unknown; results: unknown }) => string | null;
-  partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
-  checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
-  budgetMetaOf: (r: unknown) => { gateStatus: string; deferred: unknown[]; budget: Record<string, unknown> | null } | null;
+const { verdictFieldsOf, storedVerdictOf, engineMetaFromMetadata } = require("@/app/lib/gate-verdict") as {
+  verdictFieldsOf: (engineMeta: unknown) => VerdictFields;
+  storedVerdictOf: (row: { status: string; score: unknown; results: unknown }) => VerdictFields & { gradeWithheld: string | null };
   engineMetaFromMetadata: (metadata: Record<string, string> | undefined) => Record<string, unknown> | null;
 };
+
+/** The verdict every paid-scan read carries (gate-verdict.js `verdictFieldsOf`): the same fields from the DB row and from the Stripe metadata fallback. */
+interface VerdictFields {
+  engineMeta: { gateStatus: string; deferred: Array<{ module: string }>; budget: { ran?: number } | null } | null;
+  partial: Record<string, unknown> | null;
+  checked: "full" | "partial" | "not_checked";
+}
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 
@@ -170,7 +175,14 @@ export async function GET(req: NextRequest) {
           (sum, m) => sum + ((m.issues as number) || 0), 0
         );
 
-        const gradeWithheld = storedGradeWithheldOf({ status: dbStatus, score: scan.score, results });
+        // The verdict this row stores (runScanJob keeps the modules the budget
+        // never started beside the ones that ran): partial / checked / engineMeta
+        // and the withheld grade, through the same function the metadata
+        // fallback below uses, so a cut paid scan never reads complete, score 0
+        // or "All Clear" on either path (GT-3.12).
+        const verdict = storedVerdictOf({ status: dbStatus, score: scan.score, results });
+        const { gradeWithheld, ...verdictFields } = verdict;
+        const ran = verdictFields.engineMeta?.budget?.ran;
 
         return NextResponse.json({
           id: scanId,
@@ -178,7 +190,7 @@ export async function GET(req: NextRequest) {
           progress: 100,
           modules,
           totalModules: modules.length,
-          completedModules: modules.length,
+          completedModules: typeof ran === "number" ? ran : modules.length,
           totalIssues,
           totalFixed: 0,
           repoUrl: scan.repo_url,
@@ -190,6 +202,7 @@ export async function GET(req: NextRequest) {
           // reason, never a number a client would grade.
           score: gradeWithheld ? null : (scan.score || 0),
           gradeWithheld,
+          ...verdictFields,
           error: dbStatus === "failed" ? (scan.summary || "Scan failed") : null,
         });
       }
@@ -291,9 +304,7 @@ export async function GET(req: NextRequest) {
         completedAt: piMeta.scan_completed,
         duration: parseInt(piMeta.scan_duration || "0"),
         error: piMeta.scan_status === "failed" ? (piMeta.scan_error || "Scan failed") : null,
-        engineMeta: storedMeta ? budgetMetaOf({ engineMeta: storedMeta }) : null,
-        partial: partialSummaryOf({ engineMeta: storedMeta }),
-        checked: checkedOf({ engineMeta: storedMeta }),
+        ...verdictFieldsOf(storedMeta),
       });
     }
 

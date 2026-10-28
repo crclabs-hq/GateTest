@@ -62,6 +62,8 @@ interface ScanModuleResult {
   /** Token counts behind costUsd, when the provider reported them (usage meter). */
   tokensIn?: number;
   tokensOut?: number;
+  /** On a module the time budget never started (`skipped` = BUDGET_SKIP_REASON): the budget in seconds. */
+  budgetSeconds?: number;
 }
 
 export interface ScanResult {
@@ -581,13 +583,18 @@ export async function runScanJob(params: {
       // A budget-cut, fallback or report-only scan stores NO score: both badge
       // routes read this column and would print a letter over a subset (GT-F.15).
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { scoreForStorage, partialSentence } = require("./gate-verdict") as {
+      const { scoreForStorage, partialSentence, deferredModulesForStorage } = require("./gate-verdict") as {
         scoreForStorage: (r: unknown) => number | null;
         partialSentence: (r: unknown) => string | null;
+        deferredModulesForStorage: (r: unknown) => ScanModuleResult[];
       };
       const score = scoreForStorage(result);
       const dbStatus = result.status === "complete" && !result.error ? "completed" : "failed";
-      const resultsJson = JSON.stringify(result.modules);
+      // A cut run stores the modules the budget never started beside the ones
+      // that ran (skipped = BUDGET_SKIP_REASON), so this row says partial or
+      // not checked on its own: /api/scan/status reads its verdict from here
+      // (GT-3.12). `modules_run` below stays the ones that ran.
+      const resultsJson = JSON.stringify([...result.modules, ...deferredModulesForStorage(result)]);
       const modulesRun = result.modules.map((m) => m.name);
       const cutSentence = partialSentence(result);
       const summaryText = result.error || `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;

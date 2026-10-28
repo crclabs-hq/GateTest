@@ -124,7 +124,13 @@ export async function POST(req: NextRequest) {
           repo_url: prev.repo_url,
           tier: prev.tier,
           totalIssues: prev.issues_found,
-          note: "This call was already processed. Submit a different Idempotency-Key to rescan.",
+          // A replay stores only the envelope of the first call (api_calls has
+          // no column for the verdict), so it cannot say whether that scan was
+          // cut. It never says "full" for a scan it cannot vouch for: the third
+          // state, with the reason, and the first response is the authority.
+          checked: "not_checked",
+          partial: null,
+          note: "This call was already processed. Submit a different Idempotency-Key to rescan. The replay stores only the issue count of the first call: it does not say whether that scan was cut short by its time budget, so read checked and partial from the first response before treating totalIssues: 0 as a pass.",
         },
         { status: 200 }
       );

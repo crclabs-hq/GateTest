@@ -209,7 +209,7 @@ describe('GT-3.12 — /api/scan/run: response, stored result, telemetry', () => 
     assert.match(run, /partial: partialSummaryOf\(\{ engineMeta: replayMeta \}\),\s+checked: checkedOf\(\{ engineMeta: replayMeta \}\),/);
     const status = read('website/app/api/scan/status/route.ts');
     assert.match(status, /const storedMeta = engineMetaFromMetadata\(piMeta\);/);
-    assert.match(status, /partial: partialSummaryOf\(\{ engineMeta: storedMeta \}\),\s+checked: checkedOf\(\{ engineMeta: storedMeta \}\),/);
+    assert.match(status, /\.\.\.verdictFieldsOf\(storedMeta\),/, 'the metadata fallback reads the verdict through the one function the DB branch also uses');
   });
 
   it('telemetry no longer derives PASSED/BLOCKED from the issue count', () => {
@@ -350,12 +350,12 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
     assert.doesNotMatch(read('website/app/lib/gluecron-callback.js'), /Passed — partial/);
   });
 
-  it('the scan page gives a partial scan one factual next step: the support address, read from SUPPORT_EMAIL, no promise', () => {
+  it('the scan page gives a partial scan its next step: rerun, or the support address read from SUPPORT_EMAIL (a refund via support for a paid checkout)', () => {
     const page = read('website/app/scan/status/page.tsx');
-    assert.match(page, /Questions about a partial scan: <a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>\{SUPPORT_EMAIL\}<\/a>/);
+    assert.match(page, /<a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>\{SUPPORT_EMAIL\}<\/a>/);
     // It sits inside the cut notice, so a full run never shows it.
-    assert.match(page, /\{cut && \(\s+<div role="status"[\s\S]*?Questions about a partial scan[\s\S]*?<\/div>\s+\)\}/);
-    assert.doesNotMatch(page.match(/\{cut && \([\s\S]*?\n          \)\}/)[0], /refund|credit|money back|free re-?run/i, 'no refund promise (pricing and refunds are the owner\'s)');
+    assert.match(page, /\{cut && \(\s+<div role="status"[\s\S]*?Rerun the scan, or contact[\s\S]*?<\/div>\s+\)\}/);
+    assert.match(page.match(/\{cut && \([\s\S]*?\n          \)\}/)[0], /\{params\.id \? " for a refund\." : "\."\}/, 'the refund is named only for a paid checkout (a session id), as support handles it today; no price or refund logic changes');
     assert.doesNotMatch(page, /support@gatetest/, 'no address literal on the page');
   });
 
