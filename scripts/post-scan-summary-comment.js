@@ -74,6 +74,19 @@ const {
   gluecronCommentPort,
   describeUpsert,
 } = require('../lib/pr-comment');
+// The free public-repo comment (GT-D.7, D-AL): when it applies, what counts as
+// new, when it is silent, its footer. ONE definition, shared with the hosted
+// App (website/app/lib/github-callback.js).
+const {
+  VISIBILITY,
+  UNSCOPED_NOTE,
+  visibilityOf,
+  reportable,
+  planPublicComment,
+  cleanBody,
+  publicHeadline,
+  publicFooterLines,
+} = require('../lib/public-pr-comment');
 
 const USER_AGENT = 'GateTest-Scan-Summary/1.0';
 /** Shown inline; the rest of the listed findings fold into a <details>. */
@@ -399,15 +412,30 @@ async function githubRequest(fetchImpl, method, url, token, body) {
   return { status: res.status, data };
 }
 
-function readPrNumberFromEvent(env) {
+/** The event payload the host handed this job, or null when unreadable. */
+function readEvent(env) {
   try {
     const eventPath = env.GITHUB_EVENT_PATH;
     if (!eventPath || !fs.existsSync(eventPath)) return null;
-    const event = JSON.parse(fs.readFileSync(eventPath, 'utf-8'));
-    return (event && event.pull_request && event.pull_request.number) || null;
+    return JSON.parse(fs.readFileSync(eventPath, 'utf-8'));
   } catch {
     return null;
   }
+}
+
+function readPrNumberFromEvent(env) {
+  const event = readEvent(env);
+  return (event && event.pull_request && event.pull_request.number) || null;
+}
+
+/**
+ * Whether this repository is public, from the host's own event payload
+ * (`repository.private`) — never from an input or an env flag a workflow could
+ * set. Missing or not a boolean is "not checked", which is NOT public.
+ */
+function readVisibility(env) {
+  const event = readEvent(env);
+  return visibilityOf(event && event.repository);
 }
 
 /** The PR comment body for `report`, or null when there is nothing to say. */
@@ -444,6 +472,43 @@ function buildSummaryBody(report, { env, owner, repo }) {
 }
 
 /**
+ * Whether this run's findings are scoped to the change: the engine narrowed
+ * the scan to the PR's files (`--pr`, the Action's `diff-only` default), or a
+ * committed baseline grandfathered everything already there. The report says
+ * so in `provenance.scope`; a run that did neither cannot say what is new.
+ */
+function findingsAreScoped(report) {
+  const scope = (report && report.provenance && report.provenance.scope) || {};
+  return scope.diffOnly === true || Boolean(scope.baseline && typeof scope.baseline.fingerprints === 'number');
+}
+
+/**
+ * The free public-repo comment for `report` (GT-D.7): the findings this run
+ * holds under the heading of what is new, or `quiet` when there are none.
+ * Null when the run is not one it may speak for — a budget cut, a report-only
+ * run, an unknown gate — because the full comment already says those in words
+ * and none of them may read as a clean PR.
+ *
+ * @returns {{action: 'post'|'quiet', body: string}|null}
+ */
+function buildPublicSummary(report, { env, owner, repo }) {
+  const gate = gateOutcome(report);
+  if (gate !== 'blocked' && gate !== 'passed') return null;
+  if (report?.summary?.enforcing === false) return null;
+  const scopeKnown = findingsAreScoped(report);
+  const plan = planPublicComment({ findings: reportable(rankedFindings(report)), scopeKnown });
+  if (plan.action === 'quiet') return { action: 'quiet', body: cleanBody(PR_COMMENT_MARKER) };
+  const lines = [PR_COMMENT_MARKER, publicHeadline({ count: plan.findings.length, scopeKnown, blocking: gate === 'blocked' }), ''];
+  if (!scopeKnown) lines.push(`> ${UNSCOPED_NOTE}`, '');
+  lines.push(...renderFindingsSection(topFindings(report), plan.findings.length));
+  lines.push(...renderRootCauseLines(report?.summary?.rootCause));
+  const runUrl = ciRunUrl(env) || repoWebUrl(env, `${owner}/${repo}`);
+  if (runUrl) lines.push(`[Full run](${runUrl})`);
+  lines.push(...publicFooterLines());
+  return { action: 'post', body: lines.join('\n') };
+}
+
+/**
  * `gatetest comment-summary`. Always resolves 0 — a comment poster never
  * fails the gate — and returns why it did or did not post, for tests.
  * @param {string[]} [_argv]
@@ -472,7 +537,12 @@ async function main(_argv = [], deps = {}) {
   const report = readReport(workspace);
   if (!report) return skip('No JSON report found — skipping summary comment.');
 
-  const body = buildSummaryBody(report, { env, owner, repo });
+  // Free on public repositories (D-AL): only what is new, nothing on a clean
+  // PR. Visibility comes from the host's event payload; private or unknown
+  // keeps the full comment exactly as before.
+  const visibility = readVisibility(env);
+  const publicPlan = visibility === VISIBILITY.PUBLIC ? buildPublicSummary(report, { env, owner, repo }) : null;
+  const body = publicPlan ? publicPlan.body : buildSummaryBody(report, { env, owner, repo });
   const host = commentHost(env);
   // Gluecron's comment routes hang off its server URL (lib/pr-comment.js
   // gluecronCommentPort spells the /api/v2 and /api/v3 paths); GitHub's off
@@ -482,6 +552,7 @@ async function main(_argv = [], deps = {}) {
   try {
     result = await postSummary({
       owner, repo, prNumber, body, host,
+      createIfMissing: !publicPlan || publicPlan.action === 'post',
       request: (method, apiPath, payload) => githubRequest(fetchImpl, method, `${base}${apiPath}`, token, payload),
     });
   } catch (err) {
@@ -492,7 +563,7 @@ async function main(_argv = [], deps = {}) {
   const described = describeUpsert(result);
   log(`summary comment: ${described}`);
   if (!result.ok) console.log(`::warning title=GateTest summary comment::${described}`);
-  return { code: 0, posted: result.ok === true, reason: described };
+  return { code: 0, posted: result.ok === true && result.action !== 'skipped', reason: described };
 }
 
 /**
@@ -515,12 +586,14 @@ function commentHost(env) {
  * comment is created on /api/v2's PR route and listed / edited on /api/v3).
  * `request(method, path, body)` resolves `{status, data}`; injected so the
  * paging and the update/create decisions are tested without the network.
+ * `createIfMissing: false` updates our comment when one exists and writes
+ * nothing otherwise (the free public-repo comment on a clean PR).
  * @param {{ owner: string, repo: string, prNumber: number, body: string,
- *   request: Function, host?: 'github'|'gluecron' }} p
+ *   request: Function, host?: 'github'|'gluecron', createIfMissing?: boolean }} p
  */
-function postSummary({ owner, repo, prNumber, body, request, host = 'github' }) {
+function postSummary({ owner, repo, prNumber, body, request, host = 'github', createIfMissing = true }) {
   const makePort = host === 'gluecron' ? gluecronCommentPort : githubCommentPort;
-  return upsertPrComment({ port: makePort({ request, owner, repo, prNumber }), body, source: 'action' });
+  return upsertPrComment({ port: makePort({ request, owner, repo, prNumber }), body, source: 'action', createIfMissing });
 }
 
 /**
@@ -577,5 +650,5 @@ if (require.main === module) {
 module.exports = {
   computeGrade, gateOutcome, topFindings, countListable, renderBody, renderFindingsSection,
   renderOverridesSection, renderFlakySection, postSummary, commentHost,
-  buildSummaryBody, main, gradeMain,
+  buildSummaryBody, buildPublicSummary, findingsAreScoped, readVisibility, main, gradeMain,
 };

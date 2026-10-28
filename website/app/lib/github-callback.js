@@ -48,6 +48,20 @@ const {
 // and the Action wrote a different marker altogether.
 const GATETEST_PR_COMMENT_MARKER = PR_COMMENT_MARKER;
 
+// The free public-repo comment policy (GT-D.7, D-AL): when it applies, what
+// it may list, when it stays silent, its footer. ONE definition, shared with
+// the Action (scripts/post-scan-summary-comment.js).
+const {
+  VISIBILITY,
+  UNSCOPED_NOTE,
+  newFindings,
+  reportable,
+  planPublicComment,
+  cleanBody,
+  publicHeadline,
+  publicFooterLines,
+} = require('../../../lib/public-pr-comment');
+
 const GITHUB_API = 'https://api.github.com';
 const STATUS_CONTEXT = 'gatetest / scan';
 const USER_AGENT = 'GateTest/1.0';
@@ -293,6 +307,48 @@ function headlineMark(state, notFullPass) {
 }
 
 /**
+ * One finding as its bullet line plus the optional evidence and suppression
+ * sub-lines. The ONE finding renderer: the full comment and the free
+ * public-repo comment (buildPublicComment) both list findings through it.
+ *
+ * Severity by shape + word from the ONE PR-comment definition
+ * (lib/pr-comment.js findingMark), whose band is the severity map's
+ * (src/core/severity-map.js) — the same band the CLI's JSON and the
+ * hosted free suite give this finding — and a model's judgment
+ * labelled as one (move 14), the same two the Action comment prints.
+ * Until 2026-10-15 this was four coloured dots, a second severity
+ * vocabulary that a reader without colour could not read.
+ *
+ * @param {object} f  a registry finding
+ * @param {{owner: string, repoName: string, sha: string, webBase: string, githubHost: boolean, attributed: boolean}} ctx
+ * @returns {string[]}
+ */
+function renderFindingBullet(f, ctx) {
+  const { owner, repoName, sha, webBase, githubHost, attributed } = ctx;
+  const out = [];
+  const mark = findingMark(f);
+  const where = f.file ? linkifyFinding(`${f.file}${f.line ? `:${f.line}` : ''}`, owner, repoName, sha, webBase) : '';
+  const conf = typeof f.confidence === 'number' && f.confidence < 1 ? ` · confidence ${Math.round(f.confidence * 100)}%` : '';
+  const tag = attributed
+    ? (f.inDiff ? ' `in this change`' : f.inChangedFile ? ' `pre-existing, in a changed file`' : ' `pre-existing`')
+    : '';
+  out.push(`- ${mark.glyph} ${mark.label} **${f.rule || f.module}**${modelJudgedTag(f)}${tag} ${where ? `${where} — ` : ''}${String(f.message || '').slice(0, 200)}${conf}`);
+  // Evidence-attached (advancement #5): the verified quote, so an
+  // AI finding is never taken on faith. One line, hard-truncated.
+  if (f.evidence) {
+    const quote = String(f.evidence).replace(/\s+/g, ' ').trim().slice(0, 120);
+    out.push(`  <sub>evidence: \`${quote.replace(/`/g, "'")}\`</sub>`);
+  }
+  // The exact suppression for THIS finding, as the reply that applies
+  // it (move 25). The engine computed and verified the line; the
+  // reader copies, never composes.
+  if (githubHost && typeof f.ignoreLine === 'string' && f.ignoreLine) {
+    out.push(`  <sub>wrong? reply \`@gatetest ignore ${f.ignoreLine.replace(/[`\n]/g, '')}\`</sub>`);
+  }
+  return out;
+}
+
+/**
  * @param {string} repository  "owner/name"
  * @param {string} sha
  * @param {object} scanResult
@@ -412,32 +468,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
         : `### What matters (${Math.min(top.length, ranked.length)} of ${ranked.length}, blocking first)`);
       lines.push('');
       for (const f of top) {
-        // Severity by shape + word from the ONE PR-comment definition
-        // (lib/pr-comment.js findingMark), whose band is the severity map's
-        // (src/core/severity-map.js) — the same band the CLI's JSON and the
-        // hosted free suite give this finding — and a model's judgment
-        // labelled as one (move 14), the same two the Action comment prints.
-        // Until 2026-10-15 this was four coloured dots, a second severity
-        // vocabulary that a reader without colour could not read.
-        const mark = findingMark(f);
-        const where = f.file ? linkifyFinding(`${f.file}${f.line ? `:${f.line}` : ''}`, owner, repoName, sha, webBase) : '';
-        const conf = typeof f.confidence === 'number' && f.confidence < 1 ? ` · confidence ${Math.round(f.confidence * 100)}%` : '';
-        const tag = attributed
-          ? (f.inDiff ? ' `in this change`' : f.inChangedFile ? ' `pre-existing, in a changed file`' : ' `pre-existing`')
-          : '';
-        lines.push(`- ${mark.glyph} ${mark.label} **${f.rule || f.module}**${modelJudgedTag(f)}${tag} ${where ? `${where} — ` : ''}${String(f.message || '').slice(0, 200)}${conf}`);
-        // Evidence-attached (advancement #5): the verified quote, so an
-        // AI finding is never taken on faith. One line, hard-truncated.
-        if (f.evidence) {
-          const quote = String(f.evidence).replace(/\s+/g, ' ').trim().slice(0, 120);
-          lines.push(`  <sub>evidence: \`${quote.replace(/`/g, "'")}\`</sub>`);
-        }
-        // The exact suppression for THIS finding, as the reply that applies
-        // it (move 25). The engine computed and verified the line; the
-        // reader copies, never composes.
-        if (githubHost && typeof f.ignoreLine === 'string' && f.ignoreLine) {
-          lines.push(`  <sub>wrong? reply \`@gatetest ignore ${f.ignoreLine.replace(/[`\n]/g, '')}\`</sub>`);
-        }
+        lines.push(...renderFindingBullet(f, { owner, repoName, sha, webBase, githubHost, attributed }));
       }
       if (ranked.length > top.length) {
         lines.push(`- *…${ranked.length - top.length} more, by module below*`);
@@ -568,6 +599,67 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
 }
 
 /**
+ * Whether the free public comment can speak for this scan, and how sure it is
+ * of what is new. Null means "not this path": the scan errored, was cut short
+ * by its budget, ran on the in-memory fallback, was truncated by the file cap
+ * or has no ranked registry — each of those is a state the full comment
+ * already says in words, and none of them may read as a clean PR.
+ *
+ * @returns {{attributed: boolean}|null}
+ */
+function publicCommentBasis(scanResult, mode) {
+  if (!scanResult || scanResult.error) return null;
+  const verdict = computeGateVerdict(scanResult, mode);
+  if (verdict.state === 'error' || verdict.partial || isEngineFallback(scanResult)) return null;
+  if (scanResult.coverageTruncated === true) return null;
+  const registry = Array.isArray(scanResult.findings)
+    && scanResult.findingSummary && typeof scanResult.findingSummary === 'object';
+  return registry ? { attributed: verdict.attributed } : null;
+}
+
+/**
+ * The free public-repo comment for this scan (GT-D.7): only the findings in
+ * lines this change touched, `quiet` when there are none. Not for a private
+ * repository: the caller decides that from the signed webhook's visibility.
+ *
+ * `attributed: false` (the base commit was unknown) cannot separate new from
+ * old, so the findings the scan holds are listed under an explicit "not
+ * checked" line rather than passed off as new, and a scan with no findings at
+ * all is still quiet.
+ *
+ * @param {string} repository  "owner/name"
+ * @param {string} sha
+ * @param {object} scanResult
+ * @param {string} targetUrl
+ * @param {'advisory'|'strict'|'admin'} [mode]
+ * @param {{ webBase?: string, siteBase?: string }} [opts]
+ * @returns {{action: 'post'|'quiet', body: string, findings: object[], attributed: boolean}|null}
+ *   null when this scan is not one the free comment may speak for
+ */
+function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'advisory', opts = {}) {
+  const basis = publicCommentBasis(scanResult, mode);
+  if (!basis) return null;
+  const [owner = '', repoName = ''] = String(repository || '').split('/');
+  const live = reportable(scanResult.findings);
+  const plan = planPublicComment({ findings: basis.attributed ? newFindings(live) : live, scopeKnown: basis.attributed });
+  if (plan.action === 'quiet') {
+    return { action: 'quiet', body: cleanBody(GATETEST_PR_COMMENT_MARKER), findings: [], attributed: basis.attributed };
+  }
+  const ctx = { owner, repoName, sha, webBase: (opts && opts.webBase) || 'https://github.com', githubHost: true, attributed: false };
+  const top = plan.findings.slice(0, PR_COMMENT_TOP_FINDINGS);
+  const lines = [publicHeadline({ count: plan.findings.length, scopeKnown: plan.scopeKnown, blocking: plan.findings.some((f) => f.blocking === true) }), ''];
+  if (!plan.scopeKnown) lines.push(`> ${UNSCOPED_NOTE}`, '');
+  for (const f of top) lines.push(...renderFindingBullet(f, ctx));
+  if (plan.findings.length > top.length) lines.push(`- *…${plan.findings.length - top.length} more in the full report*`);
+  const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
+  const notChecked = notCheckedLines(scanResult, modules);
+  if (notChecked.length) lines.push('', ...notChecked);
+  if (targetUrl) lines.push('', `[View full report](${withRef(targetUrl, 'pr-comment')})`);
+  lines.push(...publicFooterLines({ base: opts && opts.siteBase }), '', GATETEST_PR_COMMENT_MARKER);
+  return { action: 'post', body: lines.join('\n'), findings: plan.findings, attributed: basis.attributed };
+}
+
+/**
  * POST a commit status to GitHub.
  * @returns {Promise<{ok: boolean, status?: number, reason?: string}>}
  */
@@ -640,12 +732,16 @@ function githubRequestVia(fetchImpl, token) {
  * same behaviour for a caller-named comment kind (`<!-- gatetest-tag:<t> -->`).
  * A body with neither is a plain POST.
  *
+ * `createIfMissing: false` (the free public-repo comment on a clean PR) updates
+ * a comment of ours when one exists and writes NOTHING otherwise: the result is
+ * `{ok: true, action: 'skipped'}`.
+ *
  * Why: noisy PRs full of identical bot comments are the #1 reason a GitHub
  * App is uninstalled. One comment per kind per PR — always the latest.
  *
  * @returns {Promise<{ok: boolean, status?: number, reason?: string, action?: 'created'|'updated'|'unchanged'}>}
  */
-async function postPrComment({ owner, repo, prNumber, body, token, fetchImpl, idempotencyTag }) {
+async function postPrComment({ owner, repo, prNumber, body, token, fetchImpl, idempotencyTag, createIfMissing = true }) {
   const request = githubRequestVia(fetchImpl, token);
   const marker = idempotencyTag
     ? `<!-- gatetest-tag:${idempotencyTag} -->`
@@ -669,6 +765,7 @@ async function postPrComment({ owner, repo, prNumber, body, token, fetchImpl, id
     port: githubCommentPort({ request, owner, repo, prNumber }),
     body: idempotencyTag ? `${body}\n\n${marker}\n` : body,
     marker,
+    createIfMissing,
   });
   if (result.lookup === 'failed') {
     console.warn('[github-callback] comment lookup failed, posted a new comment instead:', result.reason);
@@ -715,6 +812,8 @@ async function findExistingComment({ owner, repo, prNumber, token, fetchImpl, ma
  * @param {string} opts.repository         "owner/name"
  * @param {string} opts.sha                full 40-char commit SHA
  * @param {number|null} [opts.pullRequestNumber]
+ * @param {string} [opts.repoVisibility]    'public' | 'private' | 'not checked': what the signed webhook stated;
+ *                                         only 'public' opens the free public-repo comment (GT-D.7)
  * @param {object} opts.scanResult
  * @param {string} [opts.token]            explicit GitHub token (App installation
  *                                         token minted per-repo by the caller);
@@ -775,23 +874,51 @@ async function sendGithubCallback(opts) {
     owner, repo, sha, state, description, targetUrl, token, fetchImpl: doFetch,
   });
 
+  // Visibility is what the signed webhook stated, carried on the queue row
+  // (github-events.js → scan-worker.js). Only the literal 'public' opens the
+  // free path; private, missing or unrecognised is not public (fail closed)
+  // and is reported back as "not checked" rather than guessed.
+  const visibility = opts.repoVisibility === VISIBILITY.PUBLIC || opts.repoVisibility === VISIBILITY.PRIVATE
+    ? opts.repoVisibility
+    : VISIBILITY.NOT_CHECKED;
+
   let commentResult = { ok: false, reason: 'no-pr' };
+  let commentMode = 'standard';
   if (pullRequestNumber && typeof pullRequestNumber === 'number') {
-    // buildMarkdownComment now also passes the mode through so the body
-    // displays advisory headline/upgrade-note when appropriate. The body
-    // includes GATETEST_PR_COMMENT_MARKER at the bottom which postPrComment
-    // auto-detects to PATCH a prior bot comment instead of stacking.
-    const body = buildMarkdownComment(repository, sha, scanResult, targetUrl, mode);
-    commentResult = await postPrComment({
-      owner, repo, prNumber: pullRequestNumber, body, token, fetchImpl: doFetch,
-    });
+    const publicPlan = visibility === VISIBILITY.PUBLIC
+      ? planPublicPrComment(repository, sha, scanResult, targetUrl, mode, { siteBase: baseUrl })
+      : null;
+    if (publicPlan) {
+      // D-AL: one sticky comment, only what this change introduced, nothing
+      // at all on a clean PR (a stale one is corrected, never created).
+      commentMode = 'public';
+      commentResult = await postPrComment({
+        owner, repo, prNumber: pullRequestNumber, body: publicPlan.body, token, fetchImpl: doFetch,
+        createIfMissing: publicPlan.action === 'post',
+      });
+    } else {
+      // buildMarkdownComment now also passes the mode through so the body
+      // displays advisory headline/upgrade-note when appropriate. The body
+      // includes GATETEST_PR_COMMENT_MARKER at the bottom which postPrComment
+      // auto-detects to PATCH a prior bot comment instead of stacking.
+      const body = buildMarkdownComment(repository, sha, scanResult, targetUrl, mode);
+      commentResult = await postPrComment({
+        owner, repo, prNumber: pullRequestNumber, body, token, fetchImpl: doFetch,
+      });
+    }
   }
 
+  const skipped = commentResult.action === 'skipped';
   return {
     statusSent: statusResult.ok,
-    commentSent: commentResult.ok,
+    commentSent: commentResult.ok && !skipped,
     ...(statusResult.reason ? { statusReason: statusResult.reason } : {}),
     ...(commentResult.reason ? { commentReason: commentResult.reason } : {}),
+    ...(skipped ? { commentReason: 'clean-pr-no-comment' } : {}),
+    // Only the free public path adds fields, so private repos return exactly
+    // what they returned before.
+    ...(commentMode === 'public' ? { commentMode, visibility, commentAction: commentResult.action } : {}),
+    ...(commentMode !== 'public' && visibility === VISIBILITY.NOT_CHECKED && pullRequestNumber ? { visibility } : {}),
   };
 }
 
@@ -804,6 +931,9 @@ module.exports = {
   linkifyFinding,
   fetchRepoMode,
   sendGithubCallback,
+  // exposed for the free public-repo comment (GT-D.7)
+  planPublicPrComment,
+  renderFindingBullet,
   // exposed for tests of the idempotent comment path
   postPrComment,
   findExistingComment,

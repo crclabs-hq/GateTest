@@ -56,6 +56,8 @@ interface CallbackArgs {
   ref?: string | null;
   pullRequestNumber?: number | null;
   host?: string;
+  /** public | private | "not checked": what the signed webhook stated (GT-D.7). */
+  repoVisibility?: string;
   scanResult: unknown;
 
 }
@@ -90,6 +92,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<void> {
       repository: args.repository,
       sha: args.sha,
       pullRequestNumber: args.pullRequestNumber ?? null,
+      repoVisibility: args.repoVisibility,
       scanResult: args.scanResult as object,
       dbAdminOrgs,
       ...(appToken ? { token: appToken } : {}),
