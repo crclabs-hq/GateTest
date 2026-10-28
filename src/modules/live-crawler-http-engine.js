@@ -239,6 +239,9 @@ async function crawlWithHttp(ctx) {
       if (err && err.isTimeout) {
         const elapsedMs = err.elapsedMs || pageTimeout;
         timedOutPages.push({ url, elapsedMs, message: `Page fetch timed out after ${elapsedMs}ms (budget ${pageTimeout}ms)` });
+      } else if (err && err.blocked) {
+        // A page a hosted scan refuses to request is NOT checked, never a fetch failure.
+        blocked.push({ url, kind: 'page', reason: err.reason });
       } else {
         errors.push({ url, type: 'fetch-error', message: `Failed to fetch: ${err.message}` });
       }

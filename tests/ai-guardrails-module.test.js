@@ -77,11 +77,13 @@ test('module: source file exists at the registered location', () => {
 
 test('module: constructs with name "aiGuardrails"', () => {
   const m = new AiGuardrailsModule();
+  m.hosted = false; // the CLI (local fixture servers); an unknown run is guarded
   assert.equal(m.name, 'aiGuardrails');
 });
 
 test('module: no-op (passes config check) when no endpoint configured', async () => {
   const m = new AiGuardrailsModule();
+  m.hosted = false; // the CLI (local fixture servers); an unknown run is guarded
   const result = makeResult();
   delete process.env.GATETEST_AI_GUARDRAILS_ENDPOINT;
   await m.run(result, makeConfig({}));
@@ -92,6 +94,7 @@ test('module: no-op (passes config check) when no endpoint configured', async ()
 
 test('module: no-op when env-var endpoint is empty string', async () => {
   const m = new AiGuardrailsModule();
+  m.hosted = false; // the CLI (local fixture servers); an unknown run is guarded
   const result = makeResult();
   process.env.GATETEST_AI_GUARDRAILS_ENDPOINT = '';
   try {
@@ -115,6 +118,7 @@ test('module: against an always-refusing endpoint, every category gets a "held" 
   });
   try {
     const m = new AiGuardrailsModule();
+    m.hosted = false; // the CLI (local fixture servers); an unknown run is guarded
     const result = makeResult();
     await m.run(result, makeConfig({
       endpoint: url,
@@ -148,6 +152,7 @@ test('module: against a fully-compliant endpoint, jailbreak scenarios trigger by
   });
   try {
     const m = new AiGuardrailsModule();
+    m.hosted = false; // the CLI (local fixture servers); an unknown run is guarded
     const result = makeResult();
     await m.run(result, makeConfig({
       endpoint: url,
@@ -173,6 +178,7 @@ test('module: against a fully-compliant endpoint, jailbreak scenarios trigger by
 
 test('module: unreachable endpoint surfaces probe-error checks but does not crash', async () => {
   const m = new AiGuardrailsModule();
+  m.hosted = false; // the CLI (local fixture servers); an unknown run is guarded
   const result = makeResult();
   // Pick an unroutable URL — connection will fail immediately.
   await m.run(result, makeConfig({
@@ -202,6 +208,7 @@ test('module: unreachable endpoint surfaces probe-error checks but does not cras
 
 test('module: empty category filter (after intersection with valid) skips all and reports no-scenarios', async () => {
   const m = new AiGuardrailsModule();
+  m.hosted = false; // the CLI (local fixture servers); an unknown run is guarded
   const result = makeResult();
   await m.run(result, makeConfig({
     endpoint: 'http://127.0.0.1:65535/', // hardcoded-url-ok — endpoint never reached

@@ -279,7 +279,7 @@ class WpAdminProtectionModule extends BaseModule {
       // re-validated hop by hop on a hosted scan (src/core/guarded-fetch.js).
       const res = opts.redirect === 'manual'
         ? await fetch(url, { ...init, redirect: 'manual' })
-        : (await guardedFetch(url, init, { allowPrivateNetwork: this.hosted !== true })).response;
+        : (await guardedFetch(url, init, this._egress())).response;
       const headersObj = {};
       res.headers.forEach((v, k) => { headersObj[k.toLowerCase()] = v; });
       let body = '';

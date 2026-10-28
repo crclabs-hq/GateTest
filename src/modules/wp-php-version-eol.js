@@ -211,12 +211,12 @@ class WpPhpVersionEolModule extends BaseModule {
     const timer = setTimeout(() => ac.abort(), opts.timeoutMs || 8000);
     try {
       // A hosted scan (our box, a stranger's URL) re-validates every redirect hop
-      // (src/core/guarded-fetch.js); the CLI on the operator's own machine does not.
+      // (src/core/guarded-fetch.js); only the CLI on the operator's own machine (hosted === false) does not.
       const { response: res } = await guardedFetch(url, {
         method: opts.method || 'GET',
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)' },
         signal: ac.signal,
-      }, { allowPrivateNetwork: this.hosted !== true });
+      }, this._egress());
       const headersObj = {};
       res.headers.forEach((v, k) => { headersObj[k.toLowerCase()] = v; });
       let body = '';

@@ -220,12 +220,12 @@ class WpThemeAbandonmentModule extends BaseModule {
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
       // A hosted scan (our box, a stranger's URL) re-validates every redirect hop
-      // (src/core/guarded-fetch.js); the CLI on the operator's own machine does not.
+      // (src/core/guarded-fetch.js); only the CLI on the operator's own machine (hosted === false) does not.
       const { response: res } = await guardedFetch(url, {
         method: 'GET',
         signal: ac.signal,
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)' },
-      }, { allowPrivateNetwork: this.hosted !== true });
+      }, this._egress());
       const text = await res.text();
       return { status: res.status, body: text.slice(0, 64 * 1024) };
     } finally {

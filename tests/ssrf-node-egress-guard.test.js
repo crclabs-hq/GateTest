@@ -144,7 +144,10 @@ describe('LiveCrawlerModule: hosted by the runner\'s flag alone', () => {
   it('a hosted scan whose target is internal fetches nothing', async () => {
     const checks = await crawl({ _runnerOptions: { hosted: true } });
     assert.equal(hits['/'] || 0, 0);
-    assert.ok(checks.some((c) => /Failed to fetch|fetch-error|refused/i.test(`${c.name} ${c.message}`)), JSON.stringify(checks.map((c) => c.name)));
+    const blocked = checks.find((c) => c.name === 'crawl:blocked-urls');
+    assert.ok(blocked, JSON.stringify(checks.map((c) => c.name)));
+    assert.deepEqual(blocked.details.map((d) => d.kind), ['page'], 'a refused main page is not checked, never a fetch failure');
+    assert.ok(!checks.some((c) => /fetch-error|Failed to fetch/i.test(`${c.name} ${c.message}`)));
   });
 
   it('control: the same crawl, not hosted, reads the page', async () => {

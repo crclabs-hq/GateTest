@@ -60,7 +60,18 @@ function v4FromGroups(hi, lo) {
   return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
 }
 
+/**
+ * Strict dotted quad: exactly four decimal octets, 0-255, no leading zeros (`010` is octal to
+ * some stacks). Anything else is not an address we can judge, so it is refused. `dns.lookup`
+ * answers canonical forms, so the real path never meets the refusals.
+ */
+function isCanonicalV4(ip) {
+  const m = ip.match(/^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/);
+  return Boolean(m) && m.slice(1).every((o) => Number(o) <= 255);
+}
+
 function isPrivateV4(ip) {
+  if (!isCanonicalV4(ip)) return true; // not an address we can read: fail closed
   return ip === "169.254.169.254" || PRIVATE_V4_RANGES.some((re) => re.test(ip));
 }
 
@@ -98,6 +109,8 @@ function isPrivateV6(ip) {
   if (lowZeros) return true; // ::/96 — unspecified, loopback and the deprecated IPv4-compatible form
   if (g.slice(0, 5).every((n) => n === 0) && g[5] === 0xffff) return isPrivateV4(v4FromGroups(g[6], g[7])); // ::ffff:a.b.c.d
   if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((n) => n === 0)) return isPrivateV4(v4FromGroups(g[6], g[7])); // 64:ff9b::/96 NAT64
+  if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return true; // 64:ff9b:1::/48 local-use NAT64
+  if (g.slice(0, 4).every((n) => n === 0) && g[4] === 0xffff && g[5] === 0) return true; // ::ffff:0:0/96 SIIT
   if (g[0] === 0x2002) return isPrivateV4(v4FromGroups(g[1], g[2])); // 2002::/16 6to4
   if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) return true; // fe80::/10 link-local, fec0::/10 site-local
   if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local

@@ -505,7 +505,7 @@ describe('WordPress suite fetchers (hosted: every redirect hop validated)', () =
   const FOLLOWING = ['wp-version-leak', 'wp-plugin-cve-check', 'wp-malware-patterns', 'wp-php-version-eol', 'wp-theme-abandonment', 'wp-backup-validation', 'wp-user-enumerate', 'wp-admin-protection'];
 
   for (const name of FOLLOWING) {
-    it(`${name}: a hosted scan refuses a redirect inward; the CLI (not hosted) follows it`, async () => {
+    it(`${name}: hosted, and a run that never said, refuse a redirect inward; the CLI (hosted === false) follows it`, async () => {
       const Mod = require(`../src/modules/${name}`);
       await withNetwork({ 'https://public.example.org/': redirect('http://169.254.169.254/latest/meta-data/') }, async (calls) => {
         const hosted = new Mod();
@@ -513,8 +513,14 @@ describe('WordPress suite fetchers (hosted: every redirect hop validated)', () =
         await assert.rejects(hosted._defaultFetch('https://public.example.org/', { timeoutMs: 2000 }), refusal({ blocked: true, hop: 1 }));
         assert.deepEqual(calls, ['https://public.example.org/']);
 
+        // Fail closed: a module whose runner never said (hosted undefined) is guarded too.
+        calls.length = 0;
+        await assert.rejects(new Mod()._defaultFetch('https://public.example.org/', { timeoutMs: 2000 }), refusal({ blocked: true, hop: 1 }));
+        assert.deepEqual(calls, ['https://public.example.org/']);
+
         calls.length = 0;
         const local = new Mod();
+        local.hosted = false; // the runner's explicit answer for the CLI
         const res = await local._defaultFetch('https://public.example.org/', { timeoutMs: 2000 });
         assert.equal(res.status, 200, 'control: the same redirect is followed when the scan is not hosted');
         assert.ok(calls.includes('http://169.254.169.254/latest/meta-data/'));

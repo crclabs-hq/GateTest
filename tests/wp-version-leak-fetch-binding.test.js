@@ -79,7 +79,8 @@ async function run(targetUrl) {
     addCheck(id, passed, meta) { checks.push({ id, name: id, passed, ...(meta || {}) }); },
     addInfo() {},
   };
-  await new WpVersionLeak().run(result, {
+  // `hosted: false` is the CLI's explicit opt-out: the target is a local fixture server.
+  await Object.assign(new WpVersionLeak(), { hosted: false }).run(result, {
     projectRoot: process.cwd(),
     targetUrl,
     wpVersionLeak: { timeoutMs: 3000 },

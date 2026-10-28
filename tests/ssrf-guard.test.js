@@ -87,6 +87,25 @@ describe('isPrivateOrReservedIp', () => {
     }
   });
 
+  test('flags SIIT ::ffff:0:0/96 and local-use NAT64 64:ff9b:1::/48 as reserved', () => {
+    for (const ip of ['::ffff:0:7f00:1', '::ffff:0:a9fe:a9fe', '::ffff:0:808:808', '64:ff9b:1::1', '64:ff9b:1:ffff::7f00:1']) {
+      assert.equal(isPrivateOrReservedIp(ip), true, `${ip} must be refused`);
+    }
+  });
+
+  // The IPv4 path used to fail OPEN: anything that was not on the private list was "public".
+  test('IPv4 is parsed strictly: anything but four decimal octets 0-255 is refused', () => {
+    for (const ip of ['garbage', '1.2.3', '999.1.1.1', '1.2.3.4.5', '256.1.1.1', '1.2.3.-4', '1.2.3.4 ', '010.0.0.1', '0x7f.0.0.1', '1.2.3.04', '8.8.8', '..', 'localhost']) {
+      assert.equal(isPrivateOrReservedIp(ip), true, `${JSON.stringify(ip)} must be refused`);
+    }
+  });
+
+  test('control: ordinary public IPv4 stays public', () => {
+    for (const ip of ['8.8.8.8', '1.1.1.1', '93.184.216.34', '172.15.0.1', '172.32.0.1', '203.0.113.9']) {
+      assert.equal(isPrivateOrReservedIp(ip), false, `${ip} must be allowed`);
+    }
+  });
+
   test('treats text that is not an address as private (fail closed)', () => {
     for (const ip of ['nonsense:::', '::g', '1:2:3:4:5:6:7:8:9', ':::', '12345::1']) {
       assert.equal(isPrivateOrReservedIp(ip), true, `${ip} must fail closed`);

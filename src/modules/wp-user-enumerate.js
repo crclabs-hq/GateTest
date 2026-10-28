@@ -223,7 +223,7 @@ class WpUserEnumerateModule extends BaseModule {
       // re-validated hop by hop on a hosted scan (src/core/guarded-fetch.js).
       const res = opts.redirect === 'manual'
         ? await fetch(url, { ...init, redirect: 'manual' })
-        : (await guardedFetch(url, init, { allowPrivateNetwork: this.hosted !== true })).response;
+        : (await guardedFetch(url, init, this._egress())).response;
       let body = '';
       try { body = await res.text(); } catch { /* error-ok — body read failed — status and headers are still returned */ }
       return {

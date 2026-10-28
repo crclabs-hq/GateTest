@@ -39,6 +39,9 @@
  * and private to the connect, inside that window, is not closed here. The
  * node:http / node:net fetchers close it with `guardedLookup` (ssrf-guard.js).
  *
+ * `follow: false` validates the URL, sends ONE request and returns the answer even when it is a
+ * redirect (a tracer that reports each hop calls it once per hop).
+ *
  * Injection (tests only; production passes none): `fetchImpl`, `dnsAdapter`
  * (the validator's `_dnsAdapter`), `validate` (replaces the validator).
  */
@@ -99,7 +102,7 @@ function nextRequest(status, method, body) {
 /**
  * @param {string} url
  * @param {RequestInit} [init]
- * @param {{ maxRedirects?: number, allowPrivateNetwork?: boolean, fetchImpl?: Function, dnsAdapter?: object, validate?: (url: string) => Promise<{ ok: boolean, reason?: string }> }} [opts]
+ * @param {{ maxRedirects?: number, follow?: boolean, allowPrivateNetwork?: boolean, fetchImpl?: Function, dnsAdapter?: object, validate?: (url: string) => Promise<{ ok: boolean, reason?: string }> }} [opts]
  * @returns {Promise<{ response: Response, url: string, hops: number }>} `url` is the URL the answer came from (after redirects)
  * @throws {GuardedFetchError}
  */
@@ -124,7 +127,7 @@ async function guardedFetch(url, init = {}, opts = {}) {
     const location = REDIRECT_STATUSES.has(response && response.status) && response.headers && typeof response.headers.get === 'function'
       ? response.headers.get('location')
       : null;
-    if (!location) return { response, url: current, hops: hop };
+    if (!location || opts.follow === false) return { response, url: current, hops: hop };
 
     let next;
     try { next = new URL(location, current); } catch { return { response, url: current, hops: hop }; }
