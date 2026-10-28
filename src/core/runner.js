@@ -55,6 +55,8 @@ try { _noiseModel = require('./noise-model'); } catch { _noiseModel = null; }
 // alternative to .gatetestignore. Loaded defensively like the two above.
 let _acceptRisk = null;
 try { _acceptRisk = require('./accept-risk'); } catch { _acceptRisk = null; }
+// Trust context (GT-F.93): whether committed softening may be believed at all.
+const _trustContext = require('./trust-context');
 
 function _loadBaselineMatcher(projectRoot) {
   try {
@@ -711,19 +713,37 @@ class GateTestRunner extends EventEmitter {
     // penalties. Both are loaded once here (best-effort — a missing file or
     // memory just yields an empty matcher / no penalties) and threaded into
     // every TestResult so suppression and softening apply uniformly.
-    this._ignoreMatcher = _loadIgnoreMatcher(projectRoot, config);
-    this._confidencePenalties = _loadConfidencePenalties(projectRoot);
+    //
+    // GT-F.93: every one of these is a COMMITTED input, so each is applied only
+    // when the scan is trusted (src/core/trust-context.js). An untrusted scan
+    // (public comment, public grade, hosted scan of an unproven repository)
+    // loads them only to COUNT what it did not apply, and says so in
+    // `summary.trust`.
+    this._trust = _trustContext.resolveTrust(options);
+    const ignoreLoaded = _loadIgnoreMatcher(projectRoot, config);
+    const penaltiesLoaded = _loadConfidencePenalties(projectRoot);
     // Accepted-risk overrides (move 3, docs/LAUNCH_BOARD.md): the caller
     // (bin/gatetest.js) already merged the `.gatetest/accepted-risks.json`
     // file with any `--accept-risk` CLI flags — this only builds the
     // lookup, so there is one merge, not one per module.
-    this._acceptRiskOverrides = Array.isArray(options.acceptRiskOverrides) ? options.acceptRiskOverrides : [];
-    this._acceptRiskMatcher = _acceptRisk ? _acceptRisk.buildOverrideMatcher(this._acceptRiskOverrides) : null;
+    const overridesLoaded = Array.isArray(options.acceptRiskOverrides) ? options.acceptRiskOverrides : [];
     // Baseline ("only fail on NEW issues", KI #66). When capturing a fresh
     // baseline the old one must NOT suppress anything — the snapshot has to
     // see the full current state.
     this._captureBaseline = options.captureBaseline === true;
-    this._baselineMatcher = this._captureBaseline ? null : _loadBaselineMatcher(projectRoot);
+    const baselineLoaded = this._captureBaseline ? null : _loadBaselineMatcher(projectRoot);
+    const trusted = !this._trust.untrusted;
+    this._notApplied = trusted ? null : {
+      ignore: ignoreLoaded && Array.isArray(ignoreLoaded.rules) ? ignoreLoaded.rules.length : 0,
+      baseline: baselineLoaded ? baselineLoaded.count : 0,
+      acceptedRisks: overridesLoaded.length,
+      noise: penaltiesLoaded ? Object.keys(penaltiesLoaded).length : 0,
+    };
+    this._ignoreMatcher = trusted ? ignoreLoaded : null;
+    this._confidencePenalties = trusted ? penaltiesLoaded : null;
+    this._acceptRiskOverrides = trusted ? overridesLoaded : [];
+    this._acceptRiskMatcher = _acceptRisk ? _acceptRisk.buildOverrideMatcher(this._acceptRiskOverrides) : null;
+    this._baselineMatcher = trusted ? baselineLoaded : null;
     this._projectRoot = projectRoot;
     // Incremental mode state — set at construction when a pre-resolved file
     // Set is supplied (test / external caller), or set at run() time when
@@ -1845,6 +1865,15 @@ class GateTestRunner extends EventEmitter {
         ? { fileCount: this._incrementalFileSet ? this._incrementalFileSet.size : 0 }
         : null,
       baseline: baselineInfo,
+      // GT-F.93: whether committed softening was believed, and how much of it
+      // was applied (trusted) or present and not applied (untrusted).
+      trust: _trustContext.buildTrustRecord(this._trust, this._notApplied || {
+        ignore: totalIgnoreSuppressed,
+        baseline: totalBaselined,
+        acceptedRisks: acceptedRiskOverrides.filter(o => !o.expired).reduce((n, o) => n + o.findings, 0),
+        noise: totalFlywheelSoftened,
+        flaky: flaky.filter(f => f && f.state === 'quarantined').length,
+      }),
       suppressedRules,
       // Lines of .gatetestignore / .gatetest.json `ignore` that parsed to no
       // valid pattern (src/core/ignore-file.js). They suppress NOTHING; this

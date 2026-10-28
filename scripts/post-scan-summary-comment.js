@@ -86,6 +86,9 @@ const {
   cleanBody,
   publicHeadline,
   publicFooterLines,
+  softeningNote,
+  softeningLines,
+  softenedCleanBody,
 } = require('../lib/public-pr-comment');
 
 const USER_AGENT = 'GateTest-Scan-Summary/1.0';
@@ -503,14 +506,23 @@ function buildPublicSummary(report, { env, owner, repo }) {
   if (gate === 'blocked' && !listable.some((f) => f.blocking === true)) return null;
   const scopeKnown = findingsAreScoped(report);
   const plan = planPublicComment({ findings: listable, scopeKnown });
+  // GT-F.93: a public comment does not take the repository's committed
+  // softening on trust. When the run applied some, "clean" is not known.
+  const note = softeningNote(report?.summary?.trust);
   // The green "no new findings" line is for a gate that PASSED, nothing else.
-  if (plan.action === 'quiet') return gate === 'passed' ? { action: 'quiet', body: cleanBody(PR_COMMENT_MARKER) } : null;
+  if (plan.action === 'quiet') {
+    if (gate !== 'passed') return null;
+    return note.loud
+      ? { action: 'post', body: softenedCleanBody({ note, marker: PR_COMMENT_MARKER }) }
+      : { action: 'quiet', body: cleanBody(PR_COMMENT_MARKER) };
+  }
   const lines = [PR_COMMENT_MARKER, publicHeadline({ count: plan.findings.length, scopeKnown, blocking: gate === 'blocked' }), ''];
   if (!scopeKnown) lines.push(`> ${UNSCOPED_NOTE}`, '');
   lines.push(...renderFindingsSection(topFindings(report), plan.findings.length));
   lines.push(...renderRootCauseLines(report?.summary?.rootCause));
   const runUrl = ciRunUrl(env) || repoWebUrl(env, `${owner}/${repo}`);
   if (runUrl) lines.push(`[Full run](${runUrl})`);
+  lines.push(...softeningLines(note));
   lines.push(...publicFooterLines());
   return { action: 'post', body: lines.join('\n') };
 }

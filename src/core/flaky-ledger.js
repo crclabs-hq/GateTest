@@ -41,6 +41,7 @@ const crypto = require('crypto');
 const { gitSync } = require('./hosted-mode');
 const persistentMemory = require('./persistent-memory');
 const { artifactsDisabled } = require('./report-paths');
+const { isUntrustedEnv } = require('./trust-context');
 
 const DEFAULTS = Object.freeze({ flips: 2, window: 10, quarantineDays: 14, quarantine: true });
 const MAX_WINDOW = 50;
@@ -80,6 +81,14 @@ function resolveFlakyConfig(config, env = process.env) {
  * @returns {{ enabled: boolean, reason: string|null }}
  */
 function ledgerGate(projectRoot, env = process.env) {
+  // GT-F.93: the ledger is read out of the COMMITTED memory.json, and a
+  // quarantine turns a failing test into a warning. An untrusted scan
+  // (GATETEST_TRUST=untrusted, src/core/trust-context.js) takes no verdict
+  // from it, and the run says so ("off", with the reason) like any other
+  // reason the ledger did not act.
+  if (isUntrustedEnv(env)) {
+    return { enabled: false, reason: 'repository-committed softening is not applied (untrusted scan): a committed flaky-test ledger cannot turn a failing test into a warning' };
+  }
   let resolved = null;
   try { resolved = require('./scan-telemetry').resolveTelemetry(projectRoot, env); } catch { /* fall through */ } // error-ok
   if (!resolved || resolved.enabled !== true) {

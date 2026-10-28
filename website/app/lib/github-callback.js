@@ -60,6 +60,9 @@ const {
   cleanBody,
   publicHeadline,
   publicFooterLines,
+  softeningNote,
+  softeningLines,
+  softenedCleanBody,
 } = require('../../../lib/public-pr-comment');
 
 const GITHUB_API = 'https://api.github.com';
@@ -706,6 +709,15 @@ function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'adv
   const [owner = '', repoName = ''] = String(repository || '').split('/');
   const live = reportable(scanResult.findings);
   const plan = planPublicComment({ findings: basis.attributed ? newFindings(live) : live, scopeKnown: basis.attributed });
+  // GT-F.93: a public comment never takes the repository's committed softening
+  // on trust. The hosted engine does not apply it (src/core/trust-context.js:
+  // hosted is untrusted unless a caller proves ownership), so a scan that does
+  // not report its trust is still an untrusted one; a scan that reports it
+  // applied some is not listed as clean.
+  const note = softeningNote(scanResult.engineMeta && scanResult.engineMeta.trust, { hostedDefault: true });
+  if (plan.action === 'quiet' && note.loud) {
+    return { action: 'post', body: softenedCleanBody({ note, marker: GATETEST_PR_COMMENT_MARKER, base: opts && opts.siteBase }), findings: [], attributed: basis.attributed };
+  }
   if (plan.action === 'quiet') {
     return { action: 'quiet', body: cleanBody(GATETEST_PR_COMMENT_MARKER), findings: [], attributed: basis.attributed };
   }
@@ -719,6 +731,7 @@ function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'adv
   const notChecked = notCheckedLines(scanResult, modules);
   if (notChecked.length) lines.push('', ...notChecked);
   if (targetUrl) lines.push('', `[View full report](${withRef(targetUrl, 'pr-comment')})`);
+  lines.push(...softeningLines(note));
   lines.push(...publicFooterLines({ base: opts && opts.siteBase }), '', GATETEST_PR_COMMENT_MARKER);
   return { action: 'post', body: lines.join('\n'), findings: plan.findings, attributed: basis.attributed };
 }

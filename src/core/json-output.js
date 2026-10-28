@@ -268,6 +268,9 @@ function buildJsonOutput(summary, ctx) {
     // Ignore lines that parsed to no valid pattern and suppress nothing
     // (`{file, line, text, reason}`). Always an array (Doctrine #1).
     ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+    // GT-F.93: whether committed softening was believed, and how much was
+    // applied or not applied. Same record as the on-disk report's `summary.trust`.
+    trust: summary.trust || null,
     // Files the size ceiling kept out of the scan, `{path, bytes, limitBytes,
     // message}` each — always an array, so an empty list says "none".
     notChecked: Array.isArray(summary.notChecked) ? summary.notChecked : [],
