@@ -44,7 +44,7 @@ describe('support store on a real PostgreSQL', { skip }, () => {
   before(async () => {
     await store.ensureSupportSchema(sql);
     await store.ensureSupportSchema(sql); // idempotent
-    await sql`CREATE TABLE scans (id SERIAL PRIMARY KEY, customer_email TEXT, tier TEXT, status TEXT, score INT, repo_url TEXT, created_at TIMESTAMPTZ)`;
+    await sql`CREATE TABLE scans (id SERIAL PRIMARY KEY, customer_email TEXT, tier TEXT, status TEXT, score INT, repo_url TEXT, created_at TIMESTAMPTZ, results JSONB)`;
     await sql`CREATE TABLE continuous_subscriptions (id SERIAL PRIMARY KEY, customer_email TEXT, repo_url TEXT, status TEXT, current_period_end TIMESTAMPTZ, updated_at TIMESTAMPTZ DEFAULT NOW())`;
   });
   after(() => { if (pg.available) pg.stop(); });

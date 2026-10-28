@@ -18,6 +18,11 @@ import { NextRequest } from "next/server";
 import { requireAdminRoute } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
 
+// A scan that may not wear a score streams a null one, with `grade_withheld`
+// true (the one SQL twin of the withhold rule, gate-verdict.js, GT-F.90).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { storedScoreReadableSql } = require("@/app/lib/gate-verdict") as { storedScoreReadableSql: (alias?: string) => string };
+
 export const dynamic = "force-dynamic";
 
 type ScanRow = {
@@ -26,6 +31,7 @@ type ScanRow = {
   tier: string | null;
   status: string;
   score: number | null;
+  grade_withheld: boolean;
   duration_ms: number | null;
   created_at: Date | string;
 };
@@ -75,7 +81,10 @@ export async function GET(req: NextRequest) {
       let since = new Date();
       try {
         const rows = await sql`
-          SELECT id, repo_url, tier, status, score, duration_ms, created_at
+          SELECT id, repo_url, tier, status,
+                 CASE WHEN ${sql.unsafe(storedScoreReadableSql())} THEN score END AS score,
+                 (status = 'completed' AND NOT ${sql.unsafe(storedScoreReadableSql())}) AS grade_withheld,
+                 duration_ms, created_at
           FROM scans
           ORDER BY created_at DESC
           LIMIT 20
@@ -103,7 +112,10 @@ export async function GET(req: NextRequest) {
         if (closed) return;
         try {
           const rows = await sql`
-            SELECT id, repo_url, tier, status, score, duration_ms, created_at
+            SELECT id, repo_url, tier, status,
+                 CASE WHEN ${sql.unsafe(storedScoreReadableSql())} THEN score END AS score,
+                 (status = 'completed' AND NOT ${sql.unsafe(storedScoreReadableSql())}) AS grade_withheld,
+                 duration_ms, created_at
             FROM scans
             WHERE created_at > ${since.toISOString()}
             ORDER BY created_at ASC
