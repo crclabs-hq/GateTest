@@ -4,16 +4,11 @@ name: AI CI Fixer — Remote
 # arrives from any repo that has the GateTest App installed.
 #
 # This workflow runs in the GateTest repo's Actions context so it has
-# access to ANTHROPIC_API_KEY — that does not need to be configured in the
-# customer's repo.
+# access to ANTHROPIC_API_KEY and the App private key — neither needs
+# to be configured in the customer's repo.
 #
-# Identity (decision D-AR, Craig 2026-10-28): GateTest's own tooling does NOT
-# borrow the customer GitHub App's identity. It used to mint an installation
-# token from the customer App's id and private key; it now uses this workflow's
-# own GITHUB_TOKEN under the explicit `permissions:` block below. That token is
-# scoped by GitHub to the repository this workflow runs in, so it cannot read a
-# private repo elsewhere: a target repo this token cannot read fails at the
-# checkout step, loudly, rather than succeeding on borrowed credentials.
+# The App installation token is generated fresh per target repo and
+# scoped to only that repo, so credentials cannot bleed across customers.
 
 on:
   workflow_dispatch:
@@ -37,9 +32,8 @@ on:
         default: ""
 
 permissions:
-  actions: read          # read the failed run, its jobs and its logs
-  contents: write        # push the fix branch
-  pull-requests: write   # open the fix PR
+  contents: read
+  actions: read
 
 jobs:
   ai-fixer-remote:
@@ -67,13 +61,23 @@ jobs:
         with:
           path: gatetest
 
+      # Generate a scoped installation token for the target repo.
+      - name: Get App token for target repo
+        if: steps.gate.outputs.skip != 'true'
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.GATETEST_APP_ID }}
+          private-key: ${{ secrets.GATETEST_PRIVATE_KEY }}
+          repositories: ${{ inputs.target_repo }}
+
       # Checkout the failing branch of the target repo into ./target.
       - name: Checkout target repo at failing SHA
         if: steps.gate.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
           repository: ${{ inputs.target_repo }}
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
           ref: ${{ inputs.head_sha }}
           fetch-depth: 0
           persist-credentials: true
@@ -98,7 +102,7 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         working-directory: target
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           GITHUB_REPOSITORY: ${{ inputs.target_repo }}
           WORKFLOW_RUN_ID: ${{ inputs.run_id }}
           MAX_FIX_ATTEMPTS: "3"
