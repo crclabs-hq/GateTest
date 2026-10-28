@@ -18,6 +18,36 @@ export interface HealthScore {
   summary: string;
 }
 
+/**
+ * GT-D.9 — the A-F website grade from website/app/lib/site-grade.js. `grade`
+ * is null when too little was checked to grade honestly; the categories that
+ * were not checked say why. Optional on a result: /wp scans and an older
+ * cached or shared result carry none.
+ */
+export type GradeCategoryKey = "headers" | "tls" | "a11y" | "perf";
+
+export interface SiteGradeCategory {
+  checked: boolean;
+  score: number | null;
+  grade: "A" | "B" | "C" | "D" | "F" | null;
+  /** Why the category was not checked; null when it was. */
+  reason: string | null;
+  deductions: Array<{ id: string; severity: string; points: number; count: number; label: string }>;
+}
+
+export interface SiteGrade {
+  rubricVersion: number;
+  grade: "A" | "B" | "C" | "D" | "F" | null;
+  score: number | null;
+  categories: Record<GradeCategoryKey, SiteGradeCategory>;
+  checkedCount: number;
+  totalCategories: number;
+  notChecked: Array<{ category: GradeCategoryKey; reason: string }>;
+  withheldReason: string | null;
+  ceilings: string[];
+  summary: string;
+}
+
 export interface RuntimeBlock {
   status: "queued" | "completed" | "failed" | "unavailable";
   jobId?: string | null;
@@ -66,6 +96,8 @@ export interface ScanResult {
   scannedAt: string;
   duration: number;
   healthScore: HealthScore;
+  /** GT-D.9: absent on /wp scans and on a result saved before the grade existed. */
+  siteGrade?: SiteGrade;
   totalFindings: number;
   totalClusters: number;
   errorCount: number;

@@ -32,6 +32,7 @@ import type {
   ScanResult,
   UrlScanFlowProps,
 } from "./url-scan-flow-types";
+import { SiteGradeCard } from "./SiteGradeCard";
 import { HealthScoreCard, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
 import { explainScoreChange } from "@/app/lib/health-score";
 import { encodeShareData, decodeShareData } from "@/app/lib/web-scan-share";
@@ -484,6 +485,16 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
               </button>
             </div>
           </div>
+
+          {/* GT-D.9 — the A-F website grade; /wp scans and older shared results carry none. */}
+          {result.siteGrade && (
+            <SiteGradeCard
+              siteGrade={result.siteGrade}
+              targetUrl={result.targetUrl}
+              scannedAt={result.scannedAt}
+              getShareUrl={() => pushPermalink(result) || window.location.href}
+            />
+          )}
 
           <HealthScoreCard
             {...result.healthScore}
