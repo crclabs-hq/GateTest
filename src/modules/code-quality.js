@@ -590,10 +590,11 @@ class CodeQualityModule extends BaseModule {
           if (safeIf && safeIf(line, lines, i)) continue;
           const lineNum = i;
           let why = null;
+          const intent = {};
           const deliberate = () => {
             regex.lastIndex = 0;
             const at = regex.exec(neutralised);
-            why = at ? deliberateConsoleReason(lines, neutralisedLines, i, at.index, { repo: this._repoView(projectRoot), file: absPath }) : null;
+            why = at ? deliberateConsoleReason(lines, neutralisedLines, i, at.index, { repo: this._repoView(projectRoot), file: absPath, out: intent }) : null;
             return why;
           };
           const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole, deliberate);
@@ -601,7 +602,7 @@ class CodeQualityModule extends BaseModule {
             file: relPath,
             line: i + 1,
             ...(severity ? { severity } : {}),
-            message: `${message} at line ${i + 1}${why ? ` — deliberate output: ${why}` : ''}`,
+            message: `${message} at line ${i + 1}${why ? ` — deliberate output: ${why}` : ''}${!why && intent.notProven ? ` (not proven off: ${intent.notProven.why}, at line ${intent.notProven.line})` : ''}`,
             suggestion: 'Remove or replace this pattern before committing',
             // Only a line that is nothing but one console.log/debug/info
             // statement or `debugger;` may be deleted. eval / new Function /
