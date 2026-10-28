@@ -172,3 +172,53 @@ describe("GT-F.83: the API docs page documents the same keys", () => {
     assert.match(example[1], /"engine":/);
   });
 });
+
+// Mode B (inline files[]) goes through runScanDirect, which keeps only
+// {modules, totalIssues} and drops engineUsed / engineMeta. So a successful
+// Mode B response has no `engine` and always `partial: null`, even when a
+// fallback or a budget cut ran. The docs must say so on both rows, or a client
+// reads a Mode B result as a clean run (tracked in GT-3.12). If the executor
+// starts threading engineMeta through, the positive control below goes red and
+// the caveat is retired deliberately, in the same commit.
+describe("GT-F.83: both docs carry the Mode B caveat on partial and engine", () => {
+  const plain = (cell) => cell.replace(/<[^>]*>/g, "").replace(/[`*]/g, "").replace(/&ldquo;|&rdquo;/g, '"').replace(/\s+/g, " ");
+  const md = mdFields(read("docs/api/v1.md"));
+  const tsx = tsxFields(read("website/app/docs/api/page.tsx"));
+  const cells = { "docs/api/v1.md": md, "docs/api/page.tsx": tsx };
+
+  test("positive control: runScanDirect really drops the engine and the budget cut today", () => {
+    const exec = read("website/app/lib/scan-executor.ts");
+    const direct = exec.slice(exec.indexOf("export async function runScanDirect"), exec.indexOf("// gitlab.com"));
+    assert.match(direct, /const \{ modules, totalIssues \} = await runEngineForTier/);
+    assert.ok(!/engine:|engineMeta/.test(direct), "runScanDirect now returns engine/engineMeta: retire the Mode B caveat from both docs and this test");
+  });
+
+  for (const [name, rows] of Object.entries(cells)) {
+    test(`${name}: partial says Mode B null means "not reported", not "not cut"`, () => {
+      const row = plain(rows.get("partial"));
+      assert.match(row, /Mode B \(inline files\[\]\)/);
+      assert.match(row, /partial: null means "not reported", not "not cut"/);
+      assert.match(row, /unverified/);
+      assert.match(row, /GT-3\.12/);
+    });
+    test(`${name}: engine says a Mode B response carries no engine and is unverified`, () => {
+      const row = plain(rows.get("engine"));
+      assert.match(row, /Mode B \(inline files\[\]\)/);
+      assert.match(row, /does not report the engine/);
+      assert.match(row, /unverified/);
+      assert.match(row, /GT-3\.12/);
+    });
+  }
+
+  test("control: the Mode A wording is still there (the caveat did not replace it)", () => {
+    for (const rows of Object.values(cells)) {
+      assert.match(plain(rows.get("partial")), /Mode A/);
+      assert.match(plain(rows.get("partial")), /never a pass/);
+    }
+  });
+
+  test("positive control: a docs row without the caveat is rejected", () => {
+    const stripped = plain(md.get("partial")).replace(/Mode B/g, "");
+    assert.doesNotMatch(stripped, /Mode B \(inline files\[\]\)/);
+  });
+});
