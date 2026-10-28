@@ -95,14 +95,13 @@ const APP_PERMISSIONS = [
   {
     key: 'actions',
     display: 'Actions',
-    level: 'write',
-    label: 'Read & write',
-    why: 'When a workflow run fails on your repo, read its jobs and logs to diagnose it, and start the fix workflow',
+    level: 'read',
+    label: 'Read',
+    why: "Read your failed workflow run, its jobs and logs, so the fixer knows what broke",
     endpoints: [
       'GET /repos/{owner}/{repo}/actions/runs/{run_id}',
       'GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs',
       'GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs',
-      'POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches',
     ],
   },
   {
@@ -144,10 +143,17 @@ const PATH_SCOPES = [
   // (`deployments:read`), so it must not be read as a commit-status call and
   // counted as evidence that the `statuses` scope is used.
   { re: /^(?!.*\/deployments\/).*\/statuses(\/|$)/, key: 'statuses' },
-  // GitHub has ONE "Actions" permission: read covers runs, jobs and logs, and
-  // write covers dispatching a workflow and re-running one. Declared at write
-  // because the ci-fix route dispatches (write covers read).
-  { re: /\/actions\//, key: 'actions' },
+  // GitHub has ONE "Actions" permission. Read covers a customer repo's runs,
+  // jobs and logs, which is all the installation token does (the workflow
+  // dispatch targets GateTest's own repo with the operator token, never this
+  // App). Anchored to the repo's own `/actions/<resource>`: an unanchored
+  // `/actions/` also matched `contents/.github/actions/x.yml` and a branch
+  // named `actions/x`. `/actions/workflows` (a dispatch is a write), `/secrets`,
+  // `/permissions` and the rest are deliberately NOT here: no installation call
+  // makes them, and one that appears must fall through as undeclared (or be
+  // registered as a non-installation call) rather than be absorbed into this
+  // read scope.
+  { re: /^\/repos\/[^/]+\/[^/]+\/actions\/(runs|jobs|artifacts|caches)(\/|$)/, key: 'actions' },
   { re: /\/issues\/[^/]+\/comments|\/issues\/comments\//, key: 'issues' },
   // The issue itself (`/issues`, `/issues/{n}`): the same `issues` permission
   // as its comments, so this names no scope the App does not already declare.

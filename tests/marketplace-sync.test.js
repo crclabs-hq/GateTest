@@ -215,6 +215,10 @@ const NON_INSTALLATION_CALLS = {
     token: 'replay CLI: caller PAT or none',
     calls: ['GET /repos/{x}/{x}/actions/runs/{x}', 'GET /repos/{x}/{x}/actions/runs/{x}/jobs', 'GET /repos/{x}/{x}/actions/jobs/{x}/logs'],
   },
+  'website/app/api/scan/ci-fix/route.ts': {
+    token: 'operator token only (GITHUB_TOKEN / GATETEST_GITHUB_TOKEN); dispatches the workflow on GateTest\'s own repo, never an App installation token (D-AR)',
+    calls: ['POST /repos/{x}/{x}/actions/workflows/{x}/dispatches'],
+  },
   'website/app/api/admin/github-profiles/route.ts': { token: 'admin-pasted PAT', calls: ['GET /user'] },
   'website/app/api/admin/repos/route.ts': {
     token: 'operator PAT (getBestGitHubToken)',
@@ -246,10 +250,12 @@ const NON_INSTALLATION_CALLS = {
  * green only while the gap is exactly this one; it fails when the gap is
  * closed (delete the entry) or when a second one appears (it is not listed).
  *
- * Empty since decision D-AR (Craig 2026-10-28, "lets go with 1 & 2"): the four
- * `actions/` calls (the ci-fix dispatch and the three ai-ci-fixer-core reads)
- * are now declared as `actions: write` in APP_PERMISSIONS. Granting it on the
- * live App is Craig's step (docs/marketplace/CRAIG-PRE-SUBMIT-CHECKLIST.md).
+ * Empty since decision D-AR (Craig 2026-10-28, "lets go with 1 & 2"): the
+ * three ai-ci-fixer-core reads of a customer's run, jobs and logs are declared
+ * as `actions: read` in APP_PERMISSIONS (granting it on the live App is
+ * Craig's step, docs/marketplace/CRAIG-PRE-SUBMIT-CHECKLIST.md), and the ci-fix
+ * dispatch on GateTest's own repo is an operator-token call, registered in
+ * NON_INSTALLATION_CALLS.
  */
 const KNOWN_UNDECLARED = {};
 
@@ -430,17 +436,48 @@ describe('marketplace sync — code, listing, install page, and App agree', () =
         assert.strictEqual(commit.required.key, 'statuses');
       });
 
-      it('control: actions calls are covered by the declared `actions` scope at the level the method needs (D-AR)', () => {
+      it('control: the customer-repo actions reads are covered by `actions: read`; the operator-token dispatch is not an App call (D-AR)', () => {
         const read = fixture('lib/ai-ci-fixer-core.js', "await githubRequest(t, 'GET', `/repos/${r}/actions/runs/${id}`, null, o);")[0];
         assert.strictEqual(read.kind, 'scoped');
         assert.deepStrictEqual(read.required, { key: 'actions', level: 'read' });
-        const dispatch = fixture('website/app/api/scan/ci-fix/route.ts',
-          'await fetch(`${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${F}/dispatches`, {\n  method: "POST",\n});')[0];
-        assert.strictEqual(dispatch.kind, 'scoped');
-        assert.deepStrictEqual(dispatch.required, { key: 'actions', level: 'write' });
-        // an unrelated new call in the same file is still loud
-        const fresh = fixture('lib/ai-ci-fixer-core.js', "await githubRequest(t, 'POST', `/repos/${r}/hooks`, null, o);")[0];
-        assert.strictEqual(fresh.kind, 'unknown');
+        const src = 'await fetch(`${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${F}/dispatches`, {\n  method: "POST",\n});';
+        // registered: quiet in the route that carries the operator token...
+        const dispatch = fixture('website/app/api/scan/ci-fix/route.ts', src)[0];
+        assert.strictEqual(dispatch.kind, 'non-installation');
+        assert.strictEqual(scopeForRequest('POST', dispatch.call.apiPath), null, 'the dispatch must NOT need actions:write of the App');
+        // ...and loud anywhere else
+        assert.strictEqual(fixture('website/app/lib/other-dispatcher.ts', src)[0].kind, 'unknown');
+        // an unrelated new call in the fixer file is still loud
+        assert.strictEqual(
+          fixture('lib/ai-ci-fixer-core.js', "await githubRequest(t, 'POST', `/repos/${r}/hooks`, null, o);")[0].kind, 'unknown');
+      });
+
+      it('control pair: PATH_SCOPES maps the repo\'s own /actions/<resource> and nothing that merely contains "actions"', () => {
+        const key = (m, p) => (scopeForRequest(m, p) || {}).key || null;
+        // fires
+        assert.deepStrictEqual(scopeForRequest('GET', '/repos/o/r/actions/runs/1'), { key: 'actions', level: 'read' });
+        assert.deepStrictEqual(scopeForRequest('GET', '/repos/o/r/actions/runs/1/jobs'), { key: 'actions', level: 'read' });
+        assert.deepStrictEqual(scopeForRequest('GET', '/repos/o/r/actions/jobs/9/logs'), { key: 'actions', level: 'read' });
+        // quiet: look alike paths keep their own scope, or none
+        assert.strictEqual(key('GET', '/repos/o/r/contents/.github/actions/a.yml'), 'contents');
+        assert.notStrictEqual(key('GET', '/repos/o/r/git/refs/heads/actions/x'), 'actions');
+        assert.strictEqual(key('POST', '/repos/o/r/git/refs/heads/actions/x'), 'contents');
+        // not silently absorbed: secrets, permissions and a dispatch fall through as undeclared
+        assert.strictEqual(scopeForRequest('GET', '/repos/o/r/actions/secrets'), null);
+        assert.strictEqual(scopeForRequest('PUT', '/repos/o/r/actions/permissions'), null);
+        assert.strictEqual(scopeForRequest('POST', '/repos/o/r/actions/workflows/ci.yml/dispatches'), null);
+      });
+
+      it('control: a write call on an actions path is flagged against the read-only declaration', () => {
+        const [hit] = fixture('src/new.js', "await githubApi('POST', `/repos/${o}/${r}/actions/runs/${id}/rerun`, token);");
+        assert.strictEqual(hit.kind, 'undeclared-scope');
+        assert.match(hit.detail, /actions:write, but APP_PERMISSIONS declares actions:read/);
+      });
+
+      it('control: the issue-creation fallback is covered by the declared issues scope', () => {
+        const [hit] = fixture('lib/ai-ci-fixer-core.js', "return githubRequest(token, 'POST', `/repos/${repo}/issues`, { title, body }, opts);");
+        assert.strictEqual(hit.kind, 'scoped');
+        assert.deepStrictEqual(hit.required, { key: 'issues', level: 'write' });
       });
 
       it('control: a comment is not a call', () => {
