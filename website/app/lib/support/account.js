@@ -18,13 +18,17 @@
  * agent states from the account is cited like any other.
  *
  * What is read — the dashboard's own sources, nothing more:
- *   scans                     tier, status, score, date, repository (owner/name only)
+ *   scans                     tier, status, score, date, repository (owner/name only);
+ *                             `results` is read only to decide whether the score may be
+ *                             shown (gate-verdict.js storedScoreForRead, GT-F.90) and is
+ *                             never put in a fact
  *   continuous_subscriptions  status and the current period's end
  * Not read: payment details, API keys, tokens, other customers' rows.
  */
 
 const { factClaims } = require('./numbers');
 const { redactRepo } = require('../usage-ledger');
+const { storedGradeWithheldOf, storedScoreForRead, ungradedBadgeText } = require('../gate-verdict');
 
 const RECENT_SCANS = 5;
 
@@ -39,6 +43,21 @@ function isoDay(v) {
 }
 
 /**
+ * What a scan row says about its health score. A completed scan that may not
+ * wear a number (cut short by the time budget, nothing checked, or never
+ * graded) says "not graded: partial / not checked", from the one stored-row
+ * rule; a scan still pending or failed has no score to say and adds nothing.
+ *
+ * @param {{status?: string, score?: number|null, results?: unknown}} s
+ * @returns {string}
+ */
+function scoreText(s) {
+  if (storedGradeWithheldOf(s)) return `, not graded: ${ungradedBadgeText()}`;
+  const score = storedScoreForRead(s);
+  return score === null ? '' : `, health score ${score}`;
+}
+
+/**
  * @param {Function} sql
  * @param {string} sessionEmail the verified session's e-mail
  * @returns {Promise<{ email: string, facts: object[] }>}
@@ -49,7 +68,7 @@ async function ownAccountFacts(sql, sessionEmail) {
   const facts = [own('email', 'The e-mail you are signed in with', `You are signed in as ${email}.`)];
 
   try {
-    const scans = await sql`SELECT tier, status, score, repo_url, created_at
+    const scans = await sql`SELECT tier, status, score, repo_url, created_at, results
       FROM scans WHERE LOWER(customer_email) = ${email}
       ORDER BY created_at DESC LIMIT ${RECENT_SCANS}::int`;
     const counted = await sql`SELECT COUNT(*)::int AS n FROM scans WHERE LOWER(customer_email) = ${email}`;
@@ -58,7 +77,7 @@ async function ownAccountFacts(sql, sessionEmail) {
     if (scans.length > 0) {
       const lines = scans.map((s) => {
         const repo = redactRepo(s.repo_url) || 'a repository';
-        const score = s.score === null || s.score === undefined ? '' : `, health score ${s.score}`;
+        const score = scoreText(s);
         return `${isoDay(s.created_at) || 'undated'}: ${s.tier || 'unknown'} scan of ${repo}, status ${s.status || 'unknown'}${score}`;
       });
       facts.push(own('recent_scans', 'Your most recent hosted scans', `Your most recent scans: ${lines.join('; ')}.`));
