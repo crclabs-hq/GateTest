@@ -292,7 +292,7 @@
                               "title": "Give the box a GateTest platform key from Tallrig so it can pull its runtime secrets",
                               "since": "2026-10-28",
                               "unblocks": "GT-F.95 and GT-F.96 (D-AT, ADR-002 rev 2): the box pulls GateTest's runtime secrets from Tallrig and /admin/secrets reads fresh.",
-                              "step": "In Tallrig, mint a GateTest-tenant platform key under \"Connected apps\". On the box, append it to the env file without echoing it: read -rs K && printf 'TALLRIG_API_KEY=%s\\n' \"$K\" | sudo tee -a /opt/gatetest/website/.env.local >/dev/null; unset K (that is the whole command). After the GT-F.95 PR has deployed, run: sudo bash /opt/gatetest/scripts/deploy/install-env-pull.sh . Then open /admin/secrets and check it reads fresh. Never paste the key into chat.",
+                              "step": "In Tallrig, mint a GateTest-tenant platform key under \"Connected apps\". On the box, append it to the env file without echoing it: read -rs K && printf '\\nTALLRIG_ENV_PULL_KEY=%s\\n' \"$K\" | sudo tee -a /opt/gatetest/website/.env.local >/dev/null; unset K; sudo chmod 600 /opt/gatetest/website/.env.local (bash; that is the whole command; the pull key has its own name because TALLRIG_API_KEY is the mail transport's key). After the GT-F.95 PR has deployed, run: sudo bash /opt/gatetest/scripts/deploy/install-env-pull.sh . Then open /admin/secrets and check it reads fresh. Never paste the key into chat.",
                               "where": "Tallrig \"Connected apps\", then the Tallrig box env file (keyboard to env file only)",
                               "priority": 2,
                               "done": false
