@@ -1513,7 +1513,7 @@ export async function POST(req: NextRequest) {
   // gate) are part of what the customer paid for: a PAID run, never gated by or
   // booked on the daily ceiling. Admin and the automatic watch fix are OUR
   // spend: unpaid, so those scans (and their AI review) are gated and booked.
-  return await withPaidRun(!isAdmin, () => runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
+  return await withPaidRun<NextResponse>(!isAdmin, () => (runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
 
   // Accept gluecron.com URLs first; fall back to github.com for links
   // still in customer bookmarks during the migration window.
@@ -3029,6 +3029,6 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
-  })); // close runWithTracker IIFE (inside withPaidRun)
+  }) as Promise<NextResponse>)); // close runWithTracker IIFE (inside withPaidRun); typed so Next's route validator sees Promise<NextResponse>
 }
 

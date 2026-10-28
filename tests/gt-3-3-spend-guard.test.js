@@ -443,7 +443,7 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     assert.match(run, /result = await scanRepo\(owner, repo, tier \|\| "quick", !isAdmin\)/);
     assert.match(run, /await withPaidRun\(paid, \(\) => runEngineForTier\(/);
     assert.equal((run.match(/scanRepo\(/g) || []).length, 2, 'one definition, one call');
-    assert.match(read('website/app/api/scan/fix/route.ts'), /withPaidRun\(!isAdmin, \(\) => runWithTracker\(/);
+    assert.match(read('website/app/api/scan/fix/route.ts'), /withPaidRun<NextResponse>\(!isAdmin, \(\) => \(runWithTracker\(/);
     const worker = read('website/app/lib/scan-worker.js');
     assert.match(worker, /paidRun = Boolean\(allowance\.allowed\)/);
     assert.match(worker, /withPaidRun\(paidRun, \(\) => scanForAudience\(job, \(\) => runScan\(repoUrl, scanTier/);
