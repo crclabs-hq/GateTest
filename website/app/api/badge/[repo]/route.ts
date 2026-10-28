@@ -21,7 +21,10 @@ import { scoreToGrade } from "../../../lib/badge-svg";
 const { FREE_TIER } = require("@/app/lib/scan-claim") as { FREE_TIER: string };
 // A scan with no stored score was cut short, ran a fallback subset or was
 // report-only (GT-F.15): the badge says so, never a letter.
-const { ungradedBadgeText } = require("@/app/lib/gate-verdict") as { ungradedBadgeText: () => string };
+const { ungradedBadgeText, storedGradeWithheldOf } = require("@/app/lib/gate-verdict") as {
+  ungradedBadgeText: () => string;
+  storedGradeWithheldOf: (row: { score: number | null; results: unknown }) => string | null;
+};
 
 export const dynamic = "force-dynamic";
 
@@ -69,7 +72,7 @@ export async function GET(req: NextRequest) {
   try {
     const sql = getDb();
     const rows = await sql`
-      SELECT score FROM scans
+      SELECT score, results FROM scans
       WHERE repo_url LIKE ${"%" + repo}
         AND status = 'completed'
         AND tier <> ${FREE_TIER}
@@ -78,7 +81,9 @@ export async function GET(req: NextRequest) {
     `;
     if (rows.length > 0) {
       score = (rows[0].score as number | null) ?? null;
-      ungraded = score === null;
+      // A row stored before GT-F.15 kept the number of a cut scan: judged by
+      // what the row stores (GT-F.84), never by the number alone.
+      ungraded = storedGradeWithheldOf({ score, results: rows[0].results }) !== null;
     }
   } catch {
     // error-ok — DB not available — show "not scanned"
