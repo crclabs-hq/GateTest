@@ -31,6 +31,10 @@ interface ScanRecord {
   tier: string;
   status: string;
   score: number | null;
+  /** Set when this scan may not wear a score: it was cut short, partial or report-only (GT-F.84). */
+  grade_withheld?: string | null;
+  /** The words for it, from the engine's own labels (gate-verdict.js). */
+  grade_withheld_text?: string | null;
   duration_ms: number | null;
   tier_price_usd: string | null;
   summary: string | null;
@@ -267,6 +271,7 @@ export default function Dashboard() {
                     <div className="flex items-center gap-4 text-xs text-muted">
                       <span>{scan.tier} scan</span>
                       {scan.score != null && <span>Score: {scan.score}</span>}
+                      {scan.grade_withheld && <span>Not graded: {scan.grade_withheld_text}</span>}
                       {scan.duration_ms && (
                         <span>{(scan.duration_ms / 1000).toFixed(1)}s</span>
                       )}

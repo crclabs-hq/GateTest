@@ -40,6 +40,10 @@ import { migrations } from "./migrations";
 import { authFlaws } from "./auth-flaws";
 import { flakyTests } from "./flaky-tests";
 import { mutationAnalysis } from "./mutation-analysis";
+// The one definition of the "time budget ran out" skip reason: a stored scan
+// row is judged cut by it (gate-verdict.js storedGradeWithheldOf, GT-F.84).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { BUDGET_SKIP_REASON } = require("../gate-verdict") as { BUDGET_SKIP_REASON: string };
 
 export type { ModuleRunner, ModuleContext, RepoFile, ModuleOutput } from "./types";
 export { TIERS } from "./types";
@@ -135,7 +139,7 @@ export async function runTier(
         checks: 0,
         issues: 0,
         duration: 0,
-        skipped: "scan time budget exceeded",
+        skipped: BUDGET_SKIP_REASON,
       };
     }
     try {

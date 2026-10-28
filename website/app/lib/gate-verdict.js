@@ -51,7 +51,7 @@
 
 // ONE definition of the budget-cut sentence and the state names: the engine's
 // own gate-status.js (the console banner and the CLI summary use the same).
-const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES } = require('../../../src/core/gate-status.js');
+const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
 const ENFORCING_MODES = new Set(['strict', 'admin']);
 
@@ -180,6 +180,61 @@ function scoreForStorage(scanResult) {
   if (gradeWithheldOf(scanResult)) return null;
   const issues = Number(scanResult && scanResult.totalIssues) || 0;
   return issues === 0 ? 100 : Math.max(0, 100 - issues * 5);
+}
+
+/**
+ * Why a STORED scan row may not wear a letter grade or a score, or null when
+ * it may (GT-F.84). GT-F.15 made the write path store `score = null` for a cut,
+ * report-only or fallback scan; a row stored BEFORE that kept the number
+ * (`100 - 5 * issues`) and so kept its letter on every badge until the next
+ * scan. The read path asks this instead of trusting the number alone.
+ *
+ * What a `scans` row stores is `score`, `results` (each module's envelope) and
+ * `modules_run` — not the engine's verdict (`engineMeta` lives in Stripe
+ * metadata and the queue, never on the row). So an old row is judged by what
+ * survives in it, and only by that:
+ *   - `score` null            the write path withheld it (GT-F.15 and later)
+ *   - the row carries a verdict (`engine`, `engineMeta`, `partial`) -> the one
+ *                              `gradeWithheldOf` answer
+ *   - `results` is an empty array  zero modules ran: nothing was checked,
+ *                              whatever number was stored (an empty scan was 100)
+ *   - a module skipped for BUDGET_SKIP_REASON  the time budget cut it; all of
+ *                              them is NOT_CHECKED, some is PARTIAL
+ * Pass `status` when the row has one: a pending or failed row is never "cut".
+ * A row whose `results` is missing or unreadable, or whose modules all ran,
+ * cannot be told from a full scan and keeps its grade: an old in-memory-
+ * fallback or `engine: cli` budget cut that stored no skip mark is not
+ * recoverable from the row, and withholding every old grade would be wrong in
+ * the other direction (the full scan's letter is unchanged).
+ *
+ * @param {{status?: string, score?: number|null, results?: unknown, engine?: string, engineMeta?: object, partial?: object}} row
+ * @returns {'PARTIAL'|'NOT_CHECKED'|'REPORT_ONLY'|null}
+ */
+function storedGradeWithheldOf(row) {
+  if (!row) return null;
+  // A pending or failed scan has no score because it has no result, not because
+  // it was cut: only a completed row can be a cut one.
+  if (row.status !== undefined && row.status !== 'completed') return null;
+  const fromVerdict = gradeWithheldOf(row);
+  if (fromVerdict) return fromVerdict;
+  if (row.score === null || row.score === undefined) return 'NOT_CHECKED';
+  if (!Array.isArray(row.results)) return null;
+  if (row.results.length === 0) return 'NOT_CHECKED';
+  const cut = row.results.filter((m) => m && m.skipped === BUDGET_SKIP_REASON).length;
+  if (cut === 0) return null;
+  return cut === row.results.length ? 'NOT_CHECKED' : 'PARTIAL';
+}
+
+/**
+ * The score a surface may show for a stored scan row: the stored number, or
+ * null when `storedGradeWithheldOf` says the row may not wear one.
+ *
+ * @param {{status?: string, score?: number|null, results?: unknown}} row
+ * @returns {number|null}
+ */
+function storedScoreForRead(row) {
+  if (!row || storedGradeWithheldOf(row)) return null;
+  return typeof row.score === 'number' ? row.score : null;
 }
 
 /**
@@ -433,4 +488,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { gradeWithheldOf, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };
+module.exports = { BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata };

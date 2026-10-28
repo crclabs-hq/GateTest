@@ -77,6 +77,16 @@ function plural(n, word) {
 }
 
 /**
+ * The reason an in-memory scan module carries when the time budget ran out
+ * before it started (website/app/lib/scan-modules/index.ts writes it). It is
+ * the one mark of a cut that survives in a STORED scan row: `scans.results`
+ * keeps each module's envelope, not the engine's verdict, so a row stored
+ * before GT-F.15 withheld the score at write is told apart by this reason
+ * (gate-verdict.js `storedGradeWithheldOf`). One definition, imported.
+ */
+const BUDGET_SKIP_REASON = 'scan time budget exceeded';
+
+/**
  * Did the --budget cut this run, and how far? `'PARTIAL'` (some modules never
  * started), `'NOT_CHECKED'` (none did) or null — from the budget numbers, so
  * it holds whatever verdict the engine reached. A summary with no budget
@@ -238,6 +248,6 @@ function emptyScanVerdictLine(summary) {
 }
 
 module.exports = {
-  resolveGateStatus, cutStatusOf, presentedGateStatus, gradeWithheldReason,
+  resolveGateStatus, cutStatusOf, presentedGateStatus, gradeWithheldReason, BUDGET_SKIP_REASON,
   budgetVerdictSentence, budgetBannerLines, modulesLine, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES,
 };
