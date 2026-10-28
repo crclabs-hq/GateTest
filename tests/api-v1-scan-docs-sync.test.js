@@ -173,52 +173,53 @@ describe("GT-F.83: the API docs page documents the same keys", () => {
   });
 });
 
-// Mode B (inline files[]) goes through runScanDirect, which keeps only
-// {modules, totalIssues} and drops engineUsed / engineMeta. So a successful
-// Mode B response has no `engine` and always `partial: null`, even when a
-// fallback or a budget cut ran. The docs must say so on both rows, or a client
-// reads a Mode B result as a clean run (tracked in GT-3.12). If the executor
-// starts threading engineMeta through, the positive control below goes red and
-// the caveat is retired deliberately, in the same commit.
-describe("GT-F.83: both docs carry the Mode B caveat on partial and engine", () => {
+// Mode B (inline files[]) goes through runScanDirect. It used to keep only
+// {modules, totalIssues} and drop engineUsed / engineMeta, so a Mode B response
+// had no `engine` and always `partial: null`, and both docs said so (GT-F.83,
+// tracked in GT-3.12). GT-3.12 part 2 threads both through, so Mode B reports
+// them like Mode A and the caveat is retired from both docs, here, in the same
+// commit. The positive control below goes red if the executor drops them again.
+describe("GT-F.83: Mode B reports engine and partial, and neither doc says otherwise", () => {
   const plain = (cell) => cell.replace(/<[^>]*>/g, "").replace(/[`*]/g, "").replace(/&ldquo;|&rdquo;/g, '"').replace(/\s+/g, " ");
   const md = mdFields(read("docs/api/v1.md"));
   const tsx = tsxFields(read("website/app/docs/api/page.tsx"));
   const cells = { "docs/api/v1.md": md, "docs/api/page.tsx": tsx };
 
-  test("positive control: runScanDirect really drops the engine and the budget cut today", () => {
+  test("positive control: runScanDirect returns the engine and its verdict, so Mode B can be partial", () => {
     const exec = read("website/app/lib/scan-executor.ts");
     const direct = exec.slice(exec.indexOf("export async function runScanDirect"), exec.indexOf("// gitlab.com"));
-    assert.match(direct, /const \{ modules, totalIssues \} = await runEngineForTier/);
-    assert.ok(!/engine:|engineMeta/.test(direct), "runScanDirect now returns engine/engineMeta: retire the Mode B caveat from both docs and this test");
+    assert.match(direct, /const \{ modules, totalIssues, engineUsed, engineMeta \} = await runEngineForTier/);
+    assert.match(direct, /engine: engineUsed,\s+engineMeta,/);
   });
 
   for (const [name, rows] of Object.entries(cells)) {
-    test(`${name}: partial says Mode B null means "not reported", not "not cut"`, () => {
+    test(`${name}: partial no longer says Mode B does not report it`, () => {
       const row = plain(rows.get("partial"));
-      assert.match(row, /Mode B \(inline files\[\]\)/);
-      assert.match(row, /partial: null means "not reported", not "not cut"/);
-      assert.match(row, /unverified/);
-      assert.match(row, /GT-3\.12/);
+      assert.doesNotMatch(row, /Mode B \(inline files\[\]\) does not report/);
+      assert.doesNotMatch(row, /not reported/);
+      assert.doesNotMatch(row, /unverified/);
+      assert.doesNotMatch(row, /GT-3\.12/);
     });
-    test(`${name}: engine says a Mode B response carries no engine and is unverified`, () => {
+    test(`${name}: engine no longer says a Mode B response carries no engine`, () => {
       const row = plain(rows.get("engine"));
-      assert.match(row, /Mode B \(inline files\[\]\)/);
-      assert.match(row, /does not report the engine/);
-      assert.match(row, /unverified/);
-      assert.match(row, /GT-3\.12/);
+      assert.doesNotMatch(row, /does not report the engine/);
+      assert.doesNotMatch(row, /unverified/);
+      assert.doesNotMatch(row, /GT-3\.12/);
+      assert.match(row, /absent/);
     });
   }
 
-  test("control: the Mode A wording is still there (the caveat did not replace it)", () => {
+  test("control: the repository-scan wording is still there, and the checked row names both modes", () => {
     for (const rows of Object.values(cells)) {
       assert.match(plain(rows.get("partial")), /Mode A/);
       assert.match(plain(rows.get("partial")), /never a pass/);
+      assert.match(plain(rows.get("checked")), /Mode A \(repo_url\) and Mode B \(files\[\]\) both report it/);
     }
   });
 
-  test("positive control: a docs row without the caveat is rejected", () => {
-    const stripped = plain(md.get("partial")).replace(/Mode B/g, "");
-    assert.doesNotMatch(stripped, /Mode B \(inline files\[\]\)/);
+  test("positive control: a docs row that still carried the caveat is rejected", () => {
+    const caveat = 'Mode B (inline files[]) does not report this: there partial: null means "not reported"';
+    assert.match(caveat, /not reported/);
+    assert.doesNotMatch(plain(md.get("partial")), /not reported/);
   });
 });

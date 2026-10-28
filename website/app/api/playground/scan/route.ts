@@ -33,6 +33,14 @@ import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
 
+// GT-3.12 — a free scan the time budget cut short has no grade and says so
+// (`partial`, `checked`); the one definition and sentence are gate-verdict.js.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const gateVerdict = require("@/app/lib/gate-verdict") as {
+  partialSummaryOf: (r: unknown) => { status: "PARTIAL" | "NOT_CHECKED"; sentence: string } | null;
+  checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
+};
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -49,14 +57,14 @@ const freeSuite = require("@/app/lib/free-suite") as {
   FREE_SUITE_TIER: string;
   tallyBands: (findings: PreviewFinding[]) => Record<SeverityBand, number>;
   describeFreeRun: (
-    run: { modules: Array<{ name: string; status?: string; skipped?: unknown }>; engineUsed: string },
+    run: { modules: Array<{ name: string; status?: string; skipped?: unknown }>; engineUsed: string; engineMeta?: Record<string, unknown> },
     catalogue: typeof MODULE_CATEGORIES,
     totalModules: number
   ) => { freeModules: number; engineNote: string | null; upgradeNote: string };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanGrade = require("@/app/lib/scan-grade") as {
-  computeScanGrade: (input: { modules: Array<{ name?: string; status?: string }>; counts: Record<SeverityBand, number>; engineUsed?: string }) => {
+  computeScanGrade: (input: { modules: Array<{ name?: string; status?: string }>; counts: Record<SeverityBand, number>; engineUsed?: string; cut?: { status: string; sentence?: string } | null }) => {
     score: number | null;
     grade: string;
     gradeColor: string;
@@ -132,8 +140,9 @@ export async function POST(req: NextRequest) {
     modules: result.modules,
   });
   const counts = freeSuite.tallyBands(findings);
-  const verdict = scanGrade.computeScanGrade({ modules: result.modules, counts, engineUsed });
-  const ran = freeSuite.describeFreeRun({ modules: result.modules, engineUsed }, MODULE_CATEGORIES, totalModuleCount());
+  const partial = gateVerdict.partialSummaryOf(result);
+  const verdict = scanGrade.computeScanGrade({ modules: result.modules, counts, engineUsed, cut: partial });
+  const ran = freeSuite.describeFreeRun({ modules: result.modules, engineUsed, engineMeta: result.engineMeta }, MODULE_CATEGORIES, totalModuleCount());
   const topFindings = findings.slice(0, 8);
 
   // The commit this scan read. Never guessed — a failure leaves it null and
@@ -174,6 +183,10 @@ export async function POST(req: NextRequest) {
     suite:           freeSuite.FREE_SUITE_LABEL,
     engine:          result.engine ?? null,
     engineNote:      ran.engineNote,
+    // The budget cut (null for a full run) and how much of the suite this
+    // vouches for; a cut run carries no grade (GT-3.12).
+    partial,
+    checked:         gateVerdict.checkedOf(result),
     modules:         result.modules,
     totalModules:    result.totalModules,
     freeModules:     ran.freeModules,

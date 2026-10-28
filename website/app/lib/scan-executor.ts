@@ -20,6 +20,13 @@ import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSum
 import { changedLines, lineInChange } from "./changed-lines";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 
+// The verdict and budget numbers a paid scan stores as payment-intent metadata
+// (GT-3.12), from the one definition in gate-verdict.js.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { gateMetadataParams } = require("./gate-verdict") as {
+  gateMetadataParams: (engineMeta: unknown) => Record<string, string>;
+};
+
 /** Safe set of tier names — anything outside this set falls back to "quick". */
 const KNOWN_TIERS = new Set(Object.keys(TIERS));
 
@@ -55,6 +62,8 @@ interface ScanModuleResult {
   /** Token counts behind costUsd, when the provider reported them (usage meter). */
   tokensIn?: number;
   tokensOut?: number;
+  /** On a module the time budget never started (`skipped` = BUDGET_SKIP_REASON): the budget in seconds. */
+  budgetSeconds?: number;
 }
 
 export interface ScanResult {
@@ -169,7 +178,7 @@ export async function runScanDirect(
   const capped = files.slice(0, CLI_ENGINE_TIERS.has(normalisedTier) ? ENGINE_MAX_FILES : QUICK_MAX_FILES);
   const filePaths = capped.map((f) => f.path);
 
-  const { modules, totalIssues } = await runEngineForTier({
+  const { modules, totalIssues, engineUsed, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner: projectName || "direct",
     repo: projectName || "upload",
@@ -187,6 +196,10 @@ export async function runScanDirect(
     totalFixed: 0,
     duration: Date.now() - startTime,
     authSource: "direct",
+    // Which engine ran and its verdict / budget cut, so a Mode B response says
+    // `engine` and an honest `partial`, the same as a repo scan (GT-3.12).
+    engine: engineUsed,
+    engineMeta,
   };
 }
 
@@ -217,8 +230,7 @@ async function runGitlabScan(
   projectPath: string,
   ref: string,
   tier: string,
-  startTime: number,
-  enforceBudget = false
+  startTime: number
 ): Promise<ScanResult> {
   const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
@@ -267,7 +279,6 @@ async function runGitlabScan(
     files,
     fileContents,
     deadlineMs,
-    enforceBudget,
   });
 
   return {
@@ -298,12 +309,9 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; baseRef?: string; enforceBudget?: boolean } = {}
+  opts: { ref?: string; baseRef?: string } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
-  // Queue-worker callers set this so a scan past HOSTED_SCAN_BUDGET_MS stops
-  // starting modules and reports the rest not checked (GT-3.1). Others don't.
-  const enforceBudget = opts.enforceBudget === true;
   // Scan the commit that was pushed, not whatever HEAD is by the time the
   // worker gets to the job — a status posted on SHA X must describe SHA X.
   const ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
@@ -319,7 +327,7 @@ export async function runScan(
     if (!projectPath || !projectPath.includes("/")) {
       return emptyResult(startTime, "Invalid gitlab.com repository URL (expected gitlab.com/<group>[/<subgroup>...]/<project>)");
     }
-    return runGitlabScan(projectPath, ref, tier, startTime, enforceBudget);
+    return runGitlabScan(projectPath, ref, tier, startTime);
   }
 
   // Accept Gluecron URLs first; fall back to GitHub URLs so customer-supplied
@@ -422,7 +430,6 @@ export async function runScan(
     fileContents,
     token,
     deadlineMs,
-    enforceBudget,
   });
   if (engineTier && engineUsed !== "cli") {
     // eslint-disable-next-line no-console
@@ -536,6 +543,9 @@ export async function runScanJob(params: {
       "metadata[scan_duration]": String(result.duration),
       "metadata[scan_completed]": new Date().toISOString(),
       "metadata[modules_list]": result.modules.map((m) => m.name).join(","),
+      // The engine's verdict and the budget cut, so /api/scan/status keeps
+      // saying "partial" / "not checked" for this paid scan (GT-3.12).
+      ...gateMetadataParams(result.engineMeta),
     });
 
     const chunks: string[] = [];
@@ -573,12 +583,21 @@ export async function runScanJob(params: {
       // A budget-cut, fallback or report-only scan stores NO score: both badge
       // routes read this column and would print a letter over a subset (GT-F.15).
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { scoreForStorage } = require("./gate-verdict") as { scoreForStorage: (r: unknown) => number | null };
+      const { scoreForStorage, partialSentence, deferredModulesForStorage } = require("./gate-verdict") as {
+        scoreForStorage: (r: unknown) => number | null;
+        partialSentence: (r: unknown) => string | null;
+        deferredModulesForStorage: (r: unknown) => ScanModuleResult[];
+      };
       const score = scoreForStorage(result);
       const dbStatus = result.status === "complete" && !result.error ? "completed" : "failed";
-      const resultsJson = JSON.stringify(result.modules);
+      // A cut run stores the modules the budget never started beside the ones
+      // that ran (skipped = BUDGET_SKIP_REASON), so this row says partial or
+      // not checked on its own: /api/scan/status reads its verdict from here
+      // (GT-3.12). `modules_run` below stays the ones that ran.
+      const resultsJson = JSON.stringify([...result.modules, ...deferredModulesForStorage(result)]);
       const modulesRun = result.modules.map((m) => m.name);
-      const summaryText = result.error || `${result.totalModules} modules, ${result.totalIssues} issues`;
+      const cutSentence = partialSentence(result);
+      const summaryText = result.error || `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;
       const durationMs = result.duration;
 
       await sql`UPDATE scans SET

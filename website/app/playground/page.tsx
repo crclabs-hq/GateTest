@@ -131,6 +131,9 @@ interface ScanResult {
   engine?: string | null;
   /** Why a run the engine did not judge has no grade. Null on the engine. */
   engineNote?: string | null;
+  /** The time-budget cut (gate-verdict.js partialSummaryOf): null on a full run. A cut run carries no grade. */
+  partial?: { status: "PARTIAL" | "NOT_CHECKED"; sentence?: string } | null;
+  checked?: "full" | "partial" | "not_checked";
   totalIssues: number;
   duration: number;
   healthScore: number | null;
@@ -603,6 +606,7 @@ export default function PlaygroundPage() {
           }
           addLine("info", "─────────────────────────────────");
           addLine("done", `Scan complete — ${completed.countLabel ?? `${completed.totalIssues} findings`} · ${(completed.duration / 1000).toFixed(1)}s engine time · Grade ${completed.grade}`);
+          if (completed.partial?.sentence) addLine("info", completed.partial.sentence);
           if (completed.upgradeNote) addLine("info", completed.upgradeNote);
           if (completed.engine && completed.engine !== "cli") addLine("info", `Not the engine — ${completed.engineNote ?? "a fallback scanner ran this scan; no grade is given."}`);
           if (completed.scopeLabel) addLine("info", completed.scopeLabel);
@@ -674,6 +678,9 @@ export default function PlaygroundPage() {
   // not "cli") renders as cannot-tell. A share link from before the field
   // existed carries no `engine` and renders as it always did.
   const resultNotEngine = Boolean(result && result.engine && result.engine !== "cli");
+  // A run the time budget cut short is never a pass and has no grade (GT-3.12).
+  // A result with no `partial` (a share link signed before this) is not claimed cut.
+  const resultCut = result && result.partial && (result.partial.status === "PARTIAL" || result.partial.status === "NOT_CHECKED") ? result.partial : null;
 
   const progressNow = scanProgress.progressView(progress);
 
@@ -837,6 +844,16 @@ export default function PlaygroundPage() {
                   </div>
                 )}
 
+                {/* The time budget cut this run: the engine's one sentence, no grade (GT-3.12). */}
+                {resultCut && (
+                  <div role="status" data-engine-verdict="cut" className="rounded-xl border border-border section-alt px-4 py-3 space-y-1">
+                    <p className="text-sm font-bold text-foreground">
+                      <StateGlyph state="notChecked" label={resultCut.status === "NOT_CHECKED" ? "Not checked — not a pass" : "Partial scan — not a pass"} />
+                    </p>
+                    {resultCut.sentence && <p className="text-xs text-muted">{resultCut.sentence}</p>}
+                  </div>
+                )}
+
                 {/* Health score + module grid */}
                 <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-8 items-start">
                   <GradeRing
@@ -876,7 +893,7 @@ export default function PlaygroundPage() {
                       <p className="text-xs text-muted">{result.gradeSummary}</p>
                     )}
 
-                    {result.totalModules ? (
+                    {result.totalModules && !resultCut ? (
                       <p className="text-xs text-muted">
                         {result.freeModules ?? result.modules.length} of {result.totalModules} modules ran. The rest are not in the {FREE_SUITE_LABEL}.
                       </p>
