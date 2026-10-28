@@ -74,7 +74,10 @@ function isJsonApiResponse(headers, html) {
  * @param {string} targetUrl
  * @param {{ timeoutMs?: number, fetchImpl?: typeof fetch, headers?: Record<string, string> }} [opts]
  *   `headers`: extra request headers (the CLI's same-origin --crawl-header/--crawl-cookie session)
- * @returns {Promise<{ url: string, status: number, headers: Headers, html: string, isJson: boolean } | null>}
+ * @returns {Promise<{ url: string, status: number, headers: Headers, html: string, isJson: boolean, timing: { ttfbMs: number, totalMs: number } } | null>}
+ *   `timing` (GT-D.9): wall-clock ms from sending the request to the response
+ *   headers (redirects included) and to the end of the body. One sample, taken
+ *   by this scanner; the website grade's performance category reads it.
  */
 async function fetchLivePage(targetUrl, opts = {}) {
   const timeoutMs = opts.timeoutMs || DEFAULT_FETCH_TIMEOUT_MS;
@@ -82,6 +85,7 @@ async function fetchLivePage(targetUrl, opts = {}) {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = Date.now();
     let res;
     try {
       res = await fetchImpl(targetUrl, {
@@ -92,6 +96,7 @@ async function fetchLivePage(targetUrl, opts = {}) {
     } finally {
       clearTimeout(timer);
     }
+    const ttfbMs = Date.now() - startedAt;
     const html = await res.text().catch(() => '');
     return {
       url: res.url || targetUrl,
@@ -99,6 +104,7 @@ async function fetchLivePage(targetUrl, opts = {}) {
       headers: res.headers,
       html,
       isJson: isJsonApiResponse(res.headers, html),
+      timing: { ttfbMs, totalMs: Date.now() - startedAt },
     };
   } catch {
     // error-ok — livePage stays null; affected modules report not-checked with a reason
