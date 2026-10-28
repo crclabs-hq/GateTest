@@ -625,6 +625,37 @@ DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh
 This is unchanged by pull-deploy — it is documented here only so recovery is
 not confused with something the timer does on its own.
 
+## The Tallrig env pull alongside the deploy (GT-F.95)
+
+Runtime secrets are owned by Tallrig and delivered by a second set of units
+that run next to the deploy, never inside it. The pull never builds, never
+touches git and never restarts the site itself.
+
+- **Units.** `gatetest-env-pull.service` is a oneshot running
+  `scripts/deploy/tallrig-env-pull.js`; `gatetest-env-pull.timer` fires it at
+  boot + 30 s and then every 5 minutes; `gatetest-env-pull.path` fires it when
+  the admin panel's "Pull now" touches `.pull-request`. It writes
+  `/var/lib/gatetest/unit-env/tallrig.env` only when the pulled entries changed,
+  plus a names-and-fingerprints status file.
+- **Load order in `gatetest-web@.service`.** `EnvironmentFile=` lines are read
+  `.env.local`, then `tallrig.env`, then `platform.env`; a later file wins, so
+  `platform.env` (the local panel, break-glass) stays last. The template
+  `Wants=` and is `After=` the pull service, so a blue/green start pulls first;
+  `Wants`, not `Requires`, so a failed pull never stops a deploy or the site.
+- **A changed pull restarts through the same path as a panel edit.**
+  `gatetest-secrets-apply.path` now watches `tallrig.env` as well as
+  `platform.env`. A change runs `secrets-apply.sh`, which takes this deploy's
+  flock (`/var/lock/gatetest-pull-deploy.lock`, waiting up to 30 minutes)
+  before `blue-green-restart.sh`, so a secrets restart and a deploy never swap
+  instances at the same time. An unchanged pull writes nothing and restarts
+  nothing, so the 5-minute timer costs the deploy nothing in the common case.
+- **Install.** `scripts/deploy/install-env-pull.sh` previews first (a
+  `--dry-run`, names only, nothing installed); `CONFIRM=1` installs and enables
+  the units. It is not part of `deploy-on-box.sh`.
+
+Runbook, reason codes, the pull budget and rollback:
+`docs/ops/tallrig-env-pull.md`.
+
 ## Rollback
 
 Disable the timer; production stops deploying itself and holds at whatever
