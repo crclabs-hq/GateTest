@@ -359,6 +359,10 @@ function storedScoreForRead(row) {
   return typeof row.score === 'number' ? row.score : null;
 }
 
+// The JSON values JS reads as falsy for a module's `crashed` stamp, as jsonb
+// literals (storedScoreReadableSql). A constant: nothing here is ever input.
+const CRASHED_FALSY_JSON = ['null', 'false', '0', '""'];
+
 /**
  * The SQL twin of `storedScoreForRead` (GT-F.90): a boolean expression that is
  * true for a `scans` row whose stored score may be READ (or averaged) and false
@@ -375,10 +379,26 @@ function storedScoreForRead(row) {
  *   - results is a JSON array that is empty, or holds an object whose
  *     `skipped` equals BUDGET_SKIP_REASON  withheld (nothing ran, or the
  *                                          time budget cut a module)
+ *   - results is a JSON array holding an object with a truthy `crashed`
+ *                                          withheld (GT-F.94: a module that
+ *                                          threw is neither a pass nor a
+ *                                          score; some crashed is PARTIAL, all
+ *                                          is NOT_CHECKED, both unreadable)
  *   - results missing / not an array       cannot be told from a full scan: kept
  * The engine verdict (`engine`, `engineMeta`, `partial`) is not a column, so
  * the SQL rule needs none; the JS rule reads it only when a caller supplies it
- * (the stored row never has it). tests/gt-f90-stored-score-readers.test.js
+ * (the stored row never has it).
+ *
+ * `crashed` is matched with JS truthiness, element by element, because the JS
+ * rule is `m && m.crashed`: the writer stamps a reason STRING (at most 200
+ * characters, never empty), but an old or hand-built row may carry anything,
+ * and the two rules must agree on every value. Falsy in both: absent, null,
+ * false, 0 (0.0, -0 included: jsonb compares numerics by value) and the empty
+ * string. Truthy in both: true, any other number, any non-empty string, and
+ * any object or array (an empty {} or [] is truthy in JS). Only an object
+ * element can carry the stamp: `'x'.crashed`, `7.crashed` and `[].crashed` are
+ * undefined in JS and `->` on a non-object is NULL in SQL.
+ * tests/gt-f90-stored-score-readers.test.js
  * runs both over one fixture list, and tests/heavy/stored-score-sql-pg.test.js
  * runs this text on a real PostgreSQL.
  *
@@ -389,7 +409,9 @@ function storedScoreReadableSql(alias = '') {
   if (alias !== '' && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new Error('storedScoreReadableSql: alias must be a plain identifier');
   const q = alias === '' ? '' : `${alias}.`;
   const cutMark = JSON.stringify([{ skipped: BUDGET_SKIP_REASON }]).replace(/'/g, "''");
-  const cut = `CASE WHEN jsonb_typeof(${q}results) = 'array' THEN (jsonb_array_length(${q}results) = 0 OR ${q}results @> '${cutMark}'::jsonb) ELSE false END`;
+  const falsy = CRASHED_FALSY_JSON.map((v) => `'${v}'::jsonb`).join(', ');
+  const crashed = `EXISTS (SELECT 1 FROM jsonb_array_elements(${q}results) AS gt_el(gt_v) WHERE jsonb_typeof(gt_el.gt_v) = 'object' AND gt_el.gt_v -> 'crashed' IS NOT NULL AND gt_el.gt_v -> 'crashed' NOT IN (${falsy}))`;
+  const cut = `CASE WHEN jsonb_typeof(${q}results) = 'array' THEN (jsonb_array_length(${q}results) = 0 OR ${q}results @> '${cutMark}'::jsonb OR ${crashed}) ELSE false END`;
   return `(${q}score IS NOT NULL AND (${q}status IS DISTINCT FROM 'completed' OR NOT ${cut}))`;
 }
 
