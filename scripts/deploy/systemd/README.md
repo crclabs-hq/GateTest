@@ -93,10 +93,14 @@ box pulls them with its own platform key; nothing is pushed in.
 | `gatetest-web@.service` | `Wants=` + `After=` the pull so a boot pulls first (a failed pull never stops the site), and reads `.env.local`, then `tallrig.env`, then `platform.env` (break-glass, last). |
 
 Install from the box, as root (needs `TALLRIG_ENV_PULL_KEY` in the app env file
-first; the script checks by name and refuses otherwise):
+first; the script checks by name and refuses otherwise). The first run is a
+preview: it runs `tallrig-env-pull.js --dry-run`, prints names only (what would
+be written or removed, and which `.env.local` values Tallrig would override),
+installs nothing, and stops. Re-run with `CONFIRM=1` to enable:
 
 ```bash
-sudo bash /opt/gatetest/scripts/deploy/install-env-pull.sh
+sudo bash /opt/gatetest/scripts/deploy/install-env-pull.sh            # preview, changes nothing
+sudo CONFIRM=1 bash /opt/gatetest/scripts/deploy/install-env-pull.sh  # install and enable
 ```
 
 Runbook, reason codes and rollback: `docs/ops/tallrig-env-pull.md`.
