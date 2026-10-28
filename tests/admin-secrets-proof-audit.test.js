@@ -85,3 +85,25 @@ describe('proof-on-save is audited: ok | failed | not_checked, never the value',
     assert.equal(r.liveness, 'alive');
   });
 });
+
+describe('the routes: the proof-on-save audit is wired, and only there', () => {
+  const fs = require('node:fs');
+  const API = path.join(__dirname, '..', 'website', 'app', 'api', 'admin', 'secrets', '[name]');
+  /** The argument object of every verifyOne({ ... }) call in a route source. */
+  const verifyCalls = (src) => [...src.matchAll(/verifyOne\(\{([\s\S]*?)\}\)/g)].map((m) => m[1]);
+
+  it('the PUT route passes proofAudit: who to the probe it runs after the response', () => {
+    const calls = verifyCalls(fs.readFileSync(path.join(API, 'route.ts'), 'utf8'));
+    assert.equal(calls.length, 1, 'control: the PUT route has exactly one probe call');
+    assert.match(calls[0], /\bproofAudit:\s*who\b/);
+    assert.match(calls[0], /timeoutMs:\s*PROOF_ON_SAVE_TIMEOUT_MS/, 'control: it is the proof-on-save call');
+  });
+
+  it('the manual verify route does not pass it: it writes its own `verify` row, so no double audit', () => {
+    const src = fs.readFileSync(path.join(API, 'verify', 'route.ts'), 'utf8');
+    const calls = verifyCalls(src);
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(calls[0], /proofAudit/);
+    assert.match(src, /action:\s*"verify"/);
+  });
+});

@@ -6,7 +6,8 @@
  * After the write the unit env file is re-rendered; `apply` in the answer says
  * whether that file was written (the box's path unit then restarts the web
  * instances). PUT also runs a proof-on-save liveness probe AFTER the response
- * (next/server `after`), so a slow vendor never delays or fails the save.
+ * (next/server `after`), so a slow vendor never delays or fails the save; its
+ * outcome (ok | failed | not_checked, never the value) is audited as `proof`.
  */
 
 import { NextRequest, after } from "next/server";
@@ -45,7 +46,7 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
   }
   const apply = await applyNow({ store, unitEnvFile: paths().unitEnvFile, allowRemoving: [], ctx: who });
   after(async () => {
-    await verifyOne({ store, name, runtimeEnv: process.env, timeoutMs: PROOF_ON_SAVE_TIMEOUT_MS });
+    await verifyOne({ store, name, runtimeEnv: process.env, timeoutMs: PROOF_ON_SAVE_TIMEOUT_MS, proofAudit: who });
   });
   return noStoreJson({
     ok: true,
