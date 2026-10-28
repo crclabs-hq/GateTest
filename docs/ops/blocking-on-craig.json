@@ -269,11 +269,21 @@
                     },
                     {
                               "id": "d-ar-app-permission-gaps",
-                              "title": "Add Actions read and write to the GateTest GitHub App (D-AR, decided 'lets go with 1 & 2')",
+                              "title": "Set the GateTest GitHub App's Actions permission to Read-only (D-AR, decided 'lets go with 1 & 2')",
                               "since": "2026-10-27",
-                              "unblocks": "GT-F.87: the customer-facing ci-fix flow reads a customer's failed workflow run and dispatches the fix workflow with the App installation token. The code declares the scope in src/core/github-app-permissions.js (listing and install page in the same commit); until the App itself has it, scripts/marketplace-preflight.js reports the live App short of the declared scope, and those calls get a 403 on customer repos.",
-                              "step": "github.com/settings/apps → GateTest (App 3766251) → Permissions & events → Repository permissions → Actions: Read and write → Save changes. GitHub then asks each existing installation to accept the new permission; until a customer accepts, the ci-fix flow on their repo falls back to the operator token or reports not checked.",
+                              "unblocks": "GT-F.87 (merged in PR 7302, f153660a): the remote AI fixer reads a customer's failed workflow run, its jobs and logs with the App installation token. The code declares actions: read in src/core/github-app-permissions.js (listing, install page and checklist row 2d agree). Until the live App has it, those reads get a 403 on customer repos; scripts/marketplace-preflight.js does not yet catch a missing read scope (GT-F.92).",
+                              "step": "github.com/settings/apps → GateTest (App 3766251) → Permissions & events → Repository permissions → Actions: Read-only → Save changes. GitHub then asks each existing installation to accept the new permission.",
                               "where": "https://github.com/settings/apps (App 3766251)",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "operator-github-token-for-ci-fix",
+                              "title": "Make sure the production box has an operator GitHub token for the ci-fix dispatch",
+                              "since": "2026-10-28",
+                              "unblocks": "After PR 7302 (D-AR part 1) the /api/scan/ci-fix workflow dispatch uses only GATETEST_GITHUB_TOKEN or GITHUB_TOKEN; without one it answers 503 not_checked (and GT-F.91: the webhook does not surface that yet). The old App-token fallback is gone.",
+                              "step": "On the box, confirm /opt/gatetest/website/.env.local has GITHUB_TOKEN or GATETEST_GITHUB_TOKEN (the route reads GITHUB_TOKEN first) set to a token that can dispatch workflows on crclabs-hq/GateTest, then restart gatetest-web. Never paste the value into chat.",
+                              "where": "Tallrig box env file (keyboard to env file only)",
                               "priority": 2,
                               "done": false
                     }
