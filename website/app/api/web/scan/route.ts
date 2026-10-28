@@ -17,6 +17,10 @@
  *                       failures. The "real conflict" findings that
  *                       static probing can't see.
  *
+ * Every result also carries `siteGrade` (GT-D.9): an A-F grade over four
+ * categories (security headers, TLS, accessibility, performance) from
+ * site-grade.js, or grade:null with the categories that were not checked.
+ *
  * Free preview returns the top 3 highest-signal clusters plus a
  * health-score verdict (0-100). Full report unlocks once payment is
  * captured.
@@ -77,6 +81,17 @@ const { RUNTIME_REASONS, DISPATCH_FAILED_PREFIX, runtimeNotRunExplanation, markR
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
+
+// GT-D.9: the website grade. ONE rubric (site-grade.js) and ONE TLS probe,
+// imported by this route and by the stream route so they cannot disagree.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { gradeScan } = require("@/app/lib/site-grade") as {
+  gradeScan: (scan: { results: unknown[]; livePage: unknown; tls: unknown; targetUrl: string }) => Record<string, unknown>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { probeTls } = require("@/app/lib/site-grade-probe") as {
+  probeTls: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ status: string; reason?: string }>;
+};
 
 const _webScanLimiter = dbLimiter({ namespace: "web-scan", preset: "webScan", failMode: "open" });
 
@@ -291,6 +306,10 @@ export async function POST(req: NextRequest) {
   const cryptoMod = require("crypto") as typeof import("crypto");
   const scanId = `scn_${cryptoMod.randomBytes(9).toString("hex")}`;
 
+  // GT-D.9: the TLS handshake the website grade reads, started now so it runs
+  // beside the suite and adds no wall-clock of its own. It never rejects.
+  const tlsProbePromise = probeTls(targetUrl, { timeoutMs: Math.min(6_000, perPageMs) });
+
   // Start the live HTTP header probe concurrently with the static suite scan.
   // probeUrl() makes a real GET to the target URL and inspects the actual
   // response headers — HSTS, CSP, cookie flags, info-disclosure, CORS misconfig.
@@ -413,6 +432,7 @@ export async function POST(req: NextRequest) {
 
   // Await the concurrent live probe and fold its findings in with the static ones.
   const liveProbeFindings = await deadline.raceOr(liveProbePromise, []);
+  const tlsResult = await deadline.raceOr(tlsProbePromise, { status: "unreachable", reason: "the scan time budget ran out first" });
   const allFindings: WebFinding[] = [];
   for (const r of summary.results || []) {
     if (!Array.isArray(r.checks)) continue;
@@ -522,6 +542,9 @@ export async function POST(req: NextRequest) {
   if (runtimeGate.status === "unavailable") moduleCoverage = markRuntimeNotChecked(moduleCoverage, runtimeGate.reason);
 
   const healthScore = computeHealthScore(clusterResult.clusters, moduleCoverage);
+  // GT-D.9: graded from the same module results the Health Score reads, plus the
+  // handshake awaited above. A spent budget is a not-checked TLS category, never a pass.
+  const siteGrade = gradeScan({ results: summary.results || [], livePage, tls: tlsResult, targetUrl });
   // Issue #648 item 4: check NAMES for the four live-URL modules are free —
   // only the fix guidance (findings[].body) stays behind the paywall below.
   const moduleChecks = deriveFreeCheckNames(summary.results || [], LIVE_URL_MODULES);
@@ -554,6 +577,9 @@ export async function POST(req: NextRequest) {
       grade: healthScore.grade,
       summary: healthScore.summary,
     },
+    // GT-D.9 (additive): the A-F website grade, or grade:null with the
+    // categories that were not checked and why. Rides in the `?s=` permalink.
+    siteGrade,
     totalFindings: allFindings.length,
     totalClusters: clusterResult.clusters.length,
     errorCount: clusterResult.clusters.filter((c) => c.severity === "error").length,
