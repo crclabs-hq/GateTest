@@ -5,7 +5,6 @@
  */
 
 import https from "https";
-import { PAID_TIERS } from "./types";
 import type { ModuleRunner, ModuleContext, ModuleOutput, RepoFile } from "./types";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -20,15 +19,17 @@ const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anth
 // caller (Usage Doctrine Meter 3, rule 9), EXCEPT on a paid tier: a customer who
 // paid for Full, Scan+Fix or Forensic gets the review they paid for, the ceiling
 // never takes it away, and their spend is never booked on the server account
-// (it would pause chat, medic and watches). The tier comes from `runTier`; a
-// missing or unknown tier is read as unpaid, so it is gated. At the ceiling only
+// (it would pause chat, medic and watches). "Paid" is the server-set
+// `isPaidRun()` (verified payment or paid entitlement), never a tier name or a
+// ctx field; every other run is unpaid, so it is gated and booked. At the ceiling only
 // the AI step is skipped; the deterministic modules of the same scan still run
 // (Forbidden #25).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { checkServerSpend, recordServerSpend, describeNotChecked } = require("../server-spend-guard") as {
+const { checkServerSpend, recordServerSpend, describeNotChecked, isPaidRun } = require("../server-spend-guard") as {
   checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; reason: string }>;
   recordServerSpend: (opts: { route: string; model: string; inputTokens: number; outputTokens: number }) => Promise<{ recorded: boolean; reason?: string }>;
   describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
+  isPaidRun: () => boolean;
 };
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this call
@@ -162,7 +163,7 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
     return { checks: 0, issues: 0, details: [], skipped: "No eligible source files for AI review" };
   }
 
-  const paid = typeof ctx.tier === "string" && PAID_TIERS.has(ctx.tier);
+  const paid = isPaidRun();
   if (!paid) {
     const spendCheck = await checkServerSpend({});
     if (!spendCheck.allowed) {

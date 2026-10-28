@@ -234,6 +234,26 @@ function isAutomaticFixCaller({ isAdmin, headers } = {}) {
   return headers.get(AUTOMATIC_CALLER_HEADER) === WATCH_AUTO_FIX_CALLER;
 }
 
+// Whether the run in progress is a verified PAID run. Set only by server code,
+// after payment (or a paid entitlement) has been verified, with `withPaidRun`;
+// it travels with the async call stack, so nothing a caller puts in a request
+// body, header or module context can set it. Every run that is not wrapped,
+// whatever its tier name, is unpaid: it is gated by the daily ceiling and its
+// spend is booked (Meter 3, rule 9). A paid run is never gated by, or booked
+// on, the ceiling: the customer gets what they paid for, on their own budget.
+const paidRun = new (require('node:async_hooks').AsyncLocalStorage)();
+
+/** Run `fn` as a paid run (`paid === true`) or explicitly as an unpaid one. */
+function withPaidRun(paid, fn) {
+  return paidRun.run({ paid: paid === true }, fn);
+}
+
+/** True only inside `withPaidRun(true, …)`. */
+function isPaidRun() {
+  const store = paidRun.getStore();
+  return Boolean(store) && store.paid === true;
+}
+
 // What has already been booked for one fix run (keyed by its budget tracker),
 // so the normal path and the outer BUDGET_EXCEEDED catch of the same request
 // can both call bookFixSpend without booking one snapshot twice. A later call
@@ -253,10 +273,7 @@ async function bookFixSpend({ sql, automatic, snap, model, run } = {}) {
   const input = (Number(snap.inputTokens) || 0) - prior.input;
   const output = (Number(snap.outputTokens) || 0) - prior.output;
   if (!(input > 0) && !(output > 0)) return { recorded: false, reason: 'already-booked' };
-  if (run && typeof run === 'object') {
-    bookedByRun.set(run, { calls: Number(snap.callCount), input: input + prior.input, output: output + prior.output });
-  }
-  return recordServerSpend({
+  const out = await recordServerSpend({
     sql,
     route: '/api/scan/fix',
     model,
@@ -264,6 +281,12 @@ async function bookFixSpend({ sql, automatic, snap, model, run } = {}) {
     outputTokens: Math.max(0, output),
     isCustomerKey: Boolean(snap.byok),
   });
+  // Remember what was booked only once the ledger took it, so a failed write
+  // is retried by the next call for the same run instead of being lost.
+  if (out && out.recorded && run && typeof run === 'object') {
+    bookedByRun.set(run, { calls: Number(snap.callCount), input: input + prior.input, output: output + prior.output });
+  }
+  return out;
 }
 
 module.exports = {
@@ -272,6 +295,8 @@ module.exports = {
   WATCH_AUTO_FIX_CALLER,
   isAutomaticFixCaller,
   bookFixSpend,
+  withPaidRun,
+  isPaidRun,
   checkServerSpend,
   recordServerSpend,
   describeNotChecked,

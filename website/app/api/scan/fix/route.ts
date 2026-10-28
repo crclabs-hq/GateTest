@@ -36,8 +36,9 @@ const { modelForTier, CHEAP_MODEL, needsRefusalFallback, resolveModelChoice, all
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { isAutomaticFixCaller, bookFixSpend } = require("@/app/lib/server-spend-guard") as {
+const { isAutomaticFixCaller, bookFixSpend, withPaidRun } = require("@/app/lib/server-spend-guard") as {
   isAutomaticFixCaller: (req: { isAdmin: boolean; headers?: Headers }) => boolean;
+  withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
   bookFixSpend: (opts: { run: object; automatic: boolean; snap: { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }; model: string }) => Promise<{ recorded: boolean; reason?: string }>;
 };
 import {
@@ -1507,7 +1508,12 @@ export async function POST(req: NextRequest) {
   if (tierForCap === "scan_fix" || tierForCap === "nuclear") {
     (_budgetTracker as Record<string, unknown>)._maxInvocations = MAX_AI_INVOCATIONS;
   }
-  return await runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
+  // A non-admin fix reaches here only after verifyFixPayment (or an active MCP
+  // subscription) passed, so its internal scans (workspace baseline, scanner
+  // gate) are part of what the customer paid for: a PAID run, never gated by or
+  // booked on the daily ceiling. Admin and the automatic watch fix are OUR
+  // spend: unpaid, so those scans (and their AI review) are gated and booked.
+  return await withPaidRun(!isAdmin, () => runWithTracker(_budgetTracker, async (): Promise<NextResponse> => {
 
   // Accept gluecron.com URLs first; fall back to github.com for links
   // still in customer bookmarks during the migration window.
@@ -3023,6 +3029,6 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
-  }); // close runWithTracker IIFE
+  })); // close runWithTracker IIFE (inside withPaidRun)
 }
 

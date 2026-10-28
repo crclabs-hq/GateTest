@@ -47,6 +47,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { badgeUrl, siteUrl } from '@/app/lib/site-url';
 import { runTier } from '@/app/lib/scan-modules';
+import { authenticateApiKey } from '@/app/lib/api-key';
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withPaidRun } = require('@/app/lib/server-spend-guard') as {
+  withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
+};
 import type { ModuleContext, RepoFile } from '@/app/lib/scan-modules';
 
 const ALLOWED_GENERATORS = ['v0', 'lovable', 'bolt', 'replit', 'cursor', 'copilot', 'other'];
@@ -79,13 +84,37 @@ function extractApiKey(req: NextRequest, body: Record<string, unknown>): string 
   return null;
 }
 
-async function validateApiKey(key: string): Promise<boolean> {
-  // Accept the admin password as a valid key for self-hosted / dev scenarios.
-  // In production, extend this to look up keys in a dedicated api_keys table.
+// The key tiers, lowest to highest (the same order /api/v1/scans enforces):
+// 'quick' (free), 'full' (paid), 'all' (enterprise), 'admin' (first-party).
+const TIER_ORDER: Record<string, number> = { quick: 0, full: 1, all: 2, admin: 3 };
+const SUITE_REQUIRES: Record<string, number> = { quick: 0, security: 0, full: 1 };
+
+type KeyEntitlement =
+  | { ok: true; tier: string }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Resolve what the presented key may do, against the SAME API-key store and
+ * rules /api/v1/scan uses (authenticateApiKey: hash lookup, active, not
+ * revoked). A key that is not in the store gets no scan at all: this used to
+ * accept any `gt_` plus 32 hex characters with no lookup, so anyone could run
+ * full scans on our AI key. The admin password is the one extra accepted key
+ * (self-hosted / dev); it is first-party, i.e. our own spend.
+ */
+async function resolveKeyEntitlement(key: string): Promise<KeyEntitlement> {
   const adminPw = process.env.GATETEST_ADMIN_PASSWORD;
-  if (adminPw && key === adminPw) return true;
-  // Prefix-based key format: "gt_<32+ hex chars>"
-  return /^gt_[0-9a-f]{32,}$/i.test(key);
+  if (adminPw && key === adminPw) return { ok: true, tier: 'admin' };
+  try {
+    // The shape authenticateApiKey reads: a bearer header (also covers the
+    // body `apiKey` form this route has always accepted).
+    const shim = { headers: new Headers({ authorization: `Bearer ${key}` }) } as unknown as NextRequest;
+    const auth = await authenticateApiKey(shim);
+    if (!auth.ok) return { ok: false, status: auth.status, error: auth.error };
+    return { ok: true, tier: auth.key.tier_allowed || 'quick' };
+  } catch {
+    // error-ok — the store could not answer: no scan, and the answer says so.
+    return { ok: false, status: 503, error: 'API key could not be verified right now' };
+  }
 }
 
 function normaliseFile(f: unknown): IncomingFile | null {
@@ -138,9 +167,9 @@ export async function POST(req: NextRequest) {
       { status: 401 },
     );
   }
-  const authed = await validateApiKey(apiKey);
-  if (!authed) {
-    return NextResponse.json({ ok: false, error: 'Invalid API key' }, { status: 403 });
+  const entitlement = await resolveKeyEntitlement(apiKey);
+  if (!entitlement.ok) {
+    return NextResponse.json({ ok: false, error: entitlement.error }, { status: entitlement.status });
   }
 
   // Generator name (informational only — for logging/analytics)
@@ -151,6 +180,21 @@ export async function POST(req: NextRequest) {
   // Suite
   const rawSuite = String(body.suite || 'quick');
   const suite = ALLOWED_SUITES.includes(rawSuite) ? rawSuite : 'quick';
+
+  // Suite entitlement: the same rule as /api/v1/scans (a key below the suite's
+  // tier gets 403 and no scan).
+  const keyLevel = TIER_ORDER[entitlement.tier] ?? 0;
+  if (keyLevel < (SUITE_REQUIRES[suite] ?? 0)) {
+    return NextResponse.json(
+      { ok: false, error: `This API key's tier (${entitlement.tier}) does not include the "${suite}" suite. Upgrade required.` },
+      { status: 403 },
+    );
+  }
+  // Paid means this key's own entitlement is a paid tier for the suite asked
+  // for. A free key, the admin password (our own spend) and any suite below
+  // 'full' are unpaid: their AI review is gated by, and booked on, the daily
+  // server-key ceiling.
+  const paid = suite === 'full' && (entitlement.tier === 'full' || entitlement.tier === 'all');
 
   // Files
   if (!Array.isArray(body.files) || body.files.length === 0) {
@@ -187,7 +231,7 @@ export async function POST(req: NextRequest) {
   // Run scan
   let scanResult: unknown;
   try {
-    scanResult = await runTier(suite as 'quick' | 'full', ctx);
+    scanResult = await withPaidRun(paid, () => runTier(suite as 'quick' | 'full', ctx));
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Scan failed';
     return NextResponse.json({ ok: false, error: msg }, { status: 500 });

@@ -30,6 +30,7 @@ const { loadRoute, ROOT } = require('./helpers/route-harness');
 const guard = require('../website/app/lib/server-spend-guard');
 
 const ENV_KEYS = [
+  'GATETEST_ADMIN_PASSWORD',
   'GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'CRON_SECRET', 'GITHUB_TOKEN',
   'GATETEST_GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'GATETEST_PUBLIC_BASE_URL', 'NEXT_PUBLIC_BASE_URL',
 ];
@@ -186,6 +187,21 @@ describe('only the automatic watch fix counts toward the daily total', () => {
     assert.equal(sql.usageInserts().length, 3, 'a different run is booked in full (control)');
   });
 
+  it('a failed ledger write is not remembered as booked: the next call for the run books it', async () => {
+    let failNext = true;
+    const base = makeSql();
+    const flaky = (strings, ...values) => {
+      const text = (typeof strings === 'string' ? strings : strings.join('?'));
+      if (failNext && /^\s*INSERT INTO usage_events/i.test(text.trim())) { failNext = false; return Promise.reject(new Error('db down')); }
+      return base(strings, ...values);
+    };
+    flaky.unsafe = base.unsafe;
+    const run = {};
+    assert.equal((await guard.bookFixSpend({ sql: flaky, automatic: true, snap, model: 'claude-sonnet-5', run })).recorded, false);
+    assert.equal((await guard.bookFixSpend({ sql: flaky, automatic: true, snap, model: 'claude-sonnet-5', run })).recorded, true);
+    assert.equal(base.usageInserts().length, 1, 'booked exactly once, on the retry');
+  });
+
   it('the fix route passes its tracker as the run on both booking sites', () => {
     const src = fs.readFileSync(path.join(ROOT, 'website/app/api/scan/fix/route.ts'), 'utf8');
     assert.equal((src.match(/await bookFixSpend\(\{ run: _budgetTracker, automatic: automaticCaller,/g) || []).length, 2);
@@ -333,56 +349,105 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     assert.match(out.skipped, /not checked: daily AI budget is misconfigured/);
   });
 
-  it('PAID tier at the ceiling: the review still runs, and books nothing on the server account', async () => {
+  const paidCtx = (paid, fn) => guard.withPaidRun(paid, fn);
+
+  it('a verified PAID run at the ceiling still reviews, and books nothing on the server account', async () => {
     process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
-    for (const tier of ['full', 'scan_fix', 'nuclear']) {
-      modelCalls = 0;
-      const sql = withLedger({ spentUsd: 10 });
-      const out = await aiReview({ ...ctx, tier });
-      assert.equal(modelCalls, 1, `${tier}: the customer gets the review they paid for`);
-      assert.equal(out.skipped, undefined);
-      assert.equal(out.tokensIn, 1000, `${tier}: usage still rides on the result for the customer's own meter`);
-      assert.equal(sql.usageInserts().length, 0, `${tier}: never booked on the server account`);
-      assert.equal(sql.queries.filter((q) => /FROM usage_events/i.test(q.text)).length, 0, `${tier}: the ceiling is not even consulted`);
+    const sql = withLedger({ spentUsd: 10 });
+    const out = await paidCtx(true, async () => {
+      await Promise.resolve(); // the flag survives async boundaries
+      return aiReview(ctx);
+    });
+    assert.equal(modelCalls, 1, 'the customer gets the review they paid for');
+    assert.equal(out.skipped, undefined);
+    assert.equal(out.tokensIn, 1000, 'usage still rides on the result for the customer\'s own meter');
+    assert.equal(sql.usageInserts().length, 0, 'never booked on the server account');
+    assert.equal(sql.queries.filter((q) => /FROM usage_events/i.test(q.text)).length, 0, 'the ceiling is not even consulted');
+  });
+
+  it('every run that is not verified paid is gated at the ceiling, whatever its tier name or ctx claims (control)', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    const claims = [undefined, 'full', 'scan_fix', 'nuclear', 'quick', 'watch', 'playground', 'paid'];
+    for (const tier of claims) {
+      for (const run of [(f) => f(), (f) => paidCtx(false, f)]) {
+        modelCalls = 0;
+        const sql = withLedger({ spentUsd: 10 });
+        const out = await run(() => aiReview({ ...ctx, tier, paid: true }));
+        assert.equal(modelCalls, 0, String(tier));
+        assert.match(out.skipped, new RegExp(NOT_CHECKED_TEXT), String(tier));
+        assert.equal(sql.usageInserts().length, 0, String(tier));
+      }
     }
   });
 
-  it('FREE, WATCH and PLAYGROUND runs at the ceiling are skipped as not checked (control)', async () => {
+  it('paid is only what withPaidRun(true) set: a non-boolean truthy value and an inner unpaid run are unpaid', async () => {
     process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
-    for (const tier of ['quick', 'quick_shadow', 'deterministic', 'watch', 'playground']) {
-      modelCalls = 0;
-      const sql = withLedger({ spentUsd: 10 });
-      const out = await aiReview({ ...ctx, tier });
-      assert.equal(modelCalls, 0, tier);
-      assert.match(out.skipped, new RegExp(NOT_CHECKED_TEXT), tier);
-      assert.equal(sql.usageInserts().length, 0, tier);
-    }
+    withLedger({ spentUsd: 10 });
+    assert.equal(guard.isPaidRun(), false);
+    assert.equal(await guard.withPaidRun('yes', async () => guard.isPaidRun()), false);
+    assert.equal(await guard.withPaidRun(true, async () => guard.isPaidRun()), true);
+    assert.equal(await guard.withPaidRun(true, () => guard.withPaidRun(false, async () => guard.isPaidRun())), false);
   });
 
-  it('an UNKNOWN or missing tier is gated, and an unpaid run under the ceiling is booked (control)', async () => {
+  it('an unpaid run under the ceiling is still booked (control)', async () => {
     process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
-    for (const tier of [undefined, '', 'platinum', 'FULL', 42]) {
-      modelCalls = 0;
-      withLedger({ spentUsd: 10 });
-      const out = await aiReview({ ...ctx, tier });
-      assert.equal(modelCalls, 0, String(tier));
-      assert.match(out.skipped, new RegExp(NOT_CHECKED_TEXT), String(tier));
-    }
-    modelCalls = 0;
     const sql = withLedger({ spentUsd: 1 });
-    await aiReview({ ...ctx, tier: 'quick' });
+    await aiReview(ctx);
     assert.equal(modelCalls, 1);
-    assert.equal(sql.usageInserts().length, 1, 'an unpaid run under the ceiling is still booked');
+    assert.equal(sql.usageInserts().length, 1);
   });
 
-  it('runTier tells each module its own tier; a caller\'s ctx.tier claim never wins, and an unknown tier reads as quick', async () => {
-    const { runTier, MODULES } = loadRoute('website/app/lib/scan-modules/index.ts', {});
-    const seen = [];
-    MODULES.syntax = async (c) => { seen.push(c.tier); return { checks: 1, issues: 0, details: [] }; };
-    await runTier('full', ctx);
-    await runTier('quick', { ...ctx, tier: 'full' });
-    await runTier('platinum', ctx);
-    assert.deepEqual(seen, ['full', 'quick', 'quick']);
+  it('through runTier("full"): unwrapped is gated while the deterministic modules still run; wrapped as paid it reviews', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    const { runTier } = loadRoute('website/app/lib/scan-modules/index.ts', {});
+    withLedger({ spentUsd: 10 });
+    const unpaid = await runTier('full', ctx);
+    const ai = unpaid.modules.find((m) => m.name === 'aiReview');
+    assert.equal(ai.status, 'skipped');
+    assert.match(ai.skipped, new RegExp(NOT_CHECKED_TEXT));
+    assert.ok(unpaid.modules.filter((m) => m.name !== 'aiReview' && m.status !== 'skipped').length > 0, 'deterministic modules produced a verdict');
+    assert.equal(modelCalls, 0);
+    const paid = await paidCtx(true, () => runTier('full', ctx));
+    assert.notEqual(paid.modules.find((m) => m.name === 'aiReview').status, 'skipped');
+    assert.equal(modelCalls, 1);
+  });
+
+  it('the fix workspace baseline (internal re-scan): an automatic fix is gated and booked, a paid customer fix reviews unbooked', async () => {
+    const { hydrateFixWorkspace } = require('../website/app/lib/fix-workspace-hydrator.js');
+    const { runTier } = loadRoute('website/app/lib/scan-modules/index.ts', {});
+    const hydrate = () => hydrateFixWorkspace({
+      owner: 'o', repo: 'r', tier: 'full', existingFileContents: ctx.fileContents, existingFindings: null,
+      fetchTree: async () => [], fetchBlob: async () => null, runTier,
+    });
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    // automatic / admin fix (unpaid): gated at the ceiling ...
+    let sql = withLedger({ spentUsd: 10 });
+    await paidCtx(false, hydrate);
+    assert.equal(modelCalls, 0);
+    // ... and booked under it.
+    sql = withLedger({ spentUsd: 1 });
+    await paidCtx(false, hydrate);
+    assert.equal(modelCalls, 1);
+    assert.equal(sql.usageInserts().length, 1, 'the internal scan\'s review is booked on the server account');
+    // paid customer fix: reviews at the ceiling, books nothing.
+    modelCalls = 0;
+    sql = withLedger({ spentUsd: 10 });
+    await paidCtx(true, hydrate);
+    assert.equal(modelCalls, 1);
+    assert.equal(sql.usageInserts().length, 0);
+  });
+
+  it('the paid callers wrap on verified payment only (route pins)', () => {
+    const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const run = read('website/app/api/scan/run/route.ts');
+    assert.match(run, /result = await scanRepo\(owner, repo, tier \|\| "quick", !isAdmin\)/);
+    assert.match(run, /await withPaidRun\(paid, \(\) => runEngineForTier\(/);
+    assert.equal((run.match(/scanRepo\(/g) || []).length, 2, 'one definition, one call');
+    assert.match(read('website/app/api/scan/fix/route.ts'), /withPaidRun\(!isAdmin, \(\) => runWithTracker\(/);
+    const worker = read('website/app/lib/scan-worker.js');
+    assert.match(worker, /paidRun = Boolean\(allowance\.allowed\)/);
+    assert.match(worker, /withPaidRun\(paidRun, \(\) => runScan\(repoUrl, scanTier/);
+    assert.equal((worker.match(/withPaidRun\(/g) || []).length, 1, 'the api-host and other worker paths stay unpaid');
   });
 });
 
@@ -573,5 +638,101 @@ describe('admin health AI probe under the daily ceiling', () => {
     withLedger({});
     assert.equal((await aiCheck()).status, 'warn');
     assert.equal(probes, 0);
+  });
+});
+
+// ── /api/integrations/ai-generators ────────────────────────────────────────
+
+describe('ai-generators: a forged key gets no scan; entitlement decides paid', () => {
+  const FILES = [{ path: 'src/api/a.js', content: 'export const x = 1;\n' }];
+  let POST; let scans; let auth; let reviews;
+
+  beforeEach(() => {
+    process.env.ANTHROPIC_API_KEY = 'sk-server-key';
+    scans = []; reviews = [];
+    mock.method(https, 'request', (opts, cb) => {
+      const req = new EventEmitter();
+      req.setTimeout = () => {}; req.write = () => {};
+      req.end = () => {
+        const res = new EventEmitter(); res.statusCode = 200; cb(res);
+        res.emit('data', Buffer.from(JSON.stringify({ usage: { input_tokens: 500, output_tokens: 50 }, content: [{ type: 'text', text: '[]' }] })));
+        res.emit('end');
+      };
+      return req;
+    });
+    const { aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {});
+    ({ POST } = loadRoute('website/app/api/integrations/ai-generators/route.ts', {
+      '@/app/lib/api-key': { authenticateApiKey: async (r) => auth(r) },
+      '@/app/lib/scan-modules': {
+        runTier: async (suite, c) => {
+          scans.push({ suite, paid: guard.isPaidRun() });
+          reviews.push(await aiReview(c));
+          return { modules: [], totalIssues: 0 };
+        },
+      },
+    }));
+  });
+  const call = (key, suite = 'full') => POST({
+    headers: { get: () => null },
+    json: async () => ({ apiKey: key, suite, generator: 'v0', files: FILES }),
+  });
+  const keyOf = (tier) => async () => ({ ok: true, key: { id: 'k1', tier_allowed: tier, active: true } });
+
+  it('a forged key (well-formed, not in the store) is 401 and runs nothing', async () => {
+    auth = async () => ({ ok: false, status: 401, error: 'Invalid API key' });
+    const res = await call('gt_' + 'a'.repeat(32));
+    assert.equal(res.status, 401);
+    assert.equal(scans.length, 0, 'no scan');
+    assert.equal(reviews.length, 0, 'no model call');
+  });
+
+  it('the store being unreachable is 503 and runs nothing, never an accepted key', async () => {
+    auth = async () => { throw new Error('db down'); };
+    const res = await call('gt_live_' + 'a'.repeat(32));
+    assert.equal(res.status, 503);
+    assert.equal(scans.length, 0);
+  });
+
+  it('a valid PAID key on the full suite is a paid run: reviews at the ceiling, books nothing', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    const sql = withLedger({ spentUsd: 10 });
+    auth = keyOf('full');
+    const res = await call('gt_live_' + 'b'.repeat(32), 'full');
+    assert.equal(res.status, 200);
+    assert.deepEqual(scans, [{ suite: 'full', paid: true }]);
+    assert.equal(reviews[0].skipped, undefined);
+    assert.equal(sql.usageInserts().length, 0);
+  });
+
+  it('a valid FREE key: the quick suite is unpaid, so its review is gated at the ceiling and booked under it (control)', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    withLedger({ spentUsd: 10 });
+    auth = keyOf('quick');
+    assert.equal((await call('gt_live_' + 'c'.repeat(32), 'quick')).status, 200);
+    assert.deepEqual(scans, [{ suite: 'quick', paid: false }]);
+    assert.match(reviews[0].skipped, new RegExp(NOT_CHECKED_TEXT));
+    const sql = withLedger({ spentUsd: 1 });
+    scans = []; reviews = [];
+    await call('gt_live_' + 'c'.repeat(32), 'quick');
+    assert.equal(reviews[0].skipped, undefined);
+    assert.equal(sql.usageInserts().length, 1, 'booked on the server account');
+  });
+
+  it('a free key asking for the full suite is 403 (the same rule as /api/v1/scans): no scan', async () => {
+    auth = keyOf('quick');
+    const res = await call('gt_live_' + 'd'.repeat(32), 'full');
+    assert.equal(res.status, 403);
+    assert.equal(scans.length, 0);
+  });
+
+  it('the admin password and the first-party admin tier are OUR spend: unpaid even on the full suite', async () => {
+    process.env.GATETEST_ADMIN_PASSWORD = 'admin-pw-for-test';
+    try {
+      auth = async () => { throw new Error('the store must not be asked for the admin password'); };
+      assert.equal((await call('admin-pw-for-test', 'full')).status, 200);
+      auth = keyOf('admin');
+      assert.equal((await call('gt_live_' + 'e'.repeat(32), 'full')).status, 200);
+      assert.deepEqual(scans.map((x) => x.paid), [false, false]);
+    } finally { delete process.env.GATETEST_ADMIN_PASSWORD; }
   });
 });
