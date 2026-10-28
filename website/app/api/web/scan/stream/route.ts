@@ -44,6 +44,15 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { engineBuild } = require("@/app/lib/engine-build") as { engineBuild: () => string };
+// GT-D.9: the website grade — the same rubric and TLS probe /api/web/scan imports.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { gradeScan } = require("@/app/lib/site-grade") as {
+  gradeScan: (scan: { results: unknown[]; livePage: unknown; tls: unknown; targetUrl: string }) => Record<string, unknown>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { probeTls } = require("@/app/lib/site-grade-probe") as {
+  probeTls: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ status: string; reason?: string }>;
+};
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
 const _webScanStreamLimiter = dbLimiter({ namespace: "web-scan-stream", preset: "webScan", failMode: "open" });
@@ -185,6 +194,8 @@ export async function POST(req: NextRequest) {
             args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null; sanitizedAuth?: { headers?: Record<string, string>; cookie?: string } | null }
           ) => void;
         };
+        // GT-D.9: the TLS handshake the website grade reads, run beside the page fetch and suite.
+        const tlsProbePromise = probeTls(targetUrl);
         const livePage = await fetchLivePage(targetUrl);
         // Module-level event forwarding via the new onProgress hook
         const gt = new GateTest(workspace, {
@@ -255,6 +266,7 @@ export async function POST(req: NextRequest) {
         // says, in the same sentence, what it did and did not measure.
         const moduleCoverage = deriveModuleCoverage(summary.results || []);
         const healthScore = computeHealthScore(clusterResult.clusters, moduleCoverage);
+        const siteGrade = gradeScan({ results: summary.results || [], livePage, tls: await tlsProbePromise, targetUrl });
         // Issue #648 item 4: check NAMES for the four live-URL modules are
         // free — only the fix guidance (findings[].body) stays paywalled.
         const moduleChecks = deriveFreeCheckNames(summary.results || [], LIVE_URL_MODULES);
@@ -274,6 +286,8 @@ export async function POST(req: NextRequest) {
           scannedAt: new Date().toISOString(),
           duration: Date.now() - startTime,
           healthScore: { score: healthScore.score, grade: healthScore.grade, summary: healthScore.summary },
+          // GT-D.9 (additive): the A-F website grade, or grade:null and what was not checked.
+          siteGrade,
           totalFindings: allFindings.length,
           totalClusters: clusterResult.clusters.length,
           errorCount: clusterResult.clusters.filter((c) => c.severity === "error").length,
