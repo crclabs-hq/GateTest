@@ -35,6 +35,7 @@ const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
+const { runWithTrust, TRUST } = require('../../../src/core/trust-context');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -113,6 +114,22 @@ function jobRepoVisibility(job) {
   const meta = parseJobMetadata(job);
   const v = meta && typeof meta === 'object' ? meta.repoVisibility : null;
   return v === VISIBILITY.PUBLIC || v === VISIBILITY.PRIVATE ? v : VISIBILITY.NOT_CHECKED;
+}
+
+/**
+ * Run a job's scan under the trust its audience earns (GT-F.93). A public
+ * repository's result becomes the free public PR comment, which other people
+ * read, so the scan does not believe the repository's own committed softening
+ * (`.gatetestignore`, baseline, accepted risks, noise memory): the engine runs
+ * untrusted and says how much it ignored. A private or unchecked repository's
+ * result goes to the payer only, so their softening applies as before.
+ * @template T
+ * @param {object} job
+ * @param {() => T} run
+ * @returns {T}
+ */
+function scanUnderTrust(job, run) {
+  return jobRepoVisibility(job) === VISIBILITY.PUBLIC ? runWithTrust(TRUST.UNTRUSTED, run) : run();
 }
 
 /**
@@ -665,7 +682,7 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined }),
+      run: () => scanUnderTrust(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined })),
     });
   } catch (err) {
     scanResult = {

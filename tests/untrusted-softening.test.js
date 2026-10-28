@@ -8,9 +8,10 @@
  * accepted-risk list, a `.gatetest/memory.json` the noise model reads as "the
  * team keeps dismissing this module". For the owner's own CLI or CI run that is
  * the false-positive control (trusted, today's behaviour). On the free public
- * PR comment, a public grade and a hosted scan of a repository nobody proved
- * the requester owns, it is the author grading their own homework (untrusted:
- * ignored, and the report says how much was not applied).
+ * PR comment and any public grade or page about someone else's repository it
+ * is the author grading their own homework (untrusted: ignored, and the report
+ * says how much was not applied). A paid hosted scan of the customer's own
+ * repository goes to the payer only, so it stays trusted.
  *
  * Every rule has its control pair (Doctrine #3): the softening bites when
  * trusted, the identical fixture is blind to it when untrusted and says so, and
@@ -79,18 +80,27 @@ describe('the trust context: one definition', () => {
     assert.equal(trust.resolveTrust({}, { GATETEST_TRUST: '' }).mode, 'trusted', 'empty is unset');
   });
 
-  it('is untrusted when the caller, the environment or a hosted run says so', () => {
+  it('is untrusted when the caller or the environment says so', () => {
     assert.equal(trust.resolveTrust({ trust: 'untrusted' }, {}).mode, 'untrusted');
     assert.equal(trust.resolveTrust({}, { GATETEST_TRUST: 'untrusted' }).mode, 'untrusted');
-    assert.equal(trust.resolveTrust({ hosted: true }, {}).mode, 'untrusted', 'a hosted scan has no proof of ownership');
-    assert.match(trust.resolveTrust({ hosted: true }, {}).reason, /not proven to own/);
   });
 
-  it('only tightens: the environment cannot relax a hosted or explicit untrusted scan, a caller that proved ownership can relax hosted', () => {
-    assert.equal(trust.resolveTrust({ trust: 'untrusted' }, { GATETEST_TRUST: 'trusted' }).mode, 'untrusted');
-    assert.equal(trust.resolveTrust({ hosted: true }, { GATETEST_TRUST: 'trusted' }).mode, 'untrusted');
+  it('a hosted scan with no explicit trust stays trusted: hosted has no effect on trust', () => {
+    assert.equal(trust.resolveTrust({ hosted: true }, {}).mode, 'trusted');
     assert.equal(trust.resolveTrust({ hosted: true, trust: 'trusted' }, {}).mode, 'trusted');
-    assert.equal(trust.resolveTrust({ hosted: true, trust: 'trusted' }, { GATETEST_TRUST: 'untrusted' }).mode, 'untrusted');
+    assert.equal(trust.resolveTrust({ hosted: true, trust: 'untrusted' }, {}).mode, 'untrusted', 'control: an explicit ask still lowers it');
+  });
+
+  it('the environment only lowers trust, never raises it', () => {
+    assert.equal(trust.resolveTrust({ trust: 'untrusted' }, { GATETEST_TRUST: 'trusted' }).mode, 'untrusted');
+    assert.equal(trust.resolveTrust({ trust: 'trusted' }, { GATETEST_TRUST: 'untrusted' }).mode, 'untrusted');
+  });
+
+  it('a runWithTrust scope is read by scopedTrust, and only inside it', async () => {
+    assert.equal(trust.scopedTrust(), undefined);
+    const inside = await trust.runWithTrust('untrusted', async () => { await Promise.resolve(); return trust.scopedTrust(); });
+    assert.equal(inside, 'untrusted', 'survives an await');
+    assert.equal(trust.scopedTrust(), undefined, 'control: gone outside');
   });
 
   it('fails closed on a value that is neither word', () => {
@@ -218,41 +228,92 @@ describe('the engine: the same committed softening, trusted and untrusted', () =
   });
 });
 
-describe('a hosted scan does not believe the repository, end to end', () => {
-  async function hosted(files, suite = 'quick') {
-    return engineRunner.runFullEngine({ fileContents: files, suite, workspaceParent: makeTempDir('gt-f93-host-') });
+describe('a hosted scan: trusted for its owner, untrusted when asked, end to end', () => {
+  async function hosted(files, extra = {}) {
+    return engineRunner.runFullEngine({ fileContents: files, suite: 'quick', workspaceParent: makeTempDir('gt-f93-host-'), ...extra });
   }
   const base = [
     { path: 'package.json', content: '{"name":"f93","version":"1.0.0"}\n' },
     { path: 'src/a.js', content: EVAL_SOURCE },
   ];
+  const softened = [
+    ...base,
+    { path: '.gatetestignore', content: 'src/**\n' },
+    { path: '.gatetest/memory.json', content: JSON.stringify(NOISY_MEMORY) },
+  ];
+  const blocking = (r) => r.findings.filter((f) => f.blocking === true).length;
 
   it('control: with no committed softening the hosted scan blocks on the eval', async () => {
-    const res = await hosted(base);
-    assert.ok(res.findings.some((f) => f.blocking === true), 'the finding is there');
+    assert.ok(blocking(await hosted(base)) > 0);
   });
 
-  it('a committed .gatetestignore and noisy memory.json change nothing about the hosted result', async () => {
-    const plain = await hosted(base);
-    const softened = await hosted([
-      ...base,
-      { path: '.gatetestignore', content: 'security\ncodeQuality\nsrc/**\n' },
-      { path: '.gatetest/memory.json', content: JSON.stringify(NOISY_MEMORY) },
-    ]);
-    const ids = (r) => r.findings.map((f) => `${f.id}:${f.blocking}`).sort();
-    assert.deepEqual(ids(softened), ids(plain), 'the same findings, blocking the same way');
-    assert.equal(softened.engineMeta.gateStatus, plain.engineMeta.gateStatus);
+  it('with no explicit trust the owner\'s committed softening applies, and the result says so', async () => {
+    const res = await hosted(softened);
+    assert.equal(blocking(res), 0, 'the payer\'s own ignore file is honoured');
+    assert.equal(res.engineMeta.trust.mode, 'trusted');
+    assert.equal(res.engineMeta.trust.softeningApplied, true);
   });
 
-  it('the engine says a hosted run is untrusted by default and a proven owner can say otherwise', async () => {
-    const root = repo();
-    commit(root, '.gatetestignore', 'security\n');
-    const hostedScan = await scanOf(root, { hosted: true });
-    assert.equal(hostedScan.trust.mode, 'untrusted');
-    assert.equal(hostedScan.checks.blockingErrors, 1);
-    const proven = await scanOf(root, { hosted: true, trust: 'trusted' });
-    assert.equal(proven.trust.mode, 'trusted');
-    assert.equal(proven.checks.blockingErrors, 0);
+  it('trust: untrusted brings the finding back and carries the count in engineMeta', async () => {
+    const res = await hosted(softened, { trust: 'untrusted' });
+    assert.ok(blocking(res) > 0);
+    assert.equal(res.engineMeta.trust.mode, 'untrusted');
+    assert.ok(res.engineMeta.trust.total > 0);
+    assert.match(res.engineMeta.trust.disclosure, /was not applied/);
+  });
+
+  it('the scope the worker sets is what the runner passes down, and an explicit option still wins', async () => {
+    const scoped = await trust.runWithTrust('untrusted', () => hosted(softened));
+    assert.equal(scoped.engineMeta.trust.mode, 'untrusted');
+    assert.ok(blocking(scoped) > 0);
+    const explicit = await trust.runWithTrust('untrusted', () => hosted(softened, { trust: 'trusted' }));
+    assert.equal(explicit.engineMeta.trust.mode, 'trusted');
+  });
+});
+
+describe('the worker scans a public repository untrusted, a private one trusted: the same ignore file', () => {
+  const SHA = 'c'.repeat(40);
+  const files = [
+    { path: 'package.json', content: '{"name":"f93","version":"1.0.0"}\n' },
+    { path: 'src/a.js', content: EVAL_SOURCE },
+    { path: '.gatetestignore', content: 'src/**\n' },
+  ];
+  /** What scan-executor hands the callback for a real engine run, findings attributed to the change. */
+  async function runScan() {
+    const res = await engineRunner.runFullEngine({ fileContents: files, suite: 'full', workspaceParent: makeTempDir('gt-f93-w-') });
+    const found = res.findings.map((f) => ({ ...f, inDiff: true, inChangedFile: true }));
+    return { ...res, status: 'complete', findings: found, changedFiles: 1 };
+  }
+  async function tick(visibility) {
+    const seen = [];
+    const qs = {
+      reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
+      claimNextJob: async () => ({ id: 1, event_id: 'e', repository: 'alice/webapp', sha: SHA, ref: 'refs/heads/f', pull_request_number: 7, host: 'github', attempts: 1, metadata: { repoVisibility: visibility } }),
+      markDone: async () => ({ updated: true, stale: false }),
+      markFailed: async () => ({ updated: true, stale: false }),
+    };
+    await require('../website/app/lib/scan-worker.js').runWorkerTick({ sql: () => [], queueStore: qs, runScan, sendCallback: async (a) => { seen.push(a); } });
+    return seen[0];
+  }
+  const plan = (a) => callback.planPublicPrComment('alice/webapp', SHA, a.scanResult, 'https://gatetest.io/scan/status', 'advisory');
+
+  it('public repository: the finding the ignore file hides is listed, with the disclosure', async () => {
+    const a = await tick('public');
+    assert.equal(a.scanResult.engineMeta.trust.mode, 'untrusted');
+    const p = plan(a);
+    assert.equal(p.action, 'post');
+    assert.match(p.body, /src\/a\.js/);
+    assert.match(p.body, /Repository-committed softening was not applied \(\d+ rules?\)/);
+  });
+
+  it('control: the same repository scanned as private (the owner) hides it, and a public plan of that run is not quiet', async () => {
+    const a = await tick('private');
+    assert.equal(a.scanResult.engineMeta.trust.mode, 'trusted');
+    assert.equal(a.scanResult.findings.filter((f) => f.blocking === true).length, 0, 'the owner\'s own ignore file applies');
+    const p = plan(a);
+    assert.equal(p.action, 'post', 'if it were ever commented publicly, "clean" would not be claimed');
+    assert.match(p.body, /Not checked: repository-committed softening was applied/);
+    assert.doesNotMatch(p.body, /no new findings in this change/);
   });
 });
 
@@ -288,22 +349,21 @@ describe('the free public PR comment passes untrusted, pinned', () => {
   });
 
   it('hosted plan: untrusted run with N ignored rules says "not applied (N rules)"', () => {
-    const t = trust.buildTrustRecord(trust.resolveTrust({ hosted: true }, {}), { ignore: 2 });
+    const t = trust.buildTrustRecord(trust.resolveTrust({ trust: 'untrusted' }, {}), { ignore: 2 });
     const p = plan(scan([finding], { trust: t }));
     assert.equal(p.action, 'post');
     assert.match(p.body, /Repository-committed softening was not applied \(2 rules\)/);
   });
 
-  it('hosted plan: a scan that does not report its trust carries the standing note, never silence', () => {
+  it('hosted plan: a scan that does not report its trust says Not checked, never silence', () => {
     const p = plan(scan([finding]));
-    assert.ok(p.body.includes(publicComment.HOSTED_STANDING_NOTE));
+    assert.match(p.body, /Not checked: this report does not say whether repository-committed softening was applied/);
   });
 
   it('control: an untrusted run with nothing committed adds no disclosure line', () => {
-    const t = trust.buildTrustRecord(trust.resolveTrust({ hosted: true }, {}), {});
+    const t = trust.buildTrustRecord(trust.resolveTrust({ trust: 'untrusted' }, {}), {});
     const p = plan(scan([finding], { trust: t }));
     assert.doesNotMatch(p.body, /softening/i);
-    assert.ok(!p.body.includes(publicComment.HOSTED_STANDING_NOTE));
   });
 
   it('hosted plan: a TRUSTED run whose softening hid findings is never quiet, and says Not checked', () => {
@@ -318,7 +378,7 @@ describe('the free public PR comment passes untrusted, pinned', () => {
   it('control: a trusted run with no softening applied and no findings stays quiet', () => {
     const t = trust.buildTrustRecord(trust.resolveTrust({ trust: 'trusted' }, {}), {});
     assert.equal(plan(scan([], { trust: t })).action, 'quiet');
-    assert.equal(plan(scan([])).action, 'quiet', 'control: no record at all, a hosted clean PR is still quiet');
+    assert.equal(plan(scan([])).action, 'quiet', 'control: no record at all, a clean PR is still quiet (nothing is hidden)');
   });
 
   describe('the Action path reads the report the same way', () => {

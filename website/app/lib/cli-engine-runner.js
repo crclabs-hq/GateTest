@@ -32,6 +32,7 @@ const { execSync } = require('child_process');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { bandCountsOfResult } = require('./severity-map');
+const { scopedTrust } = require('../../../src/core/trust-context.js');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
@@ -291,6 +292,9 @@ function translateResult(r) {
  * @param {string} [opts.suite='full']             quick | full | nuclear etc.
  * @param {number} [opts.deadlineMs]               wall-clock deadline (Date.now()-relative)
  * @param {string} [opts.workspaceParent]          override for /tmp (tests)
+ * @param {'trusted'|'untrusted'} [opts.trust]     whether the scan believes the repository's own
+ *   committed softening (GT-F.93, src/core/trust-context.js). Absent: the enclosing
+ *   `runWithTrust` scope (the worker's public-repo scans), else trusted.
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
@@ -304,7 +308,7 @@ function translateResult(r) {
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -363,6 +367,8 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // anything from this workspace (src/core/hosted-mode.js). Set here and
       // nowhere else, so CLI users are unaffected.
       hosted: true,
+      // GT-F.93: explicit option, else the worker's scope; undefined = trusted.
+      ...(trust || scopedTrust() ? { trust: trust || scopedTrust() } : {}),
       // Pass-through hooks for budgets when the runner supports them.
       // `budgetMs` is the ONE option the runner reads (src/core/runner.js
       // `options.budgetMs` → _budgetExhausted): modules not yet started when
@@ -447,6 +453,10 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         // ran, deferredCount) — what gate-verdict.js builds the "partial, not
         // a pass" sentence from. Null when no budget was set.
         budget: summary.budget || null,
+        // GT-F.93: whether the scan believed the repository's committed
+        // softening and how much it applied or ignored, so the public comment
+        // can show the exact count.
+        trust: summary.trust || null,
       },
     };
   } finally {

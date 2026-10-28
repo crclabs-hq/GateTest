@@ -731,11 +731,11 @@ function planPublicPrComment(repository, sha, scanResult, targetUrl, mode = 'adv
   const live = reportable(scanResult.findings);
   const plan = planPublicComment({ findings: basis.attributed ? newFindings(live) : live, scopeKnown: basis.attributed });
   // GT-F.93: a public comment never takes the repository's committed softening
-  // on trust. The hosted engine does not apply it (src/core/trust-context.js:
-  // hosted is untrusted unless a caller proves ownership), so a scan that does
-  // not report its trust is still an untrusted one; a scan that reports it
-  // applied some is not listed as clean.
-  const note = softeningNote(scanResult.engineMeta && scanResult.engineMeta.trust, { hostedDefault: true });
+  // on trust. The worker runs a public repository's scan untrusted
+  // (scan-worker.js) and cli-engine-runner.js carries `engineMeta.trust` back:
+  // a scan that applied softening is not listed as clean, and one that does not
+  // say is "not checked".
+  const note = softeningNote(scanResult.engineMeta && scanResult.engineMeta.trust);
   if (plan.action === 'quiet' && note.loud) {
     return { action: 'post', body: softenedCleanBody({ note, marker: GATETEST_PR_COMMENT_MARKER, base: opts && opts.siteBase }), findings: [], attributed: basis.attributed };
   }
