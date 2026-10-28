@@ -58,6 +58,129 @@ const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi;
 const LONG_OPAQUE_RE = /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{40,}\b/g;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
+// Payment cards (PCI: a card number is never stored, mailed or logged). A
+// candidate is a run of digit groups joined by 1-4 separator characters
+// (whitespace of any kind incl. newlines and no-break space, . , _ / \ | and
+// any Unicode dash or minus); it is a card only when 13-19 of its digits,
+// starting and ending on a group boundary, pass the Luhn check. A long number
+// that fails Luhn (order id, timestamp, phone) is prose and stays. Colons and
+// brackets are NOT separators: "2026-10-28 09:00:00" is 14 digits and a
+// clock time must not be eaten at Luhn's one-in-ten rate.
+const CARD_SEP = String.raw`[\s.,_/\\|·•−\p{Pd}]`;
+const CARD_RUN_RE = new RegExp(String.raw`\d+(?:${CARD_SEP}{1,4}\d+)*`, 'gu');
+// Invisible characters people (and attackers, and copy-paste from banking apps
+// and PDFs) put inside a group: every format character (zero-width space and
+// joiners, word joiner, BOM, soft hyphen, LRM/RLM, invisible operators) and
+// every control character except tab, newline and carriage return, which are
+// separators. A combining mark touching a digit is dropped too.
+const HIDDEN_RE = /[\p{Cf}\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/gu;
+const MARK_BY_DIGIT_RE = /(?<=\p{Nd})\p{M}+|\p{M}+(?=\p{Nd})/gu;
+// Card data written next to a number: a labelled CVV/CVC or expiry.
+const CVV_VALUE = String.raw`(?:cvv2?|cvc2?|cid|csc|card\s+verification\s+(?:value|code|number)|security\s+code)(?:\s+(?:number|no\.?|code|value))?[\s:=#-]*(?:is[\s:=#-]+)?\d{3,4}(?!\d)`;
+const EXPIRY_DATE = String.raw`(?<!\d)(?:0?[1-9]|1[0-2])\s*[/-]\s*(?:\d{4}|\d{2})(?!\d)`;
+const EXPIRY_ALONE = String.raw`exp(?:iry|iration)?(?![a-z])(?:\s+date)?[\s:=#-]*(?:is[\s:=#-]+)?${EXPIRY_DATE}`;
+// Beside a card, "expires 12/28" also counts; on its own it is a plan renewal.
+const EXPIRY_BESIDE = String.raw`exp(?:iry|iration|ires)?(?![a-z])(?:\s+date)?[\s:=#-]*(?:is[\s:=#-]+)?${EXPIRY_DATE}`;
+const CARD_CUE_VALUE = String.raw`(?:${CVV_VALUE}|${EXPIRY_BESIDE})`;
+const CARD_SIDE = String.raw`[\s,;:/(-]*(?:and\s+)?${CARD_CUE_VALUE}`;
+const CARD_BARE_EXPIRY = String.raw`[\s,;(]*(?:0[1-9]|1[0-2])\s*/\s*(?:\d{4}|\d{2})(?!\d)`;
+const CARD_AFTER_RE = new RegExp(String.raw`^(?:${CARD_SIDE}|${CARD_BARE_EXPIRY})+`, 'i');
+const CARD_BEFORE_RE = new RegExp(String.raw`(?:\b${CARD_CUE_VALUE}[\s,;:/-]*(?:and\s+)?)+$`, 'i');
+// A labelled CVV or expiry is card data wherever it appears, card number or not.
+const CARD_DATA_ALONE_RE = new RegExp(String.raw`\b(?:${CVV_VALUE}|${EXPIRY_ALONE})`, 'gi');
+
+/**
+ * Digit value of a decimal-digit code point (any script), or -1. Decimal digits
+ * come in aligned runs of ten, so the value is the distance from the start of
+ * the contiguous run, modulo ten.
+ */
+function digitValue(ch) {
+  if (!/^\p{Nd}$/u.test(ch)) return -1;
+  const cp = ch.codePointAt(0);
+  let start = cp;
+  while (/^\p{Nd}$/u.test(String.fromCodePoint(start - 1))) start--;
+  return (cp - start) % 10;
+}
+
+/**
+ * The string the card scan runs on: invisible characters removed, NFKC
+ * (fullwidth and mathematical digits, no-break hyphen, compatibility forms),
+ * then every remaining decimal digit of any script mapped to ASCII.
+ */
+function normaliseForCardScan(s) {
+  if (!/[^\t\n\r\x20-\x7E]/.test(s)) return s;
+  return s.replace(HIDDEN_RE, '').replace(MARK_BY_DIGIT_RE, '').normalize('NFKC').replace(/\p{Nd}/gu, (ch) => String(digitValue(ch)));
+}
+
+/** Luhn check over a string of ASCII digits. */
+function luhnValid(digits) {
+  let sum = 0;
+  let dbl = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = digits.charCodeAt(i) - 48;
+    if (dbl) { d *= 2; if (d > 9) d -= 9; }
+    sum += d;
+    dbl = !dbl;
+  }
+  return sum % 10 === 0;
+}
+
+/**
+ * Absolute [start, end) spans of the digit-group runs inside one candidate
+ * that pass Luhn at 13-19 digits. Every valid window counts and overlapping
+ * windows merge: a stray leading group ("order 12345 4242 ...") that happens
+ * to make a shorter window valid can never leave part of the real card
+ * showing.
+ */
+function cardSpansIn(run, offset) {
+  const groups = [...run.matchAll(/\d+/g)].map((m) => ({ start: offset + m.index, end: offset + m.index + m[0].length, digits: m[0] }));
+  const spans = [];
+  for (let a = 0; a < groups.length; a++) {
+    let digits = '';
+    for (let b = a; b < groups.length && digits.length + groups[b].digits.length <= 19; b++) {
+      digits += groups[b].digits;
+      if (digits.length < 13 || !luhnValid(digits)) continue;
+      const last = spans[spans.length - 1];
+      if (last && groups[a].start <= last[1]) last[1] = Math.max(last[1], groups[b].end);
+      else spans.push([groups[a].start, groups[b].end]);
+    }
+  }
+  return spans;
+}
+
+/**
+ * Replace every payment-card number (and the CVV / expiry written next to
+ * it) with [redacted-card]. The ONE card redactor: redactFeedbackText runs it
+ * for the feedback and support-turn path, and the support store, the ticket
+ * mail and the Ops reads call it on whatever they persist, send or show. It
+ * collapses no whitespace and caps no length — callers keep their layout.
+ * When a card is found the result is the NFKC-normalised text (zero-width
+ * characters dropped, non-ASCII digits as ASCII) so the scan offsets line up
+ * with what is returned; with no card the input comes back unchanged.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function redactCardData(raw) {
+  const original = typeof raw === 'string' ? raw : String(raw == null ? '' : raw);
+  const s = normaliseForCardScan(original);
+  const spans = [];
+  for (const m of s.matchAll(CARD_RUN_RE)) spans.push(...cardSpansIn(m[0], m.index));
+  let out = '';
+  let last = 0;
+  spans.forEach(([start, end], i) => {
+    const before = CARD_BEFORE_RE.exec(s.slice(last, start));
+    const after = CARD_AFTER_RE.exec(s.slice(end));
+    const limit = i + 1 < spans.length ? spans[i + 1][0] : s.length;
+    out += s.slice(last, before ? start - before[0].length : start) + '[redacted-card]';
+    last = Math.min(after ? end + after[0].length : end, limit);
+  });
+  const redacted = (out + s.slice(last)).replace(CARD_DATA_ALONE_RE, '[redacted-card]');
+  // Nothing found: hand back the caller's text byte for byte. Something found:
+  // the normalised text (offsets line up; stored support text may be NFKC).
+  return redacted === s ? original : redacted;
+}
+
 /**
  * Strip anything that looks like a credential or an e-mail address, then
  * cap the result. Returns null for empty / non-string input.
@@ -75,6 +198,7 @@ function redactFeedbackText(raw) {
   s = s.replace(URL_USERINFO_RE, '$1[redacted]@');
   s = s.replace(IDENTIFIER_KEYED_RE, '$1=[redacted]');
   s = s.replace(EMAIL_RE, '[redacted-email]');
+  s = redactCardData(s);
   s = s.replace(LONG_OPAQUE_RE, '[redacted]');
   s = s.replace(/\s+/g, ' ').trim();
   if (!s) return null;
@@ -130,6 +254,8 @@ function validateFeedbackBody(body) {
 
 module.exports = {
   redactFeedbackText,
+  redactCardData,
+  luhnValid,
   validateFeedbackBody,
   MAX_TEXT_LEN,
   RATINGS,

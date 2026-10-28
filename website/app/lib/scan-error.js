@@ -38,6 +38,10 @@ const SCAN_ERRORS = Object.freeze({
     sentence: 'This repository is private or does not exist; private repos need the GitHub App, or run it locally.',
     glyph: 'notChecked', retry: false, local: true,
   },
+  'repo-not-found': {
+    sentence: 'Repository not found (check the owner and name); if it is private, it needs the GitHub App, or run it locally.',
+    glyph: 'notChecked', retry: false, local: true,
+  },
   'host-credential': {
     sentence: 'Our git-host read failed, not your repository, so nothing was scored.',
     glyph: 'failed', retry: true, local: true,
@@ -160,6 +164,8 @@ function scanErrorFromHttp(status, opts = {}) {
  */
 function classifyRepoReadFailure(message) {
   const m = typeof message === 'string' ? message : '';
+  // The typed not-found from lib/gluecron-client.ts `RepoNotFoundError` (GT-F.67).
+  if (/^repository(?: or ref)? not found \(check the owner/i.test(m)) return 'repo-not-found';
   if (/public archive for \S+ not found \(404\)|repository is private|requires a credential to view|does not exist or is private|could not find the repository \(404\)/i.test(m)) {
     return 'private-or-missing';
   }

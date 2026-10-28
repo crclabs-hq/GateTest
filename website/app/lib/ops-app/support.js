@@ -24,6 +24,7 @@
  */
 
 const { reasonOf } = require('./util');
+const { redactCardData } = require('../feedback-redact');
 const { supportAgentEnabled, AGENT_ENABLED_ENV } = require('../support/chat-handler');
 
 const DISABLED = [`support agent disabled (${AGENT_ENABLED_ENV} off)`];
@@ -47,7 +48,8 @@ async function readTickets(sql) {
   return rows.map((r) => ({
     id: r.id,
     email: r.contact_email || null,
-    summary: typeof r.first_message === 'string' ? r.first_message.slice(0, SUMMARY_CHARS) : null,
+    // Redacted on read too: a turn stored before cards were redacted must not reach the Ops app.
+    summary: typeof r.first_message === 'string' ? redactCardData(r.first_message).slice(0, SUMMARY_CHARS) : null,
     status: STATUS_OF[r.ticket_status] || 'unknown',
     createdAt: isoOf(r.at),
   }));

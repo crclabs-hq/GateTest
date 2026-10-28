@@ -20,7 +20,7 @@ import { isAdminRequest } from "@/app/lib/admin-auth";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
 const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", failMode: "open" });
-import { loadRepoFiles, resolveRepoAuth } from "@/app/lib/gluecron-client";
+import { loadRepoFiles, resolveRepoAuth, isRepoNotFound } from "@/app/lib/gluecron-client";
 import { runEngineForTier, CLI_ENGINE_TIERS } from "@/app/lib/scan-engine-dispatch";
 import { TIERS } from "@/app/lib/scan-modules";
 // Wire contract reference: Gluecron.com/GATETEST_HOOK.md — each repo keeps its
@@ -193,6 +193,16 @@ async function scanRepo(owner: string, repo: string, tier: string): Promise<Scan
       deadlineMs: deadline,
     });
   } catch (err) {
+    // A missing repository reads "not found", never a credential problem (GT-F.67).
+    if (isRepoNotFound(err)) {
+      return {
+        modules: [],
+        totalIssues: 0,
+        duration: Date.now() - startTime,
+        authSource: auth.source,
+        error: `Cannot access ${owner}/${repo}: ${err.message}`,
+      };
+    }
     return {
       modules: [],
       totalIssues: 0,
