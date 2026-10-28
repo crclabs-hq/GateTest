@@ -271,9 +271,38 @@ function resolver(store, runtimeEnv, storedNames) {
   };
 }
 
+/** liveness → the audited proof outcome. Anything but a definite answer is not_checked, never ok. */
+function proofOutcome(liveness, stored) {
+  if (!stored) return 'not_checked';
+  if (liveness === 'alive') return 'ok';
+  return liveness === 'dead' ? 'failed' : 'not_checked';
+}
+
 /**
- * Probe one name and persist the answer on its stored row (if any).
- * @returns {Promise<{liveness:string, checkedAt:string, persisted:boolean}>}
+ * Audit what the proof-on-save found, as action `proof`: ok (the vendor accepted
+ * the saved value), failed (it refused it) or not_checked (no definite answer,
+ * or the saved value was not what was probed). The row holds the outcome and
+ * the liveness word, never a value; every probed value is also passed as
+ * `forbid` so a leak would be redacted. @returns {Promise<boolean>} written
+ */
+async function auditProof(d, liveness, stored, persisted, values) {
+  try {
+    await d.store.audit({
+      actor: d.proofAudit.actor, action: 'proof', name: d.name, ip: d.proofAudit.ip,
+      outcome: proofOutcome(liveness, stored),
+      detail: `liveness=${liveness} persisted=${persisted}${stored ? '' : ' saved_value_not_probed'}`,
+    }, [...values.values()]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Probe one name and persist the answer on its stored row (if any). With
+ * `proofAudit: {actor, ip}` (the proof-on-save after a PUT) the outcome is also
+ * written to the audit trail; the manual verify route audits itself and omits it.
+ * @returns {Promise<{liveness:string, checkedAt:string, persisted:boolean, proofAudited?:boolean}>}
  */
 async function verifyOne(d) {
   let storedNames = new Set();
@@ -287,10 +316,12 @@ async function verifyOne(d) {
   });
   const checkedAt = new Date((d.now || Date.now)()).toISOString();
   let persisted = false;
-  if (storedNames.has(d.name)) {
+  const stored = storedNames.has(d.name);
+  if (stored) {
     try { persisted = await d.store.markVerified(d.name, liveness, checkedAt); } catch { persisted = false; }
   }
-  return { liveness, checkedAt, persisted };
+  if (!d.proofAudit) return { liveness, checkedAt, persisted };
+  return { liveness, checkedAt, persisted, proofAudited: await auditProof(d, liveness, stored, persisted, values) };
 }
 
 /** Stand-in when there is no database at all: the listing still shows env state. */
