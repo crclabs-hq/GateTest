@@ -243,7 +243,7 @@ async function applyNow(d) {
   try {
     await d.store.audit({
       actor: d.ctx.actor, action: 'apply', ip: d.ctx.ip, outcome: result.applied ? 'ok' : 'not_applied',
-      detail: `count=${result.count}${result.reason ? ` reason=${result.reason}` : ''}${result.dropped ? ` dropped=${result.dropped.join(',')}` : ''}`,
+      detail: `count=${result.count}${result.reason ? ` reason=${result.reason}` : ''}${result.dropped ? ` dropped=${result.dropped.join(',')}` : ''}${result.staleBackup === 'remove_failed' ? ' stale_bak=remove_failed' : ''}`,
     });
   } catch {
     // The write happened (or not) regardless; say so in the answer instead of

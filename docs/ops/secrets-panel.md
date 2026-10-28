@@ -25,7 +25,11 @@ closed rather than copied.
 1. You save it in the panel (step-up password required).
 2. The web app encrypts it, stores it, and rewrites `platform.env`: temp file in
    the same directory, mode 0600, fsync, read back and compared key by key,
-   previous file kept as `platform.env.bak`, rename, fsync of the directory.
+   rename, fsync of the directory. No backup of the previous file is kept, and an
+   old `platform.env.bak` is deleted on the next apply: it was a second plaintext
+   copy of every credential, and the blue/green restart already rolls back.
+   `platform.env` itself stays plaintext by design (systemd reads it as an
+   `EnvironmentFile=`), written mode 0600.
 3. `gatetest-secrets-apply.path` sees the change and starts
    `gatetest-secrets-apply.service`, which takes pull-deploy's lock and runs
    `scripts/deploy/blue-green-restart.sh` — a new instance starts with the new
