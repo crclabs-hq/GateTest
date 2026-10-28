@@ -296,10 +296,6 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
 //                crash row -> names the module, not the budget | budget row -> keeps the budget wording
 // =============================================================================
 const fs = require('node:fs');
-const canStripTypes = (() => { try { require('../website/app/lib/scan-outcome.ts'); return true; } catch { return false; } })();
-const outcome = canStripTypes ? require('../website/app/lib/scan-outcome.ts') : null;
-const tsOpt = canStripTypes ? {} : { skip: 'runtime cannot require .ts (needs Node >= 22.18 type-stripping)' };
-
 // What Stripe stores: the `metadata[...]` params the writer produced, read back as a plain object.
 function stored(params) {
   const md = {};
@@ -314,7 +310,6 @@ function replayed(md) {
 const ok = (name) => ({ name, status: 'passed', checks: 2, issues: 0, duration: 1 });
 const crashedMod = (name) => ({ name, status: 'skipped', checks: 0, issues: 0, duration: 1, crashed: 'Error: boom', skipped: 'did not complete: Error: boom' });
 const BLOCKED_META = { gateStatus: 'BLOCKED', deferred: [], budget: null };
-const replayBody = (r, totalIssues = 0) => ({ status: 'complete', cached: true, modules: [], totalIssues, partial: r.partial, checked: r.checked });
 
 describe('GT-F.94 paid-scan read paths keep the crash (Stripe metadata)', () => {
   let crashOnly;
@@ -336,14 +331,6 @@ describe('GT-F.94 paid-scan read paths keep the crash (Stripe metadata)', () => 
     assert.deepStrictEqual(verdict.partialSummaryOf(crashOnly).crashed, r.partial.crashed);
   });
 
-  it('the replay of a crash-only paid scan classifies as partial, not passed', { ...tsOpt }, () => {
-    const r = replayed(stored(verdict.gateMetadataParams(crashOnly.engineMeta, crashOnly.modules)));
-    const o = outcome.classifyScanResponse(true, 200, replayBody(r));
-    assert.strictEqual(o.kind, 'partial');
-    assert.notStrictEqual(o.kind, 'passed');
-    assert.match(outcome.gateLine(o, 5), /^GATE: PARTIAL/);
-  });
-
   it('every module crashed: not checked', () => {
     const mods = [crashedMod('a'), crashedMod('b')];
     const r = replayed(stored(verdict.gateMetadataParams(BLOCKED_META, mods)));
@@ -352,13 +339,12 @@ describe('GT-F.94 paid-scan read paths keep the crash (Stripe metadata)', () => 
     assert.deepStrictEqual(r.partial.crashed, ['a', 'b']);
   });
 
-  it('CONTROL: clean metadata writes no crash key and replays as passed', { ...tsOpt }, () => {
+  it('CONTROL: clean metadata writes no crash key and replays as full', () => {
     const params = verdict.gateMetadataParams({ gateStatus: 'PASSED', deferred: [], budget: null }, [ok('a'), ok('b')]);
     assert.deepStrictEqual(Object.keys(params), ['metadata[gate_status]']);
     const r = replayed(stored(params));
     assert.strictEqual(r.checked, 'full');
     assert.strictEqual(r.partial, null);
-    assert.strictEqual(outcome.classifyScanResponse(true, 200, replayBody(r)).kind, 'passed');
   });
 
   it('CONTROL: budget-cut metadata is unchanged (same keys, same numbers, the budget sentence)', () => {

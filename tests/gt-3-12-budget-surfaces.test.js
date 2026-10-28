@@ -266,6 +266,21 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
     assert.match(outcome.gateLine(withIssues, 9), /^GATE: 2 ISSUES/);
   });
 
+  it('GT-F.94: the replay of a crash-only paid scan is "partial", never "passed"; the clean replay beside it is "passed"', { ...ts }, () => {
+    const flat = (params) => Object.fromEntries(Object.entries(params).map(([k, v]) => [k.replace(/^metadata\[|\]$/g, ''), v]));
+    const replay = (params) => {
+      const meta = gv.engineMetaFromMetadata(flat(params));
+      const f = gv.verdictFieldsOf(meta);
+      return { status: 'complete', cached: true, modules: [], totalIssues: 0, partial: f.partial, checked: f.checked };
+    };
+    const crashed = [{ name: 'syntax', status: 'skipped', checks: 0, issues: 0, crashed: 'Error: boom' }, { name: 'lint', status: 'passed', checks: 1, issues: 0 }];
+    const o = outcome.classifyScanResponse(true, 200, replay(gv.gateMetadataParams({ gateStatus: 'BLOCKED', deferred: [], budget: null }, crashed)));
+    assert.equal(o.kind, 'partial');
+    assert.match(outcome.gateLine(o, 5), /^GATE: PARTIAL/);
+    const clean = outcome.classifyScanResponse(true, 200, replay(gv.gateMetadataParams({ gateStatus: 'PASSED', deferred: [], budget: null }, [crashed[1]])));
+    assert.equal(clean.kind, 'passed');
+  });
+
   it('scan-outcome: cutOfResponse reads the server fields only', { ...ts }, () => {
     assert.equal(outcome.cutOfResponse(body(FULL)), null);
     assert.equal(outcome.cutOfResponse({ status: 'complete' }), null, 'a replay stored before GT-3.12 has no claim of being cut');
