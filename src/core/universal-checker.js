@@ -376,10 +376,14 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
  * (a CI workspace named for its job, `/srv/tests/app/`) put every Python,
  * Java and Rust file in test scope: every error dropped to a warning and the
  * gate could not block. The canonical predicate (src/core/test-paths.js)
- * joins the language's own convention (`_test.go`, `FooTest.java`).
+ * is the one answer, and it knows the language conventions (`_test.go`,
+ * `FooTest.java`, `test_x.py`). GT-F.80: the go/python/java/rust specs in
+ * language-rules/ no longer carry a pattern of their own. A spec may still
+ * declare `testFilePattern` inline here (ruby, php, csharp, kotlin, swift:
+ * the table in this file, not yet folded into test-paths.js).
  */
 function isTestFile(spec, relPath) {
-  return Boolean((spec.testFilePattern && spec.testFilePattern.test(relPath)) || isTestPath(relPath));
+  return isTestPath(relPath) || Boolean(spec.testFilePattern && spec.testFilePattern.test(relPath));
 }
 
 /**

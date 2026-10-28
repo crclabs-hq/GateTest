@@ -10,11 +10,8 @@
 // the nightly red (precision-verdict treats it as NOT CHECKED) without a
 // wrong count and a wrong instruction.
 
-const { describe, it, beforeEach, afterEach } = require('node:test');
+const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 
 const { judgeRepo, readFindings } = require('../scripts/real-world-precision');
 const { verdict, render } = require('../scripts/ops/precision-verdict');
@@ -22,33 +19,24 @@ const { verdict, render } = require('../scripts/ops/precision-verdict');
 const live = (n) => Array.from({ length: n }, (_, i) => ({ module: 'security', name: `npm-audit:pkg-${i}`, severity: 'error', confidence: 1 }));
 
 describe('readFindings — a report that cannot be read is null, never "no findings"', () => {
-  let dir;
-  const reportFile = () => path.join(dir, '.gatetest', 'reports', 'gatetest-report-latest.json');
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rw-unreadable-'));
-    fs.mkdirSync(path.dirname(reportFile()), { recursive: true });
-  });
-  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
-
+  // readFindings takes the TEXT of the report the scan just wrote (GT-F.28:
+  // never a path inside the clone, which the repo may have committed).
   it('control: a whole report is read', () => {
-    fs.writeFileSync(reportFile(), JSON.stringify({ results: [{ module: 'security', checks: live(2) }] }));
-    assert.equal(readFindings(dir).length, 2);
+    assert.equal(readFindings(JSON.stringify({ results: [{ module: 'security', checks: live(2) }] })).length, 2);
   });
   it('a truncated report (the build disk filled mid-write) → null', () => {
     const whole = JSON.stringify({ results: [{ module: 'security', checks: live(2) }] });
-    fs.writeFileSync(reportFile(), whole.slice(0, Math.floor(whole.length / 2)));
-    assert.equal(readFindings(dir), null);
+    assert.equal(readFindings(whole.slice(0, Math.floor(whole.length / 2))), null);
   });
   it('a corrupted report (bytes that are not JSON) → null', () => {
-    fs.writeFileSync(reportFile(), Buffer.from([0x7b, 0x00, 0xff, 0xfe, 0x22]));
-    assert.equal(readFindings(dir), null);
+    assert.equal(readFindings(Buffer.from([0x7b, 0x00, 0xff, 0xfe, 0x22]).toString('utf8')), null);
   });
   it('an empty report (zero bytes) → null', () => {
-    fs.writeFileSync(reportFile(), '');
-    assert.equal(readFindings(dir), null);
+    assert.equal(readFindings(''), null);
   });
   it('no report at all → null', () => {
-    assert.equal(readFindings(dir), null);
+    assert.equal(readFindings(null), null);
+    assert.equal(readFindings(undefined), null);
   });
 });
 

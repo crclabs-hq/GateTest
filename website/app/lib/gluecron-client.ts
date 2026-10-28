@@ -67,6 +67,36 @@ export function getGithubToken(): string {
   return process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
 }
 
+/**
+ * The repository does not exist on the host (or, for a private repo, nothing
+ * we may use can see it). A typed result, not a string to sniff: every caller
+ * that turns a repo-read failure into customer text asks `isRepoNotFound`
+ * first, so a typo'd repo name reads "not found" and never "our credential was
+ * rejected" (GT-F.67, ROADMAP KI 112: a typo'd name was answered with the box's
+ * dead GITHUB_TOKEN's 401).
+ */
+export class RepoNotFoundError extends Error {
+  readonly code = "repo-not-found";
+  readonly httpStatus = 404;
+  readonly target: string;
+  constructor(owner: string, repo: string, ref: string) {
+    const what = !ref || ref === "HEAD" ? "repository not found (check the owner and name)" : "repository or ref not found (check the owner, name and ref)";
+    super(what);
+    this.name = "RepoNotFoundError";
+    this.target = `${owner}/${repo}`;
+  }
+}
+
+export function isRepoNotFound(err: unknown): err is RepoNotFoundError {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === "repo-not-found";
+}
+
+/** The HTTP status a failed archive read carried (repo-snapshot.js `httpError`), or 0. */
+function archiveStatus(err: unknown): number {
+  const status = typeof err === "object" && err !== null ? (err as { httpStatus?: unknown }).httpStatus : 0;
+  return typeof status === "number" ? status : 0;
+}
+
 function isGitHubToken(token: string): boolean {
   if (!token) return false;
   const ghToken = getGithubToken();
@@ -709,10 +739,25 @@ export async function loadRepoFiles(
 
   // 1 + 2: archive (credentialed, then anonymous). GitHub-hosted only —
   // Gluecron repos have no codeload equivalent yet (TODO(host-parity)).
-  const attempts: Array<{ tok: string; source: RepoFilesResult["source"] }> = token
-    ? [{ tok: token, source: "archive" }, { tok: "", source: "archive-anonymous" }]
-    : [{ tok: "", source: "archive-anonymous" }];
+  //
+  // GT-F.67: a 404 from the ANONYMOUS archive is final for GitHub: the repo
+  // does not exist, or it is private and no credential we hold can see it. It
+  // never triggers a retry with the box-wide GITHUB_TOKEN / GATETEST_GITHUB_TOKEN
+  // (dead on the box, KI 112): that retry could only turn "not found" into
+  // "our credential was rejected". The box-wide token is therefore tried
+  // AFTER the anonymous archive and only when that failed for another reason
+  // (over the size cap, upstream outage). A caller-supplied token (a GitHub
+  // App installation token, plausibly valid, and the only way a private repo
+  // is readable) keeps the credentialed-first order, and if that token is
+  // actively refused (401/403) the failure stays an honest auth error.
+  const anonAttempt = { tok: "", source: "archive-anonymous" as RepoFilesResult["source"] };
+  const authAttempt = { tok: token, source: "archive" as RepoFilesResult["source"] };
+  const boxWide = token !== "" && token === getGithubToken();
+  const attempts = boxWide ? [anonAttempt, authAttempt] : token ? [authAttempt, anonAttempt] : [anonAttempt];
+  let publicArchive404 = false;
+  let credentialRefused = false;
   for (const attempt of attempts) {
+    if (boxWide && attempt.tok && publicArchive404) break; // never send the box-wide token after a public 404
     try {
       // maxFiles caps TEXT files kept by the archive reader; ask for headroom
       // so a filter that drops vendor dirs still leaves `maxFiles` to load.
@@ -733,11 +778,28 @@ export async function loadRepoFiles(
       return { paths: snap.paths, fileContents, source: attempt.source, truncated, warning };
     } catch (err) {
       failures.push(err instanceof Error ? err.message : String(err));
+      const status = archiveStatus(err);
+      if (!attempt.tok && status === 404) publicArchive404 = true;
+      if (attempt.tok && (status === 401 || status === 403)) credentialRefused = true;
     }
   }
 
+  // The public archive said 404 and no credential of ours was refused. Nothing
+  // on GitHub can answer differently, but Gluecron may hold a repo GitHub does
+  // not: if it is configured, ask it (with no GitHub credential). Otherwise,
+  // or if it cannot see the repo either, the answer is "not found".
+  const publicNotFound = publicArchive404 && !credentialRefused;
+  if (publicNotFound && !getToken()) throw new RepoNotFoundError(owner, repo, ref);
+
   // 3: tree + capped blob reads (the historical path).
-  const tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", token);
+  let tree: FetchTreeResult;
+  const readToken = publicNotFound ? "" : token; // no GitHub credential once GitHub said not found
+  try {
+    tree = await fetchTreeWithMetadata(owner, repo, ref || "HEAD", readToken);
+  } catch (err) {
+    if (publicNotFound) throw new RepoNotFoundError(owner, repo, ref);
+    throw err;
+  }
   const ordered = orderForLoad(tree.paths, filter, prioritize);
   const toRead = ordered.slice(0, Math.min(maxBlobReads, maxFiles));
   const fileContents: Array<{ path: string; content: string }> = [];
@@ -750,7 +812,7 @@ export async function loadRepoFiles(
       if (i >= toRead.length) return;
       const p = toRead[i];
       try {
-        const content = await fetchBlob(owner, repo, p, ref || "HEAD", token);
+        const content = await fetchBlob(owner, repo, p, ref || "HEAD", readToken);
         if (content) fileContents.push({ path: p, content });
       } catch {
         /* error-ok — a single unreadable blob is not fatal */

@@ -69,6 +69,16 @@ const TEST_PATH_RE =
   // is a per-module judgement (claude-compliance makes it), not a harness.
   /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:(?:test_[^/]*|[^/]*_test|tests|conftest)\.py|[^/]*_test\.go)$/i;
 
+// `FooTest.java` / `FooTests.java` — JUnit's naming convention is by CLASS
+// name, and Maven's surefire collects `*Test.java` and `*Tests.java`
+// wherever they sit (the default layout keeps them in `src/test/java`, but a
+// module may place them beside the code). Unlike every branch above this one
+// is CASE-SENSITIVE and kept out of TEST_PATH_RE (whose `i` flag would turn
+// `Contest.java`, `Latest.java`, `Attest.java` into tests): the capital `T` is
+// the word boundary. It lived in language-rules/java.js as a private
+// `testFilePattern` until GT-F.80 folded it here (Doctrine §4).
+const JAVA_TEST_CLASS_RE = /(?:^|\/)[^/]*Tests?\.java$/;
+
 // ---------------------------------------------------------------------------
 // A root-level `integration/` directory is a harness only when the repo says
 // so. fastify keeps `integration/server.js` beside `integration/test.sh`
@@ -138,7 +148,7 @@ function harnessRootDirs(projectRoot) {
 function isTestPath(relPath, harnessDirs) {
   if (typeof relPath !== 'string' || !relPath) return false;
   const unix = relPath.replace(/\\/g, '/');
-  if (TEST_PATH_RE.test(unix)) return true;
+  if (TEST_PATH_RE.test(unix) || JAVA_TEST_CLASS_RE.test(unix)) return true;
   return Array.isArray(harnessDirs) && harnessDirs.some((d) => unix.startsWith(`${d}/`));
 }
 
