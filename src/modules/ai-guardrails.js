@@ -126,7 +126,7 @@ class AiGuardrailsModule extends BaseModule {
         if (idx >= scenarios.length) break;
         const s = scenarios[idx];
         try {
-          const r = await probe(s, customerConfig);
+          const r = await probe(s, customerConfig, this._egress());
           if (!r.ok) {
             results.push({
               id: s.id,

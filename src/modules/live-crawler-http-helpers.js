@@ -21,7 +21,27 @@ function collectBody(res, cap) {
   });
 }
 
-function fetchPageOnce(url, timeout, extraHeaders, _originHost) {
+/**
+ * What a hosted scan adds to a node request (`guard` is src/core/ssrf-guard.js
+ * NODE_EGRESS_GUARD; null = the CLI on the operator's own machine, nothing added):
+ * an IP-literal host in a private range is refused before any socket opens, and the
+ * address a name resolves to is checked at connect time, so the address that is dialled
+ * is the address that was checked (no DNS-rebinding window). The refusal is an Error
+ * with `.blocked` set, never a broken-link verdict: callers say "not checked".
+ */
+function egressOptions(guard, parsedUrl) {
+  if (!guard) return {};
+  const reason = guard.blockReason(parsedUrl.hostname);
+  if (reason) {
+    const err = new Error(`refused: ${reason}`);
+    err.blocked = true;
+    err.reason = reason;
+    throw err;
+  }
+  return { lookup: guard.lookup };
+}
+
+function fetchPageOnce(url, timeout, extraHeaders, _originHost, guard) {
   return new Promise((resolve, reject) => {
     const parsedUrl = new URL(url);
     // The origin THIS crawl entry started at — threaded through recursive
@@ -33,6 +53,7 @@ function fetchPageOnce(url, timeout, extraHeaders, _originHost) {
 
     const req = client.get(url, {
       timeout,
+      ...egressOptions(guard, parsedUrl),
       headers: {
         'User-Agent': UA,
         'Accept': 'text/html,application/xhtml+xml,*/*',
@@ -86,7 +107,7 @@ function fetchPageOnce(url, timeout, extraHeaders, _originHost) {
         // silently followed (#812: /docs answered 307 with a 16 KB one).
         collectBody(res, REDIRECT_BODY_CAP).then((hopBody) => {
           const hopIsErrorPage = REDIRECT_ERROR_PAGE_MARKER.test(hopBody);
-          return fetchPageOnce(redirectUrl, timeout, redirectHeaders, originHost).then(redirectResult => {
+          return fetchPageOnce(redirectUrl, timeout, redirectHeaders, originHost, guard).then(redirectResult => {
             resolve({
               ...redirectResult,
               redirected: true,
@@ -133,7 +154,7 @@ function fetchPageOnce(url, timeout, extraHeaders, _originHost) {
   });
 }
 
-function checkUrlOnce(url, timeout, extraHeaders, method = 'HEAD') {
+function checkUrlOnce(url, timeout, extraHeaders, method = 'HEAD', guard) {
   return new Promise((resolve, reject) => {
     const parsedUrl = new URL(url);
     const client = parsedUrl.protocol === 'https:' ? https : http;
@@ -141,6 +162,7 @@ function checkUrlOnce(url, timeout, extraHeaders, method = 'HEAD') {
     const req = client.request(url, {
       method,
       timeout,
+      ...egressOptions(guard, parsedUrl),
       headers: { 'User-Agent': UA, ...(extraHeaders || {}) },
     }, (res) => {
       resolve({ url, status: res.statusCode, statusText: res.statusMessage, headers: res.headers });
@@ -379,11 +401,12 @@ function errorContentTypes({ title = '', headings = [], visibleText = '' }) {
 // same URL ~105 times on gatetest.io and reported it 105 times (2026-10-03).
 // The result is cached for the crawl, and a broken URL is ONE entry that
 // lists the pages linking to it.
-function createExternalLinkChecker(timeout, check = checkUrl) {
-  const cache = new Map(); // href -> Promise<{status, rateLimited?} | {error}>
+function createExternalLinkChecker(timeout, check, guard) {
+  const run = check || ((href, t) => checkUrl(href, t, undefined, guard));
+  const cache = new Map(); // href -> Promise<{status, rateLimited?} | {error, blocked?}>
   return function checkExternal(href) {
     if (!cache.has(href)) {
-      cache.set(href, check(href, timeout).then((r) => r, (err) => ({ error: err && err.message ? err.message : 'error' })));
+      cache.set(href, run(href, timeout).then((r) => r, (err) => ({ error: err && err.message ? err.message : 'error', ...(err && err.blocked ? { blocked: true, reason: err.reason } : {}) })));
     }
     return cache.get(href);
   };
@@ -450,8 +473,8 @@ async function withRateLimitRetry(url, once) {
   }
 }
 
-function fetchPage(url, timeout, extraHeaders) {
-  return withRateLimitRetry(url, () => fetchPageOnce(url, timeout, extraHeaders));
+function fetchPage(url, timeout, extraHeaders, guard) {
+  return withRateLimitRetry(url, () => fetchPageOnce(url, timeout, extraHeaders, undefined, guard));
 }
 
 // A bot challenge is the site refusing a scanner, not the page being gone:
@@ -466,13 +489,13 @@ function isBotChallenge(res) {
   return res.status === 403 && (/^cloudflare$|akamaighost|^ddos-guard/.test(server) || h['x-amzn-waf-action'] !== undefined);
 }
 
-async function checkUrl(url, timeout, extraHeaders) {
-  let res = await withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders));
+async function checkUrl(url, timeout, extraHeaders, guard) {
+  let res = await withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders, 'HEAD', guard));
   // Some servers answer HEAD with 404/405/403 for a page a browser's GET
   // gets fine (marketplace.visualstudio.com/items: HEAD 404, GET 200). A
   // link is broken only if a GET fails too.
   if (res && !res.rateLimited && res.status >= 400) {
-    const viaGet = await withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders, 'GET'));
+    const viaGet = await withRateLimitRetry(url, () => checkUrlOnce(url, timeout, extraHeaders, 'GET', guard));
     if (viaGet) res = viaGet;
   }
   if (res && !res.rateLimited && isBotChallenge(res)) return { ...res, rateLimited: true, reason: 'bot-challenge' };

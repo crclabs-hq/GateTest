@@ -446,7 +446,7 @@ describe('hosted AI review (scan-modules/ai.ts) under the daily ceiling', () => 
     assert.match(read('website/app/api/scan/fix/route.ts'), /withPaidRun\(!isAdmin, \(\) => runWithTracker\(/);
     const worker = read('website/app/lib/scan-worker.js');
     assert.match(worker, /paidRun = Boolean\(allowance\.allowed\)/);
-    assert.match(worker, /withPaidRun\(paidRun, \(\) => runScan\(repoUrl, scanTier/);
+    assert.match(worker, /withPaidRun\(paidRun, \(\) => scanForAudience\(job, \(\) => runScan\(repoUrl, scanTier/);
     assert.equal((worker.match(/withPaidRun\(/g) || []).length, 1, 'the api-host and other worker paths stay unpaid');
   });
 });

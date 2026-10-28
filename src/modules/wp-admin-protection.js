@@ -37,6 +37,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { guardedFetch } = require('../core/guarded-fetch');
 
 const TWOFA_MARKERS = [
   'wp-2fa',
@@ -265,7 +266,7 @@ class WpAdminProtectionModule extends BaseModule {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), opts.timeoutMs || 8000);
     try {
-      const res = await fetch(url, {
+      const init = {
         method: opts.method || 'GET',
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; GateTest-WP-Scanner/1.0)',
@@ -273,8 +274,12 @@ class WpAdminProtectionModule extends BaseModule {
         },
         body: opts.body,
         signal: ac.signal,
-        redirect: opts.redirect === 'manual' ? 'manual' : 'follow',
-      });
+      };
+      // `manual` answers with the 3xx itself and never follows it. Following one is
+      // re-validated hop by hop on a hosted scan (src/core/guarded-fetch.js).
+      const res = opts.redirect === 'manual'
+        ? await fetch(url, { ...init, redirect: 'manual' })
+        : (await guardedFetch(url, init, this._egress())).response;
       const headersObj = {};
       res.headers.forEach((v, k) => { headersObj[k.toLowerCase()] = v; });
       let body = '';

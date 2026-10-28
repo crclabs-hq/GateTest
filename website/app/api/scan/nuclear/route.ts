@@ -26,6 +26,10 @@ import { NextRequest, NextResponse } from "next/server";
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
 };
+// Every redirect hop is SSRF-validated (src/core/guarded-fetch.js); see trace-redirects.js.
+const { traceRedirects } = require("@/app/lib/trace-redirects") as {
+  traceRedirects: (url: string) => Promise<{ chain: string[]; blocked: { reason: string } | null }>;
+};
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _hostScanLimiter = dbLimiter({ namespace: "scan-nuclear", preset: "webScan", failMode: "open" });
 
@@ -128,32 +132,6 @@ function timedHttp(url: string): Promise<{ status: number; headers: Record<strin
     req.setTimeout(15000, () => { req.destroy(); reject(new Error("Timeout")); });
     req.end();
   });
-}
-
-async function traceRedirects(url: string, maxHops = 5): Promise<string[]> {
-  const chain: string[] = [url];
-  let current = url;
-  for (let i = 0; i < maxHops; i++) {
-    try {
-      const client = current.startsWith("https") ? https : http;
-      const res = await new Promise<{ status: number; location?: string }>((resolve, reject) => {
-        const req = client.request(current, { method: "HEAD", timeout: 8000 }, (r) => {
-          r.resume();
-          resolve({ status: r.statusCode || 0, location: r.headers.location });
-        });
-        req.on("error", reject);
-        req.setTimeout(8000, () => { req.destroy(); reject(new Error("timeout")); });
-        req.end();
-      });
-      if (res.status >= 300 && res.status < 400 && res.location) {
-        current = res.location.startsWith("http") ? res.location : new URL(res.location, current).href;
-        chain.push(current);
-      } else break;
-    } catch {
-      break;
-    }
-  }
-  return chain;
 }
 
 // auth-public — same shape as /api/scan/server: DNS/TLS/header/redirect probes of
@@ -345,8 +323,15 @@ export async function POST(req: NextRequest) {
   // --- HTTP (port 80) redirect check ---
   try {
     const httpUrl = `http://${hostname}${parsed.pathname}`;
-    const chain = await traceRedirects(httpUrl);
-    if (chain.length > 1 && chain[chain.length - 1].startsWith("https://")) {
+    const { chain, blocked } = await traceRedirects(httpUrl);
+    if (blocked) {
+      findings.push({
+        category: "Availability",
+        severity: "info",
+        title: "Redirect chain not fully checked",
+        detail: `The redirect chain led to an address a hosted scan does not request (${blocked.reason}), so it stopped after ${chain.length} hop(s): ${chain.join(" → ")}`,
+      });
+    } else if (chain.length > 1 && chain[chain.length - 1].startsWith("https://")) {
       findings.push({
         category: "Availability",
         severity: "pass",

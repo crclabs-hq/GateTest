@@ -16,9 +16,14 @@
  *   3. read the tmp file back and check every intended key parses back to
  *      exactly the intended value — the file systemd will read is the file
  *      we verified;
- *   4. keep the previous file as `<file>.bak` (0600, fsynced);
- *   5. rename tmp over the target, then fsync the directory so the rename
- *      itself survives a power cut.
+ *   4. rename tmp over the target, then fsync the directory so the rename
+ *      itself survives a power cut;
+ *   5. remove a `<file>.bak` left by an earlier version of this file. No
+ *      backup is kept: it was a second plaintext copy of every credential
+ *      that nothing read, and the blue/green restart already rolls back to the
+ *      running instance if the new environment fails its health check.
+ *      (`platform.env` itself stays plaintext by design: systemd reads it as
+ *      an EnvironmentFile=.)
  *
  * Never throws and never falls back to another path: an unwritable directory
  * is `{ applied:false, reason }`. Returns and reports key NAMES only.
@@ -92,7 +97,8 @@ function readBackMismatches(fs, tmp, entries) {
 /**
  * @param {{ entries: Array<{name:string,value:string}>, path?: string, fs?: object,
  *           now?: number, allowRemoving?: string[] }} opts
- * @returns {{applied:boolean, reason?:string, path:string, count:number, names?:string[], dropped?:string[], dirSynced?:boolean}}
+ * @returns {{applied:boolean, reason?:string, path:string, count:number, names?:string[], dropped?:string[], dirSynced?:boolean,
+ *            staleBackup?:'none'|'removed'|'remove_failed'}}
  */
 function materialize(opts) {
   const fs = opts.fs || nodeFs;
@@ -122,13 +128,11 @@ function materialize(opts) {
       tmp = null;
       return { ...base, applied: false, reason: 'readback_mismatch', names: bad.sort() };
     }
-    if (existing.size || fileExists(fs, file)) {
-      writeFileSynced(fs, `${file}.bak`, fs.readFileSync(file, 'utf8'), 'w');
-    }
     fs.renameSync(tmp, file);
     tmp = null;
     const dirSynced = fsyncDir(fs, dir);
-    return { ...base, applied: true, names: entries.map((e) => e.name).sort(), dirSynced };
+    const staleBackup = removeStaleBackup(fs, `${file}.bak`);
+    return { ...base, applied: true, names: entries.map((e) => e.name).sort(), dirSynced, staleBackup };
   } catch (err) {
     if (tmp) removeQuietly(fs, tmp);
     if (err && err.name === 'RenderError') {
@@ -163,8 +167,18 @@ function removeQuietly(fs, file) {
   }
 }
 
-function fileExists(fs, file) {
-  try { fs.accessSync(file, nodeFs.constants.F_OK); return true; } catch { return false; }
+/**
+ * Delete the plaintext `.bak` an earlier version wrote. The apply has already
+ * landed, so a `.bak` that cannot be removed is reported, never an error:
+ * 'none' (nothing there), 'removed', or 'remove_failed' (still on disk).
+ */
+function removeStaleBackup(fs, bak) {
+  try {
+    fs.unlinkSync(bak);
+    return 'removed';
+  } catch (err) {
+    return err && err.code === 'ENOENT' ? 'none' : 'remove_failed';
+  }
 }
 
 module.exports = { unitEnvPath, materialize, accessReason };

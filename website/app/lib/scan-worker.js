@@ -36,6 +36,7 @@ const { timingSafeEqual } = require('crypto');
 const { withPaidRun } = require('./server-spend-guard');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
+const { runWithSuppressedCarried, splitCarried, stripSuppressed } = require('../../../src/core/trust-context');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -114,6 +115,27 @@ function jobRepoVisibility(job) {
   const meta = parseJobMetadata(job);
   const v = meta && typeof meta === 'object' ? meta.repoVisibility : null;
   return v === VISIBILITY.PUBLIC || v === VISIBILITY.PRIVATE ? v : VISIBILITY.NOT_CHECKED;
+}
+
+/**
+ * Run a job's scan, and for a public repository also keep what the repository's
+ * committed softening hid (GT-F.93). The scan itself is the owner's: trusted,
+ * so the commit status and verdict are exactly what the repository's own
+ * `.gatetestignore`, baseline and noise memory make them (an open-source
+ * owner's gate must not move). The free public PR comment is read by people who
+ * did not write that softening, so the same run's hidden findings travel with
+ * the result, attributed to the change by the executor, in
+ * `engineMeta.trust.suppressed` for the comment to list. One scan, no second run.
+ * `splitCarried` takes them back out of `findings` before anything else reads it.
+ * A private or unchecked repository's result goes to the payer only: no carriage,
+ * and the records are dropped from the stored result (the counts stay).
+ * @param {object} job
+ * @param {() => Promise<object>} run
+ * @returns {Promise<object>}
+ */
+async function scanForAudience(job, run) {
+  if (jobRepoVisibility(job) !== VISIBILITY.PUBLIC) return stripSuppressed(await run());
+  return splitCarried(await runWithSuppressedCarried(run));
 }
 
 /**
@@ -668,7 +690,7 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
-      run: () => withPaidRun(paidRun, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined })),
+      run: () => withPaidRun(paidRun, () => scanForAudience(job, () => runScan(repoUrl, scanTier, { ref: job.sha || undefined, baseRef: job.base_sha || undefined }))),
     });
   } catch (err) {
     scanResult = {

@@ -11,6 +11,7 @@ import { StatusLabel } from "../_ui";
 import type { SecretsList } from "./api";
 import { applyStateCopy, errorCopy } from "./logic";
 import { runningSummary } from "./running-logic";
+import { reasonFor } from "../../lib/secrets/reasons";
 
 const FIX_DOC = "docs/ops/secrets-panel.md";
 
@@ -20,15 +21,17 @@ export function Mark({ shape, ink }: { shape: "dot" | "ring"; ink: "accent" | "i
   return <span className={`gs-mark ${shape} ${ink}`} aria-hidden="true" />;
 }
 
-export function Header({ children }: { children?: ReactNode }) {
+const LOCAL_SUB =
+  "Infrastructure secrets for this service. Values are typed here by the owner, encrypted at rest, written to the service env file on Apply, and never shown back — only an 8-character fingerprint.";
+const TALLRIG_SUB =
+  "Runtime secrets for this service. Tallrig is the source of truth: edit them there and the box pulls them. Values are never shown here — only an 8-character fingerprint.";
+
+export function Header({ children, tallrigSource = false }: { children?: ReactNode; tallrigSource?: boolean }) {
   return (
     <div className="gs-head">
       <div>
         <h1 className="gs-title">Secrets</h1>
-        <p className="gs-sub">
-          Infrastructure secrets for this service. Values are typed here by the owner, encrypted at rest, written to the
-          service env file on Apply, and never shown back — only an 8-character fingerprint.
-        </p>
+        <p className="gs-sub">{tallrigSource ? TALLRIG_SUB : LOCAL_SUB}</p>
       </div>
       {children ? <div className="gs-head-actions">{children}</div> : null}
     </div>
@@ -100,15 +103,7 @@ export function StatusCards({ data, now, freshLabel }: { data: SecretsList; now:
             ) : null}
           </p>
         ) : (
-          <>
-            <p className="gs-status-line gs-strong">
-              <Mark shape="dot" ink="ink" /> Master key not configured
-            </p>
-            {data.storeError ? <p className="gs-status-fix">{data.storeError}</p> : null}
-            <p className="gs-status-fix">
-              Owner fix: set the master key on the box and restart — see <code>{FIX_DOC}</code>.
-            </p>
-          </>
+          <StoreProblem storeError={data.storeError} />
         )}
       </div>
       <div className="gs-status-card">
@@ -139,6 +134,24 @@ export function StatusCards({ data, now, freshLabel }: { data: SecretsList; now:
         </p>
       </div>
     </section>
+  );
+}
+
+/** Why the store is not ready, in the words for the ACTUAL cause (never "master key" for a database problem). */
+function StoreProblem({ storeError }: { storeError?: string }) {
+  const r = reasonFor(storeError);
+  return (
+    <>
+      <p className="gs-status-line gs-strong" data-store-reason={r.code}>
+        <Mark shape="dot" ink="ink" /> {r.title}
+      </p>
+      <p className="gs-status-fix">
+        {r.fix} <span className="gs-small">(code <code>{r.code}</code>{r.detail ? `, ${r.detail}` : ""})</span>
+      </p>
+      <p className="gs-status-fix">
+        Steps in <code>{r.runbook}</code>.
+      </p>
+    </>
   );
 }
 

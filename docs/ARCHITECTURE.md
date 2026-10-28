@@ -192,6 +192,7 @@ GateTest/
 | `integrations/scripts/install.sh` | One-command installer into a protected repo | Any change to install flow |
 | `tests/integrations.test.js` | Tripwire that prevents silent removal of protection | DO NOT modify without Craig auth |
 | `src/modules/base-module.js` | `_collectFiles` (the ONE file walk — honours `--diff`, excludes, `_respectsIncremental`), `_isTestPath` / exported `TEST_PATH_RE` | Adding a walk or a test-path test anywhere — don't; import these |
+| `src/core/ssrf-guard.js` + `src/core/guarded-fetch.js` | **The one SSRF boundary for a URL a customer or a scanned repo supplied.** `ssrf-guard` is the validator (scheme, hostname shape, DNS, every resolved address against private / loopback / link-local / metadata / IPv6 ranges, strict IPv4 parse; fails closed) plus the connect-time `guardedLookup` / `literalHostBlockReason` / `NODE_EGRESS_GUARD` for node:http fetchers. `guarded-fetch` (shim `website/app/lib/guarded-fetch.js`) follows redirects itself and re-runs the validator on EVERY hop (hop cap 5, http(s) only, credentials dropped when a redirect leaves the origin). `fetch(url, { redirect: 'follow' })` on such a URL is a bug. A module reaches a private address only when the runner set `hosted === false` (`BaseModule#_egress`); undefined is guarded. Known gap: fetch-based paths have no connect-time pin (resolve-then-connect window), needs an undici Agent | Fetching ANY URL a customer, a repo config or a page supplied |
 | `src/core/route-grammar.js` | One answer to "is this file an HTTP handler / is session middleware in play" across Express, Fastify, Hono, Koa, Nest, Next, CJS+ESM | Any module that gates a rule on "this looks like an API" |
 | `src/core/scan-scope.js` | Illustration / harness directory definitions shared by every module | Downgrading or skipping by directory |
 | `src/core/ignore-file.js` | `.gatetestignore` grammar, matcher, and `suggestLine` (the exact line offered beside a finding, verified against the matcher) | Changing suppression or the hint |
@@ -207,6 +208,8 @@ GateTest/
 ---
 
 ## ENVIRONMENT VARIABLES (production host — Tallrig; see `docs/deploy/VAPRON-DEPLOY.md`)
+
+**Where values live (ADR-002, 2026-10-28):** Tallrig's tenant secrets panel is the source of truth for runtime secrets. The box pulls them every 5 minutes (and on "Pull now" in `/admin/secrets`) into `tallrig.env`; only catalogued names are accepted. Load order for the web unit: `.env.local` (bootstrap only) → `tallrig.env` → `platform.env` (local break-glass override, wins). Box runbook: `docs/ops/tallrig-env-pull.md`.
 
 | Variable | Purpose |
 |----------|---------|
