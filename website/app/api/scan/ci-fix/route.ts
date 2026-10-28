@@ -7,12 +7,14 @@
  *
  * Flow:
  *   1. Validate the CRON_SECRET bearer token (same guard as the worker tick).
- *   2. Mint a GitHub App installation token for the target repo.
+ *   2. Take the operator token (GATETEST_GITHUB_TOKEN / GITHUB_TOKEN); with
+ *      none set, answer 503 `not_checked` rather than dispatching.
  *   3. Dispatch `workflow_dispatch` on the GateTest repo to trigger
  *      `.github/workflows/ai-ci-fixer-remote.yml` with the target repo
  *      and failed run-id as inputs.
  *   4. The remote workflow checks out the target repo, runs ai-ci-fixer.js,
- *      and opens a fix PR — all with repo-scoped App credentials.
+ *      and opens a fix PR — all with repo-scoped App credentials the workflow
+ *      mints itself.
  *
  * Auth: `Authorization: Bearer <CRON_SECRET>` — same as /api/scan/worker/tick.
  *
@@ -28,7 +30,6 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { resolveGithubToken } from "@/app/lib/github-app";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -76,14 +77,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "headSha must be a 40-hex sha" }, { status: 400 });
   }
 
-  // Mint an installation token for the GateTest repo itself (where the
-  // remote workflow lives). The target repo token is generated inside the
-  // workflow using the App private key secret.
-  const [gtOwner, gtRepo] = GATETEST_REPO.split("/");
-  const { token, error: tokenError } = await resolveGithubToken(gtOwner, gtRepo);
+  // The dispatch targets GateTest's OWN repo (where the remote workflow
+  // lives), so it carries GateTest's own identity: the operator token, and
+  // only that. It never borrows the customer App's installation token (D-AR,
+  // Craig 2026-10-28); the App's `actions: read` covers what the workflow does
+  // on the CUSTOMER's repo afterwards, with a token the workflow mints itself.
+  // No operator token means the dispatch cannot be made: say so (503), never
+  // answer ok.
+  const token = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
   if (!token) {
-    console.error("[ci-fix] could not resolve GitHub token for GateTest repo:", tokenError);
-    return NextResponse.json({ error: "could not resolve GitHub App token" }, { status: 503 });
+    console.error("[ci-fix] not dispatched: no operator token (GATETEST_GITHUB_TOKEN / GITHUB_TOKEN) is set");
+    return NextResponse.json(
+      { ok: false, status: "not_checked", error: "ci-fix not dispatched: no operator GitHub token is configured (set GATETEST_GITHUB_TOKEN)" },
+      { status: 503 }
+    );
   }
 
   // Dispatch the remote workflow.

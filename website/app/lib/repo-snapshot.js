@@ -155,15 +155,17 @@ async function fetchPublicRepoSnapshot(owner, repo, ref = "HEAD", opts = {}) {
       signal: ac.signal,
     });
     if (!res.ok) {
+      // `.httpStatus` lets the caller tell "the host said 404" from a network
+      // failure without reading the message (Doctrine #5: no substring sniffing).
       if (res.status === 404) {
-        throw new Error(token
+        throw httpError(token
           ? `archive for ${owner}/${repo}@${ref} not found (404) — the repository does not exist, the ref is wrong, or the credential cannot see it`
-          : `public archive for ${owner}/${repo}@${ref} not found (404) — the repository is private, does not exist, or the ref is wrong`);
+          : `public archive for ${owner}/${repo}@${ref} not found (404) — the repository is private, does not exist, or the ref is wrong`, 404);
       }
       if (res.status === 401 || res.status === 403) {
-        throw new Error(`archive for ${owner}/${repo}@${ref} refused (HTTP ${res.status}) — GateTest's git-host credential was rejected or rate-limited; this is our configuration, not your repository`);
+        throw httpError(`archive for ${owner}/${repo}@${ref} refused (HTTP ${res.status}) — GateTest's git-host credential was rejected or rate-limited; this is our configuration, not your repository`, res.status);
       }
-      throw new Error(`public archive for ${owner}/${repo}@${ref} unavailable (HTTP ${res.status})`);
+      throw httpError(`public archive for ${owner}/${repo}@${ref} unavailable (HTTP ${res.status})`, res.status);
     }
     const declared = Number(res.headers.get("content-length") || 0);
     if (declared > maxBytes) {

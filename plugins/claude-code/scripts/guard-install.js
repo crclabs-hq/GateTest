@@ -73,7 +73,7 @@ async function run(input, deps = {}) {
     if (a.skipped.length) skippedNotes.push(`${a.skipped.slice(0, 3).join(', ')} (${a.note || 'not a registry name'})`);
   }
   if (wanted.length > MAX_PACKAGES) skippedNotes.push(`${wanted.length - MAX_PACKAGES} more package(s) over the limit of ${MAX_PACKAGES}`);
-  const results = await Promise.all(wanted.slice(0, MAX_PACKAGES).map((w) => check(w.ecosystem, w.name, { fetchJson: deps.fetchJson, env })));
+  const results = await Promise.all(wanted.slice(0, MAX_PACKAGES).map((w) => check(w.ecosystem, w.name, { fetchJson: deps.fetchJson, now: deps.now, env })));
   return decide(results, skippedNotes);
 }
 
