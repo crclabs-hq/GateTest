@@ -1,5 +1,5 @@
 {
-          "updated": "2026-10-27",
+          "updated": "2026-10-28",
           "items": [
                     {
                               "id": "npm-trusted-publisher-mcp",
@@ -264,6 +264,16 @@
                               "unblocks": "A push to GitHub main can never deploy, publish or run the old fixer again (deploy-box.yml, publish.yml, ai-ci-fixer and others are still marked active). Plan item G-1.",
                               "step": "github.com/crclabs-hq/GateTest → Actions → each workflow → '…' → Disable workflow; or Settings → Actions → General → Disable actions for this repository.",
                               "where": "https://github.com/crclabs-hq/GateTest/settings/actions",
+                              "priority": 2,
+                              "done": false
+                    },
+                    {
+                              "id": "d-ar-app-permission-gaps",
+                              "title": "Add Actions read and write to the GateTest GitHub App (D-AR, decided 'lets go with 1 & 2')",
+                              "since": "2026-10-27",
+                              "unblocks": "GT-F.87: the customer-facing ci-fix flow reads a customer's failed workflow run and dispatches the fix workflow with the App installation token. The code declares the scope in src/core/github-app-permissions.js (listing and install page in the same commit); until the App itself has it, scripts/marketplace-preflight.js reports the live App short of the declared scope, and those calls get a 403 on customer repos.",
+                              "step": "github.com/settings/apps → GateTest (App 3766251) → Permissions & events → Repository permissions → Actions: Read and write → Save changes. GitHub then asks each existing installation to accept the new permission; until a customer accepts, the ci-fix flow on their repo falls back to the operator token or reports not checked.",
+                              "where": "https://github.com/settings/apps (App 3766251)",
                               "priority": 2,
                               "done": false
                     }
