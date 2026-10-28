@@ -93,6 +93,13 @@ const { probeTls } = require("@/app/lib/site-grade-probe") as {
   probeTls: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ status: string; reason?: string }>;
 };
 
+// GT-F.43: the per-request session auth validator, ONE definition imported by
+// all four hosted URL-scan routes (web + wp, JSON + stream).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { sanitizeAuth } = require("@/app/lib/web-scan-auth") as {
+  sanitizeAuth: (auth: unknown) => { headers?: Record<string, string>; cookie?: string } | { error: string } | null;
+};
+
 const _webScanLimiter = dbLimiter({ namespace: "web-scan", preset: "webScan", failMode: "open" });
 
 export const dynamic = "force-dynamic";
@@ -114,49 +121,6 @@ interface WebScanRequest {
     headers?: Record<string, string>;
     cookie?: string;
   };
-}
-
-const AUTH_MAX_HEADERS = 10;
-const AUTH_MAX_VALUE_LEN = 4096;
-const AUTH_HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/;
-
-/**
- * Validate + sanitize the optional auth block. Returns null when absent,
- * a sanitized copy when valid, or an { error } when malformed — malformed
- * auth must 400 rather than silently scan unauthenticated (the customer
- * would get a report full of login-redirect noise believing it covered
- * their authed pages).
- */
-function sanitizeAuth(auth: WebScanRequest["auth"]): { headers?: Record<string, string>; cookie?: string } | { error: string } | null {
-  if (auth === undefined || auth === null) return null;
-  if (typeof auth !== "object" || Array.isArray(auth)) return { error: "auth must be an object" };
-  const out: { headers?: Record<string, string>; cookie?: string } = {};
-
-  if (auth.headers !== undefined) {
-    if (typeof auth.headers !== "object" || auth.headers === null || Array.isArray(auth.headers)) {
-      return { error: "auth.headers must be an object of header name → value" };
-    }
-    const entries = Object.entries(auth.headers);
-    if (entries.length > AUTH_MAX_HEADERS) return { error: `auth.headers: at most ${AUTH_MAX_HEADERS} headers` };
-    const headers: Record<string, string> = {};
-    for (const [name, value] of entries) {
-      if (!AUTH_HEADER_NAME_RE.test(name)) return { error: `auth.headers: invalid header name "${name.slice(0, 40)}"` };
-      if (typeof value !== "string" || value.length === 0 || value.length > AUTH_MAX_VALUE_LEN || /[\r\n]/.test(value)) {
-        return { error: `auth.headers: invalid value for "${name}"` };
-      }
-      headers[name] = value;
-    }
-    if (Object.keys(headers).length > 0) out.headers = headers;
-  }
-
-  if (auth.cookie !== undefined) {
-    if (typeof auth.cookie !== "string" || auth.cookie.length === 0 || auth.cookie.length > AUTH_MAX_VALUE_LEN || /[\r\n]/.test(auth.cookie)) {
-      return { error: "auth.cookie must be a non-empty single-line string" };
-    }
-    out.cookie = auth.cookie;
-  }
-
-  return out.headers || out.cookie ? out : null;
 }
 
 interface WebFinding {
