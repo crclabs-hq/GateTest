@@ -55,6 +55,13 @@ const { probeTls } = require("@/app/lib/site-grade-probe") as {
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
+// GT-F.43: the per-request session auth validator, ONE definition imported by
+// all four hosted URL-scan routes (web + wp, JSON + stream).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { sanitizeAuth } = require("@/app/lib/web-scan-auth") as {
+  sanitizeAuth: (auth: unknown) => { headers?: Record<string, string>; cookie?: string } | { error: string } | null;
+};
+
 const _webScanStreamLimiter = dbLimiter({ namespace: "web-scan-stream", preset: "webScan", failMode: "open" });
 
 export const dynamic = "force-dynamic";
@@ -65,6 +72,12 @@ interface StreamRequest {
   url?: string;
   fullReport?: boolean;
   sessionId?: string;
+  /**
+   * Optional session auth so the crawl can reach pages behind a login
+   * (GT-F.43; validated by web-scan-auth.js, the same as /api/web/scan).
+   * Per-request only: never stored, never logged, never echoed back.
+   */
+  auth?: { headers?: Record<string, string>; cookie?: string };
 }
 
 interface RawCheck { name: string; severity?: string; passed: boolean; message?: string; notChecked?: boolean; verdictSource?: string }
@@ -108,6 +121,12 @@ export async function POST(req: NextRequest) {
   // at all: `const fullReport = Boolean(body.fullReport)` let any caller
   // unlock the paid report for free. See full-report-auth.ts.
   const fullReport = await resolveFullReportAccess(req, body);
+  const sanitizedAuth = sanitizeAuth(body.auth);
+  if (sanitizedAuth && "error" in sanitizedAuth) {
+    return new Response(JSON.stringify({ error: sanitizedAuth.error }), {
+      status: 400, headers: { "Content-Type": "application/json" },
+    });
+  }
   const validated = await resolveAndValidateUrl(body.url || "");
   if (!validated.ok) {
     return new Response(JSON.stringify({
@@ -222,7 +241,7 @@ export async function POST(req: NextRequest) {
           },
         });
         gt.init();
-        applyLiveScanConfig(gt, { targetUrl, livePage });
+        applyLiveScanConfig(gt, { targetUrl, livePage, sanitizedAuth });
         const summary = (await gt.init().runSuite("web")) as RawSummary;
 
         const allFindings: WebFinding[] = [];
@@ -315,9 +334,11 @@ export async function POST(req: NextRequest) {
           // tell "the engine changed between your two scans" apart from
           // "your site changed".
           build: engineBuild(),
+          // Honesty flag, the same as /api/web/scan: true when the caller supplied a session.
+          authenticatedScan: Boolean(sanitizedAuth),
           // ONE decision with /api/web/scan: dispatch only when fully configured,
           // otherwise an explicit reason code — never a silent default (KI #111).
-          runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "web" }),
+          runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "web", ...(sanitizedAuth ? { auth: sanitizedAuth } : {}) }),
           paywall: isPreview ? {
             remainingCount: Math.max(0, clusterResult.clusters.length - findings.length),
             fullReportPriceUsd: 29, fullReportCadence: "one-shot",
